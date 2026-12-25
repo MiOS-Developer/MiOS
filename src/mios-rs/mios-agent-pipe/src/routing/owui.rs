@@ -107,42 +107,80 @@ mod tests {
     const RAG: &str = "### Task:\nRespond to the user query using the provided context.\n";
 
     #[test]
-    fn the_question_comes_out_of_its_template() {
-        for (text, question) in [
-            ("Is 3 < 5 and is x<y in math?", "Is 3 < 5 and is x<y in math?"),
-            ("### Task: write a haiku", "### Task: write a haiku"),
-            ("Explain the </context> XML tag.", "Explain the </context> XML tag."),
-            ("   \n\t  ", "   \n\t  "),
-            ("", ""),
+    fn templates_and_background_tasks_are_recognised() {
+        // {RAG} stands for the template's first lines; "=" is the text itself.
+        #[rustfmt::skip]
+        let templates = [
+            ("What is the capital of France?", "="),
+            ("Please add this task to my list and remind me tomorrow.", "="),
+            ("Is 3 < 5 and is x<y in math?", "="),
+            ("### Task: write a haiku", "="),
+            ("Explain the </context> XML tag.", "="),
+            ("   \n\t  ", "="),
+            ("", "="),
+            ("{RAG}### Guidelines:\n- be concise\n<context>\nParis.\n</context>\nHow tall is it?", "How tall is it?"),
             ("{RAG}<context>\nParis.\n</context>\nHow tall is it?\nIn metres.\n", "How tall is it?\nIn metres."),
+            ("{RAG}<context>c</context>\n<user_query>What is photosynthesis?</user_query>", "What is photosynthesis?"),
+            ("{RAG}<context>c</context>\n<query>Genuine query text here</query>", "Genuine query text here"),
             ("{RAG}<context>c</context>\n<question> Why\nso? </question>", "Why\nso?"),
+            ("{RAG}<context>c</context>\n<prompt>Genuine prompt text here</prompt>", "Genuine prompt text here"),
             ("<USER_QUERY>Just the question</User_Query>", "Just the question"),
             ("Real question.\n{RAG}<context>c</context>\n<user_query>  </user_query>", "<user_query>  </user_query>"),
             ("Summarize the document.\n\n{RAG}<context>body</context>", "Summarize the document."),
+            ("Summarize it.\n\n{RAG}### Guidelines:\n- cite sources\n<context>body</context>", "Summarize it."),
             ("Generate a concise, 3-5 word title.\nChat:\nUser: hello\n", "Generate a concise, 3-5 word title.\nChat:\nUser: hello"),
+            ("Generate a concise, 3-5 word title.\nChat:\nUser: hello\nAssistant: hi", "="),
             ("RESPOND TO THE USER QUERY USING THE PROVIDED CONTEXT.\n<CONTEXT>c</CONTEXT>\nThe question.", "The question."),
+            ("### Task:\nDo the thing.\n<context>c</context>\nGenuine combo question?", "Genuine combo question?"),
             ("Leading question.\n{RAG}<context>c</context>\n### Task: more", "Leading question."),
-            ("{RAG}<context>c</context>", "{RAG}<context>c</context>"),
+            ("{RAG}<context>c</context>", "="),
+        ];
+        let mut cases: Vec<_> = templates
+            .map(|(text, question)| {
+                let text = text.replace("{RAG}", RAG);
+                let question = if question == "=" { &text } else { question };
+                (text.clone(), question.to_owned())
+            })
+            .into();
+        for marker in [
+            "respond to the user query using the provided context",
+            "generate a concise",
+            "broad tags categorizing",
+            "analyze the chat history",
+            "you are an autocompletion",
         ] {
-            let text = text.replace("{RAG}", RAG);
-            let got = strip_owui_scaffold(&text);
-            assert_eq!(got, question.replace("{RAG}", RAG));
+            let text = format!("Text that {marker} and more.\n<context>c</context>\nQUESTION");
+            cases.push((text, "QUESTION".into()));
         }
-    }
+        for (text, question) in cases {
+            assert_eq!(strip_owui_scaffold(&text), question, "{text}");
+            assert_eq!(strip_owui_scaffold(&question), question, "again: {text}");
+        }
 
-    #[test]
-    fn background_tasks_are_recognised() {
         let long = format!("### Task:\n{} search queries", "x".repeat(400));
-        for (text, task) in [
+        #[rustfmt::skip]
+        let tasks = [
+            ("Output a 3 to 6 word title for this chat, in the same language the chat used. Chat:\nuser: hi", true),
             ("Output a 3 to 6 word title for this chat, please", true),
+            ("Output 1 to 3 short topic tags for this chat. JSON only: {\"tags\":[\"\"]}. Chat:\nuser: hi", true),
+            ("Suggest 3 short follow up actions the user might want next. JSON only: {\"follow_ups\":[]}.", true),
+            ("Continue the user partial input naturally, in their language. Input so far: hello", true),
+            ("### Task:\nGenerate a concise, 3-5 word title with an emoji summarizing the chat history.", true),
             ("  ### Task:\r\nGenerate a concise, 3-5 word title", true),
+            ("### Task:\nGenerate 1-3 broad tags categorizing the main themes of the chat history.", true),
             ("### Task:\nSuggest 3-5 relevant follow-up questions.", true),
             ("### Task:\nWrite xxxxxxxxxxxxxxxxxxxx search queries", true),
             ("### Task: write a haiku", false),
             ("What is my GPU?", false),
+            ("What is my monitor resolution, GPU, and Windows OS version?", false),
+            ("launch beamng", false),
+            ("check the current date before replying", false),
+            ("Search the web for the latest BeamNG.drive release version", false),
+            ("Can you suggest 3 games with realistic graphics?", false),
             ("", false),
-            (long.as_str(), false),
-        ] {
+            (&long, false),
+        ];
+        for (text, task) in tasks {
             assert_eq!(is_owui_task_prompt(text), task, "{text}");
         }
     }

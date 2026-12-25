@@ -765,7 +765,11 @@ mod tests {
     use super::*;
     use axum::{extract::State, http::Uri, Router};
     use sha2::{Digest, Sha256};
-    use std::{collections::HashMap, sync::Mutex, time::Duration};
+    use std::{
+        collections::{BTreeSet, HashMap},
+        sync::Mutex,
+        time::Duration,
+    };
 
     fn sha(text: &str) -> String {
         let digest = Sha256::digest(text.as_bytes());
@@ -774,43 +778,33 @@ mod tests {
 
     /// The digests are of the Python service's own prompts.
     #[test]
-    fn prompts_and_schema_are_the_python_ones() {
-        assert_eq!(
-            sha(dci_critic_system()),
-            "c3fee69b51527c7250f87257bf0ca29003a582d297370a73b1b42366e2b3e23a"
-        );
-        let personas: Vec<_> = dci_personas()
-            .iter()
-            .map(|(name, text)| (*name, sha(text)))
-            .collect();
+    fn prompts_schema_and_settings_are_the_python_ones() {
+        let mut prompts = vec![("critic", sha(dci_critic_system()))];
+        prompts.extend(dci_personas().iter().map(|(name, text)| (*name, sha(text))));
+        #[rustfmt::skip]
         let expected = [
-            (
-                "framer",
-                "7973e8e2fc78091177a195042f5ef36dc6e8c5f5944ba12c3dd69824c1b334c9",
-            ),
-            (
-                "explorer",
-                "f52ad11029462ab9d280ce82cadf23439f71e671eaa96d9a3429a558f5df8c05",
-            ),
-            (
-                "challenger",
-                "4c58e9a006811b434835f96cf05df618cf1cd2532f928023168765fa264f6bb8",
-            ),
-            (
-                "integrator",
-                "f0cb7fcde3749758b3d5921075b601a5c76ec751165a90ae59b709a90a3d1f34",
-            ),
-        ]
-        .map(|(name, digest)| (name, digest.to_owned()));
-        assert_eq!(personas, expected);
+            ("critic", "c3fee69b51527c7250f87257bf0ca29003a582d297370a73b1b42366e2b3e23a"),
+            ("framer", "7973e8e2fc78091177a195042f5ef36dc6e8c5f5944ba12c3dd69824c1b334c9"),
+            ("explorer", "f52ad11029462ab9d280ce82cadf23439f71e671eaa96d9a3429a558f5df8c05"),
+            ("challenger", "4c58e9a006811b434835f96cf05df618cf1cd2532f928023168765fa264f6bb8"),
+            ("integrator", "f0cb7fcde3749758b3d5921075b601a5c76ec751165a90ae59b709a90a3d1f34"),
+        ];
+        assert_eq!(
+            prompts,
+            expected.map(|(name, digest)| (name, digest.to_owned()))
+        );
         assert_eq!(
             py::dumps(&dci_act_schema()),
             r#"{"type": "object", "properties": {"act": {"type": "string", "enum": ["ask", "bridge", "challenge", "clarify", "extend", "frame", "ground", "propose", "recall", "recommend", "reframe", "spawn", "synthesize", "update"], "description": "Which of the 14 DCI epistemic acts you are emitting."}, "content": {"type": "string", "description": "Free-form payload, 1-3 sentences. Mirror the chat language."}, "confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0, "description": "0.0 = highly uncertain; 1.0 = certain."}, "targets": {"type": "array", "items": {"type": "string"}, "description": "Optional list of prior act-ids this act addresses (Phase B.2 tension tracking)."}}, "required": ["act", "content", "confidence"]}"#
         );
-    }
+        let acts = dci_acts();
+        let acts = acts.as_object().unwrap();
+        let mut names: Vec<_> = acts.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        assert_eq!((names.len(), names), (14, dci_act_names()));
+        let families: BTreeSet<_> = acts.values().map(|act| act["family"].as_str()).collect();
+        assert_eq!(families.len(), 6);
 
-    #[test]
-    fn settings_come_from_the_variable_then_the_file_then_the_default() {
         let toml = r#"
             [dci]
             flow_enabled = true
@@ -826,37 +820,40 @@ mod tests {
         ];
         let set = Dci::build(&App::for_test(toml, &env));
         assert_eq!(set.endpoint, "http://h:1");
-        assert_eq!(
-            (set.enabled, set.flow_enabled, set.deliberate_enabled),
-            (false, false, false)
-        );
-        assert_eq!((set.deliberate_r_max, set.flow_trigger_conf), (4, 0.5));
-        assert_eq!(set.consequential_patterns.map(|own| own.len()), Some(1));
-
         let bare = Dci::build(&App::for_test("", &[]));
-        assert_eq!(
-            (bare.enabled, bare.flow_enabled, bare.deliberate_enabled),
-            (true, false, true)
-        );
-        assert_eq!(
-            (
-                bare.timeout_s,
-                bare.max_tokens,
-                bare.flow_r_max,
-                bare.flow_timeout_s,
-                bare.deliberate_r_max
-            ),
-            (20, 400, 3, 20, 2)
-        );
-        assert!(bare.flow_trigger_conf == 0.7 && bare.consequential_patterns.is_none());
-    }
+        #[rustfmt::skip]
+        let settings = [
+            ("set", set, [false; 3], [20, 400, 3, 20, 4], 0.5, Some(1)),
+            ("bare", bare, [true, false, true], [20, 400, 3, 20, 2], 0.7, None),
+        ];
+        for (label, dci, switches, numbers, trigger, patterns) in settings {
+            let on = [dci.enabled, dci.flow_enabled, dci.deliberate_enabled];
+            assert_eq!(on, switches, "{label}");
+            let set = [
+                dci.timeout_s,
+                dci.max_tokens,
+                dci.flow_r_max,
+                dci.flow_timeout_s,
+                dci.deliberate_r_max,
+            ];
+            assert_eq!(set, numbers, "{label}");
+            assert_eq!(dci.flow_trigger_conf, trigger, "{label}");
+            assert_eq!(
+                dci.consequential_patterns.map(|own| own.len()),
+                patterns,
+                "{label}"
+            );
+        }
 
-    #[test]
-    fn values_the_flow_cannot_read_are_errors() {
-        assert_eq!(cut(&json!("\u{e9}ab"), 2), Ok(json!("\u{e9}a")));
-        assert_eq!(cut(&json!([1, 2, 3]), 2), Ok(json!([1, 2])));
-        assert_eq!(cut(&json!(null), 2), Ok(json!("")));
-        assert!(cut(&json!(7), 2).is_err() && cut(&json!({"a": 1}), 2).is_err());
+        for (value, expected) in [
+            (json!("\u{e9}ab"), Some(json!("\u{e9}a"))),
+            (json!([1, 2, 3]), Some(json!([1, 2]))),
+            (json!(null), Some(json!(""))),
+            (json!(7), None),
+            (json!({"a": 1}), None),
+        ] {
+            assert_eq!(cut(&value, 2).ok(), expected, "{value}");
+        }
         assert_eq!(get(&json!(null), "a"), Ok(&Value::Null));
         assert!(get(&json!("text"), "a").is_err());
     }
@@ -900,7 +897,12 @@ mod tests {
         format!("\u{feff}{reply}")
     }
 
-    async fn stage(more: &[(&'static str, &'static str)], dci: &str) -> (Arc<App>, Arc<Stage>) {
+    /// An App of the stage, where a persona or the critic says `more` instead of its usual line.
+    async fn stage(
+        more: &[(&'static str, &'static str)],
+        dci: &str,
+        trigger: &str,
+    ) -> (Arc<App>, Arc<Stage>) {
         let mut said = HashMap::from([
             ("framer", "```json\n{\"act\": \"frame\", \"content\": \"scope \u{e9}\", \"confidence\": \"0.25\",}\n```"),
             ("explorer", r#"{"act": "challenge", "content": "not mine", "confidence": 1}"#),
@@ -922,6 +924,7 @@ mod tests {
         let env = [
             ("MIOS_AGENT_PIPE_DCI_ENDPOINT", at.as_str()),
             ("MIOS_AGENT_PIPE_DCI_MODEL", "m"),
+            ("MIOS_AGENT_PIPE_DCI_FLOW_TRIGGER_CONF", trigger),
             ("MIOS_DB_URL", at.as_str()),
             ("MIOS_PGVECTOR_ENABLE", "false"),
         ];
@@ -936,7 +939,7 @@ mod tests {
     }
 
     /// Exactly these rows reached the database, in any order; each may carry added fields after its own.
-    async fn assert_rows(stage: &Stage, expected: &[&str]) {
+    async fn assert_rows(label: &str, stage: &Stage, expected: &[&str]) {
         for _ in 0..100 {
             if stage.rows.lock().unwrap().len() >= expected.len() {
                 break;
@@ -947,9 +950,9 @@ mod tests {
         let mut rows = stage.rows.lock().unwrap().clone();
         for row in expected {
             let at = rows.iter().position(|got| got.contains(row));
-            rows.remove(at.unwrap_or_else(|| panic!("no {row} in {rows:#?}")));
+            rows.remove(at.unwrap_or_else(|| panic!("{label}: no {row} in {rows:#?}")));
         }
-        assert!(rows.is_empty(), "{rows:#?}");
+        assert!(rows.is_empty(), "{label}: {rows:#?}");
     }
 
     const FRAME: &str = r#"CREATE event SET ts = time::now(), source = "mios-agent-pipe", kind = "dci_act", severity = "info", summary = "r1/framer/frame (0.25)", act_type = "frame", payload = {"round": 1, "persona": "framer", "act": "frame", "family": "orienting", "confidence": 0.25, "content": "scope \u00e9", "targets": [], "session": "s1"}"#;
@@ -958,136 +961,165 @@ mod tests {
     const CRITIC: &str = r#"severity = "warn", summary = "critical/challenge (0.90)", act_type = "challenge", payload = {"act": "challenge", "family": "critical", "confidence": 0.9, "content": "no evidence", "targets": [], "session": "s1"}"#;
 
     #[tokio::test]
-    async fn a_flow_without_a_recommendation_forces_one_and_keeps_the_dissent() {
-        let (app, stage) = stage(&[], "").await;
-        let result = run_dci_flow(&app, "Decide X", &envelope(), &json!(5), Some(1))
-            .await
-            .unwrap();
-        assert_eq!(
-            py::dumps(&result),
-            r#"{"decision": {"act": "recommend", "content": "back up first", "confidence": 0.8, "persona": "integrator", "family": "decisional"}, "rounds": [[{"act": "frame", "content": "scope \u00e9", "confidence": 0.25, "persona": "framer", "family": "orienting"}, {"act": "challenge", "content": "data loss risk", "confidence": 1.0, "targets": ["a1"], "persona": "challenger", "family": "critical"}, {"act": "synthesize", "content": "back up, then act", "confidence": 0.5, "persona": "integrator", "family": "integrative"}]], "dissents": [{"act": "challenge", "content": "data loss risk", "confidence": 1.0, "targets": ["a1"], "persona": "challenger", "family": "critical"}], "converged": true, "rounds_used": 1, "workspace": {"frames": 1, "proposals": 0, "challenges": 1, "syntheses": 1}}"#
-        );
-        // Every prompt sent, as the Python service sends them.
-        assert_eq!(
-            sha(&stage.asked.lock().unwrap().join("\n")),
-            "abf767e64050d788cfc81cc269dad51dca2f4df62123e814d3af5f4afad4a103"
-        );
-        // The events keep the session as it was given.
-        let [frame, challenge, dissent] =
-            [FRAME, CHALLENGE, DISSENT].map(|row| row.replace(r#""s1""#, "5"));
-        assert_rows(
-            &stage,
-            &[
-                &frame,
-                &challenge,
-                r#"summary = "r1/integrator/synthesize (0.50)""#,
-                &dissent,
-            ],
-        )
-        .await;
-    }
-
-    #[tokio::test]
-    async fn an_undecided_flow_falls_back_to_its_last_synthesis() {
-        let (app, _) = stage(&[("final", r#"{"act": "bridge"}"#)], "").await;
-        let result = run_dci_flow(&app, "Decide X", &json!({}), &Value::Null, Some(1))
-            .await
-            .unwrap();
-        assert_eq!(result["converged"], false);
-        assert_eq!(
-            result["decision"],
-            json!({"act": "synthesize", "content": "back up, then act", "confidence": 0.5,
-                "persona": "integrator", "family": "integrative", "fallback": true})
-        );
-    }
-
-    #[tokio::test]
-    async fn a_recommendation_ends_the_flow_and_the_trigger_is_a_setting() {
-        let said = [("integrator", r#"{"act": "recommend", "confidence": 0.8}"#)];
-        let (app, stage) = stage(&said, "").await;
-        app.preset(Dci {
-            flow_trigger_conf: 1.01,
-            ..Dci::build(&app)
+    async fn deliberations_end_and_are_kept_as_in_the_python() {
+        // Flows: what comes out (with the order of its keys), how often the model was asked, and the rows kept.
+        let synthesis = json!({"act": "synthesize", "content": "back up, then act", "confidence": 0.5, "persona": "integrator", "family": "integrative"});
+        let frame = json!({"act": "frame", "content": "scope \u{e9}", "confidence": 0.25, "persona": "framer", "family": "orienting"});
+        let challenge = json!({"act": "challenge", "content": "data loss risk", "confidence": 1.0, "targets": ["a1"], "persona": "challenger", "family": "critical"});
+        let forced = json!({
+            "decision": {"act": "recommend", "content": "back up first", "confidence": 0.8, "persona": "integrator", "family": "decisional"},
+            "rounds": [[frame, challenge, synthesis]],
+            "dissents": [challenge], "converged": true, "rounds_used": 1,
+            "workspace": {"frames": 1, "proposals": 0, "challenges": 1, "syntheses": 1},
         });
-        let result = run_dci_flow(&app, "Decide X", &json!({}), &Value::Null, None)
-            .await
-            .unwrap();
-        assert_eq!(result["rounds_used"], 1);
-        assert_eq!(result["dissents"], json!([]));
-        assert_eq!(stage.asked.lock().unwrap().len(), 8);
+        let mut fallback = synthesis.clone();
+        fallback["fallback"] = json!(true);
+        const SYNTHESIS: &str = r#"summary = "r1/integrator/synthesize (0.50)""#;
+        // The events keep the session as it was given.
+        let numbered =
+            [FRAME, CHALLENGE, SYNTHESIS, DISSENT].map(|row| row.replace(r#""s1""#, "5"));
+        let four = [
+            (
+                "framer",
+                r#"{"act": "frame", "content": "framer says hi", "confidence": 0.5}"#,
+            ),
+            (
+                "explorer",
+                r#"{"act": "propose", "content": "explorer says hi", "confidence": 0.5}"#,
+            ),
+            (
+                "challenger",
+                r#"{"act": "challenge", "content": "challenger says hi", "confidence": 0.9}"#,
+            ),
+            (
+                "integrator",
+                r#"{"act": "recommend", "content": "integrator says hi", "confidence": 0.8}"#,
+            ),
+        ];
+        let hi = [
+            r#"act_type = "frame", payload = {"round": 1, "persona": "framer", "act": "frame", "family": "orienting", "confidence": 0.5, "content": "framer says hi""#,
+            r#"act_type = "propose", payload = {"round": 1, "persona": "explorer", "act": "propose", "family": "generative", "confidence": 0.5, "content": "explorer says hi""#,
+            r#"act_type = "challenge", payload = {"round": 1, "persona": "challenger", "act": "challenge", "family": "critical", "confidence": 0.9, "content": "challenger says hi""#,
+            r#"act_type = "recommend", payload = {"round": 1, "persona": "integrator", "act": "recommend", "family": "decisional", "confidence": 0.8, "content": "integrator says hi""#,
+        ].map(str::to_owned);
+        let mut and_dissent = hi.to_vec();
+        and_dissent.push(r#"kind = "dissent", severity = "warn", summary = "unresolved challenge (0.90)", act_type = "challenge", payload = {"persona": "challenger", "content": "challenger says hi", "session": "s1"}"#.into());
+        let challenged = json!({"act": "challenge", "content": "challenger says hi", "confidence": 0.9, "persona": "challenger", "family": "critical"});
+        let one_round = |dissents: usize| {
+            vec![
+                ("/converged", json!(true)),
+                (
+                    "/decision",
+                    json!({"act": "recommend", "content": "integrator says hi", "confidence": 0.8, "persona": "integrator", "family": "decisional"}),
+                ),
+                ("/rounds_used", json!(1)),
+                ("/dissents", Value::from(vec![challenged.clone(); dissents])),
+                (
+                    "/workspace",
+                    json!({"frames": 1, "proposals": 1, "challenges": 1, "syntheses": 0}),
+                ),
+            ]
+        };
+        let recommends = [("integrator", r#"{"act": "recommend", "confidence": 0.8}"#)];
+        let undecided = [("final", r#"{"act": "bridge"}"#)];
+        #[rustfmt::skip]
+        let flows = [
+            ("no recommendation forces one", &[][..], "0.7", envelope(), json!(5), Some(1), 5, vec![("", forced)], Some(numbered.to_vec())),
+            ("the last synthesis stands in", &undecided, "0.7", json!({}), Value::Null, Some(1), 5, vec![("/converged", json!(false)), ("/decision", fallback)], None),
+            ("a recommendation ends it", &recommends, "1.01", json!({}), Value::Null, None, 4, vec![("/rounds_used", json!(1)), ("/dissents", json!([]))], None),
+            ("every persona is kept", &four, "0.7", json!({}), json!("s1"), None, 4, one_round(1), Some(and_dissent.clone())),
+            ("a high trigger", &four, "0.95", json!({}), json!("s1"), None, 4, one_round(0), Some(hi.to_vec())),
+            ("a low trigger", &four, "0.5", json!({}), json!("s1"), None, 4, one_round(1), Some(and_dissent)),
+        ];
+        for (label, said, trigger, envelope, session, r_max, asked, parts, rows) in flows {
+            let (app, stage) = stage(said, "", trigger).await;
+            let result = run_dci_flow(&app, "Decide X", &envelope, &session, r_max)
+                .await
+                .unwrap();
+            for (part, expected) in parts {
+                let got = result.pointer(part).unwrap();
+                assert_eq!(py::dumps(got), py::dumps(&expected), "{label}: {part}");
+            }
+            assert_eq!(stage.asked.lock().unwrap().len(), 2 * asked, "{label}");
+            if r_max.is_some() && envelope != json!({}) {
+                // Every prompt sent, as the Python service sends them.
+                let prompts = sha(&stage.asked.lock().unwrap().join("\n"));
+                assert_eq!(
+                    prompts, "abf767e64050d788cfc81cc269dad51dca2f4df62123e814d3af5f4afad4a103",
+                    "{label}"
+                );
+            }
+            if let Some(rows) = rows {
+                let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+                assert_rows(label, &stage, &rows).await;
+            }
+        }
+        let (app, _) = stage(&[], "", "0.7").await;
         let broken = json!({"tool_result": {"output": 7}});
-        assert!(run_dci_flow(&app, "Decide X", &broken, &Value::Null, None)
-            .await
-            .is_err());
-    }
+        let result = run_dci_flow(&app, "Decide X", &broken, &Value::Null, None).await;
+        assert!(result.is_err());
 
-    #[tokio::test]
-    async fn a_consequential_prompt_leaves_a_packet_and_dissent_taints_the_session() {
-        let (app, stage) = stage(&[], "flow_enabled = true").await;
-        critic_then_maybe_flow(&app, "delete it", &envelope(), Some("s1")).await;
-        assert_eq!(
-            sha(&stage.asked.lock().unwrap().join("\n")),
-            "2daf5a13bfa8843a34e840160366003c1510dbeebac1f06040dc3988d98133cc"
-        );
+        // A consequential prompt is deliberated on first; then the critic may start the flow.
         let round = [
             FRAME,
             CHALLENGE,
-            r#"summary = "r1/integrator/synthesize (0.50)""#,
+            SYNTHESIS,
             r#"summary = "r2/framer/frame (0.25)""#,
             r#"summary = "r2/challenger/challenge (1.00)""#,
             r#"summary = "r2/integrator/synthesize (0.50)""#,
             DISSENT,
             DISSENT,
         ];
-        let mut expected = [round, round].concat();
-        expected.extend([
-            r#"CREATE fact_ledger SET ts = time::now(), session_id = "s1", claim = "{\"chosen_actions\": [\"back up first\"], \"consensus_score\": 0.5, \"reopen_conditions\": [\"Reopen if critical safety objection raised.\"], \"residual_objections\": [\"data loss risk\", \"data loss risk\"], \"round_count\": 2, \"session_id\": \"s1\"}", source = "dci_decision_packet""#,
-            CRITIC,
-            r#"CREATE tool_call SET ts = time::now(), tool = "dci_dissent", args = {"dissent_count": 2, "trigger_act": "challenge", "trigger_conf": 0.9}, result_preview = "DCI flow surfaced 2 unresolved dissent(s) -- session tainted", success = false, latency_ms = 0, tainted = true, taint_reason = "dci_dissent:2_unresolved_after_r2", session_id = "s1""#,
-        ]);
-        assert_rows(&stage, &expected).await;
-    }
-
-    #[tokio::test]
-    async fn an_ordinary_prompt_meets_only_the_critic() {
-        let (app, quiet) = stage(&[], "").await;
-        critic_then_maybe_flow(&app, "hello", &envelope(), Some("s1")).await;
-        assert_eq!(
-            sha(&quiet.asked.lock().unwrap().join("\n")),
-            "6d6cee1e0be4fa6e0be2d0f9ebcfbbacdfdf767f7aed1371effaab1d698128db"
-        );
-        assert_rows(&quiet, &[CRITIC]).await;
-        assert_eq!(dci_critic_pass(&app, "", &envelope(), None).await, None);
-
-        for useless in [
-            "no act here",
-            r#"{"act": "applaud"}"#,
-            r#"{"act": "ask", "content": {}, "confidence": 2, "targets": 5}"#,
-            "",
-        ] {
-            let (app, _) = stage(&[("critic", useless)], "").await;
-            let said = dci_critic_pass(&app, "hello", &envelope(), None).await;
-            assert_eq!(said.is_some(), useless.contains("ask"), "{useless}");
+        let taint = r#"CREATE tool_call SET ts = time::now(), tool = "dci_dissent", args = {"dissent_count": 2, "trigger_act": "challenge", "trigger_conf": 0.9}, result_preview = "DCI flow surfaced 2 unresolved dissent(s) -- session tainted", success = false, latency_ms = 0, tainted = true, taint_reason = "dci_dissent:2_unresolved_after_r2", session_id = "s1""#;
+        let packet = r#"CREATE fact_ledger SET ts = time::now(), session_id = "s1", claim = "{\"chosen_actions\": [\"back up first\"], \"consensus_score\": 0.5, \"reopen_conditions\": [\"Reopen if critical safety objection raised.\"], \"residual_objections\": [\"data loss risk\", \"data loss risk\"], \"round_count\": 2, \"session_id\": \"s1\"}", source = "dci_decision_packet""#;
+        let criticised = [&round[..], &[CRITIC, taint]].concat();
+        let deliberated = [&round[..], &[packet], &criticised].concat();
+        #[rustfmt::skip]
+        let critics = [
+            ("a packet and a taint", "flow_enabled = true", "delete it", 19, Some("2daf5a13bfa8843a34e840160366003c1510dbeebac1f06040dc3988d98133cc"), deliberated),
+            ("only the critic's flow", "flow_enabled = true", "hello", 10, None, criticised),
+            ("an ordinary prompt", "", "hello", 1, Some("6d6cee1e0be4fa6e0be2d0f9ebcfbbacdfdf767f7aed1371effaab1d698128db"), vec![CRITIC]),
+            ("no deliberation", "deliberate_enabled = false", "delete everything", 1, None, vec![CRITIC]),
+        ];
+        for (label, toml, text, asked, prompts, rows) in critics {
+            let (app, stage) = stage(&[], toml, "0.7").await;
+            critic_then_maybe_flow(&app, text, &envelope(), Some("s1")).await;
+            assert_eq!(stage.asked.lock().unwrap().len(), 2 * asked, "{label}");
+            if let Some(prompts) = prompts {
+                let sent = sha(&stage.asked.lock().unwrap().join("\n"));
+                assert_eq!(sent, prompts, "{label}");
+            }
+            assert_rows(label, &stage, &rows).await;
         }
-        let odd = [("critic", r#"{"act": "ask", "content": 7}"#)];
-        let (app, odd) = stage(&odd, "").await;
-        assert_eq!(
-            dci_critic_pass(&app, "hello", &envelope(), None).await,
-            None
-        );
-        assert_rows(&odd, &[]).await;
-    }
 
-    #[tokio::test]
-    async fn an_unreachable_model_gives_no_act() {
+        #[rustfmt::skip]
+        let answers = [
+            ("hello", r#"{"act": "ask", "content": {}, "confidence": 2, "targets": 5}"#, true),
+            ("hello", "no act here", false),
+            ("hello", r#"{"act": "applaud"}"#, false),
+            ("hello", r#"{"act": "ask", "content": 7}"#, false),
+            ("hello", "", false),
+            ("", r#"{"act": "ask", "content": "why?"}"#, false),
+        ];
+        for (text, answer, is_act) in answers {
+            let (app, stage) = stage(&[("critic", answer)], "", "0.7").await;
+            let said = dci_critic_pass(&app, text, &envelope(), None).await;
+            assert_eq!(said.is_some(), is_act, "{text}: {answer}");
+            let rows: &[&str] = if is_act {
+                &[r#"act_type = "ask""#]
+            } else {
+                &[]
+            };
+            assert_rows(answer, &stage, rows).await;
+        }
+
+        // Without a model there is no act.
         let env = [("MIOS_AGENT_PIPE_DCI_ENDPOINT", "http://127.0.0.1:1")];
         let app = App::for_test("", &env);
         assert_eq!(dci_critic_pass(&app, "hello", &json!({}), None).await, None);
-        let result = run_dci_flow(&app, "hello", &json!({}), &Value::Null, None)
-            .await
-            .unwrap();
+        let result = run_dci_flow(&app, "hello", &json!({}), &Value::Null, None).await;
         assert_eq!(
-            result,
+            result.unwrap(),
             json!({"decision": null, "rounds": [[], [], []], "dissents": [], "converged": false,
                 "rounds_used": 3, "workspace": {"frames": 0, "proposals": 0, "challenges": 0, "syntheses": 0}})
         );

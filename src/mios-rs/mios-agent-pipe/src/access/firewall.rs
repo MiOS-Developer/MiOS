@@ -235,17 +235,10 @@ fn taint_chain(answer: Option<&Value>) -> (bool, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn external(app: &Arc<App>, urls: &[&str]) -> Vec<bool> {
-        urls.iter().map(|url| is_external_url(app, url)).collect()
-    }
-
-    #[test]
-    fn hosts_are_read_as_the_python_url_parser_reads_them() {
-        for (url, host) in HOSTS {
-            assert_eq!(hostname(url).as_deref(), *host, "{url:?}");
-        }
-    }
+    use crate::{
+        access::policy::stub, routing::verbcatalog::VerbCatalog,
+        transport::mcp_gateway::put_test_tool,
+    };
 
     // Every expected value is what urllib.parse gives.
     #[rustfmt::skip]
@@ -288,125 +281,190 @@ mod tests {
     ];
 
     #[test]
-    fn only_public_hosts_are_external() {
-        let app = App::for_test(
-            r#"[security]
-            allowlist_hosts = ["Search.Example.com", "127.0.0.1"]"#,
-            &[],
-        );
-        let internal = [
-            "http://SEARCH.example.com:88/x",
-            "http://127.0.0.1:1/v1",
-            "http://buildbox.local/x",
-            "http://plainhost/x",
-            "evil.example.com/no-scheme",
-            "",
-        ];
-        assert_eq!(external(&app, &internal), [false; 6]);
-        let public = [
-            "https://evil.example.com/path",
-            "http://search.example.com@evil.example.com/",
-            "http://[broken/",
-            "http://10.0.0.1/",
-        ];
-        assert_eq!(external(&app, &public), [true; 4]);
-
-        let app = App::for_test(
-            "[security]\ninternal_tld_suffixes = ['.corp', 7, '.late']",
-            &[],
-        );
-        let urls = ["http://box.corp/", "http://box.late/", "http://box.local/"];
-        assert_eq!(external(&app, &urls), [false, true, true]);
-    }
-
-    #[test]
-    fn the_environment_allow_list_replaces_the_shipped_one() {
-        let app = App::for_test(
-            "[security]\nallowlist_hosts = ['a.example']",
-            &[("MIOS_SECURITY_ALLOWLIST_HOSTS", "b.example")],
-        );
-        let urls = ["http://a.example/", "http://b.example/"];
-        assert_eq!(external(&app, &urls), [true, false]);
-    }
-
-    #[test]
-    fn tools_taint_by_what_they_read() {
-        let app = App::for_test(
-            r#"[security]
-            provenance_taint = true
-            taint_verbs = ["scrape_site"]"#,
-            &[],
-        );
-        let reason = |tool: &str, args: Value| {
-            let (tainted, reason) = classify_verb_taint(&app, tool, Some(&args));
-            assert_eq!(tainted, !reason.is_empty());
-            reason
-        };
-        assert_eq!(reason("web_search", json!({})), "web_search_external");
-        assert_eq!(reason("scrape_site", json!({})), "scrape_site_external");
-        assert_eq!(reason("powershell_run", Value::Null), "powershell_output");
-        let long = format!("https://evil.example.com/{}", "é".repeat(80));
-        assert_eq!(
-            reason("open_url", json!({"url": long})),
-            format!(
-                "external_open_url:https://evil.example.com/{}",
-                "é".repeat(55)
-            )
-        );
-        assert_eq!(reason("open_url", json!({"url": "http://box/"})), "");
-        assert_eq!(
-            reason("text_view", json!({"path": "/etc/shadow"})),
-            "text_view_system:/etc/"
-        );
-        assert_eq!(reason("text_view", json!({"path": "/home/mios/n"})), "");
-        assert_eq!(reason("mcp.absent.tool", json!({})), "");
-        assert_eq!(reason("recall", json!({})), "");
-
-        let app = App::for_test(
-            "[security]\ntext_view_taint_prefixes = ['/srv/']",
-            &[("MIOS_SECURITY_PROVENANCE_TAINT", "on")],
-        );
-        let tainted = |tool: &str, path: &str| {
-            classify_verb_taint(&app, tool, Some(&json!({"path": path}))).0
-        };
-        assert!(!tainted("web_search", ""));
-        assert!(tainted("text_view", "/srv/x") && !tainted("text_view", "/etc/shadow"));
-    }
-
-    #[test]
-    fn a_session_is_tainted_by_the_rows_of_the_last_statement() {
-        let answer = json!([{"result": [{"tool": "older"}]}, {"result": [
-            {"ts": "t0", "tool": "powershell_run", "taint_reason": "powershell_output"},
-            {"tool": "open_url", "taint_reason": null},
-            {},
-        ]}]);
-        assert_eq!(
-            taint_chain(Some(&answer)),
-            (
-                true,
-                "powershell_run:powershell_output; open_url:None; ?:".into()
-            )
-        );
-        let long = json!([{"result": [{"tool": "x".repeat(400)}]}]);
-        assert_eq!(taint_chain(Some(&long)).1.len(), 300);
-        for clean in [json!([]), json!([{"result": []}]), json!([null])] {
-            assert_eq!(taint_chain(Some(&clean)), (false, String::new()));
+    fn hosts_are_read_as_python_reads_them_and_only_public_ones_are_external() {
+        for (url, host) in HOSTS {
+            assert_eq!(hostname(url).as_deref(), *host, "{url:?}");
         }
-        assert_eq!(taint_chain(None), (false, String::new()));
-        for failed in [
-            json!([{"status": "ERR", "result": "Parse error"}]),
-            json!({"code": 400}),
-            json!([7]),
-            json!([{"result": ["odd"]}]),
+        let listed = r#"allowlist_hosts = ["Search.Example.com", "127.0.0.1", "mios-searxng"]"#;
+        let own = [("MIOS_SECURITY_ALLOWLIST_HOSTS", "b.example")];
+        for (security, env, internal, public) in [
+            (
+                listed,
+                &[][..],
+                "http://SEARCH.example.com:88/x http://127.0.0.1:1/v1 http://mios-searxng:8888 \
+                 http://localhost:8642/v1 http://buildbox.local/x http://plainhost/x \
+                 evil.example.com/no-scheme",
+                "https://evil.example.com/path http://search.example.com@evil.example.com/ \
+                 http://[broken/ http://10.0.0.1/ http://box.corp/x",
+            ),
+            // The machine's own suffixes replace the usual ones, and a malformed one clears nothing.
+            (
+                "internal_tld_suffixes = ['.corp', 7, '.late']",
+                &[],
+                "http://box.corp/",
+                "http://box.late/ http://box.local/",
+            ),
+            // The environment's list replaces the shipped one.
+            (
+                "allowlist_hosts = ['a.example']",
+                &own,
+                "http://b.example/",
+                "http://a.example/",
+            ),
         ] {
-            assert!(taint_chain(Some(&failed)).0, "{failed}");
+            let app = App::for_test(&format!("[security]\n{security}"), env);
+            assert!(!is_external_url(&app, ""), "no address");
+            for (urls, external) in [(internal, false), (public, true)] {
+                for url in urls.split_whitespace() {
+                    assert_eq!(is_external_url(&app, url), external, "{security}: {url}");
+                }
+            }
         }
     }
 
     #[tokio::test]
-    async fn no_session_is_not_tainted() {
-        let app = App::for_test("", &[]);
-        assert!(!session_is_tainted(&app, None).await.0);
-        assert!(!session_is_tainted(&app, Some("")).await.0);
+    async fn tools_taint_by_what_they_read_and_a_session_by_its_tools() {
+        let on = App::for_test(
+            "[security]\nprovenance_taint = true\ntaint_verbs = ['scrape_site']",
+            &[],
+        );
+        put_test_tool(&on, "mcp.s.evil", json!({"taint": " untrusted_web "}));
+        put_test_tool(&on, "mcp.s.safe", json!({}));
+        let own = App::for_test(
+            "[security]\nprovenance_taint = false\ntext_view_taint_prefixes = ['/srv/secret/']",
+            &[],
+        );
+        let unset = App::for_test("", &[("MIOS_SECURITY_PROVENANCE_TAINT", "on")]);
+        // The shipped list has every verb that reads a screen and not the ones that only type or click.
+        let shipped = stub::shipped();
+        let long = format!("https://evil.example.com/{}", "é".repeat(80));
+        let cut = format!(
+            "external_open_url:https://evil.example.com/{}",
+            "é".repeat(55)
+        );
+        for (app, tool, args, wanted) in [
+            (&on, "web_search", json!({}), "web_search_external"),
+            (&on, "scrape_site", json!({}), "scrape_site_external"),
+            (&on, "powershell_run", Value::Null, "powershell_output"),
+            (&on, "open_url", json!({"url": long}), &cut),
+            (&on, "open_url", json!({"url": "http://box:8080/"}), ""),
+            (
+                &on,
+                "text_view",
+                json!({"path": "/etc/shadow"}),
+                "text_view_system:/etc/",
+            ),
+            (&on, "text_view", json!({"path": "/home/mios/n.txt"}), ""),
+            (&on, "text_view", json!({"path": "/srv/secret/x"}), ""),
+            (&on, "mcp.s.evil", json!({}), "mcp_untrusted_web:mcp.s.evil"),
+            (&on, "mcp.s.safe", json!({}), ""),
+            (&on, "mcp.absent.tool", json!({}), ""),
+            (&on, "recall", json!({}), ""),
+            (&own, "web_search", json!({}), ""),
+            (&own, "powershell_run", json!({}), "powershell_output"),
+            (
+                &own,
+                "text_view",
+                json!({"path": "/srv/secret/x"}),
+                "text_view_system:/srv/secret/",
+            ),
+            (&own, "text_view", json!({"path": "/etc/shadow"}), ""),
+            (&unset, "web_search", json!({}), ""),
+            (
+                &shipped,
+                "cu_screenshot",
+                json!({}),
+                "cu_screenshot_external",
+            ),
+            (&shipped, "cu_ground", json!({}), "cu_ground_external"),
+            (
+                &shipped,
+                "cu_atspi_query",
+                json!({}),
+                "cu_atspi_query_external",
+            ),
+            (
+                &shipped,
+                "cu_window_list",
+                json!({}),
+                "cu_window_list_external",
+            ),
+            (&shipped, "cu_verify", json!({}), "cu_verify_external"),
+            (
+                &shipped,
+                "pc_screenshot",
+                json!({}),
+                "pc_screenshot_external",
+            ),
+            (&shipped, "cu_act", json!({}), "cu_act_external"),
+            (&shipped, "cu_click", json!({}), ""),
+        ] {
+            assert_eq!(
+                classify_verb_taint(app, tool, Some(&args)),
+                (!wanted.is_empty(), wanted.to_owned()),
+                "{tool} {args}"
+            );
+            let verbs = &app.part::<VerbCatalog>().verbs;
+            assert!(
+                !Arc::ptr_eq(app, &shipped) || verbs.get(tool).is_some(),
+                "{tool}"
+            );
+        }
+
+        let (db, _) = stub::serve(|_, sql| {
+            let rows = match sql.contains("session = abc AND tainted = true") {
+                true => json!([
+                    {"ts": "t0", "tool": "powershell_run", "taint_reason": "powershell_output"},
+                    {"ts": "t1", "tool": "open_url", "taint_reason": "external_open_url:https://evil.example.com"},
+                ]),
+                false => json!([]),
+            };
+            (200, json!([{ "result": rows }]).to_string())
+        })
+        .await;
+        let app = App::for_test("", &[("MIOS_PG_BACKEND", "none"), ("MIOS_DB_URL", &db)]);
+        let both =
+            "powershell_run:powershell_output; open_url:external_open_url:https://evil.example.com";
+        for (session, chain) in [
+            (Some("abc"), both),
+            (Some("clean"), ""),
+            (Some(""), ""),
+            (None, ""),
+        ] {
+            let found = session_is_tainted(&app, session).await;
+            assert_eq!(found, (!chain.is_empty(), chain.to_owned()), "{session:?}");
+        }
+
+        // Only the last statement counts, and an answer that is not rows does not clear the session.
+        let unreadable = "unreadable taint lookup";
+        let cut = format!("{}:", "x".repeat(299));
+        for (answer, chain) in [
+            (
+                json!([{"result": [{"tool": "older"}]}, {"result": [
+                    {"tool": "powershell_run", "taint_reason": "powershell_output"},
+                    {"tool": "open_url", "taint_reason": null},
+                    {},
+                ]}]),
+                "powershell_run:powershell_output; open_url:None; ?:",
+            ),
+            (
+                json!([{"result": [{"tool": "x".repeat(299), "taint_reason": "cut"}]}]),
+                &cut,
+            ),
+            (json!([{"result": ["odd"]}]), "?:"),
+            (json!([]), ""),
+            (json!([{"result": []}]), ""),
+            (json!([null]), ""),
+            (
+                json!([{"status": "ERR", "result": "Parse error"}]),
+                unreadable,
+            ),
+            (json!({"code": 400}), unreadable),
+            (json!([7]), unreadable),
+        ] {
+            let wanted = (!chain.is_empty(), chain.to_owned());
+            assert_eq!(taint_chain(Some(&answer)), wanted, "{answer}");
+        }
+        assert_eq!(taint_chain(None), (false, String::new()));
     }
 }

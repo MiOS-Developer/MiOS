@@ -457,7 +457,7 @@ async fn serve(
     let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
     let mut shown = json!({});
     for (name, value) in &headers {
-        if !["host", "content-length", "content-type"].contains(&name.as_str()) {
+        if !["host", "content-length", "content-type", "user-agent"].contains(&name.as_str()) {
             shown[name.as_str()] = json!(value.to_str().unwrap());
         }
     }

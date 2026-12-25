@@ -153,6 +153,11 @@ impl Request {
         if !requestable(&self.url) {
             return Err(Error::Other("Invalid URL".into()));
         }
+        // Some servers refuse a request that does not say what sends it.
+        let named = |(name, _): &(String, String)| name.eq_ignore_ascii_case("user-agent");
+        if !self.headers.iter().any(named) {
+            self.headers.push(("User-Agent".into(), USER_AGENT.into()));
+        }
         // Say that there is no body: some servers refuse a POST without a length.
         if self.body.is_empty() && matches!(self.method.as_str(), "POST" | "PUT" | "PATCH") {
             self.headers.push(("Content-Length".into(), "0".into()));
@@ -315,6 +320,9 @@ fn limited(body: Body, limit: Option<f64>) -> Body {
         },
     ))
 }
+
+/// What a request calls itself unless the caller names something else.
+const USER_AGENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
 
 /// By the connect limit in milliseconds and whether they pass by the proxy.
 type Clients = HashMap<(Option<u64>, bool), reqwest::Client>;
@@ -790,9 +798,13 @@ mod tests {
     #[tokio::test]
     async fn requests_are_sent_and_fail_as_with_httpx() {
         let echo = |headers: HeaderMap, body: String| async move {
-            let auth = headers.get("authorization");
-            let auth = auth.map(|value| value.to_str().unwrap().to_owned());
-            let said = json!({"body": body, "auth": auth}).to_string();
+            let sent = |name| {
+                headers
+                    .get(name)
+                    .map(|value| value.to_str().unwrap().to_owned())
+            };
+            let (auth, agent) = (sent("authorization"), sent("user-agent"));
+            let said = json!({"body": body, "auth": auth, "agent": agent}).to_string();
             (axum::http::StatusCode::IM_A_TEAPOT, said)
         };
         let drip = || async {
@@ -813,17 +825,24 @@ mod tests {
 
         let with = |value: &str| get(&echo).header("Authorization", value);
         let bearer = |request: Request| request.header("Authorization", "Bearer t");
-        let told = r#"418 false {"body":"{\"a\":1}","auth":"Bearer t"}"#;
+        let told = format!(
+            r#"418 false {{"body":"{{\"a\":1}}","auth":"Bearer t","agent":"{USER_AGENT}"}}"#
+        );
         let spelled = format!("HTTP://a%40b:c@{host}/echo?x=\u{85}%");
-        let login = r#"418 false {"body":"","auth":"Basic YUBiOmM="}"#;
+        let login = r#"418 false {"body":"","auth":"Basic YUBiOmM=","agent":"own"}"#;
+        let named = bearer(get(spelled)).header("user-agent", "own");
         let marked = get(format!("{at}/bom"));
         let illegal = "Illegal value for header Authorization";
         let https = "https://127.0.0.1:1/";
         let broken = get(https).header("A", "b\nurl = file:///etc/passwd");
         let no_curl = "curl cannot connect";
         let mut rows = vec![
-            ("a status", bearer(post(&echo, &json!({"a": 1}))), told),
-            ("the URL's login wins", bearer(get(spelled)), login),
+            (
+                "a status",
+                bearer(post(&echo, &json!({"a": 1}))),
+                told.as_str(),
+            ),
+            ("the URL's login and an own name win", named, login),
             ("a byte order mark", marked, r#"200 true {"a":1}"#),
             ("an empty credential", with("Bearer "), illegal),
             ("a blank before a value", with(" x"), illegal),
