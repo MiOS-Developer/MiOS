@@ -12,8 +12,11 @@ const USAGE: &str = "usage: mios-toml-get [--vendor] <section[.sub]> <key> [defa
        mios-toml-get [--vendor | --from FILE] --value PATH [DEFAULT]              # one value\n\
        mios-toml-get [--vendor | --from FILE] --lines PATH                        # list items or table names, one per line\n\
        mios-toml-get [--vendor | --from FILE] --rows PATH KEY... [--where KEY=V]  # list or table of tables, tab-separated\n\
+       mios-toml-get [--vendor | --from FILE] --count PATH                        # how many items or names\n\
+       mios-toml-get --quote | --percent                                          # stdin as a JSON string | as part of a URL\n\
+       mios-toml-get --object KEY=TEXT KEY:=JSON...                               # a JSON object, for a request\n\
 FILE is TOML, or JSON when it is - (stdin) or ends in .json. A PATH like a.b.0.c may name a list item.\n\
-These three fail when a PATH or KEY is missing; a trailing ? makes it empty instead. KEY @ is the row's own name.\n";
+The modes that take a PATH fail when a PATH or KEY is missing; a trailing ? makes it empty instead. KEY @ is the row's own name.\n";
 
 fn get_section<'a>(data: &'a Value, path: &str) -> Option<&'a toml::Table> {
     let mut current = data;
@@ -142,7 +145,7 @@ fn strict_mode(data: &Value, mode: &str, args: &[String]) -> Result<String, Stri
         return Ok(found.map_or(missing, |v| format_scalar(Some(v))) + "\n");
     }
     let Some(node) = walk(data, path)? else {
-        return Ok(String::new());
+        return Ok(if mode == "--count" { "0\n" } else { "" }.to_string());
     };
     let mut out = String::new();
     if mode == "--lines" {
@@ -152,6 +155,14 @@ fn strict_mode(data: &Value, mode: &str, args: &[String]) -> Result<String, Stri
             _ => return Err(format!("{path} is neither a list nor a table")),
         }
         return Ok(out);
+    }
+    if mode == "--count" {
+        let count = match node {
+            Value::Array(items) => items.len(),
+            Value::Table(table) => table.len(),
+            _ => return Err(format!("{path} is neither a list nor a table")),
+        };
+        return Ok(format!("{count}\n"));
     }
     let rows: Vec<(String, &Value)> = match node {
         Value::Array(items) => items.iter().enumerate().map(|(i, v)| (i.to_string(), v)).collect(),
@@ -193,10 +204,57 @@ fn strict_mode(data: &Value, mode: &str, args: &[String]) -> Result<String, Stri
     Ok(out)
 }
 
+/// Text as Python's json.dumps writes it: everything outside ASCII escaped.
+fn ascii_json(json: &serde_json::Value) -> String {
+    let mut out = String::new();
+    for c in json.to_string().chars() {
+        // Outside a string JSON is ASCII, and inside one an escape stands for the same character.
+        if c.is_ascii() && c != '\u{7f}' {
+            out.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                out += &format!("\\u{unit:04x}");
+            }
+        }
+    }
+    out
+}
+
+/// `--quote`, `--percent` and `--object`: text a script puts into JSON or a URL.
+fn written(mode: &str, stdin: &str, args: &[String]) -> Result<String, String> {
+    if mode == "--quote" {
+        return Ok(ascii_json(&stdin.into()) + "\n");
+    }
+    if mode == "--percent" {
+        let kept = |byte: &u8| byte.is_ascii_alphanumeric() || b"_.-~/".contains(byte);
+        let byte = |byte: u8| if kept(&byte) { char::from(byte).to_string() } else { format!("%{byte:02X}") };
+        return Ok(stdin.bytes().map(byte).collect());
+    }
+    let mut pairs = Vec::new();
+    for pair in args {
+        let (key, value) = pair.split_once('=').ok_or(format!("{pair} has no ="))?;
+        pairs.push(match key.strip_suffix(':') {
+            Some(key) => {
+                let value: serde_json::Value = serde_json::from_str(value).map_err(|e| format!("{key}: {e}"))?;
+                format!("{}: {}", ascii_json(&key.into()), ascii_json(&value))
+            }
+            None => format!("{}: {}", ascii_json(&key.into()), ascii_json(&value.into())),
+        });
+    }
+    Ok(format!("{{{}}}\n", pairs.join(", ")))
+}
+
 /// What the program prints, and its exit status when it fails.
 pub fn run(args: &[String]) -> Result<String, (String, u8)> {
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
         return Err((USAGE.to_string(), 2));
+    }
+
+    let failed = |e: String| (format!("mios-toml-get: {e}\n"), 1);
+    if matches!(args[0].as_str(), "--quote" | "--percent" | "--object") {
+        let stdin = if args[0] == "--object" { Ok(String::new()) } else { std::io::read_to_string(std::io::stdin()) };
+        let stdin = stdin.map_err(|e| failed(e.to_string()))?;
+        return written(&args[0], &stdin, &args[1..]).map_err(failed);
     }
 
     let mut use_vendor = false;
@@ -221,8 +279,7 @@ pub fn run(args: &[String]) -> Result<String, (String, u8)> {
     let root_env = env::var("MIOS_TOML_ROOT").ok();
     let root_path = root_env.as_ref().map(Path::new);
 
-    let strict = matches!(rest[0].as_str(), "--value" | "--lines" | "--rows");
-    let failed = |e: String| (format!("mios-toml-get: {e}\n"), 1);
+    let strict = matches!(rest[0].as_str(), "--value" | "--lines" | "--rows" | "--count");
 
     let data = if let Some(name) = from {
         load_file(name).map_err(failed)?
@@ -397,12 +454,33 @@ mod tests {
             ("--rows repo name --where off=true", Ok("two\n")),
             ("--rows people @ uid", Ok("ann\t7\nbob\t8\n")),
             ("--rows a @", Ok("sub\n")),
+            ("--count repo", Ok("2\n")),
+            ("--count people", Ok("2\n")),
+            ("--count none?", Ok("0\n")),
+            ("--count none", Err("none is not set")),
+            ("--count a.on", Err("a.on is neither a list nor a table")),
             ("--rows repo", Err("--rows needs at least one key")),
             ("--rows repo name --where off", Err("--where needs KEY=VALUE")),
         ] {
             let words: Vec<String> = call.split(' ').map(str::to_string).collect();
             let got = strict_mode(&data, &words[0], &words[1..]);
             assert_eq!(got, want.map(str::to_string).map_err(str::to_string), "{call}");
+        }
+    }
+
+    #[test]
+    fn text_is_written_as_python_does() {
+        for (mode, stdin, args, want) in [
+            ("--quote", "a \"b\"\n\t\u{8}\u{1}é😀", &[][..], Ok("\"a \\\"b\\\"\\n\\t\\b\\u0001\\u00e9\\ud83d\\ude00\"\n")),
+            ("--percent", "a b/é?~\n", &[], Ok("a%20b/%C3%A9%3F~%0A")),
+            ("--object", "", &["app=x=1", "é=", "n:=[2, true]"], Ok("{\"app\": \"x=1\", \"\\u00e9\": \"\", \"n\": [2,true]}\n")),
+            ("--object", "", &[], Ok("{}\n")),
+            ("--object", "", &["app"], Err("app has no =")),
+            ("--object", "", &["n:=x"], Err("n: expected value at line 1 column 1")),
+        ] {
+            let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+            let got = written(mode, stdin, &args);
+            assert_eq!(got, want.map(str::to_string).map_err(str::to_string), "{mode} {args:?}");
         }
     }
 }
