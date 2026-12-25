@@ -198,6 +198,7 @@ pub fn judged_right() -> Check {
     Ok(())
 }
 pub fn shown() -> Check {
+    Host::here()?;
     needs(&["gst-launch-1.0", "alacritty", "bash", "vkcube"])?;
     let room = setting(&["desktop", "hyprland", "hypr3d", "path"]);
     needs_path(room.as_str().unwrap())?;
@@ -241,12 +242,14 @@ pub fn shown() -> Check {
     rates.session.close()
 }
 pub fn hidden() -> Check {
+    Host::here()?;
     needs(&["gst-launch-1.0"])?;
     let mut rates = Rates::open(false)?;
     rates.video(24)?;
     rates.session.close()
 }
 pub fn forgotten() -> Check {
+    Host::here()?;
     // Built in tools/native: cargo build --release -p mios-wl-fixtures --example mios-subsurface-churn
     let built = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
     let built = built.unwrap_or_else(|| repo().join("tools/native/target"));

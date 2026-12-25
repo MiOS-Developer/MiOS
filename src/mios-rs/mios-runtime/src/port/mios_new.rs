@@ -26,17 +26,11 @@ fn start(args: &[String]) -> Outcome<i32> {
     let given = |name: &str| env::var(name).ok().filter(|value| !value.is_empty());
     let tree = tree();
     let located = ["MIOS_TOML_ROOT", "MIOS_VENDOR_TOML", "MIOS_TOML"];
-    if located.iter().all(|name| given(name).is_none()) && !Path::new("/").join(VENDOR).exists() {
-        // The resolver would look below the working directory; an uninstalled checkout uses its own file.
+    if located.iter().all(|name| given(name).is_none()) && tree.join(VENDOR).exists() {
+        // A checkout uses its own file, also on an installed MiOS.
         env::set_var("MIOS_VENDOR_TOML", tree.join(VENDOR));
     }
-    let templates =
-        given("MIOS_TEMPLATES_DIR").map_or_else(|| Path::new("/").join(TEMPLATES), PathBuf::from);
-    let templates = if templates.exists() {
-        templates
-    } else {
-        tree.join(TEMPLATES)
-    };
+    let templates = given("MIOS_TEMPLATES_DIR").map_or_else(|| tree.join(TEMPLATES), PathBuf::from);
     let root = given("MIOS_DRIFT_CHECK_ROOT").map_or(tree, PathBuf::from);
     let date = given("MIOS_NEW_DATE")
         .unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());

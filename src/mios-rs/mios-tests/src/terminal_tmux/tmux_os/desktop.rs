@@ -32,7 +32,7 @@ struct Desk {
 }
 impl Desk {
     fn new(panel: bool, sidebar: bool, extra: &str) -> Out<Desk> {
-        need(&["mios-gen", "mios-unit-gen", "miosd"])?;
+        need_patch()?;
         if !Path::new("/usr/bin/mios-gen").is_file() {
             return skip("miosd desktop calls /usr/bin/mios-gen, which is not installed")
                 .map(|_| unreachable!());

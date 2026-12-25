@@ -10,7 +10,7 @@ if [[ -z "$repo" || ! -f "${repo}/installation/mios-install.sh" ]]; then
     git clone -q --depth 1 -- "${MIOS_REPO:-https://github.com/mios-dev/mios.git}" "$repo"
 fi
 target=fedora
-if command -v bootc >/dev/null 2>&1 && bootc status --format=json 2>/dev/null | grep -q '"booted"'; then
+if command -v bootc >/dev/null 2>&1 && bootc status --format=json 2>/dev/null | grep -Eq '"booted": *\{'; then
     target=bootc
 fi
 exec bash "${repo}/installation/mios-install.sh" "$target" "$@"

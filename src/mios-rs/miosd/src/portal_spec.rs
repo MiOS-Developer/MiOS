@@ -240,15 +240,19 @@ pub fn count_dirty(root: &Path, porcelain: &[u8], readable: &dyn Fn(&Path) -> bo
 }
 
 fn account(name: &str) -> Option<(u32, u32)> {
-    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
-    passwd.lines().find_map(|l| {
-        let f: Vec<&str> = l.split(':').collect();
-        if f.len() > 3 && f[0] == name {
-            Some((f[2].parse().ok()?, f[3].parse().ok()?))
-        } else {
-            None
-        }
-    })
+    let find = |file: &&str| {
+        let passwd = std::fs::read_to_string(file).ok()?;
+        passwd.lines().find_map(|l| {
+            let f: Vec<&str> = l.split(':').collect();
+            if f.len() > 3 && f[0] == name {
+                Some((f[2].parse().ok()?, f[3].parse().ok()?))
+            } else {
+                None
+            }
+        })
+    };
+    // An image system keeps the accounts it ships in /usr/lib.
+    ["/etc/passwd", "/usr/lib/passwd"].iter().find_map(find)
 }
 
 /// `program` with an environment that names no configuration, as the account `drop` without supplementary groups.

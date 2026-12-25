@@ -18,7 +18,8 @@ fi
 
 # If running outside an interactive terminal (e.g. desktop launch) and stdout/stderr are pipes,
 # protect child processes from closed pipe signals (EPIPE / SIGPIPE).
-if [ -z "${TERM:-}" ] && [ "${MIOS_KEEP_STDIO:-0}" != "1" ]; then
+# Asked of the environment: bash as sh sets its own TERM=dumb when there is none.
+if [ -z "$(printenv TERM)" ] && [ "${MIOS_KEEP_STDIO:-0}" != "1" ]; then
     if [ -p /dev/fd/1 ] || [ -p /proc/self/fd/1 ]; then
         exec 1>/dev/null
     fi

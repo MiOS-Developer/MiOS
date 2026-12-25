@@ -1,4 +1,4 @@
-// AI-hint: Tests of the real document portal: launches restart it once, and a second portal ends the first only in a shared runtime folder. Each runs on a private bus with private folders, never on the user's.
+// AI-hint: Tests of the real document portal: launches restart it once, and two portals cannot share a runtime folder. Each runs on a private bus with private folders, never on the user's.
 // AI-related: src/mios-rs/mios-tests/src/support.rs, tools/native/mios-gen/src/app_preflight.rs, usr/lib/systemd/user/xdg-document-portal.service.d/10-mios-restart.conf, src/mios-rs/mios-tests/src/theme_and_apps/flatpak.rs
 use super::*;
 use serde_json::{json, Value};
@@ -22,6 +22,12 @@ fn one_recovery(launches: [&Value; 2], restarts: &str) -> bool {
     let mut recovered = launches.map(|launch| launch["document_portal_recovered"].as_bool());
     recovered.sort();
     recovered == [Some(false), Some(true)] && restarts.lines().count() == 1
+}
+
+/// Whether one of two portals gave up the shared folder: an older second one unmounts the first ("Fuse filesystem
+/// unmounted", 21), one of 1.22 refuses to start ("in use by another instance", 6).
+fn one_portal_left(ended: [Option<i32>; 2]) -> bool {
+    matches!(ended, [Some(21), None] | [None, Some(6)])
 }
 
 /// Private buses and portals in a temporary folder. Dropping it ends them and removes their mounts.
@@ -157,10 +163,19 @@ fn second_portal() -> Check {
         };
         lab.portal("b", &theirs);
         if shared {
-            let first = &mut lab.programs[1];
-            wait(3, || first.try_wait().unwrap().is_some());
-            // What it says is "Fuse filesystem unmounted".
-            assert_eq!(first.try_wait()?.and_then(|status| status.code()), Some(21));
+            // Programs 1 and 3 are the portals; 0 and 2 their buses.
+            let mut ended = || {
+                [1, 3].map(|at| {
+                    let status = lab.programs[at].try_wait().unwrap();
+                    status.and_then(|status| status.code())
+                })
+            };
+            wait(5, || ended() != [None, None]);
+            thread::sleep(Duration::from_secs(1));
+            let ended = ended();
+            assert!(one_portal_left(ended), "{ended:?}");
+            // The portal that stays still serves the folder.
+            assert!(ended[0].is_some() || mounted(&mine));
         } else {
             assert!(wait(5, || mounted(&theirs)), "the second never mounted");
             thread::sleep(Duration::from_secs(2));
@@ -192,6 +207,8 @@ fn judgements() -> Check {
     ));
     assert!(!doc("57 1 0:9 / /run/x/doc2 rw - fuse.portal portal rw"));
     assert!(!doc("57 1 0:9 / /run/x/doc rw - tmpfs portal rw"));
+    assert!(one_portal_left([Some(21), None]) && one_portal_left([None, Some(6)]));
+    assert!(!one_portal_left([None, None]) && !one_portal_left([Some(21), Some(6)]));
     let [yes, no] = [true, false].map(|one| json!({ "document_portal_recovered": one }));
     assert!(one_recovery([&yes, &no], "a\n") && one_recovery([&no, &yes], "a\n"));
     assert!(!one_recovery([&yes, &yes], "a\n") && !one_recovery([&no, &no], "a\n"));

@@ -376,7 +376,9 @@ pub const CASES: &[Case] = &[
 
         let tool = |name| {
             let tool = miosd(name).args(["--root", root]);
+            // This tree's templates, not those of an installed MiOS.
             tool.env("MIOS_TOML_ROOT", root)
+                .env("MIOS_THEME_ROOT", root)
                 .env("MIOS_CONFORM_BIN", "/nonexistent")
         };
         let coverage = tool("mios-ai-hint-coverage").args(["--json"]).done()?.out;

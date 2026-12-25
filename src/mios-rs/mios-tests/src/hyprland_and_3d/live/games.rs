@@ -356,6 +356,7 @@ pub const CASES: &[Case] = &[
         desk.session.close()
     }),
     ("live: a fixed-size game keeps its size", || {
+        Host::here()?;
         needs(&["grim"])?;
         let mut desk = Desk::open()?;
         let (game, _) = desk.game("steam_app_4105", SMALL, None, "fixed stiff")?;
@@ -461,6 +462,7 @@ pub const CASES: &[Case] = &[
         desk.session.close()
     }),
     ("live: Wine programs open in the middle", || {
+        Host::here()?;
         needs(&["wine", "wineserver"])?;
         let mut desk = Desk::open()?;
         // Wine must not write menu entries into the person's HOME, and its server must end with the case.
@@ -494,6 +496,7 @@ wine winemine & wine notepad & wait"#;
         desk.session.close()
     }),
     ("live: Vulkan windows follow every size", || {
+        Host::here()?;
         needs(&["vkcube", "grim"])?;
         let mut desk = Desk::open()?;
         for wsi in ["xcb", "wayland"] {

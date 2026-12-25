@@ -32,10 +32,44 @@ impl std::fmt::Display for Skipped {
 impl Error for Skipped {}
 
 /// What CI cannot have, and why: how the reason of a skip starts. Every other skip fails there, as it names a tool that belongs in `[ci.fedora]`.
-const NEEDS_MACHINE: &[(&str, &str)] = &[(
-    "mios-apps would read this installed MiOS",
-    "CI installs the MCP server; only a machine without any MiOS file shows it",
-)];
+const NEEDS_MACHINE: &[(&str, &str)] = &[
+    (
+        "needs a MiOS desktop session and MIOS_LIVE_NESTED=1",
+        "opens windows in a real desktop with a graphics card",
+    ),
+    (
+        "needs an installed MiOS desktop session",
+        "reads the desktop somebody is signed in to",
+    ),
+    (
+        "needs /usr/lib64/mios/",
+        "only the image build makes our compositor plugins",
+    ),
+    (
+        "needs Hyprland",
+        "only the image build makes our compositor",
+    ),
+    (
+        "needs /usr/include/hyprland",
+        "only the image build makes our compositor",
+    ),
+    (
+        "hyprlock or hypridle is not installed",
+        "only the image build makes our compositor's tools",
+    ),
+    (
+        "gnome-control-center is missing",
+        "compares the copy a MiOS desktop has installed",
+    ),
+    (
+        "needs openssl and MiOS's wayvnc",
+        "only the image build makes our wayvnc",
+    ),
+    (
+        "mios-apps would read this installed MiOS",
+        "CI installs the MCP server; only a machine without any MiOS file shows it",
+    ),
+];
 fn needs_machine(reason: &str) -> bool {
     NEEDS_MACHINE
         .iter()
@@ -403,7 +437,8 @@ const SUPPORT: &[Case] = &[
             let sources = files(r"^src/mios-rs/mios-tests/src/.*\.rs$");
             for (need, why) in NEEDS_MACHINE {
                 assert!(needs_machine(need) && !why.is_empty());
-                let asks = |f: &&&str| !f.ends_with("/support.rs") && text(f).contains(need);
+                let words = need.trim_start_matches("needs ");
+                let asks = |f: &&&str| !f.ends_with("/support.rs") && text(f).contains(words);
                 sources
                     .iter()
                     .find(asks)

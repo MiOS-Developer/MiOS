@@ -32,7 +32,7 @@ tokio.workspace = true
 tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
 toml.workspace = true
 toml_edit.workspace = true
-tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 ureq = { version = "3", default-features = false }
 # Reads a page address as browsers do, so that a check and the browser behind it mean the same host.
 url = "2"

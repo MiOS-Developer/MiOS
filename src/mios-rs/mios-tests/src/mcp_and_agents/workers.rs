@@ -195,13 +195,15 @@ impl Desk {
         Ok(sized)
     }
 
-    /// Left, top, width and height of every pane beside this one, borders included.
+    /// Left, top, width and height of every pane beside this one, without its title line.
     fn cells(&self, pane: &str) -> Got<HashMap<String, [i64; 4]>> {
-        let layout = self.show(pane, "#{window_layout}")?;
-        let cell = regex::Regex::new(r"(\d+)x(\d+),(\d+),(\d+),(\d+)")?;
-        let read = cell.captures_iter(&layout).map(|c| {
-            let n = |at: usize| c[at].parse::<i64>().unwrap();
-            (format!("%{}", &c[5]), [n(3), n(4), n(1), n(2)])
+        // tmux 3.8 prints its layouts as JSON, so ask for the numbers.
+        let ask = "#{pane_id} #{pane_left} #{pane_top} #{pane_width} #{pane_height}";
+        let rows = self.panes(&format!("-t {pane}"), ask)?;
+        let read = rows.iter().map(|row| {
+            let (id, place) = row.split_once(' ').unwrap();
+            let place: Vec<i64> = place.split(' ').map(|n| n.parse().unwrap()).collect();
+            (id.to_owned(), place.try_into().unwrap())
         });
         Ok(read.collect())
     }
@@ -384,7 +386,7 @@ fn workers_fill_the_column_under_the_observer() -> Check {
     );
     let alone = || -> Check {
         let cells = desk.cells(&head)?;
-        assert_eq!((cells.len(), cells[&observer][3]), (3, 60));
+        assert_eq!((cells.len(), cells[&observer][3]), (3, 59));
         Ok(())
     };
     alone()?;
@@ -395,7 +397,8 @@ fn workers_fill_the_column_under_the_observer() -> Check {
         assert_eq!(desk.fit(&head)?["workers"], json!(workers));
         let cells = desk.cells(&head)?;
         let ([_, _, width, _], [left, top, _, height]) = (cells[&head], cells[&observer]);
-        assert_eq!((left, top), (width + 1, 0));
+        // Its title is on line 0.
+        assert_eq!((left, top), (width + 1, 1));
         assert!(height < 20, "the observer makes room: {height}");
         for worker in &workers {
             let [x, y, ..] = cells[worker];
@@ -529,14 +532,14 @@ fn a_server_lists_only_the_workers_it_opened() -> Check {
     // Another server of the same head has no record of it, whatever the marks say.
     assert!(desk.server(&head)?.numbers()?.is_empty());
 
-    // A dead pane that still names its process, then another process in that pane.
+    // A dead pane, then another process in that pane.
     desk.tmux(&format!("set-option -p -t {pane} remain-on-exit on"), &[])?;
     let pid = desk.show(&pane, "#{pane_pid}")?;
     run("kill").args(["-KILL", &pid]).ok()?;
-    let dead = format!("1 {pid}");
+    // tmux before 3.8 goes on naming the process.
     until("the pane is dead", || {
-        desk.show(&pane, "#{pane_dead} #{pane_pid}")
-            .is_ok_and(|seen| seen == dead)
+        desk.show(&pane, "#{pane_dead}")
+            .is_ok_and(|seen| seen == "1")
     })?;
     assert!(server.numbers()?.is_empty());
     desk.tmux(&format!("respawn-pane -k -t {pane}"), &["sleep 3600"])?;

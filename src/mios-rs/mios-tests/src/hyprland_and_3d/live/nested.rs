@@ -384,6 +384,7 @@ fn tmux_menu(session: &mut Session) -> Check {
 }
 
 fn fits_and_zooms() -> Check {
+    Host::here()?;
     needs_path("/usr/libexec/mios/mios-inputd")?;
     let launcher = Host::here()?.launcher.display().to_string();
     let mut plan = Plan::default();
@@ -472,6 +473,7 @@ fn fits_and_zooms() -> Check {
 }
 
 fn keys_over_an_app() -> Check {
+    Host::here()?;
     needs(&["alacritty", "tmux", "pgrep"])?;
     needs_path("/usr/bin/mios-shot")?;
     needs_path("/usr/bin/miosd")?;
@@ -547,6 +549,7 @@ fn keys_over_an_app() -> Check {
 }
 
 fn launch_targets() -> Check {
+    Host::here()?;
     needs(&["grim"])?;
     let lab = launch(LAB).open()?;
     let (about, tmp) = (&lab.about, lab.runtime.join("tmp"));
@@ -672,6 +675,7 @@ fn launch_targets() -> Check {
 }
 
 fn assigned_devices() -> Check {
+    Host::here()?;
     uinput()?;
     let lab = launch(LAB).open()?;
     let name = |which: &str| format!("MiOS Nested Live Pad {which} {}", std::process::id());
@@ -719,6 +723,7 @@ fn assigned_devices() -> Check {
 }
 
 fn room_window() -> Check {
+    Host::here()?;
     let plugin = plugin("hypr3d")?;
     let path = format!("{plugin:?}");
     let plan = |args: &str| launch(args).set("desktop.hyprland.hypr3d", "path", &path);
