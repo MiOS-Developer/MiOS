@@ -5,6 +5,7 @@ mod formats;
 mod machines;
 mod packages;
 mod ported_tools;
+mod steps;
 mod supply_chain;
 mod versions;
 
@@ -16,4 +17,19 @@ fn ported_tools() {
 #[test]
 fn versions() {
     crate::support::table(versions::CASES);
+}
+
+#[test]
+fn steps() {
+    use steps::*;
+    let cases = [
+        bakes::CASES,
+        checks::CASES,
+        devcontainer::CASES,
+        early::CASES,
+        firmware::CASES,
+        hermes::CASES,
+        tools::CASES,
+    ];
+    crate::support::table(&cases.concat());
 }

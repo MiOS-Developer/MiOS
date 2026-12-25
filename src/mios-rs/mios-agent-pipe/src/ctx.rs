@@ -327,30 +327,20 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::FutureExt;
+    use std::{
+        sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
+        time::Duration,
+    };
+    use tokio::sync::{oneshot, Semaphore};
 
     #[derive(Clone, Debug, PartialEq)]
     struct Hop(u8);
 
     #[tokio::test]
-    async fn a_producers_error_ends_the_stream() {
-        for (end, more) in [
-            (Ok(()), None),
-            (Err("no".to_owned()), Some(Err("no".into()))),
-        ] {
-            let sent = try_stream(|out| async move {
-                out.send("a").await;
-                end
-            });
-            let items: Vec<_> = sent.collect().await;
-            assert_eq!(
-                items,
-                [vec![Ok("a".to_owned())], Vec::from_iter(more)].concat()
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn children_copy_and_do_not_leak_back() {
+    #[allow(clippy::async_yields_async)] // the task is what the request leaves behind
+    async fn values_held_work_and_streams_follow_their_request() {
+        // Children copy the values, and theirs do not leak back.
         scope(async {
             set(Hop(1));
             let child = spawn(async {
@@ -366,137 +356,54 @@ mod tests {
         })
         .await;
         assert_eq!(get::<Hop>(), None);
-    }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn tasks_started_in_order_queue_in_order() {
-        for _ in 0..50 {
-            let gate = Arc::new(tokio::sync::Semaphore::new(1));
-            let held = gate.clone().acquire_owned().await.unwrap();
-            let served = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let tasks: Vec<_> = (0..8)
-                .map(|n| {
-                    let (gate, served) = (gate.clone(), served.clone());
-                    spawn_in_order(async move {
-                        let _turn = gate.acquire().await.unwrap();
-                        served.lock().unwrap().push(n);
-                    })
-                })
-                .collect();
-            drop(held);
-            for task in tasks {
-                task.await.unwrap();
-            }
-            assert_eq!(*served.lock().unwrap(), (0..8).collect::<Vec<_>>());
-        }
-        assert_eq!(spawn_in_order(async { 7 }).await.unwrap(), 7);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_waiting_task_gets_nothing_from_one_that_is_dropped_with_it() {
-        let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        for _ in 0..200 {
-            let gate = Arc::new(tokio::sync::Semaphore::new(1));
-            let tasks = (0..3).map(|_| {
-                let (gate, ran) = (gate.clone(), ran.clone());
-                spawn_in_order(async move {
-                    let _turn = gate.acquire().await.unwrap();
-                    ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    std::future::pending::<()>().await;
-                })
-            });
-            drop(LastFirst(tasks.collect()));
-            drop(gate.acquire().await.unwrap());
-        }
-        assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 200);
-
-        // Also one that another thread runs at that moment, just before it asks for its turn.
-        let gate = Arc::new(tokio::sync::Semaphore::new(1));
-        let (entered, running) = tokio::sync::oneshot::channel();
-        let (first, second, got) = (gate.clone(), gate.clone(), ran.clone());
-        let tasks = vec![
-            spawn_in_order(async move {
-                let _turn = first.acquire().await.unwrap();
-                std::future::pending::<()>().await;
-            }),
-            spawn_in_order(async move {
-                tokio::task::yield_now().await;
-                entered.send(()).unwrap();
-                std::thread::sleep(std::time::Duration::from_millis(50));
-                let _turn = second.acquire().await.unwrap();
-                got.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }),
-        ];
-        running.await.unwrap();
-        drop(LastFirst(tasks));
-        drop(gate.acquire().await.unwrap());
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 200);
-    }
-
-    #[tokio::test]
-    #[allow(clippy::async_yields_async)] // the task is what the request leaves behind
-    async fn held_work_outlives_its_caller_but_not_the_permission() {
-        use futures_util::FutureExt;
-        // Work that begins, waits for `go`, and only then acts. Its request holds two permissions.
-        let request = |lost: [tokio::sync::oneshot::Receiver<()>; 2]| {
-            let (go, wait) = tokio::sync::oneshot::channel::<()>();
-            let acted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // Work of a request that holds two permissions: it outlives the request, but not the loss of either.
+        for (lost, want) in [(Some(0), None), (Some(1), None), (None, Some(()))] {
+            let (mut ends, permits): (Vec<_>, Vec<_>) =
+                (0..2).map(|_| oneshot::channel::<()>()).unzip();
+            let (go, wait) = oneshot::channel::<()>();
+            let acted = Arc::new(AtomicBool::new(false));
             let act = acted.clone();
+            // The request ends here, and with it the only other holders of its permissions.
             let task = scope(async move {
-                let lost = lost.map(|lost| lost.map(|_| ()).boxed().shared());
-                lost.iter().for_each(hold_to);
-                // The request ends here, and with it the only other holders of `lost`.
+                let lost = |permit: oneshot::Receiver<()>| permit.map(|_| ()).boxed().shared();
+                let permits: Vec<_> = permits.into_iter().map(lost).collect();
+                permits.iter().for_each(hold_to);
                 spawn_held(async move {
                     let _ = wait.await;
-                    act.store(true, std::sync::atomic::Ordering::SeqCst);
+                    act.store(true, SeqCst);
                 })
-            });
-            (task, go, acted)
-        };
-        let acted = |flag: &Arc<std::sync::atomic::AtomicBool>| {
-            flag.load(std::sync::atomic::Ordering::SeqCst)
-        };
-        for which in [0, 1] {
-            let (mut ends, lost) = {
-                let ((a, x), (b, y)) = (
-                    tokio::sync::oneshot::channel(),
-                    tokio::sync::oneshot::channel(),
-                );
-                (vec![a, b], [x, y])
-            };
-            let (task, go, flag) = request(lost);
-            let task = task.await;
-            tokio::task::yield_now().await;
-            ends.remove(which).send(()).unwrap();
-            drop(go); // the work could go on now
-            assert_eq!(task.await.unwrap(), None);
-            assert!(!acted(&flag), "nothing runs after the permission is gone");
-        }
-        let ((_a, x), (_b, y)) = (
-            tokio::sync::oneshot::channel(),
-            tokio::sync::oneshot::channel(),
-        );
-        let (task, go, flag) = request([x, y]);
-        let task = task.await;
-        go.send(()).unwrap();
-        assert_eq!(task.await.unwrap(), Some(()));
-        assert!(acted(&flag));
-        assert_eq!(spawn_held(async { 1 }).await.unwrap(), Some(1));
-    }
-
-    #[tokio::test]
-    async fn a_dropped_stream_stops_its_producer() {
-        struct Flag(Arc<std::sync::atomic::AtomicBool>);
-        impl Drop for Flag {
-            fn drop(&mut self) {
-                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            })
+            .await;
+            if let Some(which) = lost {
+                tokio::task::yield_now().await;
+                ends.remove(which).send(()).unwrap();
             }
+            drop(go); // the work could go on now
+            assert_eq!(task.await.unwrap(), want, "lost {lost:?}");
+            assert_eq!(acted.load(SeqCst), want.is_some(), "lost {lost:?}");
         }
-        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let flag = Flag(stopped.clone());
+        assert_eq!(spawn_held(async { 1 }).await.unwrap(), Some(1));
+
+        // A producer's error is the last item.
+        for (end, more) in [
+            (Ok(()), None),
+            (Err("no".to_owned()), Some(Err("no".into()))),
+        ] {
+            let label = format!("{end:?}");
+            let sent = try_stream(|out| async move {
+                out.send("a").await;
+                end
+            });
+            let items: Vec<_> = sent.collect().await;
+            let want = [vec![Ok("a".to_owned())], Vec::from_iter(more)].concat();
+            assert_eq!(items, want, "{label}");
+        }
+
+        // A dropped stream stops its producer, and with it goes what that holds.
+        let (held, gone) = oneshot::channel::<()>();
         let mut texts = stream(|out| async move {
-            let _flag = flag;
+            let _held = held;
             for n in 0..u32::MAX {
                 out.send(n.to_string()).await;
             }
@@ -504,16 +411,69 @@ mod tests {
         assert_eq!(texts.next().await.as_deref(), Some("0"));
         assert_eq!(texts.next().await.as_deref(), Some("1"));
         drop(texts);
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while !stopped.load(std::sync::atomic::Ordering::SeqCst) {
-                tokio::task::yield_now().await;
+        let gone = tokio::time::timeout(Duration::from_secs(5), gone).await;
+        assert!(gone.expect("the producer goes on").is_err());
+        let whole = stream(|out| async move { out.send("x").await });
+        assert_eq!(whole.collect::<Vec<_>>().await, ["x"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn tasks_started_in_order_queue_in_order_and_are_given_up_last_first() {
+        for _ in 0..50 {
+            let gate = Arc::new(Semaphore::new(1));
+            let held = gate.clone().acquire_owned().await.unwrap();
+            let served = Arc::new(Mutex::new(Vec::new()));
+            let start = |n| {
+                let (gate, served) = (gate.clone(), served.clone());
+                spawn_in_order(async move {
+                    let _turn = gate.acquire().await.unwrap();
+                    served.lock().unwrap().push(n);
+                })
+            };
+            let tasks: Vec<_> = (0..8).map(start).collect();
+            drop(held);
+            for task in tasks {
+                task.await.unwrap();
             }
-        })
-        .await
-        .unwrap();
-        let whole: Vec<_> = stream(|out| async move { out.send("x").await })
-            .collect()
-            .await;
-        assert_eq!(whole, ["x"]);
+            assert_eq!(*served.lock().unwrap(), (0..8).collect::<Vec<_>>());
+        }
+        assert_eq!(spawn_in_order(async { 7 }).await.unwrap(), 7);
+
+        // A waiting task gets nothing from one that is dropped with it.
+        let ran = Arc::new(AtomicUsize::new(0));
+        let take_turn = |gate: &Arc<Semaphore>| {
+            let (gate, ran) = (gate.clone(), ran.clone());
+            async move {
+                let _turn = gate.acquire().await.unwrap();
+                ran.fetch_add(1, SeqCst);
+                std::future::pending::<()>().await;
+            }
+        };
+        for _ in 0..200 {
+            let gate = Arc::new(Semaphore::new(1));
+            let tasks = (0..3).map(|_| spawn_in_order(take_turn(&gate)));
+            drop(LastFirst(tasks.collect()));
+            drop(gate.acquire().await.unwrap());
+        }
+        assert_eq!(ran.load(SeqCst), 200);
+
+        // Also one that another thread runs at that moment, just before it asks for its turn.
+        let gate = Arc::new(Semaphore::new(1));
+        let (entered, running) = oneshot::channel();
+        let (first, second) = (take_turn(&gate), take_turn(&gate));
+        let tasks = vec![
+            spawn_in_order(first),
+            spawn_in_order(async move {
+                tokio::task::yield_now().await;
+                entered.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(50));
+                second.await;
+            }),
+        ];
+        running.await.unwrap();
+        drop(LastFirst(tasks));
+        drop(gate.acquire().await.unwrap());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(ran.load(SeqCst), 201, "only the first had its turn");
     }
 }

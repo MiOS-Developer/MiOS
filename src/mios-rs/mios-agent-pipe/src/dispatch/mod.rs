@@ -202,6 +202,27 @@ fn failed(tool: &str, args: &Value, why: &str, exit_code: i64, latency_ms: i64) 
     })
 }
 
+/// What a call says that `has_inexact_number` stops.
+pub(crate) const INEXACT: &str = "a number in the arguments is too large to be passed on exactly";
+
+/// Whether a number here may be a rounded one: every reader turns a whole number beyond 64 bits into the nearest float.
+/// Two different calls would then share one hash, and a person's yes to the one would release the other.
+pub(crate) fn has_inexact_number(value: &Value) -> bool {
+    match value {
+        Value::Number(number) if number.is_f64() => {
+            number.as_f64().is_some_and(|n| n.abs() >= 2f64.powi(63))
+        }
+        Value::Array(rows) => rows.iter().any(has_inexact_number),
+        Value::Object(rows) => rows.values().any(has_inexact_number),
+        _ => false,
+    }
+}
+
+fn refuse_inexact(tool: &str, args: &Value) -> Option<Value> {
+    let why = format!("{tool} did not run: {INEXACT}; send it as text.");
+    has_inexact_number(args).then(|| failed(tool, args, &why, 126, 0))
+}
+
 /// `result` with these fields added.
 fn marked(mut result: Value, fields: &[(&str, Value)]) -> Value {
     for (key, value) in fields {
@@ -376,6 +397,9 @@ async fn live(
     if let Value::Object(args) = &mut args {
         args.retain(|_, value| !value.is_null());
     }
+    if let Some(refused) = refuse_inexact(tool, &args) {
+        return Ok(refused);
+    }
 
     let without = ctx::get::<Without>().map_or_else(String::new, |without| without.0);
     if without.contains("desktop") && operates_desktop(app, tool, &args) {
@@ -491,6 +515,9 @@ pub fn dispatch_mios_verb_inner<'a>(
 ) -> BoxFuture<'a, Result<Value, String>> {
     Box::pin(async move {
         let mut args = readable(args)?;
+        if let Some(refused) = refuse_inexact(tool, &args) {
+            return Ok(refused);
+        }
         let result = checked(app, normalize_tool_name(tool), &mut args, session_id).await?;
         if py::truthy(&result["tainted"]) && !py::truthy(&result["firewall_blocked"]) {
             let reason = py::str_or_empty(&result["taint_reason"]);
@@ -1100,6 +1127,27 @@ mod tests {
         assert!(why.starts_with(
             "verb 'size' known but dispatch rejected: args=['m'] required=['n'] (check arg names;"
         ));
+        // What is left of a whole number beyond 64 bits, for the call and for a step of a desktop task.
+        for n in [
+            json!(1.2345678901234568e20),
+            json!({"a": [2f64.powi(63)]}),
+            json!(-2f64.powi(63)),
+        ] {
+            let args = json!({"text": n, "n": n});
+            let step = dispatch_mios_verb_inner(&host.app, "size", &args, None);
+            for result in [
+                host.call("pc_type", args.clone(), None).await,
+                step.await.unwrap(),
+            ] {
+                assert_eq!(
+                    (&result["exit_code"], &result["hitl_blocked"]),
+                    (&json!(126), &Value::Null)
+                );
+                assert!(py::str(&result["stderr"]).contains(INEXACT), "{result}");
+            }
+        }
+        let exact = json!([u64::MAX, i64::MIN, 9.2e18, "123456789012345678901"]);
+        assert!(!has_inexact_number(&exact));
         let unknown = host.call("zz", json!({}), None).await;
         assert!(py::str(&unknown["stderr"]).ends_with(
             "visible verbs: ['cu_window_list', 'danger', 'list_windows', 'look', 'open_url', \
@@ -1476,6 +1524,11 @@ mod tests {
                 400,
                 r#"{"success":false,"tool":"look","args":{},"output":"","stderr":"look did not run: the conversation key may hold only letters, digits and . _ : - (at most 200).","exit_code":126,"latency_ms":0}"#,
             ),
+            (
+                r#"{"tool": "pc_type", "args": {"text": 123456789012345678901}, "conversation": 123456789012345678901}"#,
+                200,
+                r#"{"success":false,"tool":"pc_type","args":{"text":1.2345678901234568e+20},"output":"","stderr":"pc_type did not run: a number in the arguments is too large to be passed on exactly; send it as text.","exit_code":126,"latency_ms":0}"#,
+            ),
         ] {
             assert_eq!(
                 send(&app, body, &[], None).await,
@@ -1495,14 +1548,24 @@ mod tests {
             let body = format!(r#"{{"tool": "x", "conversation": "a b", "more": {odd}}}"#);
             assert_eq!(send(&app, &body, &[], None).await.0, 400, "{body}");
         }
-        let (status, answer) = send(&app, r#"{"tool": NaN}"#, &[], None).await;
-        assert_eq!(status, 200, "{answer}");
-        assert!(answer.contains(r#""tool":"nan""#), "{answer}");
+        for (tool, named) in [
+            ("NaN", "nan"),
+            ("[NaN]", "[nan]"),
+            (r#"{"a": -1e400}"#, "{'a': -inf}"),
+            ("123456789012345678901", "123456789012345678901"),
+        ] {
+            let (status, answer) = send(&app, &format!(r#"{{"tool": {tool}}}"#), &[], None).await;
+            assert_eq!(status, 200, "{answer}");
+            assert!(answer.contains(&format!(r#""tool":"{named}""#)), "{answer}");
+        }
+        for odd in [r#""\ud800""#, "[NaN]", r#"{"a": 1e400}"#] {
+            let body = format!(r#"{{"tool": "x", "conversation": {odd}}}"#);
+            assert_eq!(send(&app, &body, &[], None).await.0, 400, "{body}");
+        }
         for odd in [
             r#"{"tool": "x", "args": {"a": NaN}}"#,
             r#"{"tool": "\ud800"}"#,
             r#"{"tool": "x", "args": {"a": ["\ud800"]}}"#,
-            r#"{"tool": "x", "conversation": "\ud800"}"#,
             "[NaN]",
         ] {
             assert_eq!(send(&app, odd, &[], None).await.0, 422, "{odd}");

@@ -1161,7 +1161,11 @@ mod tests {
         let node = json!({"ComputedName": "phone", "Hostinfo": {"OS": "iOS"}, "Tags": ["tag:x"],
                           "Addresses": ["100.64.6.1/32", "fd7a:115c:a1e0::61/128"]});
         let node = json!({ "Node": node });
-        let node = format!("case \"$3\" in 100.64.6.1|fd7a:115c:a1e0::61) echo '{node}';; esac");
+        // Those at 100.64.3.x are held to no device, so that one of them can try what another one has.
+        let loose = r#"{"Node": {"ComputedName": "'$3'", "Hostinfo": {"OS": "-"}, "Tags": ["x"], "Addresses": []}}"#;
+        let node = format!(
+            "case \"$3\" in 100.64.6.1|fd7a:115c:a1e0::61) echo '{node}';; 100.64.3.*) echo '{loose}';; esac"
+        );
         let program = file("tailscale", &format!("#!/bin/sh\n{node}\n"));
         assert!(Command::new("chmod")
             .args(["755", &program])
@@ -1272,7 +1276,7 @@ mod tests {
             assert_eq!(phone.look().await, nothing(200), "not allowed yet");
             let page = owner.allow(&phone).await.1;
             assert!(
-                page.contains("100.64.3.1 is signed in."),
+                page.contains("100.64.3.1 (-) is signed in."),
                 "the allowed device: {page}"
             );
             let of = |number: &Client, secret: &Client| {
@@ -1346,7 +1350,7 @@ mod tests {
 
             let page = signed_in.allow(&other).await.1;
             assert!(
-                page.contains("100.64.3.2 is signed in."),
+                page.contains("100.64.3.2 (-) is signed in."),
                 "a second device: {page}"
             );
             let laptop = remote.with(&other.look().await.1);

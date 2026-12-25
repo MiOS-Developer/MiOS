@@ -3,7 +3,8 @@
 // AI-functions: collect, lua_binds, conflicts, finding_chords, layers_of, layer_title, split_chord, Source::editable
 use crate::layout::{key_alias, mouse_input, tmux_to_key};
 use crate::model::{
-    at, field, str_list, Draft, GLOBAL_BINDINGS, ROOM, SYSTEM_LAYER, TMUX_BINDINGS,
+    at, field, str_list, Draft, CHORD_DEVICES, CONSOLE, GLOBAL_BINDINGS, ROOM, SYSTEM_LAYER,
+    TMUX_BINDINGS, UNBOUND,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use toml::Value;
@@ -15,12 +16,18 @@ pub const PAD_CAPTURED: &str = "pad:captured";
 pub const PAD_LAYERS: &[&str] = &[PAD_DESKTOP, PAD_GUIDE, PAD_ROOM, PAD_CAPTURED];
 pub const MODS: &[&str] = &["SUPER", "CTRL", "ALT", "SHIFT", "LEFTCTRL", "RIGHTCTRL"];
 
-/// Where a use comes from; only the first five are editable (they live in [desktop.controls].editable paths).
+/// Where a use comes from; only the first six are editable (they live in [desktop.controls].editable paths).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     Global {
         id: String,
         bypass: bool,
+    },
+    /// a column of a global binding row beside its keyboard chord: an `also` chord, `mouse`, `touch`, `touchpad`
+    /// (or their `.bypass`) or `console.tmux`
+    Column {
+        id: String,
+        column: String,
     },
     Table {
         path: String,
@@ -48,7 +55,7 @@ pub enum Source {
 impl Source {
     pub fn editable_path(&self) -> Option<String> {
         match self {
-            Source::Global { .. } => Some(GLOBAL_BINDINGS.into()),
+            Source::Global { .. } | Source::Column { .. } => Some(GLOBAL_BINDINGS.into()),
             Source::Table { path, .. } => Some(path.clone()),
             Source::Guide { .. } => Some(SYSTEM_LAYER.into()),
             Source::Room { .. } => Some(ROOM.into()),
@@ -60,6 +67,14 @@ impl Source {
         match self {
             Source::Global { bypass: false, .. } => "global",
             Source::Global { bypass: true, .. } => "escape",
+            Source::Column { column, .. } if column.ends_with(".bypass") => "escape",
+            Source::Column { column, .. } => match column.split('.').next() {
+                Some("also") => "also",
+                Some("mouse") => "mouse",
+                Some("touch") => "touch",
+                Some("touchpad") => "touchpad",
+                _ => "console",
+            },
             Source::Table { .. } => "desktop",
             Source::Guide { .. } => "guide",
             Source::Room { .. } => "room",
@@ -76,6 +91,9 @@ impl Source {
                 "[keybindings.global] binding {id}{}",
                 if *bypass { " (bypass)" } else { "" }
             ),
+            Source::Column { id, column } => {
+                format!("[keybindings.global] binding {id} ({column})")
+            }
             Source::Table { path, index } => format!("[{path}] entry {}", index + 1),
             Source::Guide { button } => format!("[{SYSTEM_LAYER}].{button}"),
             Source::Room { button } => format!("[{ROOM}].{button}"),
@@ -91,12 +109,13 @@ impl Source {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Use {
-    /// "key:<token>" | "mouse:<code|wheel_*>" | "pad:<BTN_*|LS_*|RS_*>"
+    /// "key:<token>" | "mouse:<code|wheel_*>" | "pad:<BTN_*|LS_*|RS_*>" | "touch:<gesture>" | "touchpad:<gesture>"
     pub input: String,
     /// "" (no modifier), "SUPER+SHIFT", "CTRL+b then", "CTRL+b then SHIFT", "tmux-os pane", or a PAD_* layer
     pub layer: String,
     pub chord: String,
-    /// conflict key: normalized steps ("SUPER+return", "CTRL+x CTRL+e"), "tmux-prefix:<step>", "pad:<layer>:<button>"
+    /// conflict key: normalized steps ("SUPER+return", "CTRL+x CTRL+e", "SUPER+touchpad:swipe:4:up"),
+    /// "tmux-prefix:<step>", "tmux-root:<step>", "pad:<layer>:<button>"
     pub norm: String,
     pub action: String,
     pub label: String,
@@ -219,6 +238,44 @@ fn chord_use(
         contexts,
         note: String::new(),
     })
+}
+
+/// A use from a canonical device chord (the resolver's `normalize_device_chord`): the mouse button or wheel on its
+/// modifier layer, or the gesture itself as the input of a touch screen or touchpad.
+fn device_use(
+    device: &str,
+    canonical: &str,
+    action: &str,
+    label: &str,
+    source: Source,
+    contexts: Vec<String>,
+) -> Use {
+    let token = canonical.rsplit('+').next().unwrap_or(canonical);
+    Use {
+        input: if device == "mouse" {
+            mouse_input(token).unwrap_or_else(|| token.to_owned())
+        } else {
+            token.to_owned()
+        },
+        layer: mios_resolver::keybindings::chord_modifiers(canonical).to_owned(),
+        chord: canonical.to_owned(),
+        norm: canonical.to_owned(),
+        action: action.to_owned(),
+        label: label.to_owned(),
+        source,
+        contexts,
+        note: String::new(),
+    }
+}
+
+/// Note a `realized_by = "hyprland"` use and the compositor table row on the same chord as one bind.
+fn mark_realized(u: &mut Use, out: &mut [Use], table_norms: &BTreeMap<String, usize>, id: &str) {
+    if let Some(&ti) = table_norms.get(&u.norm) {
+        u.note = format!("realized by {}", out[ti].source.place());
+        out[ti].note = format!("realizes global binding {id}");
+    } else {
+        u.note = "realized by the compositor session".into();
+    }
 }
 
 // ---- the rendered compositor session --------------------------------------------------------------------------
@@ -532,17 +589,12 @@ pub fn collect(merged: &Value, draft: &Draft, lua: Option<&str>) -> Vec<Use> {
                 id: id.clone(),
                 bypass: false,
             },
-            effective,
+            effective.clone(),
             "",
         ) {
             Some(mut u) => {
                 if realized {
-                    if let Some(&ti) = table_norms.get(&u.norm) {
-                        u.note = format!("realized by {}", out[ti].source.place());
-                        out[ti].note = format!("realizes global binding {id}");
-                    } else {
-                        u.note = "realized by the compositor session".into();
-                    }
+                    mark_realized(&mut u, &mut out, &table_norms, &id);
                 }
                 if app {
                     u.note = "scope = app: documentation only, the focused app owns it".into();
@@ -590,6 +642,117 @@ pub fn collect(merged: &Value, draft: &Draft, lua: Option<&str>) -> Vec<Use> {
                 out.push(u);
             }
         }
+        // `also`: more keyboard chords of the same action, under the same rules as `chord`
+        for alt in str_list(b.get("also")) {
+            if let Some(mut u) = chord_use(
+                &alt,
+                &sep,
+                action,
+                &label,
+                Source::Column {
+                    id: id.clone(),
+                    column: "also".into(),
+                },
+                effective.clone(),
+                "",
+            ) {
+                if realized {
+                    mark_realized(&mut u, &mut out, &table_norms, &id);
+                }
+                if app {
+                    u.note = "scope = app: documentation only, the focused app owns it".into();
+                }
+                out.push(u);
+            }
+        }
+        // the device columns: "none", a device chord, or { chord, bypass, passthrough, contexts }
+        for device in CHORD_DEVICES {
+            let (chord, by, dpass, dctx) = match b.get(*device) {
+                Some(Value::String(s)) => (s.as_str(), None, BTreeSet::new(), contexts.clone()),
+                Some(Value::Table(t)) => (
+                    field(t, "chord"),
+                    t.get("bypass").and_then(Value::as_str),
+                    str_list(t.get("passthrough"))
+                        .into_iter()
+                        .collect::<BTreeSet<String>>(),
+                    match t.get("contexts") {
+                        Some(c) => str_list(Some(c)),
+                        None => contexts.clone(),
+                    },
+                ),
+                _ => continue,
+            };
+            let Ok(Some(canonical)) =
+                mios_resolver::keybindings::normalize_device_chord(device, chord)
+            else {
+                continue;
+            };
+            let mut u = device_use(
+                device,
+                &canonical,
+                action,
+                &label,
+                Source::Column {
+                    id: id.clone(),
+                    column: (*device).into(),
+                },
+                dctx.into_iter()
+                    .filter(|c| app || !dpass.contains(c))
+                    .collect(),
+            );
+            // only a mouse chord is a compositor bind the session can show; a gesture has no literal form
+            if realized && *device == "mouse" {
+                mark_realized(&mut u, &mut out, &table_norms, &id);
+            }
+            if app {
+                u.note = "scope = app: documentation only, the focused app owns it".into();
+            }
+            out.push(u);
+            if let Some(Ok(Some(escape))) =
+                by.map(|by| mios_resolver::keybindings::normalize_device_chord(device, by))
+            {
+                let mut u = device_use(
+                    device,
+                    &escape,
+                    action,
+                    &format!("escape for {id}: reaches the host in VMs and captured apps"),
+                    Source::Column {
+                        id: id.clone(),
+                        column: format!("{device}.bypass"),
+                    },
+                    all.clone(),
+                );
+                u.note = "bypass_mod escape".into();
+                out.push(u);
+            }
+        }
+        // console.tmux: the MiOS-Tmux root-table key (no prefix), in any terminal and on a VT whose client is tmux
+        let root = crate::model::column_text(b, "console.tmux");
+        if let Some((m, token, shift)) = Some(root.as_str())
+            .filter(|k| *k != UNBOUND)
+            .and_then(tmux_to_key)
+        {
+            let mut mods: Vec<String> = m.iter().map(|x| x.to_string()).collect();
+            if shift {
+                mods.push("SHIFT".into());
+            }
+            let (input, layer) = key_use_parts(&[], &mods, &token);
+            mods.push(token);
+            out.push(Use {
+                input,
+                layer,
+                chord: root.clone(),
+                norm: format!("tmux-root:{}", mods.join("+")),
+                action: action.into(),
+                label: label.clone(),
+                source: Source::Column {
+                    id: id.clone(),
+                    column: "console.tmux".into(),
+                },
+                contexts: vec!["terminal".into(), CONSOLE.into()],
+                note: "MiOS-Tmux root key (any terminal, and a VT whose client is tmux)".into(),
+            });
+        }
     }
 
     // the rendered session's own binds not explained by a table row or a realized binding
@@ -597,13 +760,14 @@ pub fn collect(merged: &Value, draft: &Draft, lua: Option<&str>) -> Vec<Use> {
         .iter()
         .filter(|u| {
             matches!(u.source, Source::Table { .. })
-                || (matches!(u.source, Source::Global { .. }) && u.note.starts_with("realized"))
+                || (matches!(u.source, Source::Global { .. } | Source::Column { .. })
+                    && u.note.starts_with("realized"))
         })
         .map(|u| u.norm.clone())
         .collect();
     let escapes: BTreeSet<String> = out
         .iter()
-        .filter(|u| matches!(u.source, Source::Global { bypass: true, .. }))
+        .filter(|u| u.source.word() == "escape")
         .map(|u| u.norm.clone())
         .collect();
     let mut seen = BTreeSet::new();
@@ -1224,6 +1388,7 @@ fn host_source(s: &Source) -> bool {
     matches!(
         s,
         Source::Global { .. }
+            | Source::Column { .. }
             | Source::Table { .. }
             | Source::Compositor
             | Source::Reserved
@@ -1251,7 +1416,7 @@ pub fn conflicts(uses: &[Use]) -> BTreeSet<usize> {
         for (n, &a) in idx.iter().enumerate() {
             for &b in &idx[n + 1..] {
                 let (x, y) = (&uses[a], &uses[b]);
-                let same_bind = |p: &Use, q: &Use| matches!((&p.source, &q.source), (Source::Global { id, .. }, Source::Table { .. }) if q.note == format!("realizes global binding {id}"));
+                let same_bind = |p: &Use, q: &Use| matches!((&p.source, &q.source), (Source::Global { id, .. } | Source::Column { id, .. }, Source::Table { .. }) if q.note == format!("realizes global binding {id}"));
                 if same_bind(x, y) || same_bind(y, x) {
                     continue;
                 }
@@ -1260,7 +1425,10 @@ pub fn conflicts(uses: &[Use]) -> BTreeSet<usize> {
                 let host = |s: &Source| {
                     matches!(
                         s,
-                        Source::Global { .. } | Source::Table { .. } | Source::Compositor
+                        Source::Global { .. }
+                            | Source::Column { .. }
+                            | Source::Table { .. }
+                            | Source::Compositor
                     )
                 };
                 if (x.source == Source::Reserved && !host(&y.source))
@@ -1548,6 +1716,78 @@ shaderglass_toggle_button = "BTN_TR"
                 .iter()
                 .any(|i| u[*i].input == "key:e" && u[*i].layer == "CTRL+b then"),
             "tmux-os h moved onto the launcher key"
+        );
+    }
+
+    #[test]
+    fn device_columns_are_uses_on_their_own_inputs() {
+        let mut v: Value = SSOT.parse().unwrap();
+        let rows = v["keybindings"]["global"]["bindings"]
+            .as_array_mut()
+            .unwrap();
+        let cols: toml::Table = r#"
+also = ["SUPER+q"]
+passthrough = ["vm-passthrough"]
+mouse = { chord = "SUPER+mouse:274", bypass = "SUPER+CTRL+mouse:274", passthrough = ["vm-passthrough"] }
+touch = "touch:edge:bottom:up"
+touchpad = { chord = "touchpad:swipe:4:up", contexts = ["desktop-2d"] }
+controller = "guide:BTN_EAST"
+console = { tmux = "M-Space", native = "tmux:desktop close", plain = "none" }
+"#
+        .parse()
+        .unwrap();
+        rows[0].as_table_mut().unwrap().extend(cols);
+        let u = collect(&v, &Draft::from_merged(&v), Some(LUA));
+        let col = |c: &str| Source::Column {
+            id: "close-window".into(),
+            column: c.into(),
+        };
+        // the alternate chord explains the session's own SUPER + Q line: one use, not two
+        let q = on(&u, "key:q", "SUPER");
+        assert_eq!(q.len(), 1, "{q:#?}");
+        assert_eq!(q[0].source, col("also"));
+        assert_eq!(q[0].action, "hypr:killactive");
+        let m = on(&u, "mouse:274", "SUPER");
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].source, col("mouse"));
+        assert!(!m[0].contexts.contains(&"vm-passthrough".to_string()));
+        let esc = on(&u, "mouse:274", "SUPER+CTRL");
+        assert_eq!(esc[0].source, col("mouse.bypass"));
+        assert_eq!(esc[0].source.word(), "escape");
+        assert_eq!(on(&u, "touch:edge:bottom:up", "")[0].kind(), "touch");
+        assert_eq!(
+            on(&u, "touchpad:swipe:4:up", "")[0].contexts,
+            ["desktop-2d"]
+        );
+        let t = on(&u, "key:space", "ALT");
+        assert_eq!(t[0].source, col("console.tmux"));
+        assert_eq!(t[0].contexts, ["terminal", "console"]);
+        assert!(
+            u.iter()
+                .all(|x| x.editable() || !matches!(x.source, Source::Column { .. })),
+            "a column use is edited in [keybindings.global.bindings]"
+        );
+        assert!(conflicts(&u).is_empty(), "{:?}", conflicts(&u));
+        // "none" and an unknown token are no use at all; a second row on the same mouse chord is a conflict
+        let rows = v["keybindings"]["global"]["bindings"]
+            .as_array_mut()
+            .unwrap();
+        rows[0]["touch"] = Value::String("none".into());
+        rows[0]["touchpad"] = Value::String("touchpad:swipe:9:up".into());
+        rows[1]
+            .as_table_mut()
+            .unwrap()
+            .insert("mouse".into(), Value::String("SUPER+mouse:274".into()));
+        let u = collect(&v, &Draft::from_merged(&v), Some(LUA));
+        assert!(!u
+            .iter()
+            .any(|x| x.kind() == "touch" || x.kind() == "touchpad"));
+        let c = conflicts(&u);
+        assert_eq!(
+            c.iter().filter(|i| u[**i].input == "mouse:274").count(),
+            2,
+            "{:?}",
+            c.iter().map(|i| &u[*i]).collect::<Vec<_>>()
         );
     }
 

@@ -305,12 +305,9 @@ _post_image_digests() {
     fi
     # [build.float].digest_mirrors: registry -> read-only mirror asked only
     # when the registry rate-limits a digest read.
-    while IFS=$'\t' read -r key value; do
-        [[ -n "$key" && -n "$value" ]] && mirrors[$key]="$value"
-    done < <(MIOS_ROOT="${_mios_root:-/}" /usr/bin/mios-toml-get --section build.float 2>/dev/null \
-        | python3 -c 'import json,sys
-d=json.load(sys.stdin).get("digest_mirrors") or {}
-[print(f"{k}\t{v}") for k,v in d.items() if isinstance(v,str)]' 2>/dev/null || true)
+    while IFS= read -r key; do
+        value="$(/usr/bin/mios-toml-get build.float.digest_mirrors "$key")" && [[ -n "$value" ]] && mirrors[$key]="$value"
+    done < <(/usr/bin/mios-toml-get --lines 'build.float.digest_mirrors?')
     err_file=$(mktemp)
     shopt -s nullglob
     for q in /usr/share/containers/systemd/*.container /etc/containers/systemd/*.container; do

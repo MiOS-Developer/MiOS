@@ -4,6 +4,7 @@ use crate::support::table;
 
 mod ceilings;
 mod check_tools;
+mod faults;
 mod gate_shell;
 mod generators;
 mod hardcode;
@@ -22,6 +23,7 @@ fn repo_checks() {
             generators::CASES,
             hardcode::CASES,
             hygiene::CASES,
+            hygiene::GATES,
             lints::CASES,
             native_tools::CASES,
             templates::CASES,

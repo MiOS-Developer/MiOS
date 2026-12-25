@@ -59,7 +59,8 @@ done
 
 # The SSOT rustup toolchain (55-native-build.sh --toolchain) goes with the compilers.
 if [[ -n "$TOML_FILE" && -f "$TOML_FILE" ]]; then
-    for _dir in $(python3 -c 'import sys, tomllib; t = tomllib.load(open(sys.argv[1], "rb")).get("build", {}).get("toolchain", {}); print(t.get("rustup_home", ""), t.get("cargo_home", ""))' "$TOML_FILE"); do
+    for _home in rustup_home cargo_home; do
+        _dir="$("${MIOS_TOML_GET:-/usr/bin/mios-toml-get}" --from "$TOML_FILE" --value "build.toolchain.$_home" "")"
         [[ "$_dir" == /usr/?* ]] || continue
         mios_log "Removing the SSOT Rust toolchain ${_dir}"
         rm -rf "$_dir"

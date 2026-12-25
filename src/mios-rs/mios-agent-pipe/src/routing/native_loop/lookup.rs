@@ -456,30 +456,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_refusal_is_no_query_but_a_plain_one_is() {
-        let app = App::for_test("", &[]);
+    fn a_query_is_search_words_and_never_a_refusal() {
+        let app = App::for_test(
+            "[routing]\nlocation_sensitive_phrases = ['weather']\n\
+             [search]\nanchor_stopwords = ['what', 'the', 'and']",
+            &[],
+        );
+        let question = "what is the local docker weather and CPU temperature";
+        let words = "local docker cpu temperature";
         for (said, query) in [
             ("<think>scratch</think>QRZL Vmbtok 9000", "QRZL Vmbtok 9000"),
             ("\"'best gpu 2026'\"", "best gpu 2026"),
+            ("ai news today", "ai news today"),
             ("n/a", ""),
             (" None ", ""),
             ("<think>x</think>", ""),
+            (
+                "I am an AI language model without real-time weather data",
+                words,
+            ),
+            ("I do not have real-time access to your PC hardware", words),
+            ("Sorry, I cannot see your local system files", words),
+            ("I cannot verify your current GPU temperature", words),
+            ("I don't know your current location or weather", words),
+            (
+                "I don\u{2019}t know your current location or weather",
+                words,
+            ),
         ] {
-            assert_eq!(clean_query(&app, said, "zzqx plff", false), query);
+            assert_eq!(clean_query(&app, said, question, true), query, "{said}");
         }
-        for refusal in [
-            "I am an AI language model without real-time weather data",
-            "I do not have real-time access to your PC hardware",
-            "Sorry, I cannot see your local system files",
-            "I don’t know your current location or weather",
-        ] {
-            assert!(is_refusal(refusal), "{refusal}");
-        }
-        assert!(!is_refusal("ai news today"));
-    }
 
-    #[test]
-    fn keywords_keep_order_and_skip_what_needs_a_location() {
+        // The words keep their order, once each, in the singular or the plural.
         let content = ["local", "docker", "cpu", "temperature", "driver"]
             .map(String::from)
             .into();

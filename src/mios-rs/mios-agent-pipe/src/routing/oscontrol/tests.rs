@@ -273,7 +273,6 @@ async fn an_action_claims_only_what_was_seen() {
                              Open windows AFTER (2): [Terminal, OBS Studio].\nDelta: opened: OBS Studio."],
                 "/note": ["open_app obs -> opened: OBS Studio"],
                 "/sql": ["CREATE, session = session:1;"],
-                "/last/target_name": "obs",
                 "/last/window_match": "OBS Studio",
             }),
         ),
@@ -491,6 +490,7 @@ async fn an_action_claims_only_what_was_seen() {
         .map(|(label, args, result, after, said, status, looks, more)| {
             let want = json!({
                 "/said": said, "/looks": looks, "/last/status": status, "/last/verb": "open_app",
+                "/last/target_name": args["name"].as_str().unwrap().replace('\u{2011}', "-"),
                 "/window_change/verified": status == "verified",
             });
             let more = with(want, more);
@@ -811,6 +811,17 @@ async fn windows_launches_and_commands_are_matched_to_their_own() {
             with(
                 desktop(&target(), &[]),
                 json!({"success": false, "exit_code": 1, "stderr": "Wayland unavailable"}),
+            ),
+            false,
+            0,
+            json!({}),
+            "computer-use: Wayland unavailable",
+        ),
+        (
+            "a success that its exit code denies",
+            with(
+                desktop(&target(), &[]),
+                json!({"success": true, "exit_code": 1, "stderr": "Wayland unavailable"}),
             ),
             false,
             0,

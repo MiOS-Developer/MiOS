@@ -1555,7 +1555,7 @@ check_lint_is_final() {
     then
         echo "[98-drift-checks]   every bootc root Containerfile ends with 'RUN bootc container lint'"
     else
-        _violation "a Containerfile's final instruction is invalid (Law 4 BOOTC-CONTAINER-LINT) -- bootc images must end with 'RUN bootc container lint'; non-bootc images must not run it"
+        _violation "a Containerfile's final instruction is invalid (Law 4 BOOTC-CONTAINER-LINT) -- bootc images must end with 'RUN bootc container lint', with or without --fatal-warnings; non-bootc images must not run it"
     fi
 }
 
@@ -2282,7 +2282,7 @@ check_toml_projection() {
         _violation "usr/libexec/mios/mios-sync-toml absent -- a tracked deliverable is missing, so this check cannot run"
         return
     fi
-    if "$ROOT/tools/lib/miosd.sh" mios-sync-toml --check >/dev/null 2>"$ROOT/.synctoml.err"; then
+    if "$ROOT/tools/lib/miosd.sh" mios-sync-toml --check >"$ROOT/.synctoml.err" 2>&1; then
         rm -f "$ROOT/.synctoml.err" 2>/dev/null || true
         echo "[98-drift-checks]   mios.toml derived copies project verbatim from the canonical SSOT"
     else
@@ -3439,15 +3439,23 @@ check_composefs_projection() {
         return
     fi
 
-    local tmp_dir tmp_conf
+    local tmp_dir tmp_conf miosd out
+    miosd="$(native_bin miosd "${MIOS_MIOSD_BIN:-}")" || {
+        _violation "miosd is not built -- build it in MiOS-DEV: cd src/mios-rs && cargo build --release --bin miosd"
+        return
+    }
     tmp_dir="$(mktemp -d)"
     tmp_conf="${tmp_dir}/prepare-root.conf"
+    # The checkout's own link points at the installed miosd, which a build host does not have.
+    ln -s "$miosd" "$tmp_dir/mios-dotfiles-render"
 
-    MIOS_TOML_ROOT="$ROOT" COMPOSEFS_CONF="$tmp_conf" bash "$script" >/dev/null 2>&1 || true
+    out="$(MIOS_DOTFILES_RENDER="$tmp_dir/mios-dotfiles-render" MIOS_COMPOSEFS_NATIVE=false COMPOSEFS_CONF="$tmp_conf" \
+        MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_TOML="$ROOT/usr/share/mios/mios.toml" \
+        MIOS_HOST_TOML=/nonexistent.toml MIOS_USER_TOML=/nonexistent.toml bash "$script" 2>&1)" || true
 
     if [[ ! -f "$tmp_conf" ]]; then
         rm -rf "$tmp_dir"
-        _violation "automation/77-composefs-verity.sh failed to render prepare-root.conf"
+        _violation "automation/77-composefs-verity.sh failed to render prepare-root.conf: ${out##*$'\n'}"
         return
     fi
 
@@ -3494,7 +3502,14 @@ check_chrony_ptp_dropin() {
         return
     fi
 
-    # Compare the render (not the bash syntax) with the bytes the SSOT [network.ntp.ptp] table dictates.
+    # --render exits before bash has read the whole script, so its syntax is a check of its own.
+    local syntax
+    if ! syntax="$(bash -n "$dropin_script" 2>&1)"; then
+        _violation "mios-chrony-ptp-dropin is not valid bash: ${syntax//$'\n'/ | }"
+        return
+    fi
+
+    # Compare the render with the bytes the SSOT [network.ntp.ptp] table dictates.
     local got_render want_render
     got_render="$(MIOS_TOML="$ROOT/usr/share/mios/mios.toml" bash "$dropin_script" --render /dev/ptp0 2>/dev/null)" || got_render=""
     want_render="$(python3 -c 'import sys,tomllib;t=tomllib.load(open(sys.argv[1],"rb"))["network"]["ntp"]["ptp"];print(t["owner_mark"]);print("refclock PHC /dev/ptp0 "+t["refclock_options"]);print(t["step_comment"]);print("makestep "+t["makestep"])' "$ROOT/usr/share/mios/mios.toml" 2>/dev/null)" || want_render=""
@@ -5369,7 +5384,8 @@ check_unpinned_runtime_fetches() {
         local f
         for f in "$win_dir"/*.ps1; do
             if [[ -f "$f" ]]; then
-                if grep -q -E 'Invoke-WebRequest|curl' "$f"; then
+                # 'curl' between two other names in a list downloads nothing.
+                if grep -q -E 'Invoke-WebRequest|curl' <<<"$(sed "s/', 'curl', '/', '/g" "$f")"; then
                     if ! grep -q -E 'Test-SHA256Integrity|sha256sum' "$f"; then
                         _violation "Runtime download in $(basename "$f") lacks SHA-256 integrity verification (ADR-0003 violation)"
                     fi

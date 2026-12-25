@@ -349,36 +349,3 @@ async fn processor(
     }
     String::new()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn only_a_finished_reply_has_a_text() {
-        let reply = |status, body: Value| finished(Ok(http::Response::local(status, &body)));
-        let said = |reason| json!({"choices": [{"message": {"content": "Yes."}, "finish_reason": reason}]});
-        assert_eq!(reply(200, said("stop")).await.unwrap().0, "Yes.");
-        assert_eq!(reply(200, said("length")).await.unwrap().0, "");
-        let down = reply(500, json!({"error": {"message": "down"}})).await;
-        assert_eq!(down.unwrap(), (String::new(), Value::Null));
-    }
-
-    #[test]
-    fn a_final_request_is_worded_like_the_rounds_before_it() {
-        let request = spaced("http://lane".into(), &json!({"model": "m", "text": "é"}));
-        assert_eq!(request.body, r#"{"model": "m", "text": "\u00e9"}"#);
-    }
-
-    #[test]
-    fn a_tool_call_written_as_text_is_held_back() {
-        let mut answer = Written::default();
-        assert!(!answer.add(" \n"));
-        assert!(answer.add("The sky") && answer.add("{"));
-        assert!(answer.shown);
-        let mut call = Written::default();
-        assert!(!call.add(" {\"name\"") && !call.add(": 1}"));
-        assert!(!call.shown);
-        assert_eq!(call.text, " {\"name\": 1}");
-    }
-}

@@ -21,7 +21,7 @@ That image is then consumed by the **bootc lifecycle** — `bootc switch`/`upgra
 deploys it and `bootc rollback` reverts it — which is why keeping the pipeline
 deterministic and correctly ordered is load-bearing for the whole system. The
 build pipeline also *bakes in* the agentic plane: the inference lanes
-(`mios-llm-light` on the `llm_light` port, the gated heavy lanes `mios-llm-heavy`/`-alt`), the
+(`mios-llm-light` on the `llm_light` port, the gated heavy lane `mios-llm-heavy`), the
 `agent-pipe`/MiOS-Hermes orchestration, the PostgreSQL+pgvector memory, and the
 MCP/A2A tool/agent surfaces all ship inside this same image as bound Quadlets.
 
@@ -90,8 +90,8 @@ NON_FATAL_SCRIPTS="
 > the **`llm_light`** port, which serves the everyday models, the `mios-opencode` coder model,
 > and embeddings (`nomic-embed-text`, OpenAI-compat `/v1/embeddings`). Its model
 > roster is configured declaratively in `usr/share/mios/llamacpp/mios-llm-light.yaml`;
-> the gated heavy lanes are
-> `mios-llm-heavy` (vLLM, port key `vllm`) and `mios-llm-heavy-alt` (SGLang). The engines
+> the one gated heavy lane is `mios-llm-heavy` (port key `llm_heavy`, `8520`;
+> `[ai].heavy_engine` defaults to `"auto"` using `llama.cpp`, with `"vllm"` and `"sglang"` options). The engines
 > speak the OpenAI/Ollama-compatible API, so "Ollama" survives only as that
 > *upstream API-compat reference* — not as a live MiOS backend. The section is
 > retained as a marker so older references to it resolve.
