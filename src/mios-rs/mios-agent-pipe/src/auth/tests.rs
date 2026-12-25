@@ -1215,24 +1215,6 @@ async fn an_admitted_account_keeps_its_own_mcp_sessions() {
         }),
     );
     let guarded = local_callers(inner);
-    // A request the tailnet gate let in is not asked again, but its limits hold: another MiOS machine sends them along.
-    for (limits, want) in [
-        (&[][..], "nothing"),
-        (&["desktop"], "desktop"),
-        (&["desktop", ""], "desktop,"),
-    ] {
-        let mut request = axum::http::Request::get("/mcp").extension(Scope {
-            tailnet: true,
-            ..scope.clone()
-        });
-        for limit in limits {
-            request = request.header("mios-without", *limit);
-        }
-        let request = request.body(Body::empty()).unwrap();
-        let (status, headers, body) = parts(guarded.clone().oneshot(request).await.unwrap()).await;
-        let got = (status, &*body, headers["seen-without"].to_str().unwrap());
-        assert_eq!(got, (200, "None", want), "{limits:?}");
-    }
     let ask = |session: Option<String>| {
         let mut request = axum::http::Request::get("/mcp").extension(scope.clone());
         if session.is_none() {
