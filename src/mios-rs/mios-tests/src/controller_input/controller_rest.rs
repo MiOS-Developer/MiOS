@@ -127,6 +127,20 @@ const CASES: &[Case] = &[
         },
     ),
     (
+        "shared usb approvals are for the account that identity.username names",
+        || {
+            let dir = tempfile::tempdir()?;
+            let vendor = dir.path().join("mios.toml");
+            fs::write(&vendor, "[identity]\nusername = \"no-such-owner\"\n")?;
+            miosd("mios-usbguard")
+                .args(["--sync-peers"])
+                .env("MIOS_VENDOR_TOML", &vendor)
+                .env("MIOS_HOST_TOML", dir.path().join("none.toml"))
+                .refused("the owner's account \"no-such-owner\" is absent")?;
+            Ok(())
+        },
+    ),
+    (
         "the usbguard daemon lets the owner change rules, wheel read them and others nothing",
         || {
             let tools = ["usbguard-daemon", "usbguard", "unshare", "setpriv", "ip"];

@@ -80,7 +80,11 @@ impl Editor {
         self.run_with(&self.file("root"), &[], &args)
     }
     fn json(&self, args: &str) -> Json {
+        self.json_with(0, args)
+    }
+    fn json_with(&self, code: i32, args: &str) -> Json {
         let done = self.run(&format!("{args} --json"));
+        assert_eq!(done.code, code, "{args}: {done:?}");
         serde_json::from_str(&done.out).unwrap_or_else(|e| panic!("{args}: {e} {done:?}"))
     }
     fn tier(&self) -> toml::Value {
@@ -451,8 +455,7 @@ fn drawings_uses_search_conflicts_and_devices() {
     assert!(!editor.user.exists(), "looking writes nothing");
 
     let editor = Editor::new("[desktop.screenshot]\nbindings = [ { key = \"SUPER + C\", args = \"region\", label = \"Shot\" } ]\n");
-    assert_eq!(editor.run("conflicts").code, 1);
-    let conflicts = editor.json("conflicts");
+    let conflicts = editor.json_with(1, "conflicts");
     let on_c = |one: &Json| one["conflict"] == true && one["input"] == "key:c";
     assert!(
         conflicts.as_array().unwrap().iter().any(on_c),
