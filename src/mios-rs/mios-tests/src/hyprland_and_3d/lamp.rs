@@ -1,8 +1,14 @@
 // AI-hint: Tests of the magic lamp: the wobbly plugin's C++ and its settings, and the dock that tells it where icons and minimized windows are.
 // AI-related: src/mios-rs/mios-tests/src/support.rs, tests/fixtures/dock-lamp/shell.qml, usr/share/mios/quickshell/DockLamp.qml, usr/share/mios/hyprland/plugins/mios-wobbly/lamp.cpp
+use super::{
+    found,
+    live::{needs, needs_path, wait, Fallible},
+    part,
+};
 use crate::support::*;
+use regex::Regex;
 use serde_json::{json, Value};
-use std::{fs, process, thread::sleep, time::Duration, time::Instant};
+use std::{fs, path::Path, process, thread::sleep, time::Duration};
 
 const PLUGIN: &str = "usr/share/mios/hyprland/plugins/mios-wobbly";
 const SHELL: &str = "usr/share/mios/quickshell";
@@ -11,6 +17,9 @@ const SHELL: &str = "usr/share/mios/quickshell";
 fn flat(path: &str) -> String {
     let words: Vec<_> = text(path).split_whitespace().collect();
     words.join(" ")
+}
+fn qml(name: &str) -> &'static str {
+    text(&format!("{SHELL}/{name}.qml"))
 }
 
 /// Minimize must ask the lamp and, without the plugin, move the window away without following it.
@@ -32,7 +41,8 @@ impl Drop for Dock {
     }
 }
 impl Dock {
-    fn start(clients: &str, origins: Option<Value>) -> Result<Dock, Box<dyn std::error::Error>> {
+    fn start(clients: &str, origins: Option<Value>) -> Fallible<Dock> {
+        needs(&["quickshell"])?;
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir()?;
         let top = dir.path();
@@ -95,20 +105,18 @@ impl Dock {
     fn state(&self, args: &[&str]) -> Value {
         serde_json::from_str(&self.call(args)).unwrap_or_default()
     }
-    fn wait(&self, what: &str, ready: impl Fn(&Value) -> bool) -> Result<Value, String> {
-        let end = Instant::now() + Duration::from_secs(10);
-        loop {
-            let state = self.state(&["state"]);
-            if ready(&state) {
-                return Ok(state);
-            }
-            if Instant::now() > end {
-                return Err(format!("no {what}: {state}\n{}", self.read("log")));
-            }
-            sleep(Duration::from_millis(100));
+    fn wait(&self, what: &str, ready: impl Fn(&Value) -> bool) -> Fallible<Value> {
+        let mut state = Value::Null;
+        let held = wait(10.0, || {
+            state = self.state(&["state"]);
+            ready(&state).then_some(())
+        });
+        match held {
+            Some(()) => Ok(state),
+            None => Err(format!("no {what}: {state}\n{}", self.read("log")).into()),
         }
     }
-    fn written(&self) -> Result<Value, String> {
+    fn written(&self) -> Fallible<Value> {
         self.wait("dock and launch files", |s| {
             s["write_count"].as_u64() >= Some(1) && s["launch_write_count"].as_u64() >= Some(1)
         })
@@ -122,7 +130,7 @@ impl Dock {
 }
 
 /// Replaces the plugin's list of minimized windows in one step, as the plugin does.
-fn publish(dir: &std::path::Path, origins: &Value) {
+fn publish(dir: &Path, origins: &Value) {
     let body = json!({"version": 1, "minimized": origins}).to_string();
     write(&dir.join("new"), &body);
     fs::rename(dir.join("new"), dir.join("minimized.json")).unwrap();
@@ -132,86 +140,59 @@ fn window(address: &str, workspace: &str, monitor: &str) -> Value {
     json!({"address": address, "workspace": {"name": workspace}, "class": "a.b", "monitorName": monitor})
 }
 
-fn minimized(state: &Value) -> Vec<(&str, &str)> {
+/// The address and output of each minimized window.
+fn minimized(state: &Value) -> Vec<[&str; 2]> {
     let windows = state["minimized_windows"].as_array().unwrap().iter();
     windows
-        .map(|w| {
-            (
-                w["address"].as_str().unwrap(),
-                w["monitorName"].as_str().unwrap(),
-            )
-        })
+        .map(|w| ["address", "monitorName"].map(|key| w[key].as_str().unwrap()))
         .collect()
 }
 
 pub const CASES: &[Case] = &[
-    (
-        "the minimize buttons ask the lamp and work without it",
-        || {
-            let find = |path: &[&str], key, value| {
-                let mut rows = setting(path).as_array().unwrap().iter();
-                let row = rows.find(|row| row.get(key).and_then(|v| v.as_str()) == Some(value));
-                row.unwrap_or_else(|| panic!("no {value} in {path:?}"))["action"]
-                    .as_str()
-                    .unwrap()
-            };
-            let bar = find(&["desktop", "hyprland", "hyprbars", "buttons"], "icon", "–");
-            let phone = find(
-                &["desktop", "mobile", "window_controls"],
-                "label",
-                "Minimize",
-            );
-            minimizes(bar, "")?;
-            minimizes(phone, r#"{window = "address:{address}"}"#)?;
-            assert!(minimizes(&bar.replace("hl.plugin.mios_lamp and", ""), "").is_err());
-            assert!(minimizes(&bar.replace(", follow = false", ""), "").is_err());
-            Ok(())
-        },
-    ),
-    (
-        "the plugin knows every lamp and wobble setting it is given",
-        || {
-            let sources = [
-                text(&format!("{PLUGIN}/main.cpp")),
-                text(&format!("{PLUGIN}/lamp.cpp")),
-            ]
-            .concat();
-            let key = regex::Regex::new(r#"\["(\w+)"\] = [^{]"#)?;
-            for name in ["mios_lamp", "mios_wobbly"] {
-                let lua = text("usr/share/mios/hyprland/hyprland.lua");
-                let table = lua.split_once(&format!("[\"{name}\"] = {{")).unwrap().1;
-                let keys: Vec<_> = key
-                    .captures_iter(table.split_once('}').unwrap().0)
-                    .map(|c| c[1].to_string())
-                    .collect();
-                assert!(keys.len() >= 8, "{name}: {keys:?}");
-                for key in keys {
-                    has(&sources, &[&format!("\"plugin:{name}:{key}\"")])?;
-                }
+    ("the minimize buttons ask the lamp, or do without", || {
+        let action = |path: &[&str], key, name| {
+            let mut rows = setting(path).as_array().unwrap().iter();
+            let row = rows.find(|row| row.get(key).and_then(|v| v.as_str()) == Some(name));
+            let row = row.unwrap_or_else(|| panic!("no {name} in {path:?}"));
+            row["action"].as_str().unwrap()
+        };
+        let bar = ["desktop", "hyprland", "hyprbars", "buttons"];
+        let bar = action(&bar, "icon", "–");
+        let phone = ["desktop", "mobile", "window_controls"];
+        let phone = action(&phone, "label", "Minimize");
+        minimizes(bar, "")?;
+        minimizes(phone, r#"{window = "address:{address}"}"#)?;
+        assert!(minimizes(&bar.replace("hl.plugin.mios_lamp and", ""), "").is_err());
+        assert!(minimizes(&bar.replace(", follow = false", ""), "").is_err());
+        Ok(())
+    }),
+    ("the plugin knows every setting it is given", || {
+        let source = |name: &str| text(&format!("{PLUGIN}/{name}.cpp"));
+        let sources = source("main").to_owned() + source("lamp");
+        let lua = text("usr/share/mios/hyprland/hyprland.lua");
+        for name in ["mios_lamp", "mios_wobbly"] {
+            let table = part(lua, &format!("[\"{name}\"] = {{"), "}");
+            let keys = found(r#"\["(\w+)"\] = [^{]"#, table);
+            assert!(keys.len() >= 8, "{name}: {keys:?}");
+            for key in keys {
+                has(&sources, &[&format!("\"plugin:{name}:{key}\"")])?;
             }
-            Ok(())
-        },
-    ),
-    (
-        "the wobble and lamp models pass their own C++ tests",
-        || {
-            if !installed("make") || !installed("g++") {
-                return skip("make or g++ missing");
-            }
-            let dir = tempfile::tempdir()?;
-            let out = run("make")
-                .args(["-j2", "-C", PLUGIN, "test"])
-                .env("TMPDIR", dir.path())
-                .limit(110)
-                .ok()?;
-            has(&out, &["passed", "OK (0 failures)"])
-        },
-    ),
-    (
-        "a wobbling window keeps its brightness while its glass fades",
-        || {
-            let main = flat(&format!("{PLUGIN}/main.cpp"));
-            has(&main, &[
+        }
+        Ok(())
+    }),
+    ("the wobble and lamp models pass their C++ tests", || {
+        needs(&["make", "g++"])?;
+        let dir = tempfile::tempdir()?;
+        let out = run("make")
+            .args(["-j2", "-C", PLUGIN, "test"])
+            .env("TMPDIR", dir.path())
+            .limit(110)
+            .ok()?;
+        has(&out, &["passed", "OK (0 failures)"])
+    }),
+    ("a wobbling window stays bright as its glass fades", || {
+        let main = flat(&format!("{PLUGIN}/main.cpp"));
+        has(&main, &[
             "uniform float uGain;",
             "clamp(texture(uTex, vUV) * uGain, 0.0, 1.0)",
             "const float gain = 1.0f / std::max(s->paneFade, 0.05f);",
@@ -221,23 +202,19 @@ pub const CASES: &[Case] = &[
             "alpha(Desktop::View::WINDOW_ALPHA_LAYOUT)->setValueAndWarp(s.paneFade);",
             "g_cfg.flipY, g_cfg.paneFade})",
         ])?;
-            assert!(
-                regex::Regex::new(r#""plugin:mios_wobbly:pane_fade", "[^"]*", 1\.F\)"#)?
-                    .is_match(&main),
-                "full-strength glass by default"
-            );
-            lacks(
-                &main,
-                &["const float gain = 1.0f;", "glUniform1f(g_locGain, 1.0f);"],
-            )
-        },
-    ),
+        assert!(
+            Regex::new(r#""plugin:mios_wobbly:pane_fade", "[^"]*", 1\.F\)"#)?.is_match(&main),
+            "full-strength glass by default"
+        );
+        lacks(
+            &main,
+            &["const float gain = 1.0f;", "glUniform1f(g_locGain, 1.0f);"],
+        )
+    }),
     // No compositor runs here, so these hold the source to fixes that were each made for a real fault.
-    (
-        "minimize and restore keep their fixes in the plugin",
-        || {
-            let lamp = flat(&format!("{PLUGIN}/lamp.cpp"));
-            for (count, line) in [
+    ("minimize and restore keep their fixes", || {
+        let lamp = flat(&format!("{PLUGIN}/lamp.cpp"));
+        for (count, line) in [
             (2, "rec.geometry = CBox{w->positionAnimation()->goal(), w->sizeAnimation()->goal()}; rec.timeMs = epochMs();"),
             (2, "recordFullLayout(rec);"),
             (2, "recordTiles(w);"),
@@ -245,7 +222,7 @@ pub const CASES: &[Case] = &[
         ] {
             assert_eq!(lamp.matches(line).count(), count, "{line}");
         }
-            has(&lamp, &[
+        has(&lamp, &[
             // the window's workspace and output move together
             "w->m_workspace->m_monitor = target;",
             "w->m_monitor = target;",
@@ -267,116 +244,102 @@ pub const CASES: &[Case] = &[
             "if (std::rename(tmp.c_str(), path.c_str()) != 0) {",
             "if (std::erase_if(g_minimized, [&](const SMinimized& m) { return m.window.get() == w.get(); }) > 0)",
         ])?;
-            // a dispatcher string from the old config format is an error that nothing reports
-            lacks(&lamp, &["dispatch(\"swapwindow", "if (false &&"])
-        },
-    ),
-    (
-        "the dock and the plugin share their files, with no process per event",
-        || {
-            let dock = text("usr/share/mios/quickshell/DockLamp.qml");
-            let lamp = text(&format!("{PLUGIN}/lamp.cpp"));
-            for file in [
-                "mios-dock-icons.json",
-                "mios-lamp-launch.json",
-                "mios-lamp-minimized.json",
-            ] {
-                has(dock, &[&format!("(runtimeDir + \"/{file}\")")])?;
-                assert!(
-                    regex::Regex::new(&format!(r#"runtimePath\(g_cfg\.\w+, "{file}"\)"#))?
-                        .is_match(lamp),
-                    "{file}"
-                );
-            }
-            has(lamp, &["\"plugin:mios_lamp:minimized_file\""])?;
-            lacks(dock, &["\"mios-lamp\", \"status\""])?;
-            let part = |kind: &str, name: &str| -> Result<&str, String> {
-                let start = format!("property {kind} {name}: {kind} {{");
-                let body = dock.split_once(&start).ok_or(format!("no {start}"))?.1;
-                Ok(body.split_once("\n    }").unwrap().0)
-            };
-            has(part("FileView", "dockWriter")?, &["atomicWrites: true"])?;
-            has(part("FileView", "launchWriter")?, &["blockWrites: true"])?;
-            has(part("FileView", "minimizedView")?, &["watchChanges: true"])?;
-            for timer in ["refreshFast", "refreshSettled", "refreshAfterLamp"] {
-                lacks(part("Timer", timer)?, &["running = true", "Status"])?;
-            }
-            Ok(())
-        },
-    ),
-    (
-        "a minimized window's dock tile shows it once and restores it from there",
-        || {
-            has(text(&format!("{SHELL}/Sidebar.qml")), &[
+        // a dispatcher string from the old config format is an error that nothing reports
+        lacks(&lamp, &["dispatch(\"swapwindow", "if (false &&"])
+    }),
+    ("the dock and the plugin share their files", || {
+        let dock = qml("DockLamp");
+        let lamp = text(&format!("{PLUGIN}/lamp.cpp"));
+        for file in [
+            "mios-dock-icons.json",
+            "mios-lamp-launch.json",
+            "mios-lamp-minimized.json",
+        ] {
+            has(dock, &[&format!("(runtimeDir + \"/{file}\")")])?;
+            assert!(
+                Regex::new(&format!(r#"runtimePath\(g_cfg\.\w+, "{file}"\)"#))?.is_match(lamp),
+                "{file}"
+            );
+        }
+        has(lamp, &["\"plugin:mios_lamp:minimized_file\""])?;
+        lacks(dock, &["\"mios-lamp\", \"status\""])?;
+        let block = |kind: &str, name: &str| {
+            part(
+                dock,
+                &format!("property {kind} {name}: {kind} {{"),
+                "\n    }",
+            )
+        };
+        for (view, line) in [
+            ("dockWriter", "atomicWrites: true"),
+            ("launchWriter", "blockWrites: true"),
+            ("minimizedView", "watchChanges: true"),
+        ] {
+            has(block("FileView", view), &[line])?;
+        }
+        for timer in ["refreshFast", "refreshSettled", "refreshAfterLamp"] {
+            lacks(block("Timer", timer), &["running = true", "Status"])?;
+        }
+        Ok(())
+    }),
+    ("a minimized window has one dock tile", || {
+        let sidebar = qml("Sidebar");
+        has(sidebar, &[
             "DockLamp.restore(addr, \"minimized\", rect)",
             "readonly property var allMinimizedTiles:",
             "return dock.allMinimizedTiles.filter(m => !dock.dockApps.some(e => root.ownsClass(e, m.appId) || root.ownsClass(e, m.initialClass)))",
             "return dock.allMinimizedTiles.find(m => root.ownsClass(entry, m.appId) || root.ownsClass(entry, m.initialClass))",
         ])?;
-            lacks(
-                text(&format!("{SHELL}/Sidebar.qml")),
-                &[
-                    "DockLamp.restore(addr, \"icon\", rect)",
-                    "if (root.isToplevelMinimized(t)) return",
-                ],
-            )?;
-            has(text(&format!("{SHELL}/DockLamp.qml")), &[
+        lacks(
+            sidebar,
+            &[
+                "DockLamp.restore(addr, \"icon\", rect)",
+                "if (root.isToplevelMinimized(t)) return",
+            ],
+        )?;
+        has(qml("DockLamp"), &[
             "const isSpecial = wsName.startsWith(\"special:\") || tlWsName.startsWith(\"special:\")",
         ])
-        },
-    ),
+    }),
     ("rearranging the dock ends by itself", || {
         assert!(setting(&["desktop", "dock", "reorder_idle_ms"]).as_integer() > Some(0));
         has(
-            text(&format!("{SHELL}/DockConfig.qml")),
+            qml("DockConfig"),
             &["reorderIdleMs: num(table, \"reorder_idle_ms\""],
         )?;
-        let dock = text(&format!("{SHELL}/DockLamp.qml"));
+        let dock = qml("DockLamp");
         has(dock, &["Timer { interval: DockConfig.reorderIdleMs; running: lamp.reorderMode; onTriggered: lamp.reorderMode = false }"])?;
-        let moving = dock.split_once("function movePin(").unwrap().1;
-        has(
-            moving.split_once("\n    }").unwrap().0,
-            &["lamp.touchReorder()"],
-        )
+        let moving = part(dock, "function movePin(", "\n    }");
+        has(moving, &["lamp.touchReorder()"])
     }),
-    (
-        "the dock's QML files parse, and a broken one does not",
-        || {
-            let packaged = "/usr/lib64/qt6/bin/qmllint";
-            let lint = if installed("qmllint") {
-                "qmllint"
-            } else {
-                packaged
-            };
-            if lint == packaged && !std::path::Path::new(packaged).is_file() {
-                return skip("qmllint missing");
-            }
-            for file in ["DockLamp.qml", "Sidebar.qml", "Config.qml"] {
-                let args = ["-I", "/usr/lib64/qt6/qml", file];
-                let done = run(lint).args(args).dir(&repo().join(SHELL)).done()?;
-                lacks(&(done.out + &done.err), &["[syntax]", "Error:"])
-                    .map_err(|e| format!("{file}: {e}"))?;
-            }
-            let dir = tempfile::tempdir()?;
-            write(
-                &dir.path().join("Broken.qml"),
-                "import QtQuick\nItem { property var rect: [1, 2, }\n",
-            );
-            let done = run(lint).args(["Broken.qml"]).dir(dir.path()).done()?;
-            has(&(done.out + &done.err), &["[syntax]"])
-        },
-    ),
-    ("the dock tells the plugin where everything is", || {
-        if !installed("quickshell") {
-            return skip("quickshell missing");
+    ("the dock's QML files parse", || {
+        let packaged = "/usr/lib64/qt6/bin/qmllint";
+        let own = installed("qmllint");
+        if !own {
+            needs_path(packaged)?;
         }
+        let lint = |dir: &Path, args: &[&str]| -> Fallible<String> {
+            let lint = run(if own { "qmllint" } else { packaged });
+            let done = lint.args(args).dir(dir).done()?;
+            Ok(done.out + &done.err)
+        };
+        for file in ["DockLamp.qml", "Sidebar.qml", "Config.qml"] {
+            let told = lint(&repo().join(SHELL), &["-I", "/usr/lib64/qt6/qml", file])?;
+            lacks(&told, &["[syntax]", "Error:"]).map_err(|e| format!("{file}: {e}"))?;
+        }
+        let dir = tempfile::tempdir()?;
+        let broken = "import QtQuick\nItem { property var rect: [1, 2, }\n";
+        write(&dir.path().join("Broken.qml"), broken);
+        has(&lint(dir.path(), &["Broken.qml"])?, &["[syntax]"])
+    }),
+    ("the dock tells the plugin where everything is", || {
         let clients = [
             window("0xdeadbeef01", "special:minimized", "PHONE"),
             window("0x12345678", "1", "DESK"),
         ];
         let dock = Dock::start(&json!({"clients": clients}).to_string(), None)?;
         let state = dock.written()?;
-        assert_eq!(minimized(&state), [("0xdeadbeef01", "PHONE")]);
+        assert_eq!(minimized(&state), [["0xdeadbeef01", "PHONE"]]);
         let file = dock.json("dock.json");
         assert_eq!(file["version"], 1);
         let outputs = &file["outputs"];
@@ -418,83 +381,57 @@ pub const CASES: &[Case] = &[
         assert_eq!(launches.as_array().map(Vec::len), Some(1), "{launches}");
         assert_eq!(launches[0]["app_id"], "org.gnome.Nautilus");
         assert_eq!(launches[0]["rect"], json!([992, 1016, 48, 56]));
-        assert!(launches[0]["classes"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("nautilus")));
+        let classes = launches[0]["classes"].as_array().unwrap();
+        assert!(classes.contains(&json!("nautilus")));
 
         let window = r#"{window = "address:0xdeadbeef01"}"#;
         let away = dock.call(&["minimize", "0xdeadbeef01"]);
         minimizes(&away, window)?;
-        has(
-            &away,
-            &[
-                r#"hl.dsp.window.move({workspace = "special:minimized", window = "address:0xdeadbeef01", follow = false})"#,
-            ],
-        )?;
-        has(
-            &dock.call(&["restore", "0xdeadbeef01", "minimized"]),
-            &[
-                r#"hl.plugin.mios_lamp and hl.plugin.mios_lamp.restore({window = "address:0xdeadbeef01", source = "minimized"})"#,
-                r#"hl.dsp.window.move({workspace = "e+0", window = "address:0xdeadbeef01"})"#,
-            ],
-        )?;
+        let plain = r#"hl.dsp.window.move({workspace = "special:minimized", window = "address:0xdeadbeef01", follow = false})"#;
+        has(&away, &[plain])?;
+        let back = dock.call(&["restore", "0xdeadbeef01", "minimized"]);
+        let lamp = r#"hl.plugin.mios_lamp and hl.plugin.mios_lamp.restore({window = "address:0xdeadbeef01", source = "minimized"})"#;
+        let plain = r#"hl.dsp.window.move({workspace = "e+0", window = "address:0xdeadbeef01"})"#;
+        has(&back, &[lamp, plain])?;
         assert!(dock.state(&["state"])["restoring_windows"]["0xdeadbeef01"].is_object());
         Ok(())
     }),
     ("pins and stars keep their order and are saved", || {
-        if !installed("quickshell") {
-            return skip("quickshell missing");
-        }
         let dock = Dock::start("{}", None)?;
         dock.written()?;
-        for (list, call, want) in [
-            (
-                "custom_pinned",
-                &["pin", "mios-terminal.desktop"][..],
-                json!(["mios-terminal"]),
-            ),
-            (
-                "custom_pinned",
-                &["pin", "mios-zen.desktop"],
-                json!(["mios-terminal", "mios-zen"]),
-            ),
-            (
-                "custom_pinned",
-                &["movePin", "mios-zen", "-1"],
-                json!(["mios-zen", "mios-terminal"]),
-            ),
-            (
-                "custom_pinned",
-                &["unpin", "mios-zen"],
-                json!(["mios-terminal"]),
-            ),
-            (
-                "starred_apps",
-                &["star", "org.gnome.Nautilus.desktop"],
-                json!(["org.gnome.Nautilus"]),
-            ),
-            (
-                "starred_apps",
-                &["star", "mios-portal.desktop"],
-                json!(["org.gnome.Nautilus", "mios-portal"]),
-            ),
-            (
-                "starred_apps",
-                &["moveStar", "mios-portal", "-1"],
-                json!(["mios-portal", "org.gnome.Nautilus"]),
-            ),
-            (
-                "starred_apps",
-                &["unstar", "org.gnome.Nautilus"],
-                json!(["mios-portal"]),
-            ),
-            ("reorder_mode", &["setReorderMode", "true"], json!(true)),
-            ("reorder_mode", &["setReorderMode", "false"], json!(false)),
-            ("reorder_mode", &["setReorderMode", "true"], json!(true)),
-        ] {
-            assert_eq!(dock.state(call)[list], want, "{call:?}");
-        }
+        let check = |list: &str, calls: &[(&[&str], Value)]| {
+            for (call, want) in calls {
+                assert_eq!(&dock.state(call)[list], want, "{call:?}");
+            }
+        };
+        let (terminal, zen) = ("mios-terminal", "mios-zen");
+        check(
+            "custom_pinned",
+            &[
+                (&["pin", "mios-terminal.desktop"], json!([terminal])),
+                (&["pin", "mios-zen.desktop"], json!([terminal, zen])),
+                (&["movePin", zen, "-1"], json!([zen, terminal])),
+                (&["unpin", zen], json!([terminal])),
+            ],
+        );
+        let (files, portal) = ("org.gnome.Nautilus", "mios-portal");
+        check(
+            "starred_apps",
+            &[
+                (&["star", "org.gnome.Nautilus.desktop"], json!([files])),
+                (&["star", "mios-portal.desktop"], json!([files, portal])),
+                (&["moveStar", portal, "-1"], json!([portal, files])),
+                (&["unstar", files], json!([portal])),
+            ],
+        );
+        check(
+            "reorder_mode",
+            &[
+                (&["setReorderMode", "true"], json!(true)),
+                (&["setReorderMode", "false"], json!(false)),
+                (&["setReorderMode", "true"], json!(true)),
+            ],
+        );
         dock.wait("end of rearranging", |s| s["reorder_mode"] == json!(false))?;
         dock.wait("saved pins", |s| {
             s["prefs_write_count"].as_u64() >= Some(2)
@@ -503,52 +440,42 @@ pub const CASES: &[Case] = &[
         assert_eq!(dock.json("prefs.json")["pinned"], json!(["mios-terminal"]));
         Ok(())
     }),
-    (
-        "a minimized window belongs to the output the plugin names",
-        || {
-            if !installed("quickshell") {
-                return skip("quickshell missing");
+    ("the plugin names a minimized window's output", || {
+        // Hyprland reports one output for both, whichever window was minimized last.
+        let clients = ["0xa0a0", "0xb0b0"].map(|a| window(a, "special:minimized", "DESK"));
+        let clients = json!({"clients": clients}).to_string();
+        let origins = |b: &str| json!([{"address": "0xa0a0", "monitor": "DESK"}, {"address": "0xb0b0", "monitor": b}]);
+        let shared = [["0xa0a0", "DESK"], ["0xb0b0", "DESK"]];
+        let dock = Dock::start(&clients, Some(origins("PHONE")))?;
+        let named = |output: &'static str| {
+            move |s: &Value| {
+                s["plugin_origin"]["0xb0b0"] == output
+                    && s["minimized_windows"].as_array().map(Vec::len) == Some(2)
             }
-            // Hyprland reports one output for both, whichever window was minimized last.
-            let clients = ["0xa0a0", "0xb0b0"].map(|a| window(a, "special:minimized", "DESK"));
-            let clients = json!({"clients": clients}).to_string();
-            let origins = |b: &str| json!([{"address": "0xa0a0", "monitor": "DESK"}, {"address": "0xb0b0", "monitor": b}]);
-            let shared = [("0xa0a0", "DESK"), ("0xb0b0", "DESK")];
-            let dock = Dock::start(&clients, Some(origins("PHONE")))?;
-            let named = |output: &'static str| {
-                move |s: &Value| {
-                    s["plugin_origin"]["0xb0b0"] == output
-                        && s["minimized_windows"].as_array().map(Vec::len) == Some(2)
-                }
-            };
-            assert_eq!(
-                minimized(&dock.wait("origin", named("PHONE"))?),
-                [("0xa0a0", "DESK"), ("0xb0b0", "PHONE")]
-            );
-            // the phone went away: the plugin rewrites its list, and the running dock sees it
-            publish(dock.dir.path(), &origins("DESK"));
-            assert_eq!(minimized(&dock.wait("new origin", named("DESK"))?), shared);
-            lacks(&dock.read("spawns"), &["mios-lamp"])?;
+        };
+        let state = dock.wait("origin", named("PHONE"))?;
+        let apart = [["0xa0a0", "DESK"], ["0xb0b0", "PHONE"]];
+        assert_eq!(minimized(&state), apart);
+        // the phone went away: the plugin rewrites its list, and the running dock sees it
+        publish(dock.dir.path(), &origins("DESK"));
+        assert_eq!(minimized(&dock.wait("new origin", named("DESK"))?), shared);
+        lacks(&dock.read("spawns"), &["mios-lamp"])?;
 
-            // without the plugin's list, or with a broken one, the reported output counts
-            let dock = Dock::start(&clients, None)?;
-            dock.written()?;
-            for broken in [false, true] {
-                if broken {
-                    write(&dock.dir.path().join("minimized.json"), "{not json");
-                }
-                sleep(Duration::from_secs(1));
-                let state = dock.state(&["state"]);
-                assert_eq!(state["plugin_origin"], json!({}), "broken: {broken}");
-                assert_eq!(minimized(&state), shared, "broken: {broken}");
+        // without the plugin's list, or with a broken one, the reported output counts
+        let dock = Dock::start(&clients, None)?;
+        dock.written()?;
+        for broken in [false, true] {
+            if broken {
+                write(&dock.dir.path().join("minimized.json"), "{not json");
             }
-            Ok(())
-        },
-    ),
-    ("launches are on disk at once and start no process", || {
-        if !installed("quickshell") {
-            return skip("quickshell missing");
+            sleep(Duration::from_secs(1));
+            let state = dock.state(&["state"]);
+            assert_eq!(state["plugin_origin"], json!({}), "broken: {broken}");
+            assert_eq!(minimized(&state), shared, "broken: {broken}");
         }
+        Ok(())
+    }),
+    ("launches are on disk at once and start no process", || {
         let dock = Dock::start("{}", None)?;
         dock.written()?;
         for _ in 0..5 {
@@ -568,9 +495,6 @@ pub const CASES: &[Case] = &[
         has(&dock.read("spawns"), &["sh -c", "prefs.json"])
     }),
     ("broken window data and addresses do nothing", || {
-        if !installed("quickshell") {
-            return skip("quickshell missing");
-        }
         let dock = Dock::start("{malformed json", None)?;
         assert_eq!(dock.written()?["minimized_windows"], json!([]));
         for address in [r#"0x12"; os.execute("bad")"#, "0x12\n", "0xZZ", " "] {
