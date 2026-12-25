@@ -492,8 +492,9 @@ mod tests {
             tailnet: true,
             ..nobody()
         };
+        // An account every machine has, so its number is what refuses it.
         let service = auth::Scope {
-            peercred: Some((1, 815, 815)),
+            peercred: Some((1, 1, 1)),
             ..nobody()
         };
         let unshared = "the machines do not share a login database";
