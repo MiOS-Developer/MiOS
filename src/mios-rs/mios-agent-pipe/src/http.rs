@@ -153,6 +153,11 @@ impl Request {
         if !requestable(&self.url) {
             return Err(Error::Other("Invalid URL".into()));
         }
+        // Some servers refuse a request that does not say what sends it.
+        let named = |(name, _): &(String, String)| name.eq_ignore_ascii_case("user-agent");
+        if !self.headers.iter().any(named) {
+            self.headers.push(("User-Agent".into(), USER_AGENT.into()));
+        }
         // Say that there is no body: some servers refuse a POST without a length.
         if self.body.is_empty() && matches!(self.method.as_str(), "POST" | "PUT" | "PATCH") {
             self.headers.push(("Content-Length".into(), "0".into()));
@@ -315,6 +320,9 @@ fn limited(body: Body, limit: Option<f64>) -> Body {
         },
     ))
 }
+
+/// What a request calls itself unless the caller names something else.
+const USER_AGENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
 
 /// By the connect limit in milliseconds and whether they pass by the proxy.
 type Clients = HashMap<(Option<u64>, bool), reqwest::Client>;
@@ -703,12 +711,11 @@ mod tests {
             .route(
                 "/echo",
                 any(|headers: HeaderMap, body: String| async move {
-                    let auth = headers
-                        .get("authorization")
-                        .map(|v| v.to_str().unwrap().to_owned());
+                    let sent = |name| headers.get(name).map(|v| v.to_str().unwrap().to_owned());
+                    let (auth, agent) = (sent("authorization"), sent("user-agent"));
                     (
                         axum::http::StatusCode::IM_A_TEAPOT,
-                        json!({"body": body, "auth": auth}).to_string(),
+                        json!({"body": body, "auth": auth, "agent": agent}).to_string(),
                     )
                 }),
             )
@@ -820,7 +827,12 @@ mod tests {
         assert_eq!((reply.status, reply.ok()), (418, false));
         assert_eq!(
             reply.json().await.unwrap(),
-            json!({"body": "{\"a\":1}", "auth": "Bearer t"})
+            json!({"body": "{\"a\":1}", "auth": "Bearer t", "agent": USER_AGENT})
+        );
+        let own = get(format!("{at}/echo")).header("user-agent", "own");
+        assert_eq!(
+            own.send().await.unwrap().json().await.unwrap()["agent"],
+            "own"
         );
         let mut lines = get(format!("{at}/drip"))
             .timeout(0.5)
