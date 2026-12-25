@@ -347,3 +347,9 @@ fn ports(table: Table, class: i32, rows: [(usize, usize); 2]) -> Option<HashSet<
     }
     known.then_some(found)
 }
+pub fn cpu_pressure() -> Option<f64> {
+    None
+}
+pub fn network_up() -> Option<bool> {
+    None
+}
