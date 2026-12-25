@@ -54,7 +54,7 @@ SERVICE_URL = os.environ.get(
 
 
 def _post_crawl(url: str, timeout: float, force_camoufox: bool) -> dict:
-    payload = {"url": url}
+    payload = {"url": url, "private_hosts": mios_public_web.exceptions()}
     if force_camoufox:
         payload["force_camoufox"] = True
     req = urllib.request.Request(
