@@ -414,6 +414,16 @@ class TestPageScript(unittest.TestCase):
             self.assertGreaterEqual(r["width"] * r["scale"], w - 1e-6)
             self.assertGreaterEqual(r["height"] * r["scale"], h - 1e-6)
 
+    def test_turning_the_phone_never_asks_for_a_square_desktop(self):
+        # 440 x 956 CSS px turned: the page is wide already while the visual viewport is still tall, and the reverse.
+        got = _node(
+            "console.log(JSON.stringify(["
+            "canvasSize(956,440,956,440,{scale:1,width:440,height:956},440,956),"
+            "canvasSize(440,956,440,956,{scale:1,width:956,height:440},956,440),"
+            "canvasSize(956,440,956,440,{scale:1,width:956,height:200},440,956)]))"
+        )
+        self.assertEqual(got, [{"w": 956, "h": 440}, {"w": 440, "h": 956}, {"w": 956, "h": 200}])
+
     def test_device_keyboard_shrinks_canvas_but_pinch_keeps_it(self):
         got = _node(
             "console.log(JSON.stringify(["
