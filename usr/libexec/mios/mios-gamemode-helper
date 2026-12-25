@@ -50,12 +50,19 @@ DEFAULTS = {
     "active_marker": "/run/mios-power/gamemode.active",
     "paused_units_file": "/run/mios-power/gamemode-paused-units.json",
     "status_file": "/run/mios-power/gamemode-status.json",
+    "placed_stamp": "/run/mios-power/gamemode.placed",
+    "require_placement": True,
+    "zram_pressure_swap_free_frac": 0.15,
     "probe_timeout_s": 1.5,
     "drop_caches": True,
     "compact_memory": True,
     "game_oom_score_adj": -500,
     "bg_oom_score_adj": 300,
     "bg_process_names": ["opencode.exe", "codex", "gnome-software"],
+    "preserved_process_names": [
+        "discord", "Discord", "discordptb", "discordcanary", "vesktop",
+        "chatgpt", "ChatGPT", "chatgpt-desktop", "com.openai.chat",
+    ],
     "quiesce_system_units": [
         "mios-cpu-node.service", "mios-llm-igpu.service", "mios-llm-light.service",
         "mios-searxng.service", "mios-webtools-crawl4ai.service",
@@ -112,6 +119,7 @@ def load_config(root: Path, overrides: argparse.Namespace) -> dict:
         cfg["active_marker"] = str(sd / "gamemode.active")
         cfg["paused_units_file"] = str(sd / "gamemode-paused-units.json")
         cfg["status_file"] = str(sd / "gamemode-status.json")
+        cfg["placed_stamp"] = str(sd / "gamemode.placed")
     return cfg
 
 
@@ -303,8 +311,25 @@ def _write_oom_adj(proc_dir: Path, value: int, dry_run: bool) -> bool:
         return False
 
 
-def classify_processes(proc_root: Path, bg_names: list[str], extra_game_pids: set[int]) -> tuple[list[int], list[int]]:
+PRESERVED_PROCESS_NAMES = frozenset({
+    "discord", "discordptb", "discordcanary", "vesktop",
+    "chatgpt", "chatgpt-desktop", "com.openai.chat",
+})
+
+
+def _preserved_name(comm: str, argv0: str, preserved: set[str]) -> bool:
+    names = {comm.lower(), os.path.basename(argv0).lower()}
+    return any(n in preserved or n.startswith("discord") or n.startswith("chatgpt") for n in names if n)
+
+
+def classify_processes(
+    proc_root: Path,
+    bg_names: list[str],
+    extra_game_pids: set[int],
+    preserved_names: list[str] | None = None,
+) -> tuple[list[int], list[int]]:
     bg_lower = {n.lower() for n in bg_names}
+    preserved = {n.lower() for n in (preserved_names or [])} | set(PRESERVED_PROCESS_NAMES)
     game_pids: list[int] = []
     bg_pids: list[int] = []
     if not proc_root.is_dir():
@@ -328,10 +353,12 @@ def classify_processes(proc_root: Path, bg_names: list[str], extra_game_pids: se
             or "steamapps/common/" in cmdline
             or (comm.lower().endswith(".exe") and ("proton" in cmdline.lower() or "wine" in cmdline.lower() or "forza" in comm.lower()))
         )
+        argv0 = cmdline_raw.split(b"\x00", 1)[0].decode("utf-8", errors="ignore")
+        if _preserved_name(comm, argv0, preserved):
+            continue
         if is_game:
             game_pids.append(pid)
             continue
-        argv0 = cmdline_raw.split(b"\x00", 1)[0].decode("utf-8", errors="ignore")
         if comm.lower() in bg_lower or os.path.basename(argv0).lower() in bg_lower:
             bg_pids.append(pid)
     return sorted(set(game_pids)), sorted(set(bg_pids))
@@ -340,7 +367,12 @@ def classify_processes(proc_root: Path, bg_names: list[str], extra_game_pids: se
 def tune_oom_scores(proc_root: Path, cfg: dict, extra_game_pids: set[int], dry_run: bool) -> tuple[list[int], list[dict]]:
     game_adj = int(cfg.get("game_oom_score_adj", -500))
     bg_adj = int(cfg.get("bg_oom_score_adj", 300))
-    game_pids, bg_pids = classify_processes(proc_root, list(cfg.get("bg_process_names") or []), extra_game_pids)
+    game_pids, bg_pids = classify_processes(
+        proc_root,
+        list(cfg.get("bg_process_names") or []),
+        extra_game_pids,
+        list(cfg.get("preserved_process_names") or []),
+    )
     applied_games = [pid for pid in game_pids if _write_oom_adj(proc_root / str(pid), game_adj, dry_run)]
     applied_bg: list[dict] = []
     for pid in bg_pids:
@@ -352,9 +384,53 @@ def tune_oom_scores(proc_root: Path, cfg: dict, extra_game_pids: set[int], dry_r
     return applied_games, applied_bg
 
 
+def zram_under_pressure(proc_root: Path, cfg: dict) -> bool:
+    mem = read_meminfo(proc_root)
+    swap_total = mem.get("SwapTotal", 0)
+    if swap_total <= 0:
+        return False
+    frac = float(cfg.get("zram_pressure_swap_free_frac", 0.15))
+    return (mem.get("SwapFree", 0) / swap_total) < frac
+
+
+def _placement_stamps(cfg: dict) -> list[Path]:
+    stamps = []
+    configured = cfg.get("placed_stamp")
+    if configured:
+        stamps.append(Path(configured))
+    # Disposable --state-dir runs stay isolated from the live user-session stamp.
+    live_state = str(cfg.get("state_dir") or "") == "/run/mios-power"
+    runtime_root = Path("/run/user")
+    if live_state and runtime_root.is_dir():
+        for entry in runtime_root.iterdir():
+            stamps.append(entry / "mios" / "gamemode.placed")
+    return stamps
+
+
+def placement_verified(cfg: dict, proc_root: Path, extra_game_pids: set[int]) -> bool:
+    """Offload only after the compositor has recorded a mapped game window."""
+    del proc_root, extra_game_pids
+    if not cfg.get("require_placement", True):
+        return True
+    return any(path.is_file() for path in _placement_stamps(cfg))
+
+
+def exit_verified(proc_root: Path, cfg: dict) -> bool:
+    games, _ = classify_processes(
+        proc_root,
+        list(cfg.get("bg_process_names") or []),
+        set(),
+        list(cfg.get("preserved_process_names") or []),
+    )
+    return not games
+
+
 def reclaim_memory(proc_root: Path, cfg: dict, dry_run: bool) -> dict:
-    report = {"drop_caches": False, "compact_memory": False}
+    report = {"drop_caches": False, "compact_memory": False, "skipped_zram_pressure": False}
     if dry_run:
+        return report
+    if zram_under_pressure(proc_root, cfg):
+        report["skipped_zram_pressure"] = True
         return report
     try:
         os.sync()
@@ -382,6 +458,12 @@ def do_start(cfg: dict, args: argparse.Namespace) -> int:
     state_dir.mkdir(parents=True, exist_ok=True)
     with (state_dir / ".lock").open("a+") as lock_fh:
         fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+
+        if not placement_verified(cfg, proc_root, extra_game_pids):
+            atomic_write_text(status_file, json.dumps({
+                "active": False, "pending_placement": True, "checked_at": now_iso(),
+            }, indent=2) + "\n")
+            return 0
 
         if paused_file.is_file():
             try:
@@ -476,10 +558,26 @@ def do_end(cfg: dict, args: argparse.Namespace) -> int:
     state_dir.mkdir(parents=True, exist_ok=True)
     with (state_dir / ".lock").open("a+") as lock_fh:
         fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        if not exit_verified(proc_root, cfg):
+            try:
+                prev_status = json.loads(status_file.read_text(encoding="utf-8")) if status_file.is_file() else {}
+            except (OSError, json.JSONDecodeError):
+                prev_status = {}
+            prev_status.update({
+                "active": marker.is_file(), "pending_exit": True, "checked_at": now_iso(),
+            })
+            atomic_write_text(status_file, json.dumps(prev_status, indent=2) + "\n")
+            return 0
         if overlay_path.is_file():
             overlay_path.unlink()
         if marker.is_file():
             marker.unlink()
+        for placed_stamp in _placement_stamps(cfg):
+            if placed_stamp.is_file():
+                try:
+                    placed_stamp.unlink()
+                except OSError:
+                    pass
 
         restored_units: list[str] = []
         skipped_unhealthy: list[str] = []

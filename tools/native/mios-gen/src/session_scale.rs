@@ -367,7 +367,7 @@ pub fn run(root: &Path, dir: Dir) -> Result<String, String> {
     };
     eval(
         &format!(
-            "MIOS_SCALE_EXPLICIT = MIOS_SCALE_EXPLICIT or {{}}; MIOS_SCALE_EXPLICIT['{name}'] = {mark}; hl.monitor({{output='{name}', mode='{mode}', position='{pos}', scale={scale}, transform={}}})",
+            "MIOS_APPLY_MONITOR_GEOMETRY({{output='{name}', mode='{mode}', position='{pos}', scale={scale}, transform={}}}); MIOS_SCALE_EXPLICIT = MIOS_SCALE_EXPLICIT or {{}}; MIOS_SCALE_EXPLICIT['{name}'] = {mark}",
             m["transform"].as_i64().unwrap_or(0)
         ),
         &[],

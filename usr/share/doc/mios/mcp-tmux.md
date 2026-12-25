@@ -479,8 +479,11 @@ clean double Guide turns 3D mode (the Hypr3D room) on or off from every
 graphical context, a captured app included. The interval and action are
 `controller.guide_double_press_ms` and `guide_double_press_action`. Single
 Guide actions wait for that interval, while holds and Guide chords cancel the
-pending tap. The dock action remains available on Super+Space and
-Ctrl+Super+Space through `keybindings.global.always_active_actions`.
+pending tap. Holding Guide alone for `capture_hold_ms` and releasing it is the
+long press, `guide_hold_action` (also 3D mode); another button, a stick flick
+or a controller-touchpad contact during the hold cancels it. The dock action
+remains available on Super+Space and Ctrl+Super+Space through
+`keybindings.global.always_active_actions`.
 
 The single tap has three exceptions:
 
@@ -490,8 +493,8 @@ The single tap has three exceptions:
 | a captured app | goes to the app; detach with L3+R3 to reach the dock |
 | a bare console without tmux | does nothing |
 
-On a bare console the double tap does nothing: 3D mode has no console form.
-Holding Guide alone for 3D mode is decided but not built.
+On a bare console the double tap and the long press do nothing: 3D mode has no
+console form.
 
 The dock and 3D mode are the `app-drawer` and `hypr3d-toggle` rows of
 `[[keybindings.global.bindings]]`. Each row states its binding for every

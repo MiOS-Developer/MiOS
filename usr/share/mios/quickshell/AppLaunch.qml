@@ -28,16 +28,22 @@ Singleton {
         delete next[key]
         jobs = next
     }
-    // The apps to choose from. Of several with one name, MiOS's own comes first, then the one pinned to the dock.
+    // The apps to choose from: one entry per desktop id, none another desktop's own (OnlyShowIn/NotShowIn). Of several
+    // with one name, MiOS's own comes first, then the one pinned to the dock.
     function choices(entries, pinned) {
         const rank = e => e.id.startsWith("mios-") ? 2 : DockLamp.isPinned(e, pinned) ? 1 : 0
-        const apps = entries.filter(e => !e.noDisplay)
-        const best = new Map()
-        apps.forEach(e => best.set(e.name, Math.max(best.get(e.name) || 0, rank(e))))
+        const apps = [], seen = new Set(), best = new Map()
+        for (const e of entries) {
+            const id = DockLamp.canonAppId(e).toLowerCase()
+            if (!id || seen.has(id) || e.noDisplay || !DockLamp.desktopVisible(e)) continue
+            seen.add(id); apps.push(e)
+            best.set(e.name, Math.max(best.get(e.name) || 0, rank(e)))
+        }
         return apps.filter(e => rank(e) === best.get(e.name))
     }
     function launch(entry, output, rect) {
-        if (!entry || !entry.id || jobs[entry.id]) return
+        if (!entry || !entry.id || entry.folder || entry.folderBack || (entry.agentApp && !entry.agentNative) || jobs[entry.id]) return
+        if (entry.meshService) { DockLamp.openService(entry); return }
         const job = checkFactory.createObject(launches, {entry: entry, outputName: output || "", iconRect: rect || []})
         const next = Object.assign({}, jobs)
         next[entry.id] = job

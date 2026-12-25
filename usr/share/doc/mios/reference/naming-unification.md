@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14942 keys.
+Registry total: 15127 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -112,7 +112,7 @@ Registry total: 14942 keys.
 | `hardware` | 22 | `MIOS_HARDWARE_` |
 | `metal` | 22 | `MIOS_METAL_` |
 | `meta` | 4 | `MIOS_META_` |
-| `verbs` | 1643 | `MIOS_VERBS_` |
+| `verbs` | 1793 | `MIOS_VERBS_` |
 | `install_phases` | 2 | `MIOS_INSTALL_PHASES_` |
 | `messages` | 38 | `MIOS_MESSAGES_` |
 | `smoke_tests` | 4 | `MIOS_SMOKE_TESTS_` |
@@ -169,7 +169,7 @@ Registry total: 14942 keys.
 | `agent_cli` | 359 | `MIOS_AGENT_CLI_` |
 | `ide` | 61 | `MIOS_IDE_` |
 | `monitor` | 2 | `MIOS_MONITOR_` |
-| `keybindings` | 589 | `MIOS_KEYBINDINGS_` |
+| `keybindings` | 593 | `MIOS_KEYBINDINGS_` |
 | `browser` | 23 | `MIOS_BROWSER_` |
 | `owui` | 45 | `MIOS_OWUI_` |
 | `recipes` | 90 | `MIOS_RECIPES_` |
@@ -183,14 +183,14 @@ Registry total: 14942 keys.
 | `remote` | 282 | `MIOS_REMOTE_` |
 | `windows` | 2206 | `MIOS_WINDOWS_` |
 | `containers` | 827 | `MIOS_CONTAINERS_` |
-| `nanokvm` | 58 | `MIOS_NANOKVM_` |
+| `nanokvm` | 59 | `MIOS_NANOKVM_` |
 | `guacamole` | 58 | `MIOS_GUACAMOLE_` |
 | `streaming` | 29 | `MIOS_STREAMING_` |
 | `flatpak` | 12 | `MIOS_FLATPAK_` |
 | `appearance` | 6 | `MIOS_APPEARANCE_` |
 | `graphics` | 5 | `MIOS_GRAPHICS_` |
 | `ai` | 99 | `MIOS_AI_` |
-| `desktop` | 1279 | `MIOS_DESKTOP_` |
+| `desktop` | 1295 | `MIOS_DESKTOP_` |
 | `image` | 32 | `MIOS_IMAGE_` |
 | `install` | 4 | `MIOS_INSTALL_` |
 | `bootc_install` | 6 | `MIOS_BOOTC_INSTALL_` |
@@ -201,7 +201,7 @@ Registry total: 14942 keys.
 | `browser_ai` | 5 | `MIOS_BROWSER_AI_` |
 | `orchestration` | 3 | `MIOS_ORCHESTRATION_` |
 | `virt` | 5 | `MIOS_VIRT_` |
-| `gaming` | 14 | `MIOS_GAMING_` |
+| `gaming` | 18 | `MIOS_GAMING_` |
 | `boot` | 38 | `MIOS_BOOT_` |
 | `sbom` | 8 | `MIOS_SBOM_` |
 | `ports` | 174 | `MIOS_PORTS_` |
@@ -224,7 +224,7 @@ Registry total: 14942 keys.
 | `host` | 36 | `MIOS_HOST_` |
 | `wsl2` | 58 | `MIOS_WSL2_` |
 | `terminal` | 127 | `MIOS_TERMINAL_` |
-| `theme` | 557 | `MIOS_THEME_` |
+| `theme` | 558 | `MIOS_THEME_` |
 | `branding` | 27 | `MIOS_BRANDING_` |
 | `btop` | 61 | `MIOS_BTOP_` |
 | `dashboard` | 9 | `MIOS_DASHBOARD_` |
@@ -293,6 +293,7 @@ Registry total: 14942 keys.
 | `repro_gate` | 5 | `MIOS_REPRO_GATE_` |
 | `namespace_bijection` | 2 | `MIOS_NAMESPACE_BIJECTION_` |
 | `verify_snapshot` | 2 | `MIOS_VERIFY_SNAPSHOT_` |
+| `android` | 9 | `MIOS_ANDROID_` |
 | `security_enroll` | 3 | `MIOS_SECURITY_ENROLL_` |
 | `typing` | 3 | `MIOS_TYPING_` |
 | `cli_contract` | 2 | `MIOS_CLI_CONTRACT_` |

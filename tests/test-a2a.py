@@ -14,6 +14,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -1139,6 +1140,33 @@ class TestA2ATranslateMapping(unittest.TestCase):
         with self.assertRaises(ValueError) as cm_unknown:
             mios_translate.translate({"source": "unsupported_protocol", "frames": []})
         self.assertIn("UNKNOWN SOURCE", str(cm_unknown.exception))
+
+
+class TestRefreshWritesOnlyChanges(unittest.TestCase):
+    """The 15-minute refresh of the peer list and the role prompts: a run that changes nothing writes nothing, or it
+    fills the record of settings changes ([security.config_watch]) with changes nobody made."""
+
+    def test_a_second_run_leaves_every_file_alone(self):
+        with tempfile.TemporaryDirectory() as folder:
+            env = {**os.environ, "MIOS_AGENT_PIPE": "http://127.0.0.1:9", "MIOS_A2A_SELF": "http://127.0.0.1:9",
+                   "MIOS_ROLE_SYSTEMS_DIR": os.path.join(folder, "roles"), "MIOS_A2A_PEERS": os.path.join(folder, "peers.json")}
+
+            def refresh():
+                for tool in ("mios-gen-role-system", "mios-a2a-discover"):
+                    subprocess.run([sys.executable, os.path.join(_ROOT, "usr/libexec/mios", tool)], env=env, check=True,
+                                   capture_output=True, timeout=120)
+                return {path: (os.stat(path).st_ino, os.stat(path).st_mtime_ns)
+                        for base, _, names in os.walk(folder) for path in (os.path.join(base, n) for n in names)}
+
+            first = refresh()
+            self.assertGreater(len(first), 1)
+            self.assertEqual(refresh(), first)
+            peers = env["MIOS_A2A_PEERS"]
+            with open(peers, "w", encoding="utf-8") as f:
+                f.write("{")
+            refresh()
+            with open(peers, encoding="utf-8") as f:
+                self.assertEqual(json.load(f), {"peers": []})
 
 
 class TestInteropReviewNegatives(unittest.TestCase):

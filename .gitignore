@@ -150,6 +150,7 @@ $Recycle.Bin\**
 !/.devcontainer/cloud-shell/README.md
 !/.devcontainer/cloud-shell/claude-code-cloud.sh
 !/.devcontainer/cloud-shell/codex-cloud.sh
+!/.devcontainer/cloud-shell/agent-environment.sh
 !/.devcontainer/cloud-shell/inplace-debian/
 !/.devcontainer/cloud-shell/inplace-debian/README.md
 !/.devcontainer/cloud-shell/inplace-debian/SHA256SUMS
@@ -220,6 +221,7 @@ $Recycle.Bin\**
 !/.agents/plugins/
 !/.agents/plugins/**
 !/.agents/subagents.json
+!/.agents/environment.json
 !/.agents/AGENTS.md
 !/.agents/COORDINATION.md
 !/.agents/checkpoints/

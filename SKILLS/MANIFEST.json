@@ -806,8 +806,8 @@
     {
       "path": "context/usr/share/doc/mios/mcp-tmux.md",
       "source": "/usr/share/doc/mios/mcp-tmux.md",
-      "sha256": "4d6d5b079b517faa81a9df7e84c63249da9ace5a83fa6a782c05873f1fa190a8",
-      "bytes": 31341,
+      "sha256": "f69b7e274eac9799d2a1815ad7f687c15582c892380fb9359b5721a457ff3935",
+      "bytes": 31505,
       "kind": "context"
     },
     {

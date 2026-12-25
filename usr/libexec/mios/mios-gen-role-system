@@ -145,9 +145,7 @@ def main() -> int:
         if args.dry_run:
             print(f"[dry-run] {name}: {len(sysprompt)} chars")
         else:
-            with open(os.path.join(args.out, f"{name}.md"), "w",
-                      encoding="utf-8", newline="\n") as f:
-                f.write(sysprompt + "\n")
+            mios_toml.write_changed(os.path.join(args.out, f"{name}.md"), sysprompt + "\n")
             print(f"rendered role: {name} ({len(sysprompt)} chars) -> "
                   f"{args.out}/{name}.md")
         rendered += 1

@@ -984,6 +984,16 @@ fn guide_and_claims_audit(
             out.push(format!("controller.guide_double_press_action: {v} is not a known action (mios-inputd runs only an action it resolves to a command: a key of [keybindings.global.action_argv] or one it derives; a planned action or a bare verb of another namespace does not load)"));
         }
     }
+    // Holding Guide alone is off when the key is absent, empty or "none", as in mios-inputd's config.rs.
+    let hold = ctl.get("guide_hold_action").and_then(Value::as_str);
+    if let Some(v) = ctl.get("guide_hold_action") {
+        if !v
+            .as_str()
+            .is_some_and(|a| matches!(a, "" | "none") || resolved.contains(a))
+        {
+            out.push(format!("controller.guide_hold_action: {v} is not a known action (mios-inputd runs only an action it resolves to a command; \"none\" turns it off)"));
+        }
+    }
     let nav = ctl
         .get("nav")
         .and_then(Value::as_table)
@@ -1042,8 +1052,15 @@ fn guide_and_claims_audit(
                         ));
                     }
                 }
-                // Guide held is the system-layer modifier itself: nothing to compare.
-                "hold" => {}
+                "hold" => {
+                    let runs = hold.filter(|a| !matches!(*a, "" | "none"));
+                    if runs != Some(action.as_str()) {
+                        out.push(wrong(
+                            "holding Guide alone (controller.guide_hold_action)",
+                            runs,
+                        ));
+                    }
+                }
                 key => {
                     let Some(system) = system else { continue };
                     let code = mios_resolver::keybindings::system_layer_code(key).ok();
@@ -5248,6 +5265,41 @@ direction_deg = 20\nreturn_ms = 250\ncooldown_ms = 400\n";
         let off = ctl.replace("guide_double_press_ms = 300", "guide_double_press_ms = 0");
         let a = analyze(&guide_ssot(&off, &guide_rows()), None).unwrap();
         assert!(has(&a, "hypr3d-toggle: controller \"guide:double\" but the Guide double tap (controller.guide_double_press_action) runs nothing"), "{:?}", a.findings);
+    }
+
+    #[test]
+    fn a_guide_hold_claim_names_the_long_press_action() {
+        let rows = guide_rows().replace(
+            "controller = \"guide:double\"",
+            "controller = [\"guide:double\", \"guide:hold\"]",
+        );
+        assert_ne!(rows, guide_rows());
+        let with = |hold: &str| {
+            let ctl = format!("{GUIDE}{hold}{SYSTEM_LAYER}");
+            analyze(&guide_ssot(&ctl, &rows), None).unwrap()
+        };
+        let a = with("\nguide_hold_action = \"mios:hyprland-3d-toggle\"");
+        assert!(a.findings.is_empty(), "{:?}", a.findings);
+        for off in [
+            "",
+            "\nguide_hold_action = \"\"",
+            "\nguide_hold_action = \"none\"",
+        ] {
+            let a = with(off);
+            assert!(has(&a, "hypr3d-toggle: controller \"guide:hold\" but holding Guide alone (controller.guide_hold_action) runs nothing"), "{off}: {:?}", a.findings);
+            assert_eq!(a.findings.len(), 1, "{off}: {:?}", a.findings);
+        }
+        let a = with("\nguide_hold_action = \"quickshell:drawer-toggle\"");
+        assert!(has(&a, "(controller.guide_hold_action) runs \"quickshell:drawer-toggle\", not mios:hyprland-3d-toggle"), "{:?}", a.findings);
+        let a = with("\nguide_hold_action = \"mios:not-an-action\"");
+        assert!(
+            has(
+                &a,
+                "controller.guide_hold_action: \"mios:not-an-action\" is not a known action"
+            ),
+            "{:?}",
+            a.findings
+        );
     }
 
     #[test]

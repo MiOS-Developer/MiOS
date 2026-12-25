@@ -6,7 +6,7 @@
 // compositor's policy (MIOS_INPUT_POLICY.gesture in the generated hyprland.lua); Sidebar.qml arms the sensor only
 // when a [[keybindings.global.bindings]] row's `touch` column states the gesture, so "none" leaves no touch strip.
 // AI-related: usr/share/mios/quickshell/Sidebar.qml, usr/share/mios/mios.toml [theme.shell].dock_reveal_px,
-// usr/share/mios/mios.toml [[keybindings.global.bindings]], tools/native/mios-gen/src/global_bindings.rs
+// usr/share/mios/mios.toml [keybindings.global], tools/native/mios-gen/src/global_bindings.rs
 import QtQuick
 import Quickshell as QS
 import Quickshell.Wayland

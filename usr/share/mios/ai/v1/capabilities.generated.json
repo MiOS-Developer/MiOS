@@ -2,15 +2,15 @@
   "object": "mios.capability.manifest",
   "ceiling": "interactive",
   "summary": {
-    "total": 145,
+    "total": 167,
     "by_kind": {
       "recipe": 19,
       "skill": 12,
-      "verb": 114
+      "verb": 136
     },
     "by_tier": {
-      "read": 70,
-      "write": 72,
+      "read": 79,
+      "write": 85,
       "interactive": 3
     }
   },
@@ -335,6 +335,78 @@
       "description": "Cross-agent routing. mode='handoff' (transfer control entirely, ending your turn) or 'delegate' (sub-task an agent and get the result back)."
     },
     {
+      "name": "android_connect",
+      "kind": "verb",
+      "tier": "write",
+      "description": "Connect to an Android phone that already trusts this computer. endpoint is host or host:port; empty finds it on the network. Never pairs."
+    },
+    {
+      "name": "android_devices",
+      "kind": "verb",
+      "tier": "read",
+      "description": "List attached Android phones (serial, state, model) and phones announcing wireless debugging on this network."
+    },
+    {
+      "name": "android_install",
+      "kind": "verb",
+      "tier": "write",
+      "description": "Install or update an app on the Android phone from an APK file on this computer."
+    },
+    {
+      "name": "android_key",
+      "kind": "verb",
+      "tier": "write",
+      "description": "Press a key on the Android phone: BACK, HOME, ENTER, APP_SWITCH, WAKEUP or any KEYCODE name."
+    },
+    {
+      "name": "android_logs",
+      "kind": "verb",
+      "tier": "read",
+      "description": "Newest log lines of the Android phone, optionally of one running app."
+    },
+    {
+      "name": "android_open",
+      "kind": "verb",
+      "tier": "write",
+      "description": "Open an http(s) URL on the Android phone, or start an installed app by package name."
+    },
+    {
+      "name": "android_screenshot",
+      "kind": "verb",
+      "tier": "read",
+      "description": "Save the Android phone's screen to a PNG file."
+    },
+    {
+      "name": "android_shell",
+      "kind": "verb",
+      "tier": "write",
+      "description": "Run a shell command on the Android phone and return its output and exit code."
+    },
+    {
+      "name": "android_swipe",
+      "kind": "verb",
+      "tier": "write",
+      "description": "Swipe on the Android phone from x1,y1 to x2,y2, for example to scroll."
+    },
+    {
+      "name": "android_tap",
+      "kind": "verb",
+      "tier": "write",
+      "description": "Tap the Android phone at x,y, or on the one element with this exact text or id. Refused when none or several match."
+    },
+    {
+      "name": "android_type",
+      "kind": "verb",
+      "tier": "write",
+      "description": "Type text into the focused field on the Android phone. Printable ASCII only; other text is refused."
+    },
+    {
+      "name": "android_ui",
+      "kind": "verb",
+      "tier": "read",
+      "description": "List the elements on the Android phone's screen (text, description, id, class, clickable, centre x,y); filter keeps those containing a text."
+    },
+    {
       "name": "app_search",
       "kind": "verb",
       "tier": "read",
@@ -591,6 +663,60 @@
       "kind": "verb",
       "tier": "read",
       "description": "List the titles of open Windows-desktop windows; run before focus/move/close to confirm the target. Not the installed-app inventory (list_installed_apps) or the Linux desktop (linux_desktop_window_lis"
+    },
+    {
+      "name": "lsfs_create",
+      "kind": "verb",
+      "tier": "write",
+      "description": "Create an empty versioned file in the semantic filesystem."
+    },
+    {
+      "name": "lsfs_mount",
+      "kind": "verb",
+      "tier": "read",
+      "description": "Ensure the semantic filesystem root exists and return its path."
+    },
+    {
+      "name": "lsfs_rollback",
+      "kind": "verb",
+      "tier": "write",
+      "description": "Restore a prior version of a semantic-filesystem file (default: the previous one) as a new version."
+    },
+    {
+      "name": "lsfs_search",
+      "kind": "verb",
+      "tier": "read",
+      "description": "Search semantic-filesystem files BY MEANING (pgvector + nomic-embed; lexical fallback). Returns {path, version, score, snippet}."
+    },
+    {
+      "name": "lsfs_share",
+      "kind": "verb",
+      "tier": "read",
+      "description": "Return a file:// URI for a semantic-filesystem file."
+    },
+    {
+      "name": "lsfs_task_add",
+      "kind": "verb",
+      "tier": "write",
+      "description": "Record a new durable task (default status backlog) so it survives agent-pipe restarts."
+    },
+    {
+      "name": "lsfs_task_set",
+      "kind": "verb",
+      "tier": "write",
+      "description": "Update a durable task's status and/or notes by id."
+    },
+    {
+      "name": "lsfs_tasks",
+      "kind": "verb",
+      "tier": "read",
+      "description": "READ your durable cross-turn task state (backlog | in-progress | done). Call this at the start of a turn to recover your plan; it is never auto-injected into the prompt."
+    },
+    {
+      "name": "lsfs_write",
+      "kind": "verb",
+      "tier": "write",
+      "description": "Write content as a NEW version of a semantic-filesystem file; prior versions are kept and the text is embedded for meaning-based search."
     },
     {
       "name": "maximize_window",
@@ -903,6 +1029,12 @@
       "kind": "verb",
       "tier": "read",
       "description": "Manage the local second-brain vault. op='list' (ls), 'read' (cat), 'search' (find), or 'ingest' (add local file to vault)."
+    },
+    {
+      "name": "verify_install_image",
+      "kind": "verb",
+      "tier": "read",
+      "description": "Compare the running image digest with the digest recorded from the install media at install time (offline-safe; the registry is never the source). Exit 0 match, 1 mismatch, 2 no record."
     },
     {
       "name": "verify_launch",

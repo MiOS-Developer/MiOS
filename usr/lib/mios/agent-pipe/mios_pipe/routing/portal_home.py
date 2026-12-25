@@ -1,6 +1,6 @@
 # AI-hint: The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/stats (this machine's quick stats for the Overview of every Portal of the mesh: counts only, readable cross-origin with the person's session by an https page of this tailnet's MagicDNS suffix or the public host, CORS with credentials), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session` (a [nanokvm].devices host: its AI Mode and NanoKVM viewer https pages instead), its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, /usr/lib/mios/ts/portal/facts.ts, /usr/share/mios/portal/home.js, src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish), /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml, mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions] [nanokvm], /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py (style_tokens), /usr/lib/mios/ts/portal/mesh.ts (the Overview that reads GET /portal/home/stats), /usr/lib/mios/agent-pipe/mios_pipe/auth.py (MESH_READS)
-# AI-functions: home_config, mesh_limits, ssot_facts, nanokvm_devices, nanokvm_desktops, glass_frost, glass_tokens, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, system_facts, parse_volumes, volumes, parse_interfaces, containers, accounts, portal_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, desktop_facts, quick_stats, mesh_suffixes, origin_allowed, cors_headers, home_enabled, plain_list, shell_response, home_page
+# AI-functions: home_config, mesh_limits, ssot_facts, nanokvm_devices, nanokvm_desktops, glass_frost, glass_tokens, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, system_facts, parse_volumes, volumes, parse_interfaces, containers, accounts, portal_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, desktop_facts, quick_stats, mesh_suffixes, origin_allowed, portal_origins, desktop_place, cors_headers, home_enabled, plain_list, shell_response, home_page
 
 from __future__ import annotations
 
@@ -1054,6 +1054,40 @@ def origin_allowed(origin: str, host_header: str) -> bool:
         if not suffix.startswith("=") and name.endswith("." + suffix) and name != suffix:
             return True
     return False
+
+
+def portal_origins(ssot: Json, tailnet: Json) -> list[str]:
+    """The https origins of the mesh's own Portals, which may show this machine's desktop on top of their page: the names
+    of the Tailscale Services that carry the portal route (also one only other machines serve), and each machine with a [tailscale.services].host_tags tag.
+    Never a wildcard: a phone, a guest or an untagged device of the tailnet is not in it. [] when the tailnet is unknown."""
+    suffix = str(tailnet.get("suffix") or "").strip(".").lower()
+    if suffix.count(".") < 2 or not suffix.endswith(".ts.net") or not _LABELS.fullmatch(suffix):
+        return []
+    names = {f"{label}.{suffix}" for label, s in ssot["services"]["items"].items() if "portal" in s["routes"]}
+    tags = set(ssot["host_tags"])
+    for host in [tailnet.get("self") or {}, *(tailnet.get("peers") or [])]:
+        dns = str(host.get("dns_name") or "").rstrip(".").lower()
+        if tags & set(host.get("tags") or []) and dns.endswith("." + suffix):
+            names.add(dns)
+    return sorted("https://" + n for n in names if _LABELS.fullmatch(n))
+
+
+async def desktop_place(merged: Json) -> tuple[set[str], list[str]]:
+    """(this machine's names, portal_origins) for /portal/desktop?own=1, from the cached facts; asked for once when there
+    are none yet. No answer is no origin: the page is then shown by this Portal alone."""
+    import socket
+    hit = _CACHE.get("facts")
+    if not hit or not (hit[2].get("tailnet") or {}).get("suffix"):
+        try:
+            await collect_facts("", "https", "", [], merged)
+        except Exception:  # noqa: BLE001 -- the desktop still opens on its own Portal
+            log.warning("portal desktop: no mesh facts", exc_info=True)
+        hit = _CACHE.get("facts")
+    tailnet = (hit[2].get("tailnet") or {}) if hit else {}
+    me = tailnet.get("self") or {}
+    names = {str(_table(merged, "guacamole").get("self_name") or ""), str(me.get("name") or ""),
+             str(me.get("dns_name") or "").split(".")[0], socket.gethostname().split(".")[0]}
+    return {n.lower() for n in names if n}, portal_origins(hit[1], tailnet) if hit else []
 
 
 def cors_headers(origin: str) -> dict[str, str]:

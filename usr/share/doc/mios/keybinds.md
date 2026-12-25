@@ -134,7 +134,7 @@ cell with the registry, so a cell that drifts from `mios.toml` fails
 | `close-window` | Close window | `SUPER+c` | none | none | none | Guide + East `guide:BTN_EAST` | VT with tmux: close the float `tmux:desktop close` |
 | `toggle-placement` | Toggle floating window | `SUPER+v` | none | none | none | none | none |
 | `fullscreen` | Fullscreen | `SUPER+F11`; over a capture `SUPER+CTRL+F11` | none | none | none | none | none |
-| `hypr3d-toggle` | 3D mode | `SUPER+F12` | Super+Shift + middle click `SUPER+SHIFT+mouse:274` | none | 4 fingers down `touchpad:swipe:4:down` | Guide double tap `guide:double` | none |
+| `hypr3d-toggle` | 3D mode | `SUPER+F12` | Super+Shift + middle click `SUPER+SHIFT+mouse:274` | none | 4 fingers down `touchpad:swipe:4:down` | Guide double tap `guide:double`, or hold Guide alone `guide:hold` | none |
 | `keymap` | Keybind map | `SUPER+Escape`; over a capture `SUPER+CTRL+Escape` | none | none | none | hold Select `BTN_SELECT:hold` | VT with tmux: keymap popup `tmux:keymap` |
 | `workspace-prev` | Previous workspace | `SUPER+Prior` | none | none | 3 fingers left `touchpad:swipe:3:left` | Guide + LB `guide:BTN_TL` | VT with tmux: previous session `tmux:session-prev` |
 | `workspace-next` | Next workspace | `SUPER+Next` | none | none | 3 fingers right `touchpad:swipe:3:right` | Guide + RB `guide:BTN_TR` | VT with tmux: next session `tmux:session-next` |
@@ -215,8 +215,13 @@ To reach the Dock from a captured app with the controller, detach first
 
 The gate (`mios-gate keybind-collisions`) holds two of these fixed for the
 shipped defaults: the Guide tap on the desktop must run the action of the
-`app-drawer` row, and a row whose `controller` column says `guide:tap` or
-`guide:double` must name the action those keys run.
+`app-drawer` row, and a row whose `controller` column says `guide:tap`,
+`guide:double` or `guide:hold` must name the action those keys run.
+
+Holding Guide alone for `capture_hold_ms` (500 ms) and letting go also turns 3D
+mode on or off (`guide_hold_action`; `"none"` turns it off). Another button, a
+stick flick or a touch on the controller's touchpad during the hold cancels it.
+It works everywhere the double tap does.
 
 You may move or unbind the Guide tap in your own layer
 (`controller.nav.desktop.BTN_MODE = "none"`, or another action). The pad
@@ -323,7 +328,6 @@ cell in this file that disagrees with the registry.
 
 | Item | State |
 |---|---|
-| Hold Guide alone = 3D mode | chosen by the operator on 2026-12-22. It waits for the controller daemon: no key for it exists in `[keybindings.global.controller]`, and the `hypr3d-toggle` row does not claim `guide:hold`. Today a held Guide is only the system-layer modifier |
 | Touchscreen 3-finger swipe down = 3D mode | not buildable today: the compositor binds no touchscreen gestures and the shell sees only touches that start on its own strip. `hypr3d-toggle` keeps `touch = "none"` |
 | Windows app, Android app, Portal web page | `remote.windows`, `remote.android` and `remote.portal_web` are `"none"` on every row, and nothing reads them yet |
 | A gesture of their own for controller touchpads | not decided. The grammar allows a two-finger pinch (`touchpad:pinch:2:in`); no row uses it |
