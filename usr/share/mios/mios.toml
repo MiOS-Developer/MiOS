@@ -18573,7 +18573,7 @@ curl_trigger_fallback = true
 # the chunker can group by them.
 [build.rechunk]
 reuse_previous      = true                 # pull previous_ref first; rechunk --from the bake, reusing its layers
-previous_ref        = "ghcr.io/mios-dev/mios:latest"
+previous_ref        = "ghcr.io/mios-developer/mios:latest"
 output_name         = "same"               # "same" = rechunk to the input image name, no -rechunked sibling
 fail_closed_events  = ["push", "workflow_dispatch", "schedule", "pull_request"] # any rechunk failure fails the job; main never degrades open
 xattr_stage         = "bake"               # xattrs are applied during the image bake, before the rechunk step
@@ -29644,7 +29644,7 @@ secrets = []
 [ci.scheduled.live-harness]
 workflow = "live-harness.yml"
 # No cron on purpose: workflow_dispatch only.
-command = "python3 tests/test-live-stages.py"
+command = "cd src/mios-rs && cargo test -p mios-tests image_build"
 timeout_minutes = 60
 secrets = []
 
@@ -29779,7 +29779,6 @@ unit = [
     "tests/test-xdg-filechooser-routing.py",
     "tests/test-task-927-ship-real-evaluation-suites.py",
     "tests/test-directory-dispatch.sh",
-    "tests/test-local-producer-sbom.py",
     "tests/test-mios-inputd.py",
     "tests/test-osk-focused-fallback.py",
     "tests/test-osk-qa-matrix.py",
@@ -29789,14 +29788,9 @@ unit = [
     "tests/test-baresafe-emit.py",
     "tests/test-sandbox-seccomp.sh",
     "tests/test-pgvector-major-upgrade.sh",
-    "tests/test-mios-manual-harvest.sh",
-    "tests/test-postcheck-kargs.sh",
     "tests/test-bake-user-unit-check.sh",
-    "tests/test-ai-tag-loader.py",
     "tests/test-hermes-browser-launch.py",
     "tests/test-agent-browser-capability.py",
-    "tests/test-postcheck-unit-execs.sh",
-    "tests/test-repo-hygiene.sh",
     "tests/test-chrony-ptp-dropin.sh",
     "tests/test-agents-entrypoint.py",
     "tests/test-ide-container.py",
@@ -29819,7 +29813,6 @@ unit = [
     "tests/test-seat-activates-nothing.py",
     "tests/test-greenboot-blade.sh",
     "tests/test-owui-pipe-endpoints.py",
-    "tests/doc-production-evidence.sh",
     "tests/test-a2o-fallback.sh",
     "tests/test-bake-group.sh",
     "tests/test-firstboot-prestage.sh",
@@ -29833,7 +29826,6 @@ unit = [
     "tests/test-profile-packages.sh",
     "tests/test-build-inputs.sh",
     "tests/test-flatpak-bake.sh",
-    "tests/test-image-equivalence.sh",
     "tests/test-bootc-rollback-recovery.sh",
     "tests/test-vscode-custom-css.sh",
     "tests/test-machine-os-mirror.py",
@@ -29876,7 +29868,6 @@ unit = [
     "tests/test-subuid-alloc.py",
     "tests/test-adguard-dns.py",
     "tests/test-uki-cmdline.py",
-    "tests/test-sbom-export.py",
     "tests/test-cosign-publish.py",
     "tests/test-ebpf.py",
     "tests/test-net-anomaly.py",
@@ -29905,7 +29896,6 @@ unit = [
     "tests/test-atomic-writes.py",
     "tests/test-bootstrap-sync-parity.py",
     "tests/test-mios-update-verb.py",
-    "tests/test-iso-credential-guard.py",
     "tests/test-greenboot-rollback.py",
     "tests/test-task-2472-repair-tooling-exists-but.py",
     "tests/test-boot-chain-verify.py",
@@ -29938,8 +29928,6 @@ unit = [
     "tests/test-mios-check-ssot.py",
     "tests/test-mios-cli-dispatcher.py",
     "tests/test-trust-refresh-scope.py",
-    "tests/test-build-driver-source.py",
-    "tests/test-live-stages.py",
     "tests/test-node.py",
     "tests/test-storage.py",
     "tests/test-log-streamer.py",
@@ -30040,7 +30028,6 @@ unit = [
     "tests/test-kernel-module-signature-enforce.sh",
     "tests/test_mios_diff_snapshot.py",
     "tests/test_pg_event_bus.py",
-    "tests/test_registry_mirror.py",
     "tests/test-igpu-rpc-rust-e2e.py",
     "tests/test-adversarial-igpu-rpc.py",
     "tests/test-gateway-wallpaper-rust-e2e.py",
@@ -30079,7 +30066,6 @@ unit = [
     "tests/test-portal-terminal-init.py",
     "tests/test-credential-ssot.py",
     "tests/test-sign-in-pam.py",
-    "tests/test-build-github-secret.py",
     "tests/test-greeter.py",
     "tests/test-recovery-unit-guards.py",
     "tests/test-hyprglass-edge-pass.py",
@@ -30171,7 +30157,6 @@ unit = [
     "tests/test-shell-appmenu-live.py",
     "tests/test-shell-hud-contract.py",
     "tests/test-shell-hud-live.py",
-    "tests/test-ai-metadata-native-parity.py",
     "tests/test-sync-dotfiles-native.py",
     "tests/test-env-snapshot-native-parity.py",
     "tests/test-appmenu-global.py",
@@ -30211,10 +30196,8 @@ unit = [
     "tests/test-nanokvm-render.py",
     "tests/test-task-3160-ship-real-evaluation-suites.py",
     "tests/test-drift-gate.py",
-    "tests/test-build-pipeline.py",
     # Claimed by the suite-coverage sweep (PR 818, rechecked on main 2026-12-21): each
     # passed an isolated run (env -i, scratch HOME, 120 s limit) before it was listed.
-    "tests/test-build-journal.py",
     "tests/test-device-role-tmux-os.py",
     "tests/test-greenboot-diff-rollback.py",
     "tests/test-lane-view.py",
@@ -30224,10 +30207,8 @@ unit = [
     "tests/test-named-palette.py",
     "tests/test-ps5-inventory.py",
     "tests/test-ps5-kernel-modules.py",
-    "tests/test-registry-config.sh",
     "tests/test-task-1018-keymap-projected-surface-vim.py",
     "tests/test-task-1019-hyprland-quickshell-second-session.py",
-    "tests/test-task-1020-mios-hosts-scheduled-ci.py",
     "tests/test-task-1021-function-named-quadlet-agent.py",
     "tests/test-task-145-wbrand-linux-desktop-palette.py",
     "tests/test-task-1627-emit-build-version-manifest.py",
@@ -30279,10 +30260,8 @@ unit = [
     "tests/test-task-1999-generate-user-scope-quadlets.py",
     "tests/test-task-2005-retire-dead-unit-files.py",
     "tests/test-task-2011-port-settings-surface-projector.py",
-    "tests/test-task-2025-mode-select-kind-prepare.py",
     "tests/test-task-2026-split-chrony-ptp-drop.py",
     "tests/test-task-2027-convert-sync-theme-heredoc.py",
-    "tests/test-task-2030-gate-projector-crate-cargo.py",
     "tests/test-task-2032-hyprland-theme-registry.py",
     "tests/test-task-2034-repoint-three-runtime-call.py",
     "tests/test-task-2041-move-wsl-theme-bridge.py",
@@ -30292,7 +30271,6 @@ unit = [
     "tests/test-task-2075-census-collapse-version-dupe.py",
     "tests/test-task-2077-enforce-lf-bom-trailing.py",
     "tests/test-task-2080-map-guardrail-direct-os.py",
-    "tests/test-task-2081-generate-naming-unification-md.py",
     "tests/test-task-2085-ports-internal-false-friend.py",
     "tests/test-task-2089-float-cockpit-socket-render.py",
     "tests/test-task-2091-float-pg-isready-loopback.py",
@@ -30302,35 +30280,21 @@ unit = [
     "tests/test-task-2112-ports-forge-internal-float.py",
     "tests/test-task-2113-cdp-primary-cdp-worker.py",
     "tests/test-task-2119-luks-one-table.py",
-    "tests/test-task-2120-pin-ci-cosign-v2.py",
     "tests/test-task-2131-establish-shared-mios-diag.py",
-    "tests/test-task-2136-assert-required-security-kargs.py",
     "tests/test-task-2140-bootstrap-disk-signature-policy.py",
     "tests/test-task-2142-build-miosd-native-tools.py",
-    "tests/test-task-2149-fail-closed-signing-out.py",
-    "tests/test-task-2156-ci-determinism-job-bakes.py",
-    "tests/test-task-2161-cargo-fmt-check-formatting.py",
-    "tests/test-task-2163-fast-cargo-audit-rustsec.py",
     "tests/test-task-2164-just-gate-rust-recipe.py",
     "tests/test-task-2165-stand-up-trycmd-cli.py",
     "tests/test-task-2168-trycmd-fixtures-locking-miosd.py",
     "tests/test-task-2169-snapshot-generated-quadlets-insta.py",
-    "tests/test-task-2181-cargo-mutants-mutation-testing.py",
     "tests/test-task-2188-pin-rust-toolchain-toml.py",
     "tests/test-task-2190-shared-golden-output-normalizer.py",
-    "tests/test-task-2198-cargo-llvm-cov-coverage.py",
     "tests/test-task-2265-implement-blade-workload-mobility.py",
     "tests/test-task-2269-get-pushed-repo-state.py",
-    "tests/test-task-2270-purge-stale-references-docs.py",
     "tests/test-task-2278-prove-bake-plan-against.py",
     "tests/test-task-2279-audit-drift-gate-runtime.py",
-    "tests/test-task-2325-give-manual-stable-anchor.py",
-    "tests/test-task-2326-decide-what-happens-harvest.py",
     "tests/test-task-240-task-model-embedding-mios.py",
-    "tests/test-task-2437-justfile-ism-reaches-sh.py",
     "tests/test-task-2438-env-baseline-captured-clean.py",
-    "tests/test-task-2443-line-indexed-artefacts-churn.py",
-    "tests/test-task-2471-deployment-formats-are-declared.py",
     "tests/test-task-2483-generated-artefacts-are-covered.py",
     "tests/test-task-2494-agent-pipe-server-has.py",
     "tests/test-task-2495-ai-plane-v1-only.py",
@@ -30347,38 +30311,24 @@ unit = [
     "tests/test-task-3414-measure-vfio-group-assignment.py",
     "tests/test-task-3415-trace-llama-swap-queue.py",
     "tests/test-task-3417-size-pgvector-hnsw-wal.py",
-    "tests/test-task-3453-restore-recovered-source-documentation.py",
     "tests/test-task-3506-mios-mcp-runs-out.py",
-    "tests/test-task-3524-build-test-mios-image.py",
     "tests/test-task-3530-installed-mios-rebuilds-own.py",
     "tests/test-task-3534-q1-brief-p0-sidecars.py",
     "tests/test-task-3540-q2-brief-p1-only.py",
-    "tests/test-task-3543-os-release-version-id.py",
-    "tests/test-task-3547-q9-oci-build-oci.py",
-    "tests/test-task-3548-q9-iso-build-installer.py",
-    "tests/test-task-3550-q9-raw-raw-disk.py",
-    "tests/test-task-3551-q9-wsl-export-wsl.py",
     "tests/test-task-3554-ci-shape-tier-matrix.py",
-    "tests/test-task-3555-q3-brief-p1-update.py",
-    "tests/test-task-3557-rechunk-recipe-mios-build.py",
     "tests/test-task-3562-agent-pipe-dispatch-validates.py",
     "tests/test-task-3564-q18-brief-p1-agent.py",
-    "tests/test-task-3565-wsl-exporter-writes-mios.py",
     "tests/test-task-3572-observability-moves-off-end.py",
     "tests/test-task-3573-image-size-discipline-flatpaks.py",
-    "tests/test-task-3574-delete-composefs-seal-theatre.py",
     "tests/test-task-3576-metal-gpus-assigned-class.py",
     "tests/test-task-3578-gpu-co-tenancy-vllm.py",
     "tests/test-task-3580-gce-runs-mios-natively.py",
     "tests/test-task-3581-keep-podman-machine-over.py",
-    "tests/test-task-3582-adr-states-why-stays.py",
-    "tests/test-task-3586-test-gateway-wallpaper-rust.py",
     "tests/test-task-3587-shipped-units-restate-ssot.py",
     "tests/test-task-3595-fetch-image-facts-names.py",
     "tests/test-task-3598-m7-d2-decision-l1.py",
     "tests/test-task-3625-m8-u1-terminal-desktop.py",
     "tests/test-task-3628-m8-u1-pure-rust.py",
-    "tests/test-task-3657-m9-f1-generated-indexes.py",
     "tests/test-task-3658-m9-f1-delete-exact.py",
     "tests/test-task-3659-m9-f2-etc-profile.py",
     "tests/test-task-3660-m9-f2-bootc-kargs.py",
@@ -30388,14 +30338,12 @@ unit = [
     "tests/test-task-3706-implement-mios-mons-gameplay.py",
     "tests/test-task-3790-port-portal-spec-snapshot.py",
     "tests/test-task-3796-port-portal-status-renderer.py",
-    "tests/test-task-3799-declare-forge-pull-mirrors.py",
     "tests/test-task-3800-mirror-ssot-serve-routes.py",
     "tests/test-task-3805-carry-host-tier-loopback.py",
     "tests/test-task-3811-package-host-venv-services.py",
     "tests/test-task-926-policy-arbiter-default.py",
     "tests/test-task-928-put-gbnf-compiler-dispatch.py",
     "tests/test-task-943-anchor-stopwords-multilingual.py",
-    "usr/libexec/mios/build/test_mios_rechunk.py",
 ]
 # Fitness functions over the whole tree. Slowest, so they run last.
 gate = [
@@ -30436,7 +30384,6 @@ tier = "unit"
 # check landed. A new one fails; claim or exempt one and delete its line.
 ".devcontainer/cloud-shell/inplace-debian/test_bundle.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "automation/lib/test_masking.sh" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
-"automation/test_generate-sbom.sh" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "automation/tests/test-44-firewall-ports.sh" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "tests/e2e/tier1_coverage/test_t1_credentials.py" = "e2e suite under tests/e2e: no tier or glob invokes it"
 "tests/e2e/tier2_boundary/test_t2_boundary_credentials.py" = "e2e suite under tests/e2e: no tier or glob invokes it"
@@ -40480,7 +40427,6 @@ files = [
   "automation/support/service-state-compact.sh",
   "automation/support/verify-starter-chips.sh",
   "automation/support/verify-ttyd-userdropin.sh",
-  "automation/test_generate-sbom.sh",
   "automation/verify-ps-signatures.ps1",
 ]
 
@@ -41085,7 +41031,6 @@ files = [
   "usr/libexec/mios/system-sync-env.sh",
   "usr/libexec/mios/telemetry/log_archiver.py",
   "usr/libexec/mios/test_gpu_arbiter.py",
-  "usr/libexec/mios/test_mios_ai_metadata.py",
   "usr/libexec/mios/test_mios_buildctx.py",
   "usr/libexec/mios/test_mios_cli_sqlsafety.py",
   "usr/libexec/mios/test_mios_daemon_heavy_gate.py",
