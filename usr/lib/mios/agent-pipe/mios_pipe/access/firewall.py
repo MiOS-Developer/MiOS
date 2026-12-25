@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import collections
 import logging
 from typing import Any, Awaitable, Callable, Dict, Iterable, Optional, Set, Tuple
 
@@ -79,6 +80,22 @@ def _classify_verb_taint(tool: str, args: Optional[Dict[str, Any]]) -> tuple[boo
         if _mt:
             return True, f"mcp_{_mt}:{tool}"
     return False, ""
+
+# Conversations of this process that read untrusted content -> what brought it in (oldest first). It feeds the
+# rule-of-two and quarantine checks; the firewall itself refuses only by the tool_call rows below.
+_CHAT_UNTRUSTED: "collections.OrderedDict[str, str]" = collections.OrderedDict()
+
+def _conversation(key: Optional[str]) -> str:
+    return str(key or "").split("#fork:")[0]      # a helper agent works for the chat it was forked from
+
+def note_untrusted(key: Optional[str], reason: str) -> None:
+    if _conversation(key):
+        _CHAT_UNTRUSTED.setdefault(_conversation(key), reason[:200])
+        while len(_CHAT_UNTRUSTED) > 2000:
+            _CHAT_UNTRUSTED.popitem(last=False)
+
+def read_untrusted(key: Optional[str]) -> str:
+    return _CHAT_UNTRUSTED.get(_conversation(key), "")
 
 async def _session_is_tainted(session_id: Optional[str]) -> tuple[bool, str]:
     """Look up whether the session has ANY prior tainted tool_call.
