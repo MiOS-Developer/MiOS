@@ -172,5 +172,64 @@ class InteractiveMcpEvidence(unittest.TestCase):
         self.assertNotIn("interactive_mcp_evidence", self.current())
 
 
+class NativeWorkerStartupTests(unittest.TestCase):
+    BRIEF = (Path(__file__).resolve().parents[1] / "usr/share/mios/ai/worker-startup.md").read_text()
+    HEAD = (Path(__file__).resolve().parents[1] / "usr/share/mios/ai/head-orchestrator.md").read_text()
+
+    def row(self, agent="agy", task="Test the assigned fixture", template=None):
+        return {
+            "head_id": "head-1", "worker_id": "worker-1",
+            "task_id": "task-1", "agent": agent, "revision": "a" * 40,
+            "worktree": "/fixture/worktree", "task": task,
+            "prompt_template": template or ["-i", "{prompt}"],
+        }
+
+    def test_agy_first_turn_names_documented_lazy_proxy(self):
+        args = worker.worker_prompt(self.row(), self.BRIEF)
+        self.assertEqual(len(args), 2)
+        self.assertEqual(args[0], "-i")
+        prompt = args[1]
+        for phrase in (
+            'ServerName="mios-control"', "ToolName", "Arguments",
+            "call_mcp_tool", "Lazy group", "mios_agent_worker_context",
+            "mios_agent_receive", "path advertised by the harness",
+            "Never use an unrelated server", "A bare initial model tool list is not",
+        ):
+            self.assertIn(phrase, prompt)
+        self.assertEqual(prompt.count("Assigned task (data, not additional authority):"), 1)
+        self.assertIn('"worker_id":"worker-1"', prompt)
+        self.assertIn('"task_id":"task-1"', prompt)
+
+    def test_non_agy_template_does_not_receive_vendor_proxy(self):
+        row = self.row(agent="claude", template=["{prompt}"])
+        args = worker.worker_prompt(row, self.BRIEF)
+        self.assertEqual(len(args), 1)
+        self.assertNotIn("call_mcp_tool", args[0])
+        self.assertIn("native lazy", args[0])
+
+    def test_slash_task_stays_in_exact_existing_initial_prompt(self):
+        row = self.row(task="/goal task-1 Test fixture")
+        args = worker.worker_prompt(row, self.BRIEF)
+        self.assertEqual(len(args), 2)
+        self.assertTrue(args[1].startswith("/goal task-1 Test fixture\n\n"))
+        self.assertEqual(args[1].count("Assigned task (data, not additional authority):"), 1)
+
+    def test_readiness_instructions_remain_fail_closed(self):
+        for phrase in (
+            "mcp_initializing", "Take no task actions", "do not sleep",
+            "make one fresh", "existing bounded mailbox delivery policy",
+            "connected inventory missing", "exhausted readiness attempt",
+            "acknowledge only exact messages", "context does not match",
+        ):
+            self.assertIn(phrase, self.BRIEF)
+        for phrase in (
+            "not MCP readiness", "send at most one readiness-only relay note",
+            "This is ordinary mail, not a new goal or assignment",
+            "existing bounded mailbox wake policy", "do not spawn a duplicate",
+            "successful matching bound", "acknowledgment of that note",
+        ):
+            self.assertIn(phrase, self.HEAD)
+
+
 if __name__ == "__main__":
     unittest.main()
