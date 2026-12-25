@@ -56,5 +56,7 @@ function Get-ChildItem {
     return $found + $found | ForEach-Object { [pscustomobject]@{ FullName = $_ } }
 }
 
+# The script looks for this file one folder too low, so it finds the settings only when its caller has loaded it.
+. "$Tree/installation/mios-common.ps1"
 & "$Tree/usr/share/mios/windows/Set-MiOSWallpaper.ps1" -Mode $Mode
 $FakeLog
