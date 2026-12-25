@@ -94,11 +94,11 @@ Each node in the mesh advertises a discrete set of supported capabilities accord
 
 | Capability Role | Primary Backing Engine | Hardware Profile | Representative Workloads |
 | :--- | :--- | :--- | :--- |
-| `heavy_reasoning` | vLLM / SGLang (`mios-heavy`, :8000/:8001) | Dedicated dGPU (VFIO whole-device, $\ge$16GB VRAM) | Multi-turn planning, formal verification, complex mathematical reasoning, architectural proofs. |
-| `coding` | `mios-opencode` (:8642) | High-speed CPU / Mid-tier GPU | Function generation, syntax refactoring, AST transformations, bug remediation. |
-| `embeddings` | `nomic-embed-text` (:8642) | CPU / iGPU / NPU | Vector indexing, pgvector semantic search, chunk embeddings, cosine similarity ranking. |
+| `heavy_reasoning` | `mios-llm-heavy` (`mios-heavy`, `:8520`; `[ai].heavy_engine` defaults to `"auto"` using `llama.cpp`, with `llamacpp`/`llamacpp-vulkan`/`vllm`/`sglang` options) | Dedicated dGPU (VFIO whole-device, $\ge$16GB VRAM) | Multi-turn planning, formal verification, complex mathematical reasoning, architectural proofs. |
+| `coding` | `mios-opencode` (`:8500`, `llm_light`) | High-speed CPU / Mid-tier GPU | Function generation, syntax refactoring, AST transformations, bug remediation. |
+| `embeddings` | `nomic-embed-text` (`:8500`, `llm_light`) | CPU / iGPU / NPU | Vector indexing, pgvector semantic search, chunk embeddings, cosine similarity ranking. |
 | `tool_sandbox` | `bwrap` / `seccomp` (:8088) | Isolated kernel cgroups / namespace | Shell script execution, unit test verification, sandboxed compilation, security probes. |
-| `light_chat` | `llama.cpp` / `llama-swap` (`mios-llm-light`, :8642) | Integrated graphics / CPU | Low-latency summaries, conversational turns, intent classification. |
+| `light_chat` | `llama.cpp` / `llama-swap` (`mios-llm-light`, `:8500`, `llm_light`) | Integrated graphics / CPU | Low-latency summaries, conversational turns, intent classification. |
 
 ---
 
