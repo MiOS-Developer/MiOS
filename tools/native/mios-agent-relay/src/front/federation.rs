@@ -864,7 +864,7 @@ pub fn discover_tailnet_upstreams(port: u16, status_json: Option<&str>) -> Vec<J
 mod tests {
     use super::*;
 
-    /// Each start appends its pid to $MARK. CRASH, HANG: how it fails to start. STUBBORN: it ignores SIGTERM.
+    /// Each start appends its pid to $MARK. CRASH, HANG: how it fails to start. STUBBORN: it ignores SIGTERM and the end of its input.
     const SERVER: &str = r#"#!/bin/bash
 [ "$STUBBORN" = 1 ] && trap '' TERM
 [ -n "$MARK" ] && echo $$ >> "$MARK"
@@ -883,6 +883,7 @@ while IFS= read -r line; do
   *'"name":"exit"'*) exit 3 ;;
   esac
 done
+[ "$STUBBORN" = 1 ] && sleep 9
 "#;
 
     fn table() -> Json {
@@ -1236,7 +1237,7 @@ e = { enabled = "yes" }
 
     fn a_call_while_an_idle_server_closes_gets_a_fresh_one() {
         let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        // It ignores the first signal, so its close takes a while.
+        // Its close takes seconds, so the call below arrives during it.
         let idle = obj! { "idle_stop_s" => 1, "call_timeout_s" => 20 };
         let door = federation(dir.path(), idle, "STUBBORN = 1");
         let kept = federation(other.path(), obj! { "idle_stop_s" => 0 }, "");
