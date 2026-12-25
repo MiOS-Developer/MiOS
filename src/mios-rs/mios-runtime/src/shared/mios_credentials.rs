@@ -5728,28 +5728,35 @@ esac"#;
             "identity.default_password = \"of the host\"\n",
             0o644,
         );
-        let refused = failure(bake_password_hash());
-        says(&refused, "*no operator credential*mios.html*");
-        assert!(
-            !refused.contains("of the host") && !refused.contains("published"),
-            "{refused}"
-        );
+        let refuses = |want: &str| {
+            let why = failure(bake_password_hash());
+            says(&why, want);
+            for plain in ["published", "of the host", "own secret"] {
+                assert!(!why.contains(plain), "{why}");
+            }
+        };
+        refuses("*no operator credential*mios.html*");
+        // The whole text: the retired password "mios" is part of "mios.html".
+        let never = "a vendor/host or retired default";
+        let fix = "which an image never bakes (D0); set your own password in mios.html \
+                   ([identity].default_password in your operator tier).";
         for default in ["published", "of the host", "mios"] {
             site.tier(&format!("{PASSWORD} = \"{default}\"\n"));
-            says(
-                failure(bake_password_hash()),
-                "*equals a vendor/host or retired default*(D0)*",
-            );
+            refuses(&format!(
+                "MiOS image bake: the operator tier's password equals {never}, {fix}"
+            ));
             env("MIOS_PASSWORD_HASH", &sha512_crypt(default).unwrap());
-            says(
-                failure(bake_password_hash()),
-                "MIOS_PASSWORD_HASH is the hash of*",
-            );
+            refuses(&format!(
+                "MIOS_PASSWORD_HASH is the hash of {never} password, {fix}"
+            ));
             env("MIOS_PASSWORD_HASH", "");
         }
         site.tier(OWN);
         env("MIOS_PASSWORD_HASH", "not-a-hash");
-        says(failure(bake_password_hash()), "*not a sha512-crypt*");
+        refuses("*not a sha512-crypt*");
+        env("MIOS_PASSWORD_HASH", "$6$rounds=9999$a$b");
+        refuses(UNVERIFIABLE_HASH);
+        env("MIOS_PASSWORD_HASH", "");
         let supplied = sha512_crypt("own secret").unwrap();
         env("MIOS_USER_PASSWORD_HASH", &supplied);
         assert_eq!(bake_password_hash().unwrap(), supplied);

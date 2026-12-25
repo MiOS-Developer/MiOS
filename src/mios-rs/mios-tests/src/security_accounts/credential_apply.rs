@@ -124,6 +124,17 @@ macro_rules! need {
     };
 }
 
+type Said = Result<String, Box<dyn std::error::Error>>;
+/// The output of a command that must succeed and show no planted secret, on standard error either.
+fn no_leak(run: Run) -> Said {
+    let done = run.done()?;
+    lacks(&format!("{}{}", done.out, done.err), &["fixture-leak"])?;
+    if done.code != 0 {
+        return Err(format!("exit {}\n{}", done.code, done.err).into());
+    }
+    Ok(done.out)
+}
+
 /// Fails if one of the patterns matches.
 fn no_match(whole: &str, patterns: &[&str]) -> Check {
     match patterns
@@ -293,28 +304,46 @@ for where, proof in ((inbox, ""), (inbox + "/absent", "fixture")):
         sys.exit("queued without a login or an inbox")
     except mc.CredentialError:
         assert os.listdir(inbox) == []
-print(mc.inbox_submit({"paths": {"run_credential_inbox_dir": inbox}}, rows, "fixture"))"#;
-        let name = run("python3")
+for password, proof in (('new "pw"', "fixture"), ('fixture "quoted" \\ save', "fixture login")):
+    rows["identity.default_password"] = password
+    print(mc.inbox_submit({"paths": {"run_credential_inbox_dir": inbox}}, rows, proof))"#;
+        let queued = run("python3")
             .args(["-c", script])
             .args([dir.path()])
             .ok()?;
-        let name = name.trim();
-        assert!(
-            Regex::new(r"^\d+-[0-9a-f]{32}\.toml$")?.is_match(name),
-            "guessable: {name}"
-        );
-        let held: Vec<_> = fs::read_dir(dir.path())?
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(held, [name]);
-        let request = dir.path().join(name);
-        assert_eq!(fs::metadata(&request)?.permissions().mode() & 0o777, 0o600);
-        // The proof is the one the tests of the program that reads it hold too.
-        assert_eq!(
-            fs::read_to_string(request)?,
-            "identity.default_password = \"new \\\"pw\\\"\"\ntailscale.serve.enabled = true\n\
-             request.proof = \"a02462008f3d1e1b92502729f06172640fe156f4047a877d91224326816043f3\"\n"
-        );
+        // The first proof is the one the tests of the program that reads it hold too; the second is the
+        // HMAC-SHA256 of the two lines, keyed by the login.
+        let want = [
+            (
+                r#"new "pw""#,
+                r#""new \"pw\"""#,
+                "a02462008f3d1e1b92502729f06172640fe156f4047a877d91224326816043f3",
+            ),
+            (
+                r#"fixture "quoted" \ save"#,
+                r#""fixture \"quoted\" \\ save""#,
+                "d51422ceab6fa3b8b051e1902f4e68b0fc794f414e8b0c3a6e8e81bc07379d98",
+            ),
+        ];
+        assert_eq!(queued.lines().count(), want.len());
+        assert_eq!(fs::read_dir(dir.path())?.count(), want.len());
+        let unguessable = Regex::new(r"^\d+-[0-9a-f]{32}\.toml$")?;
+        for (name, (password, written, proof)) in queued.lines().zip(want) {
+            assert!(unguessable.is_match(name), "guessable: {name}");
+            let request = dir.path().join(name);
+            assert_eq!(fs::metadata(&request)?.permissions().mode() & 0o777, 0o600);
+            let request = fs::read_to_string(request)?;
+            lacks(&request, &["fixture login"])?;
+            let read: toml::Table = request.parse()?;
+            assert_eq!(
+                read["identity"]["default_password"].as_str(),
+                Some(password)
+            );
+            assert_eq!(
+                request,
+                format!("identity.default_password = {written}\ntailscale.serve.enabled = true\nrequest.proof = \"{proof}\"\n")
+            );
+        }
         Ok(())
     }),
     (
@@ -543,16 +572,15 @@ for (const id of ["identity.default_password", "ttyd.auth_pass", "ttyd.require_a
             &secrets,
             &["MIOS_IDENTITY_DEFAULT_PASSWORD\n", "MIOS_TTYD_AUTH_PASS\n"],
         )?;
-        let written = run("bash")
+        let sync = run("bash")
             .args([SYNC, "--dry-run"])
             .env("MIOS_ROOT", repo())
             .env("MIOS_RESOLVER_BIN", real)
             .env("MIOS_IDENTITY_DEFAULT_PASSWORD", "fixture-leak-a")
             .env("MIOS_TTYD_AUTH_PASS", "fixture-leak-b")
-            .limit(300)
-            .ok()?;
+            .limit(300);
+        let written = no_leak(sync)?;
         has(&written, &["MIOS_IDENTITY_USERNAME="])?;
-        lacks(&written, &["fixture-leak"])?;
         let leaked = written.lines().filter_map(|line| line.split_once('='));
         assert_eq!(
             leaked
@@ -657,26 +685,24 @@ for (const id of ["identity.default_password", "ttyd.auth_pass", "ttyd.require_a
         "a login shell gets every setting but the listed secrets",
         || {
             need!("python3");
-            let shell = |listed: &str| {
+            let shell = |listed: &str, end: fn(Run) -> Said| {
                 let tiers = Tiers::new(&format!("{SETTINGS}{listed}"));
-                tiers
-                    .env(run("python3").args(["usr/lib/mios/mios_toml.py", "--emit=shell"]))
-                    .ok()
+                let emit = run("python3").args(["usr/lib/mios/mios_toml.py", "--emit=shell"]);
+                end(tiers.env(emit))
             };
             let names = [
                 "MIOS_IDENTITY_DEFAULT_PASSWORD=",
                 "MIOS_DEFAULT_PASSWORD=",
                 "MIOS_TTYD_AUTH_PASS=",
             ];
-            let safe = shell(SECRETS)?;
+            let safe = shell(SECRETS, no_leak)?;
             has(&safe, &["export MIOS_IDENTITY_USERNAME=fixop\n"])?;
             lacks(&safe, &names)?;
-            lacks(&safe, &["fixture-leak"])?;
             // The list in the settings decides, and a listed name covers its other spellings.
-            let one = shell(&SECRETS.replace(", \"MIOS_TTYD_AUTH_PASS\"", ""))?;
+            let one = shell(&SECRETS.replace(", \"MIOS_TTYD_AUTH_PASS\"", ""), Run::ok)?;
             has(&one, &names[2..])?;
             lacks(&one, &names[..2])?;
-            has(&shell("")?, &names)?;
+            has(&shell("", Run::ok)?, &names)?;
             let shipped = setting(&["security", "secret_keys", "keys"]).to_string();
             has(
                 &shipped,
@@ -702,7 +728,7 @@ for (const id of ["identity.default_password", "ttyd.auth_pass", "ttyd.require_a
                 let arg = format!("--redact-toml={}", tiers.at("user.toml").display());
                 tiers.env(run("python3").args(["usr/lib/mios/mios_toml.py", &arg]))
             };
-            assert_eq!(show(&tiers, own).ok()?, redacted);
+            assert_eq!(no_leak(show(&tiers, own))?, redacted);
             let broken = "[identity]\ndefault_password = \"fixture-leak-pw\"\nbroken = \n";
             lacks(
                 &show(&tiers, broken).refused("layer withheld")?,
@@ -723,20 +749,18 @@ for (const id of ["identity.default_password", "ttyd.auth_pass", "ttyd.require_a
                 "resolver",
                 &format!("#!/bin/sh\nprintf '%s' '{PUBLIC_ENV}'\n"),
             );
-            let shown = run("bash")
+            let show = run("bash")
                 .args([SYNC, "--show-source", "--dry-run"])
                 .env("MIOS_ROOT", tiers.0.path())
                 .env("HOME", tiers.at("home"))
-                .env("MIOS_RESOLVER_BIN", tiers.at("resolver"))
-                .ok()?;
+                .env("MIOS_RESOLVER_BIN", tiers.at("resolver"));
             has(
-                &shown,
+                &no_leak(show)?,
                 &[
                     redacted,
                     "# ===== generated install.env =====\nMIOS_IDENTITY_USERNAME=u\n",
                 ],
-            )?;
-            lacks(&shown, &["fixture-leak"])
+            )
         },
     ),
     // ---------------------------------------------------------------- the rescue stick
