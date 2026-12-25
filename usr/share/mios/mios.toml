@@ -29797,7 +29797,6 @@ unit = [
     "tests/powershell/run-pester.sh",
     "tests/test-sandbox-seccomp.sh",
     "tests/test-pgvector-major-upgrade.sh",
-    "tests/test-bake-user-unit-check.sh",
     "tests/test-agents-entrypoint.py",
     "tests/test-ide-container.py",
     "tests/test-ide-live-parity.py",
@@ -29812,15 +29811,10 @@ unit = [
     "tests/test-cpu-node-memory.py",
     "tests/test-blade-reachability.sh",
     "tests/test-seat-auth-posture.sh",
-    "tests/test-bake-group.sh",
-    "tests/test-firstboot-prestage.sh",
     "tests/test-hyprland-direct-scanout.sh",
-    "tests/test-dnf5-pipeline.sh",
     "tests/test-theme-merge.py",
     "tests/test-cdi-gen.py",
     "tests/test-cdi-device-isolate.sh",
-    "tests/test-profile-packages.sh",
-    "tests/test-build-inputs.sh",
     "tests/test-vscode-custom-css.sh",
     "tests/test-cloud-overlay.py",
     "tests/test-codespaces-profile.py",
@@ -29968,7 +29962,6 @@ unit = [
     "tests/test-wireguard-endpoint-roaming.py",
     "tests/test-cilium-bgp-ecmp.py",
     "tests/test-dkms-container-build.py",
-    "tests/test-self-replicate-build.py",
     "tests/test-microvm-live-migration.py",
     "tests/test-seat-blade-transition.py",
     "tests/test-swarm-pss-memory.py",
@@ -30091,8 +30084,6 @@ unit = [
     # passed an isolated run (env -i, scratch HOME, 120 s limit) before it was listed.
     "tests/test-monitor-build-activity.py",
     "tests/test-named-palette.py",
-    "tests/test-ps5-inventory.py",
-    "tests/test-ps5-kernel-modules.py",
     "tests/test-task-145-wbrand-linux-desktop-palette.py",
     "tests/test-task-1627-emit-build-version-manifest.py",
     "tests/test-task-1641-establish-strangler-fig-control.py",
@@ -30139,10 +30130,8 @@ unit = [
     "tests/test-task-3417-size-pgvector-hnsw-wal.py",
     "tests/test-task-3534-q1-brief-p0-sidecars.py",
     "tests/test-task-3562-agent-pipe-dispatch-validates.py",
-    "tests/test-task-3573-image-size-discipline-flatpaks.py",
     "tests/test-task-3576-metal-gpus-assigned-class.py",
     "tests/test-task-3578-gpu-co-tenancy-vllm.py",
-    "tests/test-task-3580-gce-runs-mios-natively.py",
     "tests/test-task-3581-keep-podman-machine-over.py",
     "tests/test-task-3790-port-portal-spec-snapshot.py",
     "tests/test-task-3796-port-portal-status-renderer.py",
@@ -30190,7 +30179,6 @@ tier = "unit"
 # Shrink-only baseline of test-named files no tier runs, found when the claim
 # check landed. A new one fails; claim or exempt one and delete its line.
 ".devcontainer/cloud-shell/inplace-debian/test_bundle.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
-"automation/lib/test_masking.sh" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "automation/tests/test-44-firewall-ports.sh" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "tests/e2e/tier1_coverage/test_t1_credentials.py" = "e2e suite under tests/e2e: no tier or glob invokes it"
 "tests/e2e/tier2_boundary/test_t2_boundary_credentials.py" = "e2e suite under tests/e2e: no tier or glob invokes it"
@@ -30204,7 +30192,6 @@ tier = "unit"
 "tests/test_getmios_failure_diagnostics.ps1" = "PowerShell script outside the pester runner: no tier invokes it"
 "tests/test_getmios_web_entry.ps1" = "PowerShell script outside the pester runner: no tier invokes it"
 "tests/test_mios_portal.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
-"tests/test_open_terminal_image.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "tools/patches/portal/test-visible-dock.cjs" = "node/TypeScript suite: no tier has a node runner"
 "usr/lib/mios/agent-pipe/test_lora_endpoints.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/lib/mios/agent-pipe/test_server_import.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
@@ -40193,7 +40180,6 @@ files = [
   "automation/lib/packages.sh",
   "automation/lib/paths.sh",
   "automation/lib/root-merge.sh",
-  "automation/lib/test_masking.sh",
   "automation/lib/tmux-desktop.sh",
   "automation/lib/upstream-latest.sh",
   "automation/lib/ws7-uki-fapolicyd-build.sh",
