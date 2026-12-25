@@ -15,4 +15,3 @@ pub mod mios_people;
 pub mod mios_public_web;
 pub mod mios_sign_in;
 pub mod sqlite;
-pub mod wire;
