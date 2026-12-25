@@ -117,7 +117,8 @@ fn request() -> Value {
 
 #[tokio::test]
 async fn a_call_forwards_the_request_without_private_fields_or_leave_to_write() {
-    let reply = "{\"choices\":[{\"message\":{\"content\":\"> build \u{b7} coder\\n<think>x</think>the real answer\"}}]}";
+    // A server written in Python may say NaN.
+    let reply = "{\"ms\":NaN,\"choices\":[{\"message\":{\"content\":\"> build \u{b7} coder\\n<think>x</think>the real answer\"}}]}";
     let (server, at) = Script::new(&[(200, reply)]).serve().await;
     let app = App::for_test(&format!("{PLAIN}llm_num_predict_cap = 77\n"), &[]);
     let cfg = json!({"endpoint": at, "model": "m"});
