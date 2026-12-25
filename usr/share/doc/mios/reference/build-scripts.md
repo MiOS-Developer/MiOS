@@ -120,8 +120,8 @@ in execution order so the dependency ordering is still legible:
 
 Conversely, `automation/37-ollama-prep.sh` and `automation/37-aichat.sh` were
 removed from the repo; the `37-ollama-prep.sh` section above is retained only as
-a "removed" marker, and `automation/build.sh` no longer lists `37-aichat.sh` in
-`NON_FATAL_SCRIPTS`.
+a "removed" marker, and `automation/build.sh` no longer has a `NON_FATAL_SCRIPTS`
+list or any reference to `37-aichat.sh`.
 
 ---
 

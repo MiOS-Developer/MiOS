@@ -390,7 +390,7 @@ named by *function*, not by upstream tool:
 | Concern | Where it lives | Service / port |
 |---|---|---|
 | **Primary inference + embeddings** | `usr/share/mios/llamacpp/mios-llm-light.yaml`, `mios-llm-light.container` | `mios-llm-light` (port key `llm_light`) -- `llama.cpp` behind the upstream `mios-llm-light` proxy image; multi-model auto-swap + KV-cache paging; serves everyday models, the `mios-opencode` coder model, and embeddings (`nomic-embed-text`, `/v1/embeddings`) |
-| **Heavy GPU lane** | `mios-llm-heavy.container`, `automation/38-vllm-prep.sh` | `mios-llm-heavy` (vLLM, port key `vllm`, served-name `mios-heavy`). Gated off-by-default (VRAM) |
+| **Heavy GPU lane** | `mios-llm-heavy.container` | `mios-llm-heavy` (vLLM, port key `vllm`, served-name `mios-heavy`). Gated off-by-default (VRAM) |
 | **Swarm workers** | `mios-llm-worker@.container` | `mios-llm-worker@` -- single-model templated workers for fan-out |
 | **Orchestration** | `usr/lib/mios/agent-pipe/`, `mios-gateway-agent.service`, `mios-delegation-prefilter.service` | agent-pipe (port key `agent_pipe`; router/refine/council/swarm) → MiOS-Hermes (port key `hermes`; tool-loop, sessions, browser/CDP); prefilter (port key `prefilter`; fan-out hints) |
 | **Coder peer** | `mios-opencode-gateway.service` | port key `opencode_gateway` -- opencode → `/v1` council member |
@@ -532,9 +532,7 @@ artifacts have been renamed or removed in the live tree).
 |  +- 37-flatpak-env.sh
 |  +- 38-selinux.sh
 |  +- 72-hermes-agent.sh
-|  +- 38-llamacpp-prep.sh
 |  +- 38-oh-my-posh.sh
-|  +- 38-vllm-prep.sh
 |  +- 38-vm-gating.sh
 |  +- 39-desktop-polish.sh
 |  +- 40-composefs-verity.sh
@@ -848,7 +846,6 @@ artifacts have been renamed or removed in the live tree).
 |  |  |  +- mios-iommu.conf
 |  |  |  +- mios-ipa.conf
 |  |  |  +- mios-k3s.conf
-|  |  |  +- mios-llamacpp.conf
 |  |  |  +- mios-nfs.conf
 |  |  |  +- mios-pgvector.conf
 |  |  |  +- mios-pxe.conf
@@ -1031,7 +1028,6 @@ artifacts have been renamed or removed in the live tree).
 |     `- mios/
 |        +- embeddings/
 |        |  +- chunks.jsonl
-|        |  +- ingest_local.py
 |        |  `- vector_store.import.jsonl
 |        +- evals/
 |        |  +- dataset.jsonl
