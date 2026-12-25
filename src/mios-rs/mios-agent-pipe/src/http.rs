@@ -702,33 +702,27 @@ mod tests {
     #[test]
     fn urls_headers_and_bodies_are_read_as_httpx_reads_them() {
         for (url, read) in [
-            ("http://h:+9101/x", Some("http://h:9101/x")),
-            ("http://h:9101 /x", Some("http://h:9101/x")),
-            ("http://u:p@[::1]: 80?a:b", Some("http://u:p@[::1]:80?a:b")),
-            ("WS://h/x", Some("http://h/x")),
-            ("wss://h:443", Some("https://h:443")),
-            ("http://u:+1@h/x", None),
-            ("http://[::1]/x", None),
-            ("http://h:9101/a:b", None),
-            ("http://h:-1/x", None),
-            ("http://h:+70000/x", None),
-            ("http://h:x", None),
-            ("ftp://h", None),
+            ("http://h:+9101/x", "http://h:9101/x"),
+            ("http://h:9101 /x", "http://h:9101/x"),
+            ("http://u:p@[::1]: 80?a:b", "http://u:p@[::1]:80?a:b"),
+            ("WS://h/x", "http://h/x"),
+            ("wss://h:443", "https://h:443"),
         ] {
-            assert_eq!(respelled(url).as_deref(), read, "{url}");
+            assert_eq!(respelled(url).as_deref(), Some(read), "{url}");
+        }
+        let kept = "http://u:+1@h/x http://[::1]/x http://h:9101/a:b http://h:-1/x http://h:+70000/x http://h:x ftp://h";
+        for url in kept.split(' ') {
+            assert_eq!(respelled(url), None, "{url}");
         }
 
-        for (label, sent, read) in [
-            ("all UTF-8", [&b"caf\xc3\xa9"[..], b"b"], ["caf\u{e9}", "b"]),
-            (
-                "one is not",
-                [b"caf\xc3\xa9", b"\xe9"],
-                ["caf\u{c3}\u{a9}", "\u{e9}"],
-            ),
+        // One value that is not UTF-8 changes how all are read.
+        for (other, read) in [
+            (&b"b"[..], ["caf\u{e9}", "b"]),
+            (b"\xe9", ["caf\u{c3}\u{a9}", "\u{e9}"]),
         ] {
-            let raw = sent.map(|value| ("a".to_owned(), value.to_vec()));
+            let raw = [&b"caf\xc3\xa9"[..], other].map(|value| ("a".to_owned(), value.to_vec()));
             let texts = header_texts(raw.into()).into_iter().map(|(_, text)| text);
-            assert!(texts.eq(read), "header values, {label}");
+            assert!(texts.eq(read), "header values with {other:?}");
         }
         let given = [("X-A", ""), ("X-B", "a \"b\"")].map(|(k, v)| (k.into(), v.into()));
         assert_eq!(
@@ -748,17 +742,14 @@ mod tests {
         let mut bare = write::DeflateEncoder::new(Vec::new(), Compression::default());
         framed.write_all(text.as_bytes()).unwrap();
         bare.write_all(text.as_bytes()).unwrap();
-        for (label, sent) in [
-            ("framed", framed.finish().unwrap()),
-            ("bare", bare.finish().unwrap()),
-        ] {
+        let sent = [framed.finish().unwrap(), bare.finish().unwrap()];
+        for (label, sent) in ["framed", "bare"].into_iter().zip(sent) {
             for size in [7, sent.len()] {
                 let mut inflate = Inflate::default();
-                let pieces = sent.chunks(size).map(|piece| inflate.next(piece).unwrap());
-                assert!(
-                    pieces.flatten().eq(text.bytes()),
-                    "{label} deflate by {size}"
-                );
+                let read = sent
+                    .chunks(size)
+                    .flat_map(|piece| inflate.next(piece).unwrap());
+                assert!(read.eq(text.bytes()), "{label} deflate by {size}");
                 let after = inflate.next(b"more").unwrap();
                 assert_eq!(after, b"", "after {label} deflate by {size}");
             }
@@ -821,39 +812,26 @@ mod tests {
         let echo = format!("{at}/echo");
 
         let with = |value: &str| get(&echo).header("Authorization", value);
-        let illegal = "Illegal value for header Authorization";
+        let bearer = |request: Request| request.header("Authorization", "Bearer t");
+        let told = r#"418 false {"body":"{\"a\":1}","auth":"Bearer t"}"#;
         let spelled = format!("HTTP://a%40b:c@{host}/echo?x=\u{85}%");
+        let login = r#"418 false {"body":"","auth":"Basic YUBiOmM="}"#;
+        let marked = get(format!("{at}/bom"));
+        let illegal = "Illegal value for header Authorization";
+        let https = "https://127.0.0.1:1/";
+        let broken = get(https).header("A", "b\nurl = file:///etc/passwd");
+        let no_curl = "curl cannot connect";
         let mut rows = vec![
-            (
-                "a status is a reply",
-                post(&echo, &json!({"a": 1})).header("Authorization", "Bearer t"),
-                r#"418 false {"body":"{\"a\":1}","auth":"Bearer t"}"#,
-            ),
-            (
-                "a login in the URL wins",
-                get(spelled).header("Authorization", "Bearer t"),
-                r#"418 false {"body":"","auth":"Basic YUBiOmM="}"#,
-            ),
-            (
-                "a byte order mark",
-                get(format!("{at}/bom")),
-                r#"200 true {"a":1}"#,
-            ),
+            ("a status", bearer(post(&echo, &json!({"a": 1}))), told),
+            ("the URL's login wins", bearer(get(spelled)), login),
+            ("a byte order mark", marked, r#"200 true {"a":1}"#),
             ("an empty credential", with("Bearer "), illegal),
             ("a blank before a value", with(" x"), illegal),
-            ("a value that is not ASCII", with("caf\u{e9}"), illegal),
-            (
-                "a line break in a header",
-                get("https://127.0.0.1:1/").header("A", "b\nurl = file:///etc/passwd"),
-                "a header or URL has a line break",
-            ),
-            ("nobody there", get("http://127.0.0.1:1/"), "cannot connect"),
-            ("https", get("https://127.0.0.1:1/"), "curl cannot connect"),
-            (
-                "https in capitals",
-                get("HTTPS://127.0.0.1:1/"),
-                "curl cannot connect",
-            ),
+            ("not ASCII", with("caf\u{e9}"), illegal),
+            ("line break", broken, "a header or URL has a line break"),
+            ("nobody", get("http://127.0.0.1:1/"), "cannot connect"),
+            ("https", get(https), no_curl),
+            ("capitals", get("HTTPS://127.0.0.1:1/"), no_curl),
         ];
         for url in [
             format!(" {at}/echo"),
@@ -895,36 +873,29 @@ mod tests {
                 }
             };
             let (reply, ()) = tokio::join!(asked, answers);
-            let answered = reply.is_ok();
-            assert_eq!(answered, answer == Some(half), "{label}: a reply came");
+            assert_eq!(reply.is_ok(), answer == Some(half), "{label}: a reply came");
             let why = match reply {
-                Ok(reply) => reply.bytes().await.unwrap_err(),
-                Err(why) => why,
+                Ok(reply) => reply.bytes().await.unwrap_err().to_string(),
+                Err(why) => why.to_string(),
             };
-            let why = why.to_string();
             let named = why.contains("hunter2") || why.contains("http://");
             assert!(!named, "{label}: {why}");
         }
 
-        for (label, pieces, expected) in [
-            (
-                "each kind of break",
-                &["a\r\rb\r", "\nc\r", "d\n\r\ne"][..],
-                &["a", "", "b", "c", "d", "", "e"][..],
-            ),
-            ("a break at the end", &["a\r"], &["a"]),
+        for (pieces, expected) in [
+            (&["a\r\rb\r", "\nc\r", "d\n\r\ne"][..], "a||b|c|d||e"),
+            (&["a\r"], "a"),
         ] {
-            let pieces: Vec<_> = pieces.iter().map(|p| Ok(p.as_bytes().to_vec())).collect();
+            let sent: Vec<_> = pieces.iter().map(|p| Ok(p.as_bytes().to_vec())).collect();
             let mut reply = Response::from_parts(200, Vec::new(), Vec::new());
-            reply.body = Box::pin(futures_util::stream::iter(pieces));
-            assert_eq!(lines(reply).await, expected, "{label}");
+            reply.body = Box::pin(futures_util::stream::iter(sent));
+            let read = lines(reply).await.join("|");
+            assert_eq!(read, expected, "{pieces:?}");
         }
         let dripping = get(format!("{at}/drip")).timeout(0.5).send().await;
-        assert_eq!(
-            lines(dripping.unwrap()).await,
-            ["li\u{e9} 0", "xli\u{e9} 1", "<timed out>"],
-            "the limit is for each piece"
-        );
+        let read = lines(dripping.unwrap()).await;
+        let expected = ["li\u{e9} 0", "xli\u{e9} 1", "<timed out>"];
+        assert_eq!(read, expected, "the limit is for each piece");
 
         // A peer that never answers takes one limit, and a request without a body says so where one is expected.
         for (method, lengths) in [("GET", 0), ("POST", 1)] {

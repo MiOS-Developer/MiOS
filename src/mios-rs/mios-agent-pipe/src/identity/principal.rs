@@ -470,39 +470,20 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
         let (fields, envelope) = signed_by_python();
 
         // Python's own digests, whole numbers up to 2 to the power 64 included.
-        let whole = json!({"p": 1u64 << 63, "q": [u64::MAX, i64::MIN], "passport": 1});
-        for (table, fields, digest) in [
-            (
-                "tbl",
-                &fields,
-                "02c02abba2a897ac6c8552699a8f0a1f5f580c25676d5d8e178b7e705708a15e",
-            ),
-            (
-                "tbl",
-                &whole,
-                "ed1c0675f5d040dfd88a847d999bf2e86846bcf1500894b9a5f3c05a0ebff297",
-            ),
-            (
-                "t",
-                &json!({"b": [u64::MAX, i64::MIN, 1e19]}),
-                "6815bee5697464356e8d2e97683f59440414c6cdcb2a232a6de5073720e312ad",
-            ),
-            (
-                "a2a_delegation",
-                &json!({"b": 1, "a": "x"}),
-                "974e8a192749cfab35cd21978cc357976c8acd9ef65bc9c4e466b4b831fac203",
-            ),
-        ] {
-            assert_eq!(
-                op_hash(table, fields),
-                format!("sha256:{digest}"),
-                "{table} {fields}"
-            );
+        let digests = r#"
+            tbl {"p": 9223372036854775808, "q": [18446744073709551615, -9223372036854775808], "passport": 1} => ed1c0675f5d040dfd88a847d999bf2e86846bcf1500894b9a5f3c05a0ebff297
+            t {"b": [18446744073709551615, -9223372036854775808, 1e19]} => 6815bee5697464356e8d2e97683f59440414c6cdcb2a232a6de5073720e312ad
+            a2a_delegation {"b": 1, "a": "x"} => 974e8a192749cfab35cd21978cc357976c8acd9ef65bc9c4e466b4b831fac203
+        "#;
+        for line in digests.trim().lines() {
+            let (row, digest) = line.trim().split_once(" => ").unwrap();
+            let (table, row) = row.split_once(' ').unwrap();
+            let got = op_hash(table, &serde_json::from_str(row).unwrap());
+            assert_eq!(got, format!("sha256:{digest}"), "{line}");
         }
-        assert_eq!(
-            text_digest("hi"),
-            "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4"
-        );
+        assert_eq!(json!(op_hash("tbl", &fields)), envelope["op_hash"]);
+        let hi = "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4";
+        assert_eq!(text_digest("hi"), hi);
 
         // A bare envelope of another agent with the same key, and its signature.
         std::fs::create_dir(dir.path().join("a")).unwrap();
@@ -510,11 +491,8 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
         let golden = "5yegKwdXcmt75LXMXyKQ1dmA2v1iacsQDEMTaeL5NR/G/I/xPw5l0hX1uIYBBuOH1TtULmxAy2TDNqfLM1DrDg==";
         let key = passport_load_priv(&app).unwrap();
         let signature = key.sign(signed_text("a", "ts", "n", "sha256:x").as_bytes());
-        assert_eq!(
-            STANDARD.encode(signature.to_bytes()),
-            golden,
-            "golden signature"
-        );
+        let signature = STANDARD.encode(signature.to_bytes());
+        assert_eq!(signature, golden, "golden signature");
         let bare =
             json!({"agent": "a", "ts": "ts", "nonce": "n", "op_hash": "sha256:x", "sig": golden});
 
@@ -523,45 +501,36 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
         assert_eq!(ours["kid"], "agent-pipe-v3", "our key id");
         assert_ne!(ours["nonce"], envelope["nonce"], "our nonce");
 
-        let reason = |envelope: &Value, name: &str, value: &str| {
-            let mut changed = envelope.clone();
-            changed[name] = serde_json::from_str(value).unwrap_or(json!(value));
-            let (ok, reason) = passport_verify(&app, &changed, None);
-            assert_eq!(ok, reason == "ok", "{name}: {value}");
-            reason
-        };
         let sig = envelope["sig"].as_str().unwrap();
         let spaced = format!("{}-_ !={}=", &sig[..10], &sig[10..]);
         let longer = format!("{sig}QQ==");
         let one_more = "verify_error:Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4";
         let not_ascii = "verify_error:string argument should contain only ASCII characters";
         let padding = "verify_error:Incorrect padding";
-        for (name, value, expected) in [
-            ("sig", sig, "ok"),
-            ("sig", "c2ln", "invalid_signature"),
-            ("sig", "a b=c=", "invalid_signature"),
-            ("sig", "abc", padding),
-            ("sig", sig.trim_end_matches('='), padding),
-            ("sig", "é", not_ascii),
-            ("sig", "A", one_more),
-            ("sig", &spaced, "ok"),
-            ("sig", &longer, "invalid_signature"),
-            ("ts", "later", "invalid_signature"),
-            ("nonce", "0", "envelope_missing_field"),
-            ("alg", "null", "unsupported_alg:None"),
-            ("alg", "rsa", "unsupported_alg:rsa"),
-            ("agent", "bob", "no_public_key:bob"),
+        for (envelope, name, value, expected) in [
+            (&envelope, "sig", sig, "ok"),
+            (&envelope, "sig", "c2ln", "invalid_signature"),
+            (&envelope, "sig", "a b=c=", "invalid_signature"),
+            (&envelope, "sig", "abc", padding),
+            (&envelope, "sig", sig.trim_end_matches('='), padding),
+            (&envelope, "sig", "é", not_ascii),
+            (&envelope, "sig", "A", one_more),
+            (&envelope, "sig", &spaced, "ok"),
+            (&envelope, "sig", &longer, "invalid_signature"),
+            (&envelope, "ts", "later", "invalid_signature"),
+            (&envelope, "nonce", "0", "envelope_missing_field"),
+            (&envelope, "alg", "null", "unsupported_alg:None"),
+            (&envelope, "alg", "rsa", "unsupported_alg:rsa"),
+            (&envelope, "agent", "bob", "no_public_key:bob"),
+            (&bare, "nonce", "n", "ok"),
+            (&bare, "nonce", "m", "invalid_signature"),
+            (&bare, "agent", "zz", "no_public_key:zz"),
         ] {
-            let got = reason(&envelope, name, value);
-            assert_eq!(got, expected, "{name}: {value}");
-        }
-        for (name, value, expected) in [
-            ("nonce", "n", "ok"),
-            ("nonce", "m", "invalid_signature"),
-            ("agent", "zz", "no_public_key:zz"),
-        ] {
-            let got = reason(&bare, name, value);
-            assert_eq!(got, expected, "bare envelope, {name}: {value}");
+            let mut changed = envelope.clone();
+            changed[name] = serde_json::from_str(value).unwrap_or(json!(value));
+            let got = passport_verify(&app, &changed, None);
+            let expected = (expected == "ok", expected.into());
+            assert_eq!(got, expected, "{name}: {value} in {envelope}");
         }
         for (label, envelope, table, reason) in [
             ("Python's", &envelope, "tbl", "ok"),
@@ -580,11 +549,8 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
             "text_sha256": "8809efd2a3b2b35e8c390ba948022ffb28eff1fb9eda12f0b6a172b343930c97",
         });
         assert_eq!(block["claims"], claims, "delegation claims");
-        assert_eq!(
-            block["passport"]["op_hash"],
-            "sha256:5abf0037d194baaf0b236c5fec059c879902186997815b844cc63a1d6dac64c7",
-            "delegation digest"
-        );
+        let digest = "sha256:5abf0037d194baaf0b236c5fec059c879902186997815b844cc63a1d6dac64c7";
+        assert_eq!(block["passport"]["op_hash"], digest, "delegation");
         let mut forged = block.clone();
         forged["claims"]["principal"] = json!("mallory");
         let mut other = claims.clone();
@@ -592,43 +558,29 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
         let other = json!({"claims": other, "passport": passport_sign(&app, TABLE, &other)});
         let unsigned = json!({"claims": claims, "passport": null});
         let no_claims = json!({"claims": ["bad"], "passport": {"sig": "z"}});
-        for (label, block, text, reason, claims) in [
-            ("as signed", &block, "dö it", "ok", &claims),
-            ("text", &block, "do more", "text_digest_mismatch", &claims),
-            (
-                "claim",
-                &forged,
-                "dö it",
-                "op_hash_mismatch",
-                &forged["claims"],
-            ),
-            ("no passport", &unsigned, "dö it", "unsigned", &claims),
-            (
-                "other agent",
-                &other,
-                "dö it",
-                "agent_mismatch",
-                &other["claims"],
-            ),
-            (
-                "claims are a list",
-                &no_claims,
-                "",
-                "text_digest_mismatch",
-                &json!({}),
-            ),
+        for (label, block, text, reason) in [
+            ("as signed", &block, "dö it", "ok"),
+            ("text", &block, "do more", "text_digest_mismatch"),
+            ("claim", &forged, "dö it", "op_hash_mismatch"),
+            ("no passport", &unsigned, "dö it", "unsigned"),
+            ("other agent", &other, "dö it", "agent_mismatch"),
         ] {
             let got = verify(&app, Some(&json!({METADATA_KEY: block})), text);
-            let expected = (Some(reason == "ok"), reason.into(), claims.clone());
-            assert_eq!(got, expected, "{label}");
+            let claims = block["claims"].clone();
+            assert_eq!(
+                got,
+                (Some(reason == "ok"), reason.into(), claims),
+                "{label}"
+            );
         }
-        for metadata in [
-            None,
-            Some(json!("text")),
-            Some(json!({})),
-            Some(json!({METADATA_KEY: 1})),
-        ] {
-            let got = verify(&app, metadata.as_ref(), "");
+        let got = verify(&app, Some(&json!({METADATA_KEY: no_claims})), "");
+        let refused = (Some(false), "text_digest_mismatch".into(), json!({}));
+        assert_eq!(got, refused, "claims are a list");
+        let no_block = json!({METADATA_KEY: 1}).to_string();
+        for metadata in ["", "\"text\"", "{}", &no_block] {
+            let given: Option<Value> = serde_json::from_str(metadata).ok();
+            assert_eq!(given.is_none(), metadata.is_empty(), "{metadata:?}");
+            let got = verify(&app, given.as_ref(), "");
             assert_eq!(got, (None, "absent".into(), json!({})), "{metadata:?}");
         }
     }
@@ -652,11 +604,8 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
         let nested = dir.path().join("nested");
         std::fs::create_dir(&nested).unwrap();
         let own = dir.path().join("agent-pipe");
-        for name in [
-            "../agent-pipe",
-            "../nested/../agent-pipe",
-            own.to_str().unwrap(),
-        ] {
+        let absolute = own.to_str().unwrap();
+        for name in ["../agent-pipe", "../nested/../agent-pipe", absolute] {
             assert!(nested.join(name).join("public.key").exists(), "{name}");
             let app = app_with(&nested, &[("MIOS_PASSPORT_AGENT_NAME", name)]);
             assert_eq!(app.part::<PassportKeys>().agent_name, name);
@@ -672,10 +621,8 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
 
         let off = app_with(dir.path(), &[("MIOS_PASSPORT_ENABLE", "No")]);
         assert_eq!(passport_sign(&off, "t", &json!({})), None, "switched off");
-        assert!(
-            passport_load_public(&off, "agent-pipe").is_some(),
-            "switched off"
-        );
+        let public = passport_load_public(&off, "agent-pipe");
+        assert!(public.is_some(), "switched off");
 
         let around =
             |key: &str| [b"caf\xe9\r\n", key.as_bytes(), b"\nnote\n", key.as_bytes()].concat();
@@ -683,26 +630,18 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
         std::fs::write(own.join("public.key"), around(PUBLIC)).unwrap();
         let app = app_with(dir.path(), &[]);
         let envelope = passport_sign(&app, "t", &json!({})).expect("text around the key");
-        assert!(
-            passport_verify(&app, &envelope, None).0,
-            "text around the key"
-        );
+        let (verified, why) = passport_verify(&app, &envelope, None);
+        assert!(verified, "text around the key: {why}");
 
         // Without a key the claims go out unsigned, and are refused.
         let dir = tempfile::tempdir().unwrap();
         let app = app_with(dir.path(), &[]);
         assert_eq!(passport_kid(&app), "agent-pipe-v1", "no key id on file");
         let block = build_metadata(&app, "", "p", Some("c"), "t");
-        assert_eq!(
-            (&block["claims"]["context"], &block["passport"]),
-            (&json!("c"), &Value::Null)
-        );
+        assert_eq!(block["claims"]["context"], "c", "no key");
+        assert_eq!(block["passport"], Value::Null, "no key");
         let (verdict, reason, _) = verify(&app, Some(&json!({METADATA_KEY: block})), "t");
-        assert_eq!(
-            (verdict, reason.as_str()),
-            (Some(false), "unsigned"),
-            "no key"
-        );
+        assert_eq!((verdict, &*reason), (Some(false), "unsigned"), "no key");
 
         let own = dir.path().join("agent-pipe");
         std::fs::create_dir(&own).unwrap();
@@ -748,11 +687,7 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
 
         let last = old.unwrap();
         std::fs::remove_file(own.join("public.key")).unwrap();
-        assert_eq!(
-            check(&last),
-            "no_public_key:agent-pipe",
-            "public key removed"
-        );
+        assert_eq!(check(&last), "no_public_key:agent-pipe", "removed");
         assert!(sign().is_some(), "the private key is still there");
         std::fs::remove_file(own.join("private.key")).unwrap();
         assert_eq!(sign(), None, "private key removed");
@@ -768,11 +703,8 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
         ] {
             write("private.key", text, false, nanos);
             let verified = sign().map(|envelope| check(&envelope));
-            assert_eq!(
-                verified,
-                signs.then(|| "ok".to_owned()),
-                "private key {label}"
-            );
+            let expected = signs.then(|| "ok".to_owned());
+            assert_eq!(verified, expected, "private key {label}");
         }
     }
 }
