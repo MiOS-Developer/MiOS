@@ -130,7 +130,9 @@ _BACKFILL_EXEMPT: list[str] = [
     "mios_rag",
     # The manifest sync embeds these itself, with the document prefix a query expects.
     "manifest_node",
-    "manifest_leaf"
+    "manifest_leaf",
+    # mios-lsfs embeds each version as it writes it.
+    "lsfs_entries"
 ]
 
 def get_embed_config() -> tuple[str, str]:

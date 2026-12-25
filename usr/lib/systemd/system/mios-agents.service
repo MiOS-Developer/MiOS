@@ -25,7 +25,7 @@ EnvironmentFile=-/run/mios-agents-frontier.env
 TimeoutStartSec=1200s
 # Build the local war-room image on first deploy (idempotent no-op after). The IDE and
 # its login are mios-ide's ([ide]): this container serves no editor and no port.
-ExecStartPre=/bin/sh -c 'printf "MIOS_FRONTIER_LANE_B_MODEL=\"%s\"\n" "$(mios-toml-get frontier lane_b_model)" > /run/mios-agents-frontier.env'
+ExecStartPre=/bin/sh -c 'printf "MIOS_FRONTIER_LANE_B_MODEL=\"%%s\"\n" "$(mios-toml-get frontier lane_b_model)" > /run/mios-agents-frontier.env'
 ExecStartPre=/usr/libexec/mios/mios-agents-firstboot.sh
 # Run it in the foreground under systemd (auto-restart + auto-start every boot). Its main
 # process is the war room's tmux server (tmux -D); --init reaps what `podman exec` leaves.

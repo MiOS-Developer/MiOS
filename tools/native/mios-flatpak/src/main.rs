@@ -499,3 +499,39 @@ pub fn main() -> ExitCode {
     }
     ExitCode::SUCCESS
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_envelope_reads_like_python_wrote_it() {
+        let rows = [
+            (Json::Null, "null"),
+            (Json::Arr(vec![Json::Bool(true), Json::Int(-1)]), "[true, -1]"),
+            (Json::Obj(vec![("ok", Json::Bool(false)), ("id", s("a"))]), r#"{"ok": false, "id": "a"}"#),
+            (s("\"\\\n\r\t\u{8}\u{c}\u{1}\u{7f}"), "\"\\\"\\\\\\n\\r\\t\\b\\f\\u0001\u{7f}\""),
+            (s("\u{e9}\u{1f680}"), r#""\u00e9\ud83d\ude80""#),
+        ];
+        for (value, want) in rows {
+            assert_eq!(value.line(), want);
+        }
+    }
+
+    #[test]
+    fn output_words_and_scope_are_read_as_documented() {
+        assert_eq!(truncate(b"ab\n\n".to_vec(), 9), "ab");
+        assert_eq!(truncate(b"abcdef".to_vec(), 4), "abcd\n... [truncated 2 bytes; cap 4]");
+        assert_eq!(word_chars("org.videolan.vlc org"), ["videolan", "org", "vlc"]);
+        for (default, asked, want) in [
+            ("system", None, "--system"),
+            ("user", None, "--user"),
+            ("user", Some("system"), "--system"),
+            ("system", Some("--user"), "--user"),
+            ("system", Some("else"), "--system"),
+        ] {
+            let ctx = Ctx { max_bytes: 1, default_scope: default.into(), ssot: None };
+            assert_eq!(resolve_scope(&ctx, asked.map(String::from).as_ref()), want, "{default} {asked:?}");
+        }
+    }
+}

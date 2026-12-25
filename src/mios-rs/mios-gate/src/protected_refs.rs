@@ -115,8 +115,23 @@ fn env_assignments(rest: &str, out: &mut BTreeSet<String>) {
     }
 }
 
+/// Names a unit writes into its own `EnvironmentFile=` before it starts; systemd would replace a single `%`.
+fn written_before_start(commands: &[&str], env_files: &BTreeSet<&str>, out: &mut BTreeSet<String>) {
+    for command in commands {
+        let target = command.rsplit_once('>').map_or("", |(_, path)| path);
+        let target = target.trim().trim_end_matches(['\'', '"']);
+        if !env_files.contains(target) || command.replace("%%", "").contains('%') {
+            continue;
+        }
+        let words = command.split(|c: char| c.is_whitespace() || c == '"' || c == '\'');
+        for word in words {
+            env_assignments(word, out);
+        }
+    }
+}
+
 /// Per unit: the bare refs the renderer protects, and the names the unit's own
-/// `[Service] Environment=` lines supply.
+/// `[Service]` lines supply.
 fn scan_unit(
     content: &str,
     runtime_ref_directives: &[String],
@@ -126,6 +141,7 @@ fn scan_unit(
     if !declares_unit_environment(content) {
         return (protected, supplied);
     }
+    let (mut env_files, mut before_start) = (BTreeSet::new(), Vec::new());
     let mut in_service = false;
     let mut in_runtime_ref = false;
     for line in content.lines() {
@@ -140,6 +156,10 @@ fn scan_unit(
         if in_service {
             if let Some(rest) = t.strip_prefix("Environment=") {
                 env_assignments(rest, &mut supplied);
+            } else if let Some(path) = t.strip_prefix("EnvironmentFile=") {
+                env_files.insert(path.trim_start_matches('-'));
+            } else if let Some(command) = t.strip_prefix("ExecStartPre=") {
+                before_start.push(command);
             }
         }
         if !in_runtime_ref {
@@ -158,6 +178,7 @@ fn scan_unit(
             in_runtime_ref = false;
         }
     }
+    written_before_start(&before_start, &env_files, &mut supplied);
     (protected, supplied)
 }
 
@@ -386,6 +407,20 @@ mod tests {
                 "[Service]\nEnvironment=MIOS_A=1 'MIOS_B=x y' C=\"d e\" junk\n".into(),
                 &[],
                 &["C", "MIOS_A", "MIOS_B"],
+            ),
+            (
+                "a command before the start writes the unit's own env file",
+                "[Service]\nEnvironmentFile=-/run/x.env\nExecStartPre=/bin/sh -c 'printf \"MIOS_A=\\\"%%s\\\"\\n\" \"$(get a)\" > /run/x.env'\nExecStart=/bin/x ${MIOS_A}\n"
+                    .into(),
+                &["MIOS_A"],
+                &["MIOS_A"],
+            ),
+            (
+                "it writes another file, or systemd's own %s",
+                "[Service]\nEnvironmentFile=/run/x.env\nExecStartPre=/bin/sh -c 'echo MIOS_A=1 > /run/y.env'\nExecStartPre=/bin/sh -c 'printf MIOS_B=%s 1 > /run/x.env'\nExecStart=/bin/x ${MIOS_A}\n"
+                    .into(),
+                &["MIOS_A"],
+                &[],
             ),
             // The renderer always bakes the defaulted form, so it never arrives at runtime.
             (

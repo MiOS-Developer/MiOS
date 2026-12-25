@@ -2209,7 +2209,7 @@ fail_closed = true
 tables = [
   "agent_inbox", "agent_memory", "config_event", "directory_entry", "event",
   "fact_ledger", "gateway_sessions", "kanban", "knowledge",
-  "log_digest", "manifest_leaf", "manifest_node", "mios_rag", "peer_reputation", "pending_action",
+  "log_digest", "lsfs_entries", "manifest_leaf", "manifest_node", "mios_rag", "peer_reputation", "pending_action",
   "progress_ledger", "scratch", "session", "skill_invocation",
   "system_logs", "tasks", "threat_events", "tool_call",
 ]
@@ -34399,7 +34399,7 @@ Environment = ['"MIOS_FRONTIER_CLAUDE_EFFORT_FLAG=--effort {e}"', '"MIOS_A2O_AGY
 EnvironmentFile = ['-/etc/mios/install.env', '-/run/mios-agents-frontier.env']
 TimeoutStartSec = '1200s'
 comment_3 = "# Build the local war-room image on first deploy (idempotent no-op after). The IDE and\n# its login are mios-ide's ([ide]): this container serves no editor and no port."
-ExecStartPre = ["/bin/sh -c 'printf \"MIOS_FRONTIER_LANE_B_MODEL=\\\"%s\\\"\\n\" \"$(mios-toml-get frontier lane_b_model)\" > /run/mios-agents-frontier.env'", '/usr/libexec/mios/mios-agents-firstboot.sh']
+ExecStartPre = ["/bin/sh -c 'printf \"MIOS_FRONTIER_LANE_B_MODEL=\\\"%%s\\\"\\n\" \"$(mios-toml-get frontier lane_b_model)\" > /run/mios-agents-frontier.env'", '/usr/libexec/mios/mios-agents-firstboot.sh']
 comment_4 = "# Run it in the foreground under systemd (auto-restart + auto-start every boot). Its main\n# process is the war room's tmux server (tmux -D); --init reaps what `podman exec` leaves.\n# --network=host keeps the agents on the host's loopback lanes; /var/lib/mios/agents\n# persists /home/coder (agent CLI credentials + war-room state) across restarts."
 ExecStart = "/usr/sbin/podman run --replace --init --name mios-agents \\\n  --network=host \\\n  --env MIOS_A2O_ENGINE=agy \\\n  --env MIOS_A2O_WORK=/mnt/mios-root \\\n  --env MIOS_FRONTIER_ORCH_ENGINE=${MIOS_FRONTIER_ORCH_ENGINE} \\\n  --env MIOS_FRONTIER_ORCH_MODEL=${MIOS_FRONTIER_ORCH_MODEL} \\\n  --env MIOS_FRONTIER_ORCH_EFFORT=${MIOS_FRONTIER_ORCH_EFFORT} \\\n  --env MIOS_FRONTIER_LANE_A_ENGINE=${MIOS_FRONTIER_LANE_A_ENGINE} \\\n  --env MIOS_FRONTIER_LANE_A_MODEL=${MIOS_FRONTIER_LANE_A_MODEL} \\\n  --env MIOS_FRONTIER_LANE_A_EFFORT=${MIOS_FRONTIER_LANE_A_EFFORT} \\\n  --env MIOS_FRONTIER_LANE_B_ENGINE=${MIOS_FRONTIER_LANE_B_ENGINE} \\\n  --env MIOS_FRONTIER_LANE_B_MODEL=${MIOS_FRONTIER_LANE_B_MODEL} \\\n  --env MIOS_FRONTIER_LANE_B_EFFORT=${MIOS_FRONTIER_LANE_B_EFFORT} \\\n  --env MIOS_FRONTIER_CLAUDE_EFFORT_FLAG=${MIOS_FRONTIER_CLAUDE_EFFORT_FLAG} \\\n  --env MIOS_A2O_AGY_EFFORT_FLAG=${MIOS_A2O_AGY_EFFORT_FLAG} \\\n  --env MIOS_A2O_GEMINI_EFFORT_FLAG=${MIOS_A2O_GEMINI_EFFORT_FLAG} \\\n  --volume /var/lib/mios/agents:/home/coder:rw \\\n  localhost/mios-agents:latest"
 ExecStop = '/usr/sbin/podman stop -t 10 mios-agents'

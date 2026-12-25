@@ -30,8 +30,8 @@ pub const SECTIONS: &str = "\
     headscale hermes hitl host hostshim hwcaps ide identity image images install install_phases \
     k3s kargs keybindings keymap knowledge lanes langx laws layers legibility llamacpp locale \
     logging lsfs management_mesh materialize mcp memory messages meta metal migration mios \
-    mios-find monitor mons mons_install mons_persistence namespace_bijection namespace_census \
-    nanokvm network networks node nodes observability offline open_terminal orchestration \
+    mios-find monitor mons mons_install mons_persistence mons_verify namespace_bijection \
+    namespace_census nanokvm network networks node nodes observability offline open_terminal orchestration \
     os_control owui packages passport paths pgvector pipeline pkg planner pods polish portal \
     ports power powershell preflight presets profiles projector_coverage ps5 psi quadlets rde \
     recipes refactor refine reflect registry reliability remote repos repro_gate resolver \

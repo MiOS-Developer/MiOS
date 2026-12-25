@@ -4950,7 +4950,7 @@ check_protected_refs() {
         _violation "mios-gate is not built, so check_protected_refs could not run -- build it: cd src/mios-rs && cargo build -p mios-gate"
         return
     fi
-    "$bin" protected-refs --root "$ROOT" || \
+    MIOS_RESOLVER_BIN="$(native_bin mios-resolver "${MIOS_RESOLVER_BIN:-}")" "$bin" protected-refs --root "$ROOT" || \
         _violation "a unit leaves a bare \${MIOS_*} for systemd to expand that no Environment= line and no install.env line supplies -- it resolves to the empty string at runtime"
 }
 

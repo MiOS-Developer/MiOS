@@ -10,7 +10,7 @@ const CHECK: &str = "unwired-tools";
 const SSOT: &str = "usr/share/mios/mios.toml";
 const TASKS: &str = "tasks.jsonl";
 /// Where a mention is no call: prose, tests, and files generated from the tree.
-const NOT_A_CALLER: [&str; 12] = [
+const NOT_A_CALLER: [&str; 13] = [
     "docs/",
     "tests/",
     "field/",
@@ -23,6 +23,7 @@ const NOT_A_CALLER: [&str; 12] = [
     "tools/manifest.json",
     "tools/drift-checks.py",
     "src/mios-rs/mios-gate/",
+    "src/mios-rs/mios-tests/",
 ];
 const CODE: [&str; 13] = [
     "py",

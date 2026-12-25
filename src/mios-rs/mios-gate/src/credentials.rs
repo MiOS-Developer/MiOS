@@ -119,9 +119,10 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
 /// RPM's units next to MiOS's, and the libvirt `virtsecretd.service` line
 /// `VIRTSECRETD_ARGS="--timeout 120"` (SECRET inside the daemon's name) read as
 /// a MiOS credential literal. Those files are ignored by .gitignore, which is
-/// how the tree already says they are not its own. Outside a checkout (an
-/// exported tree, a test fixture) every file under the unit directories is the
-/// tree's own, as before.
+/// how the tree already says they are not its own. The units MiOS renders are
+/// ignored too, but .gitignore names each of those in full, so they count.
+/// Outside a checkout (an exported tree, a test fixture) every file under the
+/// unit directories is the tree's own, as before.
 fn owned_unit_files(root: &Path) -> Result<(usize, Vec<PathBuf>), String> {
     let present = UNIT_DIRS.iter().filter(|d| root.join(d).is_dir()).count();
     if !root.join(".git").exists() {
@@ -156,8 +157,18 @@ fn owned_unit_files(root: &Path) -> Result<(usize, Vec<PathBuf>), String> {
         .split(|b| *b == 0)
         .filter(|s| !s.is_empty())
         .map(|s| root.join(String::from_utf8_lossy(s).as_ref()))
-        .filter(|p| p.is_file())
         .collect();
+    let ignored = root.join(".gitignore");
+    if ignored.is_file() {
+        let list = std::fs::read_to_string(&ignored).map_err(|e| format!(".gitignore: {e}"))?;
+        let rendered = list.lines().filter_map(|line| line.strip_prefix('/'));
+        files.extend(
+            rendered
+                .filter(|line| UNIT_DIRS.iter().any(|dir| line.starts_with(dir)))
+                .map(|line| root.join(line)),
+        );
+    }
+    files.retain(|p| p.is_file());
     files.sort();
     files.dedup();
     Ok((present, files))

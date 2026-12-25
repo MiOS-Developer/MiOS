@@ -4,6 +4,7 @@
 set -euo pipefail
 
 _CALLER_ROOT="${MIOS_ROOT:-}"
+_CALLER_TOML="${MIOS_TOML:-}"
 _read_security_array() {
     local _sec="$1" _toml="${_CALLER_ROOT}/usr/share/mios/mios.toml"
     [[ -r "$_toml" ]] || _toml="${MIOS_TOML_VENDOR:-/usr/share/mios/mios.toml}"
@@ -110,7 +111,9 @@ generate_rust_env() {
     local -A _seen_keys=()
     local _raw
     if [[ -n "$_CALLER_ROOT" ]]; then
-        _raw="$("$NATIVE_RESOLVER" --emit=install-env --root "$_CALLER_ROOT")" || return
+        # userenv.sh exported the installed MIOS_TOML, which would win over --root.
+        _raw="$(MIOS_TOML="${_CALLER_TOML:-$_CALLER_ROOT/usr/share/mios/mios.toml}" \
+            "$NATIVE_RESOLVER" --emit=install-env --root "$_CALLER_ROOT")" || return
     else
         _raw="$("$NATIVE_RESOLVER" --emit=install-env)" || return
     fi
