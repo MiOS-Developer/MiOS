@@ -375,98 +375,20 @@ if ! "${VENV_DIR}/bin/python3" -c "import smolagents, litellm" 2>/dev/null; then
 fi
 
 _guard_hermes_dashboard_build() {
-    python3 - <<'PY'
-from pathlib import Path
-import sys
-marker = Path("/run/.containerenv")
-values = dict(line.split("=", 1) for line in marker.read_text().splitlines() if "=" in line) if marker.is_file() else {}
-values = {k: v.strip().strip("\"'") for k, v in values.items()}
-name, engine = values.get("name", ""), values.get("engine", "")
-safe_name = bool(name) and all(c.isascii() and (c.isalnum() or c in "-_.") for c in name)
-named_dev = safe_name and engine.startswith("podman-") and (name == "podman-MiOS-DEV" or name.startswith("podman-MiOS-DEV-"))
-image_bake = safe_name and engine.startswith("buildah-") and name.endswith("-working-container")
-if not (named_dev or image_bake):
-    sys.exit("Hermes dashboard build requires the actual MiOS-DEV container or its image bake; refusing live npm")
-PY
+    "${MIOS_MIOSD_BIN:-/usr/bin/miosd}" run mios-build-step dashboard-builder "/run/.containerenv"
 }
 
 _hermes_dashboard_dist_root() {
-    MIOS_TOML_ROOT="$STAGE_ROOT" "${MIOS_TOML_GET:-$STAGE_ROOT/usr/libexec/mios/mios-toml-get}" --vendor --section units | python3 -c '
-import json, pathlib, sys
-service = json.load(sys.stdin)["hermes-dashboard.service"]["Service"]
-values = [v for k, v in service.items() if k == "Environment" or k.startswith("Environment#")]
-assignments = [a for v in values for a in (v if isinstance(v, list) else [v])]
-roots = [a.split("=", 1)[1] for a in assignments if a.startswith("HERMES_WEB_DIST=")]
-if len(roots) != 1 or not pathlib.Path(roots[0]).is_absolute() or roots[0] == "/":
-    sys.exit("Hermes dashboard SSOT must declare one absolute HERMES_WEB_DIST")
-print(roots[0])'
+    local dist
+    dist="$(MIOS_TOML_ROOT="$STAGE_ROOT" "${MIOS_TOML_GET:-/usr/bin/mios-toml-get}" --vendor --section units \
+        | "${MIOS_MIOSD_BIN:-/usr/bin/miosd}" run mios-build-step unit-environment hermes-dashboard.service HERMES_WEB_DIST)" || return 1
+    [[ "$dist" == /?* && "$dist" != *$'\n'* ]] \
+        || { mios_err "Hermes dashboard SSOT must declare one absolute HERMES_WEB_DIST"; return 1; }
+    printf '%s\n' "$dist"
 }
 
 _install_hermes_dashboard_dist() {
-    python3 - "$1" "$2" "$3" <<'PY'
-from html.parser import HTMLParser
-from pathlib import Path, PurePosixPath
-from urllib.parse import urlsplit
-import hashlib, json, os, shutil, sys, tempfile
-source, built, destination = map(Path, sys.argv[1:])
-class References(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.refs, self.scripts = [], []
-    def handle_starttag(self, tag, attrs):
-        attrs = dict(attrs)
-        ref = attrs.get("src") if tag == "script" else attrs.get("href") if tag == "link" else None
-        if ref:
-            self.refs.append(ref)
-            if tag == "script": self.scripts.append(ref)
-index = built / "index.html"
-if not index.is_file() or not index.stat().st_size:
-    sys.exit("Hermes dashboard artifact has no nonempty index.html")
-parser = References()
-parser.feed(index.read_text(encoding="utf-8"))
-if not parser.scripts:
-    sys.exit("Hermes dashboard artifact has no compiled script; API-only stubs are not a SPA")
-for ref in parser.refs:
-    url = urlsplit(ref)
-    path = PurePosixPath(url.path)
-    asset = built / url.path.lstrip("/")
-    if url.scheme or url.netloc or ".." in path.parts or not asset.resolve().is_relative_to(built.resolve()):
-        sys.exit("Hermes dashboard artifact references an external or escaping asset")
-    if not asset.is_file() or not asset.stat().st_size:
-        sys.exit(f"Hermes dashboard artifact is incomplete: {url.path}")
-if not any(urlsplit(ref).path.startswith("/assets/") and urlsplit(ref).path.endswith(".js") for ref in parser.scripts):
-    sys.exit("Hermes dashboard artifact has no compiled assets/*.js")
-if not destination.is_absolute() or destination == Path("/") or destination.is_symlink():
-    sys.exit("Hermes dashboard destination must be an absolute non-symlink directory")
-if destination.exists() and not destination.is_dir():
-    sys.exit("Hermes dashboard destination is not a directory")
-for file in built.rglob("*"):
-    if file.is_symlink(): sys.exit("Hermes dashboard artifact contains a symlink")
-sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
-inputs = {rel: sha(source / rel) for rel in ("hermes_cli/main.py", "hermes_cli/web_server.py", "web/package.json", "package-lock.json")}
-files = {str(p.relative_to(built)): {"bytes": p.stat().st_size, "sha256": sha(p)} for p in sorted(built.rglob("*")) if p.is_file()}
-receipt = {"schema": 1, "source": "installed persistent Hermes vendor tree", "source_inputs_sha256": inputs, "assets": files}
-destination.parent.mkdir(parents=True, exist_ok=True)
-staged = Path(tempfile.mkdtemp(prefix=".mios-hermes-dashboard-", dir=destination.parent))
-previous = staged.with_name(staged.name + ".previous")
-try:
-    shutil.copytree(built, staged, dirs_exist_ok=True)
-    staged.chmod(0o755)
-    for item in staged.rglob("*"):
-        item.chmod(0o755 if item.is_dir() else 0o644)
-    (staged / "mios-dashboard-artifact.json").write_text(json.dumps(receipt, indent=2) + "\n")
-    (staged / "mios-dashboard-artifact.json").chmod(0o644)
-    if destination.exists(): os.replace(destination, previous)
-    try:
-        os.replace(staged, destination)
-    except BaseException:
-        if previous.exists(): os.replace(previous, destination)
-        raise
-    if previous.exists(): shutil.rmtree(previous)
-finally:
-    if staged.exists(): shutil.rmtree(staged)
-print(f"Hermes dashboard installed: {len(files)} files, {sum(v['bytes'] for v in files.values())} bytes")
-PY
+    "${MIOS_MIOSD_BIN:-/usr/bin/miosd}" run mios-build-step dashboard-install "$1" "$2" "$3"
 }
 
 _BUILD_SPA() {
@@ -500,42 +422,7 @@ _BUILD_SPA() {
 _install_prebuilt_hermes_dashboard_dist() {
     local staged result
     staged="$(mktemp -d)" || return 1
-    if ! python3 - "$1" "$2" "$3" "$staged" <<'PY'
-from pathlib import Path, PurePosixPath
-import hashlib, json, re, sys, tarfile
-source, archive, expected, staged = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4])
-sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
-if not re.fullmatch(r"[0-9a-f]{64}", expected) or sha(archive) != expected:
-    sys.exit("Hermes dashboard prebuilt archive digest differs from SSOT")
-with tarfile.open(archive) as tar:
-    members = tar.getmembers()
-    if len(members) > 4096 or sum(m.size for m in members) > 32 * 1024 * 1024:
-        sys.exit("Hermes dashboard prebuilt archive exceeds its bounded artifact size")
-    names = set()
-    for item in members:
-        path = PurePosixPath(item.name)
-        if path.is_absolute() or ".." in path.parts or item.name in names or not (item.isfile() or item.isdir()):
-            sys.exit("Hermes dashboard prebuilt archive has an unsafe member")
-        names.add(item.name)
-    tar.extractall(staged, filter="data")
-receipt = staged / "mios-dashboard-artifact.json"
-metadata = json.loads(receipt.read_text())
-inputs = ("hermes_cli/main.py", "hermes_cli/web_server.py", "web/package.json", "package-lock.json")
-if metadata.get("schema") != 1 or set(metadata.get("source_inputs_sha256", {})) != set(inputs):
-    sys.exit("Hermes dashboard prebuilt artifact has no complete paired-source receipt")
-if any(metadata["source_inputs_sha256"][rel] != sha(source / rel) for rel in inputs):
-    sys.exit("Hermes dashboard prebuilt artifact does not match the installed backend and lockfile")
-files = {str(p.relative_to(staged)): p for p in staged.rglob("*") if p.is_file() and p != receipt}
-if set(files) != set(metadata.get("assets", {})):
-    sys.exit("Hermes dashboard prebuilt artifact file inventory differs from its receipt")
-for rel, p in files.items():
-    if metadata["assets"][rel] != {"bytes": p.stat().st_size, "sha256": sha(p)}:
-        sys.exit("Hermes dashboard prebuilt artifact asset differs from its receipt")
-# The normal publisher revalidates real index/assets and writes a fresh receipt
-# from the persistent installed source, without including the receipt in itself.
-receipt.unlink()
-PY
-    then
+    if ! "${MIOS_MIOSD_BIN:-/usr/bin/miosd}" run mios-build-step dashboard-unpack "$1" "$2" "$3" "$staged"; then
         rm -rf -- "$staged"
         return 1
     fi
@@ -545,17 +432,12 @@ PY
 }
 
 _PREPARE_SPA() {
-    local settings artifact digest destination
-    settings="$(MIOS_TOML_ROOT="$STAGE_ROOT" "${MIOS_TOML_GET:-$STAGE_ROOT/usr/libexec/mios/mios-toml-get}" --vendor --section ai | python3 -c '
-import json, pathlib, re, sys
-ai = json.load(sys.stdin)
-path = ai.get("hermes_dashboard_artifact", "")
-digest = ai.get("hermes_dashboard_artifact_sha256", "")
-if not isinstance(path, str) or not pathlib.Path(path).is_absolute() or not re.fullmatch(r"[0-9a-f]{64}", digest):
-    sys.exit("Hermes dashboard requires its SSOT prebuilt artifact path and SHA256")
-print(path + "\n" + digest)')" || return 1
-    artifact="${settings%%$'\n'*}"
-    digest="${settings#*$'\n'}"
+    local artifact digest destination
+    local -a get=(env "MIOS_TOML_ROOT=$STAGE_ROOT" "${MIOS_TOML_GET:-/usr/bin/mios-toml-get}" --vendor --value)
+    artifact="$("${get[@]}" ai.hermes_dashboard_artifact "")" || return 1
+    digest="$("${get[@]}" ai.hermes_dashboard_artifact_sha256 "")" || return 1
+    [[ "$artifact" == /* && "$digest" =~ ^[0-9a-f]{64}$ ]] \
+        || { mios_err "Hermes dashboard requires its SSOT prebuilt artifact path and SHA256"; return 1; }
     if [[ -f "$artifact" ]]; then
         destination="$(_hermes_dashboard_dist_root)" || return 1
         _install_prebuilt_hermes_dashboard_dist "$VENV_ROOT" "$artifact" "$digest" "$destination"

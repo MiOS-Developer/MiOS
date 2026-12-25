@@ -553,7 +553,7 @@ class TestHermesInstallSafety(unittest.TestCase):
                        "sys.exit(1 if n == 0 else 0)\n")
         pip.chmod(0o755)
         loop = re.search(r'(?ms)^_venv_pip_ok=""\n.*?^done\n', self.stage).group(0)
-        code = ('set -o pipefail; sleep() { :; };\n'
+        code = ('set -o pipefail; _PY_LOCK=""; sleep() { :; };\n'
                 'INSTALL_TARGET=(-e "$TARGET"); _REQ_ARGS=(); PIP_CONSTRAINTS_ARG="";\n'
                 'PIP_OFFLINE_ARGS="--no-index --find-links=/usr/share/mios/vendored/wheels/";\n'
                 + loop + '[ -n "$_venv_pip_ok" ]\n')
@@ -631,6 +631,11 @@ class TestHermesDashboardArtifact(unittest.TestCase):
             file.write_text("{}" if rel.endswith(".json") else "# paired source\n")
         self.destination = self.root / "published SPA"
         self.stage = _read(AGENT_PHASE)
+        # The phase starts the installed miosd; here its place is taken by this checkout's.
+        self.miosd = self.root / "miosd"
+        self.miosd.write_text("#!/bin/sh\nshift\nMIOS_MIOSD_BIN=%s exec bash %s \"$@\"\n" % tuple(
+            shlex.quote(value) for value in (os.environ.get("MIOS_MIOSD_BIN", ""), MIOSD_SH)))
+        self.miosd.chmod(0o755)
         self.unit = tomllib.loads(_read(TOML))["units"]["hermes-dashboard.service"]["Service"]
 
     def function(self, name):
@@ -639,7 +644,7 @@ class TestHermesDashboardArtifact(unittest.TestCase):
     def run_shell(self, code, **env):
         prefix = 'mios_err() { echo "$*" >&2; }; mios_log() { :; }; mios_warn() { :; }; mios_ok() { :; };\n'
         return subprocess.run(["bash", "-eu", "-c", prefix + code],
-                              env=dict(os.environ, **env), capture_output=True, text=True)
+                              env=dict(os.environ, MIOS_MIOSD_BIN=str(self.miosd), **env), capture_output=True, text=True)
 
     def publish(self):
         return self.run_shell(self.function("_install_hermes_dashboard_dist") +
