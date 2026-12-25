@@ -624,13 +624,16 @@ mod tests {
               Exit code: 2\nStderr/error: unknown verb\n\
               Prior fixes this session (reuse the pattern if it matches this failure):\n  - a -> b\n  - c -> d\n\
               /no_think"],
+            [{"tool": "t", "args": {}}, {"stderr": "e".repeat(401), "error": "less said", "exit_code": null}, {}, [],
+             format!("Plan summary: \nFailed step: tool=t args={{}}\nExit code: None\nStderr/error: {}\n/no_think",
+                "e".repeat(400))],
             [{}, {}, {}, [],
              "Plan summary: \nFailed step: tool=? args={}\nExit code: ?\nStderr/error: (empty)\n/no_think"],
         ])) {
             let prior = case[3].as_array().unwrap();
             let error = error_preview(&case[1]);
             let prompt = failure_prompt(&case[0], &case[1], &case[2], &error, prior);
-            assert_eq!(prompt, case[4]);
+            assert_eq!(prompt, case[4], "{case}");
         }
 
         for case in cases(&json!([
@@ -640,7 +643,7 @@ mod tests {
             ],
             ["{\"a\": \"```\"}", "{\"a\": \"```\"}"],
         ])) {
-            assert_eq!(unwrapped(case[0].as_str().unwrap()), case[1]);
+            assert_eq!(unwrapped(case[0].as_str().unwrap()), case[1], "{case}");
         }
 
         // A judge that says nothing abstains.
@@ -660,13 +663,13 @@ mod tests {
         }
         let body = judge_body("m", "", &"é".repeat(401), "a");
         let asked = format!("QUERY: {}\n\nANSWER:\na /no_think", "é".repeat(400));
-        assert_eq!(body["messages"][1]["content"], asked);
+        assert_eq!(body["messages"][1]["content"], asked, "a long query is cut");
 
-        // Lanes of one name vote once.
         let lanes = json!([{"name": "a", "weight": 3}, {"weight": 0}, {"name": "a"}]);
         let said = [Some(true), None, Some(false)].into_iter();
         let votes = panel_votes(lanes.as_array().unwrap(), said, 0.1);
-        assert_eq!(votes, [(Some(false), 3.0), (None, 0.1)]);
+        let label = "lanes of one name vote once";
+        assert_eq!(votes, [(Some(false), 3.0), (None, 0.1)], "{label}");
     }
 
     fn says(text: &str) -> Value {
@@ -781,13 +784,22 @@ mod tests {
             [true, [1, 1, 1], {"one": "no", "a": "yes"}, "a", false],
             [true, [1, 1, 1], {"one": "no"}, "a", false],
             [true, [1], {"one": "no", "a": "yes"}, "a", false],
+            [true, [1, 1, 3], {"one": "no", "a": "yes", "b": "yes"}, "a", true],
+            [true, [1, 1, 3], {"one": "no", "a": "yes", "b": "yes", "c": "unreachable"}, "a", true],
+            [true, [1, 1, 1], {"one": "yes", "a": "no", "b": "unreachable"}, "a", true],
         ])) {
             let said = case[2].as_object().unwrap().iter();
             let replies = said.map(|(name, text)| (name.clone(), json!([says(&py::str(text))])));
             let outside = Outside::new(replies.collect(), json!({})).await;
             let mut toml = format!("[consensus]\nenable = {}\n", case[0]);
             for (name, weight) in ["a", "b", "c"].iter().zip(cases(&case[1])) {
-                let endpoint = format!("{}/{name}/v1", outside.at);
+                let gone = case[2][name] == "unreachable";
+                let at = if gone {
+                    "http://127.0.0.1:1"
+                } else {
+                    &outside.at
+                };
+                let endpoint = format!("{at}/{name}/v1");
                 let lane = json!({"name": name, "endpoint": endpoint, "weight": weight});
                 let lane = toml::to_string(&lane).unwrap();
                 toml.push_str(&format!("[[consensus.lanes]]\n{lane}"));
@@ -810,34 +822,39 @@ mod tests {
         let fix = json!({"tool": "open_app", "args": {"name": "x"}, "rationale": "swap verb"});
         // The reader of a model's JSON also lifts the arguments to the top.
         let step = json!({"tool": "open_app", "args": {"name": "x"}, "rationale": "swap verb", "name": "x"});
-        // Refinement on, the model's reply, the corrected step, the event.
+        // Refinement on, the session, the model's reply, the corrected step, the event.
         for case in cases(&json!([
-            ["yes", [says(&format!("```json\n{fix}\n```"))], step, "\"reflect_corrected\" & \"broken_verb -> open_app\""],
-            ["yes", [says(r#"{"tool": "", "args": {}, "rationale": "unfixable"}"#)], null,
+            ["yes", "123", [says(&format!("```json\n{fix}\n```"))], step, "\"reflect_corrected\" & \"broken_verb -> open_app\""],
+            ["yes", "123", [says(r#"{"tool": "", "args": {}, "rationale": "unfixable"}"#)], null,
                 "\"reflect_unfixable\" & \"reflection declined: broken_verb\" & \"rationale\": \"unfixable\""],
-            ["yes", [says(r#"{"tool": "", "rationale": null}"#)], null, "\"reflect_unfixable\""],
-            ["yes", [says(" ")], null, null],
-            ["yes", [], null, null],
-            ["no", [says(&fix.to_string())], null, null],
+            ["yes", "123", [says(r#"{"tool": "", "rationale": null}"#)], null, "\"reflect_unfixable\""],
+            ["yes", null, [says(&fix.to_string())], step, "\"reflect_corrected\" & \"broken_verb -> open_app\""],
+            ["yes", "123", [says(" ")], null, null],
+            ["yes", "123", [], null, null],
+            ["no", "123", [says(&fix.to_string())], null, null],
         ])) {
             let stored = json!({"SELECT summary": [{"summary": "a -> b"}]});
-            let outside = Outside::new(json!({ "one": case[1] }), stored).await;
+            let outside = Outside::new(json!({ "one": case[2] }), stored).await;
             let app = outside.app("", &[("MIOS_REFINE_ENABLE", case[0].as_str().unwrap())]);
-            let step = reflect_on_step_failure(&app, &node, &failed, &plan, Some("123")).await;
-            assert_eq!(json!(step), case[2], "{case}");
+            let session = case[1].as_str();
+            let step = reflect_on_step_failure(&app, &node, &failed, &plan, session).await;
+            assert_eq!(json!(step), case[3], "{case}");
             let asked = outside.asked("one");
             assert_eq!(asked.len(), usize::from(case[0] == "yes"), "{case}");
             for body in asked {
                 let prompt = py::str(&body["messages"][1]["content"]);
-                assert!(prompt.contains("do a thing\n"), "{prompt}");
-                assert!(prompt.contains("\n  - a -> b\n"), "{prompt}");
+                assert!(prompt.contains("do a thing\n"), "{case}: {prompt}");
+                let recalled = prompt.contains("\n  - a -> b\n");
+                assert_eq!(recalled, session.is_some(), "{case}: {prompt}");
             }
             let statements = outside.statements(&app).await;
-            match case[3].as_str() {
+            match case[4].as_str() {
                 None => assert!(!wrote(&statements, "CREATE"), "{case}"),
                 Some(event) => {
-                    let event = format!("CREATE event & session = 123 & {event}");
+                    let event = format!("CREATE event & {event}");
                     assert!(wrote(&statements, &event), "{event} in {statements:?}");
+                    let linked = wrote(&statements, &format!("{event} & session = 123"));
+                    assert_eq!(linked, session.is_some(), "{case}: {statements:?}");
                 }
             }
         }
@@ -864,7 +881,8 @@ mod tests {
                 let (payload, _) = judge_calls(calls, &case[1], |verb| verb == "change");
                 assert_eq!(
                     verdict,
-                    json!({"kind": payload["kind"], "payload": payload})
+                    json!({"kind": payload["kind"], "payload": payload}),
+                    "{case}"
                 );
                 let event = format!("CREATE event & {}", py::str(&case[3]));
                 assert!(wrote(&statements, &event), "{event} in {statements:?}");
@@ -875,19 +893,23 @@ mod tests {
         let outside = Outside::new(json!({}), stored.clone()).await;
         let app = outside.app("", &[]);
         let verdicts = recent_satisfaction_verdicts(&app, 3).await;
-        assert_eq!(json!(verdicts), stored["FROM event"]);
-        assert!(recent_tool_history(&app, None).await.is_empty());
+        assert_eq!(json!(verdicts), stored["FROM event"], "stored verdicts");
+        let calls = recent_tool_history(&app, None).await;
+        assert!(calls.is_empty(), "no session: {calls:?}");
         let calls = recent_tool_history(&app, Some("123")).await;
-        assert_eq!(json!(calls), json!([{"tool": "b"}, {"tool": "a"}]));
+        let oldest_first = json!([{"tool": "b"}, {"tool": "a"}]);
+        assert_eq!(json!(calls), oldest_first, "oldest call first");
         let statements = outside.statements(&app).await;
         assert_eq!(statements.len(), 2, "{statements:?}");
-        assert!(wrote(&statements, "FROM event & ORDER BY ts DESC LIMIT 3;"));
-        assert!(wrote(
-            &statements,
-            "session = 123 & ORDER BY ts DESC LIMIT 6;"
-        ));
+        for read in [
+            "FROM event & ORDER BY ts DESC LIMIT 3;",
+            "session = 123 & ORDER BY ts DESC LIMIT 6;",
+        ] {
+            assert!(wrote(&statements, read), "{read} in {statements:?}");
+        }
         let dead = outside.app("", &[("MIOS_DB_URL", "http://127.0.0.1:1")]);
-        assert!(recent_satisfaction_verdicts(&dead, 3).await.is_empty());
+        let verdicts = recent_satisfaction_verdicts(&dead, 3).await;
+        assert!(verdicts.is_empty(), "no database: {verdicts:?}");
 
         // A tool loop whose first call fails: corrected, tried again, diagnosed and recorded, without the write it may
         // not make. A reply that was cut off runs and records nothing.
@@ -916,17 +938,21 @@ mod tests {
         let tools = [
             json!({"type": "function", "function": {"name": "look", "description": "Read a file"}}),
         ];
-        for selected in [
-            vec![
-                calls(
-                    &[("look", "missing"), ("change", "kept")],
-                    json!("tool_calls"),
-                ),
-                calls(&[("look", "present")], json!("tool_calls")),
-                says("Read the file."),
-            ],
-            vec![calls(&[("look", "present")], Value::Null)],
-            vec![calls(&[("look", "present")], json!("length"))],
+        let present = [("look", "present")];
+        for (label, selected) in [
+            (
+                "a failure is repaired",
+                vec![
+                    calls(
+                        &[("look", "missing"), ("change", "kept")],
+                        json!("tool_calls"),
+                    ),
+                    calls(&present, json!("tool_calls")),
+                    says("Read the file."),
+                ],
+            ),
+            ("no finish reason", vec![calls(&present, Value::Null)]),
+            ("cut off", vec![calls(&present, json!("length"))]),
         ] {
             commands.lock().unwrap().clear();
             let fix = json!({"tool": "look", "args": {"path": "present"}, "rationale": "use verified fixture"});
@@ -956,21 +982,24 @@ mod tests {
             let asked = outside.asked("selected");
             for body in &asked {
                 let bound = json!([body["model"], body["max_tokens"], body["tools"]]);
-                assert_eq!(bound, json!(["selected-model", 41, tools]));
+                assert_eq!(bound, json!(["selected-model", 41, tools]), "{label}");
             }
             let statements = outside.statements(&app).await;
             let ran = commands.lock().unwrap().clone();
             if selected.len() == 1 {
-                assert!(end.backend_failed && end.answer.is_none() && end.messages.is_empty());
+                assert!(
+                    end.backend_failed && end.answer.is_none() && end.messages.is_empty(),
+                    "{label}"
+                );
                 assert_eq!(
                     (asked.len(), ran.len(), statements.len()),
                     (1, 0, 0),
-                    "{statements:?}"
+                    "{label}: {ran:?} {statements:?}"
                 );
                 continue;
             }
-            assert_eq!(end.answer.unwrap()["content"], "Read the file.");
-            assert_eq!((asked.len(), ran.len()), (4, 2), "{ran:?}");
+            assert_eq!(end.answer.unwrap()["content"], "Read the file.", "{label}");
+            assert_eq!((asked.len(), ran.len()), (4, 2), "{label}: {ran:?}");
             assert!(ran[0].contains("look missing"), "{ran:?}");
             assert!(ran[1].contains("look present"), "{ran:?}");
             let texts = py::dumps(&json!(end.messages));
@@ -980,10 +1009,10 @@ mod tests {
             );
             assert!(texts.contains("SYSTEM REFLEXION"), "{texts}");
             let monitor = outside.asked("monitor");
-            assert_eq!(monitor.len(), 1);
-            assert_eq!(monitor[0]["model"], "monitor-model");
+            assert_eq!(monitor.len(), 1, "one diagnosis");
+            assert_eq!(monitor[0]["model"], "monitor-model", "the diagnosis");
             let repair = outside.asked("one");
-            assert_eq!(repair.len(), 1);
+            assert_eq!(repair.len(), 1, "one correction");
             let prompt = py::str(&repair[0]["messages"][1]["content"]);
             assert!(
                 prompt.contains(r#"tool=look args={"path":"missing"}"#),
@@ -1012,10 +1041,10 @@ mod tests {
             execute_dag(&app, &mut dag, Some("graph")).await
         });
         let result = run.await;
-        assert_eq!(result["success"], true);
+        assert_eq!(result["success"], true, "the graph: {result}");
         let statements = outside.statements(&app).await;
         for (at, output) in ["first", "second"].into_iter().enumerate() {
-            assert_eq!(result["node_results"][at]["output"], output);
+            assert_eq!(result["node_results"][at]["output"], output, "{result}");
             let key = format!("graph:superstep_{}", at + 1);
             let row =
                 format!("CREATE session & \"{key}\" & \"checkpoint\" & \"level_res\" & {output}");

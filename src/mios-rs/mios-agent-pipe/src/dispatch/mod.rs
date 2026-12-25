@@ -162,6 +162,8 @@ pub(crate) fn approved_now(hash: &str) -> bool {
 
 /// Holds a call for a person's approval: stored, and proposed for this turn when it is the first.
 fn held(app: &Arc<App>, tool: &str, args: &Value, session: Option<&str>, reason: &str) -> Value {
+    let none = json!({});
+    let args = if args.is_null() { &none } else { args };
     let hash = pending_hash(tool, args);
     let chat = conv_key();
     let scope = Some(chat.as_str()).filter(|chat| !chat.is_empty());
@@ -365,9 +367,10 @@ async fn live(
 ) -> Result<Value, String> {
     // Resolved as the command is built from it, or a gate would look for another name.
     let tool = &resolve_verb_key(app, normalize_tool_name(tool));
-    let mut args = object(args)?;
-    args.retain(|_, value| !value.is_null());
-    let mut args = Value::Object(args);
+    let mut args = readable(args)?;
+    if let Value::Object(args) = &mut args {
+        args.retain(|_, value| !value.is_null());
+    }
 
     let without = ctx::get::<Without>().map_or_else(String::new, |without| without.0);
     if without.contains("desktop") && operates_desktop(app, tool, &args) {
@@ -436,10 +439,10 @@ async fn live(
     result
 }
 
-fn object(args: &Value) -> Result<Map<String, Value>, String> {
+/// Null stands for arguments that could not be read. It stays null, so that no tool that uses arguments runs without.
+fn readable(args: &Value) -> Result<Value, String> {
     match args {
-        Value::Object(args) => Ok(args.clone()),
-        Value::Null => Ok(Map::new()),
+        Value::Object(_) | Value::Null => Ok(args.clone()),
         _ => Err("the arguments of a tool must be an object".into()),
     }
 }
@@ -482,7 +485,7 @@ pub fn dispatch_mios_verb_inner<'a>(
     session_id: Option<&'a str>,
 ) -> BoxFuture<'a, Result<Value, String>> {
     Box::pin(async move {
-        let mut args = Value::Object(object(args)?);
+        let mut args = readable(args)?;
         let result = checked(app, normalize_tool_name(tool), &mut args, session_id).await?;
         let stderr = py::str_or_empty(&result["stderr"]);
         let says = |marks: &[&str]| marks.iter().any(|mark| stderr.contains(mark));
@@ -1075,6 +1078,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn arguments_that_could_not_be_read_reach_only_a_tool_without_any() {
+        let host = Host::new(&[], fine).await;
+        let ask = |tool| dispatch_mios_verb(&host.app, tool, &Value::Null, Some("s1"));
+        let why = ask("look").await.unwrap_err();
+        assert_eq!(why, "the arguments of the call are not a JSON object");
+        assert_eq!(host.asked(), [""; 0]);
+        assert_eq!(ask("peek").await.unwrap()["output"], "peek");
+        let unknown = ask("nope").await.unwrap();
+        assert!(py::str(&unknown["stderr"]).starts_with("unknown verb 'nope'"));
+        ctx::scope(async {
+            assert_eq!(ask("pc_type").await.unwrap()["hitl_blocked"], true);
+            assert_eq!(ctx::get::<Proposal>().unwrap().args, json!({}));
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn a_receipt_too_large_or_a_dead_broker_is_a_failure() {
         let host = Host::new(&[], |_| {
             Some(json!({"stdout": "x".repeat(1_048_577), "exit_code": 0}).to_string())
@@ -1090,7 +1110,8 @@ mod tests {
         let socket = folder.path().join("gone");
         let path = socket.to_str().unwrap();
         let app = app_with_every_field(TOML, &[("MIOS_LAUNCHER_SOCK", path)]);
-        let ask = || dispatch_mios_verb_inner(&app, "look", &Value::Null, None);
+        let none = json!({});
+        let ask = || dispatch_mios_verb_inner(&app, "look", &none, None);
         let missing = ask().await.unwrap();
         assert_eq!(
             missing["stderr"],
