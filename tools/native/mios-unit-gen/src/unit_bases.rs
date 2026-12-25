@@ -17,10 +17,16 @@ pub fn expand(ssot: &str) -> Result<String, toml::de::Error> {
         .unwrap_or_default();
     if let Some(units) = doc.get_mut("units").and_then(|v| v.as_table_mut()) {
         for (_, unit) in units.iter_mut() {
-            let Some(ut) = unit.as_table_mut() else { continue };
-            let Some(Value::String(name)) = ut.remove("base") else { continue };
+            let Some(ut) = unit.as_table_mut() else {
+                continue;
+            };
+            let Some(Value::String(name)) = ut.remove("base") else {
+                continue;
+            };
             let Some(base) = bases.get(&name).and_then(|v| v.as_table()) else {
-                return Err(serde::de::Error::custom(format!("unknown unit base `{name}`")));
+                return Err(serde::de::Error::custom(format!(
+                    "unknown unit base `{name}`"
+                )));
             };
             for (sec, kv) in base {
                 let Some(kv) = kv.as_table() else { continue };
@@ -31,7 +37,8 @@ pub fn expand(ssot: &str) -> Result<String, toml::de::Error> {
                     // Canonical order: the unit's Description/Documentation,
                     // then the base's keys, then the unit's remaining keys.
                     let own = std::mem::take(dst);
-                    let lead = |k: &str| k == "Description" || k == "Documentation" || k == "comment";
+                    let lead =
+                        |k: &str| k == "Description" || k == "Documentation" || k == "comment";
                     for (k, v) in own.iter().filter(|(k, _)| lead(k)) {
                         dst.insert(k.clone(), v.clone());
                     }

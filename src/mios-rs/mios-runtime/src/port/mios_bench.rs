@@ -1137,11 +1137,31 @@ mod tests {
             ("worse", &format!("--results {bad}"), 1),
             ("tolerated", &format!("--results {bad} --tol 0.5"), 0),
             ("too few trials", "--k 5", 1),
+            ("recorded for another k", "--k 1 --tol 1", 1),
         ] {
             assert_eq!(score(more), want, "{label}");
         }
         put("suite.json", &[("a", 1, 0), ("b", 1, 1)]);
         assert_eq!(score(""), 1, "the suite drifted");
+        put("suite.json", &[("a", 1, 1), ("b", 1, 1), ("c", 1, 1)]);
+        assert_eq!(score("--record-baseline"), 1, "a suite task without trials");
+
+        // The shipped suite holds its recorded baseline, and loses it with one task.
+        let shipped = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/eval/agent"
+        );
+        let shipped_score = format!("score --suite {shipped} --k 4");
+        assert_eq!(call(&shipped_score), 0);
+        let mut worse = load_records(&format!("{shipped}/frozen-trials.json")).unwrap();
+        for record in &mut worse {
+            let failed = text(record.get("task")) == "capital_france";
+            if let (true, Json::Dict(rows)) = (failed, record) {
+                rows.retain(|row| row.0 != "ok");
+            }
+        }
+        fs::write(&bad, Json::List(worse).dumps(false, true)).unwrap();
+        assert_eq!(call(&format!("{shipped_score} --results {bad}")), 1);
 
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}/v1/", server.server_addr());

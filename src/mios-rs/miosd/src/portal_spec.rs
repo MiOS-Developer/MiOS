@@ -1,6 +1,6 @@
 // AI-hint: miosd portal-spec: the root writer of the Portal status view's spec.json (mios.status.spec.v1: bootc deployments, work-tree dirt). Git runs as the throwaway account, never root. The ExecStopPost=- of mios-podman-ps.service.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, usr/share/mios/mios.toml, usr/lib/systemd/system/mios-podman-ps.service, tests/test-task-3790-port-portal-spec-snapshot.py
-// AI-functions: run, write_spec, settings, bootc_block, git_dirty, count_dirty, span_s, merge
+// AI-functions: run, write_spec, settings, bootc_block, git_dirty, private_index, count_dirty, span_s, merge
 
 use serde_json::{json, Map, Value};
 use std::io::Read;
@@ -18,6 +18,8 @@ const SERVICE: &str = "mios-podman-ps.service";
 pub struct Settings {
     pub snapshot_dir: PathBuf,
     pub repo_root: PathBuf,
+    /// Where the throwaway account keeps its own refreshed index; None uses the repository's.
+    pub index_dir: Option<PathBuf>,
     pub probe_timeout_s: u64,
 }
 
@@ -59,7 +61,9 @@ pub fn span_s(value: &toml::Value) -> Option<u64> {
         return u64::try_from(n).ok();
     }
     let text = value.as_str()?.trim();
-    let end = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+    let end = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
     let (digits, unit) = text.split_at(end);
     let n: u64 = digits.parse().ok().filter(|_| digits.len() <= 6)?;
     let mult = match unit.trim() {
@@ -81,7 +85,11 @@ pub fn settings(root: &Path) -> Option<Settings> {
         root.join("usr/lib/mios/mios.d"),
         &mut doc,
     );
-    tier(root.join("etc/mios/mios.toml"), root.join("etc/mios/mios.d"), &mut doc);
+    tier(
+        root.join("etc/mios/mios.toml"),
+        root.join("etc/mios/mios.d"),
+        &mut doc,
+    );
     let status = doc.get("portal")?.get("status")?.as_table()?;
     let abs = |key: &str| {
         let p = status.get(key)?.as_str()?;
@@ -94,12 +102,17 @@ pub fn settings(root: &Path) -> Option<Settings> {
             .get("Service")?
             .get("TimeoutStopSec")?,
     )?;
+    let index_dir = match status.get("index_dir") {
+        Some(_) => Some(abs("index_dir")?),
+        None => None,
+    };
     if !(1..=300).contains(&timeout) || 2 * timeout >= budget {
         return None;
     }
     Some(Settings {
         snapshot_dir: abs("snapshot_dir")?,
         repo_root: abs("repo_root")?,
+        index_dir,
         probe_timeout_s: timeout,
     })
 }
@@ -109,12 +122,20 @@ fn clean(value: Option<&Value>, limit: usize) -> Value {
         .and_then(Value::as_str)
         .unwrap_or("")
         .chars()
-        .filter(|c| !c.is_control() && !('\u{200b}'..='\u{200f}').contains(c)
-            && !('\u{202a}'..='\u{202e}').contains(c) && !('\u{2066}'..='\u{2069}').contains(c))
+        .filter(|c| {
+            !c.is_control()
+                && !('\u{200b}'..='\u{200f}').contains(c)
+                && !('\u{202a}'..='\u{202e}').contains(c)
+                && !('\u{2066}'..='\u{2069}').contains(c)
+        })
         .take(limit)
         .collect();
     let text = text.trim();
-    if text.is_empty() { Value::Null } else { json!(text) }
+    if text.is_empty() {
+        Value::Null
+    } else {
+        json!(text)
+    }
 }
 
 /// The bootc block from `bootc status --format json` output (None output = bootc present but failed).
@@ -122,18 +143,34 @@ pub fn bootc_block(output: Option<&str>) -> Value {
     let mut out = json!({"state": "unavailable", "booted_image": null, "booted_digest": null,
                          "staged_image": null, "rollback_image": null});
     let host: Option<Value> = output.and_then(|t| serde_json::from_str(t).ok());
-    let Some(status) = host.as_ref().and_then(|h| h.get("status")).filter(|s| s.is_object()) else {
+    let Some(status) = host
+        .as_ref()
+        .and_then(|h| h.get("status"))
+        .filter(|s| s.is_object())
+    else {
         return out;
     };
     let slot = |name: &str| {
-        let image = status.get(name).and_then(|e| e.get("image")).filter(|i| i.is_object());
+        let image = status
+            .get(name)
+            .and_then(|e| e.get("image"))
+            .filter(|i| i.is_object());
         (
-            clean(image.and_then(|i| i.get("image")).and_then(|i| i.get("image")), 300),
+            clean(
+                image
+                    .and_then(|i| i.get("image"))
+                    .and_then(|i| i.get("image")),
+                300,
+            ),
             clean(image.and_then(|i| i.get("imageDigest")), 100),
         )
     };
     let (booted, digest) = slot("booted");
-    out["state"] = json!(if status.get("booted").is_some_and(Value::is_object) { "booted" } else { "not-bootc" });
+    out["state"] = json!(if status.get("booted").is_some_and(Value::is_object) {
+        "booted"
+    } else {
+        "not-bootc"
+    });
     out["booted_image"] = booted;
     out["booted_digest"] = digest;
     out["staged_image"] = slot("staged").0;
@@ -150,7 +187,12 @@ fn which(name: &str) -> Option<PathBuf> {
 
 /// Run `cmd` with a wall-clock limit; stdout only, None on failure, nonzero exit or timeout.
 fn capture(mut cmd: Command, timeout: Duration) -> Option<Vec<u8>> {
-    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
     let mut stdout = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
@@ -209,10 +251,98 @@ fn account(name: &str) -> Option<(u32, u32)> {
     })
 }
 
+/// `program` with an environment that names no configuration, as the account `drop` without supplementary groups.
+fn confined(program: &Path, drop: Option<(u32, u32)>) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.env_clear()
+        .envs([
+            ("PATH", "/usr/bin:/bin"),
+            ("HOME", "/nonexistent"),
+            ("LC_ALL", "C"),
+            ("GIT_OPTIONAL_LOCKS", "0"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ])
+        .current_dir("/");
+    if let Some((uid, gid)) = drop {
+        // SAFETY: setgroups/setgid/setuid between fork and exec, async-signal-safe libc calls only.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::setgroups(0, std::ptr::null()) != 0
+                    || libc::setgid(gid) != 0
+                    || libc::setuid(uid) != 0
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    cmd
+}
+
+fn git(exe: &Path, root: &Path, index: Option<&Path>, drop: Option<(u32, u32)>) -> Command {
+    let mut cmd = confined(exe, drop);
+    cmd.envs(index.map(|index| ("GIT_INDEX_FILE", index)))
+        .args(["-c", "core.fsmonitor=false", "-c"])
+        .arg(format!("safe.directory={}", root.display()))
+        .arg("-C")
+        .arg(root);
+    cmd
+}
+
+/// Copies the index $1 into $2 when it is another one than at the last copy, so that the refreshed copy lasts until
+/// a deployment replaces the source.
+const SEED: &str = r#"set -e
+stamp=$(stat -Lc '%i %s %.9Y' "$1")
+if [ ! -e "$2/index" ] || [ "$(cat "$2/seed" 2>/dev/null)" != "$stamp" ]; then
+cp "$1" "$2/index.new"; mv -f "$2/index.new" "$2/index"; printf %s "$stamp" >"$2/seed"
+fi"#;
+
+/// The account's own refreshed copy of the repository's index, or None (then the shared one is read). A tree that a
+/// deployment left with other times is hashed once and not on every run. Root only makes the 0700 directory and hands
+/// it over; everything in it is written, and read, as the account.
+fn private_index(
+    root: &Path,
+    dir: &Path,
+    exe: &Path,
+    owner: (u32, u32),
+    drop: Option<(u32, u32)>,
+    timeout: Duration,
+) -> Option<PathBuf> {
+    use std::os::unix::fs::{fchown, DirBuilderExt, OpenOptionsExt};
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {
+            let mut open = std::fs::OpenOptions::new();
+            open.read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+            fchown(open.open(dir).ok()?, Some(owner.0), Some(owner.1)).ok()?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(_) => return None,
+    }
+    let info = std::fs::symlink_metadata(dir).ok()?;
+    if !info.is_dir() || (info.uid(), info.gid()) != owner || info.mode() & 0o7777 != 0o700 {
+        return None;
+    }
+    let mut seed = confined(&which("sh")?, drop);
+    seed.args(["-c", SEED, "sh"])
+        .arg(root.join(".git/index"))
+        .arg(dir);
+    capture(seed, timeout)?;
+    let index = dir.join("index");
+    let mut refresh = git(exe, root, Some(&index), drop);
+    refresh.args(["update-index", "-q", "--refresh"]);
+    // It also fails when some file differs, after it has written the index.
+    let _ = capture(refresh, timeout);
+    Some(index)
+}
+
 /// Modified tracked files. As root git runs as the throwaway account with no supplementary groups (never
 /// root, never the repo owner); an unprivileged caller runs it only over its own repo. No system, global or
 /// home config is read, fsmonitor is off, only `root` is a safe.directory. None when it cannot be known.
-pub fn git_dirty(root: &Path, timeout: Duration) -> Option<u64> {
+pub fn git_dirty(root: &Path, index_dir: Option<&Path>, timeout: Duration) -> Option<u64> {
     let exe = which("git")?;
     let meta = std::fs::symlink_metadata(root.join(".git")).ok()?;
     if meta.file_type().is_symlink() {
@@ -228,38 +358,29 @@ pub fn git_dirty(root: &Path, timeout: Duration) -> Option<u64> {
     } else {
         return None;
     };
-    let mut cmd = Command::new(exe);
-    cmd.env_clear()
-        .envs([("PATH", "/usr/bin:/bin"), ("HOME", "/nonexistent"), ("LC_ALL", "C"),
-               ("GIT_OPTIONAL_LOCKS", "0"), ("GIT_TERMINAL_PROMPT", "0"),
-               ("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_CONFIG_GLOBAL", "/dev/null")])
-        .args(["-c", "core.fsmonitor=false", "-c"])
-        .arg(format!("safe.directory={}", root.display()))
-        .arg("-C")
-        .arg(root)
-        .args(["status", "--porcelain", "-z", "-uno"])
-        .current_dir("/");
-    if let Some((uid, gid)) = drop {
-        // SAFETY: setgroups/setgid/setuid between fork and exec, async-signal-safe libc calls only.
-        unsafe {
-            cmd.pre_exec(move || {
-                if libc::setgroups(0, std::ptr::null()) != 0 || libc::setgid(gid) != 0 || libc::setuid(uid) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-    }
+    // SAFETY: getegid has no preconditions.
+    let owner = drop.unwrap_or_else(|| (euid, unsafe { libc::getegid() }));
+    let private = index_dir.and_then(|dir| private_index(root, dir, &exe, owner, drop, timeout));
+    let mut cmd = git(&exe, root, private.as_deref(), drop);
+    cmd.args(["status", "--porcelain", "-z", "-uno"]);
     let out = capture(cmd, timeout)?;
     let readable = |path: &Path| -> bool {
-        let Ok(m) = std::fs::symlink_metadata(path) else { return true };
+        let Ok(m) = std::fs::symlink_metadata(path) else {
+            return true;
+        };
         if m.file_type().is_symlink() {
             return true;
         }
         match drop {
             None => std::fs::File::open(path).is_ok() || m.is_dir(),
             Some((uid, gid)) => {
-                let bit = if m.uid() == uid { 0o400 } else if m.gid() == gid { 0o040 } else { 0o004 };
+                let bit = if m.uid() == uid {
+                    0o400
+                } else if m.gid() == gid {
+                    0o040
+                } else {
+                    0o004
+                };
                 m.mode() & bit != 0
             }
         }
@@ -283,16 +404,29 @@ fn bootc(timeout: Duration) -> Value {
 pub fn write_spec(s: &Settings, now: Option<u64>) -> std::io::Result<PathBuf> {
     use std::io::Write;
     let timeout = Duration::from_secs(s.probe_timeout_s);
-    let ts = now.unwrap_or_else(|| SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
+    let ts = now.unwrap_or_else(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+    });
     let mut doc = Map::new();
     doc.insert("schema".into(), json!(SPEC_SCHEMA));
     doc.insert("ts".into(), json!(ts));
     doc.insert("bootc".into(), bootc(timeout));
-    doc.insert("git_dirty".into(), git_dirty(&s.repo_root, timeout).map_or(Value::Null, |n| json!(n)));
+    doc.insert(
+        "git_dirty".into(),
+        git_dirty(&s.repo_root, s.index_dir.as_deref(), timeout).map_or(Value::Null, |n| json!(n)),
+    );
     let path = s.snapshot_dir.join("spec.json");
-    let tmp = s.snapshot_dir.join(format!(".spec.json.{}.tmp", std::process::id()));
+    let tmp = s
+        .snapshot_dir
+        .join(format!(".spec.json.{}.tmp", std::process::id()));
     let result = (|| {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode_0640().open(&tmp)?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode_0640()
+            .open(&tmp)?;
         f.set_permissions(std::fs::Permissions::from_mode(0o640))?;
         f.write_all(serde_json::to_string(&Value::Object(doc))?.as_bytes())?;
         f.sync_all()?;
@@ -328,5 +462,84 @@ pub fn run(root: &Path) -> i32 {
             eprintln!("portal-status: cannot write the spec snapshot: {e}");
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_private_index_is_refreshed_once_and_copied_again_when_the_source_changes() {
+        let place = std::env::temp_dir().join(format!("mios-portal-spec-{}", std::process::id()));
+        let (repo, dir) = (place.join("repo"), place.join("index"));
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let done = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{args:?}");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(repo.join("f"), "a").unwrap();
+        std::fs::write(repo.join("g"), "a").unwrap();
+        git(&["add", "f", "g"]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "x",
+        ]);
+        // Another time and the same text, as a deployment leaves it, and one real change.
+        std::fs::File::open(repo.join("f"))
+            .unwrap()
+            .set_modified(UNIX_EPOCH)
+            .unwrap();
+        std::fs::write(repo.join("g"), "b!").unwrap();
+        let shared = std::fs::read(repo.join(".git/index")).unwrap();
+        let limit = Duration::from_secs(20);
+        let dirty = || git_dirty(&repo, Some(&dir), limit);
+
+        assert_eq!(dirty(), Some(1));
+        let own = || std::fs::read(dir.join("index")).unwrap();
+        let first = own();
+        assert_ne!(first, shared, "the time of f is not refreshed");
+        assert_eq!(std::fs::read(repo.join(".git/index")).unwrap(), shared);
+        assert_eq!(
+            std::fs::symlink_metadata(&dir).unwrap().mode() & 0o7777,
+            0o700
+        );
+        let seeded = std::fs::metadata(dir.join("seed")).unwrap().mtime_nsec();
+        assert_eq!((dirty(), own()), (Some(1), first));
+        assert_eq!(
+            std::fs::metadata(dir.join("seed")).unwrap().mtime_nsec(),
+            seeded
+        );
+
+        git(&["add", "g"]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "y",
+        ]);
+        assert_eq!(dirty(), Some(0));
+
+        // A directory that others may enter is not used.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let before = own();
+        std::fs::write(repo.join("f"), "c!").unwrap();
+        git(&["add", "f"]);
+        assert_eq!((dirty(), own()), (Some(1), before));
+        std::fs::remove_dir_all(&place).unwrap();
     }
 }

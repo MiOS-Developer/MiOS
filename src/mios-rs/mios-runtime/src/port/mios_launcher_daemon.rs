@@ -655,6 +655,7 @@ mod tests {
             ("PATH", format!("{}/bin:/usr/bin:/bin", root.display())),
             ("XDG_RUNTIME_DIR", root.display().to_string()),
             ("WAYLAND_DISPLAY", "stale".into()),
+            ("HYPRLAND_INSTANCE_SIGNATURE", "stale".into()),
             ("KEEP", "kept".into()),
             ("BASH_ENV", "/x".into()),
         ];
@@ -680,6 +681,7 @@ mod tests {
                 "CAPTURE: echo $KEEP $HOME $DISPLAY $WAYLAND_DISPLAY $GDK_BACKEND; echo err >&2; echo ${LD_PRELOAD-none}${BASH_ENV-}\n",
                 "kept /operator :9 1 wayland-1 wayland\nnone\nerr\n",
             ),
+            ("CAPTURE: shopt login_shell\n", "login_shell    \toff\n"),
             ("\r\n", "ERROR: empty request\n"),
             (
                 "echo out; echo err >&2; ps -o sid= -p $$ | grep -qw $$ && echo leader\n",
@@ -703,6 +705,11 @@ mod tests {
             "out\nerr\nleader\n"
         );
 
+        // A desktop without Hyprland loses the broker's old compositor, and keeps its display.
+        let gnome = "XDG_CURRENT_DESKTOP=GNOME\nDISPLAY=:9\n";
+        let seen = "CAPTURE: echo $XDG_CURRENT_DESKTOP$DISPLAY$WAYLAND_DISPLAY$HYPRLAND_INSTANCE_SIGNATURE\n";
+        assert_eq!(ask(&broker, root, gnome, seen), "GNOME:9\n");
+
         broker.capture_limit = Duration::from_secs(1);
         assert_eq!(
             ask(&broker, root, "", "CAPTURE_JSON: echo x; exec sleep 30\n"),
@@ -716,11 +723,16 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         let display = outside.path().join("wayland-1");
         let _outside = UnixListener::bind(&display).unwrap();
+        std::os::unix::fs::symlink(&control, root.join("linked")).unwrap();
+        let signature = "Active compositor signature is unavailable or invalid";
         for (from, to, why) in [
+            ("sig-1", "../x", signature),
+            ("sig-1", "-bad/name", signature),
+            ("sig-1", "", signature),
             (
-                "sig-1",
-                "../x",
-                "Active compositor signature is unavailable or invalid",
+                "wayland-1",
+                "linked",
+                "Active compositor socket is not owned by the operator",
             ),
             (
                 "WAYLAND_DISPLAY",
@@ -742,7 +754,7 @@ mod tests {
             let app = ask(&broker, root, &manager, "touch \"$XDG_RUNTIME_DIR/ran\"\n");
             assert_eq!(app, refused(why));
             assert!(!root.join("ran").exists(), "{why}");
-            let headless = ask(&broker, root, &manager, "CAPTURE: echo hi${DISPLAY-}\n");
+            let headless = ask(&broker, root, &manager, "CAPTURE: echo hi$DISPLAY$WAYLAND_DISPLAY$HYPRLAND_INSTANCE_SIGNATURE$XDG_CURRENT_DESKTOP\n");
             assert_eq!(headless, "hi\n", "{why}");
         }
 

@@ -1000,7 +1000,9 @@ quiesce_system_units = ["mios-whisper.service", "mios-cpu-node.service", "mios-g
         }
         let calls = read("systemctl.calls");
         assert!(!calls.contains("k3s"));
-        let acted: Vec<_> = calls.lines().filter(|l| !l.starts_with("show ")).collect();
+        let mut acted: Vec<_> = calls.lines().filter(|l| !l.starts_with("show ")).collect();
+        // Units are stopped at the same time, in no fixed order.
+        acted[..2].sort_unstable();
         let want = [
             "stop mios-cpu-node.service",
             "stop mios-whisper.service",

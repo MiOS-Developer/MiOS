@@ -1,79 +1,19 @@
 #!/usr/bin/env python3
-# AI-hint: "ALL windows are glass" (operator 2026-10-16): every window -- Flatpak, RPM, VM viewers, dialogs, modals,
-# Xwayland, floating or tiled -- carries hyprglass' edge light (bevel ring, fresnel rim, top specular) OVER its own
-# content, and the hyprbars controls tab + its buttons are drawn BY hyprglass with the window's preset (one glass).
-#   1. source/SSOT (always): the MiOS hyprglass patch adds the edge decoration for every window with no class, opacity
-#      or float/tile filter and gates it only on the pane's enable rules; the SSOT turns it on; no window rule or tag
-#      selects another preset; the hyprbars tab is pointed at hyprglass (glass_preset + button_glass) and its colour
-#      layer is the shell surfaces' fill. Negative controls: mutated copies (a class filter, an opacity skip) fail.
-#   2. built plugins (default whenever a hyprglass.so / hyprbars.so exists; MIOS_HYPRGLASS_SO / MIOS_HYPRBARS_SO pick a
-#      staged build): the .so registers the MiOS keys and exports the shaped-glass call hyprbars resolves.
-#   3. pixels (MIOS_GLASS_NEST_SIG + MIOS_GLASS_NEST_WL: a nested test compositor running the patched plugins and its
-#      OWN test windows -- never the live desktop): every visible window's top/side edge band brightens with
-#      edge_pass on vs 0, its interior does not, and a window tagged hyprglass_disabled loses it (the check catches
-#      an excluded window).
-# AI-related: usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch, usr/share/mios/hyprland/patches/hyprbars-mios-overlay-tab.patch,
-# usr/share/mios/mios.toml [desktop.hyprland.hyprglass] [desktop.hyprland.hyprbars] [desktop.mobile.remote_effects],
-# tools/native/mios-gen/src/render.rs (HYPRGLASS_MIOS_KEYS, HYPRBARS_MIOS_KEYS)
-"""Edge pass / unified glass tests."""
+# AI-hint: Checks the built hyprglass and hyprbars plugins and the edge light's pixels; the patches and settings are checked in mios-tests (glass.rs).
+#   Plugins: an installed hyprglass.so / hyprbars.so, or the staged build MIOS_HYPRGLASS_SO / MIOS_HYPRBARS_SO names.
+#   Pixels: MIOS_GLASS_NEST_SIG + MIOS_GLASS_NEST_WL, a nested test compositor with its own windows, never the live desktop.
+# AI-related: src/mios-rs/mios-tests/src/hyprland_and_3d/glass.rs, usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch, usr/share/mios/hyprland/patches/hyprbars-mios-overlay-tab.patch
+"""Built glass plugins and the edge light on screen."""
 
 from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import subprocess
 import tempfile
 import time
-import tomllib
 import unittest
-
-ROOT = os.environ.get("MIOS_TEST_ROOT") or os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-PATCHES = os.path.join(ROOT, "usr", "share", "mios", "hyprland", "patches")
-SSOT = os.environ.get("MIOS_VENDOR_TOML") or os.path.join(ROOT, "usr", "share", "mios", "mios.toml")
-
-
-def read(path: str) -> str:
-    with open(path, encoding="utf-8") as f:
-        return f.read()
-
-
-def added(patch: str, path: str) -> str:
-    """The '+' side of one file in a unified diff (the code the patch adds)."""
-    out, on = [], False
-    for line in patch.splitlines():
-        if line.startswith("diff --git "):
-            on = line.endswith(" b/" + path)
-        elif on and line.startswith("+") and not line.startswith("+++"):
-            out.append(line[1:])
-    return "\n".join(out)
-
-
-def edge_violations(patch: str) -> list[str]:
-    """Why the edge pass would skip some windows (empty = every window gets it)."""
-    errors = []
-    main = added(patch, "src/main.cpp")
-    glass = added(patch, "src/MiosGlass.cpp")
-    shader = added(patch, "src/Shaders.hpp")
-    if "makeShared<CGlassEdgeDecoration>(window)" not in main:
-        errors.append("onNewWindow does not add CGlassEdgeDecoration")
-    hook = main[main.find("MiOS: the edge pass"):main.find("makeShared<CGlassEdgeDecoration>")]
-    if re.search(r"m_class|initialClass|m_title|opaque\(\)|m_isFloating|m_isX11|isModal|getClass", hook):
-        errors.append("the edge decoration is filtered by window class/title/opacity/state")
-    draw = glass[glass.find("void CGlassEdgeDecoration::draw"):glass.find("void CGlassEdgeDecoration::renderPass")]
-    if "edgeEnabled()" not in draw:
-        errors.append("draw() does not gate on the pane's enable rules (edgeEnabled)")
-    if re.search(r"opaque\(\)|m_class|isGlassEnabled\(\)|m_isFloating|m_isX11", draw):
-        errors.append("draw() skips windows by opacity/class/state")
-    if "DECORATION_LAYER_OVER" not in glass:
-        errors.append("the edge pass is not drawn over the window's content")
-    if "edgePass == 1" not in shader or "fragColor = vec4(rgb, a) * k;" not in shader:
-        errors.append("shader has no edge-only output")
-    enabled = added(patch, "src/GlassDecoration.hpp")
-    if "resolveEnabled() != EEnabledResolution::Disabled" not in enabled:
-        errors.append("edgeEnabled() must ignore the opaque skip")
-    return errors
 
 
 def shaped_coverage_violations(shader: str) -> list[str]:
@@ -84,105 +24,6 @@ def shaped_coverage_violations(shader: str) -> list[str]:
     if "if (shapeMode == 0 && cornerSdf > 0.0) discard;" not in shader:
         errors.append("normal window outline clips shaped control coverage")
     return errors
-
-
-def ssot_violations(data: dict) -> list[str]:
-    errors = []
-    h = data["desktop"]["hyprland"]
-    g = h["hyprglass"]
-    cfg = g.get("config", {})
-    if not any(p.endswith("hyprglass-mios-glass.patch") for p in g.get("patches", [])):
-        errors.append("hyprglass is built without hyprglass-mios-glass.patch")
-    if not (isinstance(cfg.get("edge_pass"), (int, float)) and cfg["edge_pass"] > 0):
-        errors.append("[desktop.hyprland.hyprglass.config] edge_pass is off")
-    if not (isinstance(cfg.get("edge_pass_width"), (int, float)) and cfg["edge_pass_width"] >= 0):
-        errors.append("edge_pass_width missing")
-    if cfg.get("skip_opaque_windows") is not False:
-        errors.append("skip_opaque_windows must be false (opaque windows keep their glass pane)")
-    fx = data.get("desktop", {}).get("mobile", {}).get("remote_effects", {})
-    if fx.get("enabled") is not False:
-        errors.append("remote_effects gives remote windows another glass")
-    blob = json.dumps(data)  # window rules, mobile/remote tables, anything that could tag a window
-    if re.search(r"hyprglass_(?:preset_|theme_|disabled)", blob):
-        errors.append("a rule or tag selects another glass preset/theme or disables glass for some windows")
-    bars = h["hyprbars"]["config"]
-    if bars.get("glass_preset") != g.get("config", {}).get("default_preset"):
-        errors.append("the controls tab is not the windows' preset")
-    if not (isinstance(bars.get("button_glass"), (int, float)) and bars["button_glass"] > 0):
-        errors.append("hyprbars buttons are flat dots (button_glass)")
-    if bars.get("pill_alpha") != "theme.shell.fill_opacity_pct":
-        errors.append("the tab's colour layer is not the shell surfaces' fill ([theme.shell] fill_opacity_pct)")
-    return errors
-
-
-class SourceAndSsot(unittest.TestCase):
-    def setUp(self):
-        self.patch = read(os.path.join(PATCHES, "hyprglass-mios-glass.patch"))
-        with open(SSOT, "rb") as f:
-            self.data = tomllib.load(f)
-
-    def test_every_window_gets_the_edge_pass(self):
-        self.assertEqual(edge_violations(self.patch), [])
-
-    def test_negative_controls_class_filter_and_opacity_skip_are_caught(self):
-        filtered = self.patch.replace("+    // MiOS: the edge pass, drawn over the window's content (MiosGlass.hpp)\n",
-                                      "+    // MiOS: the edge pass, drawn over the window's content (MiosGlass.hpp)\n+    if (window->m_class == \"spotify\") return;\n", 1)
-        self.assertNotEqual(filtered, self.patch)
-        self.assertTrue(edge_violations(filtered))
-        skipping = self.patch.replace("+    if (!glass || !glass->edgeEnabled())", "+    if (!glass || !glass->edgeEnabled() || window->opaque())", 1)
-        self.assertNotEqual(skipping, self.patch)
-        self.assertTrue(edge_violations(skipping))
-        nogate = self.patch.replace("glass->edgeEnabled()", "glass->isGlassEnabled()")
-        self.assertTrue(edge_violations(nogate))
-
-    def test_shaped_controls_keep_the_ps5_reference_coverage(self):
-        shader = added(self.patch, "src/Shaders.hpp")
-        self.assertEqual(shaped_coverage_violations(shader), [])
-        for before, after in (
-            ("if (shapeMode == 0 && hasMask)", "if (hasMask)"),
-            ("if (shapeMode == 0 && cornerSdf > 0.0) discard;", "if (cornerSdf > 0.0) discard;"),
-        ):
-            broken = shader.replace(before, after)
-            self.assertNotEqual(shader, broken)
-            self.assertTrue(shaped_coverage_violations(broken))
-
-    def test_ssot_turns_it_on_with_one_glass(self):
-        self.assertEqual(ssot_violations(self.data), [])
-
-    def test_ssot_negative_controls(self):
-        for mutate in (
-            lambda d: d["desktop"]["hyprland"]["hyprglass"]["config"].__setitem__("edge_pass", 0),
-            lambda d: d["desktop"]["mobile"]["remote_effects"].__setitem__("enabled", True),
-            lambda d: d["desktop"]["hyprland"]["hyprbars"]["config"].__setitem__("button_glass", 0),
-            lambda d: d["desktop"]["hyprland"]["hyprbars"]["config"].__setitem__("pill_alpha", "theme.opacity"),
-            lambda d: d["desktop"]["hyprland"]["hyprglass"].__setitem__("patches", []),
-            lambda d: d["desktop"]["hyprland"]["window_rules"].append({"match": {"class": "^(spotify)$"}, "tag": "+hyprglass_preset_flat"}),
-        ):
-            d = json.loads(json.dumps(self.data))
-            mutate(d)
-            self.assertTrue(ssot_violations(d))
-
-    def test_corner_radii_compatibility_preserves_independent_corners(self):
-        # Hyprland 0.57.2 / hyprglass v1.2.0 uses std::array<float, 4> natively (no CornerRadii.hpp).
-        self.assertNotIn("CornerRadii.hpp", self.patch)
-        self.assertNotIn("SCornerRadii", self.patch)
-        mg_cpp = added(self.patch, "src/MiosGlass.cpp")
-        mg_hpp = added(self.patch, "src/MiosGlass.hpp")
-        self.assertIn("{s->radii[0], s->radii[1], s->radii[2], s->radii[3]}", mg_cpp)
-        self.assertIn("radii[4];", mg_hpp)
-
-    def test_hyprbars_draws_the_tab_through_hyprglass(self):
-        bars = read(os.path.join(PATCHES, "hyprbars-mios-overlay-tab.patch"))
-        code = added(bars, "hyprbars/barDeco.cpp")
-        for needle in ("mios_hyprglass_draw_shape_v1", "RTLD_NOLOAD", "s.shape       = 1", "drawGlassButton(", "hyprglassRelease("):
-            self.assertIn(needle, code)
-        # the struct both sides compile must match field for field
-        hg = added(self.patch, "src/MiosGlass.hpp")
-        fields = lambda text: re.findall(r"^\s+(?:uint32_t|void\*|uintptr_t|float|int32_t|int64_t)\s+(\w+)(?:\[\d\])?;", text, re.M)
-        hb_struct = code[code.find("struct SMiosGlassShapeV1"):code.find("};", code.find("struct SMiosGlassShapeV1"))]
-        hg_struct = hg[hg.find("struct SMiosGlassShapeV1"):hg.find("};", hg.find("struct SMiosGlassShapeV1"))]
-        self.assertTrue(fields(hg_struct))
-        self.assertEqual(fields(hb_struct), fields(hg_struct))
 
 
 def plugin(name: str) -> str | None:

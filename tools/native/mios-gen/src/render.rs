@@ -930,7 +930,7 @@ $script:MIOS_WIN_REPO_DIR    = if ($env:MIOS_WIN_REPO_DIR) { $env:MIOS_WIN_REPO_
 
     fn template_re() -> &'static Regex {
         static RE: OnceLock<Regex> = OnceLock::new();
-        RE.get_or_init(|| Regex::new(r"\$\{(MIOS_[A-Z0-9_]+)\}").unwrap())
+        RE.get_or_init(|| Regex::new(r#"\$\{(MIOS_[A-Z0-9_]+)(?::-([^{}$"`\\]*))?\}"#).unwrap())
     }
 
     fn sh_unsafe_re() -> &'static Regex {
@@ -1011,7 +1011,8 @@ $script:MIOS_WIN_REPO_DIR    = if ($env:MIOS_WIN_REPO_DIR) { $env:MIOS_WIN_REPO_
 
     enum Part<'a> {
         Lit(&'a str),
-        Placeholder(&'a str),
+        /// A name, and the default of `${NAME:-default}`.
+        Placeholder(&'a str, Option<&'a str>),
     }
 
     fn split_template<'a>(re: &Regex, text: &'a str) -> Vec<Part<'a>> {
@@ -1023,7 +1024,7 @@ $script:MIOS_WIN_REPO_DIR    = if ($env:MIOS_WIN_REPO_DIR) { $env:MIOS_WIN_REPO_
                 parts.push(Part::Lit(&text[last_end..m.start()]));
             }
             let var_name = cap.get(1).unwrap().as_str();
-            parts.push(Part::Placeholder(var_name));
+            parts.push(Part::Placeholder(var_name, cap.get(2).map(|m| m.as_str())));
             last_end = m.end();
         }
         if last_end < text.len() {
@@ -1038,7 +1039,7 @@ $script:MIOS_WIN_REPO_DIR    = if ($env:MIOS_WIN_REPO_DIR) { $env:MIOS_WIN_REPO_
     pub fn sh_assign(name: &str, value: &str) -> String {
         let re = template_re();
         let parts = split_template(re, value);
-        let has_placeholders = parts.iter().any(|p| matches!(p, Part::Placeholder(_)));
+        let has_placeholders = parts.iter().any(|p| matches!(p, Part::Placeholder(..)));
 
         if !has_placeholders && !sh_unsafe_re().is_match(value) {
             return format!(": \"${{{name}:={value}}}\"");
@@ -1050,7 +1051,9 @@ $script:MIOS_WIN_REPO_DIR    = if ($env:MIOS_WIN_REPO_DIR) { $env:MIOS_WIN_REPO_
             let mut chunks = Vec::new();
             for part in parts {
                 match part {
-                    Part::Placeholder(var) => chunks.push(format!("\"${{{var}:-}}\"")),
+                    Part::Placeholder(var, default) => {
+                        chunks.push(format!("\"${{{var}:-{}}}\"", default.unwrap_or("")))
+                    }
                     Part::Lit(lit) => {
                         if !lit.is_empty() {
                             chunks.push(sh_squote(lit));
@@ -1084,18 +1087,19 @@ $script:MIOS_WIN_REPO_DIR    = if ($env:MIOS_WIN_REPO_DIR) { $env:MIOS_WIN_REPO_
     ) -> String {
         let re = template_re();
         let parts = split_template(re, value);
-        let has_placeholders = parts.iter().any(|p| matches!(p, Part::Placeholder(_)));
+        let has_placeholders = parts.iter().any(|p| matches!(p, Part::Placeholder(..)));
 
         let rendered = if !has_placeholders {
-            if !value.is_empty() && value.chars().all(|c| c.is_ascii_digit()) {
+            // A bare 0077 would lose its zeros.
+            if value.parse::<u64>().is_ok_and(|n| n.to_string() == value) {
                 value.to_string()
             } else {
                 format!("'{}'", value.replace('\'', "''"))
             }
         } else {
             let has_live_parts = parts.iter().any(|p| match p {
-                Part::Placeholder(p_name) => {
-                    exports.map(|e| e.contains_key(*p_name)).unwrap_or(true)
+                Part::Placeholder(p_name, default) => {
+                    default.is_some() || exports.is_none_or(|e| e.contains_key(*p_name))
                 }
                 _ => false,
             });
@@ -1105,9 +1109,11 @@ $script:MIOS_WIN_REPO_DIR    = if ($env:MIOS_WIN_REPO_DIR) { $env:MIOS_WIN_REPO_
                 let mut chunks = Vec::new();
                 for part in parts {
                     match part {
-                        Part::Placeholder(p_name) => {
-                            if exports.map(|e| e.contains_key(p_name)).unwrap_or(true) {
+                        Part::Placeholder(p_name, default) => {
+                            if exports.is_none_or(|e| e.contains_key(p_name)) {
                                 chunks.push(format!("$($script:{p_name})"));
+                            } else if let Some(default) = default {
+                                chunks.push(default.to_string());
                             } else {
                                 chunks.push(format!("${{{p_name}}}"));
                             }
@@ -1152,6 +1158,17 @@ $script:MIOS_WIN_REPO_DIR    = if ($env:MIOS_WIN_REPO_DIR) { $env:MIOS_WIN_REPO_
         SUFFIXES.iter().any(|s| name.ends_with(s))
     }
 
+    /// Whether this export's value stays out of the files: a credential's name, unless it, or the one name it
+    /// refers to, is only a switch such as [pgvector].offbox_require_password.
+    fn is_credential(name: &str, exports: &BTreeMap<String, String>) -> bool {
+        let value = exports.get(name).map_or("", String::as_str);
+        let target = value.strip_prefix("${").and_then(|v| v.strip_suffix('}'));
+        let value = target
+            .and_then(|n| exports.get(n))
+            .map_or(value, String::as_str);
+        is_credential_name(name) && !matches!(value, "true" | "false")
+    }
+
     const CREDENTIAL_NOTE_SH: &str = "# credential -- NOT baked from the SSOT (env passthrough only); resolve at use: usr/libexec/mios/mios-credential";
     const CREDENTIAL_NOTE_PS: &str = "# credential -- NOT baked from the SSOT (env passthrough only); resolve at use: Resolve-MiOSCredentials (MiOS-Provision.lib.ps1) or MIOS_RESOLVED_JSON";
 
@@ -1169,7 +1186,7 @@ $script:MIOS_WIN_REPO_DIR    = if ($env:MIOS_WIN_REPO_DIR) { $env:MIOS_WIN_REPO_
                 continue;
             }
             if let Some(val) = exports.get(name) {
-                let credential = is_credential_name(name);
+                let credential = is_credential(name, exports);
                 if credential {
                     lines.push(CREDENTIAL_NOTE_SH.to_string());
                 }
@@ -1200,7 +1217,7 @@ $script:MIOS_WIN_REPO_DIR    = if ($env:MIOS_WIN_REPO_DIR) { $env:MIOS_WIN_REPO_
                 continue;
             }
             if let Some(val) = exports.get(name) {
-                let credential = is_credential_name(name);
+                let credential = is_credential(name, exports);
                 if credential {
                     lines.push(CREDENTIAL_NOTE_PS.to_string());
                 }
@@ -1479,6 +1496,8 @@ image_key = "llm_light_vulkan"
                 "http://localhost:${MIOS_PORTS_FORGE_HTTP}",
             );
             assert!(out.contains("\"${MIOS_PORTS_FORGE_HTTP:-}\""));
+            let out = sh_assign("MIOS_X", "${MIOS_A:-10.0.0.1}/x");
+            assert!(out.ends_with("MIOS_X=\"${MIOS_A:-10.0.0.1}\"'/x'"), "{out}");
         }
 
         #[test]
@@ -1493,6 +1512,10 @@ image_key = "llm_light_vulkan"
         fn test_ps_assign_numeric_is_bare() {
             let out = ps_assign("MIOS_PORTS_SSH", "8100", None);
             assert!(out.contains("else { 8100 }"));
+            for text in ["0077", "0000000", "99999999999999999999"] {
+                let out = ps_assign("MIOS_X", text, None);
+                assert!(out.contains(&format!("else {{ '{text}' }}")), "{out}");
+            }
         }
 
         #[test]
@@ -1517,6 +1540,10 @@ image_key = "llm_light_vulkan"
                 Some(&exports),
             );
             assert!(out.contains("$($script:MIOS_PORTS_FORGE_HTTP)"));
+            let value = "${MIOS_PORTS_FORGE_HTTP:-8400}:${MIOS_ABSENT:-2}:${MIOS_ABSENT}";
+            let out = ps_assign("MIOS_X", value, Some(&exports));
+            let want = "else { \"$($script:MIOS_PORTS_FORGE_HTTP):2:${MIOS_ABSENT}\" }";
+            assert!(out.contains(want), "{out}");
         }
 
         #[test]
@@ -1571,6 +1598,15 @@ image_key = "llm_light_vulkan"
                 "MIOS_AUTH_PASSWORD_POLICY".to_string(),
                 "interactive".to_string(),
             );
+            for (name, value) in [
+                ("MIOS_PGVECTOR_OFFBOX_REQUIRE_PASSWORD", "true"),
+                (
+                    "MIOS_PG_OFFBOX_REQUIRE_PASSWORD",
+                    "${MIOS_PGVECTOR_OFFBOX_REQUIRE_PASSWORD}",
+                ),
+            ] {
+                exports.insert(name.into(), value.into());
+            }
             let mut inputs = BTreeMap::new();
             inputs.insert(
                 "MIOS_IDENTITY_DEFAULT_PASSWORD".to_string(),
@@ -1587,7 +1623,9 @@ image_key = "llm_light_vulkan"
             assert!(sh.contains("_mios_input MIOS_IDENTITY_DEFAULT_PASSWORD MIOS_DEFAULT_PASSWORD"));
             assert!(ps.contains("$script:MIOS_FIELD_SYSRESCUE_WIPE_PASSPHRASE = if ($env:MIOS_FIELD_SYSRESCUE_WIPE_PASSPHRASE) { $env:MIOS_FIELD_SYSRESCUE_WIPE_PASSPHRASE } else { '' }"));
             assert!(sh.contains("mios-credential"));
-            // non-credential values are still baked
+            // non-credential values are still baked, a switch about passwords among them
+            assert!(sh.contains("MIOS_PGVECTOR_OFFBOX_REQUIRE_PASSWORD:=true"));
+            assert!(ps.contains("\"$($script:MIOS_PGVECTOR_OFFBOX_REQUIRE_PASSWORD)\""));
             assert!(sh.contains("MIOS_IDENTITY_USERNAME:=fixture-user"));
             assert!(sh.contains("MIOS_AUTH_PASSWORD_POLICY:=interactive"));
             // parity: every credential name is declared in BOTH projections
@@ -9352,6 +9390,20 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
                     .count(),
                 1
             );
+            // Nothing else changes with the switch: without its section, bar rule and tile exclusion, on equals off.
+            let chunk = project(&on).unwrap();
+            let from = chunk.find("mios_section(\"shaderglass\"").unwrap();
+            let to = from + chunk[from..].find("\nend)\n").unwrap() + "\nend)\n".len();
+            let rest = (chunk[..from].to_owned() + &chunk[to..]).replacen(
+                r#", class = "negative:^(shaderglass\\.exe)$""#,
+                "",
+                1,
+            );
+            let rest = rest
+                .lines()
+                .filter(|l| !l.contains("mios-shaderglass-bars"));
+            let off = project(&disabled).unwrap();
+            assert!(rest.eq(off.lines()), "the overlay switch changed more");
             let out = record_rules(&on);
             assert!(!out.contains("error "), "{out}");
             let pane = rule_line(&out, "mios-shaderglass")
@@ -10072,6 +10124,19 @@ for _, e in ipairs(MIOS_SESSION.errors or {{}}) do print("error " .. e) end
                 out.contains("monitor DP-3 1920x1080@119.98 0x0 1\n"),
                 "the switched mode survives a reload: {out}"
             );
+            // a modeline survives a reload too; anything else in the file is never applied
+            let line = "modeline 332 1920 1944 1976 2056 1080 1755 1760 1794 +hsync +vsync";
+            let state = fs::read_to_string(state_dir.join("state.json")).unwrap();
+            for (mode, applied) in [(line, true), ("1920x1080@60.00 ; os.exit()", false)] {
+                let state = state.replace("1920x1080@119.98", mode);
+                assert!(state.contains(mode));
+                fs::write(state_dir.join("state.json"), state).unwrap();
+                let out = record_rates(&chunk, DP3_144, &env);
+                let line = format!("monitor DP-3 {mode} 0x0 1\n");
+                assert_eq!(out.contains(&line), applied);
+                assert_eq!(out.contains("monitor DP-3"), applied, "{out}");
+                assert!(rate_line(&out).ends_with(" state"), "{out}");
+            }
             // negative control: the same file from a dead (or reused, non-miosd) pid is stale
             write(1, true);
             let out = record_rates(&chunk, DP3_144, &env);
