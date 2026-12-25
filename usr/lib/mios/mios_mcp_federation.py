@@ -700,6 +700,72 @@ class Federation:
 
 
 
+_PEER_STATUS_STATES = frozenset(("waiting_local_head", "waiting_peer_head", "transport_error", "reconnecting", "ready"))
+_PEER_STATUS_REASONS = frozenset((
+    "local_head_missing",
+    "local_head_ambiguous",
+    "local_head_family_mismatch",
+    "peer_head_missing",
+    "ssh_auth_or_connect_failed",
+    "native_ssh_unverified",
+    "peer_identity_mismatch",
+    "workspace_rotated",
+    "connected",
+))
+_PEER_HEAD_RE = re.compile(r"head-[\w.-]{1,123}")
+_PEER_HOST_RE = re.compile(r"[a-zA-Z0-9.-]{0,128}")
+
+
+def _load_peer_statuses(root, now):
+    """Read private (0600), sanitized peer transport status receipts; fail closed on invalid files."""
+    statuses = {}
+    for path in root.glob("peer-status-*.json"):
+        try:
+            info = path.lstat()
+            if path.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > 65536:
+                continue
+            row = json.loads(path.read_text())
+            if not isinstance(row, dict) or row.get("schema") != "mios.workspace.peer_status.v1":
+                continue
+            local_family, local_head = row["local_family"], row["local_head"]
+            peer_family, peer_head = row["peer_family"], row["peer_head"]
+            if not all(isinstance(k, str) and _PEER_HEAD_RE.fullmatch(k)
+                       for k in (local_family, local_head, peer_family, peer_head)):
+                continue
+            gateway = "peer-status-" + hashlib.sha256(peer_family.encode()).hexdigest()[:16]
+            if row.get("gateway") != gateway or path.name != gateway + ".json":
+                continue
+            sampled = row.get("sampled")
+            if type(sampled) is not int or sampled > now + 2:
+                continue
+            state, reason = row.get("state"), row.get("reason")
+            transport = row.get("transport")
+            dest_host = row.get("destination_host", "")
+            port = row.get("port", 0)
+            if (state not in _PEER_STATUS_STATES or reason not in _PEER_STATUS_REASONS
+                    or transport not in ("openssh", "tailscale-ssh")
+                    or not isinstance(dest_host, str) or not _PEER_HOST_RE.fullmatch(dest_host)
+                    or type(port) is not int or not 0 <= port <= 65535):
+                continue
+            clean = {
+                "local_family": local_family,
+                "local_head": local_head,
+                "peer_family": peer_family,
+                "peer_head": peer_head,
+                "state": state,
+                "reason": reason,
+                "transport": transport,
+                "destination_host": dest_host,
+                "port": port,
+                "sampled": sampled,
+            }
+            if peer_family not in statuses or statuses[peer_family]["sampled"] < sampled:
+                statuses[peer_family] = clean
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    return statuses
+
+
 def workspace_inventory(frame, directory, now=None):
     """Merge authenticated, short-lived workspace rosters without importing remote capabilities."""
     import socket
@@ -714,7 +780,7 @@ def workspace_inventory(frame, directory, now=None):
                 continue
             row = json.loads(path.read_text())
             head, peer = row["head"], row["peer"]
-            if not all(isinstance(k, str) and re.fullmatch(r"head-[\w.-]{1,123}", k) for k in (head, peer)):
+            if not all(isinstance(k, str) and _PEER_HEAD_RE.fullmatch(k) for k in (head, peer)):
                 continue
             gateway = "peer-" + hashlib.sha256(peer.encode()).hexdigest()[:16]
             if row["gateway"] != gateway or path.name != gateway+"-members.json":
@@ -726,6 +792,7 @@ def workspace_inventory(frame, directory, now=None):
                 latest[key] = row
         except (OSError, ValueError, TypeError, KeyError):
             continue
+    statuses = _load_peer_statuses(root, now)
     result = dict(frame)
     # The long-lived observer may already contain the previous workspace sample.
     # Rebuild those rows from current receipts so a dropped peer cannot stay green.
@@ -738,17 +805,60 @@ def workspace_inventory(frame, directory, now=None):
     members = {}
     partial = not latest
     workspace_peer_status = "unverified"
-    if not latest:
+    if not latest and not statuses:
         sources.append(dict(source="workspace/peer-link", kind="mcp", state="unavailable"))
         errors.append(dict(source="workspace/peer-link", error="no verified workspace peer receipt"))
-    for row in latest.values():
+    for key, row in latest.items():
         source = "workspace/" + row["peer"]
-        ready = (0 <= now - row["sampled"] <= 20 and row["head"] in live
-                 and isinstance(row.get("members"), dict) and row["members"].get(row["peer"]) == "head")
-        sources.append(dict(source=source, kind="mcp", state="ready" if ready else "unavailable"))
+        age_s = max(0, int(now - row["sampled"]))
+        fresh = 0 <= now - row["sampled"] <= 20
+        local_online = row["head"] in live
+        remote_head_ok = isinstance(row.get("members"), dict) and row["members"].get(row["peer"]) == "head"
+        ready = fresh and local_online and remote_head_ok
+        reasons = []
+        if not local_online:
+            reasons.append("local_head_offline")
+        if not fresh:
+            reasons.append("receipt_stale")
+        if not remote_head_ok:
+            reasons.append("peer_head_missing")
+        src = dict(
+            source=source,
+            kind="mcp",
+            state="ready" if ready else "unavailable",
+            reason="ready" if ready else reasons[0],
+            reasons=reasons,
+            age_s=age_s,
+            local_head=row["head"],
+            local_head_online=local_online,
+        )
+        st = statuses.get(key)
+        transport_note = ""
+        if st is not None and 0 <= now - st["sampled"] <= 120:
+            src.update(
+                transport_state=st["state"],
+                transport_reason=st["reason"],
+                transport=st["transport"],
+                port=st["port"],
+                configured_peer_head=st["peer_head"],
+            )
+            if st["destination_host"]:
+                src["destination_host"] = st["destination_host"]
+            if not ready:
+                endpoint = f" on {st['destination_host']}:{st['port']}" if st["destination_host"] else ""
+                transport_note = f"; transport: {st['reason']}{endpoint}"
+        sources.append(src)
         if not ready:
             partial = True
-            errors.append(dict(source=source, error="workspace peer stale or disconnected"))
+            detail_parts = []
+            if not local_online:
+                detail_parts.append("local_head_offline")
+            if not fresh:
+                detail_parts.append(f"receipt_stale {age_s}s")
+            if not remote_head_ok:
+                detail_parts.append("peer_head_missing")
+            detail = "; ".join(detail_parts) + transport_note
+            errors.append(dict(source=source, error=f"workspace peer stale or disconnected ({detail})"))
             continue
         for local in (True, False):
             head = row["head" if local else "peer"]
@@ -775,6 +885,39 @@ def workspace_inventory(frame, directory, now=None):
                                        source=source, kind="agent", pending=0)
                 agents[who].update(meta)
                 members[who] = agents[who]
+    # Surface configured peers that have only transport status receipts (never
+    # promoted to ready without a fresh verified peer-*-members.json receipt).
+    for key, st in statuses.items():
+        if key in latest:
+            continue
+        partial = True
+        age_s = max(0, int(now - st["sampled"]))
+        status_fresh = 0 <= now - st["sampled"] <= 120
+        source = "workspace/" + st["peer_head"]
+        if not status_fresh:
+            reason = "status_stale"
+        elif st["state"] == "ready":
+            reason = "unverified_members_receipt"
+        else:
+            reason = st["reason"]
+        src = dict(
+            source=source,
+            kind="mcp",
+            state="unavailable",
+            reason=reason,
+            age_s=age_s,
+            local_head=st["local_head"],
+            local_head_online=st["local_head"] in live,
+            transport_state=st["state"],
+            transport_reason=st["reason"],
+            transport=st["transport"],
+            port=st["port"],
+        )
+        if st["destination_host"]:
+            src["destination_host"] = st["destination_host"]
+        sources.append(src)
+        endpoint = f" on {st['destination_host']}:{st['port']}" if st["destination_host"] else ""
+        errors.append(dict(source=source, error=f"workspace peer unavailable ({reason}{endpoint})"))
     children = [r for r in frame.get("subagents", []) if independent(r) and r.get("agent_id") not in members]
     children.extend(dict(a) for a in members.values() if a["workspace_role"] == "worker")
     if latest:
