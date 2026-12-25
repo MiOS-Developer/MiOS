@@ -3102,7 +3102,7 @@ room.action.finish({cancelled=false}); assert(#dispatched==1,'desktop-3d gesture
         assert_eq!(line("SUPER + Escape")["console"], "native tmux:keymap");
         // a row with no console projection says "none"
         assert_eq!(line("SUPER + F12")["console"], "none");
-        assert_eq!(line("SUPER + F12")["controller"], "Guide double");
+        assert_eq!(line("SUPER + F12")["controller"], "Guide double / Guide hold");
         // every line of a row (an `also`, the bypass) carries the row's columns: "none" is never a ditto mark
         for keys in ["SUPER + R", "SUPER + CTRL + Space"] {
             let l = line(keys);

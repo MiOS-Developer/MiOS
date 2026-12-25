@@ -205,7 +205,7 @@ out({ rows: rows.length, missing, changed, fresh: Object.fromEntries(cols.map((c
                                          "console": '{ tmux = "M-Space", native = "tmux:menu", plain = "none" }',
                                          "remote": '{ rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" }'})
         self.assertEqual({k: got[k] for k in ("also", "mouse", "unbound", "controller", "console", "short")},
-                         {"also": ["SUPER+r", "SUPER+t"], "mouse": "SUPER+mouse:275", "unbound": "none", "controller": "guide:double",
+                         {"also": ["SUPER+r", "SUPER+t"], "mouse": "SUPER+mouse:275", "unbound": "none", "controller": ["guide:double"],
                           "console": {"tmux": "none", "native": "tmux:desktop new", "plain": "key:ESC"}, "short": "none"})
         # a device column takes a word ("none", a chord) or a table in braces, whatever the row holds now; a
         # column that is never a table (the label) keeps its text as typed
