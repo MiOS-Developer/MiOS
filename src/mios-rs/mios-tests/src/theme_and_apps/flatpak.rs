@@ -363,6 +363,34 @@ fn adapter() -> Check {
     Ok(())
 }
 
+/// GTK4 apps crash on a WSL guest's software Vulkan, and an app may start without a login shell.
+fn wsl_drawing() -> Check {
+    let dir = tempdir()?;
+    stand_in(dir.path(), "mios-gen", "#!/bin/sh\nexec env\n");
+    let version = dir.path().join("version");
+    let (wsl, metal) = ("6.18-microsoft-standard-WSL2", "6.18-300.fc45");
+    let software = ["GSK_RENDERER=cairo", "LIBGL_ALWAYS_SOFTWARE=1"];
+    let gsk = "GSK_RENDERER";
+    for (kernel, set, wanted, unwanted) in [
+        (wsl, "", &software[..], &[][..]),
+        (metal, "", &[], &[gsk, "LIBGL_ALWAYS_SOFTWARE"]),
+        (wsl, "MIOS_GPU_HARDWARE=1", &[], &[gsk]),
+        (wsl, "GSK_RENDERER=gl", &["GSK_RENDERER=gl\n"], &[]),
+    ] {
+        write(&version, &format!("Linux version {kernel}"));
+        let start = format!("{set} exec sh usr/libexec/mios/mios-flatpak-run org.example.App");
+        let env = bash(dir.path(), &start)
+            .path_first(dir.path())
+            .env("HOME", dir.path())
+            .env("MIOS_PROC_VERSION", &version)
+            .env("MIOS_KEEP_STDIO", "1")
+            .ok()?;
+        has(&env, wanted)?;
+        lacks(&env, unwanted)?;
+    }
+    Ok(())
+}
+
 const PORTAL: &str = "mios-portal";
 const WEB: [&str; 4] = [
     "application/xhtml+xml",
@@ -688,6 +716,7 @@ pub const CASES: &[Case] = &[
     ("an app gets few names and the user's", app_environment),
     ("apps outlive the launcher and its pipes", outlive),
     ("Flatpaks start through one adapter", adapter),
+    ("apps draw in software on a WSL guest", wsl_drawing),
     ("the agent browser is Chrome Dev", agent_browser),
     ("the settings name one default browser", one_browser),
     ("the tools open the default browser", tools_open),

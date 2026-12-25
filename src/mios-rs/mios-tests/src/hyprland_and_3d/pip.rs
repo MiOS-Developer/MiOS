@@ -48,6 +48,53 @@ const SEAT: Change = (
 
 pub const CASES: &[Case] = &[
     (
+        "no PiP or nested window takes the focus, at any resolution",
+        || {
+            let rules = setting(&["desktop", "hyprland", "window_rules"]);
+            let rules = rules.as_array().unwrap();
+            let lua = text("usr/share/mios/hyprland/hyprland.lua");
+            let (first, asks) = ("no_initial_focus", "focus_on_activate");
+            let nested: &[_] = &[(first, Some(true)), (asks, Some(false)), ("no_focus", None)];
+            let browser: &[_] = &[(first, Some(true)), ("no_focus", Some(true))];
+            for (name, flags) in [
+                ("mios-nested-desktop", nested),
+                ("mios-managed-pip-aspect", &nested[..1]),
+                ("mios-browser-pip", browser),
+                ("mios-chromium-pip", browser),
+            ] {
+                let mut named = rules.iter().filter(|r| r["name"].as_str() == Some(name));
+                let rule = named.next().ok_or(name)?;
+                let start = format!("hl.window_rule({{[\"name\"] = \"{name}\",");
+                let shown = lua.lines().find(|l| l.starts_with(&start)).ok_or(name)?;
+                for (flag, want) in flags {
+                    let got = rule.get(flag).and_then(toml::Value::as_bool);
+                    assert_eq!(got, *want, "{name} {flag}");
+                    match want {
+                        Some(on) => has(shown, &[&format!("[\"{flag}\"] = {on}")])?,
+                        None => lacks(shown, &[&format!("[\"{flag}\"]")])?,
+                    }
+                }
+                if flags == browser {
+                    for (key, parts) in [("size", "monitor_w*"), ("move", "monitor_h*")] {
+                        let value = rule[key].as_str().unwrap();
+                        has(value, &[parts])?;
+                        has(shown, &[value])?;
+                        assert!(
+                            value.split(' ').all(|v| v.starts_with("monitor_")),
+                            "{value}"
+                        );
+                    }
+                }
+            }
+            // A second system monitor window once came up with every nested session.
+            lacks(lua, &["mios mon"])?;
+            lacks(
+                text("tools/native/mios-gen/src/nested_session.rs"),
+                &["MiOS System Monitor"],
+            )
+        },
+    ),
+    (
         "the PiP check reports the shipped and the older settings",
         || {
             assert_eq!(

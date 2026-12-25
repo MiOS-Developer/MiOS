@@ -3940,6 +3940,9 @@ candidate_tag = "mios-place-game-candidate"
             changed[1][key] = value;
             assert!(forza_pair(&changed).is_none(), "{key} must block lowering");
         }
+        let mut windowed = windows.clone();
+        windowed[0]["fullscreen"] = serde_json::json!(1);
+        assert!(forza_pair(&windowed).is_none(), "a maximized game");
     }
 
     #[test]
