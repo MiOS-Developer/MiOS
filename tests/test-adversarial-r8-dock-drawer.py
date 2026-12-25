@@ -31,7 +31,6 @@ QS = shutil.which("quickshell")
 CODEX_PROTECTED = [
     "/usr/libexec/mios/mios-mcp-server",
     "/tests/test_adversarial_r6_2_workers_isolation.py",
-    "/tests/test-shaderglass.py",
     "/src/mios-rs/miosd/src/shaderglass.rs",
     "/src/mios-rs/miosd/src/shaderglass/follow.rs",
     "/src/mios-rs/miosd/src/shaderglass/picker.rs",

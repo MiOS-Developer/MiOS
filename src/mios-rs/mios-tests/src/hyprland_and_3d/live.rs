@@ -3,6 +3,7 @@
 //! Run them on a MiOS desktop: `MIOS_LIVE_NESTED=1 cargo test -p mios-tests live`. Elsewhere each says what it needs.
 //! `MIOS_LIVE_OUT=DIR` keeps logs and pictures.
 use crate::support::*;
+use regex::Regex;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -150,11 +151,11 @@ impl Default for Plan {
 impl Plan {
     /// Sets `[table] key = value` (a TOML value) in the settings.
     pub fn set(mut self, table: &str, key: &str, value: &str) -> Plan {
-        let head = format!("[{table}]\n");
-        let start = match self.settings.find(&format!("\n{head}")) {
-            Some(at) => at + 1 + head.len(),
+        let head = Regex::new(&format!(r"(?m)^\[{}\][^\n]*\n", regex::escape(table))).unwrap();
+        let start = match head.find(&self.settings) {
+            Some(found) => found.end(),
             None => {
-                self.settings += &format!("\n{head}");
+                self.settings += &format!("\n[{table}]\n");
                 self.settings.len()
             }
         };
@@ -265,7 +266,10 @@ impl Session {
         Plan::default().open()
     }
     fn begin(host: Host, plan: Plan, turn: Option<MutexGuard<'static, ()>>) -> Fallible<Session> {
-        let scratch = tempfile::Builder::new().prefix("mios-live-").tempdir()?;
+        // A session with its own seat has its own /tmp.
+        let scratch = tempfile::Builder::new()
+            .prefix("mios-live-")
+            .tempdir_in("/var/tmp")?;
         let (out, scratch) = match std::env::var_os("MIOS_LIVE_OUT") {
             Some(keep) => {
                 let out = PathBuf::from(keep).join(scratch.path().file_name().unwrap());
@@ -448,10 +452,15 @@ impl Session {
     /// A picture of the session's output, at the output's own pixels.
     pub fn picture(&self, name: &str) -> Fallible<Picture> {
         needs(&["grim"])?;
-        let scale = self.monitor()["scale"].to_string();
+        let monitor = self.monitor();
+        let scale = monitor["scale"].to_string();
+        let output = monitor["name"].as_str().ok_or("no output")?;
         let file = self.out.join(format!("{name}.ppm"));
         let mut grim = self.command("grim");
-        let done = grim.args(["-t", "ppm", "-s", &scale]).arg(&file).output()?;
+        let done = grim
+            .args(["-t", "ppm", "-s", &scale, "-o", output])
+            .arg(&file)
+            .output()?;
         if !done.status.success() {
             return Err(String::from_utf8_lossy(&done.stderr).into_owned().into());
         }
@@ -654,6 +663,10 @@ esac
             (
                 "[a]\nb = 1\nbc = 2\n[c]\nb = 3\n",
                 "[a]\nb = 9\nbc = 2\n[c]\nb = 3\n",
+            ),
+            (
+                "[a.b]\nb = 0\n[a] # c\nb = 1\n",
+                "[a.b]\nb = 0\n[a] # c\nb = 9\n",
             ),
             ("[x]\n\n[a]\nz = 2", "[x]\n\n[a]\nb = 9\nz = 2"),
             ("[x]\nb = 1\n", "[x]\nb = 1\n\n[a]\nb = 9\n"),
