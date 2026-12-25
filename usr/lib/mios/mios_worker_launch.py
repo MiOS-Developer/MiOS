@@ -1561,7 +1561,10 @@ def _fleet_plan(manifest, node):
             raise Blocked("fleet_task_invalid")
         if task["node"] == node:
             key = digest([run, task["id"]])[:32]
-            assigned.append({"task_id": task["id"], "request_id": "fleet-r-" + key, "worker_id": "fleet-w-" + key,
+            wid = task.get("worker_id") or ("fleet-w-" + key)
+            if not ID.fullmatch(wid):
+                raise Blocked("fleet_task_invalid")
+            assigned.append({"task_id": task["id"], "request_id": "fleet-r-" + key, "worker_id": wid,
                              "task": brief, "revision": release, "worktree": wt})
     return {"state": "ready", "run_id": run, "node": node, "release": release, "assignments": assigned}
 
@@ -1964,7 +1967,7 @@ def _fleet_window(plan, manifest, state):
                 recovery.append(entry)
             else:
                 active.append(entry)
-        elif row.get("owner"):
+        elif row.get("owner") == assignment["worker_id"]:
             recovery.append({"task_id": key, "owner": row["owner"], "blocker": "claim_without_receipt"})
             occupied.add(scopes[key])
     for row in eligible:
@@ -1998,8 +2001,16 @@ def _fleet_window(plan, manifest, state):
 
 
 _FLEET_LOCK = threading.RLock()
+_FLEET_RUN = None
 _FLEET_RUNS = {}
 _FLEET_LAST_RUNS = {}
+
+
+def _fleet_all_active_runs():
+    runs = {rid: r for rid, r in _FLEET_RUNS.items() if not r["stop"].is_set()}
+    if _FLEET_RUN is not None:
+        runs.setdefault(_FLEET_RUN["run_id"], _FLEET_RUN)
+    return runs
 
 
 def _fleet_revision(ctx, baseline):
@@ -2027,12 +2038,13 @@ def _fleet_identity(api, ctx, manifest):
 
 
 def _fleet_authorized(ctx, checksum, agent=None, run_id=None):
+    runs = _fleet_all_active_runs()
     if run_id is not None:
-        run = _FLEET_RUNS.get(run_id)
-    elif len(_FLEET_RUNS) == 1:
-        run = next(iter(_FLEET_RUNS.values()))
+        run = runs.get(run_id)
+    elif len(runs) == 1:
+        run = next(iter(runs.values()))
     else:
-        run = next((r for r in _FLEET_RUNS.values() if r["checksum"] == checksum), None)
+        run = next((r for r in runs.values() if r["checksum"] == checksum), None)
     if not run or run["stop"].is_set() or run["checksum"] != checksum or ctx["generation"] != run["generation"] or ctx["head_id"] != run["head_id"] or (agent is not None and agent != run["agent"]):
         raise Blocked("fleet_explicit_start_required")
     return run
@@ -2082,6 +2094,7 @@ def _fleet_tick(api, run, token):
 
 
 def _fleet_refill(api, run, token, lock):
+    global _FLEET_RUN
     status = {"state": "stopped"}
     try:
         while not run["stop"].is_set():
@@ -2101,10 +2114,13 @@ def _fleet_refill(api, run, token, lock):
             if _FLEET_RUNS.get(rid) is run:
                 _FLEET_LAST_RUNS[rid] = {**status, "run_id": rid, "head_id": run["head_id"]}
                 del _FLEET_RUNS[rid]
+            if _FLEET_RUN is run:
+                _FLEET_RUN = next(iter(_FLEET_RUNS.values()), None)
             lock.close()
 
 
 def _fleet_control(api, ctx, name, args):
+    global _FLEET_RUN
     fields = {"generation", "run_id", "head_token"}
     if name == START:
         fields.update({"agent", "target", "instruction"})
@@ -2169,10 +2185,13 @@ def _fleet_control(api, ctx, name, args):
         run.update(head_id=ctx["head_id"], node=node, checksum=checksum, manifest_path=str(manifest_path),
                    baseline=revision, task_ids=new_tasks, worktrees=new_wts, stop=threading.Event())
         _FLEET_RUNS[rid] = run
+        _FLEET_RUN = run
         try:
             threading.Thread(target=_fleet_refill, args=(api, run, args["head_token"], lock), daemon=True).start()
         except Exception:
             _FLEET_RUNS.pop(rid, None)
+            if _FLEET_RUN is run:
+                _FLEET_RUN = next(iter(_FLEET_RUNS.values()), None)
             lock.close()
             raise
         return {"state": "authorized", "run_id": run["run_id"], "node": node, "target": run["target"]}
@@ -2230,7 +2249,7 @@ def _fleet_workflow(api, ctx, args=None, run_id=None):
     reserved = args and (args["request_id"].startswith("fleet-r-") or args["worker_id"].startswith("fleet-w-"))
     try:
         with _FLEET_LOCK:
-            active_runs = {rid: r for rid, r in _FLEET_RUNS.items() if not r["stop"].is_set()}
+            active_runs = _fleet_all_active_runs()
         target_run = None
         if run_id is not None:
             target_run = active_runs.get(run_id)
@@ -2240,7 +2259,7 @@ def _fleet_workflow(api, ctx, args=None, run_id=None):
             if args:
                 # Match the exact active run owning this task_id or reserved worker_id.
                 for r in active_runs.values():
-                    if args["task_id"] in r.get("task_ids", set()):
+                    if "task_ids" not in r or args["task_id"] in r["task_ids"]:
                         target_run = r
                         break
                 if target_run is None:

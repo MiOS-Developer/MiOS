@@ -1879,8 +1879,10 @@ class FleetMultiRunCoexistenceTests(unittest.TestCase):
             },
             "_agent_relay_call": lambda name, req: {"agent_id": self.ctx["head_id"]},
         }
+        self._orig_run = launcher._FLEET_RUN
         self._orig_runs = dict(launcher._FLEET_RUNS)
         self._orig_last = dict(launcher._FLEET_LAST_RUNS)
+        launcher._FLEET_RUN = None
         launcher._FLEET_RUNS.clear()
         launcher._FLEET_LAST_RUNS.clear()
         self.addCleanup(self._restore_fleet_globals)
@@ -1888,6 +1890,7 @@ class FleetMultiRunCoexistenceTests(unittest.TestCase):
     def _restore_fleet_globals(self):
         for r in list(launcher._FLEET_RUNS.values()):
             r["stop"].set()
+        launcher._FLEET_RUN = self._orig_run
         launcher._FLEET_RUNS.clear()
         launcher._FLEET_RUNS.update(self._orig_runs)
         launcher._FLEET_LAST_RUNS.clear()
@@ -2138,6 +2141,7 @@ class FleetMultiRunCoexistenceTests(unittest.TestCase):
     def test_stale_claim_without_receipt_routes_to_recovery_and_explicit_worktree_binds(self):
         m = self._manifest("fleet-wt-01", ["task_claimed_1", "task_free_2"])
         m["tasks"][0]["worktree"] = "/var/lib/mios/worktrees/codex-t3485-resolver"
+        m["tasks"][0]["worker_id"] = "codex-t3485-resolver"
         m["tasks"][1]["worktree"] = "/var/lib/mios/worktrees/codex-t167-firstboot"
         planned = launcher._fleet_plan(m, self.node)
         self.assertEqual(planned["assignments"][0]["worktree"], "/var/lib/mios/worktrees/codex-t3485-resolver")
