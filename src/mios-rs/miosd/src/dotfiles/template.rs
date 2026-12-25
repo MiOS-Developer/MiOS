@@ -385,7 +385,7 @@ mod tests {
             ),
             (
                 "quickshell-Theme.qml.tmpl",
-                "81e84543ed0649fff0fe7d72316472d554febabab65eb4a1b2764b26b8f92b3c",
+                "1b472d9683a7986d9e02210af13938fd9863ab19d378096e677868db6b47f14b",
             ),
             (
                 "fastfetch-config.jsonc.tmpl",

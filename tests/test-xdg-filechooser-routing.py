@@ -1,42 +1,12 @@
 #!/usr/bin/env python3
-# AI-hint: Guard native portal FileChooser/AppChooser routing under Hyprland. The installed GNOME backend advertises these interfaces in gnome.portal but can fail to implement them without a GNOME session. GTK implements both; preserve the Hyprland capture and independent Secret routes.
-# AI-related: etc/xdg/xdg-desktop-portal/portals.conf
-import configparser
+# AI-hint: Opt-in check (MIOS_LIVE_FILECHOOSER=1) on a running MiOS Hyprland desktop: file and folder dialogs open as GTK portal windows. The routes themselves are checked in mios-tests.
+# AI-related: etc/xdg/xdg-desktop-portal/portals.conf, src/mios-rs/mios-tests/src/hyprland_and_3d/bindings.rs
 import json
 import os
-from pathlib import Path
 import subprocess
 import time
 import unittest
 import uuid
-
-
-ROOT = Path(__file__).resolve().parents[1]
-CONFIG = ROOT / 'etc/xdg/xdg-desktop-portal/portals.conf'
-PREFIX = 'org.freedesktop.impl.portal.'
-
-
-class PortalRouting(unittest.TestCase):
-    def setUp(self):
-        parser = configparser.ConfigParser(interpolation=None)
-        parser.optionxform = str
-        parser.read(CONFIG)
-        self.preferred = parser['preferred']
-
-    def test_gtk_file_and_app_chooser(self):
-        # An advertised interface is not proof a session-dependent backend
-        # exports it. The GTK implementation must be selected explicitly.
-        for interface in ('FileChooser', 'AppChooser'):
-            with self.subTest(interface=interface):
-                self.assertEqual(self.preferred.get(PREFIX + interface), 'gtk')
-
-    def test_screen_capture_and_secret_routes_preserved(self):
-        default = self.preferred['default'].split(';')
-        self.assertEqual(default, ['hyprland', 'gnome', 'gtk'])
-        for interface in ('ScreenCast', 'Screenshot', 'GlobalShortcuts'):
-            with self.subTest(interface=interface):
-                self.assertEqual(self.preferred.get(PREFIX + interface, default[0]).split(';')[0], 'hyprland')
-        self.assertEqual(self.preferred[PREFIX + 'Secret'], 'gnome-keyring')
 
 
 @unittest.skipUnless(os.environ.get('MIOS_LIVE_FILECHOOSER') == '1',

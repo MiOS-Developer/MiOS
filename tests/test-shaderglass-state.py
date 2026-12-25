@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-# AI-hint: ShaderGlass profile/window-state persistence ([desktop.shaderglass.state]) in three tiers: 1. SSOT/source (always): the state table, its configurator inputs, the WineCap command channel (menu command ids match ShaderGlass' resource.h), the glue's SUPER+SHIFT+G cycle (old glue as negative control); 2. real binary (MIOS_SHADERGLASS_MIOSD, hermetic temp homes, never a compositor): status/stop/resume/cycle/save and SSOT refusals, old binary as negative control; 3. LIVE opt-in (MIOS_LIVE_NESTED=1): an owned nested MiOS PiP session with a private D-Bus + xdg-desktop-portal(-hyprland) stack, a private Wine prefix and install, real ShaderGlass 1.3.1 under Wine + DXVK + WineCap -- cycle, presentation-mode switches, detach/re-attach, a killed pane, a killed supervisor and setup round trips must all keep the chosen shader while the operator's default profile stays byte-identical; the installed miosd + WineCap is the negative control (the choice is lost).
-# AI-related: src/mios-rs/miosd/src/shaderglass.rs, src/mios-rs/miosd/src/shaderglass/state.rs, usr/share/mios/shaderglass/patches/winecap-mios-portal.patch, usr/bin/mios-shaderglass, usr/share/mios/mios.toml [desktop.shaderglass.state], usr/share/mios/configurator/mios.html
-# AI-functions: Source, Binary, LiveNested, Portal, Nested
-"""ShaderGlass state persistence tests (unit, real binary, live nested)."""
+# AI-hint: The ShaderGlass checks that need a ShaderGlass checkout (MIOS_SHADERGLASS_SRC) or a live nested session (MIOS_LIVE_NESTED=1): the WineCap patch against that source, and profiles and panes that survive every transition of real ShaderGlass, with an older miosd as the control. Everything else is in the Rust test tables.
+# AI-related: src/mios-rs/mios-tests/src/hyprland_and_3d/shaderglass.rs, src/mios-rs/miosd/src/shaderglass/state.rs, usr/share/mios/shaderglass/patches/winecap-mios-portal.patch, usr/share/mios/mios.toml [desktop.shaderglass.state]
+# AI-functions: Source, LiveNested, LiveMobile, Portal, Nested
+"""ShaderGlass state checks against its source and a live nested session."""
 
 from __future__ import annotations
 
@@ -20,18 +20,11 @@ import tomllib
 import unittest
 import uuid
 from pathlib import Path
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from settings_page import fields  # noqa: E402
 
 ROOT = Path(os.environ.get("MIOS_TEST_ROOT") or Path(__file__).resolve().parents[1])
 SSOT = Path(os.environ.get("MIOS_VENDOR_TOML_UNDER_TEST") or ROOT / "usr/share/mios/mios.toml")
-GLUE = ROOT / "usr/bin/mios-shaderglass"
 PATCH = ROOT / "usr/share/mios/shaderglass/patches/winecap-mios-portal.patch"
 SG_SRC = Path(os.environ.get("MIOS_SHADERGLASS_SRC") or "/home/mios/mios-desktop-work-1/shaderglass-src")
-# The pre-change revision the Source negative controls read: the parent of 826619791 (fix(shaderglass): per-session
-# state ..., mobile tile rule), which brought the nested-room glue and the mobile tile rule. Never a branch name: on a
-# push CI checks out main at the pushed commit, so a "main" base already holds the change being proven.
-BASE_REF = os.environ.get("MIOS_SHADERGLASS_BASE_REF", "772c94edbf31bb1c0dd207bc5332016e4c936110")
 
 
 def run(cmd, env=None, timeout=60, cwd=None):
@@ -97,23 +90,6 @@ def pane_rec(address: str, cls: str = "kitty") -> dict:
     return {"address": address, "pid": 1, "stable_id": "", "class": cls, "setup": False}
 
 
-def scratch_base() -> str:
-    """A scratch parent outside /tmp and /run/user/<uid>: the sandboxed checks bind private directories over both."""
-    for d in (os.environ.get("XDG_CACHE_HOME"), str(Path.home() / ".cache")):
-        if d and os.path.isdir(d) and os.access(d, os.W_OK):
-            return d
-    return tempfile.gettempdir()
-
-
-def guard_bin(d: Path, log: Path, names=("systemctl", "busctl")) -> Path:
-    """Stubs that log and refuse: nothing under test may reach the operator's user manager or session bus."""
-    d.mkdir(exist_ok=True)
-    for n in names:
-        (d / n).write_text(f'#!/bin/sh\necho "{n} $*" >> {log}\nexit 1\n')
-        (d / n).chmod(0o700)
-    return d
-
-
 def miosd(var: str, default: str | None) -> str | None:
     b = os.environ.get(var) or default
     if not b or not os.access(b, os.X_OK):
@@ -121,69 +97,13 @@ def miosd(var: str, default: str | None) -> str | None:
     return b if run([b, "shaderglass", "--help"]).returncode == 0 else None
 
 
-# ---------------------------------------------------------------- 1. SSOT and source
-
-
+@unittest.skipUnless((SG_SRC / "ShaderGlass/resource.h").is_file(), f"no ShaderGlass checkout at {SG_SRC} (MIOS_SHADERGLASS_SRC)")
 class Source(unittest.TestCase):
-    def setUp(self) -> None:
-        self.d = ssot()
-        self.sg = self.d["desktop"]["shaderglass"]
-
-    def test_state_table_is_complete_and_strips_the_capture_source(self) -> None:
-        st = self.sg["state"]
-        self.assertIs(st["persist"], True)
-        self.assertIs(st["resume"], True)
-        self.assertFalse(st["directory"].startswith("/"))
-        self.assertGreaterEqual(st["save_timeout_ms"], 100)
-        self.assertIn(st["restart_limit"], range(0, 11))
-        for k in ("CaptureWindow", "CaptureDesktop", "CaptureDevice", "CaptureFormat"):
-            self.assertIn(k, st["strip_keys"])
-        # The session hand-over files are relative to $XDG_RUNTIME_DIR (per session), never the shared /tmp.
-        for k in ("runtime_state", "room_requests"):
-            self.assertFalse(st[k].startswith("/") or ".." in st[k].split("/"), k)
-        self.assertNotEqual(st["runtime_state"], st["room_requests"])
-        src = (ROOT / "src/mios-rs/miosd/src/shaderglass.rs").read_text().split("#[cfg(test)]\nmod tests")[0]
-        for old in ("/tmp/mios-shaderglass", '"mios-shaderglass.state"', '"mios-shaderglass-3d-request.txt"'):
-            self.assertNotIn(old, src, f"{old}: the hand-over file is SSOT-named under the runtime directory now")
-        launch = self.sg["launch"]
-        self.assertNotEqual(launch["cycle_shortcut"], launch["setup_shortcut"])
-        cycle = [b for b in self.sg["bindings"] if b["args"] == "cycle"]
-        self.assertEqual(len(cycle), 1, "SUPER+SHIFT+G cycles")
-
-    def test_the_settings_page_offers_the_shaderglass_settings(self) -> None:
-        keys = ("desktop.shaderglass.state.persist", "desktop.shaderglass.state.restart_limit",
-                     "desktop.shaderglass.state.resume", "desktop.shaderglass.state.save_timeout_ms",
-                     "desktop.shaderglass.wine.driver", "desktop.shaderglass.launch.cycle_shortcut")
-        self.assertEqual(set(fields(*keys, "desktop.shaderglass.no_such_setting")), set(keys))
-
-    def test_winecap_reports_a_completed_selection_to_the_supervisor(self) -> None:
-        # Live b550 2026-12-12: the stock picker answered, no token came back, and miosd closed a streaming pane at
-        # request_ttl. WineCap now writes the selection file once Start answers; miosd retires the request on it.
-        text = PATCH.read_text(encoding="utf-8")
-        self.assertIn('getenv("MIOS_WINECAP_SELECTED_FILE")', text)
-        start = text.index("on_start_response_received_cb")
-        self.assertLess(start, text.index("+\tmios_mark_selected(sc.pipewire_node);"))
-        rs = (ROOT / "src/mios-rs/miosd/src/shaderglass.rs").read_text(encoding="utf-8")
-        self.assertIn('cmd.env("MIOS_WINECAP_SELECTED_FILE"', rs)
-        self.assertIn("p.selected_file.as_deref()", rs, "launch_next passes the selection file to retire_request")
-
     def test_winecap_command_channel_uses_shaderglass_menu_ids(self) -> None:
         text = PATCH.read_text(encoding="utf-8")
-        for needle in ("MIOS_WINECAP_COMMAND_FILE", "mios_command_thread", "SendMessageTimeoutW", '"%s.ready"', '"%s.ack"',
-                       "mios_start_command_channel();", '"menu-on"', '"menu-off"', "(GetMenu(window) != NULL) == want_menu",
-                       "ok menu=%d"):
-            self.assertIn(needle, text)
-        # The menu is set, never blindly toggled: a relative "menu" verb would let setup mode and the menu drift.
-        self.assertNotIn('!strcmp(verb, "menu"))', text)
-        verbs = re.search(r"pub const VERBS: &\[&str\] = &\[([^\]]*)\]", (ROOT / "src/mios-rs/miosd/src/shaderglass/state.rs").read_text())
-        self.assertEqual(re.findall(r'"([^"]+)"', verbs.group(1)), ["save", "next", "menu-on", "menu-off", "recapture"])
-        for v in re.findall(r'"([^"]+)"', verbs.group(1)):
-            self.assertIn(f'"{v}"', text, f"miosd verb {v} unknown to the WineCap patch")
         ids = dict(re.findall(r"#define MIOS_(ID[A-Z_]*) (\d+)", text))
-        self.assertEqual(set(ids), {"ID_PROCESSING_SETASDEFAULT", "IDM_SHADER_NEXT", "IDM_TOGGLEMENU"})
         res = SG_SRC / "ShaderGlass/resource.h"
-        if not res.is_file():
-            self.skipTest(f"no ShaderGlass source checkout at {SG_SRC} (MIOS_SHADERGLASS_SRC)")
+        self.assertEqual(len(ids), 3)
         real = dict(re.findall(r"#define (\w+)\s+(\d+)", res.read_text(encoding="utf-8", errors="replace")))
         for name, value in ids.items():
             self.assertEqual(real.get(name), value, f"{name}: patch {value}, ShaderGlass {real.get(name)}")
@@ -191,8 +111,6 @@ class Source(unittest.TestCase):
         self.assertNotEqual(real.get("IDM_SHADER_NEXT"), str(int(ids["IDM_SHADER_NEXT"]) + 1))
 
     def test_patch_applies_to_the_installed_release_tag(self) -> None:
-        if not (SG_SRC / ".git").exists():
-            self.skipTest("no ShaderGlass checkout")
         installed = Path("/usr/lib/mios/shaderglass/INSTALLED.json")
         ref = json.loads(installed.read_text())["source_commit"] if installed.is_file() else "HEAD"
         with tempfile.TemporaryDirectory() as t:
@@ -201,310 +119,8 @@ class Source(unittest.TestCase):
             r = run(["git", "apply", "--check", str(PATCH)], cwd=t)
             self.assertEqual(r.returncode, 0, r.stderr)
 
-    def _glue(self, script: Path, *args: str, runtime: str | None = None) -> list[str]:
-        """Run the glue with a recording fake miosd; return the arguments it passed."""
-        with tempfile.TemporaryDirectory() as t:
-            log = Path(t) / "args"
-            fake = Path(t) / "miosd"
-            fake.write_text(f'#!/bin/bash\n[[ "$*" == "shaderglass --help" ]] && exit 0\nprintf "%s\\n" "$*" >> {log}\n')
-            fake.chmod(0o700)
-            env = {k: v for k, v in os.environ.items() if k not in ("HYPRLAND_INSTANCE_SIGNATURE",)}
-            env["XDG_RUNTIME_DIR"] = runtime or t
-            env["HOME"] = t
-            body = f'source {script}\nMIOSD={fake}\nhypr3d_is_active() {{ return 1; }}\nensure_hyprland_env() {{ :; }}\nmain "$@"\n'
-            r = subprocess.run(["bash", "-c", body, "glue", *args], capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=30)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            return log.read_text().splitlines() if log.exists() else []
 
-    def test_super_shift_g_cycles_the_shader_in_2d(self) -> None:
-        self.assertEqual(self._glue(GLUE, "cycle"), ["shaderglass cycle"])
-        self.assertEqual(self._glue(GLUE, "preset"), ["shaderglass cycle"])
-        self.assertEqual(self._glue(GLUE, "setup"), ["shaderglass setup"])
-        self.assertEqual(self._glue(GLUE, "off"), ["shaderglass stop"])
-        # Negative control: the glue before this change turned "cycle" into setup mode.
-        base = BASE_REF
-        old = run(["git", "-C", ROOT, "show", f"{base}:usr/bin/mios-shaderglass"])
-        if old.returncode != 0:
-            self.skipTest(f"no {base} glue to compare")
-        with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as f:
-            f.write(old.stdout)
-        try:
-            got = self._glue(Path(f.name), "cycle")
-            if got == ["shaderglass cycle"]:
-                self.skipTest(f"{base} already has the fixed glue")
-            self.assertEqual(got, ["shaderglass setup"], "the old glue mapped cycle to setup")
-        finally:
-            os.unlink(f.name)
-
-    def _glue_room(self, script: Path, verb: str, nested_room: bool, primary_status: str) -> list[str]:
-        """Run the glue in a nested runtime directory under a private /tmp whose hypr3d-status.txt says
-        `primary_status` (the shared /tmp: the primary's room), with a fake hyprctl whose compositor answers the
-        room probe with `nested_room`. Returns what reached hyprctl and miosd."""
-        with tempfile.TemporaryDirectory(prefix="mios-sg-glue-", dir=scratch_base()) as t:
-            t = Path(t)
-            log, bindir, tmpd, rt = t / "log", t / "bin", t / "tmp", t / "run"
-            for d in (bindir, tmpd, rt):
-                d.mkdir()
-            (tmpd / "hypr3d-status.txt").write_text(primary_status)
-            (bindir / "miosd").write_text(f'#!/bin/bash\n[[ "$*" == "shaderglass --help" ]] && exit 0\necho "miosd $*" >> {log}\n')
-            (bindir / "hyprctl").write_text(
-                f'#!/bin/bash\necho "hyprctl $*" >> {log}\n'
-                r'if [[ "$1" == eval && "$2" =~ io\.open\(\'([^\']+)\' ]]; then printf %s "$ROOM" > "${BASH_REMATCH[1]}"; fi' '\n')
-            for f in bindir.iterdir():
-                f.chmod(0o700)
-            env = {k: v for k, v in os.environ.items() if k not in ("HYPRLAND_INSTANCE_SIGNATURE",)}
-            env.update(PATH=f"{bindir}:{env.get('PATH', '/usr/bin:/bin')}", XDG_RUNTIME_DIR=str(rt), HOME=str(t),
-                       ROOM="1" if nested_room else "0")
-            body = f'source {script}\nMIOSD={bindir}/miosd\nmain "$@"\n'
-            r = subprocess.run(["bwrap", "--dev-bind", "/", "/", "--bind", str(tmpd), "/tmp", "bash", "-c", body, "glue", verb],
-                               capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=30)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            time.sleep(0.2)
-            return log.read_text().splitlines() if log.exists() else []
-
-    def test_nested_glue_asks_its_own_compositor_for_the_room(self) -> None:
-        if not shutil.which("bwrap"):
-            self.skipTest("bwrap")
-        to_room = lambda lines: any('hl.plugin.hypr3d.crt("cycle")' in l for l in lines)
-        to_2d = lambda lines: "miosd shaderglass cycle" in lines
-        # The nested room is up while the primary's is not: SUPER+SHIFT+G goes to the room's CRT presets.
-        got = self._glue_room(GLUE, "cycle", True, "active=0\n")
-        self.assertTrue(to_room(got) and not to_2d(got), got)
-        # The primary's room is up, the nested one is not: the 2D supervisor (never the primary's room).
-        got = self._glue_room(GLUE, "cycle", False, "active=1 target=1\n")
-        self.assertTrue(to_2d(got) and not to_room(got), got)
-        # Negative control: the glue before this change never saw a nested room (it read the primary's file or
-        # gave up in every nested session).
-        base = BASE_REF
-        old = run(["git", "-C", ROOT, "show", f"{base}:usr/bin/mios-shaderglass"])
-        if old.returncode != 0:
-            self.skipTest(f"no {base} glue to compare")
-        with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False, dir=scratch_base()) as f:
-            f.write(old.stdout)
-        try:
-            got = self._glue_room(Path(f.name), "cycle", True, "active=0\n")
-            self.assertFalse(to_room(got), f"{base}'s glue already routes a nested room: {got}")
-        finally:
-            os.unlink(f.name)
-
-    def test_the_mobile_tile_rule_never_takes_the_shaderglass_pane(self) -> None:
-        lua = (ROOT / "usr/share/mios/hyprland/hyprland.lua").read_text()
-        rule = re.compile(r'hl\.window_rule\(\{name = "mios-mobile-" \.\. name, match = (\{[^}]*\}), tile = true\}\)')
-        m = rule.search(lua)
-        self.assertIsNotNone(m, "the mobile tile rule")
-        cls = self.sg["window"]["class"].replace("\\", "\\\\")
-        self.assertIn(f'class = "negative:{cls}"', m.group(1))
-        # Negative control: the projection before this change tiled every non-floating window, the pane included.
-        base = BASE_REF
-        old = run(["git", "-C", ROOT, "show", f"{base}:usr/share/mios/hyprland/hyprland.lua"])
-        if old.returncode != 0:
-            self.skipTest(f"no {base} projection")
-        om = rule.search(old.stdout)
-        if om and "negative:" in om.group(1):
-            self.skipTest(f"{base} already excludes the pane")
-        self.assertIsNotNone(om)
-        self.assertEqual(om.group(1), "{workspace = sel, float = false}")
-
-
-# ---------------------------------------------------------------- 2. real binary, hermetic
-
-
-class Binary(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.bin = miosd("MIOS_SHADERGLASS_MIOSD", None)
-        cls.old = miosd("MIOS_SHADERGLASS_OLD_MIOSD", None)
-        cls.base = miosd("MIOS_SHADERGLASS_BASE_MIOSD", None)
-
-    def setUp(self) -> None:
-        if not self.bin:
-            self.skipTest("set MIOS_SHADERGLASS_MIOSD to the candidate miosd")
-        self.tmp = tempfile.TemporaryDirectory(prefix="mios-sg-bin-", dir=scratch_base())
-        t = Path(self.tmp.name)
-        for d in ("home", "run", "cfg", "data", "cache", "state"):
-            (t / d).mkdir(mode=0o700)
-        self.vendor = t / "mios.toml"
-        shutil.copy(SSOT, self.vendor)
-        self.env = {k: v for k, v in os.environ.items()
-                    if k not in ("HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY", "DISPLAY", "MIOS_TOML", "DBUS_SESSION_BUS_ADDRESS")}
-        self.env.update(MIOS_VENDOR_TOML=str(self.vendor), MIOS_HOST_TOML=str(t / "none"), MIOS_USER_TOML=str(t / "none"),
-                        HOME=str(t / "home"), XDG_RUNTIME_DIR=str(t / "run"), XDG_CONFIG_HOME=str(t / "cfg"),
-                        XDG_DATA_HOME=str(t / "data"), XDG_CACHE_HOME=str(t / "cache"), XDG_STATE_HOME=str(t / "state"),
-                        DBUS_SESSION_BUS_ADDRESS=f"unix:path={t / 'nobus'}")
-        self.state = t / "state/mios/shaderglass/state.json"
-
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
-
-    def sg(self, *a, binary=None):
-        return run([binary or self.bin, "shaderglass", *a], env=self.env)
-
-    def test_status_reports_the_store_and_a_session_scoped_unit(self) -> None:
-        r = self.sg("status")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        st = json.loads(r.stdout)
-        self.assertEqual(Path(st["state"]["dir"]), self.state.parent)
-        self.assertRegex(st["unit"], r"^app-mios-org\.mios\.ShaderGlass@overlay-[0-9a-f]{8}\.service$",
-                         "a non-primary runtime dir gets its own supervisor unit")
-        self.assertIsNone(st["supervisor"])
-
-    def test_an_explicit_stop_forgets_only_this_sessions_record(self) -> None:
-        rt = self.env["XDG_RUNTIME_DIR"]
-        mine = session_key(rt)
-        other_rt = Path(self.tmp.name) / "other-run"
-        other_rt.mkdir()
-        self.state.parent.mkdir(parents=True)
-        self.state.write_text(json.dumps({"version": 1, "classes": {"kitty": {"profile": "kitty.sgp", "shader": "crt/crt-geom", "saved_ms": 1}},
-                                          "sessions": {mine: {"runtime": rt, "attached": [pane_rec("0x1")]},
-                                                       "overlay": {"runtime": "", "attached": [pane_rec("0x2")]},
-                                                       "overlay-0000beef": {"runtime": str(other_rt), "attached": [pane_rec("0x3")]}}}))
-        st = json.loads(self.sg("status").stdout)["state"]
-        self.assertEqual(st["session"], mine)
-        self.assertEqual([a["address"] for a in st["attached"]], ["0x1"], "status shows this session's record")
-        r = self.sg("stop")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        doc = json.loads(self.state.read_text())
-        self.assertNotIn(mine, doc["sessions"], "this session has nothing to resume")
-        self.assertEqual([a["address"] for a in doc["sessions"]["overlay"]["attached"]], ["0x2"], "the primary can still resume")
-        self.assertEqual([a["address"] for a in doc["sessions"]["overlay-0000beef"]["attached"]], ["0x3"])
-        self.assertIn("kitty", doc["classes"])
-        # No ShaderGlass tree here, whatever the host has installed: with nothing to re-attach, resume needs none
-        # (it runs when a session starts, installed or not).
-        text = self.vendor.read_text()
-        self.assertIn('install_dir = "/usr/lib/mios/shaderglass"', text)
-        self.assertIn('update_dir = "/usr/local/lib/mios/shaderglass"', text)
-        none = Path(self.tmp.name)
-        self.vendor.write_text(text.replace('install_dir = "/usr/lib/mios/shaderglass"', f'install_dir = "{none / "no-image"}"', 1)
-                               .replace('update_dir = "/usr/local/lib/mios/shaderglass"', f'update_dir = "{none / "no-update"}"', 1))
-        r = self.sg("resume")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(json.loads(r.stdout)["resumed"], False)
-        # Something to re-attach and no tree to run: refused by name, before any supervisor starts.
-        doc["sessions"][mine] = {"runtime": rt, "attached": [pane_rec("0x1")]}
-        self.state.write_text(json.dumps(doc))
-        r = self.sg("resume")
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("not installed", r.stderr)
-        self.assertIsNone(json.loads(self.sg("status").stdout)["supervisor"])
-
-    def test_a_nested_stop_never_clears_the_primarys_resume_record(self) -> None:
-        """Verifier defect 2: `stop` in a nested session (no supervisor of its own) cleared the record the
-        primary's supervisor left, so a crashed primary supervisor had nothing to resume."""
-        doc = {"version": 1, "classes": {"org.other.app": {"profile": "org.other.app.sgp", "shader": "crt/crt-geom", "saved_ms": 1}},
-               "attached": [pane_rec("0xdeadbeef", "org.other.app")]}
-        self.state.parent.mkdir(parents=True)
-        for label, binary in (("candidate", self.bin), ("base", self.base)):
-            if not binary:
-                continue
-            self.state.write_text(json.dumps(doc))
-            r = self.sg("stop", binary=binary)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            after = json.loads(self.state.read_text())
-            kept = attached_of(after, f"/run/user/{os.getuid()}")
-            if label == "candidate":
-                self.assertEqual([a["address"] for a in kept], ["0xdeadbeef"], "the primary's record is kept")
-                self.assertIn("org.other.app", after["classes"])
-            else:
-                self.assertEqual(after.get("attached"), [], "NEGATIVE CONTROL: the branch before this fix cleared it")
-        if not self.base:
-            self.skipTest("set MIOS_SHADERGLASS_BASE_MIOSD (the branch's previous build) for the negative control")
-
-    def _sandboxed(self, binary, *args, primary=False, extra_env=None):
-        """Run `binary shaderglass args` under a private /tmp (and, for `primary`, a private directory bound over
-        /run/user/<uid>, so the primary-session path runs without the operator's runtime directory)."""
-        t = Path(self.tmp.name)
-        tmpd = t / ("tmp-primary" if primary else "tmp-nested")
-        tmpd.mkdir(exist_ok=True)
-        env = dict(self.env, **(extra_env or {}))
-        argv = ["bwrap", "--dev-bind", "/", "/", "--bind", str(tmpd), "/tmp"]
-        if primary:
-            prim = t / "primary-run"
-            prim.mkdir(exist_ok=True, mode=0o700)
-            argv += ["--bind", str(prim), f"/run/user/{os.getuid()}"]
-            env["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
-        return run([*argv, binary, "shaderglass", *args], env=env, timeout=60), tmpd
-
-    def test_hand_over_files_are_per_session_under_the_runtime_dir(self) -> None:
-        if not shutil.which("bwrap"):
-            self.skipTest("bwrap")
-        rel = ssot()["desktop"]["shaderglass"]["state"]["runtime_state"]
-        log = Path(self.tmp.name) / "guard.log"
-        guard = {"PATH": f"{guard_bin(Path(self.tmp.name) / 'guard', log)}:{self.env.get('PATH', '/usr/bin:/bin')}"}
-        r, tmpd = self._sandboxed(self.bin, "stop", extra_env=guard)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual((Path(self.env["XDG_RUNTIME_DIR"]) / rel).read_text(), "active=0\ntargets=\n")
-        self.assertEqual(sorted(p.name for p in tmpd.iterdir()), [], "nothing in /tmp from a nested session")
-        r, tmpd = self._sandboxed(self.bin, "stop", primary=True, extra_env=guard)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual((Path(self.tmp.name) / "primary-run" / rel).read_text(), "active=0\ntargets=\n")
-        self.assertEqual(sorted(p.name for p in tmpd.iterdir()), [], "nothing in /tmp from the primary either")
-        if not self.old:
-            self.skipTest("set MIOS_SHADERGLASS_OLD_MIOSD for the negative control")
-        r, tmpd = self._sandboxed(self.old, "stop", primary=True, extra_env=guard)
-        self.assertTrue((tmpd / "mios-shaderglass.state").is_file(), "NEGATIVE CONTROL: the old miosd writes the host /tmp file")
-
-    def test_the_nested_launch_path_never_touches_the_user_manager(self) -> None:
-        if not shutil.which("bwrap"):
-            self.skipTest("bwrap")
-        t = Path(self.tmp.name)
-        inst = t / "install"
-        inst.mkdir()
-        for f in ("ShaderGlass.exe", "WineCap.dll"):
-            (inst / f).write_bytes(b"")
-        text = self.vendor.read_text()
-        self.assertIn('install_dir = "/usr/lib/mios/shaderglass"', text)
-        self.assertIn('update_dir = "/usr/local/lib/mios/shaderglass"', text)
-        # The host's own update (update_dir) must not stand in for the test tree.
-        self.vendor.write_text(text.replace('install_dir = "/usr/lib/mios/shaderglass"', f'install_dir = "{inst}"', 1)
-                               .replace('update_dir = "/usr/local/lib/mios/shaderglass"', f'update_dir = "{t / "no-update"}"', 1))
-        log = t / "guard.log"
-        extra = {"PATH": f"{guard_bin(t / 'guard', log)}:{self.env.get('PATH', '/usr/bin:/bin')}",
-                 "HYPRLAND_INSTANCE_SIGNATURE": "mios-test-no-such-instance"}
-
-        def calls(binary, primary):
-            log.unlink(missing_ok=True)
-            r, _ = self._sandboxed(binary, "attach", primary=primary, extra_env=extra)
-            self.assertNotEqual(r.returncode, 0, "no compositor: attach fails after the portal step")
-            return log.read_text().splitlines() if log.exists() else []
-
-        self.assertEqual(calls(self.bin, False), [], "a nested session never imports its environment or restarts xdph")
-        # Positive control: the guard does see the primary session's portal repair.
-        prim = calls(self.bin, True)
-        self.assertTrue(any("import-environment" in c for c in prim), prim)
-        if not self.old:
-            self.skipTest("set MIOS_SHADERGLASS_OLD_MIOSD for the negative control")
-        old = calls(self.old, False)
-        self.assertTrue(any("import-environment" in c for c in old), f"NEGATIVE CONTROL: the old miosd reaches the user manager: {old}")
-
-    def test_pane_commands_need_a_supervisor(self) -> None:
-        for verb in ("cycle", "save", "setup"):
-            r = self.sg(verb)
-            self.assertNotEqual(r.returncode, 0)
-            self.assertIn("no ShaderGlass pane is running", r.stderr)
-
-    def test_bad_state_policy_is_refused(self) -> None:
-        text = self.vendor.read_text()
-        for old, new, needle in (('directory = "mios/shaderglass"', 'directory = "/var/lib/sg"', "relative path"),
-                                 ("restart_limit = 2 ", "restart_limit = 50 ", "restart_limit"),
-                                 ('cycle_shortcut = "n"', 'cycle_shortcut = "m"', "must differ")):
-            self.assertIn(old, text)
-            self.vendor.write_text(text.replace(old, new, 1))
-            r = self.sg("status")
-            self.assertNotEqual(r.returncode, 0, needle)
-            self.assertIn(needle, r.stderr)
-        self.vendor.write_text(text)
-        self.assertEqual(self.sg("status").returncode, 0)
-
-    def test_old_binary_has_no_cycle_save_or_resume(self) -> None:
-        if not self.old:
-            self.skipTest("set MIOS_SHADERGLASS_OLD_MIOSD (e.g. /usr/bin/miosd) for the negative control")
-        for verb in ("cycle", "save", "resume"):
-            r = self.sg(verb, "--help", binary=self.old)
-            self.assertNotEqual(r.returncode, 0, f"old miosd already has {verb}")
-            self.assertEqual(self.sg(verb, "--help").returncode, 0, f"candidate lacks {verb}")
-
-
-# ---------------------------------------------------------------- 3. live nested
+# ---------------------------------------------------------------- live nested
 
 
 class Portal:
