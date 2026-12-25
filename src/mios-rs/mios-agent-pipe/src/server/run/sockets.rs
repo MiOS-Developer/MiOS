@@ -299,26 +299,27 @@ mod tests {
 
     #[test]
     fn descriptors_count_only_for_this_process() {
-        let me = std::process::id().to_string();
-        let me = Some(me.as_str());
-        let other = (std::process::id() + 1).to_string();
-        assert_eq!(listen_fds(me, Some("2"), None), Ok(2));
-        for (pid, fds, id) in [
-            (None, None, None),
-            (None, Some("1"), None),
-            (Some(other.as_str()), Some("1"), None),
-            (me, None, None),
-            (me, Some("1"), Some("1")),
+        let (me, other) = (std::process::id(), std::process::id() + 1);
+        let (me, other) = (&*me.to_string(), &*other.to_string());
+        let own = own_pidfd_id().map(|id| id.to_string());
+        for (pid, fds, id, want) in [
+            (Some(me), Some("2"), None, Ok(2)),
+            (Some(me), Some("2"), own.as_deref(), Ok(2)),
+            (None, None, None, Ok(0)),
+            (None, Some("1"), None, Ok(0)),
+            (Some(other), Some("1"), None, Ok(0)),
+            (Some(me), None, None, Ok(0)),
+            (Some(me), Some("1"), Some("1"), Ok(0)),
+            (Some("invalid"), Some("1"), None, Err("bad LISTEN_PID")),
+            (Some("0"), Some("1"), None, Err("bad LISTEN_PID")),
+            (Some(me), Some("1"), Some("x"), Err("bad LISTEN_PIDFDID")),
+            (Some(me), Some("0"), None, Err("bad LISTEN_FDS")),
+            (Some(me), Some("-1"), None, Err("bad LISTEN_FDS")),
+            (Some(me), Some("invalid"), None, Err("bad LISTEN_FDS")),
+            (Some(me), Some("2147483645"), None, Err("bad LISTEN_FDS")),
         ] {
-            assert_eq!(listen_fds(pid, fds, id), Ok(0), "{pid:?} {fds:?} {id:?}");
-        }
-        for (pid, fds) in [
-            (Some("invalid"), "1"),
-            (me, "0"),
-            (me, "-1"),
-            (me, "invalid"),
-        ] {
-            assert!(listen_fds(pid, Some(fds), None).is_err(), "{pid:?} {fds}");
+            let got = listen_fds(pid, fds, id);
+            assert_eq!(got, want.map_err(str::to_owned), "{pid:?} {fds:?} {id:?}");
         }
     }
 
@@ -368,24 +369,34 @@ mod tests {
 
         let datagram = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let client = std::net::TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
-        for bad in [&key as &dyn AsRawFd, &datagram, &client] {
-            passed(700, &[&tcp, bad]);
-            assert!(adopt(700, 2, "a:b").is_err());
-            assert!(
-                is_open(700),
-                "a refused start leaves systemd's descriptors alone"
+        let missing = io::Error::from_raw_os_error(libc::EBADF).to_string();
+        let file = io::Error::from_raw_os_error(libc::ENOTSOCK).to_string();
+        // What is passed from 700 on, how many are announced, and why the start is refused.
+        for (given, count, why) in [
+            (&[&tcp as &dyn AsRawFd, &key][..], 2, &*file),
+            (&[&tcp, &datagram], 2, "listener is not a stream socket"),
+            (&[&tcp, &client], 2, "socket is not listening"),
+            (&[&tcp], 3, &missing),
+            (&[], 1, &missing),
+        ] {
+            passed(700, given);
+            let refused = adopt(700, count, "a:b").err().map(|e| e.to_string());
+            assert_eq!(
+                refused.as_deref(),
+                Some(why),
+                "{} given, {count} announced",
+                given.len()
             );
+            let left = (700..703).filter(|fd| is_open(*fd)).count();
+            assert_eq!(
+                left,
+                given.len(),
+                "{why}: systemd's descriptors are left alone"
+            );
+            for fd in 700..700 + given.len() as RawFd {
+                // SAFETY: `passed` opened it, and nothing else uses its number.
+                unsafe { libc::close(fd) };
+            }
         }
-        assert_eq!(
-            adopt(720, 1, "").unwrap_err().raw_os_error(),
-            Some(libc::EBADF)
-        );
-        // Of three announced only the first is there.
-        passed(700, &[&tcp]);
-        assert_eq!(
-            adopt(700, 3, "").unwrap_err().raw_os_error(),
-            Some(libc::EBADF)
-        );
-        assert!(is_open(700));
     }
 }
