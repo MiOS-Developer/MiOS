@@ -2951,9 +2951,9 @@ impl Share {
             .ok_or("--bind must be a loopback address and --port a port")
     }
 
-    fn serve(&self) -> i32 {
-        // SAFETY: geteuid has no preconditions and cannot fail.
-        let address = match self.address(unsafe { libc::geteuid() }) {
+    /// Serves until the listener ends; `uid` is who runs it.
+    fn serve(&self, uid: u32) -> i32 {
+        let address = match self.address(uid) {
             Ok(address) => address,
             Err(why) => {
                 log!("share: {why}");
@@ -3245,10 +3245,12 @@ fn sync(args: &[String], places: Places) -> i32 {
         };
     }
     if has("--share-serve") {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let me = unsafe { libc::geteuid() };
         let prepared = option("--share-config");
         if !prepared.is_empty() {
             return match Share::prepared(&prepared) {
-                Ok(share) => share.serve(),
+                Ok(share) => share.serve(me),
                 Err(why) => stop(
                     3,
                     "share: invalid prepared configuration -- not serving",
@@ -3276,7 +3278,7 @@ fn sync(args: &[String], places: Places) -> i32 {
                 }
             }
         }
-        return share.serve();
+        return share.serve(me);
     }
     if has("--mesh-only") {
         return match base() {
@@ -3313,7 +3315,11 @@ fn sync(args: &[String], places: Places) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    use serde_json::json;
+    use std::{
+        os::unix::fs::{symlink, PermissionsExt},
+        sync::{Arc, Mutex},
+    };
 
     const SSOT: &str = r#"
 [identity]
@@ -3360,12 +3366,14 @@ var_tailscale_sync_dir = "ROOT/state"
 "#;
 
     /// Records what it is asked, and the key file of an enrollment with its mode. A `hang` file
-    /// keeps the change from ending.
+    /// keeps the change from ending, a `no-serve-status` file makes that question fail.
     const FAKE: &str = r#"#!/bin/sh
 case "$*" in
-  "status --json") exec cat "$FAKE_DIR/status.json" ;;
-  "serve status --json") exec cat "$FAKE_DIR/serve.json" ;;
+  *"serve status --json") cat "$FAKE_DIR/serve.json"; [ ! -e "$FAKE_DIR/no-serve-status" ]; exit ;;
+  *"status --json") exec cat "$FAKE_DIR/status.json" ;;
+  "debug prefs") exec cat "$FAKE_DIR/prefs.json" ;;
 esac
+echo "$*" >"$FAKE_DIR/last"
 for arg; do case "$arg" in --auth-key=file:*)
   key=${arg#--auth-key=file:}
   { stat -c %a "$key"; cat "$key"; } >"$FAKE_DIR/key"
@@ -3392,14 +3400,7 @@ echo "$*" >>"$FAKE_DIR/log"
             let mesh = node.sync_mesh(false);
             std::process::exit(node.sync_serve(false, false).unwrap().max(mesh));
         }
-        let upstream = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let up = upstream.server_addr().to_ip().unwrap().port().to_string();
-        std::thread::spawn(move || {
-            for request in upstream.incoming_requests() {
-                let code = if request.url() == "/open" { 200 } else { 401 };
-                let _ = request.respond(tiny_http::Response::empty(code));
-            }
-        });
+        let up = login_upstream().to_string();
         // (scratch dir, exit code, the log's lines, the commands that change the node)
         let sync = |status: &str| {
             let scratch = tempfile::tempdir().unwrap();
@@ -3521,12 +3522,14 @@ echo "$*" >>"$FAKE_DIR/log"
             ("closed/in", 0o644),
             ("two", 0o644),
             ("private", 0o600),
+            ("sub/big", 0o644),
         ] {
             let path = share.join(name);
             if name.is_empty() || name.ends_with('/') {
                 fs::create_dir(&path).unwrap();
             } else {
-                fs::write(&path, "hello").unwrap();
+                let many = if name == "sub/big" { 60_000 } else { 1 };
+                fs::write(&path, "hello".repeat(many)).unwrap();
             }
             mode(&path, bits);
         }
@@ -3557,8 +3560,29 @@ echo "$*" >>"$FAKE_DIR/log"
         assert_eq!(unquote("%2e%2E/a%20b%zz"), "../a b%zz");
         assert_eq!(share_type("sub/b.html"), "application/octet-stream");
 
-        // Each connection gets one answer and is closed.
-        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        // Each connection gets one answer and is closed. The server ends with this process.
+        let (port, big) = (dead_port(), "hello".repeat(60_000));
+        let shared = |root: &Path, bind: &str| Share {
+            root: root.display().to_string(),
+            prefix: "share".into(),
+            bind: bind.into(),
+            port: port.into(),
+        };
+        let gone = shared(&root.join("gone"), "127.0.0.1");
+        for refused in [&gone, &shared(&share, "0.0.0.0")] {
+            assert_eq!(refused.serve(1000), 2);
+        }
+        let serving = shared(&share, "127.0.0.1");
+        std::thread::spawn(move || serving.serve(1000));
+        let connect = || {
+            for _ in 0..100 {
+                match TcpStream::connect(("127.0.0.1", port)) {
+                    Ok(client) => return client,
+                    Err(_) => std::thread::sleep(Duration::from_millis(50)),
+                }
+            }
+            panic!("the share never listened");
+        };
         let policy = "\r\nContent-Security-Policy: default-src 'none'; sandbox\r\n";
         let size = "\r\nContent-Length: 5\r\n";
         for (request, start, headers, end) in [
@@ -3574,15 +3598,26 @@ echo "$*" >>"$FAKE_DIR/log"
                 [policy, size],
                 "\r\n\r\n",
             ),
+            // With the prefix or, behind a proxy that took it off, without.
+            ("GET /a.txt HTTP/1.1", "200 OK\r\n", [policy, size], "\r\n\r\nhello"),
+            ("GET /share/ HTTP/1.1", "200 OK\r\n", [policy, ""], "\r\n\r\na.txt\nsub/\n"),
+            ("GET /share/sub/big HTTP/1.1", "200 OK\r\n", ["\r\nContent-Length: 300000\r\n", ""], &big),
+            (
+                "GET /share/sub/b.html HTTP/1.1",
+                "200 OK\r\n",
+                [policy, "\r\nContent-Type: application/octet-stream\r\nContent-Length: 5\r\nX-Content-Type-Options: nosniff\r\n"],
+                "hello",
+            ),
             ("POST /share/a.txt HTTP/1.1", "501", [""; 2], ""),
             ("GET /share/../a.txt HTTP/1.1", "404", [""; 2], ""),
+            ("GET /share/%2e%2e/share/a.txt HTTP/1.1", "404", [""; 2], ""),
+            ("GET /share/link HTTP/1.1", "404", [""; 2], ""),
             ("junk", "400", [""; 2], ""),
         ] {
-            let mut client = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+            let mut client = connect();
             client
                 .write_all(format!("{request}\r\n\r\n").as_bytes())
                 .unwrap();
-            let _ = share_answer(&server.accept().unwrap().0, &folder, &share, "/share/");
             let mut said = String::new();
             client.read_to_string(&mut said).unwrap();
             assert!(
@@ -3596,7 +3631,8 @@ echo "$*" >>"$FAKE_DIR/log"
         // The settings go only to a private folder, and only for a loopback listener.
         let data = "[network]\nloopback = \"127.0.0.1\"\n[ports]\nagent_share = 8290\n\
                     [paths]\nsrv_agent_share_dir = \"/srv/mios/share\"\n\
-                    [tailscale.serve.routes.agent_share]\npath = \"/share/\"\n";
+                    [tailscale.serve.routes.agent_share]\npath = \"/share/\"\n\
+                    [auth]\npassword = \"never exported\"\n";
         let settings = root.join("settings");
         fs::create_dir(&settings).unwrap();
         let path = settings.join("config.json");
@@ -3617,19 +3653,98 @@ echo "$*" >>"$FAKE_DIR/log"
             assert_eq!(project(bits, loopback).unwrap_err().to_string(), refusal);
             assert_eq!(fs::read_dir(&settings).unwrap().count(), 0, "{refusal}");
         }
+        // A link in its place is replaced, never written through.
+        let victim = settings.join("victim");
+        fs::write(&victim, "keep").unwrap();
+        symlink(&victim, &path).unwrap();
         project(0o700, "127.0.0.1").unwrap();
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+        assert!(!path.is_symlink());
         assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             "{\"bind\": \"127.0.0.1\", \"port\": 8290, \"prefix\": \"/share/\", \"root\": \"/srv/mios/share\"}\n"
         );
         assert_eq!(Share::prepared(to).unwrap().port, 8290);
+        let good = json!({"root": "/srv/x", "prefix": "/x/", "bind": "127.0.0.1", "port": 19876});
+        for (key, value) in [
+            ("bind", json!("0.0.0.0")),
+            ("port", json!(0)),
+            ("port", json!(true)),
+            ("root", json!("relative")),
+            ("prefix", json!("relative")),
+            ("password", json!("secret")),
+        ] {
+            fs::write(&path, good.to_string()).unwrap();
+            assert!(Share::prepared(to).is_ok());
+            let mut bad = good.clone();
+            bad[key] = value;
+            fs::write(&path, bad.to_string()).unwrap();
+            assert!(Share::prepared(to).is_err(), "{bad}");
+        }
+        fs::remove_file(&path).unwrap();
+        symlink("/dev/null", &path).unwrap();
+        assert!(Share::prepared(to).is_err());
+        fs::remove_file(&path).unwrap();
+        assert!(Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Share::prepared(to).is_err());
+
+        // As the program: a layer that cannot be read is an error, not an absent one.
+        let machine = Machine::new();
+        let private = machine.at("private");
+        fs::create_dir(&private).unwrap();
+        mode(&private, 0o700);
+        machine.put("private/bad.json", "{}");
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let served = match unsafe { libc::geteuid() } {
+            0 => "refusing to serve as root",
+            _ => "private/gone is not a readable directory",
+        };
+        for (args, code, why) in [
+            (
+                "--share-serve --root PRIVATE/gone --prefix /x/ --bind 127.0.0.1 --port 8290",
+                2,
+                served,
+            ),
+            (
+                "--share-serve --share-config PRIVATE/bad.json",
+                3,
+                "invalid prepared configuration",
+            ),
+            ("--share-project PRIVATE/made.json", 0, ""),
+            ("--share-project PRIVATE/none.json", 3, "host.d/50-bad.toml"),
+        ] {
+            if why.starts_with("host.d") {
+                fs::create_dir_all(machine.at("host.d")).unwrap();
+                symlink("50-bad.toml", machine.at(why)).unwrap();
+            }
+            machine.put("args", &args.replace("PRIVATE", private.to_str().unwrap()));
+            assert_eq!(machine.sync(data, RUNNING, "{}"), (code, vec![]), "{args}");
+            assert!(machine.said().contains(why), "{args}: {}", machine.said());
+        }
+        assert!(private.join("made.json").exists() && !private.join("none.json").exists());
     }
 
-    /// The key API: records the request it gets on its command line and on stdin.
+    /// The key API: records the request it gets on its command line, on stdin and as its body. A
+    /// `refuse` file makes it answer 401.
     const FAKE_CURL: &str = r#"#!/bin/sh
 { echo "$*"; cat; } >"$FAKE_DIR/curl"
-printf '{"key": "tskey-minted"}\n200'
+cat "$(sed -n 's/^data-binary = "@\(.*\)"$/\1/p' "$FAKE_DIR/curl")" >"$FAKE_DIR/curl-body"
+if [ -e "$FAKE_DIR/refuse" ]; then printf '{"message": "API token invalid"}\n401'
+else printf '{"key": "tskey-minted"}\n200'; fi
+"#;
+
+    /// Answers from ping-direct for the uplink, else from the exit node the last `set` chose.
+    const FAKE_PING: &str = r#"#!/bin/sh
+case " $* " in
+  *" -I uplink0 "*) way=direct ;;
+  *) way=$(sed -n 's/.*--exit-node=\([0-9.]*\).*/\1/p' "$FAKE_DIR/last") ;;
+esac
+cat "$FAKE_DIR/ping-$way"
 "#;
 
     const LOGGED_OUT: &str = r#"{"BackendState":"NeedsLogin"}"#;
@@ -3648,16 +3763,42 @@ printf '{"key": "tskey-minted"}\n200'
         std::process::exit(sync(&[], places));
     }
 
-    fn upstream() -> u16 {
-        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    /// What an upstream answers on "/path", "POST /path" or anything else ("*").
+    type Answers = Arc<Mutex<BTreeMap<String, u16>>>;
+
+    /// An upstream that asks for a login, except on /open.
+    fn upstream(at: &str, answers: Answers) -> u16 {
+        let server = tiny_http::Server::http(at).unwrap();
         let port = server.server_addr().to_ip().unwrap().port();
         std::thread::spawn(move || {
             for request in server.incoming_requests() {
-                let code = if request.url() == "/open" { 200 } else { 401 };
-                let _ = request.respond(tiny_http::Response::empty(code));
+                let path = match request.method() {
+                    tiny_http::Method::Post => format!("POST {}", request.url()),
+                    _ => request.url().to_owned(),
+                };
+                let answers = answers.lock().unwrap();
+                let set = answers.get(&path).or_else(|| answers.get("*"));
+                let code = *set.unwrap_or(if path == "/open" { &200 } else { &401 });
+                drop(answers);
+                let login = tiny_http::Header::from_bytes("Location", "/login").unwrap();
+                let mut answer = tiny_http::Response::empty(code);
+                if code == 302 {
+                    answer.add_header(login);
+                }
+                let _ = request.respond(answer);
             }
         });
         port
+    }
+
+    fn login_upstream() -> u16 {
+        upstream("127.0.0.1:0", Answers::default())
+    }
+
+    /// A loopback port nothing answers on.
+    fn dead_port() -> u16 {
+        let held = TcpListener::bind("127.0.0.1:0").unwrap();
+        held.local_addr().unwrap().port()
     }
 
     /// (exit code, the log's lines, the commands that change the node). `root` may hold the host tier
@@ -4095,7 +4236,7 @@ printf '{"key": "tskey-minted"}\n200'
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("authkey"), "tskey-x").unwrap();
         fs::write(root.path().join("hang"), "").unwrap();
-        let (code, said, log) = sync_with(root.path(), upstream(), LOGGED_OUT);
+        let (code, said, log) = sync_with(root.path(), login_upstream(), LOGGED_OUT);
         assert_eq!((code, log.as_str()), (124, "up --reset KEY\n"));
         assert!(
             said.contains("tailscale up timed out after 3 s: the control plane was not reached"),
@@ -4117,13 +4258,13 @@ printf '{"key": "tskey-minted"}\n200'
         )
         .unwrap();
         fs::write(root.join("host.toml"), format!("{mint}false")).unwrap();
-        let (_, said, log) = sync_with(root, upstream(), LOGGED_OUT);
+        let (_, said, log) = sync_with(root, login_upstream(), LOGGED_OUT);
         assert!(!said.contains("naked"), "the tier was not read: {said}");
         assert_eq!(log, "");
         assert!(!root.join("curl").exists());
 
         fs::write(root.join("host.toml"), format!("{mint}true")).unwrap();
-        let (code, _, log) = sync_with(root, upstream(), LOGGED_OUT);
+        let (code, _, log) = sync_with(root, login_upstream(), LOGGED_OUT);
         assert_eq!((code, log.as_str()), (0, "up --reset KEY\n"));
         assert_eq!(
             fs::read_to_string(root.join("key")).unwrap(),
@@ -4166,6 +4307,8 @@ printf '{"key": "tskey-minted"}\n200'
             ((55.0, 25.0), (35.0, 600.0), false),
             ((0.0, 25.0), (5.0, 120.0), false),
             ((0.0, 25.0), (0.0, 200.0), true),
+            // A little less loss does not make up for the round trip.
+            ((5.0, 25.0), (0.0, 500.0), true),
             ((100.0, f64::INFINITY), (40.0, 300.0), false),
             ((0.0, 25.0), (100.0, f64::INFINITY), true),
         ] {
@@ -4279,13 +4422,21 @@ data = "per-host"
     struct Machine {
         root: tempfile::TempDir,
         port: u16,
+        answers: Answers,
+        env: Vec<(&'static str, String)>,
     }
 
     impl Machine {
         fn new() -> Machine {
             let root = tempfile::tempdir().unwrap();
-            let port = upstream();
-            let machine = Machine { root, port };
+            let answers = Answers::default();
+            let port = upstream("127.0.0.1:0", answers.clone());
+            let machine = Machine {
+                root,
+                port,
+                answers,
+                env: Vec::new(),
+            };
             fs::create_dir_all(machine.at("home/.config/mios")).unwrap();
             fs::create_dir(machine.at("bin")).unwrap();
             fs::create_dir(machine.at("state")).unwrap();
@@ -4296,6 +4447,14 @@ data = "per-host"
             for (name, script) in [
                 ("tailscale", FAKE.to_owned()),
                 ("systemctl", format!("#!/bin/sh\n{log}\n")),
+                ("ping", FAKE_PING.into()),
+                (
+                    "ip",
+                    r#"#!/bin/sh
+echo '[{"dst":"default","dev":"tether0","metric":900},{"dst":"default","dev":"uplink0","metric":600}]'
+"#
+                    .into(),
+                ),
                 ("getent", format!("#!/bin/sh\necho '{row}/bin/sh'\n")),
                 (
                     "curl",
@@ -4311,6 +4470,52 @@ data = "per-host"
 
         fn at(&self, path: &str) -> PathBuf {
             self.root.path().join(path)
+        }
+
+        fn put(&self, path: &str, text: &str) {
+            fs::write(self.at(path), text).unwrap();
+        }
+
+        /// What the upstream answers from now on, besides 401.
+        fn answer(&self, answers: &[(&str, u16)]) {
+            let answers = answers
+                .iter()
+                .map(|(path, code)| ((*path).to_owned(), *code));
+            *self.answers.lock().unwrap() = answers.collect();
+        }
+
+        /// The endpoints this sync remembers as its own.
+        fn set_owned(&self, owned: &serde_json::Value) {
+            self.put("state/serve-owned.json", &owned.to_string());
+        }
+
+        fn owned(&self) -> serde_json::Value {
+            let text = fs::read_to_string(self.at("state/serve-owned.json"));
+            let text = text.unwrap_or_else(|_| "{}".into());
+            let mut owned: serde_json::Value = serde_json::from_str(&text).unwrap();
+            owned.as_object_mut().unwrap().remove(TTYD_MIGRATED);
+            owned
+        }
+
+        /// The output of the last sync.
+        fn said(&self) -> String {
+            fs::read_to_string(self.at("said")).unwrap()
+        }
+
+        /// SERVE with these routes instead of its own.
+        fn routes(&self, routes: &str) -> String {
+            let (base, _) = SERVE.split_once("[tailscale.serve.routes").unwrap();
+            let ports = format!("[ports]\napp = {0}\nttyd_bash = {0}", self.port);
+            base.replace("ROOT", self.root.path().to_str().unwrap())
+                .replace("[ports]", &ports)
+                + routes
+        }
+
+        /// (exit code, the serve commands) of one sync.
+        fn serve(&self, ssot: &str, status: &str, live: &str) -> (i32, Vec<String>) {
+            let (code, mut calls) = self.sync(ssot, status, live);
+            calls.retain(|call| call.starts_with("serve"));
+            (code, calls)
         }
 
         fn dropin(&self) -> Option<String> {
@@ -4337,7 +4542,11 @@ data = "per-host"
             let _ = fs::remove_file(self.at("log"));
             let (_, module) = module_path!().split_once("::").unwrap();
             let done = Command::new(std::env::current_exe().unwrap())
-                .args([&format!("{module}::services_child"), "--exact"])
+                .args([
+                    &format!("{module}::services_child"),
+                    "--exact",
+                    "--nocapture",
+                ])
                 .env_clear()
                 .env("FAKE_DIR", self.root.path())
                 .env(
@@ -4347,12 +4556,16 @@ data = "per-host"
                 .env("MIOS_VENDOR_TOML", self.at("mios.toml"))
                 .env("MIOS_VENDOR_TOML_D", self.at("none"))
                 .env("MIOS_HOST_TOML", self.at("none"))
-                .env("MIOS_HOST_TOML_D", self.at("none"))
+                .env("MIOS_HOST_TOML_D", self.at("host.d"))
+                .envs(self.env.iter().map(|(name, value)| (name, value)))
                 .output()
                 .unwrap();
+            let said = String::from_utf8(done.stdout).unwrap();
+            self.put("said", &said.replace(&self.port.to_string(), "UP"));
             let log = fs::read_to_string(self.at("log")).unwrap_or_default();
-            let lines = log.lines().filter(|line| *line != "debug prefs");
-            let lines = lines.map(|line| line.replace(&self.port.to_string(), "UP"));
+            let lines = log
+                .lines()
+                .map(|line| line.replace(&self.port.to_string(), "UP"));
             (done.status.code().unwrap(), lines.collect())
         }
     }
@@ -4368,7 +4581,7 @@ data = "per-host"
 [identity]
 username = "fixop"
 [security.operator_tier]
-values = []
+values = ["identity.default_password", "portal.password", "ttyd.auth_pass"]
 toggles = ["tailscale.serve.enabled", "tailscale.serve.routes.*.enabled"]
 [network]
 loopback = "127.0.0.1"
@@ -4647,5 +4860,816 @@ upstream = "forge_ssh"
             "https://hs"
         );
         assert_eq!(login(false, ""), "");
+    }
+
+    /// The node's settings alone.
+    const NODE: &str = "[identity]\nusername = \"fixop\"\n[security.operator_tier]\nvalues = []\n\
+                        toggles = []\n[tailscale]\nenabled = true\n";
+    const BLADE: &str =
+        "hostname = \"mios-cloud\"\nadvertise_exit_node = true\nshields_up = true\n";
+
+    #[test]
+    #[rustfmt::skip] // a table: one case on a line
+    fn a_logged_out_node_enrolls_with_the_key_it_was_given_or_minted() {
+        const MINT: &str = "[tailscale.auth_key_mint]\nenabled = true\ntailnet = \"-\"\n\
+             api = \"https://api.example.test/api/v2\"\nephemeral = true\npreauthorized = true\n\
+             reusable = false\nexpiry_s = 300\ntags = []\ndescription = \"mios-cloud\"\n\
+             token_file = \"\"\ntimeout_s = 20\n";
+        let mut machine = Machine::new();
+        fs::create_dir(machine.at("given")).unwrap();
+        for (name, text, mode) in [
+            ("bin/curl", FAKE_CURL, 0o755),
+            ("given/mios.tailscale.authkey", "tskey-given", 0o600),
+            ("token", "tskey-api-token\n", 0o600),
+            ("open-token", "tskey-api-token\n", 0o644),
+        ] {
+            machine.put(name, text);
+            let mode = fs::Permissions::from_mode(mode);
+            fs::set_permissions(machine.at(name), mode).unwrap();
+        }
+        let [file, folder, token, open] =
+            ["given/mios.tailscale.authkey", "given", "token", "open-token"]
+                .map(|name| machine.at(name).display().to_string());
+        let mint = |from: &str, to: &str| BLADE.to_owned() + &MINT.replace(from, to);
+        let with = |path: &str| mint("token_file = \"\"", &format!("token_file = {path:?}"));
+        let server = "login_server = \"https://hs.example\"\n";
+        let environment = ("MIOS_TAILSCALE_AUTHKEY", "tskey-env".to_owned());
+        let none = ("NONE", String::new());
+        // (settings, environment, exit code, the key it enrolled with, whether it asked the API, a log line)
+        for (settings, env, code, key, asked, why) in [
+            (mint("", ""), &none, 0, "tskey-minted", true, "minted a one-use"),
+            (with(&token), &none, 0, "tskey-minted", true, "minted a one-use"),
+            (with(&open), &none, 0, "", false, "must be a 0600 file"),
+            (mint("enabled = true", "enabled = false"), &none, 0, "", false, ""),
+            (mint("https:", "http:"), &none, 0, "", false, "must be an https:// URL"),
+            (mint("= 300", "= 0"), &none, 0, "", false, "must be positive"),
+            (mint("= 300", "= \"soon\""), &none, 0, "", false, "must be positive"),
+            (mint("", ""), &environment, 0, "tskey-env", false, "enrolled as mios-cloud"),
+            (BLADE.into(), &environment, 0, "tskey-env", false, "enrolled as mios-cloud"),
+            (format!("{BLADE}auth_key_file = {file:?}\n"), &none, 0, "tskey-given", false, "enrolled"),
+            (BLADE.to_owned() + server, &("CREDENTIALS_DIRECTORY", folder), 0, "tskey-given", false, "enrolled"),
+            // Its own control server has no other way in, so a missing key is a failure there.
+            (BLADE.to_owned() + server, &none, 1, "", false, ""),
+        ] {
+            for old in ["key", "curl", "last"] {
+                let _ = fs::remove_file(machine.at(old));
+            }
+            machine.env = vec![env.clone()];
+            let (done, calls) = machine.sync(&(NODE.to_owned() + &settings), LOGGED_OUT, "{}");
+            let said = machine.said();
+            assert_eq!(done, code, "{settings}: {said}");
+            assert!(said.contains(why), "{settings}: {said}");
+            let request = fs::read_to_string(machine.at("curl")).unwrap_or_default();
+            assert_eq!(!request.is_empty(), asked, "{settings}: {said}");
+            if key.is_empty() {
+                assert_eq!(calls, [""; 0], "{settings}");
+                continue;
+            }
+            assert_eq!(calls, ["up --reset KEY"], "{settings}");
+            let held = fs::read_to_string(machine.at("key")).unwrap();
+            assert_eq!(held, format!("600\n{key}"), "{settings}");
+            let line = fs::read_to_string(machine.at("last")).unwrap();
+            let (path, flags) = line["up --reset --auth-key=file:".len()..].split_once(' ').unwrap();
+            assert_eq!(Path::new(path).exists(), key == "tskey-given", "{path} is still there");
+            let mut want = format!(
+                "{} --hostname=mios-cloud --advertise-exit-node=true --shields-up=true",
+                &MESH["set ".len()..]
+            );
+            if settings.contains(server) {
+                want += " --login-server=https://hs.example";
+            }
+            let sorted = |text: &str| {
+                let words = text.split_whitespace().map(str::to_owned);
+                words.collect::<BTreeSet<_>>()
+            };
+            assert_eq!(sorted(flags), sorted(&want), "{settings}");
+            if asked {
+                let (args, config) = request.split_once("/tailnet/-/keys\n").unwrap();
+                assert!(args.contains("-X POST") && !args.contains("tskey"), "{args}");
+                assert!(args.contains("--url https://api.example.test/api/v2"));
+                let bearer = "header = \"Authorization: Bearer tskey-api-token\"";
+                assert_eq!(config.contains(bearer), settings.contains(&token), "{config}");
+                assert_eq!(config.contains("Authorization"), settings.contains(&token));
+                let body = fs::read_to_string(machine.at("curl-body")).unwrap();
+                let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+                let create = json!({"reusable": false, "ephemeral": true, "preauthorized": true, "tags": []});
+                let want = json!({"capabilities": {"devices": {"create": create}},
+                    "expirySeconds": 300, "description": "mios-cloud"});
+                assert_eq!(body, want);
+            }
+        }
+        // A refused request leaves the node logged out, and a running node never asks.
+        machine.env.clear();
+        let node = NODE.to_owned() + &mint("", "");
+        machine.put("refuse", "");
+        assert_eq!(machine.sync(&node, LOGGED_OUT, "{}"), (0, vec![]));
+        assert!(machine.said().contains("auth key mint refused: HTTP 401 API token invalid"));
+        fs::remove_file(machine.at("curl")).unwrap();
+        fs::remove_file(machine.at("refuse")).unwrap();
+        let (code, calls) = machine.sync(&node, RUNNING, "{}");
+        assert_eq!((code, calls.len()), (0, 1), "{calls:?}");
+        assert!(calls[0].starts_with("set ") && !machine.at("curl").exists());
+    }
+
+    const NODE_A: &str = "100.64.0.127";
+    const NODE_B: &str = "100.64.0.120";
+
+    /// RUNNING with two peers: (online, offers an exit node).
+    fn with_peers(a: (bool, bool), b: (bool, bool), active: &str) -> String {
+        let mut status: serde_json::Value = serde_json::from_str(RUNNING).unwrap();
+        for (name, ip, (online, offers)) in [("node-a", NODE_A, a), ("node-b", NODE_B, b)] {
+            status["Peer"][name] = json!({"HostName": name, "DNSName": format!("{name}.tail0000.ts.net."),
+                "TailscaleIPs": [ip, "fd7a:115c:a1e0::1"], "Online": online, "ExitNodeOption": offers});
+        }
+        if !active.is_empty() {
+            status["ExitNodeStatus"] =
+                json!({"Online": true, "TailscaleIPs": [format!("{active}/32")]});
+        }
+        status.to_string()
+    }
+
+    #[test]
+    #[rustfmt::skip] // a table: one case on a line
+    fn the_node_takes_the_first_usable_exit_node() {
+        let machine = Machine::new();
+        let (yes, silent, gone) = ((true, true), (true, false), (false, true));
+        let nodes = "exit_nodes = [\"node-a\", \"node-b\"]\n";
+        let offer = format!("{nodes}advertise_exit_node = true\n");
+        let through = |ip: &str| format!("{MESH} --exit-node={ip} --exit-node-allow-lan-access=true");
+        let own = |offers: bool, ip: &str| {
+            let flag = format!("{MESH} --advertise-exit-node={offers} --exit-node=");
+            through(ip).replace(&format!("{MESH} --exit-node="), &flag)
+        };
+        let closed = "accept_routes = false\naccept_dns = false\nadvertise_routes = \"10.0.0.0/24\"\n";
+        for (settings, a, b, want) in [
+            (nodes, yes, yes, through(NODE_A)),
+            (nodes, silent, yes, through(NODE_B)),
+            (nodes, gone, silent, through("")),
+            ("", yes, yes, MESH.into()),
+            (closed, yes, yes, "set --accept-routes=false --accept-dns=false --advertise-routes=10.0.0.0/24".into()),
+            (BLADE, yes, yes, format!("{MESH} --hostname=mios-cloud --advertise-exit-node=true --shields-up=true")),
+            // A node cannot use an exit node and be one.
+            (&offer, gone, yes, own(false, NODE_B)),
+            (&offer, gone, gone, own(true, "")),
+        ] {
+            let done = machine.sync(&(NODE.to_owned() + settings), &with_peers(a, b, ""), "{}");
+            assert_eq!(done, (0, vec![want]), "{settings} {a:?} {b:?}");
+        }
+        // The host's tier chooses, a tailscaled of its own is addressed, and an unknown argument
+        // stops everything.
+        fs::create_dir(machine.at("host.d")).unwrap();
+        machine.put("host.d/60-tailscale.toml", "[tailscale]\nexit_nodes = [\"node-b\"]\n");
+        let status = with_peers(yes, yes, "");
+        assert_eq!(machine.sync(NODE, &status, "{}"), (0, vec![through(NODE_B)]));
+        machine.put("args", "--socket=/run/ts/x.sock");
+        let want = format!("--socket=/run/ts/x.sock {}", through(NODE_B));
+        assert_eq!(machine.sync(NODE, &status, "{}"), (0, vec![want]));
+        machine.put("args", "--no-such-option");
+        assert_eq!(machine.sync(NODE, &status, "{}"), (2, vec![]));
+        for args in [
+            "-x", "status", "--dry-run=1", "--share-project", "--socket", "--check --new",
+            "--no-such-option /run/x.json",
+        ] {
+            let args: Vec<_> = args.split(' ').map(str::to_owned).collect();
+            assert!(!unknown(&args).is_empty(), "{args:?}");
+        }
+        for option in OPTIONS {
+            let pair = |value: &str| [option.to_owned(), value.to_owned()];
+            assert_eq!(unknown(&pair("--no-such-option")).len(), 2, "{option}");
+            assert!(unknown(&pair("value")).is_empty(), "{option}");
+        }
+        assert_eq!((main(&["--help".into()]), main(&["-h".into()])), (0, 0));
+    }
+
+    #[test]
+    #[rustfmt::skip] // a table: one case on a line
+    fn an_exit_node_worse_than_the_uplink_is_left() {
+        let machine = Machine::new();
+        let state = machine.at("run/exit-health.json");
+        let health = format!(
+            "{NODE}exit_nodes = [\"node-a\", \"node-b\"]\n[tailscale.exit_node_health]\nenabled = true\n\
+             probe = \"192.0.2.1\"\ncount = 10\ninterval_s = 0.2\nmax_extra_loss_pct = 10\n\
+             max_extra_rtt_ms = 150\ncooldown_s = 1800\nstate = {state:?}\n"
+        );
+        let partial = health.replace("max_extra_rtt_ms = 150\n", "");
+        let (fine, slow) = ((0, "25"), (33, "500"));
+        let cooling = format!("{{\"{NODE_A}\": 4102444800}}");
+        // (settings, the exit node in use, cooling down, the ways' (loss, round trip), the exit nodes it sets)
+        for (settings, active, cooling, [direct, a, b], want) in [
+            (&health, NODE_A, "", [fine, (0, "70"), fine], vec![NODE_A]),
+            (&health, NODE_A, "", [fine, slow, (0, "60")], vec![NODE_A, NODE_B]),
+            (&health, NODE_A, "", [fine, slow, (100, "")], vec![NODE_A, NODE_B, ""]),
+            (&health, "", &cooling, [(55, "25"), slow, (0, "60")], vec![NODE_B]),
+            (&health, "", "", [fine, (0, "60"), fine], vec![""]),
+            (&health, "", "", [(55, "25"), (35, "600"), fine], vec![NODE_A]),
+            (&partial, "", "", [fine, slow, fine], vec![NODE_A]),
+        ] {
+            let _ = fs::remove_dir_all(machine.at("run"));
+            if !cooling.is_empty() {
+                fs::create_dir(machine.at("run")).unwrap();
+                machine.put("run/exit-health.json", cooling);
+            }
+            for (way, (loss, rtt)) in [("direct", direct), (NODE_A, a), (NODE_B, b)] {
+                let rtt = match rtt {
+                    "" => String::new(),
+                    rtt => format!("rtt min/avg/max/mdev = 1.0/{rtt}/999/1.0 ms\n"),
+                };
+                let sent = format!("10 packets transmitted, 1 received, {loss}% packet loss, time 1800ms\n");
+                machine.put(&format!("ping-{way}"), &(sent + &rtt));
+            }
+            let status = with_peers((true, true), (true, true), active);
+            let (code, calls) = machine.sync(settings, &status, "{}");
+            let exit = |call: &String| capture("--exit-node=(\\S*)", call).unwrap();
+            let exits: Vec<_> = calls.iter().map(exit).collect();
+            assert_eq!((code, exits), (0, want.iter().map(|ip| (*ip).into()).collect()), "{}", machine.said());
+            let left = fs::read_to_string(&state).unwrap_or_default();
+            assert_eq!(left.contains(NODE_A), want.len() > 1 || !cooling.is_empty(), "{left}");
+        }
+    }
+
+    const FRONT: &str = "[tailscale.serve.routes.portal]\nenabled = true\nproto = \"https\"\n\
+                         front_door = true\npath = \"/\"\nupstream = \"app\"\nrequire_auth = true\n";
+    const SHARED: &str =
+        "[tailscale.serve.routes.agent_share]\nenabled = true\nproto = \"https\"\n\
+                          front_door = true\npath = \"/share/\"\nupstream = \"app\"\n";
+    const SSH: &str = "[tailscale.serve.routes.forge_ssh]\nenabled = true\nproto = \"tcp\"\nupstream = \"forge_ssh\"\n";
+    const FRONT_UP: &str = "serve --bg --https=443 --set-path=/ http://127.0.0.1:UP";
+    const FRONT_OFF: &str = "serve --https=443 --set-path=/ off";
+
+    /// `serve status` of a node with these handlers on `port`.
+    fn handlers(port: u16, handlers: serde_json::Value) -> serde_json::Value {
+        let web = format!("blade.tail0000.ts.net:{port}");
+        json!({"TCP": {port.to_string(): {"HTTPS": true}}, "Web": {web: {"Handlers": handlers}}})
+    }
+
+    #[test]
+    #[rustfmt::skip] // a table: one case on a line
+    fn a_route_is_published_only_behind_its_own_login() {
+        let machine = Machine::new();
+        let tier = machine.at("home/.config/mios/mios.toml");
+        let probes = |list: &str| format!("{FRONT}auth_probe_paths = [{list}]\n");
+        let three = probes(r#""/", "/v1/chat/completions", "/a2a""#);
+        let guarded = |by: &str| format!("{FRONT}credential = \"{by}\"\n");
+        const SHARED_UP: &str = "serve --bg --https=443 --set-path=/share/ http://127.0.0.1:UP";
+        let tls_ssh = "[tailscale.serve.routes.a]\nenabled = true\nproto = \"https\"\nupstream = \"forge_ssh\"\n";
+        let open_v1 = [("/", 302), ("/v1/chat/completions", 405), ("/a2a", 405)];
+        let closed_v1 = [("/", 302), ("/v1/chat/completions", 401), ("/a2a", 401)];
+        let operator = "[identity]\ndefault_password = \"mine\"\n";
+        let vendor = "its portal login is the vendor default";
+        let generated = "its ttyd login is a generated secret";
+        let not_loopback = "[network].loopback is not a loopback address";
+        // (the upstream's answers, routes, the operator's tier, exit code, commands, a log line)
+        type Row<'a> = (&'a [(&'a str, u16)], String, &'a str, i32, &'a [&'a str], &'a str);
+        let mut rows: Vec<Row> = vec![
+            (&[], FRONT.to_owned() + SHARED, "", 0, &[SHARED_UP, FRONT_UP], ""),
+            (&[("/", 200)], FRONT.into(), "", 0, &[], "route portal: refused, the upstream answered / without a login"),
+            (&[("/events", 101)], probes(r#""/", "ws:/events""#), "", 0, &[], "the upstream answered a websocket on /events without a login"),
+            (&open_v1, three.clone(), "", 0, &[], "the upstream answered /v1/chat/completions without a login"),
+            (&open_v1, FRONT.into(), "", 0, &[FRONT_UP], ""),
+            (&closed_v1, three.clone(), "", 0, &[FRONT_UP], ""),
+            // Only a proxy to a loopback port is a route, and a tcp listener is never shared.
+            (&[], SHARED.replace("upstream = \"app\"", "dir = \"var_tailscale_sync_dir\""), "", 1, &[],
+                "route agent_share: proto must be https|tcp and upstream a [ports] key"),
+            (&[], tls_ssh.to_owned() + SSH, "", 1, &["serve --bg --https=8410 --set-path=/ http://127.0.0.1:8410"],
+                "route forge_ssh: listener 8410 collides with a"),
+            // The published default password guards nothing; the terminal takes only a login of its own.
+            (&[], guarded("portal"), "", 0, &[], vendor),
+            (&[], guarded("portal"), operator, 0, &[FRONT_UP], ""),
+            (&[], guarded("ttyd"), operator, 0, &[], generated),
+            (&[], guarded("ttyd"), "[ttyd]\nauth_pass = \"its-own\"\n", 0, &[FRONT_UP], ""),
+            (&[], guarded("code_server"), "", 0, &[FRONT_UP], ""),
+            (&[], guarded("code_server"), operator, 0, &[FRONT_UP], ""),
+            (&[], FRONT.into(), "", 0, &[FRONT_UP], ""),
+            // A broken operator tier leaves every route as it is.
+            (&[], FRONT.into(), "[tailscale.serve\n", 3, &[], "operator tier unresolved -- serve routes left as they are"),
+        ];
+        for bad in ["http://::1:8700/", "http://[::1]:bad/", "http://[::1", "ws://[::1]:0/", "file:///etc/shadow", "/a b", ""] {
+            rows.push((&[], probes(&format!("{bad:?}")), "", 1, &[],
+                "route portal: auth_probe_paths must be a non-empty list of /paths"));
+        }
+        for (answers, routes, operator, code, want, why) in rows {
+            machine.answer(answers);
+            fs::write(&tier, operator).unwrap();
+            machine.set_owned(&json!({}));
+            let ssot = machine.routes(&routes).replace("username = \"fixop\"", "username = \"fixop\"\ndefault_password = \"shipped\"");
+            let (done, calls) = machine.sync(&ssot, RUNNING, "{}");
+            let said = machine.said();
+            assert_eq!(done, code, "{routes}{operator}{said}");
+            assert_eq!(calls, [&[MESH], want].concat(), "{routes}{operator}{said}");
+            assert!(said.contains(why), "{routes}{operator}{said}");
+            assert_eq!(machine.owned().as_object().unwrap().len(), want.len(), "{routes}");
+        }
+        fs::write(&tier, "").unwrap();
+        let elsewhere = machine.routes(SHARED).replace("\"127.0.0.1\"", "\"10.0.0.5\"");
+        assert_eq!(machine.serve(&elsewhere, RUNNING, "{}"), (1, vec![]));
+        assert!(machine.said().contains(not_loopback));
+
+        // A published route that lost its login goes; one whose upstream is down waits or stays.
+        let live = |port: u16| handlers(443, json!({"/": {"Proxy": format!("http://127.0.0.1:{port}")}})).to_string();
+        let mine = |port: u16| json!({"https:443:/": format!("http://127.0.0.1:{port}")});
+        machine.answer(&open_v1);
+        machine.set_owned(&mine(machine.port));
+        let ssot = machine.routes(&three);
+        assert_eq!(machine.serve(&ssot, RUNNING, &live(machine.port)), (1, vec![FRONT_OFF.into()]));
+        assert_eq!(machine.owned(), json!({}));
+        let dead = dead_port();
+        let ssot = ssot.replace(&machine.port.to_string(), &dead.to_string());
+        for (live, owned) in [("{}".to_owned(), json!({})), (live(dead), mine(dead))] {
+            machine.set_owned(&owned);
+            assert_eq!(machine.serve(&ssot, RUNNING, &live), (0, vec![]), "{live}");
+            assert_eq!(machine.owned(), owned);
+            let waits = machine.said().contains("its upstream is not answering -- not published yet");
+            assert_eq!(waits, owned == json!({}));
+        }
+
+        // --check only reports.
+        machine.answer(&[]);
+        fs::remove_file(machine.at("state/serve-owned.json")).unwrap();
+        machine.put("args", "--check");
+        assert_eq!(machine.sync(&machine.routes(FRONT), RUNNING, "{}"), (1, vec![]));
+        assert!(machine.said().contains("serve: add portal (https:443/)"));
+        assert!(!machine.at("state/serve-owned.json").exists());
+        fs::remove_file(machine.at("args")).unwrap();
+
+        // A typo of the operator's stops the routes and not the exit node; the vendor's stops everything.
+        fs::write(&tier, "[tailscale.serve\n").unwrap();
+        let ssot = machine.routes(FRONT).replace("[tailscale]\n", "[tailscale]\nexit_nodes = [\"node-a\"]\n");
+        let status = with_peers((true, true), (true, true), "");
+        let want = format!("{MESH} --exit-node={NODE_A} --exit-node-allow-lan-access=true");
+        assert_eq!(machine.sync(&ssot, &status, "{}"), (3, vec![want]));
+        assert_eq!(machine.sync(&format!("[tailscale\n{ssot}"), &status, "{}"), (3, vec![]));
+        assert!(machine.said().contains("SSOT unresolved -- nothing applied"));
+    }
+
+    #[test]
+    #[rustfmt::skip] // a table: one case on a line
+    fn a_live_route_changes_only_when_this_sync_made_it() {
+        let machine = Machine::new();
+        let here = format!("http://127.0.0.1:{}", machine.port);
+        let mine = json!({"https:443:/": here});
+        let proxy = json!({"Proxy": here});
+        let refused = "a different hand-made route or protocol";
+        let front = machine.routes(FRONT);
+        let none = machine.routes("");
+        let hand = handlers(443, json!({"/": {"Text": "hand-made"}, "/share/": proxy}));
+        let was_shared = json!({"https:443:/share/": here});
+        let mut http = handlers(443, json!({"/": proxy}));
+        http["TCP"]["443"] = json!({"HTTP": true});
+        // An old name's handler comes before or after this node's: it is nobody's business either way.
+        let renamed = |old: &str| {
+            let mut live = handlers(443, json!({"/": proxy}));
+            let other = json!({"Handlers": {"/": {"Proxy": "https+insecure://127.0.0.1:9090"}}});
+            live["Web"][format!("{old}.tail0000.ts.net:443")] = other;
+            live
+        };
+        let share_off = "serve --https=443 --set-path=/share/ off";
+        // (settings, live, owned, exit code, commands, owned after it, a log line)
+        for (ssot, live, owned, code, want, after, why) in [
+            (&machine.routes(&(FRONT.to_owned() + SHARED)),
+                handlers(443, json!({"/": proxy, "/share/": {"Path": "/somewhere"}})), json!({}),
+                1, vec![], &mine, format!("agent_share (https:443/share/): {refused}")),
+            (&front, renamed("aa-old"), mine.clone(), 0, vec![], &mine, String::new()),
+            (&front, renamed("zz-old"), mine.clone(), 0, vec![], &mine, String::new()),
+            (&none, renamed("aa-old"), mine.clone(), 0, vec![FRONT_OFF], &json!({}), String::new()),
+            (&none, renamed("zz-old"), mine.clone(), 0, vec![FRONT_OFF], &json!({}), String::new()),
+            (&machine.routes("[tailscale.serve.routes.x]\nenabled = false\n"),
+                json!({"TCP": {"8410": {"TCPForward": "127.0.0.1:8410"}}}), json!({"tcp:8410:": "tcp://127.0.0.1:8410"}),
+                0, vec!["serve --tcp=8410 off"], &json!({}), String::new()),
+            (&front, hand.clone(), was_shared.clone(), 1, vec![share_off], &json!({}), refused.into()),
+            // tailscale prints null for a node that serves nothing.
+            (&front, json!(null), json!({}), 0, vec![FRONT_UP], &mine, String::new()),
+            (&front, http, json!({}), 1, vec![], &json!({}), format!("portal (https:443/): {refused}")),
+        ] {
+            machine.set_owned(&owned);
+            let (done, calls) = machine.serve(ssot, RUNNING, &live.to_string());
+            let said = machine.said();
+            assert_eq!((done, calls), (code, want.iter().map(|c| (*c).into()).collect()), "{live} {said}");
+            assert!(said.contains(&why), "{said}");
+            assert_eq!(machine.owned(), *after, "{live} {said}");
+        }
+
+        // A status that cannot be read says nothing about what is live.
+        machine.set_owned(&was_shared);
+        for live in ["{\"TCP\": {", "[1, 2]", "", &hand.to_string()] {
+            if live.contains("hand-made") {
+                machine.put("no-serve-status", "");
+            }
+            assert_eq!(machine.serve(&front, RUNNING, live), (1, vec![]), "{live}");
+            assert!(machine.said().contains("`tailscale serve status --json` failed or did not parse"));
+            assert_eq!(machine.owned(), was_shared, "{live}");
+        }
+        fs::remove_file(machine.at("no-serve-status")).unwrap();
+
+        // The handler of the retired terminal setting is looked for once: turned off, adopted by its
+        // route, or kept without an owner while a host still sets the old key.
+        let live = handlers(machine.port, json!({"/": proxy})).to_string();
+        let off = none.replace("[tailscale.serve]\nenabled = true", "[tailscale.serve]\nenabled = false");
+        let kept = format!("{off}[ttyd]\ntailnet_expose = true\n");
+        let route = machine.routes("[tailscale.serve.routes.ttyd_bash]\nenabled = true\nproto = \"https\"\n\
+             path = \"/\"\nupstream = \"ttyd_bash\"\nrequire_auth = true\n");
+        let gone = "serve --https=UP --set-path=/ off";
+        let adopted = json!({format!("https:{}:/", machine.port): here});
+        for (ssot, want, owned) in [(&off, vec![gone.to_owned()], &json!({})), (&route, vec![], &adopted), (&kept, vec![], &json!({}))] {
+            fs::remove_file(machine.at("state/serve-owned.json")).unwrap();
+            for want in [want, vec![]] {
+                assert_eq!(machine.serve(ssot, RUNNING, &live), (0, want), "{}", machine.said());
+                assert_eq!(machine.owned(), *owned);
+            }
+        }
+
+        // An IPv6 loopback is written in brackets, here and in what is already live.
+        let six = |text: String| text.replace("loopback = \"127.0.0.1\"", "loopback = \"::1\"");
+        let old = json!({"TCP": {"7681": {"HTTPS": true}}, "Web": {"blade.tail0000.ts.net:7681":
+            {"Handlers": {"/": {"Proxy": "http://[::1]:7681"}}}}});
+        let old_port = off.replace(&format!("ttyd_bash = {}", machine.port), "ttyd_bash = 7681");
+        fs::remove_file(machine.at("state/serve-owned.json")).unwrap();
+        let calls = machine.serve(&six(old_port), RUNNING, &old.to_string());
+        assert_eq!(calls, (0, vec!["serve --https=7681 --set-path=/ off".to_owned()]));
+        let has_six = TcpListener::bind("[::1]:0").is_ok();
+        let up = if has_six {
+            upstream("[::1]:0", Answers::default())
+        } else {
+            dead_port()
+        };
+        let route = format!("{FRONT}auth_probe_paths = [\"/\", \"ws:/events\"]\n{SSH}{SHARED}");
+        let ssot = six(machine.routes(&route)).replace(&machine.port.to_string(), &up.to_string());
+        let (_, mut calls) = machine.serve(&ssot, RUNNING, "{}");
+        let mut want = vec![
+            format!("serve --bg --https=443 --set-path=/share/ http://[::1]:{up}"),
+            "serve --bg --tcp=8410 tcp://[::1]:8410".into(),
+        ];
+        // A machine without IPv6 shows the refused connection.
+        want.extend(has_six.then(|| format!("serve --bg --https=443 --set-path=/ http://[::1]:{up}")));
+        calls.sort();
+        want.sort();
+        assert_eq!(calls, want, "{}", machine.said());
+        assert_eq!(machine.said().contains("its upstream is not answering"), !has_six);
+    }
+
+    const LLM_UP: &str =
+        "serve --bg --service=svc:llm-light --https=443 --set-path=/ http://127.0.0.1:UP";
+    const CHATS: &str = "/api/v1/chats/";
+    const CHATS_UP: &str =
+        "serve --bg --service=svc:open-webui --https=443 --set-path=/ http://127.0.0.1:UP";
+
+    impl Machine {
+        /// The services `on` of SERVICES, a drain of 300 s, and `more` tables.
+        fn services(&self, on: &[&str], more: &str) -> String {
+            self.ssot(on).replace("drain_s = 0", "drain_s = 300") + more
+        }
+
+        /// A service whose route needs a login on `probe`.
+        fn chats(&self, probe: &str) -> String {
+            let more = format!(
+                "[tailscale.serve.routes.open_webui]\nproto = \"https\"\nupstream = \"app\"\n\
+                 require_auth = true\nauth_probe_paths = [\"{probe}\"]\n[tailscale.services.open-webui]\n\
+                 enabled = true\nroutes = [\"open_webui\"]\ndata = \"per-host\"\n"
+            );
+            self.services(&[], &more)
+        }
+
+        /// `serve status` with a service's web root, and the owned record of it.
+        fn hosted(&self, label: &str) -> [serde_json::Value; 2] {
+            let to = format!("http://127.0.0.1:{}", self.port);
+            let web = format!("{label}.tail0000.ts.net:443");
+            let live = json!({"TCP": {"443": {"HTTPS": true}}, "Web": {web: {"Handlers": {"/": {"Proxy": to}}}}});
+            [
+                json!({"Services": {format!("svc:{label}"): live}}),
+                json!({format!("svc:{label}|https:443:/"): to}),
+            ]
+        }
+
+        /// The same for svc:forge with its ssh port.
+        fn forge(&self) -> [serde_json::Value; 2] {
+            let [mut live, mut owned] = self.hosted("forge");
+            let (port, to) = (self.port, format!("127.0.0.1:{}", self.port));
+            live["Services"]["svc:forge"]["TCP"][port.to_string()] = json!({"TCPForward": to});
+            owned[format!("svc:forge|tcp:{port}:")] = format!("tcp://{to}").into();
+            [live, owned]
+        }
+    }
+
+    #[test]
+    #[rustfmt::skip] // a table: one case on a line
+    fn a_service_is_hosted_drained_and_cleared() {
+        let machine = Machine::new();
+        let [live, owned] = machine.forge();
+        let on = machine.services(&["forge"], "");
+        let off = machine.services(&[], "");
+        let advertised = r#"{"AdvertiseServices": ["svc:forge", "svc:open-webui"]}"#;
+        let unread = "not json";
+        let drained = |at: &str| {
+            let mut owned = owned.clone();
+            owned["svc:forge#drained"] = at.into();
+            owned
+        };
+        let elsewhere = |ssot: &str| ssot.replace("data = \"per-host\"", "data = \"per-host\"\nhosts = [\"tag:other\"]");
+        let hand = json!({"Services": {
+            "svc:forge": {"TCP": {"443": {"HTTPS": true}},
+                "Web": {"forge.tail0000.ts.net:443": {"Handlers": {"/": {"Text": "hand"}}}}},
+            "svc:other": {"TCP": {"22": {"TCPForward": "127.0.0.1:22"}}}}});
+        let mut mixed = live.clone();
+        mixed["Services"]["svc:forge"]["Web"]["forge.tail0000.ts.net:443"]["Handlers"]["/extra/"] =
+            json!({"Proxy": "http://127.0.0.1:9"});
+        let (none, ours) = (json!({}), owned.clone());
+        let just_now = (now() as u64).to_string();
+        let (up, down) = (&[][..], &[("*", 503)][..]);
+        let (drain, clear) = (&["serve drain svc:forge"][..], &["serve clear svc:forge"][..]);
+        // (what, the upstream, settings, live, owned, prefs, commands, whether it is still owned, drained)
+        for (what, answers, ssot, live, owned, prefs, want, keeps, marked) in [
+            ("a tagged host offers it", up, &on, &none, &none, "", &FORGE[..], true, false),
+            ("a second run changes nothing", up, &on, &live, &owned, advertised, &[], true, false),
+            ("a down upstream drains", down, &on, &live, &owned, advertised, drain, true, true),
+            ("once", down, &on, &live, &drained("1"), "", &[], true, true),
+            ("and comes back", up, &on, &live, &drained("1"), "", &["serve advertise svc:forge"], true, false),
+            ("drained by hand stays so", up, &on, &live, &owned, "", &[], true, false),
+            ("unreadable preferences are not a drain", up, &on, &live, &owned, unread, &[], true, false),
+            ("so a down one is drained again", down, &on, &live, &owned, unread, drain, true, true),
+            ("turned off: drained first", up, &off, &live, &owned, advertised, drain, true, true),
+            ("for drain_s", up, &off, &live, &drained(&just_now), "", &[], true, true),
+            ("then cleared", up, &off, &live, &drained("1"), "", clear, false, false),
+            ("a host outside its hosts, without a drain time", up, &elsewhere(&machine.ssot(&["forge"])),
+                &live, &owned, advertised, clear, false, false),
+            ("a hand-made handler keeps the service", up, &on, &hand, &none, "", &[], false, false),
+            ("and one this sync never made", up, &off, &hand, &none, "", &[], false, false),
+            ("beside a hand-made one ours goes alone", up, &off, &mixed, &drained("1"), "",
+                &["serve --service=svc:forge --https=443 --set-path=/ off", "serve --service=svc:forge --tcp=UP off"], false, false),
+        ] {
+            machine.answer(answers);
+            machine.set_owned(owned);
+            machine.put("prefs.json", if prefs.is_empty() { r#"{"AdvertiseServices": []}"# } else { prefs });
+            let calls = machine.serve(ssot, TAGGED, &live.to_string()).1;
+            let said = machine.said();
+            assert_eq!(calls, want, "{what}: {said}");
+            let mut left = machine.owned();
+            let mark = left.as_object_mut().unwrap().remove("svc:forge#drained");
+            assert_eq!(mark.is_some(), marked, "{what}: {mark:?}");
+            assert_eq!(left, if keeps { ours.clone() } else { none.clone() }, "{what}");
+        }
+
+        // Where it is placed, and that one online machine of the order answers for a per-host service.
+        machine.answer(&[]);
+        machine.put("prefs.json", advertised);
+        let hosts = |line: &str| on.replace("[tailscale.services.llm-light]\n", &format!("[tailscale.services.llm-light]\nenabled = true\n{line}\n"));
+        let light = |line: &str| hosts(line).replace("[tailscale.services.forge]\nenabled = true", "[tailscale.services.forge]");
+        let order = |list: &str| hosts("").replace("order = []", &format!("order = {list}"));
+        let untagged = TAGGED.replace("Tags", "Other");
+        let offline = TAGGED.replace("\"Online\":true", "\"Online\":false");
+        let both = [&FORGE[..], &[LLM_UP]].concat();
+        for (what, ssot, status, live, owned, want) in [
+            ("untagged", light(""), &*untagged, &none, &none, vec![]),
+            ("another tag", light("hosts = [\"tag:other\"]"), TAGGED, &none, &none, vec![]),
+            ("by name", light("hosts = [\"host:blade\"]"), TAGGED, &none, &none, vec![LLM_UP]),
+            ("by default", light(""), TAGGED, &none, &none, vec![LLM_UP]),
+            ("lead has it", order(r#"["lead", "blade"]"#), TAGGED, &none, &none, vec![LLM_UP]),
+            ("lead is back", order(r#"["lead", "blade"]"#), TAGGED, &live, &owned, vec!["serve drain svc:forge", LLM_UP]),
+            ("lead is gone", order(r#"["lead", "blade"]"#), &offline, &live, &drained("1"), vec!["serve advertise svc:forge", LLM_UP]),
+            ("first", order(r#"["blade", "lead"]"#), TAGGED, &none, &none, both.clone()),
+            ("no order", order("[]"), TAGGED, &none, &none, both.clone()),
+            ("an order without it", order(r#"["elsewhere"]"#), TAGGED, &none, &none, both),
+        ] {
+            machine.set_owned(owned);
+            assert_eq!(machine.serve(&ssot, status, &live.to_string()).1, want, "{what}: {}", machine.said());
+            assert_eq!(machine.said().contains("lead answers for it"), what == "lead has it");
+        }
+
+        // What it adopts or forgets, and that --check and --dry-run change nothing.
+        let [live, mine] = machine.hosted("llm-light");
+        let mut other = mine.clone();
+        other["svc:b|tcp:22:"] = "tcp://127.0.0.1:22".into();
+        for (owned, step) in [(&none, "adopt svc:llm-light"), (&other, "forget svc:b")] {
+            machine.set_owned(owned);
+            machine.put("prefs.json", r#"{"AdvertiseServices": ["svc:llm-light"]}"#);
+            assert_eq!(machine.serve(&light(""), TAGGED, &live.to_string()).1, [""; 0]);
+            let said = machine.said();
+            let steps = said.lines().filter_map(|line| capture("services: ((?:adopt|forget|add|replace|remove|clear|drain) svc:[a-z-]+)", line));
+            assert_eq!(steps.collect::<Vec<_>>(), [step]);
+            assert_eq!(machine.owned(), mine);
+        }
+        machine.set_owned(&none);
+        for (args, code, line) in [("--check", 1, "services: add svc:forge"), ("--dry-run", 0, FORGE[1])] {
+            machine.put("args", args);
+            assert_eq!(machine.sync(&on, TAGGED, "{}"), (code, vec![]), "{args}");
+            assert!(machine.said().contains(line), "{args}: {}", machine.said());
+        }
+        machine.put("args", "--check");
+        machine.sync(&on, TAGGED, "{}");
+        assert_eq!(machine.owned(), none);
+    }
+
+    #[test]
+    #[rustfmt::skip] // a table: one case on a line
+    fn a_service_needs_its_login_and_a_whole_table() {
+        let machine = Machine::new();
+        machine.put("prefs.json", r#"{"AdvertiseServices": ["svc:open-webui"]}"#);
+        let offered: &[&str] = &[CHATS_UP];
+        let chat = "/v1/chat/completions";
+        let [post, asked] = ["post:", "POST "].map(|kind| format!("{kind}{chat}"));
+        for (probe, path, code, want, refused) in [
+            ("/x", "/x", 401, offered, false),
+            ("/x", "/x", 403, offered, false),
+            ("/x", "/x", 200, &[], true),
+            ("/x", "/x", 405, &[], true),
+            ("/x", "/x", 503, &[], false),
+            (chat, chat, 405, &[], true),
+            // A GET is answered 405 before anybody asks for a login; the POST tells.
+            (&post, chat, 405, offered, false),
+            (&post, &asked, 400, &[], true),
+        ] {
+            machine.answer(&[(path, code)]);
+            machine.set_owned(&json!({}));
+            let done = machine.serve(&machine.chats(probe), TAGGED, "{}");
+            let want = want.iter().map(|call| (*call).to_owned()).collect();
+            assert_eq!(done, (0, want), "{probe} {code}: {}", machine.said());
+            assert_eq!(machine.said().contains("refused"), refused, "{probe} {code}");
+        }
+        // One that is published goes at once, and the run says so.
+        machine.answer(&[(CHATS, 200)]);
+        let [live, owned] = machine.hosted("open-webui");
+        machine.set_owned(&owned);
+        let done = machine.serve(&machine.chats(CHATS), TAGGED, &live.to_string());
+        assert_eq!(done, (1, vec!["serve clear svc:open-webui".to_owned()]));
+        machine.answer(&[("*", 503)]);
+        machine.set_owned(&json!({}));
+        assert_eq!(machine.serve(&machine.services(&["llm-light"], ""), TAGGED, "{}"), (0, vec![]));
+
+        // A route without a login needs its name in open_routes, wherever the service comes from.
+        machine.answer(&[]);
+        let listed = "open_routes = [\"forge_http\", \"forge_ssh\", \"llm_light\"]\n";
+        let two = machine.chats(CHATS).replace("[tailscale.services.llm-light]\n", "[tailscale.services.llm-light]\nenabled = true\n");
+        assert!(two.contains(listed));
+        for (open, want) in [
+            (listed, vec![LLM_UP, CHATS_UP]),
+            ("open_routes = []\n", vec![CHATS_UP]),
+            ("open_routes = [\"forge_http\"]\n", vec![CHATS_UP]),
+            ("", vec![CHATS_UP]),
+        ] {
+            machine.set_owned(&json!({}));
+            assert_eq!(machine.serve(&two.replace(listed, open), TAGGED, "{}").1, want, "{open}");
+            let left = fits("svc:llm-light: .*no sign-in", &machine.said());
+            assert_eq!(left, want.len() == 1, "{open}: {}", machine.said());
+        }
+
+        // A service that cannot be served is named with what is wrong.
+        let table = |lines: &str| format!("[tailscale.services.x]\nenabled = true\n{lines}\n");
+        let light = "routes = [\"llm_light\"]\n";
+        let free = "data = \"stateless\"";
+        for (more, why) in [
+            (table(&format!("{light}{free}")).replace(".x]", ".Bad_Name]"), "DNS label"),
+            (table(&format!("routes = [\"nope\"]\n{free}")), "no such route"),
+            (table(&format!("{light}{free}\nhosts = [\"*\"]")), "hosts"),
+            (table(&format!("routes = []\n{free}")), "routes"),
+            (table(light), "data must say"),
+            (table(&format!("{light}data = \"shared\"")), "data must say"),
+            (table(&format!("{light}data = \"pinned\"")), "exactly one host"),
+            (table(&format!("{light}data = \"pinned\"\nhosts = [\"host:a\", \"host:b\"]")), "exactly one host"),
+            ("[tailscale.serve.routes.y]\nproto = \"https\"\nupstream = \"app\"\ntarget_path = \"/a/\"\n".to_owned()
+                + &table(&format!("routes = [\"y\"]\n{free}")), "target_path"),
+        ] {
+            machine.set_owned(&json!({}));
+            assert_eq!(machine.serve(&machine.services(&[], &more), TAGGED, "{}"), (1, vec![]), "{more}");
+            assert!(fits(&format!("services: svc:.*{why}"), &machine.said()), "{more}{}", machine.said());
+        }
+        // Settings nobody can read withdraw nothing.
+        let [live, mut owned] = machine.forge();
+        owned["svc:forge#drained"] = "1".into();
+        machine.set_owned(&owned);
+        let soon = machine.ssot(&[]).replace("drain_s = 0", "drain_s = \"soon\"");
+        assert_eq!(machine.serve(&soon, TAGGED, &live.to_string()), (1, vec![]));
+        assert_eq!(machine.owned(), owned);
+    }
+
+    #[test]
+    #[rustfmt::skip] // a table: one case on a line
+    fn a_partial_service_loses_only_the_route_that_is_down() {
+        let machine = Machine::new();
+        let up = machine.port;
+        let [down, dead] = [dead_port(), dead_port()];
+        let gateway = machine.at("gateway.json");
+        let settings = || -> serde_json::Value {
+            serde_json::from_str(&fs::read_to_string(&gateway).unwrap()).unwrap()
+        };
+        let ai = |llm: u16, speech: u16, mcp: u16| {
+            let more = format!(
+                "[tailscale.serve.routes.llm]\nproto = \"https\"\nupstream = \"llm\"\n\
+                 [tailscale.serve.routes.whisper]\nproto = \"https\"\nupstream = \"whisper\"\n\
+                 [tailscale.serve.routes.mcp_gateway]\nproto = \"https\"\npath = \"/mcp/\"\n\
+                 upstream = \"mcp_gateway\"\ntarget_path = \"/mcp\"\nrequire_auth = true\n\
+                 auth_probe_paths = [\"/mcp\", \"post:/mcp\"]\n[tailscale.services.ai]\nenabled = true\n\
+                 routes = [\"llm\", \"whisper\", \"mcp_gateway\"]\ndata = \"stateless\"\npartial = true\n\
+                 [mcp.gateway]\nservice = \"ai\"\nsign_in = \"portal\"\n\
+                 portal = \"http://${{MIOS_NETWORK_LOOPBACK}}:${{MIOS_PORTS_LLM}}\"\nsettings = {gateway:?}\n\
+                 [mcp.gateway.backends]\nmcp = \"http://127.0.0.1:1/mcp\"\n"
+            );
+            let ports = format!("[ports]\nllm = {llm}\nwhisper = {speech}\nmcp_gateway = {mcp}\n");
+            machine
+                .services(&[], &more)
+                .replace("[ports]\n", &ports)
+                .replace("open_routes = [", "open_routes = [\"llm\", \"whisper\", ")
+        };
+        let named = |port: u16| if port == up { "UP".to_owned() } else { port.to_string() };
+        let to = |port: u16| format!("http://127.0.0.1:{}", named(port));
+        let offer = |port: &str, path: &str, target: String| {
+            format!("serve --bg --service=svc:ai --https={port} --set-path={path} {target}")
+        };
+        // (live, owned) of a machine that already offers all three.
+        let hosted = |speech: u16, mcp: u16| {
+            let web = |port: u16| format!("ai.tail0000.ts.net:{port}");
+            let [llm, talk, tools] = [(up, ""), (speech, ""), (mcp, "/mcp")]
+                .map(|(port, path)| format!("http://127.0.0.1:{port}{path}"));
+            let live = json!({"Services": {"svc:ai": {
+                "TCP": {"443": {"HTTPS": true}, speech.to_string(): {"HTTPS": true}},
+                "Web": {web(443): {"Handlers": {"/": {"Proxy": llm}, "/mcp/": {"Proxy": tools}}},
+                        web(speech): {"Handlers": {"/": {"Proxy": talk}}}}}}});
+            let owned = json!({"svc:ai|https:443:/": llm, "svc:ai|https:443:/mcp/": tools,
+                format!("svc:ai|https:{speech}:/"): talk});
+            (live, owned)
+        };
+        machine.put("prefs.json", r#"{"AdvertiseServices": ["svc:ai"]}"#);
+        machine.put("args", "--check");
+        machine.sync(&ai(up, down, up), TAGGED, "{}");
+        assert!(!gateway.exists(), "--check wrote the gateway's settings");
+        machine.put("args", "");
+
+        // Speech is down and keeps its port: Tailscale routes a name only to a machine with every port of it.
+        let mut calls = machine.serve(&ai(up, down, up), TAGGED, "{}").1;
+        let (front, tools) = (offer("443", "/", to(up)), offer("443", "/mcp/", to(up) + "/mcp"));
+        let mut want = [front.clone(), tools, offer(&down.to_string(), "/", to(down))];
+        calls.sort();
+        want.sort();
+        assert_eq!(calls, want, "{}", machine.said());
+        let mut want = json!({"host": "ai.tail0000.ts.net", "sign_in": "https://portal.tail0000.ts.net",
+            "portal": format!("http://127.0.0.1:{up}"), "backends": {"/mcp": "http://127.0.0.1:1/mcp"},
+            "remote": {}, "hosted": true});
+        assert_eq!(settings(), want);
+
+        // Nothing changes for the others when one goes down or comes back; with all down the name goes.
+        for (llm, speech, mcp, calls) in [
+            (up, down, up, vec![]),
+            (up, up, up, vec![]),
+            (up, up, down, vec![]),
+            (dead, down, down, vec!["serve drain svc:ai".to_owned()]),
+        ] {
+            let (live, owned) = hosted(speech, mcp);
+            machine.set_owned(&owned);
+            let done = machine.serve(&ai(llm, speech, mcp), TAGGED, &live.to_string());
+            assert_eq!(done.1, calls, "{llm} {speech} {mcp}: {}", machine.said());
+        }
+        want["hosted"] = false.into();
+        want["portal"] = format!("http://127.0.0.1:{dead}").into();
+        assert_eq!(settings(), want);
+
+        // A gateway that has not shown its login waits, one without a login is withdrawn alone.
+        machine.set_owned(&json!({}));
+        let calls = machine.serve(&ai(up, up, down), TAGGED, "{}").1;
+        assert_eq!(calls, [front, offer("UP", "/", to(up))]);
+        machine.answer(&[("POST /mcp", 200)]);
+        let (live, owned) = hosted(up, up);
+        machine.set_owned(&owned);
+        let gone = "serve --service=svc:ai --https=443 --set-path=/mcp/ off";
+        assert_eq!(machine.serve(&ai(up, up, up), TAGGED, &live.to_string()), (1, vec![gone.into()]));
+        machine.set_owned(&json!({}));
+        assert_eq!(machine.serve(&ai(dead, down, down), TAGGED, "{}").1, [""; 0]);
+    }
+
+    #[test]
+    #[rustfmt::skip] // a table: one case on a line
+    fn the_policy_says_who_reaches_what_and_changes_nothing() {
+        let machine = Machine::new();
+        machine.put("args", "--policy");
+        let light = "[tailscale.services.llm-light]\n";
+        let hosts = |hosts: &str| {
+            let text = machine.ssot(&["llm-light"]).replace(light, &format!("{light}hosts = {hosts}\n"));
+            text.replace(&format!("app = {}", machine.port), "app = 8400")
+        };
+        let ssot = hosts(r#"["tag:mios-gpu", "host:blade"]"#);
+        assert_eq!(machine.sync(&ssot, TAGGED, "{}"), (0, vec![]));
+        let said = machine.said();
+        let policy = &said[said.find('{').unwrap()..=said.rfind('}').unwrap()];
+        let policy: serde_json::Value = serde_json::from_str(policy).unwrap();
+        assert_eq!(policy["tagOwners"], json!({"tag:mios-blade": ["autogroup:admin"], "tag:mios-gpu": ["autogroup:admin"]}));
+        let [blade, member] = ["tag:mios-blade", "autogroup:member"];
+        assert_eq!(policy["autoApprovers"]["services"], json!({
+            "svc:cockpit": [blade], "svc:forge": [blade], "svc:llm-light": ["tag:mios-gpu"]}));
+        let find = |table: &str, wanted: &dyn Fn(&serde_json::Value) -> bool| {
+            policy[table].as_array().unwrap().iter().find(|row| wanted(row)).unwrap().clone()
+        };
+        for (name, ports, data, host) in [
+            ("svc:forge", vec!["443", "8400"], "per-host", blade),
+            ("svc:llm-light", vec!["443"], "stateless", "tag:mios-gpu"),
+        ] {
+            let grant = find("grants", &|row| row["dst"] == json!([name]));
+            assert_eq!((&grant["ip"], &grant["src"]), (&json!(ports), &json!([member, host])));
+            let service = find("serviceDefinitions", &|row| row["name"] == name);
+            let ports: Vec<_> = ports.iter().map(|port| format!("tcp:{port}")).collect();
+            assert_eq!((&service["ports"], &service["data"]), (&json!(ports), &json!(data)));
+        }
+        // A tagged node is no longer "a member's own device"; host_access keeps that access.
+        let grant = find("grants", &|row| row["dst"][0] == blade);
+        assert_eq!(grant, json!({"src": [member], "dst": [blade, "tag:mios-gpu"], "ip": ["*"]}));
+
+        assert_eq!(machine.sync(&hosts("[\"*\"]"), TAGGED, "{}"), (3, vec![]));
+        assert!(machine.said().contains("svc:llm-light: hosts"));
+        assert_eq!(machine.owned(), json!({}));
     }
 }
