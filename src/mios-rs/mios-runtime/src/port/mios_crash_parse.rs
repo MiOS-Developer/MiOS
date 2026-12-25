@@ -1,7 +1,7 @@
 // AI-hint: Reads one web page through the local crawl service, or the page reader when that is down, and prints it as markdown in JSON.
 // AI-related: usr/libexec/mios/mios-crawl, usr/lib/mios/crawl4ai/mios-crawl4ai-service.py, usr/libexec/mios/mios-web-extract
 use crate::{
-    shared::mios_public_web::{self, WEB},
+    shared::mios_public_web::{self, Web, WEB},
     support::{self, Json, Outcome},
 };
 use std::time::Duration;
@@ -97,8 +97,12 @@ fn parse(args: &[String], max_chars: i64) -> Result<Option<Args>, String> {
     }))
 }
 
-fn ask_service(service: &str, args: &Args) -> Outcome<Json> {
-    let mut payload = vec![("url".to_owned(), Json::Str(args.url.clone()))];
+fn ask_service(web: &Web, service: &str, args: &Args) -> Outcome<Json> {
+    let private = (web.exceptions)().into_iter().map(Json::Str).collect();
+    let mut payload = vec![
+        ("url".to_owned(), Json::Str(args.url.clone())),
+        ("private_hosts".into(), Json::List(private)),
+    ];
     if args.camoufox {
         payload.push(("force_camoufox".into(), Json::Bool(true)));
     }
@@ -197,7 +201,7 @@ fn truthy(value: &Json) -> bool {
     }
 }
 
-fn crawl(service: &str, args: &Args) -> (Json, i32) {
+fn crawl(web: &Web, service: &str, args: &Args) -> (Json, i32) {
     let text = |value: &str| Json::Str(value.to_owned());
     let dict = |rows: Vec<(&str, Json)>| {
         Json::Dict(rows.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
@@ -217,10 +221,10 @@ fn crawl(service: &str, args: &Args) -> (Json, i32) {
                      (use web_search to find a URL first)";
         return (refused(error.into()), 64);
     }
-    if let Err(error) = mios_public_web::check(&WEB, &args.url) {
+    if let Err(error) = mios_public_web::check(web, &args.url) {
         return (refused(error.to_string()), 64);
     }
-    let reply = match ask_service(service, args) {
+    let reply = match ask_service(web, service, args) {
         Ok(reply) => reply,
         Err(error) => {
             let Some(page) = read_page(&args.url, args.max_chars) else {
@@ -290,7 +294,7 @@ fn main(args: &[String]) -> i32 {
         let port = Some(port.trim()).filter(|port| !port.is_empty());
         format!("http://127.0.0.1:{}", port.unwrap_or("8810"))
     });
-    let (page, code) = crawl(service.trim_end_matches('/'), &args);
+    let (page, code) = crawl(&WEB, service.trim_end_matches('/'), &args);
     // Only a refused address is written as ASCII.
     println!("{}", page.dumps(false, code == 64));
     code
@@ -349,11 +353,15 @@ mod tests {
     fn a_page_is_fetched_through_the_crawl_service() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let service = format!("http://{}", server.server_addr());
+        let web = Web {
+            exceptions: &|| vec!["a".into(), "nas.lan".into()],
+            ..WEB
+        };
         for (label, line, asked, reply, code, page) in [
             (
                 "clipped by characters",
                 &[" http://h/ok ", "--max=4", "--cam"][..],
-                r#"{"url": "http://h/ok", "force_camoufox": true}"#,
+                r#"{"url": "http://h/ok", "private_hosts": ["a", "nas.lan"], "force_camoufox": true}"#,
                 r#"{"success":true,"engine":"chrome-cdp","url":"http://h/ok?r","title":"Tïtle","markdown":"abc€def","links":3}"#,
                 0,
                 r#"{"success": true, "engine": "chrome-cdp", "url": "http://h/ok?r", "title": "Tïtle", "markdown": "abc€\n\n[...truncated...]", "links": 3}"#,
@@ -361,7 +369,7 @@ mod tests {
             (
                 "failed crawl",
                 &["http://h/fail"][..],
-                r#"{"url": "http://h/fail"}"#,
+                r#"{"url": "http://h/fail", "private_hosts": ["a", "nas.lan"]}"#,
                 r#"{"success":false,"engine":"none","title":null,"markdown":null,"error":""}"#,
                 1,
                 r#"{"success": false, "engine": "none", "url": "http://h/fail", "title": "", "markdown": "", "links": 0, "error": "page returned no extractable content"}"#,
@@ -376,7 +384,7 @@ mod tests {
                     request.respond(reply).unwrap();
                     body
                 });
-                let done = crawl(&service, &args(line).unwrap().unwrap());
+                let done = crawl(&web, &service, &args(line).unwrap().unwrap());
                 (worker.join().unwrap(), done)
             });
             assert_eq!(body, asked, "{label}");
@@ -399,8 +407,13 @@ mod tests {
                 "127.0.0.1 is an address inside this machine or its networks; the web reader opens only public \
                  pages ([security].web_fetch_private_hosts names exceptions)",
             ),
+            (
+                "http:///1.1.1.1/",
+                "http:///1.1.1.1/",
+                "'http:///1.1.1.1/' names no plain host",
+            ),
         ] {
-            let (page, code) = crawl(&service, &args(&[url]).unwrap().unwrap());
+            let (page, code) = crawl(&web, &service, &args(&[url]).unwrap().unwrap());
             assert_eq!(code, 64, "{url}");
             assert_eq!(
                 page.dumps(false, true),

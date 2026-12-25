@@ -753,14 +753,25 @@ async fn health(State(app): State<Arc<App>>) -> Json<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{routing::lanes_resolver::pick_tool_backend_alternative, vram_scheduler::lane_sem};
     use axum::http::StatusCode;
 
     fn registry(rows: Value) -> Registry {
         rows.as_object().unwrap().clone()
     }
 
+    /// `report` holds what `expected` says, each value under its field or its JSON pointer.
+    fn has(report: &Value, expected: &Value, label: &dyn std::fmt::Display) {
+        let found = |field: &str| report.pointer(field).or_else(|| report.get(field));
+        let wrong: Vec<_> = (expected.as_object().unwrap().iter())
+            .filter(|(field, value)| found(field) != Some(value))
+            .map(|(field, value)| (field, found(field), value))
+            .collect();
+        assert!(wrong.is_empty(), "{label}: {wrong:?}");
+    }
+
     #[test]
-    fn a_chain_lists_failovers_once_and_a_separate_processor_twin() {
+    fn chains_counts_and_settings() {
         let agents = registry(json!({
             "a0": {"endpoint": "http://h0/v1", "model": "m0", "cpu_endpoint": "http://h0cpu/",
                    "cpu_model": "m0cpu", "failover_agents": ["a1", "a0", "ghost", "a1"]},
@@ -768,30 +779,137 @@ mod tests {
             "a2": {"endpoint": "http://h2/", "model": "m2", "cpu_endpoint": "http://h2"},
             "a3": {"model": "m3", "cpu_endpoint": "http://h3"},
             "empty": {},
+            "main": {"role": "gateway", "default": true, "endpoint": "http://a", "model": "m"},
+            "peer": {"role": null, "endpoint": "http://b", "failover_agents": ["main"]},
+            "off": {"enabled": false, "health_gate": 1, "endpoint": "http://c"},
         }));
-        let chain = |name: &str| -> Vec<Value> {
-            failover_chain(&agents, name)
+        for (name, expected) in [
+            (
+                "a0",
+                json!([
+                    ["a0", "primary", "http://h0/v1", "m0"],
+                    ["a1", "failover", "http://h1/v1", "m1"],
+                    ["a0.cpu", "cpu-twin", "http://h0cpu", "m0cpu"],
+                ]),
+            ),
+            ("a2", json!([["a2", "primary", "http://h2/", "m2"]])),
+            (
+                "a3",
+                json!([
+                    ["a3", "primary", "", "m3"],
+                    ["a3.cpu", "cpu-twin", "http://h3", "m3"]
+                ]),
+            ),
+            ("empty", json!([])),
+            ("ghost", json!([])),
+        ] {
+            let chain = failover_chain(&agents, name);
+            let hops = chain
                 .iter()
-                .map(|hop| json!([hop.name, hop.kind, hop.endpoint, hop.model]))
-                .collect()
+                .map(|h| json!([h.name, h.kind, h.endpoint, h.model]));
+            assert_eq!(hops.collect::<Value>(), expected, "{name}");
+        }
+
+        let up = || Probe {
+            reachable: true,
+            models: (0..9).map(|n| n.to_string()).collect(),
+            latency_ms: 12,
         };
+        let row = |name: &str, probes: Vec<Probe>| {
+            let chain = failover_chain(&agents, name);
+            agent_row(name, &agents[name], "gpu", &chain, probes)
+        };
+        let main = row("main", vec![up()]);
+        let peer = row("peer", vec![Probe::default(), up()]);
+        let off = row("off", vec![up()]);
         assert_eq!(
-            chain("a0"),
-            [
-                json!(["a0", "primary", "http://h0/v1", "m0"]),
-                json!(["a1", "failover", "http://h1/v1", "m1"]),
-                json!(["a0.cpu", "cpu-twin", "http://h0cpu", "m0cpu"]),
-            ]
+            main,
+            json!({"name": "main", "role": "gateway", "lane": "gpu", "default": true, "enabled": true,
+                    "health_gate": false, "primary_up": true, "any_failover_up": false,
+                    "failover_only": false, "effective_up": true, "single_point_of_failure": true,
+                    "chain": [{"name": "main", "kind": "primary", "endpoint": "http://a", "model": "m",
+                        "reachable": true, "latency_ms": 12,
+                        "live_models": ["0", "1", "2", "3", "4", "5", "6", "7"]}]}),
+            "the whole row"
         );
-        assert_eq!(chain("a2"), [json!(["a2", "primary", "http://h2/", "m2"])]);
-        assert_eq!(
-            chain("a3"),
-            [
-                json!(["a3", "primary", "", "m3"]),
-                json!(["a3.cpu", "cpu-twin", "http://h3", "m3"]),
-            ]
+        for (row, expected) in [
+            (
+                &peer,
+                json!({"role": null, "failover_only": true, "single_point_of_failure": false}),
+            ),
+            (
+                &off,
+                json!({"enabled": false, "role": "", "health_gate": true}),
+            ),
+        ] {
+            has(row, &expected, &row["name"]);
+        }
+        for (label, agents, before, after) in [
+            (
+                "one peer is up",
+                &[main.clone(), peer, off][..],
+                json!({"mode": "council", "council_peers_up": 1, "council_distinct_up": 0}),
+                json!({"agents_up": 3, "agents_total": 3, "spofs": ["main", "off"]}),
+            ),
+            (
+                "the main agent alone",
+                &[main],
+                json!({"mode": "single-agent (no council peers up)", "council_peers_up": 0, "council_distinct_up": 0}),
+                json!({"agents_up": 1, "agents_total": 1, "spofs": ["main"]}),
+            ),
+        ] {
+            assert_eq!(council_counts(agents), (before, after), "{label}");
+        }
+
+        // The environment, then the file, then the defaults.
+        let bare = App::for_test(
+            "[ports]\npgvector = 5433\n[dispatch]\nadmit_enable = \" true\"",
+            &[],
         );
-        assert!(chain("empty").is_empty() && chain("ghost").is_empty());
+        let set = App::for_test(
+            "[dispatch]\nrr_enable = true\nrr_quantum_s = 2\nkv_paging_enable = false\n\
+             agent_concurrency = 5\nlane_concurrency = 4\nlane_concurrency_cpu = 0\n\
+             lane_concurrency_gpu_1 = 6\nadmit_enable = \"on\"\n\
+             [knowledge]\nevict_enable = true\nevict_batch = 7\n\
+             [cost]\nenable = \"maybe\"\nbudget_usd = 1.5",
+            &[
+                ("MIOS_RR_QUANTUM_S", "0"),
+                ("MIOS_KNOWLEDGE_EVICT_BATCH", "junk"),
+                ("MIOS_KNOWLEDGE_EVICT", "'no'"),
+                ("MIOS_SKILLS_ENABLE", "NO"),
+                ("MIOS_SKILLS_MIN_LENGTH", "5"),
+                ("MIOS_PASSPORT_VERIFY_ON_READ", "yes"),
+                ("MIOS_AGENT_LANE_CONCURRENCY_GPU_2", "9"),
+            ],
+        );
+        let (bare, shown) = (bare.part::<Shown>(), set.part::<Shown>());
+        let evict = json!({"enabled": false, "dry_run": false, "interval_s": 3600, "ttl_days": 90,
+            "max_rows": 50000, "batch": 7});
+        #[rustfmt::skip]
+        let settings = [
+            ("preempt", &bare.preempt, json!({"enabled": false, "quantum_s": 8.0, "slice_tokens": 512})),
+            ("fork", &bare.kv_fork,
+                json!({"enabled": false, "paging_enabled": true, "slot": 0, "max_branches": 4})),
+            ("smartroute", &bare.smartroute, json!({"enabled": false, "budget": 0.0})),
+            ("gate", &bare.priority_gate, json!({"enabled": true, "starvation_s": 4.0})),
+            ("passport", &bare.passport["enabled"], json!(true)),
+            ("an untrimmed word", &bare.admission["enabled"], json!(false)),
+            ("database", &json!(bare.db_url), json!("http://localhost:5433")),
+            ("set preempt", &shown.preempt, json!({"enabled": true, "quantum_s": 0.0, "slice_tokens": 512})),
+            ("set eviction", &shown.knowledge_eviction, evict),
+            ("set cost", &shown.cost, json!({"enabled": true, "budget_usd": 1.5})),
+            ("set paging", &json!(shown.kv_paging), json!(false)),
+            ("admission takes no on", &shown.admission["enabled"], json!(false)),
+            ("set skills", &shown.skills["enabled"], json!(false)),
+            ("set skill length", &shown.skills["min_length"], json!(5)),
+            ("set verify", &json!(shown.verify_on_read), json!(true)),
+        ];
+        for (label, seen, expected) in settings {
+            assert_eq!(*seen, expected, "{label}");
+        }
+        for (lane, cap) in [("cpu", 1), ("gpu-1", 6), ("gpu-2", 9), ("igpu", 4)] {
+            assert_eq!(lane_cap(&set, lane, 5), cap, "{lane}");
+        }
     }
 
     /// A server with one `/models` per kind of reply; `/ok` wants the bearer token.
@@ -812,207 +930,143 @@ mod tests {
             )
             .route("/refused/models", fixed(StatusCode::UNAUTHORIZED, "no"))
             .route("/list/models", fixed(StatusCode::OK, "[1]"))
-            .route("/broken/models", fixed(StatusCode::BAD_GATEWAY, "{}"));
+            .route("/broken/models", fixed(StatusCode::BAD_GATEWAY, "{}"))
+            // An older list of models beside a broken one does not make a server up.
+            .route(
+                "/broken/api/tags",
+                fixed(StatusCode::OK, r#"{"models": [{"name": "n1"}]}"#),
+            );
+        serve(app).await
+    }
+
+    async fn serve(router: axum::Router) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, app).await });
+        tokio::spawn(async move { axum::serve(listener, router).await });
         at
     }
 
+    /// What the routes answer for an App with few settings and one with many, by path.
+    const BARE: &str = r#"{
+        "/v1/cluster/health": {
+            "/object": "mios.cluster.health", "/agents/0/effective_up": false, "/agents_up": 0,
+            "/mode": "single-agent (no council peers up)", "/lane_resolver": null,
+            "/psi/level": "NORMAL", "/config_divergences": 0},
+        "/v1/scheduler": {
+            "/lanes": [], "/kernel/manager_detail/memory/pg_primary": true, "/kernel/shadow_route": false,
+            "/kernel/manager_detail/context/kv_paging": true,
+            "/memory_manager_tiers/recall": "pgvector knowledge table (embed + HNSW cosine recall)"},
+        "/health": {
+            "/status": "ok", "/version": "0.2.0", "/port": 8700, "/agents/a0/model": "m",
+            "/psi/highest_resource": null, "/router/enabled": true, "/dci/act_count": 14,
+            "/db_url": "http://localhost:5433", "/broker_present": true, "/config_divergences": 0,
+            "/passport/enabled": true, "/passport/kid": "agent-pipe-v1",
+            "/passport/private_key_present": false, "/passport/verify_on_read": false}
+    }"#;
+    const FULL: &str = r#"{
+        "/v1/cluster/health": {
+            "/agents/0/name": "hermes", "/agents/0/effective_up": true,
+            "/agents/0/single_point_of_failure": true,
+            "/agents/1/name": "opencode", "/agents/1/effective_up": true,
+            "/agents/2/name": "off", "/agents/2/effective_up": false,
+            "/agents/3/effective_up": false, "/agents/3/chain/0/latency_ms": 0,
+            "/mode": "council", "/council_peers_up": 1, "/agents_up": 2, "/agents_total": 4,
+            "/lane_resolver/chains/tool": ["heavy", "light"]},
+        "/v1/scheduler": {
+            "/object": "mios.scheduler", "/global_cap": 3,
+            "/lanes": [{"lane": "cpu", "cap": 3, "in_flight": 0, "available": 3, "queued": 0},
+                       {"lane": "gpu", "cap": 3, "in_flight": 1, "available": 2, "queued": 0}],
+            "/admission/enabled": false, "/admission/load_ceil": 7.0,
+            "/memory_manager_tiers/recall": "legacy knowledge table (embed + cosine recall)",
+            "/priority_gate/enabled": false, "/priority_gate/in_flight": 1, "/priority_gate/queued": 0,
+            "/kv_fork/resident_slots": 0, "/preempt/free_slots": 4,
+            "/cost/enabled": false, "/cost/by_lane": {}, "/slo/classes": ["best_effort", "interactive"],
+            "/kernel/modes": ["agent", "chat", "dag", "dispatch", "multi_task"], "/kernel/shadow_route": true,
+            "/kernel/manager_detail/scheduler/in_flight": 1, "/kernel/manager_detail/scheduler/cap": 5,
+            "/kernel/manager_detail/memory": {"provider": "PgVectorMemoryProvider", "pg_primary": false},
+            "/kernel/manager_detail/context": {"kv_paging": false},
+            "/kernel/manager_detail/tools": {"verbs": 3},
+            "/kernel/manager_detail/access": {"pdp": true, "tiers": ["public", "user", "admin"]}},
+        "/health": {
+            "/security/allowlist_hosts": ["127.0.0.1", "localhost"],
+            "/security/high_privilege_provenance/total": 30,
+            "/security/high_privilege_provenance/ssot_only": ["own"],
+            "/passport/enabled": false, "/passport/kid": null, "/passport/private_key_present": false,
+            "/agents/hermes/default": true, "/agents/opencode/role": "coder", "/agents/off/model": "z",
+            "/agents/bare/endpoint": "", "/broker_present": false}
+    }"#;
+
     #[tokio::test]
-    async fn a_probe_tells_up_from_down() {
+    async fn probes_tell_up_from_down_and_the_routes_answer_with_every_block() {
         let at = models_server().await;
-        let ask = |path: &str| {
-            let endpoint = format!("{at}/{path}");
-            async move {
-                let token = vec![("Authorization".to_owned(), "Bearer t".to_owned())];
-                let probe = probe(&endpoint, token, true).await;
-                (probe.reachable, probe.models)
-            }
-        };
-        assert_eq!(ask("ok").await, (true, vec!["m1".into(), "2".into()]));
-        assert_eq!(ask("refused").await, (true, vec![]));
-        assert_eq!(ask("absent").await, (true, vec![]));
-        assert_eq!(ask("list").await, (false, vec![]));
-        assert_eq!(ask("broken").await, (false, vec![]));
-        assert!(!probe("http://127.0.0.1:1", vec![], true).await.reachable);
-    }
+        let ok = format!("{at}/ok");
+        for (endpoint, reachable, models) in [
+            (ok.as_str(), true, json!(["m1", "2"])),
+            (&format!("{at}/refused"), true, json!([])),
+            (&format!("{at}/absent"), true, json!([])),
+            (&format!("{at}/list"), false, json!([])),
+            (&format!("{at}/broken"), false, json!([])),
+            ("http://127.0.0.1:1", false, json!([])),
+        ] {
+            let token = vec![("Authorization".to_owned(), "Bearer t".to_owned())];
+            let probe = probe(endpoint, token, true).await;
+            assert_eq!(
+                (probe.reachable, json!(probe.models)),
+                (reachable, models),
+                "{endpoint}"
+            );
+            assert!((0..3000).contains(&probe.latency_ms), "{endpoint}");
+        }
 
-    #[test]
-    fn the_report_counts_peers_and_single_points_of_failure() {
-        let agents = registry(json!({
-            "main": {"role": "gateway", "default": true, "endpoint": "http://a", "model": "m"},
-            "peer": {"role": null, "endpoint": "http://b", "failover_agents": ["main"]},
-            "off": {"enabled": false, "health_gate": 1, "endpoint": "http://c"},
-        }));
-        let up = || Probe {
-            reachable: true,
-            models: (0..9).map(|n| n.to_string()).collect(),
-            latency_ms: 12,
-        };
-        let row = |name: &str, probes: Vec<Probe>| {
-            let chain = failover_chain(&agents, name);
-            agent_row(name, &agents[name], "gpu", &chain, probes)
-        };
-        let main = row("main", vec![up()]);
-        assert_eq!(
-            main,
-            json!({"name": "main", "role": "gateway", "lane": "gpu", "default": true, "enabled": true,
-                "health_gate": false, "primary_up": true, "any_failover_up": false,
-                "failover_only": false, "effective_up": true, "single_point_of_failure": true,
-                "chain": [{"name": "main", "kind": "primary", "endpoint": "http://a", "model": "m",
-                    "reachable": true, "latency_ms": 12,
-                    "live_models": ["0", "1", "2", "3", "4", "5", "6", "7"]}]})
-        );
-        let peer = row("peer", vec![Probe::default(), up()]);
-        assert_eq!(
-            (
-                &peer["role"],
-                &peer["failover_only"],
-                &peer["single_point_of_failure"]
-            ),
-            (&Value::Null, &json!(true), &json!(false))
-        );
-        let off = row("off", vec![up()]);
-        assert_eq!((&off["enabled"], &off["role"]), (&json!(false), &json!("")));
-        assert_eq!(
-            council_counts(&[main.clone(), peer, off]),
-            (
-                json!({"mode": "council", "council_peers_up": 1, "council_distinct_up": 0}),
-                json!({"agents_up": 3, "agents_total": 3, "spofs": ["main", "off"]}),
-            )
-        );
-        assert_eq!(
-            council_counts(&[main]).0["mode"],
-            "single-agent (no council peers up)"
-        );
-    }
-
-    #[test]
-    fn settings_come_from_the_environment_then_the_file_then_the_defaults() {
+        let keys = tempfile::tempdir().unwrap();
+        let keys = keys.path().to_str().unwrap();
         let bare = App::for_test(
-            "[ports]\npgvector = 5433\n[dispatch]\nadmit_enable = \" true\"",
-            &[],
-        );
-        let shown = bare.part::<Shown>();
-        assert_eq!(
-            [&shown.preempt, &shown.kv_fork, &shown.smartroute],
-            [
-                &json!({"enabled": false, "quantum_s": 8.0, "slice_tokens": 512}),
-                &json!({"enabled": false, "paging_enabled": true, "slot": 0, "max_branches": 4}),
-                &json!({"enabled": false, "budget": 0.0}),
-            ]
-        );
-        assert_eq!(
-            shown.priority_gate,
-            json!({"enabled": true, "starvation_s": 4.0})
-        );
-        assert_eq!(shown.passport["enabled"], true);
-        assert_eq!(shown.admission["enabled"], false);
-        assert_eq!(shown.db_url, "http://localhost:5433");
-
-        let set = App::for_test(
-            "[dispatch]\nrr_enable = true\nrr_quantum_s = 2\nkv_paging_enable = false\n\
-             agent_concurrency = 5\nlane_concurrency = 4\nlane_concurrency_cpu = 0\n\
-             lane_concurrency_gpu_1 = 6\nadmit_enable = \"on\"\n\
-             [knowledge]\nevict_enable = true\nevict_batch = 7\n\
-             [cost]\nenable = \"maybe\"\nbudget_usd = 1.5",
+            "[ports]\nagent_pipe = 8700\npgvector = 5433\n[psi]\nenable = false\n\
+             [agents.a0]\nendpoint = 'http://127.0.0.1:1/v1'\nmodel = 'm'",
             &[
-                ("MIOS_RR_QUANTUM_S", "0"),
-                ("MIOS_KNOWLEDGE_EVICT_BATCH", "junk"),
-                ("MIOS_KNOWLEDGE_EVICT", "'no'"),
-                ("MIOS_SKILLS_ENABLE", "NO"),
-                ("MIOS_SKILLS_MIN_LENGTH", "5"),
-                ("MIOS_PASSPORT_VERIFY_ON_READ", "yes"),
-                ("MIOS_AGENT_LANE_CONCURRENCY_GPU_2", "9"),
+                ("MIOS_PASSPORT_KEY_DIR", keys),
+                ("MIOS_LAUNCHER_SOCK", keys),
             ],
         );
-        let shown = set.part::<Shown>();
-        assert_eq!(
-            shown.preempt,
-            json!({"enabled": true, "quantum_s": 0.0, "slice_tokens": 512})
+        let full = App::for_test(
+            &format!(
+                "verbs = {{a.section = 'S', b.section = 'S', c.section = 'S'}}\n\
+                 [ports]\npgvector = 5433\n\
+                 [agents.hermes]\nrole = 'gateway'\ndefault = true\nendpoint = '{ok}'\nmodel = 'm'\n\
+                 [agents.opencode]\nrole = 'coder'\nendpoint = '{at}/refused'\nmodel = 'c'\n\
+                 [agents.off]\nenabled = false\nendpoint = '{at}/broken'\nmodel = 'z'\n\
+                 [agents.bare]\nmodel = 'b'\n\
+                 [ai]\npermission_tiers = ['public', 'user', 'admin']\n\
+                 [dispatch]\nadmit_load_ceil = 7\nkernel_route = true\npriority_queue_enable = false\n\
+                 global_concurrency = 5\nkv_paging_enable = false\n\
+                 [security]\nallowlist_hosts = ['localhost', '127.0.0.1']\n\
+                 firewall_high_privilege_verbs = ['container_restart', 'own']"
+            ),
+            &[
+                ("MIOS_AGENT_PIPE_TOOL_BACKEND", &ok),
+                ("MIOS_PASSPORT_ENABLE", "false"),
+                ("MIOS_LAUNCHER_SOCK", "/nonexistent/launcher.sock"),
+                ("MIOS_PG_BACKEND", "legacy"),
+            ],
         );
-        assert_eq!(
-            shown.knowledge_eviction,
-            json!({"enabled": false, "dry_run": false, "interval_s": 3600, "ttl_days": 90,
-                "max_rows": 50000, "batch": 7})
-        );
-        assert_eq!(shown.cost, json!({"enabled": true, "budget_usd": 1.5}));
-        assert!(!shown.kv_paging);
-        assert_eq!(shown.admission["enabled"], false);
-        assert_eq!(
-            (&shown.skills["enabled"], &shown.skills["min_length"]),
-            (&json!(false), &json!(5))
-        );
-        assert!(shown.verify_on_read);
-        let caps = ["cpu", "gpu-1", "gpu-2", "igpu"].map(|lane| lane_cap(&set, lane, 5));
-        assert_eq!(caps, [1, 6, 9, 4]);
-    }
-
-    /// The names and order of a report's fields, two levels deep.
-    fn fields(report: &Value) -> Vec<String> {
-        let mut all = Vec::new();
-        for (key, value) in report.as_object().unwrap() {
-            all.push(key.clone());
-            for inner in value.as_object().into_iter().flatten() {
-                all.push(format!("{key}.{}", inner.0));
+        let _call = lane_sem(&full, "gpu").acquire().await;
+        lane_sem(&full, "cpu");
+        let _place = full.part::<PriorityGate>().acquire(5.0, None).await;
+        pick_tool_backend_alternative(&full, &[]).await; // makes the resolver
+        for (app, expected) in [(bare, BARE), (full, FULL)] {
+            let at = serve(router().with_state(app)).await;
+            let expected: Value = serde_json::from_str(expected).unwrap();
+            for (path, expected) in expected.as_object().unwrap() {
+                let reply = http::get(format!("{at}{path}")).send().await.unwrap();
+                let report: Value = reply.json().await.unwrap();
+                has(&report, expected, path);
+                if let Some(passport) = report["passport"].as_object() {
+                    assert_eq!(passport.keys().next_back().unwrap(), "verify_on_read");
+                }
             }
         }
-        all.sort();
-        all
-    }
 
-    #[tokio::test]
-    async fn the_routes_answer_with_every_block() {
-        let app = App::for_test(
-            "[ports]\nagent_pipe = 8700\npgvector = 5433\n[agents.a0]\nendpoint = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
-             [psi]\nenable = false",
-            &[],
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let at = format!("http://{}", listener.local_addr().unwrap());
-        let service = router().with_state(app);
-        tokio::spawn(async move { axum::serve(listener, service).await });
-        let ask = |path: &str| {
-            let url = format!("{at}{path}");
-            async move { http::get(url).send().await.unwrap().json().await.unwrap() }
-        };
-
-        let cluster: Value = ask("/v1/cluster/health").await;
-        assert_eq!(cluster["object"], "mios.cluster.health");
-        assert_eq!(cluster["agents"][0]["effective_up"], false);
-        assert!(cluster["psi"].is_object());
-        assert_eq!(cluster["config_divergences"], 0);
-
-        let scheduler: Value = ask("/v1/scheduler").await;
-        for field in [
-            "priority_gate.queued",
-            "preempt.free_slots",
-            "cost.by_lane",
-            "kernel.modes",
-        ] {
-            assert!(fields(&scheduler).contains(&field.to_owned()), "{field}");
-        }
-
-        let health: Value = ask("/health").await;
-        let passport = health["passport"].as_object().unwrap();
-        assert_eq!(passport.keys().next_back().unwrap(), "verify_on_read");
-        assert_eq!(
-            (&health["status"], &health["port"]),
-            (&json!("ok"), &json!(8700))
-        );
-        let version = health["version"].as_str();
-        assert!(
-            version.is_some_and(|v| !v.is_empty()),
-            "version {version:?}"
-        );
-        assert_eq!(health["agents"]["a0"]["model"], "m");
-        assert_eq!(health["psi"]["highest_resource"], Value::Null);
-        assert_eq!(health["config_divergences"], 0);
-    }
-
-    #[tokio::test]
-    async fn a_silent_database_holds_up_neither_the_answer_nor_more_than_one_thread() {
+        // A silent database holds up neither the answer nor more than one thread.
         let turn = Arc::new(tokio::sync::Mutex::new(()));
         let (release, silent) = std::sync::mpsc::channel::<()>();
         in_turn(turn.clone(), move || {
