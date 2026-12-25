@@ -73,7 +73,11 @@ fn tally(inventory: &Value, stale: bool) -> Tally {
             .as_str()
             .map(|id| &inventory["labels"][id]["state"]);
         let turn = first(row, &["turn"]).or(label.and_then(Value::as_str).map(str::to_owned));
-        let turn = turn.unwrap_or_default().trim().to_lowercase();
+        let mut turn = turn.unwrap_or_default().trim().to_lowercase();
+        // Workspace receipts never tell the turn of a head, so there is nothing to miss.
+        if turn == "unknown" && row["workspace_role"] == "head" {
+            turn.clear();
+        }
         let old = stale || truthy(&row["stale"]);
         if old || row["online"] != true {
             sum.stale += usize::from(old || !turn.is_empty());
@@ -95,6 +99,9 @@ fn tally(inventory: &Value, stale: bool) -> Tally {
 
 /// What a monitor frame tells about this host and its agents, in at most COLUMNS. NOW is in seconds since 1970.
 pub fn line(frame: &Value, columns: usize, now: f64, mode: GlyphMode) -> Line<'static> {
+    if columns == 0 {
+        return Line::default();
+    }
     let (marks, g) = (
         if mode == GlyphMode::Ascii {
             ASCII
@@ -341,6 +348,7 @@ mod tests {
             let capped = line.starts_with("╭ ") && line.ends_with(" ╮");
             assert_eq!(capped, columns >= 48, "{line}");
         }
+        assert_eq!(plain(&data, 0, Unicode), "");
         for columns in [
             1, 5, 10, 15, 20, 27, 28, 36, 40, 47, 48, 55, 56, 61, 80, 95, 96, 120, 159, 160, 240,
             320,
@@ -380,6 +388,15 @@ mod tests {
         assert_eq!((counts.running, counts.stale, counts.review), (1, 2, 1));
         let labels = json!({"agents": [{"agent_id": "w", "online": true}], "labels": {"w": {"state": "Waiting"}}});
         assert_eq!(tally(&labels, false).waiting, 1);
+        for (role, stale) in [("head", 0), ("worker", 1)] {
+            let row =
+                json!({"agent_id": "h", "online": true, "turn": "unknown", "workspace_role": role});
+            assert_eq!(
+                tally(&json!({ "agents": [row] }), false).stale,
+                stale,
+                "{role}"
+            );
+        }
 
         let unknown = "?miosd  ?AI  cpu —  mem —  ⇅ —";
         let healthy = "●miosd  ●AI  cpu 12%  mem 48%  ⇅ up";

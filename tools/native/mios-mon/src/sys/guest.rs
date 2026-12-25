@@ -30,10 +30,10 @@ pub fn running_distros(halt: &super::Halt) -> Vec<String> {
 #[cfg(any(windows, test))]
 pub fn bound(
     binding: &Value,
-    config: &toml::Value,
+    config: impl FnOnce() -> toml::Value,
     running: &[String],
 ) -> Option<(String, String)> {
-    let set = |path| {
+    let set = |config: &toml::Value, path| {
         at(config, path)?
             .as_str()
             .filter(|s| !s.is_empty())
@@ -47,16 +47,16 @@ pub fn bound(
     };
     let (names, user) = match (own("distro"), own("linuxUser")) {
         (Some(distro), Some(user)) => (vec![distro], user),
-        _ => (
-            [
-                set("bootstrap.dev_vm.machine_name").map(|n| format!("podman-{n}")),
-                set("bootstrap.dev_vm.wsl_distro"),
-            ]
-            .into_iter()
-            .flatten()
-            .collect(),
-            set("identity.username")?,
-        ),
+        _ => {
+            let config = config();
+            let machine = set(&config, "bootstrap.dev_vm.machine_name");
+            let names = [
+                machine.map(|n| format!("podman-{n}")),
+                set(&config, "bootstrap.dev_vm.wsl_distro"),
+            ];
+            let user = set(&config, "identity.username")?;
+            (names.into_iter().flatten().collect(), user)
+        }
     };
     let runs = |name: &String| running.iter().find(|r| r.eq_ignore_ascii_case(name));
     Some((names.iter().find_map(runs)?.clone(), user))
@@ -107,7 +107,7 @@ mod tests {
             (&Value::Null, "", "MiOS", None),
         ] {
             let running: Vec<_> = running.split(' ').map(str::to_owned).collect();
-            let got = bound(binding, &toml::from_str(settings).unwrap(), &running);
+            let got = bound(binding, || toml::from_str(settings).unwrap(), &running);
             let found = found.map(|(d, u)| (d.to_owned(), u.to_owned()));
             assert_eq!(got, found, "{binding} {running:?}");
         }

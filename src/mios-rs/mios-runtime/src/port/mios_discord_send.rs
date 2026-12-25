@@ -388,7 +388,8 @@ fn discord_send(args: &[String]) -> i32 {
     code
 }
 
-fn executable(path: &Path) -> bool {
+/// Whether this user may run the file.
+pub fn executable(path: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     // SAFETY: access() only reads the NUL-terminated path.
     path.is_file()

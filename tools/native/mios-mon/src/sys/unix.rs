@@ -24,10 +24,6 @@ const ENV: &str = "/usr/bin/env";
 /// Starts the agent clients.
 pub const AGENTS: &str = "/usr/bin/mios";
 
-pub fn agents(_: &Halt) -> io::Result<Command> {
-    Ok(Command::new(AGENTS))
-}
-
 /// Ends its `Halt`s when dropped.
 pub struct Stop(UnixStream);
 impl Drop for Stop {
@@ -159,6 +155,10 @@ pub fn hold_interrupt(args: &[String]) {
             .args(args)
             .exec();
     }
+}
+/// PROGRAM where the agents run: here.
+pub fn in_guest(_: &Halt, program: &str) -> io::Result<Command> {
+    Ok(Command::new(program))
 }
 /// The command that prints the --monitor-request document; a server that is a script runs under PYTHON.
 pub fn monitor_request(python: &str) -> io::Result<Command> {

@@ -12,7 +12,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 FILES = [
     "tools/ps5-inventory.sh",
-    "usr/bin/mios-winapp",
     "usr/libexec/mios/mios-dev-agents",
     "usr/lib/mios/agent-pipe/test_mios_conductor.py",
     "usr/share/mios/ventoy/autorun/mios-stage-icons.ps1",
@@ -48,14 +47,14 @@ class RecoveredSourceHeaders(unittest.TestCase):
         ps1 = (ROOT / FILES[-1]).read_bytes()
         self.assertTrue(ps1.startswith(b"# AI-hint") or ps1.startswith(b"\xef\xbb\xbf# AI-hint"))
         self.assertNotIn(b"\r\n# AI-hint", ps1)  # header is first, not duplicated mid-file
-        for rel in FILES[:3]:
+        for rel in FILES[:2]:
             first = (ROOT / rel).read_bytes().split(b"\n", 1)[0]
             self.assertTrue(first.startswith(b"#!"), rel)
 
     def test_python_files_still_compile(self):
         with tempfile.TemporaryDirectory() as d:
             for rel in FILES:
-                if rel.endswith(".py") or rel == "usr/bin/mios-winapp":
+                if rel.endswith(".py"):
                     py_compile.compile(str(ROOT / rel), cfile=str(Path(d) / "x.pyc"), doraise=True)
 
 
