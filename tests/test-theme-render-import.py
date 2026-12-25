@@ -12,6 +12,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 RENDER = ROOT / "usr/libexec/mios/mios-theme-render"
 LIBRARY = ROOT / "usr/lib/mios/mios_toml.py"
+ALIASES = ROOT / "usr/share/mios/reference/alias-derivation.tsv"
 
 
 def load_renderer(path):
@@ -32,6 +33,8 @@ class ThemeRendererImportCheck(unittest.TestCase):
             (installed / "usr/lib/mios").mkdir(parents=True)
             shutil.copy2(RENDER, installed / "usr/libexec/mios/mios-theme-render")
             shutil.copy2(LIBRARY, installed / "usr/lib/mios/mios_toml.py")
+            (installed / "usr/share/mios/reference").mkdir(parents=True)
+            shutil.copy2(ALIASES, installed / "usr/share/mios/reference/alias-derivation.tsv")
             deployed = load_renderer(installed / "usr/libexec/mios/mios-theme-render")
 
         self.assertEqual(sys.path, original_path)

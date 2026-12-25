@@ -4,6 +4,9 @@
 
 #![warn(clippy::unwrap_used, clippy::panic, clippy::todo)]
 
+mod android;
+#[cfg(target_os = "linux")]
+mod agent_apps;
 #[cfg(target_os = "linux")]
 mod appmenu;
 mod build_log_copy;
@@ -762,6 +765,8 @@ enum Commands {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Drive an Android phone over ADB ([android.adb]). Exit: 3 no phone, 4 unauthorized, 5 offline, 6 several phones, 7 not one element, 124 timeout, 127 no adb
+    Android(android::AndroidArgs),
     /// System-wide CPU isolation and latency tuning ([tune]): `--dry-run` prints the mutation plan, `--apply` performs it with checked writes
     #[cfg(target_os = "linux")]
     Tune {
@@ -785,6 +790,12 @@ enum Commands {
         role_target: String,
         #[arg(long, default_value = "/")]
         root: String,
+    },
+    /// Optional graphical agent app catalog, broker preflight and disposable canary
+    #[cfg(target_os = "linux")]
+    AgentApps {
+        #[command(subcommand)]
+        action: agent_apps::AgentAppsCommand,
     },
     /// The tmux-os launcher: one organised popup for apps, TUIs, running instances and the tmux-os actions ([keybindings.tmux.launcher])
     #[cfg(target_os = "linux")]
@@ -2550,6 +2561,7 @@ async fn main() {
             }
         }
         Commands::Summary => std::process::exit(summary::run()),
+        Commands::Android(args) => std::process::exit(android::run(args)),
         Commands::Env { arg } => std::process::exit(env::run(arg.clone())),
         #[cfg(target_os = "linux")]
         Commands::SealComposefs(args) => {
@@ -2736,6 +2748,13 @@ async fn main() {
                 "{}",
                 headless::boot_target(std::path::Path::new(root), role_target)
             );
+        }
+        #[cfg(target_os = "linux")]
+        Commands::AgentApps { action } => {
+            if let Err(error) = agent_apps::run(action) {
+                eprintln!("[miosd] agent-apps: {error}");
+                std::process::exit(1);
+            }
         }
         #[cfg(target_os = "linux")]
         Commands::Launcher { action } => {

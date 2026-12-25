@@ -317,11 +317,16 @@ class IdeWorkspaceHydration(unittest.TestCase):
 
     def test_global_workspace_keys_are_projected_without_terminal_focus(self):
         keys = json.loads((ROOT / "etc/skel/.local/share/code-server/User/keybindings.json").read_text())
-        by_key = {row["key"]: row for row in keys}
         for chord, command in (("ctrl+alt+h", "mios.home"), ("ctrl+alt+t", "mios.terminal"),
                                ("ctrl+alt+n", "mios.newTerminal")):
-            self.assertEqual(by_key[chord]["command"], command)
-            self.assertNotIn("when", by_key[chord])
+            rows = [row for row in keys if row["key"] == chord]
+            self.assertTrue(rows, chord)
+            # The global row leads; any later row for the same chord is a
+            # fallback that applies only while the workspace is not ready.
+            self.assertEqual(rows[0]["command"], command)
+            self.assertNotIn("when", rows[0])
+            for later in rows[1:]:
+                self.assertEqual(later.get("when"), "!mios.workspaceReady", chord)
         self.assertEqual(ssot()["keybindings"]["vscode_workspace"][0]["key"], "ctrl+alt+h")
 
 
