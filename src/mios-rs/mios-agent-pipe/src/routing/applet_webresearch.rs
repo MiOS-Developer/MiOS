@@ -173,51 +173,88 @@ pub fn router() -> axum::Router<Arc<App>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::routing::dispatch_cmd::tests::app_with_every_field;
     use axum::http::Request;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::UnixListener,
+    };
     use tower::ServiceExt;
 
+    const DONE: &str = "event: done\ndata: \n\n";
+
+    fn told(html: &str) -> String {
+        format!("event: status\ndata: <p class=\"mios-wr-status\">{html}</p>\n\n")
+    }
+
+    fn failed(html: &str) -> String {
+        format!("event: error\ndata: <p class=\"mios-wr-err\">{html}</p>\n\n")
+    }
+
+    /// A result frame; `rest` follows the link.
+    fn found(href: &str, title: &str, rest: &str) -> String {
+        format!(
+            "event: result\ndata: <li class=\"mios-wr-item\"><a href=\"{href}\" target=\"_blank\" \
+             rel=\"noopener noreferrer\">{title}</a>{rest}</li>\n\n"
+        )
+    }
+
     #[test]
-    fn results_arrive_as_escaped_items() {
-        let answer = json!({"results": [
-            {"title": "<b>", "url": "https://x/?a=1&b='2'", "snippet": "l1\nl2"},
-            {"link": "u"}, 7, {},
-        ]});
-        assert_eq!(frames(Ok(answer)), [
-            "event: result\ndata: <li class=\"mios-wr-item\"><a href=\"https://x/?a=1&amp;b=&#x27;2&#x27;\" target=\"_blank\" rel=\"noopener noreferrer\">&lt;b&gt;</a><p class=\"mios-wr-snip\">l1\ndata: l2</p></li>\n\n",
-            "event: result\ndata: <li class=\"mios-wr-item\"><a href=\"u\" target=\"_blank\" rel=\"noopener noreferrer\">u</a></li>\n\n",
-            "event: result\ndata: <li class=\"mios-wr-item\"><a href=\"#\" target=\"_blank\" rel=\"noopener noreferrer\">(result)</a></li>\n\n",
-            "event: status\ndata: <p class=\"mios-wr-status\">done &mdash; 3 result(s).</p>\n\n",
-            "event: done\ndata: \n\n",
-        ]);
+    fn answers_become_escaped_frames() {
         let many: Value = (0..7).map(|n| json!({"title": n.to_string()})).collect();
-        let shown = frames(Ok(many));
-        assert_eq!(shown.len(), 7);
-        assert!(shown[5].contains("done &mdash; 5 result(s)."));
-    }
-
-    #[test]
-    fn a_failed_or_empty_search_says_so() {
-        assert_eq!(
-            frames(Err("bo<om".into())),
-            [
-                "event: error\ndata: <p class=\"mios-wr-err\">search failed: bo&lt;om</p>\n\n",
-                "event: done\ndata: \n\n",
-            ]
-        );
-        assert_eq!(
-            frames(Ok(json!({"data": []}))),
-            [
-                "event: status\ndata: <p class=\"mios-wr-status\">no results.</p>\n\n",
-                "event: status\ndata: <p class=\"mios-wr-status\">done &mdash; 0 result(s).</p>\n\n",
-                "event: done\ndata: \n\n",
-            ]
-        );
-    }
-
-    #[test]
-    fn every_shape_of_answer_is_read() {
+        let mut five: Vec<String> = (0..5).map(|n| found("#", &n.to_string(), "")).collect();
+        five.extend([told("done &mdash; 5 result(s)."), DONE.into()]);
+        for (label, answer, expected) in [
+            (
+                "results",
+                Ok(json!({"results": [
+                    {"title": "<b>", "url": "https://x/?a=1&b='2'", "snippet": "l1\nl2"},
+                    {"link": "u"}, 7, {},
+                ]})),
+                vec![
+                    found(
+                        "https://x/?a=1&amp;b=&#x27;2&#x27;",
+                        "&lt;b&gt;",
+                        "<p class=\"mios-wr-snip\">l1\ndata: l2</p>",
+                    ),
+                    found("u", "u", ""),
+                    found("#", "(result)", ""),
+                    told("done &mdash; 3 result(s)."),
+                    DONE.into(),
+                ],
+            ),
+            (
+                "a script as title",
+                Ok(
+                    json!({"results": [{"title": "<script>alert(1)</script>", "url": "https://x/"}]}),
+                ),
+                vec![
+                    found("https://x/", "&lt;script&gt;alert(1)&lt;/script&gt;", ""),
+                    told("done &mdash; 1 result(s)."),
+                    DONE.into(),
+                ],
+            ),
+            ("more than the limit", Ok(many), five),
+            (
+                "a failure",
+                Err("bo<om".to_owned()),
+                vec![failed("search failed: bo&lt;om"), DONE.into()],
+            ),
+            (
+                "nothing found",
+                Ok(json!({"data": []})),
+                vec![
+                    told("no results."),
+                    told("done &mdash; 0 result(s)."),
+                    DONE.into(),
+                ],
+            ),
+        ] {
+            assert_eq!(frames(answer), expected, "{label}");
+        }
         for (answer, n) in [
             (json!([{"a": 1}, {"b": 2}, 3]), 2),
+            (json!({"data": [{"a": 1}]}), 1),
             (json!({"results": null, "hits": [{}]}), 1),
             (
                 json!({"output": "nope", "stdout": r#"{"hits": [{"x": 1}]}"#}),
@@ -236,31 +273,74 @@ mod tests {
 
     #[tokio::test]
     async fn the_routes_answer() {
-        let app = router().with_state(App::for_test("", &[]));
-        let ask = |path: &'static str| {
-            let app = app.clone();
-            async move {
-                let request = Request::get(path).body(Body::empty()).unwrap();
-                let answer = app.oneshot(request).await.unwrap();
-                assert_eq!(answer.status(), 200);
-                let kind = answer.headers()[CONTENT_TYPE].to_str().unwrap().to_owned();
-                let body = axum::body::to_bytes(answer.into_body(), 1 << 20).await;
-                (kind, String::from_utf8(body.unwrap().to_vec()).unwrap())
-            }
-        };
-        let (kind, page) = ask("/portal/app/webresearch").await;
-        assert_eq!(kind, "text/html; charset=utf-8");
-        assert!(page.contains(r##"hx-target="#mios-wr-out""##));
-        let (_, page) = ask("/portal/app/webresearch/render?q=no&q=a+%22b%22").await;
-        assert!(
-            page.contains(r#"stream?q=a &quot;b&quot;" sse-swap="result""#),
-            "{page}"
+        let folder = tempfile::tempdir().unwrap();
+        let socket = folder.path().join("launcher.sock");
+        let broker = UnixListener::bind(&socket).unwrap();
+        // Answers one command and hands it back; a second would find nobody.
+        let asked = tokio::spawn(async move {
+            let mut stream = BufReader::new(broker.accept().await.unwrap().0);
+            drop(broker);
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            let output = json!({"results": [
+                {"title": "Rust", "url": "https://rust-lang.test", "snippet": "systems lang"},
+                {"title": "Zig", "url": "https://ziglang.test"},
+            ]});
+            let reply = json!({"stdout": output.to_string(), "stderr": "", "exit_code": 0});
+            let reply = reply.to_string();
+            stream.write_all(reply.as_bytes()).await.unwrap();
+            line
+        });
+        let app = app_with_every_field(
+            "[verbs.web_search]\nsection = 'Web'\npermission = 'read'\n\
+             cmd = 'mios-web-search -n {limit=1} {query!}'",
+            &[
+                ("MIOS_LAUNCHER_SOCK", socket.to_str().unwrap()),
+                ("MIOS_DB_URL", "http://127.0.0.1:1"),
+                ("MIOS_PGVECTOR_ENABLE", "false"),
+            ],
         );
-        let (kind, frames) = ask("/portal/app/webresearch/stream?q=+%1F%1C").await;
-        assert_eq!(kind, "text/event-stream; charset=utf-8");
+        let app = router().with_state(app);
+        let (html, sse) = (
+            "text/html; charset=utf-8",
+            "text/event-stream; charset=utf-8",
+        );
+        assert!(PAGE.contains(r##"hx-target="#mios-wr-out""##));
+        let nothing = failed("empty query") + DONE;
+        let searched = [
+            told("searching &ldquo;langs&rdquo;&hellip;"),
+            found(
+                "https://rust-lang.test",
+                "Rust",
+                "<p class=\"mios-wr-snip\">systems lang</p>",
+            ),
+            found("https://ziglang.test", "Zig", ""),
+            told("done &mdash; 2 result(s)."),
+            DONE.into(),
+        ]
+        .concat();
+        let fragment = r##"<div hx-ext="sse" sse-connect="/portal/app/webresearch/stream?q=a &quot;b&quot;" sse-swap="result" hx-swap="beforeend"><li class="mios-wr-status" sse-swap="status" hx-swap="innerHTML"></li></div>"##;
+        for (path, kind, body) in [
+            ("", html, PAGE),
+            ("/render?q=no&q=a+%22b%22", html, fragment),
+            ("/stream?q=+%1F%1C", sse, &nothing),
+            ("/stream?q=langs", sse, &searched),
+        ] {
+            let request = Request::get(format!("/portal/app/webresearch{path}"));
+            let request = request.body(Body::empty()).unwrap();
+            let answer = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(answer.status(), 200, "{path}");
+            assert_eq!(answer.headers()[CONTENT_TYPE], kind, "{path}");
+            let got = axum::body::to_bytes(answer.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&got), body, "{path}");
+        }
+        // The empty query asked for no search, or it would be the one answered here.
         assert_eq!(
-            frames,
-            "event: error\ndata: <p class=\"mios-wr-err\">empty query</p>\n\nevent: done\ndata: \n\n"
+            asked.await.unwrap(),
+            "CAPTURE_JSON: mios-web-search -n 5 langs\n",
+            "the only search"
         );
     }
 }

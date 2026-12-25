@@ -150,110 +150,72 @@ impl PeerReputation {
 mod tests {
     use super::*;
 
-    /// A tracker with these delegations, `+` for one that worked and `-` for one that failed.
-    fn tracker(histories: &[(&str, &str)]) -> PeerReputation {
+    /// `a:3+ 2-; b:1-` is a tracker where three delegations to a worked and then two failed, and one to b failed.
+    fn tracker(histories: &str) -> PeerReputation {
         let peers = PeerReputation::default();
-        for (id, outcomes) in histories {
-            outcomes.chars().for_each(|c| peers.record(id, c == '+'));
+        for (id, runs) in histories
+            .split("; ")
+            .filter_map(|peer| peer.split_once(':'))
+        {
+            for run in runs.split_whitespace() {
+                let (times, outcome) = run.split_at(run.len() - 1);
+                for _ in 0..times.parse().unwrap() {
+                    peers.record(id, outcome == "+");
+                }
+            }
         }
         peers
     }
 
-    fn row(id: &str, ok: i64, bad: i64, streak_bad: i64) -> Value {
-        json!({"peer_id": id, "ok": ok, "bad": bad, "streak_bad": streak_bad})
+    /// `a 3 2 2; b 0 1 1` as rows: the peer, what worked, what failed, and the failures since.
+    fn rows(text: &str) -> Vec<Value> {
+        let row = |row: &str| {
+            let (id, counts) = row.split_once(' ')?;
+            let mut counts = counts.split(' ').map(|n| n.parse::<i64>().unwrap());
+            let [ok, bad, streak_bad] = std::array::from_fn(|_| counts.next().unwrap());
+            Some(json!({"peer_id": id, "ok": ok, "bad": bad, "streak_bad": streak_bad}))
+        };
+        text.split("; ").filter_map(row).collect()
     }
 
     #[test]
     fn peers_are_scored_ranked_and_restored_as_in_python() {
-        let steady = "+".repeat(20);
-        let (failing, forgiven) = (format!("{steady}---"), format!("{steady}---+"));
-        for (label, id, outcomes, counts, score) in [
-            ("unknown", "p", "", None, 0.5),
-            ("no name", "", "+", None, 0.5),
-            (
-                "one failure",
-                "p",
-                "-",
-                Some((0, 1, 1)),
-                0.18333333333333332,
-            ),
-            (
-                "failed only at first",
-                "p",
-                "-++++++++",
-                Some((8, 1, 0)),
-                0.8181818181818182,
-            ),
-            ("never works", "p", "--------", Some((0, 8, 8)), 0.0),
-            (
-                "always works",
-                "p",
-                &steady,
-                Some((20, 0, 0)),
-                0.9545454545454546,
-            ),
-            ("fails lately", "p", &failing, Some((20, 3, 3)), 0.39),
-            (
-                "works again",
-                "p",
-                &forgiven,
-                Some((21, 3, 0)),
-                0.8461538461538461,
-            ),
-            (
-                "three good, one bad",
-                "p",
-                "+++-",
-                Some((3, 1, 1)),
-                0.5166666666666666,
-            ),
-            (
-                "then a good one",
-                "p",
-                "+++++-+",
-                Some((6, 1, 0)),
-                7.0 / 9.0,
-            ),
-        ] {
-            let peers = tracker(&[(id, outcomes)]);
-            assert_eq!(peers.score(id), score, "{label}: score");
-            assert_eq!(peers.score("nobody"), 0.5, "{label}: another peer");
-            let rows: Vec<_> = counts
-                .into_iter()
-                .map(|(ok, bad, streak)| row(id, ok, bad, streak))
-                .collect();
-            assert_eq!(peers.rows(), rows, "{label}: counts");
+        let scores = "
+            unknown              | p:          |          | 0.5
+            no name              | :1+         |          | 0.5
+            one failure          | p:1-        | p 0 1 1  | 0.18333333333333332
+            failed only at first | p:1- 8+     | p 8 1 0  | 0.8181818181818182
+            never works          | p:8-        | p 0 8 8  | 0.0
+            always works         | p:20+       | p 20 0 0 | 0.9545454545454546
+            fails lately         | p:20+ 3-    | p 20 3 3 | 0.39
+            works again          | p:20+ 3- 1+ | p 21 3 0 | 0.8461538461538461
+            three good, one bad  | p:3+ 1-     | p 3 1 1  | 0.5166666666666666
+            then a good one      | p:5+ 1- 1+  | p 6 1 0  | 0.7777777777777778";
+        for line in scores.trim().lines() {
+            let cells: Vec<_> = line.split('|').map(str::trim).collect();
+            let (id, _) = cells[1].split_once(':').unwrap();
+            let peers = tracker(cells[1]);
+            let score: f64 = cells[3].parse().unwrap();
+            assert_eq!(peers.score(id), score, "score: {line}");
+            assert_eq!(peers.score("nobody"), 0.5, "another peer: {line}");
+            assert_eq!(peers.rows(), rows(cells[2]), "counts: {line}");
         }
 
-        let mixed = [("p1", "+++++-"), ("bad", "------"), ("one", "-")];
-        let extremes = [("reliable", "++++++++++"), ("flaky", "----------")];
-        for (label, histories, given, best_first) in [
-            ("nothing", &[][..], &[][..], &[][..]),
-            (
-                "no history keeps the order",
-                &[],
-                &["a", "b", "c", "d"],
-                &["a", "b", "c", "d"],
-            ),
-            (
-                "new ones in the middle",
-                &extremes,
-                &["flaky", "reliable", "fresh"],
-                &["reliable", "fresh", "flaky"],
-            ),
-            (
-                "equal ones keep their order",
-                &mixed,
-                &["bad", "new", "one", "p1", "new2"],
-                &["p1", "new", "new2", "one", "bad"],
-            ),
-        ] {
-            let given: Vec<_> = given.iter().map(|id| id.to_string()).collect();
-            assert_eq!(tracker(histories).rank(&given), best_first, "rank: {label}");
+        let mixed = "p1:5+ 1-; bad:6-; one:1-";
+        let ranks = "
+            nothing                     |                         |                      |
+            no history keeps the order  |                         | a b c d              | a b c d
+            new ones in the middle      | reliable:10+; flaky:10- | flaky reliable fresh | reliable fresh flaky
+            equal ones keep their order | p1:5+ 1-; bad:6-; one:1- | bad new one p1 new2 | p1 new new2 one bad";
+        for line in ranks.trim().lines() {
+            let cells: Vec<_> = line.split('|').map(str::trim).collect();
+            let given: Vec<_> = cells[2].split_whitespace().map(String::from).collect();
+            let ranked = tracker(cells[1]).rank(&given).join(" ");
+            assert_eq!(ranked, cells[3], "rank: {line}");
         }
         // Compared as text, because the peers stand in the order they were met.
         assert_eq!(
-            tracker(&mixed).snapshot().to_string(),
+            tracker(mixed).snapshot().to_string(),
             concat!(
                 r#"{"p1":{"ok":5,"bad":1,"streak_bad":1,"score":0.6},"#,
                 r#""bad":{"ok":0,"bad":6,"streak_bad":6,"score":0.0},"#,
@@ -262,27 +224,21 @@ mod tests {
             "snapshot"
         );
 
-        let before = tracker(&[("p2", "---"), ("p1", "+++++-"), ("p0", "++")]);
-        let sorted = vec![row("p0", 2, 0, 0), row("p1", 5, 1, 1), row("p2", 0, 3, 3)];
+        let before = tracker("p2:3-; p1:5+ 1-; p0:2+");
+        let sorted = rows("p0 2 0 0; p1 5 1 1; p2 0 3 3");
         assert_eq!(before.rows(), sorted, "rows are sorted");
-        let malformed = [
-            json!({"no_id": 1}),
-            json!(null),
-            json!("text"),
-            json!({"peer_id": "", "ok": 9}),
-            json!({"peer_id": "x", "ok": "many"}),
-            json!({"peer_id": " ok ", "ok": "2", "bad": null}),
-        ];
+        let malformed = json!([{"no_id": 1}, null, "text", {"peer_id": "", "ok": 9},
+            {"peer_id": "x", "ok": "many"}, {"peer_id": " ok ", "ok": "2", "bad": null}]);
         for (label, stored, kept) in [
-            ("a restart", &sorted[..], &sorted[..]),
-            ("malformed rows", &malformed, &[row("ok", 2, 0, 0)]),
-            ("nothing", &[], &[]),
+            ("nothing", &json!([]), vec![]),
+            ("malformed rows", &malformed, rows("ok 2 0 0")),
+            ("a restart", &json!(sorted), sorted.clone()),
         ] {
-            let after = tracker(&[("gone", "+")]);
-            after.restore(stored);
+            let after = tracker("gone:1+");
+            after.restore(stored.as_array().unwrap());
             assert_eq!(after.rows(), kept, "restore: {label}");
         }
-        let after = tracker(&[]);
+        let after = tracker("");
         after.restore(&sorted);
         for id in ["p0", "p1", "p2"] {
             assert_eq!(after.score(id), before.score(id), "restored score of {id}");
