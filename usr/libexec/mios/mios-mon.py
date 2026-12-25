@@ -1138,7 +1138,7 @@ if TEXTUAL_AVAILABLE:
         #left-pane, #right-pane, #top-right-bar {{
             background: {SCREEN_BACKGROUND};
         }}
-        TabbedContent {{
+        Screen TabbedContent {{
             height: 1fr;
             width: 100%;
         }}
