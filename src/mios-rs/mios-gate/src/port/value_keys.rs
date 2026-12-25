@@ -27,7 +27,7 @@ const EXEMPT_VALUES: [&str; 10] = [
 ];
 const DEFAULT_HEADER: &str = "\
 # value-dup-baseline.tsv -- ratcheted exemption ledger for
-# automation/98-drift-checks.sh::check_no_duplicate_value_key (WS-GUP task_2063).
+# automation/98-drift-checks.sh::check_no_duplicate_value_key.
 # Regenerate: MIOS_VALUE_DUP_BASELINE_BUMP=1 bash automation/98-drift-checks.sh check_no_duplicate_value_key
 # Format: value<TAB>key_count<TAB>comma-separated MIOS_* keys  (value escapes \\\\ \\t \\r)";
 
@@ -104,6 +104,8 @@ impl Alias {
     }
 }
 
+/// The registered pairs; a row that is not three tab-separated fields is an error, or nothing would
+/// check the pair it names.
 fn alias_rows(path: &Path) -> Result<Vec<Alias>, String> {
     let body = text(path)?;
     let parse = |(line, raw): (usize, &str)| {
@@ -119,8 +121,18 @@ fn alias_rows(path: &Path) -> Result<Vec<Alias>, String> {
             reason: reason.trim().to_owned(),
         })
     };
-    let rows = rows(&body, |line| line.trim_start().starts_with('#'));
-    Ok(rows.into_iter().filter_map(parse).collect())
+    rows(&body, |line| line.trim_start().starts_with('#'))
+        .into_iter()
+        .map(|row| {
+            parse(row).ok_or_else(|| {
+                format!(
+                    "{} line {}: expected canonical, alias and disposition separated by tabs",
+                    path.display(),
+                    row.0
+                )
+            })
+        })
+        .collect()
 }
 
 /// What makes two names one declaration: the key path both trace to. An untraced name stands alone.
@@ -445,7 +457,13 @@ fn aliases(ctx: &Ctx) -> Result<Check, String> {
     let stdout = std::str::from_utf8(&out.stdout)
         .map_err(|e| format!("mios-env-snapshot printed no readable environment: {e}"))?;
     let env = assignments(stdout);
+    if env.is_empty() {
+        return Err("mios-env-snapshot printed no name, so no pair can be compared".into());
+    }
     let rows = alias_rows(&table)?;
+    if rows.is_empty() {
+        return Err(format!("{} registers no pair", under(&table, &ctx.root)));
+    }
     let sources = if rows.iter().any(Alias::keep_distinct) {
         declarations(&ctx.root)
             .map_err(|why| format!("keep-distinct rows cannot be verified: {why}"))?
@@ -474,15 +492,25 @@ fn aliases(ctx: &Ctx) -> Result<Check, String> {
             }));
             continue;
         };
-        if matches!(disposition.as_str(), "derive" | "delete") && va != vb {
-            bad.push(format!(
-                "{a}={} != {b}={} (disposition={disposition}: MUST be equal -- silent SSOT divergence)",
-                repr_str(va),
-                repr_str(vb)
-            ));
-        }
-        if !row.keep_distinct() {
-            continue;
+        match disposition.as_str() {
+            "keep-distinct" => {}
+            "derive" | "delete" => {
+                if va != vb {
+                    bad.push(format!(
+                        "{a}={} != {b}={} (disposition={disposition}: MUST be equal -- silent SSOT divergence)",
+                        repr_str(va),
+                        repr_str(vb)
+                    ));
+                }
+                continue;
+            }
+            _ => {
+                bad.push(format!(
+                    "line {line}: {a} / {b} has the disposition {}, which is none of derive, delete and keep-distinct, so nothing compares the pair",
+                    repr_str(disposition)
+                ));
+                continue;
+            }
         }
         if !row.reasoned() {
             bad.push(format!(
@@ -520,110 +548,289 @@ fn aliases(ctx: &Ctx) -> Result<Check, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Named;
     use super::*;
 
     const REASON: &str = "# a priority level and a ceiling that agree by accident";
+    const DECLARED: &str = "[a]\nk = \"x9\"\n[b]\nk = \"x9\"\n[c]\nk = \"x9\"\n";
+    const NEW: &str = "NEW duplicate-value group, not on the ratchet ledger: 'x9' is declared by MIOS_A_K, MIOS_B_K -- collapse it to one declaration, or, only if they are distinct facts, register the pair keep-distinct with its reason in value-aliases.tsv";
+    const EXCEEDS: &str = "duplicate-value group count 1 EXCEEDS the ratchet ceiling 0 -- collapse the new duplicate instead of raising the ceiling";
+    const TWO_KEYS: &str = "resolver emitted 2 MIOS_* keys forming 1 non-exempt duplicate-value groups (0 more explained by keep-distinct rows); ledger declares 0";
+    /// A file the tree lacks.
+    const ABSENT: &str = "\0";
 
-    /// A tree declaring `[a] k`, `[b] k` and `[c] k`, whose snapshot tool prints `env`.
-    fn tree(env: &str, aliases: &str, ledger: &str) -> (tempfile::TempDir, Ctx) {
+    /// Name, check, mios.toml, environment, alias table, ledger, outcome.
+    type Row<'a> = (
+        &'a str,
+        Named,
+        &'a str,
+        &'a str,
+        String,
+        String,
+        &'a [&'a str],
+    );
+
+    /// A tree whose snapshot tool prints `env`, or is `env` when that is a script.
+    fn tree(ssot: &str, env: &str, aliases: &str, ledger: &str) -> (tempfile::TempDir, Ctx) {
         let tmp = tempfile::tempdir().unwrap();
+        let printing = format!("cat <<'END'\n{env}\nEND\n");
+        let script = env == ABSENT || env.starts_with("#!");
         for (path, body) in [
-            (SSOT, "[a]\nk = \"x9\"\n[b]\nk = \"x9\"\n[c]\nk = \"x9\"\n"),
-            (SNAPSHOT, &format!("cat <<'END'\n{env}\nEND\n")),
+            (SSOT, ssot),
+            (SNAPSHOT, if script { env } else { &printing }),
             (ALIASES, aliases),
             (BASELINE, ledger),
         ] {
             let path = tmp.path().join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, body).unwrap();
+            if body != ABSENT {
+                std::fs::write(path, body).unwrap();
+            }
         }
         let root = tmp.path().to_owned();
         (tmp, Ctx { root, args: vec![] })
     }
 
-    #[test]
-    fn a_shared_value_is_a_finding_until_ledger_or_reason_covers_it() {
-        let env = "MIOS_A_K=x9\nMIOS_B_K=x9\nMIOS_ROOT_A=/\nMIOS_ROOT_B=/";
-        let (_tmp, ctx) = tree(env, "", "#!ceiling\t0\n");
-        assert_eq!(
-            no_duplicate_value_key(&ctx).findings,
-            [
-                "NEW duplicate-value group, not on the ratchet ledger: 'x9' is declared by MIOS_A_K, MIOS_B_K -- collapse it to one declaration, or, only if they are distinct facts, register the pair keep-distinct with its reason in value-aliases.tsv",
-                "duplicate-value group count 1 EXCEEDS the ratchet ceiling 0 -- collapse the new duplicate instead of raising the ceiling",
-                "resolver emitted 4 MIOS_* keys forming 1 non-exempt duplicate-value groups (0 more explained by keep-distinct rows); ledger declares 0",
-            ]
-        );
-        let row = format!("MIOS_A_K\tMIOS_B_K\tkeep-distinct\t{REASON}\n");
-        let (_tmp, ctx) = tree(env, &row, "#!ceiling\t0\n");
-        let check = no_duplicate_value_key(&ctx);
-        assert!(check.findings.is_empty() && check.cannot_run.is_none());
-        assert_eq!(check.summary, "0 groups at ceiling 0; 1 coincidental groups explained by value-aliases.tsv keep-distinct rows");
+    /// The findings, the reason it could not run or the clean summary.
+    fn outcome(check: Named, ctx: &Ctx) -> Vec<String> {
+        let check = check.1(ctx);
+        let lines = match check.cannot_run {
+            Some(why) => vec![format!("cannot run: {why}")],
+            None if check.findings.is_empty() => vec![format!("clean: {}", check.summary)],
+            None => check.findings,
+        };
+        let root = ctx.root.to_string_lossy();
+        lines.iter().map(|l| l.replace(&*root, "ROOT")).collect()
+    }
+
+    /// The lines of the ledger written anew, and what the check then says of it.
+    fn regenerated(ctx: &Ctx) -> Check {
+        let mut lines = vec![duplicates(ctx, true).unwrap().summary];
+        let ledger = std::fs::read_to_string(ctx.root.join(BASELINE)).unwrap();
+        lines.extend(ledger.split('\n').map(str::to_owned));
+        lines.extend(outcome(CHECKS[0], ctx));
+        Check::of(lines, "")
     }
 
     #[test]
-    fn a_ledger_row_that_no_longer_matches_is_a_finding() {
-        let env = "MIOS_A_K=x9\nMIOS_B_K=x9";
-        let ledger = "#!ceiling\t1\nx9\t2\tMIOS_A_K,MIOS_C_K\n\\#gone\t2\tMIOS_P,MIOS_Q\n";
-        let (_tmp, ctx) = tree(env, "", ledger);
-        assert_eq!(
-            no_duplicate_value_key(&ctx).findings[..3],
-            [
+    fn one_value_has_one_declaration_and_each_registered_pair_holds() {
+        let ab = "MIOS_A_K=x9\nMIOS_B_K=x9";
+        let abc = "MIOS_A_K=x9\nMIOS_B_K=x9\nMIOS_C_K=x9";
+        let none = "#!ceiling\t0\n";
+        let held = "x9\t2\tMIOS_A_K,MIOS_B_K\n";
+        let at = |ceiling: &str| format!("#!ceiling\t{ceiling}\n{held}");
+        let row = |pair: &str, rest: &str| format!("{}\t{rest}\n", pair.replace(' ', "\t"));
+        let distinct = |pair: &str| row(pair, &format!("keep-distinct\t{REASON}"));
+        let a_b = distinct("MIOS_A_K MIOS_B_K");
+        let spelled = "[code_mode]\nx = 'v'\n[codemode]\nx = 'v'\n";
+        let broken = [
+            row("MIOS_A_K MIOS_OTHER", "derive"),
+            row("MIOS_A_K MIOS_GONE", "derive"),
+            row("MIOS_A_K MIOS_B_K", "keep-distinct"),
+            row("MIOS_B_K MIOS_A_K", "derive"),
+            distinct("MIOS_A_K MIOS_FREE"),
+            distinct("MIOS_A_K MIOS_A_K"),
+        ];
+        let new: &[&str] = &[NEW, EXCEEDS, TWO_KEYS];
+        let explained: &[&str] = &["clean: 0 groups at ceiling 0; 1 coincidental groups explained by value-aliases.tsv keep-distinct rows"];
+        let on_ledger: &[&str] = &["clean: 1 groups at ceiling 1; 0 coincidental groups explained by value-aliases.tsv keep-distinct rows"];
+        let no_group: &[&str] = &["clean: 0 groups at ceiling 0; 0 coincidental groups explained by value-aliases.tsv keep-distinct rows"];
+        let one_pair: &[&str] = &["clean: 1 registered pairs hold in the resolved environment"];
+        let exits = "#!/bin/bash\necho first >&2\necho broken >&2\nexit 3\n";
+        let named =
+            "MIOS_PORTS_AGENT_PIPE=8470\nMIOS_PORT_AGENT_PIPE=8470\nMIOS_AGENT_PIPE_PORT=8470";
+        let (dup, pair, bump): (Named, _, _) = (
+            CHECKS[0],
+            CHECKS[1],
+            ("regenerated", regenerated as fn(&Ctx) -> Check),
+        );
+        let rows: Vec<Row> = vec![
+            ("a new group, and punctuation is none", dup, DECLARED, "MIOS_A_K=x9\nMIOS_B_K=x9\nMIOS_ROOT_A=/\nMIOS_ROOT_B=/", "".into(), none.into(), &[
+                NEW,
+                EXCEEDS,
+                "resolver emitted 4 MIOS_* keys forming 1 non-exempt duplicate-value groups (0 more explained by keep-distinct rows); ledger declares 0",
+            ]),
+            ("a reasoned row explains it", dup, DECLARED, ab, a_b.clone(), none.into(), explained),
+            ("a row without a reason explains nothing", dup, DECLARED, ab, row("MIOS_A_K MIOS_B_K", "keep-distinct"), none.into(), new),
+            ("nor does one with a short reason", dup, DECLARED, ab, row("MIOS_A_K MIOS_B_K", "keep-distinct\t# short"), none.into(), new),
+            ("nor does a derive row", dup, DECLARED, ab, row("MIOS_A_K MIOS_B_K", &format!("derive\t{REASON}")), none.into(), new),
+            ("nor does one whose canonical side has another value", dup, DECLARED, "MIOS_A_K=x9\nMIOS_B_K=x9\nMIOS_C_K=7", distinct("MIOS_C_K MIOS_B_K"), none.into(), &[
+                NEW,
+                EXCEEDS,
+                "resolver emitted 3 MIOS_* keys forming 1 non-exempt duplicate-value groups (0 more explained by keep-distinct rows); ledger declares 0",
+            ]),
+            ("a row does not explain a third name", dup, DECLARED, abc, a_b.clone(), none.into(), &[
+                "NEW duplicate-value group, not on the ratchet ledger: 'x9' is declared by MIOS_A_K, MIOS_C_K -- collapse it to one declaration, or, only if they are distinct facts, register the pair keep-distinct with its reason in value-aliases.tsv",
+                EXCEEDS,
+                "resolver emitted 3 MIOS_* keys forming 1 non-exempt duplicate-value groups (0 more explained by keep-distinct rows); ledger declares 0",
+            ]),
+            ("a row for each does", dup, DECLARED, abc, a_b.clone() + &distinct("MIOS_A_K MIOS_C_K"), none.into(), explained),
+            ("spellings of one declaration", dup, "[ports]\nagent_pipe = 8470\n", named, "".into(), none.into(), no_group),
+            ("two declarations spelled alike", dup, spelled, "MIOS_CODE_MODE_X=v\nMIOS_CODEMODE_X=v", "".into(), none.into(), &[
+                "NEW duplicate-value group, not on the ratchet ledger: 'v' is declared by MIOS_CODEMODE_X, MIOS_CODE_MODE_X -- collapse it to one declaration, or, only if they are distinct facts, register the pair keep-distinct with its reason in value-aliases.tsv",
+                EXCEEDS,
+                TWO_KEYS,
+            ]),
+            ("protocol and empty values", dup, DECLARED, "MIOS_A_K=80\nMIOS_B_K=80\nMIOS_C_K=\nMIOS_D=\nMIOS_E=true\nMIOS_F=true", "".into(), none.into(), no_group),
+            ("a group on the ledger", dup, DECLARED, ab, "".into(), at("1"), on_ledger),
+            ("a ledger row that grew", dup, DECLARED, abc, "".into(), at("1"), &[
+                "group 'x9' GREW: MIOS_C_K now also declare it",
+                "resolver emitted 3 MIOS_* keys forming 1 non-exempt duplicate-value groups (0 more explained by keep-distinct rows); ledger declares 1",
+            ]),
+            ("growth explained by its own row", dup, DECLARED, abc, distinct("MIOS_A_K MIOS_C_K"), at("1"), on_ledger),
+            ("ledger rows that no longer match", dup, DECLARED, ab, "".into(), "#!ceiling\t1\nx9\t2\tMIOS_A_K,MIOS_C_K\n\\#gone\t2\tMIOS_P,MIOS_Q\n".into(), &[
                 "group 'x9' GREW: MIOS_B_K now also declare it",
                 "ledger records a group for '#gone' that no longer exists -- tighten the ledger",
                 "group 'x9' SHRANK: MIOS_C_K no longer resolve to it -- tighten the ledger",
-            ]
-        );
-    }
-
-    #[test]
-    fn a_regenerated_ledger_is_clean_and_keeps_its_header() {
-        let env = "MIOS_A_K=x9\nMIOS_B_K=x9\nMIOS_P=# a\\tb\nMIOS_Q=# a\\tb\nMIOS_R=# a\\tb";
-        let (tmp, ctx) = tree(env, "", "# kept\n#!ceiling\t7\nold\t1\tMIOS_Z\n");
-        duplicates(&ctx, true).unwrap();
-        let ledger = std::fs::read_to_string(tmp.path().join(BASELINE)).unwrap();
-        assert_eq!(
-            ledger,
-            "# kept\n#!ceiling\t2\n\\# a\\\\tb\t3\tMIOS_P,MIOS_Q,MIOS_R\nx9\t2\tMIOS_A_K,MIOS_B_K\n"
-        );
-        assert!(duplicates(&ctx, false).unwrap().findings.is_empty());
-    }
-
-    #[test]
-    fn a_registered_pair_must_be_emitted_and_mean_what_it_says() {
-        let env = "MIOS_A_K=x9\nMIOS_B_K=x9\nMIOS_FREE=x9\nMIOS_OTHER=2";
-        let clean = format!("# note\nMIOS_A_K\tMIOS_B_K\tkeep-distinct\t{REASON}\nMIOS_A_K\tMIOS_FREE\tderive\nT_\tU_\tderive\n");
-        let (_tmp, ctx) = tree(env, &clean, "");
-        let check = value_aliases(&ctx);
-        assert!(check.findings.is_empty() && check.cannot_run.is_none());
-
-        let broken = format!("MIOS_A_K\tMIOS_OTHER\tderive\nMIOS_A_K\tMIOS_GONE\tderive\nMIOS_A_K\tMIOS_B_K\tkeep-distinct\nMIOS_B_K\tMIOS_A_K\tderive\nMIOS_A_K\tMIOS_FREE\tkeep-distinct\t{REASON}\nMIOS_A_K\tMIOS_A_K\tkeep-distinct\t{REASON}\n");
-        let (_tmp, ctx) = tree(env, &broken, "");
-        assert_eq!(
-            value_aliases(&ctx).findings,
-            [
+                "resolver emitted 2 MIOS_* keys forming 1 non-exempt duplicate-value groups (0 more explained by keep-distinct rows); ledger declares 1",
+            ]),
+            ("a ceiling left high", dup, DECLARED, ab, "".into(), at("2"), &[
+                "duplicate-value group count 1 is BELOW the ratchet ceiling 2 -- lower the ceiling to 1 so the progress is locked in",
+                "resolver emitted 2 MIOS_* keys forming 1 non-exempt duplicate-value groups (0 more explained by keep-distinct rows); ledger declares 2",
+            ]),
+            ("a ledger without a ceiling", dup, DECLARED, ab, "".into(), held.into(), &[
+                "ratchet ledger carries no #!ceiling directive -- a ratchet without a ceiling is not a ratchet",
+                "resolver emitted 2 MIOS_* keys forming 1 non-exempt duplicate-value groups (0 more explained by keep-distinct rows); ledger declares None",
+            ]),
+            ("a malformed ceiling", dup, DECLARED, ab, "".into(), at("many"), &["cannot run: ledger line 1: malformed #!ceiling directive"]),
+            ("a ledger count that disagrees", dup, DECLARED, ab, "".into(), "x9\t3\tMIOS_A_K\n".into(), &[
+                "cannot run: ledger line 1: key_count 3 disagrees with the 1 keys listed",
+            ]),
+            ("a ledger count that is no number", dup, DECLARED, ab, "".into(), "x9\ttwo\tMIOS_A_K\n".into(), &[
+                "cannot run: ledger line 1: key_count field is not an integer",
+            ]),
+            ("a ledger row of two fields", dup, DECLARED, ab, "".into(), "x9\t2\n".into(), &[
+                "cannot run: ledger line 1: expected 3 tab-separated fields, found 2",
+            ]),
+            ("no ledger", dup, DECLARED, ab, "".into(), ABSENT.into(), &[
+                "cannot run: ratchet ledger unreadable: ROOT/usr/share/mios/reference/value-dup-baseline.tsv: No such file or directory (os error 2)",
+            ]),
+            ("no alias table for the ledger", dup, DECLARED, ab, ABSENT.into(), none.into(), &[
+                "cannot run: ROOT/usr/share/mios/reference/value-aliases.tsv is absent -- its keep-distinct rows are what tell a coincidence from a duplicate, so this gate cannot classify a single group",
+            ]),
+            ("names that trace to nothing", dup, "", ab, a_b.clone(), none.into(), &[
+                "cannot run: cannot tell aliases from duplicates: the SSOT layers of ROOT declare no name",
+            ]),
+            ("an empty environment", dup, DECLARED, "", "".into(), none.into(), &[
+                "cannot run: mios-env-snapshot printed no MIOS_* name, so this gate has no data",
+            ]),
+            ("a failing snapshot tool", dup, DECLARED, exits, "".into(), none.into(), &[
+"cannot run: mios-env-snapshot exited 3 -- the resolver produced no environment, so this gate has no data\n      snapshot stderr: first\n      snapshot stderr: broken",
+]),
+            ("a ledger written anew", bump, DECLARED, "MIOS_A_K=x9\nMIOS_B_K=x9\nMIOS_P=# a\\tb\nMIOS_Q=# a\\tb\nMIOS_R=# a\\tb", "".into(), "# kept\n#!ceiling\t7\nold\t1\tMIOS_Z\n".into(), &[
+                "LEDGER REGENERATED from the live resolver: 2 groups, ceiling 2 (MIOS_VALUE_DUP_BASELINE_BUMP=1)\nreview the diff -- every row added here is a duplicate this gate will stop reporting",
+                "# kept",
+                "#!ceiling\t2",
+                "\\# a\\\\tb\t3\tMIOS_P,MIOS_Q,MIOS_R",
+                "x9\t2\tMIOS_A_K,MIOS_B_K",
+                "",
+                "clean: 2 groups at ceiling 2; 0 coincidental groups explained by value-aliases.tsv keep-distinct rows",
+            ]),
+            ("pairs that hold", pair, DECLARED, "MIOS_A_K=x9\nMIOS_B_K=x9\nMIOS_FREE=x9\nMIOS_OTHER=2",
+             format!("# note\n{a_b}{}{}", row("MIOS_A_K MIOS_FREE", "derive"), row("T_ U_", "derive")), "".into(), &[
+                "clean: 3 registered pairs hold in the resolved environment",
+            ]),
+            ("pairs that do not", pair, DECLARED, "MIOS_A_K=x9\nMIOS_B_K=x9\nMIOS_FREE=x9\nMIOS_OTHER=2", broken.concat(), "".into(), &[
                 "MIOS_A_K='x9' != MIOS_OTHER='2' (disposition=derive: MUST be equal -- silent SSOT divergence)",
                 "MIOS_GONE is registered (MIOS_A_K -> MIOS_GONE, derive) but the resolver does not emit it -- its consumers take their inline defaults; restore its key to the SSOT table that emits it",
                 "line 3: MIOS_A_K / MIOS_B_K is keep-distinct without a reason -- say why either can change without the other becoming wrong",
                 "line 4: MIOS_B_K / MIOS_A_K is already registered on line 3 -- one pair, one row",
                 "MIOS_A_K == MIOS_FREE == 'x9' but MIOS_FREE traces to no SSOT declaration, so nothing shows the two are distinct facts",
                 "MIOS_A_K and MIOS_A_K both carry a.k -- one declaration under two names is an alias (derive), never keep-distinct",
-            ]
-        );
+            ]),
+            ("two spellings kept distinct", pair, "[ports]\nagent_pipe = 8470\n", named, distinct("MIOS_PORTS_AGENT_PIPE MIOS_AGENT_PIPE_PORT"), "".into(), &[
+                "MIOS_PORTS_AGENT_PIPE and MIOS_AGENT_PIPE_PORT both carry ports.agent_pipe -- one declaration under two names is an alias (derive), never keep-distinct",
+            ]),
+            ("a delete pair that diverged", pair, DECLARED, "T_A=1\nT_B=2", row("T_A T_B", "delete"), "".into(), &[
+                "T_A='1' != T_B='2' (disposition=delete: MUST be equal -- silent SSOT divergence)",
+            ]),
+            ("neither side emitted", pair, DECLARED, "T_C=1", row("T_A T_B", "derive"), "".into(), &[
+                "T_A is registered (T_A -> T_B, derive) but the resolver does not emit it -- its consumers take their inline defaults; restore its key to the SSOT table that emits it",
+                "T_B is registered (T_A -> T_B, derive) but the resolver does not emit it -- its consumers take their inline defaults; restore its key to the SSOT table that emits it",
+            ]),
+            ("a family names no variable", pair, DECLARED, "T_C=1", row("T_ U_", "derive"), "".into(), one_pair),
+            ("an unknown disposition", pair, DECLARED, ab, row("MIOS_A_K MIOS_B_K", "derived"), "".into(), &[
+                "line 1: MIOS_A_K / MIOS_B_K has the disposition 'derived', which is none of derive, delete and keep-distinct, so nothing compares the pair",
+            ]),
+            ("a row of spaces for the pairs", pair, DECLARED, ab, "# note\nMIOS_A_K MIOS_B_K derive\n".into(), "".into(), &[
+                "cannot run: ROOT/usr/share/mios/reference/value-aliases.tsv line 2: expected canonical, alias and disposition separated by tabs",
+            ]),
+            ("a row of spaces for the ledger", dup, DECLARED, ab, "MIOS_A_K\tMIOS_B_K\t\n".into(), none.into(), &[
+                "cannot run: ROOT/usr/share/mios/reference/value-aliases.tsv line 1: expected canonical, alias and disposition separated by tabs",
+            ]),
+            ("no pair registered", pair, DECLARED, ab, "# note\n".into(), "".into(), &[
+                "cannot run: usr/share/mios/reference/value-aliases.tsv registers no pair",
+            ]),
+            ("pairs that trace to nothing", pair, "", ab, a_b.clone(), "".into(), &[
+                "cannot run: keep-distinct rows cannot be verified: the SSOT layers of ROOT declare no name",
+            ]),
+            ("no tool and no table", pair, DECLARED, ABSENT, ABSENT.into(), "".into(), &[
+                "cannot run: value-alias subject missing: usr/libexec/mios/mios-env-snapshot, usr/share/mios/reference/value-aliases.tsv",
+            ]),
+            ("an empty environment for the pairs", pair, DECLARED, "", a_b.clone(), "".into(), &[
+                "cannot run: mios-env-snapshot printed no name, so no pair can be compared",
+            ]),
+            ("a failing tool for the pairs", pair, DECLARED, exits, a_b, "".into(), &[
+                "cannot run: mios-env-snapshot exited 3 -- no alias corpus was produced: broken",
+            ]),
+            ("undecodable values", pair, DECLARED, "#!/bin/bash\nprintf 'MIOS_A_K=\\377\\nMIOS_B_K=\\376\\n'\n", row("MIOS_A_K MIOS_B_K", "derive"), "".into(), &[
+                "cannot run: mios-env-snapshot printed no readable environment: invalid utf-8 sequence of 1 bytes from index 9",
+            ]),
+        ];
+        let mut wrong = Vec::new();
+        for (name, check, ssot, env, aliases, ledger, want) in rows {
+            let (_tmp, ctx) = tree(ssot, env, &aliases, &ledger);
+            let got = outcome(check, &ctx);
+            if got != want {
+                wrong.push(format!("{name}: got {got:#?}, want {want:#?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
+    /// The shipped registry over the shipped mios.toml, then with [pgvector] keys that moved into
+    /// the table after it, as when a header opens in the middle of a table.
     #[test]
-    fn an_environment_that_cannot_be_read_is_never_clean() {
-        let (tmp, ctx) = tree("", "", "#!ceiling\t0\n");
-        assert!(no_duplicate_value_key(&ctx).cannot_run.is_some());
-        std::fs::write(tmp.path().join(SNAPSHOT), "echo broken >&2\nexit 3\n").unwrap();
-        assert_eq!(
-            value_aliases(&ctx).cannot_run.as_deref(),
-            Some("mios-env-snapshot exited 3 -- no alias corpus was produced: broken")
-        );
-        assert!(no_duplicate_value_key(&ctx).cannot_run.is_some());
-        let undecodable = "printf 'MIOS_A_K=\\377\\nMIOS_B_K=\\376\\n'\n";
-        std::fs::write(tmp.path().join(SNAPSHOT), undecodable).unwrap();
-        std::fs::write(tmp.path().join(ALIASES), "MIOS_A_K\tMIOS_B_K\tderive\n").unwrap();
-        assert!(value_aliases(&ctx).cannot_run.is_some());
+    fn keys_a_lost_header_stranded_are_named_by_variable() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let aliases = text(&root.join(ALIASES)).unwrap();
+        let shipped = text(&root.join(SSOT)).unwrap();
+        let run = |ssot: &str| {
+            let (_tmp, ctx) = tree(ssot, "", &aliases, "");
+            let merged = mios_resolver::resolve_projection(&ctx.root).unwrap();
+            let offset = mios_resolver::stack_offset_of(&merged);
+            let env: String = mios_resolver::emit::build_exports_map(&merged, offset)
+                .into_iter()
+                .map(|(name, value)| {
+                    format!(
+                        "{name}={}\n",
+                        value.replace('\\', "\\\\").replace('\n', "\\n")
+                    )
+                })
+                .collect();
+            let printing = format!("cat <<'END'\n{env}END\n");
+            std::fs::write(ctx.root.join(SNAPSHOT), printing).unwrap();
+            value_aliases(&ctx)
+        };
+        // The registry's own drift is the check's to report; here only the move may add a finding.
+        let control = run(&shipped);
+        assert_eq!(control.cannot_run, None);
+
+        let from = shipped.find("\nrls_enable ").unwrap() + 1;
+        let last = from + shipped[from..].find("\nlisten_loopback ").unwrap() + 1;
+        let to = last + shipped[last..].find('\n').unwrap() + 1;
+        let moved = &shipped[from..to];
+        let anchor = "\nfallback_to_online = true\n";
+        let rest = format!("{}{}", &shipped[..from], &shipped[to..]);
+        assert_eq!(rest.matches(anchor).count(), 1, "this fixture is stale");
+        let stranded = run(&rest.replace(anchor, &format!("{anchor}{moved}")));
+        for name in ["HNSW_ITERATIVE_SCAN", "POOL_ENABLE", "RLS_ENABLE"] {
+            let named = |check: &Check| {
+                let start = format!("MIOS_PGVECTOR_{name} is registered");
+                check.findings.iter().any(|f| f.starts_with(&start))
+            };
+            assert!(!named(&control), "{name} is reported while in its table");
+            assert!(named(&stranded), "{name} is not reported");
+        }
     }
 }

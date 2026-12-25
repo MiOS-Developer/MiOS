@@ -854,7 +854,8 @@ const TOOLS: &[Case] = &[
         let named = setting(&["artifacts", "daily", "ingest_validator"])
             .as_str()
             .unwrap();
-        assert_eq!(named, format!("tools/{tool}"));
+        assert_eq!(named, format!("tools/lib/native.sh mios-gate {tool}"));
+        let ingest = |bundle: &Path| native("mios-gate").args([Path::new(tool), bundle]);
         let turn = |role: &str, text: &str| json!([{"role": role, "content": text}]);
         let sft = json!({"messages": [turn("user", "q")[0], turn("assistant", "a")[0]]});
         let dpo = json!({"input": {"messages": turn("user", "q")},
@@ -886,20 +887,15 @@ const TOOLS: &[Case] = &[
             }
             let manifest = json!({ "files": listed }).to_string();
             write(&dir.path().join("manifest.json"), &manifest);
-            for tool in both(tool) {
-                let tool = tool.args([dir.path()]);
-                if why.is_empty() {
-                    assert_eq!(tool.ok()?, "VERDICT: ACCEPTED\n");
-                } else {
-                    let said = tool.refused(why)?;
-                    has(&said, &["VERDICT: REJECTED"])?;
-                    lacks(&said, &["ACCEPTED"])?;
-                }
+            if why.is_empty() {
+                assert_eq!(ingest(dir.path()).ok()?, "VERDICT: ACCEPTED\n");
+            } else {
+                let said = ingest(dir.path()).refused(why)?;
+                has(&said, &["VERDICT: REJECTED"])?;
+                lacks(&said, &["ACCEPTED"])?;
             }
         }
-        for tool in both(tool) {
-            tool.args(["/nonexistent"]).refused("VERDICT: REJECTED")?;
-        }
+        ingest(Path::new("/nonexistent")).refused("VERDICT: REJECTED")?;
         Ok(())
     }),
     ("every repo is mirrored, the token stays hidden", || {

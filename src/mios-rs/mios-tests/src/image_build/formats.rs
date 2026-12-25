@@ -1,5 +1,5 @@
 // AI-hint: Tests of what the image ships as: the declared formats, the disk layout, the ISO and WSL recipes, deltas, the smoke checks and the Justfile recipes that build them.
-// AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-wsl-export, tests/bake-smoke.sh, tools/audit-image-provisioning.py, Justfile
+// AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-wsl-export, tests/bake-smoke.sh, Justfile
 use crate::support::*;
 use regex::Regex;
 use std::{fs, path::Path};
@@ -660,9 +660,11 @@ const FORMATS: &[Case] = &[
         },
     ),
     ("the provisioning audit names what is wrong", || {
-        let audit = "tools/audit-image-provisioning.py";
-        let dir = tree(&[audit, TOML]);
-        let audit = || run("python3").args([audit]).dir(dir.path());
+        let dir = tree(&[TOML]);
+        let audit = || {
+            let audit = native("mios-gate").args(["audit-image-provisioning", "--root"]);
+            audit.args([dir.path()])
+        };
         lacks(&audit().ok()?.to_lowercase(), &["taskbar"])?;
         // [windows.xbox.settings.display] has a living_wallpaper of its own.
         let wallpaper = r"(?m)(^\[branding\]\n(?:[^\[\n].*\n|\n)*?)living_wallpaper\s*=.*\n";

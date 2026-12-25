@@ -55,10 +55,6 @@ class DifftestHarness(unittest.TestCase):
         self.assertGreaterEqual(cases, 256)
         self.assertRegex(text(HARNESS), r'\["difftest"\]\["cases"\]')
 
-    def test_documented_alongside_twin_gate(self):
-        self.assertIn("check-runtime.py", text(HARNESS))
-        self.assertIn("resolver-twin", text(HARNESS))
-
     def test_negative_empty_manifest_would_fail(self):
         # Negative case: a manifest without the feature must be rejected by the same predicate.
         m = tomllib.loads('[package]\nname="x"\n')

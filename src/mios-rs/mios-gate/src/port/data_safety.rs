@@ -908,207 +908,558 @@ impl Yaml<'_> {
     }
 }
 
+/// Tables of planted trees and of all that a check says of each; the checks next to this module
+/// use it too.
+#[cfg(test)]
+pub mod planted {
+    use super::super::Named;
+    use super::Ctx;
+    use std::fs;
+    use std::path::Path;
+    use std::process::Command;
+
+    /// One change to the base tree. All but the last three are made before git's index is built.
+    pub enum Do<'a> {
+        Write(&'a str, &'a str),
+        Append(&'a str, &'a str),
+        /// Every `.1` in the file becomes `.2`; it must be there.
+        Swap(&'a str, &'a str, &'a str),
+        /// The tree never had this path.
+        Without(&'a str),
+        /// Written, but not tracked.
+        Untracked(&'a str, &'a str),
+        /// Tracked, but gone from the worktree; "" is the whole tree.
+        Gone(&'a str),
+        /// The check's operands, `<root>` being the tree.
+        Args(&'a [&'a str]),
+    }
+    use Do::*;
+
+    /// The case, its check, the changes, and the outcome wanted: notes and findings, then
+    /// `cannot run: WHY` or `clean: SUMMARY`. A line ending in `*` is a prefix.
+    pub type Row<'a> = (&'a str, &'a str, &'a [Do<'a>], &'a [&'a str]);
+
+    fn write(path: &Path, body: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+
+    fn remove(path: &Path) {
+        if fs::remove_file(path).is_err() {
+            fs::remove_dir_all(path).unwrap();
+        }
+    }
+
+    fn outcome(checks: &[Named], base: &[(&str, &str)], name: &str, changes: &[Do]) -> Vec<String> {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for (rel, body) in base {
+            write(&root.join(rel), body);
+        }
+        for change in changes {
+            match change {
+                Write(rel, body) => write(&root.join(rel), body),
+                Without(rel) => remove(&root.join(rel)),
+                Append(rel, _) | Swap(rel, ..) => {
+                    let body = fs::read_to_string(root.join(rel)).unwrap();
+                    let body = match change {
+                        Swap(_, old, _) if !body.contains(old) => {
+                            return vec![format!("not planted: {rel} has no {old:?}")]
+                        }
+                        Swap(_, old, new) => body.replace(old, new),
+                        Append(_, more) => body + more,
+                        _ => body,
+                    };
+                    write(&root.join(rel), &body);
+                }
+                Untracked(..) | Gone(_) | Args(_) => {}
+            }
+        }
+        for args in [&["init", "-q"][..], &["add", "-A"]] {
+            let git = Command::new("git").args(args).current_dir(root).output();
+            assert!(git.unwrap().status.success());
+        }
+        let shown = root.to_string_lossy();
+        let mut args = Vec::new();
+        for change in changes {
+            match change {
+                Untracked(rel, body) => write(&root.join(rel), body),
+                Gone(rel) => remove(&root.join(rel)),
+                Args(given) => args.extend(given.iter().map(|a| a.replace("<root>", &shown))),
+                Write(..) | Append(..) | Swap(..) | Without(_) => {}
+            }
+        }
+        let ctx = Ctx {
+            root: root.to_owned(),
+            args,
+        };
+        let check = checks.iter().find(|c| c.0 == name).unwrap().1(&ctx);
+        let last = match check.cannot_run {
+            Some(why) => Some(format!("cannot run: {why}")),
+            None if check.findings.is_empty() => Some(format!("clean: {}", check.summary)),
+            None => None,
+        };
+        let told = check.notes.into_iter().chain(check.findings).chain(last);
+        told.map(|line| line.replace(&*shown, "<root>")).collect()
+    }
+
+    /// Runs every row on its own copy of `base`, then fails naming each that went wrong.
+    pub fn verify(checks: &[Named], base: &[(&str, &str)], rows: &[Row]) {
+        let mut failed = Vec::new();
+        for (case, check, changes, want) in rows {
+            let got = outcome(checks, base, check, changes);
+            let same = |(got, want): (&String, &&str)| match want.strip_suffix('*') {
+                Some(prefix) => got.starts_with(prefix),
+                None => got == want,
+            };
+            if got.len() != want.len() || !got.iter().zip(*want).all(same) {
+                failed.push(format!("[{check}: {case}]\n got {got:#?}\n want {want:#?}"));
+            }
+        }
+        let count = failed.len();
+        assert!(count == 0, "{count} row(s) failed:\n{}", failed.join("\n"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::planted::{verify, Do::*, Row};
     use super::*;
+    use serde_json::json;
 
-    /// A tree of `files`, and what the named check finds in it; a check that could not run says so.
-    fn run(name: &str, files: &[(&str, &str)]) -> Vec<String> {
-        let tmp = tempfile::tempdir().unwrap();
-        for (path, content) in files {
-            let path = tmp.path().join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, content).unwrap();
-        }
-        let check = CHECKS.iter().find(|c| c.0 == name).unwrap().1(&Ctx {
-            root: tmp.path().to_owned(),
-            args: Vec::new(),
-        });
-        let failed = check.cannot_run.map(|why| format!("cannot run: {why}"));
-        check.findings.into_iter().chain(failed).collect()
-    }
-
-    #[test]
-    fn a_column_the_consumers_project_must_be_in_the_schema() {
-        let schema = "CREATE TABLE IF NOT EXISTS account (\n  id bigint,\n  \"name\" text,\n  -- uid int,\n  password_hash text, uid int,\n  gid int,\n  display text,\n  home_dir text,\n  shell text,\n  groups text,\n  is_admin bool\n);\nALTER TABLE account ADD COLUMN IF NOT EXISTS enabled bool;\n";
-        let path = "usr/share/mios/postgres/schema-init.sql";
-        assert_eq!(
-            run("account-column-parity", &[(path, schema)]),
-            ["Account schema missing column(s) required by consumer projections: ['uid']"]
-        );
-        let clean = schema.replace("-- uid", "uid");
-        assert!(run("account-column-parity", &[(path, &clean)]).is_empty());
-    }
-
-    #[test]
-    fn a_routed_intent_needs_a_corpus_row() {
-        let corpus = "usr/lib/mios/agent-pipe/tests/router_corpus.json";
-        let server = "usr/lib/mios/agent-pipe/server.py";
-        let nested = "usr/lib/mios/agent-pipe/mios_pipe/a/route.py";
-        let rows = r#"[{"input": {"intent": " Chat "}}, {"input": "text"}]"#;
-        let tree = [
-            (corpus, rows),
-            (server, "if intent == 'chat': pass\n"),
-            (nested, "if d.get(\"intent\") == \"Launch\": pass\n"),
-        ];
-        assert_eq!(
-            run("router-intent-coverage", &tree),
-            ["unmapped intent: launch in usr/lib/mios/agent-pipe/mios_pipe/a/route.py"]
-        );
-        assert!(run("router-intent-coverage", &tree[..2]).is_empty());
-        assert!(run("router-intent-coverage", &tree[..1])[0].starts_with("cannot run: "));
-        let not_rows = [(corpus, r#"["chat"]"#), (server, "x = 1\n")];
-        assert!(run("router-intent-coverage", &not_rows)[0].starts_with("cannot run: "));
-    }
+    const SCHEMA: &str = "usr/share/mios/postgres/schema-init.sql";
+    const CORPUS: &str = "usr/lib/mios/agent-pipe/tests/router_corpus.json";
+    const SERVER: &str = "usr/lib/mios/agent-pipe/server.py";
+    const ROUTE: &str = "usr/lib/mios/agent-pipe/mios_pipe/a/route.py";
+    const KNOWLEDGE: &str = "usr/lib/mios/agent-pipe/mios_pipe/memory/knowledge.py";
+    const TREE: [(&str, &str); 6] = [
+        (
+            SSOT,
+            "[pgvector]\nmemory_guard_mode = \"log\"\nmemguard_judge_mode = \"model\"\n[ai]\nendpoint = \"http://localhost:8080/v1\"\n",
+        ),
+        (
+            SCHEMA,
+            "CREATE TABLE IF NOT EXISTS account (\n  id bigint,\n  \"name\" text,\n  uid int,\n  -- a note\n  password_hash text,\n  gid int,\n  display text,\n  home_dir text,\n  shell text,\n  groups text,\n  is_admin bool\n);\nALTER TABLE account ADD COLUMN IF NOT EXISTS enabled bool;\n",
+        ),
+        (
+            CORPUS,
+            r#"[{"input": {"intent": " Chat "}}, {"input": "text"}]"#,
+        ),
+        (
+            SERVER,
+            "if intent == 'chat': pass\npg.get(\"memory_guard_mode\", \"log\")\n",
+        ),
+        (ROUTE, "if d.get(\"intent\") == \"Chat\": pass\n"),
+        (KNOWLEDGE, "MEMORY_GUARD_MODE = mode()\n"),
+    ];
+    const NOT_TOML: &str = "cannot run: failed to parse <root>/usr/share/mios/mios.toml: *";
 
     #[test]
-    fn the_memory_guard_is_on_in_the_ssot_and_in_code() {
-        let ssot = "[pgvector]\nmemory_guard_mode = \"log\"\nmemguard_judge_mode = \"model\"\n";
-        let knowledge = "usr/lib/mios/agent-pipe/mios_pipe/memory/knowledge.py";
-        let server = "usr/lib/mios/agent-pipe/server.py";
-        let name = "memory-poisoning-scan";
-        assert_eq!(
-            run(name, &[(SSOT, &ssot.replace("log", "off"))]),
-            ["Violation: [pgvector].memory_guard_mode in SSOT is 'off'; must be 'log', 'strip', or 'reject'"]
-        );
-        assert_eq!(
-            run(name, &[(SSOT, &ssot.replace("model", "none"))]),
-            ["Violation: [pgvector].memguard_judge_mode in SSOT is 'none'; must be 'model'"]
-        );
-        assert_eq!(
-            run(name, &[(SSOT, ssot), (knowledge, "x = 1\nMEMORY_GUARD_MODE = 'off'\n")]),
-            ["Violation: knowledge.py hardcodes MEMORY_GUARD_MODE = 'off' while SSOT declares active mode"]
-        );
-        assert_eq!(
-            run(name, &[(SSOT, ssot), (server, "pg.get(\"memory_guard_mode\", \"off\")\n")]),
-            ["Violation: server.py falls back to memory_guard_mode = 'off' while SSOT declares active mode"]
-        );
-        assert!(run(
-            name,
-            &[(SSOT, ssot), (knowledge, "MEMORY_GUARD_MODE = mode()\n")]
-        )
-        .is_empty());
-        assert_eq!(run(name, &[]), ["cannot run: SSOT mios.toml is missing"]);
-    }
+    fn each_planted_fault_is_named_exactly() {
+        const COLUMNS: &str = "account-column-parity";
+        const INTENTS: &str = "router-intent-coverage";
+        const MEMORY: &str = "memory-poisoning-scan";
+        const ENDPOINT: &str = "ai-endpoint-local";
+        const SECRETS: &str = "secret-handling";
+        const COLUMNS_OK: &[&str] = &["clean: the account schema has every projected column"];
+        const INTENTS_OK: &[&str] = &["clean: every routed intent has a corpus row"];
+        const ENDPOINT_OK: &[&str] = &["clean: the vendor [ai].endpoint is local"];
+        const SECRETS_OK: &[&str] = &["clean: no secret shape or plaintext temp secret found"];
+        const LAUNCH: &[&str] =
+            &["unmapped intent: launch in usr/lib/mios/agent-pipe/mios_pipe/a/route.py"];
 
-    #[test]
-    fn the_vendor_endpoint_is_local() {
-        let with = |url: &str| {
-            let ssot = format!("[ai]\nendpoint = \"{url}\"\n");
-            run("ai-endpoint-local", &[(SSOT, &ssot)])
-        };
-        assert_eq!(
-            with("https://ai.example.invalid/v1"),
-            ["[ai].endpoint is https://ai.example.invalid/v1: the VENDOR default must stay local (ADR-0016 D5). Point it off-box in /etc/mios, never in the shipped SSOT"]
-        );
-        assert_eq!(
-            with(""),
-            ["[ai].endpoint is empty -- every client resolves MIOS_AI_ENDPOINT from it"]
-        );
-        assert!(with("http://localhost:8080/v1").is_empty());
-        assert!(!run("ai-endpoint-local", &[]).is_empty());
-    }
-
-    // The shapes are assembled here so that this file holds none.
-    #[test]
-    fn secret_shapes_are_found_outside_the_exempt_paths() {
+        // The shapes are assembled here so that this file holds none.
         let body = "Ab1+".repeat(16);
         let block = |label: &str| format!("-----BEGIN {label} KEY-----\r\n{body}\r\n");
         let private = block("RSA PRIVATE");
         let public = block("PGP PUBLIC");
         let both = format!("{public}{private}");
+        let header = "-----BEGIN RSA PRIVATE KEY-----\nshort\n".to_owned();
         let url = format!("postgres://user:{}@db/x", "pass-word");
-        let token = format!("ghp_{}", "a1".repeat(18));
-        assert_eq!(
-            run(
-                "secret-handling",
-                &[
-                    ("a.pem", &private),
-                    ("b.pem", &both),
-                    ("c.conf", &url),
-                    ("d.txt", &token),
-                    ("tests/x.ps1", "$env:TEMP mios-secrets.env"),
-                ]
-            ),
-            [
-                "a.pem: contains un-allowlisted Private Key block",
-                "b.pem: contains un-allowlisted Private Key block",
-                "c.conf: contains hardcoded database password connection string",
-                "d.txt: contains hardcoded API secret token",
-                "tests/x.ps1: writes/reads secrets in plaintext %TEMP%\\mios-secrets.env",
-            ]
-        );
-        let clean = [
-            ("a.pem", public.as_str()),
-            ("tests/b.pem", &private),
-            ("tasks.jsonl", &url),
-            ("root/d.txt", &token),
-        ];
-        assert!(run("secret-handling", &clean).is_empty());
-    }
+        let github = format!("ghp_{}", "a1".repeat(18));
+        let gitlab = format!("glpat-{}", "a1".repeat(10));
+        let aws = format!("AKIA{}", "A1".repeat(8));
+        let temp = "$env:TEMP mios-secrets.env";
+        let key_found = &["a.pem: contains un-allowlisted Private Key block"][..];
+        let token_found = &["a.txt: contains hardcoded API secret token"][..];
 
-    /// Findings for a manifest whose only container has this `env` block.
-    fn env(block: &str) -> Vec<String> {
-        let pod = format!("apiVersion: v1\nkind: Pod\nspec:\n  containers:\n  - name: c # c\n{block}\n---\nother: [1, 'a']\n");
-        run("secret-handling", &[("pod.yaml", &pod)])
+        let rows: &[Row] = &[
+            ("every column", COLUMNS, &[], COLUMNS_OK),
+            (
+                "a column that is only a comment",
+                COLUMNS,
+                &[Swap(SCHEMA, "  uid", "  -- uid")],
+                &["Account schema missing column(s) required by consumer projections: ['uid']"],
+            ),
+            (
+                "a quoted name and an added column, both gone",
+                COLUMNS,
+                &[Swap(SCHEMA, "\"name\"", "-- name"), Swap(SCHEMA, "enabled", "on_")],
+                &["Account schema missing column(s) required by consumer projections: ['enabled', 'name']"],
+            ),
+            (
+                "no account table",
+                COLUMNS,
+                &[Write(SCHEMA, "CREATE TABLE other (\n  uid int\n);\n")],
+                &["Account schema missing column(s) required by consumer projections: ['display', 'enabled', 'gid', 'groups', 'home_dir', 'is_admin', 'name', 'password_hash', 'shell', 'uid']"],
+            ),
+            (
+                "a tree that never had the schema",
+                COLUMNS,
+                &[Without(SCHEMA)],
+                &["clean: skipped: this tree has no account schema"],
+            ),
+            (
+                "the schema deleted",
+                COLUMNS,
+                &[Gone(SCHEMA)],
+                &["cannot run: usr/share/mios/postgres/schema-init.sql is tracked but missing*"],
+            ),
+            (
+                "a schema that cannot be read",
+                COLUMNS,
+                &[Without(SCHEMA), Write("usr/share/mios/postgres/schema-init.sql/x", "")],
+                &["cannot run: <root>/usr/share/mios/postgres/schema-init.sql: Is a directory*"],
+            ),
+            ("every intent", INTENTS, &[], INTENTS_OK),
+            ("a routed intent without a row", INTENTS, &[Swap(ROUTE, "Chat", "Launch")], LAUNCH),
+            (
+                "one in the server and one in a new module",
+                INTENTS,
+                &[
+                    Swap(SERVER, "'chat'", "'bogus'"),
+                    Untracked("usr/lib/mios/agent-pipe/mios_pipe/new.py", "intent == \"extra\""),
+                ],
+                &[
+                    "unmapped intent: bogus in usr/lib/mios/agent-pipe/server.py",
+                    "unmapped intent: extra in usr/lib/mios/agent-pipe/mios_pipe/new.py",
+                ],
+            ),
+            (
+                "a test module routes nothing",
+                INTENTS,
+                &[Write("usr/lib/mios/agent-pipe/mios_pipe/test_a.py", "intent == 'launch'")],
+                INTENTS_OK,
+            ),
+            (
+                "the corpus and the tree as operands",
+                INTENTS,
+                &[
+                    Write("sub/other.json", r#"[{"input": {"intent": "launch"}}]"#),
+                    Write("sub/usr/lib/mios/agent-pipe/server.py", "intent == 'launch' or intent == 'extra'"),
+                    Args(&["<root>/sub/other.json", "<root>/sub"]),
+                ],
+                &["unmapped intent: extra in usr/lib/mios/agent-pipe/server.py"],
+            ),
+            (
+                "a corpus of something else",
+                INTENTS,
+                &[Write(CORPUS, r#"["chat"]"#)],
+                &["cannot run: <root>/usr/lib/mios/agent-pipe/tests/router_corpus.json: invalid type*"],
+            ),
+            (
+                "no routing source",
+                INTENTS,
+                &[Without(SERVER), Without("usr/lib/mios/agent-pipe/mios_pipe")],
+                &["cannot run: no routing source under <root>/usr/lib/mios/agent-pipe"],
+            ),
+            (
+                "a routing source that cannot be read",
+                INTENTS,
+                &[Gone(SERVER)],
+                &["cannot run: usr/lib/mios/agent-pipe/server.py is tracked but missing*"],
+            ),
+            (
+                "a tree that never had the corpus",
+                INTENTS,
+                &[Without(CORPUS)],
+                &["clean: skipped: this tree has no router corpus"],
+            ),
+            (
+                "the corpus deleted",
+                INTENTS,
+                &[Gone(CORPUS)],
+                &["cannot run: usr/lib/mios/agent-pipe/tests/router_corpus.json is tracked but missing*"],
+            ),
+            (
+                "guard on",
+                MEMORY,
+                &[],
+                &["clean: memory-poisoning scan enabled (mode=log, judge=model) matching SSOT"],
+            ),
+            (
+                "guard that strips",
+                MEMORY,
+                &[Swap(SSOT, "\"log\"", "\" Strip \"")],
+                &["clean: memory-poisoning scan enabled (mode=strip, judge=model) matching SSOT"],
+            ),
+            (
+                "guard that rejects",
+                MEMORY,
+                &[Swap(SSOT, "\"log\"", "\"reject\"")],
+                &["clean: memory-poisoning scan enabled (mode=reject, judge=model) matching SSOT"],
+            ),
+            (
+                "guard off",
+                MEMORY,
+                &[Swap(SSOT, "\"log\"", "\"off\"")],
+                &["Violation: [pgvector].memory_guard_mode in SSOT is 'off'; must be 'log', 'strip', or 'reject'"],
+            ),
+            (
+                "guard not declared",
+                MEMORY,
+                &[Swap(SSOT, "memory_guard_mode", "other")],
+                &["Violation: [pgvector].memory_guard_mode in SSOT is ''; must be 'log', 'strip', or 'reject'"],
+            ),
+            (
+                "no judge",
+                MEMORY,
+                &[Swap(SSOT, "\"model\"", "\"none\"")],
+                &["Violation: [pgvector].memguard_judge_mode in SSOT is 'none'; must be 'model'"],
+            ),
+            (
+                "guard off in the memory module",
+                MEMORY,
+                &[Write(KNOWLEDGE, "x = 1\nMEMORY_GUARD_MODE = 'off'\n")],
+                &["Violation: knowledge.py hardcodes MEMORY_GUARD_MODE = 'off' while SSOT declares active mode"],
+            ),
+            (
+                "guard off as the server's fallback",
+                MEMORY,
+                &[Swap(SERVER, "\"log\"", "\"off\"")],
+                &["Violation: server.py falls back to memory_guard_mode = 'off' while SSOT declares active mode"],
+            ),
+            (
+                "the memory module deleted",
+                MEMORY,
+                &[Gone(KNOWLEDGE)],
+                &["cannot run: usr/lib/mios/agent-pipe/mios_pipe/memory/knowledge.py is tracked but missing*"],
+            ),
+            (
+                "no SSOT",
+                MEMORY,
+                &[Without(SSOT)],
+                &["cannot run: SSOT mios.toml is missing"],
+            ),
+            ("an SSOT that is not TOML", MEMORY, &[Write(SSOT, "[pgvector\n")], &[NOT_TOML]),
+            ("a local endpoint", ENDPOINT, &[], ENDPOINT_OK),
+            (
+                "a local address",
+                ENDPOINT,
+                &[Swap(SSOT, "localhost:8080", "127.0.0.1")],
+                ENDPOINT_OK,
+            ),
+            (
+                "an endpoint elsewhere",
+                ENDPOINT,
+                &[Swap(SSOT, "http://localhost:8080", "https://ai.example.invalid")],
+                &["[ai].endpoint is https://ai.example.invalid/v1: the VENDOR default must stay local (ADR-0016 D5). Point it off-box in /etc/mios, never in the shipped SSOT"],
+            ),
+            (
+                "an empty endpoint",
+                ENDPOINT,
+                &[Swap(SSOT, "http://localhost:8080/v1", "")],
+                &["[ai].endpoint is empty -- every client resolves MIOS_AI_ENDPOINT from it"],
+            ),
+            (
+                "no SSOT",
+                ENDPOINT,
+                &[Without(SSOT)],
+                &["cannot run: <root>/usr/share/mios/mios.toml: No such file*"],
+            ),
+            ("no secret", SECRETS, &[], SECRETS_OK),
+            ("a private key", SECRETS, &[Write("a.pem", &private)], key_found),
+            ("a private key after a public one", SECRETS, &[Write("a.pem", &both)], key_found),
+            ("a public key", SECRETS, &[Write("a.pem", &public)], SECRETS_OK),
+            ("a key header alone", SECRETS, &[Write("a.pem", &header)], SECRETS_OK),
+            (
+                "a password in a connection string",
+                SECRETS,
+                &[Write("c.conf", &url)],
+                &["c.conf: contains hardcoded database password connection string"],
+            ),
+            ("one vendor's token", SECRETS, &[Write("a.txt", &github)], token_found),
+            ("another vendor's token", SECRETS, &[Write("a.txt", &gitlab)], token_found),
+            ("an access key id", SECRETS, &[Untracked("a.txt", &aws)], token_found),
+            (
+                "secrets in the temporary folder, in an exempt path too",
+                SECRETS,
+                &[Write("tests/x.ps1", temp), Write("a.ps1", temp)],
+                &[
+                    "a.ps1: writes/reads secrets in plaintext %TEMP%\\mios-secrets.env",
+                    "tests/x.ps1: writes/reads secrets in plaintext %TEMP%\\mios-secrets.env",
+                ],
+            ),
+            (
+                "secret shapes where they are allowed",
+                SECRETS,
+                &[
+                    Write("tests/b.pem", &private),
+                    Write("scratch/b.pem", &private),
+                    Write(".agents/b.pem", &private),
+                    Write("tasks.jsonl", &url),
+                    Write("usr/share/doc/mios/reference/audit-security.md", &url),
+                    Write("usr/share/doc/mios/reference/audit-deploy-plane.md", &url),
+                    Write("root/d.txt", &github),
+                    Write("d.png", &github),
+                ],
+                SECRETS_OK,
+            ),
+            (
+                "no tree",
+                SECRETS,
+                &[Gone("")],
+                &["cannot run: <root>: No such file*"],
+            ),
+        ];
+        verify(CHECKS, &TREE, rows);
     }
 
     #[test]
     fn a_credential_literal_is_found_in_every_way_yaml_can_write_it() {
+        const FOUND: &[&str] = &[
+            "pod.yaml: Kubernetes env API_TOKEN contains a credential-shaped literal <redacted>",
+        ];
+        const CLEAN: &[&str] = &["clean: no secret shape or plaintext temp secret found"];
+        const UNREAD: &[&str] = &["pod.yaml: cannot parse Kubernetes YAML for credential checks"];
+
         let value = "a1".repeat(16);
         let (half, rest) = value.split_at(16);
-        for block in [
-            format!("    env:\n    - name: API_TOKEN\n      value: {value}"),
-            format!("    env:\n      - value: '{value}'\n        name: \"API_TOKEN\"\n"),
-            format!("    env: [{{\"name\":\"API_TOKEN\",\"value\":\"{value}\"}}]"),
-            format!("    env: [{{name: API_TOKEN,\n value: {value} # c\n }},]"),
-            format!("    env:\n    - name: API_TOKEN\n      value: >-\n\n        {value}\n")
-                .replace(">-\n\n", ">-\n"),
-            format!("    env:\n    - name: API_TOKEN\n      value: \"{half}\\\n         {rest}\""),
-            format!(
-                "    x: &v {value}\n    env: &e\n    - {{name: API_TOKEN, value: *v}}\n    y: *e"
-            ),
-        ] {
-            assert_eq!(
-                env(&block),
-                ["pod.yaml: Kubernetes env API_TOKEN contains a credential-shaped literal <redacted>"],
-                "{block}"
-            );
-        }
-        for (name, value) in [
-            ("ENABLE_TOKEN", value.as_str()),
-            ("MAX_TOKENS", &value),
-            ("IMAGE_DIGEST", &value),
-            ("API_TOKEN", "DUMMY_PUBLIC_FIXTURE_NOT_A_SECRET"),
-            ("API_TOKEN", "123456789012345678901234567890"),
-            ("API_TOKEN", "two words of twenty four letters"),
-        ] {
-            let found = env(&format!(
+        let pod = |block: &str| {
+            format!("apiVersion: v1\nkind: Pod\nspec:\n  containers:\n  - name: c # c\n{block}\n---\nother: [1, 'a']\n")
+        };
+        let env = |name: &str, value: &str| {
+            pod(&format!(
                 "    env:\n    - name: {name}\n      value: {value}"
-            ));
-            assert!(found.is_empty(), "{name} {value}: {found:?}");
-        }
-    }
+            ))
+        };
+        let object = |list: &str, entry: serde_json::Value| json!({"apiVersion": "v1", "kind": "Pod", "spec": {list: [{"name": "c", "env": [entry]}]}});
+        let literal = json!({"name": "API_TOKEN", "value": value});
+        let from = |source: &str| json!({"name": "API_TOKEN", "valueFrom": {source: {"name": "c", "key": "token"}}});
+        let mut digests = object("containers", json!({"name": "A", "value": "b"}));
+        digests["metadata"] = json!({"annotations": {"example.invalid/SandboxID": value}});
+        digests["spec"]["containers"][0]["image"] =
+            json!(format!("example.invalid/image@sha256:{value}"));
 
-    #[test]
-    fn a_manifest_that_cannot_be_read_is_a_finding() {
-        for block in [
-            "    env: [",
-            "    env: \"x",
-            "    env: *missing",
-            "    a: b: c",
-            "   env: x",
-            "\tenv: x",
-            "    env: !!str x",
-            "    a: {b: c} d",
-            &format!("    a: {}", "[".repeat(50_000)),
-            &format!("    a:\n    {}x", "- ".repeat(5_000)),
-        ] {
-            assert_eq!(
-                env(block),
-                ["pod.yaml: cannot parse Kubernetes YAML for credential checks"],
-                "{block}"
-            );
-        }
+        let cases: [(&str, String, &[&str]); 45] = [
+            ("a plain value", env("API_TOKEN", &value), FOUND),
+            (
+                "quoted, value first",
+                pod(&format!("    env:\n      - value: '{value}'\n        name: \"API_TOKEN\"\n")),
+                FOUND,
+            ),
+            (
+                "JSON in a line",
+                pod(&format!("    env: [{{\"name\":\"API_TOKEN\",\"value\":\"{value}\"}}]")),
+                FOUND,
+            ),
+            (
+                "brackets over lines",
+                pod(&format!("    env: [{{name: API_TOKEN,\n value: {value} # c\n }},]")),
+                FOUND,
+            ),
+            (
+                "a folded block",
+                pod(&format!("    env:\n    - name: API_TOKEN\n      value: >-\n        {value}\n")),
+                FOUND,
+            ),
+            (
+                "an escaped line end",
+                pod(&format!("    env:\n    - name: API_TOKEN\n      value: \"{half}\\\n         {rest}\"")),
+                FOUND,
+            ),
+            (
+                "aliases",
+                pod(&format!("    x: &v {value}\n    env: &e\n    - {{name: API_TOKEN, value: *v}}\n    y: *e")),
+                FOUND,
+            ),
+            ("a JSON document", object("containers", literal.clone()).to_string(), FOUND),
+            ("an init container", object("initContainers", literal.clone()).to_string(), FOUND),
+            (
+                "an ephemeral container",
+                object("ephemeralContainers", literal.clone()).to_string(),
+                FOUND,
+            ),
+            (
+                "a pod in a list",
+                json!({"apiVersion": "v1", "kind": "List", "items": [object("containers", literal.clone())]}).to_string(),
+                FOUND,
+            ),
+            (
+                "a second document",
+                format!("apiVersion: v1\nkind: Pod\nspec: {{}}\n---\n{}", object("containers", literal.clone())),
+                FOUND,
+            ),
+            ("a value of other characters", env("API_TOKEN", &"Ab1_".repeat(10)), FOUND),
+            (
+                "a password",
+                env("DB_PASSWORD", &value),
+                &["pod.yaml: Kubernetes env DB_PASSWORD contains a credential-shaped literal <redacted>"],
+            ),
+            (
+                "env outside a Kubernetes object",
+                json!({"unrelated": {"env": [literal]}}).to_string(),
+                CLEAN,
+            ),
+            (
+                "an object without a kind",
+                env("API_TOKEN", &value).replace("kind: Pod\n", ""),
+                CLEAN,
+            ),
+            ("a reference to a secret", object("containers", from("secretKeyRef")).to_string(), CLEAN),
+            (
+                "a reference to a setting",
+                object("containers", from("configMapKeyRef")).to_string(),
+                CLEAN,
+            ),
+            ("digests outside env", digests.to_string(), CLEAN),
+            ("a switch", env("ENABLE_TOKEN", &value), CLEAN),
+            ("a switch that is on", env("ENABLE_API_KEYS", "true"), CLEAN),
+            ("a limit", env("MAX_TOKENS", &value), CLEAN),
+            ("a limit in a longer name", env("MAX_TOKENS_PER_API_KEY", &value), CLEAN),
+            ("a count", env("MODEL_TOKENS", &value), CLEAN),
+            ("a digest", env("IMAGE_DIGEST", &value), CLEAN),
+            ("a count of secrets", env("SECRET_TOKENS", &value), CLEAN),
+            ("a number of tokens", env("NUM_TOKEN", &value), CLEAN),
+            ("a limit by its ending", env("TOKEN_LIMIT", &value), CLEAN),
+            ("a switch by its ending", env("TOKEN_ENABLED", &value), CLEAN),
+            (
+                "a path",
+                env("TOKENIZER_MODEL", "/usr/share/mios/models/long-tokenizer-fixture.json"),
+                CLEAN,
+            ),
+            (
+                "a fixture's marker",
+                env("API_TOKEN", "DUMMY_PUBLIC_FIXTURE_NOT_A_SECRET"),
+                CLEAN,
+            ),
+            ("a number", env("API_TOKEN", "123456789012345678901234567890"), CLEAN),
+            ("words", env("API_TOKEN", "two words of twenty four letters"), CLEAN),
+            ("an open bracket", pod("    env: ["), UNREAD),
+            ("an open quote", pod("    env: \"x"), UNREAD),
+            ("an alias of nothing", pod("    env: *missing"), UNREAD),
+            ("two values", pod("    a: b: c"), UNREAD),
+            ("a wrong indentation", pod("   env: x"), UNREAD),
+            ("a tab", pod("\tenv: x"), UNREAD),
+            ("a tag", pod("    env: !!str x"), UNREAD),
+            ("text after a bracket", pod("    a: {b: c} d"), UNREAD),
+            ("brackets without end", pod(&format!("    a: {}", "[".repeat(50_000))), UNREAD),
+            ("lists too deep", pod(&format!("    a:\n    {}x", "- ".repeat(5_000))), UNREAD),
+            (
+                "a credential in what cannot be parsed",
+                format!("apiVersion: v1\nkind: Pod\nspec: [\n# {value}"),
+                UNREAD,
+            ),
+            ("not a manifest", "env: [".to_owned(), CLEAN),
+        ];
+        let plants: Vec<_> = cases
+            .iter()
+            .map(|(_, body, _)| [Write("pod.yaml", body)])
+            .collect();
+        let rows = cases.iter().zip(&plants);
+        let rows: Vec<Row> = rows
+            .map(|((case, _, want), plant)| (*case, "secret-handling", &plant[..], *want))
+            .collect();
+        verify(CHECKS, &[], &rows);
     }
 }

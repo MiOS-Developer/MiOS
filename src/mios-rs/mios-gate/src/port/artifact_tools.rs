@@ -15,40 +15,48 @@ pub const TOOLS: &[super::Tool] = &[
     ("mios-artifact-ingest.py", artifact_ingest),
 ];
 
-fn repro_compare(argv: &[String]) -> i32 {
-    let flag = argv.iter().position(|a| a == "--toml");
-    let toml = flag.and_then(|i| argv.get(i + 1));
-    let roots: Vec<&String> = argv
-        .iter()
-        .filter(|a| !a.starts_with("--") && Some(*a) != toml)
-        .collect();
-    let (&[a, b], true) = (roots.as_slice(), flag.is_some() == toml.is_some()) else {
-        return usage("mios-repro-compare.py ROOT_A ROOT_B [--toml FILE]");
-    };
-    let (a, b) = (Path::new(a), Path::new(b));
-    if !a.is_dir() || !b.is_dir() {
-        return usage("mios-repro-compare.py ROOT_A ROOT_B [--toml FILE]");
-    }
-    match repro_config(toml).and_then(|(ignore, mtime)| first_divergence(a, b, &ignore, mtime)) {
-        Ok(None) => {
-            println!("reproducible: the two trees are identical");
-            0
-        }
-        Ok(Some((path, why))) => {
-            println!("NOT REPRODUCIBLE: first divergent path: /{path} ({why})");
-            println!("  help: a build phase embedded a timestamp, hostname, build path or random ordering here");
-            1
+/// Exit status and standard output, or the message that goes to standard error with status 2.
+type Outcome = Result<(i32, String), String>;
+
+fn finish(outcome: Outcome) -> i32 {
+    match outcome {
+        Ok((status, text)) => {
+            println!("{text}");
+            status
         }
         Err(why) => {
-            eprintln!("mios-repro-compare.py: {why}");
+            eprintln!("{why}");
             2
         }
     }
 }
 
-fn usage(text: &str) -> i32 {
-    eprintln!("usage: {text}");
-    2
+fn repro_compare(argv: &[String]) -> i32 {
+    finish(compared(argv))
+}
+
+fn compared(argv: &[String]) -> Outcome {
+    const USAGE: &str = "usage: mios-repro-compare.py ROOT_A ROOT_B [--toml FILE]";
+    let flag = argv.iter().position(|a| a == "--toml");
+    let toml = flag.and_then(|i| argv.get(i + 1));
+    let roots: Vec<&Path> = argv
+        .iter()
+        .filter(|a| !a.starts_with("--") && Some(*a) != toml)
+        .map(Path::new)
+        .collect();
+    let (&[a, b], true) = (roots.as_slice(), flag.is_some() == toml.is_some()) else {
+        return Err(USAGE.to_owned());
+    };
+    if !a.is_dir() || !b.is_dir() {
+        return Err(USAGE.to_owned());
+    }
+    let found = repro_config(toml)
+        .and_then(|(ignore, mtime)| first_divergence(a, b, &ignore, mtime))
+        .map_err(|why| format!("mios-repro-compare.py: {why}"))?;
+    Ok(match found {
+        None => (0, "reproducible: the two trees are identical".to_owned()),
+        Some((path, why)) => (1, format!("NOT REPRODUCIBLE: first divergent path: /{path} ({why})\n  help: a build phase embedded a timestamp, hostname, build path or random ordering here")),
+    })
 }
 
 /// `[repro_gate]` ignore patterns and compare_mtime; without the file nothing is ignored.
@@ -194,26 +202,18 @@ fn in_set(set: &[char], c: char) -> bool {
 }
 
 fn artifact_ingest(argv: &[String]) -> i32 {
-    let [bundle] = argv else {
-        return usage("mios-artifact-ingest.py <bundle-dir>");
-    };
-    match validate(Path::new(bundle)) {
-        Ok(errs) => {
-            for e in &errs {
-                println!("{e}");
-            }
-            let accepted = errs.is_empty();
-            println!(
-                "VERDICT: {}",
-                if accepted { "ACCEPTED" } else { "REJECTED" }
-            );
-            i32::from(!accepted)
-        }
-        Err(why) => {
-            eprintln!("mios-artifact-ingest.py: {why}");
-            2
-        }
-    }
+    finish(match argv {
+        [bundle] => judged(Path::new(bundle)),
+        _ => Err("usage: mios-artifact-ingest.py <bundle-dir>".to_owned()),
+    })
+}
+
+fn judged(bundle: &Path) -> Outcome {
+    let mut lines = validate(bundle).map_err(|why| format!("mios-artifact-ingest.py: {why}"))?;
+    let accepted = lines.is_empty();
+    let verdict = if accepted { "ACCEPTED" } else { "REJECTED" };
+    lines.push(format!("VERDICT: {verdict}"));
+    Ok((i32::from(!accepted), lines.join("\n")))
 }
 
 fn validate(bundle: &Path) -> Result<Vec<String>, String> {
@@ -424,58 +424,209 @@ fn os_error(e: &io::Error) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use super::super::unit_files::planted::shipped;
     use super::*;
     use std::fs;
     use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::time::{Duration, SystemTime};
 
-    fn put(root: &Path, files: &[(&str, &str)]) {
-        for (name, text) in files {
-            let path = root.join(name);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
-        }
+    /// A change to the second of two equal trees; a file written keeps its time.
+    enum Change {
+        Put(&'static str, &'static str),
+        Gone(&'static str),
+        Mode(&'static str, u32),
+        Later(&'static str),
+        Link(&'static str, &'static str),
+    }
+    use Change::*;
+
+    fn put(root: &Path, name: &str, text: &str, seconds: u64) {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|f| f.set_modified(time))
+            .unwrap();
     }
 
-    fn compare(a: &Path, b: &Path, ignore: &[&str]) -> Option<(String, String)> {
-        let ignore: Vec<_> = ignore.iter().map(|p| (*p).to_owned()).collect();
-        first_divergence(a, b, &ignore, false).unwrap()
-    }
+    const TIME: u64 = 1_700_000_000;
+    const TREE: [(&str, &str); 5] = [
+        ("etc.d", "same"),
+        ("etc/x", "same"),
+        ("usr/bin/a", "x"),
+        ("usr/bin/z", "y"),
+        ("var/log/b.log", "A"),
+    ];
+    /// No settings file at all: nothing is ignored.
+    const NONE: &str = "";
+    const UNTIMED: &str = "[repro_gate]\ncompare_mtime = false\n";
+    const SAME: &str = "reproducible: the two trees are identical";
 
     #[test]
     fn the_first_divergent_path_is_named_with_what_differs() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
-        for root in [&a, &b] {
-            put(root, &[("etc/x", "same"), ("etc.d", "same")]);
-            symlink("x", root.join("etc/link")).unwrap();
+        let policy = shipped().join(support::SSOT);
+        let ssot = support::toml_file(&policy).unwrap();
+        let ours = fs::read_to_string(policy).unwrap();
+        type Case<'a> = (&'a str, &'a str, &'a [Change], &'a str);
+        let rows: &[Case] = &[
+            ("equal trees", NONE, &[], SAME),
+            (
+                "declared varying path",
+                &ours,
+                &[Put("var/log/b.log", "B")],
+                SAME,
+            ),
+            (
+                "the same path undeclared",
+                NONE,
+                &[Put("var/log/b.log", "B")],
+                "var/log/b.log (differs in content)",
+            ),
+            (
+                "a build stamp",
+                &ours,
+                &[Put("usr/bin/stamp", "now")],
+                "usr/bin/stamp (only in second build)",
+            ),
+            (
+                "two changes",
+                &ours,
+                &[Put("usr/bin/z", "changed"), Put("usr/bin/a", "changed")],
+                "usr/bin/a (differs in content)",
+            ),
+            (
+                "time alone",
+                &ours,
+                &[Later("usr/bin/a")],
+                "usr/bin/a (differs in mtime)",
+            ),
+            (
+                "time alone, not compared",
+                UNTIMED,
+                &[Later("usr/bin/a")],
+                SAME,
+            ),
+            (
+                "a new directory",
+                NONE,
+                &[Put("srv/log/z", "")],
+                "srv (only in second build)",
+            ),
+            (
+                "its parent ignored",
+                "[repro_gate]\nignore = ['srv']\n",
+                &[Put("srv/log/z", "")],
+                "srv/log (only in second build)",
+            ),
+            (
+                "all of it ignored",
+                "[repro_gate]\nignore = ['srv*']\n",
+                &[Put("srv/log/z", "")],
+                SAME,
+            ),
+            // `etc.d` sorts before `etc/x` as a string.
+            (
+                "content and mode",
+                NONE,
+                &[
+                    Put("etc/x", "other"),
+                    Put("etc.d", "other"),
+                    Mode("etc.d", 0o600),
+                ],
+                "etc.d (differs in content/mode)",
+            ),
+            (
+                "a file gone",
+                NONE,
+                &[Put("etc/x", "other"), Gone("etc.d")],
+                "etc.d (only in first build)",
+            ),
+            (
+                "a link's target",
+                UNTIMED,
+                &[Gone("etc/link"), Link("etc/link", "y")],
+                "etc/link (differs in content)",
+            ),
+            (
+                "a file turned link",
+                UNTIMED,
+                &[Gone("etc/x"), Link("etc/x", "same")],
+                "etc/x (differs in type/content/mode)",
+            ),
+        ];
+        let mut failed = Vec::new();
+        for (case, toml, changes, want) in rows {
+            let tmp = tempfile::tempdir().unwrap();
+            let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+            for (name, text) in TREE {
+                put(&a, name, text, TIME);
+                put(&b, name, text, TIME);
+                fs::set_permissions(a.join(name), fs::Permissions::from_mode(0o644)).unwrap();
+                fs::set_permissions(b.join(name), fs::Permissions::from_mode(0o644)).unwrap();
+            }
+            symlink("x", a.join("etc/link")).unwrap();
+            // One inode, so the two links share their time.
+            fs::hard_link(a.join("etc/link"), b.join("etc/link")).unwrap();
+            for change in *changes {
+                match change {
+                    Put(name, text) => put(&b, name, text, TIME),
+                    Gone(name) => fs::remove_file(b.join(name)).unwrap(),
+                    Mode(name, mode) => {
+                        fs::set_permissions(b.join(name), fs::Permissions::from_mode(*mode))
+                            .unwrap();
+                    }
+                    Later(name) => put(
+                        &b,
+                        name,
+                        &fs::read_to_string(b.join(name)).unwrap(),
+                        TIME + 1,
+                    ),
+                    Link(name, target) => symlink(target, b.join(name)).unwrap(),
+                }
+            }
+            let mut argv = [&a, &b].map(|p| p.display().to_string()).to_vec();
+            if !toml.is_empty() {
+                put(tmp.path(), "mios.toml", toml, TIME);
+                argv.extend([
+                    "--toml".to_owned(),
+                    tmp.path().join("mios.toml").display().to_string(),
+                ]);
+            }
+            let want = if *want == SAME {
+                (0, SAME.to_owned())
+            } else {
+                (1, format!("NOT REPRODUCIBLE: first divergent path: /{want}\n  help: a build phase embedded a timestamp, hostname, build path or random ordering here"))
+            };
+            let (got, code) = (compared(&argv), repro_compare(&argv));
+            if got.as_ref() != Ok(&want) || code != want.0 {
+                failed.push(format!("{case}: exit {code}, got {got:?}, want {want:?}"));
+            }
         }
-        assert_eq!(compare(&a, &b, &[]), None);
 
-        put(&b, &[("var/log/z", "")]);
-        let found = |path: &str, why: &str| Some((path.to_owned(), why.to_owned()));
-        assert_eq!(compare(&a, &b, &[]), found("var", "only in second build"));
-        assert_eq!(
-            compare(&a, &b, &["var"]),
-            found("var/log", "only in second build")
-        );
-        assert_eq!(compare(&a, &b, &["var*"]), None);
+        let tmp = tempfile::tempdir().unwrap();
+        put(tmp.path(), "bad.toml", "[repro_gate]\nignore = 'x'\n", TIME);
+        put(tmp.path(), "flat.toml", "repro_gate = 1\n", TIME);
+        const USAGE: &str = "usage: mios-repro-compare.py ROOT_A ROOT_B [--toml FILE]";
+        let refused: [(&str, &[&str], &str); 6] = [
+            ("a root that is not there", &["@", "@/none"], USAGE),
+            ("a root that is a file", &["@", "@/bad.toml"], USAGE),
+            ("one root", &["@"], USAGE),
+            ("--toml without a file", &["@", "@", "--toml"], USAGE),
+            ("settings of another type", &["@", "@", "--toml", "@/bad.toml"], "mios-repro-compare.py: @/bad.toml: [repro_gate] needs ignore as a list of strings and compare_mtime as a boolean"),
+            ("settings that are no table", &["@", "@", "--toml", "@/flat.toml"], "mios-repro-compare.py: @/flat.toml: [repro_gate] is not a table"),
+        ];
+        let root = tmp.path().display().to_string();
+        for (case, argv, want) in refused {
+            let argv: Vec<_> = argv.iter().map(|a| a.replace('@', &root)).collect();
+            let (got, code) = (compared(&argv), repro_compare(&argv));
+            if got != Err(want.replace('@', &root)) || code != 2 {
+                failed.push(format!("{case}: exit {code}, got {got:?}, want {want}"));
+            }
+        }
 
-        put(&b, &[("etc/x", "other"), ("etc.d", "other")]);
-        fs::set_permissions(b.join("etc.d"), fs::Permissions::from_mode(0o600)).unwrap();
-        // `etc.d` sorts before `etc/x` as a string.
-        assert_eq!(
-            compare(&a, &b, &["var*"]),
-            found("etc.d", "differs in content/mode")
-        );
-        fs::remove_file(b.join("etc.d")).unwrap();
-        assert_eq!(
-            compare(&a, &b, &["var*"]),
-            found("etc.d", "only in first build")
-        );
-    }
-
-    #[test]
-    fn patterns_match_as_fnmatch_does() {
         for (pattern, name, want) in [
             ("run/*", "run/a/b", true),
             ("run/*", "run", false),
@@ -487,12 +638,29 @@ mod tests {
             ("a[b", "a[b", true),
         ] {
             let chars = |s: &str| s.chars().collect::<Vec<_>>();
-            assert_eq!(
-                fnmatch(&chars(pattern), &chars(name)),
-                want,
-                "{pattern} {name}"
-            );
+            if fnmatch(&chars(pattern), &chars(name)) != want {
+                failed.push(format!("pattern {pattern} on {name}: want {want}"));
+            }
         }
+
+        // Two whole image builds are too costly for every push.
+        let triggers = support::strings(&ssot, "repro_gate.trigger");
+        if !triggers.iter().any(|t| t == "schedule") || triggers.iter().any(|t| t == "push") {
+            failed.push(format!(
+                "[repro_gate].trigger: {triggers:?}, want schedule and no push"
+            ));
+        }
+        for key in [
+            "repro_gate.compare_tool",
+            "artifacts.daily.ingest_validator",
+        ] {
+            let tool = support::at(&ssot, key).and_then(|v| v.as_str());
+            let name = tool.and_then(|t| t.rsplit(['/', ' ']).next());
+            if !TOOLS.iter().any(|(n, _)| Some(*n) == name) {
+                failed.push(format!("[{key}] names {tool:?}, which is no program here"));
+            }
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 
     const SFT: &str =
@@ -501,64 +669,161 @@ mod tests {
     // sha256 of "x".
     const MANIFEST: &str = r#"{"files":[{"name":"d","bytes":1,"sha256":"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"}]}"#;
 
-    fn ingest(files: &[(&str, &str)]) -> Vec<String> {
-        let tmp = tempfile::tempdir().unwrap();
-        put(tmp.path(), files);
-        validate(tmp.path()).unwrap()
-    }
-
     #[test]
-    fn a_sound_bundle_is_accepted_and_an_absent_one_is_not() {
-        let sound = [
-            ("sft.jsonl", SFT),
-            ("dpo.jsonl", DPO),
-            ("manifest.json", MANIFEST),
-            ("d", "x"),
+    fn only_a_sound_bundle_is_accepted() {
+        const MISMATCH: &str = "manifest: d bytes/sha256 mismatch";
+        const NOT_ONE: &str = "each dpo output must be one non-empty assistant message";
+        const NO_TURN: &str =
+            "sft record must be exactly {messages} ending in a non-empty assistant turn";
+        const DPO_KEYS: &str =
+            "dpo record keys must be exactly input/preferred_output/non_preferred_output";
+        let lines = |all: &[&str]| all.join("\n");
+        let numbered = |file: &str, from: usize, all: &[&str]| -> Vec<String> {
+            let all = all.iter().enumerate();
+            all.map(|(i, e)| format!("{file}:{}: {e}", i + from))
+                .collect()
+        };
+        type Case<'a> = (&'a str, &'a [(&'a str, String)], Vec<String>);
+        let rows: &[Case] = &[
+            ("sound bundle", &[], vec![]),
+            (
+                "sft lines",
+                &[(
+                    "sft.jsonl",
+                    lines(&[
+                        SFT,
+                        "",
+                        "{",
+                        "5",
+                        r#"{"messages":[{"role":"user","content":"q"}]}"#,
+                        r#"{"messages":[{"role":"tool"},{"role":"assistant","content":"a"}]}"#,
+                        r#"{"messages":[{"role":"assistant","content":" "}]}"#,
+                        r#"{"messages":[]}"#,
+                        r#"{"messages":"q"}"#,
+                        r#"{"messages":[{"role":"assistant","content":"a"}],"more":1}"#,
+                    ]),
+                )],
+                numbered(
+                    "sft.jsonl",
+                    2,
+                    &[
+                        "unparseable (JSONDecodeError)",
+                        "unparseable (TypeError)",
+                        NO_TURN,
+                        "sft record has an unknown role",
+                        NO_TURN,
+                        NO_TURN,
+                        "unparseable (AttributeError)",
+                        NO_TURN,
+                    ],
+                ),
+            ),
+            (
+                "dpo lines",
+                &[(
+                    "dpo.jsonl",
+                    lines(&[
+                        r#"{"prompt":"q"}"#,
+                        r#"{"prompt":"q","chosen":"a","rejected":"b"}"#,
+                        &DPO.replace("\"user\"", "\"assistant\""),
+                        &DPO.replace("\"b\"", "\" \""),
+                        &DPO.replace("\"b\"", "\"a\""),
+                        &DPO.replace(r#"[{"role":"user","content":"q"}]"#, "[]"),
+                        &DPO.replace(r#"[{"role":"assistant","content":"a","weight":1}]"#, "[]"),
+                    ]),
+                )],
+                numbered(
+                    "dpo.jsonl",
+                    1,
+                    &[
+                        DPO_KEYS,
+                        DPO_KEYS,
+                        "dpo input.messages must end with a user turn",
+                        NOT_ONE,
+                        "dpo preferred and non-preferred are identical",
+                        "dpo input.messages must end with a user turn",
+                        NOT_ONE,
+                    ],
+                ),
+            ),
+            (
+                "a listed file changed",
+                &[("d", "y".into())],
+                vec![MISMATCH.into()],
+            ),
+            (
+                "another hash listed",
+                &[("manifest.json", MANIFEST.replace("2d71", "0000"))],
+                vec![MISMATCH.into()],
+            ),
+            (
+                "another size listed",
+                &[(
+                    "manifest.json",
+                    MANIFEST.replace("\"bytes\":1", "\"bytes\":2"),
+                )],
+                vec![MISMATCH.into()],
+            ),
+            (
+                "a listed file absent",
+                &[("manifest.json", MANIFEST.replace("\"d\"", "\"e\""))],
+                vec!["manifest.json: unusable (FileNotFoundError)".into()],
+            ),
+            (
+                "manifest without sizes",
+                &[("manifest.json", MANIFEST.replace("\"bytes\"", "\"size\""))],
+                vec!["manifest.json: unusable (KeyError)".into()],
+            ),
+            (
+                "manifest that is no JSON",
+                &[("manifest.json", "{".into())],
+                vec!["manifest.json: unusable (JSONDecodeError)".into()],
+            ),
         ];
-        assert_eq!(ingest(&sound), [""; 0]);
-        assert_eq!(
-            ingest(&[]),
-            [
-                "sft.jsonl: missing or empty",
-                "dpo.jsonl: missing or empty",
-                "manifest.json: unusable (FileNotFoundError)",
-            ]
+        let tmp = tempfile::tempdir().unwrap();
+        let mut failed = Vec::new();
+        let mut judge = |case: &str, bundle: &Path, mut want: Vec<String>| {
+            let code = i32::from(!want.is_empty());
+            let verdict = ["VERDICT: ACCEPTED", "VERDICT: REJECTED"][usize::from(!want.is_empty())];
+            want.push(verdict.to_owned());
+            let got = judged(bundle);
+            let exit = artifact_ingest(&[bundle.display().to_string()]);
+            if got != Ok((code, want.join("\n"))) || exit != code {
+                failed.push(format!(
+                    "{case}: exit {exit}, got {got:#?}, want {code} {want:#?}"
+                ));
+            }
+        };
+        for (case, changes, want) in rows {
+            let bundle = tmp.path().join(case);
+            for (name, text) in [
+                ("sft.jsonl", SFT),
+                ("dpo.jsonl", DPO),
+                ("manifest.json", MANIFEST),
+                ("d", "x"),
+            ] {
+                put(&bundle, name, text, TIME);
+            }
+            for (name, text) in *changes {
+                put(&bundle, name, text, TIME);
+            }
+            judge(case, &bundle, want.clone());
+        }
+        let absent = [
+            "sft.jsonl: missing or empty",
+            "dpo.jsonl: missing or empty",
+            "manifest.json: unusable (FileNotFoundError)",
+        ];
+        judge(
+            "no bundle",
+            &tmp.path().join("none"),
+            absent.map(str::to_owned).to_vec(),
         );
-    }
-
-    #[test]
-    fn a_broken_bundle_is_rejected_line_by_line() {
-        let sft = format!(
-            "{SFT}\n\n{{\n5\n{}\n{}\n",
-            r#"{"messages":[{"role":"user","content":"q"}]}"#,
-            r#"{"messages":[{"role":"tool"},{"role":"assistant","content":"a"}]}"#
-        );
-        let dpo = [
-            r#"{"prompt":"q"}"#.to_owned(),
-            DPO.replace("\"user\"", "\"assistant\""),
-            DPO.replace("\"b\"", "\" \""),
-            DPO.replace("\"b\"", "\"a\""),
-        ]
-        .join("\n");
-        let found = ingest(&[
-            ("sft.jsonl", &sft),
-            ("dpo.jsonl", &dpo),
-            ("manifest.json", MANIFEST),
-            ("d", "y"),
-        ]);
-        assert_eq!(
-            found,
-            [
-                "sft.jsonl:2: unparseable (JSONDecodeError)",
-                "sft.jsonl:3: unparseable (TypeError)",
-                "sft.jsonl:4: sft record must be exactly {messages} ending in a non-empty assistant turn",
-                "sft.jsonl:5: sft record has an unknown role",
-                "dpo.jsonl:1: dpo record keys must be exactly input/preferred_output/non_preferred_output",
-                "dpo.jsonl:2: dpo input.messages must end with a user turn",
-                "dpo.jsonl:3: each dpo output must be one non-empty assistant message",
-                "dpo.jsonl:4: dpo preferred and non-preferred are identical",
-                "manifest: d bytes/sha256 mismatch",
-            ]
-        );
+        for argv in [&[][..], &["a".to_owned(), "b".to_owned()]] {
+            if artifact_ingest(argv) != 2 {
+                failed.push(format!("{argv:?}: not refused as bad usage"));
+            }
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 }
