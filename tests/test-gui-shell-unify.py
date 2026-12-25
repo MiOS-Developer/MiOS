@@ -1042,8 +1042,11 @@ class TestDrawerDeviceColumns(unittest.TestCase):
         self.assertEqual(self.problems(), [])
         row = next(r for r in tomllib.loads(read(self.TOML))["keybindings"]["global"]["bindings"]
                    if r["id"] == "app-drawer")
-        # shipped behaviour: no new mouse or gesture binding, the Guide tap, and the MiOS-Tmux / VT projections
-        self.assertEqual([row[c] for c in ("mouse", "touch", "touchpad")], ["none"] * 3)
+        # shipped behaviour: Super + middle click, the bottom-edge touch swipe and the 4-finger touchpad swipe up
+        # (each stating its own passthrough), the Guide tap, and the MiOS-Tmux / VT projections
+        self.assertEqual([row[c] for c in ("mouse", "touch", "touchpad")],
+                         [{"chord": chord, "passthrough": ["vm-passthrough"]}
+                          for chord in ("SUPER+mouse:274", "touch:edge:bottom:up", "touchpad:swipe:4:up")])
         self.assertEqual(row["controller"], "guide:tap")
         self.assertEqual(sorted(row["console"]), sorted(CONSOLE_KEYS))
         self.assertEqual(row["console"]["plain"], "none", "a bare VT without tmux has no Dock (decision D2)")
@@ -1058,23 +1061,33 @@ class TestDrawerDeviceColumns(unittest.TestCase):
                       self.problems(toml=self.with_row(console + "\n", "")))
         self.assertIn('Dock row console.plain is missing (a console projection or "none")',
                       self.problems(toml=self.with_row(console, 'console = { tmux = "M-Space", native = "tmux:menu" }')))
+        touch = next(l for l in self.drawer_row()[1].splitlines() if l.startswith("touch = "))
         self.assertIn('Dock row touch must be "none" or a device chord',
-                      self.problems(toml=self.with_row('touch = "none"', 'touch = ""')))
+                      self.problems(toml=self.with_row(touch, 'touch = ""')))
+        self.assertEqual(self.problems(toml=self.with_row(touch, 'touch = "none"')), [], "unbinding a gesture is legal")
 
     def test_negative_an_alternate_chord_the_session_does_not_bind_is_reported(self):
         self.assertIn("Generated session does not bind the Dock keyboard chord SUPER+F9",
                       self.problems(toml=self.with_row('also = ["SUPER+r"]', 'also = ["SUPER+r", "SUPER+F9"]')))
 
     def test_negative_a_mouse_chord_must_match_the_session_both_ways(self):
-        bound = self.with_row('mouse = "none"',
-                              'mouse = { chord = "SUPER+mouse:274", passthrough = ["vm-passthrough"] }')
-        self.assertIn("Generated session does not bind the Dock mouse chord SUPER+mouse:274", self.problems(toml=bound))
+        # The vendor row binds Super + middle click and the vendor session binds exactly that chord to the Dock.
+        mouse = next(l for l in self.drawer_row()[1].splitlines() if l.startswith("mouse = "))
+        self.assertIn("SUPER+mouse:274", mouse)
         lua = read(self.LUA)
-        line = next(l for l in lua.splitlines() if l.startswith('hl.bind("SUPER + SPACE", hl.dsp.exec_cmd('))
-        planted = lua.replace(line, line + "\n" + line.replace("SUPER + SPACE", "SUPER + mouse:274"), 1)
-        self.assertEqual(self.problems(toml=bound, lua=planted), [], "the row and the session agree")
+        line = next(l for l in lua.splitlines() if l.startswith('hl.bind("SUPER + mouse:274", hl.dsp.exec_cmd('))
+        # A row on another button, with the session unchanged, is not bound.
+        moved = self.with_row(mouse, 'mouse = { chord = "SUPER+mouse:275", passthrough = ["vm-passthrough"] }')
+        self.assertIn("Generated session does not bind the Dock mouse chord SUPER+mouse:275", self.problems(toml=moved))
+        self.assertEqual(self.problems(toml=moved, lua=lua.replace(line, line.replace("mouse:274", "mouse:275"), 1)), [],
+                         "the row and the session agree")
+        # A session that lost the bind, and a row that unbinds the chord the session still carries.
+        self.assertIn("Generated session does not bind the Dock mouse chord SUPER+mouse:274",
+                      self.problems(lua=lua.replace(line + "\n", "", 1)))
+        unbound = self.with_row(mouse, 'mouse = "none"')
         self.assertIn("Generated session binds super+mouse:274 to the Dock, but the row's mouse column is unbound",
-                      self.problems(lua=planted))
+                      self.problems(toml=unbound))
+        self.assertEqual(self.problems(toml=unbound, lua=lua.replace(line + "\n", "", 1)), [], "unbound on both sides")
 
 
 class TestBrowserDispatchIntegrity(unittest.TestCase):

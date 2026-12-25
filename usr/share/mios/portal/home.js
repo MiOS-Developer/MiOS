@@ -3261,9 +3261,13 @@ function withPart(m               , f              , row        , part        , 
   const r = list[row];
   const like = partLike(f, r, part);
   const spare = f.words.more?.includes(part) || (!(part in (f.words.entry || {})) && tables(f.value).some((x) => !(part in x)));
+  const either = typeof (f.words.entry || {})[part] === "string" && tables(f.value).some((x) => isTable(x[part]));
+  const braced = either && typeof raw === "string" && raw.trim().startsWith("{");
   if (typeof raw === "boolean") r[part] = raw;
   else if (raw === "" && isSecret(m, f.path.concat(part), r[part])) return list;
   else if (raw.trim() === "" && (spare || r[part] === undefined)) delete r[part];
+  else if (braced) r[part] = readControl({ ...f, words: { key: part }, kind: "raw" }, raw, like)             ;
+  else if (either) r[part] = raw.trim();
   else if (like === undefined || typeof like === "string") r[part] = raw;
   else if (isNames(like)) r[part] = raw.split(",").map((x) => x.trim()).filter(Boolean);
   else r[part] = readControl({ ...f, words: { key: part }, kind: like instanceof TomlNum ? (/[.eE]/.test(like.raw) ? "number" : "whole") : "raw" }, raw, like)             ;

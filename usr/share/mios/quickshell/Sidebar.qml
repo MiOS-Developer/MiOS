@@ -17,6 +17,8 @@
 // usr/share/mios/quickshell/Mobile.qml, usr/share/mios/quickshell/Glass.qml, usr/share/mios/quickshell/DockLamp.qml,
 // usr/share/mios/quickshell/DockHotZone.qml, usr/share/mios/quickshell/DockExpanded.qml, usr/share/mios/quickshell/DockConfig.qml,
 // usr/share/mios/mios.toml [desktop.dock], tools/native/mios-gen/src/dock.rs, tests/test-mios-lamp.py, tests/test-dock-hud.py
+// Touchscreen: a swipe up from the bottom edge (registry gesture touch:edge:bottom:up) is sensed by DockHotZone and
+// handed to the compositor's input policy; the sensor exists only while a registry row binds that gesture.
 import QtQuick
 import Quickshell as QS
 import Quickshell.Hyprland
@@ -62,6 +64,15 @@ QS.Scope {
     // Mobile output: auto-hide is off so the dock keeps its reserved row below the window.
     readonly property bool mobile: !!screen && Mobile.isMobile(screen.name)
     readonly property bool autohide: theme.dockAutohide && !mobile
+    // Touchscreen swipe up from the bottom edge. The binding registry decides whether it exists: the sensor
+    // (DockHotZone) is armed only while a keymap line (Theme.keymap, `mios-gen keymap-overlay`) states this gesture
+    // in its `touch` column, so `touch = "none"` on every row leaves no touch strip. Under a fullscreen window
+    // it follows the dock's own reveal ([theme.shell] dock_fullscreen_reveal).
+    readonly property string touchEdgeGesture: "touch:edge:bottom:up"
+    readonly property bool touchEdgeBound: (theme.keymap || []).some(e => {
+        const v = !e ? undefined : (e.touch !== undefined ? e.touch : (e.devices ? e.devices.touch : undefined))
+        return typeof v === "string" && v.split(" / ").some(t => t.trim() === touchEdgeGesture)
+    })
     property var applications: AppLaunch.choices(QS.DesktopEntries.applications.values, theme.dockPinned).sort((a,b) => a.name.localeCompare(b.name))
     readonly property var hyprMonitor: screen ? Hyprland.monitorFor(screen) : null
     readonly property real monX: (hyprMonitor && typeof hyprMonitor.x === "number") ? hyprMonitor.x : (screen ? screen.x : 0)
@@ -362,6 +373,13 @@ QS.Scope {
         active: (root.autohide && !root.fullscreen) || root.fullscreenReveal
         overlay: root.fullscreenReveal
         onHoveredChanged: root.hotHovered = hovered
+        // The strip is the gap under the dock, so it never covers the dock itself.
+        touchEdge: root.touchEdgeBound && (!root.fullscreen || root.fullscreenReveal)
+        touchHeight: dock.margins.bottom
+        // The shell only senses the swipe. The compositor's input policy owns what it runs and where: the row
+        // of this gesture, its contexts and passthrough (generated hyprland.lua, MIOS_INPUT_POLICY.gesture).
+        onEdgeSwipe: QS.Quickshell.execDetached(["/usr/bin/hyprctl", "eval",
+            "local p = rawget(_G, 'MIOS_INPUT_POLICY') if p and p.gesture then p.gesture('" + root.touchEdgeGesture + "') end"])
     }
 
     QS.PanelWindow {

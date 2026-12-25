@@ -188,7 +188,8 @@ rows.forEach((r, i) => { for (const c of cols) { const text = shown(i, c);
   if (text === null) missing.push(r.id + "." + c); else if (!toml.sameValue(settings.withPart(m, f, i, c, text)[i][c], r[c])) changed.push(r.id + "." + c); } });
 const fresh = settings.emptyEntry(f);
 out({ rows: rows.length, missing, changed, fresh: Object.fromEntries(cols.map((c) => [c, fresh[c]])), drawer: Object.fromEntries(cols.map((c) => [c, shown(row("app-drawer"), c)])),
-  also: part("app-drawer", "also", "SUPER+r, SUPER+t"), mouse: part("app-drawer", "mouse", "SUPER+mouse:274"), controller: part("hypr3d-toggle", "controller", "guide:double"),
+  also: part("app-drawer", "also", "SUPER+r, SUPER+t"), mouse: part("app-drawer", "mouse", "SUPER+mouse:275"), unbound: part("app-drawer", "touchpad", " none "), tabled: part("terminal", "mouse", '{ chord = "SUPER+mouse:275", passthrough = ["vm-passthrough"] }'),
+  broken: part("terminal", "mouse", "{ chord = "), label: part("terminal", "label", "{not a table"), controller: part("hypr3d-toggle", "controller", "guide:double"),
   console: part("terminal", "console", '{ tmux = "none", native = "tmux:desktop new", plain = "key:ESC" }'), short: part("terminal", "console", '"none"'),
   bare: part("terminal", "console", "tmux:menu"), remote: part("terminal", "remote", "rdp_touch = touch") });
 """)
@@ -198,12 +199,18 @@ out({ rows: rows.length, missing, changed, fresh: Object.fromEntries(cols.map((c
         none = {"tmux": "none", "native": "none", "plain": "none"}
         self.assertEqual(got["fresh"], {"mouse": "none", "touch": "none", "touchpad": "none", "controller": "none", "console": none,
                                         "remote": {"rdp_touch": "touch", "portal_web": "none", "android": "none", "windows": "none"}})
-        self.assertEqual(got["drawer"], {"mouse": "none", "touch": "none", "touchpad": "none", "controller": "guide:tap",
+        device = '{ chord = "%s", passthrough = ["vm-passthrough"] }'   # a device chord states its own passthrough
+        self.assertEqual(got["drawer"], {"mouse": device % "SUPER+mouse:274", "touch": device % "touch:edge:bottom:up",
+                                         "touchpad": device % "touchpad:swipe:4:up", "controller": "guide:tap",
                                          "console": '{ tmux = "M-Space", native = "tmux:menu", plain = "none" }',
                                          "remote": '{ rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" }'})
-        self.assertEqual({k: got[k] for k in ("also", "mouse", "controller", "console", "short")},
-                         {"also": ["SUPER+r", "SUPER+t"], "mouse": "SUPER+mouse:274", "controller": "guide:double",
+        self.assertEqual({k: got[k] for k in ("also", "mouse", "unbound", "controller", "console", "short")},
+                         {"also": ["SUPER+r", "SUPER+t"], "mouse": "SUPER+mouse:275", "unbound": "none", "controller": "guide:double",
                           "console": {"tmux": "none", "native": "tmux:desktop new", "plain": "key:ESC"}, "short": "none"})
+        # a device column takes a word ("none", a chord) or a table in braces, whatever the row holds now; a
+        # column that is never a table (the label) keeps its text as typed
+        self.assertEqual([got["tabled"], got["broken"], got["label"]],
+                         [{"chord": "SUPER+mouse:275", "passthrough": ["vm-passthrough"]}, "refused", "{not a table"])
         # the console and remote columns are records: text that is not one is refused, never stored as a string
         self.assertEqual([got["bare"], got["remote"]], ["refused", "refused"])
 

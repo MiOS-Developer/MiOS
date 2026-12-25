@@ -20,11 +20,7 @@ def _n(v):
 
 
 def _keymap_overlay(merged):
-    """Super+Escape overlay rows from `mios-gen keymap-overlay`; run as root only the caller's environment may name the generator.
-
-    A row is {keys, label} plus one column per device (keyboard, mouse, touch, touchpad, controller, console: the
-    binding text, or "none") and `device`, the column `keys` belongs to. Rows pass through unchanged: the columns
-    are the generator's, so the overlay and the compositor binds read the same registry rows."""
+    """Super+Escape overlay rows from `mios-gen keymap-overlay` (row shape: keybinds.md, `keymap-overlay`); run as root only the caller's environment may name the generator."""
     configured = None if os.geteuid() == 0 else merged.get("desktop", {}).get("controls", {}).get("mios_gen")
     gen = os.environ.get("MIOS_GEN") or configured or "/usr/bin/mios-gen"
     if not os.path.isabs(gen):

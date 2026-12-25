@@ -8891,9 +8891,11 @@ action = "quickshell:drawer-toggle"
 realized_by = "hyprland"
 passthrough = ["vm-passthrough"]
 note = "App drawer; the bypass chord reaches the host even in VM passthrough."
-mouse = "none"
-touch = "none"
-touchpad = "none"
+# Super + middle click, a 4-finger touchpad swipe up, a touchscreen swipe up from the bottom edge.
+# A device chord states its own passthrough (the row's list covers the keyboard chords only).
+mouse = { chord = "SUPER+mouse:274", passthrough = ["vm-passthrough"] }
+touch = { chord = "touch:edge:bottom:up", passthrough = ["vm-passthrough"] }     # sensed by the shell (DockHotZone.qml)
+touchpad = { chord = "touchpad:swipe:4:up", passthrough = ["vm-passthrough"] }   # hl.gesture, fired at the end of the swipe
 controller = "guide:tap"
 console = { tmux = "M-Space", native = "tmux:menu", plain = "none" }
 remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" }
@@ -8971,9 +8973,11 @@ chord = "SUPER+F12"
 action = "mios:hyprland-3d-toggle"
 realized_by = "hyprland"
 passthrough = ["vm-passthrough"]
-mouse = "none"
+# Super + Shift + middle click and a 4-finger touchpad swipe down. The touchscreen 3-finger swipe down
+# stays "none": the compositor binds no touchscreen gestures, and a shell surface sees only touches that start on it.
+mouse = { chord = "SUPER+SHIFT+mouse:274", passthrough = ["vm-passthrough"] }
 touch = "none"
-touchpad = "none"
+touchpad = { chord = "touchpad:swipe:4:down", passthrough = ["vm-passthrough"] }
 controller = "guide:double"
 console = { tmux = "none", native = "none", plain = "none" }
 remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" }
@@ -8993,6 +8997,38 @@ touch = "none"
 touchpad = "none"
 controller = "BTN_SELECT:hold"
 console = { tmux = "none", native = "tmux:keymap", plain = "none" }
+remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" }
+
+# Relative workspace switching: the actions Guide + LB / RB run ([keybindings.global.controller.system_layer]), on
+# Super + PageUp / PageDown and a 3-finger touchpad swipe (left = previous, right = next).
+[[keybindings.global.bindings]]
+id = "workspace-prev"
+label = "Previous workspace"
+tier = 1
+chord = "SUPER+Prior"
+action = "hypr:workspace e-1"
+realized_by = "hyprland"
+passthrough = ["vm-passthrough"]
+mouse = "none"
+touch = "none"
+touchpad = { chord = "touchpad:swipe:3:left", passthrough = ["vm-passthrough"] }
+controller = "guide:BTN_TL"
+console = { tmux = "none", native = "tmux:session-prev", plain = "none" }
+remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" }
+
+[[keybindings.global.bindings]]
+id = "workspace-next"
+label = "Next workspace"
+tier = 1
+chord = "SUPER+Next"
+action = "hypr:workspace e+1"
+realized_by = "hyprland"
+passthrough = ["vm-passthrough"]
+mouse = "none"
+touch = "none"
+touchpad = { chord = "touchpad:swipe:3:right", passthrough = ["vm-passthrough"] }
+controller = "guide:BTN_TR"
+console = { tmux = "none", native = "tmux:session-next", plain = "none" }
 remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" }
 
 # The tmux-os launcher from anywhere ([keybindings.tmux.launcher]). A modifier-only chord: press CTRL and SUPER in
@@ -15860,7 +15896,8 @@ animations = [
 # limit. The session keeps only these MIOS_* keys; tools read the rest from the SSOT.
 session_env_keep = ["MIOS_AI_ENDPOINT", "MIOS_AI_MODEL", "MIOS_AI_KEY", "MIOS_BROWSER"]
 launcher = "quickshell ipc --path /usr/share/mios/quickshell/Config.qml --any-display call drawer toggle"
-launcher_keys = ["SPACE", "R"]
+# The Dock chords are the app-drawer row of [[keybindings.global.bindings]] (chord, also). The pre-registry key
+# launcher_keys is no longer set here: a tier that still sets it must list only chords that row declares.
 workspace_count = 10
 # Terminals keep the global decoration opacity and blur; forcing them opaque hid Hyprglass on tiled windows.
 # Browser popouts and every modal or picker float; Picture-in-Picture (Firefox-family "Picture-in-Picture",
@@ -16729,7 +16766,8 @@ source_repository = "https://github.com/samine825/Hypr3D.git"
 build_system = "cmake"
 path = "/usr/lib64/mios/hypr3d.so"
 patches = ["usr/share/mios/hyprland/patches/hypr3d-mios-glass.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-render-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-ssaa.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-stills.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-edge-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-frame-rate.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-retina-spawn.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-transform.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-crt.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-hud-cursor.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-enter-morph-scale.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-pip-theatre.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-room-input.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-input-transitions.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-dock-capture.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch"]
-toggle_key = "SUPER + F12"
+# The 3D-mode chord is the hypr3d-toggle row of [[keybindings.global.bindings]]. The pre-registry key toggle_key is no
+# longer set here: a tier that still sets it must name a chord that row declares.
 
 # The existing MiOS patch stack targets this compositor ABI. Upstream HEAD changed its
 # render interfaces; review and rebase the stack before advancing this explicit hold.
@@ -16812,7 +16850,7 @@ recenter_seconds = 0.3
 
 # Frame rate (hypr3d-mios-frame-rate.patch): render.max_fps (the room's pump; 0 = every output frame),
 # render.glass_fps (refraction backdrop + reflection refresh; 0 = every frame) and world.live_fps (live dome
-# re-capture; 0 = every frame) are the running tier's D, G and W from [desktop.framerate], sent by the room toggle (toggle_key) and
+# re-capture; 0 = every frame) are the running tier's D, G and W from [desktop.framerate], sent by the room toggle (the hypr3d-toggle row) and
 # miosd framerate; mios-gen rejects them here while the policy is enabled.
 
 # Retina window opening (hypr3d-mios-retina-spawn.patch; tools/native/mios-gen/src/hypr3d_spawn.rs). A window opens in
@@ -29099,7 +29137,7 @@ max_bootstrap_files = 224
 # (83% of the measurement, and Law 12 forbids shedding it) and re-baseline down
 # the way generated globals are excluded from the shell/PowerShell counts -- is
 # recorded in task_988 with the numbers.
-max_tracked_mb    = 390
+max_tracked_mb    = 392
 # The allowance, and the only operator-tunable half: how far the tree may grow
 # between regenerations before the gate says anything. 0 makes the ceiling exact
 # and every MiB boundary a failure, which is the state task_988 was filed about.
@@ -29667,6 +29705,7 @@ unit = [
     "tests/test-android-terminal-themes.py",
     "tests/test-application-glyphs.py",
     "tests/test-dock-popup-hover.py",
+    "tests/test-dock-touch-edge.py",
     "tests/test-mios-agy-handoff.py",
     "tests/test-mios-worker-review.py",
     "tests/test-release-readiness.py",

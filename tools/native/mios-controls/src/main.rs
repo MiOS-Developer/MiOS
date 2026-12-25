@@ -674,10 +674,17 @@ fn run(a: Args) -> Result<ExitCode, String> {
         Some("check") => {
             let o = validate::Validator::from_ssot(&merged).run(&layers, &layers.user_text)?;
             println!("{}", o.summary);
+            let mut findings = 0;
             for f in &o.findings {
-                println!("FINDING: {f}");
+                if o.stale_columns.contains(f) {
+                    // the pad follows the controller tables; the row's column is the text that went stale
+                    println!("NOTE: {f}");
+                } else {
+                    findings += 1;
+                    println!("FINDING: {f}");
+                }
             }
-            Ok(if o.findings.is_empty() {
+            Ok(if findings == 0 {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(1)

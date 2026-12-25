@@ -144,12 +144,15 @@ def suite(script, tmp, tag, gen=None):
     # there), a registry row's columns sit on its first line, and a line's own device repeats its keys.
     out.append(('vendor: every line carries the six device columns as non-empty strings', bool(km) and all(isinstance(k.get(d), str) and k[d] for k in km for d in DEVICES), [k for k in km if not all(isinstance(k.get(d), str) and k[d] for d in DEVICES)][:2]))
     dock = line(km, 'SUPER+Space')
-    out.append(('vendor: the dock line shows the row\'s controller and console projections; unbound devices say none', dock.get('controller') == 'Guide tap' and dock.get('console') == 'tmux M-Space, native tmux:menu' and [dock.get(d) for d in ('mouse', 'touch', 'touchpad')] == ['none'] * 3, dock))
+    out.append(('vendor: the dock line shows the row\'s controller, console, mouse and gesture columns; an unbound device says none', dock.get('controller') == 'Guide tap' and dock.get('console') == 'tmux M-Space, native tmux:menu' and [dock.get(d) for d in ('mouse', 'touch', 'touchpad')] == ['SUPER + mouse:274', 'touch:edge:bottom:up', 'touchpad:swipe:4:up'] and [line(km, 'SUPER+F12').get(d) for d in ('mouse', 'touch', 'touchpad')] == ['SUPER + SHIFT + mouse:274', 'none', 'touchpad:swipe:4:down'], [dock, line(km, 'SUPER+F12')]))
     out.append(('vendor: a mouse line and a controller line are on their own device, not the keyboard', line(km, 'SUPER+mouse:272').get('mouse') == 'SUPER + mouse:272' and line(km, 'SUPER+mouse:272').get('keyboard') == 'none' and line(km, 'Pad Guide + East').get('controller') == 'Guide + East' and line(km, 'Pad Guide + East').get('keyboard') == 'none', ''))
-    t5 = set_column(set_column(text, 'app-drawer', 'console', '"none"'), 'app-drawer', 'mouse', '{ chord = "SUPER+mouse:274", passthrough = ["vm-passthrough"] }')
+    t5 = set_column(set_column(text, 'app-drawer', 'console', '"none"'), 'app-drawer', 'mouse', '{ chord = "SUPER+mouse:275", passthrough = ["vm-passthrough"] }')
+    for column in ('touch', 'touchpad'):
+        t5 = set_column(t5, 'app-drawer', column, '"none"')
     km5 = keymap(script, t5, tmp, f'{tag}-columns', gen)
     dock5 = line(km5, 'SUPER+Space')
-    out.append(('row columns edited (console none, a mouse chord): the dock line and a mouse line of its own follow', dock5.get('console') == 'none' and dock5.get('mouse') == 'SUPER + mouse:274' and line(km5, 'SUPER+mouse:274').get('label') == 'App drawer' and line(km, 'SUPER+mouse:274') == {}, dock5))
+    out.append(('row columns edited (console none, another mouse chord, gestures none): the dock line and its mouse line follow', dock5.get('console') == 'none' and [dock5.get(d) for d in ('mouse', 'touch', 'touchpad')] == ['SUPER + mouse:275', 'none', 'none'] and line(km5, 'SUPER+mouse:275').get('label') == 'App drawer' and line(km, 'SUPER+mouse:275') == {} and line(km, 'SUPER+mouse:274').get('label') == 'App drawer' and line(km5, 'SUPER+mouse:274') == {}, dock5))
+    out.append(('vendor: the relative-workspace lines carry their touchpad swipe and Guide chord', [(line(km, c).get('label'), line(km, c).get('touchpad'), line(km, c).get('controller')) for c in ('SUPER+Prior', 'SUPER+Next')] == [('Previous workspace', 'touchpad:swipe:3:left', 'Guide + LB'), ('Next workspace', 'touchpad:swipe:3:right', 'Guide + RB')], [line(km, c) for c in ('SUPER+Prior', 'SUPER+Next')]))
     # A row bound on no keyboard or mouse chord (a bare VT, Tmux OS) keeps its line: the console text stays visible.
     t6 = text
     for column, value in (('chord', '"none"'), ('controller', '"none"')):
@@ -163,10 +166,11 @@ def suite(script, tmp, tag, gen=None):
 
 
 DEVICE_CHECKS = ['vendor: every line carries the six device columns as non-empty strings',
-                 'vendor: the dock line shows the row\'s controller and console projections; unbound devices say none',
+                 'vendor: the dock line shows the row\'s controller, console, mouse and gesture columns; an unbound device says none',
                  'vendor: a mouse line and a controller line are on their own device, not the keyboard',
-                 'row columns edited (console none, a mouse chord): the dock line and a mouse line of its own follow',
+                 'row columns edited (console none, another mouse chord, gestures none): the dock line and its mouse line follow',
                  'keymap row with chord none and only a console projection: one line, on the console, with its text',
+                 'vendor: the relative-workspace lines carry their touchpad swipe and Guide chord',
                  'vendor: every line of the dock row (also, bypass) carries the row\'s controller and console, never none']
 
 

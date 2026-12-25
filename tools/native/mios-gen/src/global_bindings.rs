@@ -18,8 +18,10 @@ fn q(v: &str) -> String {
 }
 // ---- Registry rows: the device columns the compositor realises ----------------------------------------------------------
 // A [[keybindings.global.bindings]] row is one action with a column per device. The compositor binds the keyboard
-// columns (`chord`, `also`) and the `mouse` column; "none" is the one unbind word. render-hyprland and the keymap overlay
-// read the same functions, so a chord is declared once and never restated as a literal in a renderer.
+// columns (`chord`, `also`) and the `mouse` column, and registers the `touchpad` column as a gesture (hl.gesture); the
+// `touch` column is sensed by the shell and reported to the same policy ([`finish`]). "none" is the one unbind word.
+// render-hyprland and the keymap overlay read the same functions, so a chord is declared once and never restated as a
+// literal in a renderer.
 
 /// The rows the compositor's own bind sites realise natively: the terminal, the dock and the Hypr3D room toggle.
 pub const TERMINAL_ROW: &str = "terminal";
@@ -136,10 +138,10 @@ pub fn compositor_key(chord: &str) -> String {
     }
     parts.join(" + ")
 }
-/// The spelling the compositor tables still give a chord ([desktop.hyprland] launcher_keys, bindings, hypr3d
-/// toggle_key), by canonical chord: a row on the same chord keeps it, so the projection does not churn while those
-/// tables exist. Deleting those tables re-spells the generated binds to [`compositor_key`]'s form ("SUPER + SPACE"
-/// becomes "SUPER + Space"): compare that step's hl.bind lines by canonical chord, not byte for byte.
+/// The spelling the compositor tables give a chord ([desktop.hyprland].bindings, and the pre-registry keys
+/// launcher_keys and hypr3d toggle_key where a host or user tier still sets them), by canonical chord: a row on the
+/// same chord keeps it, so the projection does not churn. A chord no table spells is bound in [`compositor_key`]'s
+/// form (the dock is "SUPER + Space" since the vendor SSOT dropped launcher_keys).
 fn table_spellings(data: &Value) -> std::collections::BTreeMap<String, String> {
     let mut out = std::collections::BTreeMap::new();
     let Some(h) = at(data, "desktop.hyprland") else {
@@ -221,9 +223,9 @@ pub fn site_keys(data: &Value, id: &str) -> Result<Vec<String>, String> {
     }
 }
 /// The dock's keys: the dock row's columns, then every [desktop.hyprland].launcher_keys entry the row does not
-/// cover. While that table exists a host tier may still add a dock key through it, so it is never a dead knob; it
-/// cannot unbind a chord the row declares (edit the row for that). A host array without a dock row binds the table
-/// alone.
+/// cover. The vendor SSOT sets no launcher_keys (the row is the source); a host or user tier that still sets it is
+/// bound, never a dead knob, and keybind-collisions reports an entry the row does not declare. It cannot unbind a
+/// chord the row declares (edit the row for that). A host array without a dock row binds the table alone.
 pub fn drawer_keys(data: &Value) -> Result<Vec<String>, String> {
     let legacy = legacy_launcher_keys(data);
     if row(data, DRAWER_ROW).is_none() {
@@ -324,11 +326,12 @@ pub fn table_binds<'a>(
         let own = canonical(key, sep).ok();
         let keys = match row {
             Some(r) if done.insert(row_id(r).to_owned()) => {
-                let mut keys = Vec::new();
-                for k in compositor_keys(data, r)? {
-                    if taken.insert(canonical(&k, sep)?) {
-                        keys.push(k);
-                    }
+                // Every key of the row is bound, also one another row already holds (the terminal row moved onto
+                // this row's chord): the session then carries both binds and keybind-collisions names the two rows.
+                // Dropping this one would leave the row unbound and blame it for the other row's move.
+                let keys = compositor_keys(data, r)?;
+                for k in &keys {
+                    taken.insert(canonical(k, sep)?);
                 }
                 keys
             }
@@ -565,6 +568,40 @@ pub fn release_chords(
             .collect(),
     ))
 }
+/// The columns [`finish`] projects as gestures: `touchpad` (the compositor's own gesture) and `touch` (the shell's).
+const GESTURE_DEVICES: &[&str] = &["touchpad", "touch"];
+/// The compositor gesture of a canonical `touchpad` chord: one `hl.gesture` call (Hyprland 0.57 Lua API: fingers 2..9,
+/// direction up|down|left|right|pinchin|pinchout, mods, disable_inhibit). The action is a `{finish}` table, never a
+/// bare function: a bare function fires at the end of every swipe, a cancelled one included, while `finish` gets the
+/// event and its `cancelled` flag. The gesture then asks the section's `gesture(token)` policy, so a touchpad swipe
+/// obeys the row's contexts and passthrough like the row's binds. An escape (bypass_mod) also passes a shortcuts
+/// inhibitor. Hyprland refuses a second gesture with the same fingers, modifiers and direction, and an earlier
+/// axis-wide one ("vertical", "horizontal", "swipe") shadows a direction; only directions are emitted here.
+fn gesture_registration(chord: &str, escape: bool) -> Result<String, String> {
+    let (mods, token) = chord.rsplit_once('+').unwrap_or(("", chord));
+    let parts: Vec<&str> = token.split(':').collect();
+    let (fingers, direction) = match parts.as_slice() {
+        ["touchpad", "swipe", n, d] => (*n, (*d).to_owned()),
+        ["touchpad", "pinch", n, d] => (*n, format!("pinch{d}")),
+        ["touchpad", "hold", _] => {
+            return Err(format!(
+                "touchpad gesture {chord}: the compositor binds swipes and pinches, not holds"
+            ))
+        }
+        _ => return Err(format!("{chord} is not a touchpad gesture")),
+    };
+    let mut fields = format!("fingers={fingers},direction={}", q(&direction));
+    if !mods.is_empty() {
+        fields += &format!(",mods={}", q(mods));
+    }
+    if escape {
+        fields += ",disable_inhibit=true";
+    }
+    Ok(format!(
+        " mios_native_hl.gesture({{{fields},action={{finish=function(e) if e and e.cancelled then return end gesture({}) end}}}})\n",
+        q(chord)
+    ))
+}
 pub fn prelude(data: &Value) -> Result<String, String> {
     if at(data, "keybindings.global.enabled").and_then(Value::as_bool) != Some(true) {
         return Ok(String::new());
@@ -636,6 +673,10 @@ pub fn finish(data: &Value, literal: &str) -> Result<String, String> {
     let always = always_active_chords(data, sep)?;
     let bound = literal_binds(literal, sep);
     let ctl = |k: &str| at(data, &format!("keybindings.global.controller.{k}"));
+    // The gesture lines (policy entries, then the compositor registrations) and the row that owns each gesture.
+    let mut gestures = String::new();
+    let mut gesture_rows: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
     let mut out = String::from(
         "\nmios_section(\"global-input\", function()\n local policies={}\n local escapes={}\n",
     );
@@ -673,6 +714,43 @@ pub fn finish(data: &Value, literal: &str) -> Result<String, String> {
                     .join(",")
             ))
         };
+        // The row's gestures: a policy entry per gesture (its own contexts and passthrough, like the mouse chord) that
+        // runs the row's action through its dispatch command, and for a touchpad gesture the compositor registration.
+        for device in GESTURE_DEVICES {
+            let Some(g) = device_chord(binding, device)? else {
+                continue;
+            };
+            let action = binding
+                .get("action")
+                .and_then(Value::as_str)
+                .ok_or("binding action missing")?;
+            if action == "mios:vm-command-modifier" {
+                return Err(format!(
+                    "[keybindings.global] {id}: the VM command key is held, not fired; it takes no {device} gesture"
+                ));
+            }
+            let contexts = array(g.contexts.unwrap_or_else(|| column("contexts")))?;
+            let passthrough = array(g.passthrough)?;
+            for (chord, escape) in std::iter::once((g.chord, None))
+                .chain(g.bypass.map(|b| (b, Some(true))))
+            {
+                if let Some(first) = gesture_rows.insert(chord.clone(), id.to_owned()) {
+                    return Err(format!(
+                        "[keybindings.global] {id}: {device} gesture {chord} is already bound by {first}; one gesture has one row (the compositor refuses a second hl.gesture on the same fingers, modifiers and direction)"
+                    ));
+                }
+                let escape = escape.unwrap_or_else(|| is_bypass(&chord, &prefix));
+                gestures += &format!(
+                    " gestures[{}]={{contexts={contexts},passthrough={passthrough},escape={escape},dispatcher=mios_native_hl.dsp.exec_cmd({})}}\n",
+                    q(&chord),
+                    q(&mios_resolver::keybindings::dispatch_command(action))
+                );
+                if *device == "touchpad" {
+                    gestures += &gesture_registration(&chord, escape)
+                        .map_err(|e| format!("[keybindings.global] {id}: {e}"))?;
+                }
+            }
+        }
         // One target per chord the row binds, each with its policy lines: the keyboard chord carries the row's
         // contexts, passthrough and bypass; every `also` shares that policy; the mouse chord states its own.
         let mut targets: Vec<(String, String, bool)> = Vec::new();
@@ -894,6 +972,20 @@ pub fn finish(data: &Value, literal: &str) -> Result<String, String> {
    v.handle:set_enabled(enabled)
   end
  end
+ -- Gestures have no handle to enable: the policy is asked when one fires. A touchpad gesture is the compositor's
+ -- (hl.gesture, registered below); a touchscreen gesture is sensed by the shell, which reports its token here
+ -- (MIOS_INPUT_POLICY.gesture). Same rule as refresh(): the row's contexts and passthrough, escapes only in a capture.
+ local gestures={}
+ local function gesture(token)
+  local g=gestures[token]
+  if not g then return false end
+  local ctx=context()
+  local enabled=(#g.contexts==0 or contains(g.contexts,ctx)) and not contains(g.passthrough,ctx)
+  if ctx=='app-capture' or ctx=='vm-passthrough' then enabled=g.escape==true end
+  if not enabled then return false end
+  hl.dispatch(g.dispatcher)
+  return true
+ end
  local extra={}
  for _,v in ipairs(mios_input_handles) do
   local escape=escapes[canonical(v.key)]
@@ -904,14 +996,16 @@ pub fn finish(data: &Value, literal: &str) -> Result<String, String> {
  end
  for _,v in ipairs(extra) do table.insert(mios_input_handles,v) end
  -- Expose read-only status for native integration tests and the global map UI.
- MIOS_INPUT_POLICY={handles=mios_input_handles,context=context,captured=captured,refresh=refresh,bypass=mios_input_bypass}
+ MIOS_INPUT_POLICY={handles=mios_input_handles,context=context,captured=captured,refresh=refresh,bypass=mios_input_bypass,gesture=gesture,gestures=gestures}
  hl.on('window.active',refresh)
  hl.on('window.class',refresh)
  hl.on('window.fullscreen',refresh)
  hl.on('window.update_rules',refresh)
  refresh()
-end)
 "#;
+    // Registered last: a gesture the compositor refuses ends the section here, with the handle policy above live.
+    out += &gestures;
+    out += "end)\n";
     Ok(out)
 }
 // ---- Super+Escape overlay (C-25) ----------------------------------------------------------------------------------
@@ -1667,6 +1761,7 @@ local window={address='0xabc',pid=42,class='looking-glass-client',tags={'mios-in
 local events,hooks,handles={},{},{}
 hl={plugin={},dsp={exec_cmd=function() return function() end end,send_key_state=function(t) return t end},get_active_window=function() return window end,get_windows=function() return {window} end,window_rule=function() end}
 hl.dispatch=function(t) table.insert(events,t.state) end
+hl.gesture=function() end
 hl.bind=function(key,dispatcher,flags)
  local h={enabled=true,dispatcher=dispatcher,flags=flags or {}}
  h.set_enabled=function(self,value) self.enabled=value end
@@ -1825,6 +1920,9 @@ hl.bind=function(key,dispatcher,flags)
  table.insert(handles,h); return h
 end
 hl.on=function(event,fn) hooks[event]=hooks[event] or {};table.insert(hooks[event],fn) end
+local registered,dispatched={},{}
+hl.gesture=function(g) table.insert(registered,g) end
+hl.dispatch=function(d) table.insert(dispatched,d) end
 local function mios_section(_,fn) fn() end
 local function handle(key) for _,v in ipairs(MIOS_INPUT_POLICY.handles) do if v.key==key then return v end end end
 "#;
@@ -2529,8 +2627,15 @@ end
             site_keys(&d, TERMINAL_ROW).unwrap(),
             ["SUPER + Return", "SUPER + Q"]
         );
-        assert_eq!(drawer_keys(&d).unwrap(), ["SUPER + SPACE", "SUPER + R"]);
-        assert_eq!(room_keys(&d, None).unwrap(), ["SUPER + F12"]);
+        // ...and then its mouse column
+        assert_eq!(
+            drawer_keys(&d).unwrap(),
+            ["SUPER + Space", "SUPER + R", "SUPER + mouse:274"]
+        );
+        assert_eq!(
+            room_keys(&d, None).unwrap(),
+            ["SUPER + F12", "SUPER + SHIFT + mouse:274"]
+        );
         assert_eq!(
             room_command(&d).unwrap(),
             "/usr/bin/mios-gen hyprland-3d-toggle"
@@ -2541,8 +2646,21 @@ end
         set(&mut n, DRAWER_ROW, "chord", "\"SUPER+d\"");
         set(&mut n, DRAWER_ROW, "mouse", "\"SUPER+mouse:274\"");
         set(&mut n, ROOM_ROW, "chord", "\"none\"");
+        // the mouse column alone still binds the row; "none" there unbinds the click
+        assert_eq!(room_keys(&n, None).unwrap(), ["SUPER + SHIFT + mouse:274"]);
+        set(&mut n, ROOM_ROW, "mouse", "\"none\"");
         assert_eq!(site_keys(&n, TERMINAL_ROW).unwrap(), ["SUPER + Return"]);
-        // a remapped dock row moves its chord; launcher_keys still binds what the row no longer covers (SPACE)
+        // a remapped dock row moves its chord: the vendor tiers set no launcher_keys, so SUPER+Space is unbound
+        assert_eq!(
+            drawer_keys(&n).unwrap(),
+            ["SUPER + D", "SUPER + R", "SUPER + mouse:274"]
+        );
+        // a tier that still sets the pre-registry key binds what the row does not cover (SPACE), once
+        let legacy: Value = toml::from_str("v = [\"SPACE\", \"R\"]").unwrap();
+        n["desktop"]["hyprland"]
+            .as_table_mut()
+            .unwrap()
+            .insert("launcher_keys".into(), legacy["v"].clone());
         assert_eq!(
             drawer_keys(&n).unwrap(),
             [
@@ -2555,10 +2673,13 @@ end
         // "none" unbinds the row's own chord; a toggle_key the row does not cover is still bound, once
         assert!(room_keys(&n, None).unwrap().is_empty());
         assert_eq!(room_keys(&n, Some("SUPER + F12")).unwrap(), ["SUPER + F12"]);
-        assert_eq!(room_keys(&d, Some("SUPER + F12")).unwrap(), ["SUPER + F12"]);
+        assert_eq!(
+            room_keys(&d, Some("SUPER + F12")).unwrap(),
+            ["SUPER + F12", "SUPER + SHIFT + mouse:274"]
+        );
         assert_eq!(
             room_keys(&d, Some("SUPER + F11")).unwrap(),
-            ["SUPER + F12", "SUPER + F11"]
+            ["SUPER + F12", "SUPER + SHIFT + mouse:274", "SUPER + F11"]
         );
         let rows = n["keybindings"]["global"]["bindings"]
             .as_array_mut()
@@ -2570,6 +2691,25 @@ end
         let mut bad = vendor();
         set(&mut bad, DRAWER_ROW, "mouse", "\"SUPER+k\"");
         assert!(drawer_keys(&bad).unwrap_err().contains("app-drawer: mouse"));
+    }
+
+    /// A row moved onto another row's chord (terminal onto close-window's SUPER+c) renders with both binds, so
+    /// keybind-collisions names the two rows. The table bind used to be dropped, and the render then failed blaming
+    /// close-window for a chord the terminal row took. Control: the vendor rows bind SUPER + C once.
+    #[test]
+    fn a_row_moved_onto_another_rows_chord_keeps_both_binds() {
+        let on = |d: &Value, runs: &str| {
+            crate::render::render_hyprland::project(d)
+                .unwrap()
+                .lines()
+                .filter(|l| l.starts_with("hl.bind(\"SUPER + C\", ") && l.contains(runs))
+                .count()
+        };
+        let v = vendor();
+        assert_eq!((on(&v, "mios-terminal"), on(&v, "window.close()")), (0, 1));
+        let mut d = vendor();
+        set(&mut d, TERMINAL_ROW, "chord", "\"SUPER+c\"");
+        assert_eq!((on(&d, "mios-terminal"), on(&d, "window.close()")), (1, 1));
     }
 
     #[test]
@@ -2586,7 +2726,7 @@ end
         hypr(&mut d, "launcher_keys", "[\"SPACE\", \"D\"]");
         assert_eq!(
             drawer_keys(&d).unwrap(),
-            ["SUPER + SPACE", "SUPER + R", "SUPER + D"]
+            ["SUPER + SPACE", "SUPER + R", "SUPER + mouse:274", "SUPER + D"]
         );
         let lua = crate::render::render_hyprland::project(&d).unwrap();
         let drawer = |lua: &str, key: &str| {
@@ -2661,12 +2801,12 @@ end
             &mut m,
             "close-window",
             "mouse",
-            "{ chord = \"SUPER+mouse:274\" }",
+            "{ chord = \"SUPER+mouse:275\" }",
         );
         let t = table(&m);
         assert_eq!(
             of(&t, "close-window"),
-            [["SUPER + X", "SUPER + W", "SUPER + mouse:274"]]
+            [["SUPER + X", "SUPER + W", "SUPER + mouse:275"]]
         );
         assert!(!t.iter().any(|(k, _)| k.contains(&"SUPER + C".to_string())));
         // a second entry running the same action: dropped on a key the row binds, kept on any other key
@@ -2744,6 +2884,165 @@ end
         );
     }
 
+    /// The `hl.gesture` calls of the global-input section, one per line.
+    fn gesture_calls(d: &Value) -> Vec<String> {
+        finish(d, "")
+            .unwrap()
+            .lines()
+            .filter(|l| l.contains("hl.gesture({"))
+            .map(|l| l.trim().to_owned())
+            .collect()
+    }
+    /// Every registry row's gesture columns set to "none".
+    fn without_gestures() -> Value {
+        let mut d = vendor();
+        for row in d["keybindings"]["global"]["bindings"]
+            .as_array_mut()
+            .unwrap()
+        {
+            for col in GESTURE_DEVICES {
+                row.as_table_mut()
+                    .unwrap()
+                    .insert((*col).into(), Value::String("none".into()));
+            }
+        }
+        d
+    }
+
+    #[test]
+    fn a_touchpad_column_renders_exactly_one_gesture_and_none_renders_none() {
+        // the vendor set (Kabu 2026-12-22): 4 fingers up = dock, down = 3D, 3 fingers left / right = workspaces
+        let calls = gesture_calls(&vendor());
+        for (fields, token) in [
+            ("fingers=4,direction=\"up\"", "touchpad:swipe:4:up"),
+            ("fingers=4,direction=\"down\"", "touchpad:swipe:4:down"),
+            ("fingers=3,direction=\"left\"", "touchpad:swipe:3:left"),
+            ("fingers=3,direction=\"right\"", "touchpad:swipe:3:right"),
+        ] {
+            let want = format!("mios_native_hl.gesture({{{fields},action={{finish=function(e) if e and e.cancelled then return end gesture({token:?}) end}}}})");
+            assert_eq!(
+                calls.iter().filter(|c| **c == want).count(),
+                1,
+                "{token}: {calls:#?}"
+            );
+        }
+        assert_eq!(calls.len(), 4, "{calls:#?}");
+        // never the native "workspace" action or a bare function: both fire on a cancelled swipe too
+        assert!(calls.iter().all(|c| !c.contains("action=\"") && !c.contains("action=function")));
+        // "none" renders none: neither the registration nor the policy entry of that row, the others stay
+        let mut d = vendor();
+        set(&mut d, DRAWER_ROW, "touchpad", "\"none\"");
+        let calls = gesture_calls(&d);
+        assert_eq!(calls.len(), 3, "{calls:#?}");
+        assert!(calls.iter().all(|c| !c.contains("fingers=4,direction=\"up\"")));
+        assert!(!finish(&d, "").unwrap().contains("gestures[\"touchpad:swipe:4:up\"]"));
+        let none = without_gestures();
+        assert!(gesture_calls(&none).is_empty());
+        assert!(!finish(&none, "").unwrap().contains("gestures[\""));
+        // one column, one gesture: a remapped column moves it, with modifiers, a pinch and the escape flag
+        let mut m = without_gestures();
+        set(&mut m, DRAWER_ROW, "touchpad", "\"SUPER+CTRL+touchpad:pinch:3:in\"");
+        assert_eq!(
+            gesture_calls(&m),
+            ["mios_native_hl.gesture({fingers=3,direction=\"pinchin\",mods=\"SUPER+CTRL\",disable_inhibit=true,action={finish=function(e) if e and e.cancelled then return end gesture(\"SUPER+CTRL+touchpad:pinch:3:in\") end}})"]
+        );
+        // a bypass is a second gesture of the same row, an escape
+        let mut b = without_gestures();
+        set(&mut b, DRAWER_ROW, "touchpad", "{ chord = \"touchpad:swipe:5:up\", bypass = \"SUPER+CTRL+touchpad:swipe:5:up\", passthrough = [\"vm-passthrough\"] }");
+        let calls = gesture_calls(&b);
+        assert_eq!(calls.len(), 2, "{calls:#?}");
+        assert!(calls[0].starts_with("mios_native_hl.gesture({fingers=5,direction=\"up\",action="));
+        assert!(calls[1].starts_with("mios_native_hl.gesture({fingers=5,direction=\"up\",mods=\"SUPER+CTRL\",disable_inhibit=true,action="));
+        // a touch column is the shell's: a policy entry, no compositor gesture
+        let mut t = without_gestures();
+        set(&mut t, DRAWER_ROW, "touch", "{ chord = \"touch:edge:bottom:up\", passthrough = [\"vm-passthrough\"] }");
+        assert!(gesture_calls(&t).is_empty());
+        assert!(finish(&t, "").unwrap().contains(" gestures[\"touch:edge:bottom:up\"]={contexts={},passthrough={\"vm-passthrough\"},escape=false,dispatcher=mios_native_hl.dsp.exec_cmd(\"/usr/libexec/mios/mios-inputd dispatch 'quickshell:drawer-toggle'\")}\n"));
+        // the disabled policy registers nothing
+        let mut off = vendor();
+        off["keybindings"]["global"]["enabled"] = Value::Boolean(false);
+        assert_eq!(finish(&off, "").unwrap(), "");
+    }
+
+    #[test]
+    fn a_gesture_two_rows_claim_or_the_compositor_cannot_bind_is_rejected() {
+        // two rows on one gesture: the compositor refuses the second registration, so the projection does
+        let mut d = vendor();
+        set(&mut d, ROOM_ROW, "touchpad", "{ chord = \"touchpad:swipe:4:up\", passthrough = [\"vm-passthrough\"] }");
+        let err = finish(&d, "").unwrap_err();
+        assert!(
+            err.contains("hypr3d-toggle: touchpad gesture touchpad:swipe:4:up is already bound by app-drawer"),
+            "{err}"
+        );
+        // positive control: the opposite direction of the same axis is another gesture (the vendor set)
+        assert!(finish(&vendor(), "").is_ok());
+        // a hold has no compositor gesture
+        let mut h = vendor();
+        set(&mut h, TERMINAL_ROW, "touchpad", "{ chord = \"touchpad:hold:3\", passthrough = [\"vm-passthrough\"] }");
+        let err = finish(&h, "").unwrap_err();
+        assert!(err.contains("terminal: touchpad gesture touchpad:hold:3: the compositor binds swipes and pinches, not holds"), "{err}");
+        // a column that is no gesture token is an error, never a silent skip
+        let mut bad = vendor();
+        set(&mut bad, TERMINAL_ROW, "touchpad", "\"SUPER+k\"");
+        assert!(finish(&bad, "").unwrap_err().contains("terminal: touchpad"));
+        // the held VM command key takes no gesture
+        let mut vm = vendor();
+        set(&mut vm, "vm-command-modifier", "touchpad", "\"SUPER+CTRL+touchpad:swipe:5:up\"");
+        assert!(finish(&vm, "").unwrap_err().contains("takes no touchpad gesture"));
+    }
+
+    #[test]
+    fn gestures_fire_once_at_the_end_never_when_cancelled_and_obey_the_row_policy() {
+        run_lua(
+            &vendor(),
+            "",
+            r#"
+local function of(fingers,direction) for _,g in ipairs(registered) do if g.fingers==fingers and g.direction==direction then return g end end end
+assert(#registered==4,'four compositor gestures, got '..#registered)
+local up=of(4,'up'); assert(up and of(4,'down') and of(3,'left') and of(3,'right'))
+-- a {finish} table: the compositor passes the end event; no start/update callback, no bare function
+assert(type(up.action)=='table' and type(up.action.finish)=='function' and up.action.start==nil and up.action.update==nil)
+assert(up.mods==nil and up.disable_inhibit==nil)
+local dock="/usr/libexec/mios/mios-inputd dispatch 'quickshell:drawer-toggle'"
+-- a cancelled swipe runs nothing
+up.action.finish({phase='end',cancelled=true}); assert(#dispatched==0,'cancelled swipe fired')
+-- a finished swipe runs the row's action once
+up.action.finish({phase='end',cancelled=false}); assert(#dispatched==1 and dispatched[1]==dock)
+of(4,'down').action.finish({cancelled=false}); assert(dispatched[2]=="/usr/libexec/mios/mios-inputd dispatch 'mios:hyprland-3d-toggle'")
+of(3,'left').action.finish({cancelled=false}); assert(dispatched[3]=="/usr/libexec/mios/mios-inputd dispatch 'hypr:workspace e-1'")
+of(3,'right').action.finish({cancelled=false}); assert(dispatched[4]=="/usr/libexec/mios/mios-inputd dispatch 'hypr:workspace e+1'")
+-- the shell reports the touchscreen gesture by its token; an unknown token is nothing
+assert(MIOS_INPUT_POLICY.gesture('touch:edge:bottom:up')==true and dispatched[5]==dock)
+assert(MIOS_INPUT_POLICY.gesture('touch:swipe:3:down')==false and #dispatched==5)
+-- the row policy: nothing in a VM client (passthrough) or a captured app, for either device
+window.tags={'mios-input-vm-passthrough'}
+up.action.finish({cancelled=false}); assert(#dispatched==5,'touchpad gesture leaked into the VM')
+assert(MIOS_INPUT_POLICY.gesture('touch:edge:bottom:up')==false and #dispatched==5,'touch gesture leaked into the VM')
+window.tags={'mios-input-captured'}
+of(3,'left').action.finish({cancelled=false}); assert(#dispatched==5,'gesture leaked into a captured app')
+window.tags={}
+up.action.finish({cancelled=false}); assert(#dispatched==6)
+"#,
+        );
+        // an escape gesture (bypass_mod) passes the inhibitor and fires over a VM; contexts scope a gesture
+        let mut d = without_gestures();
+        set(&mut d, DRAWER_ROW, "touchpad", "\"SUPER+CTRL+touchpad:swipe:4:up\"");
+        set(&mut d, ROOM_ROW, "touchpad", "{ chord = \"touchpad:swipe:4:down\", contexts = [\"desktop-3d\"] }");
+        run_lua(
+            &d,
+            "",
+            r#"
+assert(#registered==2)
+local esc,room=registered[1],registered[2]
+assert(esc.mods=='SUPER+CTRL' and esc.disable_inhibit==true and room.disable_inhibit==nil)
+window.tags={'mios-input-vm-passthrough'}
+esc.action.finish({cancelled=false}); assert(#dispatched==1,'escape gesture must reach the host over a VM')
+window.tags={}
+room.action.finish({cancelled=false}); assert(#dispatched==1,'desktop-3d gesture fired on the 2D desktop')
+"#,
+        );
+    }
+
     #[test]
     fn overlay_rows_carry_one_column_per_device() {
         let j: serde_json::Value =
@@ -2763,13 +3062,41 @@ end
             );
         }
         let line = |keys: &str| rows.iter().find(|r| r["keys"] == keys).unwrap();
-        let dock = line("SUPER + SPACE");
-        assert_eq!(dock["keyboard"], "SUPER + SPACE");
+        let dock = line("SUPER + Space");
+        assert_eq!(dock["keyboard"], "SUPER + Space");
         assert_eq!(dock["controller"], "Guide tap");
         assert_eq!(dock["console"], "tmux M-Space, native tmux:menu");
-        assert_eq!(dock["mouse"], "none");
-        assert_eq!(dock["touch"], "none");
-        assert_eq!(dock["touchpad"], "none");
+        // the dock's device columns (Kabu 2026-12-22): middle click, bottom-edge swipe, 4-finger swipe up
+        assert_eq!(dock["mouse"], "SUPER + mouse:274");
+        assert_eq!(dock["touch"], "touch:edge:bottom:up");
+        assert_eq!(dock["touchpad"], "touchpad:swipe:4:up");
+        // a row with nothing on a device says "none" there
+        let terminal = line("SUPER + Return");
+        assert_eq!(
+            (&terminal["mouse"], &terminal["touch"], &terminal["touchpad"]),
+            (&"none".into(), &"none".into(), &"none".into())
+        );
+        let room = line("SUPER + F12");
+        assert_eq!(
+            (&room["mouse"], &room["touch"], &room["touchpad"]),
+            (
+                &"SUPER + SHIFT + mouse:274".into(),
+                &"none".into(),
+                &"touchpad:swipe:4:down".into()
+            )
+        );
+        // the workspace rows: a chord, a 3-finger swipe and the Guide layer
+        for (keys, label, swipe, pad) in [
+            ("SUPER + Prior", "Previous workspace", "touchpad:swipe:3:left", "Guide + LB"),
+            ("SUPER + Next", "Next workspace", "touchpad:swipe:3:right", "Guide + RB"),
+        ] {
+            let l = line(keys);
+            assert_eq!(
+                (&l["label"], &l["touchpad"], &l["controller"], &l["touch"]),
+                (&label.into(), &swipe.into(), &pad.into(), &"none".into()),
+                "{keys}"
+            );
+        }
         assert_eq!(line("SUPER + Return")["controller"], "Guide + West");
         assert_eq!(line("SUPER + Escape")["controller"], "Select hold");
         assert_eq!(line("SUPER + Escape")["console"], "native tmux:keymap");
@@ -2781,7 +3108,8 @@ end
             let l = line(keys);
             assert_eq!(l["controller"], "Guide tap", "{keys}");
             assert_eq!(l["console"], "tmux M-Space, native tmux:menu", "{keys}");
-            assert_eq!(l["mouse"], "none", "{keys}");
+            assert_eq!(l["mouse"], "SUPER + mouse:274", "{keys}");
+            assert_eq!(l["touchpad"], "touchpad:swipe:4:up", "{keys}");
         }
         assert_eq!(line("SUPER + R")["keyboard"], "SUPER + R");
         // a line's own device: a mouse chord and a controller line are no keyboard binding
@@ -2800,17 +3128,19 @@ end
         set(&mut d, DRAWER_ROW, "console", "\"none\"");
         set(&mut d, DRAWER_ROW, "controller", "\"none\"");
         set(&mut d, DRAWER_ROW, "mouse", "{ chord = \"SUPER+mouse:274\", bypass = \"SUPER+CTRL+mouse:274\", passthrough = [\"vm-passthrough\"] }");
-        set(&mut d, DRAWER_ROW, "touchpad", "\"touchpad:swipe:4:up\"");
+        set(&mut d, DRAWER_ROW, "touchpad", "\"touchpad:pinch:3:in\"");
+        set(&mut d, DRAWER_ROW, "touch", "\"none\"");
         let j: serde_json::Value = serde_json::from_str(&keymap_overlay_json(&d).unwrap()).unwrap();
         let rows = j.as_array().unwrap();
-        let dock = rows.iter().find(|r| r["keys"] == "SUPER + SPACE").unwrap();
+        let dock = rows.iter().find(|r| r["keys"] == "SUPER + Space").unwrap();
         assert_eq!(dock["console"], "none");
         assert_eq!(dock["controller"], "none");
+        assert_eq!(dock["touch"], "none");
         assert_eq!(
             dock["mouse"],
             "SUPER + mouse:274 / SUPER + CTRL + mouse:274"
         );
-        assert_eq!(dock["touchpad"], "touchpad:swipe:4:up");
+        assert_eq!(dock["touchpad"], "touchpad:pinch:3:in");
         // the mouse chord and its bypass are lines of their own, on the mouse device
         let click = rows
             .iter()

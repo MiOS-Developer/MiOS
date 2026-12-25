@@ -285,6 +285,15 @@ fn tmux_named_keys(ssot: &Value) -> Vec<String> {
 
 pub struct Analysis {
     pub findings: Vec<String>,
+    /// The subset of `findings` that is the vendor Dock rule (the Guide tap on the desktop runs the Dock). It is a
+    /// rule of the shipped defaults: a host or user tier may move or unbind the Guide tap, so an audit of a layered
+    /// projection (mios-controls) drops these.
+    #[allow(dead_code)] // read by mios-controls, which compiles this file
+    pub vendor_rule: Vec<String>,
+    /// The subset of `findings` that says a row's `controller` or `console.native` column disagrees with the
+    /// controller tables. The tables are what the pad does; over a hand-edited tier the column is only stale text.
+    #[allow(dead_code)] // read by mios-controls, which compiles this file
+    pub column_claims: Vec<String>,
     pub bindings: usize,
     pub legacy: usize,
     pub lua_literal: usize,
@@ -384,6 +393,8 @@ const REMOTE_KEYS: &[&str] = &["rdp_touch", "portal_web", "android", "windows"];
 const DEVICE_TABLE_KEYS: &[&str] = &["chord", "bypass", "passthrough", "contexts"];
 /// The row whose action is the Dock: the Guide single tap on the desktop must run it.
 const DOCK_ROW: &str = "app-drawer";
+/// The row whose action turns 3D mode on or off.
+const ROOM_ROW: &str = "hypr3d-toggle";
 
 /// What a row's `controller` column claims: (row tag, canonical token, the row's action).
 type ControllerClaim = (String, String, String);
@@ -460,6 +471,78 @@ struct DeviceAudit {
     natives: Vec<ConsoleNative>,
     /// console.tmux keys as normalized chords, with the raw key and the row.
     tmux_keys: Vec<(Vec<String>, String, String)>,
+    /// touch and touchpad gestures of host rows: (device, canonical chord, row tag, the row is `realized_by`).
+    gestures: Vec<(&'static str, String, String, bool)>,
+}
+
+/// The one touchscreen gesture a MiOS component senses: the shell's bottom-edge strip (DockHotZone.qml) reports it to
+/// the generated session policy. The compositor binds no touchscreen gestures, and a shell surface only sees touches
+/// that start on it, so a swipe anywhere on the screen has no realizer.
+const SHELL_TOUCH_GESTURE: &str = "touch:edge:bottom:up";
+
+/// Why nothing realizes the gesture `canonical` of `device` (a row that binds it would be dead), else None.
+/// - touchpad: the compositor's hl.gesture takes swipes and pinches; it has no hold gesture.
+/// - touch: only [`SHELL_TOUCH_GESTURE`], without modifiers (the shell does not read the keyboard).
+fn gesture_unrealized(device: &str, canonical: &str) -> Option<String> {
+    let token = canonical.rsplit('+').next().unwrap_or(canonical);
+    match device {
+        "touchpad" if token.starts_with("touchpad:hold:") => Some(format!(
+            "touchpad gesture {canonical} has no realizer: the compositor's hl.gesture binds swipes and pinches, not holds"
+        )),
+        "touch" if canonical != SHELL_TOUCH_GESTURE => Some(format!(
+            "touch gesture {canonical} has no realizer: the shell senses {SHELL_TOUCH_GESTURE} alone (no modifiers) and the compositor binds no touchscreen gestures; use \"none\""
+        )),
+        _ => None,
+    }
+}
+
+/// The gestures the generated session registers: every `hl.gesture({fingers=N,direction="D"[,mods="M"]...})` call of
+/// `lua` as the canonical touchpad chord a registry row declares for it (`SUPER+touchpad:swipe:4:up`), in file order.
+/// A call the grammar cannot name (an axis such as "horizontal", a finger count outside 2..=5) comes back as Err with
+/// its own text.
+fn lua_gestures(lua: &str) -> Vec<Result<String, String>> {
+    let field = |call: &str, key: &str| -> Option<String> {
+        let (_, rest) = call.split_once(&format!("{key}="))?;
+        let rest = rest.trim_start();
+        Some(match rest.strip_prefix('"') {
+            Some(q) => q.split('"').next()?.to_owned(),
+            None => rest
+                .split(|c: char| c == ',' || c == '}' || c.is_whitespace())
+                .next()?
+                .to_owned(),
+        })
+    };
+    let mut out = Vec::new();
+    for line in lua.lines() {
+        let Some((_, call)) = line.split_once("hl.gesture({") else {
+            continue;
+        };
+        let (fingers, direction) = (field(call, "fingers"), field(call, "direction"));
+        let named = (|| {
+            let (n, d) = (fingers.as_deref()?, direction.as_deref()?);
+            let token = match d {
+                "up" | "down" | "left" | "right" => format!("touchpad:swipe:{n}:{d}"),
+                "pinchin" => format!("touchpad:pinch:{n}:in"),
+                "pinchout" => format!("touchpad:pinch:{n}:out"),
+                _ => return None,
+            };
+            let chord = match field(call, "mods").filter(|m| !m.is_empty()) {
+                Some(m) => format!("{m}+{token}"),
+                None => token,
+            };
+            mios_resolver::keybindings::normalize_device_chord("touchpad", &chord)
+                .ok()
+                .flatten()
+        })();
+        out.push(named.ok_or_else(|| {
+            format!(
+                "hl.gesture(fingers={}, direction={})",
+                fingers.as_deref().unwrap_or("?"),
+                direction.as_deref().unwrap_or("?")
+            )
+        }));
+    }
+    out
 }
 
 /// The device columns of one row: coverage (a host row carries every column), the token grammar, and the mouse/touch
@@ -576,8 +659,20 @@ fn device_columns(
                 Err(err) => findings.push(format!("{tag}: {device}.bypass {by:?}: {err}")),
             }
         }
+        if row.host && *device != "mouse" {
+            if let Some(why) = gesture_unrealized(device, &canonical) {
+                findings.push(format!("{tag}: {why}"));
+            }
+            out.gestures.push((
+                *device,
+                canonical.clone(),
+                tag.to_string(),
+                row.realized_by,
+            ));
+        }
         if row.host {
-            // Only mouse chords are compositor binds the generated session can show; gestures have no literal form.
+            // A mouse chord is a compositor bind (hl.bind) of the generated session; a touchpad gesture is an
+            // hl.gesture, audited apart from the binds (gesture_findings).
             let realized = row.realized_by && *device == "mouse";
             if realized {
                 out.realized.push((
@@ -733,6 +828,62 @@ fn device_columns(
     }
 }
 
+/// Gestures across rows, and against the generated session.
+/// - One gesture has one row, whatever the rows' contexts: a gesture is registered once (the compositor refuses a
+///   second hl.gesture with the same fingers, modifiers and direction: "overshadowed by a previous gesture"; the shell
+///   reports a touch gesture by its token) and its policy is the one row's. Opposite directions of one axis
+///   (4 fingers up, 4 fingers down) are two gestures; the grammar has no axis-wide token that would shadow them.
+/// - Every touchpad gesture of a `realized_by` row is registered by the generated session, and the session registers
+///   no gesture a row does not declare ("none" registers none).
+fn gesture_findings(gestures: &[(&'static str, String, String, bool)], lua: Option<&str>) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, (device, chord, tag, _)) in gestures.iter().enumerate() {
+        if let Some((_, _, first, _)) = gestures[..i]
+            .iter()
+            .find(|(d, c, _, _)| d == device && c == chord)
+        {
+            out.push(format!(
+                "collision gesture {chord}: {first} vs {tag}: one {device} gesture has one row in every context (it is registered once: the compositor refuses a second hl.gesture on the same fingers, modifiers and direction)"
+            ));
+        }
+    }
+    let Some(lua) = lua else { return out };
+    let registered = lua_gestures(lua);
+    for (n, g) in registered.iter().enumerate() {
+        match g {
+            Err(call) => out.push(format!(
+                "hyprland.lua: {call} is not a gesture a registry row can declare (fingers 2..=5; up, down, left, right, pinchin, pinchout)"
+            )),
+            Ok(chord) => {
+                if registered[..n].iter().any(|r| r.as_ref() == Ok(chord)) {
+                    out.push(format!(
+                        "hyprland.lua: gesture {chord} is registered twice; the compositor refuses the second"
+                    ));
+                }
+                if !gestures
+                    .iter()
+                    .any(|(d, c, _, realized)| *d == "touchpad" && *realized && c == chord)
+                {
+                    out.push(format!(
+                        "hyprland.lua: registers gesture {chord}, which no realized_by row of [[keybindings.global.bindings]] declares in its touchpad column"
+                    ));
+                }
+            }
+        }
+    }
+    for (_, chord, tag, _) in gestures
+        .iter()
+        .filter(|(d, _, _, realized)| *d == "touchpad" && *realized)
+    {
+        if !registered.iter().any(|r| r.as_ref() == Ok(chord)) {
+            out.push(format!(
+                "{tag}#touchpad: realized_by hyprland but hyprland.lua registers no hl.gesture for {chord}"
+            ));
+        }
+    }
+    out
+}
+
 /// One nav input of a resolved profile at an edge: a plain value is the press (and the tap), a pair is [tap, hold].
 fn nav_edge<'a>(map: &'a BTreeMap<String, Value>, input: &str, hold: bool) -> Option<&'a str> {
     match map.get(input)? {
@@ -794,6 +945,8 @@ fn guide_and_claims_audit(
     dock: Option<&str>,
     audit: &DeviceAudit,
     out: &mut Vec<String>,
+    vendor_rule: &mut Vec<String>,
+    column_claims: &mut Vec<String>,
 ) {
     let Some(ctl) = ssot
         .get("keybindings")
@@ -851,8 +1004,10 @@ fn guide_and_claims_audit(
                 "controller.nav.{desktop_name}.BTN_MODE: the Guide single tap on the desktop must be the Dock action {dock:?} (row {DOCK_ROW}), not {}",
                 tap.map_or("unmapped".to_string(), |t| format!("{t:?}"))
             ));
+            vendor_rule.extend(out.last().cloned());
         }
     }
+    let claims_from = out.len();
     let system = ctl.get("system_layer").and_then(Value::as_table);
     let room = ctl.get("room").and_then(Value::as_table).map(|t| {
         t.iter()
@@ -949,6 +1104,62 @@ fn guide_and_claims_audit(
             }
         }
     }
+    column_claims.extend(out[claims_from..].iter().cloned());
+}
+
+/// [desktop.hyprland].launcher_keys and [desktop.hyprland.hypr3d].toggle_key are the pre-registry spellings of the
+/// Dock and 3D-mode chords. The vendor SSOT no longer sets them, but render-hyprland still binds what a host or user
+/// tier puts there. Beside a registry row that is a second source: the row, the keymap overlay and mios-controls
+/// would not show the chord, and removing it from the row would not unbind it. So a chord of either key that its row
+/// (`chord`, `also`) does not declare is a finding. An array without the row binds the key alone: nothing to compare.
+fn legacy_key_findings(ssot: &Value, bound: &[Bound]) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(h) = ssot.get("desktop").and_then(|d| d.get("hyprland")) else {
+        return out;
+    };
+    let declared = |row: &str| -> Option<BTreeSet<Vec<String>>> {
+        let also = format!("{row}#also");
+        let own: BTreeSet<Vec<String>> = bound
+            .iter()
+            .filter(|b| b.source == "keybindings.global" && (b.id == row || b.id.starts_with(&also)))
+            .map(|b| b.steps.clone())
+            .collect();
+        bound
+            .iter()
+            .any(|b| b.source == "keybindings.global" && b.id == row)
+            .then_some(own)
+    };
+    let mut check = |path: &str, raw: String, row: &str| {
+        let (Some(own), Ok(steps)) = (declared(row), normalize_chord(&raw, false)) else {
+            return;
+        };
+        if !own.contains(&steps) {
+            out.push(format!(
+                "{path}: {raw:?} binds {} for the {row} row, which does not declare it (chord, also): add it to the row, or remove it here ([[keybindings.global.bindings]] is the registry; this key is its pre-registry spelling)",
+                steps.join(" ")
+            ));
+        }
+    };
+    let main = h
+        .get("main_modifier")
+        .and_then(Value::as_str)
+        .unwrap_or("SUPER");
+    for k in str_list(h.get("launcher_keys")) {
+        check(
+            "desktop.hyprland.launcher_keys",
+            format!("{main} + {k}"),
+            DOCK_ROW,
+        );
+    }
+    if let Some(k) = h
+        .get("hypr3d")
+        .filter(|p| p.get("enabled").and_then(Value::as_bool) == Some(true))
+        .and_then(|p| p.get("toggle_key"))
+        .and_then(Value::as_str)
+    {
+        check("desktop.hyprland.hypr3d.toggle_key", k.to_owned(), ROOM_ROW);
+    }
+    out
 }
 
 pub fn analyze(ssot: &Value, lua: Option<&str>) -> Result<Analysis, String> {
@@ -1262,13 +1473,18 @@ pub fn analyze(ssot: &Value, lua: Option<&str>) -> Result<Analysis, String> {
             ));
         }
     }
+    findings.extend(gesture_findings(&devices.gestures, lua));
+    let (mut vendor_rule, mut column_claims) = (Vec::new(), Vec::new());
     guide_and_claims_audit(
         ssot,
         &inputd_resolved_actions(ssot, &implemented),
         dock.as_deref(),
         &devices,
         &mut findings,
+        &mut vendor_rule,
+        &mut column_claims,
     );
+    findings.extend(legacy_key_findings(ssot, &bound));
 
     // [[keybindings.actions]]: the launcher table is a second chord source (desktop_modifier + key, bound by the
     // compositor projection). Its chords join the audit from the SSOT itself, so a registry row cannot take one.
@@ -1520,6 +1736,8 @@ pub fn analyze(ssot: &Value, lua: Option<&str>) -> Result<Analysis, String> {
 
     Ok(Analysis {
         findings,
+        vendor_rule,
+        column_claims,
         bindings: entries.len(),
         legacy: legacy_count,
         lua_literal: lua_count,
@@ -3100,6 +3318,33 @@ passthrough = ["vm-passthrough"]
         );
     }
 
+    /// The pre-registry keys are a second source only beside their row: a launcher_keys / toggle_key chord the row
+    /// does not declare is a finding. Controls: a chord the row declares (chord or also) is clean, and so is an array
+    /// without the row (the key then binds alone).
+    #[test]
+    fn a_pre_registry_key_its_row_does_not_declare_is_a_finding() {
+        // BASE carries the app-drawer row on SUPER+Space; the room row is added here.
+        let room = "[[keybindings.global.bindings]]\nid = \"hypr3d-toggle\"\ntier = 1\nchord = \"SUPER+F12\"\nalso = [\"SUPER+F10\"]\naction = \"exec:room\"\npassthrough = [\"vm-passthrough\"]\n";
+        let f = |rows: &str, keys: &str, toggle: &str| -> Vec<String> {
+            let v: Value = format!("{BASE}\n{rows}[desktop.hyprland]\nmain_modifier = \"SUPER\"\nlauncher_keys = {keys}\n[desktop.hyprland.hypr3d]\nenabled = true\ntoggle_key = \"{toggle}\"\n").parse().unwrap();
+            let mut all = analyze(&v, None).unwrap().findings;
+            all.retain(|x| x.contains("does not declare it"));
+            all
+        };
+        let ok = f(room, "[\"SPACE\"]", "SUPER + F10");
+        assert!(ok.is_empty(), "declared chords (chord, also) are clean: {ok:?}");
+        let bad = f(room, "[\"SPACE\", \"D\"]", "SUPER + F9");
+        assert_eq!(bad.len(), 2, "{bad:?}");
+        for want in [
+            "desktop.hyprland.launcher_keys: \"SUPER + D\" binds SUPER+d for the app-drawer row, which does not declare it",
+            "desktop.hyprland.hypr3d.toggle_key: \"SUPER + F9\" binds SUPER+f9 for the hypr3d-toggle row, which does not declare it",
+        ] {
+            assert!(bad.iter().any(|x| x.contains(want)), "{want}: {bad:?}");
+        }
+        let alone = f("", "[\"SPACE\"]", "SUPER + F9");
+        assert!(alone.is_empty(), "no room row, nothing to compare: {alone:?}");
+    }
+
     #[test]
     fn legacy_table_and_lua_same_bind_is_one_binding_but_two_tables_collide() {
         let toml = format!("{BASE}\n[desktop.hyprland]\nbindings = [ {{ key = \"SUPER + C\", label = \"close\" }}, {{ key = \"super+c\", label = \"copy\" }} ]\n");
@@ -4435,6 +4680,156 @@ direction_deg = 20\nreturn_ms = 250\ncooldown_ms = 400\n";
             has(&a, "one#mouse-bypass [keybindings.global] vs two#mouse"),
             "{:?}",
             a.findings
+        );
+    }
+
+    /// Gestures: one row per gesture whatever the rows' contexts; opposite directions of an axis are two gestures.
+    #[test]
+    fn a_gesture_has_one_row_in_every_context() {
+        let pad = |dir: &str, ctx: &str| {
+            format!("touchpad = {{ chord = \"touchpad:swipe:4:{dir}\", passthrough = [\"vm-passthrough\"]{ctx} }}")
+        };
+        // negative: the same fingers and direction on two rows in disjoint contexts. A mouse chord may do that (two
+        // handles, one enabled per context); a gesture is registered once.
+        let dup = format!(
+            "{}{}",
+            dev_row("one", "SUPER+F8", &pad("up", ", contexts = [\"desktop-2d\"]")),
+            dev_row("two", "SUPER+F9", &pad("up", ", contexts = [\"desktop-3d\"]"))
+        );
+        assert_eq!(
+            run(&dup).findings,
+            vec!["collision gesture touchpad:swipe:4:up: one vs two: one touchpad gesture has one row in every context (it is registered once: the compositor refuses a second hl.gesture on the same fingers, modifiers and direction)".to_string()]
+        );
+        // positive: 4 fingers up and 4 fingers down are two gestures (Hyprland 0.57 TrackpadGestures::addGesture
+        // refuses an equal direction or an earlier axis-wide gesture, not the opposite direction), and so are 3 and
+        // 4 fingers, and the same swipe with a modifier
+        for (a, b) in [
+            (pad("up", ""), pad("down", "")),
+            (pad("left", ""), pad("right", "")),
+            (
+                pad("up", ""),
+                "touchpad = { chord = \"touchpad:swipe:3:up\", passthrough = [\"vm-passthrough\"] }".to_string(),
+            ),
+            (pad("up", ""), "touchpad = \"SUPER+CTRL+touchpad:swipe:4:up\"".to_string()),
+        ] {
+            let both = format!(
+                "{}{}",
+                dev_row("one", "SUPER+F8", &a),
+                dev_row("two", "SUPER+F9", &b)
+            );
+            let f = run(&both).findings;
+            assert!(f.is_empty(), "{a} / {b}: {f:?}");
+        }
+        // the touchscreen gesture the shell senses has one row too
+        let edge = "touch = { chord = \"touch:edge:bottom:up\", passthrough = [\"vm-passthrough\"], contexts = [\"desktop-2d\"] }";
+        let other = edge.replace("desktop-2d", "desktop-3d");
+        let a = run(&format!(
+            "{}{}",
+            dev_row("one", "SUPER+F8", edge),
+            dev_row("two", "SUPER+F9", &other)
+        ));
+        assert!(
+            has(&a, "collision gesture touch:edge:bottom:up: one vs two: one touch gesture has one row"),
+            "{:?}",
+            a.findings
+        );
+    }
+
+    /// A gesture no component realizes is a dead binding, so it is a finding and never a silent column.
+    #[test]
+    fn a_gesture_without_a_realizer_is_a_finding() {
+        let pass = "passthrough = [\"vm-passthrough\"]";
+        for (col, needle) in [
+            (
+                format!("touch = {{ chord = \"touch:swipe:3:down\", {pass} }}"),
+                "dev: touch gesture touch:swipe:3:down has no realizer: the shell senses touch:edge:bottom:up alone",
+            ),
+            (
+                format!("touch = {{ chord = \"touch:edge:top:down\", {pass} }}"),
+                "dev: touch gesture touch:edge:top:down has no realizer",
+            ),
+            (
+                format!("touch = {{ chord = \"touch:tap:3\", {pass} }}"),
+                "dev: touch gesture touch:tap:3 has no realizer",
+            ),
+            (
+                "touch = \"SUPER+CTRL+touch:edge:bottom:up\"".to_string(),
+                "dev: touch gesture SUPER+CTRL+touch:edge:bottom:up has no realizer",
+            ),
+            (
+                format!("touchpad = {{ chord = \"touchpad:hold:3\", {pass} }}"),
+                "dev: touchpad gesture touchpad:hold:3 has no realizer: the compositor's hl.gesture binds swipes and pinches, not holds",
+            ),
+        ] {
+            let a = run(&dev_row("dev", "SUPER+F9", &col));
+            assert!(has(&a, needle), "{col}: {:?}", a.findings);
+        }
+        // positive: the gestures that have one
+        for col in [
+            format!("touch = {{ chord = \"touch:edge:bottom:up\", {pass} }}"),
+            format!("touchpad = {{ chord = \"touchpad:swipe:3:left\", {pass} }}"),
+            format!("touchpad = {{ chord = \"touchpad:pinch:2:in\", {pass} }}"),
+            "touchpad = \"SUPER+CTRL+touchpad:swipe:5:down\"".to_string(),
+        ] {
+            let a = run(&dev_row("dev", "SUPER+F9", &col));
+            assert!(a.findings.is_empty(), "{col}: {:?}", a.findings);
+        }
+        // an app-scoped row documents the application's own gesture: no host component has to realize it
+        let app = "\n[[keybindings.global.bindings]]\nid = \"doc\"\ntier = 3\nchord = \"ALT+s\"\naction = \"readline:x\"\ncontexts = [\"terminal\"]\nscope = \"app\"\ntouch = \"touch:tap:3\"\n";
+        let a = run(app);
+        assert!(a.findings.is_empty(), "{:?}", a.findings);
+    }
+
+    /// The generated session registers exactly the touchpad gestures the realized rows declare: one hl.gesture per
+    /// column, none for "none", none the registry does not know.
+    #[test]
+    fn a_realized_rows_touchpad_gesture_is_registered_by_the_session_and_only_that() {
+        let row = |touchpad: &str| {
+            format!("\n[[keybindings.global.bindings]]\nid = \"dock\"\ntier = 1\nchord = \"SUPER+F9\"\naction = \"exec:x\"\nrealized_by = \"hyprland\"\npassthrough = [\"vm-passthrough\"]\ntouchpad = {touchpad}\n")
+        };
+        let bound = "{ chord = \"touchpad:swipe:4:up\", passthrough = [\"vm-passthrough\"] }";
+        let key = "hl.bind(\"SUPER + F9\", hl.dsp.exec_cmd(\"x\"))\n";
+        let gesture = |fields: &str| {
+            format!(" mios_native_hl.gesture({{{fields},action={{finish=function(e) if e and e.cancelled then return end gesture(\"g\") end}}}})\n")
+        };
+        let up = gesture("fingers=4,direction=\"up\"");
+        let with = |touchpad: &str, lua: &str| {
+            let v: Value = format!("{BASE}{}", row(touchpad)).parse().unwrap();
+            analyze(&v, Some(&format!("{key}{lua}"))).unwrap().findings
+        };
+        // positive: the declared gesture, registered once
+        assert_eq!(with(bound, &up), Vec::<String>::new());
+        // negative: declared but not registered
+        assert_eq!(
+            with(bound, ""),
+            vec!["dock#touchpad: realized_by hyprland but hyprland.lua registers no hl.gesture for touchpad:swipe:4:up".to_string()]
+        );
+        // negative: another direction is another gesture (missing one, undeclared other)
+        let f = with(bound, &gesture("fingers=4,direction=\"down\""));
+        assert!(f.iter().any(|f| f == "hyprland.lua: registers gesture touchpad:swipe:4:down, which no realized_by row of [[keybindings.global.bindings]] declares in its touchpad column"), "{f:?}");
+        assert!(f.iter().any(|f| f.starts_with("dock#touchpad: realized_by hyprland but hyprland.lua registers no hl.gesture")), "{f:?}");
+        // "none" registers none: positive without a gesture, negative with a stale one
+        assert_eq!(with("\"none\"", ""), Vec::<String>::new());
+        assert_eq!(
+            with("\"none\"", &up),
+            vec!["hyprland.lua: registers gesture touchpad:swipe:4:up, which no realized_by row of [[keybindings.global.bindings]] declares in its touchpad column".to_string()]
+        );
+        // registered twice: the compositor refuses the second
+        let f = with(bound, &format!("{up}{up}"));
+        assert_eq!(
+            f,
+            vec!["hyprland.lua: gesture touchpad:swipe:4:up is registered twice; the compositor refuses the second".to_string()]
+        );
+        // modifiers and pinches are named like the column; an axis-wide gesture is not a column value
+        let mods = "{ chord = \"SUPER+CTRL+touchpad:pinch:3:in\" }";
+        assert_eq!(
+            with(mods, &gesture("fingers=3,direction=\"pinchin\",mods=\"SUPER+CTRL\",disable_inhibit=true")),
+            Vec::<String>::new()
+        );
+        let f = with("\"none\"", &gesture("fingers=3,direction=\"horizontal\""));
+        assert_eq!(
+            f,
+            vec!["hyprland.lua: hl.gesture(fingers=3, direction=horizontal) is not a gesture a registry row can declare (fingers 2..=5; up, down, left, right, pinchin, pinchout)".to_string()]
         );
     }
 

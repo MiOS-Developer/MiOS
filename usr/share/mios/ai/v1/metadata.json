@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5842,
-  "total_metadata_entries": 4438,
-  "total_hints": 4432,
-  "total_functions_indexed": 3609,
-  "total_related_links": 9907,
+  "total_files_scanned": 5867,
+  "total_metadata_entries": 4447,
+  "total_hints": 4441,
+  "total_functions_indexed": 3618,
+  "total_related_links": 9923,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -5114,7 +5114,7 @@
     },
     {
       "path": "src/mios-rs/mios-gate/src/keybinds.rs",
-      "hint": "Audits every effective keyboard binding for collisions against the layered SSOT: [keybindings.global] (tiers, contexts, bypass, passthrough, reserved terminal chords), the Hyprland binding tables, and the literal hl.bind() lines of the generated session; plus the controller map (nav profiles per MiOS-owned context, console-capable namespaces, contract buttons). One chord normalizer; two-sided unit controls. Contract: usr/share/doc/mios/keybinds.md.",
+      "hint": "Gate keybind-collisions: audits the keyboard, mouse, touch, controller and console bindings of [keybindings.global] against the compositor tables and the generated session for collisions, leaks and per-device coverage.",
       "related": [
         "usr/share/mios/mios.toml ([keybindings.global])",
         "usr/share/mios/hyprland/hyprland.lua",
@@ -9159,6 +9159,15 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-android-tv-browser.py",
+      "hint": "Static manifest/build boundary checks for the optional Google TV browser-only package.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-app-launch-health.py",
       "hint": "Two-sided compiled launcher checks with private document-portal buses/runtime dirs: mount recovery, concurrent coalescing, disabled recovery, sandbox errors, timeouts and invalid desktop IDs. Never restart the operator's portal.",
       "related": [
@@ -9280,6 +9289,15 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch76-remote-attestation.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-audio-sharing.py",
+      "hint": "DualSense/BT capture sharing, Discord Flatpak mic path, and Hyprland portal PipeWire reconnect regressions.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/audio.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -10172,6 +10190,25 @@
         "usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-dock-touch-edge.py",
+      "hint": "Touchscreen bottom-edge swipe (registry gesture touch:edge:bottom:up): runs the JavaScript of the shipped QML (the sensor's touch handlers in DockHotZone.qml, the arming expression in Sidebar.qml) in node against synthetic contacts and keymap lines, and checks the gesture name against the generated compositor policy and the gate. Negative controls: planted mutants of the same source must fail the same scenarios. It proves the decision logic only: no Qt, no compositor and no touch hardware are involved.",
+      "related": [
+        "usr/share/mios/quickshell/DockHotZone.qml",
+        "usr/share/mios/quickshell/Sidebar.qml",
+        "usr/share/mios/hyprland/hyprland.lua",
+        "src/mios-rs/mios-gate/src/keybinds.rs",
+        "usr/share/mios/mios.toml [[keybindings.global.bindings]]"
+      ],
+      "functions": [
+        "Arming",
+        "Sensor",
+        "Wiring"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -17255,6 +17292,17 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-xdg-filechooser-routing.py",
+      "hint": "Guard native portal FileChooser/AppChooser routing under Hyprland. The installed GNOME backend advertises these interfaces in gnome.portal but can fail to implement them without a GNOME session. GTK implements both; preserve the Hyprland capture and independent Secret routes.",
+      "related": [
+        "etc/xdg/xdg-desktop-portal/portals.conf"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-xdp-fastpath.py",
       "hint": "Automated unit test suite for native eBPF XDP network fastpath and WireGuard router (task_746, task_747).",
       "related": [],
@@ -23662,7 +23710,8 @@
         "src/mios-rs/miosd/src/desktop.rs"
       ],
       "functions": [
-        "render"
+        "render",
+        "key_callback"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -32308,6 +32357,10 @@
         "parseRoute",
         "startPlace",
         "deviceFrameHref",
+        "deviceFrameAllow",
+        "nanokvmVideoMode",
+        "nanokvmStreamPath",
+        "nanokvmCaptureMode",
         "frameHref",
         "portalJoinHref"
       ],
@@ -32585,6 +32638,7 @@
         "unitRow",
         "hostRows",
         "pageOf",
+        "sharedServiceLabel",
         "appGroups",
         "laneRows",
         "unitRows",
@@ -41119,6 +41173,15 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-ide-native-preflight",
+      "hint": "Fail closed when a MiOS IDE base lacks SSOT native CLI assets; validate without signing in.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-ide-ssh",
       "hint": "ssh into the IDE container ([ide.ssh], off by default: [ide.ssh].enabled and the user socket): one connection of the operator's mios-ide-ssh.socket (stdin and stdout are the socket) becomes sshd in inetd mode inside the running mios-ide container, as the operator through `podman exec -i`, keys only (the keys of the operator's ~/.ssh/authorized_keys on the host, copied at each connection), no password, no PAM, no root. The container's own host key is made once in [ide.ssh].state_dir. `args` prints the sshd command line without starting anything.",
       "related": [
@@ -46526,6 +46589,30 @@
       "has_shebang": true
     },
     {
+      "path": "usr/share/alsa/ucm2/USB-Audio/Sony/DualSense-PS5-HiFi.conf",
+      "hint": "DualSense USB HiFi UCM. Internal mic is channel 0 of the 2-channel capture PCM; headset mic is the conflicting stereo path. PipeWire ACP opens hw once and shares it.",
+      "related": [
+        "usr/share/alsa/ucm2/USB-Audio/Sony/DualSense-PS5.conf",
+        "usr/share/wireplumber/wireplumber.conf.d/51-mios-dualsense-capture.conf"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/alsa/ucm2/USB-Audio/Sony/DualSense-PS5.conf",
+      "hint": "DualSense USB UCM card profile. Capture stays on the shared hardware PCM so PipeWire can serve simultaneous clients; never exclusive-lock the device.",
+      "related": [
+        "usr/share/alsa/ucm2/USB-Audio/Sony/DualSense-PS5-HiFi.conf",
+        "usr/share/wireplumber/wireplumber.conf.d/51-mios-dualsense-capture.conf"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/applications/hyprland-mimeapps.list",
       "hint": "Default applications of a Hyprland session for text, pictures, PDF, video and sound: the apps mios.toml [mios-find.aliases] names for these file roles. GNOME has its own list, which only a GNOME session reads. Both the old and the new name of a type are listed, because programs report either. ~/.config/mimeapps.list overrides it per user.",
       "related": [
@@ -48479,15 +48566,17 @@
     },
     {
       "path": "usr/share/doc/mios/keybinds.md",
-      "hint": "Global input SSOT, ownership contract, final controller and keyboard map, native Rust port and verification.",
+      "hint": "The one global binding table (row schema, device columns, token grammar, intent x device matrix), Guide and controller touchpads, the ownership contract, the controller and keyboard maps, the native bridge and verification.",
       "related": [
         "usr/share/mios/mios.toml [keybindings.global]",
-        "tools/native/mios-inputd",
+        "usr/share/mios/hyprland/hyprland.lua",
         "tools/native/mios-resolver/src/keybindings.rs",
         "src/mios-rs/mios-gate/src/keybinds.rs",
-        "tools/native/mios-controls",
-        "[keybindings.tmux]",
+        "tools/native/mios-gen/src/global_bindings.rs",
         "tools/native/mios-unit-gen/src/tmux_os.rs",
+        "tools/native/mios-controls",
+        "tools/native/mios-inputd",
+        "usr/share/mios/quickshell/DockHotZone.qml",
         "usr/share/mios/tmux/mios-keys.tmux.conf"
       ],
       "functions": [],
@@ -54896,7 +54985,7 @@
     },
     {
       "path": "usr/share/mios/quickshell/DockHotZone.qml",
-      "hint": "Thin bottom-edge strip that reveals the auto-hidden dock on pointer contact. It also holds",
+      "hint": "Bottom-edge strip of the dock. Pointer contact on its lowest [theme.shell].dock_reveal_px reveals the",
       "related": [
         "usr/share/mios/quickshell/Sidebar.qml",
         "usr/share/mios/mios.toml [theme.shell].dock_reveal_px"
@@ -56894,6 +56983,18 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/xdph/patches/pipewire-reconnect.patch",
+      "hint": "xdg-desktop-portal-hyprland 1.5.0 PipeWire reconnect. A stale Hyprland portal backend can still answer SelectSources, then Start fails because the PipeWire core stayed disconnected. Reconnect the core before creating a stream, keep the backend alive across a PipeWire hangup, and exit non-zero so systemd restarts a stale backend.",
+      "related": [
+        "tests/test-audio-sharing.py",
+        "usr/lib/systemd/user/xdg-desktop-portal-hyprland.service.d/10-mios.conf"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/wayland-sessions/hyprland.desktop",
       "hint": "Generated MiOS desktop session; hardware profile is the only session difference.",
       "related": [
@@ -56936,6 +57037,18 @@
       "related": [
         "tools/native/mios-gen/src/nested_headless.rs",
         "usr/share/mios/mios.toml [desktop.nested.targets.headless]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/wireplumber/wireplumber.conf.d/51-mios-dualsense-capture.conf",
+      "hint": "DualSense USB and Bluetooth capture policy. Keep UCM, never exclusive-lock the ALSA device, and let PipeWire share one capture open across Discord, Steam and other clients.",
+      "related": [
+        "usr/share/alsa/ucm2/USB-Audio/Sony/DualSense-PS5.conf",
+        "usr/libexec/mios/audio/wireplumber_manager.py"
       ],
       "functions": [],
       "doc": null,

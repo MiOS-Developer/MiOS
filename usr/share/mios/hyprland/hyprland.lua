@@ -128,8 +128,9 @@ mios_section("virtual-keyboard", function()
 end)
 hl.bind("SUPER + Return", hl.dsp.exec_cmd("alacritty -e env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR /usr/libexec/mios/mios-terminal"))
 hl.bind("SUPER + Q", hl.dsp.exec_cmd("alacritty -e env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR /usr/libexec/mios/mios-terminal"))
-hl.bind("SUPER + SPACE", hl.dsp.exec_cmd("quickshell ipc --path /usr/share/mios/quickshell/Config.qml --any-display call drawer toggle"))
+hl.bind("SUPER + Space", hl.dsp.exec_cmd("quickshell ipc --path /usr/share/mios/quickshell/Config.qml --any-display call drawer toggle"))
 hl.bind("SUPER + R", hl.dsp.exec_cmd("quickshell ipc --path /usr/share/mios/quickshell/Config.qml --any-display call drawer toggle"))
+hl.bind("SUPER + mouse:274", hl.dsp.exec_cmd("quickshell ipc --path /usr/share/mios/quickshell/Config.qml --any-display call drawer toggle"))
 hl.bind("CTRL + ALT + SHIFT + t", hl.dsp.exec_cmd("alacritty -e env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR /usr/libexec/mios/mios-terminal"))
 hl.bind("CTRL + ALT + SHIFT + a", hl.dsp.exec_cmd("alacritty -e env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR /usr/libexec/mios/mios-terminal --action ai"))
 hl.bind("CTRL + ALT + SHIFT + g", hl.dsp.exec_cmd("alacritty -e env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR /usr/libexec/mios/mios-terminal --action agents"))
@@ -193,7 +194,9 @@ hl.bind("SUPER + SHIFT + 0", hl.dsp.window.move({ workspace = 10 }))
 mios_state.binds = true
 mios_section("hypr3d", function()
  hl.unbind("SUPER + F12")
+ hl.unbind("SUPER + SHIFT + mouse:274")
  hl.bind("SUPER + F12", hl.dsp.exec_cmd("/usr/bin/mios-gen hyprland-3d-toggle"))
+ hl.bind("SUPER + SHIFT + mouse:274", hl.dsp.exec_cmd("/usr/bin/mios-gen hyprland-3d-toggle"))
 end)
 mios_section("hyprglass", function()
 hl.plugin.load("/usr/lib64/mios/hyprglass.so")
@@ -299,6 +302,7 @@ mios_section("global-input", function()
  policies["SUPER+space"]={contexts={},passthrough={"vm-passthrough"}}
  escapes["SUPER+space"]="SUPER+CTRL+space"
  policies["SUPER+r"]=policies["SUPER+space"]
+ policies["SUPER+mouse:274"]={contexts={},passthrough={"vm-passthrough"}}
  policies["SUPER+return"]={contexts={},passthrough={"vm-passthrough"}}
  escapes["SUPER+return"]="SUPER+CTRL+return"
  policies["SUPER+q"]=policies["SUPER+return"]
@@ -307,8 +311,17 @@ mios_section("global-input", function()
  policies["SUPER+f11"]={contexts={},passthrough={"vm-passthrough"}}
  escapes["SUPER+f11"]="SUPER+CTRL+f11"
  policies["SUPER+f12"]={contexts={},passthrough={"vm-passthrough"}}
+ policies["SUPER+SHIFT+mouse:274"]={contexts={},passthrough={"vm-passthrough"}}
  policies["SUPER+escape"]={contexts={},passthrough={"vm-passthrough"}}
  escapes["SUPER+escape"]="SUPER+CTRL+escape"
+ policies["SUPER+prior"]={contexts={},passthrough={"vm-passthrough"}}
+ do local d=mios_native_hl.dsp.exec_cmd("/usr/libexec/mios/mios-inputd dispatch 'hypr:workspace e-1'")
+ local b=mios_native_hl.bind("SUPER+prior",d)
+ if b then table.insert(mios_input_handles,{handle=b,key="SUPER+prior",dispatcher=d,escape=false}) end end
+ policies["SUPER+next"]={contexts={},passthrough={"vm-passthrough"}}
+ do local d=mios_native_hl.dsp.exec_cmd("/usr/libexec/mios/mios-inputd dispatch 'hypr:workspace e+1'")
+ local b=mios_native_hl.bind("SUPER+next",d)
+ if b then table.insert(mios_input_handles,{handle=b,key="SUPER+next",dispatcher=d,escape=false}) end end
  policies["SUPER+CTRL+super_l"]={contexts={},passthrough={}}
  do local d=mios_native_hl.dsp.exec_cmd("/usr/libexec/mios/mios-inputd dispatch 'mios:tmux-os-launcher'")
  local b=mios_native_hl.bind("SUPER+CTRL+Super_L",d,{release=true,dont_inhibit=true,submap_universal=true})
@@ -420,6 +433,20 @@ mios_section("global-input", function()
    v.handle:set_enabled(enabled)
   end
  end
+ -- Gestures have no handle to enable: the policy is asked when one fires. A touchpad gesture is the compositor's
+ -- (hl.gesture, registered below); a touchscreen gesture is sensed by the shell, which reports its token here
+ -- (MIOS_INPUT_POLICY.gesture). Same rule as refresh(): the row's contexts and passthrough, escapes only in a capture.
+ local gestures={}
+ local function gesture(token)
+  local g=gestures[token]
+  if not g then return false end
+  local ctx=context()
+  local enabled=(#g.contexts==0 or contains(g.contexts,ctx)) and not contains(g.passthrough,ctx)
+  if ctx=='app-capture' or ctx=='vm-passthrough' then enabled=g.escape==true end
+  if not enabled then return false end
+  hl.dispatch(g.dispatcher)
+  return true
+ end
  local extra={}
  for _,v in ipairs(mios_input_handles) do
   local escape=escapes[canonical(v.key)]
@@ -430,12 +457,21 @@ mios_section("global-input", function()
  end
  for _,v in ipairs(extra) do table.insert(mios_input_handles,v) end
  -- Expose read-only status for native integration tests and the global map UI.
- MIOS_INPUT_POLICY={handles=mios_input_handles,context=context,captured=captured,refresh=refresh,bypass=mios_input_bypass}
+ MIOS_INPUT_POLICY={handles=mios_input_handles,context=context,captured=captured,refresh=refresh,bypass=mios_input_bypass,gesture=gesture,gestures=gestures}
  hl.on('window.active',refresh)
  hl.on('window.class',refresh)
  hl.on('window.fullscreen',refresh)
  hl.on('window.update_rules',refresh)
  refresh()
+ gestures["touchpad:swipe:4:up"]={contexts={},passthrough={"vm-passthrough"},escape=false,dispatcher=mios_native_hl.dsp.exec_cmd("/usr/libexec/mios/mios-inputd dispatch 'quickshell:drawer-toggle'")}
+ mios_native_hl.gesture({fingers=4,direction="up",action={finish=function(e) if e and e.cancelled then return end gesture("touchpad:swipe:4:up") end}})
+ gestures["touch:edge:bottom:up"]={contexts={},passthrough={"vm-passthrough"},escape=false,dispatcher=mios_native_hl.dsp.exec_cmd("/usr/libexec/mios/mios-inputd dispatch 'quickshell:drawer-toggle'")}
+ gestures["touchpad:swipe:4:down"]={contexts={},passthrough={"vm-passthrough"},escape=false,dispatcher=mios_native_hl.dsp.exec_cmd("/usr/libexec/mios/mios-inputd dispatch 'mios:hyprland-3d-toggle'")}
+ mios_native_hl.gesture({fingers=4,direction="down",action={finish=function(e) if e and e.cancelled then return end gesture("touchpad:swipe:4:down") end}})
+ gestures["touchpad:swipe:3:left"]={contexts={},passthrough={"vm-passthrough"},escape=false,dispatcher=mios_native_hl.dsp.exec_cmd("/usr/libexec/mios/mios-inputd dispatch 'hypr:workspace e-1'")}
+ mios_native_hl.gesture({fingers=3,direction="left",action={finish=function(e) if e and e.cancelled then return end gesture("touchpad:swipe:3:left") end}})
+ gestures["touchpad:swipe:3:right"]={contexts={},passthrough={"vm-passthrough"},escape=false,dispatcher=mios_native_hl.dsp.exec_cmd("/usr/libexec/mios/mios-inputd dispatch 'hypr:workspace e+1'")}
+ mios_native_hl.gesture({fingers=3,direction="right",action={finish=function(e) if e and e.cancelled then return end gesture("touchpad:swipe:3:right") end}})
 end)
 -- MiOS mobile layout profile ([desktop.mobile])
 -- Every output (local or remote per applies_to; remote = connector name starts with a

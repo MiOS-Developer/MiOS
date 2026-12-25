@@ -123,8 +123,10 @@ class Gate(unittest.TestCase):
             cols = ''.join(line + '\n' for line in COLS.splitlines() if not line.startswith(col + '='))
             self.bad(row('uncovered', 'SUPER+F9', cols=cols), f'uncovered: no {col} column')
 
+    # Fixture chords are ones the vendor rows leave free (the Dock and 3D rows own SUPER[+SHIFT]+mouse:274 and the
+    # 4-finger swipes).
     def test_unknown_device_token_fails(self):
-        self.good(row('tok', 'SUPER+F9', cols=COLS.replace('touchpad="none"', 'touchpad={chord="touchpad:swipe:4:up",passthrough=["vm-passthrough"]}')))
+        self.good(row('tok', 'SUPER+F9', cols=COLS.replace('touchpad="none"', 'touchpad={chord="touchpad:swipe:5:up",passthrough=["vm-passthrough"]}')))
         self.bad(row('tok', 'SUPER+F9', cols=COLS.replace('mouse="none"', 'mouse="SUPER+middle"')), 'is not a mouse token')
         self.bad(row('tok', 'SUPER+F9', cols=COLS.replace('touch="none"', 'touch="touch:swipe:9:up"')), 'touch:swipe takes 3..=5 fingers')
         self.bad(row('tok', 'SUPER+F9', cols=COLS.replace('controller="none"', 'controller="guide:triple"')), 'tok: controller "guide:triple"')
@@ -134,22 +136,72 @@ class Gate(unittest.TestCase):
         # A non-bypass mouse chord with no passthrough of its own reaches the host over a VM client. The row is not
         # realized_by the compositor here: a realized row's mouse chord also needs its bind in the generated session.
         mouse = lambda value: COLS.replace('mouse="none"', f'mouse={value}')
-        self.bad(row('mleak', 'SUPER+F9', cols=mouse('"SUPER+mouse:274"')), 'mleak: mouse chord SUPER+mouse:274 is host-bound in vm-passthrough')
-        self.good(row('mleak', 'SUPER+F9', cols=mouse('{chord="SUPER+mouse:274",passthrough=["vm-passthrough"]}')))
-        self.good(row('mleak', 'SUPER+F9', cols=mouse('"SUPER+CTRL+mouse:274"')))
-        self.bad(row('mleak', 'SUPER+F9', cols=mouse('{chord="mouse:274",passthrough=["vm-passthrough"]}')), 'has no modifier')
-        realized = row('mreal', 'SUPER+F7', extra='realized_by="hyprland"\n', cols=mouse('{chord="SUPER+mouse:274",passthrough=["vm-passthrough"]}').replace(COLS.splitlines()[-1], CLOSE_COLS.splitlines()[-1]), action='hypr:killactive')
+        self.bad(row('mleak', 'SUPER+F9', cols=mouse('"SUPER+mouse:275"')), 'mleak: mouse chord SUPER+mouse:275 is host-bound in vm-passthrough')
+        self.good(row('mleak', 'SUPER+F9', cols=mouse('{chord="SUPER+mouse:275",passthrough=["vm-passthrough"]}')))
+        self.good(row('mleak', 'SUPER+F9', cols=mouse('"SUPER+CTRL+mouse:275"')))
+        self.bad(row('mleak', 'SUPER+F9', cols=mouse('{chord="mouse:275",passthrough=["vm-passthrough"]}')), 'has no modifier')
+        realized = row('mreal', 'SUPER+F7', extra='realized_by="hyprland"\n', cols=mouse('{chord="SUPER+mouse:275",passthrough=["vm-passthrough"]}').replace(COLS.splitlines()[-1], CLOSE_COLS.splitlines()[-1]), action='hypr:killactive')
         lua = LUA.read_text() + '\nhl.bind("SUPER + F7", hl.dsp.window.close())\n'
         result = run_gate(self.binary, self.tmp_root(realized, lua=lua))
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn('mreal#mouse: realized_by hyprland but no compositor binding for SUPER+mouse:274', result.stdout + result.stderr)
-        result = run_gate(self.binary, self.tmp_root(realized, lua=lua + 'hl.bind("SUPER + mouse:274", hl.dsp.window.close())\n'))
+        self.assertIn('mreal#mouse: realized_by hyprland but no compositor binding for SUPER+mouse:275', result.stdout + result.stderr)
+        result = run_gate(self.binary, self.tmp_root(realized, lua=lua + 'hl.bind("SUPER + mouse:275", hl.dsp.window.close())\n'))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_device_chord_collision_fails(self):
-        mouse = COLS.replace('mouse="none"', 'mouse={chord="SUPER+SHIFT+mouse:274",passthrough=["vm-passthrough"]}')
+        mouse = COLS.replace('mouse="none"', 'mouse={chord="SUPER+SHIFT+mouse:275",passthrough=["vm-passthrough"]}')
         self.good(row('one', 'SUPER+F8', cols=mouse))
-        self.bad(row('one', 'SUPER+F8', cols=mouse) + row('two', 'SUPER+F9', cols=mouse), 'collision chord SUPER+SHIFT+mouse:274')
+        self.bad(row('one', 'SUPER+F8', cols=mouse) + row('two', 'SUPER+F9', cols=mouse), 'collision chord SUPER+SHIFT+mouse:275')
+
+    def test_one_gesture_has_one_row_and_a_realizer(self):
+        def pad(value):
+            return COLS.replace('touchpad="none"', f'touchpad={value}')
+
+        def swipe(direction, more=''):
+            return f'{{chord="touchpad:swipe:5:{direction}",passthrough=["vm-passthrough"]{more}}}'
+
+        def touch(chord):
+            return COLS.replace('touch="none"', f'touch={{chord="{chord}",passthrough=["vm-passthrough"]}}')
+
+        # Opposite directions on one axis are two gestures; the same gesture on a second row is not, in any contexts.
+        self.good(row('g1', 'SUPER+F8', cols=pad(swipe('up'))) + row('g2', 'SUPER+F9', cols=pad(swipe('down'))))
+        self.bad(row('g1', 'SUPER+F8', cols=pad(swipe('up'))) + row('g2', 'SUPER+F9', cols=pad(swipe('up'))),
+                 'collision gesture touchpad:swipe:5:up: g1 vs g2')
+        self.bad(row('g1', 'SUPER+F8', cols=pad(swipe('up', ',contexts=["desktop-2d"]')))
+                 + row('g2', 'SUPER+F9', cols=pad(swipe('up', ',contexts=["desktop-3d"]'))),
+                 'collision gesture touchpad:swipe:5:up: g1 vs g2')
+        # The vendor Dock row owns the 4-finger swipe up.
+        self.bad(row('g1', 'SUPER+F8', cols=pad('{chord="touchpad:swipe:4:up",passthrough=["vm-passthrough"]}')),
+                 'collision gesture touchpad:swipe:4:up: app-drawer vs g1')
+        # A gesture nothing can sense is a finding: the compositor binds no holds, the shell senses one edge swipe.
+        self.bad(row('g1', 'SUPER+F8', cols=pad('{chord="touchpad:hold:3",passthrough=["vm-passthrough"]}')), 'has no realizer')
+        self.bad(row('g1', 'SUPER+F8', cols=touch('touch:swipe:3:down')), 'has no realizer')
+        self.bad(row('g1', 'SUPER+F8', cols=touch('touch:edge:top:down')), 'has no realizer')
+
+    def test_a_realized_rows_gesture_is_registered_by_the_session_and_only_that(self):
+        cols = COLS.replace('touchpad="none"', 'touchpad={chord="touchpad:swipe:5:up",passthrough=["vm-passthrough"]}')
+        realized = row('greal', 'SUPER+F7', extra='realized_by="hyprland"\n', cols=cols.replace(COLS.splitlines()[-1], CLOSE_COLS.splitlines()[-1]), action='hypr:killactive')
+        lua = LUA.read_text() + '\nhl.bind("SUPER + F7", hl.dsp.window.close())\n'
+        gesture = ' mios_native_hl.gesture({fingers=5,direction="%s",action={finish=function(e) end}})\n'
+        result = run_gate(self.binary, self.tmp_root(realized, lua=lua))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('greal#touchpad: realized_by hyprland but hyprland.lua registers no hl.gesture for touchpad:swipe:5:up', result.stdout + result.stderr)
+        result = run_gate(self.binary, self.tmp_root(realized, lua=lua + gesture % 'up'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        result = run_gate(self.binary, self.tmp_root(realized, lua=lua + gesture % 'up' + gesture % 'up'))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('touchpad:swipe:5:up', result.stdout + result.stderr)
+        self.assertIn('twice', result.stdout + result.stderr)
+        result = run_gate(self.binary, self.tmp_root(realized, lua=lua + gesture % 'up' + gesture % 'left'))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('registers gesture touchpad:swipe:5:left, which no realized_by', result.stdout + result.stderr)
+        # The vendor session without its own gestures: each of the four realized rows reports its missing one.
+        stripped = ''.join(line for line in LUA.read_text().splitlines(keepends=True) if 'hl.gesture({' not in line)
+        self.assertNotEqual(stripped, LUA.read_text())
+        result = run_gate(self.binary, self.tmp_root(lua=stripped))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for chord in ('touchpad:swipe:4:up', 'touchpad:swipe:4:down', 'touchpad:swipe:3:left', 'touchpad:swipe:3:right'):
+            self.assertIn(f'registers no hl.gesture for {chord}', result.stdout + result.stderr)
 
     def test_console_column_is_validated(self):
         console = lambda value: COLS.replace('console="none"', f'console={value}')

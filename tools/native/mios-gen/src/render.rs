@@ -8580,10 +8580,26 @@ local function mios_section(name, fn)
  if not pcall(fn) then failures = failures + 1 end
 end
 "#;
+            // The row binds its keyboard chord and its mouse column (Super + Shift + middle click): one handle each,
+            // re-bound, never doubled, when the section runs again.
             let script = preamble.to_owned() + &chunk + &chunk
-                + "assert(bindings == 2 and failures == 0)\nassert(bound['SUPER + F12'].command == '/usr/bin/mios-gen hyprland-3d-toggle')\nio.write('desktop survives')";
+                + "assert(bindings == 4 and failures == 0)\nassert(bound['SUPER + F12'].command == '/usr/bin/mios-gen hyprland-3d-toggle')\nassert(bound['SUPER + SHIFT + mouse:274'].command == '/usr/bin/mios-gen hyprland-3d-toggle')\nlocal n = 0 for _ in pairs(bound) do n = n + 1 end assert(n == 2)\nio.write('desktop survives')";
             let (ok, out) = run_lua(&script, &[]);
             assert!(ok && out == "desktop survives", "{out}");
+            // Negative control: `mouse = "none"` leaves the keyboard chord alone.
+            let mut unbound = real_ssot();
+            let row = unbound["keybindings"]["global"]["bindings"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| row.get("id").and_then(Value::as_str) == Some("hypr3d-toggle"))
+                .unwrap();
+            row["mouse"] = Value::String("none".into());
+            let chunk = hypr3d_profile(&unbound).unwrap();
+            let script = preamble.to_owned() + &chunk
+                + "assert(bindings == 1 and failures == 0)\nassert(bound['SUPER + F12'] and not bound['SUPER + SHIFT + mouse:274'])\nio.write('keyboard only')";
+            let (ok, out) = run_lua(&script, &[]);
+            assert!(ok && out == "keyboard only", "{out}");
         }
 
         #[test]
@@ -8598,7 +8614,10 @@ end
                 ("config", Value::String("bad".into())),
             ] {
                 let mut bad = real_ssot();
-                bad["desktop"]["hyprland"]["hypr3d"][key] = value;
+                bad["desktop"]["hyprland"]["hypr3d"]
+                    .as_table_mut()
+                    .unwrap()
+                    .insert(key.into(), value);
                 assert!(hypr3d_profile(&bad).is_err(), "accepted invalid {key}");
             }
         }
@@ -9745,7 +9764,7 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
             for (key, runs) in [
                 ("SUPER + Return", "mios-terminal"),
                 ("SUPER + Q", "mios-terminal"),
-                ("SUPER + SPACE", "call drawer toggle"),
+                ("SUPER + Space", "call drawer toggle"),
                 ("SUPER + R", "call drawer toggle"),
                 ("SUPER + C", "hl.dsp.window.close()"),
                 ("SUPER + V", "miosd placement toggle"),
@@ -9778,8 +9797,30 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
             set("close-window", "chord", "\"SUPER+x\"");
             set("hypr3d-toggle", "chord", "\"SUPER+F9\"");
             set("keymap", "chord", "\"none\"");
-            // While [desktop.hyprland].launcher_keys and hypr3d.toggle_key exist they still bind what a row does not
-            // cover (a host tier's launcher_keys is never a dead knob), so a remapped row adds its chord beside them.
+            // The rows alone decide (the vendor SSOT sets neither pre-registry key): the old chords are unbound.
+            let moved = binds(&d);
+            for (key, count) in [
+                ("SUPER + Space", 0),
+                ("SUPER + SPACE", 0),
+                ("SUPER + D", 1),
+                ("SUPER + R", 1),
+                ("SUPER + F12", 0),
+                ("SUPER + F9", 1),
+            ] {
+                assert_eq!(on(&moved, key, ""), count, "{key}: {moved:#?}");
+            }
+            // A tier that still sets [desktop.hyprland].launcher_keys or hypr3d.toggle_key binds what a row does not
+            // cover (never a dead knob; keybind-collisions reports it), so the remapped row's chord sits beside them.
+            let legacy: Value =
+                toml::from_str("launcher_keys = [\"SPACE\", \"R\"]\ntoggle_key = \"SUPER + F12\"").unwrap();
+            d["desktop"]["hyprland"]
+                .as_table_mut()
+                .unwrap()
+                .insert("launcher_keys".into(), legacy["launcher_keys"].clone());
+            d["desktop"]["hyprland"]["hypr3d"]
+                .as_table_mut()
+                .unwrap()
+                .insert("toggle_key".into(), legacy["toggle_key"].clone());
             let moved = binds(&d);
             for (key, runs, count) in [
                 ("SUPER + Return", "mios-terminal", 1),
@@ -9796,7 +9837,7 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
             ] {
                 assert_eq!(on(&moved, key, runs), count, "{key}: {moved:#?}");
             }
-            // With those tables agreeing with the rows (or gone) the rows alone decide: the old chords are unbound.
+            // With those keys agreeing with the rows the rows alone decide again.
             d["desktop"]["hyprland"]["launcher_keys"] = Value::Array(vec![]);
             d["desktop"]["hyprland"]["hypr3d"]["toggle_key"] = Value::String("SUPER + F9".into());
             let moved = binds(&d);
@@ -9816,6 +9857,84 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
                 on(&binds(&d), "SUPER + F9", "\"/usr/bin/mios-gen room\""),
                 1
             );
+        }
+
+        /// The vendor gesture set (Kabu 2026-12-22) in the whole projection: the mouse column is a compositor bind at
+        /// the row's bind site, the touchpad column one hl.gesture, "none" neither, and no device rule keeps any
+        /// touchpad out (a controller's own touchpad and mios-inputd's `mios-vctl-touchpad-*` get the same gestures).
+        #[test]
+        fn the_gesture_set_is_projected_from_the_registry_rows() {
+            let lines = |d: &Value| -> Vec<String> {
+                project(d)
+                    .unwrap()
+                    .lines()
+                    .map(|l| l.trim().to_owned())
+                    .collect()
+            };
+            let count = |l: &[String], starts: &str, has: &str| {
+                l.iter()
+                    .filter(|l| l.starts_with(starts) && l.contains(has))
+                    .count()
+            };
+            let base = lines(&real_ssot());
+            let gesture = "mios_native_hl.gesture({";
+            for (starts, has) in [
+                ("hl.bind(\"SUPER + mouse:274\", ", "call drawer toggle"),
+                (
+                    "hl.bind(\"SUPER + SHIFT + mouse:274\", ",
+                    "/usr/bin/mios-gen hyprland-3d-toggle",
+                ),
+                ("mios_native_hl.gesture({fingers=4,direction=\"up\",action={finish=", "gesture(\"touchpad:swipe:4:up\")"),
+                ("mios_native_hl.gesture({fingers=4,direction=\"down\",action={finish=", "gesture(\"touchpad:swipe:4:down\")"),
+                ("mios_native_hl.gesture({fingers=3,direction=\"left\",action={finish=", "gesture(\"touchpad:swipe:3:left\")"),
+                ("mios_native_hl.gesture({fingers=3,direction=\"right\",action={finish=", "gesture(\"touchpad:swipe:3:right\")"),
+                ("gestures[\"touchpad:swipe:4:up\"]=", "mios-inputd dispatch 'quickshell:drawer-toggle'"),
+                ("gestures[\"touch:edge:bottom:up\"]=", "mios-inputd dispatch 'quickshell:drawer-toggle'"),
+                ("gestures[\"touchpad:swipe:4:down\"]=", "mios-inputd dispatch 'mios:hyprland-3d-toggle'"),
+                ("gestures[\"touchpad:swipe:3:left\"]=", "mios-inputd dispatch 'hypr:workspace e-1'"),
+                ("gestures[\"touchpad:swipe:3:right\"]=", "mios-inputd dispatch 'hypr:workspace e+1'"),
+            ] {
+                assert_eq!(count(&base, starts, has), 1, "{starts} ... {has}");
+            }
+            assert_eq!(count(&base, gesture, ""), 4, "one hl.gesture per touchpad column");
+            assert_eq!(count(&base, "gestures[\"", ""), 5);
+            // every gesture is registered after the handle policy is live (a refused gesture cannot take it down)
+            let at = |needle: &str| base.iter().position(|l| l.starts_with(needle)).unwrap();
+            assert!(at("MIOS_INPUT_POLICY=") < at(gesture) && at("refresh()") < at(gesture));
+            // no device exclusion: the only device rule is the controller's virtual keyboard layout, and the
+            // compositor's gesture and touchpad settings disable nothing
+            let devices: Vec<&String> = base.iter().filter(|l| l.contains("hl.device(")).collect();
+            assert_eq!(devices.len(), 1, "{devices:#?}");
+            assert!(devices[0].contains("mios-vctl-keyboard") && !devices[0].contains("enabled"));
+            let all = base.join("\n");
+            for banned in ["mios-vctl-touchpad", "DualSense", "Wireless Controller Touchpad", "workspace_swipe"] {
+                assert!(!all.contains(banned), "{banned}");
+            }
+            // negative controls: "none" in a column removes exactly that bind or gesture
+            let mut d = real_ssot();
+            let rows = d["keybindings"]["global"]["bindings"]
+                .as_array_mut()
+                .unwrap();
+            let mut unbind = |id: &str, column: &str| {
+                rows.iter_mut()
+                    .find(|r| r["id"].as_str() == Some(id))
+                    .unwrap()
+                    .as_table_mut()
+                    .unwrap()
+                    .insert(column.into(), Value::String("none".into()));
+            };
+            unbind("app-drawer", "mouse");
+            unbind("hypr3d-toggle", "touchpad");
+            unbind("workspace-next", "touchpad");
+            unbind("app-drawer", "touch");
+            let off = lines(&d);
+            assert_eq!(count(&off, "hl.bind(\"SUPER + mouse:274\", ", ""), 0);
+            assert_eq!(count(&off, "hl.bind(\"SUPER + SHIFT + mouse:274\", ", ""), 1);
+            assert_eq!(count(&off, gesture, ""), 2);
+            assert_eq!(count(&off, gesture, "fingers=4,direction=\"down\""), 0);
+            assert_eq!(count(&off, gesture, "fingers=3,direction=\"right\""), 0);
+            assert_eq!(count(&off, gesture, "fingers=4,direction=\"up\""), 1);
+            assert_eq!(count(&off, "gestures[\"touch:edge:bottom:up\"]=", ""), 0);
         }
 
         #[test]
