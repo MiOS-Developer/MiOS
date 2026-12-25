@@ -73,23 +73,40 @@ mod tests {
     fn a_version_counts_changes_of_content_and_history_is_bounded() {
         let app = App::for_test("", &[]);
         let registry = app.part::<PromptRegistry>();
-        for text in ["You are caf\u{e9}.", "You are caf\u{e9}.", "changed"] {
-            registry.register("router", text);
+        #[rustfmt::skip]
+        let registered = [
+            ("router", "SYSTEM: classify the prompt", 1, "3d2c8aa49d54", 27, 0),
+            ("router", "SYSTEM: classify the prompt v2", 2, "e81733a448be", 30, 1),
+            ("refine", "v1 text", 1, "8cd8b7aa58f0", 7, 0),
+            ("refine", "v1 text", 1, "8cd8b7aa58f0", 7, 0),
+            ("refine", "v2 text edited", 2, "1919b5dc4f8a", 14, 1),
+            ("polish", "p1", 1, "f64551fcd6f0", 2, 0),
+            ("accent", "You are caf\u{e9}.", 1, "cb2eb430d918", 13, 0),
+            ("accent", "You are caf\u{e9}.", 1, "cb2eb430d918", 13, 0),
+            ("accent", "changed", 2, "d67e2e944994", 7, 1),
+            ("abc", "abc", 1, "ba7816bf8f01", 3, 0),
+            ("abd", "abd", 1, "a52d159f262b", 3, 0),
+        ];
+        for (name, text, version, hash, len, history) in registered {
+            registry.register(name, text);
+            // The whole row in its key order, so the prompt's text is never in it.
+            assert_eq!(
+                registry.snapshot()[name].to_string(),
+                json!({"version": version, "hash": hash, "len": len, "history": history})
+                    .to_string(),
+                "{name}: {text}"
+            );
         }
-        registry.register("polish", "You are caf\u{e9}.");
-        let router = json!({"version": 2, "hash": "d67e2e944994", "len": 7, "history": 1});
-        let polish = json!({"version": 1, "hash": "cb2eb430d918", "len": 13, "history": 0});
-        assert_eq!(
-            registry.snapshot().to_string(),
-            json!({"polish": polish, "router": router}).to_string()
-        );
         for n in 0..20 {
             registry.register("polish", &n.to_string());
         }
-        let polish = &registry.snapshot()["polish"];
+        let all = registry.snapshot();
+        let polish = (&all["polish"]["version"], &all["polish"]["history"]);
+        assert_eq!(polish, (&json!(21), &json!(8)), "twenty changes");
+        let names: Vec<&String> = all.as_object().unwrap().keys().collect();
         assert_eq!(
-            (&polish["version"], &polish["history"]),
-            (&json!(21), &json!(8))
+            names,
+            ["abc", "abd", "accent", "polish", "refine", "router"]
         );
     }
 }
