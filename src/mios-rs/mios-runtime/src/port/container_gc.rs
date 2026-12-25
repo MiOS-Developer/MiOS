@@ -671,11 +671,31 @@ mod tests {
             assert_eq!(options(line), Err(why.to_owned()), "{line}");
         }
 
+        let images = mock_images(0.0);
+        let names = |images: &[&Image]| -> Vec<String> {
+            images
+                .iter()
+                .map(|image| image.repository.clone())
+                .collect()
+        };
+        let pinned: Vec<_> = images.iter().filter(|image| image.pinned).collect();
+        assert_eq!((images.len(), pinned.len()), (4, 2));
+        assert!(names(&pinned).contains(&"ghcr.io/mios-developer/mios".into()));
+        // The least recently used goes first.
+        assert_eq!(
+            names(&unreferenced(&images)),
+            ["docker.io/library/alpine", "docker.io/library/node"]
+        );
+
         let text = |line| report(&options(line).unwrap().unwrap()).unwrap();
         for (line, expected) in [
             (
                 "--mock --plan --prune",
                 "[container-gc] Plan: 2 targets (192.5MB reclaimable) at 88.5% usage.",
+            ),
+            (
+                "--mock --plan --threshold 95",
+                "[container-gc] Plan: 0 targets (0.0MB reclaimable) at 88.5% usage.",
             ),
             (
                 "--mock --prune --threshold 95",
