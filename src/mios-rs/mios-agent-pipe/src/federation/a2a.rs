@@ -5,6 +5,7 @@ use crate::{
     app::{App, Part},
     context::grounding::get_client_env,
     ctx,
+    dispatch::on_behalf,
     federation::{
         a2a_client::{send_to_peer, A2aPeers},
         a2a_crl::{crl_persist_revoke, load_crl, revoke_ids_from_body},
@@ -352,7 +353,7 @@ fn push(task: &mut Value, list: &str, item: Value) {
 async fn ask_backend(app: &Arc<App>, body: &Value) -> Result<String, String> {
     let port = app.part::<Config>().port;
     let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
-    let request = http::post(url, body).timeout(http::Timeout {
+    let request = on_behalf(http::post(url, body)).timeout(http::Timeout {
         connect: Some(5.0),
         read: Some(600.0),
     });
