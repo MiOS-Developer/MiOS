@@ -48,21 +48,14 @@ fi
 
 # Strangler-fig (task 2000): count rewrites of generator-authored units. [build.quadlet_render].generated_mode
 # is off | report | enforce; the phase is deleted once enforce holds at 0 on every generated unit.
-_gen_cfg="$(python3 -I - "$ROOT" <<'PY' 2>/dev/null || true
-import os, sys, tomllib
-root = sys.argv[1]
-mode, marker, dirs = "off", "", []
-for rel in ("usr/share/mios/mios.toml", "etc/mios/mios.toml"):
-    try:
-        with open(os.path.join(root, rel), "rb") as f:
-            d = tomllib.load(f).get("build", {}).get("quadlet_render", {})
-    except (OSError, ValueError):
-        continue
-    mode, marker, dirs = d.get("generated_mode", mode), d.get("generated_marker", marker), d.get("generated_dirs", dirs)
-print("%s\t%s\t%s" % (mode, marker, ":".join(dirs)))
-PY
-)"
-IFS=$'\t' read -r _gen_mode _gen_marker _gen_dirs <<<"${_gen_cfg:-off		}"
+_gen_mode=off _gen_marker="" _gen_dirs=""
+for _toml in "$ROOT"/{usr/share,etc}/mios/mios.toml; do # the last file that sets the mode sets all three
+    _gen_get() { "$_SRC_ROOT/tools/lib/native.sh" mios-toml-get --from "$_toml" "$1" "build.quadlet_render.$2" 2>/dev/null; }
+    [[ -f "$_toml" ]] || continue
+    _found="$(_gen_get --value generated_mode)" || { [[ $? -ne 127 ]] || { mios_err "mios-toml-get is not available"; exit 1; }; continue; }
+    _gen_mode="$_found" _gen_marker="$(_gen_get --value 'generated_marker?')"
+    _gen_dirs="$(_gen_get --lines 'generated_dirs?' | paste -sd:)" || _gen_dirs=""
+done
 _gen_mode="${MIOS_BUILD_QUADLET_RENDER_GENERATED_MODE:-${_gen_mode:-off}}"
 _gen_snapshot() { # prints "sha256  path" for every generated unit
     [ "$_gen_mode" != off ] && [ -n "$_gen_marker" ] || return 0
@@ -98,40 +91,10 @@ fi
 
 # Check only startup fields these consumers require to be numeric. Other fields
 # may intentionally use late-bound credentials or host-specific firstboot data.
-python3 -I - "$ROOT/usr/share/containers/systemd" <<'PYPORTS'
-import pathlib
-import re
-import shlex
-import sys
-
-directory = pathlib.Path(sys.argv[1])
-for unit in ("mios-piper.container", "mios-open-webui.container"):
-    path = directory / unit
-    if not path.is_file():
-        continue  # the final profile did not select this service
-    try:
-        values = []
-        in_container = False
-        for line in path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if line.startswith("["):
-                in_container = line == "[Container]"
-            if not in_container:
-                continue
-            if unit == "mios-piper.container" and line.startswith("Exec="):
-                argv = shlex.split(line.removeprefix("Exec="))
-                values.extend(argv[i + 1] for i, arg in enumerate(argv) if arg == "--port")
-            if unit == "mios-open-webui.container" and line.startswith("Environment="):
-                values.extend(
-                    arg.removeprefix("PORT=") for arg in shlex.split(line.removeprefix("Environment="))
-                    if arg.startswith("PORT=")
-                )
-        if (len(values) != 1 or not re.fullmatch("[0-9]{1,5}", values[0])
-                or not 1 <= int(values[0]) <= 65535):
-            raise ValueError
-    except (IndexError, OSError, ValueError):
-        sys.exit(f"{path}: final Quadlet must set exactly one numeric service port (1–65535)")
-PYPORTS
+for _want in "mios-piper --port" "mios-open-webui PORT="; do
+    _unit="$ROOT/usr/share/containers/systemd/${_want% *}.container"
+    [[ ! -f "$_unit" ]] || "$_SRC_ROOT/tools/lib/miosd.sh" mios-build-step quadlet-port "$_unit" "${_want#* }" # absent: not in this profile
+done
 mios_ok "Quadlet placeholders rendered"
 
 if [ "$_gen_mode" != off ]; then

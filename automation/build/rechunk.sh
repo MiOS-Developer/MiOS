@@ -14,19 +14,10 @@ fi
 ROOT="${MIOS_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
 MIOS_TOML="${MIOS_TOML:-$ROOT/usr/share/mios/mios.toml}"
 
-RECHUNK_MAX_LAYERS=$(python3 -c "
-import tomllib
-with open('$MIOS_TOML', 'rb') as f:
-    cfg = tomllib.load(f)
-print(cfg.get('build', {}).get('rechunk_max_layers', 67))
-" 2>/dev/null || echo 67)
-
-TARGET_IMAGE="${MIOS_IMAGE_NAME:-$(python3 -c "
-import tomllib
-with open('$MIOS_TOML', 'rb') as f:
-    cfg = tomllib.load(f)
-print(cfg.get('image', {}).get('local_tag', 'localhost/mios:latest'))
-" 2>/dev/null || echo 'localhost/mios:latest')}"
+# One value of that file, or the default, also when the file cannot be read (the reason goes to stderr).
+setting() { "$(dirname "$0")/../../tools/lib/native.sh" mios-toml-get --from "$MIOS_TOML" --value "$1" "$2" || echo "$2"; }
+RECHUNK_MAX_LAYERS=$(setting build.rechunk_max_layers 67)
+TARGET_IMAGE="${MIOS_IMAGE_NAME:-$(setting image.local_tag localhost/mios:latest)}"
 
 SRC_DIGEST=$(podman inspect "${TARGET_IMAGE}" --format '{{.Digest}}' 2>/dev/null || echo "")
 

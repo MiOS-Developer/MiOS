@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # AI-hint: `just template-gate` -- runs the template toolchain in strangler-fig order (compile, scaffold every registered type, conformance, parity) and refuses a python producer's deletion before its Rust replacement is byte-parity green.
 # AI-related: usr/share/mios/mios.toml, Justfile, usr/libexec/mios/mios-new, usr/libexec/mios/check-template-conformance, tools/native/mios-template-compile
-# AI-functions: cfg, find_bin, producer_present, guard, stage_compile, stage_scaffold, stage_conform, stage_parity
+# AI-functions: get, cfg, find_bin, producer_present, guard, stage_compile, stage_scaffold, stage_conform, stage_parity
 #
 # usage: template-gate.sh [--root DIR] [--guard-only]
 # Config: [template_gate] in <root>/usr/share/mios/mios.toml (stages, producers).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+READER="$ROOT/tools/lib/native.sh"
 GUARD_ONLY=0
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -19,26 +20,17 @@ done
 TOML="$ROOT/usr/share/mios/mios.toml"
 [ -f "$TOML" ] || { echo "[template-gate] FAIL: $TOML not found" >&2; exit 1; }
 
+get() { "$READER" mios-toml-get --from "$TOML" "$@"; }
+
 # cfg <what>: print the [template_gate] value. stages/types one per line,
 # producers as "path<TAB>parity".
 cfg() {
-    python3 -I - "$TOML" "$1" <<'PY'
-import sys, tomllib
-d = tomllib.load(open(sys.argv[1], "rb"))
-g = d.get("template_gate", {})
-w = sys.argv[2]
-if w == "stages":
-    print("\n".join(g.get("stages", [])))
-elif w == "probe":
-    print(g.get("scaffold_probe_name", "gate-probe"))
-elif w == "producers":
-    for p in g.get("producers", []):
-        print(p["path"] + "\t" + p.get("parity", ""))
-elif w == "types":
-    for k, v in sorted(d.get("templates", {}).items()):
-        if isinstance(v, dict) and v.get("scaffold") is True:
-            print(k)
-PY
+    case "$1" in
+        stages) get --lines template_gate.stages ;;
+        probe) get --value template_gate.scaffold_probe_name gate-probe ;;
+        producers) get --rows 'template_gate.producers?' path 'parity?' ;;
+        types) get --rows 'templates?' @ --where scaffold=true | LC_ALL=C sort ;;
+    esac
 }
 
 # find_bin NAME: the newest build of this checkout, else the installed program (the order of tools/lib/native.sh).
@@ -61,7 +53,8 @@ producer_present() {
 # Guard: a listed producer may be absent only while its parity command is green.
 # A parity test that skipped exits 0 without proving anything, so it is not green.
 guard() {
-    local path parity bin cmd out fails=0 green=" "
+    local rows path parity bin cmd out fails=0 green=" "
+    rows="$(cfg producers)" || return 1
     while IFS=$'\t' read -r path parity; do
         [ -n "$path" ] || continue
         if producer_present "$ROOT/$path"; then
@@ -92,7 +85,7 @@ guard() {
             echo "[template-gate] FAIL: $path is deleted and its parity command is not green: $parity" >&2
             fails=$((fails + 1))
         fi
-    done < <(cfg producers)
+    done <<<"$rows"
     [ "$fails" -eq 0 ]
 }
 
@@ -102,10 +95,10 @@ stage_compile() {
 }
 
 stage_scaffold() {
-    local scratch probe t fails=0 count=0
+    local scratch probe types t fails=0 count=0
+    types="$(cfg types)" && probe="$(cfg probe)" || return 1
     scratch="$(mktemp -d "${TMPDIR:-/var/tmp}/mios-template-gate.XXXXXX")"
     trap 'rm -rf "$scratch"' RETURN
-    probe="$(cfg probe)"
     while read -r t; do
         [ -n "$t" ] || continue
         count=$((count + 1))
@@ -117,7 +110,7 @@ stage_scaffold() {
             echo "[template-gate] FAIL: scaffold of '$t' produced no content" >&2
             fails=$((fails + 1))
         fi
-    done < <(cfg types)
+    done <<<"$types"
     [ "$count" -gt 0 ] || { echo "[template-gate] FAIL: no registered scaffold types" >&2; return 1; }
     echo "[template-gate]   scaffolded $count registered types, $fails failed"
     [ "$fails" -eq 0 ]
@@ -144,6 +137,7 @@ if [ "$GUARD_ONLY" -eq 1 ]; then
 fi
 echo "[template-gate] guard"
 guard
+stages="$(cfg stages)"
 while read -r s; do
     [ -n "$s" ] || continue
     echo "[template-gate] stage: $s"
@@ -151,5 +145,5 @@ while read -r s; do
         compile|scaffold|conform|parity) "stage_$s" || { echo "[template-gate] FAIL at stage: $s" >&2; exit 1; } ;;
         *) echo "[template-gate] FAIL: unknown stage '$s'" >&2; exit 1 ;;
     esac
-done < <(cfg stages)
+done <<<"$stages"
 echo "[template-gate] all stages passed"

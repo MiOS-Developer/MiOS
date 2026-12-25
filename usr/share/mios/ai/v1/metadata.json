@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5936,
-  "total_metadata_entries": 4525,
-  "total_hints": 4519,
-  "total_functions_indexed": 2623,
-  "total_related_links": 10152,
+  "total_files_scanned": 5978,
+  "total_metadata_entries": 4567,
+  "total_hints": 4561,
+  "total_functions_indexed": 2631,
+  "total_related_links": 10312,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -1588,7 +1588,7 @@
     },
     {
       "path": "automation/67-bake-portal.sh",
-      "hint": "Installs MiOS-Portal, the Firefox+Surfer build of mios.toml [desktop.portal.gecko], from the off-image builder's artifact into [desktop.portal.gecko].install_dir: provenance from metrics.json, the artifact's stage proven equal to the CURRENT src/mios-portal by mios-portal-tree verify-stage (one implementation with the builder's stage, fail-closed), tarball + the artifact's install-overlay laid in root-owned and world-readable, then proven equal to the artifact by verify-install; strictly zero network and zero compilation (Law 12).",
+      "hint": "Installs MiOS-Portal, the Firefox+Surfer build of mios.toml [desktop.portal.gecko], from the off-image builder's artifact into [desktop.portal.gecko].install_dir: the run, its package and its stage proven a finished build of the CURRENT src/mios-portal by mios-portal-tree verify-run (one implementation with the builder's stage, fail-closed), tarball + the artifact's install-overlay laid in root-owned and world-readable, then proven equal to the artifact by verify-install; strictly zero network and zero compilation (Law 12).",
       "related": [
         "usr/share/mios/mios.toml",
         "src/mios-portal/install/",
@@ -6689,6 +6689,18 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/mios-agent-pipe/src/routing/native_loop/tests.rs",
+      "hint": "Tests of the single-agent turn: its small pure parts, and whole turns against model servers, a tool broker and page tools of the test's own.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/native_loop.py",
+        "src/mios-rs/mios-agent-pipe/src/routing/native_loop.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/mios-agent-pipe/src/routing/native_loop/tools.rs",
       "hint": "Which tools a single-agent turn offers the model: all that fit, only reading ones for a chat, and a short list with short texts on a small lane.",
       "related": [
@@ -8329,7 +8341,7 @@
     },
     {
       "path": "src/mios-rs/mios-gate/src/keybinds.rs",
-      "hint": "Audits every effective keyboard binding for collisions against the layered SSOT: [keybindings.global] (tiers, contexts, bypass, passthrough, reserved terminal chords), the Hyprland binding tables, and the literal hl.bind() lines of the generated session; plus the controller map (nav profiles per MiOS-owned context, console-capable namespaces, contract buttons). One chord normalizer; two-sided unit controls. Contract: usr/share/doc/mios/keybinds.md.",
+      "hint": "Gate keybind-collisions: audits the keyboard, mouse, touch, controller and console bindings of [keybindings.global] against the compositor tables and the generated session for collisions, leaks and per-device coverage.",
       "related": [
         "usr/share/mios/mios.toml ([keybindings.global])",
         "usr/share/mios/hyprland/hyprland.lua",
@@ -8747,6 +8759,30 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/mios-gate/src/port/small_projections.rs",
+      "hint": "Checks of small rendered files and of single settings against the files that use them.",
+      "related": [
+        "automation/98-drift-checks.sh",
+        "src/mios-rs/mios-gate/src/port/support.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-gate/src/port/source_sweeps.rs",
+      "hint": "Checks that sweep the sources: workspaces, shims, spelling, vendored programs, dynamic code.",
+      "related": [
+        "automation/98-drift-checks.sh",
+        "src/mios-rs/mios-gate/src/port/support.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/mios-gate/src/port/ssot_blades.rs",
       "hint": "Blade coverage: every container and long-running unit is capability-gated, seat-side or registered ungated, and nothing starts, or serves only, a unit gated off.",
       "related": [],
@@ -8878,6 +8914,18 @@
         "usr/lib/systemd/system-preset/90-mios.preset",
         "usr/lib/greenboot/check",
         "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-gate/src/port/unit_literals.rs",
+      "hint": "Literal ports, addresses and leftover placeholders in units, and the values that rendered files must carry.",
+      "related": [
+        "automation/98-drift-checks.sh",
+        "src/mios-rs/mios-gate/src/port/support.rs"
       ],
       "functions": [],
       "doc": null,
@@ -9684,20 +9732,6 @@
       "has_shebang": false
     },
     {
-      "path": "src/mios-rs/mios-runtime/src/port/cli_init.rs",
-      "hint": "Library for the `mios` command line: prints facts as JSON, YAML or a table, and finds and runs its plugins.",
-      "related": [
-        "usr/lib/mios/cli/__init__.py",
-        "usr/lib/mios/cli/formatter.py",
-        "usr/lib/mios/cli/plugin_loader.py",
-        "usr/bin/mios"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
       "path": "src/mios-rs/mios-runtime/src/port/config.rs",
       "hint": "Checked reads of [ports] and [security.secret_keys] from a merged mios.toml; a mistyped value is an error, never a default.",
       "related": [
@@ -10122,6 +10156,109 @@
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch71-composefs-sealing.md",
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-runtime/src/port/mios_build_step.rs",
+      "hint": "The steps shell scripts of the build, the source tools and the devcontainer used to run as embedded Python.",
+      "related": [
+        "automation/build.sh",
+        "tools/lib/miosd.sh",
+        "src/mios-rs/mios-tests/src/image_build.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-runtime/src/port/mios_build_step/bakes.rs",
+      "hint": "Build steps for Hyprland, Portal, wayvnc, models, the kernel image, removing the compilers.",
+      "related": [
+        "src/mios-rs/mios-runtime/src/port/mios_build_step.rs",
+        "automation/65-bake-hyprland.sh",
+        "automation/70-bake-wayvnc-upstream.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-runtime/src/port/mios_build_step/checks.rs",
+      "hint": "Build steps for the last checks, lint and the build libraries: an INI check, a stand-in chat server, and taking a kernel module's signature off.",
+      "related": [
+        "src/mios-rs/mios-runtime/src/port/mios_build_step.rs",
+        "automation/99-postcheck.sh",
+        "automation/lib/module-sign.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-runtime/src/port/mios_build_step/devcontainer.rs",
+      "hint": "Build steps for the devcontainer and cloud shell scripts.",
+      "related": [
+        "src/mios-rs/mios-runtime/src/port/mios_build_step.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-runtime/src/port/mios_build_step/early.rs",
+      "hint": "Build steps for repositories, Quadlets, ports, services, signing policy.",
+      "related": [
+        "src/mios-rs/mios-runtime/src/port/mios_build_step.rs",
+        "automation/06-enable-external-repos.sh",
+        "automation/34-render-quadlets.sh",
+        "automation/35-render-ports.sh",
+        "automation/36-ceph-k3s.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-runtime/src/port/mios_build_step/firmware.rs",
+      "hint": "Build steps for the firmware finder: which CODE and VARS files belong together, and what a firmware image really holds.",
+      "related": [
+        "src/mios-rs/mios-runtime/src/port/mios_build_step.rs",
+        "tools/find-ovmf-firmware.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-runtime/src/port/mios_build_step/hermes.rs",
+      "hint": "Build steps for the Hermes agent and the package list.",
+      "related": [
+        "src/mios-rs/mios-runtime/src/port/mios_build_step.rs",
+        "automation/72-hermes-agent.sh",
+        "automation/90-generate-sbom.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-runtime/src/port/mios_build_step/tools.rs",
+      "hint": "Build steps for the source tools and the Justfile.",
+      "related": [
+        "src/mios-rs/mios-runtime/src/port/mios_build_step.rs",
+        "Justfile",
+        "usr/share/mios/mios.toml [testing.rust_coverage]"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "slash",
       "has_shebang": false
     },
@@ -11720,6 +11857,19 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/mios-runtime/src/port/mios_winapp.rs",
+      "hint": "Starts one Windows program (.exe or .msi) the user picked, in Proton or Wine, with a private menu profile for a shared Field drive.",
+      "related": [
+        "usr/bin/mios-winapp",
+        "usr/share/applications/mios-winapp.desktop",
+        "usr/share/applications/mios-field.desktop"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/mios-runtime/src/port/mios_window_region.rs",
       "hint": "Prints the absolute x y w h of a named window-snap region, from a screen-layout JSON on stdin.",
       "related": [
@@ -11798,7 +11948,7 @@
       "hint": "Sample dynamic plugin demonstrating plugin loader discovery and execution.",
       "related": [
         "usr/libexec/mios/plugins/plugin-demo.py",
-        "usr/lib/mios/cli/plugin_loader.py"
+        "tools/native/mios-agent-relay/src/front/verbs.rs"
       ],
       "functions": [],
       "doc": null,
@@ -13229,7 +13379,7 @@
     },
     {
       "path": "src/mios-rs/mios-tests/src/hyprland_and_3d/live/room.rs",
-      "hint": "Live tests of the 3D room on screen: keyboard focus, room verbs, edges, glass, wallpaper and cost, each judged by a small function that made-up data proves here.",
+      "hint": "Live tests of the 3D room on screen: keyboard focus, room verbs, edges, glass, wallpaper and cost, each judged by a small function that made-up data proves here; and the Hypr3D patches on their upstream source.",
       "related": [
         "src/mios-rs/mios-tests/src/hyprland_and_3d/live.rs",
         "tests/fixtures/hypr3d-room",
@@ -13261,7 +13411,7 @@
     },
     {
       "path": "src/mios-rs/mios-tests/src/hyprland_and_3d/live/spawn.rs",
-      "hint": "Live tests of windows opening in the 3D room at their flat size: plan per output, fit, cascade, pixel detail, room toggle, MiOS terminal and browser, stills; and the Hypr3D patches on their upstream source.",
+      "hint": "Live tests of windows opening in the 3D room at their flat size: plan per output, fit, cascade, pixel detail, room toggle, MiOS terminal and browser, and stills.",
       "related": [
         "src/mios-rs/mios-tests/src/hyprland_and_3d/live.rs",
         "tests/fixtures/hypr3d-retina",
@@ -13296,8 +13446,7 @@
       "related": [
         "src/mios-rs/mios-tests/src/support.rs",
         "usr/share/mios/hyprland/patches",
-        "tools/native/mios-gen/src/hypr3d_spawn.rs",
-        "tests/test-hypr3d-retina-spawn.py"
+        "tools/native/mios-gen/src/hypr3d_spawn.rs"
       ],
       "functions": [],
       "doc": null,
@@ -13306,12 +13455,11 @@
     },
     {
       "path": "src/mios-rs/mios-tests/src/hyprland_and_3d/room_effects.rs",
-      "hint": "Tests of the 3D room's effects: the plugin's patch series, its rendering settings, its shaders, the CRT look and keyboard focus on leaving the room.",
+      "hint": "Tests of the 3D room's effects: the plugin's patch series, its rendering settings and fixes, its shaders and keyboard focus on leaving the room.",
       "related": [
         "src/mios-rs/mios-tests/src/support.rs",
         "tests/fixtures/hypr3d-shader.js",
         "usr/share/mios/hyprland/patches",
-        "usr/bin/mios-shaderglass",
         "automation/65-bake-hyprland.sh"
       ],
       "functions": [],
@@ -13326,9 +13474,7 @@
         "src/mios-rs/mios-tests/src/support.rs",
         "src/mios-rs/miosd/src/shaderglass.rs",
         "usr/bin/mios-shaderglass",
-        "usr/share/mios/shaderglass",
-        "tests/test-shaderglass.py",
-        "tests/test-shaderglass-state.py"
+        "usr/share/mios/shaderglass"
       ],
       "functions": [],
       "doc": null,
@@ -13428,6 +13574,115 @@
       "related": [
         "src/mios-rs/mios-tests/src/support.rs",
         "src/mios-rs/mios-tests/src/image_build.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-tests/src/image_build/steps.rs",
+      "hint": "Tests of the build steps that were Python inside shell scripts, one file per group.",
+      "related": [
+        "src/mios-rs/mios-runtime/src/port/mios_build_step.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-tests/src/image_build/steps/bakes.rs",
+      "hint": "Tests of what the scripts do for Hyprland, wayvnc, models, the kernel image, removing the compilers and the terminal's build tools.",
+      "related": [
+        "src/mios-rs/mios-runtime/src/port/mios_build_step/bakes.rs",
+        "src/mios-rs/mios-tests/src/support.rs",
+        "src/mios-rs/mios-tests/src/image_build/versions.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-tests/src/image_build/steps/checks.rs",
+      "hint": "Tests of what the scripts do for the last checks, lint and the build libraries: good input passes, broken input is refused by name.",
+      "related": [
+        "src/mios-rs/mios-runtime/src/port/mios_build_step/checks.rs",
+        "src/mios-rs/mios-tests/src/support.rs",
+        "automation/99-postcheck.sh",
+        "automation/lint-json.sh",
+        "automation/lint-python.sh",
+        "automation/build/rechunk.sh",
+        "automation/lib/packages.sh",
+        "automation/lib/module-sign.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-tests/src/image_build/steps/devcontainer.rs",
+      "hint": "Tests of what the scripts do for the devcontainer and cloud shell scripts.",
+      "related": [
+        ".devcontainer/boot-mios-systems.sh",
+        ".devcontainer/setup-devcontainer.sh",
+        ".devcontainer/cloud-shell/bootstrap.sh",
+        ".devcontainer/cloud-shell/inplace-debian/install.sh",
+        ".devcontainer/codespaces/native-terminal.sh",
+        "src/mios-rs/mios-tests/src/support.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-tests/src/image_build/steps/early.rs",
+      "hint": "Tests of what the scripts do for repositories, Quadlets, ports, services, signing policy.",
+      "related": [
+        "src/mios-rs/mios-runtime/src/port/mios_build_step/early.rs",
+        "src/mios-rs/mios-tests/src/support.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-tests/src/image_build/steps/firmware.rs",
+      "hint": "Tests of what the scripts do for the firmware finder and the CI helpers.",
+      "related": [
+        "src/mios-rs/mios-runtime/src/port/mios_build_step/firmware.rs",
+        "tools/find-ovmf-firmware.sh",
+        "src/mios-rs/mios-tests/src/support.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-tests/src/image_build/steps/hermes.rs",
+      "hint": "Tests of what the scripts do for the Hermes agent and the package list.",
+      "related": [
+        "src/mios-rs/mios-runtime/src/port/mios_build_step/hermes.rs",
+        "src/mios-rs/mios-tests/src/support.rs",
+        "automation/72-hermes-agent.sh",
+        "automation/90-generate-sbom.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-tests/src/image_build/steps/tools.rs",
+      "hint": "Tests of what the scripts do for the source tools and the Justfile.",
+      "related": [
+        "src/mios-rs/mios-runtime/src/port/mios_build_step/tools.rs",
+        "src/mios-rs/mios-tests/src/support.rs"
       ],
       "functions": [],
       "doc": null,
@@ -14058,6 +14313,211 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/mios-tests/src/repo_checks/faults/agent_plane.rs",
+      "hint": "Planted faults for the checks of the drift gate on agent plane.",
+      "related": [
+        "src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs",
+        "automation/98-drift-checks.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-tests/src/repo_checks/faults/build_and_images.rs",
+      "hint": "Planted faults for the checks of the drift gate on build and images.",
+      "related": [
+        "src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs",
+        "automation/98-drift-checks.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-tests/src/repo_checks/faults/docs_and_manual.rs",
+      "hint": "Planted faults for the checks of the drift gate on docs and manual.",
+      "related": [
+        "src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs",
+        "automation/98-drift-checks.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-tests/src/repo_checks/faults/media_and_installers.rs",
+      "hint": "Planted faults for the checks of the drift gate on media and installers.",
+      "related": [
+        "src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs",
+        "automation/98-drift-checks.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs",
+      "hint": "Proves that every check of the drift gate can fail: one row per planted fault, with the check that must go red and what it must say.",
+      "related": [
+        "automation/98-drift-checks.sh",
+        "src/mios-rs/mios-tests/src/support.rs",
+        "src/mios-rs/mios-gate/src/negative_coverage.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-tests/src/repo_checks/faults/network_and_access.rs",
+      "hint": "Planted faults for the checks of the drift gate on network and access.",
+      "related": [
+        "src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs",
+        "automation/98-drift-checks.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-tests/src/repo_checks/faults/nodes_and_blades.rs",
+      "hint": "Planted faults for the checks of the drift gate on nodes and blades.",
+      "related": [
+        "src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs",
+        "automation/98-drift-checks.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-tests/src/repo_checks/faults/phases_and_steps.rs",
+      "hint": "Planted faults for the checks of the drift gate on phases and steps.",
+      "related": [
+        "src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs",
+        "automation/98-drift-checks.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-tests/src/repo_checks/faults/ports_and_literals.rs",
+      "hint": "Planted faults for the checks of the drift gate on ports and literals.",
+      "related": [
+        "src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs",
+        "automation/98-drift-checks.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-tests/src/repo_checks/faults/projections.rs",
+      "hint": "Planted faults for the checks of the drift gate on projections.",
+      "related": [
+        "src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs",
+        "automation/98-drift-checks.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-tests/src/repo_checks/faults/resolvers.rs",
+      "hint": "Planted faults for the checks of the drift gate on resolvers.",
+      "related": [
+        "src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs",
+        "automation/98-drift-checks.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-tests/src/repo_checks/faults/secrets_and_accounts.rs",
+      "hint": "Planted faults for the checks of the drift gate on secrets and accounts.",
+      "related": [
+        "src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs",
+        "automation/98-drift-checks.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-tests/src/repo_checks/faults/tasks_and_registers.rs",
+      "hint": "Planted faults for the checks of the drift gate on tasks and registers.",
+      "related": [
+        "src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs",
+        "automation/98-drift-checks.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-tests/src/repo_checks/faults/units.rs",
+      "hint": "Planted faults for the checks of the drift gate on units.",
+      "related": [
+        "src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs",
+        "automation/98-drift-checks.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-tests/src/repo_checks/faults/verbs_and_look.rs",
+      "hint": "Planted faults for the checks of the drift gate on verbs and look.",
+      "related": [
+        "src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs",
+        "automation/98-drift-checks.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-tests/src/repo_checks/faults/versions_and_pins.rs",
+      "hint": "Planted faults for the checks of the drift gate on versions and pins.",
+      "related": [
+        "src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs",
+        "automation/98-drift-checks.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-tests/src/repo_checks/faults/windows_and_shell.rs",
+      "hint": "Planted faults for the checks of the drift gate on windows and shell.",
+      "related": [
+        "src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs",
+        "automation/98-drift-checks.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/mios-tests/src/repo_checks/gate_shell.rs",
       "hint": "Tests of the drift gate's shell runner: what a planted check may return, missing tools, the bash budget, Law dispatch, the suite registry, and the negative suite's own guards.",
       "related": [
@@ -14396,8 +14856,21 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/mios-tests/src/terminal_tmux/web_terminal.rs",
+      "hint": "Test of a person's web terminal.",
+      "related": [
+        "src/mios-rs/mios-tests/src/support.rs",
+        "usr/libexec/mios/mios-ttyd-launch",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/mios-tests/src/theme_and_apps.rs",
-      "hint": "Tests of themes, icons and desktop apps, one topic file each, as one table of cases.",
+      "hint": "Tests of themes, icons and desktop apps, one topic file each, as one table of cases, and the helpers the topics share.",
       "related": [
         "src/mios-rs/mios-tests/src/support.rs",
         "usr/share/mios/mios.toml"
@@ -14699,6 +15172,19 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/mios-tests/src/windows_and_installer/pester.rs",
+      "hint": "Runs each Pester file in tests/powershell as one case of a table.",
+      "related": [
+        "src/mios-rs/mios-tests/src/support.rs",
+        "tests/powershell",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/mios-tests/src/windows_and_installer/powershell.rs",
       "hint": "Tests of the PowerShell scripts, as one table of cases.",
       "related": [
@@ -14711,6 +15197,18 @@
       "functions": [],
       "doc": null,
       "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-tests/src/windows_and_installer/powershell/wallpaper.ps1",
+      "hint": "Runs Set-MiOSWallpaper.ps1 under PowerShell on Linux with the registry and the Windows folders replaced by stand-ins, and prints every registry write. Fixture of the Rust row \"the wallpaper script\".",
+      "related": [
+        "src/mios-rs/mios-tests/src/windows_and_installer/powershell.rs",
+        "usr/share/mios/windows/Set-MiOSWallpaper.ps1"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
       "has_shebang": false
     },
     {
@@ -17536,33 +18034,6 @@
       "has_shebang": false
     },
     {
-      "path": "tests/powershell/Challenge_AST_M2.Tests.ps1",
-      "hint": "Validates installer and exporter PowerShell AST structure and syntax.",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "tests/powershell/Challenge_DeadCode_M2.Tests.ps1",
-      "hint": "Checks bootstrap parameter propagation and rejects unconditional switch overrides.",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "tests/powershell/Challenge_Export_M2.Tests.ps1",
-      "hint": "Exercises export failure cleanup, process disposal and error propagation.",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "tests/powershell/GlobalsProjection.Tests.ps1",
       "hint": "Pester characterization test for automation/lib/globals.ps1 constants.",
       "related": [],
@@ -17601,7 +18072,10 @@
     {
       "path": "tests/powershell/MiOSConsole.Tests.ps1",
       "hint": "Pester characterization tests for MiOS.Console.psm1 console formatting module.",
-      "related": [],
+      "related": [
+        "automation/lib/MiOS.Console.psm1",
+        "automation/lib/MiOS.Toml.psm1"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -17742,6 +18216,21 @@
       "has_shebang": false
     },
     {
+      "path": "tests/powershell/WindowsExport.Tests.ps1",
+      "hint": "Pester tests that run the Windows functions which export, import and configure the MiOS WSL2 system and relaunch the installer elevated. podman and wsl.exe are stand-ins; no WSL, container or profile of the host is touched.",
+      "related": [
+        "build-mios.ps1",
+        "installation/mios-install.ps1",
+        "usr/libexec/mios/MiOS.Export.psm1",
+        "automation/lib/MiOS.Toml.psm1",
+        "src/mios-rs/mios-tests/src/windows_and_installer/pester.rs"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tests/powershell/WindowsPeople.Tests.ps1",
       "hint": "Pester tests for Get-MiOS.ps1's people of mios.toml on Windows (SSOT ADDS USERS): a [users.<name>] entry of the host tier with os \"windows\" becomes a LOCAL standard account, made switched off and without a password, never a Microsoft account or an administrator; removed people are switched off, never deleted; what mios-people refuses on Linux is refused here too; accounts MiOS did not make are never taken over; no login while the login database lets every local program in; the first sign-in is opened only from the owner's own console session. Every Windows cmdlet is a recording stub.",
       "related": [],
@@ -17800,78 +18289,6 @@
       "doc": "usr/share/doc/mios/manual/tests.md",
       "comment_style": "hash",
       "has_shebang": false
-    },
-    {
-      "path": "tests/powershell/challenger_m2_adversarial.ps1",
-      "hint": "Milestone 2 Challenger 2 Empirical Adversarial Stress Test Suite",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "tests/powershell/m2_adversarial.Tests.ps1",
-      "hint": "Pester test suite for Milestone 2 Adversarial Verification (m2_challenger_2)",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "tests/powershell/m2_challenger_2_adversarial.ps1",
-      "hint": "Milestone 2 Empirical Adversarial Stress Test Suite (m2_challenger_2)",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "tests/powershell/m3_challenger_2_adversarial.ps1",
-      "hint": "Challenges WSL configuration, elevation arguments and installer target selection.",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "tests/powershell/m4_challenger_2_adversarial.ps1",
-      "hint": "Tests installer deadlock, argument, configuration and missing-tool failure controls.",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "tests/powershell/mock_podman.rs",
-      "hint": "Mock podman executable for PowerShell pipe-deadlock tests; emits configurable stdout/stderr volumes.",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
-      "path": "tests/powershell/pipe_deadlock_generator.py",
-      "hint": "Pipe-buffer stress generator for ProcessStartInfo deadlock tests: concurrent, interleaved or sequential stdout/stderr.",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/powershell/run-pester.sh",
-      "hint": "Runner for Pester tests with a native export fixture and explicit prerequisite failures.",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
     },
     {
       "path": "tests/run-suites.sh",
@@ -18554,6 +18971,25 @@
       "hint": "Cluster catalog discovery uses canonical SSOT service names, account entitlement, and fail-closed probes.",
       "related": [],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-dock-touch-edge.py",
+      "hint": "Touchscreen bottom-edge swipe (registry gesture touch:edge:bottom:up): runs the JavaScript of the shipped QML (the sensor's touch handlers in DockHotZone.qml, the arming expression in Sidebar.qml) in node against synthetic contacts and keymap lines, and checks the gesture name against the generated compositor policy and the gate. Negative controls: planted mutants of the same source must fail the same scenarios. It proves the decision logic only: no Qt, no compositor and no touch hardware are involved.",
+      "related": [
+        "usr/share/mios/quickshell/DockHotZone.qml",
+        "usr/share/mios/quickshell/Sidebar.qml",
+        "usr/share/mios/hyprland/hyprland.lua",
+        "src/mios-rs/mios-gate/src/keybinds.rs",
+        "usr/share/mios/mios.toml [keybindings.global]"
+      ],
+      "functions": [
+        "Arming",
+        "Sensor",
+        "Wiring"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -19602,15 +20038,6 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/audio.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-plugin-loader.py",
-      "hint": "Tests of the Python plugin loader. The mios command's own plugins are tested in Rust.",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/mios.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -21045,6 +21472,7 @@
         "ovmf_file_format",
         "ovmf_descriptor_pairs",
         "ovmf_vars_enrollment",
+        "ovmf_step",
         "ovmf_sb_capability",
         "ovmf_pair_status",
         "ovmf_enroll_with_virt_fw_vars",
@@ -21638,6 +22066,20 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-agent-relay/src/front/at.rs",
+      "hint": "`@ PROMPT` asks MiOS AI, never a mios verb; `@AGENT PROMPT` hands the prompt to a third-party agent of [agent_cli].tools.",
+      "related": [
+        "usr/bin/@",
+        "etc/profile.d/50-mios.sh",
+        "tools/native/mios-agent-relay/src/front/verbs.rs",
+        "usr/share/mios/mios.toml [agent_cli]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-agent-relay/src/front/boot.rs",
       "hint": "Start one admitted worker in its pane and hand the wait to the native waiter.",
       "related": [
@@ -21851,11 +22293,12 @@
     },
     {
       "path": "tools/native/mios-agent-relay/src/front/mod.rs",
-      "hint": "The agent front door: what mios-mcp-server and mios run, one module per part.",
+      "hint": "The agent front door: what mios-mcp-server, mios and @ run, one module per part.",
       "related": [
         "usr/libexec/mios/mios-mcp-server",
         "usr/lib/mios/mios_worker_launch.py",
         "usr/bin/mios",
+        "usr/bin/@",
         "tools/native/mios-agent-relay/src/main.rs"
       ],
       "functions": [],
@@ -21970,8 +22413,7 @@
       "hint": "The mios command: every local verb and launch shortcut before the chat.",
       "related": [
         "usr/bin/mios",
-        "usr/lib/mios/cli/formatter.py",
-        "usr/lib/mios/cli/plugin_loader.py"
+        "usr/libexec/mios/plugins/plugin-demo.py"
       ],
       "functions": [],
       "doc": null,
@@ -22486,19 +22928,6 @@
       "has_shebang": false
     },
     {
-      "path": "tools/native/mios-controls/src/chooser.rs",
-      "hint": "The mios-mon entry: picks the workspace view its arguments ask for and runs the agent client chooser.",
-      "related": [
-        "usr/libexec/mios/mios-mon.py",
-        "usr/lib/mios/mios_agent_tui.py",
-        "tools/native/mios-controls/src/feed.rs"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
       "path": "tools/native/mios-controls/src/devices.rs",
       "hint": "mios-controls devices: connected keyboards, mice and controllers read from /proc/bus/input/devices (name, USB ids, event node, KEY/ABS/REL capability bitmaps) and the controller family ([desktop.controls.pad_families]); read-only (no open, no grab), so mios-inputd's exclusive controller grab is never disturbed.",
       "related": [
@@ -22512,20 +22941,6 @@
         "Device::family",
         "Family::from_ssot"
       ],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
-      "path": "tools/native/mios-controls/src/feed.rs",
-      "hint": "Collects the agents, system, build and flash rows the workspace monitor draws, in the same process.",
-      "related": [
-        "usr/libexec/mios/mios-mon.py",
-        "usr/lib/mios/mios_agent_tui.py",
-        "usr/lib/mios/mios_build_activity.py",
-        "tools/native/mios-controls/src/workspace.rs"
-      ],
-      "functions": [],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -22676,15 +23091,6 @@
         "quirk_findings",
         "Outcome::new_findings"
       ],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
-      "path": "tools/native/mios-controls/src/workspace.rs",
-      "hint": "Native workspace monitor. Accept only public inventory frames on stdin.",
-      "related": [],
-      "functions": [],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -24534,10 +24940,10 @@
     },
     {
       "path": "tools/native/mios-hardcode-lint/tests/cli.rs",
-      "hint": "Replays every recorded case of tests/cli against mios-hardcode-lint: arguments, exit code, stdout and stderr must match byte for byte.",
+      "hint": "Runs the mios-hardcode-lint program: every golden fixture in tests/cli byte for byte, and one table of small planted trees with the exit code and verdict of each.",
       "related": [
-        "tools/native/mios-hardcode-lint/tests/cli/README.md",
-        "tools/native/mios-hardcode-lint/src/main.rs"
+        "tools/native/mios-hardcode-lint/src/main.rs",
+        "tools/native/mios-hardcode-lint/tests/cli/README.md"
       ],
       "functions": [],
       "doc": null,
@@ -25651,6 +26057,255 @@
       "related": [
         "usr/libexec/mios/mcp-server-runner (the bash contract this mirrors)"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-mon/Cargo.toml",
+      "hint": "Cargo manifest for mios-mon -- the terminal monitor: client chooser, agents, system, build and flash views, one-shot dashboards. It ships inside miosd ([build.native.folded]).",
+      "related": [
+        "tools/native/Cargo.toml",
+        "usr/share/mios/mios.toml",
+        "src/mios-rs/miosd/src/folded.rs",
+        "usr/libexec/mios/mios-mon.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-mon/src/chooser.rs",
+      "hint": "The mios-mon entry: picks the workspace view its arguments ask for and runs the agent client chooser.",
+      "related": [
+        "usr/libexec/mios/mios-mon.py",
+        "usr/lib/mios/mios_agent_tui.py",
+        "tools/native/mios-mon/src/feed.rs",
+        "tools/native/mios-mon/src/sys/mod.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-mon/src/feed.rs",
+      "hint": "Collects the agents, system, build and flash rows the workspace monitor draws, in the same process.",
+      "related": [
+        "usr/libexec/mios/mios-mon.py",
+        "usr/lib/mios/mios_agent_tui.py",
+        "usr/lib/mios/mios_build_activity.py",
+        "tools/native/mios-mon/src/workspace.rs",
+        "tools/native/mios-mon/src/logs.rs",
+        "tools/native/mios-mon/src/sys/mod.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-mon/src/inventory.rs",
+      "hint": "The agent inventory: rows, scopes, sources, coverage and receipts of the agents view and the desktop panel.",
+      "related": [
+        "tools/native/mios-mon/src/feed.rs",
+        "tools/native/mios-mon/src/topbar.rs",
+        "tools/native/mios-mon/src/panel.rs",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-mon/src/lib.rs",
+      "hint": "The terminal monitor as a library: miosd hosts it under the names mios-mon and mios-mon.py.",
+      "related": [
+        "src/mios-rs/miosd/src/folded.rs",
+        "src/mios-rs/miosd/src/main.rs",
+        "usr/libexec/mios/mios-mon.py",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-mon/src/logs.rs",
+      "hint": "Log sources of the monitor: the system journal, the current build log and the current flash log.",
+      "related": [
+        "tools/native/mios-mon/src/feed.rs",
+        "tools/native/mios-mon/src/logview.rs",
+        "tools/native/mios-mon/src/sys/mod.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-mon/src/logview.rs",
+      "hint": "The one scrolling log box of the monitor: bounded history, follows the end, keeps the reader's place.",
+      "related": [
+        "tools/native/mios-mon/src/workspace.rs",
+        "tools/native/mios-mon/src/logs.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-mon/src/main.rs",
+      "hint": "mios-mon on its own; it ships inside miosd ([build.native.folded]).",
+      "related": [
+        "tools/native/mios-mon/src/lib.rs",
+        "src/mios-rs/miosd/src/folded.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-mon/src/panel.rs",
+      "hint": "The desktop panel (--desktop-panel): agents, system, logs, tasks and input in a small tmux pane.",
+      "related": [
+        "tools/native/mios-mon/src/inventory.rs",
+        "tools/native/mios-mon/src/logs.rs",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-mon/src/selector.rs",
+      "hint": "Draws a titled list with a marked row and a footer as plain text, for the terminal app launcher.",
+      "related": [
+        "usr/libexec/mios/mios-launch",
+        "tools/native/mios-mon/src/theme.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-mon/src/snapshot.rs",
+      "hint": "The one-shot views of mios-mon (--mini, --dash, --once), printed once without a full-screen terminal.",
+      "related": [
+        "tools/native/mios-mon/src/chooser.rs",
+        "tools/native/mios-mon/src/theme.rs",
+        "tools/native/mios-mon/src/feed.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-mon/src/sys/guest.rs",
+      "hint": "Which WSL distro and user the Windows monitor may ask: the installed binding, then the settings, and only a distro that runs.",
+      "related": [
+        "tools/native/mios-mon/src/sys/windows.rs",
+        "tools/native/mios-launch/src/main.rs",
+        "usr/share/mios/windows/mios-native-client-setup.ps1"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-mon/src/sys/mod.rs",
+      "hint": "What the monitor asks of the operating system: child programs that stop with their view, private files, the terminal and host facts.",
+      "related": [
+        "tools/native/mios-mon/src/sys/unix.rs",
+        "tools/native/mios-mon/src/sys/windows.rs",
+        "tools/native/mios-mon/src/sys/threads.rs",
+        "tools/native/mios-mon/src/sys/guest.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-mon/src/sys/threads.rs",
+      "hint": "The monitor's stop signal and child output with threads and channels, for Windows, where pipes cannot be polled.",
+      "related": [
+        "tools/native/mios-mon/src/sys/mod.rs",
+        "tools/native/mios-mon/src/sys/windows.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-mon/src/sys/unix.rs",
+      "hint": "The monitor's Unix side: poll and pidfd for child programs, file owners, the terminal, client launches and /proc facts.",
+      "related": [
+        "tools/native/mios-mon/src/sys/mod.rs",
+        "tools/native/mios-mon/src/feed.rs",
+        "tools/native/mios-mon/src/chooser.rs",
+        "usr/libexec/mios/mios-mcp-server"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-mon/src/sys/windows.rs",
+      "hint": "The monitor's Windows side: host facts from the Windows API, the console, and the running WSL distro that has the agents.",
+      "related": [
+        "tools/native/mios-mon/src/sys/mod.rs",
+        "tools/native/mios-mon/src/sys/guest.rs",
+        "tools/native/mios-mon/src/sys/threads.rs",
+        "tools/native/mios-mon/src/sys/unix.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-mon/src/theme.rs",
+      "hint": "Glyph mode, colour roles and colour depth of every monitor view, light and dark, from the merged settings and the environment.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tools/native/mios-resolver/src/palette.rs",
+        "tools/native/mios-mon/src/feed.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-mon/src/topbar.rs",
+      "hint": "The one-line summary above the agent inventory: host load, services, relay and agent counts.",
+      "related": [
+        "tools/native/mios-mon/src/inventory.rs",
+        "tools/native/mios-mon/src/theme.rs",
+        "tools/native/mios-mon/src/feed.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-mon/src/workspace.rs",
+      "hint": "Native workspace monitor. Accept only public inventory frames on stdin.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "slash",
@@ -28146,7 +28801,8 @@
         "src/mios-rs/miosd/src/desktop.rs"
       ],
       "functions": [
-        "render"
+        "render",
+        "key_callback"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -28693,6 +29349,7 @@
         "tools/native/mios-template-compile"
       ],
       "functions": [
+        "get",
         "cfg",
         "find_bin",
         "producer_present",
@@ -28855,20 +29512,6 @@
       "doc": null,
       "comment_style": "xml",
       "has_shebang": false
-    },
-    {
-      "path": "usr/bin/@",
-      "hint": "Shell entry point for MiOS AI: \"@ <prompt>\" always asks MiOS AI (never a mios verb); \"@<agent> <prompt>\" (no space after @) hands the prompt to that third-party agent CLI, where <agent> is any [agent_cli].tools name that is not system_owned. The agent list comes from the layered mios.toml, never a hardcoded table.",
-      "related": [
-        "/usr/bin/mios",
-        "/etc/profile.d/50-mios.sh",
-        "/usr/libexec/mios/mios-mcp-server",
-        "/usr/lib/mios/mios_toml.py"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
     },
     {
       "path": "usr/bin/hermes",
@@ -29046,18 +29689,6 @@
         "mios-pull",
         "mios-rebuild",
         "localhost:3000"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/bin/mios-winapp",
-      "hint": "Launches an explicitly selected Windows program on the MiOS desktop.",
-      "related": [
-        "usr/share/applications/mios-winapp.desktop",
-        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": null,
@@ -35268,33 +35899,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/lib/mios/cli/__init__.py",
-      "hint": "Package init for the MiOS CLI engine: exports the output formatter and plugin loader.",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/lib/mios/cli/formatter.py",
-      "hint": "Dynamic TTY / Rich / JSON / YAML output formatter and adaptive CLI engine (task_457).",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/mios.md",
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/lib/mios/cli/plugin_loader.py",
-      "hint": "Dynamic plugin loader and subcommand discovery for MiOS CLI (task_458).",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/mios.md",
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/lib/mios/crawl4ai/mios-crawl4ai-service.py",
       "hint": "FastAPI service providing a persistent crawl4ai/camoufox backend that converts URLs to LLM-ready markdown by maintaining w...",
       "related": [],
@@ -35807,6 +36411,8 @@
       "functions": [
         "addresses",
         "check",
+        "get_following",
+        "on_this_machine",
         "open_public"
       ],
       "doc": null,
@@ -47570,7 +48176,7 @@
         "mios-computer-use-server",
         "mios-pc-control",
         "mios-llm-light",
-        "mios-llm-heavy-alt"
+        "mios-llm-heavy"
       ],
       "functions": [],
       "doc": null,
@@ -48398,11 +49004,9 @@
       "hint": "MiOS architectural documentation: Inference consolidation (WS-CONV-07).",
       "related": [
         "mios-llm-heavy",
-        "mios-llm-heavy-alt",
         "mios-llm-light",
         "mios-sync-env",
-        "mios-llm-heavy.service",
-        "mios-llm-heavy-alt.service"
+        "mios-llm-heavy.service"
       ],
       "functions": [],
       "doc": null,
@@ -48534,15 +49138,17 @@
     },
     {
       "path": "usr/share/doc/mios/keybinds.md",
-      "hint": "Global input SSOT, ownership contract, final controller and keyboard map, native Rust port and verification.",
+      "hint": "The one global binding table (row schema, device columns, token grammar, intent x device matrix), Guide and controller touchpads, the ownership contract, the controller and keyboard maps, the native bridge and verification.",
       "related": [
         "usr/share/mios/mios.toml [keybindings.global]",
-        "tools/native/mios-inputd",
+        "usr/share/mios/hyprland/hyprland.lua",
         "tools/native/mios-resolver/src/keybindings.rs",
         "src/mios-rs/mios-gate/src/keybinds.rs",
-        "tools/native/mios-controls",
-        "[keybindings.tmux]",
+        "tools/native/mios-gen/src/global_bindings.rs",
         "tools/native/mios-unit-gen/src/tmux_os.rs",
+        "tools/native/mios-controls",
+        "tools/native/mios-inputd",
+        "usr/share/mios/quickshell/DockHotZone.qml",
         "usr/share/mios/tmux/mios-keys.tmux.conf"
       ],
       "functions": [],
@@ -49308,7 +49914,7 @@
     },
     {
       "path": "usr/share/doc/mios/manual/ch11-heavy-gpu-lanes-and-sglang-vllm.md",
-      "hint": "Chapter 11: The Heavy GPU Lane and its Engines (vLLM or SGLang). One heavy dGPU lane, mios-llm-heavy, whose SSOT spec carries the engine choice ([ai].heavy_engine) and renders the matching Quadlet. Documents both engines' options, the one port/node/route, and VRAM gating, LoRA and the CPU fallback.",
+      "hint": "Chapter 11: The Heavy GPU Lane and its Engines. One heavy dGPU lane, mios-llm-heavy, on port key llm_heavy (8520), whose SSOT spec carries the engine choice ([ai].heavy_engine: default \"auto\" using llama.cpp, or \"llamacpp\", \"llamacpp-vulkan\", \"vllm\", \"sglang\") and renders the matching Quadlet. Documents the engines' options, the one port/node/route, and VRAM gating, LoRA and the CPU fallback.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -51023,7 +51629,7 @@
     },
     {
       "path": "usr/share/doc/mios/reference/api.md",
-      "hint": "Defines the OpenAI-compatible API surface that the unified MiOS AI endpoint (MIOS_AI_ENDPOINT, Architectural Law 5) targets, and maps it onto the MiOS inference lanes (mios-llm-light llama.cpp primary, mios-llm-heavy vLLM gated; [ports] keys llm_light/vllm) fronted by the agent-pipe orchestrator and MiOS-Hermes gateway ([ports] keys agent_pipe/hermes). Primary reference for any agent or OpenAI-API client talking to MiOS.",
+      "hint": "Defines the OpenAI-compatible API surface that the unified MiOS AI endpoint (MIOS_AI_ENDPOINT, Architectural Law 5) targets, and maps it onto the MiOS inference lanes (mios-llm-light llama.cpp primary, mios-llm-heavy gated with [ai].heavy_engine auto/llama.cpp default; [ports] keys llm_light/llm_heavy) fronted by the agent-pipe orchestrator and MiOS-Hermes gateway ([ports] keys agent_pipe/hermes). Primary reference for any agent or OpenAI-API client talking to MiOS.",
       "related": [
         "/usr/lib/mios/logs/openai-api-verification.txt",
         "/usr/share/mios/ai/system.md",
@@ -51961,11 +52567,10 @@
     },
     {
       "path": "usr/share/doc/mios/upstream/inference-engines.md",
-      "hint": "Upstream reference for the three inference engines behind the MiOS lanes \u2014 llama.cpp via the llama-swap proxy (mios-llm-light, primary), vLLM (mios-llm-heavy, gated) and SGLang (mios-llm-heavy-alt, gated/deprecated) \u2014 covering what each engine is, the official images and registries, version/CVE tracking policy, and how each maps onto the MiOS Quadlets and mios.toml SSOT keys.",
+      "hint": "Upstream reference for the inference engines behind the MiOS lanes \u2014 llama.cpp (mios-llm-light primary via llama-swap, and the default \"auto\" / \"llamacpp\" / \"llamacpp-vulkan\" engines of mios-llm-heavy), plus optional vLLM and SGLang engines for mios-llm-heavy ([ai].heavy_engine) \u2014 covering official images, registries, version/CVE tracking policy, and mios.toml SSOT keys.",
       "related": [
         "mios-llm-light",
         "mios-llm-heavy",
-        "mios-llm-heavy-alt",
         "mios-llm-worker@",
         "mios-cpu-node",
         "usr/share/mios/llamacpp/mios-llm-light.yaml",
@@ -52013,7 +52618,7 @@
         "mios-llm-light",
         "mios-llm-heavy",
         "mios-gpu.conf",
-        "34-gpu-detect.sh"
+        "mios-cdi-detect"
       ],
       "functions": [],
       "doc": null,
@@ -54960,7 +55565,7 @@
     },
     {
       "path": "usr/share/mios/quickshell/DockHotZone.qml",
-      "hint": "Thin bottom-edge strip that reveals the auto-hidden dock on pointer contact. It also holds",
+      "hint": "Bottom-edge strip of the dock. Pointer contact on its lowest [theme.shell].dock_reveal_px reveals the",
       "related": [
         "usr/share/mios/quickshell/Sidebar.qml",
         "usr/share/mios/mios.toml [theme.shell].dock_reveal_px"
