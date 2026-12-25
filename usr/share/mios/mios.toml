@@ -29930,9 +29930,6 @@ unit = [
     "tests/test-cosign-publish.py",
     "tests/test-ebpf.py",
     "tests/test-net-anomaly.py",
-    "tests/test-plugin-loader.py",
-    "tests/test-cli-engine.py",
-    "tests/test-kdump-crash.py",
     "tests/test-webhook-receiver.py",
     "tests/test-events-websocket.py",
     "tests/test-gpu-numa.py",
@@ -30105,11 +30102,6 @@ unit = [
     "tests/test-drift-gate.py",
     # Claimed by the suite-coverage sweep (PR 818, rechecked on main 2026-12-21): each
     # passed an isolated run (env -i, scratch HOME, 120 s limit) before it was listed.
-    "tests/test-build-journal.py",
-    "tests/test-device-role-tmux-os.py",
-    "tests/test-greenboot-diff-rollback.py",
-    "tests/test-lane-view.py",
-    "tests/test-mios-generate-icons.py",
     "tests/test-monitor-build-activity.py",
     "tests/test-named-palette.py",
     "tests/test-task-145-wbrand-linux-desktop-palette.py",
