@@ -2928,7 +2928,7 @@ function readControl(f              , raw                  , was                
     return lines.map((l) => {
       const item = f.kind === "apps" ? l.replace(/^https?:\/\/(?:dl\.)?flathub\.org\/apps\/(?:details\/)?/i, "").split("/")[0] : l;
       if (f.kind === "apps" && !/^([a-z0-9-]+:)?[A-Za-z][\w-]*(\.[\w-]+){2,}$/.test(item)) throw new Error("“" + item + "” is no name of a program, such as org.gnome.Maps.");
-      if (nums && !/^[+-]?\d+(\.\d+)?$/.test(item)) throw new Error("“" + item + "” is not a number.");
+      if (nums && !/^([+-]?\d+(\.\d+)?|0x[0-9A-Fa-f]+)$/.test(item)) throw new Error("“" + item + "” is not a number.");
       return nums ? new TomlNum(item) : item;
     });
   }
