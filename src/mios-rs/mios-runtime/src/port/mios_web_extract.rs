@@ -1225,11 +1225,11 @@ mod tests {
         let base = inside.replace("127.0.0.1", "localhost");
         let secret = format!("{inside}/secret");
         let web = Web {
-            excepted: &|host| host == "localhost",
+            exceptions: &|| vec!["localhost".into()],
             proxy: &|_| None,
         };
         let proxied = Web {
-            excepted: &|_| false,
+            exceptions: &Vec::new,
             proxy: &|_| Some(inside.clone()),
         };
         std::thread::spawn(move || {
