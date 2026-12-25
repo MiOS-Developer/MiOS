@@ -25,7 +25,7 @@ class Declared(unittest.TestCase):
     def test_justfile_recipe(self):
         j = open(os.path.join(ROOT, "Justfile")).read()
         self.assertIn("gate-rust-coverage", j)
-        self.assertIn("llvm-cov", j)
+        self.assertIn('mios-build-step rust-coverage "{{mode}}"', j)
 
 
 @unittest.skipUnless(shutil.which("just"), "just not installed")
@@ -42,6 +42,9 @@ class Recipe(unittest.TestCase):
             shutil.copy(os.path.join(ROOT, "usr/libexec/mios", n), f"{d}/usr/libexec/mios/")
         for w in ("src/mios-rs", "tools/native"):
             os.makedirs(f"{d}/{w}")
+        os.makedirs(f"{d}/tools/lib")
+        open(f"{d}/tools/lib/miosd.sh", "w").write(f"#!/bin/sh\nexec bash '{ROOT}/tools/lib/miosd.sh' \"$@\"\n")
+        os.chmod(f"{d}/tools/lib/miosd.sh", 0o755)
         bindir = f"{d}/bin"
         os.makedirs(bindir)
         stub = f"{bindir}/cargo"

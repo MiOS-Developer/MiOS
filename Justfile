@@ -221,7 +221,8 @@ agent-pipe-check:
 # task_2030: cargo deny + cargo audit per [rust.supply_chain].workspaces. Missing tools skip
 # unless MIOS_DRIFT_REQUIRE_TOOLS=1 (then they fail).
 supply-chain:
-    @for ws in $(python3 -c 'import tomllib;print(" ".join(tomllib.load(open("usr/share/mios/mios.toml","rb"))["rust"]["supply_chain"]["workspaces"]))'); do \
+    @workspaces="$(./tools/lib/native.sh mios-toml-get --from usr/share/mios/mios.toml --lines rust.supply_chain.workspaces)" || exit 1; \
+    for ws in $workspaces; do \
         for tool in deny audit; do \
             if ! cargo "$tool" --version >/dev/null 2>&1; then \
                 if [ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" = 1 ]; then echo "[supply-chain] cargo-$tool missing" >&2; exit 1; fi; \
@@ -349,11 +350,14 @@ build: preflight flight-status
 # of .staged-portal: it then stages an empty one instead of building the browser.
 build-core:
     _get() { MIOS_VENDOR_TOML="{{justfile_directory()}}/usr/share/mios/mios.toml" usr/libexec/mios/mios-toml-get "$@"; }; \
-    _profile="$(python3 -c 'import sys, tomllib; p = tomllib.load(open(sys.argv[1], "rb"))["profiles"]; print(next(k for k, v in p.items() if isinstance(v, dict) and v.get("floor") is True))' "{{justfile_directory()}}/usr/share/mios/mios.toml")" \
+    _toml() { ./tools/lib/native.sh mios-toml-get --from "{{justfile_directory()}}/usr/share/mios/mios.toml" "$@"; }; \
+    _profile="$(_toml --rows profiles @ --where floor=true | head -n1)"; [ -n "$_profile" ] \
         || { echo "[FAIL] SSOT [profiles] has no floor profile" >&2; exit 3; }; \
     _tag="$(_get image core_local_tag)" || { echo "[FAIL] SSOT [image].core_local_tag unresolved" >&2; exit 3; }; \
-    _portal="$(python3 -c 'import sys, tomllib; d = tomllib.load(open(sys.argv[1], "rb")); script = d["desktop"]["portal"]["gecko"]["phase_script"]; names = {p["name"] for p in d["build"]["phases"]["list"] if p.get("script") == script}; prof = d["profiles"][sys.argv[2]]; print("required" if prof.get("all") or names & set(prof.get("phases", [])) else "skip")' "{{justfile_directory()}}/usr/share/mios/mios.toml" "$_profile")" \
+    { _script="$(_toml --value desktop.portal.gecko.phase_script)" \
+        && _phases="$(MIOS_ROOT="{{justfile_directory()}}" ./tools/lib/native.sh miosd build --list --profile "$_profile")"; } \
         || { echo "[FAIL] SSOT Portal phase ([desktop.portal.gecko].phase_script) unresolved" >&2; exit 3; }; \
+    case "$_phases" in *"$_script:"*) _portal=required ;; *) _portal=skip ;; esac; \
     MIOS_LOCAL_TAG="$_tag" MIOS_PROFILES_DEFAULT="$_profile" MIOS_BAKE_BOUND_IMAGES=0 MIOS_BUILD_RPM_SIGNING=skip MIOS_BUILD_PORTAL="$_portal" just build
 
 # MiOS-PS5 (usr/share/doc/mios/ps5.md): Containerfile.ps5 layered over the image `build`
@@ -684,27 +688,4 @@ native-lint: native-fmt native-clippy
 # usr/share/mios/mios.toml [testing.rust_coverage]; `just gate-rust-coverage ratchet`
 # raises them, never lowers. Needs cargo-llvm-cov (rustup llvm-tools-preview).
 gate-rust-coverage mode="check":
-    #!/usr/bin/env python3
-    import json, re, subprocess, sys, tomllib
-    mode = "{{mode}}"
-    path = "usr/share/mios/mios.toml"
-    text = open(path).read()
-    crates = tomllib.loads(text)["testing"]["rust_coverage"]["crates"]
-    bad = 0
-    for name, c in crates.items():
-        r = subprocess.run(["cargo", "llvm-cov", "--summary-only", "--json", "-p", c["package"]],
-                           cwd=c["workspace"], capture_output=True, text=True)
-        if r.returncode:
-            sys.exit(f"gate-rust: cargo llvm-cov failed for {name}:\n{r.stderr[-800:]}")
-        got = json.loads(r.stdout)["data"][0]["totals"]["lines"]["percent"]
-        floor = float(c["floor"])
-        print(f"gate-rust: {name} lines {got:.1f}% (floor {floor:.1f}%)")
-        if got + 1e-9 < floor:
-            print(f"gate-rust: FAIL {name} fell below its floor"); bad = 1
-        elif mode == "ratchet" and int(got * 10) / 10 > floor:
-            new = int(got * 10) / 10
-            text = re.sub(r'(\[testing\.rust_coverage\.crates\.%s\][^\[]*?floor\s*=\s*)[0-9.]+' % re.escape(name),
-                          lambda m: f"{m.group(1)}{new:.1f}", text, count=1)
-    if mode == "ratchet" and not bad:
-        open(path, "w").write(text)
-    sys.exit(bad)
+    @./tools/lib/miosd.sh mios-build-step rust-coverage "{{mode}}"
