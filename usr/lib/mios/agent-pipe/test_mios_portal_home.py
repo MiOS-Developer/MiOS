@@ -984,7 +984,7 @@ globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map
         self.assertEqual([t["web"] for t in away["targets"]], ["https://kvm-away:5000/", "https://kvm-away/"])
         self.assertEqual(calls, [])
         # Its Portal is never probed: it has none.
-        ssot = {"serve": {"enabled": False, "routes": {}}, "ports": {"agent_pipe": 8640}, "node_os": ["linux"], "host_tags": [],
+        ssot = {"serve": {"enabled": False, "routes": {}}, "ports": {"agent_pipe": 8700}, "node_os": ["linux"], "host_tags": [],
                 "nanokvm": facts["ssot"]["nanokvm"]}
         self.assertEqual(list(portal_home.portal_probe_targets(ssot, facts["probes"]["tailnet"])), ["mios-2.tail1234.ts.net"])
 

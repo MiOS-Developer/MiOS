@@ -14347,7 +14347,7 @@ build_catalog_authoritative = false
 # the port; set a full URL only to point at an arbiter elsewhere.
 # hitl_arbiter_fail = open (a down/erroring arbiter proceeds) or closed
 # (default; fail-safe-deny).
-hitl_arbiter_url    = "http://127.0.0.1:8760"   # = [ports].arbiter; a down arbiter is a logged DEGRADED state and refuses dangerous verbs
+hitl_arbiter_url    = "http://127.0.0.1:${MIOS_PORTS_ARBITER}"   # a down arbiter is a logged DEGRADED state and refuses dangerous verbs
 hitl_arbiter_fail   = "closed"
 pdp_audit_allow     = false
 tokenizer_backend   = "tiktoken"
@@ -17901,7 +17901,8 @@ micro_repo         = "https://github.com/mios-developer/mios-micro.git"       # 
 # The stream band ([ports.categories.stream]) is Moonlight's and Steam Remote
 # Play's own protocols, addressed by the [streaming.hosts.*] launch hints; the one
 # page in it, sunshine_web (Sunshine's pairing UI), stays local_only on the Blade.
-# vnc is wayvnc's RFB listener ([remote.vnc]), opened by VNC clients and guacd, not a page.
+# vnc and vnc_live are wayvnc's RFB listeners ([remote.vnc]), opened by VNC clients and guacd, not pages.
+# agent_bridge is an MCP server behind the MCP gateway, finetune_serve a /v1 lane: APIs, not pages.
 non_addressable = [
   "adguard_dns", "adguard_ui", "agent_pipe", "agent_share", "arbiter", "ceph_dashboard", "mcp_gateway",
   "cockpit_internal", "crawl4ai", "crawl4ai_internal", "field_live_chat", "firecrawl_internal", "forge_internal",
@@ -17917,7 +17918,7 @@ non_addressable = [
   "ssh", "ssh_ca", "ide_ssh", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper", "open_terminal",
   "sunshine_https", "sunshine", "sunshine_web", "sunshine_video", "sunshine_control", "sunshine_audio",
   "sunshine_rtsp", "steam_stream_udp", "steam_remote_play", "steam_stream_tcp",
-  "vnc",
+  "vnc", "vnc_live", "agent_bridge", "finetune_serve",
 ]
 
 # ----------------------------------------------------------------------------
