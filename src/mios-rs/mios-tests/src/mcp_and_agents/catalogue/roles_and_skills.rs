@@ -77,9 +77,12 @@ const ROLES: &[Case] = &[
             }
             assert!(pointed > 0);
             let list: Value = serde_json::from_str(&read(".agents/subagents.json"))?;
-            let prompts = list["subagents"].as_array().unwrap().iter();
-            for prompt in prompts.map(|row| row["system_prompt"].as_str().unwrap()) {
+            for (path, row) in roles().iter().zip(list["subagents"].as_array().unwrap()) {
+                let prompt = row["system_prompt"].as_str().unwrap();
                 lacks(prompt, &[POINTER])?;
+                if text(path).contains(POINTER) {
+                    has(prompt, &[ROUTING, rules])?;
+                }
             }
             Ok(())
         },
@@ -118,20 +121,10 @@ const ROLES: &[Case] = &[
             }
             // This one refuses the whole file for a key it does not know, a name included.
             let vibe = toml(".vibe/agents/mios-workspace.toml");
-            let known = [
-                "agent_type",
-                "display_name",
-                "description",
-                "instructions",
-                "system_prompt_id",
-                "active_model",
-                "enabled_tools",
-                "disabled_tools",
-                "enabled_skills",
-                "disabled_skills",
-                "skill_paths",
-                "tools",
-            ];
+            let known = words(
+                "agent_type display_name description instructions system_prompt_id active_model \
+                 enabled_tools disabled_tools enabled_skills disabled_skills skill_paths tools",
+            );
             assert!(
                 vibe.keys().all(|key| known.contains(&key.as_str())),
                 "{vibe:?}"
@@ -342,14 +335,22 @@ const SKILLS: &[Case] = &[
                 );
             }
             // Merged skills keep a file per topic.
+            let prefix = policy["id_prefix"].as_str().unwrap();
             for (id, topic) in [
                 ("desktop-control", "linux"),
                 ("desktop-control", "windows"),
                 ("find-and-launch", "locate-and-examples"),
                 ("dev-loop", "protocol"),
             ] {
-                let owned = files(&format!("skills/{id}/references/{topic}\\.md$"));
-                assert_eq!(owned.len(), 1, "{id} {topic}");
+                let files = packages.as_array().unwrap().iter();
+                let mut files = files.filter(|row| row["id"] == format!("{prefix}{id}"));
+                let files =
+                    files.next().ok_or(format!("{id} is not exported"))?["files"].as_array();
+                let path = format!("references/{topic}.md");
+                assert!(
+                    files.unwrap().iter().any(|file| file["path"] == path),
+                    "{id} {topic}"
+                );
             }
             Ok(())
         },

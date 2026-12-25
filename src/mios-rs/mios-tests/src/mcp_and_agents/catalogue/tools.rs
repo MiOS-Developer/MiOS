@@ -85,14 +85,10 @@ const LISTED: &[Case] = &[
     (
         "verbs, recipes, relay, terminal and translation tools are listed",
         || {
-            for name in [
-                "web_search",
-                "mios_recipe__os_control_health",
-                "mios_agent_send",
-                "mios_tmux_nested_workflow",
-                "mios_tmux_worker_launch",
-                "translate_frames",
-            ] {
+            for name in words(
+                "web_search mios_recipe__os_control_health mios_agent_send mios_tmux_nested_workflow \
+                 mios_tmux_worker_launch translate_frames",
+            ) {
                 hints(name);
             }
             Ok(())
@@ -123,13 +119,7 @@ const LISTED: &[Case] = &[
     (
         "the hints are the protocol's own and follow each verb's permission",
         || {
-            let known = [
-                "title",
-                "readOnlyHint",
-                "destructiveHint",
-                "idempotentHint",
-                "openWorldHint",
-            ];
+            let known = words("title readOnlyHint destructiveHint idempotentHint openWorldHint");
             for (name, tool) in tools() {
                 let hints = tool["annotations"]
                     .as_object()
@@ -169,31 +159,20 @@ const LISTED: &[Case] = &[
                 &json!({"readOnlyHint": true, "openWorldHint": true})
             );
             for (hint, value, names) in [
-                ("openWorldHint", true, &["discord_send"][..]),
-                ("openWorldHint", false, &["read_file"]),
+                ("openWorldHint", true, "discord_send"),
+                ("openWorldHint", false, "read_file"),
                 (
                     "readOnlyHint",
                     true,
-                    &[
-                        "mios_agent_list",
-                        "mios_agent_observe",
-                        "mios_agent_probe",
-                        "mios_workspace_slots",
-                        "mios_tmux_worker_status",
-                    ],
+                    "mios_agent_list mios_agent_observe mios_agent_probe mios_workspace_slots mios_tmux_worker_status",
                 ),
                 (
                     "destructiveHint",
                     true,
-                    &[
-                        "container_restart",
-                        "mios_agent_unregister",
-                        "mios_workspace_release_slot",
-                        "mios_tmux_worker_stop",
-                    ],
+                    "container_restart mios_agent_unregister mios_workspace_release_slot mios_tmux_worker_stop",
                 ),
             ] {
-                for name in names {
+                for name in words(names) {
                     assert_eq!(hints(name)[hint], value, "{name}");
                 }
             }
@@ -221,7 +200,7 @@ fn listed_tools() {
 
 /// An agent pays for this list on every turn. The limit only ever goes down.
 #[test]
-#[ignore = "over the limit since every tool lists an output schema (131,392 of 88,363 bytes): shorten the list"]
+#[ignore = "known: far over the limit since every tool lists an output schema; the owner decides what goes"]
 fn the_tool_list_fits_its_size_limit() {
     let size = listing().to_string().len() as i64;
     let limit = setting(&["mcp", "catalog", "max_bytes"])

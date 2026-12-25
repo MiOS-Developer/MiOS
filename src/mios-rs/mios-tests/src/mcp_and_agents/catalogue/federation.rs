@@ -186,35 +186,16 @@ fn front_door() {
 
 const TOKEN: &str = "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0";
 /// What the Portal reads, and so all that a snapshot every MiOS AI account can read may hold.
-const PUBLISHED: [(&str, &[&str]); 3] = [
+const PUBLISHED: [(&str, &str); 3] = [
     (
         "agents",
-        &[
-            "agent_id",
-            "kind",
-            "label",
-            "online",
-            "stale",
-            "pending",
-            "parent_agent_id",
-            "node",
-            "session_name",
-            "source",
-        ],
+        "agent_id kind label online stale pending parent_agent_id node session_name source",
     ),
     (
         "subagents",
-        &[
-            "agent_id",
-            "pane",
-            "parent_pane",
-            "agent_kind",
-            "role",
-            "session_name",
-            "source",
-        ],
+        "agent_id pane parent_pane agent_kind role session_name source",
     ),
-    ("sources", &["kind", "source", "state"]),
+    ("sources", "kind source state"),
 ];
 
 /// One agent registered with a relay whose snapshots go to DIR/`to`. The person's own settings name a decoy.
@@ -294,11 +275,8 @@ const SNAPSHOT: &[Case] = &[
             assert_eq!(keys, ["agents", "schema", "sources", "subagents", "ts"]);
             for (key, fields) in PUBLISHED {
                 for row in frame[key].as_array().unwrap() {
-                    let odd = row
-                        .as_object()
-                        .unwrap()
-                        .keys()
-                        .find(|f| !fields.contains(&f.as_str()));
+                    let mut held = row.as_object().unwrap().keys();
+                    let odd = held.find(|field| !words(fields).contains(&field.as_str()));
                     assert_eq!(odd, None, "{key}");
                 }
             }

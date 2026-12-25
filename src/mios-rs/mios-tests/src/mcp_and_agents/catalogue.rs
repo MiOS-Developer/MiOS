@@ -9,6 +9,11 @@ mod hermes;
 mod roles_and_skills;
 mod tools;
 
+/// A list of names written as one text.
+fn words(text: &str) -> Vec<&str> {
+    text.split_whitespace().collect()
+}
+
 type Got<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// Only these settings files count: the shipped one, then HOST and USER in DIR (absent is fine).
