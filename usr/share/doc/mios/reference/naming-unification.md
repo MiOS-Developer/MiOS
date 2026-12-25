@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 15151 keys.
+Registry total: 15153 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -307,7 +307,7 @@ Registry total: 15151 keys.
 | `presets` | 4 | `MIOS_PRESETS_` |
 | `devcontainer` | 6 | `MIOS_DEVCONTAINER_` |
 | `scripts` | 7 | `MIOS_SCRIPTS_` |
-| `user_units` | 559 | `MIOS_USER_UNITS_` |
+| `user_units` | 561 | `MIOS_USER_UNITS_` |
 | `unit_templates` | 6 | `MIOS_UNIT_TEMPLATES_` |
 
 <!-- END GENERATED: names-registry -->

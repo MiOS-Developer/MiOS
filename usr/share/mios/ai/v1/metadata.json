@@ -1,9 +1,9 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5925,
+  "total_files_scanned": 5926,
   "total_metadata_entries": 4459,
   "total_hints": 4453,
-  "total_functions_indexed": 3635,
+  "total_functions_indexed": 3636,
   "total_related_links": 9926,
   "entries": [
     {
@@ -31711,6 +31711,7 @@
         "counted_as",
         "while_allowed",
         "without",
+        "passed_on",
         "Seal",
         "LocalCallers"
       ],
