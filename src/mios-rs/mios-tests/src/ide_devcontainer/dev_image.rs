@@ -337,7 +337,7 @@ case "$all" in
     *) exit 99 ;;
 esac
 "#;
-const PROVE: &str = r#"set +e; . tools/lib/ci-runtime.sh; mios_ci_require_cpus() { :; }
+const PROVE: &str = r#"set +e; . tools/lib/ci-runtime.sh; mios_ci_require_cpus() { echo "$*" >> "$BOX/admitted"; test "$2" -ge 4; }
 mios_ci_verify_devcontainer_account "$BOX/tree" localhost/mios:test "$BOX/state""#;
 /// The fault, the container commands that may still run, and what the refusal says.
 const PUBLICATION: &str = "
@@ -538,7 +538,12 @@ const CASES: &[Case] = &[
         let probe = probe.replace("/usr/lib/mios/agents/.venv", &room.name("venv"));
         assert!(probe.starts_with(&room.name("venv/bin/python3")));
         let probe = || room.bash(&probe).env("HERMES_WEB_DIST", room.at("page"));
-        let refused = || probe().refused("requires a real built SPA").map(drop);
+        // Code 1 makes systemd skip the unit; 255 would mark it failed.
+        let refused = || {
+            let done = probe().done()?;
+            assert_eq!(done.code, 1, "{}", done.err);
+            has(&done.err, &["requires a real built SPA"])
+        };
         refused()?;
         room.put("page/index.html", "API only");
         room.put("page/assets/unreferenced.js", "unused");
@@ -719,6 +724,10 @@ const CASES: &[Case] = &[
             let ran = calls.lines().map(|line| line.split(' ').next().unwrap());
             let ran = ran.collect::<Vec<_>>().join(" ");
             assert_eq!(ran, steps, "{fault}: {}", done.err);
+            // The CPU floor is admitted once, before any container exists.
+            let floor = format!("{} 4\n", room.name("tree"));
+            let floor = if steps.is_empty() { "" } else { &floor };
+            assert_eq!(room.read("admitted"), floor, "{fault}");
             if steps.ends_with("rm") {
                 // It removes the container it created and no other.
                 assert_eq!(calls.lines().last(), Some("rm --force fixture-id"));
