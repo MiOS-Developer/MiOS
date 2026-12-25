@@ -128,21 +128,23 @@ pub struct Observed {
 }
 /// Ends with the stream, its first invalid or oversized line, or the feed.
 fn observe_stream(halt: &Halt, command: &[String], max: usize, shared: &Mutex<Observed>) {
-    let _ = halt.follow(Command::new(&command[0]).args(&command[1..]), max, |line| {
-        let Some(data) = serde_json::from_slice::<Value>(line).ok().filter(|d| {
-            FIELDS
-                .iter()
-                .chain(&["sources", "errors"])
-                .all(|k| d[*k].is_array())
-        }) else {
-            return false;
-        };
-        *shared.lock().unwrap_or_else(PoisonError::into_inner) = Observed {
-            latest: Some(data),
-            state: Some("ready"),
-        };
-        true
-    });
+    if let Ok(mut observer) = sys::in_guest(halt, &command[0]) {
+        let _ = halt.follow(observer.args(&command[1..]), max, |line| {
+            let Some(data) = serde_json::from_slice::<Value>(line).ok().filter(|d| {
+                FIELDS
+                    .iter()
+                    .chain(&["sources", "errors"])
+                    .all(|k| d[*k].is_array())
+            }) else {
+                return false;
+            };
+            *shared.lock().unwrap_or_else(PoisonError::into_inner) = Observed {
+                latest: Some(data),
+                state: Some("ready"),
+            };
+            true
+        });
+    }
     let mut observed = shared.lock().unwrap_or_else(PoisonError::into_inner);
     observed.state = Some("unavailable");
 }
@@ -758,13 +760,13 @@ impl Collector {
                     None => latest["stale"] = true.into(),
                 }
                 observe_at = Instant::now() + self.refresh;
+                // A wish made while observing is met by this answer.
+                hurry.store(false, Ordering::Relaxed);
             }
             if Instant::now() >= sample_at {
                 sampled = self.sample();
                 sample_at = Instant::now() + Duration::from_secs(10);
             }
-            // A wish made while collecting is met by what was just collected.
-            hurry.store(false, Ordering::Relaxed);
             let now = sys::cpu_times();
             let spent = now
                 .zip(cpu)
@@ -791,7 +793,7 @@ impl Collector {
                 if self.halt.wait(Duration::from_millis(200)) {
                     return;
                 }
-                if hurry.load(Ordering::Relaxed) {
+                if hurry.swap(false, Ordering::Relaxed) {
                     let now = Instant::now();
                     (observe_at, sample_at) = (now, now);
                     break;
@@ -879,7 +881,9 @@ impl Collector {
         // A task list that cannot be read keeps the titles already known.
         let _ = self.read_titles(Path::new("tasks.jsonl"));
         let (code, out) = self.halt.output(
-            Command::new(binary).args(["--state", &self.state, "--observe"]),
+            sys::in_guest(&self.halt, &binary)
+                .ok()?
+                .args(["--state", &self.state, "--observe"]),
             &self.relay,
             Duration::from_secs(10),
         )?;
@@ -1277,10 +1281,20 @@ pub fn git_state(halt: &Halt, ttl: Duration) -> Option<String> {
         std::env::current_dir().ok(),
         sys::root(),
     ];
-    let fixed = ["/workspaces/MiOS", "/", "/mnt/m"].map(|p| Some(p.into()));
-    let mut roots = roots.into_iter().chain(fixed).flatten();
+    let fixed = [
+        "/workspaces/MiOS",
+        "/",
+        "/mnt/m",
+        r"C:\MiOS",
+        r"C:\mios-bootstrap",
+    ];
+    let mut roots = roots
+        .into_iter()
+        .chain(fixed.map(|p| Some(p.into())))
+        .flatten();
     let root = roots.find(|r| r.join(".git").exists());
-    let Some(root) = root.and_then(|r| r.canonicalize().ok()) else {
+    // Not canonicalize: on Windows that gives a \\?\ path, which git may refuse to work in.
+    let Some(root) = root.and_then(|r| std::path::absolute(r).ok()) else {
         return Some("[dim]Git repo not found[/]".into());
     };
     let id = sha256_hex(root.as_os_str().as_encoded_bytes());
@@ -2170,25 +2184,27 @@ mod tests {
         );
         assert_eq!((&shown["errors"], &shown["at"]), (&json!(1), &json!(7)));
 
-        // Asked to hurry, the collector does not wait for its next turn.
+        // Asked to hurry, the collector does not wait for its next turn. An agent in two relays keeps both rows, and
+        // when the relay fails the last ones stay, marked as old.
         let dir = tempfile::tempdir().unwrap();
         let (relay, calls) = (dir.path().join("relay"), dir.path().join("calls"));
-        put(
-            relay.clone(),
-            &format!("#!/bin/sh\necho >> {}\n", calls.display()),
-            0o755,
+        let agents = ["one", "two"].map(|s| json!({"agent_id": "a", "online": true, "source": s}));
+        let answer = json!({"ok": true, "result": {"agents": agents, "panes": [], "messages": [], "errors": []}});
+        let script = format!(
+            "#!/bin/sh\necho >> {0}\n[ $(wc -l < {0}) -gt 1 ] || echo '{answer}'\n",
+            calls.display()
         );
+        put(relay.clone(), &script, 0o755);
         let relay = json!({"observation_request": {"observation": {"refresh_s": 600}, "config": {"binary": relay}}});
         let feed = start(&relay, false).unwrap();
-        let calls = |after: usize| {
-            for _ in 0..after {
-                feed.frames.recv_timeout(Duration::from_secs(60)).unwrap();
-            }
-            fs::read_to_string(&calls).unwrap().len()
-        };
-        assert_eq!(calls(3), 1);
-        feed.hurry.store(true, Ordering::Relaxed);
-        assert_eq!(calls(3), 2);
+        for (asked, stale) in [(1, false), (2, true)] {
+            let next = || feed.frames.recv_timeout(Duration::from_secs(60)).unwrap();
+            let [_, _, frame] = [next(), next(), next()];
+            assert_eq!(fs::read_to_string(&calls).unwrap().len(), asked);
+            assert_eq!(frame["stale"], stale);
+            assert_eq!(frame["inventory"]["agents"], json!(agents));
+            feed.hurry.store(true, Ordering::Relaxed);
+        }
 
         // Dashboards share one probe per interval.
         let dir = tempfile::tempdir().unwrap();
