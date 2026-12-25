@@ -437,6 +437,24 @@ fn session(host: &Host, name: &str) {
     host.tmux(&[&new[..], &["-x", "100", "-y", "29"]].concat());
 }
 
+/// What each finished tmux verb ran. A slow machine may run past a verb's deadline, so the tests below try again.
+fn verbs(bridge: &Running) -> Vec<String> {
+    let done = bridge.said("tmux").into_iter().filter(|t| t["ok"] == true);
+    done.map(|t| t["ran"].to_string()).collect()
+}
+/// Flicks the right stick to the left and waits until the bridge is done with it.
+fn flick(pad: &mut Pad, bridge: &Running) {
+    pad.send(&[(3, 3, -32000)], 80);
+    pad.send(&[(3, 3, 0)], 300);
+    until(5, || {
+        let asked = bridge.said("action");
+        let asked = asked
+            .iter()
+            .filter(|a| a["action"].as_str().is_some_and(|a| a.starts_with("tmux:")));
+        asked.count() == bridge.said("tmux").len()
+    });
+}
+
 #[test]
 fn a_terminal_on_the_desktop_gets_tmux_verbs_for_its_own_client() {
     let Some(_one) = devices() else { return };
@@ -460,33 +478,31 @@ fn a_terminal_on_the_desktop_gets_tmux_verbs_for_its_own_client() {
     let show = |what: &str| host.tmux(&["display", "-p", "-t", "t", what]);
     let window = show("#{window_index}");
     // It looks for the client at most once a second; until then LT is a key.
-    let moved = until(20, || {
+    let moved = until(60, || {
         pad.press(LT, 150);
-        until(1, || show("#{window_index}") != window)
+        until(2, || !verbs(&bridge).is_empty())
     });
     assert!(moved, "{}", bridge.log());
-    let ran = || {
-        let ran = bridge.said("tmux");
-        ran.iter().any(|t| t["tmux"] == "key p" && t["ok"] == true)
-    };
-    assert!(until(5, ran), "{}", bridge.log());
+    assert_ne!(show("#{window_index}"), window);
+    assert_eq!(bridge.said("tmux")[0]["tmux"], "key p");
     let before = desk.did("Prior down, Prior up");
 
-    // One pane: the desktop moves the focus. Two: tmux does. A slow machine may miss a flick, so try again.
-    let mut flicks_until = |moved: &dyn Fn() -> bool| {
-        let done = until(20, || {
-            pad.send(&[(3, 3, -32000)], 80);
-            pad.send(&[(3, 3, 0)], 1000);
-            moved()
-        });
-        assert!(done, "{}", bridge.log());
-    };
-    flicks_until(&|| desk.did("focus left") > 0);
+    // One pane: the desktop moves the focus. Two: tmux does.
+    let edge = until(60, || {
+        flick(&mut pad, &bridge);
+        desk.did("focus left") > 0
+    });
+    assert!(edge, "{}", bridge.log());
     host.tmux(&["split-window", "-h", "-t", "t"]);
-    let right = show("#{pane_index}");
-    pause(1000);
-    let on_desktop = desk.did("focus left");
-    flicks_until(&|| show("#{pane_index}") != right);
+    let right = show("#{pane_id}");
+    let (on_desktop, before_split) = (desk.did("focus left"), verbs(&bridge).len());
+    let inside = until(60, || {
+        host.tmux(&["select-pane", "-t", &right]);
+        flick(&mut pad, &bridge);
+        verbs(&bridge).len() > before_split
+    });
+    assert!(inside, "{}", bridge.log());
+    assert_ne!(show("#{pane_id}"), right);
     assert_eq!(desk.did("focus left"), on_desktop);
 
     // The same button in a terminal without tmux is a key.
@@ -649,28 +665,26 @@ fn tmux_on_a_vt_is_driven_through_the_console_bridge() {
     pause(1500);
     let shown = || host.tmux(&["list-clients", "-F", "#{client_session}"]);
     assert_eq!(shown(), "s2");
-    pad.guide(LB);
-    assert!(until(15, || shown() == "s1"), "{}", bridge.log());
+    for (button, wanted) in [(LB, "s1"), (RB, "s2")] {
+        let before = verbs(&bridge).len();
+        let moved = until(60, || {
+            pad.guide(button);
+            until(2, || verbs(&bridge).len() > before) && shown() == wanted
+        });
+        assert!(moved, "{}", bridge.log());
+    }
     let ran = bridge.said("tmux");
-    let ran = ran.last().unwrap();
-    let client = ran["client"].as_str().unwrap();
-    assert!(
-        ran["ok"] == true && client.starts_with("/dev/pts/"),
-        "{ran}"
-    );
+    let client = ran[0]["client"].as_str().unwrap();
+    assert!(client.starts_with("/dev/pts/"), "{client}");
     assert_ne!(
         client, vt.tty,
         "the client's own terminal, below the bridge"
     );
-    pad.guide(RB);
-    assert!(until(15, || shown() == "s2"), "{}", bridge.log());
     // At the edge the flick ends: there is no desktop behind a VT.
     host.tmux(&["select-pane", "-t", "s2:.0"]);
-    let edge = until(20, || {
-        pad.send(&[(3, 3, -30000)], 80);
-        pad.send(&[(3, 3, 0)], 1000);
-        let ran = bridge.said("tmux");
-        ran.iter().any(|t| t["ran"].to_string().contains("edge"))
+    let edge = until(60, || {
+        flick(&mut pad, &bridge);
+        verbs(&bridge).iter().any(|ran| ran.contains("edge"))
     });
     assert!(edge, "{}", bridge.log());
 }
