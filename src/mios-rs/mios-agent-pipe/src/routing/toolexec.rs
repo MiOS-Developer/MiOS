@@ -1161,7 +1161,10 @@ mod tests {
             ),
         ] {
             let (content, attempted, _) = exec(&app, call(name, args), false).await;
-            assert!(attempted && content.contains("found found"), "{content}");
+            assert!(
+                attempted && content.contains("found found"),
+                "{name}: {content}"
+            );
             let commands = std::mem::take(&mut *asked.lock().unwrap());
             assert_eq!(commands, [command], "{name}");
         }
@@ -1195,6 +1198,10 @@ mod tests {
         ] {
             let got = exec(&app, call(name, json!({})), false).await;
             assert_eq!(got, (want.to_owned(), false, String::new()), "{name}");
+            assert!(
+                asked.lock().unwrap().is_empty(),
+                "{name:?} reached the broker"
+            );
         }
         let got = exec(&app, call("dispatch_to_nodes", json!({})), true).await;
         assert_eq!(got.0, "(dispatch_to_nodes unavailable here)");
@@ -1215,6 +1222,7 @@ mod tests {
                 " 🔧 fetch_page {{\"url\": \"{url}\"}}\n\n🤝 fetch_page output:\n{content}\n"
             );
             assert_eq!(pushed, shown);
+            assert!(asked.lock().unwrap().is_empty(), "{url} reached the broker");
         }
         // Half a character in the arguments stops a call; a whole one written in halves does not.
         let halves = [
@@ -1248,12 +1256,10 @@ mod tests {
         let unsandboxed =
             "{\"ok\": false, \"error\": \"podman not on PATH -- sandbox unavailable; \
                            refusing to run model code\", \"sandboxed\": true}";
+        let disabled = "(skipped code_mode: disabled -- set [code_mode].enable)";
         for (config, main_loop, want) in [
-            (
-                "",
-                true,
-                "(skipped code_mode: disabled -- set [code_mode].enable)",
-            ),
+            ("", true, disabled),
+            ("", false, disabled),
             (
                 "enable = true",
                 false,

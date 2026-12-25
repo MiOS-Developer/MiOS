@@ -150,7 +150,7 @@ mod tests {
     async fn only_background_work_yields_to_chat_and_never_for_ever() {
         // (case, configuration, background, length of the chat turn, when the slot is given), times in ms
         let rows = [
-            ("foreground does not wait", "", false, 600, 0..300),
+            ("foreground does not wait", "", false, 600, 0..200),
             ("background waits for the turn", "", true, 600, 600..2600),
             (
                 "background never starves",
