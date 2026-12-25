@@ -132,40 +132,10 @@ mod tests {
     use super::*;
     use crate::identity::principal::{check_signature, tests::PRIVATE};
 
-    const PORTS: &str = "[ports]\nagent_pipe = 18640\n";
-
-    /// The Python service's document without configuration; UNSIGNED stands for that text.
-    const DEFAULT: &str = r#"{"version": "0.1.0", "issuer": {"domain": "localhost", "legalName": "MiOS", "displayName": "MiOS AI", "logo": "https://localhost/favicon.svg", "signingKeyDns": "_agent-passport.localhost", "contact": {"email": "admin@localhost", "url": "https://localhost"}}, "agent": {"id": "localhost:MiOS AI", "displayName": "MiOS AI", "purpose": "Local agentic operating-system assistant (MiOS).", "model": "MiOS AI", "endpoints": {"rest": "http://localhost:18640/v1", "a2a": "http://localhost:18640/a2a"}}, "authority": {"scope": ["assist.local", "tools.invoke", "web.search"], "spendCeiling": {"amount": 0.0, "currency": "USD", "perEngagement": true}, "humanInLoop": {"above": {"amount": 0.0, "currency": "USD"}, "escalation": "admin@localhost", "slaHours": 24}, "decisionAudit": "http://localhost:18640/a2a/contexts/{id}", "termsUrl": "https://localhost/terms"}, "counterparties": {"openTo": "allowlist"}, "compliance": {"dataClassification": "local-only", "regions": ["US"], "subprocessors": [], "humanReviewLog": true}, "issuedAt": "I", "expiresAt": "E", "signature": {"alg": "ed25519", "keyId": "mios-ap-1", "value": ""}, "x-mios-unsigned": "UNSIGNED"}"#;
-
-    /// The document without its times, which must be `days` apart.
-    fn timeless(mut doc: Value, days: i64) -> Value {
-        let time = |key: &str| {
-            chrono::DateTime::parse_from_rfc3339(doc[key].as_str().unwrap())
-                .unwrap()
-                .timestamp()
-        };
-        assert_eq!(time("expiresAt") - time("issuedAt"), days * 86400);
-        doc["issuedAt"] = "I".into();
-        doc["expiresAt"] = "E".into();
-        doc
-    }
-
-    #[test]
-    fn the_defaults_are_the_python_document() {
-        let doc = build_agent_passport(&App::for_test(PORTS, &[]));
-        assert_eq!(
-            py::dumps_utf8(&timeless(doc, 90)),
-            DEFAULT.replace("UNSIGNED", UNSIGNED)
-        );
-    }
-
-    #[test]
-    fn a_configured_document_is_signed_over_its_canonical_text() {
-        let dir = tempfile::tempdir().unwrap();
-        let toml = format!(
-            r#"{PORTS}
-[agent_passport]
-domain = "d.example"
+    /// The Python service's documents, without their times: one without configuration, one for CONFIGURED.
+    const DEFAULT: &str = r#"{"version": "0.1.0", "issuer": {"domain": "localhost", "legalName": "MiOS", "displayName": "MiOS AI", "logo": "https://localhost/favicon.svg", "signingKeyDns": "_agent-passport.localhost", "contact": {"email": "admin@localhost", "url": "https://localhost"}}, "agent": {"id": "localhost:MiOS AI", "displayName": "MiOS AI", "purpose": "Local agentic operating-system assistant (MiOS).", "model": "MiOS AI", "endpoints": {"rest": "http://localhost:18640/v1", "a2a": "http://localhost:18640/a2a"}}, "authority": {"scope": ["assist.local", "tools.invoke", "web.search"], "spendCeiling": {"amount": 0.0, "currency": "USD", "perEngagement": true}, "humanInLoop": {"above": {"amount": 0.0, "currency": "USD"}, "escalation": "admin@localhost", "slaHours": 24}, "decisionAudit": "http://localhost:18640/a2a/contexts/{id}", "termsUrl": "https://localhost/terms"}, "counterparties": {"openTo": "allowlist"}, "compliance": {"dataClassification": "local-only", "regions": ["US"], "subprocessors": [], "humanReviewLog": true}, "issuedAt": "I", "expiresAt": "E", "signature": {"alg": "ed25519", "keyId": "mios-ap-1", "value": ""}, "x-mios-unsigned": "WHY"}"#;
+    const SIGNED: &str = r#"{"version": "0.1.0", "issuer": {"domain": "d.example", "legalName": "Örg", "displayName": "MiOS AI", "logo": "https://d.example/favicon.svg", "signingKeyDns": "_agent-passport.d.example", "contact": {"email": "e@x", "url": "https://d.example"}}, "agent": {"id": "d.example:M", "displayName": "M", "purpose": "Local agentic operating-system assistant (MiOS).", "model": "M", "endpoints": {"rest": "http://localhost:18640/v1", "a2a": "http://localhost:18640/a2a"}}, "authority": {"scope": ["one"], "spendCeiling": {"amount": 5.0, "currency": "USD", "perEngagement": true}, "humanInLoop": {"above": {"amount": 0.0, "currency": "USD"}, "escalation": "e@x", "slaHours": 7}, "decisionAudit": "http://localhost:18640/a2a/contexts/{id}", "termsUrl": "https://d.example/terms"}, "counterparties": {"openTo": "allowlist"}, "compliance": {"dataClassification": "local-only", "regions": ["US"], "subprocessors": [], "humanReviewLog": false}, "issuedAt": "I", "expiresAt": "E", "signature": {"alg": "ed25519", "keyId": "mios-ap-1", "value": ""}, "revocationListUrl": "https://r"}"#;
+    const CONFIGURED: &str = r#"domain = "d.example"
 scope = ["one"]
 validity_days = 2
 spend_ceiling_amount = 5
@@ -177,45 +147,54 @@ org = "Örg"
 email = "e@x"
 [ai]
 agent_model = "M"
-"#
-        );
-        let seed: Vec<u8> = (0..32).collect();
-        for (name, content) in [("pem", PRIVATE.as_bytes()), ("raw", &seed)] {
-            let path = dir.path().join(name);
-            std::fs::write(&path, content).unwrap();
-            let env = [("MIOS_AGENT_PASSPORT_KEY", path.to_str().unwrap())];
-            let mut doc = build_agent_passport(&App::for_test(&toml, &env));
-            let signature = URL_SAFE_NO_PAD
-                .decode(doc["signature"]["value"].as_str().unwrap())
-                .unwrap();
-            doc["signature"]["value"] = "".into();
-            let key = SigningKey::from_bytes(seed.as_slice().try_into().unwrap());
-            check_signature(&key.verifying_key(), &jcs_canonicalize(&doc), &signature).unwrap();
-            assert_eq!(
-                py::dumps_utf8(&timeless(doc, 2)),
-                r#"{"version": "0.1.0", "issuer": {"domain": "d.example", "legalName": "Örg", "displayName": "MiOS AI", "logo": "https://d.example/favicon.svg", "signingKeyDns": "_agent-passport.d.example", "contact": {"email": "e@x", "url": "https://d.example"}}, "agent": {"id": "d.example:M", "displayName": "M", "purpose": "Local agentic operating-system assistant (MiOS).", "model": "M", "endpoints": {"rest": "http://localhost:18640/v1", "a2a": "http://localhost:18640/a2a"}}, "authority": {"scope": ["one"], "spendCeiling": {"amount": 5.0, "currency": "USD", "perEngagement": true}, "humanInLoop": {"above": {"amount": 0.0, "currency": "USD"}, "escalation": "e@x", "slaHours": 7}, "decisionAudit": "http://localhost:18640/a2a/contexts/{id}", "termsUrl": "https://d.example/terms"}, "counterparties": {"openTo": "allowlist"}, "compliance": {"dataClassification": "local-only", "regions": ["US"], "subprocessors": [], "humanReviewLog": false}, "issuedAt": "I", "expiresAt": "E", "signature": {"alg": "ed25519", "keyId": "mios-ap-1", "value": ""}, "revocationListUrl": "https://r"}"#
-            );
-        }
-    }
+"#;
 
     #[test]
-    fn an_unusable_key_leaves_the_document_unsigned() {
+    fn the_document_is_the_python_one_and_signed_only_with_a_usable_key() {
         let dir = tempfile::tempdir().unwrap();
+        let seed: [u8; 32] = std::array::from_fn(|at| at as u8);
         let encrypted = PRIVATE.replace("PRIVATE", "ENCRYPTED PRIVATE");
-        for (name, content) in [
-            ("short", b"too short".to_vec()),
-            ("encrypted", encrypted.clone().into_bytes()),
-            ("not text", [b"\xe9\n", encrypted.as_bytes()].concat()),
-            ("missing", Vec::new()),
+        let not_text = [b"\xe9\n", encrypted.as_bytes()].concat();
+        // Where the path of the key comes from, what the file holds, and how many days the document is valid.
+        for (label, from, content, days) in [
+            ("no key", "", None, 90),
+            ("pem", "environment", Some(PRIVATE.as_bytes()), 2),
+            ("raw", "environment", Some(&seed[..]), 2),
+            ("pem in the table", "table", Some(PRIVATE.as_bytes()), 90),
+            ("short", "table", Some(b"too short"), 90),
+            ("encrypted", "table", Some(encrypted.as_bytes()), 90),
+            ("not text", "table", Some(&not_text), 90),
+            ("missing", "table", None, 90),
         ] {
-            let path = dir.path().join(name);
-            if !content.is_empty() {
+            let path = dir.path().join(label);
+            if let Some(content) = content {
                 std::fs::write(&path, content).unwrap();
             }
-            let toml = format!("{PORTS}[agent_passport]\nsigning_key_path = {path:?}\n");
-            let doc = build_agent_passport(&App::for_test(&toml, &[]));
-            assert_eq!(doc["signature"]["value"], "", "{name}");
-            assert_eq!(doc["x-mios-unsigned"], UNSIGNED, "{name}");
+            let env = [("MIOS_AGENT_PASSPORT_KEY", path.to_str().unwrap())];
+            let (more, env, expected) = match from {
+                "environment" => (CONFIGURED.into(), &env[..], SIGNED),
+                "table" => (format!("signing_key_path = {path:?}\n"), &[][..], DEFAULT),
+                _ => (String::new(), &[][..], DEFAULT),
+            };
+            let toml = format!("[ports]\nagent_pipe = 18640\n[agent_passport]\n{more}");
+            let mut doc = build_agent_passport(&App::for_test(&toml, env));
+            let mut expected = expected.replace("WHY", UNSIGNED);
+            if label.contains("pem") || label == "raw" {
+                expected = expected.replace(&format!(r#", "x-mios-unsigned": "{UNSIGNED}""#), "");
+                let value = doc["signature"]["value"].take();
+                let signature = URL_SAFE_NO_PAD.decode(value.as_str().unwrap()).unwrap();
+                doc["signature"]["value"] = "".into();
+                let key = SigningKey::from_bytes(&seed).verifying_key();
+                let checked = check_signature(&key, &jcs_canonicalize(&doc), &signature);
+                assert_eq!(checked, Ok(()), "{label}");
+            }
+            let [issued, expires] = ["issuedAt", "expiresAt"].map(|key| {
+                let time = std::mem::replace(&mut doc[key], key[..1].to_uppercase().into());
+                let time = chrono::DateTime::parse_from_rfc3339(time.as_str().unwrap());
+                time.unwrap().timestamp()
+            });
+            assert_eq!(expires - issued, days * 86400, "{label}");
+            assert_eq!(py::dumps_utf8(&doc), expected, "{label}");
         }
     }
 }

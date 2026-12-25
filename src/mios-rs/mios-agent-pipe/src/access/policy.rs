@@ -619,20 +619,30 @@ pub fn dispatch_pdp_reason(app: &Arc<App>, verb: &str) -> Option<String> {
 #[cfg(test)]
 pub(super) mod stub {
     use super::*;
-    use axum::{http::StatusCode, http::Uri, Router};
+    use axum::{
+        http::{Method, StatusCode, Uri},
+        Router,
+    };
 
     pub type Seen = Arc<Mutex<Vec<String>>>;
 
+    /// Every request it got, as path and body; one that is no POST has its method in front.
     pub async fn serve(
         reply: impl Fn(&str, &str) -> (u16, String) + Clone + Send + Sync + 'static,
     ) -> (String, Seen) {
         let seen = Seen::default();
         let kept = seen.clone();
-        let app = Router::new().fallback(move |uri: Uri, body: String| async move {
-            let (status, answer) = reply(uri.path(), &body);
-            kept.lock().unwrap().push(format!("{} {body}", uri.path()));
-            (StatusCode::from_u16(status).unwrap(), answer)
-        });
+        let app =
+            Router::new().fallback(move |method: Method, uri: Uri, body: String| async move {
+                let (status, answer) = reply(uri.path(), &body);
+                let method = match method {
+                    Method::POST => String::new(),
+                    other => format!("{other} "),
+                };
+                let request = format!("{method}{} {body}", uri.path());
+                kept.lock().unwrap().push(request);
+                (StatusCode::from_u16(status).unwrap(), answer)
+            });
         (listen(app).await, seen)
     }
 
@@ -965,7 +975,8 @@ mod tests {
         );
         let event = |kind: &'static str, more: &'static str| Some([kind, more]);
         // The event names the failure in the Python's words, and never the arbiter's address.
-        for (url, fail, status, say, refusal, down, event) in [
+        let mut events = Vec::new();
+        for (row, (url, fail, status, say, refusal, down, event)) in [
             (at.as_str(), "", 200, yes, "", false, None),
             (
                 &at,
@@ -983,7 +994,7 @@ mod tests {
                 r#"{"allow": false}"#,
                 "'powershell_run' denied by the policy arbiter.",
                 false,
-                None,
+                event("arbiter_deny", "denied by the policy arbiter."),
             ),
             (
                 &at,
@@ -994,9 +1005,33 @@ mod tests {
                 true,
                 event("arbiter_block", "malformed verdict"),
             ),
-            (&at, "", 200, "{}", malformed, true, None),
-            (&at, "", 200, r#"{"allow": "false"}"#, malformed, true, None),
-            (&at, "", 200, "[]", malformed, true, None),
+            (
+                &at,
+                "",
+                200,
+                "{}",
+                malformed,
+                true,
+                event("arbiter_block", "malformed verdict"),
+            ),
+            (
+                &at,
+                "",
+                200,
+                r#"{"allow": "false"}"#,
+                malformed,
+                true,
+                event("arbiter_block", "malformed verdict"),
+            ),
+            (
+                &at,
+                "",
+                200,
+                "[]",
+                malformed,
+                true,
+                event("arbiter_block", "malformed verdict"),
+            ),
             // Only "open" lets a call go on without a verdict; a misspelled word does not.
             (
                 &at,
@@ -1034,22 +1069,37 @@ mod tests {
                 ),
             ),
             (NOWHERE, "open", 200, yes, "", true, None),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let app = gate(url, fail);
-            let args = json!({"status": status, "say": say});
+            let args = json!({"row": row, "status": status, "say": say});
             let verdict = hitl_arbiter_verdict(&app, run, &args).await;
             let label = format!("{url} {fail} {status} {say}");
             assert_eq!(verdict.unwrap_or_default(), refusal, "{label}");
+            // It is asked once for a call.
+            let asked = format!(r#""args":{{"row":{row},"#);
+            let asked = seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|sent| sent.contains(&asked))
+                .count();
+            assert_eq!(asked, usize::from(url != NOWHERE), "{label}");
             let is_down = || app.part::<ArbiterDown>().0.load(Ordering::Relaxed);
             assert_eq!(is_down(), down, "{label}");
             if let Some(parts) = event {
-                stub::sent(&seen, &[&["/sql"][..], &parts].concat()).await;
+                let args = format!(r#""args": {{"row": {row},"#);
+                stub::sent(&seen, &[&["/sql", &args][..], &parts].concat()).await;
             }
+            events.push((label.clone(), usize::from(event.is_some())));
             if url != NOWHERE {
                 // The arbiter counts as up again with its next verdict.
                 assert_eq!(
                     hitl_arbiter_verdict(&app, run, &json!({"say": yes})).await,
-                    None
+                    None,
+                    "{label}"
                 );
                 assert!(!is_down(), "{label}");
             }
@@ -1075,6 +1125,13 @@ mod tests {
         let verdict = hitl_arbiter_verdict(&app, run, &json!({"n": "late"})).await;
         assert_eq!(verdict.as_deref(), Some(unreachable));
         stub::sent(&seen, &["arbiter_unreachable", r#""error": """#]).await;
+        // By now a refused call has left its one event, and one that went on none.
+        for (row, (label, wanted)) in events.into_iter().enumerate() {
+            let args = format!(r#""args": {{"row": {row},"#);
+            let of_row = |sent: &&String| sent.starts_with("/sql") && sent.contains(&args);
+            let written = seen.lock().unwrap().iter().filter(of_row).count();
+            assert_eq!(written, wanted, "{label}");
+        }
 
         let port = "[ports]\narbiter = 9";
         for (app, url) in [
@@ -1109,6 +1166,10 @@ mod tests {
     #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
     async fn a_spent_budget_stays_spent_after_a_restart() {
         let database = Database::with_schema("quota").await;
+        // An empty ledger holds no window, and is written to from then on.
+        let fresh = database.app(&format!("{PEOPLE}{CATALOG}"), &[]);
+        assert_eq!(quota_preload(&fresh).await, 0);
+        assert!(fresh.part::<Quotas>().held().persist);
         let window = (py::now() - 60.0).floor();
         let rows = format!(
             "INSERT INTO quota_ledger (principal, window_start, spent) \

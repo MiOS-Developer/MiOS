@@ -95,28 +95,6 @@ pub(crate) fn text_digest(text: &str) -> String {
     format!("{:x}", Sha256::digest(text))
 }
 
-/// `json.dumps(value, sort_keys=True, separators=(",", ":"))`, whole numbers up to 64 unsigned bits kept exact.
-fn canonical(value: &Value) -> String {
-    match value {
-        Value::Number(n) if n.is_u64() => n.to_string(),
-        Value::Array(rows) => {
-            let rows: Vec<_> = rows.iter().map(canonical).collect();
-            format!("[{}]", rows.join(","))
-        }
-        Value::Object(rows) => {
-            let mut rows: Vec<_> = rows.iter().collect();
-            rows.sort_by(|a, b| a.0.cmp(b.0));
-            let pair = |(key, row): (&String, &Value)| {
-                let key = canonical(&Value::String(key.clone()));
-                format!("{key}:{}", canonical(row))
-            };
-            let rows: Vec<_> = rows.into_iter().map(pair).collect();
-            format!("{{{}}}", rows.join(","))
-        }
-        other => py::json(other).compact(true, true),
-    }
-}
-
 /// `sha256:` and the digest of `table:` plus the canonical fields; the `mios-passport` command
 /// computes the same, so each side verifies what the other signed.
 fn op_hash(table: &str, fields: &Value) -> String {
@@ -131,7 +109,7 @@ pub(crate) fn op_hash_of(
 ) -> String {
     let mut fields = fields.as_object().cloned().unwrap_or_default();
     fields.shift_remove("passport");
-    let canonical = finish(canonical(&Value::Object(fields)));
+    let canonical = finish(py::json(&Value::Object(fields)).compact(true, true));
     format!("sha256:{}", text_digest(&format!("{table}:{canonical}")))
 }
 
@@ -557,12 +535,22 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
         other["agent"] = json!("a");
         let other = json!({"claims": other, "passport": passport_sign(&app, TABLE, &other)});
         let unsigned = json!({"claims": claims, "passport": null});
+        let mut bad_signature = block.clone();
+        bad_signature["passport"]["sig"] = json!("deadbeef");
+        let mut nobody = block.clone();
+        nobody["passport"]["agent"] = json!("");
+        let empty = build_metadata(&app, "", "peer1", None, "");
         let no_claims = json!({"claims": ["bad"], "passport": {"sig": "z"}});
         for (label, block, text, reason) in [
             ("as signed", &block, "dö it", "ok"),
             ("text", &block, "do more", "text_digest_mismatch"),
             ("claim", &forged, "dö it", "op_hash_mismatch"),
             ("no passport", &unsigned, "dö it", "unsigned"),
+            ("no passport, text", &unsigned, "x", "text_digest_mismatch"),
+            ("signature", &bad_signature, "dö it", "invalid_signature"),
+            ("no agent", &nobody, "dö it", "envelope_missing_field"),
+            ("no text", &empty, "", "ok"),
+            ("text for none", &empty, "x", "text_digest_mismatch"),
             ("other agent", &other, "dö it", "agent_mismatch"),
         ] {
             let got = verify(&app, Some(&json!({METADATA_KEY: block})), text);

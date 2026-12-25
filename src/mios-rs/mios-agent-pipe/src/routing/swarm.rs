@@ -291,6 +291,8 @@ struct Run {
     turn: Arc<SwarmTurn>,
     dag: Value,
     refined: Option<Value>,
+    /// The session's stalls before this run; None when they could not be read.
+    old_stalls: Option<i64>,
 }
 
 impl Run {
@@ -545,19 +547,22 @@ impl Run {
         db_fire_post(&self.app, sql);
     }
 
-    async fn stalls(&self) -> i64 {
-        let Some(session) = self.session_id() else {
-            return 0;
-        };
+    async fn session_stalls(&self) -> Option<i64> {
+        let session = self.session_id()?;
         let select = "SELECT count(*) AS c FROM progress_ledger";
         let found = ledger(&self.app, select, session, " AND state = 'stalled'").await;
-        found
-            .first()
-            .and_then(|row| py::int(&row["c"]))
-            .unwrap_or(0)
+        py::int(&found.first()?["c"])
     }
 
-    /// Run the graph again while tasks are unanswered or the session has stalled, and keep the better result.
+    /// The stalls of this run alone: those of earlier turns must not run a plan that succeeded, and its actions, again.
+    async fn stalls(&self) -> i64 {
+        match self.old_stalls {
+            Some(old) => self.session_stalls().await.map_or(0, |all| all - old),
+            None => 0,
+        }
+    }
+
+    /// Run the graph again while tasks are unanswered or this run has stalled, and keep the better result.
     async fn replan(&mut self, mut result: Value) -> Value {
         let mut open = count_unsatisfied(&result);
         let mut stalls = self.stalls().await;
@@ -774,6 +779,7 @@ impl Run {
 
     async fn complete(mut self) -> Result<Response, String> {
         self.ground(None).await;
+        self.old_stalls = self.session_stalls().await;
         let result = execute_dag_bounded(
             &self.app,
             &mut self.dag,
@@ -846,6 +852,7 @@ impl Run {
                 Err(why) => crate::warning!("dag grounding task failed: {why}"),
             }
 
+            self.old_stalls = self.session_stalls().await;
             let mut result = json!({});
             let mut events = execute_dag_emitting(
                 &app,
@@ -1016,6 +1023,7 @@ pub fn respond_agent_dag<'a>(
             turn: Arc::new(turn),
             dag,
             refined,
+            old_stalls: None,
         };
         Ok(if streaming {
             sse::sse_response(run.stream())
@@ -1558,6 +1566,7 @@ mod tests {
                 turn: Arc::new(turn(false, "")),
                 dag,
                 refined: Some(refined.clone()),
+                old_stalls: None,
             }
         };
         // Only a slow lane gets long facts cut.

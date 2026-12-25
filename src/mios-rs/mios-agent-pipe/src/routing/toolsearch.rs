@@ -1042,6 +1042,11 @@ mod tests {
     }
 
     async fn get(app: &Arc<App>, uri: &str) -> (u16, Value) {
+        let (status, body) = get_text(app, uri).await;
+        (status, serde_json::from_str(&body).unwrap())
+    }
+
+    async fn get_text(app: &Arc<App>, uri: &str) -> (u16, String) {
         let request = axum::http::Request::get(uri)
             .body(axum::body::Body::empty())
             .unwrap();
@@ -1054,7 +1059,7 @@ mod tests {
         let body = axum::body::to_bytes(answer.into_body(), 99_999)
             .await
             .unwrap();
-        (status, serde_json::from_slice(&body).unwrap())
+        (status, String::from_utf8(body.to_vec()).unwrap())
     }
 
     #[tokio::test]
@@ -1189,8 +1194,8 @@ mod tests {
             "/v1/app-search?query=+&limit=5.0",
             "/v1/app-search?limit=x&limit=%207",
         ] {
-            let refused = json!({"hits": [], "error": "empty query"});
-            assert_eq!(get(&app, uri).await, (200, refused), "{uri}");
+            let refused = r#"{"hits":[],"error":"empty query"}"#.to_owned();
+            assert_eq!(get_text(&app, uri).await, (200, refused), "{uri}");
         }
         for limit in ["5.5", "", "1__0", "1e2", "--1"] {
             let (status, body) = get(&app, &format!("/v1/tool-search?query=a&limit={limit}")).await;
