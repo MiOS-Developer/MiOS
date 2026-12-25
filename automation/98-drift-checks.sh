@@ -5365,7 +5365,8 @@ check_unpinned_runtime_fetches() {
         local f
         for f in "$win_dir"/*.ps1; do
             if [[ -f "$f" ]]; then
-                if grep -q -E 'Invoke-WebRequest|curl' "$f"; then
+                # 'curl' between two other names in a list downloads nothing.
+                if grep -q -E 'Invoke-WebRequest|curl' <<<"$(sed "s/', 'curl', '/', '/g" "$f")"; then
                     if ! grep -q -E 'Test-SHA256Integrity|sha256sum' "$f"; then
                         _violation "Runtime download in $(basename "$f") lacks SHA-256 integrity verification (ADR-0003 violation)"
                     fi

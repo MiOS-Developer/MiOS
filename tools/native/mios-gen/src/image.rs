@@ -268,6 +268,21 @@ pub mod cargo_manifests {
         unwrap_used = \"deny\"\n\
         panic = \"deny\"\n\
         \n\
+        # The Xbox tests match thousands of script lines and hash and pack whole payloads: with these unoptimized,\n\
+        # one gate over a payload takes half a minute.\n\
+        [profile.dev.package.aho-corasick]\n\
+        opt-level = 3\n\
+        [profile.dev.package.memchr]\n\
+        opt-level = 3\n\
+        [profile.dev.package.miniz_oxide]\n\
+        opt-level = 3\n\
+        [profile.dev.package.regex-automata]\n\
+        opt-level = 3\n\
+        [profile.dev.package.regex-syntax]\n\
+        opt-level = 3\n\
+        [profile.dev.package.sha2]\n\
+        opt-level = 3\n\
+        \n\
         # Size-optimized release for the Windows wallpaper daemon (its profile\n\
         # previously sat in the member manifest, where cargo silently ignored\n\
         # it). lto/strip/panic are workspace-level profile knobs cargo cannot\n\

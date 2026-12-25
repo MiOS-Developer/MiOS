@@ -2650,7 +2650,7 @@ max_unconforming = 0
 # usr/share/mios/templates/conformance-grandfathered.list (check_grandfather_ceiling).
 # Appending an entry fails the gate; lower this number as each de-grandfathering
 # tranche lands.
-grandfather_ceiling = 426
+grandfather_ceiling = 366
 
 # Sidecar AI-hint registry for compiled ports (task 1693). A binary has no
 # `# AI-hint:` header, so its hint metadata lives here and is the SSOT for it:
@@ -6724,7 +6724,7 @@ unconsumed = [
 max_lines = 800
 submodule_roots = ["mios_pipe/"]
 oversize = [
-    { path = "mios_pipe/federation/a2a.py",       lines =  1375 },
+    { path = "mios_pipe/federation/a2a.py",       lines =   859 },
     { path = "mios_pipe/memory/knowledge.py",     lines =   835 },
     { path = "mios_pipe/routing/agent_call.py",   lines =  1093 },
     { path = "mios_pipe/routing/chat.py",         lines =  1611 },
@@ -6748,26 +6748,14 @@ oversize = [
 "usr/lib/mios/mios_agent_tui.py" = 807
 "usr/lib/mios/mios_credentials.py" = 2360
 "usr/lib/mios/mios_mcp_federation.py" = 994
-"usr/lib/mios/mios_toml.py" = 1814
-"usr/libexec/mios/audio/wakeword.py" = 862
-"usr/libexec/mios/mios-blade-enroll" = 821
-"usr/libexec/mios/mios-daemon" = 2991
-"usr/libexec/mios/mios-dotfiles-render" = 1412
+"usr/lib/mios/mios_toml.py" = 1696
 "usr/libexec/mios/mios-gamepad-hypr3d" = 1743
 "usr/libexec/mios/mios-ipkvm-manager" = 923
-"usr/libexec/mios/mios-manual" = 1807
 "usr/libexec/mios/mios-mon.py" = 3050
 "usr/libexec/mios/mios-portal-probe" = 922
-"usr/libexec/mios/mios-portal-winpack" = 1203
-"usr/libexec/mios/mios-rdp-rfb-bridge" = 2173
-"usr/libexec/mios/mios-shadow-test" = 1062
-"usr/libexec/mios/mios-skills" = 916
+"usr/libexec/mios/mios-shadow-test" = 1055
 "usr/libexec/mios/mios-socket-swap" = 964
-"usr/libexec/mios/mios-tailscale-sync" = 2142
-"usr/libexec/mios/mios-user-cephfs" = 1040
-"usr/libexec/mios/mios-workspace-dispatch" = 1050
-"usr/libexec/mios/test_mios_tailscale_sync.py" = 2305
-"usr/libexec/mios/vfio/setup-looking-glass.py" = 1140
+"usr/libexec/mios/test_mios_tailscale_sync.py" = 1746
 
 
 # ----------------------------------------------------------------------------
