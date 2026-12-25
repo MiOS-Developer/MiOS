@@ -31632,9 +31632,9 @@ scope = ["tests/**", "tools/test_*.py", "usr/lib/mios/test_*.py", "usr/libexec/m
 # tree they project, so the resolver twins (Law 13) share one copy of the rules.
 [generation.walk]
 # Sections a renderer or a direct TOML reader owns; never exported as variables.
-# ci/tests: the suite registry reader parses the TOML itself. units: mios-unit-gen
-# renders unit files from mios.toml and never reads globals.
-excluded_sections = ["containers", "verbs", "recipes", "packages", "dotfiles", "btop", "theme", "install_phases", "messages", "ci", "tests", "units", "generation", "mons", "env", "settings_page"]
+# ci/tests: the suite registry reader parses the TOML itself. units, user_preset, windows_quadlets:
+# mios-unit-gen renders the files from mios.toml and never reads globals. presets: file headers.
+excluded_sections = ["containers", "verbs", "recipes", "packages", "dotfiles", "btop", "theme", "install_phases", "messages", "ci", "tests", "units", "generation", "mons", "env", "settings_page", "presets", "user_preset", "windows_quadlets"]
 # Sections whose canonical names are suppressed, except the emit_keep names below.
 # Their legacy aliases still emit.
 mostly_dead_sections = ["ai", "image", "bootstrap", "profile", "sandbox", "security"]

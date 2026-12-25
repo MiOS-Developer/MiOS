@@ -2263,7 +2263,7 @@ check_toml_projection() {
         _violation "usr/libexec/mios/mios-sync-toml absent -- a tracked deliverable is missing, so this check cannot run"
         return
     fi
-    if "$ROOT/tools/lib/miosd.sh" mios-sync-toml --check >/dev/null 2>"$ROOT/.synctoml.err"; then
+    if "$ROOT/tools/lib/miosd.sh" mios-sync-toml --check >"$ROOT/.synctoml.err" 2>&1; then
         rm -f "$ROOT/.synctoml.err" 2>/dev/null || true
         echo "[98-drift-checks]   mios.toml derived copies project verbatim from the canonical SSOT"
     else
