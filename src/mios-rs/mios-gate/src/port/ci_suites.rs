@@ -1009,6 +1009,55 @@ fn devcontainer_violations(body: &str, image_ref: &str) -> Res<Vec<String>> {
     Ok(out)
 }
 
+/// The dev Containerfile's `ARG MIOS_IMAGE_REF=` default.
+fn devcontainer_default(body: &str) -> Res<Option<String>> {
+    let found = rx(r"(?im)^\s*ARG\s+MIOS_IMAGE_REF=(\S+)")?.captures(body);
+    Ok(found.map(|hit| hit[1].trim_matches(['\'', '"']).to_owned()))
+}
+
+/// An OCI reference without its digest or tag.
+fn repository(image_ref: &str) -> &str {
+    let name = image_ref.split('@').next().unwrap_or_default();
+    match name.rsplit_once(':') {
+        Some((head, tag)) if !tag.contains('/') => head,
+        _ => name,
+    }
+}
+
+/// [image].ref and the dev Containerfile's default must pull a repository that [image].released
+/// records as published and verified: [image].name may be a target nothing is published to yet.
+fn release_violations(image: &Table, dev_default: Option<&str>) -> Vec<String> {
+    let released = image.get("released").and_then(Value::as_array);
+    let released: Option<Vec<&str>> =
+        released.and_then(|list| list.iter().map(Value::as_str).collect());
+    let Some(released) = released.filter(|r| !r.is_empty() && !r.contains(&"")) else {
+        return vec!["[image].released must list the published, verified repositories -- an absent release record is a broken gate, not an open one".into()];
+    };
+    let image_ref = image.get("ref").and_then(Value::as_str).unwrap_or_default();
+    let mut out = Vec::new();
+    for (label, wanted) in [
+        ("[image].ref".to_owned(), Some(image_ref)),
+        (
+            format!("{DEV_CONTAINERFILE} ARG MIOS_IMAGE_REF default"),
+            dev_default,
+        ),
+    ] {
+        let Some(wanted) = wanted.filter(|w| !released.contains(&repository(w))) else {
+            continue;
+        };
+        let why = if image.get("name").and_then(Value::as_str) == Some(repository(wanted)) {
+            "it is the publication target [image].name, which is not yet released"
+        } else {
+            "that repository is not in [image].released"
+        };
+        out.push(format!(
+            "{label} {} does not pull a released image: {why}",
+            repr_str(wanted)
+        ));
+    }
+    out
+}
+
 /// The repo's dev Containerfile against the SSOT, and the local build's layering.
 fn devcontainer_check(root: &Path, ssot: &Table) -> Res<Vec<String>> {
     let image = sub(ssot, "image")?;
@@ -1021,7 +1070,10 @@ fn devcontainer_check(root: &Path, ssot: &Table) -> Res<Vec<String>> {
     if !path.is_file() {
         return Ok(vec![format!("{DEV_CONTAINERFILE} is missing")]);
     }
-    let mut out = devcontainer_violations(&text(&path)?, &show(image_ref))?;
+    let body = text(&path)?;
+    let mut out = devcontainer_violations(&body, &show(image_ref))?;
+    let default = devcontainer_default(&body)?;
+    out.extend(release_violations(&image, default.as_deref()));
     let images = sub(&sub(ssot, "build")?, "images")?;
     let args = sub(&sub(&images, "devcontainer")?, "build_args")?;
     let base = args.get("MIOS_IMAGE_REF");
@@ -1377,6 +1429,7 @@ mod tests {
     const CI: &str = r#"
 [image]
 ref = "example/os:1"
+released = ["example/os"]
 [build.images.os]
 tag_key = "tag"
 [build.images.devcontainer.build_args]
@@ -1545,6 +1598,61 @@ packages = ["jq"]
                 "devcontainer brings files into the image ('COPY a /a'); it adds only wiring",
                 "devcontainer RUN installs 'dnf -y install'; install it in the OS image pipeline",
             ]
+        );
+    }
+
+    /// The checkout's own dev container, then one break at a time.
+    #[test]
+    fn the_dev_container_pulls_a_released_image_and_adds_only_wiring() {
+        let repo = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."));
+        let real = ssot(repo).unwrap().as_table().unwrap().clone();
+        assert!(devcontainer_check(repo, &real).unwrap().is_empty());
+        let body = text(&repo.join(DEV_CONTAINERFILE)).unwrap();
+        let mut image = sub(&real, "image").unwrap();
+        let image_ref = image["ref"].as_str().unwrap().to_owned();
+        let target = "ghcr.io/example/next";
+        image.insert("name".into(), target.into());
+        let with = |key: &str, value: Value| {
+            let mut image = image.clone();
+            image.insert(key.into(), value);
+            image
+        };
+        let mut unrecorded = image.clone();
+        unrecorded.remove("released");
+        let from = "FROM ${MIOS_IMAGE_REF}";
+        let stale = image_ref.replace(":latest", ":0.2.4");
+        let next = format!("{target}:latest");
+        let digest = format!("{target}@sha256:{}", "0".repeat(64));
+        let ports = "registry.example:5000/mios";
+        for (image, body, why) in [
+            (&image, body.clone() + "RUN dnf install -y htop\n", "RUN installs"),
+            (&image, body.clone() + "RUN rpm -Uvh https://example.invalid/x.rpm\n", "RUN installs"),
+            (&image, body.clone() + "RUN rustup-init -y\n", "RUN installs"),
+            (&image, body.clone() + "COPY usr/ /usr/\n", "brings files into the image"),
+            (&image, body.replace(from, &format!("FROM {image_ref}")), "is not FROM"),
+            (&image, body.replace(&image_ref, &stale), "differs from [image].ref"),
+            (&image, body.replace(&image_ref, &next), "ARG MIOS_IMAGE_REF default 'ghcr.io/example/next:latest' does not pull a released image: it is the publication target"),
+            (&with("ref", next.as_str().into()), body.clone(), "[image].ref 'ghcr.io/example/next:latest' does not pull a released image: it is the publication target"),
+            (&with("ref", digest.into()), body.clone(), "it is the publication target"),
+            (&with("ref", ports.into()), body.clone(), "that repository is not in"),
+            (&with("released", Value::Array(vec![])), body.clone(), "released must list"),
+            (&with("released", target.into()), body.clone(), "released must list"),
+            (&unrecorded, body.clone(), "released must list"),
+        ] {
+            let tmp = tree(CI);
+            write(tmp.path(), DEV_CONTAINERFILE, &body);
+            let mut settings = real.clone();
+            settings.insert("image".into(), image.clone().into());
+            let out = devcontainer_check(tmp.path(), &settings).unwrap();
+            assert!(out.iter().any(|v| v.contains(why)), "{why}: {out:?}");
+        }
+        // Recording the target as released is what lets both move to it.
+        let mut moved = with("ref", next.as_str().into());
+        moved.insert("released".into(), Value::Array(vec![target.into()]));
+        assert!(release_violations(&moved, Some(&next)).is_empty());
+        assert_eq!(
+            (repository(ports), repository("a/b:1@sha256:0")),
+            (ports, "a/b")
         );
     }
 
