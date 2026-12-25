@@ -200,16 +200,22 @@ print(json.dumps(mc.portal_login(data, logging)))
                     .env("MIOS_PORTAL_PASSWORD", "x")
                     .env("MIOS_PORTAL_USER", "u")
             };
-            assert_eq!(login().ok()?, "[\"\", \"\"]\n");
+            let refused = |login: Run| -> Check {
+                let done = login.done()?;
+                assert_eq!((done.code, done.out.as_str()), (0, "[\"\", \"\"]\n"));
+                has(&done.err, &["no applied credential"])
+            };
+            refused(login())?;
             let copy = "MIOS_PORTAL_PASSWORD=x\nMIOS_PORTAL_USER=u\n";
             write(&dir.path().join("install.env"), copy);
-            let none = named().done()?;
-            assert_eq!((none.code, none.out.as_str()), (0, "[\"\", \"\"]\n"));
-            has(&none.err, &["no applied credential"])?;
+            refused(named())?;
             write(&dir.path().join("mios.portal.password"), "applied");
             write(&dir.path().join("mios.portal.user"), "someone");
-            let applied = named().env("CREDENTIALS_DIRECTORY", dir.path()).ok()?;
-            assert_eq!(applied, "[\"applied\", \"someone\"]\n");
+            let applied = named().env("CREDENTIALS_DIRECTORY", dir.path()).done()?;
+            assert_eq!(
+                (applied.code, applied.out.as_str(), applied.err.as_str()),
+                (0, "[\"applied\", \"someone\"]\n", "")
+            );
             Ok(())
         },
     ),
@@ -223,23 +229,31 @@ print(json.dumps(mc.portal_login(data, logging)))
             assert_eq!(get("tailscale.serve.enabled").ok()?, "true\n");
             let loopback = get("network.loopback").ok()?;
             assert_eq!(loopback, if root { "127.0.0.1\n" } else { "10.9.9.9\n" });
-            if !root {
-                return Ok(());
-            }
-            let nobody = |command: &[&str]| {
+            let person = |command: &[&str]| {
                 // The checkout may be below a home that only root may enter.
-                let drop = "--reuid=65534 --regid=65534 --clear-groups \
+                let drop = "setpriv --reuid=65534 --regid=65534 --clear-groups \
                             --inh-caps=+dac_read_search --ambient-caps=+dac_read_search";
-                let drop = drop.split_whitespace();
-                layers.reads(run("setpriv").args(drop.chain(command.iter().copied())))
+                let drop = drop.split_whitespace().filter(|_| root);
+                layers.reads(run("env").args(drop.chain(command.iter().copied())))
             };
-            let tool = ["bash", "tools/lib/miosd.sh", "mios-credential"];
-            if !installed("setpriv") || nobody(&[&tool[..], &["--help"]].concat()).done()?.code != 0
+            if !person(&["test", "-r", "tools/lib/miosd.sh"])
+                .done()
+                .is_ok_and(|done| done.code == 0)
             {
                 return skip("setpriv cannot run a program as another account");
             }
-            let got = nobody(&[&tool[..], &["get", "network.loopback"]].concat()).ok()?;
-            assert_eq!(got, "10.9.9.9\n");
+            let get = |clear: &str| {
+                let command = "tools/lib/miosd.sh mios-credential get network.loopback";
+                let words = ["env", clear, command].map(str::split_whitespace);
+                person(&words.into_iter().flatten().collect::<Vec<_>>())
+            };
+            assert_eq!(get("").ok()?, "10.9.9.9\n");
+            // With no file named, it is the one in the person's own home.
+            let own = "[network]\nloopback = \"10.8.8.8\"\n";
+            write(&layers.0.path().join("home/.config/mios/mios.toml"), own);
+            let got = get("-u MIOS_USER_TOML -u MIOS_USER_TOML_D")
+                .env("HOME", layers.0.path().join("home"));
+            assert_eq!(got.ok()?, "10.8.8.8\n");
             Ok(())
         },
     ),
@@ -247,6 +261,8 @@ print(json.dumps(mc.portal_login(data, logging)))
         "the settings readers agree, and none prints a password",
         || {
             let layers = Layers::new(VENDOR, "[ports]\nforge_http = 8411\n", "");
+            let help = miosd("mios-credential").args(["--help"]).ok()?;
+            has(&help, &["fail-closed credential reads"])?;
             for (section, key, want) in [
                 ("network", "loopback", "127.0.0.1\n"),
                 ("ports", "forge_http", "8411\n"),
