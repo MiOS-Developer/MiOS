@@ -266,12 +266,13 @@ fn each_kind_of_pad_means_the_same() {
     let (_host, desk, _bridge) = on_desktop(Host::shipped(), &pad.path);
     pad.press(0x2c0, 150);
     pad.press(0x2c3, 150);
+    until(15, || desk.did("Down down, Down up") > 0);
     assert_eq!(
         desk.desk().done,
         ["Left down, Left up", "Down down, Down up"]
     );
     pad.guide(0x2c1);
-    assert_eq!(desk.did("focus right"), 1);
+    assert!(until(15, || desk.did("focus right") == 1));
 }
 
 #[test]
@@ -311,9 +312,8 @@ fn guide_turns_the_hat_and_the_sticks_into_window_actions_once() {
     let (_host, desk, bridge) = on_desktop(Host::shipped(), &pad.path);
     pad.send(&[(3, 16, -1)], 100);
     pad.send(&[(3, 16, 0)], 200);
-    assert_eq!(
-        desk.did("Left down, Left up"),
-        1,
+    assert!(
+        until(15, || desk.did("Left down, Left up") == 1),
         "an arrow key without Guide"
     );
     pad.send(&[(1, GUIDE, 1)], 50);
@@ -322,10 +322,10 @@ fn guide_turns_the_hat_and_the_sticks_into_window_actions_once() {
         pad.send(&[(3, code, 0)], 50);
     }
     pad.send(&[(1, GUIDE, 0)], 400);
-    assert_eq!(desk.did("focus left"), 1);
-    assert_eq!(desk.did("move right"), 1);
-    let louder = bridge.log().matches(r#""action":"mios:volume up""#).count();
-    assert_eq!(louder, 1, "{}", bridge.log());
+    let louder = || bridge.log().matches(r#""action":"mios:volume up""#).count();
+    until(15, || desk.did("move right") > 0 && louder() > 0);
+    let did = [desk.did("focus left"), desk.did("move right"), louder()];
+    assert_eq!(did, [1, 1, 1], "{}", bridge.log());
 }
 
 #[test]
@@ -338,7 +338,7 @@ fn a_capture_is_announced_once_and_a_refused_one_not_at_all() {
     let mut pad = Pad::new("dualsense");
     let (_host, desk, bridge) = on_desktop(Host::on(&ssot, ""), &pad.path);
     pad.press(SOUTH, 150);
-    assert_eq!(desk.did(ENTER), 1);
+    assert!(until(15, || desk.did(ENTER) == 1));
     pad.press(NORTH, 150);
     assert!(
         until(15, || bridge.said("osd").len() == 1),
@@ -510,8 +510,8 @@ fn a_terminal_on_the_desktop_gets_tmux_verbs_for_its_own_client() {
     pause(1500);
     let ran = bridge.said("tmux").len();
     pad.press(LT, 150);
+    assert!(until(15, || desk.did("Prior down, Prior up") == before + 1));
     assert_eq!(bridge.said("tmux").len(), ran);
-    assert_eq!(desk.did("Prior down, Prior up"), before + 1);
 }
 
 /// A copy of the login service's state: this user on VT 5 (c7) and on the desktop (g2), and the greeter (gr).
