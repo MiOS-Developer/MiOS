@@ -212,11 +212,27 @@ class ControllerAudit(Base):
         listed = json.loads(self.run_cli('list', '--json').stdout)
         self.assertEqual(listed['nav']['desktop']['BTN_SOUTH'], 'hypr:movefocus down', 'list shows the resolved user projection')
 
+    def test_check_reports_a_pre_registry_key_its_row_does_not_declare(self):
+        # [desktop.hyprland].launcher_keys still binds beside the app-drawer row when a tier sets it; a chord the row
+        # does not declare is a second source and a finding. Control: the row's own chords (SUPER+Space, SUPER+r).
+        self.write_user('[desktop.hyprland]\nlauncher_keys = ["SPACE", "R"]\n')
+        r = self.run_cli('check')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.write_user('[desktop.hyprland]\nlauncher_keys = ["SPACE", "D"]\n')
+        r = self.run_cli('check')
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('FINDING: desktop.hyprland.launcher_keys: "SUPER + D" binds SUPER+d for the app-drawer row', r.stdout)
+
     def test_check_audits_the_user_nav_map(self):
         # (key:/pointer: join action_namespaces with step I2; the vendor namespaces are used here)
         self.write_user(self.NAV.format(south='hypr:movefocus down'))
         r = self.run_cli('check')
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        # The fixture unbinds the Guide tap (BTN_MODE = "none"). A user tier may: the Dock rule binds the vendor
+        # defaults only, and the app-drawer row's now-stale controller column is a note, not a finding.
+        self.assertNotIn('must be the Dock action', r.stdout)
+        self.assertIn('NOTE: app-drawer: controller "guide:tap" but the Guide tap', r.stdout)
+        self.assertNotIn('FINDING:', r.stdout)
         self.write_user(self.NAV.format(south='bogus'))
         r = self.run_cli('check')
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)

@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5927,
-  "total_metadata_entries": 4460,
-  "total_hints": 4454,
-  "total_functions_indexed": 3639,
-  "total_related_links": 9930,
+  "total_files_scanned": 5928,
+  "total_metadata_entries": 4462,
+  "total_hints": 4456,
+  "total_functions_indexed": 3643,
+  "total_related_links": 9940,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -5128,7 +5128,7 @@
     },
     {
       "path": "src/mios-rs/mios-gate/src/keybinds.rs",
-      "hint": "Audits every effective keyboard binding for collisions against the layered SSOT: [keybindings.global] (tiers, contexts, bypass, passthrough, reserved terminal chords), the Hyprland binding tables, and the literal hl.bind() lines of the generated session; plus the controller map (nav profiles per MiOS-owned context, console-capable namespaces, contract buttons). One chord normalizer; two-sided unit controls. Contract: usr/share/doc/mios/keybinds.md.",
+      "hint": "Gate keybind-collisions: audits the keyboard, mouse, touch, controller and console bindings of [keybindings.global] against the compositor tables and the generated session for collisions, leaks and per-device coverage.",
       "related": [
         "usr/share/mios/mios.toml ([keybindings.global])",
         "usr/share/mios/hyprland/hyprland.lua",
@@ -5769,6 +5769,19 @@
         "src/mios-rs/mios-node/src/lib.rs",
         "src/mios-rs/mios-node/src/node.rs",
         "usr/libexec/mios/node/"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-node/tests/node_wiring.rs",
+      "hint": "Loopback integration tests verifying live wiring of MiOSNode daemon behaviors.",
+      "related": [
+        "src/mios-rs/mios-node/src/node.rs",
+        "src/mios-rs/mios-node/src/heartbeat.rs",
+        "src/mios-rs/mios-node/src/state_sync.rs"
       ],
       "functions": [],
       "doc": null,
@@ -10245,6 +10258,25 @@
         "usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-dock-touch-edge.py",
+      "hint": "Touchscreen bottom-edge swipe (registry gesture touch:edge:bottom:up): runs the JavaScript of the shipped QML (the sensor's touch handlers in DockHotZone.qml, the arming expression in Sidebar.qml) in node against synthetic contacts and keymap lines, and checks the gesture name against the generated compositor policy and the gate. Negative controls: planted mutants of the same source must fail the same scenarios. It proves the decision logic only: no Qt, no compositor and no touch hardware are involved.",
+      "related": [
+        "usr/share/mios/quickshell/DockHotZone.qml",
+        "usr/share/mios/quickshell/Sidebar.qml",
+        "usr/share/mios/hyprland/hyprland.lua",
+        "src/mios-rs/mios-gate/src/keybinds.rs",
+        "usr/share/mios/mios.toml [keybindings.global]"
+      ],
+      "functions": [
+        "Arming",
+        "Sensor",
+        "Wiring"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -23827,7 +23859,8 @@
         "src/mios-rs/miosd/src/desktop.rs"
       ],
       "functions": [
-        "render"
+        "render",
+        "key_callback"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -48703,15 +48736,17 @@
     },
     {
       "path": "usr/share/doc/mios/keybinds.md",
-      "hint": "Global input SSOT, ownership contract, final controller and keyboard map, native Rust port and verification.",
+      "hint": "The one global binding table (row schema, device columns, token grammar, intent x device matrix), Guide and controller touchpads, the ownership contract, the controller and keyboard maps, the native bridge and verification.",
       "related": [
         "usr/share/mios/mios.toml [keybindings.global]",
-        "tools/native/mios-inputd",
+        "usr/share/mios/hyprland/hyprland.lua",
         "tools/native/mios-resolver/src/keybindings.rs",
         "src/mios-rs/mios-gate/src/keybinds.rs",
-        "tools/native/mios-controls",
-        "[keybindings.tmux]",
+        "tools/native/mios-gen/src/global_bindings.rs",
         "tools/native/mios-unit-gen/src/tmux_os.rs",
+        "tools/native/mios-controls",
+        "tools/native/mios-inputd",
+        "usr/share/mios/quickshell/DockHotZone.qml",
         "usr/share/mios/tmux/mios-keys.tmux.conf"
       ],
       "functions": [],
@@ -55129,7 +55164,7 @@
     },
     {
       "path": "usr/share/mios/quickshell/DockHotZone.qml",
-      "hint": "Thin bottom-edge strip that reveals the auto-hidden dock on pointer contact. It also holds",
+      "hint": "Bottom-edge strip of the dock. Pointer contact on its lowest [theme.shell].dock_reveal_px reveals the",
       "related": [
         "usr/share/mios/quickshell/Sidebar.qml",
         "usr/share/mios/mios.toml [theme.shell].dock_reveal_px"
