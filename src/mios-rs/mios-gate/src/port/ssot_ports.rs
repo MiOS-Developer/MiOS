@@ -1,6 +1,6 @@
 // AI-hint: Checks that a literal beside a port variable equals that port's [ports] value, and that every allocated port is referenced by a consumer or registered as unbound.
 // AI-related: usr/share/mios/mios.toml, automation/98-drift-checks.sh, src/mios-rs/mios-gate/src/port/support.rs
-use super::support::{port_keys, repr, ssot, text_lossy, tracked, under, Check};
+use super::support::{port_keys, present, repr, ssot, text_lossy, tracked, under, Check};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
@@ -151,7 +151,7 @@ fn port_fallbacks(root: &Path) -> Result<Check, String> {
     }
     let mut paths = Vec::new();
     for dir in ROOTS.map(|r| root.join(r)) {
-        if dir.is_dir() {
+        if present(root, &dir)? {
             scan_paths(root, &dir, &mut paths)?;
         }
     }
@@ -431,102 +431,152 @@ fn ports_bound(root: &Path) -> Result<Check, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::support::SSOT;
+    use super::super::ssot_nodes::fixture::{shipped, Table, GONE};
     use super::*;
-    use std::process::Command;
 
-    fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
-        let tmp = tempfile::tempdir().unwrap();
-        for (rel, text) in files {
-            let path = tmp.path().join(rel);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        }
-        for args in [&["init", "-q"][..], &["add", "-A"]] {
-            let git = Command::new("git")
-                .arg("-C")
-                .arg(tmp.path())
-                .args(args)
-                .status();
-            assert!(git.unwrap().success());
-        }
-        tmp
-    }
+    const NO_SSOT: &str = "cannot run: cannot read <root>/usr/share/mios/mios.toml: No such file or directory (os error 2)";
 
     #[test]
-    fn every_literal_idiom_is_compared_with_the_port_table() {
-        let tmp = tree(&[
-            (
-                SSOT,
-                "[ports]\nt_one = 81\nt_two = 82\nstale_fallbacks = [\"usr/bin/gone:T_ONE\", \"usr/bin/known:T_ONE\"]\n",
-            ),
-            ("usr/bin/known", "${MIOS_PORT_T_ONE:-80}\n"),
-            (
-                "usr/bin/a",
-                "# ${MIOS_PORT_T_ONE:-1}\nget(\"MIOS_PORTS_T_ONE\", \"081\") or 7\n\
-                 X=${MIOS_PORTS_T_TWO:=82} ${MIOS_PORT_T_NEW:-9}\n",
-            ),
-            ("usr/bin/b", "_MiosPort 'MIOS_PORTS_T_TWO' 5\n"),
-            ("usr/bin/c", "get('MIOS_T_TWO_PORT', '6')\n"),
-            ("usr/lib/systemd/system/d.service", "Environment=MIOS_PORT_T_TWO=4\n"),
-            ("usr/lib/mios/target/e", "${MIOS_PORT_T_ONE:-1}\n"),
-        ]);
-        let beside = "a literal beside the name is the hardcode the SSOT exists to replace";
-        assert_eq!(
-            port_fallbacks(tmp.path()).unwrap().findings,
-            [
-                "usr/bin/a pairs MIOS_PORT_T_NEW with literal 9, but [ports] has no 't_new' key, so nothing is rendered and the literal masks the missing key".to_owned(),
-                format!("usr/bin/a pairs MIOS_PORT_T_ONE with 7, SSOT says 81 -- {beside}"),
-                format!("usr/bin/b pairs MIOS_PORT_T_TWO with 5, SSOT says 82 -- {beside}"),
-                format!("usr/bin/c pairs MIOS_PORT_T_TWO with 6, SSOT says 82 -- {beside}"),
-                format!("usr/lib/systemd/system/d.service pairs MIOS_PORT_T_TWO with 4, SSOT says 82 -- {beside}"),
-                "[ports].stale_fallbacks still lists 'usr/bin/gone:T_ONE', which now agrees with the SSOT or no longer exists -- the register only shrinks".to_owned(),
-            ]
+    fn port_rows() {
+        let mut table = Table::default();
+        let (fallbacks, bound) = (CHECKS[0].1, CHECKS[1].1);
+
+        let two = "[ports]\nt_one = 81\nt_two = 82\n";
+        let stale = |file: &str, key: &str, literal: u16, want: u16| {
+            format!("{file} pairs MIOS_PORT_{key} with {literal}, SSOT says {want} -- a literal beside the name is the hardcode the SSOT exists to replace")
+        };
+        let unrendered = |file: &str, key: &str, literal: u16| {
+            format!("{file} pairs MIOS_PORT_{key} with literal {literal}, but [ports] has no '{}' key, so nothing is rendered and the literal masks the missing key", key.to_lowercase())
+        };
+        let shrinks = |entry: &str| {
+            format!("[ports].stale_fallbacks still lists '{entry}', which now agrees with the SSOT or no longer exists -- the register only shrinks")
+        };
+        table.row(
+            "every spelling in one tree",
+            fallbacks,
+            &format!("{two}stale_fallbacks = [\"usr/bin/gone:T_ONE\", \"usr/bin/known:T_ONE\"]\n"),
+            &[
+                ("usr/bin/known", "${MIOS_PORT_T_ONE:-80}\n"),
+                (
+                    "usr/bin/a",
+                    "# ${MIOS_PORT_T_ONE:-1}\nget(\"MIOS_PORTS_T_ONE\", \"081\") or 7\n\
+                     X=${MIOS_PORTS_T_TWO:=82} ${MIOS_PORT_T_NEW:-9}\n",
+                ),
+                ("usr/bin/b", "_MiosPort 'MIOS_PORTS_T_TWO' 5\n"),
+                ("usr/bin/c", "get('MIOS_T_TWO_PORT', '6')\n"),
+                (
+                    "usr/lib/systemd/system/d.service",
+                    "Environment=MIOS_PORT_T_TWO=4\n",
+                ),
+                ("usr/lib/mios/target/e", "${MIOS_PORT_T_ONE:-1}\n"),
+            ],
+            &[
+                unrendered("usr/bin/a", "T_NEW", 9),
+                stale("usr/bin/a", "T_ONE", 7, 81),
+                stale("usr/bin/b", "T_TWO", 5, 82),
+                stale("usr/bin/c", "T_TWO", 6, 82),
+                stale("usr/lib/systemd/system/d.service", "T_TWO", 4, 82),
+                shrinks("usr/bin/gone:T_ONE"),
+            ],
         );
-    }
-
-    #[test]
-    fn agreeing_literals_are_clean_and_nothing_to_scan_is_not() {
-        let table = (SSOT, "[ports]\nt_one = 81\n");
-        let tmp = tree(&[table, ("usr/bin/a", "${MIOS_PORT_T_ONE:-81}\n")]);
-        let check = port_fallbacks(tmp.path()).unwrap();
-        assert_eq!(check.findings, [""; 0]);
-        assert_eq!(
-            check.summary,
-            "1 file(s) scanned; every MIOS_PORT_* literal matches [ports]"
-        );
-        assert!(port_fallbacks(tree(&[table]).path()).is_err());
-        assert!(port_fallbacks(tree(&[(SSOT, "[ports]\n"), ("usr/bin/a", "")]).path()).is_err());
-    }
-
-    #[test]
-    fn ports_nothing_reads_and_register_rot_are_reported() {
-        let tmp = tree(&[
+        // Each line with the port written as @, in a file of its own: another number is found.
+        let spellings = [
+            ("shell_default", "P=\"${MIOS_PORTS_T_ONE:-@}\""),
+            ("shell_assign", "P=\"${MIOS_PORT_T_ONE:=@}\""),
+            ("double_quoted", "get(\"MIOS_PORTS_T_ONE\", \"@\")"),
+            ("single_quoted", "get('MIOS_PORTS_T_ONE', '@')"),
             (
-                SSOT,
-                "[ports]\nstack_id = 0\nt_one = 81\nt_two = 82\nunbound = [\"t_ghost\", \"t_one\", \"t_one\"]\n",
+                "second_literal",
+                "int(e.get(\"MIOS_PORTS_T_ONE\", \"81\") or @)",
             ),
-            ("usr/bin/a", "$MIOS_PORTS_T_ONE\n"),
-            ("docs/b", "$MIOS_PORTS_T_TWO\n"),
-        ]);
-        assert_eq!(
-            ports_bound(tmp.path()).unwrap().findings,
-            [
+            ("bare_or", "get(\"MIOS_PORTS_T_ONE\") or \"@\""),
+            ("argument_pair", "_MiosPort 'MIOS_PORTS_T_ONE' @"),
+            ("unit_pin", "Environment=MIOS_PORTS_T_ONE=@"),
+            ("suffixed_name", "get(\"MIOS_T_ONE_PORT\", \"@\")"),
+        ]
+        .map(|(name, line)| (format!("usr/libexec/mios/{name}"), line));
+        for port in ["80", "81"] {
+            let bodies = spellings
+                .each_ref()
+                .map(|(file, line)| (file, line.replace('@', port)));
+            let files = bodies
+                .each_ref()
+                .map(|(file, body)| (file.as_str(), body.as_str()));
+            let mut want: Vec<_> = files
+                .iter()
+                .filter(|_| port == "80")
+                .map(|(file, _)| stale(file, "T_ONE", 80, 81))
+                .collect();
+            want.sort();
+            table.row(port, fallbacks, two, &files, &want);
+        }
+        let literal = "${MIOS_PORT_T_ONE:-1}\n";
+        table.row(
+            "references, comments, prose and projections",
+            fallbacks,
+            two,
+            &[
+                ("usr/bin/reference", "P=\"${MIOS_PORTS_T_ONE}\"\n"),
+                (
+                    "usr/bin/hash",
+                    "  # ${MIOS_PORT_T_ONE:-1} ${MIOS_PORT_T_NEW:-9}\n",
+                ),
+                ("usr/bin/slashes", "// ${MIOS_PORT_T_ONE:-1}\n"),
+                ("usr/bin/dashes", "-- ${MIOS_PORT_T_ONE:-1}\n"),
+                ("usr/bin/semicolon", "; ${MIOS_PORT_T_ONE:-1}\n"),
+                ("usr/lib/mios/a.md", literal),
+                ("usr/lib/mios/reference/a", literal),
+                ("automation/lib/globals.sh", literal),
+                ("usr/share/outside_the_roots", literal),
+            ],
+            &["clean: 5 file(s) scanned; every MIOS_PORT_* literal matches [ports]"],
+        );
+        table.row(
+            "a second name for no port",
+            fallbacks,
+            two,
+            &[("usr/bin/a", "get(\"MIOS_PG_PORT\", \"5432\")\n")],
+            &[unrendered("usr/bin/a", "PG", 5432)],
+        );
+        let known = ("usr/bin/known", "${MIOS_PORT_T_ONE:-80}\n");
+        for (register, want) in [
+            ("[]", vec![stale("usr/bin/known", "T_ONE", 80, 81)]),
+            ("[\"\", \" usr/bin/known:T_ONE \"]", vec!["clean: 1 file(s) scanned; every MIOS_PORT_* literal matches [ports] or is one of 1 registered as shrink-only debt".to_owned()]),
+            ("[\"usr/bin/known:T_ONE\", \"usr/bin/known:T_ONE\"]", vec!["[ports].stale_fallbacks lists an entry twice: usr/bin/known:T_ONE".to_owned()]),
+            ("[\"usr/bin/known:T_ONE\", \"usr/bin/known:T_TWO\"]", vec![shrinks("usr/bin/known:T_TWO")]),
+            ("3", vec!["cannot run: [ports].stale_fallbacks is not a list".to_owned()]),
+        ] {
+            let toml = format!("{two}stale_fallbacks = {register}\n");
+            table.row(register, fallbacks, &toml, &[known], &want);
+        }
+        let agrees = ("usr/bin/a", "${MIOS_PORT_T_ONE:-81}\n");
+        for (case, toml, files, want) in [
+            ("an agreeing literal", two, &[agrees][..], "clean: 1 file(s) scanned; every MIOS_PORT_* literal matches [ports]"),
+            ("a literal with a leading zero", two, &[("usr/bin/a", "${MIOS_PORT_T_ONE:-081}\n")], "clean: 1 file(s) scanned; every MIOS_PORT_* literal matches [ports]"),
+            ("nothing to scan", two, &[], "cannot run: no file to scan under usr/lib/systemd/system, usr/share/containers/systemd, usr/libexec/mios, usr/lib/mios, usr/bin, automation"),
+            ("a tracked root that is gone", two, &[agrees, ("automation/x", ""), ("automation", GONE)], "cannot run: automation is tracked but missing from the worktree -- the subject of this check is gone, which is not a pass"),
+            ("an empty port table", "[ports]\n", &[agrees], "cannot run: [ports] is empty -- the gate would pass vacuously"),
+            ("fallbacks without an SSOT", GONE, &[agrees], NO_SSOT),
+        ] {
+            table.row(case, fallbacks, toml, files, &[want]);
+        }
+
+        let idle = |key: &str| {
+            format!("port '{key}' is allocated but no Quadlet, unit or program references MIOS_PORT_{} -- the collision check guards a number nothing binds", key.to_uppercase())
+        };
+        table.row(
+            "ports nothing reads and a rotten register",
+            bound,
+            "[ports]\nstack_id = 0\nt_one = 81\nt_two = 82\nunbound = [\"t_ghost\", \"t_one\", \"t_one\"]\n",
+            &[("usr/bin/a", "$MIOS_PORTS_T_ONE\n"), ("docs/b", "$MIOS_PORTS_T_TWO\n")],
+            &[
                 "[ports].unbound lists a key twice: t_one",
                 "[ports].unbound names 't_ghost', which is not a [ports] key",
                 "port 't_one' IS referenced now but still sits in [ports].unbound -- the register only shrinks, so remove it",
-                "port 't_two' is allocated but no Quadlet, unit or program references MIOS_PORT_T_TWO -- the collision check guards a number nothing binds",
-            ]
+                &idle("t_two"),
+            ],
         );
-    }
-
-    #[test]
-    fn a_port_read_from_the_table_by_key_is_bound() {
-        let tmp = tree(&[
-            (
-                SSOT,
-                "[ports]\nt_rs = 1\nt_py = 2\nt_idle = 3\nunbound = [\"t_idle\"]\n",
-            ),
+        let by_key = [
             (
                 "src/a.rs",
                 "let Some(p) = doc.get(\"ports\") else {};\np.get(\"t_rs\");\n",
@@ -539,36 +589,188 @@ mod tests {
                 "src/tests/c.rs",
                 "d.get(\"ports\").and_then(|p| p.get(\"t_idle\"))",
             ),
-        ]);
-        let check = ports_bound(tmp.path()).unwrap();
-        assert_eq!(check.findings, [""; 0]);
-        assert_eq!(
-            check.summary,
-            "3 port(s): 2 referenced by a consumer, 1 registered unbound"
+        ];
+        let keyed = "[ports]\nstack_id = 0\nt_rs = 1\nt_py = 2\nt_idle = 3\nunbound = [\" t_idle \", \"\"]\n";
+        table.row(
+            "ports read by key",
+            bound,
+            keyed,
+            &by_key,
+            &["clean: 3 port(s): 2 referenced by a consumer, 1 registered unbound"],
         );
-        std::fs::remove_dir_all(tmp.path().join(".git")).unwrap();
-        assert!(ports_bound(tmp.path()).is_err());
+        let untracked = [&by_key[..], &[(".git", GONE)]].concat();
+        table.row(
+            "no repository to list",
+            bound,
+            keyed,
+            &untracked,
+            &["cannot run: git ls-files failed in <root> (exit 128): *"],
+        );
+
+        // Each file reads the port named beside it, and the last column says whether that binds it.
+        let python = "p = d[\"ports\"][\"KEY\"]\n";
+        let rust = "d.get(\"ports\").and_then(|p| p.get(\"KEY\"))\n";
+        let variable = "P=${MIOS_PORTS_UPPER}\n";
+        let consumers = [
+            (
+                "quadlet",
+                "usr/share/containers/systemd/a.container",
+                "PublishPort=${MIOS_PORT_UPPER}:80\n",
+                true,
+            ),
+            ("unit", "usr/lib/systemd/system/a.service", variable, true),
+            (
+                "server",
+                "usr/lib/mios/agent-pipe/server.py",
+                variable,
+                true,
+            ),
+            ("prefix", "usr/bin/a", "$MIOS_PORTS_UPPER_ADMIN\n", false),
+            ("manual", "usr/share/doc/mios/x.md", variable, false),
+            ("reference", "usr/share/mios/reference/x", variable, false),
+            ("globals", "automation/lib/globals.sh", variable, false),
+            ("ledger", "tasks.jsonl", variable, false),
+            ("decisions", "ADR.md", variable, false),
+            ("rust_program", "src/consumer.rs", rust, true),
+            ("rust_test", "crate/tests/it.rs", rust, false),
+            ("rust_in_python", "src/consumer.py", rust, false),
+            ("python_file", "usr/libexec/mios/x.py", python, true),
+            (
+                "python_shebang",
+                "usr/libexec/mios/mios-x",
+                &format!("#!/usr/bin/env python3\n{python}"),
+                true,
+            ),
+            (
+                "shell_shebang",
+                "usr/libexec/mios/mios-y",
+                &format!("#!/usr/bin/bash\n{python}"),
+                false,
+            ),
+            ("python_test", "usr/libexec/mios/test_x.py", python, false),
+            (
+                "python_dash_test",
+                "usr/libexec/mios/test-x.py",
+                python,
+                false,
+            ),
+            ("python_suite", "tests/x.py", python, false),
+            ("crate_suite", "tools/native/c/tests/x.py", python, false),
+        ];
+        let mut toml = "[ports]\n".to_owned();
+        let mut want = Vec::new();
+        let bodies = consumers.map(|(key, file, body, binds)| {
+            toml.push_str(&format!("{key} = 81\n"));
+            if !binds {
+                want.push(idle(key));
+            }
+            (
+                file,
+                body.replace("UPPER", &key.to_uppercase())
+                    .replace("KEY", key),
+            )
+        });
+        want.sort();
+        let files = bodies.each_ref().map(|(file, body)| (*file, body.as_str()));
+        table.row("who binds a port", bound, &toml, &files, &want);
+        let ssot_only = "[ports]\nt_one = 81\n[x]\nurl = \"${MIOS_PORTS_T_ONE}\"\n";
+        table.row(
+            "a port the SSOT alone names",
+            bound,
+            ssot_only,
+            &[],
+            &[idle("t_one")],
+        );
+        for (case, toml, want) in [
+            ("an empty table of ports", "[ports]\nunbound = []\n", "[ports] declares no numeric port -- the gate would pass vacuously over an empty set"),
+            ("a register that is no list", "[ports]\nt_one = 81\nunbound = 3\n", "cannot run: [ports].unbound is not a list"),
+            ("no SSOT", GONE, NO_SSOT),
+        ] {
+            table.row(case, bound, toml, &[agrees], &[want]);
+        }
+        table.finish();
     }
 
     #[test]
-    fn only_rust_code_outside_comments_and_tests_reads_a_port() {
+    fn lookup_rows() {
+        let mut table = Table::default();
         let lookups = Lookups::new().unwrap();
-        let read = |src: &str| lookups.rust(src).into_iter().collect::<Vec<_>>().join(" ");
+        let bound = "if let Some(tab) = doc.get(\"ports\").and_then(|v| v.as_table()) {\n    \
+                     if let Some(p) = tab.get(\"t_one\").and_then(|v| v.as_integer()) {}\n}\n";
         let chain = r#"d.get("ports").and_then(|p| p.get("t_one"))"#;
-        for prefix in [
-            "",
-            "/* a /* b */ c */ ",
-            r##"let q = '"'; let u = "//"; let r = r#"/* "x"#; "##,
-            r#"bar"//"; "#,
-            r#"x.get("ports").and_then(|a| b."#,
+        let commented = |with: &str| {
+            bound
+                .lines()
+                .map(|l| format!("{with} {l}\n"))
+                .collect::<String>()
+        };
+        for (src, want) in [
+            (bound.to_owned(), "t_one"),
+            ("let t = d\n    .get(\"ports\")\n    .and_then(|p| p.as_table())?;\nt.get(\"t_one\");\n".into(), "t_one"),
+            (chain.into(), "t_one"),
+            (format!("/* a /* b */ c */ {chain}"), "t_one"),
+            (format!("/* note */ {chain}"), "t_one"),
+            (format!(r##"let q = '"'; let u = "//"; let r = r#"/* "x"#; {chain}"##), "t_one"),
+            (format!("let q = '\"'; let u = \"http://h/*x\"; let r = r#\"// \"no\" comment\"#;\n{bound}"), "t_one"),
+            (format!(r#"bar"//"; {chain}"#), "t_one"),
+            (format!(r#"bar"\"//"; {chain}"#), "t_one"),
+            (format!(r#"x.get("ports").and_then(|a| b{}"#, &chain[1..]), "t_one"),
+            (format!("// {chain}"), ""),
+            (format!("let x = 1; // {chain}\n"), ""),
+            (commented("//"), ""),
+            (commented("///"), ""),
+            (format!("/* {bound} */"), ""),
+            (format!("/* outer /* nested */ {bound} */"), ""),
+            (format!("/* /* */ {chain}"), ""),
+            (format!("#[cfg(test)]\n{chain}"), ""),
+            (format!("fn main() {{}}\n#[cfg(test)]\nmod tests {{\n{bound}}}\n"), ""),
+            (format!("let r = r\"\\\"; //{chain}"), ""),
+            (chain.replace("|p|", "|q|"), ""),
+            (bound.replace("\"ports\"", "\"rde\""), ""),
+            ("let Some(t) = d.get(\"ports\");\nu.get(\"t_one\");\n".into(), ""),
+            ("t.get(\"t_one\");\nlet Some(t) = d.get(\"ports\");\n".into(), ""),
         ] {
-            let chain = chain.trim_start_matches(if prefix.ends_with("b.") { "d." } else { "" });
-            assert_eq!(read(&format!("{prefix}{chain}")), "t_one", "{prefix}");
+            let read: Vec<_> = lookups.rust(&src).into_iter().collect();
+            table.same(&src, read.join(" "), want.to_owned());
         }
-        for prefix in ["// ", "/* /* */ ", "#[cfg(test)]\n", "let r = r\"\\\"; //"] {
-            assert_eq!(read(&format!("{prefix}{chain}")), "", "{prefix}");
+        let chain = "    \"port\": (base.get(\"ports\") or {}).get(\"t_one\"),\n";
+        for (src, want) in [
+            (chain.to_owned(), "t_one"),
+            ("d.get(\"ports\", {}).get(\"t_one\")".into(), "t_one"),
+            ("d[\"ports\"][\"t_one\"]".into(), "t_one"),
+            (chain.replace("\"ports\"", "\"paths\""), ""),
+            (format!("# {chain}"), ""),
+        ] {
+            let read: Vec<_> = lookups.python(&src).into_iter().collect();
+            table.same(&src, read.join(" "), want.to_owned());
         }
-        assert_eq!(read(&chain.replace("|p|", "|q|")), "");
-        assert_eq!(read(r#"t.get("t_one"); let t = d.get("ports");"#), "");
+        table.finish();
+    }
+
+    #[test]
+    fn shipped_declarations() {
+        let (root, data) = shipped();
+        let mut table = Table::default();
+        let drained = register(&data, "stale_fallbacks").unwrap();
+        table.same("registered stale literals", drained, Vec::new());
+        let unbound = register(&data, "unbound").unwrap();
+        for key in ["guacd", "redis", "pxe_hub_api", "forge_ssh", "devpod_agent"] {
+            let real = port_keys(&data).contains(key);
+            let waived = unbound.iter().any(|k| k == key);
+            table.same(key, (real, waived), (true, false));
+        }
+        let consumer = std::fs::read_to_string(root.join("src/mios-rs/miosd/src/rde.rs")).unwrap();
+        let read = Lookups::new().unwrap().rust(&consumer);
+        table.same(
+            "the consumer of devpod_agent",
+            read.contains("devpod_agent"),
+            true,
+        );
+        let mut paths = Vec::new();
+        for dir in ROOTS {
+            scan_paths(&root, &root.join(dir), &mut paths).unwrap();
+        }
+        table.same("more than 200 files scanned", paths.len() > 200, true);
+        table.finish();
     }
 }
