@@ -214,30 +214,41 @@ mod tests {
     }
 
     #[test]
-    fn a_role_picks_its_agent_and_an_unreachable_one_loses_its_endpoint() {
+    fn a_turn_finds_its_agent_and_its_text() {
+        // A role picks its agent, and an unreachable one loses its endpoint.
         let app = App::for_test("", &[("MIOS_AI_MODEL", " small ")]);
         let all = agents(json!({
             "alpha": {"role": "Coder", "endpoint": "http://a"},
             "beta": {"role": "research", "default": true, "endpoint": "http://b"},
+            "gamma": {"role": "vision", "endpoint": "http://c"},
             "worker": {"role": "heavy", "endpoint": "http://w", "model": "big", "health_gate": true},
         }));
-        assert_eq!(pick_among(&app, &all, " coder ").0, "alpha");
-        assert_eq!(pick_among(&app, &all, "nobody").0, "beta");
-        assert_eq!(pick_among(&app, &agents(json!({"only": {}})), "").0, "only");
-        let picked = pick_among(&app, &all, "heavy").1;
-        assert_eq!(
-            (&picked["endpoint"], &picked["model"]),
-            (&json!(""), &json!("small"))
-        );
+        let only = agents(json!({"only": {}}));
+        let asleep =
+            json!({"role": "heavy", "endpoint": "", "model": "small", "health_gate": true});
+        for (agents, role, name, cfg) in [
+            (&all, " coder ", "alpha", &all["alpha"]),
+            (&all, "vision", "gamma", &all["gamma"]),
+            (&all, "nobody", "beta", &all["beta"]),
+            (&only, "", "only", &json!({})),
+            (&all, "heavy", "worker", &asleep),
+            (&Registry::new(), "", "", &json!({"endpoint": ""})),
+        ] {
+            let picked = pick_among(&app, agents, role);
+            assert_eq!((&*picked.0, &picked.1), (name, cfg), "{role:?}");
+        }
         app.part::<NodeLive>().mark("worker", true);
         assert_eq!(pick_among(&app, &all, "heavy").1, all["worker"]);
-        assert_eq!(pick_among(&app, &Registry::new(), "").0, "");
-    }
 
-    #[test]
-    fn thinking_is_removed_as_the_python_did() {
+        // Thinking is removed as the Python did.
         for (text, answer) in [
             ("Before. <think>internal</think> After.", "Before. After."),
+            (
+                "<think>weighing options</think>The answer is 42.",
+                "The answer is 42.",
+            ),
+            ("<reasoning>hmm</reasoning>Done.", "Done."),
+            ("plain text", "plain text"),
             ("H.\n<think>m\nt</think>\nF.", "H.\nF."),
             ("Body. <think>unclosed", "Body."),
             ("<THINK>x</Think> kept", "kept"),
@@ -251,78 +262,130 @@ mod tests {
         ] {
             assert_eq!(strip_think_tags(text), answer, "{text}");
         }
-    }
 
-    #[test]
-    fn the_newest_user_text_is_found_in_text_and_in_parts() {
-        let text = |messages: Value| extract_last_user_text(messages.as_array().unwrap());
-        assert_eq!(
-            text(
+        // The newest user text is found in text and in parts.
+        for (messages, text) in [
+            (
                 json!([{"role": "user", "content": "1"}, {"role": "user", "content": "2"},
-                {"role": "assistant", "content": "3"}, "x"])
+                    {"role": "assistant", "content": "3"}, "x"]),
+                "2",
             ),
-            "2"
-        );
-        assert_eq!(
-            text(json!([{"role": "user", "content": [
-                {"type": "image_url"}, {"type": "text", "text": "describe"}, {"type": "text", "text": "no"}]}])),
-            "describe"
-        );
-        assert_eq!(text(json!([{"role": "assistant", "content": "hi"}])), "");
+            (
+                json!([{"role": "user", "content": "1"}, {"role": "assistant", "content": "3"},
+                    {"role": "user", "content": "2"}]),
+                "2",
+            ),
+            (
+                json!([{"role": "user", "content": [{"type": "image_url"},
+                    {"type": "text", "text": "describe"}, {"type": "text", "text": "no"}]}]),
+                "describe",
+            ),
+            (json!([{"role": "assistant", "content": "hi"}, "x"]), ""),
+        ] {
+            let found = extract_last_user_text(messages.as_array().unwrap());
+            assert_eq!(found, text, "{messages}");
+        }
+
+        // Only a clear no lets a probe skip the certificate check.
+        for (value, verify) in [
+            (None, true),
+            (Some("true"), true),
+            (Some("maybe"), true),
+            (Some(""), true),
+            (Some("yes"), true),
+            (Some("1"), true),
+            (Some("false"), false),
+            (Some("FALSE"), false),
+            (Some("0"), false),
+            (Some("no"), false),
+            (Some("No"), false),
+        ] {
+            let env = value.map(|value| ("MIOS_SECURITY_PROBE_VERIFY_TLS", value));
+            let app = App::for_test("", env.as_slice());
+            let config = app.part::<Config>();
+            assert_eq!(config.probe_verify_tls, verify, "{value:?}");
+        }
     }
 
     #[tokio::test]
-    async fn a_recent_probe_is_trusted_and_a_switched_off_agent_is_never_live() {
-        let app = App::for_test("", &[]);
-        let gated = |endpoint: &str| json!({"endpoint": endpoint, "health_gate": true});
-        let all = agents(json!({
-            "up": gated("http://127.0.0.1:1"), "down": gated("http://127.0.0.1:1"),
-            "off": {"endpoint": "http://127.0.0.1:1", "enabled": false, "health_gate": true},
-            "blank": gated("  "), "none": {}, "number": {"endpoint": 1},
-        }));
-        app.part::<NodeLive>().mark("up", true);
-        app.part::<NodeLive>().mark("down", false);
-        app.part::<NodeLive>().mark("off", true);
-        assert_eq!(
-            live_among(&app, &all).await,
-            HashSet::from(["up".to_owned()])
-        );
-    }
-
-    #[tokio::test]
-    async fn only_an_endpoint_that_lists_its_models_is_live() {
-        use axum::{http::StatusCode, response::Redirect, routing::get, Router};
-        let router = Router::new()
-            .route("/up/models", get(|| async { "{}" }))
-            .route("/locked/models", get(|| async { StatusCode::UNAUTHORIZED }))
-            .route(
-                "/moved/models",
-                get(|| async { Redirect::temporary("/up/models") }),
-            )
-            .route("/slow/models", get(std::future::pending::<&'static str>));
+    async fn only_an_agent_that_answers_is_live() {
+        use axum::{
+            extract::Path,
+            http::{HeaderMap, StatusCode},
+            response::{IntoResponse, Redirect},
+            routing::get,
+            Router,
+        };
+        // What the server answers under each agent's name; it wants the key too.
+        let models = |Path(name): Path<String>, headers: HeaderMap| async move {
+            let key = headers.get("authorization").map(|key| key.as_bytes());
+            match name.as_str() {
+                _ if key != Some(b"Bearer synthetic") => StatusCode::FORBIDDEN.into_response(),
+                "up" => "{}".into_response(),
+                "locked" => StatusCode::UNAUTHORIZED.into_response(),
+                "moved" => Redirect::temporary("/up/models").into_response(),
+                "slow" => std::future::pending().await,
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = format!("http://{}", listener.local_addr().unwrap());
+        let router = Router::new().route("/{name}/models", get(models));
         tokio::spawn(async move { axum::serve(listener, router).await });
-        let app = App::for_test("", &[("MIOS_NODE_LIVENESS_CONNECT_S", "0.3")]);
-        let mut all = Registry::new();
-        for name in ["up", "locked", "moved", "slow"] {
-            let endpoint = format!("{at}/{name}/");
-            all.insert(
-                name.into(),
-                json!({"endpoint": endpoint, "health_gate": true}),
-            );
-        }
-        all.insert(
-            "refused".into(),
-            json!({"endpoint": "http://127.0.0.1:1", "health_gate": true}),
+        let app = App::for_test(
+            "",
+            &[
+                ("MIOS_NODE_LIVENESS_CONNECT_S", "0.3"),
+                ("MIOS_AGENT_PIPE_BACKEND", &at),
+                ("MIOS_AGENT_PIPE_BACKEND_KEY", "synthetic"),
+            ],
         );
-        assert_eq!(
-            live_among(&app, &all).await,
-            HashSet::from(["up".to_owned()])
-        );
+        let gated = |endpoint: &str| json!({"endpoint": endpoint, "health_gate": true});
+        let served = |name: &str| gated(&format!("{at}/{name}/"));
+        let dead = "http://127.0.0.1:1";
         let known = app.part::<NodeLive>();
-        for name in ["locked", "moved", "slow", "refused"] {
-            assert!(!known.get(name).unwrap().1, "{name}");
+        // The agent, its last probe, whether it is live, and what is known of it afterwards.
+        let cases = [
+            ("open", json!({"endpoint": dead}), None, true, None),
+            ("other", json!({"endpoint": dead}), None, true, None),
+            ("was up", gated(dead), Some(true), true, Some(true)),
+            ("was down", served("up"), Some(false), false, Some(false)),
+            (
+                "off",
+                json!({"endpoint": dead, "enabled": false, "health_gate": true}),
+                Some(true),
+                false,
+                Some(true),
+            ),
+            (
+                "off and ungated",
+                json!({"endpoint": dead, "enabled": false}),
+                None,
+                false,
+                None,
+            ),
+            ("empty", json!({"endpoint": ""}), None, false, None),
+            ("blank", gated("  "), None, false, None),
+            ("none", json!({}), None, false, None),
+            ("number", json!({"endpoint": 1}), None, false, None),
+            ("up", served("up"), None, true, Some(true)),
+            ("locked", served("locked"), None, false, Some(false)),
+            ("missing", served("missing"), None, false, Some(false)),
+            ("moved", served("moved"), None, false, Some(false)),
+            ("slow", served("slow"), None, false, Some(false)),
+            ("refused", gated(dead), None, false, Some(false)),
+        ];
+        let mut all = Registry::new();
+        for (name, cfg, last, ..) in &cases {
+            all.insert((*name).into(), cfg.clone());
+            if let Some(reachable) = last {
+                known.mark(name, *reachable);
+            }
+        }
+        let live = live_among(&app, &all).await;
+        for (name, _, _, reachable, after) in cases {
+            assert_eq!(live.contains(name), reachable, "{name}");
+            assert_eq!(known.get(name).map(|(_, up)| up), after, "{name}");
         }
     }
 }
