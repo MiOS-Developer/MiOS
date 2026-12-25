@@ -16,6 +16,7 @@ use regex::Regex;
 use serde_json::{json, Map, Value};
 
 use crate::{
+    access::firewall::note_untrusted,
     app::{App, Part},
     context::grounding::{current_date_str, current_year, get_client_env, temporal_reference},
     ctx, http, info,
@@ -755,6 +756,8 @@ pub fn web_research_enrich<'a>(
         if !flagged && !hinted() {
             return String::new();
         }
+        // These pages reach the chat without going through a tool call.
+        note_untrusted(app, &conv_key(), "web_research");
 
         let mut search_q = py::strip(query).to_owned();
         let env = get_client_env();
@@ -1210,7 +1213,10 @@ pub fn sources_annotations(refs: &[SourceRef], text: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{context::grounding::ClientEnv, server::registries::ConvKey};
+    use crate::{
+        access::firewall::read_untrusted, context::grounding::ClientEnv,
+        server::registries::ConvKey,
+    };
     use std::os::unix::fs::PermissionsExt;
 
     const PROSE: &str = "Real prose that reports the storm at length, with enough words to stay in the body of the page.";
@@ -1559,6 +1565,7 @@ esac
         let mut refined = run.given.clone();
         let (text, sources) = ctx::scope(async {
             ctx::set(Sources::default());
+            ctx::set(ConvKey("chat#fork:helper".into()));
             ctx::set(ClientEnv(run.client));
             let refined = Some(&mut refined);
             let text =
@@ -1571,6 +1578,8 @@ esac
         let mut calls: Vec<&str> = log.lines().collect();
         calls.sort();
         assert_eq!(calls, run.calls, "calls: {label}");
+        let noted = if calls.is_empty() { "" } else { "web_research" };
+        assert_eq!(read_untrusted(&tools.app, "chat"), noted, "{label}");
         assert_eq!(sources, refs(run.sources), "sources: {label}");
         let judge = locked(&replies);
         assert_eq!(judge.0, judge.1.len(), "questions to the judge: {label}");
