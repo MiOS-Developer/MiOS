@@ -77,7 +77,7 @@ fn words(value: &toml::Value) -> Vec<&str> {
     let list = value.as_array().unwrap().iter();
     list.map(|word| word.as_str().unwrap()).collect()
 }
-/// Path, kind, mode, owner, inode and content of everything below a folder.
+/// Path, kind, mode, owner, group, inode and content of everything below a folder.
 fn snapshot(root: &Path) -> BTreeMap<PathBuf, String> {
     let mut seen = BTreeMap::new();
     for entry in fs::read_dir(root).unwrap() {
@@ -93,7 +93,10 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, String> {
         } else {
             String::new()
         };
-        seen.insert(path, format!("{:o} {} {content}", meta.mode(), meta.uid()));
+        seen.insert(
+            path,
+            format!("{:o} {} {} {content}", meta.mode(), meta.uid(), meta.gid()),
+        );
     }
     seen
 }
@@ -131,6 +134,7 @@ const CARDS: &[Card] = &[
     ("decoy after", &[("mios.toml", "[identity]\nfullname=\"x\"\n[notes]\ntext=\"\"\"\n[identity]\ndefault_password=\"decoy\"\n\"\"\"\n")], &["written"]),
     ("shipped template", &[("mios.toml", "{SKEL}")], &["written"]),
     ("loose mode", &[("mios.toml", "[identity]\ndefault_password = {PW}\n")], &["written"]),
+    ("loose mode inline", &[("mios.toml", "identity = { default_password = {PW} }\n")], &["written"]),
     ("nan", &[("mios.toml", "[identity]\nusername=\"op\"\n[other]\nnumber=nan\nnested=[nan, 1.0, true]\n")], &["written"]),
     ("fragments that agree or say nothing", &[("mios.toml", "[identity]\nusername = \"op\"\n"), ("mios.d/10-a.toml", "[identity]\ndefault_password = {PW}\n"), ("mios.d/20-b.toml", "[identity]\ndefault_password = \"\"\n"), ("mios.d/.hidden.toml", "[identity]\ndefault_password = \"hidden\"\n"), ("mios.d/x.conf", "[identity]\ndefault_password = \"conf\"\n")], &["written"]),
     ("current", &[("mios.toml", "[identity]\ndefault_password = {PW}\n")], &["unchanged"]),
@@ -304,7 +308,9 @@ fn records(writer: &str, card: &Card, consumer: bool) -> Check {
 fn refuses_control_characters(writer: &str) -> Check {
     for secret in ["", "fixture\nline", "tab\there-7f3a", "fixture\u{7f}x"] {
         let (_keep, home) = temp();
-        not_recorded(&record(writer, &home, secret)?)?;
+        let done = record(writer, &home, secret)?;
+        not_recorded(&done)?;
+        has(&done.err, &["control character"])?;
         assert!(snapshot(&home).is_empty(), "{secret:?}");
     }
     Ok(())
@@ -886,6 +892,24 @@ fn step_failures() -> Check {
     }
     Ok(())
 }
+/// The check that ends an installation. Every other shape it refuses: mios-build, verification.rs.
+fn native_check() -> Check {
+    let root = tree(&["usr/share/mios/mios.toml"]);
+    let check = || {
+        let check = native("miosd").args(["native-runtime-check", "--root"]);
+        check.args([root.path()])
+    };
+    if check().done()?.code == 127 {
+        return skip("no built miosd");
+    }
+    let missing = check().refused("installed native")?;
+    let program = Regex::new(r"artifact (\S+): No such file")?;
+    let program = program.captures(&missing).ok_or(missing.clone())?;
+    let program = Path::new(program.get(1).unwrap().as_str());
+    fs::create_dir_all(program.parent().unwrap())?;
+    fs::copy("/bin/ls", program)?;
+    check().refused("PT_INTERP").map(drop)
+}
 
 /// What the preset files say about each unit; the first line about it counts.
 fn roster(scope: &str) -> BTreeMap<&'static str, bool> {
@@ -946,7 +970,7 @@ fn unit_presets() -> Check {
         let states = done.out.lines().map(str::to_owned);
         Ok(units.iter().copied().zip(states).collect())
     };
-    let apply = || {
+    let apply = |root: &Path| {
         miosd("mios-unit-presets")
             .args(["--root".as_ref(), root.as_os_str()])
             .env("MIOS_VENDOR_TOML", repo().join("usr/share/mios/mios.toml"))
@@ -977,7 +1001,7 @@ fn unit_presets() -> Check {
     let mut held = hold.clone();
     held.retain(|unit| checked[0].1.contains_key(unit));
     assert!(!held.is_empty());
-    ends(apply(), 0, &held.join("|"))?;
+    ends(apply(&root), 0, &held.join("|"))?;
     for (flag, on) in &checked {
         for (unit, state) in states(flag, &on.keys().copied().collect::<Vec<_>>())? {
             assert_eq!(state == "enabled", on[unit], "{unit}: {state}");
@@ -988,11 +1012,16 @@ fn unit_presets() -> Check {
     let role = lib.join("system/mios-role.service");
     let moved = fs::read_to_string(&role)? + "\n[Install]\nWantedBy=getty-pre.target\n";
     write(&role, &moved);
-    ends(apply(), 0, "")?;
+    ends(apply(&root), 0, "")?;
     let after = states("--system", &["mios-role.service", "tailscaled.service"])?;
     let after: Vec<String> = after.into_values().collect();
     assert_eq!(after, ["disabled", "enabled"]);
-    Ok(())
+    // A root without any of these units is an error, not a success with nothing to do.
+    let (_keep, empty) = temp();
+    let absent = "enable mios-absent.service\n";
+    let preset = "usr/lib/systemd/system-preset/90-mios.preset";
+    write(&empty.join(preset), absent);
+    ends(apply(&empty), 1, "no MiOS preset roster unit").map(drop)
 }
 const TRUST: &str = r#"
 trusted=0 NS=run
@@ -1372,6 +1401,7 @@ const CASES: &[Case] = &[
     ("the operator's files survive the default files", operator_files),
     ("a swapped folder never redirects a copy made by root", swapped_folder),
     ("every failed installation step is named and stops the installer", step_failures),
+    ("the native check refuses a missing and a dynamically linked program", native_check),
     ("the unit presets enable the shipped roster once per unit", unit_presets),
     ("mios-pull lets fapolicyd learn the new programs before they run", trust_refresh),
     ("a missing prerequisite is installed, or stops the target", prerequisites),
