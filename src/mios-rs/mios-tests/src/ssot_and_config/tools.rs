@@ -376,6 +376,8 @@ const CASES: &[Case] = &[
         for beside in [&[stager][..], &[stager, "installation/mios-common.sh"]] {
             let dir = tree(beside);
             let root = dir.path();
+            write(&root.join("usr/share/mios/ventoy/mios-oci-install.ks"), "");
+            write(&root.join("oci-archive/mios-0.3.0.tar"), "");
             let stage = |settings: &str| {
                 set(root, settings);
                 run("bash")
@@ -387,8 +389,8 @@ const CASES: &[Case] = &[
             };
             let [repo, data] =
                 ["repo", "data"].map(|p| format!("[field.{p}_partition]\nlabel = \"My-{p}\"\n"));
-            let shown = stage(&format!("{repo}{data}")).done()?;
-            has(&shown.out, &["My-repo -> ", "My-data -> "])?;
+            let shown = stage(&format!("{repo}{data}")).ok()?;
+            has(&shown, &["My-repo -> ", "My-data -> "])?;
             stage(&data).refused("[field.repo_partition].label is not set")?;
             stage(&repo).refused("[field.data_partition].label is not set")?;
         }
