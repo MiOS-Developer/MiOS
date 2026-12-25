@@ -481,20 +481,16 @@ pub const CASES: &[Case] = &[
         "the native lint refuses a warning and a badly formatted file",
         || {
             let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-            // The toolchain's own programs: rustup's stand-ins need the real HOME.
-            let bin = Path::new(&cargo).parent().unwrap();
-            if run(&cargo)
-                .path_first(bin)
-                .args(["clippy", "--version"])
-                .done()
-                .map_or(true, |d| d.code != 0)
-            {
+            // Ahead of rustup's own cargo-clippy, which would download a toolchain into the empty HOME.
+            let beside = Path::new(&cargo).parent().unwrap();
+            let clippy = run(&cargo).args(["clippy", "--version"]).path_first(beside);
+            if clippy.done()?.code != 0 {
                 return skip("clippy is not installed");
             }
             let lint = |source| {
                 let dir = crates(source);
                 let gate = gate(dir.path(), "check_native_lint");
-                (dir, gate.path_first(bin))
+                (dir, gate.path_first(beside))
             };
             let (_dir, clean) = lint("pub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n");
             clean.ok()?;
