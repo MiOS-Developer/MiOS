@@ -29199,6 +29199,8 @@ mirror_files = [
   "Get-MiOS.ps1",
   "LICENSE",
   "build-mios.ps1",
+  # The settings reader both entry scripts load; a fetched entry fetches it from MiOS main.
+  "automation/lib/MiOS.Toml.psm1",
   "installation/UNIFY.md",
   "installation/mios-common.ps1",
   "installation/mios-common.sh",
