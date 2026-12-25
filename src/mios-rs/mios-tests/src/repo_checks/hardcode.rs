@@ -72,6 +72,9 @@ pub const CASES: &[Case] = &[
         let whole = patterns.iter().map(|p| p.replace(WHOLE, "([^0-9]|$)"));
         let whole = regex::RegexSet::new(whole)?;
         let exempt = |line: &str| whole.is_match(line);
+        for address in ["localhost:80", "localhost:443", "h:11435", "h:8283"] {
+            assert!(exempt(&format!("http://{address}/api")), "{address}");
+        }
         let port = Regex::new(r":\d").unwrap();
         let mut good = String::new();
         for pattern in patterns.iter().filter(|p| port.is_match(p)) {

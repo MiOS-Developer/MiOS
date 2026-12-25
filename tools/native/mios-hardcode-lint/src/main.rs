@@ -1510,7 +1510,7 @@ Notice:
 B = "10.1.2.3:8443"
 C = "localhost:65535"
 D = "localhost:65536 localhost:0"
-E = [8080, x[8080], -8540, +8540, 185409123, "[::1]:8080]", "::1 2001:db8::1"]
+E = [8080, x[8080], -8540, +8540, 185409123, "[::1]:8080]", "::1 2001:db8::1", "http://localhost:80/api"]
 F = """http://localhost:9090"""
 G = f'''http://localhost:9090/status'''
 "#,
@@ -1574,7 +1574,11 @@ url = http://localhost:9999
             (PLAIN, b"echo \"root:secret1\" | chpasswd\n", vec![]),
             (PY, b"def broken(\n   x = 1\n# unclosed\n", vec![]),
             (PY, b"\x00\xff\xfe\x01\x80\x99\xaa\n", vec![]),
-            (PY, b"s = \"\"\"\xf0\x9f\x98\x80\n", vec![]),
+            (
+                PY,
+                b"s = \"\"\"\xf0\x9f\x98\x80\non 2026-10-06\n",
+                vec![string(2)],
+            ),
         ];
         let mut wrong = Vec::new();
         let mut check = |names: &[&str], content: &[u8], wanted: &[String]| {
