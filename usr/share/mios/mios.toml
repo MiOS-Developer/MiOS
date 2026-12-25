@@ -40928,7 +40928,6 @@ files = [
   "usr/libexec/mios/test_gpu_arbiter.py",
   "usr/libexec/mios/test_mios_cli_sqlsafety.py",
   "usr/libexec/mios/test_mios_daemon_heavy_gate.py",
-  "usr/libexec/mios/test_mios_find_ranker.py",
   "usr/libexec/mios/test_mios_manual.py",
   "usr/libexec/mios/test_mios_new.py",
   "usr/libexec/mios/test_mios_os_recipe_safety.py",
