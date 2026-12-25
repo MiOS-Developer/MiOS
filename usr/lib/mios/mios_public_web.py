@@ -1,9 +1,10 @@
 # AI-hint: Keeps the web readers (web_extract, crawl, web_scrape) on the public web: a page, a search result or a prompt can name an address inside this machine or its networks, and it is refused, also when a public name or a redirect leads there. [security].web_fetch_private_hosts names the exceptions.
 # AI-related: usr/libexec/mios/mios-web-extract, usr/libexec/mios/mios-crawl, usr/libexec/mios/mios-firecrawl, usr/share/mios/mios.toml
-# AI-functions: addresses, check, open_public
+# AI-functions: addresses, check, get_following, on_this_machine, open_public
 """Fetch from the public web only."""
 import http.client
 import ipaddress
+import re
 import socket
 import urllib.parse
 import urllib.request
@@ -21,18 +22,22 @@ def _public(address: str) -> bool:
     return ip.is_global and not ip.is_multicast
 
 
-def _excepted(host: str) -> bool:
+def exceptions() -> list:
     try:
         import mios_toml
         hosts = mios_toml.section(mios_toml.load_merged(), "security").get("web_fetch_private_hosts") or []
-        return host.lower().rstrip(".") in {str(h).lower().rstrip(".") for h in hosts}
+        return sorted({str(h).lower().rstrip(".") for h in hosts})
     except Exception:  # noqa: BLE001 -- without readable settings there is no exception
-        return False
+        return []
+
+
+def _excepted(host: str) -> bool:
+    return host.lower().rstrip(".") in exceptions()
 
 
 def addresses(host: str, port: int) -> list:
     """What `host` resolves to, for connecting to exactly that. PermissionError when any of it is not public."""
-    found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    found = socket.getaddrinfo(host.rstrip("."), port, type=socket.SOCK_STREAM)
     if not all(_public(row[4][0]) for row in found) and not _excepted(host):
         raise PermissionError(f"{host} is an address inside this machine or its networks; the web reader opens only "
                               "public pages ([security].web_fetch_private_hosts names exceptions)")
@@ -40,12 +45,48 @@ def addresses(host: str, port: int) -> list:
 
 
 def check(url: str) -> None:
-    """For a page that another program opens. A name only that program can resolve is left to it."""
+    """For a page that another program opens. A name only that program can resolve is left to it. An address that a browser
+    reads in another way than Python is refused."""
     parts = urllib.parse.urlsplit(url)
+    if not parts.hostname or re.search(r"[\\%\s\x00-\x1f]", re.split(r"[/?#]", url.partition("//")[2])[0]):
+        raise PermissionError(f"{url[:200]!r} names no plain host")
     try:
         addresses(parts.hostname or "", parts.port or 443)
     except socket.gaierror:
         pass
+
+
+def on_this_machine(url: str) -> bool:
+    """Whether the address leads to this machine's own loopback or link, whose services ask nobody to sign in."""
+    parts = urllib.parse.urlsplit(url)
+    if not parts.hostname or _excepted(parts.hostname):
+        return not parts.hostname
+    for row in socket.getaddrinfo(parts.hostname.rstrip("."), parts.port or 443, type=socket.SOCK_STREAM):
+        ip = ipaddress.ip_address(row[4][0].split("%")[0])
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        if ip.is_loopback or ip.is_link_local or ip.is_unspecified:
+            return True
+    return False
+
+
+async def get_following(client, url: str, hops: int = 10, **options):
+    """GET with an httpx client, following redirects. Only an address inside this machine or its networks may lead to
+    another one there: a public page may not."""
+    import asyncio
+    inside = False
+    for hop in range(hops):
+        try:
+            await asyncio.to_thread(check, url)
+            inside = False
+        except PermissionError:
+            if hop and not inside:
+                raise
+            inside = True
+        answer = await client.get(url, follow_redirects=False, **options)
+        if not answer.is_redirect:
+            return answer, inside
+        url = str(answer.url.join(answer.headers["location"]))
+    raise PermissionError("too many redirects")
 
 
 def _connect(address, timeout=None, source_address=None):

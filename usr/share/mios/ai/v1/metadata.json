@@ -3,7 +3,7 @@
   "total_files_scanned": 5928,
   "total_metadata_entries": 4462,
   "total_hints": 4456,
-  "total_functions_indexed": 3643,
+  "total_functions_indexed": 3645,
   "total_related_links": 9940,
   "entries": [
     {
@@ -31989,6 +31989,8 @@
       "functions": [
         "addresses",
         "check",
+        "get_following",
+        "on_this_machine",
         "open_public"
       ],
       "doc": null,
