@@ -32080,9 +32080,10 @@ weights = [1.00, 0.30, 0.60, 0.55, 0.85, 0.35, 0.70, 0.95, 0.55, 0.22, 0.30, 0.2
 [theme.wallpaper.native]
 # [nsim] simulation grid as a fraction of the dpr-capped canvas (0.25 = 480x270 on a 1080p output)
 sim_scale = 0.25
-# [rfps] most steps per second on a desktop without a screen (a phone's or VNC desktop): each step is a whole new frame
-# to send, and they made the phone's picture stall
-remote_fps = 2
+# [rfps] most steps per second on a desktop without a screen (a phone's or VNC desktop); 0 = play the intro, then hold
+# the picture. Each step is a whole new frame to send, and the browser desktop's server sends a picture that changes less
+# than 3 times a second lossless (PNG), so even 2 steps a second kept a phone's connection full.
+remote_fps = 0
 
 [desktop.hyprland.hyprglass.presets.mios]
 inherits = "glass"
