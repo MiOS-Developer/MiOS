@@ -6,7 +6,7 @@ use crate::{
     app::{App, Part},
     ctx,
     dispatch::Proposal,
-    kernel::config::toml_section,
+    kernel::config::{merged, section, toml_section},
     py,
     routing::verbcatalog::verb_to_openai_tool,
 };
@@ -83,6 +83,18 @@ fn phrases(list: &Value) -> Vec<String> {
     out
 }
 
+/// An absolute path in the tree MIOS_TOML_ROOT names, when that tree has the file: a checkout reads its own.
+fn in_tree(app: &App, path: &str) -> String {
+    let root = app.env().get("MIOS_TOML_ROOT").map_or("", String::as_str);
+    let own = format!("{}{path}", root.trim_end_matches('/'));
+    let has_it = path.starts_with('/') && std::path::Path::new(&own).is_file();
+    if has_it {
+        own
+    } else {
+        path.to_owned()
+    }
+}
+
 impl Part for Catalogue {
     fn build(app: &App) -> Self {
         let table = toml_section(app, "ai.tool_catalogue");
@@ -116,7 +128,7 @@ impl Part for Catalogue {
                 .map_err(|_| crate::warning!("[routing].compound_conjunctions is too long"))
                 .ok(),
             refusals: phrases(&table["refusal_phrases"]),
-            grounding_file: py::str_or_empty(&table["grounding_file"]).trim().to_owned(),
+            grounding_file: in_tree(app, py::str_or_empty(&table["grounding_file"]).trim()),
             compact_tool_cap: py::int(&table["compact_tool_cap"])
                 .and_then(|cap| usize::try_from(cap).ok())
                 .unwrap_or(0),
@@ -406,6 +418,17 @@ pub fn ensure_action_route(
     Some(Value::Object(plan))
 }
 
+/// `mios-tool-catalogue --grounding`: print the capability text of the settings in use, for the agent's identity file.
+pub fn main(app: &Arc<App>, args: &[String]) -> i32 {
+    if !args.iter().any(|arg| arg == "--grounding") {
+        eprintln!("usage: mios-tool-catalogue --grounding");
+        return 2;
+    }
+    let verbs = section(&merged(app), "verbs");
+    println!("{}", grounding_text(app, Some(&verbs)));
+    0
+}
+
 /// The shared capability text with the catalogue in it, "" when the catalogue is off. Without a `verb_catalog` it names
 /// verb keys instead of the names models see.
 pub fn grounding_text(app: &Arc<App>, verb_catalog: Option<&Value>) -> String {
@@ -661,6 +684,32 @@ shell = { model_name = "shell_facing" }
     fn check(table: Value) {
         for row in rows(&table) {
             assert_eq!(row[1], row[2], "{}", row[0]);
+        }
+    }
+
+    #[test]
+    fn a_checkout_reads_its_own_capability_text() {
+        let tree = tempfile::tempdir().unwrap();
+        let shipped = tree.path().join("shipped.md");
+        std::fs::write(&shipped, "text").unwrap();
+        let shipped = shipped.to_str().unwrap();
+        let root = tree.path().join("checkout");
+        let copy = format!("{}{shipped}", root.display());
+        std::fs::create_dir_all(std::path::Path::new(&copy).parent().unwrap()).unwrap();
+        std::fs::write(&copy, "text").unwrap();
+        let root = root.to_str().unwrap();
+        let slash = format!("{root}/");
+        for (root, path, want) in [
+            (root, shipped, copy.as_str()),
+            (&slash, shipped, &copy),
+            ("", shipped, shipped),
+            ("/", shipped, shipped),
+            (root, "/not/there.md", "/not/there.md"),
+            (root, "shipped.md", "shipped.md"),
+            (root, "", ""),
+        ] {
+            let app = App::for_test("", &[("MIOS_TOML_ROOT", root)]);
+            assert_eq!(in_tree(&app, path), want, "{root}: {path}");
         }
     }
 

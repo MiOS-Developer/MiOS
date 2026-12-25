@@ -6,8 +6,9 @@ use std::{future::Future, sync::Arc};
 use crate::{
     app::{process_env, App},
     memory::embed_backfill,
+    observability::audit,
     opencode_gateway,
-    routing::portal_edge,
+    routing::{portal_assets, portal_edge, toolcatalogue},
     server,
     transport::grammar_check,
 };
@@ -30,13 +31,30 @@ const TOOLS: &[Tool] = &[
         })
     }),
     ("mios-portal-edge", |args| {
-        // The Python program is no part of the server's package, so an empty MIOS_* variable counts as set.
-        let app = App::with_env(process_env());
-        let tree = app.env().get("MIOS_TOML_ROOT").cloned();
-        let tree = tree.filter(|tree| !tree.is_empty());
-        portal_edge::main(&app, tree.as_deref().unwrap_or("/"), args)
+        let (app, tree) = tool();
+        portal_edge::main(&app, &tree, args)
+    }),
+    ("mios-portal-icons", |args| {
+        let (app, tree) = tool();
+        portal_assets::icons_main(&app, &tree, args)
+    }),
+    ("mios-chain-verify", audit::main),
+    ("mios-tool-catalogue", |args| {
+        toolcatalogue::main(&tool().0, args)
     }),
 ];
+
+/// The settings of a tool that is no part of the server, and the tree it works on.
+/// Such a tool counts an empty MIOS_* variable as set.
+fn tool() -> (Arc<App>, String) {
+    let app = App::with_env(process_env());
+    let tree = app
+        .env()
+        .get("MIOS_TOML_ROOT")
+        .filter(|tree| !tree.is_empty());
+    let tree = tree.map_or("/", String::as_str).to_owned();
+    (app, tree)
+}
 
 fn on_runtime<F: Future<Output = Result<(), String>>>(work: impl FnOnce(Arc<App>) -> F) -> i32 {
     let app = App::from_process();
@@ -85,5 +103,8 @@ mod tests {
         assert_eq!(call(&["mios-agent-relay"]), None);
         assert_eq!(call(&["mios-agent-relay", "run"]), None);
         assert_eq!(call(&["mios-agent-relay", "run", "mios-mcp-server"]), None);
+        assert_eq!(call(&["/usr/libexec/mios/mios-tool-catalogue"]), Some(2));
+        let unknown = ["mios-agent-relay", "run", "mios-chain-verify", "--table=x"];
+        assert_eq!(call(&unknown), Some(2));
     }
 }
