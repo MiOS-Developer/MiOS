@@ -131,7 +131,7 @@ fn parse_entry(text: &str) -> Outcome<HashMap<String, String>> {
 }
 
 /// POSIX shell words without expansion or comments; None on an open quote or a trailing backslash.
-fn shell_words(text: &str) -> Option<Vec<String>> {
+pub(super) fn shell_words(text: &str) -> Option<Vec<String>> {
     let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
     let mut chars = text.chars();
     while let Some(c) = chars.next() {

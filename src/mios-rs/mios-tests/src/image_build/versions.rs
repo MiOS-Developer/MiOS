@@ -417,13 +417,18 @@ fn toolchain(
     }
     let init = "#!/bin/sh\necho \"$*\" >\"$R/init.log\"\nmkdir -p \"$RUSTUP_HOME\"\ninstall -D \"$R/rustc\" \"$CARGO_HOME/bin/rustc\"\n";
     program(&at("bin/rustup-init"), init);
+    let launcher = repo().join("tools/lib/native.sh");
+    let get = format!(
+        "#!/bin/sh\nexec bash '{}' mios-toml-get \"$@\"\n",
+        launcher.display()
+    );
+    program(&at("get"), &get);
     let done = run("bash")
         .args([at(NATIVE)])
         .args(["--toolchain"])
         .path_first(&at("bin"))
         .env("R", root.path())
-        .env("MIOS_TOML_GET", repo().join(GETTER))
-        .env("MIOS_NATIVE_BIN_DIR", "")
+        .env("MIOS_TOML_GET", at("get"))
         .done()?;
     Ok((root, done))
 }

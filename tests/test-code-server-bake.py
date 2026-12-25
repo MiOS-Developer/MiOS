@@ -1052,7 +1052,7 @@ def rust_toolchain_violations(script, containerfile):
     if not m:
         return ["55-native-build.sh: no --toolchain mode"]
     block = m.group(1)
-    for key in ("build.toolchain channel", "build.toolchain components", 'build.native.linux.targets "$(uname -m)"',
+    for key in ("build.toolchain channel", "build.toolchain.components", 'build.native.linux.targets "$(uname -m)"',
                 "build.native.linux linker", "build.toolchain rustup_home", "build.toolchain cargo_home"):
         if key not in block:
             errs.append(f"55-native-build.sh --toolchain does not read {key} from the SSOT")
