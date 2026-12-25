@@ -555,16 +555,21 @@ fn calls_in(body: &Value) -> &[Value] {
 }
 
 fn changed_blocks(body: &Value, raw: &[u8]) -> Vec<ChangedBlock> {
-    let block =
-        |call: &Value| !call["params"]["message"]["metadata"][principal::METADATA_KEY].is_null();
+    fn message(call: &Value) -> &Value {
+        &call["params"]["message"]
+    }
+    let block = |call: &Value| !message(call)["metadata"][principal::METADATA_KEY].is_null();
     let calls = calls_in(body);
     // Reading twice is only worth it for a block.
     let kept = calls.iter().any(block).then(|| py::Kept::whole(raw).ok());
     let changed = |(at, call): (usize, &Value)| {
         let same = kept.iter().flatten().any(|kept| {
-            let message = &calls_in(&kept.value)[at]["params"]["message"];
-            kept.exact(&message["parts"])
-                && kept.exact(&message["metadata"][principal::METADATA_KEY])
+            let (held, read) = (message(&calls_in(&kept.value)[at]), message(call));
+            kept.exact(&held["parts"], &read["parts"])
+                && kept.exact(
+                    &held["metadata"][principal::METADATA_KEY],
+                    &read["metadata"][principal::METADATA_KEY],
+                )
         });
         ChangedBlock(block(call) && !same)
     };
@@ -1467,22 +1472,26 @@ mod tests {
             ("MIOS_PORTS_AGENT_PIPE", &port),
             ("MIOS_A2A_PRINCIPAL_MODE", "enforce"),
         ]);
-        let mut block = a2a_principal_metadata(&app, "hi", "peer", None).unwrap();
+        let text = "hi \u{fffd}";
+        let mut block = a2a_principal_metadata(&app, text, "peer", None).unwrap();
         block["claims"]["n"] = json!([null, 1e30, "\u{fffd}"]);
         let signed = principal::passport_sign(&app, "a2a_delegation", &block["claims"]);
         block["passport"] = signed.unwrap();
-        let message = json!({"parts": [{"text": "hi"}], "metadata": {"mios_principal": block}});
+        let message = json!({"parts": [{"text": text}], "metadata": {"mios_principal": block}});
         let mut call = json!({"id": 1, "method": "SendMessage", "params": {"message": message}});
-        let sent = call.to_string();
-        let list = "[null,1e+30,\"\u{fffd}\"]";
-        assert!(sent.contains(list), "{sent}");
+        // What nothing signs may hold anything.
+        let sent = call
+            .to_string()
+            .replacen('{', "{\"\\ud800\":1,\"x\":\"\\ud800\",", 1);
         let why = "signed principal required: verify_error:a value cannot be read exactly";
-        for other in [
-            "[NaN,1e+30,\"\u{fffd}\"]",
-            "[null,1000000000000000000000000000000,\"\u{fffd}\"]",
-            "[null,1e+30,\"\\ud800\"]",
+        for (part, other) in [
+            ("[null,", "[NaN,"),
+            ("1e+30", "1000000000000000000000000000000"),
+            (",\"\u{fffd}\"", ",\"\\ud800\""),
+            ("hi \u{fffd}", "hi \\ud800"),
         ] {
-            let altered = sent.replace(list, other);
+            assert!(sent.contains(part), "{sent}");
+            let altered = sent.replace(part, other);
             // A batch checks each message for itself.
             let (_, reply) = post(&app, "/a2a", &format!("[{altered},7,{sent}]")).await;
             let reply: Value = serde_json::from_str(&reply).unwrap();
@@ -1493,7 +1502,7 @@ mod tests {
         let altered = call.to_string().replace("[null,", "[NaN,");
         let (_, events) = post(&app, "/a2a", &altered).await;
         assert!(events.contains(why), "{events}");
-        assert_eq!(seen.lock().unwrap().len(), 3);
+        assert_eq!(seen.lock().unwrap().len(), 4);
     }
 
     #[tokio::test]
