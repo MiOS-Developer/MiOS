@@ -96,7 +96,7 @@ Each node in the mesh advertises a discrete set of supported capabilities accord
 | :--- | :--- | :--- | :--- |
 | `heavy_reasoning` | vLLM / SGLang (`mios-heavy`, :8000/:8001) | Dedicated dGPU (VFIO whole-device, $\ge$16GB VRAM) | Multi-turn planning, formal verification, complex mathematical reasoning, architectural proofs. |
 | `coding` | `mios-opencode` (:8642) | High-speed CPU / Mid-tier GPU | Function generation, syntax refactoring, AST transformations, bug remediation. |
-| `embeddings` | `nomic-embed-text` (:8642/:11434) | CPU / iGPU / NPU | Vector indexing, pgvector semantic search, chunk embeddings, cosine similarity ranking. |
+| `embeddings` | `nomic-embed-text` (:8642) | CPU / iGPU / NPU | Vector indexing, pgvector semantic search, chunk embeddings, cosine similarity ranking. |
 | `tool_sandbox` | `bwrap` / `seccomp` (:8088) | Isolated kernel cgroups / namespace | Shell script execution, unit test verification, sandboxed compilation, security probes. |
 | `light_chat` | `llama.cpp` / `llama-swap` (`mios-llm-light`, :8642) | Integrated graphics / CPU | Low-latency summaries, conversational turns, intent classification. |
 
