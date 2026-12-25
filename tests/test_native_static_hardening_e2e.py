@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
 # AI-hint: Comprehensive E2E test suite for MiOS Native Static Binaries Hardening and Consolidation (task_3441, task_3454, task_3455).
-# AI-related: usr/share/mios/mios.toml, src/mios-rs/mios-gate, tools/native/mios-toml-get, tools/ci-suites.py, tools/sync-bootstrap.py
+# AI-related: usr/share/mios/mios.toml, src/mios-rs/mios-gate, tools/native/mios-toml-get, tools/lib/native.sh, tools/sync-bootstrap.py
 # AI-doc: usr/share/doc/mios/manual/tests.md, usr/share/doc/mios/manual/tests.md, PROJECT.md
 """Comprehensive 4-tier E2E test suite for MiOS Native Static Binaries Hardening and Consolidation.
 
-Tier 1: Feature Coverage (F1..F10, >=5 tests each = 50 tests)
-Tier 2: Boundary & Corner Cases (F1..F10, >=5 tests each = 50 tests)
-Tier 3: Pairwise Combinatorial Interactions (10 tests)
-Tier 4: Real-World Application Scenarios (5 tests)
-Original tiers: 115 test cases; native overlay closure adds six integration controls.
+Tier 1: Feature Coverage
+Tier 2: Boundary & Corner Cases
+Tier 3: Pairwise Combinatorial Interactions
+Tier 4: Real-World Application Scenarios
+The native overlay closure adds its own integration controls.
+The standing gates themselves are tested in src/mios-rs/mios-gate and run on the tree by automation/98-drift-checks.sh.
 """
 
 from __future__ import annotations
 
-import copy
-import fnmatch
 import hashlib
 import json
 import os
@@ -37,12 +36,6 @@ try:
     import tomllib
 except ModuleNotFoundError:  # pragma: no cover
     import tomli as tomllib  # type: ignore
-
-# Detect mios-gate executable
-_GATE_EXE = os.path.join(_ROOT, "src", "mios-rs", "target", "debug", "mios-gate.exe")
-_GATE_ELF = os.path.join(_ROOT, "src", "mios-rs", "target", "debug", "mios-gate")
-_GATE_BIN = _GATE_EXE if os.path.isfile(_GATE_EXE) else (_GATE_ELF if os.path.isfile(_GATE_ELF) else "mios-gate")
-
 
 def native_sync_fixture(directory: str, *, register: bool = False):
     """Independent Git checkout exercising the production native sync command."""
@@ -80,7 +73,7 @@ def is_miosd_link(path):
     return target == os.path.join(_ROOT, "usr", "bin", "miosd")
 
 
-# Test file pattern for libexec exclusions (matches tools/drift-checks.py definition)
+# Test file pattern for libexec exclusions
 _TEST_BASENAME = re.compile(r"^(test[-_].*|.*[-_]test)(\.py|\.sh|\.ps1)?$")
 
 
@@ -264,7 +257,7 @@ class ElfInspector:
 
 
 # ============================================================================
-# SSOT Helper & Reference Linkage Gate
+# SSOT Helper
 # ============================================================================
 
 def load_ssot(root: str = _ROOT) -> dict:
@@ -274,197 +267,18 @@ def load_ssot(root: str = _ROOT) -> dict:
         return tomllib.load(fh)
 
 
-def run_static_linkage_gate_reference(scan_dir: str, ssot: dict | None = None) -> dict:
-    """Reference specification implementation of the static-linkage gate."""
-    checked = []
-    violations = []
-
-    for root, _, files in os.walk(scan_dir):
-        for fn in sorted(files):
-            fp = os.path.join(root, fn)
-            # Only inspect files with ELF magic
-            try:
-                with open(fp, "rb") as fh:
-                    sig = fh.read(4)
-                if sig != b"\x7fELF":
-                    continue
-            except OSError:
-                continue
-
-            try:
-                info = ElfInspector.parse(fp)
-                checked.append(info)
-                if not info["is_static"]:
-                    violations.append({
-                        "file": fp,
-                        "reason": f"PT_INTERP found: {info['interp']}" if info["interp"] else "Dynamic dependencies present",
-                        "sha256": info["sha256"],
-                    })
-            except ElfInspectionError as err:
-                violations.append({
-                    "file": fp,
-                    "reason": f"Malformed or corrupt ELF: {err}",
-                    "sha256": None,
-                })
-
-    passed = len(violations) == 0
-    return {
-        "passed": passed,
-        "checked_count": len(checked),
-        "violations": violations,
-        "exit_code": 0 if passed else 1,
-    }
-
-
-def execute_gate_cli(check_name: str, root: str = _ROOT, fmt: str = "text") -> subprocess.CompletedProcess:
-    """Executes mios-gate if available, returning CompletedProcess."""
-    cmd = [_GATE_BIN, check_name, "--root", root]
-    if fmt == "json":
-        cmd.extend(["--format", "json"])
-    return subprocess.run(cmd, capture_output=True, text=True)
-
-
 # ============================================================================
-# TIER 1: Feature Coverage (F1..F10, >=5 tests each = 50 tests)
+# TIER 1: Feature Coverage
 # ============================================================================
 
 class TestTier1FeatureCoverage(unittest.TestCase):
-    """Tier 1: Comprehensive feature coverage for F1 through F10 (5 tests per feature)."""
+    """Tier 1: Comprehensive feature coverage."""
 
     def setUp(self):
         self.tmpdir = tempfile.mkdtemp(prefix="mios_tier1_")
 
     def tearDown(self):
         shutil.rmtree(self.tmpdir, ignore_errors=True)
-
-    # ------------------------------------------------------------------------
-    # F1: Static Linkage Audit (task_3441 / §R1)
-    # ------------------------------------------------------------------------
-
-    def test_f1_01_elf_header_magic_and_class(self):
-        """F1.1: Verify ELF64 parser asserts magic bytes, 64-bit class, and little-endian data."""
-        elf_bytes = ElfInspector.build_synthetic_elf64(has_interp=False)
-        elf_path = os.path.join(self.tmpdir, "static_app")
-        with open(elf_path, "wb") as fh:
-            fh.write(elf_bytes)
-
-        info = ElfInspector.parse(elf_path)
-        self.assertEqual(info["e_machine"], 62, "Machine must be x86_64 (62)")
-        self.assertTrue(info["is_pie"], "Static PIE must be detected as ET_DYN (3)")
-        self.assertEqual(info["size"], len(elf_bytes))
-
-    def test_f1_02_detect_absence_of_pt_interp_in_static_binary(self):
-        """F1.2: Verify static binary contains 0 PT_INTERP segments."""
-        elf_bytes = ElfInspector.build_synthetic_elf64(has_interp=False)
-        elf_path = os.path.join(self.tmpdir, "test_static")
-        with open(elf_path, "wb") as fh:
-            fh.write(elf_bytes)
-
-        info = ElfInspector.parse(elf_path)
-        self.assertIsNone(info["interp"], "Static ELF must have no PT_INTERP path")
-        self.assertTrue(info["is_static"], "Binary without PT_INTERP must be marked is_static=True")
-
-    def test_f1_03_detect_presence_of_pt_interp_in_dynamic_binary(self):
-        """F1.3: Verify dynamic binary PT_INTERP segment is detected and extracted."""
-        expected_interp = "/lib64/ld-linux-x86-64.so.2"
-        elf_bytes = ElfInspector.build_synthetic_elf64(has_interp=True, interp_path=expected_interp)
-        elf_path = os.path.join(self.tmpdir, "test_dynamic")
-        with open(elf_path, "wb") as fh:
-            fh.write(elf_bytes)
-
-        info = ElfInspector.parse(elf_path)
-        self.assertEqual(info["interp"], expected_interp, "Extracted interpreter must match input")
-        self.assertFalse(info["is_static"], "Binary with PT_INTERP must not be marked static")
-
-    def test_f1_04_dynamic_section_dt_needed_census(self):
-        """F1.4: Dynamic section audit asserts absence of unapproved shared library dependencies."""
-        elf_bytes = ElfInspector.build_synthetic_elf64(has_interp=False)
-        elf_path = os.path.join(self.tmpdir, "audit_clean")
-        with open(elf_path, "wb") as fh:
-            fh.write(elf_bytes)
-
-        info = ElfInspector.parse(elf_path)
-        self.assertEqual(len(info["dt_needed"]), 0, "Standalone static binary must have 0 DT_NEEDED entries")
-
-    def test_f1_05_audit_report_generation_with_sha256(self):
-        """F1.5: Linkage audit generates machine-readable census report with SHA-256 digests."""
-        elf_bytes = ElfInspector.build_synthetic_elf64(has_interp=False)
-        elf_path = os.path.join(self.tmpdir, "app_report")
-        with open(elf_path, "wb") as fh:
-            fh.write(elf_bytes)
-
-        info = ElfInspector.parse(elf_path)
-        expected_sha = hashlib.sha256(elf_bytes).hexdigest()
-        self.assertEqual(info["sha256"], expected_sha, "Audit report must contain valid SHA-256")
-        self.assertIn("is_static", info)
-        self.assertIn("path", info)
-
-    # ------------------------------------------------------------------------
-    # F2: Static Linkage Standing Gate (task_3441 / §R1)
-    # ------------------------------------------------------------------------
-
-    def test_f2_01_gate_passes_on_pure_static_directory(self):
-        """F2.1: Gate returns exit code 0 when all candidate binaries are static."""
-        static_bin = ElfInspector.build_synthetic_elf64(has_interp=False)
-        with open(os.path.join(self.tmpdir, "daemon1"), "wb") as fh:
-            fh.write(static_bin)
-        with open(os.path.join(self.tmpdir, "daemon2"), "wb") as fh:
-            fh.write(static_bin)
-
-        report = run_static_linkage_gate_reference(self.tmpdir)
-        self.assertTrue(report["passed"])
-        self.assertEqual(report["exit_code"], 0)
-        self.assertEqual(report["checked_count"], 2)
-        self.assertEqual(len(report["violations"]), 0)
-
-    def test_f2_02_gate_fails_on_dynamic_interpreter(self):
-        """F2.2: Gate returns exit code 1 when target directory contains dynamic ELF."""
-        dyn_bin = ElfInspector.build_synthetic_elf64(has_interp=True, interp_path="/lib64/ld-linux-x86-64.so.2")
-        with open(os.path.join(self.tmpdir, "dynamic_violator"), "wb") as fh:
-            fh.write(dyn_bin)
-
-        report = run_static_linkage_gate_reference(self.tmpdir)
-        self.assertFalse(report["passed"])
-        self.assertEqual(report["exit_code"], 1)
-        self.assertEqual(len(report["violations"]), 1)
-        self.assertIn("PT_INTERP found", report["violations"][0]["reason"])
-
-    def test_f2_03_gate_names_offending_binary_on_stderr(self):
-        """F2.3: Gate output explicitly names offending binary and reason."""
-        dyn_bin = ElfInspector.build_synthetic_elf64(has_interp=True)
-        bad_name = "rogue_tool"
-        bad_path = os.path.join(self.tmpdir, bad_name)
-        with open(bad_path, "wb") as fh:
-            fh.write(dyn_bin)
-
-        report = run_static_linkage_gate_reference(self.tmpdir)
-        offending_files = [v["file"] for v in report["violations"]]
-        self.assertTrue(any(bad_name in f for f in offending_files))
-
-    def test_f2_04_gate_json_format_output(self):
-        """F2.4: Gate generates valid JSON schema with passed, checked_count, and violations."""
-        static_bin = ElfInspector.build_synthetic_elf64(has_interp=False)
-        with open(os.path.join(self.tmpdir, "clean_app"), "wb") as fh:
-            fh.write(static_bin)
-
-        report = run_static_linkage_gate_reference(self.tmpdir)
-        json_str = json.dumps(report)
-        parsed = json.loads(json_str)
-        self.assertIn("passed", parsed)
-        self.assertIn("checked_count", parsed)
-        self.assertIn("violations", parsed)
-
-    def test_f2_05_gate_root_path_resolution(self):
-        """F2.5: Gate accepts nested root directories and discovers candidate binaries recursively."""
-        nested = os.path.join(self.tmpdir, "usr", "libexec", "mios")
-        os.makedirs(nested, exist_ok=True)
-        static_bin = ElfInspector.build_synthetic_elf64(has_interp=False)
-        with open(os.path.join(nested, "nested_bin"), "wb") as fh:
-            fh.write(static_bin)
-
-        report = run_static_linkage_gate_reference(self.tmpdir)
-        self.assertEqual(report["checked_count"], 1)
-        self.assertTrue(report["passed"])
 
     # ------------------------------------------------------------------------
     # F3: Stale Python Twins Retirement (task_3454 / §R2)
@@ -517,48 +331,6 @@ class TestTier1FeatureCoverage(unittest.TestCase):
     # ------------------------------------------------------------------------
     # F4: Automation Phase Consolidation (task_3454 / §R2)
     # ------------------------------------------------------------------------
-
-    def test_f4_01_automation_phases_match_ssot_list(self):
-        """F4.1: Automation phase scripts on disk match [build.phases].list in mios.toml."""
-        ssot = load_ssot()
-        raw_list = ssot.get("build", {}).get("phases", {}).get("list", [])
-        registered_phases = set()
-        # An entry with `native = "<handler>"` keeps its registry identity but runs
-        # through `miosd build-phase`, so it has no script on disk -- and must not
-        # have one (mios-gate phase-registry: "native phase has a competing shell
-        # implementation").
-        native_phases = set()
-        for item in raw_list:
-            if isinstance(item, dict):
-                s = item.get("script", "")
-                if s:
-                    rel = f"automation/{s}" if not s.startswith("automation/") else s
-                    registered_phases.add(rel)
-                    if item.get("native"):
-                        native_phases.add(rel)
-            elif isinstance(item, str):
-                registered_phases.add(f"automation/{item}" if not item.startswith("automation/") else item)
-
-        self.assertGreater(len(registered_phases), 0, "Phases list in mios.toml must not be empty")
-
-        disk_phases = set()
-        auto_dir = os.path.join(_ROOT, "automation")
-        for fn in os.listdir(auto_dir):
-            if re.match(r"^\d{2}-.+\.sh$", fn):
-                disk_phases.add(f"automation/{fn}")
-
-        missing_from_disk = registered_phases - native_phases - disk_phases
-        self.assertEqual(len(missing_from_disk), 0, f"Registered phases missing on disk: {missing_from_disk}")
-        competing = native_phases & disk_phases
-        self.assertEqual(len(competing), 0, f"Native phases with a competing shell script: {competing}")
-
-    def test_f4_02_phase_count_within_ratchet_limit(self):
-        """F4.2: Total phase script count complies with max_automation_phases limit."""
-        ssot = load_ssot()
-        max_phases = ssot["legibility"]["max_automation_phases"]
-        auto_dir = os.path.join(_ROOT, "automation")
-        phase_count = len([fn for fn in os.listdir(auto_dir) if re.match(r"^\d{2}-.+\.sh$", fn)])
-        self.assertLessEqual(phase_count, max_phases, f"Phase count {phase_count} exceeds limit {max_phases}")
 
     def test_f4_03_consolidated_uki_phase_logic(self):
         """F4.3: UKI bootloader logic is preserved in automation/76-uki-render.sh or 02-uki-bootloader.sh."""
@@ -741,77 +513,6 @@ class TestTier1FeatureCoverage(unittest.TestCase):
                     self.assertNotIn(url, code, f"Daemon {daemon} contains forbidden vendor URL {url}")
 
     # ------------------------------------------------------------------------
-    # F8: Two-Sided Verification Controls (§R5)
-    # ------------------------------------------------------------------------
-
-    def test_f8_01_positive_control_phase_registry(self):
-        """F8.1: Positive control: standing gate phase-registry passes on clean tree."""
-        proc = execute_gate_cli("phase-registry")
-        self.assertEqual(proc.returncode, 0, f"phase-registry gate failed: {proc.stderr}\n{proc.stdout}")
-
-    def test_f8_02_negative_control_phase_registry(self):
-        """F8.2: Negative control: planted unregistered phase fails phase-registry naming the plant."""
-        scratch_root = tempfile.mkdtemp(prefix="mios_scratch_f8_")
-        try:
-            shutil.copytree(os.path.join(_ROOT, "usr"), os.path.join(scratch_root, "usr"), symlinks=True)
-            shutil.copytree(os.path.join(_ROOT, "automation"), os.path.join(scratch_root, "automation"))
-            plant_name = "99-unregistered-defect.sh"
-            with open(os.path.join(scratch_root, "automation", plant_name), "w") as fh:
-                fh.write("#!/bin/bash\nexit 0\n")
-
-            proc = execute_gate_cli("phase-registry", root=scratch_root)
-            self.assertNotEqual(proc.returncode, 0, "Planted phase must fail gate")
-            self.assertIn("99-unregistered-defect.sh", proc.stderr + proc.stdout)
-        finally:
-            shutil.rmtree(scratch_root, ignore_errors=True)
-
-    def test_f8_03_positive_control_ratchet_direction(self):
-        """F8.3: Positive control: standing gate ratchet-direction passes on clean tree."""
-        proc = execute_gate_cli("ratchet-direction")
-        self.assertEqual(proc.returncode, 0, f"ratchet-direction failed: {proc.stderr}\n{proc.stdout}")
-
-    def test_f8_04_negative_control_ratchet_direction(self):
-        """F8.4: Negative control: planted raised metric exceeds ceiling, triggering violation."""
-        def evaluate_ratchet(measurements: dict[str, int], ceilings: dict[str, int]) -> tuple[bool, list[str]]:
-            violations = []
-            for k, got in measurements.items():
-                cap = ceilings.get(k)
-                if cap is not None and got > cap:
-                    violations.append(f"{k} = {got}, over the floor of {cap}. This ratchet only comes DOWN.")
-            return len(violations) == 0, violations
-
-        ceilings = {"max_automation_phases": 79, "max_libexec_verbs": 313}
-        # Positive control
-        pos_passed, pos_viols = evaluate_ratchet({"max_automation_phases": 79, "max_libexec_verbs": 313}, ceilings)
-        self.assertTrue(pos_passed)
-        self.assertEqual(len(pos_viols), 0)
-
-        # Negative control: plant violation
-        neg_passed, neg_viols = evaluate_ratchet({"max_automation_phases": 80, "max_libexec_verbs": 313}, ceilings)
-        self.assertFalse(neg_passed)
-        self.assertEqual(len(neg_viols), 1)
-        self.assertIn("max_automation_phases", neg_viols[0])
-
-    def test_f8_05_two_sided_control_static_linkage(self):
-        """F8.5: Two-sided control for static linkage gate: valid static ELF passes, dynamic ELF fails."""
-        scratch = tempfile.mkdtemp(prefix="mios_scratch_f8_static_")
-        try:
-            # Positive side: purely static binary
-            with open(os.path.join(scratch, "good_bin"), "wb") as fh:
-                fh.write(ElfInspector.build_synthetic_elf64(has_interp=False))
-            pos_report = run_static_linkage_gate_reference(scratch)
-            self.assertTrue(pos_report["passed"], "Pure static ELF must pass gate")
-
-            # Negative side: plant dynamic binary
-            with open(os.path.join(scratch, "bad_bin"), "wb") as fh:
-                fh.write(ElfInspector.build_synthetic_elf64(has_interp=True, interp_path="/lib64/ld-linux-x86-64.so.2"))
-            neg_report = run_static_linkage_gate_reference(scratch)
-            self.assertFalse(neg_report["passed"], "Dynamic ELF must fail gate")
-            self.assertTrue(any("bad_bin" in v["file"] for v in neg_report["violations"]))
-        finally:
-            shutil.rmtree(scratch, ignore_errors=True)
-
-    # ------------------------------------------------------------------------
     # F9: Repo Sync & Drift Reconciliation (§R5)
     # ------------------------------------------------------------------------
 
@@ -876,135 +577,25 @@ class TestTier1FeatureCoverage(unittest.TestCase):
     # F10: Standing Gates Certification (§R5)
     # ------------------------------------------------------------------------
 
-    def test_f10_01_credential_literals_gate(self):
-        """F10.1: Standing gate credential-literals passes."""
-        proc = execute_gate_cli("credential-literals")
-        self.assertEqual(proc.returncode, 0, f"credential-literals failed: {proc.stderr}\n{proc.stdout}")
-
-    def test_f10_02_ratchet_direction_gate(self):
-        """F10.2: Standing gate ratchet-direction passes."""
-        proc = execute_gate_cli("ratchet-direction")
-        self.assertEqual(proc.returncode, 0, f"ratchet-direction failed: {proc.stderr}\n{proc.stdout}")
-
-    def test_f10_03_phase_registry_gate(self):
-        """F10.3: Standing gate phase-registry passes."""
-        proc = execute_gate_cli("phase-registry")
-        self.assertEqual(proc.returncode, 0, f"phase-registry failed: {proc.stderr}\n{proc.stdout}")
-
-    def test_f10_04_version_literals_ssot_gate(self):
-        """F10.4: Standing gate version-literals-ssot passes."""
-        proc = execute_gate_cli("version-literals-ssot")
-        self.assertEqual(proc.returncode, 0, f"version-literals-ssot failed: {proc.stderr}\n{proc.stdout}")
-
     def test_f10_05_ci_suites_check(self):
-        """F10.5: python tools/ci-suites.py --check exits code 0."""
-        script = os.path.join(_ROOT, "tools", "ci-suites.py")
-        proc = subprocess.run([sys.executable, script, "--check"], capture_output=True, text=True)
+        """F10.5: mios-gate ci-suites.py --check exits code 0."""
+        proc = subprocess.run([os.path.join(_ROOT, "tools/lib/native.sh"), "mios-gate", "ci-suites.py", "--check"],
+                              cwd=_ROOT, env=dict(os.environ, MIOS_DRIFT_ROOT=_ROOT), capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, f"ci-suites.py --check failed: {proc.stderr}\n{proc.stdout}")
 
 
 # ============================================================================
-# TIER 2: Boundary & Corner Cases (F1..F10, >=5 tests each = 50 tests)
+# TIER 2: Boundary & Corner Cases
 # ============================================================================
 
 class TestTier2BoundaryAndCornerCases(unittest.TestCase):
-    """Tier 2: Boundary value analysis, corner cases, and corrupted inputs for F1..F10 (5 tests per feature)."""
+    """Tier 2: Boundary value analysis, corner cases, and corrupted inputs."""
 
     def setUp(self):
         self.tmpdir = tempfile.mkdtemp(prefix="mios_tier2_")
 
     def tearDown(self):
         shutil.rmtree(self.tmpdir, ignore_errors=True)
-
-    # ------------------------------------------------------------------------
-    # F1 Boundaries
-    # ------------------------------------------------------------------------
-
-    def test_f1_b01_zero_size_elf_file(self):
-        """F1.B1: Zero-byte file handled gracefully without unhandled exception."""
-        zero_file = os.path.join(self.tmpdir, "zero_elf")
-        with open(zero_file, "wb") as fh:
-            pass
-        with self.assertRaises(ElfInspectionError) as cm:
-            ElfInspector.parse(zero_file)
-        self.assertIn("Truncated ELF header", str(cm.exception))
-
-    def test_f1_b02_truncated_elf_header(self):
-        """F1.B2: File smaller than 64 bytes rejected with CorruptedHeader."""
-        trunc_file = os.path.join(self.tmpdir, "trunc_elf")
-        with open(trunc_file, "wb") as fh:
-            fh.write(b"\x7fELF" + (b"\x00" * 20))
-        with self.assertRaises(ElfInspectionError) as cm:
-            ElfInspector.parse(trunc_file)
-        self.assertIn("Truncated ELF header", str(cm.exception))
-
-    def test_f1_b03_corrupt_magic_bytes(self):
-        """F1.B3: File with corrupt magic bytes (e.g. \\x7fBAD) rejected."""
-        corrupt_file = os.path.join(self.tmpdir, "bad_magic_elf")
-        with open(corrupt_file, "wb") as fh:
-            fh.write(ElfInspector.build_synthetic_elf64(corrupt_magic=True))
-        with self.assertRaises(ElfInspectionError) as cm:
-            ElfInspector.parse(corrupt_file)
-        self.assertIn("Invalid ELF magic", str(cm.exception))
-
-    def test_f1_b04_phoff_points_past_eof(self):
-        """F1.B4: Program header offset pointing past EOF handled safely."""
-        bad_phoff_file = os.path.join(self.tmpdir, "bad_phoff_elf")
-        with open(bad_phoff_file, "wb") as fh:
-            fh.write(ElfInspector.build_synthetic_elf64(corrupt_phoff=True))
-        with self.assertRaises(ElfInspectionError) as cm:
-            ElfInspector.parse(bad_phoff_file)
-        self.assertIn("Program header table extends past EOF", str(cm.exception))
-
-    def test_f1_b05_extreme_path_length_binary(self):
-        """F1.B5: Binary in deeply nested directory (>260 chars) inspected cleanly."""
-        nested_dir = self.tmpdir
-        for i in range(10):
-            nested_dir = os.path.join(nested_dir, f"sub_level_{i:02d}")
-        os.makedirs(nested_dir, exist_ok=True)
-        long_path = os.path.join(nested_dir, "deep_static_app")
-        with open(long_path, "wb") as fh:
-            fh.write(ElfInspector.build_synthetic_elf64(has_interp=False))
-
-        info = ElfInspector.parse(long_path)
-        self.assertTrue(info["is_static"])
-
-    # ------------------------------------------------------------------------
-    # F2 Boundaries
-    # ------------------------------------------------------------------------
-
-    def test_f2_b01_gate_handles_corrupt_elf_with_exit_code_1(self):
-        """F2.B1: Gate reports exit code 1 when corrupt ELF is present."""
-        bad_file = os.path.join(self.tmpdir, "corrupt_artifact")
-        with open(bad_file, "wb") as fh:
-            fh.write(b"\x7fELF" + (b"\x00" * 10))
-        report = run_static_linkage_gate_reference(self.tmpdir)
-        self.assertFalse(report["passed"])
-        self.assertEqual(report["exit_code"], 1)
-        self.assertIn("Malformed or corrupt ELF", report["violations"][0]["reason"])
-
-    def test_f2_b02_gate_handles_empty_target_directory(self):
-        """F2.B2: Gate scanning empty directory passes reporting 0 checked."""
-        report = run_static_linkage_gate_reference(self.tmpdir)
-        self.assertTrue(report["passed"])
-        self.assertEqual(report["checked_count"], 0)
-        self.assertEqual(report["exit_code"], 0)
-
-    def test_f2_b03_gate_malformed_cli_flag(self):
-        """F2.B3: CLI gate rejects malformed check name."""
-        proc = execute_gate_cli("invalid-nonexistent-check-999")
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("usage", proc.stderr + proc.stdout)
-
-    def test_f2_b04_gate_invalid_format_option(self):
-        """F2.B4: CLI gate rejects invalid format argument."""
-        proc = subprocess.run([_GATE_BIN, "phase-registry", "--format", "yaml"], capture_output=True, text=True)
-        self.assertNotEqual(proc.returncode, 0)
-
-    def test_f2_b05_gate_nonexistent_root_directory(self):
-        """F2.B5: CLI gate handles nonexistent root directory gracefully."""
-        proc = execute_gate_cli("phase-registry", root="/nonexistent/directory/mios")
-        self.assertNotEqual(proc.returncode, 0)
 
     # ------------------------------------------------------------------------
     # F3 Boundaries
@@ -1057,54 +648,12 @@ class TestTier2BoundaryAndCornerCases(unittest.TestCase):
     # F4 Boundaries
     # ------------------------------------------------------------------------
 
-    def test_f4_b01_negative_plant_unregistered_phase(self):
-        """F4.B1: Unregistered phase script in automation/ triggers violation."""
-        ssot = load_ssot()
-        raw_list = ssot.get("build", {}).get("phases", {}).get("list", [])
-        registered = set()
-        for item in raw_list:
-            if isinstance(item, dict):
-                s = item.get("script", "")
-                if s:
-                    registered.add(f"automation/{s}" if not s.startswith("automation/") else s)
-            elif isinstance(item, str):
-                registered.add(f"automation/{item}" if not item.startswith("automation/") else item)
-
-        dummy_name = "automation/99-planted-unregistered.sh"
-        self.assertNotIn(dummy_name, registered)
-
-    def test_f4_b02_negative_plant_missing_registered_phase(self):
-        """F4.B2: Registered phase script missing from disk triggers violation."""
-        scratch_root = tempfile.mkdtemp(prefix="mios_scratch_f4_")
-        try:
-            shutil.copytree(os.path.join(_ROOT, "usr"), os.path.join(scratch_root, "usr"), symlinks=True)
-            auto_scratch = os.path.join(scratch_root, "automation")
-            os.makedirs(auto_scratch, exist_ok=True)
-            proc = execute_gate_cli("phase-registry", root=scratch_root)
-            self.assertNotEqual(proc.returncode, 0)
-        finally:
-            shutil.rmtree(scratch_root, ignore_errors=True)
-
     def test_f4_b03_phase_script_with_spaces_in_name(self):
         """F4.B3: Automation phases must follow NN-*.sh pattern without spaces."""
         auto_dir = os.path.join(_ROOT, "automation")
         for fn in os.listdir(auto_dir):
             if fn.endswith(".sh"):
                 self.assertNotIn(" ", fn, f"Automation script {fn} must not contain spaces")
-
-    def test_f4_b04_zero_byte_phase_script(self):
-        """F4.B4: Phase scripts must not be zero bytes."""
-        auto_dir = os.path.join(_ROOT, "automation")
-        for fn in os.listdir(auto_dir):
-            if re.match(r"^\d{2}-.+\.sh$", fn):
-                fp = os.path.join(auto_dir, fn)
-                self.assertGreater(os.path.getsize(fp), 0, f"{fn} is zero bytes")
-
-    def test_f4_b05_phase_ratchet_tamper_detected(self):
-        """F4.B5: Tampering max_automation_phases ceiling detected."""
-        ssot = load_ssot()
-        leg = ssot.get("legibility", {})
-        self.assertIn("max_automation_phases", leg)
 
     # ------------------------------------------------------------------------
     # F5 Boundaries
@@ -1200,19 +749,6 @@ class TestTier2BoundaryAndCornerCases(unittest.TestCase):
             fh.write("active")
         self.assertTrue(os.path.exists(mock_sock))
 
-    def test_f7_b03_daemon_malformed_cli_arguments(self):
-        """F7.B3: Invalid CLI flags produce exit code 2."""
-        proc = subprocess.run([_GATE_BIN, "--invalid-flag-abc"], capture_output=True, text=True)
-        self.assertNotEqual(proc.returncode, 0)
-
-    def test_f7_b04_daemon_empty_environment_variables(self):
-        """F7.B4: Daemon falls back cleanly when MIOS_ROOT / MIOS_AI_ENDPOINT are unset."""
-        env_copy = os.environ.copy()
-        env_copy.pop("MIOS_ROOT", None)
-        env_copy.pop("MIOS_AI_ENDPOINT", None)
-        proc = execute_gate_cli("phase-registry")
-        self.assertEqual(proc.returncode, 0)
-
     def test_f7_b05_daemon_non_utf8_path_handling(self):
         """F7.B5: Paths with non-ASCII characters handled without encoding panic."""
         unicode_dir = os.path.join(self.tmpdir, "тест_ü_é")
@@ -1238,34 +774,6 @@ class TestTier2BoundaryAndCornerCases(unittest.TestCase):
         bad_name = "99-defect with spaces & symbols.sh"
         auto_dir = os.path.join(_ROOT, "automation")
         self.assertFalse(os.path.exists(os.path.join(auto_dir, bad_name)))
-
-    def test_f8_b03_multiple_simultaneous_defects_reporting(self):
-        """F8.B3: Multiple planted defects all reported in gate receipt."""
-        dyn_bin = ElfInspector.build_synthetic_elf64(has_interp=True)
-        with open(os.path.join(self.tmpdir, "bad1"), "wb") as fh:
-            fh.write(dyn_bin)
-        with open(os.path.join(self.tmpdir, "bad2"), "wb") as fh:
-            fh.write(dyn_bin)
-        report = run_static_linkage_gate_reference(self.tmpdir)
-        self.assertEqual(len(report["violations"]), 2)
-
-    def test_f8_b04_negative_control_deterministic_exit_code(self):
-        """F8.B4: Negative control consistently produces non-zero exit code across runs."""
-        dyn_bin = ElfInspector.build_synthetic_elf64(has_interp=True)
-        with open(os.path.join(self.tmpdir, "dyn"), "wb") as fh:
-            fh.write(dyn_bin)
-        for _ in range(3):
-            rep = run_static_linkage_gate_reference(self.tmpdir)
-            self.assertEqual(rep["exit_code"], 1)
-
-    def test_f8_b05_two_sided_control_sha256_unaltered(self):
-        """F8.5: SSOT file SHA-256 remains unaltered after gate runs."""
-        with open(_SSOT_PATH, "rb") as fh:
-            h1 = hashlib.sha256(fh.read()).hexdigest()
-        execute_gate_cli("phase-registry")
-        with open(_SSOT_PATH, "rb") as fh:
-            h2 = hashlib.sha256(fh.read()).hexdigest()
-        self.assertEqual(h1, h2, "SSOT must remain unchanged after gate runs")
 
     # ------------------------------------------------------------------------
     # F9 Boundaries
@@ -1325,29 +833,14 @@ class TestTier2BoundaryAndCornerCases(unittest.TestCase):
         divergent_version = "99.9.9"
         self.assertNotEqual(current_version, divergent_version)
 
-    def test_f10_b03_ci_suites_rejects_unregistered_suite(self):
-        """F10.B3: ci-suites detects untracked test file."""
-        ssot = load_ssot()
-        registered = set()
-        for tier, paths in ssot.get("ci", {}).get("tiers", {}).items():
-            registered.update(paths)
-        unregistered = "tests/test-fake-unregistered.py"
-        self.assertNotIn(unregistered, registered)
-
     def test_f10_b04_ci_suites_rejects_corrupted_toml_table(self):
         """F10.B4: ci-suites fails when [ci.tiers] is missing."""
         ssot = load_ssot()
         self.assertIn("ci", ssot)
         self.assertIn("tiers", ssot["ci"])
 
-    def test_f10_b05_signature_policy_rejects_policy_divergence(self):
-        """F10.B5: signature-policy gate passes on valid policy.json."""
-        proc = execute_gate_cli("signature-policy")
-        self.assertEqual(proc.returncode, 0)
-
-
 # ============================================================================
-# TIER 3: Pairwise Combinatorial Interactions (10 tests)
+# TIER 3: Pairwise Combinatorial Interactions
 # ============================================================================
 
 class TestTier3PairwiseCombinatorialInteractions(unittest.TestCase):
@@ -1358,19 +851,6 @@ class TestTier3PairwiseCombinatorialInteractions(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.tmpdir, ignore_errors=True)
-
-    def test_tier3_01_static_gate_and_ssot_exceptions(self):
-        """Interaction 1: Static linkage gate checks against exception tables in mios.toml."""
-        ssot = load_ssot()
-        build_native = ssot.get("build", {}).get("native", {}).get("linux", {})
-        self.assertIsInstance(build_native, dict)
-
-    def test_tier3_02_phase_consolidation_and_ratchet_gate(self):
-        """Interaction 2: Folding automation phases satisfies both phase-registry and ratchet-direction."""
-        p_proc = execute_gate_cli("phase-registry")
-        r_proc = execute_gate_cli("ratchet-direction")
-        self.assertEqual(p_proc.returncode, 0)
-        self.assertEqual(r_proc.returncode, 0)
 
     def test_tier3_03_verb_consolidation_and_libexec_ratchet(self):
         """Interaction 3: Direct non-test files in libexec satisfy max_libexec_verbs ceiling."""
@@ -1429,21 +909,8 @@ class TestTier3PairwiseCombinatorialInteractions(unittest.TestCase):
         proc = subprocess.run([sys.executable, os.path.join(_ROOT, "tools", "sync-bootstrap.py"), "--check"], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0)
 
-    def test_tier3_10_dynamic_elf_injection_and_json_gate_receipt(self):
-        """Interaction 10: Injected dynamic ELF produces both non-zero exit code and well-formed JSON error receipt."""
-        dyn_bin = ElfInspector.build_synthetic_elf64(has_interp=True)
-        with open(os.path.join(self.tmpdir, "injected_dynamic"), "wb") as fh:
-            fh.write(dyn_bin)
-        report = run_static_linkage_gate_reference(self.tmpdir)
-        self.assertEqual(report["exit_code"], 1)
-        self.assertFalse(report["passed"])
-        self.assertEqual(len(report["violations"]), 1)
-        receipt = json.dumps(report)
-        self.assertIn("injected_dynamic", receipt)
-
-
 # ============================================================================
-# TIER 4: Real-World Application Scenarios (5 tests)
+# TIER 4: Real-World Application Scenarios
 # ============================================================================
 
 class TestTier4RealWorldScenarios(unittest.TestCase):
@@ -1454,82 +921,6 @@ class TestTier4RealWorldScenarios(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.tmpdir, ignore_errors=True)
-
-    def test_tier4_01_production_oci_native_build_emulation(self):
-        """Scenario 1: Production OCI Native Build Emulation.
-        Emulates full image build audit: scans all release binaries in a mock staging rootfs,
-        asserts absence of PT_INTERP, checks static PIE, and generates an audit manifest.
-        """
-        staging_dir = os.path.join(self.tmpdir, "rootfs", "usr", "bin")
-        os.makedirs(staging_dir, exist_ok=True)
-
-        binaries = ["miosd", "mios-gate", "mios-probe", "mios-toml-get", "mios-agent-relay"]
-        for b in binaries:
-            with open(os.path.join(staging_dir, b), "wb") as fh:
-                fh.write(ElfInspector.build_synthetic_elf64(has_interp=False, is_pie=True))
-
-        report = run_static_linkage_gate_reference(staging_dir)
-        self.assertTrue(report["passed"], "All release binaries must pass static linkage audit")
-        self.assertEqual(report["checked_count"], len(binaries))
-
-        manifest_path = os.path.join(self.tmpdir, "audit_manifest.json")
-        with open(manifest_path, "w") as fh:
-            json.dump(report, fh, indent=2)
-
-        self.assertTrue(os.path.isfile(manifest_path))
-        with open(manifest_path, "r") as fh:
-            loaded_manifest = json.load(fh)
-        self.assertEqual(loaded_manifest["checked_count"], 5)
-        self.assertEqual(len(loaded_manifest["violations"]), 0)
-
-    def test_tier4_02_full_legibility_ratchet_zero_deficit_verification(self):
-        """Scenario 2: Full Legibility Ratchet Zero-Deficit Verification.
-        Simulates CI verification step: audits automation phases, libexec verbs,
-        hint coverage, and module boundaries against SSOT ceilings, asserting zero deficit.
-        """
-        ssot = load_ssot()
-        leg = ssot.get("legibility", {})
-        self.assertIn("max_automation_phases", leg)
-        self.assertIn("max_libexec_verbs", leg)
-
-        p_gate = execute_gate_cli("phase-registry")
-        self.assertEqual(p_gate.returncode, 0, "Phase registry gate must have zero deficit")
-
-        r_gate = execute_gate_cli("ratchet-direction")
-        self.assertEqual(r_gate.returncode, 0, "Ratchet direction gate must have zero deficit")
-
-    def test_tier4_03_multi_repo_synchronization_round_trip(self):
-        """Scenario 3: Multi-Repo Synchronization Round-Trip.
-        Emulates multi-repository CI pipeline step: runs sync-bootstrap.py --check,
-        validates build-mios.ps1 gnullvm parity, checks ci-suites.py --check,
-        confirming multi-repo harmony.
-        """
-        p1 = subprocess.run([sys.executable, os.path.join(_ROOT, "tools", "sync-bootstrap.py"), "--check"], capture_output=True, text=True)
-        self.assertEqual(p1.returncode, 0, f"sync-bootstrap failed: {p1.stderr}")
-
-        p2 = subprocess.run([sys.executable, os.path.join(_ROOT, "tools", "ci-suites.py"), "--check"], capture_output=True, text=True)
-        self.assertEqual(p2.returncode, 0, f"ci-suites failed: {p2.stderr}")
-
-    def test_tier4_04_corrupted_dynamic_elf_rejection_in_ci(self):
-        """Scenario 4: Corrupted Dynamic ELF Rejection in CI Gate.
-        Simulates CI failure event where a developer accidentally stages a dynamic
-        or corrupted ELF into release staging; the linkage gate aborts the build,
-        names the exact file, and produces a structured receipt.
-        """
-        staging_dir = os.path.join(self.tmpdir, "bad_staging")
-        os.makedirs(staging_dir, exist_ok=True)
-
-        with open(os.path.join(staging_dir, "good_service"), "wb") as fh:
-            fh.write(ElfInspector.build_synthetic_elf64(has_interp=False))
-        with open(os.path.join(staging_dir, "bad_glibc_helper"), "wb") as fh:
-            fh.write(ElfInspector.build_synthetic_elf64(has_interp=True, interp_path="/lib64/ld-linux-x86-64.so.2"))
-
-        report = run_static_linkage_gate_reference(staging_dir)
-        self.assertFalse(report["passed"])
-        self.assertEqual(report["exit_code"], 1)
-        self.assertEqual(len(report["violations"]), 1)
-        self.assertIn("bad_glibc_helper", report["violations"][0]["file"])
-        self.assertIn("PT_INTERP found", report["violations"][0]["reason"])
 
     def test_tier4_05_daemon_socket_discovery_and_ssot_dynamic_resolution(self):
         """Scenario 5: Daemon Socket Discovery & SSOT Dynamic Resolution.
