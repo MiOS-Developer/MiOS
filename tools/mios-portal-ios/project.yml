@@ -1,3 +1,5 @@
+# AI-hint: XcodeGen project of the MiOS Portal app for iPhone and iPad: its sources, bundle settings and the MiOSPortalCore package.
+# AI-related: tools/mios-portal-ios/Package.swift, tools/mios-portal-ios/IOS-BROWSER.md
 name: MiOSPortal
 options:
   bundleIdPrefix: io.mios

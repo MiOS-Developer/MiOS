@@ -1,3 +1,5 @@
+# AI-hint: Tests of the Dock's folders: the shipped groups, and the folder model, grid keys and search in an offscreen Quickshell.
+# AI-related: usr/share/mios/quickshell/shell.qml, usr/share/mios/mios.toml [desktop.dock.app_inventory]
 """Actual offscreen Quickshell native folder model and expanded grid navigation."""
 import json
 import os

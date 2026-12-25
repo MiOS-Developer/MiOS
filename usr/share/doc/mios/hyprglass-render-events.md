@@ -1,3 +1,5 @@
+<!-- AI-hint: How the MiOS Hyprland build and HyprGlass draw Glass around layers, popups and subsurfaces, on ARM64 and x86-64. -->
+
 # Surface Glass on ARM64 and x86-64
 
 The MiOS Hyprland 0.57.2 release tagged `mios4` and its matching HyprGlass build

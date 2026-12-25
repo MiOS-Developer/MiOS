@@ -1,3 +1,5 @@
+# AI-hint: Runs the GameMode helper when a game starts: pauses heavy services, drops caches and offloads the local model lane to the mesh.
+# AI-related: usr/libexec/mios/mios-gamemode, src/mios-rs/mios-runtime/src/port/mios_gamemode_helper.rs
 [Unit]
 Description=MiOS GameMode start (quiesce heavy services, drop caches, write verified mesh offload overlay)
 After=network-online.target
@@ -6,3 +8,6 @@ After=network-online.target
 Type=oneshot
 ExecStart=/usr/libexec/mios/mios-gamemode-helper start
 TimeoutStartSec=60s
+
+[Install]
+# Started by mios-gamemode, never at boot.

@@ -1,3 +1,5 @@
+# AI-hint: Runs the Dock's service rows and mesh list in an offscreen Quickshell against a local HTTP server.
+# AI-related: usr/share/mios/quickshell/shell.qml, usr/lib/mios/agent-pipe/mios_pipe/dock_catalog.py
 """Actual Quickshell service rows and mesh-model merge, offscreen."""
 import json
 import os

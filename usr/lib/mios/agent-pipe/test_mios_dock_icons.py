@@ -1,3 +1,5 @@
+# AI-hint: Checks the pixels of the capsule shape that an offscreen Quickshell draws with GlassSurface.
+# AI-related: usr/share/mios/quickshell/GlassSurface.qml
 """Actual Qt capsule pixel checks."""
 import os
 import pathlib

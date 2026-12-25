@@ -210,18 +210,21 @@ fn sync_generators(
             if str_field(call, "tool") != tool {
                 continue;
             }
-            let sub = call
-                .get("args")
-                .and_then(|a| a.as_array())
-                .and_then(|a| a.first())
-                .and_then(|a| a.as_str())
-                .unwrap_or("");
+            let args = call.get("args").and_then(|a| a.as_array());
+            let args: Vec<&str> = args
+                .into_iter()
+                .flatten()
+                .filter_map(|a| a.as_str())
+                .collect();
+            let sub = args.first().copied().unwrap_or("");
             calls += 1;
             match table.get(sub) {
                 None => findings.push(format!(
                     "[generation.sync] step '{id}' calls `{tool} {sub}`, which {dispatch} does \
                      not dispatch -- the scope cannot see that step's generator"
                 )),
+                // A compare mode writes nothing, so the step projects nothing.
+                Some(_) if args.iter().any(|a| matches!(*a, "check" | "--check")) => {}
                 Some(called) if called.is_empty() => {
                     out.insert(dispatch.to_string());
                 }
@@ -698,6 +701,10 @@ mod tests {
             ("each step's modules, other tools ignored", &[("gen", "render-one"), ("other", "x"), ("gen", "two\", \"--root")],
                 Ok(&["gen/src/helper.rs", "gen/src/one.rs", "gen/src/two_mod.rs"]), &[]),
             ("an arm with no module is the dispatcher itself", &[("gen", "inline")], Ok(&["gen/src/main.rs"]), &[]),
+            ("a compare mode writes nothing", &[("gen", "render-one\", \"--check"), ("gen", "two\", \"check")], Ok(&[]), &[]),
+            ("an undispatched compare mode is still a finding", &[("gen", "render-three\", \"--check")], Ok(&[]), &[
+                "[generation.sync] step 's0' calls `gen render-three`, which gen/src/main.rs does not dispatch -- the scope cannot see that step's generator",
+            ]),
             ("an undispatched subcommand is a finding, not a skip", &[("gen", "render-three")], Ok(&[]), &[
                 "[generation.sync] step 's0' calls `gen render-three`, which gen/src/main.rs does not dispatch -- the scope cannot see that step's generator",
             ]),

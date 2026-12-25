@@ -5398,6 +5398,9 @@ surfaces = [
   { generator = "tools/native/mios-gen/src/usb_storage.rs", check = "check_projection_self_checks", output = "usr/lib/udev/rules.d/99-mios-usb-storage-power.rules", self_check = { tool = "mios-gen", args = ["render-usb-storage", "--root", "{root}", "--check"] }, consumer = "udev-rules", consumer_paths = ["usr/lib/udev/rules.d/99-mios-usb-storage-power.rules"] },
   { generator = "tools/native/mios-gen/src/light_tiers.rs", check = "check_projection_self_checks", output = "usr/share/mios/llamacpp/mios-llm-light-cpu.yaml", self_check = { tool = "mios-gen", args = ["light-tiers", "--root", "{root}", "--check"] }, consumer = "yaml-parse", consumer_paths = ["usr/share/mios/llamacpp/mios-llm-light-cpu.yaml"] },
   { generator = "tools/render-mios-workspace-agent.py", check = "check_projection_self_checks", output = ".agents/subagents.json and each CLI's agent files (from .agents/agents/<role>.md and usr/share/mios/ai/mios-workspace-agent.md)", self_check = { script = "tools/render-mios-workspace-agent.py", args = ["--root", "{root}", "--check"] }, consumer = "json-parse", consumer_paths = [".agents/subagents.json"] },
+  { generator = "tools/render-application-glyphs.py", check = "check_projection_self_checks", output = "usr/lib/mios/ts/portal/application-glyphs-generated.ts, usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glyphs_generated.py, usr/share/icons/hicolor/scalable/actions/mios-app-*-symbolic.svg", self_check = { tool = "mios-gen", args = ["render-application-glyphs.py", "--root", "{root}", "--check"] }, consumer = "xml-parse", consumer_paths = ["usr/share/icons/hicolor/scalable/actions/mios-app-*.svg"] },
+  { generator = "tools/render-android-portal-themes.py", check = "check_projection_self_checks", output = "tools/mios-portal-app/app/src/main/res/ (theme, glass, brand, glyph and launcher resources)", self_check = { tool = "mios-gen", args = ["render-android-portal-themes.py", "--out", "{root}/tools/mios-portal-app/app/src/main/res", "--check"] }, consumer = "xml-parse", consumer_paths = ["tools/mios-portal-app/app/src/main/res/values*/*_generated.xml", "tools/mios-portal-app/app/src/main/res/drawable/portal_glyph_*.xml"] },
+  { generator = "tools/render-ios-portal-themes.py", check = "check_projection_self_checks", output = "tools/mios-portal-ios/ (MiOSThemeTokensGenerated.swift, the colorsets and AppIcon-1024.png)", self_check = { tool = "mios-gen", args = ["render-ios-portal-themes.py", "--out", "{root}/tools/mios-portal-ios", "--check"] }, consumer = "json-parse", consumer_paths = ["tools/mios-portal-ios/Resources/Assets.xcassets/*/Contents.json"] },
   { generator = "usr/libexec/mios/mios-theme-render", check = "check_dotfiles_projection", output = "etc/ (and various target registries)" },
   { generator = "usr/libexec/mios/mios-sync-toml", check = "check_toml_projection", output = "usr/share/mios/mios.toml.bak (and metadata)" },
   { generator = "automation/98-drift-checks.sh", check = "check_drift_projection", output = "stdout (drift assertions)" },
@@ -5478,7 +5481,7 @@ surfaces = [
 # The mios-gen crate is not globbed: it also holds runtime tools and libraries, and a
 # filename cannot tell them from a projector. Its scope is a fact: the modules a
 # [generation.sync] step reaches through `sync_dispatch` (an arm that calls no module
-# counts as the dispatcher file itself).
+# counts as the dispatcher file itself; a call with `check` or `--check` writes nothing).
 sync_tool = "mios-gen"
 sync_dispatch = "tools/native/mios-gen/src/main.rs"
 generator_globs = [
@@ -5566,6 +5569,10 @@ consumer_exempt = [
 [laws.projection_registry.consumers.json-parse]
 kind = "parse-json"
 
+[laws.projection_registry.consumers.xml-parse]
+kind = "exec"
+argv = ["xmllint", "--nonet", "--noout", "{file}"]
+
 [laws.projection_registry.consumers.toml-parse]
 kind = "parse-toml"
 
@@ -5599,7 +5606,14 @@ skip = ["signedIdentity"]   # its own `type` enum (matchRepository, ...) is a di
 
 [laws.projection_registry.consumers.nft]
 kind = "exec"
-argv = ["unshare", "-rn", "nft", "-c", "-f", "{file}"]   # -c parses and checks without loading; the private netns keeps it unprivileged
+# -c parses and checks without loading; the private namespaces keep it unprivileged. A ruleset
+# names accounts of the image, so the ones its sysusers.d declares stand in for the host's.
+argv = ["unshare", "-rnm", "sh", "-ec", '''
+t="$(mktemp)"
+{ cat /etc/passwd; sed -nE 's/^u!? +([^ ]+) +([0-9]+).*/\1:x:\2:\2::\/:/p' "${1%/usr/share/*}"/usr/lib/sysusers.d/*.conf; } > "$t"
+mount --bind "$t" /etc/passwd
+rm "$t"
+exec nft -c -f "$1"''', "nft", "{file}"]
 
 [laws.projection_registry.consumers.udev-rules]
 kind = "exec"
@@ -31670,7 +31684,7 @@ id = "globals.projection"
 calls = [{ tool = "mios-gen", args = ["render-globals", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "agent-interaction.projection"
-calls = [{ tool = "mios-gen", args = ["render-agent-interaction", "--root", "{root}"] }]
+calls = [{ tool = "mios-gen", args = ["render-agent-interaction", "--root", "{root}", "--check"] }]
 # [ide.agents] and [ide.extensions] against the catalog: each row selectable, installable, and served or explained.
 [[generation.sync.steps]]
 id = "ide-agents.catalog"

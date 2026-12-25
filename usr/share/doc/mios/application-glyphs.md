@@ -1,3 +1,6 @@
+<!-- AI-hint: The MiOS action glyph catalog: geometry and interaction rules, and how to change and render the glyphs. -->
+<!-- AI-related: usr/share/mios/theme/application-glyphs.json, tools/render-application-glyphs.py -->
+
 # MiOS action glyphs
 
 Use the [application glyph catalog](../../mios/theme/application-glyphs.json)

@@ -1,3 +1,5 @@
+# AI-hint: Tests of the Dock's service catalog: one row per service, shared tailnet addresses, access rights before discovery, live state.
+# AI-related: usr/lib/mios/agent-pipe/mios_pipe/dock_catalog.py, usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py
 """Native dock catalog: one account, canonical shared addresses, live state."""
 import asyncio
 import json
