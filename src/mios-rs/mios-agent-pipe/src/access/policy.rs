@@ -679,11 +679,12 @@ pub(super) mod stub {
         panic!("{parts:?} not in {:?}", seen.lock().unwrap());
     }
 
-    /// An App with the mios.toml of the image.
+    /// An App with the mios.toml of the image, and the port its arbiter address names as install.env gives it.
     pub fn shipped() -> Arc<App> {
         let file = "/../../../usr/share/mios/mios.toml";
         let file = env!("CARGO_MANIFEST_DIR").to_owned() + file;
-        App::for_test(&std::fs::read_to_string(file).unwrap(), &[])
+        let toml = std::fs::read_to_string(file).unwrap();
+        App::for_test(&toml, &[("MIOS_PORTS_ARBITER", "8760")])
     }
 }
 
