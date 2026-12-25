@@ -1277,17 +1277,19 @@ async fn portal_status(app: axum::extract::State<Arc<App>>, request: Parts) -> R
     if !portal_authed(&app, &request) {
         return refused();
     }
-    let body = match off_loop(&app, |app| cached_status(app, node_name)).await {
-        Some(body) => body,
-        None => {
-            crate::warning!("portal status: aggregate failed");
-            let node = off_loop(&app, node_name).await;
-            let refresh_s = off_loop(&app, poll_s).await.unwrap_or(0);
-            let node = node.as_deref().unwrap_or("unknown");
-            Arc::new(degraded(py::now() as i64, node, D_FAILED, refresh_s))
-        }
-    };
+    let body = answer(&app, node_name).await;
     ([(CACHE_CONTROL, "no-store")], Json(&*body)).into_response()
+}
+
+async fn answer(app: &Arc<App>, node: fn(&Arc<App>) -> String) -> Arc<Value> {
+    if let Some(body) = off_loop(app, move |app| cached_status(app, node)).await {
+        return body;
+    }
+    crate::warning!("portal status: aggregate failed");
+    let name = off_loop(app, node).await;
+    let refresh_s = off_loop(app, poll_s).await.unwrap_or(0);
+    let name = name.as_deref().unwrap_or("unknown");
+    Arc::new(degraded(py::now() as i64, name, D_FAILED, refresh_s))
 }
 
 /// The one renderer of the view, which the settings page mounts too.

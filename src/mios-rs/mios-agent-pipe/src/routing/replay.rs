@@ -151,6 +151,7 @@ mod tests {
             {"asks": partly, "of": [empty, unkeyed], "at": 0.85, "gets": [null, 5.0 / 9.0, "below threshold (0.56 < 0.85)"]},
             {"asks": partly, "of": [keyed], "at": 0.5, "gets": [keyed, 5.0 / 9.0, "overlap 0.56 >= 0.50"]},
             {"asks": partly, "of": [empty, unkeyed], "at": 0.5, "gets": [unkeyed, 5.0 / 9.0, "overlap 0.56 >= 0.50"]},
+            {"asks": partly, "of": [keyed], "at": 5.0 / 9.0, "gets": [keyed, 5.0 / 9.0, "overlap 0.56 >= 0.56"]},
             {"asks": bicycle, "of": [keyed], "at": 0.85, "gets": [null, 0.0, "below threshold (0.00 < 0.85)"]},
             {"asks": bicycle, "of": [unkeyed], "at": 0.0, "gets": [null, 0.0, "below threshold (0.00 < 0.00)"]},
             {"asks": "the and of", "of": [unkeyed], "at": 0.5, "gets": [null, 0.0, "empty intent"]},

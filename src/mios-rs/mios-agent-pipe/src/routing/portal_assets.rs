@@ -568,88 +568,403 @@ header b{color:#F35C15}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::routing::portal_glass::tests::{app, sha};
+    use crate::{
+        kernel::config,
+        routing::portal_glass::tests::{app, node, sha, shipped, tree},
+    };
+
+    /// The lengths and colours of `css` that are no token; the few that a layout needs are allowed.
+    fn literals(css: &str) -> Vec<&str> {
+        let allowed = "0px 1px 50% 100% -50% 100vw 100vh 100dvh 100lvh";
+        let units = "px % rem em vh vw dvh lvh svh ch pt s ms";
+        let fixed = |word: &&str| {
+            let number = word.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%');
+            let hex = word.strip_prefix('#').is_some_and(|hex| {
+                (3..=8).contains(&hex.len()) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+            });
+            let length = number.parse::<f64>().is_ok()
+                && units.split(' ').any(|unit| unit == &word[number.len()..])
+                && !allowed.split(' ').any(|one| one == *word);
+            hex || length || ["rgb", "rgba"].contains(word)
+        };
+        let words = css.split(|c: char| !c.is_ascii_alphanumeric() && !"_.#%-".contains(c));
+        words.filter(fixed).collect()
+    }
+
+    /// The three colours of the mark on the 512 grid: the tile, the crest of the wave and the stem of the i.
+    fn mark(png: &[u8], size: u32) -> [[u8; 3]; 3] {
+        let im = image::load_from_memory(png).unwrap().to_rgba8();
+        assert_eq!(im.dimensions(), (size, size));
+        assert_eq!(im.get_pixel(0, 0).0[3], 0, "{size}: the corners are clear");
+        [(256, 40), (116, 329), (354, 200)].map(|(x, y)| {
+            let [r, g, b, _] = im.get_pixel(x * size / 512, y * size / 512).0;
+            [r, g, b]
+        })
+    }
 
     #[test]
-    fn icons_take_the_palette_and_the_font() {
+    fn icons_manifest_and_pages_follow_the_configuration() {
+        // The configured #abc is no #RRGGBB, so the word mark is the shipped colour.
         let app = app();
         let any = icon_svg(&app, None, "any");
         assert!(any.starts_with(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="104" fill="#123456"/><path "##));
-        // The configured #abc is no #RRGGBB, so the word mark is the shipped colour.
         assert!(any.contains(r##"font-family="-apple-system,&quot;Segoe UI&quot;" font-size="208" font-weight="700" fill="#E7DFD3""##));
-        let hashes = ["any", "maskable", "monochrome"].map(|p| sha(&icon_svg(&app, None, p)));
-        assert_eq!(
-            hashes,
-            [
-                "b5873474603a4370c5b4379465c642f25106ed11dd6c900edaeb37c2e7b09e72",
-                "c63f95a73d9fc187c9fed98c5130b101fe233fe33f1892f5bea21099c373ee90",
-                "a3fe9e52ca51d341ec86459a9a38640705d5f0374b3df4e183afb96f15f4ee8e",
-            ]
-        );
-    }
-
-    #[test]
-    fn the_manifest_and_the_head_tags_follow_the_configuration() {
-        let app = app();
+        let merged = config::merged(&app);
+        #[rustfmt::skip]
+        let whole = [
+            ("icon", any, "b5873474603a4370c5b4379465c642f25106ed11dd6c900edaeb37c2e7b09e72"),
+            ("maskable icon", icon_svg(&app, None, "maskable"), "c63f95a73d9fc187c9fed98c5130b101fe233fe33f1892f5bea21099c373ee90"),
+            ("monochrome icon", icon_svg(&app, None, "monochrome"), "a3fe9e52ca51d341ec86459a9a38640705d5f0374b3df4e183afb96f15f4ee8e"),
+            ("manifest", manifest_json(&app, None), "1b60091fc8e94bd9da6bc7fd7dd91d2951b1ff18b649e1291ccb22cddba6b129"),
+            ("head tags", pwa_head(&app, None), "3744f528352e8854ac4e5a5c31eb76cab7f65c68a7606e514c5aa03c8b82492d"),
+            ("offline page", offline_html(&app, Some(&merged)), "a2b7b8080fd71adebc0d1e6774a1d463c806f38a8b839cb04868a970bc5158e5"),
+        ];
+        for (row, text, want) in whole {
+            assert_eq!(sha(&text), want, "{row}: {text}");
+        }
         let text = manifest_json(&app, None);
-        assert!(
-            text.contains(
-                r#""name": "MiOS Portal", "short_name": "Mi\"OS", "description": "One place","#
-            ),
-            "{text}"
-        );
-        assert_eq!(
-            sha(&text),
-            "1b60091fc8e94bd9da6bc7fd7dd91d2951b1ff18b649e1291ccb22cddba6b129"
-        );
-        assert_eq!(
-            sha(&pwa_head(&app, None)),
-            "3744f528352e8854ac4e5a5c31eb76cab7f65c68a7606e514c5aa03c8b82492d"
-        );
+        let names = r#""name": "MiOS Portal", "short_name": "Mi\"OS", "description": "One place","#;
+        assert!(text.contains(names), "{text}");
         let bare = manifest(&app, Some(&json!({"colors": {"bg": "red;}"}})));
         assert_eq!(
-            (&bare["name"], &bare["shortcuts"]),
-            (&json!("MiOS"), &json!([]))
+            (
+                &bare["name"],
+                &bare["shortcuts"],
+                bare.get("description"),
+                bare.get("theme_color")
+            ),
+            (&json!("MiOS"), &json!([]), None, None),
+            "nothing configured, and a colour that is none"
         );
-        assert!(bare.get("description").is_none() && bare.get("theme_color").is_none());
-    }
-
-    #[test]
-    fn the_offline_page_is_the_shared_glass() {
         assert_eq!(
-            sha(&offline_html(
-                &app(),
-                Some(&crate::kernel::config::merged(&app()))
-            )),
-            "a2b7b8080fd71adebc0d1e6774a1d463c806f38a8b839cb04868a970bc5158e5"
+            read_portal_asset(&app, "does-not-exist-xyz.bin"),
+            b"",
+            "missing file"
         );
-    }
 
-    #[test]
-    fn the_png_is_the_svg_mark() {
-        let app = app();
+        // The shipped settings, and the same with other values.
+        let (app, vendor) = shipped();
+        let palette = colors(&app, Some(&vendor));
+        let role = |role: &str| palette[role].as_str().unwrap();
+        let (home, own) = (&vendor["portal"]["home"], &vendor["portal"]["app"]);
+        let label = |id: &Value| {
+            let mut nav = home["nav"].as_array().unwrap().iter();
+            nav.find(|item| item["id"] == *id).unwrap()["label"].clone()
+        };
+        let pinned = own["shortcuts"].as_array().unwrap().iter();
+        let pinned: Vec<_> = pinned
+            .map(|id| json!([label(id), format!("/#/{}", id.as_str().unwrap())]))
+            .collect();
+        let shortcuts = |made: &Value| -> Vec<Value> {
+            let all = made["shortcuts"].as_array().unwrap().iter();
+            all.map(|s| json!([s["name"], s["url"]])).collect()
+        };
+        let made = manifest(&app, Some(&vendor));
+        for (key, want) in [
+            ("id", json!("/")),
+            ("start_url", json!("/")),
+            ("scope", json!("/")),
+            ("display", json!("standalone")),
+            (
+                "display_override",
+                json!(["window-controls-overlay", "standalone"]),
+            ),
+            ("name", vendor["desktop"]["portal"]["gecko"]["name"].clone()),
+            ("short_name", home["title"].clone()),
+            ("description", own["description"].clone()),
+            ("theme_color", json!(role("bg"))),
+            ("background_color", json!(role("bg"))),
+        ] {
+            assert_eq!(made[key], want, "shipped {key}");
+        }
+        assert!(!pinned.is_empty());
+        assert_eq!(shortcuts(&made), pinned, "shipped shortcuts");
+        let icons = made["icons"].as_array().unwrap();
+        for (file, sizes, purpose) in [
+            ("icon-192.png", "192x192", "any"),
+            ("icon-512.png", "512x512", "any"),
+            ("icon-maskable.svg", "any", "maskable"),
+            ("icon-monochrome.svg", "any", "monochrome"),
+        ] {
+            let mut same = icons
+                .iter()
+                .filter(|icon| icon["src"] == format!("/portal/{file}"));
+            let icon = same.next().unwrap();
+            assert_eq!(
+                (&icon["sizes"], &icon["purpose"]),
+                (&json!(sizes), &json!(purpose)),
+                "{file}"
+            );
+        }
+        let mut other = vendor.clone();
+        other["colors"]["bg"] = json!("#123456");
+        other["portal"]["app"]["shortcuts"] = json!(["chat", "nonexistent-page", 7]);
+        let made = manifest(&app, Some(&other));
+        assert_eq!(made["theme_color"], "#123456", "another colour");
+        assert_eq!(
+            shortcuts(&made),
+            [json!([label(&json!("chat")), "/#/chat"])],
+            "an id no page has"
+        );
+
+        let [tile, mask, mono] =
+            ["any", "maskable", "monochrome"].map(|p| icon_svg(&app, Some(&vendor), p));
+        let (fill, stroke) = (
+            format!("fill=\"{}\"", role("bg")),
+            format!("stroke=\"{}\"", role("cursor")),
+        );
+        for (row, svg, part, there) in [
+            ("tile colour", &tile, fill.as_str(), true),
+            ("tile wave", &tile, &stroke, true),
+            ("tile corners", &tile, "rx=\"104\"", true),
+            ("maskable colour", &mask, &fill, true),
+            ("maskable wave", &mask, &stroke, true),
+            ("maskable is full bleed", &mask, "rx=", false),
+            ("maskable keeps the safe zone", &mask, "scale(.8)", true),
+            ("monochrome is the mark alone", &mono, "<rect", false),
+            ("monochrome has one colour", &mono, role("cursor"), false),
+        ] {
+            assert_eq!(svg.contains(part), there, "{row}: {svg}");
+        }
+        let head = pwa_head(&app, Some(&vendor));
+        let theme = |scheme: &str, color: &str| {
+            format!(
+                r#"<meta name="theme-color" media="(prefers-color-scheme: {scheme})" content="{color}">"#
+            )
+        };
+        let (dark, light) = (theme("dark", role("bg")), theme("light", role("fg")));
+        for part in [
+            &dark,
+            &light,
+            "rel=\"manifest\"",
+            "rel=\"apple-touch-icon\"",
+            "apple-mobile-web-app-capable",
+            "black-translucent",
+        ] {
+            assert!(head.contains(part), "{part}: {head}");
+        }
+        other["colors"]["bg"] = json!("nope");
+        let head = pwa_head(&app, Some(&other));
+        assert!(
+            head.contains(&light) && !head.contains("prefers-color-scheme: dark"),
+            "{head}"
+        );
+
+        let page = offline_html(&app, Some(&vendor));
+        assert!(page.contains(&portal_glass::glass_head(&app, Some(&vendor))));
+        for (part, there) in [
+            ("class=\"mios-glass\" role=\"status\"", true),
+            ("addEventListener(\"online\"", true),
+            ("password", false),
+            ("token", false),
+            ("mios-1", false),
+            ("kabu", false),
+        ] {
+            assert_eq!(page.contains(part), there, "offline page: {part}");
+        }
+        assert_eq!(literals(PAGE_CSS), [""; 0]);
+        let fixed = PAGE_CSS.replacen("var(--mh-sp-11)", "24px", 1)
+            + "a{color:#fff;margin:-.5em;top:rgb(0 0 0)}";
+        assert_eq!(
+            literals(&fixed),
+            ["24px", "#fff", "-.5em", "rgb"],
+            "a fixed value is found"
+        );
+
+        // The sign-in page scales the frost of the shared glass to device pixels.
+        assert!(portal_glass::glass_head(&app, Some(&vendor)).contains("var(--mh-device-px,1px)"));
+        let (_, script) = PORTAL_LOGIN_HTML.split_once("<script>").unwrap();
+        let (script, _) = script.split_once("</script>").unwrap();
+        let line = r#"document.documentElement.style.setProperty("--mh-device-px",1/(window.devicePixelRatio||1)+"px");"#;
+        let without = script.replace(line, "");
+        #[rustfmt::skip]
+        let rows = [
+            ("a phone", script, 3, json!({"--mh-device-px": format!("{}px", 1.0 / 3.0)})),
+            ("a plain screen", script, 1, json!({"--mh-device-px": "1px"})),
+            ("without the line", &without, 3, json!({})),
+        ];
+        for (row, script, dpr, want) in rows {
+            let Some(set) = node(SIGN_IN, &json!({"script": script, "dpr": dpr})) else {
+                break;
+            };
+            assert_eq!(set, want, "the sign-in page's script on {row}");
+        }
+
+        // The shipped PNGs are drawn in the shipped colours; so is what this machine draws, if it has a font.
+        let want = ["bg", "cursor", "fg"].map(|name| rgb(role(name)));
+        let near = |got: [[u8; 3]; 3]| {
+            got.as_flattened()
+                .iter()
+                .zip(want.as_flattened())
+                .all(|(a, b)| a.abs_diff(*b) <= 8)
+        };
+        for size in [192, 512] {
+            let baked =
+                std::fs::read(tree(&format!("usr/share/mios/portal/icon-{size}.png"))).unwrap();
+            assert!(
+                near(mark(&baked, size)),
+                "icon-{size}.png is stale: run usr/libexec/mios/mios-portal-icons"
+            );
+        }
         if bold_font(&app).is_err() {
-            return; // a machine without fonts serves the shipped PNG
+            eprintln!("skipped: no font to draw the icon with"); // such a machine serves the shipped PNG
+            return;
+        }
+        for size in [192, 512] {
+            assert!(
+                near(mark(&icon_png(&app, Some(&vendor), size).unwrap(), size)),
+                "drawn {size}"
+            );
         }
         let merged = json!({"colors": {"bg": "#010203", "cursor": "#F0F0F0", "fg": "#40E040"}});
         let png = icon_png(&app, Some(&merged), 192).unwrap();
-        let im = image::load_from_memory(&png).unwrap().to_rgba8();
-        assert_eq!(im.dimensions(), (192, 192));
-        // The tile, the crest of the wave and the stem of the i, on the 512 grid.
-        for (x, y, color) in [
-            (256, 40, [1, 2, 3, 255]),
-            (116, 329, [240, 240, 240, 255]),
-            (354, 200, [64, 224, 64, 255]),
-        ] {
-            assert_eq!(
-                im.get_pixel(x * 192 / 512, y * 192 / 512).0,
-                color,
-                "{x},{y}"
-            );
-        }
-        assert_eq!(im.get_pixel(0, 0).0[3], 0, "the corners are clear");
+        assert_eq!(
+            mark(&png, 192),
+            [[1, 2, 3], [240, 240, 240], [64, 224, 64]],
+            "another palette"
+        );
         assert_eq!(icon_png(&app, Some(&merged), 192).unwrap(), png);
-        assert_eq!(app.part::<Drawn>().0.lock().unwrap().len(), 1);
+        assert_eq!(
+            app.part::<Drawn>().0.lock().unwrap().len(),
+            3,
+            "one drawing is kept for each palette and size"
+        );
         assert!(icon_png(&app, Some(&merged), 0).is_err());
+    }
+
+    /// Runs the sign-in page's script and says which style properties it set.
+    const SIGN_IN: &str = r#"
+const { script, dpr } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const set = {}, style = { setProperty(name, value) { set[name] = value; } };
+require('vm').runInNewContext(script, { navigator: {}, document: { documentElement: { style } }, window: { devicePixelRatio: dpr } });
+process.stdout.write(JSON.stringify(set));
+"#;
+
+    /// Runs the worker `js` of each case, where a path ending in "?offline" (or every path of an `offline` case) has no
+    /// network, and says what it answered, kept, looked up and deleted.
+    const WORKER: &str = r#"
+const vm = require('vm');
+const cases = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const name = (req) => typeof req === 'string' ? req : req.url.slice('https://portal.invalid'.length);
+async function run({ js, status = {}, offline, install, paths = [] }) {
+  const on = {}, seen = { respond: [], put: [], match: [], deleted: [] };
+  const ctx = { URL, location: { origin: 'https://portal.invalid' },
+    self: { addEventListener: (type, fn) => { on[type] = fn; }, skipWaiting() {}, clients: { claim() {} } },
+    caches: { open: async () => ({ put: (req) => { seen.put.push(name(req)); } }),
+      match: async (req, opts) => { seen.match.push([name(req), opts?.cacheName]); return {}; },
+      keys: async () => [21, 22, 23, 24, 25, 26].map((n) => 'mios-portal-v' + n).concat('other-app'),
+      delete: async (key) => seen.deleted.push(key) },
+    fetch: async (req) => {
+      if (offline || name(req).endsWith('?offline')) throw new TypeError('offline');
+      return { status: status[name(req)] || 200, redirected: false, type: 'basic', clone() { return this; } };
+    } };
+  vm.runInContext(js, vm.createContext(ctx));
+  let done;
+  if (install) on.install({ waitUntil: (p) => { done = p; } });
+  else on.activate({ waitUntil: (p) => { done = p; } });
+  await done;
+  for (const [path, mode] of paths) {
+    const answers = [];
+    on.fetch({ request: { method: 'GET', mode, url: 'https://portal.invalid' + path },
+      respondWith: (p) => { seen.respond.push(path); answers.push(p); } });
+    await Promise.allSettled(answers);
+    await new Promise((r) => setImmediate(r));
+  }
+  return seen;
+}
+(async () => {
+  const out = [];
+  for (const one of cases) out.push(await run(one));
+  process.stdout.write(JSON.stringify(out));
+})();
+"#;
+
+    #[test]
+    fn the_service_worker_keeps_the_shell_and_nothing_signed_in() {
+        let list = |name: &str| {
+            let line = PORTAL_SW
+                .lines()
+                .find(|line| line.starts_with(&format!("var {name}=")));
+            line.unwrap().to_owned()
+        };
+        let (never, kept) = (list("NEVER"), list("SHELL"));
+        let shell: Vec<String> =
+            serde_json::from_str(kept["var SHELL=".len()..].trim_end_matches(';')).unwrap();
+        let signed_out: Vec<_> = shell
+            .iter()
+            .filter(|path| *path != "/portal/home.js")
+            .cloned()
+            .collect();
+        let leaks = ["/portal/home.json", "/portal/desktop"];
+        let guarded = PORTAL_SW.replace(
+            &kept,
+            &format!(
+                "var SHELL={};",
+                json!([&shell[..], &leaks.map(String::from)].concat())
+            ),
+        );
+        let leaky = guarded.replace(&never, "var NEVER=[];");
+        assert!(guarded != PORTAL_SW && leaky != guarded);
+        let get =
+            |paths: &[&str]| -> Value { paths.iter().map(|path| json!([path, "cors"])).collect() };
+        let whole: Vec<_> = shell.iter().map(String::as_str).collect();
+        let private = get(&[
+            "/portal/home.json",
+            "/portal/home/stats",
+            "/portal/home/desktops?host=x",
+            "/portal/desktop",
+            "/portal/desktop?c=YWJj",
+            "/portal/desktop?c=YWJj&embed=1",
+            "/portal/proxy/8080/",
+            "/portal/proxy/8080/app.js",
+            "/portal/term/7681",
+            "/portal/config",
+            "/portal/status",
+            "/portal/status.js",
+            "/v1/models",
+        ]);
+        let (cache, away) = ("mios-portal-v26", "/portal/offline");
+        let mixed = json!([
+            ["/portal/icon.svg", "cors"],
+            ["/portal/glass.css?offline", "cors"],
+            ["/?offline", "navigate"],
+            ["/portal/home/wallpaper?offline", "navigate"]
+        ]);
+        let gone = json!([
+            ["/portal/glass.css", "cors"],
+            ["/", "navigate"],
+            ["/portal/desktop?c=YWJj", "navigate"]
+        ]);
+        #[rustfmt::skip]
+        let rows = [
+            ("signed-in data and streams are neither answered nor kept", json!({"js": PORTAL_SW, "paths": private}),
+             vec![("respond", json!([])), ("put", json!([])), ("match", json!([]))]),
+            ("the shell is answered and kept", json!({"js": PORTAL_SW, "paths": get(&whole)}),
+             vec![("respond", json!(shell)), ("put", json!(shell)), ("match", json!([]))]),
+            ("without a network a page is the offline page", json!({"js": PORTAL_SW, "offline": true, "paths": gone}),
+             vec![("match", json!([["/portal/glass.css", cache], [away, cache], [away, cache]])), ("put", json!([]))]),
+            ("some paths without a network", json!({"js": PORTAL_SW, "paths": mixed}),
+             vec![("respond", json!(["/portal/icon.svg", "/portal/glass.css?offline", "/?offline"])), ("put", json!(["/portal/icon.svg"])),
+                  ("match", json!([["/portal/glass.css?offline", cache], [away, cache]]))]),
+            ("only this app's older caches are deleted", json!({"js": PORTAL_SW}),
+             vec![("deleted", [21, 22, 23, 24, 25].iter().map(|n| format!("mios-portal-v{n}")).collect())]),
+            ("installed while signed out", json!({"js": PORTAL_SW, "install": true, "status": {"/portal/home.js": 401}}),
+             vec![("put", json!(signed_out))]),
+            ("installed while signed in", json!({"js": PORTAL_SW, "install": true}), vec![("put", json!(shell))]),
+            ("a worker that keeps private paths is noticed", json!({"js": leaky, "paths": private}),
+             vec![("put", json!(["/portal/home.json", "/portal/desktop", "/portal/desktop?c=YWJj", "/portal/desktop?c=YWJj&embed=1"]))]),
+            ("NEVER alone stops it", json!({"js": guarded, "paths": private}), vec![("put", json!([]))]),
+        ];
+        let Some(got) = node(
+            WORKER,
+            &rows.iter().map(|(_, case, _)| case.clone()).collect(),
+        ) else {
+            return;
+        };
+        for (got, (row, _, want)) in got.as_array().unwrap().iter().zip(rows) {
+            for (what, want) in want {
+                assert_eq!(got[what], want, "{row}: {what}");
+            }
+        }
     }
 }

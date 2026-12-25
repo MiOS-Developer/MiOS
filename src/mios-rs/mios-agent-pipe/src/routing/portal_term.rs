@@ -586,10 +586,14 @@ mod tests {
     use axum::{
         extract::{Query, WebSocketUpgrade},
         routing::get,
-        Router,
+        Extension, Router,
     };
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-    use tokio::{net::TcpStream, sync::mpsc};
+    use tokio::{
+        io::AsyncWriteExt,
+        net::{TcpListener, TcpStream, UnixListener},
+        sync::mpsc,
+    };
     use tungstenite::{protocol::Role, Message as Frame};
 
     const INIT: &[u8] = br#"{"AuthToken":"","columns":80,"rows":20}"#;
@@ -601,14 +605,23 @@ mod tests {
             "ws_ping_interval_s": 20, "ws_ping_timeout_s": 20}}})
     }
 
+    fn request(cookies: &str, scope: Option<auth::Scope>) -> Parts {
+        let mut request = axum::http::Request::get("/").header("cookie", cookies);
+        if let Some(scope) = scope {
+            request = request.extension(scope);
+        }
+        request.body(()).unwrap().into_parts().0
+    }
+
     #[test]
-    fn timers_must_nest() {
+    fn settings_identities_and_kept_output() {
         let s = settings(&vendor()).unwrap();
         assert_eq!(
             page_config(Some(&s)).unwrap(),
-            json!({"heartbeat_ms": 11000, "dead_ms": 35000, "retry_min_ms": 400, "retry_max_ms": 16000, "redraw_ms": 350})
+            json!({"heartbeat_ms": 11000, "dead_ms": 35000, "retry_min_ms": 400, "retry_max_ms": 16000, "redraw_ms": 350}),
+            "the page's timers"
         );
-        assert_eq!(page_config(None), None);
+        assert_eq!(page_config(None), None, "no timers");
         for (key, value) in [
             ("ws_ping_interval_s", json!(11)),
             ("dead_after_s", json!(22)),
@@ -625,68 +638,52 @@ mod tests {
             merged["portal"]["terminal"][key] = value.clone();
             assert_eq!(settings_or_none(&merged), None, "{key} = {value}");
         }
-        assert_eq!(settings_or_none(&json!({})), None);
-    }
+        assert_eq!(settings_or_none(&json!({})), None, "no settings");
 
-    #[test]
-    fn what_the_page_asks_for() {
-        assert_eq!(resume_of("a=1"), None);
-        assert_eq!(resume_of("resume="), Some(String::new()));
-        assert_eq!(
-            resume_of("a=1&resume=x%2Dy+z&resume=2").as_deref(),
-            Some("x-y z")
-        );
-    }
-
-    fn request(cookies: &str, scope: Option<auth::Scope>) -> Parts {
-        let mut request = axum::http::Request::get("/").header("cookie", cookies);
-        if let Some(scope) = scope {
-            request = request.extension(scope);
+        for (query, resume) in [
+            ("a=1", None),
+            ("resume=", Some("")),
+            ("a=1&resume=x%2Dy+z&resume=2", Some("x-y z")),
+        ] {
+            assert_eq!(resume_of(query).as_deref(), resume, "?{query}");
         }
-        request.body(()).unwrap().into_parts().0
-    }
 
-    #[test]
-    fn identity_comes_only_from_a_valid_sign_in() {
+        let app = App::for_test("", &[]);
         let gate = auth::Scope {
             signed_in: true,
             username: Some("kim".into()),
             ..auth::Scope::default()
         };
-        let app = App::for_test("", &[]);
-        let signed_in = request("", Some(gate));
-        assert_eq!(identity(&app, &signed_in).as_deref(), Some("tailnet:kim"));
-        assert_eq!(identity(&app, &request("a=1", None)), None);
-        let line = request("mios_portal=old; a=\"1\"; mios_portal = new", None);
-        assert_eq!(cookie(&line, "mios_portal").as_deref(), Some("new"));
-        // base64url("ann|1700000000")
-        assert_eq!(
-            cookie_user("YW5ufDE3MDAwMDAwMDA.sig").as_deref(),
-            Some("ann")
-        );
-        assert_eq!(cookie_user("***.sig"), None);
-    }
-
-    #[test]
-    fn a_portal_cookie_names_its_user_until_it_expires() {
-        let app = App::for_test("", &[]);
-        let ask = |token: String| identity(&app, &request(&format!("mios_portal={token}"), None));
+        let session = |token: &str| request(&format!("mios_portal={token}"), None);
         let token = portal::portal_make_token(&app, "ann", Some(60));
-        assert_eq!(ask(token.clone()).as_deref(), Some("cookie:ann"));
-        assert_eq!(ask(token + "x"), None);
-        assert_eq!(ask(portal::portal_make_token(&app, "ann", Some(-5))), None);
-    }
+        let ended = portal::portal_make_token(&app, "ann", Some(-5));
+        for (row, request, who) in [
+            ("gate", request("", Some(gate)), Some("tailnet:kim")),
+            ("no session", request("a=1", None), None),
+            ("session", session(&token), Some("cookie:ann")),
+            ("changed session", session(&format!("{token}x")), None),
+            ("ended session", session(&ended), None),
+        ] {
+            assert_eq!(identity(&app, &request).as_deref(), who, "{row}");
+        }
+        let line = request("mios_portal=old; a=\"1\"; mios_portal = new", None);
+        let last = cookie(&line, "mios_portal");
+        assert_eq!(last.as_deref(), Some("new"), "the last cookie counts");
+        // base64url("ann|1700000000")
+        for (token, user) in [("YW5ufDE3MDAwMDAwMDA.sig", Some("ann")), ("***.sig", None)] {
+            assert_eq!(cookie_user(token).as_deref(), user, "user of {token}");
+        }
 
-    #[test]
-    fn kept_output_drops_the_oldest_past_the_limit() {
         let mut screen = Screen::default();
         for text in ["0aa", "0bb", "0cc"] {
             screen.keep(Bytes::from_static(text.as_bytes()), 6);
         }
-        assert_eq!(screen.buffer, ["0bb", "0cc"]);
-        assert_eq!((screen.buffered, screen.overflow), (6, true));
+        assert_eq!(screen.buffer, ["0bb", "0cc"], "the oldest output goes");
+        let kept = (screen.buffered, screen.overflow);
+        assert_eq!(kept, (6, true), "the oldest output goes");
         screen.keep(Bytes::from_static(b"0123456"), 6);
-        assert_eq!((screen.buffer.len(), screen.buffered), (0, 0));
+        let kept = (screen.buffer.len(), screen.buffered);
+        assert_eq!(kept, (0, 0), "output past the limit by itself");
     }
 
     /// ttyd's end of one connection.
@@ -731,6 +728,21 @@ mod tests {
 
     type Page = WebSocketStream<TcpStream>;
 
+    async fn listen(router: Router) -> std::net::SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        at
+    }
+
+    async fn open(at: std::net::SocketAddr, path: &str) -> Page {
+        let socket = TcpStream::connect(at).await.unwrap();
+        let url = format!("ws://localhost{path}").parse().unwrap();
+        let tty = tungstenite::ClientRequestBuilder::new(url).with_sub_protocol("tty");
+        let opened = tokio_tungstenite::client_async(tty, socket).await;
+        opened.unwrap().0
+    }
+
     impl Portal {
         async fn start(change: impl Fn(&mut Settings)) -> Portal {
             let mut settings = settings(&vendor()).unwrap();
@@ -739,7 +751,7 @@ mod tests {
             let ttyds = Arc::<Mutex<Vec<Ttyd>>>::default();
             let opened = ttyds.clone();
             let page = move |Query(ask): Query<HashMap<String, String>>, up: WebSocketUpgrade| async move {
-                up.on_upgrade(move |ws| async move {
+                up.protocols(["tty"]).on_upgrade(move |ws| async move {
                     let (id, resume) = (ask.get("id").cloned(), ask["resume"].clone());
                     let connect = Box::pin(async move {
                         if ask.contains_key("down") {
@@ -752,42 +764,42 @@ mod tests {
                     serve(&app, ws, 8310, id, resume, connect, settings).await;
                 })
             };
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let at = listener.local_addr().unwrap();
-            let router = Router::new().route("/ws", get(page));
-            tokio::spawn(async move { axum::serve(listener, router).await });
+            let at = listen(Router::new().route("/ws", get(page))).await;
             Portal { at, ttyds }
         }
 
-        async fn open(&self, query: &str) -> Page {
-            let socket = TcpStream::connect(self.at).await.unwrap();
-            let url = format!("ws://localhost/ws?{query}");
-            tokio_tungstenite::client_async(url, socket)
-                .await
-                .unwrap()
-                .0
-        }
-
-        /// A page and the hello it got.
-        async fn page(&self, id: &str, resume: &str) -> (Page, Value) {
-            let mut page = self.open(&format!("id={id}&resume={resume}")).await;
+        /// A page, its session's token, and whether it resumed one.
+        async fn page(&self, id: &str, resume: &str) -> (Page, String, bool) {
+            let mut page = open(self.at, &format!("/ws?id={id}&resume={resume}")).await;
             let hello = data(&mut page).await;
-            assert_eq!(hello[0], MIOS_FRAME);
-            (page, serde_json::from_slice(&hello[1..]).unwrap())
+            assert_eq!(hello[0], MIOS_FRAME, "the hello of {id}");
+            let hello: Value = serde_json::from_slice(&hello[1..]).unwrap();
+            assert_eq!(hello["overflow"], false, "the hello of {id}");
+            assert_eq!(hello.as_object().unwrap().len(), 3, "the hello of {id}");
+            let token = hello["session"].as_str().unwrap().to_owned();
+            assert_eq!(token.len(), 43, "the token of {id}");
+            (page, token, hello["resumed"].as_bool().unwrap())
         }
 
         fn count(&self) -> usize {
             held(&self.ttyds).len()
         }
 
-        fn say(&self, n: usize, text: &'static str) {
-            let frame = Frame::Binary(Bytes::from_static(text.as_bytes()));
+        fn seen(&self, n: usize) -> Vec<Vec<u8>> {
+            held(&held(&self.ttyds)[n].seen).clone()
+        }
+
+        fn say(&self, n: usize, frame: Frame) {
             held(&self.ttyds)[n].say.send(frame).unwrap();
         }
 
         fn closed(&self, n: usize) -> bool {
             held(&self.ttyds)[n].closed.load(SeqCst)
         }
+    }
+
+    fn text(text: &'static str) -> Frame {
+        Frame::Binary(Bytes::from_static(text.as_bytes()))
     }
 
     async fn next(page: &mut Page) -> Frame {
@@ -802,224 +814,253 @@ mod tests {
         }
     }
 
-    async fn until(what: impl Fn() -> bool) {
+    /// The code of the close frame that comes next.
+    async fn told(page: &mut Page) -> u16 {
+        match next(page).await {
+            Frame::Close(Some(why)) => why.code.into(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn until(row: &str, what: impl Fn() -> bool) {
         for _ in 0..500 {
             if what() {
                 return;
             }
-            sleep(Duration::from_millis(10)).await;
+            pause(10).await;
         }
-        panic!("it did not happen in time");
+        panic!("{row}: it did not happen in time");
     }
 
     async fn pause(ms: u64) {
         sleep(Duration::from_millis(ms)).await;
     }
 
-    #[tokio::test]
-    async fn a_dropped_page_returns_to_the_same_terminal() {
-        let portal = Portal::start(|_| {}).await;
-        let (mut first, hello) = portal.page("owner", "").await;
-        assert_eq!(
-            (&hello["resumed"], &hello["overflow"]),
-            (&json!(false), &json!(false))
-        );
-        let token = hello["session"].as_str().unwrap().to_owned();
-        assert_eq!(token.len(), 43);
-        first.send(Frame::Binary(INIT.into())).await.unwrap();
-        until(|| !held(&held(&portal.ttyds)[0].seen).is_empty()).await;
-        drop(first);
-        pause(100).await;
-        portal.say(0, "0while-away");
-        pause(100).await;
-
-        let (mut again, hello) = portal.page("owner", &token).await;
-        assert_eq!(
-            hello,
-            json!({"session": token, "resumed": true, "overflow": false})
-        );
-        assert_eq!(data(&mut again).await, "0while-away");
-        assert_eq!(portal.count(), 1);
-        for frame in [INIT, b"9", b"", b"0ls\r"] {
-            again.send(Frame::Binary(frame.into())).await.unwrap();
-        }
-        again.send(Frame::Text("0text".into())).await.unwrap();
-        until(|| held(&held(&portal.ttyds)[0].seen).len() == 3).await;
-        assert_eq!(
-            *held(&held(&portal.ttyds)[0].seen),
-            [INIT, b"0ls\r", b"0text"]
-        );
-        portal.say(0, "0live");
-        assert_eq!(data(&mut again).await, "0live");
-    }
-
-    #[tokio::test]
-    async fn a_reattach_replaces_a_connection_that_did_not_notice_it_died() {
-        let portal = Portal::start(|_| {}).await;
-        let (mut stale, hello) = portal.page("owner", "").await;
-        let (mut fresh, _) = portal
-            .page("owner", hello["session"].as_str().unwrap())
-            .await;
-        match next(&mut stale).await {
-            Frame::Close(Some(why)) => assert_eq!(u16::from(why.code), REPLACED),
-            other => panic!("{other:?}"),
-        }
-        drop(stale);
-        pause(100).await;
-        portal.say(0, "0still-here");
-        assert_eq!(data(&mut fresh).await, "0still-here");
-        assert_eq!(portal.count(), 1);
-    }
-
-    #[tokio::test]
-    async fn nobody_else_gets_the_terminal() {
-        let portal = Portal::start(|_| {}).await;
-        let (first, hello) = portal.page("owner", "").await;
-        let token = hello["session"].as_str().unwrap();
-        drop(first);
-        let (_other, hello) = portal.page("intruder", token).await;
-        assert_eq!(hello["resumed"], false);
-        assert_ne!(hello["session"], token);
-        let mut unnamed = portal.open(&format!("resume={token}")).await;
-        let hello = data(&mut unnamed).await;
-        assert_eq!(
-            hello,
-            r#"9{"overflow": false, "resumed": false, "session": ""}"#
-        );
-        assert_eq!(portal.count(), 3);
-        drop(unnamed);
-        until(|| portal.closed(2)).await;
-        assert!(!portal.closed(0));
-        let (_again, hello) = portal.page("owner", token).await;
-        assert_eq!(hello["resumed"], true);
-    }
-
-    #[tokio::test]
-    async fn a_token_is_bound_to_its_terminal() {
+    /// A session whose terminal end the test holds.
+    async fn alone(heartbeat_s: u64) -> (Arc<Terminals>, Arc<Session>, UnixStream) {
         let registry = Arc::<Terminals>::default();
-        let (near, _far) = UnixStream::pair().unwrap();
-        let upstream = WebSocketStream::from_raw_socket(near, Role::Client, None).await;
-        let s = settings(&vendor()).unwrap();
-        let session = registry.open(Some("a".into()), 8310, upstream, s);
-        let claim = |who, port| registry.claim(&session.token, who, port).is_some();
-        assert!(claim(Some("a"), 8310));
-        assert!(!claim(Some("a"), 8320) && !claim(Some("b"), 8310) && !claim(None, 8310));
-        assert!(registry.claim("", Some("a"), 8310).is_none());
-        session.ended.send_replace(true);
-        assert!(!claim(Some("a"), 8310));
-    }
-
-    #[tokio::test]
-    async fn a_terminal_that_ignores_the_close_is_dropped() {
-        use tokio::io::AsyncWriteExt;
-        let registry = Arc::<Terminals>::default();
-        let (near, mut far) = UnixStream::pair().unwrap();
+        let (near, far) = UnixStream::pair().unwrap();
         let upstream = WebSocketStream::from_raw_socket(near, Role::Client, None).await;
         let mut s = settings(&vendor()).unwrap();
-        s.heartbeat_s = 1;
+        s.heartbeat_s = heartbeat_s;
         let session = registry.open(Some("a".into()), 8310, upstream, s);
-        // It writes for as long as anyone holds the connection, and reads nothing.
-        let writing = tokio::spawn(async move {
-            while far.write_all(b"\x82\x020x").await.is_ok() {
-                tokio::task::yield_now().await;
-            }
-        });
-        registry.end(&session).await;
-        drop(session);
-        timeout(Duration::from_secs(5), writing)
-            .await
-            .unwrap()
-            .unwrap();
+        (registry, session, far)
     }
 
+    /// The cases wait on timers, so they run side by side; each has a Portal of its own.
     #[tokio::test]
-    async fn the_park_ends_and_the_token_dies() {
-        let portal = Portal::start(|s| s.park_s = 1).await;
-        let (page, hello) = portal.page("owner", "").await;
-        drop(page);
-        pause(300).await;
-        assert!(!portal.closed(0));
-        until(|| portal.closed(0)).await;
-        let (_page, hello) = portal
-            .page("owner", hello["session"].as_str().unwrap())
-            .await;
-        assert_eq!(hello["resumed"], false);
-    }
-
-    #[tokio::test]
-    async fn the_oldest_parked_terminal_makes_room_and_others_are_spared() {
-        let portal = Portal::start(|s| s.max_parked = 2).await;
-        for id in ["other", "owner", "owner", "owner"] {
-            drop(portal.page(id, "").await);
+    async fn a_terminal_outlives_its_page_only_for_the_one_who_opened_it() {
+        let dropped = async {
+            let row = "a dropped page returns to the same terminal";
+            let portal = Portal::start(|_| {}).await;
+            let (mut first, token, resumed) = portal.page("owner", "").await;
+            assert!(!resumed, "{row}");
+            first.send(Frame::Binary(INIT.into())).await.unwrap();
+            until(row, || !portal.seen(0).is_empty()).await;
+            drop(first);
             pause(100).await;
-        }
-        until(|| portal.closed(1)).await;
-        assert_eq!([0, 2, 3].map(|n| portal.closed(n)), [false; 3]);
-    }
-
-    #[tokio::test]
-    async fn heartbeats_reach_the_page_and_never_ttyd() {
-        let portal = Portal::start(|s| s.heartbeat_s = 1).await;
-        let (mut page, _) = portal.page("owner", "").await;
-        assert_eq!(data(&mut page).await, "9");
-        assert!(held(&held(&portal.ttyds)[0].seen).is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_silent_browser_is_noticed_and_its_terminal_parked() {
-        let portal = Portal::start(|s| {
-            s.ws_ping_interval_s = 1;
-            s.ws_ping_timeout_s = 1;
-            s.max_parked = 1;
-        })
-        .await;
-        // Never read again, so its pings stay unanswered.
-        let (_silent, _) = portal.page("owner", "").await;
-        pause(2500).await;
-        // Had it not been parked, the second one would not push it out.
-        drop(portal.page("owner", "").await);
-        until(|| portal.closed(0)).await;
-        assert!(!portal.closed(1));
-    }
-
-    /// The terminal itself is parked, or ended when nobody can come back to it.
-    #[tokio::test]
-    async fn a_page_that_breaks_the_protocol_is_told_so() {
-        use tokio::io::AsyncWriteExt;
-        let portal = Portal::start(|_| {}).await;
-        // Not masked; a text that is not UTF-8.
-        for (bytes, code) in [
-            (&b"\x82\x010"[..], 1002),
-            (&b"\x81\x82\0\0\0\0\xff\xfe"[..], 1007),
-        ] {
-            let (mut page, hello) = portal.page("owner", "").await;
-            page.get_mut().write_all(bytes).await.unwrap();
-            match next(&mut page).await {
-                Frame::Close(Some(why)) => assert_eq!(u16::from(why.code), code),
-                other => panic!("{other:?}"),
+            portal.say(0, text("0while-away"));
+            pause(100).await;
+            let (mut again, same, resumed) = portal.page("owner", &token).await;
+            assert_eq!((same, resumed), (token, true), "{row}");
+            assert_eq!(data(&mut again).await, "0while-away", "{row}");
+            assert_eq!(portal.count(), 1, "{row}");
+            for frame in [INIT, b"9", b"", b"0ls\r"] {
+                again.send(Frame::Binary(frame.into())).await.unwrap();
             }
-            let token = hello["session"].as_str().unwrap();
-            assert_eq!(portal.page("owner", token).await.1["resumed"], true);
-        }
-        let mut page = portal.open("resume=").await;
-        data(&mut page).await;
-        page.get_mut().write_all(b"\x82\x010").await.unwrap();
-        until(|| portal.closed(2)).await;
+            again.send(Frame::Text("0text".into())).await.unwrap();
+            until(row, || portal.seen(0).len() == 3).await;
+            assert_eq!(portal.seen(0), [INIT, b"0ls\r", b"0text"], "{row}");
+            portal.say(0, text("0live"));
+            assert_eq!(data(&mut again).await, "0live", "{row}");
+        };
+        let replaced = async {
+            let row = "a reattach replaces a connection that did not notice it died";
+            let portal = Portal::start(|_| {}).await;
+            let (mut stale, token, _) = portal.page("owner", "").await;
+            let (mut fresh, ..) = portal.page("owner", &token).await;
+            assert_eq!(told(&mut stale).await, REPLACED, "{row}");
+            drop(stale);
+            pause(100).await;
+            portal.say(0, text("0still-here"));
+            assert_eq!(data(&mut fresh).await, "0still-here", "{row}");
+            assert_eq!(portal.count(), 1, "{row}");
+        };
+        let refused = async {
+            let row = "nobody else gets the terminal";
+            let portal = Portal::start(|_| {}).await;
+            let (first, token, _) = portal.page("owner", "").await;
+            drop(first);
+            let (_other, theirs, resumed) = portal.page("intruder", &token).await;
+            assert!(!resumed && theirs != token, "{row}");
+            let mut unnamed = open(portal.at, &format!("/ws?resume={token}")).await;
+            let hello = data(&mut unnamed).await;
+            let nothing = r#"9{"overflow": false, "resumed": false, "session": ""}"#;
+            assert_eq!(hello, nothing, "{row}");
+            assert_eq!(portal.count(), 3, "{row}");
+            drop(unnamed);
+            until(row, || portal.closed(2)).await;
+            assert!(!portal.closed(0), "{row}");
+            assert!(portal.page("owner", &token).await.2, "{row}");
+        };
+        let bound = async {
+            let (registry, session, _far) = alone(11).await;
+            let token = session.token.as_str();
+            for (row, token, who, port, granted) in [
+                ("its own", token, Some("a"), 8310, true),
+                ("another terminal", token, Some("a"), 8320, false),
+                ("another person", token, Some("b"), 8310, false),
+                ("nobody", token, None, 8310, false),
+                ("no token", "", Some("a"), 8310, false),
+            ] {
+                let claimed = registry.claim(token, who, port).is_some();
+                assert_eq!(claimed, granted, "claim: {row}");
+            }
+            session.ended.send_replace(true);
+            let claimed = registry.claim(token, Some("a"), 8310);
+            assert!(claimed.is_none(), "claim: an ended terminal");
+        };
+        let deaf = async {
+            let (registry, session, mut far) = alone(1).await;
+            // It writes for as long as anyone holds the connection, and reads nothing.
+            let writing = tokio::spawn(async move {
+                while far.write_all(b"\x82\x020x").await.is_ok() {
+                    tokio::task::yield_now().await;
+                }
+            });
+            registry.end(&session).await;
+            drop(session);
+            let ended = timeout(Duration::from_secs(5), writing).await;
+            ended
+                .expect("a terminal that ignores the close is kept")
+                .unwrap();
+        };
+        let expired = async {
+            let row = "the park ends and the token dies";
+            let portal = Portal::start(|s| s.park_s = 1).await;
+            let (page, token, _) = portal.page("owner", "").await;
+            drop(page);
+            pause(300).await;
+            assert!(!portal.closed(0), "{row}");
+            until(row, || portal.closed(0)).await;
+            assert!(!portal.page("owner", &token).await.2, "{row}");
+        };
+        let crowded = async {
+            let row = "the oldest parked terminal makes room and others are spared";
+            let portal = Portal::start(|s| s.max_parked = 2).await;
+            for id in ["other", "owner", "owner", "owner"] {
+                drop(portal.page(id, "").await);
+                pause(100).await;
+            }
+            until(row, || portal.closed(1)).await;
+            let closed = [0, 2, 3].map(|n| portal.closed(n));
+            assert_eq!(closed, [false; 3], "{row}");
+        };
+        let beating = async {
+            let row = "heartbeats reach the page and never ttyd";
+            let portal = Portal::start(|s| s.heartbeat_s = 1).await;
+            let (mut page, ..) = portal.page("owner", "").await;
+            assert_eq!(data(&mut page).await, "9", "{row}");
+            assert!(portal.seen(0).is_empty(), "{row}");
+        };
+        let silent = async {
+            let row = "a silent browser is noticed and its terminal parked";
+            let portal = Portal::start(|s| {
+                s.ws_ping_interval_s = 1;
+                s.ws_ping_timeout_s = 1;
+                s.max_parked = 1;
+            })
+            .await;
+            // Never read again, so its pings stay unanswered.
+            let _silent = portal.page("owner", "").await;
+            pause(2500).await;
+            // Had it not been parked, the second one would not push it out.
+            drop(portal.page("owner", "").await);
+            until(row, || portal.closed(0)).await;
+            assert!(!portal.closed(1), "{row}");
+        };
+        let broken = async {
+            // The terminal itself is parked, or ended when nobody can come back to it.
+            let portal = Portal::start(|_| {}).await;
+            for (row, bytes, code) in [
+                ("a frame without a mask", &b"\x82\x010"[..], 1002),
+                ("no UTF-8", b"\x81\x82\0\0\0\0\xff\xfe", 1007),
+            ] {
+                let (mut page, token, _) = portal.page("owner", "").await;
+                page.get_mut().write_all(bytes).await.unwrap();
+                assert_eq!(told(&mut page).await, code, "{row}");
+                assert!(portal.page("owner", &token).await.2, "{row}: parked");
+            }
+            let mut page = open(portal.at, "/ws?resume=").await;
+            data(&mut page).await;
+            page.get_mut().write_all(b"\x82\x010").await.unwrap();
+            until("broken and without an identity", || portal.closed(2)).await;
+        };
+        let over = async {
+            let portal = Portal::start(|_| {}).await;
+            let (mut page, ..) = portal.page("owner", "").await;
+            portal.say(0, Frame::Close(None));
+            let row = "the process ended";
+            assert_eq!(data(&mut page).await, r#"9{"ended": true}"#, "{row}");
+            assert_eq!(told(&mut page).await, 1000, "{row}");
+            let mut page = open(portal.at, "/ws?id=owner&resume=&down=1").await;
+            assert_eq!(told(&mut page).await, 1011, "it never started");
+        };
+        tokio::join!(
+            dropped,
+            replaced,
+            refused,
+            bound,
+            deaf,
+            expired,
+            crowded,
+            beating,
+            silent,
+            broken,
+            over,
+            routed()
+        );
     }
 
-    #[tokio::test]
-    async fn the_page_hears_that_the_process_ended_or_never_started() {
-        let portal = Portal::start(|_| {}).await;
-        let (mut page, _) = portal.page("owner", "").await;
-        let close = |frame: Frame| match frame {
-            Frame::Close(Some(why)) => u16::from(why.code),
-            other => panic!("{other:?}"),
+    /// The Portal's route reaches the terminal at the shipped private socket, without any password, and ends with it.
+    async fn routed() {
+        let row = "the terminal's route";
+        let shipped = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let shipped: toml::Table = std::fs::read_to_string(shipped).unwrap().parse().unwrap();
+        let socket = shipped["ttyd"]["socket"].as_str().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let own = format!("{root}/run/mios-ttyd-bash/ttyd.sock");
+        std::fs::create_dir_all(std::path::Path::new(&own).parent().unwrap()).unwrap();
+        // Sends one binary frame back and leaves.
+        let ttyd = |up: WebSocketUpgrade, request: Parts| async move {
+            assert!(!request.headers.contains_key("authorization"));
+            up.protocols(["tty"]).on_upgrade(|mut ws| async move {
+                if let Some(Ok(frame @ Message::Binary(_))) = ws.recv().await {
+                    ws.send(frame).await.unwrap();
+                }
+            })
         };
-        let ended = held(&portal.ttyds).remove(0);
-        ended.say.send(Frame::Close(None)).unwrap();
-        assert_eq!(data(&mut page).await, r#"9{"ended": true}"#);
-        assert_eq!(close(next(&mut page).await), 1000);
-        let mut page = portal.open("id=owner&resume=&down=1").await;
-        assert_eq!(close(next(&mut page).await), 1011);
+        let ttyd = Router::new().route("/ws", get(ttyd));
+        let listener = UnixListener::bind(own).unwrap();
+        tokio::spawn(async move { axum::serve(listener, ttyd).await });
+        let app = App::for_test(
+            &format!("[ttyd]\nsocket = '{root}{socket}'\n"),
+            &[
+                ("MIOS_PORTAL_REQUIRE_LOGIN", "0"),
+                ("MIOS_PORTS_TTYD_BASH", "9305"),
+            ],
+        );
+        let bash = json!({"name": "Bash", "port": 9305, "kind": "terminal"});
+        app.preset(portal::PortalServices(vec![bash]));
+        let scope = Extension(auth::Scope::default());
+        let at = listen(portal::router().layer(scope).with_state(app)).await;
+        let mut page = open(at, "/portal/term/9305").await;
+        page.send(Frame::text("0ls")).await.unwrap();
+        assert_eq!(data(&mut page).await, "0ls", "{row}");
+        assert_eq!(told(&mut page).await, 1000, "{row}: ttyd ended");
     }
 }
