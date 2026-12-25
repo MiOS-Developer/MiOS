@@ -226,20 +226,6 @@ mod tests {
                           paths = [\"identity.default_password\"]\n";
 
     #[test]
-    fn every_member_is_unpacked_and_a_damaged_page_is_refused() {
-        // gzip.compress(b"page", 9, mtime=0)
-        let page = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\x2b\x48\x4c\x4f\x05\x00\x20\xb6\x0a\x14\x04\x00\x00\x00";
-        assert_eq!(gunzip(page).unwrap(), b"page");
-        assert_eq!(
-            gunzip(&[&page[..], &page[..]].concat()).unwrap(),
-            b"pagepage"
-        );
-        assert!(gunzip(&page[..page.len() - 1]).is_err());
-        assert!(gunzip(&[&page[..], b"junk"].concat()).is_err());
-        assert!(gunzip(b"plain").is_err());
-    }
-
-    #[test]
     fn the_page_learns_what_the_person_changed_and_no_secret() {
         let (_dir, app) = tree(
             VENDOR,
@@ -257,43 +243,60 @@ mod tests {
         );
         let shipped = got["shipped"].as_str().unwrap();
         assert!(shipped.starts_with("# what this machine is called\n"));
-        assert!(shipped.contains("default_password = \"<redacted>\"\n"));
-        assert!(shipped.contains("  hook_token = \"<redacted>\"\n"));
-        assert!(shipped.contains("\npassword = \"\"\n"));
+        for line in [
+            "default_password = \"<redacted>\"\n",
+            "  hook_token = \"<redacted>\"\n",
+            "\npassword = \"\"\n",
+        ] {
+            assert!(shipped.contains(line), "{line}");
+        }
         for secret in ["fixture-secret", "shipped-secret", "planted"] {
             assert!(!got.to_string().contains(secret), "{secret}");
         }
-    }
 
-    #[tokio::test]
-    async fn the_defaults_are_packed_only_for_a_browser_that_unpacks_them() {
-        let (dir, app) = tree(VENDOR, "");
-        let read = |response: Response| async {
-            let body = axum::body::to_bytes(response.into_body(), usize::MAX);
-            body.await.unwrap()
-        };
-        let plain = about_response(&app, &HeaderMap::new());
-        assert!(plain.headers().get(CONTENT_ENCODING).is_none());
-        let plain = read(plain).await;
-        let mut headers = HeaderMap::new();
-        headers.insert(ACCEPT_ENCODING, "br, gzip".parse().unwrap());
-        let packed = about_response(&app, &headers);
-        assert_eq!(packed.headers()[CONTENT_ENCODING], "gzip");
-        assert_eq!(packed.headers()[CACHE_CONTROL], "no-store");
-        let packed = read(packed).await;
-        assert_eq!(gunzip(&packed).unwrap(), plain);
-        // A tier that does not parse gives no answer rather than a wrong one.
-        std::fs::write(dir.path().join("vendor.toml"), "= =").unwrap();
-        let broken = about_response(&app, &headers);
-        assert_eq!(broken.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(read(broken).await, "{\"error\":\"unavailable\"}");
-    }
-
-    #[test]
-    fn the_mark_names_exactly_these_settings() {
+        // The mark names exactly the settings in use.
         let app = App::for_test("[portal]\npassword = 'x'\nuser = 'op'\n", &[]);
         let (text, mark) = in_use(&app).unwrap();
         assert_eq!(text, "\n[portal]\npassword = \"<redacted>\"\nuser = \"op\"");
         assert_eq!(mark, format!("\"{}\"", crate::auth::hash(&text)));
+    }
+
+    #[tokio::test]
+    async fn the_defaults_are_packed_only_for_a_browser_that_unpacks_them() {
+        // gzip.compress(b"page", 9, mtime=0)
+        let page = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\x2b\x48\x4c\x4f\x05\x00\x20\xb6\x0a\x14\x04\x00\x00\x00";
+        for (row, packed, plain) in [
+            ("one member", page.to_vec(), Some("page")),
+            ("two members", page.repeat(2), Some("pagepage")),
+            ("cut short", page[..page.len() - 1].to_vec(), None),
+            ("more after it", [&page[..], b"junk"].concat(), None),
+            ("not packed", b"plain".to_vec(), None),
+        ] {
+            assert_eq!(
+                gunzip(&packed).ok().as_deref(),
+                plain.map(str::as_bytes),
+                "{row}"
+            );
+        }
+
+        let (dir, app) = tree(VENDOR, "");
+        let ask = |encodings: &[&str]| {
+            let named = encodings
+                .iter()
+                .map(|value| (ACCEPT_ENCODING, value.parse().unwrap()));
+            let (parts, body) = about_response(&app, &named.collect()).into_parts();
+            async { (parts, axum::body::to_bytes(body, usize::MAX).await.unwrap()) }
+        };
+        let (parts, plain) = ask(&[]).await;
+        assert!(parts.headers.get(CONTENT_ENCODING).is_none());
+        let (parts, packed) = ask(&["br, gzip"]).await;
+        assert_eq!(parts.headers[CONTENT_ENCODING], "gzip");
+        assert_eq!(parts.headers[CACHE_CONTROL], "no-store");
+        assert_eq!(gunzip(&packed).unwrap(), plain);
+        // A tier that does not parse gives no answer rather than a wrong one.
+        std::fs::write(dir.path().join("vendor.toml"), "= =").unwrap();
+        let (parts, body) = ask(&["br, gzip"]).await;
+        assert_eq!(parts.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body, "{\"error\":\"unavailable\"}");
     }
 }

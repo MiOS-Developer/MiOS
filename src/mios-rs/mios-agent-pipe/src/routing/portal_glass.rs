@@ -577,23 +577,71 @@ async fn portal_glass_css(State(app): State<Arc<App>>, headers: HeaderMap) -> Re
 pub(super) mod tests {
     use super::*;
     use axum::{body::Body, http::Request};
+    use regex::Regex;
+    use std::{path::Path, time::Duration};
     use tower::ServiceExt;
 
     /// An App whose Portal was built with a small known style, over a configuration that changes some of it.
     pub fn app() -> Arc<App> {
-        let app = App::for_test(CONFIG, &[]);
         let built = json!({"gap_px": 16, "font_sans": "-apple-system,\"Segoe UI\"", "sp_px": [2, 4], "broken_px": "x"});
+        with_style(CONFIG, &built)
+    }
+
+    fn with_style(config: &str, built: &Value) -> Arc<App> {
+        let app = App::for_test(config, &[]);
         let style = built.as_object().unwrap().clone();
-        assert!(app.preset(VendorStyle {
-            style,
-            health: None
-        }));
+        let health = None;
+        assert!(app.preset(VendorStyle { style, health }));
         app
+    }
+
+    /// A file of this source tree.
+    pub fn tree(file: &str) -> std::path::PathBuf {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        root.join(file).canonicalize().unwrap()
+    }
+
+    /// The shipped settings, and an App of a Portal built with them.
+    pub fn shipped() -> (Arc<App>, Value) {
+        let text = std::fs::read_to_string(tree("usr/share/mios/mios.toml")).unwrap();
+        let merged = App::for_test(&text, &[]).test_toml().unwrap().clone();
+        let app = with_style(&text, &merged["theme"]["portal_style"]);
+        (app, merged)
     }
 
     pub fn sha(text: &str) -> String {
         let digest = Sha256::digest(text);
         digest.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// What `script` prints as JSON when node runs it with `input` on its standard input; None without node.
+    pub fn node(script: &str, input: &Value) -> Option<Value> {
+        let argv = [
+            "node",
+            "--experimental-strip-types",
+            "--no-warnings",
+            "-e",
+            script,
+        ];
+        let limit = Some(Duration::from_secs(120));
+        let Ok(ran) = mios_runtime::support::run(&argv, Some(input.to_string().as_bytes()), limit)
+        else {
+            eprintln!("skipped: node is not installed");
+            return None;
+        };
+        let told = String::from_utf8_lossy(&ran.stderr);
+        assert!(!ran.timed_out, "node does not end: {told}");
+        let got = serde_json::from_slice(&ran.stdout);
+        Some(got.unwrap_or_else(|e| panic!("{e}: {told}")))
+    }
+
+    /// The corner radii of `css` that are a fixed length instead of a token.
+    fn fixed_radii(css: &str) -> Vec<String> {
+        let radius = r"border(?:-(?:top|bottom)-(?:left|right))?-radius\s*:\s*([^;}\n]+)";
+        let fixed = Regex::new(r"(?:^|[^-\w.])[1-9]\d*(?:\.\d+)?(?:px|rem)\b").unwrap();
+        let all = Regex::new(radius).unwrap();
+        let values = all.captures_iter(css).map(|found| found[1].to_owned());
+        values.filter(|value| fixed.is_match(value)).collect()
     }
 
     const CONFIG: &str = r##"
@@ -623,7 +671,7 @@ made_up_px = 5
 "##;
 
     #[test]
-    fn the_glass_is_the_pages_own() {
+    fn the_stylesheet_follows_the_settings() {
         let look = json!({
             "specular_strength": 0.25, "specular_angle": 33.3, "bevel_strength": 0.12, "bevel_shadow": 0.12,
             "bevel_size": 7.0, "bevel_angle": 91.0, "fresnel_strength": 0.18, "brightness": 1.0, "contrast": 1.0,
@@ -651,116 +699,276 @@ made_up_px = 5
             "--mh-g-edge:inset -1.75px -0.031px 3.5px color-mix(in srgb,var(--fg) 24%,transparent),inset 1.75px 0.031px 3.5px ",
             "--mh-g-tint:color-mix(in srgb,var(--fg,var(--bg)) 12.5%,transparent)",
         ] {
-            assert!(css.contains(part), "{part}\n{css}");
+            assert!(css.contains(part), "{part}");
         }
-        assert_eq!(
-            sha(&css),
-            "3a57431a1f3e4ef9845a0cbbd681a00d36667e57707b808de30062659bda6e95"
-        );
         let refused = json!({"radius": 1e9, "inset": -1, "fill": 300, "outline": 10});
-        assert_eq!(
-            sha(&glass_css_of(&refused, &json!({}))),
-            "5bf9ddd25cd2e0767ca1676e5a2af7c9464bcaeca8fc8597e684e97b33ae4eb8"
-        );
-        let mut stand_in = style;
+        let mut stand_in = style.clone();
         stand_in["rad_px"] = json!(9);
         stand_in["fill_pct"] = json!(50);
-        assert_eq!(
-            sha(&glass_css_of(&json!({}), &stand_in)),
-            "21a79c82158882141a9147d58f6753457645bd117e3bda8014caa0c4278698c6"
-        );
-    }
-
-    #[test]
-    fn a_style_value_of_the_wrong_kind_or_range_is_the_vendors() {
-        for (key, good, vendor) in [
-            ("gap_px", json!(48.5), json!(16)),
-            ("sp_px", json!([3, 6]), json!([2, 4])),
-            ("font_sans", json!("Inter,sans-serif"), json!("Arial")),
-        ] {
-            assert!(valid(key, &good, &vendor), "{key}");
+        #[rustfmt::skip]
+        let whole = [
+            ("the desktop's glass", &glass, &style, "3a57431a1f3e4ef9845a0cbbd681a00d36667e57707b808de30062659bda6e95"),
+            ("out of range", &refused, &json!({}), "5bf9ddd25cd2e0767ca1676e5a2af7c9464bcaeca8fc8597e684e97b33ae4eb8"),
+            ("only the style", &json!({}), &stand_in, "21a79c82158882141a9147d58f6753457645bd117e3bda8014caa0c4278698c6"),
+        ];
+        for (row, glass, style, want) in whole {
+            assert_eq!(sha(&glass_css_of(glass, style)), want, "{row}");
         }
-        for (key, bad, vendor) in [
-            ("gap_px", json!(-1), json!(16)),
-            ("gap_px", json!("16px"), json!(16)),
-            ("gap_px", json!(true), json!(16)),
-            ("hover_mix_pct", json!(140), json!(9)),
-            ("font_sans", json!("x;}body{display:none"), json!("Arial")),
-            ("font_sans", json!(3), json!("Arial")),
-            ("sp_px", json!([2, "4px"]), json!([2, 4])),
-            ("sp_px", json!(4), json!([2, 4])),
-            ("sp_px", json!([]), json!([2, 4])),
-            ("sp_px", json!(vec![1; 33]), json!([2, 4])),
-            ("line_height", json!(99), json!(1.5)),
-        ] {
-            assert!(!valid(key, &bad, &vendor), "{key} {bad}");
+
+        // An inner corner is its outer one less the inset between them, never less than none.
+        let inner = "--mh-rad-in:max(0px,calc(var(--mh-rad) - var(--mh-inset)));";
+        for (radius, inset) in [(20, 6), (16, 4), (12, 6)] {
+            let css = glass_css_of(&json!({"radius": radius, "inset": inset}), &json!({}));
+            let outer = format!("--mh-rad:{radius}px;");
+            for part in [&outer, &format!("--mh-inset:{inset}px;"), inner] {
+                assert!(css.contains(part), "{radius} less {inset}: {part}");
+            }
+        }
+        // The shipped settings, and what one changed value does to the page.
+        let (ours, vendor) = shipped();
+        let own = |key: &str| vendor["theme"]["portal_style"][key].clone();
+        let rounding = "desktop.hyprland.config.decoration.rounding";
+        let shell = |key: &str| format!("theme.shell.{key}");
+        let style = |key: &str| format!("theme.portal_style.{key}");
+        let shipped_rounding = &vendor["desktop"]["hyprland"]["config"]["decoration"]["rounding"];
+        #[rustfmt::skip]
+        let rows = [
+            ("shipped", vec![], vec![
+                format!("--mh-rad:{shipped_rounding}px;"), format!("--mh-inset:{}px;", own("inset_px")), inner.into(),
+                format!("--mh-pill:{}px;", own("pill_px")), format!("--mh-fill:{}%;", vendor["theme"]["shell"]["fill_opacity_pct"]),
+                format!("--mh-outline:{}%;", vendor["theme"]["shell"]["outline_opacity_pct"]),
+                "--mh-elevation:0 var(--mh-shadow-y) var(--mh-shadow-blur) var(--mh-shadow)".into(),
+            ]),
+            ("desktop corner 12", vec![(rounding.into(), json!(12))], vec!["--mh-rad:12px;".into(), inner.into()]),
+            ("desktop corner 16", vec![(rounding.into(), json!(16))], vec!["--mh-rad:16px;".into(), inner.into()]),
+            ("desktop corner 24", vec![(rounding.into(), json!(24))], vec!["--mh-rad:24px;".into(), inner.into()]),
+            ("the desktop's corner before the style's", vec![(style("radius_px"), json!(15))], vec![format!("--mh-rad:{shipped_rounding}px;")]),
+            ("the style's corner without a desktop", vec![(rounding.into(), Value::Null), (style("radius_px"), json!(15))], vec!["--mh-rad:15px;".into()]),
+            ("inset", vec![(shell("inset_px"), Value::Null), (style("inset_px"), json!(4))], vec!["--mh-inset:4px;".into()]),
+            ("fill and outline", vec![
+                (shell("glass_states"), Value::Null), (shell("fill_opacity_pct"), Value::Null), (shell("outline_opacity_pct"), Value::Null),
+                (style("fill_opacity_pct"), json!(35)), (style("outline_opacity_pct"), json!(18)),
+            ], vec!["--mh-fill:35%;".into(), "--mh-outline:18%;".into()]),
+        ];
+        for (row, changes, parts) in rows {
+            let mut merged = vendor.clone();
+            for (path, value) in changes {
+                let place = path.split('.').fold(&mut merged, |at, key| &mut at[key]);
+                *place = value;
+            }
+            let css = glass_css(&ours, &merged);
+            for part in parts {
+                assert!(css.contains(&part), "{row}: {part}");
+            }
+        }
+
+        #[rustfmt::skip]
+        let values = [
+            ("gap_px", json!(48.5), json!(16), true),
+            ("sp_px", json!([3, 6]), json!([2, 4]), true),
+            ("font_sans", json!("Inter,sans-serif"), json!("Arial"), true),
+            ("gap_px", json!(-1), json!(16), false),
+            ("gap_px", json!("16px"), json!(16), false),
+            ("gap_px", json!(true), json!(16), false),
+            ("hover_mix_pct", json!(140), json!(9), false),
+            ("font_sans", json!("x;}body{display:none"), json!("Arial"), false),
+            ("font_sans", json!(3), json!("Arial"), false),
+            ("sp_px", json!([2, "4px"]), json!([2, 4]), false),
+            ("sp_px", json!(4), json!([2, 4]), false),
+            ("sp_px", json!([]), json!([2, 4]), false),
+            ("sp_px", json!(vec![1; 33]), json!([2, 4]), false),
+            ("line_height", json!(99), json!(1.5), false),
+        ];
+        for (key, value, vendor, good) in values {
+            assert_eq!(valid(key, &value, &vendor), good, "{key} = {value}");
         }
         let app = app();
         let merged = config::merged(&app);
         assert_eq!(
             style_tokens(&app, &merged).to_string(),
-            r#"{"gap_px":20,"font_sans":"-apple-system,\"Segoe UI\"","sp_px":[2,4]}"#
+            r#"{"gap_px":20,"font_sans":"-apple-system,\"Segoe UI\"","sp_px":[2,4]}"#,
+            "a value of the wrong kind or range is the vendor's"
         );
-    }
+        assert_eq!(
+            roles_css(&app, None),
+            ":root{--bg:#123456;--fg:#abc;--panel:#1A407F;--accent:#F35C15;--ok:#3E7765;--mut:#948E8E;--silver:#E0E0E0;--earth:#734F39;--warn:#F35C15;--info:#1A407F;--ok2:#5FAA8E;--rust:#9D7660;--subtle:#948E8E}",
+            "only hex colours become roles"
+        );
+        assert_eq!(theme_attr(&app, &merged), "light", "configured theme");
+        assert_eq!(theme_attr(&app, &json!({})), "dark", "no theme");
 
-    #[test]
-    fn an_older_settings_file_is_filled_from_the_build() {
+        // An older settings file is filled from the build.
         let folder = tempfile::tempdir().unwrap();
         let bundle = folder.path().join("home.js");
-        std::fs::write(
-            &bundle,
-            format!("/* x */\n{SNAPSHOT}{{\"gap_px\":16,\"new_px\":3,\"sp_px\":[2]}};\nrest\n"),
-        )
-        .unwrap();
-        let built = vendor_snapshot(&bundle);
+        let built = |text: &str| {
+            std::fs::write(&bundle, text).unwrap();
+            vendor_snapshot(&bundle)
+        };
+        let whole =
+            format!("/* x */\n{SNAPSHOT}{{\"gap_px\":16,\"new_px\":3,\"sp_px\":[2]}};\nrest\n");
         let live = json!({"sp_px": [], "own_px": 7, "gap_px": 18});
-        let (style, missing) = fill(&live, built);
+        let (filled, missing) = fill(&live, built(&whole));
         assert_eq!(
-            Value::from(style).to_string(),
-            r#"{"gap_px":18,"new_px":3,"sp_px":[2],"own_px":7}"#
+            (Value::from(filled).to_string().as_str(), missing),
+            (
+                r#"{"gap_px":18,"new_px":3,"sp_px":[2],"own_px":7}"#,
+                vec!["new_px".to_owned(), "sp_px".to_owned()]
+            ),
+            "missing and unusable keys come from the build"
         );
-        assert_eq!(missing, ["new_px", "sp_px"]);
-
-        std::fs::write(&bundle, format!("{SNAPSHOT}{{broken;\n")).unwrap();
-        assert!(vendor_snapshot(&bundle).is_empty());
-        std::fs::write(
-            &bundle,
-            format!("{}{SNAPSHOT}{{\"a\":1}};\n", "\n".repeat(8)),
-        )
-        .unwrap();
+        let deep = format!("{}{SNAPSHOT}{{\"a\":1}};\n", "\n".repeat(8));
+        for (row, text) in [
+            ("broken", format!("{SNAPSHOT}{{broken;\n")),
+            ("not in the first lines", deep),
+        ] {
+            assert!(built(&text).is_empty(), "{row}");
+        }
         assert!(
-            vendor_snapshot(&bundle).is_empty(),
-            "only the first lines count"
+            vendor_snapshot(&folder.path().join("none")).is_empty(),
+            "no bundle"
         );
-        assert!(vendor_snapshot(&folder.path().join("none")).is_empty());
     }
 
-    #[test]
-    fn only_hex_colours_become_roles() {
-        assert_eq!(
-            roles_css(&app(), None),
-            ":root{--bg:#123456;--fg:#abc;--panel:#1A407F;--accent:#F35C15;--ok:#3E7765;--mut:#948E8E;--silver:#E0E0E0;--earth:#734F39;--warn:#F35C15;--info:#1A407F;--ok2:#5FAA8E;--rust:#9D7660;--subtle:#948E8E}"
-        );
+    /// The Portal's own stylesheet in Chromium: as it is, without ACCESS_CSS, and without `split_at_px`.
+    const BROWSER: &str = r#"
+const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const table = (id, width) => `<div style="width:${width}px"><div class="mh-wrap"><table class="mh-table" id="${id}">` +
+  '<thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>x</td><td data-label="B">y</td></tr></tbody></table></div></div>';
+(async () => {
+  const { homeCss } = await import(input.styles);
+  const css = homeCss(760, input.glass, input.style);
+  const { split_at_px, ...flat } = input.style;
+  const sheets = { page: css, bare: css.replace(input.access, ''), flat: homeCss(760, input.glass, flat) };
+  const out = { css, changed: sheets.bare !== css && split_at_px !== undefined, seen: null };
+  let chromium;
+  try { ({ chromium } = require('playwright')); } catch { out.skipped = 'playwright is not installed'; }
+  const browser = chromium && await chromium.launch().catch((e) => {
+    if (!String(e).includes("Executable doesn't exist")) throw e;
+    out.skipped = 'no browser for playwright';
+  });
+  if (browser) {
+    out.seen = {};
+    for (const [name, sheet] of Object.entries(sheets)) for (const reduce of [false, true]) {
+      const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+      if (reduce) {
+        const cdp = await page.context().newCDPSession(page);
+        await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-transparency', value: 'reduce' }] });
+      }
+      await page.setContent(`<!DOCTYPE html><html><head><style>${input.roles}${sheet}</style></head><body>` +
+        `<div class="mios-glass" id="g">glass</div>${table('narrow', 300)}${table('wide', 1000)}</body></html>`);
+      out.seen[name + (reduce ? ' reduced' : '')] = await page.evaluate(() => {
+        const g = getComputedStyle(document.getElementById('g'));
+        const t = (id) => [getComputedStyle(document.querySelector(`#${id} tbody tr`)).display,
+          document.querySelector(`#${id} thead`).getBoundingClientRect().height];
+        return { filter: g.backdropFilter, image: g.backgroundImage, narrow: t('narrow'), wide: t('wide') };
+      });
+      await page.close();
     }
+    await browser.close();
+  }
+  process.stdout.write(JSON.stringify(out));
+})().catch((e) => { process.stderr.write(String(e)); process.exit(3); });
+"#;
 
     #[tokio::test]
-    async fn the_stylesheet_is_revalidated_by_its_tag() {
+    async fn a_browser_gets_it_once_and_shows_what_the_person_asked_for() {
         let app = app();
-        assert_eq!(theme_attr(&app, &config::merged(&app)), "light");
-        assert_eq!(theme_attr(&app, &json!({})), "dark");
-        let ask = |tag: &str| {
-            let request = Request::get("/portal/glass.css").header("if-none-match", tag);
+        let tag = "\"a3c30c67320bb40408a8b6199026a825\"";
+        for (held, status) in [("\"other\"", 200), (tag, 304)] {
+            let request = Request::get("/portal/glass.css").header("if-none-match", held);
             let request = request.body(Body::empty()).unwrap();
-            router().with_state(app.clone()).oneshot(request)
+            let got = router()
+                .with_state(app.clone())
+                .oneshot(request)
+                .await
+                .unwrap();
+            assert_eq!(
+                (got.status().as_u16(), &got.headers()["etag"]),
+                (status, &tag.parse().unwrap()),
+                "{held}"
+            );
+            if status == 200 {
+                assert_eq!(got.headers()["content-type"], "text/css; charset=utf-8");
+                assert_eq!(got.headers()["cache-control"], "no-cache");
+            }
+        }
+
+        let (app, merged) = shipped();
+        let input = json!({
+            "styles": tree("usr/lib/mios/ts/portal/styles.ts"), "glass": portal_home::glass_tokens(&merged),
+            "style": style_tokens(&app, &merged), "roles": roles_css(&app, Some(&merged)), "access": ACCESS_CSS
+        });
+        let bundle = std::fs::read_to_string(tree("usr/share/mios/portal/home.js")).unwrap();
+        assert_eq!(fixed_radii(&bundle), [""; 0], "the shipped page script");
+        assert_eq!(
+            fixed_radii(".card { border-radius: 14px; }"),
+            ["14px"],
+            "a fixed corner is found"
+        );
+        let Some(got) = node(BROWSER, &input) else {
+            return;
         };
-        let first = ask("\"other\"").await.unwrap();
-        assert_eq!(first.status(), StatusCode::OK);
-        let header = |name: &str| first.headers()[name].to_str().unwrap().to_owned();
-        assert_eq!(header("content-type"), "text/css; charset=utf-8");
-        assert_eq!(header("cache-control"), "no-cache");
-        assert_eq!(header("etag"), "\"a3c30c67320bb40408a8b6199026a825\"");
-        let again = ask("\"a3c30c67320bb40408a8b6199026a825\"").await.unwrap();
-        assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
-        assert!(again.headers().contains_key("etag"));
+        assert_eq!(
+            fixed_radii(got["css"].as_str().unwrap()),
+            [""; 0],
+            "the page's stylesheet"
+        );
+        assert_eq!(
+            got["changed"], true,
+            "ACCESS_CSS is in the page's stylesheet, split_at_px in its settings"
+        );
+        if let Some(why) = got["skipped"].as_str() {
+            eprintln!("skipped: {why}");
+            return;
+        }
+        let has = |view: &str, key: &str, word: &str| {
+            got["seen"][view][key].as_str().unwrap().contains(word)
+        };
+        for (row, view, key, word) in [
+            ("the glass frosts", "page", "filter", "blur"),
+            ("with its specular streak", "page", "image", "gradient"),
+            (
+                "without ACCESS_CSS the frost stays",
+                "bare reduced",
+                "filter",
+                "blur",
+            ),
+        ] {
+            assert!(has(view, key, word), "{row}: {got}");
+        }
+        for (row, view, key, want) in [
+            (
+                "reduced transparency: no frost",
+                "page reduced",
+                "filter",
+                json!("none"),
+            ),
+            (
+                "reduced transparency: a solid fill",
+                "page reduced",
+                "image",
+                json!("none"),
+            ),
+            (
+                "a narrow table is cards, its header for screen readers",
+                "page",
+                "narrow",
+                json!(["block", 1]),
+            ),
+        ] {
+            assert_eq!(got["seen"][view][key], want, "{row}");
+        }
+        assert_eq!(
+            got["seen"]["page"]["wide"][0], "table-row",
+            "a wide table stays one"
+        );
+        assert!(
+            got["seen"]["page"]["wide"][1].as_f64() > Some(1.0),
+            "a wide table shows its header"
+        );
+        assert_eq!(
+            got["seen"]["flat"]["narrow"][0], "table-row",
+            "without split_at_px no table stacks"
+        );
     }
 }
