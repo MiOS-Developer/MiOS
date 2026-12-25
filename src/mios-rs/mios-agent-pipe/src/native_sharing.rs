@@ -192,10 +192,14 @@ fn is_tailnet_health(url: &str) -> bool {
                 .or_else(|_| format!("{host}:80").parse())
                 .ok()
         });
-    match address.map(|at| at.ip()) {
-        Some(IpAddr::V4(ip)) => ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64,
-        Some(IpAddr::V6(ip)) => ip.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
-        None => false,
+    address.is_some_and(|at| of_tailnet(at.ip()))
+}
+
+/// 100.64.0.0/10 and fd7a:115c:a1e0::/48.
+pub(crate) fn of_tailnet(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64,
+        IpAddr::V6(ip) => ip.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
     }
 }
 

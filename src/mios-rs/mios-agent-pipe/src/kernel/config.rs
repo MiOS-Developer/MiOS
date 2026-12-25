@@ -2129,84 +2129,18 @@ mod tests {
     use super::*;
 
     const PORTS: &str = "[ports]\nagent_pipe = 8640\nhermes = 9\nstack_id = 1\nmcp = 8650\n";
+    const SECRET: &str = "sentinel-9f3c7a1e";
 
-    #[test]
-    fn a_process_without_home_uses_the_home_of_its_account() {
-        let accounts =
-            "root:x:0:0:root:/root:/bin/sh\nbad\nmios-ai:x:990:991::/var/lib/mios:/bin/sh\n";
-        assert_eq!(home_of(accounts, 990).unwrap(), "/var/lib/mios");
-        assert_eq!(home_of(accounts, 991), None);
-        let user = |env: &[(&str, &str)]| TierDirs::of(&App::for_test("", env)).user;
-        assert_eq!(user(&[("HOME", "")]), Path::new("/.config/mios/mios.toml"));
-    }
-
-    #[test]
-    fn values_come_from_the_environment_then_the_file_then_the_default() {
-        let app = App::for_test(
-            "[t]\na = 0\nb = 'x'\nc = '2.5'\non = 'yes'\nurl = '${HOST}/$HOST/${NONE}'\n",
-            &[
-                ("A", "'7'"),
-                ("BAD", "x"),
-                ("HOST", "h"),
-                ("EMPTY", ""),
-                ("RAW", " ${X} "),
-            ],
-        );
-        let t = toml_section(&app, "t");
-        assert_eq!(t["url"], "h/h/${NONE}");
-        let mut dated =
-            parse_toml("d = 2026-01-02T03:04:05.12Z\nh = { n = nan, t = [07:32:00, -inf, 2026-01-02t03:04:05-00:00, 07:32:00.0] }").unwrap();
-        assert_eq!(section(&dated, "d"), json!({}));
-        expand(&app, &mut dated, &|text| text.into());
-        let list = json!(["07:32:00", "-inf", "2026-01-02 03:04:05+00:00", "07:32:00"]);
-        let texts = json!({"d": "2026-01-02 03:04:05.120000+00:00", "h": {"n": "nan", "t": list}});
-        assert_eq!(dated, texts);
-        assert_eq!(cfg_num(&app, &t, "A", "a", 5), 7);
-        assert_eq!(cfg_num(&app, &t, "BAD", "a", 5), 0);
-        assert_eq!(cfg_num(&app, &t, "NONE", "b", 5), 5);
-        assert_eq!(cfg_num(&app, &t, "EMPTY", "c", 1.0), 2.5);
-        assert!(cfg_bool(&app, &t, "NONE", "on", false) && !cfg_num(&app, &t, "NONE", "on", true));
-        assert_eq!(env_str(&app, "EMPTY", "d"), "");
-        assert_eq!(env_str(&app, "NONE", "'d'"), "'d'");
-        assert_eq!(effective_env(&app, "RAW"), "");
-        assert_eq!(toml_section(&app, "t.a"), json!({}));
-    }
-
-    #[test]
-    fn a_silent_database_is_asked_once_and_given_up() {
-        let part = Merged::default();
-        let (speak, words) = channel::<Value>();
-        let limit = Duration::from_millis(50);
-        assert_eq!(part.database(limit, move || words.recv().ok()), None);
-        // The first question is still open, so this one is not asked.
-        assert_eq!(part.database(limit, || Some(json!("second"))), None);
-        speak.send(json!("late")).unwrap();
-        let late = std::iter::repeat_with(|| part.database(limit, || Some(json!("new"))))
-            .find(Option::is_some)
-            .flatten();
-        assert!(late == Some(json!("late")) || late == Some(json!("new")));
-        assert_eq!(part.database(limit, || None), None);
-    }
-
-    #[test]
-    fn a_database_that_starts_late_gives_the_sections() {
-        let app = App::for_test("[ai]\nmodel = 'file'", &[("MIOS_TOML_ROOT", "/nowhere")]);
-        let (part, tiers) = (app.part::<Merged>(), TierDirs::of(&app));
-        let data = files(&app);
-        ask_again(&part, &tiers, &data, || None);
-        assert!(part.held().as_ref().unwrap().unanswered.is_some());
-        let stored = || Some(json!({"ai": {"model": "stored"}}));
-        // An answer to files that are no longer in use changes nothing.
-        ask_again(&part, &tiers, &Arc::new(json!({})), stored);
-        assert_eq!(toml_section(&app, "ai")["model"], "file");
-        ask_again(&part, &tiers, &data, stored);
-        assert_eq!(toml_section(&app, "ai")["model"], "stored");
-        assert_eq!(merged(&app)["ai"]["model"], "file");
+    /// The shipped settings as they are in the source tree.
+    fn shipped() -> Value {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let text = std::fs::read_to_string(root.join("usr/share/mios/mios.toml")).unwrap();
+        parse_toml(&text).unwrap()
     }
 
     /// Runs only in the process the next test starts, because the database login comes from the environment.
     #[test]
-    #[ignore = "started by a_database_that_accepts_and_says_nothing_holds_only_the_start"]
+    #[ignore = "started by settings_are_read_checked_and_shown_as_in_python"]
     fn ask_a_silent_database() {
         if std::env::var_os("MIOS_TEST_SILENT").is_none() {
             return;
@@ -2222,38 +2156,194 @@ mod tests {
             std::thread::sleep(ASK_AGAIN);
             assert!(ask() < ASK_AGAIN / 4);
         }
+        // The files are kept as they were read until somebody asks for a new look.
+        let own = TierDirs::of(&app).user;
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(own, "[ai]\nmodel = 'mine'\ndb_authoritative = false\n").unwrap();
+        assert_eq!(merged(&app)["ai"]["model"], "file");
+        assert_eq!(reload(&app)["ai"]["model"], "mine");
+        assert_eq!(toml_section(&app, "ai")["model"], "mine");
     }
 
     #[test]
-    fn a_database_that_accepts_and_says_nothing_holds_only_the_start() {
-        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let root = tempfile::tempdir().unwrap();
-        let vendor = root.path().join("usr/share/mios");
-        std::fs::create_dir_all(&vendor).unwrap();
-        let shipped = "[ai]\nmodel = 'file'\ndb_authoritative = true\n";
-        std::fs::write(vendor.join("mios.toml"), shipped).unwrap();
-        let done = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--ignored", "--exact"])
-            .arg("kernel::config::tests::ask_a_silent_database")
-            .env_clear()
-            .env("PATH", std::env::var("PATH").unwrap())
-            .env("MIOS_TOML_ROOT", root.path())
-            .env("XDG_CONFIG_HOME", root.path().join("home"))
-            .env("MIOS_PGVECTOR_HOST", "127.0.0.1")
-            .env("MIOS_TEST_SILENT", "1")
-            .env(
-                "MIOS_PORTS_PGVECTOR",
-                silent.local_addr().unwrap().port().to_string(),
-            )
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&done.stdout);
-        assert!(done.status.success() && said.contains("1 passed"), "{said}");
-    }
+    fn settings_are_read_checked_and_shown_as_in_python() {
+        // The home of a process without HOME is that of its account.
+        let accounts =
+            "root:x:0:0:root:/root:/bin/sh\nbad\nmios-ai:x:990:991::/var/lib/mios:/bin/sh\n";
+        for (uid, home) in [(990, Some("/var/lib/mios")), (991, None)] {
+            assert_eq!(home_of(accounts, uid).as_deref(), home, "{uid}");
+        }
+        let homeless = TierDirs::of(&App::for_test("", &[("HOME", "")]));
+        assert_eq!(homeless.user, Path::new("/.config/mios/mios.toml"));
 
-    /// The expected values are what Python's tomllib reads, with a number beyond 64 bits brought to the nearest.
-    #[test]
-    fn a_settings_file_is_read_as_tomllib_reads_it() {
+        // Text: the quotes of a variable go when it is read, and a default stays verbatim.
+        for (raw, read) in [
+            ("http://localhost:8500/v1", "http://localhost:8500/v1"),
+            ("\"quoted\"", "quoted"),
+            ("'single'", "single"),
+            ("", ""),
+            ("\"\"", ""),
+            ("a\"b", "a\"b"),
+        ] {
+            let app = App::for_test("", &[("SET", raw)]);
+            for default in ["", "dflt", "'d'"] {
+                assert_eq!(env_str(&app, "SET", default), read, "{raw}");
+                assert_eq!(env_str(&app, "UNSET", default), default);
+            }
+            assert_eq!(app.env()["SET"], raw, "the environment itself is unchanged");
+        }
+
+        // A section, its variables filled in.
+        let app = App::for_test(
+            "[t]\na = 0\nurl = '${HOST}/$HOST/${NONE}'\n[dispatch]\nn = 0\n",
+            &[("HOST", "h"), ("RAW", " ${X} "), ("ELEVEN", "11")],
+        );
+        assert_eq!(effective_env(&app, "RAW"), "");
+        let filled = json!({"a": 0, "url": "h/h/${NONE}"});
+        for (name, table) in [("t", filled), ("t.a", json!({})), ("none", json!({}))] {
+            assert_eq!(toml_section(&app, name), table, "{name}");
+        }
+        let mut dated = parse_toml(
+            "d = 2026-01-02\nm = 2026-01-02T03:04:05.12Z\n\
+             h = { n = nan, t = [07:32:00, -inf, 2026-01-02t03:04:05-00:00, 07:32:00.0] }",
+        )
+        .unwrap();
+        for name in ["d", "m"] {
+            assert_eq!(section(&dated, name), json!({}), "{name}");
+        }
+        expand(&app, &mut dated, &|text| text.into());
+        let list = json!(["07:32:00", "-inf", "2026-01-02 03:04:05+00:00", "07:32:00"]);
+        let texts = json!({"d": "2026-01-02", "m": "2026-01-02 03:04:05.120000+00:00", "h": {"n": "nan", "t": list}});
+        assert_eq!(dated, texts);
+
+        // Numbers and switches: the variable, the table, the default.
+        for (name, key, default, read) in [
+            ("ELEVEN", "none", 4, 11),
+            ("NONE", "none", 4, 4),
+            ("NONE", "none", 0, 0),
+            ("NONE", "n", 4, 0),
+        ] {
+            assert_eq!(dispatch_num(&app, name, key, default), read, "{name} {key}");
+        }
+        for (env, table, default, read) in [
+            (Some("5"), json!({"k": 3}), 1, 5),
+            (Some("'7'"), json!({"k": 0}), 5, 7),
+            (None, json!({"k": 3}), 1, 3),
+            (None, json!({}), 7, 7),
+            (None, json!({"k": 0}), 7, 0),
+            (None, json!({}), 0, 0),
+            (None, json!({"k": "x"}), 5, 5),
+            (Some("notanumber"), json!({"k": 9}), 1, 9),
+            (Some("x"), json!({"k": 0}), 5, 0),
+        ] {
+            let set: Vec<_> = env.map(|text| ("E", text)).into_iter().collect();
+            let got = cfg_num(&App::for_test("", &set), &table, "E", "k", default);
+            assert_eq!(got, read, "{env:?} {table}");
+        }
+        let empty = App::for_test("", &[("E", "")]);
+        for (text, read) in [("1.5", 1.5), ("2.5", 2.5)] {
+            assert_eq!(cfg_num(&empty, &json!({"k": text}), "E", "k", 0.0), read);
+        }
+        let on = json!({"on": "yes"});
+        assert!(
+            cfg_bool(&app, &on, "NONE", "on", false) && !cfg_num(&app, &on, "NONE", "on", true)
+        );
+
+        // agent-pipe's own port.
+        let (ports, legacy) = ("MIOS_PORTS_AGENT_PIPE", "MIOS_PORT_AGENT_PIPE");
+        #[rustfmt::skip]
+        let cases = [
+            ("agent_pipe = 9700", &[][..], 9700),
+            ("agent_pipe = 8700\nstack_id = 1", &[], 18700),
+            ("agent_pipe = 9702", &[(ports, "${MIOS_PORTS_AGENT_PIPE}")], 9702),
+            ("agent_pipe = 9702", &[(ports, "${X}"), (legacy, "9100")], 9100),
+            ("agent_pipe = 9702", &[(ports, "8650"), (legacy, "9100")], 8650),
+            ("agent_pipe = 9703", &[(ports, "99999"), (legacy, "notaport")], 9703),
+            ("agent_pipe = 8640\nstack_id = 1", &[(ports, "${X}"), (legacy, "70000")], 18640),
+            ("agent_pipe = 8640\nstack_id = 1", &[(legacy, "81")], 81),
+        ];
+        for (toml, env, port) in cases {
+            let app = App::for_test(&format!("[ports]\n{toml}"), env);
+            assert_eq!(agent_pipe_port(&app), Ok(port), "{toml} {env:?}");
+        }
+        assert_eq!(
+            agent_pipe_port(&App::for_test("", &[])).unwrap_err().to_string(),
+            "error: ports.agent_pipe is missing or not a valid TCP port\n  --> mios.toml [ports].agent_pipe\n  help: \
+             set [ports].agent_pipe in mios.toml or export MIOS_PORTS_AGENT_PIPE"
+        );
+
+        // The constants, first as they are without any setting.
+        let config = App::for_test("[ports]\nagent_pipe = 8640\n", &[]).part::<Config>();
+        assert_eq!((config.port, config.mcp_server_port), (8640, None));
+        assert!(!config.backend_is_light && config.client_tools_passthrough);
+        assert!(config.agent_auth_by_hostport.lock().unwrap().is_empty());
+        assert_eq!(
+            config.auth_hostports,
+            HashSet::from(["localhost:8720".into()])
+        );
+        assert_eq!(config.heavy_probe_ttl, 30.0);
+        #[rustfmt::skip]
+        let cases = [
+            ("light_base", &config.light_base, "http://localhost:8500"),
+            ("backend", &config.backend, "http://localhost:8720/v1"),
+            ("backend_hostport", &config.backend_hostport, "localhost:8720"),
+            ("backend_model", &config.backend_model, "hermes-agent"),
+            ("tool_backend", &config.tool_backend, "http://localhost:8500/v1"),
+            ("tool_backend_model", &config.tool_backend_model, "granite4.1:8b"),
+            ("ingress_key", &config.ingress_key, ""),
+            ("stack_model", &config.stack_model, "granite4.1:8b"),
+            ("micro_model", &config.micro_model, "granite4.1:8b"),
+            ("micro_endpoint", &config.micro_endpoint, "http://localhost:8500/v1"),
+        ];
+        for (name, value, read) in cases {
+            assert_eq!(value, read, "{name}");
+        }
+        let named = [
+            ("MIOS_AGENT_PIPE_BACKEND", "http://b:1/v1//"),
+            ("MIOS_MICRO_ENDPOINT", "http://m:2/v1/"),
+        ];
+        let config = App::for_test(PORTS, &named).part::<Config>();
+        assert_eq!(
+            (&*config.backend, &*config.backend_hostport),
+            ("http://b:1/v1", "b:1")
+        );
+        assert_eq!(
+            config.auth_hostports,
+            HashSet::from(["b:1", "localhost:8720"].map(String::from))
+        );
+        assert_eq!(config.micro_endpoint, "http://m:2/v1");
+        let app = App::for_test(
+            &format!("{PORTS}[routing]\nrouter_ctx = 1000\nprefilter_conversational_bypass_mode = 'off'\n[ai]\nagent_model = 'MiOS AI'\n"),
+            &[
+                ("MIOS_AI_MODEL", "m"),
+                ("MIOS_PORTS_LLM_LIGHT", "81"),
+                ("MIOS_AGENT_PIPE_BACKEND_LIGHT", "on"),
+                ("MIOS_ROUTER_CTX", "many"),
+                ("MIOS_REFINE_ENDPOINT", "http://r/"),
+            ],
+        );
+        let config = app.part::<Config>();
+        assert_eq!(config.check(), Ok(()));
+        assert_eq!((config.port, config.mcp_server_port), (18640, Some(8650)));
+        assert_eq!(
+            (&*config.backend, config.backend_is_light),
+            ("http://localhost:81/v1", true)
+        );
+        assert_eq!((&*config.refine_model, &*config.router_model), ("m", "m"));
+        assert_eq!(config.refine_endpoint, "http://r");
+        assert_eq!(config.prefilter_classify_input_chars, 500);
+        assert_eq!(config.prefilter_conversational_bypass_mode, "off");
+        let hosts = ["localhost:81", "localhost:8720"].map(String::from);
+        assert_eq!(config.auth_hostports, HashSet::from(hosts));
+        assert!(is_agent_alias(&app, "mios_ai") && !is_agent_alias(&app, "m"));
+        for (toml, env) in [(PORTS, &[("MIOS_REFINE_ATTEMPTS", "two")][..]), ("", &[])] {
+            assert!(
+                App::for_test(toml, env).part::<Config>().check().is_err(),
+                "{toml}"
+            );
+        }
+
+        // What tomllib reads, with a number beyond 64 bits brought to the nearest.
         for (text, read) in [
             (
                 "9223372036854775807000 = 1\na = 99999999999999999999 # n\nb = [-1_0000_0000_0000_0000_0000, 7]\n[t]\n\
@@ -2285,191 +2375,291 @@ mod tests {
             assert_eq!(parse_toml(text), None, "{text}");
             assert_eq!(parse_posted(text), None, "{text}");
         }
-    }
+        // A posted text nested past any setting is refused.
+        let keys = ["a"; 70].join(".");
+        for (tables, taken) in [(100, false), (2, false), (1, true)] {
+            let open = format!("{keys} = {{").repeat(tables);
+            let text = format!("{open}b = 1{}", "}".repeat(tables));
+            let read = parse_posted(&text);
+            assert_eq!(read.is_some(), taken, "{tables}");
+            assert!(!taken || read == parse_toml(&text), "{tables}");
+        }
 
-    #[test]
-    fn a_file_the_resolver_reads_otherwise_is_read_here() {
-        let place = install("huge = 99999999999999999999\n[theme]\npalette_name = 'night'\n");
-        let tiers = TierDirs::of(&place.app);
-        assert!(read_otherwise(&tiers.user) && !read_otherwise(&tiers.vendor));
-        std::fs::create_dir_all(&tiers.host_d).unwrap();
-        let marked = tiers.host_d.join("marked.toml");
-        std::fs::write(&marked, "\u{feff}[mons]\nzoom = 9\n").unwrap();
-        assert!(read_otherwise(&marked));
-        std::fs::write(
-            tiers.host_d.join("palette.toml"),
-            "[colors]\nbg = '#000000'\nfg = '#ffffff'\n[theme.palettes.night]\nlabel = 'Night'\nbg = '#111111'\n\
-             [theme.palettes.night.dark]\naccent = '#222222'\n",
-        )
-        .unwrap();
-        let data = read_files(&tiers);
-        assert_eq!(data["huge"], i64::MAX);
-        assert_ne!(data["mons"]["zoom"], 9);
-        assert_eq!(data["colors"], json!({"bg": "#111111", "fg": "#ffffff"}));
-        assert_eq!(data["theme"]["palette"]["dark"]["accent"], "#222222");
-        assert_eq!(data["theme"]["palette"].get("light"), None);
-    }
+        // Settings written as text read back the same.
+        let shipped = shipped();
+        assert!(
+            parse_toml(&to_toml(&shipped)).as_ref() == Some(&shipped),
+            "the shipped settings"
+        );
+        for data in [
+            json!({"a": {"rows": [[1, 2], ["x", {"k": "v", "n": [1]}]], "q": "a\"b\\c\nd"}}),
+            json!({"time": {LITERAL: "2026-07-18T12:00:00Z"}}),
+        ] {
+            assert_eq!(parse_toml(&to_toml(&data)), Some(data));
+        }
+        for text in [
+            "a = \"q\\\"\\\\\\n\\u0007\"\nf = 1e+16\n\n[t]\nl = [[1, 2.5], [{ \"b c\" = true }]]\n\n[t.u]\n\n\n[[r]]\nn = 1\n\n[[r]]\n",
+            "\n[meta]\nmios_version = \"0.3.0\"\n\n[test_section]\nkey = \"val\"\n\n[[test_section.arr]]\na = 1\n\n[[test_section.arr]]\nb = 2",
+            // A table that only looks like a date stays a table.
+            "\n[x]\n\"$toml\" = \"1\\n[serve.web]\\nenabled = true\"",
+        ] {
+            assert_eq!(to_toml(&parse_toml(text).unwrap()), text);
+        }
+        // A date and a table replace each other whole, and an empty text replaces nothing.
+        let mut data = parse_toml("a = 2024-01-02\nb = { x = 1 }\nc = 'kept'").unwrap();
+        deep_merge(
+            &mut data,
+            parse_toml("a = { x = 1 }\nb = inf\nc = ''").unwrap(),
+        );
+        assert_eq!(to_toml(&data), "b = inf\nc = \"kept\"\n\n[a]\nx = 1");
 
-    #[test]
-    fn a_port_resolves_or_names_the_setting() {
-        let env = [
-            ("MIOS_PORTS_AGENT_PIPE", "${MIOS_X}"),
-            ("MIOS_PORT_AGENT_PIPE", "70000"),
+        // A posted configuration is checked, and no answer repeats a value of it.
+        let app = App::for_test("[portal]\nconfig_max_body_bytes = 4096\n", &[]);
+        let live = json!({"identity": {"mios_user": "u"}, "ports": {"a": 1}});
+        let lost = |name| {
+            format!(
+                "Refusing to drop critical [{name}] section -- it is present in the live config and losing it bricks \
+                 the deploy."
+            )
+        };
+        let (user, port) = (
+            "[identity]\nmios_user = 'operator'\n",
+            "[ports]\nagent_pipe = 8640\n",
+        );
+        let no_user = "[identity].mios_user must be a non-empty string.";
+        let no_port = "[ports].agent_pipe must be an integer 1-65535.";
+        #[rustfmt::skip]
+        let cases = [
+            (format!("{user}{port}hermes = 8642\n"), Some(&live), vec![]),
+            (port.into(), Some(&live), vec![lost("identity")]),
+            (user.into(), Some(&live), vec![lost("ports")]),
+            (String::new(), Some(&live), vec![lost("identity"), lost("ports")]),
+            // A date is no section either.
+            ("identity = 2024-01-01\n[ports]\na = 1".into(), Some(&live), vec![lost("identity")]),
+            ("[misc]\nfoo = 1\n".into(), None, vec![]),
+            (format!("{user}[ports]\nagent_pipe = 70000\n"), None, vec!["[ports].agent_pipe is out of the valid 1-65535 range.".into()]),
+            (format!("{user}[ports]\nagent_pipe = '8640'\n"), None, vec![no_port.into()]),
+            (format!("[identity]\nmios_user = '   '\n{port}"), None, vec![no_user.into()]),
+            ("this is = = not toml [[[".into(), None, vec!["Invalid TOML syntax".into()]),
+            ("a = [".into(), None, vec!["Invalid TOML syntax".into()]),
+            (format!("[portal]\npassword = \"{SECRET}\"\n[broken\n"), Some(&live), vec!["Invalid TOML syntax".into()]),
+            (format!("[identity]\nmios_user = \"\"\ndefault_password = \"{SECRET}\"\n[ports]\nagent_pipe = \"not-a-port\"\n[portal]\npassword = \"{SECRET}\"\n"),
+             Some(&live), vec![no_user.into(), no_port.into()]),
         ];
-        assert_eq!(agent_pipe_port(&App::for_test(PORTS, &env)), Ok(18640));
-        let named = App::for_test(PORTS, &[("MIOS_PORT_AGENT_PIPE", "81")]);
-        assert_eq!(agent_pipe_port(&named), Ok(81));
-        assert_eq!(
-            agent_pipe_port(&App::for_test("", &[])).unwrap_err().to_string(),
-            "error: ports.agent_pipe is missing or not a valid TCP port\n  --> mios.toml [ports].agent_pipe\n  help: \
-             set [ports].agent_pipe in mios.toml or export MIOS_PORTS_AGENT_PIPE"
-        );
-    }
-
-    #[test]
-    fn constants_fall_back_in_order_and_bad_ones_stop_the_server() {
-        let app = App::for_test(
-            &format!("{PORTS}[routing]\nrouter_ctx = 1000\nprefilter_conversational_bypass_mode = 'off'\n[ai]\nagent_model = 'MiOS AI'\n[dispatch]\nn = 0\n"),
-            &[
-                ("MIOS_AI_MODEL", "m"),
-                ("MIOS_PORTS_LLM_LIGHT", "81"),
-                ("MIOS_AGENT_PIPE_BACKEND_LIGHT", "on"),
-                ("MIOS_ROUTER_CTX", "many"),
-                ("MIOS_REFINE_ENDPOINT", "http://r/"),
-            ],
-        );
-        let config = app.part::<Config>();
-        assert_eq!(config.check(), Ok(()));
-        assert_eq!((config.port, config.mcp_server_port), (18640, Some(8650)));
-        assert_eq!(
-            (&*config.backend, config.backend_is_light),
-            ("http://localhost:81/v1", true)
-        );
-        assert_eq!((&*config.refine_model, &*config.router_model), ("m", "m"));
-        assert_eq!(config.refine_endpoint, "http://r");
-        assert_eq!(config.prefilter_classify_input_chars, 500);
-        assert_eq!(config.prefilter_conversational_bypass_mode, "off");
-        let hosts = ["localhost:81", "localhost:8720"].map(String::from);
-        assert_eq!(config.auth_hostports, HashSet::from(hosts));
-        assert_eq!(dispatch_num(&app, "NONE", "n", 4), 0);
-        assert!(is_agent_alias(&app, "mios_ai") && !is_agent_alias(&app, "m"));
-
-        let bad = App::for_test(PORTS, &[("MIOS_REFINE_ATTEMPTS", "two")]);
-        assert!(bad.part::<Config>().check().is_err());
-        assert!(App::for_test("", &[]).part::<Config>().check().is_err());
-    }
-
-    #[test]
-    fn a_posted_configuration_is_checked_with_the_line_of_each_error() {
-        let app = App::for_test("[portal]\nconfig_max_body_bytes = 99\n", &[]);
+        for (posted, live, errors) in cases {
+            assert_eq!(validate_config(&app, &posted, live), errors, "{posted}");
+            let fields = Value::from(config_field_errors(&posted, live)).to_string();
+            assert!(!fields.contains(SECRET), "{fields}");
+        }
+        let small = App::for_test("[portal]\nconfig_max_body_bytes = 99\n", &[]);
+        assert_eq!(validate_config(&small, &" ".repeat(99), None), [""; 0]);
+        let large = validate_config(&small, &" ".repeat(100), None);
+        assert!(large[0].starts_with("Config too large: 100"), "{large:?}");
+        assert_eq!(validate_config(&App::for_test("", &[]), "", None).len(), 1);
+        // Each wrong value has its line.
         let live =
             json!({"identity": {"mios_user": "u"}, "ports": {"a": 1}, "x": {"on": true, "f": 1.5}});
         let posted = "[identity]\nmios_user = ' '\n[ports]\na = 0\nb = true\nstack_id = 0\n[x]\non = 1\nf = 2\n";
         assert_eq!(
             validate_config(&app, posted, Some(&live)),
             [
-                "[identity].mios_user must be a non-empty string.",
+                no_user,
                 "[ports].a is out of the valid 1-65535 range.",
                 "[ports].b must be an integer 1-65535."
             ]
         );
-        assert_eq!(
-            Value::from(config_field_errors(posted, Some(&live))),
-            json!([
-                {"field": "identity.mios_user", "line": 2, "message": "must be a non-empty string"},
-                {"field": "ports.a", "line": 4, "message": "is out of the valid 1-65535 range"},
-                {"field": "ports.b", "line": 5, "message": "must be an integer 1-65535"},
-                {"field": "x.on", "line": 8, "message": "must be a boolean, not a integer"}
-            ])
-        );
-        assert_eq!(validate_config(&app, "", Some(&live)).len(), 2);
-        let date = "identity = 2024-01-01\n[ports]\na = 1"; // no section either
-        assert_eq!(validate_config(&app, date, Some(&live)).len(), 1);
-        assert_eq!(
-            validate_config(&app, "a = [", None),
-            ["Invalid TOML syntax"]
-        );
-        assert!(
-            validate_config(&app, &" ".repeat(100), None)[0].starts_with("Config too large: 100")
-        );
-        assert_eq!(validate_config(&App::for_test("", &[]), "", None).len(), 1);
-        let post = |kind, body: &str| portal_post_toml(kind, body.as_bytes());
-        assert_eq!(post("text/plain", "a = 1").as_deref(), Some("a = 1"));
-        assert_eq!(
-            post("Application/JSON; q", r#"{"toml": "a"}"#).as_deref(),
-            Some("a")
-        );
-        assert_eq!(post("application/json", r#"{"toml": 1}"#), None);
-    }
+        let numbers = parse_toml("n = 1\nf = 1.5\nd = 1").unwrap();
+        for (posted, live, wrong) in [
+            (
+                posted,
+                &live,
+                json!([
+                    {"field": "identity.mios_user", "line": 2, "message": "must be a non-empty string"},
+                    {"field": "ports.a", "line": 4, "message": "is out of the valid 1-65535 range"},
+                    {"field": "ports.b", "line": 5, "message": "must be an integer 1-65535"},
+                    {"field": "x.on", "line": 8, "message": "must be a boolean, not a integer"}
+                ]),
+            ),
+            (
+                "n = inf\nf = nan\nd = 2024-01-02",
+                &numbers,
+                json!([{"field": "n", "line": 1, "message": "must be a integer, not a number"}]),
+            ),
+        ] {
+            assert_eq!(
+                Value::from(config_field_errors(posted, Some(live))),
+                wrong,
+                "{posted}"
+            );
+        }
+        for (kind, body, toml) in [
+            ("text/plain", "a = 1", Some("a = 1")),
+            ("application/toml", "a = 1", Some("a = 1")),
+            ("Application/JSON; q", r#"{"toml": "a"}"#, Some("a")),
+            ("application/json", r#"{"toml": 5}"#, None),
+            ("application/json", "not json", None),
+            ("application/json", r#"{"config": {"a": 1}}"#, None),
+            ("application/json", r#"["toml", "a = 1"]"#, None),
+        ] {
+            assert_eq!(
+                portal_post_toml(kind, body.as_bytes()).as_deref(),
+                toml,
+                "{body}"
+            );
+        }
 
-    #[test]
-    fn toml_text_round_trips() {
-        let text = "a = \"q\\\"\\\\\\n\\u0007\"\nf = 1e+16\n\n[t]\nl = [[1, 2.5], [{ \"b c\" = true }]]\n\n[t.u]\n\n\n[[r]]\nn = 1\n\n[[r]]\n";
-        let data = parse_toml(text).unwrap();
-        assert_eq!(to_toml(&data), text);
-    }
-
-    #[test]
-    fn a_text_nested_past_any_setting_is_refused() {
-        let keys = ["a"; 70].join(".");
-        let nested = |tables: usize| {
-            format!(
-                "{}b = 1{}",
-                format!("{keys} = {{").repeat(tables),
-                "}".repeat(tables)
-            )
+        // What a served configuration hides.
+        let paths = [
+            "auth.password",
+            "auth.luks_passphrase",
+            "field.sysrescue.password",
+            "autounattend.accounts.password",
+            "autounattend.service.svc_password",
+            "absent.table.key",
+        ];
+        for (label, data, hidden) in [
+            (
+                "named keys at any depth",
+                json!({"portal": {"password": "", "secret": "s", "user": "op"}, "ai": {"api_key": "k", "endpoint": "e"},
+                    "security": {"secret_keys": {"keys": ["MIOS_GITHUB_TOKEN", "Webhook_Secret", 7]}},
+                    "a": {"b": {"c": {"github_token": "t1", "GitHub_Token": "t2", "mios_github_token": "n"}}},
+                    "remotes": [{"name": "o", "GITHUB_TOKEN": "t3"}, [{"webhook_secret": "t4"}]],
+                    "svc": {"webhook_secret": {"nested": "whole-table"}, "keys": ["github_token"]},
+                    "list": ["github_token"]}),
+                &[
+                    "/portal/password",
+                    "/portal/secret",
+                    "/ai/api_key",
+                    "/a/b/c/github_token",
+                    "/a/b/c/GitHub_Token",
+                    "/a/b/c/mios_github_token",
+                    "/remotes/0/GITHUB_TOKEN",
+                    "/remotes/1/0/webhook_secret",
+                    "/svc/webhook_secret",
+                ][..],
+            ),
+            (
+                "the fixed paths alone",
+                json!({"x": {"github_token": "t"}, "ai": {"endpoint": "e"}}),
+                &["/ai/api_key"],
+            ),
+            (
+                "paths, through each row of an array",
+                json!({"auth": {"password": "a", "luks_passphrase": "l", "policy": "plain"},
+                    "field": {"sysrescue": {"username": "kept", "password": "s"}},
+                    "autounattend": {"accounts": [{"name": "one", "password": "1"}, {"name": "two", "password": "2"}, "row"],
+                        "service": {"svc_password": "svc"}},
+                    "security": {"secret_keys": {"keys": [], "paths": paths}}}),
+                &[
+                    "/auth/password",
+                    "/auth/luks_passphrase",
+                    "/field/sysrescue/password",
+                    "/autounattend/accounts/0/password",
+                    "/autounattend/accounts/1/password",
+                    "/autounattend/service/svc_password",
+                ],
+            ),
+        ] {
+            let mut served = data.clone();
+            for path in hidden {
+                if let Some(value) = served.pointer_mut(path) {
+                    *value = REDACTED.into();
+                }
+            }
+            assert_eq!(redact_secrets(&data), served, "{label}");
+        }
+        // The shipped paths hide what the machine's own file fills in, and without them it would be served.
+        let mut filled = shipped;
+        let own = [
+            ("pgvector.pass", "fixture-pg"),
+            ("field.sysrescue.wipe_passphrase", "fixture-wipe"),
+            ("adguard.admin_password_bcrypt", "$2b$fixture"),
+        ];
+        for (dotted, value) in own {
+            let (table, key) = dotted_table(&mut filled, dotted).unwrap();
+            table.insert(key, value.into());
+        }
+        let served = |data: &Value| {
+            let text = redact_secrets(data).to_string();
+            own.map(|(_, value)| text.contains(value))
         };
-        assert_eq!(parse_posted(&nested(100)), None);
-        assert_eq!(parse_posted(&nested(2)), None);
-        assert_eq!(parse_posted(&nested(1)), parse_toml(&nested(1)));
-        assert!(parse_posted(&nested(1)).is_some());
-    }
+        assert_eq!(served(&filled), [false; 3]);
+        let paths = filled["security"]["secret_keys"]["paths"]
+            .as_array_mut()
+            .unwrap();
+        paths.retain(|path| own.iter().all(|(dotted, _)| path != dotted));
+        assert_eq!(served(&filled), [true; 3]);
 
-    #[test]
-    fn what_json_cannot_hold_is_saved_as_it_was() {
-        let text =
-            "at = 2024-01-02T03:04:05Z\nday = 2024-01-02\nlist = [1.0, inf, nan]\nlow = -inf\n\
-                    mixed = [{ a = 1 }, 1]\n\n[t]\ntimes = [03:04:05]";
-        let place = install(text);
-        assert_eq!(to_toml(&parse_toml(text).unwrap()), text);
-        let mut posted = redact_secrets(&place.in_use());
-        posted["zoom"] = 2.into();
-        assert_eq!(place.save(&posted), Ok(()));
+        // A hidden value that comes back takes the one in use, or goes.
+        assert_eq!(REDACTED, "<redacted>");
+        let live = json!({"portal": {"password": "live-pw", "user": "op"}, "env": {"list": ["x"]},
+            "remotes": [{"name": "a", "github_token": "ghp_a"}, {"name": "b", "github_token": "ghp_b"}]});
+        let posted = json!({"portal": {"password": REDACTED, "secret": REDACTED, "user": "edited"},
+            "remotes": [{"name": "a", "github_token": REDACTED}, {"name": "b", "github_token": REDACTED},
+                {"name": "c", "github_token": REDACTED}],
+            "env": {"list": [REDACTED, REDACTED, "kept"]}, "ai": {"api_key": REDACTED}});
+        let restored = json!({"portal": {"password": "live-pw", "user": "edited"},
+            "remotes": [{"name": "a", "github_token": "ghp_a"}, {"name": "b", "github_token": "ghp_b"}, {"name": "c"}],
+            "env": {"list": ["x", "kept"]}, "ai": {}});
+        assert!(has_redacted(&posted) && !has_redacted(&restored));
+        assert_eq!(restore_redacted(posted, Some(&live)), Some(restored));
+        let posted = json!({"ai": {"api_key": REDACTED, "endpoint": "e"}});
         assert_eq!(
-            place.own().trim_end(),
-            text.replace("\n\n[t]", "\nzoom = 2\n\n[t]")
+            restore_redacted(posted, None),
+            Some(json!({"ai": {"endpoint": "e"}}))
         );
-        // A table that only looks like such a value stays a table.
-        let forged = "[x]\n\"$toml\" = \"1\\n[serve.web]\\nenabled = true\"";
-        assert_eq!(to_toml(&parse_toml(forged).unwrap()).trim_start(), forged);
-        // Such a value and a table replace each other whole.
-        let mut data = parse_toml("a = 2024-01-02\nb = { x = 1 }").unwrap();
-        deep_merge(&mut data, parse_toml("a = { x = 1 }\nb = inf").unwrap());
-        assert_eq!(to_toml(&data), "b = inf\n\n[a]\nx = 1");
-        let live = parse_toml("n = 1\nf = 1.5\nd = 1").unwrap();
-        let wrong = config_field_errors("n = inf\nf = nan\nd = 2024-01-02", Some(&live));
-        assert_eq!(
-            wrong,
-            [json!({"field": "n", "line": 1, "message": "must be a integer, not a number"})]
-        );
-    }
 
-    #[test]
-    fn a_typed_password_goes_to_the_inbox_and_nowhere_else() {
-        let place = install("");
-        let inbox = place.folder.path().join("inbox");
-        std::fs::create_dir(&inbox).unwrap();
-        let base = json!({"paths": {"run_credential_inbox_dir": inbox}});
-        let updates = BTreeMap::from([
-            ("portal.password".to_owned(), json!("a \"b\"")),
-            ("serve.web.enabled".to_owned(), json!(true)),
-        ]);
-        assert!(inbox_submit(&base, &updates, "").is_err());
-        let name = inbox_submit(&base, &updates, "login").unwrap();
-        let queued = std::fs::read_to_string(inbox.join(name)).unwrap();
-        let rows = "portal.password = \"a \\\"b\\\"\"\nserve.web.enabled = true\n";
-        assert!(queued.starts_with(rows), "{queued}");
-        assert_eq!(queued.lines().count(), 3);
+        // A silent database is asked once and given up.
+        let part = Merged::default();
+        let (speak, words) = channel::<Value>();
+        let limit = Duration::from_millis(50);
+        assert_eq!(part.database(limit, move || words.recv().ok()), None);
+        // The first question is still open, so this one is not asked.
+        assert_eq!(part.database(limit, || Some(json!("second"))), None);
+        speak.send(json!("late")).unwrap();
+        let late = std::iter::repeat_with(|| part.database(limit, || Some(json!("new"))))
+            .find(Option::is_some)
+            .flatten();
+        assert!(late == Some(json!("late")) || late == Some(json!("new")));
+        assert_eq!(part.database(limit, || None), None);
+        // One that starts late gives the sections.
+        let app = App::for_test("[ai]\nmodel = 'file'", &[("MIOS_TOML_ROOT", "/nowhere")]);
+        let (part, tiers) = (app.part::<Merged>(), TierDirs::of(&app));
+        let data = files(&app);
+        ask_again(&part, &tiers, &data, || None);
+        assert!(part.held().as_ref().unwrap().unanswered.is_some());
+        let stored = || Some(json!({"ai": {"model": "stored"}}));
+        // An answer to files that are no longer in use changes nothing.
+        ask_again(&part, &tiers, &Arc::new(json!({})), stored);
+        assert_eq!(toml_section(&app, "ai")["model"], "file");
+        ask_again(&part, &tiers, &data, stored);
+        assert_eq!(toml_section(&app, "ai")["model"], "stored");
+        assert_eq!(merged(&app)["ai"]["model"], "file");
+        // One that accepts and says nothing holds only the start.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let vendor = root.path().join("usr/share/mios");
+        std::fs::create_dir_all(&vendor).unwrap();
+        let text = "[ai]\nmodel = 'file'\ndb_authoritative = true\n";
+        std::fs::write(vendor.join("mios.toml"), text).unwrap();
+        let port = silent.local_addr().unwrap().port().to_string();
+        let done = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "kernel::config::tests::ask_a_silent_database",
+            ])
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap())
+            .env("MIOS_TOML_ROOT", root.path())
+            .env("XDG_CONFIG_HOME", root.path().join("home"))
+            .env("MIOS_PGVECTOR_HOST", "127.0.0.1")
+            .env("MIOS_PORTS_PGVECTOR", port)
+            .env("MIOS_TEST_SILENT", "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&done.stdout);
+        assert!(done.status.success() && said.contains("1 passed"), "{said}");
     }
 
     const VENDOR: &str = r#"
@@ -2478,13 +2668,16 @@ username = "user"
 default_password = "shipped"
 [portal]
 password = "shipped-pw"
+[ai]
+api_key = ""
+endpoint = "vendor"
 [ports.categories.agent]
 base = 8700
 stride = 10
 members = ["agent_pipe", "prefilter"]
 [security.secret_keys]
-keys = ["MIOS_GITHUB_TOKEN"]
-paths = ["identity.default_password"]
+keys = ["MIOS_GITHUB_TOKEN", "Webhook_Secret"]
+paths = ["identity.default_password", "absent.table.key", 7]
 [security.operator_tier]
 values = ["identity.default_password"]
 toggles = ["serve.*.enabled"]
@@ -2492,53 +2685,104 @@ toggles = ["serve.*.enabled"]
 fixed = ["security.secret_keys"]
 [serve.web]
 enabled = false
+[section]
+key1 = "vendor_val"
+key2 = "vendor_val2"
+[deep.unknown.nested]
+github_token = "s4"
+label = "kept"
+curve = [[0, 30], [80, {at = 100}]]
+[svc.webhook_secret]
+value = "s5"
+[matrix]
+rows = [[{name = "north", github_token = "s3"}]]
 [[remotes]]
 name = "a"
 github_token = "s1"
+[[remotes]]
+name = "b"
+GITHUB_TOKEN = "s2"
+enabled = true
 [tamagotchi]
 zoom = 1
 "#;
+    const HOST: &str =
+        "[portal]\nsecret = 'host-cookie'\n[section]\nkey2 = 'host_val2'\nkey3 = 'host_val3'\n";
+    const OWN: &str = "[portal]\npassword = \"mine\"\n[ai]\napi_key = \"my-key\"\n";
 
     struct Place {
         folder: tempfile::TempDir,
         app: Arc<App>,
     }
 
-    /// The shipped file above and a person's own.
+    /// The shipped file above, the machine's and a person's own.
     fn install(own: &str) -> Place {
         let folder = tempfile::tempdir().unwrap();
         let file = |name: &str| folder.path().join(name).to_str().unwrap().to_owned();
-        std::fs::write(file("vendor.toml"), VENDOR).unwrap();
-        std::fs::write(file("own.toml"), own).unwrap();
         let env = [
             ("MIOS_VENDOR_TOML", file("vendor.toml")),
-            ("MIOS_VENDOR_TOML_D", file("none")),
-            ("MIOS_HOST_TOML", String::new()),
-            ("MIOS_HOST_TOML_D", file("none")),
+            ("MIOS_VENDOR_TOML_D", file("vendor.d")),
+            ("MIOS_HOST_TOML", file("host.toml")),
+            ("MIOS_HOST_TOML_D", file("host.d")),
             ("MIOS_USER_TOML", file("own.toml")),
+            ("MIOS_USER_TOML_D", file("own.d")),
         ];
         let env = env.each_ref().map(|(key, value)| (*key, value.as_str()));
         let app = App::for_test("", &env);
-        Place { folder, app }
+        let place = Place { folder, app };
+        for (name, text) in [
+            ("vendor.toml", VENDOR),
+            ("host.toml", HOST),
+            ("own.toml", own),
+        ] {
+            place.put(name, text);
+        }
+        place
     }
 
     impl Place {
-        fn own(&self) -> String {
-            std::fs::read_to_string(self.folder.path().join("own.toml")).unwrap()
+        fn at(&self, name: &str) -> PathBuf {
+            self.folder.path().join(name)
+        }
+        fn put(&self, name: &str, text: &str) {
+            std::fs::create_dir_all(self.at(name).parent().unwrap()).unwrap();
+            std::fs::write(self.at(name), text).unwrap();
+        }
+        fn read(&self, name: &str) -> String {
+            std::fs::read_to_string(self.at(name)).unwrap()
         }
         fn in_use(&self) -> Value {
             let tiers = TierDirs::of(&self.app);
             let loaded = Loaded::of(&tiers, merge_layers(tiers.layer_paths()), None);
             loaded.merged.as_ref().clone()
         }
-        fn save(&self, posted: &Value) -> Result<(), SaveError> {
-            write_user_config(&self.app, posted, Some(&self.in_use()), "login")
+        fn save(&self, posted: &Value, proof: &str) -> Result<(), SaveError> {
+            write_user_config(&self.app, posted, Some(&self.in_use()), proof)
+        }
+        /// What the inbox holds, each request as its text, readable by this account alone.
+        fn queued(&self) -> Vec<String> {
+            use std::os::unix::fs::PermissionsExt;
+            let entries = std::fs::read_dir(self.at("inbox")).into_iter().flatten();
+            entries
+                .map(|entry| {
+                    let entry = entry.unwrap();
+                    assert!(entry.file_name().to_str().unwrap().ends_with(".toml"));
+                    let mode = entry.metadata().unwrap().permissions().mode();
+                    assert_eq!(mode & 0o777, 0o600);
+                    std::fs::read_to_string(entry.path()).unwrap()
+                })
+                .collect()
         }
     }
 
     #[test]
-    fn a_database_that_decides_replaces_the_files_but_not_what_only_root_decides() {
-        let place = install("[mons]\nzoom = 2\n[portal]\npassword = 'mine'\n");
+    fn a_save_keeps_what_a_person_changed_and_each_secret_in_its_file() {
+        use std::os::unix::fs::PermissionsExt;
+        // The layers, highest last, with the database over them when it decides.
+        let place = install(
+            "[mons]\nzoom = 2\n[portal]\npassword = 'mine'\n[section]\nkey3 = 'user_val3'\nkey4 = 'user_val4'\n\
+             [security.secret_keys]\nkeys = []\npaths = []\n",
+        );
         let tiers = TierDirs::of(&place.app);
         let files = || merge_layers(tiers.layer_paths());
         let database = json!({
@@ -2546,105 +2790,366 @@ zoom = 1
             "settings_page": {"fixed": []},
             "security": {"secret_keys": {"keys": []}},
             "agents": {"dbonly": {"model": "m"}},
+            "section": {"key3": "db_val3", "key4": "db_val4"},
         });
         let loaded = Loaded::of(&tiers, files(), Some(database));
         assert_eq!(loaded.files["mons"]["zoom"], 2);
+        let secret_keys = parse_toml(VENDOR).unwrap()["security"]["secret_keys"].clone();
         for data in [&loaded.merged, &loaded.sections] {
             assert_eq!(data["mons"]["zoom"], 7);
             assert_eq!(data["agents"]["dbonly"]["model"], "m");
-            assert_eq!(
-                data["security"]["secret_keys"]["keys"],
-                json!(["MIOS_GITHUB_TOKEN"])
-            );
+            // Only root decides which names are secret.
+            assert_eq!(data["security"]["secret_keys"], secret_keys);
         }
         assert_eq!(loaded.merged["portal"]["password"], "mine");
         assert_eq!(loaded.merged["ports"]["prefilter"], 8710);
         assert!(loaded.sections.get("portal").is_none());
-
-        let switch = |text| App::for_test("", &[("MIOS_DB_AUTHORITATIVE", text)]);
-        let on = json!({"ai": {"db_authoritative": true}});
-        assert!(decides(&switch("Yes"), &json!({})) && !decides(&switch("on"), &on));
-        assert!(decides(&place.app, &on) && !decides(&place.app, &json!({})));
-    }
-
-    #[test]
-    fn a_person_cannot_change_what_only_root_decides() {
-        let place = install("[security.secret_keys]\nkeys = []\npaths = []\n[mons]\nzoom = 2\n");
         let live = place.in_use();
-        assert_eq!(
-            live["security"]["secret_keys"]["keys"],
-            json!(["MIOS_GITHUB_TOKEN"])
-        );
+        for (data, key3, key4) in [
+            (&live, "user_val3", "user_val4"),
+            (&*loaded.merged, "db_val3", "db_val4"),
+        ] {
+            let section =
+                json!({"key1": "vendor_val", "key2": "host_val2", "key3": key3, "key4": key4});
+            assert_eq!(data["section"], section);
+        }
+        assert_eq!(live["security"]["secret_keys"], secret_keys);
         assert_eq!(
             (&live["mons"], &live["ports"]["prefilter"]),
             (&json!({"zoom": 2}), &json!(8710))
         );
-        let served = to_toml(&redact_secrets(&live));
-        for secret in ["shipped", "s1"] {
-            assert!(!served.contains(secret), "{served}");
+        let on = json!({"ai": {"db_authoritative": true}});
+        for (switch, files, decided) in [
+            (Some("Yes"), &json!({}), true),
+            (Some("on"), &on, false),
+            (None, &on, true),
+            (None, &json!({}), false),
+        ] {
+            let env: Vec<_> = switch
+                .map(|text| ("MIOS_DB_AUTHORITATIVE", text))
+                .into_iter()
+                .collect();
+            assert_eq!(
+                decides(&App::for_test("", &env), files),
+                decided,
+                "{switch:?}"
+            );
         }
-    }
 
-    #[test]
-    fn a_save_keeps_only_what_changed_and_each_secret_in_its_file() {
-        use std::os::unix::fs::PermissionsExt;
-        let place = install("[portal]\npassword = \"mine\"\n");
+        // A file the resolver reads otherwise is read here.
+        let place = install("huge = 99999999999999999999\n[theme]\npalette_name = 'night'\n");
+        let tiers = TierDirs::of(&place.app);
+        place.put("host.d/marked.toml", "\u{feff}[mons]\nzoom = 9\n");
+        for (file, otherwise) in [
+            ("own.toml", true),
+            ("vendor.toml", false),
+            ("host.d/marked.toml", true),
+        ] {
+            assert_eq!(read_otherwise(&place.at(file)), otherwise, "{file}");
+        }
+        place.put(
+            "host.d/palette.toml",
+            "[colors]\nbg = '#000000'\nfg = '#ffffff'\n[theme.palettes.night]\nlabel = 'Night'\nbg = '#111111'\n\
+             [theme.palettes.night.dark]\naccent = '#222222'\n",
+        );
+        let data = read_files(&tiers);
+        assert_eq!(data["huge"], i64::MAX);
+        assert_ne!(data["mons"]["zoom"], 9);
+        assert_eq!(data["colors"], json!({"bg": "#111111", "fg": "#ffffff"}));
+        assert_eq!(data["theme"]["palette"]["dark"]["accent"], "#222222");
+        assert_eq!(data["theme"]["palette"].get("light"), None);
+
+        // Exactly the secrets are hidden from the page, and without the list of paths one of them is served.
+        let mut live = install(OWN).in_use();
+        let mut served = live.clone();
+        for path in [
+            "/portal/password",
+            "/portal/secret",
+            "/ai/api_key",
+            "/identity/default_password",
+            "/deep/unknown/nested/github_token",
+            "/svc/webhook_secret",
+            "/matrix/rows/0/0/github_token",
+            "/remotes/0/github_token",
+            "/remotes/1/GITHUB_TOKEN",
+        ] {
+            *served.pointer_mut(path).unwrap() = REDACTED.into();
+        }
+        assert_eq!(redact_secrets(&live), served);
+        assert_eq!(parse_toml(&to_toml(&served)).unwrap(), served);
+        live["security"]["secret_keys"]["paths"].take();
+        assert_eq!(
+            redact_secrets(&live)["identity"]["default_password"],
+            "shipped"
+        );
+
+        // What the page sends back, edited, over a person's file and a drop-in above it: the file afterwards, or why
+        // it stays as it was.
+        const OPAQUE: Result<Value, SaveError> = Err(SaveError::AmbiguousRedactedArray);
+        let mine = |more: Value| {
+            let mut own = parse_toml(OWN).unwrap();
+            deep_merge(&mut own, more);
+            Ok(own)
+        };
+        let renamed = json!({"identity": {"username": "new"}});
+        let own_row = format!("{OWN}[[remotes]]\nname = 'mine'\ngithub_token = 'own-row'\n");
+        let above = "[portal]\npassword = 'd-pw'\nsecret = 'd-cookie'\n";
+        let same_rows = "[[remotes]]\nname = 'a'\ngithub_token = 'd1'\n[[remotes]]\nname = 'b'\nGITHUB_TOKEN = 'd2'\nenabled = true\n";
+        let typed = json!([{"name": "a", "github_token": "s1"}, {"name": "b", "GITHUB_TOKEN": "s2", "enabled": 1}]);
+        let shipped_rows = json!([{"name": "a", "github_token": "s1"}, {"name": "b", "GITHUB_TOKEN": "s2", "enabled": true}]);
+        let fresh = json!([{"name": "new", "github_token": "explicit"}]);
+        type Edit<'a> = &'a dyn Fn(&mut Value);
+        /// Label, the person's file, the drop-in, the edit, the file afterwards.
+        type Echo<'a> = (
+            &'a str,
+            &'a str,
+            &'a str,
+            Edit<'a>,
+            Result<Value, SaveError>,
+        );
+        /// Label, the person's file, the switches root published, the edit, the login, the requests and the file.
+        type Queue<'a> = (
+            &'a str,
+            &'a str,
+            &'a str,
+            Edit<'a>,
+            &'a str,
+            Option<(Vec<String>, Value)>,
+        );
+        let rename: Edit = &|p| p["identity"]["username"] = "new".into();
+        #[rustfmt::skip]
+        let cases: [Echo; 19] = [
+            ("nothing", "", "", &|_| {}, Ok(json!({}))),
+            ("a value", "", "", rename, Ok(renamed.clone())),
+            ("each secret stays where it is", OWN, "", rename, mine(renamed.clone())),
+            ("a drop-in's secrets stay there", OWN, above, rename, mine(renamed.clone())),
+            ("values of a lower file are not copied", "", "", &|p| p["section"] = json!({"key1": "vendor_val", "key2": "host_val2", "key3": "user_val3", "key4": "new_val"}),
+             Ok(json!({"section": {"key3": "user_val3", "key4": "new_val"}}))),
+            ("a hidden value of no secret is dropped", "", "", &|p| {
+                p["deep"]["unknown"]["other"] = json!({"github_token": REDACTED, "note": "new"});
+                p["orphan"] = json!({"github_token": REDACTED, "n": 1, "list": ["kept"]});
+            }, Ok(json!({"deep": {"unknown": {"other": {"note": "new"}}}, "orphan": {"n": 1, "list": ["kept"]}}))),
+            ("but not out of a list", OWN, "", &|p| p["orphan"] = json!({"list": [REDACTED, "kept"]}), OPAQUE),
+            ("a row edited", OWN, "", &|p| p["remotes"][0]["name"] = "renamed".into(), OPAQUE),
+            ("rows reordered", OWN, "", &|p| p["remotes"].as_array_mut().unwrap().reverse(), OPAQUE),
+            ("a row inserted", OWN, "", &|p| p["remotes"].as_array_mut().unwrap().insert(0, json!({"name": "new", "github_token": "explicit"})), OPAQUE),
+            ("a row removed", OWN, "", &|p| drop(p["remotes"].as_array_mut().unwrap().remove(0)), OPAQUE),
+            ("a nested row edited", OWN, "", &|p| p["matrix"]["rows"][0][0]["name"] = "south".into(), OPAQUE),
+            ("true made 1 in a row", OWN, "", &|p| p["remotes"][1]["enabled"] = 1.into(), OPAQUE),
+            ("rows typed anew", OWN, "", &|p| p["remotes"] = fresh.clone(), mine(json!({"remotes": fresh}))),
+            ("typed rows keep their types", OWN, "", &|p| p["remotes"] = typed.clone(), mine(json!({"remotes": typed}))),
+            ("the shipped rows typed out", &own_row, "", &|p| p["remotes"] = shipped_rows.clone(), mine(json!({}))),
+            ("a person's own rows stay", &own_row, "", rename, mine(json!({"identity": {"username": "new"}, "remotes": [{"name": "mine", "github_token": "own-row"}]}))),
+            ("other rows of a drop-in", OWN, "[[remotes]]\nname = 'higher'\ngithub_token = 'd1'\n", &|_| {}, OPAQUE),
+            ("like rows of a drop-in stay there", OWN, same_rows, rename, mine(renamed.clone())),
+        ];
+        for (label, own, above, edit, saved) in cases {
+            let place = install(own);
+            if !above.is_empty() {
+                place.put("own.d/20-above.toml", above);
+            }
+            let before = place.in_use();
+            let mut posted = redact_secrets(&before);
+            edit(&mut posted);
+            let done = place.save(&posted, "login").map(|()| {
+                let mode = std::fs::metadata(place.at("own.toml"))
+                    .unwrap()
+                    .permissions();
+                assert_eq!(mode.mode() & 0o777, 0o600, "{label}");
+                place.read("own.toml")
+            });
+            if done.is_err() {
+                assert_eq!(place.read("own.toml"), own, "{label}");
+            }
+            assert_eq!(done, saved.map(|saved| to_toml(&saved)), "{label}");
+            for table in ["portal", "ai"] {
+                assert_eq!(place.in_use()[table], before[table], "{label}");
+            }
+            if !above.is_empty() {
+                assert_eq!(place.read("own.d/20-above.toml"), above, "{label}");
+            }
+            let left = 3 + usize::from(!above.is_empty());
+            assert_eq!(
+                std::fs::read_dir(place.folder.path()).unwrap().count(),
+                left,
+                "{label}"
+            );
+        }
+
+        // A file that cannot be read refuses the save and stays as it is; once it reads, the same save goes through.
+        let broken = format!("[portal]\npassword = \"{SECRET}\n");
+        for (file, hidden) in [
+            ("own.toml", true),
+            ("own.d/10-broken.toml", true),
+            ("host.toml", false),
+            ("vendor.toml", false),
+        ] {
+            let place = install(OWN);
+            let mut posted = if hidden {
+                redact_secrets(&place.in_use())
+            } else {
+                json!({})
+            };
+            posted["identity"] = json!({"username": "new"});
+            let good = std::fs::read_to_string(place.at(file)).unwrap_or_default();
+            place.put(file, &broken);
+            let own = place.read("own.toml");
+            let entries = || std::fs::read_dir(place.folder.path()).unwrap().count();
+            let count = entries();
+            let refused = place.save(&posted, "login").unwrap_err();
+            assert_eq!(refused, SaveError::TiersUnresolved, "{file}");
+            assert_eq!(entries(), count, "{file}");
+            let why = refused.to_string();
+            assert!(
+                why.contains("nothing was written") && !why.contains(SECRET),
+                "{why}"
+            );
+            assert_eq!(
+                (place.read(file), place.read("own.toml")),
+                (broken.clone(), own),
+                "{file}"
+            );
+            place.put(file, &good);
+            assert_eq!(place.save(&posted, "login"), Ok(()), "{file}");
+            let saved = parse_toml(&place.read("own.toml")).unwrap();
+            assert_eq!(saved["identity"]["username"], "new", "{file}");
+        }
+        // Without the settings in use, nothing can take the place of a hidden value.
+        let place = install(OWN);
+        let hidden = redact_secrets(&place.in_use());
+        for (posted, saved) in [
+            (&hidden, Err(SaveError::TiersUnresolved)),
+            (&renamed, Ok(())),
+        ] {
+            let refused = saved.is_err();
+            assert_eq!(write_user_config(&place.app, posted, None, "login"), saved);
+            assert_eq!(
+                place.read("own.toml") == OWN,
+                refused,
+                "without settings in use"
+            );
+        }
+
+        // The file is the one the environment names, else the one in the person's home.
+        for (named, file) in [
+            (Some("elsewhere/mios.toml"), "elsewhere/mios.toml"),
+            (None, ".config/mios/mios.toml"),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let root = folder.path().to_str().unwrap();
+            let named = named.map(|name| format!("{root}/{name}"));
+            let mut env = vec![("HOME", root), ("MIOS_TOML_ROOT", root)];
+            env.extend(named.as_deref().map(|name| ("MIOS_USER_TOML", name)));
+            let app = App::for_test("", &env);
+            assert_eq!(
+                write_user_config(&app, &renamed, Some(&json!({})), ""),
+                Ok(())
+            );
+            let saved = std::fs::read_to_string(folder.path().join(file)).unwrap();
+            assert_eq!(parse_toml(&saved).as_ref(), Some(&renamed), "{file}");
+            assert_eq!(std::fs::read_dir(root).unwrap().count(), 1, "{file}");
+        }
+
+        // What JSON cannot hold is saved as it was.
+        let text =
+            "at = 2024-01-02T03:04:05Z\nday = 2024-01-02\nlist = [1.0, inf, nan]\nlow = -inf\n\
+                    mixed = [{ a = 1 }, 1]\n\n[t]\ntimes = [03:04:05]";
+        let place = install(text);
+        assert_eq!(to_toml(&parse_toml(text).unwrap()), text);
         let mut posted = redact_secrets(&place.in_use());
-        assert_eq!(posted["portal"]["password"], REDACTED);
-        posted["identity"]["username"] = "new".into();
-        posted["orphan"] = json!({"github_token": REDACTED, "n": 1});
-        place.save(&posted).unwrap();
+        posted["zoom"] = 2.into();
+        assert_eq!(place.save(&posted, "login"), Ok(()));
         assert_eq!(
-            parse_toml(&place.own()).unwrap(),
-            json!({"identity": {"username": "new"}, "orphan": {"n": 1}, "portal": {"password": "mine"}})
+            place.read("own.toml").trim_end(),
+            text.replace("\n\n[t]", "\nzoom = 2\n\n[t]")
         );
-        let mode = std::fs::metadata(place.folder.path().join("own.toml")).unwrap();
-        assert_eq!(mode.permissions().mode() & 0o777, 0o600);
-    }
 
-    #[test]
-    fn a_refused_save_writes_nothing() {
-        let place = install("[portal]\npassword = \"mine\"\n");
-        let before = place.own();
-        let served = redact_secrets(&place.in_use());
-        let mut renamed = served.clone();
-        renamed["remotes"][0]["name"] = "b".into();
-        assert_eq!(place.save(&renamed), Err(SaveError::AmbiguousRedactedArray));
-        let mut typed = served.clone();
-        typed["identity"]["default_password"] = "typed".into();
-        assert!(
-            matches!(place.save(&typed), Err(SaveError::Failed(why)) if !why.contains("typed"))
+        // A typed credential or a changed switch is queued for root with the proof of the login, and the credential
+        // never lands in the person's own file. A switch counts against what root acts on, published for this account.
+        let request =
+            |row: &str, proof: &str| vec![format!("{row}\nrequest.proof = \"{proof}\"\n")];
+        let typed = request(
+            "identity.default_password = \"typed\"",
+            "ef67a482bf80d7da8ab90a6c61b0eed0391356589475258334b4c7a921d64fca",
         );
-        let unloaded = write_user_config(&place.app, &served, None, "login");
-        assert_eq!(unloaded, Err(SaveError::TiersUnresolved));
-        std::fs::write(place.folder.path().join("vendor.toml"), "[a\n").unwrap();
-        assert_eq!(
-            place.save(&json!({"a": 1})),
-            Err(SaveError::TiersUnresolved)
+        let off = request(
+            "serve.web.enabled = false",
+            "b65616b8b2858121bd9c0f99603ddcffeca00134978d5bd1289cb7d1937d4f62",
         );
-        assert_eq!(place.own(), before);
-        assert_eq!(std::fs::read_dir(place.folder.path()).unwrap().count(), 2);
-    }
-
-    #[test]
-    fn switches_show_and_compare_with_what_root_acts_on() {
-        let place = install("");
-        let published = place.folder.path().join("toggles.json");
-        std::fs::write(
-            &published,
-            r#"{"serve.web.enabled": true, "no.table": true, "x": 1}"#,
-        )
-        .unwrap();
-        let mut base = redact_secrets(&place.in_use());
-        base["paths"] = json!({"run_operator_toggles": published});
-        let shown = overlay_operator_toggles(&base);
-        assert_eq!(shown["serve"]["web"]["enabled"], true);
-        assert!(shown.get("no").is_none());
-        assert!(take_operator_tier(&mut shown.clone(), &base, Some(&base)).is_empty());
-        let off = take_operator_tier(&mut base.clone(), &base, Some(&base));
+        let on = request(
+            "serve.web.enabled = true",
+            "5673d51b2f359994a35b503bb051b6d8540e9ed14e55d0cb8caeacd8721bd735",
+        );
+        let stale = "[identity]\ndefault_password = 'stale'\n";
+        let shown_on = json!({"serve": {"web": {"enabled": true}}});
+        let published = r#"{"serve.web.enabled": true, "no.table": true, "x": 1}"#;
+        let type_in: Edit = &|p| p["identity"]["default_password"] = "typed".into();
+        let switch = |on: bool| move |p: &mut Value| p["serve"]["web"]["enabled"] = on.into();
+        #[rustfmt::skip]
+        let cases: [Queue; 9] = [
+            ("nothing", "", "", &|_| {}, "login", Some((vec![], json!({})))),
+            ("a typed credential", "", "", type_in, "login", Some((typed, json!({})))),
+            ("one without a login", "", "", type_in, "", None),
+            ("one without an inbox", "no inbox", "", type_in, "login", None),
+            ("the switch as root has it", "", published, &|_| {}, "login", Some((vec![], shown_on.clone()))),
+            ("switched off", "", published, &switch(false), "login", Some((off, json!({})))),
+            ("off as this account alone sees it", "", "", &switch(false), "login", Some((vec![], json!({})))),
+            ("switched on, over a credential left here", stale, "", &switch(true), "login", Some((on.clone(), shown_on))),
+            ("switched on without a login", "", "", &switch(true), "", None),
+        ];
+        for (label, own, published, edit, proof, saved) in cases {
+            let place = install(if own == "no inbox" { "" } else { own });
+            if own != "no inbox" {
+                std::fs::create_dir(place.at("inbox")).unwrap();
+            }
+            let (inbox, toggles) = (place.at("inbox"), place.at("toggles.json"));
+            let paths = json!({"paths": {"run_credential_inbox_dir": inbox, "run_operator_toggles": toggles}});
+            place.put("host.toml", &format!("{HOST}{}", to_toml(&paths)));
+            if !published.is_empty() {
+                place.put("toggles.json", published);
+            }
+            let mut posted = overlay_operator_toggles(&redact_secrets(&place.in_use()));
+            assert_eq!(
+                posted["serve"]["web"]["enabled"],
+                !published.is_empty(),
+                "{label}"
+            );
+            assert!(posted.get("no").is_none());
+            edit(&mut posted);
+            let before = place.read("own.toml");
+            let entries = || std::fs::read_dir(place.folder.path()).unwrap().count();
+            let count = entries();
+            let done = place.save(&posted, proof);
+            assert_eq!(entries(), count, "{label}");
+            match saved {
+                Some((queued, own)) => {
+                    assert_eq!(done, Ok(()), "{label}");
+                    assert_eq!(place.queued(), queued, "{label}");
+                    assert_eq!(parse_toml(&place.read("own.toml")), Some(own), "{label}");
+                }
+                None => {
+                    assert!(
+                        matches!(&done, Err(SaveError::Failed(why)) if !why.contains("typed")),
+                        "{label}"
+                    );
+                    assert_eq!(place.queued(), [""; 0], "{label}");
+                    assert_eq!(place.read("own.toml"), before, "{label}");
+                }
+            }
+        }
+        // Several keys are one request, in order.
+        let folder = tempfile::tempdir().unwrap();
+        let base = json!({"paths": {"run_credential_inbox_dir": folder.path()}});
+        let updates = BTreeMap::from([
+            ("portal.password".to_owned(), json!("a \"b\"")),
+            ("serve.web.enabled".to_owned(), json!(true)),
+        ]);
+        assert!(inbox_submit(&base, &updates, "").is_err());
+        let name = inbox_submit(&base, &updates, "login").unwrap();
         assert_eq!(
-            off,
-            BTreeMap::from([("serve.web.enabled".into(), json!(false))])
+            std::fs::read_to_string(folder.path().join(name)).unwrap(),
+            "portal.password = \"a \\\"b\\\"\"\nserve.web.enabled = true\n\
+             request.proof = \"86cb426d8eb6c36bb0441f68dc7b4cebe40e9779d88f34f2146c5c454733ecdb\"\n"
         );
     }
 }

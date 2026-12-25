@@ -1851,15 +1851,21 @@ const NATIVE_LOOP_REFLECTION_PROSE: &str = r#"RESULT SUFFICIENCY: after every we
 mod tests {
     use super::*;
 
-    const PORTS: &str = "[ports]\npgvector = 8600\n";
-
     fn settings(toml: &str, env: &[(&str, &str)]) -> std::sync::Arc<Settings> {
-        let toml = format!("{PORTS}{toml}");
-        App::for_test(&toml, env).part()
+        App::for_test(&format!("[ports]\npgvector = 8600\n{toml}"), env).part()
+    }
+
+    /// Runs only in the processes the next test starts: which files a process reads is decided by its environment.
+    #[test]
+    #[ignore = "started by settings_win_in_order_and_bad_ones_keep_the_server_from_starting"]
+    fn check_this_process() {
+        let checked = App::from_process().part::<Settings>().check();
+        println!("checked: {}", checked.err().unwrap_or_default());
     }
 
     #[test]
-    fn the_variable_wins_over_the_table_and_the_table_over_the_default() {
+    fn settings_win_in_order_and_bad_ones_keep_the_server_from_starting() {
+        // The variable, the table, the default.
         let toml = "[dispatch]\nchild_tool_floor = 9\nlane_tool_cap = 'A:3, b:x,c : 4'\n\
                     [agent_pipe]\ntool_max_iters = 3.7\n[hitl]\nverbs = 'pkg, memory'\n";
         let s = settings(toml, &[]);
@@ -1873,46 +1879,74 @@ mod tests {
             ("MIOS_HITL_VERBS", " "),
         ];
         let s = settings(toml, &env);
-        assert_eq!(s.child_tool_floor, 4);
-        assert_eq!(s.lane_tool_cap.len(), 1);
+        assert_eq!((s.child_tool_floor, s.lane_tool_cap.len()), (4, 1));
         assert_eq!(s.hitl_scope, s.high_privilege_verbs);
         assert!(s.check().is_ok());
-    }
+        // An empty variable is unset, but a quoted empty one is not.
+        for (raw, slow, cap) in [("", 4, 16), ("''", 0, 24)] {
+            let env = [("MIOS_SLOW_LANES", raw), ("MIOS_DEFAULT_TOOL_CAP", raw)];
+            let s = settings("[dispatch]\ndefault_tool_cap = 16\n", &env);
+            assert_eq!(
+                (s.slow_lanes.len(), s.default_tool_cap),
+                (slow, cap),
+                "{raw:?}"
+            );
+        }
+        // Configuration adds powerful verbs and removes none.
+        let s = settings(
+            "[security]\nfirewall_high_privilege_verbs = ['mine ', '']\n",
+            &[],
+        );
+        assert_eq!(
+            s.high_privilege_verbs.len(),
+            HIGH_PRIVILEGE_CURATED.len() + 1
+        );
+        assert!(s.high_privilege_verbs.contains("mine"));
+        // Words of possession match whole and literally.
+        let s = settings("[routing]\nrecall_possessives = ['My', 'x.y']\n", &[]);
+        assert_eq!(s.recall_possessive_re.as_str(), r"(?i)\b(x\.y|my)\b");
+        let s = settings("[routing]\nlaunch_target_lead_phrases = ['our']\n", &[]);
+        for (text, found) in [("where is OUR car", true), ("an hour ago", false)] {
+            assert_eq!(s.recall_possessive_re.is_match(text), found, "{text}");
+        }
+        // The backend's key comes from the environment file, without its quotes.
+        for (text, key) in [
+            ("# k\nOTHER=1\n  API_SERVER_KEY=\"a=b\" \n", Some("a=b")),
+            ("X_API_SERVER_KEY=1", None),
+        ] {
+            assert_eq!(server_key(text).as_deref(), key, "{text}");
+        }
 
-    #[test]
-    fn an_empty_variable_is_unset_but_a_quoted_empty_one_is_not() {
-        let env = |raw| [("MIOS_SLOW_LANES", raw), ("MIOS_DEFAULT_TOOL_CAP", raw)];
-        let s = settings("[dispatch]\ndefault_tool_cap = 16\n", &env(""));
-        assert_eq!((s.slow_lanes.len(), s.default_tool_cap), (4, 16));
-        let s = settings("[dispatch]\ndefault_tool_cap = 16\n", &env("''"));
-        assert_eq!((s.slow_lanes.len(), s.default_tool_cap), (0, 24));
-    }
-
-    #[test]
-    fn a_number_that_does_not_read_keeps_the_server_from_starting() {
+        // A number that does not read stops the server, and its value stays unsaid.
         let s = settings(
             "[dispatch]\nchild_tool_floor = 3.5\n[ai]\nask_to_run_ttl_s = 'soon'\n",
             &[("MIOS_WEB_CONCURRENCY", "s3cret")],
         );
         assert_eq!(s.ask_to_run_ttl_s, 1800);
         let refused = s.check().unwrap_err();
-        assert!(refused.contains("MIOS_WEB_CONCURRENCY") && refused.contains("CHILD_TOOL_FLOOR"));
-        assert!(!refused.contains("s3cret") && !refused.contains("MIOS_ASK_TO_RUN_TTL"));
+        for (word, said) in [
+            ("MIOS_WEB_CONCURRENCY", true),
+            ("CHILD_TOOL_FLOOR", true),
+            ("s3cret", false),
+            ("MIOS_ASK_TO_RUN_TTL", false),
+        ] {
+            assert_eq!(refused.contains(word), said, "{word}: {refused}");
+        }
         assert!(App::for_test("", &[]).part::<Settings>().check().is_err());
-    }
 
-    /// Runs only in the processes the next test starts: which files a process reads is decided by its environment.
-    #[test]
-    #[ignore = "started by files_that_contradict_each_other_keep_the_server_from_starting"]
-    fn check_this_process() {
-        let checked = App::from_process().part::<Settings>().check();
-        println!("checked: {}", checked.err().unwrap_or_default());
-    }
-
-    #[test]
-    fn files_that_contradict_each_other_keep_the_server_from_starting() {
+        // Files that contradict each other stop it as well: neither one of the two alone, nor both with the port in
+        // the environment. A blank or unexpanded variable names no port, and hides the one in the files from the
+        // sign-in.
+        let one = "[verbs.a-b]\ndesc = 'one'\n";
+        let twins = format!("{one}[verbs.a_b]\ndesc = 'two'\n");
         let root = tempfile::tempdir().unwrap();
-        let checked = |host: &str, port: &str| {
+        for (host, port, said, unsaid) in [
+            (&*twins, "", &["collision", "verbs.a-b.desc"][..], &[][..]),
+            (one, "", &[], &["sign-in"]),
+            (&twins, "8600", &[], &["sign-in"]),
+            ("", " ", &["sign-in"], &[]),
+            ("", "${X}", &["sign-in"], &[]),
+        ] {
             for (folder, text) in [
                 ("usr/share/mios", "[ports]\npgvector = 8600\n"),
                 ("etc/mios", host),
@@ -1931,49 +1965,13 @@ mod tests {
                 .output()
                 .unwrap();
             assert!(done.status.success(), "{done:?}");
-            String::from_utf8(done.stdout).unwrap()
-        };
-        let twins = "[verbs.a-b]\ndesc = 'one'\n[verbs.a_b]\ndesc = 'two'\n";
-        let refused = checked(twins, "");
-        assert!(
-            refused.contains("collision") && refused.contains("verbs.a-b.desc"),
-            "{refused}"
-        );
-        // Neither one of them, nor both with the port in the environment.
-        assert!(!checked("[verbs.a-b]\ndesc = 'one'\n", "").contains("sign-in"));
-        assert!(!checked(twins, "8600").contains("sign-in"));
-        // A blank or unexpanded variable names no port, and hides the one in the files from the sign-in.
-        for port in [" ", "${X}"] {
-            assert!(checked("", port).contains("sign-in"), "{port:?}");
+            let checked = String::from_utf8(done.stdout).unwrap();
+            assert!(checked.contains("checked: "), "{checked}");
+            for (words, found) in [(said, true), (unsaid, false)] {
+                for word in words {
+                    assert_eq!(checked.contains(word), found, "{host} {port:?}: {checked}");
+                }
+            }
         }
-    }
-
-    #[test]
-    fn configuration_adds_powerful_verbs_and_removes_none() {
-        let s = settings(
-            "[security]\nfirewall_high_privilege_verbs = ['mine ', '']\n",
-            &[],
-        );
-        assert_eq!(
-            s.high_privilege_verbs.len(),
-            HIGH_PRIVILEGE_CURATED.len() + 1
-        );
-        assert!(s.high_privilege_verbs.contains("mine"));
-    }
-
-    #[test]
-    fn words_of_possession_match_whole_and_literally() {
-        let s = settings("[routing]\nrecall_possessives = ['My', 'x.y']\n", &[]);
-        assert_eq!(s.recall_possessive_re.as_str(), r"(?i)\b(x\.y|my)\b");
-        let s = settings("[routing]\nlaunch_target_lead_phrases = ['our']\n", &[]);
-        assert!(s.recall_possessive_re.is_match("where is OUR car"));
-        assert!(!s.recall_possessive_re.is_match("an hour ago"));
-    }
-
-    #[test]
-    fn the_backend_key_comes_from_the_environment_file_without_quotes() {
-        let text = "# k\nOTHER=1\n  API_SERVER_KEY=\"a=b\" \n";
-        assert_eq!(server_key(text).as_deref(), Some("a=b"));
-        assert_eq!(server_key("X_API_SERVER_KEY=1"), None);
     }
 }

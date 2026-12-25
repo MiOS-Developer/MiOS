@@ -169,3 +169,111 @@ async fn forward(app: &Arc<App>, body: &Value, held: Admitted) -> Result<Respons
     }
     Ok(json_reply(status, data))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ctx;
+    use std::sync::Mutex;
+
+    const FRAMES: &str = "data: {\"object\": \"chat.completion.chunk\", \"choices\": [{\"delta\": {\"content\": \"MiOS \"}}]}\n\n\
+                          data: {\"object\": \"chat.completion.chunk\", \"choices\": [{\"finish_reason\": \"stop\"}]}\n\n\
+                          data: [DONE]\n\n";
+
+    /// What the model answers to a request that is not streamed.
+    fn completion(model: &Value) -> Value {
+        json!({"id": "c", "object": "chat.completion", "created": 1, "model": model,
+               "choices": [{"index": 0, "message": {"role": "assistant", "content": "Pong"}, "finish_reason": "stop"}],
+               "usage": {"prompt_tokens": 9, "completion_tokens": 8, "total_tokens": 17}})
+    }
+
+    #[tokio::test]
+    async fn a_request_without_tools_reaches_the_model_and_its_answer_comes_back_whole() {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        let chat = move |Json(body): Json<Value>| async move {
+            let mut answer = completion(&body["model"]);
+            answer["timings"] = json!({"predicted_ms": 1});
+            let streaming = body["stream"] == true;
+            seen.lock().unwrap().push(body);
+            if streaming {
+                event_response(Body::from(FRAMES))
+            } else {
+                json_reply(200, answer)
+            }
+        };
+        let model = axum::Router::new().route("/v1/chat/completions", axum::routing::post(chat));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, model).await });
+        let app = App::for_test(
+            "",
+            &[
+                ("MIOS_AGENT_PIPE_BACKEND", &url),
+                ("MIOS_AGENT_PIPE_BACKEND_MODEL", "small"),
+                ("MIOS_PG_BACKEND", "none"),
+                ("MIOS_DB_URL", "http://127.0.0.1:1"),
+            ],
+        );
+
+        let messages = json!([{"role": "system", "content": "You are MiOS local assistant."},
+                              {"role": "user", "content": "Explain what bootc is."}]);
+        let tools = json!([{"type": "function", "function": {"name": "browse_web"}}]);
+        for (label, chosen, sent) in [
+            (
+                "no model named",
+                json!({}),
+                json!({"model": "small", "stream": false}),
+            ),
+            (
+                "a model named",
+                json!({"model": "qwen2.5-coder-1.5b"}),
+                json!({"model": "qwen2.5-coder-1.5b", "stream": false}),
+            ),
+            (
+                "the lowest temperature",
+                json!({"model": "m", "temperature": 0.0}),
+                json!({"model": "m", "temperature": 0.0, "stream": false}),
+            ),
+            (
+                "the highest temperature",
+                json!({"model": "m", "temperature": 2.0}),
+                json!({"model": "m", "temperature": 2.0, "stream": false}),
+            ),
+            (
+                "a stream",
+                json!({"model": "m", "stream": true}),
+                json!({"model": "m", "stream": true}),
+            ),
+        ] {
+            let with = |more: Value, own: &Value| {
+                let mut body = more;
+                body["messages"] = messages.clone();
+                body.as_object_mut()
+                    .unwrap()
+                    .extend(own.as_object().unwrap().clone());
+                body
+            };
+            let body = with(json!({"tools": tools, "tool_choice": "none"}), &chosen);
+            let reply = ctx::scope(async { complete(&app, &body).await }).await;
+            let status = reply.status();
+            let bytes = axum::body::to_bytes(reply.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let text = String::from_utf8(bytes.to_vec()).unwrap();
+            assert_eq!(status, StatusCode::OK, "{label}: {text}");
+            let request = asked.lock().unwrap().pop().unwrap();
+            assert_eq!(
+                request,
+                with(json!({"tool_choice": "none"}), &sent),
+                "{label}"
+            );
+            if sent["stream"] == true {
+                assert_eq!(text, FRAMES, "{label}");
+            } else {
+                let answer: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(answer, completion(&sent["model"]), "{label}");
+            }
+        }
+    }
+}

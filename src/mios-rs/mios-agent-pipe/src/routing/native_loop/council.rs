@@ -317,8 +317,8 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    /// Says a word every 10 ms, `words` times, then ends.
-    fn talker(name: &'static str, words: u32) -> Review {
+    /// Says a word every 10 ms, `words` times, then ends. One without words thinks for ever.
+    fn talker(words: u32) -> Review {
         let heard = Heard::default();
         let word = heard.clone();
         let task = ctx::spawn_owned(async move {
@@ -326,7 +326,10 @@ mod tests {
                 *word.lock().unwrap() = Some(Instant::now());
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            (name.to_owned(), "done".to_owned())
+            if words == 0 {
+                std::future::pending::<()>().await;
+            }
+            ("a".to_owned(), "done".to_owned())
         });
         Review {
             task,
@@ -337,19 +340,56 @@ mod tests {
 
     #[tokio::test]
     async fn a_reviewer_that_talks_is_not_cut_off_before_the_end() {
-        let soon = |ms| Instant::now() + Duration::from_millis(ms);
-        let mut reviews = [talker("a", 15)];
-        assert!(!while_talking(&mut reviews, soon(20), 0.1, soon(5000)).await);
-        assert_eq!(
-            reviews[0].outcome.as_ref().unwrap().as_ref().unwrap().0,
-            "a"
-        );
-        let mut reviews = [talker("b", 500)];
-        assert!(while_talking(&mut reviews, soon(20), 0.1, soon(80)).await);
-        let mut reviews = [talker("c", 500)];
-        assert!(while_talking(&mut reviews, soon(20), 0.0, soon(5000)).await);
-        reviews[0].task.cancel();
-        next(&mut reviews).await;
-        assert!(reviews[0].outcome.as_ref().unwrap().is_none());
+        const ENDLESS: u32 = 10_000;
+        // Milliseconds until the window ends, how long a pause may be, and the end of all talk.
+        for (label, words, (window, quiet_s, end), left, took) in [
+            (
+                "ends after the window",
+                &[15][..],
+                (20, 0.1, 5000),
+                &[][..],
+                100..2000,
+            ),
+            (
+                "beside a silent one",
+                &[30, 0],
+                (50, 0.1, 5000),
+                &[1],
+                200..2000,
+            ),
+            (
+                "talks without end",
+                &[ENDLESS],
+                (20, 0.1, 80),
+                &[0],
+                70..1000,
+            ),
+            (
+                "no pause is short enough",
+                &[ENDLESS],
+                (20, 0.0, 5000),
+                &[0],
+                15..1000,
+            ),
+        ] {
+            let began = Instant::now();
+            let soon = |ms| began + Duration::from_millis(ms);
+            let mut reviews: Vec<_> = words.iter().map(|words| talker(*words)).collect();
+            let late = while_talking(&mut reviews, soon(window), quiet_s, soon(end)).await;
+            assert_eq!(late, !left.is_empty(), "{label}");
+            let took_ms = began.elapsed().as_millis();
+            assert!(took.contains(&took_ms), "{label}: {took_ms} ms");
+            for (at, review) in reviews.iter_mut().enumerate() {
+                if !left.contains(&at) {
+                    let said = review.outcome.clone().unwrap().unwrap();
+                    assert_eq!(said, ("a".into(), "done".into()), "{label}");
+                    continue;
+                }
+                assert!(review.outcome.is_none(), "{label}: {at}");
+                review.task.cancel();
+                next(std::slice::from_mut(review)).await;
+                assert_eq!(review.outcome, Some(None), "{label}: {at}");
+            }
+        }
     }
 }

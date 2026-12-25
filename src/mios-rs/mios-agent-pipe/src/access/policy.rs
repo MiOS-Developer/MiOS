@@ -826,6 +826,10 @@ mod tests {
                 &people, "", "bea@localhost", "create_file",
                 "user 'bea' (allowed_verbs): 'create_file' is not in the caller's allowed_verbs",
             ),
+            (
+                &people, "", "gaboo@localhost", "create_file",
+                "user 'gaboo' (allowed_verbs): 'create_file' is not in the caller's allowed_verbs",
+            ),
             (&people, "researcher", "", "web_search", ""),
             (
                 &people, "researcher", "", "powershell_run",
