@@ -203,46 +203,42 @@ fn list(sources: &Sources, lines: &[&str], stripped: &mut bool) -> Option<String
 mod tests {
     use super::*;
 
-    const CORPUS: &str = r#"{"results": [{"title": "Crimson Desert Launches With Stunning Visuals in 2026", "url": "https://news.example/crimson-desert", "content": "Pearl Abyss released Crimson Desert in March 2026 with photorealistic foliage."}]}"#;
-
     #[test]
     fn unsupported_items_rows_and_versions_are_taken_out() {
+        const CORPUS: &str = r#"{"results": [{"title": "Crimson Desert Launches With Stunning Visuals in 2026", "url": "https://news.example/crimson-desert", "content": "Pearl Abyss released Crimson Desert in March 2026 with photorealistic foliage."}]}"#;
         let list = "Here are realistic graphics releases:\n\
             1. **Crimson Desert** (2026) — photorealistic visuals by Pearl Abyss.\n\
             2. **Cyber Maneuver 2026** — futuristic shooter from Orbital Labs.\n\
             3. **Star Wars Galaxy of Realism** — new 2026 LucasArts engine showcase.";
-        let kept: Vec<&str> = list.lines().take(2).collect();
-        assert_eq!(
-            ground_web_text(list, CORPUS, 3, 0.34),
-            (kept.join("\n"), true)
-        );
-
         let table = "| Game | Release |\n| --- | --- |\n\
             | **Crimson Desert** | March 2026 — https://news.example/crimson-desert |\n\
             | **Resident Evil Village** – listed in Crimson Desert Launches With Stunning Visuals in 2026 | https://news.example/crimson-desert |\n\
             | Starfield The Lost Coast | Early 2026 |\n";
-        let kept: Vec<&str> = table.lines().take(3).collect();
-        assert_eq!(
-            ground_web_text(table, CORPUS, 3, 0.34),
-            (kept.join("\n"), true)
-        );
-
         let version = "BeamNG.drive latest version is v1.38.0 on Steam.";
         let page = "BeamNG.drive on Steam store page";
-        assert_eq!(
-            ground_web_text(version, page, 3, 0.34),
-            (String::new(), true)
-        );
         let with_version = format!("{page}, version 1.38.0");
-        assert_eq!(
-            ground_web_text(version, &with_version, 3, 0.34),
-            (version.to_owned(), false)
-        );
-        // Nothing to judge is no fault, whatever the limit.
-        assert_eq!(
-            ground_web_text("all fine", page, 0, 0.34),
-            ("all fine".into(), false)
-        );
+        for (label, text, corpus, names, lines, stripped) in [
+            ("a list", list, CORPUS, 3, 2, true),
+            ("a table", table, CORPUS, 3, 3, true),
+            ("a version the page lacks", version, page, 3, 0, true),
+            (
+                "a version the page has",
+                version,
+                &with_version,
+                3,
+                1,
+                false,
+            ),
+            // Nothing to judge is no fault, whatever the limit.
+            ("nothing to judge", "all fine", page, 0, 1, false),
+        ] {
+            let kept = text.lines().take(lines).collect::<Vec<_>>().join("\n");
+            assert_eq!(
+                ground_web_text(text, corpus, names, 0.34),
+                (kept, stripped),
+                "{label}"
+            );
+        }
         let long = format!("a\n{}b\n\n# Title\nv1.38.0x v1.38.1", " ".repeat(500_000));
         assert!(!ground_web_text(&long, page, 3, 0.34).0.contains("Title"));
     }

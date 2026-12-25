@@ -370,11 +370,227 @@ impl Lane<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::routing::agent_call::{
+        call_agent_complete,
+        tests::{request, Script, ASK, DONE},
+    };
+    use serde_json::Value;
 
-    #[test]
-    fn a_conversation_uses_the_slot_the_python_gave_it() {
-        let slots = |conv| [1, 2, 3, 4, 7, 4096].map(|count| slot_of(conv, count));
-        assert_eq!(slots("default"), [0, 0, 2, 2, 4, 1666]);
-        assert_eq!(slots("chat-é漢"), [0, 1, 1, 3, 6, 3939]);
+    #[tokio::test]
+    async fn a_conversation_keeps_its_state_in_the_slot_the_python_gave_it() {
+        // ---- which slot, on which server, of which kind of model
+        for (conv, wanted) in [
+            ("default", [0, 0, 2, 2, 4, 1666]),
+            ("chat-é漢", [0, 1, 1, 3, 6, 3939]),
+        ] {
+            let slots = [1, 2, 3, 4, 7, 4096].map(|count| slot_of(conv, count));
+            assert_eq!(slots, wanted, "{conv}");
+        }
+        assert_ne!(slot_of("conv1", u64::MAX), slot_of("conv2", u64::MAX));
+        for ep in ["http://h:8080/v1", "http://h:8080/", "http://h:8080"] {
+            assert_eq!(kv_base(ep), "http://h:8080", "{ep}");
+        }
+        let map = "logToStdout: \"proxy\"\nmodels:\n  # note: x\n  \"lfm2:700m\":\n    aliases:\n      - qwen3:1.7b\n    cmd: >\n      /app/server --model /m/lfm2.gguf\n      # qwen in a command\n    ttl: 300\n\n  Micro:   # small\n    aliases: [\"Tiny\", mini]\n    cmd: serve /m/QWEN2.gguf\n  granite:\n    aliases:\n    - brain # main\n    cmd: |\n      serve\n        --model granite.gguf\ngroups:\n  all:\n    cmd: gemma\n";
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("map.yaml");
+        std::fs::write(&file, map).unwrap();
+        let app = App::for_test("", &[("MIOS_LLM_LIGHT_YAML", file.to_str().unwrap())]);
+        for (name, whole_window) in [
+            ("", false),
+            ("gemma9", true),
+            ("gemma:7b", true),
+            ("qwen2.5:7b", true),
+            ("granite4.1:8b", false),
+            ("lfm2:700m", true),
+            ("TINY", true),
+            ("mini", true),
+            ("brain", false),
+            ("granite", false),
+            ("all", false),
+        ] {
+            assert_eq!(is_gemma_or_qwen(&app, name).await, whole_window, "{name}");
+        }
+
+        // ---- one action on a slot
+        let swa = json!({"filename": "mios-kv-convB.bin", "swa_full": true, "--swa-full": true});
+        for (label, no_slots, action, conv, model, asked, body) in [
+            (
+                "a saved slot",
+                false,
+                "save",
+                "conv1",
+                "m",
+                vec!["/upstream/m/slots/0?action=save"],
+                json!({"filename": "mios-kv-conv1.bin"}),
+            ),
+            (
+                "a server without slots",
+                true,
+                "restore",
+                "conv1",
+                "m",
+                vec![
+                    "/upstream/m/slots/0?action=restore",
+                    "/slots/0?action=restore",
+                ],
+                json!({"filename": "mios-kv-conv1.bin"}),
+            ),
+            (
+                "a model with one window",
+                false,
+                "restore",
+                "convA",
+                "granite4.1:8b",
+                vec!["/upstream/granite4.1:8b/slots/0?action=restore"],
+                json!({"filename": "mios-kv-convA.bin"}),
+            ),
+            (
+                "a model with a sliding window",
+                false,
+                "restore",
+                "convB",
+                "gemma:2b",
+                vec!["/upstream/gemma:2b/slots/0?action=restore&swa_full=true&--swa-full=true"],
+                swa,
+            ),
+        ] {
+            let mut script = Script::default();
+            script.no_slots = no_slots;
+            let (server, at) = script.serve().await;
+            let slot = Slot::of(&app, &at, model.into(), conv).await;
+            assert_eq!(slot.act(action, conv).await, !no_slots, "{label}");
+            let lines = server.lines().into_iter();
+            let lines: Vec<_> = lines.filter(|line| line.starts_with("POST")).collect();
+            let asked: Vec<_> = asked.iter().map(|path| format!("POST {path}")).collect();
+            assert_eq!(lines, asked, "{label}");
+            for sent in server.sent("action") {
+                assert_eq!(sent, body, "{label}");
+            }
+        }
+
+        // ---- a conversation is paged in, and saved after success only
+        const GEMMA: &str = "/upstream/gemma:2b/slots/0?action=";
+        std::fs::write(dir.path().join("mios-kv-convA.bin"), "").unwrap();
+        let snapshots = [("MIOS_KV_SLOTS_DIR", dir.path().to_str().unwrap())];
+        let done = (200, DONE);
+        for (label, env, model, parent, convs, replies, asked, files, residents) in [
+            (
+                "conversations take turns",
+                &[][..],
+                "gemma:2b",
+                "",
+                vec!["one", "two", "one", "one"],
+                vec![done, done, (0, ""), (200, "x")],
+                vec![
+                    "GET /upstream/gemma:2b/slots".to_owned(),
+                    ASK.into(),
+                    format!("POST {GEMMA}save"),
+                    // "two" was never saved, so it is not restored
+                    format!("POST {GEMMA}save"),
+                    ASK.into(),
+                    format!("POST {GEMMA}save"),
+                    format!("POST {GEMMA}save"),
+                    format!("POST {GEMMA}restore&swa_full=true&--swa-full=true"),
+                    // the answer broke off, so nothing is saved
+                    ASK.into(),
+                    // an unreadable answer still leaves the slot in order
+                    ASK.into(),
+                    format!("POST {GEMMA}save"),
+                ],
+                vec!["one", "one", "two", "two", "one", "one"],
+                vec!["one"],
+            ),
+            (
+                "a snapshot from before is read into a cold slot",
+                &snapshots,
+                "",
+                "",
+                vec!["convA"],
+                vec![done],
+                vec![
+                    "GET /slots".into(),
+                    "POST /slots/0?action=restore".into(),
+                    ASK.into(),
+                    "POST /slots/0?action=save".into(),
+                ],
+                vec!["convA", "convA"],
+                vec!["convA"],
+            ),
+            (
+                "a parallel node starts from a copy of its parent's slot",
+                &[("MIOS_KV_FORK", "1")],
+                "",
+                "chat",
+                vec!["default"],
+                vec![done],
+                vec![
+                    "GET /slots".into(),
+                    "POST /slots/0?action=restore".into(),
+                    "POST /slots/0?action=save".into(),
+                    ASK.into(),
+                    "POST /slots/0?action=save".into(),
+                ],
+                vec!["chat", "chat_fork_node", "chat_fork_node"],
+                vec!["chat#fork:node"],
+            ),
+            (
+                "copies are off",
+                &[],
+                "",
+                "chat",
+                vec!["default"],
+                vec![done],
+                vec![
+                    "GET /slots".into(),
+                    ASK.into(),
+                    "POST /slots/0?action=save".into(),
+                ],
+                vec!["default"],
+                vec!["default"],
+            ),
+            (
+                "paging is off",
+                &[("MIOS_KV_PAGING", "false"), ("MIOS_KV_FORK", "1")],
+                "",
+                "chat",
+                vec!["default"],
+                vec![done],
+                vec![ASK.into()],
+                vec![],
+                vec![],
+            ),
+        ] {
+            let (server, at) = Script::new(&replies).serve().await;
+            let app = App::for_test("", env);
+            let cfg = json!({"endpoint": at, "model": model, "api": "llamacpp"});
+            for conv in convs {
+                ctx::scope(async {
+                    ctx::set(ConvKey(conv.into()));
+                    ctx::set(KvForkParent(parent.into()));
+                    let body = request();
+                    let call = call_agent_complete(&app, "node", &cfg, &body, &[], true);
+                    call.await.expect(label);
+                    assert_eq!(conv_key(), conv, "{label}");
+                })
+                .await;
+            }
+            assert_eq!(server.lines(), asked, "{label}");
+            let windows = asked.iter().filter(|line| line.contains("action="));
+            let bodies: Vec<Value> = windows
+                .zip(files)
+                .map(|(line, file)| {
+                    let file = format!("mios-kv-{file}.bin");
+                    if line.contains("swa_full") {
+                        json!({"filename": file, "swa_full": true, "--swa-full": true})
+                    } else {
+                        json!({ "filename": file })
+                    }
+                })
+                .collect();
+            assert_eq!(server.sent("action="), bodies, "{label}");
+            let held = app.part::<KvResident>();
+            assert_eq!(held.conversations(), residents, "{label}");
+            assert_eq!(held.slots(), residents.len(), "{label}");
+        }
     }
 }
