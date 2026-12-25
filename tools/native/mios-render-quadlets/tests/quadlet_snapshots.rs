@@ -109,3 +109,42 @@ fn a_stripped_sha256_pin_fails_the_snapshot() {
     copy_tree(&snapshot_dir(), td.path());
     assert_rendered_set(&stripped, td.path().to_path_buf());
 }
+
+/// The bake turns the named addresses of host units into the shipped or the configured ones.
+#[test]
+fn host_units_bake_the_shipped_or_the_configured_address() {
+    let system = "usr/lib/systemd/system";
+    let units = [
+        (
+            "cockpit.socket.d/listen.conf",
+            ["ListenStream=ALL:9090\n"; 2],
+        ),
+        (
+            "mios-cockpit-link.socket",
+            ["ListenStream=ALL:8110\n", "ListenStream=ALL:8120\n"],
+        ),
+        (
+            "mios-opencode-gateway.service",
+            ["Environment=MIOS_OPENCODE_HOST=LOOP\n"; 2],
+        ),
+    ];
+    for (all, loopback) in [("0.0.0.0", "127.0.0.1"), ("10.1.2.3", "::1")] {
+        let td = tempfile::tempdir().unwrap();
+        let root = scratch_root(td.path(), "");
+        let ssot = root.join("usr/share/mios/mios.toml");
+        let mut doc: toml::Table = std::fs::read_to_string(&ssot).unwrap().parse().unwrap();
+        doc["network"]["bind_all"] = all.into();
+        doc["network"]["loopback"] = loopback.into();
+        std::fs::write(&ssot, doc.to_string()).unwrap();
+        copy_tree(&repo_root().join(system), &root.join(system));
+        render(&root);
+        for (unit, lines) in units {
+            let baked = std::fs::read_to_string(root.join(system).join(unit)).unwrap();
+            for line in lines {
+                let line = line.replace("ALL", all).replace("LOOP", loopback);
+                assert!(baked.contains(&line), "{unit} lacks {line}{baked}");
+            }
+            assert!(!baked.contains("${MIOS_NETWORK_"), "{baked}");
+        }
+    }
+}

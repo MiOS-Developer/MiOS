@@ -116,3 +116,46 @@ pub fn bind(ssot: &str) -> Result<String, UnitGenError> {
     }
     toml::to_string(&doc).map_err(|e| fail(e.to_string()))
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_unit_takes_its_identity_from_the_services_table_only() {
+        let account = "service_account = \"pgvector\"";
+        for (service, renders) in [
+            (
+                account.to_string(),
+                Ok("User=mios-pgvector\nGroup=mios-pgvector\n"),
+            ),
+            (
+                "User = \"${MIOS_SERVICES_PGVECTOR_UID:-826}\"".into(),
+                Ok("User="),
+            ),
+            ("service_account = \"nope\"".into(), Err("not in [services")),
+            (
+                format!("{account}\nUser = \"mios-pgvector\""),
+                Err("identity comes from"),
+            ),
+            (
+                "User = \"${MIOS_SERVICES_PGVECTOR_UID:-999}\"".into(),
+                Err("disagrees"),
+            ),
+            ("User = \"826\"".into(), Err("re-declares")),
+        ] {
+            let ssot = format!(
+                "[services.pgvector]\nuser = \"mios-pgvector\"\nuid = 826\ngid = 826\n[units.\"x.service\".Service]\n{service}\nExecStart = \"/bin/true\"\n"
+            );
+            match (crate::project_units(&ssot), renders) {
+                (Ok(units), Ok(want)) => {
+                    let unit = &units["x.service"];
+                    assert!(
+                        unit.contains(want) && !unit.contains("service_account"),
+                        "{unit}"
+                    );
+                }
+                (Err(why), Err(want)) => assert!(why.to_string().contains(want), "{why}"),
+                (got, want) => panic!("{service}: {got:?}, expected {want:?}"),
+            }
+        }
+    }
+}
