@@ -1,6 +1,6 @@
 // AI-hint: The mios-mon entry: picks the workspace view its arguments ask for and runs the agent client chooser.
 // AI-related: usr/libexec/mios/mios-mon.py, usr/lib/mios/mios_agent_tui.py, tools/native/mios-mon/src/feed.rs, tools/native/mios-mon/src/sys/mod.rs
-use crate::{config, feed, sys, workspace};
+use crate::{config, feed, selector, snapshot, sys, workspace};
 use crossterm::{
     event::{
         self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -67,6 +67,8 @@ enum View {
     /// The chooser; true when it offers no way to the monitor views.
     Clients(bool),
     Monitor(&'static str),
+    /// Printed once; true for the whole dashboard, false for the compact one.
+    Static(bool),
     Help,
 }
 /// The view ARGS and the environment's display mode ask for, and whether the request is on stdin.
@@ -143,18 +145,17 @@ fn parse(args: &[String], env: impl Fn(&str) -> bool) -> Result<(View, bool), (u
         ));
     }
     let word = |w: &str| words.iter().any(|x| x == w);
-    // The chooser wins over the display modes, as it always did.
+    // The chooser and the panel win over the display modes, as they always did; --once prints in any case.
+    let modes = !lean && !has("--desktop-panel");
+    let mini = ["--mini", "--metal"].into_iter().any(has)
+        || ["-mini", "--metal", "-metal"].into_iter().any(word)
+        || env("MIOS_COMPACT");
+    let dash = modes && !mini && (has("--dash") || word("-dash") || env("MIOS_DASH_SERVICES"));
+    if dash || modes && mini || has("--once") {
+        return Ok((View::Static(dash), false));
+    }
     let refused = [
-        ("--once", has("--once")),
         ("--desktop-panel", has("--desktop-panel")),
-        ("--mini", !lean && (has("--mini") || word("-mini"))),
-        (
-            "--metal",
-            !lean && (has("--metal") || word("--metal") || word("-metal")),
-        ),
-        ("MIOS_COMPACT=1", !lean && env("MIOS_COMPACT")),
-        ("--dash", !lean && (has("--dash") || word("-dash"))),
-        ("MIOS_DASH_SERVICES=1", !lean && env("MIOS_DASH_SERVICES")),
         ("--ai", !lean && (has("--ai") || word("ai"))),
         ("--tab ai", !lean && is("--tab", "ai")),
         ("--tab flash", !lean && is("--tab", "flash")),
@@ -177,10 +178,17 @@ fn parse(args: &[String], env: impl Fn(&str) -> bool) -> Result<(View, bool), (u
 }
 
 pub fn main(args: &[String]) -> u8 {
+    if let Some(("--selector", args)) = args.split_first().map(|(a, rest)| (a.as_str(), rest)) {
+        return selector::main(args);
+    }
     let on = |name: &str| std::env::var(name).is_ok_and(|v| v == "1");
     let (view, piped) = match parse(args, on) {
         Ok((View::Help, _)) => {
             println!("{USAGE}");
+            return 0;
+        }
+        Ok((View::Static(dash), _)) => {
+            snapshot::show(dash);
             return 0;
         }
         Ok(parsed) => parsed,
@@ -823,20 +831,23 @@ mod tests {
             ),
             ("--client-chooser --mini --ai", View::Clients(true), false),
             ("-h --once", View::Help, false),
+            ("--mini --dash --ai", View::Static(false), false),
+            ("--metal --ui-request-stdin", View::Static(false), false),
+            ("-- --METAL", View::Static(false), false),
+            ("-DASH --tab ai", View::Static(true), false),
+            ("--dash --once", View::Static(true), false),
+            ("--once --tab flash", View::Static(false), false),
+            ("--client-chooser --dash --once", View::Static(false), false),
+            ("--desktop-panel --once", View::Static(false), false),
             ("--root -1 -- --mini", mon("system"), false),
         ] {
             assert_eq!(parse(&args(line), none), Ok((view, piped)), "{line}");
         }
         for (line, code, end) in [
-            ("--mini", 64, "--mini is not supported here"),
-            ("--metal", 64, "--metal is not supported here"),
-            ("-DASH", 64, "--dash is not supported here"),
-            ("--client-chooser --once", 64, "--once is not supported here"),
-            ("--desktop-panel --root /", 64, "--desktop-panel is not supported here"),
+            ("--desktop-panel --mini", 64, "--desktop-panel is not supported here"),
             ("--tab ai", 64, "--tab ai is not supported here"),
             ("AI", 64, "--ai is not supported here"),
             ("--tab flash", 64, "--tab flash is not supported here"),
-            ("-- --metal", 64, "--metal is not supported here"),
             ("--tab", 2, "error: argument --tab: expected one argument"),
             (
                 "--tab logs",
@@ -850,7 +861,7 @@ mod tests {
             ),
             ("--once=1", 2, "error: argument --once: ignored explicit argument '1'"),
             (
-                "--client-chooser --ui-mode agents",
+                "--client-chooser --ui-mode agents --once",
                 2,
                 "error: --client-chooser requires the clients view and excludes --desktop-panel",
             ),
@@ -859,9 +870,13 @@ mod tests {
             assert_eq!(got, code, "{line}");
             assert!(text.ends_with(end), "{line}: {text}");
         }
-        let compact = |name: &str| name == "MIOS_COMPACT";
-        assert_eq!(parse(&[], compact).unwrap_err().0, 64);
-        assert!(parse(&args("--client-chooser"), compact).is_ok());
+        for (set, line, view) in [
+            ("MIOS_COMPACT", "--dash", View::Static(false)),
+            ("MIOS_DASH_SERVICES", "", View::Static(true)),
+            ("MIOS_COMPACT", "--client-chooser", View::Clients(true)),
+        ] {
+            assert_eq!(parse(&args(line), |name| name == set), Ok((view, false)));
+        }
         for (line, code) in [
             ("mios-controls uses run", None),
             ("/usr/bin/miosd run mios-monitor", None),

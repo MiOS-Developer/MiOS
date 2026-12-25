@@ -211,6 +211,24 @@ pub fn uptime() -> Option<Duration> {
     let up = fs::read_to_string("/proc/uptime").ok()?;
     Duration::try_from_secs_f64(up.split_whitespace().next()?.parse().ok()?).ok()
 }
+/// Mean number of runnable tasks over the last 1, 5 and 15 minutes.
+pub fn load_average() -> Option<[f64; 3]> {
+    let load = fs::read_to_string("/proc/loadavg").ok()?;
+    let mut load = load.split_whitespace().map(|n| n.parse().ok());
+    Some([load.next()??, load.next()??, load.next()??])
+}
+/// Name and version of the operating system.
+pub fn os_name() -> Option<String> {
+    let release = fs::read_to_string("/etc/os-release").ok()?;
+    let mut lines = release.lines();
+    let name = lines.find_map(|l| l.strip_prefix("PRETTY_NAME="))?;
+    Some(name.trim().trim_matches('"').to_owned())
+}
+pub fn cpu_model() -> Option<String> {
+    let info = fs::read_to_string("/proc/cpuinfo").ok()?;
+    let line = info.lines().find(|l| l.starts_with("model name"))?;
+    Some(line.split_once(':')?.1.trim().to_owned())
+}
 pub fn hostname() -> String {
     kernel("hostname")
 }

@@ -67,6 +67,16 @@ pub fn disk(_path: &str) -> Option<(f64, f64)> {
 pub fn uptime() -> Option<Duration> {
     None
 }
+/// Windows keeps no such figure.
+pub fn load_average() -> Option<[f64; 3]> {
+    None
+}
+pub fn os_name() -> Option<String> {
+    Some("Windows".into())
+}
+pub fn cpu_model() -> Option<String> {
+    std::env::var("PROCESSOR_IDENTIFIER").ok()
+}
 pub fn hostname() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_default()
 }
