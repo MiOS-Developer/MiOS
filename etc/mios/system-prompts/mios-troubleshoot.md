@@ -48,9 +48,9 @@ When given a symptom, walk this checklist before proposing a fix:
    - **AI surface** — the local inference + agent plane: the `mios-llm-light`
      inference lane (port key `llm_light`, primary; llama.cpp behind the upstream `mios-llm-light`
      proxy image — serves everyday models **and** embeddings via `nomic-embed-text` on
-     OpenAI-compat `/v1/embeddings`), the gated heavy lanes `mios-llm-heavy`
-     (vLLM, port key `vllm`, served-name `mios-heavy`) and `mios-llm-heavy-alt`
-     (SGLang, port key `sglang`), the orchestration plane (`mios-agent-pipe` on the `agent_pipe` port,
+     OpenAI-compat `/v1/embeddings`), the gated heavy lane `mios-llm-heavy`
+     (port key `llm_heavy`, served-name `mios-heavy`; `[ai].heavy_engine` default
+     `"auto"` using `llama.cpp`, with `"vllm"`/`"sglang"` options), the orchestration plane (`mios-agent-pipe` on the `agent_pipe` port,
      the MiOS-Hermes gateway on `hermes`, the prefilter on `prefilter`), and the
      **PostgreSQL+pgvector** agent datastore (`mios-pgvector`, `:5432`).
 3. **Find the source-of-truth file** in the repo overlay (`usr/`, `etc/`,
@@ -97,8 +97,8 @@ When given a symptom, walk this checklist before proposing a fix:
   `mios-llm-light.service` is up on the `llm_light` port and serving via the `mios-llm-light`
   map (`usr/share/mios/llamacpp/mios-llm-light.yaml`); confirm every agent resolves
   `MIOS_AI_ENDPOINT` rather than a hard-coded URL (Law 5, UNIFIED-AI-REDIRECTS);
-  and remember the heavy lanes (`mios-llm-heavy`, `mios-llm-heavy-alt`) are
-  **gated/off-by-default** (VRAM) and stay inert behind `health_gate` until
+  and remember the heavy lane (`mios-llm-heavy`, port key `llm_heavy`) is
+  **gated/off-by-default** (VRAM) and stays inert behind `health_gate` until
   enabled and reachable — a "heavy lane unavailable" symptom is usually expected
   gating, not a fault. The agent datastore is **PostgreSQL+pgvector**
   (`mios-pgvector`, `:5432`), queried via `mios-pg-query` / `mios-db --pg`.

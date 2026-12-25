@@ -196,8 +196,9 @@ mios sync-env                         # regenerate install.env after editing mio
   inference lanes — **`mios-llm-light`** (port key `llm_light`, primary llama.cpp lane behind
   the upstream `mios-llm-light` proxy image; serves everyday models, the
   `mios-opencode` coder model, **and** embeddings via `nomic-embed-text`) plus
-  the gated heavy lanes **`mios-llm-heavy`** (vLLM, port key `vllm`) and
-  **`mios-llm-heavy-alt`** (SGLang, port key `sglang`). The lanes speak the OpenAI/Ollama-compatible
+  the gated heavy lane **`mios-llm-heavy`** (port key `llm_heavy`, `8520`;
+  `[ai].heavy_engine` default `"auto"` using `llama.cpp`, with
+  `"vllm"`/`"sglang"` options). The lanes speak the OpenAI/Ollama-compatible
   API (an upstream API-compat reference only — Ollama itself is not a MiOS
   backend).
 - Orchestration: **agent-pipe** (port key `agent_pipe`) fronting **MiOS-Hermes** (port key `hermes`),

@@ -29,8 +29,8 @@ each other end-to-end:
   `srv/`, `var/` into one OCI image, and the bootc lifecycle carries it forward
   (`bootc switch`/`upgrade`/`rollback`). Editing a file in the repo is editing
   the OS.
-- **AI plane.** Local inference lanes (`mios-llm-light` primary, gated heavy
-  GPU lanes) feed the **agent-pipe** orchestrator and the **MiOS-Hermes**
+- **AI plane.** Local inference lanes (`mios-llm-light` primary, the gated heavy
+  GPU lane) feed the **agent-pipe** orchestrator and the **MiOS-Hermes**
   gateway; **PostgreSQL + pgvector** is the unified agent memory; tools are
   exposed over **MCP** and peer agents federate over **A2A** — all reachable
   through one `MIOS_AI_ENDPOINT`.
@@ -118,9 +118,7 @@ against the Quadlets and `usr/share/mios/mios.toml`):
   chat/reasoning models, the `mios-opencode` coder model, **and** embeddings
   (`nomic-embed-text`, OpenAI-compat `/v1/embeddings`). Model map:
   `usr/share/mios/llamacpp/mios-llm-light.yaml`.
-- **`mios-llm-heavy`** (port key `vllm`, served-name `mios-heavy`) — heavy GPU lane
-  (vLLM). Gated/off-by-default on VRAM grounds.
-- **`mios-llm-heavy-alt`** (port key `sglang`) — alternate heavy lane (SGLang). Likewise gated.
+- **`mios-llm-heavy`** (port key `llm_heavy`, `8520`, served-name `mios-heavy`) — heavy GPU lane (`[ai].heavy_engine` defaults to `"auto"` using `llama.cpp`; `"llamacpp"`, `"llamacpp-vulkan"`, `"vllm"`, and `"sglang"` are options). Gated/off-by-default on VRAM grounds.
 - **`mios-llm-worker@`** — templated single-model swarm workers for fan-out.
 - **`mios-agent-pipe`** (port key `agent_pipe`) — the router/dispatch orchestrator every
   front-end (Open WebUI, the Discord/chat gateways, the `mios` CLI) talks to;

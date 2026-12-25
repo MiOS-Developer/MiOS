@@ -111,8 +111,9 @@ generation runs on the **`mios-llm-light`** lane (port key `llm_light`) — llam
 upstream `mios-llm-light` proxy image, auto-swapping models behind one OpenAI `/v1`
 endpoint and paging each conversation's KV-cache to disk. The same lane serves
 embeddings (`nomic-embed-text`, `/v1/embeddings`) and the `mios-opencode` coder
-model. Heavy work can route to the gated GPU lanes `mios-llm-heavy` (vLLM,
-port key `vllm`, served-name `mios-heavy`) and `mios-llm-heavy-alt` (SGLang); both stay
+model. Heavy work can route to the gated GPU lane `mios-llm-heavy` (port key
+`llm_heavy`, served-name `mios-heavy`; `[ai].heavy_engine` default `"auto"`
+using `llama.cpp`, with `"vllm"`/`"sglang"` options); it stays
 inert until enabled and reachable.
 
 * **MiOS-Sys-Agent** (the refine pass inside `mios-agent-pipe`) rewrites the
@@ -282,7 +283,7 @@ The chain is whatever model names the `mios-llm-light` lane currently serves
 `gemma4:12b`, and the legacy/role model names the pipeline still emits are
 aliased onto it by the upstream llama-swap proxy, so a fallback resolves to the one served GGUF on
 the dGPU rather than 400-ing on an unknown model. When a heavier model is needed
-and the GPU lane is enabled, dispatch routes to `mios-llm-heavy` (port key `vllm`,
+and the GPU lane is enabled, dispatch routes to `mios-llm-heavy` (port key `llm_heavy`,
 served-name `mios-heavy`).
 
 **MiOS workspace routing:** in a verified MiOS workspace, follow `/usr/share/mios/ai/system.md` § "MiOS workspace routing"; it takes precedence over generic terminal, detached or succession examples.

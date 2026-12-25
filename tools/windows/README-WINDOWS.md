@@ -124,8 +124,9 @@ OutputFormat maps to a bootc-image-builder `--type`: `vhdx` → `vhd` (renamed t
 > lanes (`mios-llm-light` on the `llm_light` port as the primary llama.cpp engine behind the
 > upstream llama-swap proxy,
 > serving everyday models, the `mios-opencode` coder model, and embeddings via
-> `nomic-embed-text`; the gated heavy lanes `mios-llm-heavy` vLLM (port key `vllm`) and
-> `mios-llm-heavy-alt` SGLang), the agent stack (`mios-agent-pipe` on the `agent_pipe` port,
+> `nomic-embed-text`; the gated heavy lane `mios-llm-heavy` (port key `llm_heavy`,
+> `8520`; `[ai].heavy_engine` default `"auto"` using `llama.cpp`, with
+> `"vllm"`/`"sglang"` options)), the agent stack (`mios-agent-pipe` on the `agent_pipe` port,
 > MiOS-Hermes on the `hermes` port, OWUI on the `open_webui` port), and the PostgreSQL+pgvector datastore
 > (`mios-pgvector` `:5432`) — is all baked in as bound images. You don't configure
 > any of that here; you build the image and the running host stands it up.

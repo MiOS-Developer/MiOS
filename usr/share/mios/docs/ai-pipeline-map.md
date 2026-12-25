@@ -92,7 +92,7 @@ inference lane **`mios-llm-light`** (port key `llm_light`) — llama.cpp behind 
 `mios-llm-light` proxy image, which auto-swaps a `llama-server` per requested model
 and supports KV-cache paging (per-slot save/restore). The same lane serves
 embeddings (`nomic-embed-text`, OpenAI-compat `/v1/embeddings`) and the
-`mios-opencode` coder model. Heavy lanes are gated off by default (VRAM).
+`mios-opencode` coder model. The heavy lane is gated off by default (VRAM).
 
 | Role | Model (default) | Lane / served by | Notes |
 |---|---|---|---|
@@ -102,8 +102,7 @@ embeddings (`nomic-embed-text`, OpenAI-compat `/v1/embeddings`) and the
 | Hermes orchestrator | served via the gateway | MiOS-Hermes (port key `hermes`) → `mios-llm-light` backend | OpenAI gateway, full tool-loop |
 | Swarm decomposer | refine model | `mios-llm-light` (port key `llm_light`) | `_plan_swarm`; `/api/chat think:false` |
 | Vision | opt-in VLM (e.g. `qwen3-vl:4b`) | `mios-llm-light` (port key `llm_light`, vision GGUF) | image turns bypass refine; slot ships **empty** (operator opt-in) |
-| Heavy GPU lane | `mios-heavy` | `mios-llm-heavy` (vLLM, port key `vllm`) | gated/off-by-default (VRAM) |
-| Heavy GPU lane (alt) | — | `mios-llm-heavy-alt` (SGLang, port key `sglang`) | gated/off-by-default (VRAM) |
+| Heavy GPU lane | `mios-heavy` | `mios-llm-heavy` (port key `llm_heavy`, `8520`; `[ai].heavy_engine` default `"auto"` = `llama.cpp`, options `"llamacpp"`, `"llamacpp-vulkan"`, `"vllm"`, `"sglang"`) | gated/off-by-default (VRAM) |
 | Embeddings | `nomic-embed-text` | `mios-llm-light` (port key `llm_light`) | knowledge recall + RAG |
 
 > Note on model names: the agent registry, Hermes, and the planner still emit

@@ -58,8 +58,8 @@ unified/unprivileged-AI guarantees.
    front door; `[ai].endpoint` SSOT = the MiOS-Hermes
    gateway, port key `hermes`). Local inference lanes (`mios-llm-light`, port key `llm_light` — the
    primary llama.cpp lane, behind the upstream `mios-llm-light` proxy, that also serves
-   `nomic-embed-text` embeddings; the gated heavy lanes
-   `mios-llm-heavy`/`mios-llm-heavy-alt`) are
+   `nomic-embed-text` embeddings; the gated heavy lane
+   `mios-llm-heavy`, port key `llm_heavy`) are
    reached *through* that endpoint, not hard-coded by callers. The
    OpenAI `/v1` **API shape** is the only addressable contract; a
    hard-coded vendor *URL* is not.
