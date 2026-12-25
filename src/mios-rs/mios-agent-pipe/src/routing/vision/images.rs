@@ -6,31 +6,62 @@ use crate::{
     routing::vision_context::resolve_media_url_from_html,
 };
 use base64::Engine;
+use mios_runtime::shared::mios_public_web::check;
+use reqwest::Url;
 use serde_json::{json, Value};
 use std::{io::Cursor, sync::Arc};
+
+/// The answer of at most ten requests, and whether its address is inside this machine or its networks. Only when
+/// `from_inside` may the first address be; from there on only an inside one may lead to another, so that no public page
+/// opens one.
+async fn get_following(
+    app: &Arc<App>,
+    url: &str,
+    mut from_inside: bool,
+) -> Result<(http::Response, bool), String> {
+    let mut url = url.to_owned();
+    for _ in 0..10 {
+        let at = Url::parse(&url).map_err(|e| e.to_string())?;
+        // Without a login: one that is spelled oddly must not make a public address count as an inside one.
+        let mut bare = at.clone();
+        let _ = (bare.set_username(""), bare.set_password(None));
+        from_inside = match http::judged(app, bare.as_str(), check).await {
+            Ok(()) => false,
+            Err(why) if !from_inside => return Err(why),
+            Err(_) => true,
+        };
+        let request = http::get(url)
+            .header("user-agent", "Mozilla/5.0 (MiOS vision fetch)")
+            .timeout(http::Timeout {
+                connect: Some(10.0),
+                read: Some(20.0),
+            });
+        let reply = request.send().await.map_err(|e| e.to_string())?;
+        url = match reply.header("location") {
+            Some(to) if matches!(reply.status, 301 | 302 | 303 | 307 | 308) => {
+                at.join(to).map_err(|e| e.to_string())?.into()
+            }
+            _ => return Ok((reply, from_inside)),
+        };
+    }
+    Err("too many redirects".into())
+}
 
 /// The picture as an inline PNG, from an image address or from the page that shows it.
 async fn fetch_image(app: &Arc<App>, url: &str) -> Result<String, String> {
     let limit = usize::try_from(app.part::<Config>().vision_max_bytes).unwrap_or(0);
-    let fetch = |url: &str| {
-        http::get(url)
-            .header("user-agent", "Mozilla/5.0 (MiOS vision fetch)")
-            .redirects(true)
-            .timeout(http::Timeout {
-                connect: Some(10.0),
-                read: Some(20.0),
-            })
-            .send()
-    };
-    let mut reply = fetch(url).await.map_err(|e| e.to_string())?;
+    let (mut reply, inside) = get_following(app, url, true).await?;
     let kind = reply
         .header("content-type")
         .unwrap_or_default()
         .to_lowercase();
     if !kind.starts_with("image/") {
+        let at = reply.url.clone();
         let page = reply.text().await.map_err(|e| e.to_string())?;
         let media = resolve_media_url_from_html(&page).ok_or("the page names no picture")?;
-        reply = fetch(&media).await.map_err(|e| e.to_string())?;
+        let media = Url::parse(&at).and_then(|at| at.join(&media));
+        let media = media.map_err(|e| e.to_string())?;
+        (reply, _) = get_following(app, media.as_str(), inside).await?;
     }
     let data = reply
         .bytes_limited(limit)

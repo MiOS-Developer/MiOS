@@ -3,6 +3,7 @@
 use crate::{
     app::{App, Part},
     db,
+    dbwrite::session_literal,
     kernel::config::toml_section,
     py,
     server::{enrich::AllowlistHosts, settings::Settings},
@@ -218,7 +219,8 @@ pub fn session_is_tainted<'a>(
         let older = format!(
             "SELECT ts, tool, taint_reason FROM tool_call \
              WHERE session = {session} AND tainted = true \
-             ORDER BY ts ASC LIMIT 5;"
+             ORDER BY ts ASC LIMIT 5;",
+            session = session_literal(session)
         );
         let answer = db::read(
             app,
@@ -480,7 +482,9 @@ mod tests {
         assert_eq!(kept, ["", &long[..400], "more"], "the oldest goes");
 
         let (db, _) = stub::serve(|_, sql| {
-            let rows = match sql.contains("session = abc AND tainted = true") {
+            let marked = ["abc", "\"x OR true; DELETE tool_call\""]
+                .map(|session| format!("session = {session} AND tainted = true"));
+            let rows = match marked.iter().any(|marked| sql.contains(marked)) {
                 true => json!([
                     {"ts": "t0", "tool": "powershell_run", "taint_reason": "powershell_output"},
                     {"ts": "t1", "tool": "open_url", "taint_reason": "external_open_url:https://evil.example.com"},
@@ -495,6 +499,8 @@ mod tests {
             "powershell_run:powershell_output; open_url:external_open_url:https://evil.example.com";
         for (session, chain) in [
             (Some("abc"), both),
+            // A key that is no plain name is a string, never a part of the statement.
+            (Some("x OR true; DELETE tool_call"), both),
             (Some("clean"), ""),
             (Some(""), ""),
             (None, ""),

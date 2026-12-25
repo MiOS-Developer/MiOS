@@ -19,7 +19,7 @@ use crate::{
     auth::scope,
     context::grounding::{client_env, ClientEnv},
     ctx,
-    dbwrite::{db_fire_post, tool_call_sql},
+    dbwrite::{db_fire_post, is_session_key, tool_call_sql},
     py,
     schemas::wire::{declared_json, syntax_error},
     server::registries::ConvKey,
@@ -90,15 +90,6 @@ async fn acts_for_people(conn: &Parts) -> bool {
 fn refused(tool: &str, args: &Value, why: &str, status: StatusCode) -> Response {
     let why = format!("{tool} did not run: {why}");
     (status, Json(failed(tool, args, &why, 126, 0))).into_response()
-}
-
-/// A conversation key names one chat of one front end ("openwebui:<chat id>"). It also becomes the session of the taint
-/// and approval checks, so it carries no other characters.
-pub(super) fn is_session_key(key: &str) -> bool {
-    (1..=200).contains(&key.len())
-        && key
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_.:-".contains(&c))
 }
 
 /// The members of a request that count as text, whatever they are. Only `args` is read besides them.

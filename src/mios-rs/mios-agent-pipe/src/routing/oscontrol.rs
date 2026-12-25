@@ -7,7 +7,7 @@ use self::tests::fakes::*;
 use crate::{
     app::{App, Part},
     ctx,
-    dbwrite::{db_fire, Create},
+    dbwrite::{db_fire, session_literal, Create},
     http,
     kernel::config::{cfg_num, env_set},
     lifecycle::verity::PolishOptions,
@@ -895,7 +895,11 @@ async fn act(
     };
     let mut sql = db_create(app, "tool_call", &row, options);
     if let Some(session) = session_id.filter(|id| !id.is_empty()) {
-        sql = format!("{}, session = {session};", sql.trim_end_matches(';'));
+        sql = format!(
+            "{}, session = {};",
+            sql.trim_end_matches(';'),
+            session_literal(session)
+        );
     }
     db_fire_post(app, sql);
     let inventory = &done.before["session_inventory"];

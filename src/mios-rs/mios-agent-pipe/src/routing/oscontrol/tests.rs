@@ -169,7 +169,7 @@ fn turn(streaming: bool) -> OsTurn<'static> {
         streaming,
         chat_id: "c",
         model: "m",
-        session_id: Some("session:1"),
+        session_id: Some("1; DROP"),
         last_user_text: "do it",
         persona_system: "",
     }
@@ -272,7 +272,7 @@ async fn an_action_claims_only_what_was_seen() {
                 "/answer": ["OS-control action `open_app` (target='obs').\nOpen windows BEFORE (1): [Terminal].\n\
                              Open windows AFTER (2): [Terminal, OBS Studio].\nDelta: opened: OBS Studio."],
                 "/note": ["open_app obs -> opened: OBS Studio"],
-                "/sql": ["CREATE, session = session:1;"],
+                "/sql": ["CREATE, session = \"1; DROP\";"],
                 "/last/window_match": "OBS Studio",
             }),
         ),

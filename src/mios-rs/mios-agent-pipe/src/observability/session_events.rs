@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::audit;
 use crate::{
     app::App,
-    dbwrite::{db_create, db_fire_post, pg_mirror, Create},
+    dbwrite::{db_create, db_fire_post, pg_mirror, session_literal, Create},
     memory::pg,
 };
 
@@ -32,7 +32,11 @@ pub fn emit_session_event(app: &Arc<App>, fields: Value, session_id: Option<&str
 /// The statement with the session set as its last field.
 fn linked(sql: String, session_id: Option<&str>) -> String {
     match session_id.filter(|id| !id.is_empty()) {
-        Some(id) => format!("{}, session = {id};", sql.trim_end().trim_end_matches(';')),
+        Some(id) => format!(
+            "{}, session = {};",
+            sql.trim_end().trim_end_matches(';'),
+            session_literal(id)
+        ),
         None => sql,
     }
 }
@@ -79,7 +83,13 @@ mod tests {
         }
         let sql = "CREATE event SET ts = time::now(); \n";
         let with = "CREATE event SET ts = time::now(), session = session:7;";
-        for (session, expected) in [(Some("session:7"), with), (Some(""), sql), (None, sql)] {
+        let quoted = "CREATE event SET ts = time::now(), session = \"7; REMOVE\";";
+        for (session, expected) in [
+            (Some("session:7"), with),
+            (Some("7; REMOVE"), quoted),
+            (Some(""), sql),
+            (None, sql),
+        ] {
             assert_eq!(linked(sql.to_owned(), session), expected, "{session:?}");
         }
     }

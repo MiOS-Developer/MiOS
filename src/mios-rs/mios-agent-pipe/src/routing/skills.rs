@@ -3,7 +3,7 @@
 use crate::{
     app::App,
     ctx, db,
-    dbwrite::{db_write, pg_mirror, Create},
+    dbwrite::{db_write, pg_mirror, session_literal, Create},
     dispatch::{has_inexact_number, INEXACT},
     federation::a2a_msg::a2a_now,
     identity::principal::passport_sign,
@@ -258,7 +258,8 @@ async fn run<'a>(
             let sql = format!(
                 "SELECT id, ts FROM tool_call WHERE session = {session} AND tool = {} \
                  ORDER BY ts DESC LIMIT 1;",
-                py::dumps(&json!(verb))
+                py::dumps(&json!(verb)),
+                session = session_literal(session)
             );
             if let Some(call) = rows(db::post(app, &sql).await).first() {
                 run.attribute(app, &call["id"], idx).await;
@@ -439,7 +440,7 @@ impl<'a> Invocation<'a> {
             py::str(skill)
         );
         if let Some(session) = signed["session"].as_str() {
-            sql += &format!(", session = {session}");
+            sql += &format!(", session = {}", session_literal(session));
         }
         let passport = passport_sign(app, "skill_invocation", &signed).map(|p| py::dumps(&p));
         if let Some(passport) = &passport {
@@ -1132,6 +1133,14 @@ mod tests {
                 "UPDATE skill_invocation:9 SET ended_at = time::now(), success = true;",
                 "UPDATE skill:1 SET last_used_at = time::now();"
             ]
+        );
+
+        run(&app, "pipeline", &topic, Some("1; DROP"), &tool).await;
+        let odd = events().split_off(sql.len());
+        assert!(odd[1].contains(", session = \"1; DROP\""), "{odd:?}");
+        assert!(
+            odd[2].contains("WHERE session = \"1; DROP\" AND"),
+            "{odd:?}"
         );
 
         let none = json!({});

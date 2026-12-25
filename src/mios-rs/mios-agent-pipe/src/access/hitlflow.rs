@@ -8,7 +8,7 @@ use crate::{
     app::App,
     context::tokenize::usage_estimate,
     ctx, db,
-    dbwrite::{db_create, db_fire_post, pg_mirror, Create},
+    dbwrite::{db_create, db_fire_post, pg_mirror, session_literal, Create},
     dispatch::{approved_now, dispatch_mios_verb},
     http,
     kernel::{config::Config, httpclient},
@@ -76,7 +76,7 @@ pub fn hitl_is_approved<'a>(
             .to_string();
         let mut params = json!({"ah": action_hash});
         if let Some(session) = session_id.filter(|id| !id.is_empty()) {
-            sql.push_str(&format!(" AND session = {session}"));
+            sql.push_str(&format!(" AND session = {}", session_literal(session)));
             pg_sql.push_str(" AND session_id = %(sid)s");
             params["sid"] = session.into();
         }
@@ -107,7 +107,7 @@ pub fn hitl_record_pending(
         let mut sql = db_create(app, "pending_action", &row, options);
         if let Some(session) = session_id.filter(|id| !id.is_empty()) {
             sql.truncate(sql.trim_end().trim_end_matches(';').len());
-            sql.push_str(&format!(", session = {session};"));
+            sql.push_str(&format!(", session = {};", session_literal(session)));
         }
         db_fire_post(app, sql);
     }
@@ -220,7 +220,8 @@ async fn classify_approval_reply(app: &Arc<App>, user_text: &str, proposal: &str
 async fn read_recent_pending(app: &Arc<App>, session: &str) -> Option<Value> {
     let sql = format!(
         "SELECT id, tool, args, action_hash, ts FROM pending_action \
-         WHERE status = 'pending' AND session = {session} ORDER BY ts DESC LIMIT 1;"
+         WHERE status = 'pending' AND session = {session} ORDER BY ts DESC LIMIT 1;",
+        session = session_literal(session)
     );
     let pg_sql = "SELECT id, tool, args, action_hash, ts FROM pending_action \
                   WHERE status = 'pending' AND session_id = %(sid)s ORDER BY ts DESC LIMIT 1";
@@ -336,7 +337,8 @@ pub fn recent_reflections<'a>(
         };
         let sql = format!(
             "SELECT summary, ts FROM event WHERE kind = 'reflect_corrected' \
-             AND session = {session} ORDER BY ts DESC LIMIT 4;"
+             AND session = {session} ORDER BY ts DESC LIMIT 4;",
+            session = session_literal(session)
         );
         let pg_sql = "SELECT summary, ts FROM event WHERE kind = 'reflect_corrected' \
                       AND session_id = %(sid)s ORDER BY ts DESC LIMIT 4";
@@ -496,6 +498,8 @@ mod tests {
         let log = "[hitl]\nmode = \"log\"\nverbs = \"v\"";
         let (a1, a2) = (json!({"a": 1}), json!({"a": 2}));
         // A yes in the chat (`chat`) releases that action and no other. Rows in the store are approvals.
+        // A key that is no plain name is a string in the statements, never a part of them.
+        let (plain, odd) = (("s1", "s1"), ("1; DROP", "\"1; DROP\""));
         for (toml, rows, tool, args, chat, reference) in [
             (gate, json!([]), "v", &a1, false, "e74b1cebd107"),
             (gate, json!([]), "v", &a1, true, ""),
@@ -505,34 +509,45 @@ mod tests {
             (gate, json!([{"id": 1}]), "v", &a1, false, ""),
             (log, json!([]), "v", &a1, false, ""),
         ] {
-            let (app, seen) = app(toml, rows, "").await;
-            let label = format!("{toml} {tool} {args} {chat}");
-            let answer = ctx::scope(async {
-                if chat {
-                    ctx::set(HitlApproved(pending_hash("v", &a1)));
-                }
-                hitl_gate(&app, tool, args, Some("s1")).await
-            })
-            .await;
-            let held = (!reference.is_empty()).then(|| {
+            for (session, linked) in [plain, odd] {
+                let (app, seen) = app(toml, rows.clone(), "").await;
+                let label = format!("{toml} {tool} {args} {chat} {session}");
+                let answer = ctx::scope(async {
+                    if chat {
+                        ctx::set(HitlApproved(pending_hash("v", &a1)));
+                    }
+                    hitl_gate(&app, tool, args, Some(session)).await
+                })
+                .await;
+                let held = (!reference.is_empty()).then(|| {
                 json!({"success": false, "tool": tool, "args": args, "output": "",
                     "stderr": format!("hitl_pending: '{tool}' awaiting human approval (ref {reference}); \
                                        approve via POST /v1/hitl/approve"),
                     "exit_code": -1, "latency_ms": 0, "hitl_pending": true, "action_ref": reference})
             });
-            assert_eq!(answer, held, "{label}");
-            if tool != "other" {
-                let mode = if toml == gate { "gate" } else { "log" };
-                let outcome = if held.is_some() { "block" } else { "proceed" };
-                let event = format!("hitl {mode}: {tool} -> {outcome}");
-                stub::sent(&seen, &["hitl_request", &event]).await;
-            }
-            if held.is_some() {
-                let hash = pending_hash(tool, args);
-                stub::sent(&seen, &["CREATE pending_action", &hash, ", session = s1;"]).await;
-            }
-            if toml == gate && tool == "v" && !chat {
-                stub::sent(&seen, &["status = 'approved' AND session = s1 LIMIT 1;"]).await;
+                assert_eq!(answer, held, "{label}");
+                if tool != "other" {
+                    let mode = if toml == gate { "gate" } else { "log" };
+                    let outcome = if held.is_some() { "block" } else { "proceed" };
+                    let event = format!("hitl {mode}: {tool} -> {outcome}");
+                    stub::sent(&seen, &["hitl_request", &event]).await;
+                }
+                if held.is_some() {
+                    let hash = pending_hash(tool, args);
+                    stub::sent(
+                        &seen,
+                        &[
+                            "CREATE pending_action",
+                            &hash,
+                            &format!(", session = {linked};"),
+                        ],
+                    )
+                    .await;
+                }
+                if toml == gate && tool == "v" && !chat {
+                    let read = format!("status = 'approved' AND session = {linked} LIMIT 1;");
+                    stub::sent(&seen, &[&read]).await;
+                }
             }
         }
         // A database that is down is no approval either.
@@ -550,6 +565,7 @@ mod tests {
         for (toml, decision, text, session, said, status) in [
             ("", "reject", "no thanks", Some("s1"), declined, "denied"),
             ("", "approve", "yes", Some("s1"), ran, "approved"),
+            ("", "approve", "yes", Some("1; DROP"), ran, "approved"),
             // Blank text, no conversation, an unclear judge or none, an expired proposal and the switch.
             ("", "approve", "  ", Some("s1"), "", ""),
             ("", "approve", "yes", None, "", ""),
@@ -580,6 +596,9 @@ mod tests {
             })
             .await;
             let label = format!("{toml} {decision} {text:?}");
+            if session == Some("1; DROP") {
+                stub::sent(&seen, &["status = 'pending' AND session = \"1; DROP\" "]).await;
+            }
             let released = (status == "approved").then(|| HitlApproved("h1".into()));
             assert_eq!(approved, released, "{label}");
             let Some(reply) = reply else {

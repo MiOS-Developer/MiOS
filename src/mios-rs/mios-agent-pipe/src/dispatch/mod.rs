@@ -910,12 +910,9 @@ async fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        route::{is_session_key, unquote},
-        *,
-    };
+    use super::{route::unquote, *};
     use crate::{
-        auth::Scope, routing::dispatch_cmd::tests::app_with_every_field,
+        auth::Scope, dbwrite::session_literal, routing::dispatch_cmd::tests::app_with_every_field,
         server::registries::ConvKey,
     };
     use axum::{extract::Request, http::header::CONTENT_TYPE, routing::post, Json};
@@ -1057,10 +1054,6 @@ mod tests {
             assert_eq!(normalize_tool_name(given), wanted, "{given:?}");
         }
         assert_eq!(unquote("Pat%20Ex%C3%A9%zz%4"), "Pat Exé%zz%4");
-        assert!(is_session_key("openwebui:chat-1") && is_session_key(&"a".repeat(200)));
-        for bad in ["", "a; DROP", "é", &"a".repeat(201)] {
-            assert!(!is_session_key(bad), "{bad:?}");
-        }
     }
 
     #[tokio::test]
@@ -1331,7 +1324,7 @@ mod tests {
                 assert_eq!(result[format!("{event}_blocked")] == true, held, "{case}");
                 assert_eq!(host.asked().len(), 2 - usize::from(held), "{case}");
                 if held {
-                    let scope = format!("session = {writer};");
+                    let scope = format!("session = {};", session_literal(writer));
                     host.wrote(&["CREATE pending_action", &scope]).await;
                     host.wrote(&[&format!("{event}_block")]).await;
                 } else if mode == "audit" {
