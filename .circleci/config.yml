@@ -13,6 +13,10 @@ parameters:
     type: boolean
     default: false
 
+  run_resolver:
+    type: boolean
+    default: false
+
 jobs:
   source-preflight:
     docker:
@@ -73,6 +77,13 @@ jobs:
             test -z "$(git status --porcelain)"
 
   native-toml-get:
+    parameters:
+      component:
+        type: enum
+        enum: [mios-toml-get, mios-resolver]
+        default: mios-toml-get
+    environment:
+      MIOS_COMPONENT: << parameters.component >>
     docker:
       # Official Fedora fallback; NOT the canonical machine-os image.
       - image: registry.fedoraproject.org/fedora@sha256:4de6843a213aa8533d273f1de00ab7e71bec7d33c6481b810d63fc07efd3ca83
@@ -123,3 +134,18 @@ workflows:
       - native-toml-get:
           requires:
             - component-source-gates
+
+  manual-native-resolver:
+    when: << pipeline.parameters.run_resolver >>
+    jobs:
+      - approve-resolver:
+          type: approval
+      - source-preflight:
+          name: resolver-source-gates
+          requires:
+            - approve-resolver
+      - native-toml-get:
+          name: native-resolver
+          component: mios-resolver
+          requires:
+            - resolver-source-gates
