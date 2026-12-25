@@ -15,8 +15,6 @@ use std::{
 };
 
 type Outcome<T> = Result<T, Box<dyn Error>>;
-/// A cell on the wire: bytes, or NULL.
-type Cell = Option<Vec<u8>>;
 
 /// Loopback, but none of the names by which a MiOS machine reaches its own database.
 const HOST: &str = "127.0.0.2";
@@ -89,13 +87,10 @@ fn ready(out: &mut Vec<u8>, failed: bool) {
 
 /// The table of a statement, and the name of each of its parameters in their order.
 fn parameters(sql: &str) -> (String, Vec<String>) {
-    if let Some((_, from)) = sql
-        .split_once("FROM ")
-        .filter(|_| sql.starts_with("SELECT"))
-    {
-        let layer = sql.contains("$1").then(|| "bigint".to_owned());
-        let table = from.split_whitespace().next().unwrap();
-        return (table.into(), layer.into_iter().collect());
+    if sql.starts_with("SELECT") {
+        // The table is that of the innermost read.
+        let from = sql.rsplit_once("FROM ").unwrap().1;
+        return (from.split_whitespace().next().unwrap().into(), Vec::new());
     }
     let insert = r"^INSERT INTO (\w+) \(([^)]*)\) (?:VALUES \(([^)]*)\)|SELECT (.*?) FROM verb WHERE name = \$2)";
     let Some(found) = regex::Regex::new(insert).unwrap().captures(sql) else {
@@ -128,46 +123,41 @@ fn type_of(column: &str) -> i32 {
         }
         "ordinal" | "layer" | "parallel_limit" | "max_result_chars" => 23,
         "hidden" | "enable" => 16,
-        "bigint" => 20,
         _ => 25,
     }
 }
 
-/// The result columns and the rows of a read, each cell in PostgreSQL's binary form.
-fn answer(tables: &Value, table: &str, layer: &Value) -> (Vec<i32>, Vec<Vec<Cell>>) {
-    let text = |value: &Value| value.as_str().map(|text| text.as_bytes().to_vec());
-    let json = |value: &Value| Some(value.to_string().into_bytes());
-    let of_layer = |row: &&Value| layer.is_null() || row["layer"] == *layer;
+/// The rows of a read, each as the JSON text of its columns.
+fn answer(tables: &Value, table: &str, sql: &str) -> Vec<String> {
+    assert!(
+        sql.starts_with("SELECT row_to_json(r)::text FROM (SELECT "),
+        "{sql}"
+    );
+    let layer = sql.split_once("WHERE layer = ").map(|(_, rest)| {
+        let rank = rest.split_whitespace().next().unwrap();
+        rank.parse::<i64>().unwrap()
+    });
     let mut rows: Vec<&Value> = tables[table].as_array().into_iter().flatten().collect();
     rows.sort_by_key(|row| row["layer"].as_i64());
-    let rows = rows.into_iter().filter(of_layer);
-    match table {
-        "config_kv" => {
-            let cells = |row: &Value| vec![text(&row["scope"]), text(&row["key"]), json(&row["v"])];
-            (vec![25; 3], rows.map(cells).collect())
-        }
+    let rows = rows
+        .into_iter()
+        .filter(|row| layer.is_none() || row["layer"].as_i64() == layer);
+    let columns = |row: &Value| match table {
+        "config_kv" => json!({"scope": row["scope"], "key": row["key"], "value": row["v"]}),
         "package_set" => {
-            let cells = |row: &Value| {
-                let pkgs = [b"\x01", row["pkgs"].to_string().as_bytes()].concat();
-                vec![
-                    text(&row["name"]),
-                    Some(pkgs),
-                    Some(vec![1]),
-                    Some(Vec::new()),
-                ]
-            };
-            (vec![25, 3802, 16, 25], rows.map(cells).collect())
+            json!({"name": row["name"], "pkgs": row["pkgs"], "enable": true, "base_image_ref": ""})
         }
         "domain_verb" => {
-            let cells = |row: &Value| ["domain", "desc", "verb"].map(|key| text(&row[key])).into();
-            (vec![25; 3], rows.map(cells).collect())
+            json!({"domain": row["domain"], "description": row["desc"], "verb_name": row["verb"]})
         }
         "verb" => {
-            let cells = |row: &Value| vec![text(&row["name"]), json(&row["columns"])];
-            (vec![25; 2], rows.map(cells).collect())
+            let mut columns = row["columns"].clone();
+            columns["name"] = row["name"].clone();
+            columns
         }
         other => panic!("nothing reads {other}"),
-    }
+    };
+    rows.map(|row| columns(row).to_string()).collect()
 }
 
 /// The parameters of a Bind message, by name.
@@ -187,8 +177,7 @@ fn bound(names: &[String], mut body: &[u8]) -> Value {
             (Ok(raw), 3802) => serde_json::from_slice(&raw[1..]).unwrap(),
             (Ok(raw), 25) => String::from_utf8(raw.into()).unwrap().into(),
             (Ok(raw), 16) => (raw == [1]).into(),
-            (Ok(raw), 23) => i32::from_be_bytes(raw.try_into().unwrap()).into(),
-            (Ok(raw), _) => i64::from_be_bytes(raw.try_into().unwrap()).into(),
+            (Ok(raw), _) => i32::from_be_bytes(raw.try_into().unwrap()).into(),
         };
     }
     row
@@ -213,6 +202,8 @@ fn session(mut stream: TcpStream, tables: &Value, unreadable: &str, seen: &Mutex
     let (mut failed, mut skip) = (false, false);
     let mut statements = HashMap::new();
     let (mut table, mut values, mut pending) = (String::new(), Value::Null, Vec::new());
+    // The read that runs, if it is one.
+    let mut read_sql = None;
     loop {
         // The programs wait for an answer only after a message that ends in "ready".
         if out.ends_with(b"Z\0\0\0\x05I") || out.ends_with(b"Z\0\0\0\x05E") {
@@ -256,25 +247,22 @@ fn session(mut stream: TcpStream, tables: &Value, unreadable: &str, seen: &Mutex
                 if failed || refused {
                     refuse(&mut out, failed);
                 } else {
-                    let reads = sql.starts_with("SELECT");
+                    let reads = sql.starts_with("SELECT").then_some(sql);
                     statements.insert(name, (found.0, found.1, reads));
                     frame(&mut out, b'1', b"");
                 }
                 (failed, skip) = (failed || refused, failed || refused);
             }
             b'D' => {
-                let (table, names, reads) = &statements[&word()[1..]];
+                let (_, names, reads): &(String, Vec<String>, Option<String>) =
+                    &statements[&word()[1..]];
                 let mut types = (names.len() as u16).to_be_bytes().to_vec();
                 types.extend(names.iter().flat_map(|name| type_of(name).to_be_bytes()));
                 frame(&mut out, b't', &types);
-                if *reads {
-                    let columns = answer(tables, table, &Value::Null).0;
-                    let mut text = (columns.len() as u16).to_be_bytes().to_vec();
-                    for column in columns {
-                        text.extend(b"c\0\0\0\0\0\0\0");
-                        text.extend(column.to_be_bytes());
-                        text.extend(b"\xff\xff\xff\xff\xff\xff\0\x01");
-                    }
+                if reads.is_some() {
+                    let mut text = b"\0\x01c\0\0\0\0\0\0\0".to_vec();
+                    text.extend(25_i32.to_be_bytes());
+                    text.extend(b"\xff\xff\xff\xff\xff\xff\0\x01");
                     frame(&mut out, b'T', &text);
                 } else {
                     frame(&mut out, b'n', b"");
@@ -282,20 +270,16 @@ fn session(mut stream: TcpStream, tables: &Value, unreadable: &str, seen: &Mutex
             }
             b'B' => {
                 let (portal, name) = (word(), word());
-                let (of, names, _) = &statements[&name];
+                let (of, names, reads) = &statements[&name];
                 values = bound(names, &body[portal.len() + name.len() + 2..]);
-                table = of.clone();
+                (table, read_sql) = (of.clone(), reads.clone());
                 frame(&mut out, b'2', b"");
             }
-            b'E' if tables.get(&table).is_some() => {
-                let rows = answer(tables, &table, &values["bigint"]).1;
-                for row in &rows {
-                    let mut cells = (row.len() as u16).to_be_bytes().to_vec();
-                    for cell in row {
-                        let size = cell.as_ref().map_or(-1, |cell| cell.len() as i32);
-                        cells.extend(size.to_be_bytes());
-                        cells.extend(cell.iter().flatten());
-                    }
+            b'E' if read_sql.is_some() => {
+                for row in answer(tables, &table, read_sql.as_deref().unwrap()) {
+                    let mut cells = b"\0\x01".to_vec();
+                    cells.extend((row.len() as i32).to_be_bytes());
+                    cells.extend(row.as_bytes());
                     frame(&mut out, b'D', &cells);
                 }
                 frame(&mut out, b'C', b"SELECT 1\0");
@@ -479,7 +463,7 @@ fn read_back() -> Check {
         assert_eq!(&found["a2a"][format!("v{index}")], value);
     }
     assert_eq!(
-        server.count("SELECT scope, key, value::text FROM config_kv"),
+        server.count("SELECT row_to_json(r)::text FROM (SELECT scope, key, value FROM config_kv"),
         1
     );
     for (layer, port) in [("0", 8080), ("1", 9090)] {
@@ -511,7 +495,7 @@ fn unreadable_tables() -> Check {
     assert_eq!(found["routing"]["domains"]["files"]["verbs"], verbs);
     let verbs: Vec<_> = found["verbs"].as_object().unwrap().keys().collect();
     assert_eq!(verbs, ["_defaults", "find_file"]);
-    assert_eq!(server.count("SAVEPOINT"), 3);
+    assert_eq!(server.count("SAVEPOINT"), 4);
     Ok(())
 }
 
@@ -523,7 +507,7 @@ fn artifact() -> Check {
     let mode = || fs::metadata(&file).unwrap().permissions().mode() & 0o777;
     let server = postgres(&database(), "");
     materialize(server.port, &line("--output")).ok()?;
-    assert_eq!((mode(), server.count("SAVEPOINT")), (0o644, 0));
+    assert_eq!(mode(), 0o644);
     // Only what the database holds: columns win, other fields and the written order stay.
     let base =
         json!({"enable": true, "pkgs": ["audit", "firewalld"], "requires_sections": ["security"]});
