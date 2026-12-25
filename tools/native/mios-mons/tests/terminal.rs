@@ -101,14 +101,17 @@ fn floods_of_resizes_and_wheel_steps_lose_no_input_and_leave_a_paused_save_alone
     assert_eq!(game["game"]["genesis_seed"].to_string(), SEED);
 
     let storm = Terminal::play(Some(&paused), ("120", "40"));
+    // tmux merges fast resizes, so these go straight to the terminal the game runs in.
+    let tty = storm.tmux(&["display-message", "-p", "-t", "game", "#{pane_tty}"]);
     for step in 0..150 {
-        let (width, height) = if step % 2 == 0 {
-            ("160", "50")
-        } else {
-            ("120", "40")
-        };
-        storm.size(width, height);
+        let (width, height) = [("160", "50"), ("120", "40")][step % 2];
+        let resized = Command::new("stty")
+            .args(["-F", tty.trim(), "cols", width, "rows", height])
+            .status();
+        assert!(resized.unwrap().success());
+        sleep(Duration::from_millis(8));
     }
+    pause();
     assert!(storm.quit() == paused, "resizes changed the save");
 
     // Six steps down the main menu, one by one or out of a burst around a resize, reach the same entry.

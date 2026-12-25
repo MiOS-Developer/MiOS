@@ -162,6 +162,7 @@ fn selector(tmux: &Tmux, user: &str, options: &str, (w, h): (&str, &str)) -> Got
         .env("TERM", "xterm-256color")
         .env("XDG_RUNTIME_DIR", format!("/run/user/{UID}"))
         .env("MIOS_VENDOR_TOML", top.join("usr/share/mios/mios.toml"))
+        .env("MIOS_HOST_TOML", dir.join("none"))
         .env("MIOS_USER_TOML", dir.join("user.toml"))
         .env("MIOS_USER_TOML_D", dir.join("none"))
         .env("MIOS_TERMINAL_TEST_SOCKET_DIR", dir)
@@ -185,7 +186,7 @@ const WORLD: World = World {
     size: WIDE,
 };
 
-/// Opens the Apps tab over that world, presses the steps (each must bring up its text), then `last`.
+/// Presses `last` over that world: on the first screen, or on the Apps tab after steps that each bring up their text.
 /// The selector must then have chosen `wanted`, or still be waiting when that is null.
 fn pick(world: World, steps: &[(&str, &str)], last: &str, wanted: Value) -> Check {
     let tmux = Tmux::new();
@@ -255,24 +256,9 @@ fn pick(world: World, steps: &[(&str, &str)], last: &str, wanted: Value) -> Chec
     tmux.sees("this node's sessions", |screen| {
         screen.contains("mios 2 window(s), attached")
     })?;
-    open_apps(&tmux)?;
-    let title = setting(&["terminal", "sessions", "menu", "apps_title"]);
-    let header = format!("{} - local catalogue", title.as_str().unwrap());
-    let screen = tmux.sees("exactly the visible apps", |screen| {
-        let Some(mut apps) = section(screen, &header) else {
-            return false;
-        };
-        let end = apps.iter().position(|row| *row == TUIS);
-        apps.truncate(end.unwrap_or(apps.len()));
-        // More apps than fit: the last case below counts them.
-        (world.more_apps > 0 || end.is_some() && apps.len() == APPS.len())
-            && !apps.is_empty()
-            && apps
-                .iter()
-                .zip(APPS)
-                .all(|(row, app)| row.starts_with(&format!("Fixture {app}")))
-    })?;
-    lacks(&screen, &["Fixture Hidden", "Fixture Private"])?;
+    if !steps.is_empty() {
+        visible_apps(&tmux, &world)?;
+    }
     for (key, wanted) in steps {
         tmux.key(key)?;
         let screen = tmux.sees(&format!("{wanted} after {key}"), |s| s.contains(wanted))?;
@@ -298,6 +284,27 @@ fn pick(world: World, steps: &[(&str, &str)], last: &str, wanted: Value) -> Chec
     }
     assert!(!dir.join("app-ran").exists(), "the selector ran an app");
     Ok(())
+}
+/// Opens the Apps tab, which lists every app that may be shown and no other.
+fn visible_apps(tmux: &Tmux, world: &World) -> Check {
+    open_apps(tmux)?;
+    let title = setting(&["terminal", "sessions", "menu", "apps_title"]);
+    let header = format!("{} - local catalogue", title.as_str().unwrap());
+    let screen = tmux.sees("exactly the visible apps", |screen| {
+        let Some(mut apps) = section(screen, &header) else {
+            return false;
+        };
+        let end = apps.iter().position(|row| *row == TUIS);
+        apps.truncate(end.unwrap_or(apps.len()));
+        // More apps than fit: the last case below counts them.
+        (world.more_apps > 0 || end.is_some() && apps.len() == APPS.len())
+            && !apps.is_empty()
+            && apps
+                .iter()
+                .zip(APPS)
+                .all(|(row, app)| row.starts_with(&format!("Fixture {app}")))
+    })?;
+    lacks(&screen, &["Fixture Hidden", "Fixture Private"])
 }
 fn open_apps(tmux: &Tmux) -> Check {
     tmux.key("Home")?;
@@ -712,19 +719,15 @@ const WORKSPACE: &[Case] = &[
                 ("f", "--workspace-view toggle"),
                 ("W", "--workspace-view toggle-workers"),
             ] {
-                let found = bindings
-                    .iter()
-                    .find(|binding| binding["key"].as_str() == Some(key));
-                has(
-                    found.ok_or("no such key")?["command"].as_str().unwrap(),
-                    &[wanted],
-                )?;
+                let found = bindings.iter().find(|b| b["key"].as_str() == Some(key));
+                let command = found.ok_or("no such key")?["command"].as_str().unwrap();
+                assert!(command.ends_with(&format!("{wanted}\"")), "{command}");
             }
             let tmux = Tmux::new();
             let (head, _) = open_workspace(&tmux)?;
             let view = |name| workspace(&tmux, Some(&head), "view", Some(name));
             assert_eq!(asked(view("all-workers"))?["view"], "workers");
-            view("not-a-view").refused("view")?;
+            view("not-a-view").refused("invalid workspace view")?;
             Ok(())
         },
     ),
