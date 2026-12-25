@@ -346,7 +346,7 @@ function Get-MiosWindowsInstallRoot { param($Elevated) "$PSScriptRoot/O'Brien" }
 function Get-MiosWindowsBootstrapRoot { "$PSScriptRoot/none" }
 function Test-MiosElevated { $false }
 function Get-MiosTomlValue { param($Section, $Key, $Default) $Default }
-$MiosOmpJson = '{}'; $MiosBootstrapRaw = 'https://example.invalid/raw'
+$Script:MiosEntryRoot = $PSScriptRoot; $MiosOmpJson = '{}'; $MiosBootstrapRaw = 'https://example.invalid/raw'
 $PROFILE = [pscustomobject]@{ CurrentUserAllHosts = "$PSScriptRoot/user/profile.ps1" }
 1..2 | ForEach-Object { Install-MiOSPowerShellProfile 6>$null }
 . "$PSScriptRoot/O'Brien/powershell/profile-install.ps1"
@@ -835,6 +835,34 @@ ConvertTo-Json @(New-MiOSBrandingCommands -Toml $t)"#;
     Ok(())
 }
 
+/// A fetched installer has no folder of its own, so it fetches its settings reader too. It stops here once that is loaded.
+fn fetched_entries() -> Check {
+    let script = r#"
+$env:MIOS_CACHE_BUSTED = $env:MIOS_GETMIOS_FILE_RELAUNCHED = '1'
+$reader = [IO.File]::ReadAllText("$repo/automation/lib/MiOS.Toml.psm1")
+ConvertTo-Json @(foreach ($name in 'Get-MiOS.ps1', 'build-mios.ps1') {
+    foreach ($reply in $reader, 'not the reader') {
+        function global:Invoke-RestMethod { param($Uri, $Headers) $global:asked = $Uri; $reply }
+        $source = [IO.File]::ReadAllText("$repo/$name")
+        $source = $source.Substring(0, $source.IndexOf('$script:_MiosTomlCache = @{}'))
+        $asked = $null
+        try { & ([scriptblock]::Create("$source`nGet-Command Get-MiosTomlValueFromLayers")) *> $null; $why = '' }
+        catch { $why = "$_" }
+        "$asked $((Get-Command Get-MiosTomlValue -ErrorAction Ignore).Source) $why".Trim()
+        Remove-Module MiOS.Toml -ErrorAction Ignore
+    }
+})"#;
+    let reader =
+        "https://raw.githubusercontent.com/mios-developer/MiOS/main/automation/lib/MiOS.Toml.psm1";
+    let dir = tempfile::tempdir()?;
+    for seen in answers(pwsh(dir.path(), &json!(null), script)?)?.chunks(2) {
+        assert_eq!(seen[0], format!("{reader} MiOS.Toml"));
+        let refused = format!("{reader}  The MiOS settings reader could not be fetched.");
+        assert_eq!(seen[1], refused);
+    }
+    Ok(())
+}
+
 /// These two stay PowerShell: mios-bootstrap's CI runs its byte mirrors of them on Windows.
 fn web_entry() -> Check {
     let script = |name: &str| pwsh_file(&repo().join("tests").join(name));
@@ -860,6 +888,7 @@ const CASES: &[Case] = &[
     ("no shared settings layer", settings_layers),
     ("mios-ask front door", ask_route),
     ("private provisioning files", private_render),
+    ("a fetched installer fetches its reader", fetched_entries),
     ("web entry and failure trap", web_entry),
 ];
 #[test]
