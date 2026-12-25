@@ -360,19 +360,42 @@ mod tests {
         scratchpad_rehydrate(&app, "").await;
         assert_eq!(texts(&app, "stored"), ["old", "new"]);
 
+        // Each session id has a file of its own, with the name Python gives it, in the directory and nowhere else.
         let dir = tempfile::tempdir().unwrap();
-        let at = dir.path().to_str().unwrap();
+        let dir = dir.path().join("scratch # space");
+        std::fs::create_dir_all(dir.join("mios-session-..")).unwrap();
+        let at = dir.to_str().unwrap();
         let on = App::for_test("", &[("MIOS_CONVERGE_MEMORY_SQLITE_VEC_ENABLE", "On")]);
-        assert!(!has_tainted(&on, "../s", at).await, "no store yet");
-        let path = store_path("../s", at);
-        assert_eq!(path.parent(), Some(dir.path()));
-        std::fs::write(path, "").unwrap();
-        for (label, app, session, tainted) in [
-            ("its store", &on, "../s", true),
-            ("switched off", &app, "../s", false),
-            ("another session", &on, "other", false),
+        for (session, hash) in [
+            ("normal-123", "9cf6b966d74f"),
+            ("../../../escape", "aaec11caa652"),
+            ("a/b", "c14cddc033f6"),
+            ("ab", "fb8e20fc2e4c"),
+            (r"a\b", "c62016d0f8ee"),
+            ("?mode=rw#fragment", "aa0f0bb51ebc"),
+            ("用户:session", "d01a29589230"),
+            (&"x".repeat(1000), "44f8354494a5"),
         ] {
-            assert_eq!(has_tainted(app, session, at).await, tainted, "{label}");
+            let label: String = session.chars().take(20).collect();
+            assert!(
+                !has_tainted(&on, session, at).await,
+                "{label}: no store yet, or that of another"
+            );
+            let path = store_path(session, at);
+            assert_eq!(path.parent(), Some(&*dir), "{label}");
+            let name = path.file_name().unwrap().to_str().unwrap();
+            assert!(
+                name.starts_with(&format!("mios-session-{hash}")),
+                "{label}: {name}"
+            );
+            std::fs::write(path, "").unwrap();
+            assert!(has_tainted(&on, session, at).await, "{label}: its store");
+            assert!(
+                !has_tainted(&app, session, at).await,
+                "{label}: switched off"
+            );
         }
+        let stores = std::fs::read_dir(&dir).unwrap().count() - 1;
+        assert_eq!(stores, 8, "one file for each session");
     }
 }
