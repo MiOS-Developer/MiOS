@@ -83,7 +83,7 @@ QS.Scope {
 
             Rectangle {
                 anchors.fill: parent
-                color: Qt.rgba(0, 0, 0, dialog.theme.scrimOpacity)
+                color: dialog.theme.withAlpha(dialog.theme.bg, dialog.theme.scrimOpacity)
                 GlassSurface {
                     width: 480
                     height: body.implicitHeight + 2 * Glass.panelPad
