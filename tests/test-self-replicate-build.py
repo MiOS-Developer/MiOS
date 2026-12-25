@@ -234,7 +234,11 @@ def test_bound_local_images_are_in_the_image():
     """bootc stops an install while it cannot find a bound image, and no registry serves localhost/."""
     root = Path(__file__).resolve().parents[1]
     tokens = tomllib.loads((root / "usr/share/mios/mios.toml").read_text())["build"]["bake"]["firstboot_tokens"]
-    baked = {line.split(":")[0] for plan in (root / "usr/lib/mios/bake/plan.d").glob("[0-9]*.list") for line in plan.read_text().split()}
+    # These groups are only pulled, so listing a localhost/ image there builds nothing.
+    pulled = re.findall(r"mios-bake-group ([a-z]+)", (root / "Containerfile").read_text())
+    assert pulled, "the Containerfile runs no mios-bake-group"
+    baked = {line.split(":")[0] for plan in (root / "usr/lib/mios/bake/plan.d").glob("[0-9]*.list")
+             if plan.stem.split("-", 1)[1] not in pulled for line in plan.read_text().split()}
     for quadlet in (root / "usr/share/containers/systemd").rglob("*.container"):
         image = re.search(r"(?m)^Image=(\S+)", quadlet.read_text()).group(1)
         assert (not image.startswith("localhost/") or any(token in image for token in tokens)

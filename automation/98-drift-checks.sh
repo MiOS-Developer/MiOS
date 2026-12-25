@@ -1555,7 +1555,7 @@ check_lint_is_final() {
     then
         echo "[98-drift-checks]   every bootc root Containerfile ends with 'RUN bootc container lint'"
     else
-        _violation "a Containerfile's final instruction is invalid (Law 4 BOOTC-CONTAINER-LINT) -- bootc images must end with 'RUN bootc container lint'; non-bootc images must not run it"
+        _violation "a Containerfile's final instruction is invalid (Law 4 BOOTC-CONTAINER-LINT) -- bootc images must end with 'RUN bootc container lint', with or without --fatal-warnings; non-bootc images must not run it"
     fi
 }
 
