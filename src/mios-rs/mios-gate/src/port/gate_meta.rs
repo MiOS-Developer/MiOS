@@ -1,12 +1,11 @@
 // AI-hint: Checks that keep the gate itself honest: negative tests that prove red and green, no pipefail-hidden greps, declared test skips, and templates whose scaffolds conform.
 // AI-related: tests/drift-gate-negatives.sh, src/mios-rs/mios-runtime/src/port/mios_new.rs, src/mios-rs/mios-runtime/src/port/check_template_conformance.rs
 use super::support::{
-    at, repr, repr_str, ssot, strings, text_lossy, tool_present, under, walk, Check, Walk, SSOT,
+    at, native_bin, repr, repr_str, ssot, strings, text_lossy, tool_present, under, walk, Check,
+    Walk, SSOT,
 };
 use regex::Regex;
-use std::ffi::OsString;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 pub const CHECKS: &[super::Named] = &[
@@ -20,7 +19,8 @@ pub const CHECKS: &[super::Named] = &[
         skip_list_covered(&c.root).unwrap_or_else(Check::cannot_run)
     }),
     ("template-self-conformance", |c| {
-        let miosd = find_miosd(&c.root, |name| std::env::var_os(name), Path::new("/"));
+        let env = |name: &str| std::env::var_os(name);
+        let miosd = native_bin(&c.root, "miosd", "MIOS_MIOSD_BIN", env, Path::new("/"));
         template_self_conformance(&c.root, miosd.as_deref()).unwrap_or_else(Check::cannot_run)
     }),
 ];
@@ -221,46 +221,6 @@ fn run(command: &mut Command) -> Result<(bool, String, String, String), String> 
     ))
 }
 
-/// The miosd the gate script would start: a named directory settles it, then a named program, the
-/// newest build in the checkout, and the one installed below `system`.
-fn find_miosd(
-    root: &Path,
-    env: impl Fn(&str) -> Option<OsString>,
-    system: &Path,
-) -> Option<PathBuf> {
-    let runs = |path: &PathBuf| {
-        path.metadata()
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    };
-    let named = |name| env(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    if let Some(dir) = named("MIOS_NATIVE_BIN_DIR") {
-        return Some(dir.join("miosd")).filter(runs);
-    }
-    let target = root.join("src/mios-rs/target");
-    let newest = || {
-        [
-            "release",
-            "x86_64-unknown-linux-musl/release",
-            "aarch64-unknown-linux-musl/release",
-            "debug",
-        ]
-        .into_iter()
-        .map(|build| target.join(build).join("miosd"))
-        .filter(runs)
-        .max_by_key(|path| path.metadata().and_then(|m| m.modified()).ok())
-    };
-    let installed = || {
-        ["usr/libexec/mios/miosd", "usr/bin/miosd"]
-            .into_iter()
-            .map(|path| system.join(path))
-            .find(runs)
-    };
-    named("MIOS_MIOSD_BIN")
-        .filter(runs)
-        .or_else(newest)
-        .or_else(installed)
-}
-
 /// What a scaffold the grader never walks lacks of its template's own header and marker rules.
 fn unwalked(rules: Option<&toml::Value>, dir: &Path, printed: &str) -> Result<Vec<String>, String> {
     let mut text = String::new();
@@ -442,6 +402,8 @@ fn template_self_conformance(root: &Path, miosd: Option<&Path>) -> Result<Check,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
+    use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, SystemTime};
 
     fn put(root: &Path, file: &str, text: &str) {
@@ -643,6 +605,18 @@ test_by_helper() {
                 &[],
                 Some("sys/usr/libexec/mios/miosd"),
             ),
+            (
+                "a build of the other workspace",
+                &["tools/native/target/debug/miosd", INSTALLED],
+                &[],
+                Some("tools/native/target/debug/miosd"),
+            ),
+            (
+                "only in /opt/mios/bin",
+                &["sys/opt/mios/bin/miosd"],
+                &[],
+                Some("sys/opt/mios/bin/miosd"),
+            ),
             ("only in /usr/bin", &[INSTALLED], &[], Some(INSTALLED)),
             (
                 "nowhere",
@@ -675,7 +649,7 @@ test_by_helper() {
                     root.join(value).into()
                 })
             };
-            let got = find_miosd(root, env, &root.join("sys"));
+            let got = native_bin(root, "miosd", NAMED, env, &root.join("sys"));
             if got != want.map(|file| root.join(file)) {
                 failed.push(format!("{name}: got {got:?}, want {want:?}"));
             }

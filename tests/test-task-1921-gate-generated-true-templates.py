@@ -69,35 +69,29 @@ class GeneratedTemplates(unittest.TestCase):
             open(shipped, "w").write(open(golden).read())  # regenerate
             self.assertEqual(run_check(cmd, d), 0)
 
-    def _gate(self, toml_text, check_ok):
-        """Run check_generated_templates from 98-drift-checks.sh against a scratch root."""
-        src = open(os.path.join(ROOT, "automation/98-drift-checks.sh")).read()
-        i = src.find("check_generated_templates() {")
-        self.assertGreaterEqual(i, 0, "gate function missing")
-        fn = src[i:src.index("\ncheck_egress_firewall() {", i)]
+    def _gate(self, toml_text):
+        """What the drift gate's check_generated_templates says of a scratch root."""
         with tempfile.TemporaryDirectory() as d:
-            real = os.path.realpath(d)
-            self.assertNotEqual(real, "/")
             os.makedirs(os.path.join(d, "usr/share/mios"))
             open(os.path.join(d, "usr/share/mios/mios.toml"), "w").write(toml_text)
             open(os.path.join(d, "gen.rs"), "w").write("//\n")
-            script = (f'ROOT={shlex.quote(d)}\n[[ "$ROOT" == /var/tmp/* || "$ROOT" == /tmp/* ]] || exit 9\n'
-                      '_need_python(){ :; }\nnative_bin(){ return 1; }\n'
-                      '_violation(){ echo "VIOLATION $*"; }\n' + fn + "\ncheck_generated_templates\n")
-            out = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
-            return out.stdout
+            env = dict(os.environ, MIOS_DRIFT_CHECK_ROOT=d, MIOS_TOML_ROOT=d)
+            out = subprocess.run(["bash", os.path.join(ROOT, "automation/98-drift-checks.sh"), "check_generated_templates"],
+                                 env=env, capture_output=True, text=True)
+            self.assertEqual("VIOLATION" in out.stderr, out.returncode != 0, out.stderr)
+            return out.stderr
 
     def test_drift_gate_function_red_and_green(self):
         t = '[templates.x]\ngenerated = true\ngenerator = "gen.rs"\ngenerator_check = "%s {root} --check"\n'
-        self.assertNotIn("VIOLATION", self._gate(t % "true", True))
-        self.assertIn("diverges", self._gate(t % "false", False))
-        self.assertIn("generator missing", self._gate(t.replace("gen.rs", "nope.rs") % "true", True))
-        self.assertIn("must be a", self._gate('[templates.x]\ngenerated = true\ngenerator = "gen.rs"\n', True))
-        self.assertNotIn("VIOLATION", self._gate('[templates.x]\ngenerated = false\n', True))
+        self.assertNotIn("VIOLATION", self._gate(t % "true"))
+        self.assertIn("diverges", self._gate(t % "false"))
+        self.assertIn("generator missing", self._gate(t.replace("gen.rs", "nope.rs") % "true"))
+        self.assertIn("must be a", self._gate('[templates.x]\ngenerated = true\ngenerator = "gen.rs"\n'))
+        self.assertNotIn("VIOLATION", self._gate('[templates.x]\ngenerated = false\n'))
 
     def test_gate_is_wired_into_the_drift_runner(self):
         src = open(os.path.join(ROOT, "automation/98-drift-checks.sh")).read()
-        self.assertIn("\n    check_generated_templates\n", src)
+        self.assertIn("\n    _run_check check_generated_templates\n", src)
 
 
 if __name__ == "__main__":

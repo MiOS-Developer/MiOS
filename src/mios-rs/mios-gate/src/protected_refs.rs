@@ -21,7 +21,7 @@ fn cannot_run(why: impl Into<String>) -> Report {
 /// `EnvironmentFile=` **in `[Service]`** owns its Exec refs. The section is
 /// load-bearing -- `[Container] Environment=` is podman's `--env` and confers
 /// nothing on systemd's expansion.
-fn declares_unit_environment(content: &str) -> bool {
+pub fn declares_unit_environment(content: &str) -> bool {
     let mut in_service = false;
     for line in content.lines() {
         let t = line.trim();
@@ -36,17 +36,17 @@ fn declares_unit_environment(content: &str) -> bool {
     false
 }
 
-fn directive_of(line: &str) -> Option<&str> {
+pub fn directive_of(line: &str) -> Option<&str> {
     let t = line.trim_start();
     let eq = t.find('=')?;
     Some(t[..eq].trim())
 }
 
-fn continues(line: &str) -> bool {
+pub fn continues(line: &str) -> bool {
     line.trim_end().ends_with('\\')
 }
 
-fn is_comment(line: &str) -> bool {
+pub fn is_comment(line: &str) -> bool {
     let t = line.trim_start();
     t.starts_with('#') || t.starts_with(';')
 }

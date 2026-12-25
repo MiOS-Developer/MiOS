@@ -24,7 +24,7 @@ class ConditionRoundTrip(unittest.TestCase):
     def test_check_exists_and_is_in_main_sweep(self):
         src = open(SCRIPT).read()
         self.assertIn("check_condition_fidelity() {", src)
-        self.assertIn("\n    check_condition_fidelity\n", src)
+        self.assertIn("\n    _run_check check_condition_fidelity\n", src)
 
     def test_identical_passes(self):
         r = run_check(UNIT, UNIT)

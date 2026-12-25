@@ -237,6 +237,14 @@ _native_check() {
     fi
 }
 
+# A mios-gate check in the gate's own words: without the "[name]" mios-gate puts first.
+_gate_check() {
+    local out rc=0
+    out="$(_native_check mios-gate "$@")" || rc=$?
+    sed "s/^ *\[$1\] //" <<<"$out"
+    return "$rc"
+}
+
 _violations_from() {
     # Folded from 42 copies of this loop.
     local __prefix="$1" __blob="$2" line __n=0
@@ -563,38 +571,8 @@ check_rpm_gpgcheck() {
 
 check_generated_templates() {
     # [templates.X] generated=true must name a real `generator` and a `{root}` `generator_check` (byte-diff, --check)
-    _need_python || return 0
-    local name cmd first nb list
-    list="$(python3 - "$ROOT" <<'PY'
-import os, sys, tomllib
-root = sys.argv[1]
-t = tomllib.load(open(os.path.join(root, "usr/share/mios/mios.toml"), "rb")).get("templates", {})
-for n, v in sorted(t.items()):
-    if not isinstance(v, dict) or v.get("generated") is not True:
-        continue
-    g, c = v.get("generator"), v.get("generator_check")
-    if not isinstance(g, str) or not os.path.isfile(os.path.join(root, g)):
-        print(f"!{n}\tgenerator missing or not a file")
-    elif not isinstance(c, str) or "{root}" not in c or "--check" not in c:
-        print(f"!{n}\tgenerator_check must be a '{{root}}' command ending in --check")
-    else:
-        print(f"{n}\t{c}")
-PY
-)" || { _violation "check_generated_templates could not read mios.toml [templates.*]"; return; }
-    while IFS=$'\t' read -r name cmd; do
-        [[ -n "$name" ]] || continue
-        if [[ "$name" == "!"* ]]; then _violation "[templates.${name#!}] generated=true: ${cmd}"; continue; fi
-        first="${cmd%% *}"; cmd="${cmd//\{root\}/$ROOT}"
-        if ! command -v "$first" >/dev/null 2>&1; then
-            nb="$(native_bin "$first" || true)"
-            [[ -n "$nb" ]] && cmd="$nb ${cmd#* }"
-        fi
-        if (cd "$ROOT" && eval "$cmd") >/dev/null 2>&1; then
-            echo "[98-drift-checks]   generated template '$name' matches its generator"
-        else
-            _violation "[templates.$name] generated=true diverges from its generator (${first}); regenerate, do not hand-edit"
-        fi
-    done <<<"$list"
+    local out; out="$(_gate_check generated-templates)" || { _violations_from "" "$out"; return; }
+    [[ -z "$out" ]] || sed 's/^/[98-drift-checks]   /' <<<"$out"
 }
 
 check_k3s_workloads() {
@@ -718,44 +696,12 @@ check_no_curl_pipe_sh() {
 # mios_fetch_verified) needs a mios_record_resolved/record_version/binaries.tsv
 # record, or an entry with a reason in [security.binary_fetch_exempt] (SSOT).
 check_fetch_recorded() {
-    _need_python || return 0
     local out
-    out="$(python3 - "$ROOT" <<'PYEOF' 2>&1
-import re, sys, tomllib
-from pathlib import Path
-root = Path(sys.argv[1])
-exempt = tomllib.load(open(root / "usr/share/mios/mios.toml", "rb")).get("security", {}).get("binary_fetch_exempt", {})
-fetch = re.compile(r"(?<![\w-])(scurl|curl|wget|mios_fetch_verified)\s")
-rec = re.compile(r"mios_record_resolved|record_version|binaries\.tsv")
-bad = []
-seen = set()
-for f in sorted((root / "automation").glob("[0-9][0-9]-*.sh")):
-    if f.name.startswith("98-"):
-        continue
-    lines = [l for l in f.read_text(errors="replace").splitlines() if not l.lstrip().startswith("#")]
-    text = "\n".join(lines)
-    fetches, recs = bool(fetch.search(text)), bool(rec.search(text))
-    if f.name in exempt:
-        seen.add(f.name)
-        if not str(exempt[f.name]).strip():
-            bad.append(f"{f.name}: exempt entry has no reason")
-        elif recs:
-            bad.append(f"{f.name}: exempt but records; remove the exempt entry")
-        elif not fetches:
-            bad.append(f"{f.name}: exempt but has no fetch site; remove the entry")
-    elif fetches and not recs:
-        bad.append(f"{f.name}: fetches over the network with no record_version/mios_record_resolved")
-for name in exempt:
-    if name not in seen:
-        bad.append(f"{name}: exempt entry names a step that does not exist")
-print("\n".join(bad))
-PYEOF
-)" || true
-    if [[ -n "$out" ]]; then
-        printf '%s\n' "$out" | sed 's/^/    /' >&2
-        _violation "FETCH-RECORDED (task_2141, ADR-0003): unrecorded network fetch in automation/ -- record the resolved version (mios_record_resolved) or list the step with a reason in [security.binary_fetch_exempt]"
+    if out="$(_gate_check fetch-recorded)"; then
+        echo "[98-drift-checks]   $out"
     else
-        echo "[98-drift-checks]   every automation fetch records a binaries.tsv/version row or is SSOT-exempt"
+        sed 's/^/    /' <<<"$out" >&2
+        _violation "FETCH-RECORDED (task_2141, ADR-0003): unrecorded network fetch in automation/ -- record the resolved version (mios_record_resolved) or list the step with a reason in [security.binary_fetch_exempt]"
     fi
 }
 
@@ -884,156 +830,15 @@ check_container_ports() {
 
 # --- task_2106: no un-allowlisted residual ${MIOS_*} placeholders in systemd or Quadlet units ---
 check_no_residual_placeholders() {
-    _need_python || return 0
-    local out
-    if out="$(MIOS_RESOLVER_NATIVE=0 python3 - "$ROOT" <<'PYEOF' 2>&1
-import os, re, sys, tomllib
-
-root = sys.argv[1]
-ssot_path = os.path.join(root, "usr/share/mios/mios.toml")
-if not os.path.isfile(ssot_path):
-    print(f"{ssot_path}: missing SSOT")
-    sys.exit(1)
-
-with open(ssot_path, "rb") as fh:
-    data = tomllib.load(fh)
-
-lib_dir = os.path.join(root, "usr/lib/mios")
-if os.path.isdir(lib_dir) and lib_dir not in sys.path:
-    sys.path.insert(0, lib_dir)
-import mios_toml  # noqa: E402
-
-exports = set(mios_toml.emit_exports(mios_toml.derive_ports(data)).keys())
-qr = data.get("build", {}).get("quadlet_render", {})
-render_exts = set(qr.get("extensions") or [])
-rt_directives = set(qr.get("runtime_ref_directives") or [
-    "ExecStart", "ExecStartPre", "ExecStartPost",
-    "ExecStop", "ExecStopPost", "ExecReload", "ExecCondition",
-])
-gen_marker = qr.get("generated_marker") or "DO NOT EDIT -- regenerate via"
-
-deployed = (
-    os.environ.get("MIOS_DEPLOYED_UNITS") == "1"
-    or os.path.realpath(root) == "/"
-)
-
-# Unescaped ${MIOS_*} (skip systemd $$ shell escapes like $${MIOS_FOO}).
-tok_re = re.compile(r"(?<!\$)\$\{(MIOS_[A-Za-z0-9_]+)(:-[^}]*)?\}")
-quadlet_dirs = ("usr/share/containers/systemd", "etc/containers/systemd")
-scan_dirs = ("usr/lib/systemd/system", *quadlet_dirs)
-
-violations = []
-scanned = 0
-for rel_dir in scan_dirs:
-    base = os.path.join(root, rel_dir)
-    if not os.path.isdir(base):
-        continue
-    is_quadlet_tree = rel_dir in quadlet_dirs
-    for dp, ds, fs in os.walk(base):
-        ds.sort()
-        for fn in sorted(fs):
-            path = os.path.join(dp, fn)
-            if not os.path.isfile(path):
-                continue
-            try:
-                with open(path, encoding="utf-8") as fh:
-                    text = fh.read()
-            except (OSError, UnicodeDecodeError):
-                continue
-            scanned += 1
-            if "${MIOS_" not in text:
-                continue
-            lines = text.splitlines()
-            is_generated = any(gen_marker in ln for ln in lines[:5])
-            in_service = False
-            has_service_env = False
-            for ln in lines:
-                s = ln.strip()
-                if s.startswith("[") and s.endswith("]"):
-                    in_service = (s == "[Service]")
-                elif in_service and (s.startswith("Environment=") or s.startswith("EnvironmentFile=")):
-                    has_service_env = True
-
-            ext = os.path.splitext(fn)[1].lstrip(".")
-            rel = os.path.relpath(path, root)
-            in_rt = False
-            for lineno, ln in enumerate(lines, 1):
-                s = ln.strip()
-                if s.startswith(("#", ";")):
-                    continue
-                if not in_rt:
-                    directive = s.split("=", 1)[0].strip() if "=" in s else ""
-                    in_rt = has_service_env and (directive in rt_directives)
-                protected = in_rt
-                if not ln.rstrip().endswith("\\"):
-                    in_rt = False
-                for m in tok_re.finditer(ln):
-                    var = m.group(1)
-                    has_default = m.group(2) is not None
-                    # Bare ${MIOS_*} on [Service] Exec* with Environment=/EnvironmentFile=
-                    # is expanded by systemd at runtime (never :- defaults).
-                    if protected and not has_default:
-                        continue
-                    # In a source checkout (non-deployed), systemd render-source units
-                    # under usr/lib/systemd/system whose extension is rendered by stage 34
-                    # may carry SSOT-exported placeholders. So may a Quadlet phase 33 has
-                    # generated here (untracked output) until stage 34 renders it.
-                    if (
-                        not deployed
-                        and is_quadlet_tree == is_generated
-                        and ext in render_exts
-                        and var in exports
-                    ):
-                        continue
-                    if deployed:
-                        reason = "unrendered placeholder in deployed unit tree"
-                    elif is_quadlet_tree or is_generated:
-                        reason = "residual placeholder in rendered/generated Quadlet unit"
-                    elif ext not in render_exts:
-                        reason = f"extension .{ext or '<none>'} is not in [build.quadlet_render].extensions"
-                    else:
-                        reason = f"{var} is not exported by the SSOT"
-                    violations.append(f"{rel}:{lineno}: residual placeholder {m.group(0)} ({reason})")
-
-if violations:
-    print("\n".join(violations))
-    sys.exit(1)
-print(f"no residual un-allowlisted ${{MIOS_*}} placeholders ({scanned} unit/Quadlet files checked)")
-PYEOF
-    )"; then
-        echo "[98-drift-checks]   $out"
-    else
-        _violations_from "" "$out"
-    fi
+    local out; out="$(_gate_check no-residual-placeholders)" || { _violations_from "" "$out"; return; }
+    echo "[98-drift-checks]   $out"
 }
 
 # --- ADR-0012 (floats from the SSOT): no [ports].*_internal equals its published sibling ---
 # The pairing map is [ports.internal_pairs] in mios.toml (internal key -> published key).
 check_internal_ports_distinct() {
-    _need_python || return 0
-    local out
-    if out="$(python3 - "$ROOT/usr/share/mios/mios.toml" <<'PY' 2>&1
-import sys, tomllib
-ports = tomllib.load(open(sys.argv[1], 'rb')).get('ports', {})
-pairs = ports.get('internal_pairs')
-bad = []
-if not isinstance(pairs, dict) or not pairs:
-    bad.append("[ports.internal_pairs] is missing or empty in mios.toml")
-else:
-    for internal, published in sorted(pairs.items()):
-        if published not in ports:
-            bad.append(f"[ports].{published} (published sibling of {internal}) is not defined")
-        elif internal in ports and ports[internal] == ports[published]:
-            bad.append(f"[ports].{internal} = {ports[internal]} equals its published sibling {published}")
-if bad:
-    print("\n".join(bad)); sys.exit(1)
-print(f"{len(pairs)} internal/published pairs distinct")
-PY
-    )"; then
-        echo "[98-drift-checks]   $out"
-    else
-        _violations_from "" "$out"
-    fi
+    local out; out="$(_gate_check internal-ports-distinct)" || { _violations_from "" "$out"; return; }
+    echo "[98-drift-checks]   $out"
 }
 
 # --- every SSOT budget key has a consumer or an itemised shrink-only exemption ---
@@ -1077,44 +882,7 @@ check_dotfiles_registry_schema() {
 # here: it is the case this guards). Mode: [security.unit_port_float].mode, soft
 # (report, pass) until the socket and AI-plane families land, then hard.
 check_unit_port_float() {
-    _need_python || return 0
-    local out rc=0
-    out="$(python3 - "$ROOT" <<'PYEOF' 2>&1
-import glob, os, re, sys, tomllib
-root = sys.argv[1]
-with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
-    d = tomllib.load(fh)
-mode = os.environ.get("MIOS_UNIT_PORT_FLOAT_MODE") or d.get("security", {}).get("unit_port_float", {}).get("mode", "soft")
-ports = {str(v) for v in d.get("ports", {}).values() if isinstance(v, int) and v >= 1024}
-exempt = [re.compile(x) for x in d.get("security", {}).get("nohc_allowlist", {}).get("exempt_patterns", [])]
-key = re.compile(r"^(Listen(Stream|Datagram)|Exec\w+|Environment)\s*=(.*)$")
-tok = re.compile(r"((?:localhost|127\.0\.0\.1)?:)(\d{4,5})(?![\d])")
-hits = []
-for ext in ("service", "socket", "timer", "path"):
-    for f in sorted(glob.glob(os.path.join(root, "usr/lib/systemd/system", "*." + ext))):
-        rel = os.path.relpath(f, root)
-        for n, line in enumerate(open(f, encoding="utf-8", errors="replace"), 1):
-            m = key.match(line.strip())
-            if not m:
-                continue
-            val = m.group(3)
-            cands = [(val, t.group(2)) for t in tok.finditer(val)
-                     if not any(e.search(t.group(0)) for e in exempt)]
-            if m.group(1).startswith("Listen") and val.strip() in ports:
-                cands.append((val, val.strip()))
-            for _, port in cands:
-                if port in ports:
-                    hits.append(f"{rel}:{n}: bare port {port} -- write it ${{MIOS_PORT_*}}")
-                    break
-for h in hits:
-    print(h)
-print(f"unit-port-float mode={mode} bare={len(hits)}")
-sys.exit(1 if hits and mode == "hard" else 0)
-PYEOF
-)" || rc=$?
-    if (( rc != 0 )); then
-        _violations_from "" "$out"; return
-    fi
+    local out; out="$(_gate_check unit-port-float)" || { _violations_from "" "$out"; return; }
     echo "[98-drift-checks]   ${out##*$'\n'}"
     [[ "$out" == *$'\n'* ]] && printf '%s\n' "${out%$'\n'*}" | sed 's/^/[98-drift-checks]   WARNING: /' >&2
     return 0
@@ -5629,53 +5397,13 @@ check_header_integrity() {
 }
 
 # --- Condition*/Assert* substrate gating survives the SSOT render unchanged ---
-# Golden = the shipped unit; generated = mios-unit-gen --render of the same unit.
+# Golden = the shipped unit; generated = what mios-unit-gen renders for the same unit.
 # Every gate line must appear identically (operator, `!` negation, globs) in both.
 # MIOS_COND_GOLDEN_DIR / MIOS_COND_GEN_DIR point the check at fixture trees.
 check_condition_fidelity() {
     echo "[98-drift-checks] Condition*/Assert* gating round-trips from the shipped units into the generated units"
-    _need_python || return 0
-    local golden="${MIOS_COND_GOLDEN_DIR:-$ROOT/usr/lib/systemd/system}" gen="${MIOS_COND_GEN_DIR:-}" bin tmp="" name out
-    if [[ -z "$gen" ]]; then
-        bin="$(_unit_gen_bin)" || { _violation "check_condition_fidelity: mios-unit-gen is not built"; return; }
-        tmp="$(mktemp -d)"; gen="$tmp"
-        while IFS= read -r name; do
-            name="${name%$'\r'}"; [[ -n "$name" ]] || continue
-            mkdir -p "$gen/$(dirname "$name")"
-            "$bin" --root "$ROOT" --render "$name" >"$gen/$name" 2>/dev/null || rm -f "$gen/$name"
-        done < <("$bin" --root "$ROOT" --list)
-    fi
-    out="$(python3 -I - "$golden" "$gen" <<'PYEOF' 2>&1
-import os, re, sys
-golden, gen = sys.argv[1:3]
-GATE = re.compile(r"^\s*((?:Condition|Assert)[A-Za-z]+)\s*=\s*(.*?)\s*$")
-def gates(path):
-    out = []
-    for line in open(path, encoding="utf-8", errors="replace"):
-        m = GATE.match(line)
-        if m:
-            out.append(m.group(1) + "=" + m.group(2))
-    return sorted(out)
-bad = checked = 0
-names = sorted(os.path.relpath(os.path.join(d, f), gen) for d, _, fs in os.walk(gen) for f in fs)
-for name in names:
-    g, r = os.path.join(golden, name), os.path.join(gen, name)
-    if not os.path.isfile(g) or not os.path.isfile(r):
-        continue
-    checked += 1
-    a, b = gates(g), gates(r)
-    for line in a:
-        if line not in b:
-            print("%s: generated unit drops %s" % (name, line)); bad += 1
-    for line in b:
-        if line not in a:
-            print("%s: generated unit adds %s" % (name, line)); bad += 1
-if bad:
-    sys.exit(1)
-print("%d units checked, every Condition*/Assert* line identical" % checked)
-PYEOF
-)" || { [[ -n "$tmp" ]] && rm -rf "$tmp"; _violations_from "check_condition_fidelity: " "$out"; return; }
-    [[ -n "$tmp" ]] && rm -rf "$tmp"
+    local out; out="$(_gate_check condition-fidelity "${MIOS_COND_GOLDEN_DIR:-$ROOT/usr/lib/systemd/system}" ${MIOS_COND_GEN_DIR:+"$MIOS_COND_GEN_DIR"})" \
+        || { _violations_from "check_condition_fidelity: " "$out"; return; }
     echo "[98-drift-checks]   $out"
 }
 
@@ -5773,37 +5501,8 @@ check_pip_audit() {
 check_floated_env_backed() {
     echo "[98-drift-checks] every floated MIOS_* is produced by the resolver and backed by an EnvironmentFile"
     [[ "$(uname -s)" == Linux ]] || { echo "[98-drift-checks]   SOFT-skip: not Linux"; return 0; }
-    _need_python || return 0
-    local out; out="$(cd "$ROOT" && python3 - <<'PYEOF' 2>&1
-import pathlib, re, sys
-base = pathlib.Path("usr/share/mios/reference/env-baseline.txt")
-if not base.is_file():
-    sys.exit("%s is absent, so no floated name can be looked up" % base)
-prod = {l.split("=", 1)[0] for l in base.read_text().splitlines() if "=" in l}
-back = re.compile(r"^EnvironmentFile=-?/etc/mios/(userenv\.sh|install\.env)\s*$")
-flt = re.compile(r"\$\{(MIOS_[A-Z0-9_]+)[^}]*\}|\$(MIOS_[A-Z0-9_]+)")
-dirv = re.compile(r"^(Exec\w*|Environment|Listen\w+|Label|PublishPort|Annotation)=")
-seen = 0
-ext = {".service", ".socket", ".container", ".timer", ".path"}
-for d in ("usr/lib/systemd/system", "usr/share/containers/systemd", "etc/systemd/system"):
-    for p in sorted(pathlib.Path(d).rglob("*")):
-        if p.suffix not in ext or not p.is_file():
-            continue
-        seen += 1
-        lines = [l.strip() for l in p.read_text(errors="replace").splitlines()]
-        names = {m.group(1) or m.group(2) for l in lines if dirv.match(l) for m in flt.finditer(l)}
-        if not names:
-            continue
-        if not any(back.match(l) for l in lines):
-            print("%s floats %s without EnvironmentFile=-/etc/mios/userenv.sh" % (p, ",".join(sorted(names))))
-        for n in sorted(names - prod):
-            print("%s floats %s not produced by the resolver" % (p, n))
-if not seen:
-    print("no unit file found, so nothing was verified")
-PYEOF
-)"
-    [[ -z "$out" ]] || { _violations_from "check_floated_env_backed: " "$out"; return; }
-    echo "[98-drift-checks]   all floated MIOS_* are produced and backed"
+    local out; out="$(_gate_check floated-env-backed)" || { _violations_from "check_floated_env_backed: " "$out"; return; }
+    echo "[98-drift-checks]   $out"
 }
 
 # --- [migration] exists and every inert Rust-cutover toggle still defaults to the bash/legacy path ---
@@ -5822,42 +5521,9 @@ check_migration_toggles() {
 # test files are exempt.
 check_no_tailnet_ip_literal() {
     echo "[98-drift-checks] no tailnet IP literal other than the SSOT-declared ones"
-    _need_python || return 0
-    local out; out="$(python3 - "$ROOT" "${MIOS_TOML_ROOT:-$ROOT}/usr/share/mios/mios.toml" 2>&1 <<'PYEOF'
-import ipaddress, os, re, sys, tomllib
-root, toml = sys.argv[1:3]
-with open(toml, "rb") as fh:
-    net = tomllib.load(fh).get("network", {})
-ok = {str(net.get("win_tailscale_ip", "")).strip(), *map(str, net.get("tailnet_literal_allow", []))}
-ok.discard("")
-cg = ipaddress.ip_network("100.64.0.0/10")
-pat = re.compile(r"(?<![0-9.])(100(?:\.[0-9]{1,3}){3})(?![0-9])(?!\.[0-9])(?!/[0-9])")
-skip = re.compile(r"(^|/)(test[-_][^/]*|[^/]*[-_]test\.[a-z]+|manifest\.json)$|\.md$|/reference/|/tests?/")
-bad = []
-for top in ("automation", "usr", "etc"):
-    for d, _, files in os.walk(os.path.join(root, top)):
-        for f in files:
-            path = os.path.join(d, f)
-            rel = os.path.relpath(path, root)
-            if skip.search(rel) or os.path.realpath(path) == os.path.realpath(toml):
-                continue
-            try:
-                lines = open(path, encoding="utf-8").read().splitlines()
-            except (OSError, UnicodeDecodeError):
-                continue
-            for n, line in enumerate(lines, 1):
-                for m in pat.finditer(line):
-                    try:
-                        inside = ipaddress.ip_address(m.group(1)) in cg
-                    except ValueError:
-                        continue
-                    if inside and m.group(1) not in ok:
-                        bad.append("%s:%d: tailnet literal %s is not [network].win_tailscale_ip or tailnet_literal_allow" % (rel, n, m.group(1)))
-print("\n".join(bad))
-sys.exit(1 if bad else 0)
-PYEOF
-)" || { _violations_from "check_no_tailnet_ip_literal: " "$out"; return; }
-    echo "[98-drift-checks]   every tailnet literal is SSOT-declared"
+    local out; out="$(_gate_check no-tailnet-ip-literal "${MIOS_TOML_ROOT:-$ROOT}/usr/share/mios/mios.toml")" \
+        || { _violations_from "check_no_tailnet_ip_literal: " "$out"; return; }
+    echo "[98-drift-checks]   $out"
 }
 
 # --- no pending-accept snapshot artifact is tracked or committable; `just test-accept` is the only refresh ---

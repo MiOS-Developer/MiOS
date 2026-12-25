@@ -134,7 +134,6 @@
 [98-drift-checks] documentation coverage count meets or exceeds established ratchet floor
 [98-drift-checks] no AI-hint tagger has absorbed a shebang or a MIOS_* build directive from line 1
 [98-drift-checks] Condition*/Assert* gating round-trips from the shipped units into the generated units
-[98-drift-checks]   0 units checked, every Condition*/Assert* line identical
 [98-drift-checks] every libexec Python tool uses '#!/usr/bin/env python3'
 [98-drift-checks]   libexec Python shebangs uniform
 [98-drift-checks] generated mios.toml export matches the config_kv rows
@@ -282,15 +281,10 @@ python3: can't open file '<ROOT>/tools/drift-checks.py': [Errno 2] No such file 
     [mios-hardcode-lint] FAIL: scanned 0 files under <ROOT> -- nothing was linted, so this is not a pass
 [98-drift-checks] VIOLATION: check_no_hardcode: NO-HARDCODE law (Law 7): a date/timestamp in a comment/docstring OR an AI-Hint header crash-risk -- strip the date (timeless comment) or move the header below the shebang/BOM (see mios-hardcode-lint)
 [98-drift-checks] VIOLATION: check_no_hardcode_version: usr/libexec/mios/mios-version-lint absent -- a tracked deliverable is missing, so this check cannot run
-    Traceback (most recent call last):
-      File "<stdin>", line 4, in <module>
-    FileNotFoundError: [Errno 2] No such file or directory: '<ROOT>/usr/share/mios/mios.toml'
+    <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_fetch_recorded: FETCH-RECORDED (task_2141, ADR-0003): unrecorded network fetch in automation/ -- record the resolved version (mios_record_resolved) or list the step with a reason in [security.binary_fetch_exempt]
 [98-drift-checks] VIOLATION: check_pod_quadlets: Quadlet unit(s) (.pod, .container, .network, .volume) STALE vs mios.toml SSOT, or neither tracked nor git-ignored -- regenerate with mios-gen pod-quadlets (early warning: cargo insta test -p mios-render-quadlets; review a lost @sha256 pin with cargo insta review)
-Traceback (most recent call last):
-  File "<stdin>", line 3, in <module>
-FileNotFoundError: [Errno 2] No such file or directory: '<ROOT>/usr/share/mios/mios.toml'
-[98-drift-checks] VIOLATION: check_generated_templates could not read mios.toml [templates.*]
+[98-drift-checks] VIOLATION: check_generated_templates could not read mios.toml [templates.*]: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_k3s_workloads: Error: generate-k3s: [k3s.manifests] is missing from mios.toml
 Error: generate-egress-firewall: Failed to read <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_egress_firewall: usr/share/mios/security/egress.nft is STALE vs mios.toml [security.egress] -- regenerate with mios-gen egress-firewall
@@ -307,18 +301,14 @@ grep: <ROOT>/usr/share/mios/mios.toml: No such file or directory
 [miosd:drift] Summary: 1/1 | PASS 0 FAIL 1 MISSING 0 SKIP 0 | elapsed 0s | INCOMPLETE/FAILED
 [98-drift-checks] VIOLATION: check_container_ports: manual port literal found in container Quadlets
 [98-drift-checks] VIOLATION: check_no_residual_placeholders: <ROOT>/usr/share/mios/mios.toml: missing SSOT
-[98-drift-checks] VIOLATION: check_internal_ports_distinct: Traceback (most recent call last):
-[98-drift-checks] VIOLATION: check_internal_ports_distinct:   File "<stdin>", line 2, in <module>
-[98-drift-checks] VIOLATION: check_internal_ports_distinct: FileNotFoundError: [Errno 2] No such file or directory: '<ROOT>/usr/share/mios/mios.toml'
+[98-drift-checks] VIOLATION: check_internal_ports_distinct: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_bootstrap_sync: [sync-bootstrap] bootstrap repo absent: No such file or directory (os error 2); Law 15 NOT checked
 [98-drift-checks] VIOLATION: check_cross_repo_equivalence: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_agent_pipe_budgets: budget census:     Missing mios.toml at <ROOT>/usr/share/mios/mios.toml
 [98-drift-checks] VIOLATION: check_no_bare_port_literals: [miosd:drift] Running native drift checks at root: <ROOT>
 [98-drift-checks] VIOLATION: [miosd:drift] [1/1 FAIL +0s] check_no_bare_port_literals: usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_no_bare_port_literals: [miosd:drift] Summary: 1/1 | PASS 0 FAIL 1 MISSING 0 SKIP 0 | elapsed 0s | INCOMPLETE/FAILED
-[98-drift-checks] VIOLATION: check_unit_port_float: Traceback (most recent call last):
-[98-drift-checks] VIOLATION: check_unit_port_float:   File "<stdin>", line 3, in <module>
-[98-drift-checks] VIOLATION: check_unit_port_float: FileNotFoundError: [Errno 2] No such file or directory: '<ROOT>/usr/share/mios/mios.toml'
+[98-drift-checks] VIOLATION: check_unit_port_float: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_dotfiles_projection: usr/libexec/mios/mios-dotfiles-render absent -- a tracked deliverable is missing, so this check cannot run
 [98-drift-checks] VIOLATION: check_dotfiles_registry_schema: dotfiles registry: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_edge_generators: usr/libexec/mios/ux/wm_config_gen.py absent -- a tracked generator is missing, so its golden cannot be regenerated
@@ -509,7 +499,7 @@ python3: can't open file '<ROOT>/tools/check-runtime.py': [Errno 2] No such file
 [98-drift-checks] VIOLATION: check_unit_dependency_closure:     [unit-dependency-closure] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_docs_ratchet:     [docs-ratchet] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_header_integrity:     [header-integrity] cannot enumerate the tree (git ls-files failed in <ROOT> (exit 128): fatal: not a git repository (or any of the parent directories): .git), so no file header was inspected
-mios-unit-gen: cannot read <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
+[98-drift-checks] VIOLATION: check_condition_fidelity: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_db_ssot_export: <ROOT>/usr/libexec/mios/mios-db-export is missing
 [98-drift-checks] VIOLATION: check_libexec_build_cruft: git lists no tracked file under usr/libexec/mios, so build cruft cannot be ruled out: fatal: not a git repository (or any of the parent directories): .git
 [98-drift-checks] VIOLATION: check_floated_env_backed: usr/share/mios/reference/env-baseline.txt is absent, so no floated name can be looked up
@@ -553,6 +543,7 @@ python3: can't open file '<ROOT>/tools/check-docs.py': [Errno 2] No such file or
 Error: generate-standardize-docs: [standardize-docs] could not run: no Markdown files found under root '<ROOT>'
 [98-drift-checks] VIOLATION: check_standardize_docs: specs/ markdown documentation is unstandardized -- run mios-gen standardize-docs
 [98-drift-checks] VIOLATION: check_vllm_name_canonical: found legacy MIOS_AI_VLLM_ or MIOS_AI_SGLANG_ long names in active code or automation
+python3: can't open file '<ROOT>/tools/pipe-parity-check.py': [Errno 2] No such file or directory
 [98-drift-checks] VIOLATION: check_pipe_extraction_parity: mios_pipe extraction surface parity or one-way import rule violated
 Error: generate-render-desktop: render-desktop: <ROOT>/usr/share/mios/mios.toml could not be read: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_desktop_launchers: desktop launchers drifted from SSOT (run 'just sync' or 'mios-gen render-desktop --root <ROOT>')
@@ -608,9 +599,7 @@ Error: generate-render-fastfetch: Missing SSOT toml file: <ROOT>/usr/share/mios/
 [98-drift-checks] VIOLATION: check_blade_coverage:     [blade-coverage] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_blade_karg: blade-karg: IO error: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_blade_reconcile_schema:     [blade-reconcile-schema] check_blade_reconcile_schema: a required SSOT file is missing, so nothing was compared
-[98-drift-checks] VIOLATION: check_no_tailnet_ip_literal: Traceback (most recent call last):
-[98-drift-checks] VIOLATION: check_no_tailnet_ip_literal:   File "<stdin>", line 3, in <module>
-[98-drift-checks] VIOLATION: check_no_tailnet_ip_literal: FileNotFoundError: [Errno 2] No such file or directory: '<ROOT>/usr/share/mios/mios.toml'
+[98-drift-checks] VIOLATION: check_no_tailnet_ip_literal: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_role_ssot:     [role-ssot] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_port_fallbacks:     [port-fallbacks] cannot read <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_node_pool:     [node-pool] cannot read <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
@@ -711,5 +700,5 @@ FAIL: cannot read <ROOT>/llms.txt: No such file or directory (os error 2)
 [98-drift-checks]   skipped: check_resolver_differential_proptest (cargo missing)
 [98-drift-checks]   skipped: check_bake_ref_defaults (no git repository)
 [98-drift-checks]   skipped: check_target_languages (no git repository)
-[98-drift-checks] FAIL: 340 drift violation above
+[98-drift-checks] FAIL: 335 drift violation above
 ---- exit 1 ----

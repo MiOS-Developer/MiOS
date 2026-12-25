@@ -2,6 +2,7 @@
 // AI-related: src/mios-rs/mios-gate/src/port/mod.rs, tools/mios_tracked.py
 use crate::Report;
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -246,6 +247,56 @@ pub fn ported_source(root: &Path, path: &Path) -> Option<String> {
     sources.find(|source| row.is_match(source))
 }
 
+/// Whether `path` is a file that can be started.
+pub fn executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    let runs = |m: std::fs::Metadata| {
+        std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0
+    };
+    #[cfg(not(unix))]
+    let runs = |_| true;
+    path.is_file() && path.metadata().is_ok_and(runs)
+}
+
+/// The MiOS program the gate script would start: a named directory settles it, then the program
+/// named in the variable `own`, the newest build in the checkout, and the one installed below
+/// `system`.
+pub fn native_bin(
+    root: &Path,
+    program: &str,
+    own: &str,
+    env: impl Fn(&str) -> Option<OsString>,
+    system: &Path,
+) -> Option<PathBuf> {
+    let named = |name| env(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let runs = |path: &PathBuf| executable(path);
+    if let Some(dir) = named("MIOS_NATIVE_BIN_DIR") {
+        return Some(dir.join(program)).filter(runs);
+    }
+    let newest = || {
+        ["src/mios-rs", "tools/native"]
+            .iter()
+            .flat_map(|workspace| {
+                [
+                    "",
+                    "x86_64-unknown-linux-musl",
+                    "aarch64-unknown-linux-musl",
+                ]
+                .map(|target| root.join(workspace).join("target").join(target))
+            })
+            .flat_map(|target| ["release", "debug"].map(|b| target.join(b).join(program)))
+            .filter(runs)
+            .max_by_key(|path| path.metadata().and_then(|m| m.modified()).ok())
+    };
+    let installed = || {
+        ["usr/libexec/mios", "usr/bin", "opt/mios/bin"]
+            .map(|dir| system.join(dir).join(program))
+            .into_iter()
+            .find(runs)
+    };
+    named(own).filter(runs).or_else(newest).or_else(installed)
+}
+
 /// Whether a check's subject is there: Ok(false) when this tree never had it (skip), an error when
 /// it is tracked but gone from the worktree.
 pub fn present(root: &Path, path: &Path) -> Result<bool, String> {
@@ -269,6 +320,8 @@ pub fn present(root: &Path, path: &Path) -> Result<bool, String> {
 pub struct Walk<'a> {
     pub extra_skip: &'a [&'a str],
     pub skip_dotfiles: bool,
+    /// Enter every directory, WALK_SKIP_DIRS and nested repositories too.
+    pub whole: bool,
 }
 
 /// Every file below `start` in sorted top-down order, not entering WALK_SKIP_DIRS, nested git
@@ -296,7 +349,7 @@ fn walk_tree(start: &Path, how: Walk) -> (Vec<PathBuf>, Vec<String>) {
             Err(e) => return out.1.push(format!("{}: {e}", dir.display())),
         };
         entries.sort_by_key(std::fs::DirEntry::file_name);
-        if !top && entries.iter().any(|e| e.file_name() == ".git") {
+        if !top && !how.whole && entries.iter().any(|e| e.file_name() == ".git") {
             return;
         }
         let mut dirs = Vec::new();
@@ -308,7 +361,7 @@ fn walk_tree(start: &Path, how: Walk) -> (Vec<PathBuf>, Vec<String>) {
             } else if !path.is_symlink() {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
-                let skip = WALK_SKIP_DIRS.contains(&&*name)
+                let skip = (!how.whole && WALK_SKIP_DIRS.contains(&&*name))
                     || how.extra_skip.contains(&&*name)
                     || (how.skip_dotfiles && name.starts_with('.'));
                 if !skip {
@@ -328,7 +381,8 @@ fn walk_tree(start: &Path, how: Walk) -> (Vec<PathBuf>, Vec<String>) {
 /// `path` relative to `root` when it is inside, else as given.
 pub fn under(path: &Path, root: &Path) -> String {
     let rel = path.strip_prefix(root).unwrap_or(path);
-    rel.to_string_lossy().replace('\\', "/")
+    rel.to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/")
 }
 
 /// Numeric `[ports]` keys; stack_id is an offset, not a port.
@@ -651,10 +705,24 @@ mod tests {
                     let how = Walk {
                         extra_skip: &["extra"],
                         skip_dotfiles: true,
+                        ..Walk::default()
                     };
                     try_walk(root, how).map_or_else(|why| why, |found| listing(found, root))
                 },
                 "b.txt dangling a/x.py",
+            ),
+            (
+                "a whole walk enters every directory that is no link",
+                NESTED,
+                &[Remove(".git")],
+                |root| {
+                    let how = Walk {
+                        whole: true,
+                        ..Walk::default()
+                    };
+                    listing(walk(root, how), root)
+                },
+                "b.txt dangling .cargo/registry/y.py .conf/c.py .devloop/scratch/y.py a/x.py a/target/y.py a/vendored/tool/y.py extra/e.py repo/z.py repo/.git/HEAD",
             ),
             (
                 "a directory that cannot be listed fails a complete walk",
