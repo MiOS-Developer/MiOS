@@ -193,6 +193,12 @@ class TestSendMessageToPeer(_A2AClientBase):
         self.assertEqual(msg["parts"][0]["mediaType"], "text/plain")
         self.assertNotIn("kind", msg["parts"][0])
         self.assertEqual(rep.calls, [("p1", True)])
+        self.assertNotIn("mios-without", client.last["headers"])
+        import mios_callers
+        held = mios_callers.without.set("desktop")
+        self.addCleanup(mios_callers.without.reset, held)
+        _run(mios_a2a_client._a2a_send_message_to_peer("p1", "hello peer"))
+        self.assertEqual(client.last["headers"]["mios-without"], "desktop", "the other machine keeps its desktop too")
 
     def test_send_unwraps_bare_task_result(self):
         peers = {"p1": {"id": "p1", "url": "http://a:8640", "status": "ready",

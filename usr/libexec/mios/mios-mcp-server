@@ -310,14 +310,13 @@ def _http_get(path: str, timeout: int | None = None) -> dict:
 
 
 def _http_post(path: str, body: dict) -> dict:
-    without = mios_callers.without.get()
     req = urllib.request.Request(
         f"{AGENT_PIPE_URL}{path}",
         data=json.dumps(body).encode("utf-8"),
         headers={
             "Accept": "application/json",
             "Content-Type": "application/json",
-            **({mios_callers.WITHOUT: without} if without else {}),
+            **mios_callers.passed_on(),
         },
         method="POST",
     )
