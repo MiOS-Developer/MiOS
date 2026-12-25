@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Lists tracked files or walks filesystem trees under one explicit enumeration contract (git-index vs filesystem-walk with canonical skip rules).
-# AI-related: tools/drift-checks.py, tools/check-testhygiene.py, tools/check-docs.py, tools/check-ssot.py, tools/sync-bootstrap.py
-# AI-functions: tracked, walk_tree, tracked_modes, native_install_paths, rooted_target, rooted_resolve
+# AI-related: tools/drift-checks.py, tools/check-testhygiene.py, tools/check-docs.py, tools/ci-suites.py
+# AI-functions: tracked, walk_tree, tracked_modes, native_install_paths, rooted_resolve
 """One enumeration contract for "the files in this tree" (task_2434):
 `tracked()` reads `git ls-files` (tracked surface/ratchets; raises on error or
 empty listing, see f66e6efc); `walk_tree()` walks disk with `WALK_SKIP_DIRS`
@@ -185,26 +185,6 @@ def _root_input(root: str, path: str):
     if os.name == "nt" and re.match(r"^[A-Za-z]:", text):
         raise ValueError("drive-qualified target escapes the checkout root")
     return text.startswith("/"), parts
-
-
-def _root_parts(root: str, path: str, parent=()) -> list[str]:
-    """Lexical image-relative components; reject traversal above the image root."""
-    absolute, incoming = _root_input(root, path)
-    parts = [] if absolute else list(parent)
-    for part in incoming:
-        if part == "..":
-            if not parts:
-                raise ValueError("symlink target escapes the checkout root")
-            parts.pop()
-        else:
-            parts.append(part)
-    return parts
-
-
-def rooted_target(root: str, link: str, target: str) -> Path:
-    """Map a link target into the image root without following host paths."""
-    link_parts = _root_parts(root, link)
-    return Path(os.path.abspath(root)).joinpath(*_root_parts(root, target, link_parts[:-1]))
 
 
 def rooted_resolve(root: str, path: str, declared_paths=()) -> Path:

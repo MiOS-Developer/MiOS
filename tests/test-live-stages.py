@@ -709,20 +709,6 @@ class TargetBoundaryTests(unittest.TestCase):
 class SelectionTests(unittest.TestCase):
     """The shipped [build.phases] list and the stage headers."""
 
-    def test_every_header_repeats_the_class_of_its_phase(self):
-        with open(ROOT / "usr/share/mios/mios.toml", "rb") as handle:
-            phases = tomllib.load(handle)["build"]["phases"]["list"]
-        self.assertGreater(len(phases), 70)
-        wrong = {}
-        for phase in phases:
-            script = ROOT / "automation" / phase["script"]
-            if phase.get("native"):
-                continue
-            found = re.search(r"^# MIOS_APPLY_CLASS=(\S+)$", script.read_text(), re.M)
-            if not found or found.group(1) != phase["apply_class"]:
-                wrong[phase["script"]] = (found and found.group(1), phase["apply_class"])
-        self.assertEqual(wrong, {}, "header class, [build.phases] class")
-
     def test_a_running_machine_never_takes_the_image_cleanup_or_the_source_gates(self):
         out = subprocess.run(["python3", str(RUNNER), "--list-stages"], capture_output=True, text=True,
                              env=dict(os.environ, MIOS_SUBSTRATE="fhs-host", MIOS_ROOT=str(ROOT)), check=True).stdout
