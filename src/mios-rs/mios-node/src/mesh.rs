@@ -415,6 +415,24 @@ pub mod ble {
 
         #[test]
         fn test_ble_bootstrap_full_encrypted_provisioning_flow() {
+            // Phones in the field look for these ids and state numbers.
+            for (number, uuid) in [
+                BLE_SERVICE_UUID,
+                BLE_CHAR_IDENTITY_UUID,
+                BLE_CHAR_ECDH_UUID,
+                BLE_CHAR_PROVISION_UUID,
+            ]
+            .iter()
+            .enumerate()
+            {
+                let wanted = format!("4D494F53-{:04}-1000-8000-00805F9B34FB", number + 1);
+                assert_eq!(**uuid, wanted);
+            }
+            use BleBootstrapState::{Handshaking, Provisioned, Unprovisioned};
+            assert_eq!(
+                [Unprovisioned as u8, Handshaking as u8, Provisioned as u8],
+                [0, 1, 3]
+            );
             let adapter: Arc<dyn BleAdapter> = Arc::new(MockBleAdapter::new());
             let bootstrap = BleMeshBootstrap::new(42, Arc::clone(&adapter)).unwrap();
 
@@ -450,6 +468,7 @@ pub mod ble {
             assert_eq!(provisioned.ssid, "MiOS-Mesh-WiFi");
             assert_eq!(provisioned.psk, "Sup3rS3cur3P@ss");
             assert_eq!(provisioned.cluster_token, "tok_cluster_9988");
+            assert_eq!(provisioned.coordinator_endpoint, "192.168.1.1:8650");
             assert_eq!(bootstrap.state(), BleBootstrapState::Provisioned);
             assert!(!adapter.is_advertising()); // Advertising stopped upon successful bootstrap
         }
@@ -778,9 +797,10 @@ pub mod overlay {
             router.record_missed_heartbeat(202, TransportType::LanBroadcast, 1000);
             router.record_missed_heartbeat(202, TransportType::LanBroadcast, 2000);
             router.record_missed_heartbeat(202, TransportType::LanBroadcast, 3000);
+            assert!(router.is_peer_partitioned(202));
             assert_eq!(
-                router.select_route(202).unwrap().0,
-                TransportType::Tailscale
+                router.select_route(202).unwrap(),
+                (TransportType::Tailscale, "100.64.0.109:8650".to_string())
             );
 
             // LAN probes resume at t=4000

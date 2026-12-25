@@ -461,7 +461,8 @@ class TestPortalHome(unittest.TestCase):
         self.assertIn("--mh-g-filter:blur(calc(1.4142 * var(--mh-device-px,1px)))", ts[0])
         self.assertIn(".mios-glass{background:var(--mh-glass)", ts[0])
         self.assertIn("--mh-gap:21.5px;", ts[1])
-        self.assertIn("radial-gradient(ellipse 66% 24px at 77% 8%", ts[1])
+        self.assertIn("radial-gradient(ellipse var(--mh-rim-spread) 24px at 77% 8%", ts[1])
+        self.assertIn("--mh-rim-spread:66%;", ts[1])
 
     def test_wallpaper_projects_only_ssot_palette_and_motion(self):
         merged = _vendor()

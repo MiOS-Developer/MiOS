@@ -215,3 +215,77 @@ impl MiOSNode {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn each_kind_of_frame_gets_its_own_answer() {
+        let node = MiOSNode::new(10, 0);
+        let mut peer = StateStore::new(20);
+        peer.set("mesh.domain".to_string(), b"mios.local".to_vec());
+        let heartbeat = HeartbeatPayload {
+            uptime_secs: 60,
+            cpu_load_pct: 5,
+            mem_available_kb: 1024,
+            active_tasks: 0,
+        };
+        let sync = StateSyncPayload {
+            vector_clock: peer.vector_clock.clone(),
+            mutations: peer.replicable_elements(),
+        };
+        let task = TaskOffloadPayload {
+            task_id: 7,
+            tier: 1,
+            target_arch: 0,
+            memory_limit_bytes: 1024 * 1024,
+            execution_timeout_ms: 1000,
+            code_bytes: crate::sandbox::wasm::ECHO_MODULE.to_vec(),
+            input_data: b"ping".to_vec(),
+            signature: None,
+            public_key: None,
+        };
+
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let sender = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let from = sender.local_addr().unwrap();
+        // Silent kinds come first, so an answer to one of them would arrive in the place of the next.
+        for (kind, payload, answer) in [
+            (MessageType::Heartbeat, serde_json::to_vec(&heartbeat), None),
+            (MessageType::NodeAnnounce, Ok(b"{}".to_vec()), None),
+            (MessageType::StateSync, Ok(b"not json".to_vec()), None),
+            (
+                MessageType::StateSync,
+                serde_json::to_vec(&sync),
+                Some(MessageType::StateAck),
+            ),
+            (
+                MessageType::TaskOffload,
+                serde_json::to_vec(&task),
+                Some(MessageType::TaskResult),
+            ),
+        ] {
+            let frame = Frame::new(kind, 20, payload.unwrap());
+            node.handle_frame(frame, from, &socket).await.unwrap();
+            let Some(answer) = answer else { continue };
+            let mut buf = vec![0; 65535];
+            let wait = time::timeout(Duration::from_secs(5), sender.recv(&mut buf));
+            let len = wait.await.expect("an answer").unwrap();
+            let got = Frame::decode(&buf[..len]).unwrap();
+            assert_eq!((got.header.msg_type, got.header.node_id), (answer, 10));
+            if answer == MessageType::StateAck {
+                let ack: StateAckPayload = serde_json::from_slice(&got.payload).unwrap();
+                assert_eq!((ack.node_id, ack.applied_count), (10, 1));
+            } else {
+                let result: TaskResultPayload = serde_json::from_slice(&got.payload).unwrap();
+                assert_eq!((result.task_id, result.success), (7, true));
+                assert_eq!(result.output_data, b"ping");
+            }
+        }
+        let table = node.routing_table.lock().unwrap();
+        assert_eq!((table.len(), table[&20].addr), (1, from));
+        let store = node.state_store.lock().unwrap();
+        assert_eq!(store.get("mesh.domain"), Some(&b"mios.local".to_vec()));
+    }
+}

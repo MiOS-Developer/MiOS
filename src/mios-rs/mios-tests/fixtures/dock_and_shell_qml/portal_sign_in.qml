@@ -10,7 +10,7 @@ QS.ShellRoot {
     PortalLoginPopup { id: second; portalData: root.pd; primaryOutput: false }
     QS.FloatingWindow {
         implicitWidth: 600; implicitHeight: 600; visible: true
-        ServicesView { id: services; portal: root.pd; theme: Theme {} width: 600; onRestartRequested: id => root.asked.push(id) }
+        ServicesView { id: services; portal: root.pd; theme: Theme {} width: 600; }
         SwarmView { id: swarm; portal: root.pd; theme: Theme {} width: 600 }
     }
     function saw(step, more) {
@@ -18,11 +18,11 @@ QS.ShellRoot {
             + " [" + pd.lastError + "] " + (more ? JSON.stringify(more) : ""))
     }
     function enter(password) { popup.input.text = password; popup.submitLogin() }
-    property var asked: []
     // The cards a page draws, and a click on one of them.
     function cards(item) {
         return item.modelData ? [item] : [].concat(...Array.from(item.children).map(cards))
     }
+    function forge() { return cards(services).find(c => c.modelData.id === "7") }
     function click(card) { Array.from(card.children).find(c => c instanceof MouseArea).clicked(null) }
     readonly property bool loaded: pd.authed && pd.services.length > 0 && pd.swarmNodes.length > 0
 
@@ -40,10 +40,13 @@ QS.ShellRoot {
         [() => !pd.loading && pd.lastError, () => { saw("refused"); enter("right-pass") }],
         [() => loaded, () => { saw("signed in", { window: PortalLogin.promptWindow === null, cpu: pd.stats.cpu,
             services: services.serviceRows, swarm: swarm.swarmRows, shown: [cards(services).length, cards(swarm).length] })
-            // The restart asks for the status again, and that finds the session expired.
-            click(cards(services).find(c => c.modelData.id === "7")); saw("restarting", { asked: asked }) }],
-        [() => !pd.authed && !pd.loading, () => { PortalLogin.request(); saw("expired"); enter("right-pass") }],
-        [() => loaded && !pd.loading, () => { PortalLogin.logout(); saw("signed out", { left: pd.services.length + pd.swarmNodes.length, stats: pd.stats }); PortalLogin.request() }],
+            click(forge()) }],
+        [() => pd.serviceDetail, () => { const unfolded = [forge().height > Glass.bar, services.describe(forge().detail)]
+            click(forge()); saw("a service", { unfolded: unfolded, folded: forge().height === Glass.bar && !pd.serviceDetail }); click(forge()) }],
+        // The next look at the status finds the session expired.
+        [() => pd.serviceDetail, () => pd.refresh()],
+        [() => !pd.authed && !pd.loading, () => { saw("expired", { ask: pd.expired, detail: pd.serviceDetail }); PortalLogin.request(); enter("right-pass") }],
+        [() => loaded && !pd.loading, () => { const asked = pd.expired; PortalLogin.logout(); saw("signed out", { ask: asked, left: pd.services.length + pd.swarmNodes.length, stats: pd.stats }); PortalLogin.request() }],
         [() => popup.open, () => { PortalLogin.close(); saw("closed", { window: PortalLogin.promptWindow === null }) }],
     ]
     Timer {

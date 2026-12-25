@@ -983,13 +983,8 @@ EOF
         }
         let suites = files(r"^tests/portal-home/.*\.test\.ts$");
         assert!(suites.len() >= 4, "{suites:?}");
-        // styles.ts still holds three sizes that belong in [theme.portal_style]; drop this exception once they moved.
-        let known = "positive: no size or percentage literal is left in the stylesheet";
-        assert!(suites.iter().any(|suite| text(suite).contains(known)));
         let flags = "--experimental-strip-types --no-warnings --test --test-reporter=tap";
-        let test = run("node").args(flags.split(' '));
-        let test = test.args([format!("--test-skip-pattern=^{known}")]);
-        let said = test.args(suites).ok()?;
+        let said = run("node").args(flags.split(' ')).args(suites).ok()?;
         has(&said, &["\n# fail 0\n"])?;
         lacks(&said, &["\n# pass 0\n"])
     }),

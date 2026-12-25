@@ -846,6 +846,7 @@ pub fn keys_and_login() -> Check {
         "same portal=true rows=0+0",
         "wrong password: signed in=false rows=0+0",
         "right password: signed in=true rows=1+1",
+        "asked again=false,true,false",
         "capsule 160x70 corner clear=true top filled=true side filled=true",
     ] {
         said(line)?;

@@ -146,14 +146,18 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<String>>) -> std::io::Result<()
                 200,
                 json!({"cpu": 12, "services": [
                 {"name": "mios-agent-pipe", "state": "active"},
-                {"id": 7, "label": "Forge", "systemd_unit": "mios-forge.service", "active": "FAILED", "substate": "exit 1"}]}),
+                {"id": 7, "label": "Forge", "systemd_unit": "mios-forge.service", "active": "FAILED", "substate": "exit 1", "port": 8300},
+                {"name": "Search", "ok": true, "state": "", "port": 8301}, {"name": "Files", "ok": false, "state": "", "port": 8302}]}),
             ),
             "GET /portal/swarm" => (
                 200,
                 json!({"nodes": [
-                {"agent_id": "a1", "kind": "Head", "session_name": "main", "state": "Working", "load": 0.5}, {"name": "blade-1"}]}),
+                {"agent_id": "a1", "kind": "Head", "session_name": "main", "state": "Working", "load": 0.5}, {"name": "blade-1"}, {"name": "up", "reachable": true}, {"name": "gone", "reachable": false}]}),
             ),
-            "POST /portal/service/7" => (200, json!({"ok": true})),
+            "GET /portal/service/8300" => (
+                200,
+                json!({"port": 8300, "ok": false, "container": "mios-forge", "state": "exited", "image": "forge:1", "logs": "1\n2\n3\n4\n5\nlast line\n"}),
+            ),
             _ => (404, json!({"error": "not found"})),
         };
         let reply = reply.to_string();
@@ -244,10 +248,10 @@ empty: open out [Enter your Portal password.]
 blank: open out [Password is required]
 sending: open out [] {"left":""}
 refused: open out [Invalid portal credentials]
-signed in: shut token in [] {"window":true,"cpu":12,"services":[{"id":"mios-agent-pipe","name":"mios-agent-pipe","unit":"mios-agent-pipe","state":"active","health":"healthy","summary":"active"},{"id":"7","name":"Forge","unit":"mios-forge.service","state":"failed","health":"unhealthy","summary":"exit 1"}],"swarm":[{"id":"a1","name":"a1","role":"head","lane":"main","status":"working","load":"0.5"},{"id":"1","name":"blade-1","role":"worker","lane":"default","status":"idle","load":""}],"shown":[2,2]}
-restarting: shut token in [] {"asked":["7"]}
-expired: open out [session expired]
-signed out: shut out [] {"left":0,"stats":{}}
+signed in: shut token in [] {"window":true,"cpu":12,"services":[{"id":"mios-agent-pipe","name":"mios-agent-pipe","unit":"mios-agent-pipe","state":"active","health":"healthy","summary":"active","port":0},{"id":"7","name":"Forge","unit":"mios-forge.service","state":"failed","health":"unhealthy","summary":"exit 1","port":8300},{"id":"Search","name":"Search","unit":"Search","state":"active","health":"healthy","summary":"active","port":8301},{"id":"Files","name":"Files","unit":"Files","state":"inactive","health":"degraded","summary":"inactive","port":8302}],"swarm":[{"id":"a1","name":"a1","role":"head","lane":"main","status":"working","load":"0.5"},{"id":"1","name":"blade-1","role":"worker","lane":"default","status":"idle","load":""},{"id":"2","name":"up","role":"worker","lane":"default","status":"online","load":""},{"id":"3","name":"gone","role":"worker","lane":"default","status":"offline","load":""}],"shown":[4,4]}
+a service: shut token in [] {"unfolded":[true,"Does not answer on port 8300\nmios-forge · exited · forge:1\n2\n3\n4\n5\nlast line"],"folded":true}
+expired: shut out [session expired] {"ask":true,"detail":null}
+signed out: shut out [] {"ask":false,"left":0,"stats":{}}
 closed: shut out [] {"window":true}
 "#;
 const NO_PORT: &str = r#"
@@ -674,9 +678,9 @@ pub const CASES: &[Case] = &[
             };
             let used = Regex::new(r"\btheme\.([A-Za-z_]\w*)")?;
             assert!(!known("brandCyanFake"));
-            for (file, signal) in [
-                ("ServicesView", "restartRequested"),
-                ("SwarmView", "refreshRequested"),
+            for (file, own) in [
+                ("ServicesView", "function describe("),
+                ("SwarmView", "signal refreshRequested("),
             ] {
                 let source = code(qml(file));
                 has(
@@ -687,7 +691,7 @@ pub const CASES: &[Case] = &[
                         "required property QtObject portal",
                         "required property QtObject theme",
                         "PortalLogin.request()",
-                        &format!("signal {signal}("),
+                        own,
                     ],
                 )?;
                 let names: Vec<&str> = used
@@ -764,6 +768,18 @@ pub const CASES: &[Case] = &[
         let posts = |path: &str| server.contains(&format!("@portal_router.post(\"{path}\")"));
         assert!(posts(&path), "{path}");
         assert!(!posts("/login"), "/login is only the page");
+        // Everything else the shell asks the Portal for has a page there, asked the same way.
+        let ask = Regex::new(r#"_request\("([A-Z]+)", "([^"]+)""#)?;
+        let asks: Vec<_> = ask.captures_iter(&data).collect();
+        assert!(asks.len() >= 3, "{}", asks.len());
+        for asked in asks {
+            let start = format!("@portal_router.{}(\"{}", asked[1].to_lowercase(), &asked[2]);
+            let known = server.lines().any(|line| {
+                line.strip_prefix(&start)
+                    .is_some_and(|rest| rest.starts_with(['"', '{']))
+            });
+            assert!(known, "the Portal has no {}", &asked[0]);
+        }
         Ok(())
     }),
     (
@@ -786,10 +802,9 @@ pub const CASES: &[Case] = &[
                 [
                     login("wrong-pass"),
                     login("right-pass"),
-                    "/portal/service/7".into(),
                     login("right-pass")
                 ],
-                "nothing empty is sent, and a click on a service asks for its restart"
+                "nothing empty is sent, and a click on a service changes nothing on the server"
             );
             assert!(asked.iter().filter(|a| *a == "GET /portal/swarm").count() >= 2);
             assert!(!left.is_empty(), "Quickshell keeps its log");

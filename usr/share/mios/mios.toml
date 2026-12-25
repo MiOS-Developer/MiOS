@@ -3211,7 +3211,6 @@ fields = [
   { key = "desktop.launch.environment_program", label = "Application environment executable" },
   { key = "desktop.launch.terminal_command", label = "Terminal argv" },
   { key = "desktop.launch.application_dirs", label = "Desktop entry directories" },
-  { key = "desktop.launchers.mios-zen.flatpak_app_id", label = "MiOS browser Flatpak application ID" },
   { key = "apps.aumid", text = "Taskbar grouping" },
   { key = "storage.cephfs.data_pool_hot", text = "SSD-backed hot data" },
   { key = "storage.cephfs.data_pool_bulk", text = "HDD-backed bulk data" },
@@ -3260,7 +3259,7 @@ fields = [
   { key = "mcp.tmux.workspace.layout.monitor_min_rows", label = "Monitor minimum rows, floor of a slim monitor (3-40)" },
   { key = "mcp.tmux.workspace.layout.spiral_share", label = "Spiral cell share (0.1-0.9)" },
   { key = "mcp.tmux.workspace.layout.spiral_start", label = "Spiral start after monitor (right|down|left|up)" },
-  { key = "mcp.tmux.workspace.layout.spiral_depth", label = "Spiral depth, worker cells shown (1-8)" },
+  { key = "mcp.tmux.workspace.layout.spiral_depth", label = "Spiral depth, worker cells shown (1-8)", type = "whole", min = 1, max = 8 },
   { key = "mcp.tmux.enabled", text = "Native terminal tools in MiOS MCP" },
   { key = "mcp.tmux.binary", text = "Installed upstream executable" },
   { key = "mcp.tmux.max_slots", text = "Private slots per client" },
@@ -5988,7 +5987,6 @@ exempt_files = [
   '^tests/test-mobile-controls-tab\.py$',
   '^tests/test-portal-product\.py$',
   '^tests/test-portal-terminal-init\.py$',
-  '^tests/golden/userenv-projection\.snap$',
   '^tests/test-task-1749-typed-exception-hierarchy-operator\.py$',
   '^tests/test-task-2057-give-mios-resolve-miette\.py$',
   '^tests/test-task-211-uishell-services-swarm\.py$',
@@ -19699,8 +19697,8 @@ ansi_15_bright_white    = "#EDE8DF"   # pure white
 # holds exactly these, and that every MIOS_* key it reads keeps a degrade-open fallback.
 # raw_install_url / raw_getmios_url are the curl|bash and irm|iex fallbacks used when no checkout exists.
 [bootstrap.entrypoints]
-raw_install_url   = "https://raw.githubusercontent.com/mios-dev/mios-bootstrap/main/install.sh"
-raw_getmios_url   = "https://raw.githubusercontent.com/mios-dev/mios-bootstrap/main/Get-MiOS.ps1"
+raw_install_url   = "https://raw.githubusercontent.com/mios-developer/mios-bootstrap/main/install.sh"
+raw_getmios_url   = "https://raw.githubusercontent.com/mios-developer/mios-bootstrap/main/Get-MiOS.ps1"
 # MIOS_* keys the entrypoints may read; each must be fallback-guarded (${KEY:-...} / -notin / $null-safe).
 guarded_env_keys  = ["MIOS_BOOTSTRAP_REPO", "MIOS_AGREEMENT_BANNER"]
 
@@ -19712,7 +19710,7 @@ bootstrap_repo   = "https://github.com/mios-developer/mios-bootstrap.git"
 branch           = "main"
 install_packages = true   # run dnf install on PACKAGES.md after FHS overlay
 reboot_on_finish = true   # interactive y/N prompt at end of install
-oneliner_url     = "https://raw.githubusercontent.com/mios-dev/mios-bootstrap/main/Get-MiOS.ps1"  # the literal `irm <url> | iex`; also the reboot-resume task's target
+oneliner_url     = "https://raw.githubusercontent.com/mios-developer/mios-bootstrap/main/Get-MiOS.ps1"  # the literal `irm <url> | iex`; also the reboot-resume task's target
 
 # The literal one-liner's stages, in order. A failed stage stops the run with failure_format filled from
 # its own row (step + key), and a rerun skips every stage whose ledger entry is already "done".
@@ -19731,7 +19729,7 @@ steps = [
 #   for a Linux/WSL target runs `wsl_handoff`; a POSIX door asked for a Windows-side action runs
 #   `windows_handoff` ({action} is one of windows_actions). {url} is raw_base + "/" + the door's path.
 [bootstrap.entry]
-raw_base         = "https://raw.githubusercontent.com/mios-dev/mios-bootstrap/main"
+raw_base         = "https://raw.githubusercontent.com/mios-developer/mios-bootstrap/main"
 command          = "cat"
 default_verb     = "install"
 verbs            = ["install"]               # one list for both doors; add a verb here, not in a script
@@ -20856,6 +20854,7 @@ active_mix_pct      = 26      # the current page in the sidebar: accent over tra
 scrollbar_mix_pct   = 30
 down_mix_pct        = 45      # the border of a card that is down: bad over the outline
 scrim_mix_pct       = 62      # behind the phone drawer: bg over transparent
+rim_spread_pct      = 66      # how far the light along the glass edge reaches along its side
 primary_mix_pct     = 84      # a primary button: accent over fg
 primary_hover_mix_pct = 70
 area_mix_pct        = 14      # under a chart's line
@@ -29187,6 +29186,7 @@ ai_hint = "Desktop entry for the SearXNG metasearch proxy; used by agents to ide
 mirror_files = [
   "Get-MiOS.ps1",
   "LICENSE",
+  "automation/lib/MiOS.Toml.psm1",   # the settings reader that every Windows installer script loads
   "build-mios.ps1",
   "installation/UNIFY.md",
   "installation/mios-common.ps1",
@@ -29817,7 +29817,6 @@ lint = [
 ]
 # Behavioural suites. Each asserts something about the tree it ships from.
 unit = [
-    "tests/test-xdg-filechooser-routing.py",
     "tests/test-task-927-ship-real-evaluation-suites.py",
     "tests/test-directory-dispatch.sh",
     "tests/test-mios-inputd.py",
@@ -29826,37 +29825,29 @@ unit = [
     "tests/test-mios-vm-bindings.py",
     "tests/powershell/run-pester.sh",
     "tests/test-sandbox-seccomp.sh",
-    "tests/test-pgvector-major-upgrade.sh",
     "tests/test-agents-entrypoint.py",
     "tests/test-ide-container.py",
     "tests/test-ide-live-parity.py",
     # Verified fixture suites: no real service, device, provider or image mutation.
     "tests/test-android-terminal-themes.py",
     "tests/test-mios-agy-handoff.py",
-    "tests/test_wsl_mirrored_net.py",
     "tools/mios-owui-migration/test_plan.py",
     "tools/patches/portal/test_phone_mode.py",
     "tools/patches/portal/test_private_output_apply.py",
     "tests/test-wait-live-program-trust.sh",
-    "tests/test-cpu-node-memory.py",
-    "tests/test-blade-reachability.sh",
     "tests/test-seat-auth-posture.sh",
-    "tests/test-hyprland-direct-scanout.sh",
     "tests/test-theme-merge.py",
     "tests/test-cdi-gen.py",
     "tests/test-cdi-device-isolate.sh",
     "tests/test-vscode-custom-css.sh",
     "tests/test-cloud-overlay.py",
     "tests/test-codespaces-profile.py",
-    "tests/test-swarm-pack-arming.sh",
     "tests/test-blade-enroll.sh",
     "tests/test-attest-server.sh",
     "tests/test-audio-stream-whisper.py",
     "tests/test-audio-tts-piper.py",
-    "tests/test-hardware-fallback.sh",
     "tests/test-mesh-distributor.py",
     "tests/test-task-failover.py",
-    "tests/test-user-cephfs.sh",
     "tests/test-video-encoder-probe.sh",
     "tests/test-thp-compaction.py",
     "tests/test-usbguard-sec.py",
@@ -29870,11 +29861,9 @@ unit = [
     "tests/test-livepatch-mok.py",
     "tests/test-xdp-fastpath.py",
     "tests/test-microvm-squashfs-nbd.py",
-    "tests/test-firewall-nftables.py",
     "tests/test-flatpak-overrides.py",
     "tests/test-tpm2-seal.py",
     "tests/test-subuid-alloc.py",
-    "tests/test-adguard-dns.py",
     "tests/test-cosign-publish.py",
     "tests/test-ebpf.py",
     "tests/test-net-anomaly.py",
@@ -29883,9 +29872,7 @@ unit = [
     "tests/test-events-websocket.py",
     "tests/test-gpu-numa.py",
     "tests/test-storage-segregate.py",
-    "tests/test-valkey-damaged-data.py",
     "tests/test-snapshot-transport-restore.py",
-    "tests/test-wol-proxy.py",
     "tests/test-ipkvm-manager.py",
     "tests/test-dispatcher-defense.py",
     "tests/test-ek-smart-extract.py",
@@ -29893,9 +29880,7 @@ unit = [
     "tests/test-launch-args.py",
     "tests/test-refine-guards.py",
     "tests/test-context-processing.py",
-    "tests/test-node-mesh.py",
     "tests/test-db.py",
-    "tests/test-storage-ceph.py",
     "tests/test-looking-glass.py",
     "tests/test-agent-pipe-scheduling.py",
     "tests/test-shm-kv.py",
@@ -29917,8 +29902,6 @@ unit = [
     "tests/test-trust-refresh-scope.py",
     "tests/test-node.py",
     "tests/test-storage.py",
-    "tests/test-log-streamer.py",
-    "tests/test-adversarial-t401-t406.py",
     "tests/test-multimonitor-sync.py",
     "tests/test-virt.py",
     "tests/test-hw.py",
@@ -29942,14 +29925,10 @@ unit = [
     "tests/test-session-migrate.py",
     "tests/test-ptp-time.py",
     "tests/test-uid-enforcement.py",
-    "tests/test-mesh-lanes.py",
     "tests/test-mcp.py",
     "tests/test-acoustic-wakeword-pipeline.py",
     "tests/test-nix-project.py",
-    "tests/test-mdns-wireguard-mesh.py",
-    "tests/test-vpn-killswitch.py",
     "tests/test-nat-traversal.py",
-    "tests/test-log-archiver-rag.py",
     "tests/test-service-mesh-proxy.py",
     "tests/test-agent-worktree.py",
     "tests/test-httpx-transport.py",
@@ -29998,94 +29977,57 @@ unit = [
     "tests/test-vision-redact.py",
     "tests/test-miosd-secret.sh",
     "tests/test-login-db-patroni.py",
-    "tests/test-login-db-copy.py",
     "tests/test-cpu-gemm-vectorization.sh",
     "tests/test-sys-sync-live-reload.sh",
-    "tests/test-ceph-snapshot-rollback.sh",
     "tests/test-ast-diff-peer-review.sh",
     "tests/test-numa-interleave-bandwidth.sh",
     "tests/test-kernel-module-signature-enforce.sh",
     "tests/test_pg_event_bus.py",
-    "tests/test-igpu-rpc-rust-e2e.py",
-    "tests/test-adversarial-igpu-rpc.py",
     "tests/test-gateway-wallpaper-rust-e2e.py",
     "tests/test-m5-sandbox-licensing.py",
-    "tests/test-fhs-sync-e2e.py",
     "tests/test-rde-engine.py",
     "tests/test-workspace-overlay-dryrun.sh",
     "tests/test-tetragon-quarantine.py",
     "tests/test-dgm-loop.py",
     "tests/test-pgvector-rls.py",
-    "tests/test-database-signin.py",
     "tests/test-shared-login.py",
-    "tests/test-login-db.py",
     "tests/test-people-db.py",
     "tests/test-cosign-trust-anchor.sh",
     "tests/test-keyring-autounlock.py",
-    "tests/test-document-portal-isolation.py",
     "tests/test-portal-probe.py",
     "tests/test-portal-terminal-init.py",
     "tests/test-credential-ssot.py",
     "tests/test-sign-in-pam.py",
-    "tests/test-hyprglass-edge-pass.py",
     "tests/test-android-portal-themes.py",
     "tests/test-android-tv-browser.py",
     "tests/test-mios-rdp-bridge.py",
     "tests/test-mios-rdp-gnome.py",
-    "tests/test-mios-services-firewall.py",
-    "tests/test-mios-serve-defaults.py",
-    "tests/test-mobile-controls-tab.py",
     "tests/test-notify-island.py",
-    "tests/test-wallpaper-per-output.py",
     "tests/test-mios-rdp-native.py",
     "tests/test-account-identity.py",
     "tests/test-dock-catalog.py",
     "tests/test-agent-apps-launcher.py",
     "tests/test-dock-app-inventory.py",
     "tests/test-service-families.py",
-    "tests/test-hypr3d-quality.py",
     "tests/test-shell-reserve.py",
     "tests/test-sysmon-vfio-adversarial.py",
     "tests/test-ide-agents.py",
-    "tests/test-hypr3d-stills.py",
-    "tests/test-hypr3d-edge-quality.py",
-    "tests/test-hypr3d-retina-spawn.py",
     "tests/test-hypr3d-crt.py",
     "tests/test-hypr3d-controller.py",
     "tests/test-hypr3d-room-input.py",
-    "tests/test-hypr3d-room-input-live.py",
-    "tests/test-window-fps-live.py",
     # Opt-in live suites (MIOS_LIVE_NESTED=1 inside a MiOS desktop session; each prints "skip:" and exits 0
     # otherwise) and real-binary suites (candidate binaries via MIOS_GEN / MIOS_CONTROLS / MIOS_MIOSD / ...).
-    "tests/test-generators-g1-live.py",
-    "tests/test-global-bindings-s0-live.py",
-    "tests/test-mios-controls-live.py",
-    "tests/test-nested-multiuse-live.py",
     "tests/test-remote-own-desktop.py",
-    "tests/test-nested-session-scaling.py",
-    "tests/test-pip-gravity-drawer-live.py",
     "tests/test-blender-mcp-live.py",
     "tests/test-blender-mcp-real.py",
     "tests/test-mios-controls.py",
     "tests/test-mcp-federation.py",
-    "tests/test-mios-lamp-live.py",
-    "tests/test-shaderglass.py",
-    "tests/test-hypr3d-spatial.py",
-    "tests/test-framerate.py",
-    "tests/test-app-launch-health.py",
-    "tests/test-framerate-retina-nested-live.py",
-    "tests/test-game-placement.py",
-    "tests/test-hypr3d-input-transitions-live.py",
-    "tests/test-hypr3d-input-transitions.py",
-    "tests/test-pip-behaviours-live.py",
     "tests/test-quickshell-candidate-live.py",
-    "tests/test-shaderglass-state.py",
     "tests/test-shell-appmenu-live.py",
     "tests/test-shell-hud-live.py",
     "tests/test-appmenu-global.py",
     "tests/test-design-language-live.py",
     "tests/test-gpu-display-routing.py",
-    "tests/test-hyprland-capture-patch-live.py",
     "tests/test-inputd-console-live.py",
     "tests/test-inputd-console.py",
     "tests/test-inputd-nav-live.py",
@@ -30098,7 +30040,6 @@ unit = [
     "tests/test-tmuxos-launcher-live.py",
     "tests/test-ui-margin-unify-live.py",
     "tests/test-owui-signin.py",
-    "tests/test-heavy-resource-guard.py",
     "tests/test-arm-blade-ssh-proot.py",
     "tests/test-nanokvm-render.py",
     "tests/test-drift-gate.py",
@@ -30116,7 +30057,6 @@ unit = [
     "tests/test-task-1755-port-mios-argval-enum.py",
     "tests/test-task-1758-remove-blocking-subprocess-run.py",
     "tests/test-task-1759-route-outbound-call-through.py",
-    "tests/test-task-176-task-nightly-pg-dump.py",
     "tests/test-task-1761-type-agent-node-registry.py",
     "tests/test-task-1763-golden-snapshot-parameterized-sql.py",
     "tests/test-task-1766-generate-ai-manifest-ssot.py",
@@ -30129,10 +30069,6 @@ unit = [
     "tests/test-task-1784-retire-shimmodule-re-exports.py",
     "tests/test-task-1786-type-property-test-scheduler.py",
     "tests/test-task-1788-type-golden-kv-cache.py",
-    "tests/test-task-191-igpu-move-igpu-inference.py",
-    "tests/test-task-192-igpu-llama-cpp-rpc.py",
-    "tests/test-task-2026-split-chrony-ptp-drop.py",
-    "tests/test-task-2091-float-pg-isready-loopback.py",
     "tests/test-task-2119-luks-one-table.py",
     "tests/test-task-2140-bootstrap-disk-signature-policy.py",
     "tests/test-task-2190-shared-golden-output-normalizer.py",
@@ -30149,13 +30085,11 @@ unit = [
     "tests/test-task-3161-put-gbnf-compiler-dispatch.py",
     "tests/test-task-3414-measure-vfio-group-assignment.py",
     "tests/test-task-3415-trace-llama-swap-queue.py",
-    "tests/test-task-3417-size-pgvector-hnsw-wal.py",
     "tests/test-task-3534-q1-brief-p0-sidecars.py",
     "tests/test-task-3562-agent-pipe-dispatch-validates.py",
     "tests/test-task-3576-metal-gpus-assigned-class.py",
     "tests/test-task-3578-gpu-co-tenancy-vllm.py",
     "tests/test-task-3581-keep-podman-machine-over.py",
-    "tests/test-task-3800-mirror-ssot-serve-routes.py",
     "tests/test-task-3811-package-host-venv-services.py",
     "tests/test-task-926-policy-arbiter-default.py",
     "tests/test-task-928-put-gbnf-compiler-dispatch.py",
@@ -30199,7 +30133,6 @@ tier = "unit"
 # Shrink-only baseline of test-named files no tier runs, found when the claim
 # check landed. A new one fails; claim or exempt one and delete its line.
 ".devcontainer/cloud-shell/inplace-debian/test_bundle.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
-"automation/tests/test-44-firewall-ports.sh" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "tests/e2e/tier1_coverage/test_t1_credentials.py" = "e2e suite under tests/e2e: no tier or glob invokes it"
 "tests/e2e/tier2_boundary/test_t2_boundary_credentials.py" = "e2e suite under tests/e2e: no tier or glob invokes it"
 "tests/portal-home/home.test.ts" = "node/TypeScript suite: no tier has a node runner"
@@ -30238,7 +30171,6 @@ tier = "unit"
 "tests/fixtures/mios-rdp/meter.sh" = "tests/test-mios-rdp-native.py"
 "tests/fixtures/mios-rdp/camlab.sh" = "tests/test-mios-rdp-native.py"
 "tests/fixtures/owui/preload-context-contract.py" = "tests/test-owui-preload-context.py"
-"tests/fixtures/database-signin.sh" = "tests/test-database-signin.py"
 "tests/fixtures/with-postgres.sh" = "tests/test-shared-login.py"
 
 [ci.tool_skips]
@@ -30592,14 +30524,20 @@ theme                  = { images = "all" }
 "theme.edge"           = { images = ["mios", "mios-dev", "mios-field"] }
 "theme.fastfetch"      = { images = "all" }
 "theme.font"           = { images = ["mios", "mios-dev", "mios-field", "mios-xbox", "mios-xbox-arm"] }
+"theme.matugen"        = { images = ["mios", "mios-dev", "mios-field"] }
+"theme.palette"        = { images = "all" }
+"theme.palettes"       = { images = "all" }
+"theme.portal_style"   = { images = ["mios", "mios-dev", "mios-field"] }
 "theme.prompt"         = { images = ["mios", "mios-dev", "mios-field", "mios-xbox", "mios-xbox-arm"] }
 "theme.search"         = { images = ["mios", "mios-dev", "mios-field"] }
 "theme.shell"          = { images = ["mios", "mios-dev", "mios-field"] }
+"theme.surface_gate"   = { images = "all" }
 "theme.terminal"       = { images = ["mios", "mios-dev", "mios-field", "mios-xbox", "mios-xbox-arm"] }
 "theme.tmux"           = { images = ["mios", "mios-dev", "mios-metal", "mios-field"] }
 "theme.wallpaper"      = { images = ["mios", "mios-dev", "mios-field", "mios-xbox", "mios-xbox-arm"] }
 "theme.web"            = { images = ["mios", "mios-dev", "mios-field"] }
 "theme.windows"        = { images = ["mios-xbox", "mios-xbox-arm"] }
+"theme.wsl_bridge"     = { images = ["mios-dev"] }
 branding               = { images = "all" }
 "branding.dashboard"   = { images = ["mios", "mios-dev", "mios-field", "mios-xbox", "mios-xbox-arm"] }
 "branding.windows"     = { images = ["mios-xbox", "mios-xbox-arm"] }
@@ -30634,6 +30572,7 @@ branding               = { images = "all" }
 "theme.wallpaper.linux_runner"      = "the Linux QML wallpaper host"
 "theme.wallpaper.linux_host"        = "the Linux QML wallpaper host"
 "theme.wallpaper.linux_web_host"    = "the Linux QML wallpaper host"
+"theme.surface_gate"                = "a check of the source tree when MiOS is built; no image reads it"
 "windows.xbox.research"             = "maintainers' research notes kept beside the spec; not image content"
 "branding.wallpaper"                = "the mios-bootstrap setup of an existing Windows reads it; the image takes its look from [theme]"
 "branding.wallpaper_style"          = "the mios-bootstrap setup of an existing Windows reads it; the image takes its look from [theme]"
@@ -30654,6 +30593,13 @@ branding               = { images = "all" }
 "theme.windows.opacity_pct"       = "the Windows transparency level: no image mechanism yet (xbox-bm-39)"
 "theme.wallpaper.renderer"        = "living-wallpaper settings: MiOS-Xbox renders none of them yet (xbox-bm-39)"
 "theme.wallpaper.framerate"       = "living-wallpaper settings: MiOS-Xbox renders none of them yet (xbox-bm-39)"
+"theme.wallpaper.edge_mobile_fps" = "living-wallpaper settings: MiOS-Xbox renders none of them yet (xbox-bm-39)"
+"theme.palette_name"              = "named palettes: the image renders [colors] as written, not the chosen palette, yet (xbox-bm-39)"
+"theme.palettes"                  = "named palettes: the image renders [colors] as written, not the chosen palette, yet (xbox-bm-39)"
+"theme.palette"                   = "the dark and light colour maps: the image renders one look from [colors], no light one, yet (xbox-bm-39)"
+"colors.canvas"                   = "the plain desktop background colour: no Windows surface of the image uses it yet (xbox-bm-39)"
+"colors.ink"                      = "the dark text on pastel controls: no Windows surface of the image uses it yet (xbox-bm-39)"
+"colors.primary_surface"          = "the seafoam control surface: no Windows surface of the image uses it yet (xbox-bm-39)"
 "theme.wallpaper.motion"          = "living-wallpaper settings: MiOS-Xbox renders none of them yet (xbox-bm-39)"
 "theme.wallpaper.native"          = "living-wallpaper settings: MiOS-Xbox renders none of them yet (xbox-bm-39)"
 "branding.living_wallpaper"       = "living-wallpaper settings: MiOS-Xbox renders none of them yet (xbox-bm-39)"
@@ -33358,7 +33304,7 @@ comment = "# No WantedBy: pulled in only by mios-agent-share.service (Requires=)
 [units."mios-wsl-early.service".Unit]
 comment = "# AI-hint: Executes /usr/libexec/mios/wsl-early to perform critical WSL2 pre-sysinit fixes, including rshared root and mounting /dev/net/tun and /dev/fuse, enabling subsequent system sandboxing.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' WSL2 pre-sysinit fixups (rshared root + /dev/{net/tun,fuse})"
-Documentation = 'https://github.com/mios-dev/MiOS'
+Documentation = 'https://github.com/mios-developer/MiOS'
 DefaultDependencies = 'no'
 After = 'systemd-tmpfiles-setup-dev.service systemd-remount-fs.service'
 Before = 'sysinit.target basic.target shutdown.target'
@@ -33620,7 +33566,7 @@ WantedBy = 'multi-user.target'
 [units."hermes-worker-firstboot.service".Unit]
 comment = "# AI-hint: Oneshot that seeds the non-thin Hermes WORKER config (/var/lib/mios/hermes-worker/config.yaml) from the vendor template before hermes-worker.service starts.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' Hermes-Worker first-boot config seed (:8643 non-thin worker)"
-Documentation = 'https://github.com/mios-dev/MiOS'
+Documentation = 'https://github.com/mios-developer/MiOS'
 After = 'local-fs.target systemd-tmpfiles-setup.service'
 Before = 'hermes-worker.service multi-user.target'
 ConditionPathExists = '/usr/libexec/mios/hermes-worker-firstboot'
@@ -34813,7 +34759,7 @@ WantedBy = 'timers.target'
 [units."mios-firstboot.target".Unit]
 comment = "# AI-hint: Defines the mios-firstboot.target unit to orchestrate initial provisioning services (CDI and libvirtd setup; GRD setup is obsolete, remote desktop is [remote.rdp]) during the first boot sequence of the MiOS system.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' first-boot provisioning"
-Documentation = 'https://github.com/mios-dev/MiOS'
+Documentation = 'https://github.com/mios-developer/MiOS'
 After = 'multi-user.target'
 Wants = 'mios-cdi-detect.service mios-libvirtd-setup.service'
 
@@ -35318,7 +35264,7 @@ WantedBy = 'multi-user.target'
 [units."mios-hermes-firstboot.service".Unit]
 comment = "# AI-hint: Initializes the Hermes gateway by generating the api.env file and ensuring the config.yaml matches the current schema, acting as a self-healing pre-boot step to provide required credentials and configuration for...\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' Hermes-Agent first-boot config + key generation"
-Documentation = 'https://github.com/mios-dev/MiOS'
+Documentation = 'https://github.com/mios-developer/MiOS'
 comment_1 = "# Runs before the DIRECT-install hermes-agent.service so the gateway\n# starts with a valid $HERMES_HOME/config.yaml + api.env already on\n# disk. The pre-2026-05-14 ordering targeted mios-hermes.service /\n# mios-hermes-workspace.service -- both deleted when the Hermes\n# container Quadlets were removed; hermes-agent.service is the runtime\n# now."
 After = 'local-fs.target systemd-tmpfiles-setup.service'
 Before = 'mios-agent-pipe.service multi-user.target'
@@ -35388,7 +35334,7 @@ WantedBy = 'graphical.target'
 [units."mios-k3s-cluster-config.service".Unit]
 comment = "# AI-hint: Oneshot that projects [k3s.cluster] into the k3s config drop-in and the agent marker before any k3s unit starts, so k3s-agent.service, k3s.service and mios-k3s.container evaluate their ConditionPathExists= against this boot's role.\n# AI-related: usr/libexec/mios/mios-k3s-cluster-config, usr/lib/systemd/system/k3s-agent.service, usr/lib/systemd/system/k3s.service, usr/share/mios/mios.toml\n# AI-doc: usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md"
 Description = "'MiOS' K3s cluster role projection ([k3s.cluster])"
-Documentation = 'https://github.com/mios-dev/MiOS'
+Documentation = 'https://github.com/mios-developer/MiOS'
 After = 'local-fs.target'
 Before = 'k3s-agent.service k3s.service mios-k3s.service'
 
@@ -36710,7 +36656,7 @@ WantedBy = "multi-user.target"
 [units."mios-wsl-firstboot.service".Unit]
 comment = "# AI-hint: Systemd unit that executes /usr/libexec/mios/wsl-firstboot to perform one-time initialization tasks specifically for WSL2 instances if the first-boot flag is not yet set.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' WSL2 First Boot Initialization"
-Documentation = 'https://github.com/mios-dev/MiOS'
+Documentation = 'https://github.com/mios-developer/MiOS'
 ConditionVirtualization = 'wsl'
 ConditionPathExists = '!/var/lib/mios/.wsl-firstboot-done'
 After = 'local-fs.target'
@@ -36752,7 +36698,7 @@ ExecStart = "/bin/sh -c '/usr/bin/miosd wsl init || exec /usr/libexec/mios/wsl-i
 [units."mios-wsl-interop-priority.service".Unit]
 comment = "# AI-hint: Disables WINE binfmt_misc handlers for windows/windowsPE to ensure WSL's WSLInterop handles .exe files, preventing Windows binaries from being incorrectly launched via WINE instead of the host OS.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS': keep WSL interop primary for Windows .exe (disable WINE binfmt shadowing /mnt/c/*.exe)"
-Documentation = 'https://github.com/mios-dev/MiOS'
+Documentation = 'https://github.com/mios-developer/MiOS'
 comment_1 = "# WINE ships /usr/lib/binfmt.d/wine.conf which registers binfmt_misc handlers\n# `windows` + `windowsPE` (interpreter /usr/bin/wine) that match ANY PE/.exe by\n# magic -- including /mnt/c/Windows/*.exe. When those win over WSL's `WSLInterop`\n# (interpreter /init), running a real Windows exe (powershell.exe, cmd.exe,\n# msrdc, the OS-control executor) launches it under WINE instead of on the real\n# Windows host -- so MiOS-Agent OS-control (window-list, launch verify, the\n# Windows executor) goes BLIND (count:0, WINE fixme noise in JSON). The WSL\n# 2.8.x upgrade re-ordered binfmt so WINE won. Operator-hit 2026-06-06.\n#\n# Fix: after systemd-binfmt registers everything, DISABLE the WINE handlers so\n# WSLInterop handles .exe. WINE apps still run via explicit `wine app.exe` (and\n# their .desktop launchers, which call wine) -- only bare ./app.exe auto-run via\n# binfmt is dropped, which is the right trade for a WSL distro whose primary job\n# is real-Windows interop."
 After = 'systemd-binfmt.service'
 Wants = 'systemd-binfmt.service mios-wsl-keepalive.service'
@@ -36767,7 +36713,7 @@ WantedBy = 'multi-user.target default.target'
 comment = "# AI-hint: Ensures the /run/user/1000 directory and Wayland symlinks exist for the login on WSL2 to prevent GTK/dbus failures when pam_systemd is bypassed.\n# AI-related: systemd-sysusers.service, user@.service, local-fs.target, multi-user.target"
 comment_1 = "# 'MiOS' WSL2 user-runtime-directory fallback.\n# pam_systemd creates /run/user/<uid> on a real PAM login session. WSL2's\n# default-user invocation does open a PAM session, but `wsl -u root` followed\n# by `su - mios` bypasses pam_systemd and leaves /run/user/1000 missing,\n# which then surfaces as \"Unsupported or missing session type ''\" in GTK\n# apps, dconf \"Permission denied\", and dbus user-session failures.\n#\n# This service unconditionally creates the directory for the login (uid 1000)\n# on WSL2 boots so the cascade can't happen. On a real logind session\n# the directory already exists -- install -d is idempotent and a no-op."
 Description = "'MiOS' WSL2 user-runtime-dir fallback"
-Documentation = 'https://github.com/mios-dev/MiOS'
+Documentation = 'https://github.com/mios-developer/MiOS'
 After = 'local-fs.target systemd-sysusers.service'
 Before = 'multi-user.target'
 
@@ -37424,7 +37370,7 @@ WantedBy = 'default.target'
 [user_units."mios-wsl-theme-bridge.service".Unit]
 comment = "# AI-hint: Systemd user service that executes a script to sync Windows system registry light/dark modes with GNOME gsettings color-schemes specifically for WSL environments.\n# AI-related: /usr/libexec/mios/wsl-theme-bridge.sh, default.target"
 Description = "'MiOS' WSL theme bridge (Windows light/dark -> GNOME color-scheme)"
-Documentation = 'https://github.com/mios-dev/MiOS'
+Documentation = 'https://github.com/mios-developer/MiOS'
 comment_1 = "# WSL-only. On bare metal / Hyper-V / QEMU MiOS hosts the Windows\n# registry isn't reachable and the Wayland compositor is GNOME's own,\n# so theme propagation happens through the regular xdg-desktop-portal\n# path -- no bridge needed (or possible)."
 ConditionVirtualization = 'wsl'
 ConditionPathIsDirectory = '/mnt/wslg'
@@ -40829,11 +40775,7 @@ files = [
   "usr/libexec/mios/system-sync-env.sh",
   "usr/libexec/mios/telemetry/log_archiver.py",
   "usr/libexec/mios/test_gpu_arbiter.py",
-  "usr/libexec/mios/test_mios_cli_sqlsafety.py",
-  "usr/libexec/mios/test_mios_daemon_heavy_gate.py",
-  "usr/libexec/mios/test_mios_pgwire.py",
   "usr/libexec/mios/test_mios_subprocess_safety.py",
-  "usr/libexec/mios/test_mios_tailscale_sync.py",
   "usr/libexec/mios/test_reconcile-blade.py",
   "usr/libexec/mios/test_seed_db_config.py",
   "usr/libexec/mios/tune-performance.sh",

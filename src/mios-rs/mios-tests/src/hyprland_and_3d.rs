@@ -6,6 +6,7 @@ mod bindings;
 mod framerate;
 mod glass;
 mod lamp;
+mod live;
 mod pip;
 mod room;
 mod room_effects;
@@ -26,4 +27,9 @@ fn hyprland_and_3d() {
         ]
         .concat(),
     );
+}
+
+#[test]
+fn hyprland_and_3d_live() {
+    table(&live::CASES.concat());
 }

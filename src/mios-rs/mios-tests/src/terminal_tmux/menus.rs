@@ -719,7 +719,10 @@ fn an_at_prompt_reaches_the_right_agent() -> Check {
             assert_eq!(at(&[&question], "")?, format!("--no-tools|{question}|"));
         }
     }
-    assert_eq!(at(&[&format!("--agent={first}")], "")?, format!("agent|{first}|"));
+    assert_eq!(
+        at(&[&format!("--agent={first}")], "")?,
+        format!("agent|{first}|")
+    );
     for name in agents(true).into_iter().chain(["hello"]) {
         let sent = at(&[&format!("--agent={name}"), "there"], "")?;
         assert_eq!(sent, format!("--no-tools|{name} there|"));

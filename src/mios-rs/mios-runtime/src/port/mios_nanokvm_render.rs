@@ -1,5 +1,5 @@
 // AI-hint: Renders the NanoKVM AI Mode panel's config from mios.toml [nanokvm] and the tailnet view, and installs it on the devices over ssh.
-// AI-related: usr/share/mios/mios.toml, usr/share/doc/mios/guides/nanokvm-ai-mode.md, tests/test-nanokvm-render.py
+// AI-related: usr/share/mios/mios.toml, usr/share/doc/mios/guides/nanokvm-ai-mode.md
 use crate::support::{self, at, Json, Outcome};
 use mios_resolver::emit_shell::shlex_quote;
 use std::{
@@ -1030,6 +1030,191 @@ m = { address = "svc:ai/x" }
             assert!(call[3].starts_with("python3 -c '\nimport json"));
             assert!(call[3].ends_with("' '/etc/a b' && systemctl restart cua.service"));
             assert!(!call.concat().contains("k\u{e9}y"));
+        }
+    }
+
+    /// The shipped settings: the panel must look like every MiOS window and reach only what the tailnet offers.
+    #[test]
+    fn the_shipped_settings_give_the_desktop_look_and_the_lane_hosts() {
+        const TAILNET: &str = r#"{"MagicDNSSuffix":"example.ts.net.",
+"Self":{"HostName":"mios-cloud-x","TailscaleIPs":["100.70.0.1"],"Online":true,"Tags":["tag:mios-cloud"]},"Peer":{
+"a":{"HostName":"mios-x570","TailscaleIPs":["100.64.0.2"],"Online":true,"Tags":["tag:mios-dev"]},
+"b":{"HostName":"mios-b550","TailscaleIPs":["100.64.0.3"],"Online":true,"Tags":["tag:mios-blade"]},
+"c":{"HostName":"mios-x870e","TailscaleIPs":["100.64.0.4"],"Online":false,"Tags":["tag:mios-blade"]},
+"d":{"HostName":"mios-nanokvm-pro","TailscaleIPs":["100.64.0.5"],"Online":true,"Tags":[]}}}"#;
+        let toml = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let shipped: Value = std::fs::read_to_string(toml).unwrap().parse().unwrap();
+        let rendered = |changes: &str, status: &str| {
+            let mut data = shipped.clone();
+            mios_resolver::merge::deep_merge(&mut data, changes.parse().unwrap());
+            let config = render(&data, &Json::parse(status).unwrap());
+            let read = |config: Json| serde_json::from_str(&config.dumps(false, true)).unwrap();
+            config.map(read).map_err(|e| e.to_string())
+        };
+        let config: serde_json::Value = rendered("", TAILNET).unwrap();
+        let set = |path: &str| at(&shipped, path).unwrap_or_else(|| panic!("no {path}"));
+        let n = |path: &str| to_float(path, set(path)).unwrap();
+        let mios = |key: &str| n(&format!("desktop.hyprland.hyprglass.presets.mios.{key}"));
+        let deco = |key: &str| n(&format!("desktop.hyprland.config.decoration.{key}"));
+        let shell = |key: &str| n(&format!("theme.shell.{key}"));
+        let dock = |key: &str| n(&format!("desktop.dock.capture.border_glow.{key}"));
+
+        let theme = set("desktop.hyprland.hyprglass.config.default_theme");
+        let look = format!("desktop.hyprland.hyprglass.presets.mios.{}", text(theme));
+        let (bar, inset, gap) = (
+            shell("top_height_px"),
+            shell("inset_px"),
+            shell("edge_margin_px"),
+        );
+        #[rustfmt::skip]
+        let numbers = [
+            ("design/bar_px", bar),
+            ("design/inset_px", inset),
+            ("design/gap_px", gap),
+            ("design/control_px", bar - 2.0 * inset),
+            ("design/radius_px", deco("rounding")),
+            ("design/panel_radius_px", deco("rounding").min(bar / 2.0 + inset)),
+            ("design/panel_pad_px", inset.max(deco("rounding") - bar / 2.0)),
+            ("design/corner_power", shell("corner_power")),
+            ("layout/snap_px", 2.0 * gap),
+            ("layout/min_pane_px", 10.0 * bar),
+            ("panel_glass/rounding_px", deco("rounding")),
+            ("panel_glass/blur_px", 4.0 * mios("blur_strength") * mios("blur_iterations").sqrt()),
+            ("panel_glass/page_blur_px", deco("blur.size") * mios("blur_iterations")),
+            ("panel_glass/tint_pct", 100.0 * n(&format!("{look}.tint_alpha"))),
+            ("panel_glass/bevel_alpha", n(&format!("{look}.bevel_alpha"))),
+            ("panel_glass/shadow_spread_px", 0.28 * deco("shadow.range")),
+            ("panel_glass/shadow_blur_px", 0.56 * deco("shadow.range")),
+            ("panel_glass/bevel_size_px", mios("bevel_size")),
+            ("panel_glass/bevel_strength", mios("bevel_strength")),
+            ("panel_glass/bevel_shadow", mios("bevel_shadow")),
+            ("panel_glass/bevel_angle", mios("bevel_angle")),
+            ("panel_glass/specular_angle", mios("specular_angle")),
+            ("panel_glass/edge_pass", n("desktop.hyprland.hyprglass.config.edge_pass")),
+            ("placement/max_height_ratio", n("desktop.hyprland.placement.max_height_ratio")),
+            ("agent_glow/width_px", dock("width_px")),
+            ("agent_glow/period_ms", dock("period_ms")),
+            ("agent_glow/bloom_px", 6.0 * dock("width_px")),
+        ];
+        for (path, want) in numbers {
+            let have = config["ui"].pointer(&format!("/{path}"));
+            let have = have.and_then(serde_json::Value::as_f64).unwrap();
+            assert!((have - want).abs() < 1e-6, "{path}: {have}, not {want}");
+        }
+
+        let same = |have: &serde_json::Value, path: &str| {
+            assert_eq!(*have, serde_json::to_value(set(path)).unwrap(), "{path}");
+        };
+        let glass = &config["ui"]["panel_glass"];
+        for (key, role) in [
+            ("tint_color", "palette_tint"),
+            ("bevel_color", "palette_bevel"),
+        ] {
+            let colour = text(set(&format!("{look}.{role}")));
+            same(&glass[key], &format!("colors.{colour}"));
+        }
+        let shadow = text(set(
+            "desktop.hyprland.config.decoration.shadow.color_inactive",
+        ));
+        assert_eq!(
+            format!("rgba({})", &glass["shadow_color"].as_str().unwrap()[1..]),
+            shadow
+        );
+        assert_eq!(shadow.len(), "rgba(RRGGBBAA)".len());
+        assert!(config["theme"]["bg"].is_string());
+        for (key, colour) in config["theme"].as_object().unwrap() {
+            same(colour, &format!("colors.{key}"));
+        }
+        let glow = &config["ui"]["agent_glow"];
+        assert_eq!(glow["enabled"], true);
+        let stops = strings(section(&shipped, "nanokvm.ai_mode.agent_glow"), "palette").unwrap();
+        assert_eq!(glow["colors"].as_array().unwrap().len(), stops.len());
+        for (i, key) in stops.iter().enumerate() {
+            same(&glow["colors"][i], &format!("colors.{key}"));
+        }
+        for key in ["access", "effort", "ask_tool_rounds", "effort_round_scale"] {
+            same(&config[key], &format!("nanokvm.ai_mode.{key}"));
+        }
+        // The viewer lays out its terminal and fill mode as the Portal browser does, and gets no other key of it.
+        let layout = &config["ui"]["portal_layout"];
+        for key in "term_enabled term_share term_min_height_px fill_mode_default panel_resizable"
+            .split_whitespace()
+        {
+            same(&layout[key], &format!("desktop.portal.gecko.layout.{key}"));
+        }
+        assert!(layout.get("fill_key").is_none() && layout.get("term_port_key").is_none());
+
+        // Blades first; no cloud node, offline node or the KVM itself.
+        let endpoints = config["endpoints"].to_string();
+        assert!(endpoints.starts_with(r#"["https://ai.example.ts.net/v1","http://100.64.0.3:"#));
+        for absent in ["100.64.0.4", "100.64.0.5", "100.70.0.1"] {
+            assert!(!endpoints.contains(absent), "{endpoints}");
+        }
+        let css = "https://portal.example.ts.net/portal/glass.css";
+        assert_eq!(config["ui"]["portal_glass_css"], css);
+        let servers: Vec<_> = config["mcp_servers"].as_array().unwrap().iter().collect();
+        let servers: Vec<_> = servers
+            .iter()
+            .map(|s| ["name", "url", "auth"].map(|key| s[key].as_str().unwrap()))
+            .collect();
+        let gateway = "https://ai.example.ts.net/mcp";
+        let computer = format!("{gateway}/computer");
+        assert_eq!(servers[0], ["mios", gateway, "portal"]);
+        assert_eq!(servers[1][..2], ["computer", &*computer]);
+        let hosts = |config: &serde_json::Value| -> Vec<String> {
+            let nodes = config["terminal"]["nodes"].as_array().unwrap();
+            let named = |n: &serde_json::Value| format!("{} {}", n["host"], n["address"]);
+            nodes.iter().map(|n| named(n).replace('"', "")).collect()
+        };
+        // X570's MiOS-DEV has no mesh sshd for the KVM's account yet.
+        assert_eq!(hosts(&config), ["mios-b550 100.64.0.3"]);
+        let terminal = &config["terminal"];
+        same(&terminal["port"], "terminal.sessions.ssh_port");
+        assert_eq!(terminal["enabled"], true);
+        assert_eq!(
+            terminal["command"],
+            serde_json::json!(["/usr/libexec/mios/mios-terminal"])
+        );
+        assert!(!terminal.to_string().contains("PRIVATE KEY"));
+
+        // Changed settings change the result.
+        let alone = rendered("", r#"{"MagicDNSSuffix":"example.ts.net","Peer":{}}"#).unwrap();
+        assert!(!alone["endpoints"].to_string().contains("http://"));
+        let any = rendered("nanokvm.ai_mode.terminal.nodes = []", TAILNET).unwrap();
+        assert_eq!(
+            hosts(&any),
+            ["mios-b550 100.64.0.3", "mios-x570 100.64.0.2"]
+        );
+        let changes = r##"
+colors.cursor = "#00FF00"
+desktop.dock.capture.border_glow.period_ms = 900
+desktop.hyprland.hyprglass.presets.mios.blur_strength = 0.5
+desktop.hyprland.config.decoration.shadow.color_inactive = "rgba(11223344)"
+nanokvm.ai_mode.access = "root"
+nanokvm.ai_mode.terminal.enabled = false
+"##;
+        let changed = rendered(changes, TAILNET).unwrap();
+        let ui = &changed["ui"];
+        assert_eq!(ui["agent_glow"]["colors"][0], "#00FF00");
+        assert_eq!(ui["agent_glow"]["period_ms"], 900);
+        let blur = 2.0 * mios("blur_iterations").sqrt();
+        assert!((ui["panel_glass"]["blur_px"].as_f64().unwrap() - blur).abs() < 1e-6);
+        assert_eq!(ui["panel_glass"]["shadow_color"], "#11223344");
+        assert!(changed.get("access").is_none());
+        let mut plain = shipped.clone();
+        plain["nanokvm"]["ai_mode"]["portal_glass"] = "".into();
+        let plain = render(&plain, &Json::parse(TAILNET).unwrap()).unwrap();
+        assert!(plain.get("ui").unwrap().get("portal_glass_css").is_none());
+        assert_eq!(changed["terminal"], serde_json::json!({"enabled": false}));
+        for (changes, why) in [
+            ("terminal.host_key_policy = 'no'", "host_key_policy"),
+            ("ask_tool_rounds = { low = 6, high = 0 }", "ask_tool_rounds"),
+        ] {
+            let refused = rendered(&format!("[nanokvm.ai_mode]\n{changes}"), TAILNET);
+            assert!(refused.unwrap_err().contains(why), "{changes}");
         }
     }
 
