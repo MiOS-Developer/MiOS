@@ -990,7 +990,8 @@ mod tests {
                         "function": {"name": name, "arguments": args}})
                 })
                 .collect();
-            assert_eq!(rescue_tool_calls(&app, text, tools), calls, "{text}");
+            let offers = tools.len();
+            assert_eq!(rescue_tool_calls(&app, text, tools), calls, "{offers} offered: {text}");
         }
         let start = std::time::Instant::now();
         for (open, repeated) in [
@@ -1070,7 +1071,8 @@ mod tests {
                 assert_eq!(
                     unfinished_tool_text(&app, text, tools),
                     unfinished,
-                    "{text}"
+                    "{} offered: {text}",
+                    tools.len()
                 );
             }
         }

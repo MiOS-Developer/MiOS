@@ -82,8 +82,11 @@ mod tests {
             json!({"codemode_require_sandbox": "junk"}),
         ] {
             assert_eq!(
-                sandbox_gate(&app, &strict).unwrap_err(),
-                "podman not on PATH -- sandbox unavailable; refusing to run model code",
+                sandbox_gate(&app, &strict),
+                Err(
+                    "podman not on PATH -- sandbox unavailable; refusing to run model code"
+                        .to_owned()
+                ),
                 "{strict}"
             );
         }
