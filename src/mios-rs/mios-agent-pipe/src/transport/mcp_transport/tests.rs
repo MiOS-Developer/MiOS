@@ -65,6 +65,10 @@ for line in sys.stdin:
         elif reply == "garbled":
             print('{"jsonrpc":"2.0","id":%d,"result":{"a":"\\ud800"}}' % i, flush=True)
             continue
+        elif reply == "stray byte":
+            sys.stdout.buffer.write(b'{"jsonrpc":"2.0","id":%d,"result":{"content":[],"resultType":"complete","structuredContent":{"a":"\xff"}}}\n' % i)
+            sys.stdout.buffer.flush()
+            continue
         elif reply == "beyond":
             print('{"jsonrpc":"2.0","id":%d,"result":{"a":1e999}}' % i, flush=True)
             continue
@@ -282,6 +286,7 @@ async fn a_child_process_is_started_asked_and_ended() {
             "modern",
             r#"list |  | LISTING
             call echo 60 {"reply": "beyond"} |  | UNKNOWN
+            call echo 5 {"reply": "stray byte"} | /result/structuredContent | {"a": "\ufffd"}
             both silent die |  | BOTH UNKNOWN
             init | /protocolVersion | "2026-07-28"
             list |  | LISTING
