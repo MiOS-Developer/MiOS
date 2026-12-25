@@ -1,4 +1,4 @@
-// AI-hint: Command-line tests of mios-ssot-lint: a trycmd golden per tests/cmd/*.toml, and tables for value-dup and census.
+// AI-hint: Command-line tests of mios-ssot-lint: a trycmd golden per tests/cmd/*.toml, and tables for value-dup, census and placeholders.
 // AI-doc: usr/share/doc/mios/manual/automation.md
 // Pattern for every verb port: snapshot first, port, prove parity, then retire the script.
 // Refresh a golden deliberately with TRYCMD=overwrite cargo test -p mios-ssot-lint.

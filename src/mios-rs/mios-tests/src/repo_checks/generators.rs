@@ -88,7 +88,11 @@ pub const CASES: &[Case] = &[
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         let copy = "git ls-files -z | tar --null -T - -cf - | tar -xf - -C \"$0\" && cd \"$0\" && git init -q && git add .";
-        run("sh").args(["-c", copy]).args([root]).limit(300).ok()?;
+        run("bash")
+            .args(["-o", "pipefail", "-c", copy])
+            .args([root])
+            .limit(300)
+            .ok()?;
         let size = regex::Regex::new(r#"minsize\s*=\s*"[^"]+""#)?;
         for (verb, targets) in &pairs {
             let generate = |mode: &[&str]| {
@@ -98,11 +102,10 @@ pub const CASES: &[Case] = &[
                     .args(mode);
                 run.env("MIOS_DRIFT_ROOT", root).limit(300).done()
             };
-            let read = || -> Vec<_> {
-                targets
-                    .iter()
-                    .map(|t| fs::read(root.join(t)).ok())
-                    .collect()
+            // The gate index is not tracked, so it may be missing until the first write.
+            let read = || -> Vec<Option<Vec<u8>>> {
+                let read = |target| fs::read(root.join(target)).ok();
+                targets.iter().map(read).collect()
             };
             let committed = read();
             let first = generate(&["--check"])?;
@@ -110,6 +113,7 @@ pub const CASES: &[Case] = &[
             let wrote = generate(&[])?;
             assert_eq!(wrote.code, 0, "{verb}: {}", wrote.err);
             let written = read();
+            assert!(!written.contains(&None), "{verb} did not write {targets:?}");
             assert!(
                 written == committed || first.code != 0,
                 "{verb} --check passed a stale tree"
