@@ -25390,6 +25390,7 @@ seat_side = [
   "mios-gdm-remote",            # on-demand remote-login GDM started by mios-rdp gnome
   "mios-selkies",               # a-la-carte NVENC desktop stream of the seat's own session ([remote.selkies])
   "mios-llm-igpu",              # in-VM iGPU lane on the guest's own render node ([llamacpp.igpu])
+  "mios-compositor",            # priority, cores and graphics memory of the desktop ([desktop.compositor])
   "mios-keys",                  # trusted USB keys: screens lock, the 48-hour rule; preset off until a key is enrolled ([security.keys])
 ]
 

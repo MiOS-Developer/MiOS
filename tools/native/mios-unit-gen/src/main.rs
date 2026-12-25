@@ -7,6 +7,7 @@ use mios_unit_gen::{
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 /// Repo root: MIOS_ROOT when the caller sets it (the build and the drift-gate
 /// both do), else relative to the crate, else the working directory. The
@@ -54,8 +55,15 @@ fn read_ssot(root: &Path) -> String {
     }
 }
 
-pub fn main() -> miette::Result<()> {
-    run().map_err(|e| miette::miette!("{e}"))
+/// Prints the error as it is: miette wraps at 80 columns and cuts a path in two.
+pub fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {

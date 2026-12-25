@@ -8,7 +8,6 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-miette.workspace = true
 mios-resolver = { path = "../mios-resolver" }
 serde.workspace = true
 serde_json.workspace = true
