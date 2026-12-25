@@ -119,7 +119,7 @@ mod tests {
             ),
         ] {
             let verdict = evaluate(true, tier, true, mode);
-            assert_eq!(verdict.to_dict().to_string(), text);
+            assert_eq!(verdict.to_dict().to_string(), text, "{tier} {mode:?}");
         }
 
         // The human gate by mode and threshold: what it holds, this one gates too, and more.
@@ -302,11 +302,9 @@ mod tests {
                 continue;
             }
             let verdict = if held { "hitl" } else { "allow" };
-            stub::sent(
-                &seen,
-                &["firewall_decision", &format!("{tool} -> {verdict}")],
-            )
-            .await;
+            let summary = format!("{tool} -> {verdict}");
+            let payload = format!(r#""verdict": "{verdict}""#);
+            stub::sent(&seen, &["firewall_decision", &summary, &payload]).await;
             let written = |kind: &str| seen.lock().unwrap().iter().any(|sql| sql.contains(kind));
             match (held, mode) {
                 (true, _) => stub::sent(&seen, &["quarantine_block"]).await,

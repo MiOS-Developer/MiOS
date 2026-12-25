@@ -318,7 +318,7 @@ mod tests {
             ("forbearer x, https://h:80/a@b, --token", "forbearer x, https://h:80/a@b, --token"),
             ("", ""),
         ] {
-            assert_eq!(redact_secret_text(text), clean);
+            assert_eq!(redact_secret_text(text), clean, "{text:?}");
         }
     }
 

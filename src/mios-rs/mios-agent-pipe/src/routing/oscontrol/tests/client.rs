@@ -13,12 +13,12 @@ use std::{
     process::Command,
 };
 
-/// What the executor answers to everything but /health when `healthy` is set, and what it was sent.
+/// What the executor answers to everything but /health when `healthy` is set, and the method, path and body it was sent.
 #[derive(Default)]
 struct Executor {
     healthy: Mutex<bool>,
     reply: Mutex<(u16, String)>,
-    sent: Mutex<Vec<(String, String)>>,
+    sent: Mutex<Vec<(String, String, String)>>,
 }
 
 /// Stands in for the Windows program and for sudo: keeps its arguments and input, and answers as told.
@@ -32,13 +32,13 @@ cat "$d/stdout"
 echo "private executor diagnostic" >&2
 exit "$(cat "$d/code")"
 "#;
-/// The accounts: `peer` and `grouped` are neighbours of the one that runs this, and `grouped` is in its group.
+/// The accounts: `peer`, `grouped` and `fixture_actor` are neighbours of the one that runs this, and `grouped` is in its group.
 const GETENT: &str = r#"#!/bin/sh
 me=$(id -u); peer=$((me + 1))
 case $2 in
 root | root_alias | 0) echo "$2:x:0:0::/:/bin/sh" ;;
 self | "$me") echo "self:x:$me:$me::/:/bin/sh" ;;
-peer | grouped) echo "$2:x:$peer:$peer::/:/bin/sh" ;;
+peer | grouped | fixture_actor) echo "$2:x:$peer:$peer::/:/bin/sh" ;;
 "$peer") echo "peer:x:$peer:$peer::/:/bin/sh" ;;
 *) exit 2 ;;
 esac
@@ -154,8 +154,12 @@ fn the_executor_is_believed_only_when_it_says_so() {
 
 async fn cases(dir: PathBuf) {
     let executor = Arc::new(Executor::default());
-    let answer = |State(held): State<Arc<Executor>>, uri: axum::http::Uri, body: String| async move {
-        held.sent.lock().unwrap().push((uri.path().into(), body));
+    let answer = |State(held): State<Arc<Executor>>,
+                  method: axum::http::Method,
+                  uri: axum::http::Uri,
+                  body: String| async move {
+        let request = (method.to_string(), uri.path().to_owned(), body);
+        held.sent.lock().unwrap().push(request);
         if uri.path() == "/health" && *held.healthy.lock().unwrap() {
             return (StatusCode::OK, r#"{"ok":true}"#.to_owned());
         }
@@ -319,11 +323,12 @@ fn settings_name_the_executor(held: &Fixture) {
     );
     assert_eq!(endpoint().as_deref(), Some("http://localhost:9662"));
     assert_eq!(client::uses_windows_interop(), Ok(true));
-    held.write("no-program", "");
-    let file = held.dir.join("no-program");
-    let actor = client::windows_interop_prefix(file.to_str().unwrap());
-    let missing = "Windows interop user must be auto or an existing non-root account";
-    assert_eq!(actor.unwrap_err().message, missing);
+    // A program that this account cannot run and the configured one can.
+    held.write("theirs-to-run", "");
+    let file = held.dir.join("theirs-to-run");
+    fs::set_permissions(&file, PermissionsExt::from_mode(0o005)).unwrap();
+    let actor = client::windows_interop_prefix(file.to_str().unwrap()).unwrap();
+    assert_eq!(actor, ["sudo", "-n", "-u", "fixture_actor", "--"]);
     fs::remove_file(held.dir.join("user.toml")).unwrap();
     assert_eq!(endpoint().as_deref(), Some("http://127.0.0.1:9652"));
     fs::remove_dir_all(held.dir.join("host.d")).unwrap();
@@ -427,7 +432,8 @@ fn http_answers(held: &Fixture) {
             let code = health(&["health".to_owned()]);
             assert_eq!(code, i32::from(!kind.is_empty()), "{body}");
             let sent = held.executor.sent.lock().unwrap();
-            assert_eq!(sent.last().unwrap().0, "/health", "{body}");
+            let last = sent.last().unwrap();
+            assert_eq!((&*last.0, &*last.1), ("GET", "/health"), "{body}");
         }
         assert_eq!(held.used().0, "", "{body}");
     }
@@ -532,9 +538,10 @@ fn launch_receipts(held: &Fixture) {
         let sent = std::mem::take(&mut *held.executor.sent.lock().unwrap());
         let sent: Vec<_> = sent
             .iter()
-            .map(|row| (row.0.as_str(), row.1.as_str()))
+            .map(|row| (row.0.as_str(), row.1.as_str(), row.2.as_str()))
             .collect();
-        assert_eq!(sent, [("/launch", r#"{"app": "Fixture"}"#)], "{body}");
+        let launched = ("POST", "/launch", r#"{"app": "Fixture"}"#);
+        assert_eq!(sent, [launched], "{body}");
         // An unconfirmed dispatch is no success to any other call.
         if status == Some("dispatched_unconfirmed") {
             let refused = get(&held.url, Some("launched")).unwrap_err();
@@ -660,6 +667,10 @@ async fn windows_program(held: &Fixture) {
         launch("http://localhost/launch").unwrap()["status"],
         "dispatched_unconfirmed"
     );
+    let request: Value = serde_json::from_str(&held.read("stdin")).unwrap();
+    let sent = json!({"url": "http://localhost/launch", "method": "POST", "timeout_ms": 20000,
+        "body": r#"{"app": "Fixture"}"#});
+    assert_eq!(request, sent);
     assert_eq!(held.used(), ("pwsh".into(), 0));
 
     // The executor beside this machine is asked by the program, one elsewhere over HTTP.
@@ -757,6 +768,9 @@ fn accounts(held: &Fixture, theirs: bool) {
     held.mode(0o050);
     let refused = prefix("windows_interop_user = 'peer'", &held.program).unwrap_err();
     assert!(refused.message.contains("cannot execute") && refused.message.contains("to auto"));
+    let refused = prefix("windows_interop_user = 'missing-account'", &held.program).unwrap_err();
+    let missing = "Windows interop user must be auto or an existing non-root account";
+    assert_eq!(refused.message, missing);
     // "auto" is the program's owner, and never root.
     let refused = prefix("windows_interop_user = 'auto'", "/etc/passwd").unwrap_err();
     assert_eq!(refused.message, "Windows interop user must not be root");
@@ -774,8 +788,6 @@ fn accounts(held: &Fixture, theirs: bool) {
     }
 
     // The other account runs the same program with the same input, once, and its failures stay failures.
-    held.mode(0o005);
-    held.interop("windows_interop_user = 'peer'");
     let ask = || {
         let payload = data(&json!({"app": "é🪷'; $(Get-Item env:PATH); `\n", "args": "a\\b"}));
         let limit = Duration::from_secs(17);
@@ -787,6 +799,14 @@ fn accounts(held: &Fixture, theirs: bool) {
             Some("launched"),
         )
     };
+    held.mode(0o500);
+    held.interop("");
+    held.relays(200, r#"{"launched":true}"#);
+    assert!(ask().is_ok(), "this account");
+    assert_eq!(held.used(), ("pwsh".into(), 0), "this account");
+    let direct = held.read("argv");
+    held.mode(0o005);
+    held.interop("windows_interop_user = 'peer'");
     for (code, status, body, believed) in [
         (0, 200, r#"{"launched":true}"#, true),
         (1, 200, r#"{"launched":true}"#, false),
@@ -806,8 +826,8 @@ fn accounts(held: &Fixture, theirs: bool) {
             assert!(!refused.message.contains(secret), "{label}");
         }
         assert_eq!(held.used(), ("sudo".into(), 0), "{label}");
-        let start = format!("-n\n-u\npeer\n--\n{}\n-NoLogo\n", held.program);
-        assert!(held.read("argv").starts_with(&start), "{label}");
+        let argv = format!("-n\n-u\npeer\n--\n{}\n{direct}", held.program);
+        assert_eq!(held.read("argv"), argv, "{label}");
         let request: Value = serde_json::from_str(&held.read("stdin")).unwrap();
         assert_eq!(request["timeout_ms"], 17000, "{label}");
         let sent: Value = serde_json::from_str(request["body"].as_str().unwrap()).unwrap();
