@@ -1210,14 +1210,19 @@ pub fn sources_annotations(refs: &[SourceRef], text: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::context::grounding::ClientEnv;
+    use crate::{context::grounding::ClientEnv, server::registries::ConvKey};
     use std::os::unix::fs::PermissionsExt;
 
-    /// Stands in for all four page tools: logs its call, then answers by its name and last argument.
+    const PROSE: &str = "Real prose that reports the storm at length, with enough words to stay in the body of the page.";
+    const STORY: &str = "https://news.test/world/the-big-storm-of-2026";
+
+    /// Stands in for all four page tools: logs its call, then answers with the page file named like the end of its
+    /// last argument, else by its name and that argument.
     const TOOL: &str = r#"#!/bin/sh
 dir=$(dirname "$0"); name=$(basename "$0"); for last; do :; done
 echo "$name $*" >> "$dir/calls"
 prose="Real prose that reports the storm at length, with enough words to stay in the body of the page."
+[ -f "$dir/pages/${last##*/}" ] && exec cat "$dir/pages/${last##*/}"
 case "$name $last" in
   mios-web-search*) echo '{"results": [{"url": "https://news.test/", "title": "Storm news"},
     {"url": "http:///broken/storm", "title": "storm"}, {"url": "https://cats.test/a", "title": "Cats"}]}';;
@@ -1227,20 +1232,25 @@ case "$name $last" in
   "mios-web-extract https://news.test/world/the-big-storm-of-2026") echo "{\"content\": \"STORY $prose\"}";;
   mios-web-extract*) echo '{"content": "thin"}';;
   "mios-crawl https://news.test/") printf %s "{\"success\": true, \"markdown\":
-    \"[Home](https://news.test/) [About](https://news.test/about)\\n\\n$prose\", \"links\":
-    [{\"href\": \"https://news.test/world/the-big-storm-of-2026\"}, {\"href\": \"https://news.test/about\"}]}";;
+    \"[Home](https://news.test/) [About](https://news.test/about) [Contact](https://news.test/contact)\\n\\n$prose\",
+    \"links\": [{\"href\": \"https://news.test/world/the-big-storm-of-2026\"}, {\"href\": \"https://news.test/about\"}]}";;
   *) echo '{"success": false}';;
 esac
 "#;
 
+    /// An App whose page tools are `TOOL`, with `pages` as its files.
     struct Tools {
         dir: tempfile::TempDir,
         app: Arc<App>,
         _deep: std::net::TcpListener,
     }
 
-    fn tools(more: &[(&str, &str)]) -> Tools {
+    fn tools(more: &[(&str, &str)], pages: &[(&str, Value)]) -> Tools {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("pages")).unwrap();
+        for (name, page) in pages {
+            std::fs::write(dir.path().join("pages").join(name), page.to_string()).unwrap();
+        }
         for name in [
             "mios-web-search",
             "mios-web-extract",
@@ -1269,25 +1279,57 @@ esac
         }
     }
 
-    fn calls(tools: &Tools) -> Vec<String> {
-        let log = std::fs::read_to_string(tools.dir.path().join("calls")).unwrap_or_default();
-        let mut calls: Vec<String> = log.lines().map(str::to_owned).collect();
-        calls.sort();
-        calls
-    }
-
     fn set(words: &[&str]) -> HashSet<String> {
         words.iter().map(|word| word.to_string()).collect()
     }
 
+    fn refs(list: &[(&str, &str)]) -> Vec<SourceRef> {
+        let owned = |(title, url): &(&str, &str)| (title.to_string(), url.to_string());
+        list.iter().map(owned).collect()
+    }
+
     #[test]
-    fn topic_words_follow_the_configured_language() {
+    fn urls_topics_links_and_citations_match_the_python() {
+        for (url, valid) in [
+            ("https://example.org/weather", true),
+            ("http://example.org/a", true),
+            (" http://u:p@Example.org ", true),
+            ("http://[::1]:80/", true),
+            ("http:///go/v1/broken", false),
+            ("https:///path", false),
+            ("https://user@/", false),
+            ("javascript:alert(1)", false),
+            ("https://a b.test/", false),
+            ("https://a\u{ff0f}b.test/", false),
+            ("http://[::1/", false),
+            ("http://[1.2.3.4]/", false),
+            ("", false),
+        ] {
+            assert_eq!(is_valid_http_url(url), valid, "valid: {url}");
+        }
+        for (url, deep) in [
+            ("https://x.com/", false),
+            ("https://x.com", false),
+            ("https://x.com/aaa/bbb/ccc/ddd", true),
+        ] {
+            assert_eq!(url_has_path(url), deep, "path: {url}");
+        }
+        let page = "* [Navlbl](https://s.test/)\nProse Zzqqx with an [Anchortxt](https://s.test/x) retained.\n\
+                    ![Imgalt](https://s.test/img.png)\n\n\n\nTailz.";
+        for (text, clean) in [
+            (page, "Prose Zzqqx with an Anchortxt retained.\n\nTailz."),
+            ("a\n\u{1f}* [b](c)\u{1c}\nd", "a\n\nd"),
+            ("", ""),
+        ] {
+            assert_eq!(clean_web_text(text), clean, "clean: {text:?}");
+        }
+
         let lists = "[search]\nanchor_stopwords = ['what', 'is', 'the', 'best', 'in']\n\
                      [search.anchor_stopwords_i18n]\nde = ['die', 'von', 'und', 'sie']\n";
         let english = App::for_test(lists, &[]);
         let german = App::for_test(&format!("{lists}[locale]\nlanguage = 'de_DE.UTF-8'"), &[]);
         let from_env = App::for_test(lists, &[("MIOS_SEARCH_ANCHOR_STOPWORDS", " Zorptel,ab")]);
-        let cases = [
+        for (app, text, words) in [
             (
                 &english,
                 "What is the best weather in Toronto",
@@ -1305,325 +1347,688 @@ esac
                 set(&["best", "wetter", "berlin"]),
             ),
             (&from_env, "the zorptel", set(&["the"])),
-        ];
-        for (app, text, words) in cases {
-            assert_eq!(anchor_tokens(app, text), words, "{text}");
-        }
-        assert!(shares_anchor(&english, "anything", &HashSet::new()));
-    }
-
-    #[test]
-    fn only_urls_with_a_real_host_are_valid() {
-        for url in [
-            "https://example.org/weather",
-            " http://u:p@Example.org ",
-            "http://[::1]:80/",
         ] {
-            assert!(is_valid_http_url(url), "{url}");
+            assert_eq!(anchor_tokens(app, text), words, "topic words: {text}");
         }
-        for url in [
-            "http:///go/v1/broken",
-            "https://user@/",
-            "javascript:alert(1)",
-            "https://a b.test/",
-            "https://a\u{ff0f}b.test/",
-            "http://[::1/",
-            "http://[1.2.3.4]/",
-            "",
+        let brands = anchor_tokens(&english, "Zorptel Quibblers Frobnak");
+        assert_eq!(brands, set(&["zorptel", "quibbler", "frobnak"]));
+        for (text, anchor, shared) in [
+            ("anything", set(&[]), true),
+            ("brand Zorptel item", brands.clone(), true),
+            ("aaaa bbbb cccc", brands, false),
+            ("whatever", set(&["single"]), false),
+            ("Assistant Code Privacy Guide", set(&["weather"]), false),
+            ("Toronto Current Weather", set(&["weather"]), true),
         ] {
-            assert!(!is_valid_http_url(url), "{url}");
+            assert_eq!(shares_anchor(&english, text, &anchor), shared, "{text}");
         }
-    }
 
-    #[test]
-    fn links_are_ranked_by_shape_with_configured_weights() {
-        let ranked = |toml: &str| {
-            let links = [
-                json!({"href": "https://s.test/ab"}),
-                json!("https://s.test/a-long-headline"),
-                json!({"url": "https://s.test/"}),
-            ];
-            let text = "[A headline of more than twenty-five letters](https://s.test/sec/a-long-headline-7) \
-                        ![picture](https://s.test/pictures/of/a-long-headline-8)";
-            let app = App::for_test(toml, &[]);
-            rank_article_links(&app, &links, text, &HashSet::new(), "https://s.test/index")
-        };
+        // The story, whose text is just long enough to count, scores 7 with the default weights, the plain link 3, the short one 1.
         let (story, plain) = (
             "https://s.test/sec/a-long-headline-7",
             "https://s.test/a-long-headline",
         );
-        assert_eq!(ranked(""), [story, plain]);
-        assert_eq!(ranked("[web_research]\ntop_n = 1"), [story]);
-        assert_eq!(ranked("[web_research]\nslug_weight = '0'"), [story]);
-        assert_eq!(
-            ranked("[web_research]\nslug_weight = 'NaN'\nmin_score = true"),
-            [story, plain]
+        let links = [
+            json!({"href": "https://s.test/ab"}),
+            json!(plain),
+            json!({"url": "https://s.test/"}),
+        ];
+        let text = format!(
+            "[A headline of 25 letters.]({story}) ![picture](https://s.test/pictures/of/a-long-headline-8)"
         );
-    }
-
-    // The expected text, steps and calls are what the Python produced with these same tools.
-    #[tokio::test]
-    async fn an_index_page_leads_to_its_story() {
-        let tools = tools(&[]);
-        let emitted = Mutex::new(Vec::new());
-        let emit = |step: Value| locked(&emitted).push(step);
-        let mut refined = json!({"web": true, "needs_recency": true, "needs_location": true});
-        let (text, sources) = ctx::scope(async {
-            ctx::set(Sources::default());
-            ctx::set(ClientEnv(json!({"location": "Oslo, Norway"})));
-            let query = " storm of 2026 ";
-            let refined = Some(&mut refined);
-            let text = web_research_enrich(&tools.app, query, refined, Some(&emit), false).await;
-            (text, src_collected(&tools.app))
-        })
-        .await;
-        let prose = "Real prose that reports the storm at length, with enough words to stay in the body of the page.";
-        let blocks = format!(
-            "[1] Storm news (https://news.test/)\n{prose}\n\n\
-             [2] story (https://news.test/world/the-big-storm-of-2026)\nSTORY {prose}"
-        );
-        assert_eq!(text, format!("{ANSWER_RULES}{blocks}"));
-        assert_eq!(refined["_web_sources"], json!(blocks));
-        assert_eq!(
-            refined["_web_stats"],
-            json!({"sources": 2, "real": 2, "crawled": 1, "passes": 2})
-        );
-        let step = |emoji: &str, label: &str, detail: &str| json!({"emoji": emoji, "label": label, "detail": detail});
-        let steps = [
-            step(
-                "🔎",
-                "searching the web",
-                "month · storm of 2026 Oslo, Norway",
+        for (toml, best) in [
+            ("", &[story, plain][..]),
+            ("[web_research]\ntop_n = 1", &[story]),
+            ("[web_research]\nslug_weight = '0'", &[story]),
+            (
+                "[web_research]\nslug_weight = 'NaN'\nmin_score = true",
+                &[story, plain],
             ),
-            step("📖", "reading the page deeply", "Storm news"),
-            step(
-                "📖",
-                "reading the story",
-                "https://news.test/world/the-big-storm-of-2026",
+            ("[web_research]\nslug_weight = 'NaN'\ntop_n = 1", &[story]),
+            ("[web_research]\nslug_weight = 9\nmin_score = 14", &[story]),
+            ("[web_research]\nmin_score = 7", &[story]),
+            ("[web_research]\nmin_score = 8", &[]),
+            ("[web_research]\nlink_rank_mode = 'embed'", &[story, plain]),
+            ("web_research = ['not', 'a', 'table']", &[story, plain]),
+        ] {
+            let app = App::for_test(toml, &[]);
+            let ranked = rank_article_links(&app, &links, &text, &set(&[]), "https://s.test/index");
+            assert_eq!(ranked, best, "links: {toml}");
+        }
+
+        let app = App::for_test(
+            "[search]\nanchor_stopwords = ['the', 'and', 'for', 'with', 'from', 'that', 'this', 'are', 'was',
+             'were', 'has', 'have', 'you', 'your', 'our', 'what', 'about']",
+            &[],
+        );
+        let one = [("Story One", "https://example.com/article-one")];
+        let mixed = [
+            ("AI privacy", "https://p.test/privacy?ref=weather#weather"),
+            ("Talk", "https://docs.test/weathers"),
+            ("", "https://www.weather.test/toronto"),
+        ];
+        let off_topic = [
+            (
+                "Don't let an assistant use your actual computer from the CLI - Reddit",
+                "https://www.reddit.com/r/assistants/comments/abc/dont_let_it_use_your_actual_computer/",
+            ),
+            (
+                "AI Privacy Risks: How AI Uses Personal Data",
+                "https://www.privacyglobal.test/blog/ai-and-privacy-how-ai-uses-personal-data/",
+            ),
+            (
+                "A search engine's AI Has Access to More Than You Think - Magazine",
+                "https://www.magazine.test/explainers/a-search-engine-has-access-to-more-than-you-think",
             ),
         ];
-        assert_eq!(refined["_web_steps"], json!(steps));
-        assert_eq!(*locked(&emitted), steps);
-        assert_eq!(
-            sources,
-            [("Storm news".to_owned(), "https://news.test/".to_owned())]
+        let poisoned = [(
+            "AI Privacy Risks: How AI Uses Personal Data",
+            "https://www.privacyglobal.test/blog/ai-privacy?ref=weather#forecast",
+        )];
+        let toronto = (
+            "Toronto Current Weather",
+            "https://www.theweathernetwork.test/en/city/ca/ontario/toronto/current",
         );
-        assert_eq!(
-            calls(&tools),
-            [
-                "mios-crawl --json --max-chars 3000 https://news.test/",
-                "mios-crawl --json --max-chars 3000 https://news.test/world/the-big-storm-of-2026",
-                "mios-web-extract -n 3000 https://news.test/",
-                "mios-web-extract -n 3000 https://news.test/world/the-big-storm-of-2026",
-                "mios-web-search -n 8 --fanout 3 --time-range month storm of 2026 Oslo, Norway",
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn a_named_page_replaces_the_search() {
-        let tools = tools(&[]);
-        let query = "storm (https://news.test/world/the-big-storm-of-2026).";
-        let mut refined = json!({"hint_tools": ["Open_URL"]});
-        let text = web_research_enrich(&tools.app, query, Some(&mut refined), None, false).await;
-        assert!(text.contains(
-            "[1] named source (https://news.test/world/the-big-storm-of-2026)\nSTORY Real"
-        ));
-        assert_eq!(calls(&tools).len(), 1);
-    }
-
-    #[tokio::test]
-    async fn turns_that_need_no_web_start_nothing() {
-        let tools = tools(&[]);
-        for refined in [
-            json!({}),
-            json!({"web": true, "local_state": true}),
-            json!({"web": true, "intent": "chat"}),
-            json!({"hint_tools": ["open_app"]}),
-        ] {
-            let mut given = refined.clone();
-            let text = web_research_enrich(&tools.app, "storm", Some(&mut given), None, false);
-            assert_eq!((text.await.as_str(), given), ("", refined));
-        }
-        assert!(calls(&tools).is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_slow_reader_is_given_up_and_a_missing_one_is_skipped() {
-        let slow = tools(&[("MIOS_WEB_RESEARCH_FETCH_TIMEOUT_S", "0.3")]);
-        let read = |app: Arc<App>| async move {
-            let limits = app.part::<Settings>();
-            let reader = Reader {
-                app: &app,
-                limits: &limits,
-                documents: Mutex::default(),
-                crawl_budget: AtomicI64::new(0),
-            };
-            let page = reader.fetch("https://slow.test/a").await;
-            (page, reader.document("https://slow.test/a"))
-        };
-        let started = std::time::Instant::now();
-        let nothing = Fetched {
-            engine: "read".into(),
-            ..Default::default()
-        };
-        assert_eq!(read(slow.app.clone()).await, (nothing.clone(), None));
-        assert!(started.elapsed() < Duration::from_secs(10));
-        let bare = App::for_test("", &[("PATH", "/nonexistent")]);
-        assert_eq!(read(bare).await, (nothing, None));
-    }
-
-    #[tokio::test]
-    async fn a_nested_page_text_is_found_and_loses_its_control_characters() {
-        let tools = tools(&[]);
-        let limits = tools.app.part::<Settings>();
-        let reader = Reader {
-            app: &tools.app,
-            limits: &limits,
-            documents: Mutex::default(),
-            crawl_budget: AtomicI64::new(1),
-        };
-        let page = reader.fetch("https://nest.test/a").await;
-        assert_eq!(page.engine, "deep-crawl");
-        assert!(page.text.starts_with("Real") && page.text.ends_with("page."));
-        assert_eq!(clean_web_text("a\n\u{1f}* [b](c)\u{1c}\nd"), "a\n\nd");
-    }
-
-    #[tokio::test]
-    async fn a_reader_given_up_takes_its_own_helper_with_it() {
-        let slow = tools(&[("MIOS_WEB_RESEARCH_CRAWL_TIMEOUT_S", "2")]);
-        let limits = slow.app.part::<Settings>();
-        let reader = Reader {
-            app: &slow.app,
-            limits: &limits,
-            documents: Mutex::default(),
-            crawl_budget: AtomicI64::new(1),
-        };
-        assert_eq!(reader.fetch("https://slow.test/b").await.text, "thin");
-        let helper = std::fs::read_to_string(slow.dir.path().join("helper")).unwrap();
-        let stat = format!("/proc/{}/stat", helper.trim());
-        // Gone, or dead and waiting for whoever inherits it.
-        let ended = async {
-            while std::fs::read_to_string(&stat).is_ok_and(|stat| !stat.contains(") Z ")) {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        };
-        let ended = tokio::time::timeout(Duration::from_secs(10), ended).await;
-        assert!(ended.is_ok(), "the helper still runs");
-    }
-
-    #[tokio::test]
-    async fn the_judge_asks_for_another_search_and_never_blocks_the_answer() {
-        let replies = Arc::new(Mutex::new(vec![
-            (500, json!({})),
+        let with_toronto = [&off_topic[..], &[toronto]].concat();
+        let about_ai =
+            "As an AI, I respect your personal privacy and your computer data from a search engine.";
+        for (sources, answer, question, kept) in [
+            (&mixed[..], "privacy", "Toronto?", &mixed[2..]),
+            (&mixed, "privacy", "what is this?", &[]),
+            (&mixed, "privacy", " ", &mixed[..1]),
+            (&mixed, "the", "", &mixed),
+            (&one, "a Story about One", "", &one),
+            (&one, "completely unrelated zzzz", "", &[]),
             (
-                200,
-                json!({"choices": [{"message": {"content":
-                "{\"answerable\": false, \"better_query\": \"storm damage\", \"scrape_url\": \"\"}"}}]}),
+                &off_topic,
+                "Current weather could not be retrieved from the search query.",
+                "what is the weather today",
+                &[],
             ),
-        ]));
+            (&off_topic, about_ai, "what's the weather", &[]),
+            (&off_topic, about_ai, "what is this?", &[]),
+            (
+                &poisoned,
+                "Privacy risks are documented here.",
+                "what's the weather",
+                &[],
+            ),
+            (
+                &with_toronto,
+                "Toronto current weather is 13 C and clear.",
+                "weather Toronto",
+                &[toronto],
+            ),
+        ] {
+            assert_eq!(
+                filter_relevant_sources(&app, refs(sources), answer, question),
+                refs(kept),
+                "answer {answer:?} to {question:?} from {sources:?}"
+            );
+        }
+
+        let long = "é".repeat(95);
+        let cut = format!("\n\n**Sources:**\n1. {} — u", "é".repeat(90));
+        for (sources, list) in [
+            (&[][..], ""),
+            (
+                &[one[0], ("", "https://example.com/two")],
+                "\n\n**Sources:**\n1. Story One — https://example.com/article-one\n\
+                 2. https://example.com/two — https://example.com/two",
+            ),
+            (&[(&*long, "u")], &cut),
+        ] {
+            assert_eq!(sources_markdown(&refs(sources)), list, "{sources:?}");
+        }
+        assert_eq!(
+            sources_metadata(&refs(&one)),
+            json!([{"n": 1, "title": "Story One", "url": "https://example.com/article-one"}])
+        );
+        for (label, source, text, cited) in [
+            (
+                "in the text",
+                one[0],
+                "see https://example.com/article-one for details",
+                ("Story One", 4, 35),
+            ),
+            (
+                "characters, not bytes",
+                ("Two", "https://site.test/two"),
+                "ébody\n\n**Sources:**\n1. Two — https://site.test/two\n2. Three",
+                ("Two", 29, 50),
+            ),
+            (
+                "not in the text",
+                ("", "https://site.test/two"),
+                "none",
+                ("https://site.test/two", 0, 0),
+            ),
+        ] {
+            let (title, start, end) = cited;
+            assert_eq!(
+                sources_annotations(&refs(&[("", ""), source]), text),
+                json!([{"type": "url_citation", "url": source.1, "title": title,
+                        "start_index": start, "end_index": end}]),
+                "citation {label}"
+            );
+        }
+    }
+
+    /// One call of `web_research_enrich` and all it does.
+    #[derive(Default)]
+    struct Run<'a> {
+        label: &'a str,
+        query: &'a str,
+        /// `refined` before the call.
+        given: Value,
+        client: Value,
+        env: &'a [(&'a str, &'a str)],
+        pages: Vec<(&'a str, Value)>,
+        /// What the judge answers, in turn. It is asked no more often.
+        judge: Vec<(u16, Value)>,
+        /// Every tool call, sorted.
+        calls: &'a [&'a str],
+        sources: &'a [(&'a str, &'a str)],
+        /// What `refined` holds afterwards, or null when nothing is found.
+        found: Value,
+    }
+
+    async fn check(run: Run<'_>) {
+        let label = run.label;
+        let replies = Arc::new(Mutex::new((0, run.judge)));
+        let held = replies.clone();
         let answer = move || {
-            let (status, body) = locked(&replies).pop().unwrap();
-            let status = axum::http::StatusCode::from_u16(status).unwrap();
+            let mut held = locked(&held);
+            held.0 += 1;
+            let (status, body) = held.1.get(held.0 - 1).cloned().unwrap_or_default();
+            let status = axum::http::StatusCode::from_u16(status).unwrap_or_default();
             async move { (status, axum::Json(body)) }
         };
         let router = axum::Router::new().route("/v1/chat/completions", axum::routing::post(answer));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let server = ctx::spawn_owned(async move { axum::serve(listener, router).await });
-        let tools = tools(&[
-            ("MIOS_WEB_RESEARCH_MAX_ATTEMPTS", "5"),
-            ("MIOS_WEB_RESEARCH_JUDGE_ENDPOINT", &endpoint),
+        let _server = ctx::spawn_owned(async move { axum::serve(listener, router).await });
+        let mut env = vec![
+            ("MIOS_WEB_RESEARCH_JUDGE_ENDPOINT", endpoint.as_str()),
             ("MIOS_WEB_RESEARCH_JUDGE_MODEL", "judge"),
-        ]);
-        let mut refined = json!({"web": true});
-        let text = web_research_enrich(&tools.app, "storm", Some(&mut refined), None, false).await;
-        drop(server);
-        assert!(text.starts_with(ANSWER_RULES));
-        let searches: Vec<String> = calls(&tools)
-            .into_iter()
-            .filter(|call| call.starts_with("mios-web-search"))
-            .collect();
-        assert_eq!(
-            searches,
-            [
-                "mios-web-search -n 8 --fanout 3 storm",
-                "mios-web-search -n 8 --fanout 3 storm damage"
-            ]
-        );
-        assert_eq!(
-            refined["_web_steps"][3],
-            json!({"emoji": "🔁", "label": "retry 2", "detail": "not answered -> storm damage"})
-        );
+        ];
+        env.extend(run.env);
+        let tools = tools(&env, &run.pages);
+        let emitted = Mutex::new(Vec::new());
+        let emit = |step: Value| locked(&emitted).push(step);
+        let mut refined = run.given.clone();
+        let (text, sources) = ctx::scope(async {
+            ctx::set(Sources::default());
+            ctx::set(ClientEnv(run.client));
+            let refined = Some(&mut refined);
+            let text =
+                web_research_enrich(&tools.app, run.query, refined, Some(&emit), false).await;
+            (text, src_collected(&tools.app))
+        })
+        .await;
+
+        let log = std::fs::read_to_string(tools.dir.path().join("calls")).unwrap_or_default();
+        let mut calls: Vec<&str> = log.lines().collect();
+        calls.sort();
+        assert_eq!(calls, run.calls, "calls: {label}");
+        assert_eq!(sources, refs(run.sources), "sources: {label}");
+        let judge = locked(&replies);
+        assert_eq!(judge.0, judge.1.len(), "questions to the judge: {label}");
+        if run.found.is_null() {
+            assert_eq!((text.as_str(), refined), ("", run.given), "{label}");
+            return;
+        }
+        for (key, value) in run.found.as_object().unwrap() {
+            assert_eq!(&refined[key], value, "{key}: {label}");
+        }
+        let grounding = refined["_web_sources"].as_str().unwrap();
+        if refined["news"] == true {
+            let answer = refined["_news_answer"].as_str().unwrap();
+            assert!(text.starts_with("DATED SOURCE EVIDENCE"), "{label}");
+            let told = [answer, grounding][usize::from(!grounding.is_empty())];
+            assert!(text.ends_with(&format!("\n\n{told}")), "{label}: {text}");
+        } else {
+            assert!(text.starts_with("LIVE WEB RESEARCH. "), "{label}");
+            assert_eq!(text, format!("{ANSWER_RULES}{grounding}"), "{label}");
+            assert_eq!(json!(*locked(&emitted)), refined["_web_steps"], "{label}");
+        }
     }
 
+    // The expected text, steps and calls are what the Python produced with these same tools.
     #[tokio::test]
-    async fn sources_are_shared_by_a_turn_and_bounded() {
-        const ANSWER: &str = "body\n\n**Sources:**\n1. Two — https://site.test/two\n2. Three -- https://site.test/three\n";
+    async fn runs_readers_and_turns_do_what_the_python_does() {
+        let step = |emoji: &str, label: &str, detail: &str| json!({"emoji": emoji, "label": label, "detail": detail});
+        let searching = |detail: &str| step("🔎", "searching the web", detail);
+        let deeply = step("📖", "reading the page deeply", "Storm news");
+        let drilled = step("📖", "reading the story", STORY);
+        let both = format!(
+            "[1] Storm news (https://news.test/)\n{PROSE}\n\n[2] story ({STORY})\nSTORY {PROSE}"
+        );
+        let front = [("Storm news", "https://news.test/")];
+        let reads = [
+            "mios-crawl --json --max-chars 3000 https://news.test/",
+            "mios-crawl --json --max-chars 3000 https://news.test/world/the-big-storm-of-2026",
+            "mios-web-extract -n 3000 https://news.test/",
+            "mios-web-extract -n 3000 https://news.test/world/the-big-storm-of-2026",
+        ];
+        let calls = |searches: &[&'static str]| [&reads[..], searches].concat();
+        let said =
+            |verdict: Value| json!({"choices": [{"message": {"content": verdict.to_string()}}]});
+        let june = json!({"date": "2026-06-25"});
+
+        check(Run {
+            label: "an index page leads to its story",
+            query: " storm of 2026 ",
+            given: json!({"web": true, "needs_recency": true, "needs_location": true}),
+            client: json!({"location": "Oslo, Norway"}),
+            calls: &calls(&[
+                "mios-web-search -n 8 --fanout 3 --time-range month storm of 2026 Oslo, Norway",
+            ]),
+            sources: &front,
+            found: json!({
+                "_web_sources": both,
+                "_web_stats": {"sources": 2, "real": 2, "crawled": 1, "passes": 2},
+                "_web_steps": [searching("month · storm of 2026 Oslo, Norway"), deeply, drilled],
+            }),
+            ..Run::default()
+        })
+        .await;
+        check(Run {
+            label: "a named page replaces the search",
+            query: "storm (https://news.test/world/the-big-storm-of-2026).",
+            given: json!({"hint_tools": ["Open_URL"]}),
+            calls: &reads[3..],
+            sources: &[("named source", STORY)],
+            found: json!({"_web_sources": format!("[1] named source ({STORY})\nSTORY {PROSE}"), "_web_steps": []}),
+            ..Run::default()
+        })
+        .await;
+        for given in [
+            json!({}),
+            json!({"web": true, "local_state": true}),
+            json!({"web": true, "intent": "chat"}),
+            json!({"hint_tools": ["open_app"]}),
+        ] {
+            check(Run {
+                label: &format!("a turn that needs no web starts nothing: {given}"),
+                query: "storm",
+                given,
+                ..Run::default()
+            })
+            .await;
+        }
+        check(Run {
+            label: "a satisfied judge ends the search",
+            query: "storm",
+            given: json!({"web": true}),
+            env: &[("MIOS_WEB_RESEARCH_MAX_ATTEMPTS", "2")],
+            judge: vec![(200, said(json!({"answerable": true, "better_query": "storm damage"})))],
+            calls: &calls(&["mios-web-search -n 8 --fanout 3 storm"]),
+            sources: &front,
+            found: json!({"_web_sources": both, "_web_steps": [searching("storm"), deeply, drilled]}),
+            ..Run::default()
+        })
+        .await;
+        check(Run {
+            label: "the judge asks for another search and, failing, does not block the answer",
+            query: "storm",
+            given: json!({"web": true}),
+            env: &[("MIOS_WEB_RESEARCH_MAX_ATTEMPTS", "5")],
+            judge: vec![
+                (200, said(json!({"answerable": false, "better_query": "storm damage", "scrape_url": ""}))),
+                (500, json!({})),
+            ],
+            calls: &calls(&[
+                "mios-web-search -n 8 --fanout 3 storm",
+                "mios-web-search -n 8 --fanout 3 storm damage",
+            ]),
+            sources: &front,
+            found: json!({
+                "_web_sources": both,
+                "_web_steps": [searching("storm"), deeply, drilled,
+                    step("🔁", "retry 2", "not answered -> storm damage"), searching("storm damage")],
+            }),
+            ..Run::default()
+        })
+        .await;
+        // Only the flags of `refined` make a search recent, never a word of the question.
+        for (query, given, call) in [
+            (
+                "xyz developments",
+                json!({"web": true, "needs_recency": true}),
+                "mios-web-search -n 8 --fanout 3 --time-range month xyz developments 2026",
+            ),
+            (
+                "what happened today",
+                json!({"web": true}),
+                "mios-web-search -n 8 --fanout 3 what happened today",
+            ),
+        ] {
+            check(Run {
+                label: query,
+                query,
+                given,
+                client: june.clone(),
+                calls: &[call],
+                ..Run::default()
+            })
+            .await;
+        }
+
+        let gap = |period: &str| {
+            format!(
+                "I couldn't verify substantive, dated article evidence for this news request. The retrieved results \
+                 are insufficient for a factual news summary. No explicit date interval was specified; the search \
+                 used the configured {period} period."
+            )
+        };
+        for (period, call) in [
+            (
+                "month",
+                "mios-web-search -n 8 --fanout 3 --time-range month xyz developments 2026",
+            ),
+            (
+                "week",
+                "mios-web-search -n 8 --fanout 3 --time-range week xyz developments 2026",
+            ),
+        ] {
+            check(Run {
+                label: &format!("news of the {period} without a dated article"),
+                query: "xyz developments",
+                given: json!({"news": true}),
+                client: june.clone(),
+                env: &[
+                    ("MIOS_WEB_RESEARCH_RECENCY_RANGE", period),
+                    ("MIOS_WEB_RESEARCH_USE_NEWS_CATEGORY", "false"),
+                    ("MIOS_WEB_RESEARCH_CRAWL_MAX", "0"),
+                ],
+                calls: &[
+                    "mios-web-extract -n 3000 https://cats.test/a",
+                    "mios-web-extract -n 3000 https://news.test/",
+                    call,
+                ],
+                found: json!({
+                    "_news_answer": gap(period), "_news_evidence": [], "_web_sources": "",
+                    "_web_stats": {"sources": 0, "real": 0, "examined": 2, "rejected": 2},
+                }),
+                ..Run::default()
+            })
+            .await;
+        }
+
+        // What the extractor makes of six pages: only the first is an article of the day it was published.
+        let today = "2026-11-03";
+        let prose = "The fictional research team published a detailed measurement report. The event described in the \
+                     report occurred on 2026-10-10. The source reports methods, observations and limitations. "
+            .repeat(3);
+        let page = |kind: &str, published: &str, modified: &str, event: &[&str], text: &str| {
+            json!({"document_type": kind, "title": "Synthetic dated measurement report", "content": prose,
+                   "published_date": published, "modified_date": modified, "event_dates": event,
+                   "article_text": text, "fetched_at": "2026-11-03T03:00:00Z"})
+        };
+        let pages = [
+            (
+                "verified",
+                page("article", today, "", &["2026-10-10"], &prose),
+            ),
+            (
+                "old",
+                page("article", "2024-01-02", today, &[today], &prose),
+            ),
+            ("index", page("unverified", "", "", &[], "")),
+            ("loading", page("article", today, "", &[], "")),
+            ("event-only", page("article", "", "", &[today], &prose)),
+            (
+                "future",
+                page("article", "2026-11-04", "", &[today], &prose),
+            ),
+        ];
+        let shelf = |names: &[&str]| {
+            let rows: Vec<Value> = names
+                .iter()
+                .map(|name| {
+                    json!({"url": format!("https://dated.test/reports/{name}"), "title": format!("Synthetic {name}"),
+                           "publishedDate": today, "content": "Search result only; not article proof."})
+                })
+                .collect();
+            let mut pages = pages.to_vec();
+            pages.push(("synthetic reports 2026", json!({ "results": rows })));
+            pages
+        };
+        let env = [
+            ("MIOS_WEB_RESEARCH_RECENCY_RANGE", "day"),
+            ("MIOS_WEB_RESEARCH_USE_NEWS_CATEGORY", "true"),
+            ("MIOS_WEB_RESEARCH_CRAWL_MAX", "0"),
+            ("MIOS_WEB_RESEARCH_FETCH_N", "6"),
+            ("MIOS_WEB_RESEARCH_MIN_CHARS", "300"),
+            ("MIOS_WEB_RESEARCH_MAX_ATTEMPTS", "5"),
+        ];
+        let verified = "https://dated.test/reports/verified";
+        let excerpt = prose.trim();
+        check(Run {
+            label: "only the article published today is quoted, and no judge is asked",
+            query: "synthetic reports",
+            given: json!({"intent": "chat", "news": true}),
+            client: json!({"date": today}),
+            env: &env,
+            pages: shelf(&["verified", "old", "index", "loading", "event-only", "future"]),
+            calls: &[
+                "mios-web-extract -n 3000 https://dated.test/reports/event-only",
+                "mios-web-extract -n 3000 https://dated.test/reports/future",
+                "mios-web-extract -n 3000 https://dated.test/reports/index",
+                "mios-web-extract -n 3000 https://dated.test/reports/loading",
+                "mios-web-extract -n 3000 https://dated.test/reports/old",
+                "mios-web-extract -n 3000 https://dated.test/reports/verified",
+                "mios-web-search -n 8 --fanout 3 --news --time-range day synthetic reports 2026",
+            ],
+            sources: &[("Synthetic dated measurement report", verified)],
+            found: json!({
+                "_news_evidence": [{
+                    "title": "Synthetic dated measurement report", "url": verified, "published_date": today,
+                    "published_at": today, "publication_timezone": "", "fetched_at": "2026-11-03T03:00:00Z",
+                    "modified_date": "", "event_dates": ["2026-10-10"], "excerpt": excerpt,
+                    "evidence_kind": "dated-article-excerpt",
+                }],
+                "_news_answer": format!(
+                    "Dated source excerpts (publication dates shown):\n\n- [Synthetic dated measurement \
+                     report]({verified}) — published {today}.\n  > {excerpt}\n\nPublication dates describe the \
+                     reports; they do not establish when the quoted events occurred. No explicit date interval was \
+                     specified; the search used the configured day period."
+                ),
+                "_news_evidence_rejected": {"outside-publication-window": 2, "not-article": 1,
+                    "insufficient-article-prose": 1, "unverified-publication-date-or-timezone": 1},
+                "_web_stats": {"sources": 1, "real": 1, "examined": 6, "rejected": 5},
+                "_web_sources": format!(
+                    "[1] Synthetic dated measurement report ({verified})\nPublished: {today}\n\
+                     Event dates are separate: ['2026-10-10']\n{excerpt}"
+                ),
+            }),
+            ..Run::default()
+        })
+        .await;
+        check(Run {
+            label: "without a dated article the gap is stated",
+            query: "synthetic reports",
+            given: json!({"intent": "chat", "news": true}),
+            client: json!({"date": today}),
+            env: &env,
+            pages: shelf(&["old", "index", "loading"]),
+            calls: &[
+                "mios-web-extract -n 3000 https://dated.test/reports/index",
+                "mios-web-extract -n 3000 https://dated.test/reports/loading",
+                "mios-web-extract -n 3000 https://dated.test/reports/old",
+                "mios-web-search -n 8 --fanout 3 --news --time-range day synthetic reports 2026",
+            ],
+            found: json!({
+                "_news_answer": gap("day"), "_news_evidence": [], "_web_sources": "",
+                "_web_stats": {"sources": 0, "real": 0, "examined": 3, "rejected": 3},
+            }),
+            ..Run::default()
+        })
+        .await;
+
+        let thin = json!({"content": "thin"});
+        for (label, env, url, deep_pages, text, engine, document) in [
+            (
+                "a slow reader is given up",
+                [("MIOS_WEB_RESEARCH_FETCH_TIMEOUT_S", "0.3")],
+                "https://slow.test/a",
+                0,
+                "",
+                "read",
+                None,
+            ),
+            (
+                "a missing reader is skipped",
+                [("PATH", "/nonexistent")],
+                "https://slow.test/a",
+                0,
+                "",
+                "read",
+                None,
+            ),
+            (
+                "a nested page text is found and loses its control characters",
+                [("MIOS_WEB_RESEARCH_CRAWL_TIMEOUT_S", "20")],
+                "https://nest.test/a",
+                1,
+                PROSE,
+                "deep-crawl",
+                Some(&thin),
+            ),
+            (
+                "a reader given up takes its own helper with it",
+                [("MIOS_WEB_RESEARCH_CRAWL_TIMEOUT_S", "2")],
+                "https://slow.test/b",
+                1,
+                "thin",
+                "read",
+                Some(&thin),
+            ),
+        ] {
+            let tools = tools(&env, &[]);
+            let limits = tools.app.part::<Settings>();
+            let reader = Reader {
+                app: &tools.app,
+                limits: &limits,
+                documents: Mutex::default(),
+                crawl_budget: AtomicI64::new(deep_pages),
+            };
+            let started = std::time::Instant::now();
+            let page = Fetched {
+                text: text.into(),
+                engine: engine.into(),
+                links: vec![],
+            };
+            assert_eq!(reader.fetch(url).await, page, "{label}");
+            assert!(started.elapsed() < Duration::from_secs(10), "{label}");
+            assert_eq!(reader.document(url).as_ref(), document, "{label}");
+            let Ok(helper) = std::fs::read_to_string(tools.dir.path().join("helper")) else {
+                assert_ne!(url, "https://slow.test/b", "{label}");
+                continue;
+            };
+            let stat = format!("/proc/{}/stat", helper.trim());
+            // Gone, or dead and waiting for whoever inherits it.
+            let ended = async {
+                while std::fs::read_to_string(&stat).is_ok_and(|stat| !stat.contains(") Z ")) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            let ended = tokio::time::timeout(Duration::from_secs(10), ended).await;
+            assert!(ended.is_ok(), "the helper still runs: {label}");
+        }
+
+        // Each row goes on from the turns the rows before it left; "" is the conversation without a turn id.
+        type Step<'a> = (&'a str, &'a str, fn(&Arc<App>), &'a [(&'a str, &'a str)]);
+        let steps: [Step; 9] = [
+            (
+                "a conversation keeps one source per article",
+                "",
+                |app| {
+                    assert_eq!(src_turn_key(), "chat-xyz");
+                    src_turn_init(app);
+                    let items = json!([
+                        {"title": "Story One", "url": "https://example.com/article-one"},
+                        {"title": "Home", "url": "https://example.com/"},
+                        {"title": "junk", "url": "not-a-url"},
+                        {"title": "Story One dup", "url": "https://example.com/article-one"},
+                    ]);
+                    src_record(app, &items);
+                },
+                &[("Story One", "https://example.com/article-one")],
+            ),
+            (
+                "an address without a host is no source",
+                "never opened",
+                |app| {
+                    ctx::set(Sources::default());
+                    let items = json!([{"title": "Broken", "url": "http:///go/v1/bad"},
+                                       {"title": "Good", "url": "https://example.org/good"}]);
+                    src_record(app, &items);
+                },
+                &[("Good", "https://example.org/good")],
+            ),
+            (
+                "the list below an answer is read",
+                "",
+                |app| {
+                    src_turn_init(app);
+                    src_record_from_text(app, "answer body\n\n**Sources:**\n1. Title A — https://site.test/a\n2. Title B — https://site.test/b\n");
+                },
+                &[
+                    ("Title A", "https://site.test/a"),
+                    ("Title B", "https://site.test/b"),
+                ],
+            ),
+            (
+                "listed sources win over the text",
+                "",
+                |app| {
+                    src_turn_init(app);
+                    let listed = json!({"mios_sources": [{"title": "Struct", "url": "https://site.test/structured"}]});
+                    harvest_sub_sources(app, &listed, "ignored https://site.test/ignored");
+                },
+                &[("Struct", "https://site.test/structured")],
+            ),
+            (
+                "every shape of source is read",
+                "one",
+                |app| {
+                    src_turn_init(app);
+                    let items = json!([
+                        {"title": "Home", "url": "https://example.com/"},
+                        {"title": "junk", "url": "not-a-url"}, "junk",
+                        {"name": "Story", "link": "https://example.com/one\\)."},
+                        {"title": "again", "url": "https://example.com/one"},
+                    ]);
+                    src_record(app, &items);
+                },
+                &[("Story", "https://example.com/one")],
+            ),
+            (
+                "a sub-agent adds to its turn, up to the limit",
+                "one",
+                |app| {
+                    harvest_sub_sources(app, &json!({}), "body\n\n**Sources:**\n1. Two — https://site.test/two\n2. Three -- https://site.test/three\n");
+                },
+                &[
+                    ("Story", "https://example.com/one"),
+                    ("Two", "https://site.test/two"),
+                ],
+            ),
+            ("a second turn is empty", "two", src_turn_init, &[]),
+            ("a third turn is empty", "three", src_turn_init, &[]),
+            ("the oldest turn is forgotten", "one", |_| (), &[]),
+        ];
         let app = App::for_test("[dispatch]\nmax_sources = 2\nsources_registry_cap = 2", &[]);
-        let in_turn = |turn: &'static str, work: fn(&Arc<App>)| {
-            let app = app.clone();
-            ctx::scope(async move {
+        for (label, turn, work, expected) in steps {
+            let collected = ctx::scope(async {
+                ctx::set(ConvKey("chat-xyz".into()));
                 ctx::set(SrcTurn(turn.into()));
                 work(&app);
                 src_collected(&app)
-            })
-        };
-        in_turn("one", |app| {
-            src_turn_init(app);
-            src_record(
-                app,
-                &json!([
-                    {"title": "Home", "url": "https://example.com/"},
-                    {"title": "junk", "url": "not-a-url"}, "junk",
-                    {"name": "Story", "link": "https://example.com/one\\)."},
-                    {"title": "again", "url": "https://example.com/one"},
-                ]),
-            );
-        })
-        .await;
-        let found = in_turn("one", |app| {
-            harvest_sub_sources(app, &json!({}), ANSWER);
-        })
-        .await;
-        let source = |title: &str, url: &str| (title.to_owned(), url.to_owned());
-        assert_eq!(
-            found,
-            [
-                source("Story", "https://example.com/one"),
-                source("Two", "https://site.test/two")
-            ]
-        );
-        assert_eq!(
-            sources_annotations(&found, &format!("é{ANSWER}"))[1],
-            json!({"type": "url_citation", "url": "https://site.test/two", "title": "Two",
-                "start_index": 29, "end_index": 50})
-        );
-        in_turn("two", src_turn_init).await;
-        in_turn("three", src_turn_init).await;
-        assert_eq!(in_turn("one", |_| ()).await, []);
-    }
-
-    #[test]
-    fn sources_off_the_question_are_dropped() {
-        let app = App::for_test("[search]\nanchor_stopwords = ['what', 'this', 'the']", &[]);
-        let source = |title: &str, url: &str| (title.to_owned(), url.to_owned());
-        let weather = source("", "https://www.weather.test/toronto");
-        let refs = vec![
-            source("AI privacy", "https://p.test/privacy?ref=weather#weather"),
-            source("Talk", "https://docs.test/weathers"),
-            weather.clone(),
-        ];
-        let kept = |answer: &str, question: &str| {
-            let kept = filter_relevant_sources(&app, refs.clone(), answer, question);
-            kept.into_iter().map(|(_, url)| url).collect::<Vec<_>>()
-        };
-        assert_eq!(
-            kept("privacy", "Toronto?"),
-            std::slice::from_ref(&weather.1)
-        );
-        assert_eq!(kept("privacy", "what is this?"), [""; 0]);
-        assert_eq!(kept("privacy", " "), [refs[0].1.clone()]);
-        assert_eq!(kept("the", "").len(), 3);
+            });
+            assert_eq!(collected.await, refs(expected), "{label}");
+        }
     }
 }
