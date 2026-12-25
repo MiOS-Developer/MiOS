@@ -13,6 +13,10 @@ def make_tree(tmp, ruff_exit=None):
     shutil.copy(SCRIPT, tree / "automation" / "lint-python.sh")
     (tree / "usr/share/mios").mkdir(parents=True)
     shutil.copy(ROOT / "usr/share/mios/mios.toml", tree / "usr/share/mios/mios.toml")
+    native = tree / "tools/lib/native.sh"
+    native.parent.mkdir(parents=True)
+    native.write_text('#!/bin/sh\nexec "%s/tools/lib/native.sh" "$@"\n' % ROOT)
+    native.chmod(0o755)
     (tree / "a.py").write_text("import os\n")
     env = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null")
     subprocess.run(["git", "init", "-q", str(tree)], check=True, env=env)
@@ -32,6 +36,8 @@ def make_tree(tmp, ruff_exit=None):
 
 def run(tree, bindir, **extra):
     env = {"PATH": str(bindir), "HOME": str(tree), **extra}
+    if "MIOS_NATIVE_BIN_DIR" in os.environ:
+        env["MIOS_NATIVE_BIN_DIR"] = os.environ["MIOS_NATIVE_BIN_DIR"]
     return subprocess.run(["bash", str(tree / "automation/lint-python.sh")],
                           capture_output=True, text=True, env=env)
 
@@ -57,8 +63,8 @@ class RuffGate(unittest.TestCase):
             p = run(tree, b)
             self.assertEqual(p.returncode, 0, p.stderr)
             args = (Path(t) / "args").read_text()
-            self.assertIn('lint.select=["F", "B", "S", "E"]', args)
-            self.assertIn("per-file-ignores", args)
+            self.assertIn('lint.select=["F","B","S","E"]', args)
+            self.assertIn('lint.per-file-ignores={"tests/**"=["S","B"]', args)
 
     def test_absent_ruff_degrades_open(self):
         with tempfile.TemporaryDirectory() as t:

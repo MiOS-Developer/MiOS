@@ -42,6 +42,13 @@ _miosd_packages() {
     case "$_PKG_NATIVE_RC" in 0|1|12|13) return 0 ;; *) return 1 ;; esac
 }
 
+# The installed reader, or this checkout's where none is installed.
+_packages_toml_get() {
+    local get=("${MIOS_TOML_GET:-/usr/bin/mios-toml-get}")
+    [[ -x "${get[0]}" ]] || get=("${BASH_SOURCE[0]%/*}/../../tools/lib/native.sh" mios-toml-get)
+    "${get[@]}" "$@"
+}
+
 _get_package_list_from_toml() {
     local category="$1"
     local file="$2"
@@ -62,26 +69,17 @@ _get_package_list_from_toml() {
         fi
         if [[ -f "$mat_json" ]]; then
             local pkgs
-            # Read the catalog over stdin: native Windows python3 cannot open a
-            # POSIX /tmp path, and the old silent fallback let an authoritative
-            # catalog be bypassed by the TOML layer without any signal.
-            if ! pkgs=$(python3 -c '
-import json, sys
-name = sys.argv[1]
-try:
-    data = json.load(sys.stdin)
-except Exception:
-    sys.exit(3)
-for entry in data:
-    if entry.get("name") == name:
-        print(" ".join(entry.get("pkgs", [])))
-        sys.exit(0)
-sys.exit(4)
-' "$category" < "$mat_json" 2>/dev/null); then
+            # Over stdin: a native Windows program cannot open a POSIX /tmp path.
+            pkgs="$(_packages_toml_get --from - --rows . @ 'pkgs?' --where "name=$category" < "$mat_json" 2>/dev/null)" || pkgs=""
+            pkgs="${pkgs%%$'\n'*}" # the first match: its place, a tab, then ["a","b"]
+            pkgs="${pkgs#*$'\t'}"
+            if [[ "$pkgs" != "["*"]" ]]; then
                 echo "[packages.sh] ERROR: authoritative package_sets.json is unreadable or lacks [packages.$category]" >&2
                 return 2
             fi
-            echo "$pkgs"
+            pkgs="${pkgs:1:-1}"
+            pkgs="${pkgs//\",\"/ }"
+            echo "${pkgs//\"/}"
             return 0
         fi
     fi

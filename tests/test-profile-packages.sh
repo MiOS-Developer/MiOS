@@ -21,7 +21,10 @@ dependency_checks() {
     mkdir -p "$fixture/lib"
     cp "$ROOT/automation/lib/packages.sh" "$fixture/lib/packages.sh"
     cp "$ROOT/automation/91-strip-build-toolchain.sh" "$fixture/91-strip-build-toolchain.sh"
-    # Isolated library context: no real package manager or resolver runs.
+    # Isolated library context: no real package manager or resolver runs, only this checkout's settings reader.
+    mkdir -p "$TMP/tools/lib"
+    printf '#!/bin/bash\nexec bash "%s/tools/lib/native.sh" "$@"\n' "$ROOT" > "$TMP/tools/lib/native.sh"
+    chmod +x "$TMP/tools/lib/native.sh"
     cat > "$fixture/lib/common.sh" <<'EOF'
 DNF_BIN=dnf5
 DNF_SETOPT=()
