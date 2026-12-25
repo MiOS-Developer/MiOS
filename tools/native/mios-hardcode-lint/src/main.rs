@@ -1572,6 +1572,11 @@ url = http://localhost:9999
                 vec!["1: PLAINTEXT-CHPASSWD: echo \"root:secret1\" | chpasswd".into()],
             ),
             (PLAIN, b"echo \"root:secret1\" | chpasswd\n", vec![]),
+            (
+                PY,
+                b"my_var_8540_suffix = 1\nclass A:\n class B:\n  def f(self):\n   '''Made 2026-10-06.'''\n",
+                vec![dated(5), string(5)],
+            ),
             (PY, b"def broken(\n   x = 1\n# unclosed\n", vec![]),
             (PY, b"\x00\xff\xfe\x01\x80\x99\xaa\n", vec![]),
             (

@@ -1,4 +1,4 @@
-// AI-hint: How mios-hardcode-lint treats its arguments: several roots, a single file, roots that do not exist, and the soft mode.
+// AI-hint: How mios-hardcode-lint treats its arguments: several roots, a single file, a root without files, roots that do not exist, and the soft mode.
 // AI-related: tools/native/mios-hardcode-lint/src/main.rs, tools/native/mios-hardcode-lint/tests/cli/README.md
 use std::{fs, process::Command};
 
@@ -9,8 +9,13 @@ fn roots_are_added_up_and_findings_fail_unless_soft() {
         fs::create_dir(dir.path().join(name)).unwrap();
         fs::write(dir.path().join(name).join("a.py"), "x = 1\n").unwrap();
     }
+    fs::create_dir(dir.path().join("none")).unwrap();
+    let large = "x = 1\n".repeat(50_000);
+    fs::write(dir.path().join("two/a large-file 01.py"), large).unwrap();
     for (roots, code, wanted) in [
-        (&["one", "two"][..], 0, "PASS: 2 file(s) scanned"),
+        (&["one", "two"][..], 0, "PASS: 3 file(s) scanned"),
+        (&["two/"], 0, "PASS: 2 file(s) scanned"),
+        (&["none"], 1, "FAIL: scanned 0 files under none"),
         (&["one/a.py"], 0, "PASS: 1 file(s) scanned"),
         (
             &["no1", "one", "no2"],
@@ -47,5 +52,6 @@ fn roots_are_added_up_and_findings_fail_unless_soft() {
         let said = String::from_utf8(run.stderr).unwrap();
         assert_eq!(run.status.code(), Some(code), "soft={soft}: {said}");
         assert!(said.contains("FAIL: 1 NO-HARDCODE violation(s)"), "{said}");
+        assert_eq!(said.contains("advisory, exit 0"), soft == "1", "{said}");
     }
 }
