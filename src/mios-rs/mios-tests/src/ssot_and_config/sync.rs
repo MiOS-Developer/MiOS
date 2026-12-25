@@ -538,13 +538,7 @@ fn templates_all() -> Check {
     }
     let types = mios_new(repo(), &["--list"]).ok()?;
     let types: Vec<&str> = types.split_whitespace().collect();
-    assert!(!types.is_empty() && !types.contains(&"placeholders"));
-    // The snapshot test in mios_new.rs makes the rest; {{path}} is where the snapshot varies.
-    let golden = text("tests/templates/golden.snap");
-    assert!(open.captures_iter(golden).all(|token| &token[1] == "path"));
-    let golden = |kind: &&str| golden.contains(&format!("--8<-- {kind}\n"));
-    let types: Vec<&str> = types.into_iter().filter(|kind| !golden(kind)).collect();
-    assert!(types.contains(&"rust-crate"));
+    assert!(types.contains(&"rust-crate") && !types.contains(&"placeholders"));
     let bad: Vec<String> = thread::scope(|scope| {
         let made = types.iter().map(|kind| {
             let open = &open;
