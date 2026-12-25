@@ -39,6 +39,16 @@ fn tool(args: &[&str]) -> Run {
     run.args(["run"]).args(args).limit(300)
 }
 
+/// The output of a tool that must end with code 2, saying `why`.
+fn stops(run: Run, why: &str) -> Got<String> {
+    let done = run.done()?;
+    let all = done.out + &done.err;
+    if done.code != 2 || !all.contains(why) {
+        return Err(format!("exit {}, expected 2 and: {why}\n{all}", done.code).into());
+    }
+    Ok(all)
+}
+
 /// Runs a PowerShell script; a machine without PowerShell skips the case.
 fn pwsh(script: &str, args: &[&str]) -> Got<String> {
     if !installed("pwsh") {
@@ -178,6 +188,8 @@ fn feature_problems(features: &toml::Table) -> Vec<&str> {
 
 /// The settings of a libvirt domain that differ from what the Xbox VM needs.
 fn domain_problems(xml: &str) -> Vec<&'static str> {
+    let comment = Regex::new("(?s)<!--.*?-->").unwrap();
+    let xml = &comment.replace_all(xml, "");
     let find = |form: &str| {
         let found = Regex::new(form).unwrap().captures(xml);
         found.map_or(String::new(), |found| found[1].trim().to_owned())
@@ -221,9 +233,9 @@ fn pins(name: &str, text: &str) -> Vec<String> {
         Windows build ~ (?i)(?:\b(?:uup_?build|BuildNumber)\b|-Build\b)\s*[:=]?\s*['"]?\d{5}\b
         Looking Glass release ~ (?i)looking-glass\.io/artifact/([^sb\W]|[sb][^tl])|looking-glass-(host|idd)-?(setup)?-?B\d+
         commit ~ (?i)\b(commit|checkout|rev|revision|ref)\b\W{0,6}[0-9a-f]{40}\b
-        release address ~ /releases/download/v?\d[\w.\-]*/
+        release address ~ /releases/(download|tag)/v?\d
         version address ~ https?://[^\s"'/]+/[^\s"']*(\d+\.\d+|20\d\d-?[01]\d-?[0-3]\d)
-        version ~ (?i)\b[\w\-]*version\b['"]?\s*[:=]\s*['"]v?\d+(\.\d+){1,3}['"]"#,
+        version ~ (?i)\b[\w\-]*version\b['"]?\s*(:[&'\w ]+)?[:=]\s*['"]v?\d+(\.\d+){1,3}['"]"#,
     );
     let rules: Vec<_> = rules
         .iter()
@@ -425,7 +437,7 @@ const CASES: &[Case] = &[
     ("the image servicing reads only the spec", || {
         let script = text("usr/share/mios/windows/build/New-MiOSXboxImage.ps1");
         let never = "<unattend ~ LabConfig ~ ForceUnsigned ~ <TimeZone>UTC ~ MIOS_AI_ENDPOINT ~ net user Administrator ~ \
-                     TaskbarAl ~ SearchboxTaskbarMode ~ mios-wallpaper.jpg ~ MiOS Operator ~ Copy-Item -LiteralPath $wim ";
+                     TaskbarAl ~ SearchboxTaskbarMode ~ mios-wallpaper.jpg ~ MiOS Operator ~ Copy-Item -LiteralPath $wim";
         let always = "projection -ne 'guest' ~ refusing a credential-bearing spec ~ Get-AuthenticodeSignature ~ throw ~ \
                       deny_display_providers ~ layout_assets ~ xbox-registry.reg ~ EditionId ~ \
                       Move-Item -LiteralPath $wim -Destination $mediaWim";
@@ -464,9 +476,7 @@ const CASES: &[Case] = &[
         let endpoint = format!("http://{}/wsman", guest.local_addr()?);
         let run = ask(&["probe.py", "run", "--endpoint", &endpoint]);
         let run = run.env("MIOS_WINRM_USER", "env-user");
-        let said = run
-            .env("MIOS_WINRM_PASSWORD", "env-not-ssot")
-            .refused("one-off")?;
+        let said = stops(run.env("MIOS_WINRM_PASSWORD", "env-not-ssot"), "one-off")?;
         lacks(&said, &["env-user", "env-not", "-> CONFORMING"])
     }),
     ("the Portal home on Windows", || {
@@ -484,7 +494,7 @@ const CASES: &[Case] = &[
             r"%LOCALAPPDATA%\Programs\MiOS Portal",
         );
         let render = ["render_spec.py", "--portal-home-config", &config];
-        tool(&render).refused("needs --pack")?;
+        stops(tool(&render), "needs --pack")?;
         assert!(!Path::new(&config).exists());
         let layers = [here("usr/share/mios/mios.toml"), here(IDENTITY)];
         let run = tool(&render).args(["--pack", &at("pack"), "--portal-dir", folder]);
@@ -621,7 +631,7 @@ const CASES: &[Case] = &[
         Ok(())
     }),
     ("Looking Glass shares the configured memory", || {
-        let looking = |args: &[&str]| miosd("setup-looking-glass.py").args(args).done();
+        let looking = |args: &[&str]| miosd("setup-looking-glass.py").args(args);
         assert_eq!(
             setting(&["vm", "looking_glass", "shm_size_mb"]).as_integer(),
             Some(128)
@@ -630,7 +640,7 @@ const CASES: &[Case] = &[
             setting(&["vm", "looking_glass", "shm_path"]).as_str(),
             Some("/dev/shm/looking-glass")
         );
-        let shmem = looking(&["--generate"])?.out;
+        let shmem = looking(&["--generate"]).ok()?;
         has(
             &shmem,
             &[
@@ -638,7 +648,7 @@ const CASES: &[Case] = &[
                 "<size unit=\"M\">128</size>",
             ],
         )?;
-        let client = looking(&["--client-args"])?.out;
+        let client = looking(&["--client-args"]).ok()?;
         assert!(
             client
                 .split_whitespace()
@@ -652,9 +662,8 @@ const CASES: &[Case] = &[
                 "gone" => fs::remove_file(&memory)?,
                 mode => drop(run("chmod").args([mode, memory.to_str().unwrap()]).ok()?),
             }
-            let said =
-                looking(&["--verify", "--json", "--shm-path", memory.to_str().unwrap()])?.out;
-            let said: serde_json::Value = serde_json::from_str(&said)?;
+            let said = looking(&["--verify", "--json", "--shm-path", memory.to_str().unwrap()]);
+            let said: serde_json::Value = serde_json::from_str(&said.done()?.out)?;
             assert_eq!(said["checks"]["shm_allocation"], want, "{mode}");
         }
         Ok(())
@@ -787,6 +796,7 @@ const CASES: &[Case] = &[
             version address ~ let url = "https://x.org/r-2.1.msi";
             version address ~ let url = "https://x.org/2026-10-16/r.zip";
             version ~ $qemuGaVersion = "105.0.2"
+            version ~ const PWSH_VERSION: &str = "7.4.6";
             none ~ $build = $Spec.source.build   # resolved at build time
             none ~ Resolve -Feed 'https://x.org/direct-downloads/latest-virtio/' https://looking-glass.io/artifact/stable/host
             none ~ Write-Host "host 10.0.2.15 build $($Manifest.windows.build)"
@@ -805,6 +815,17 @@ const CASES: &[Case] = &[
                 "{row:?}: {found:?}"
             );
         }
+        Ok(())
+    }),
+    ("a pinned download address stops the resolver", || {
+        let dir = tempfile::tempdir()?;
+        let at = |name: &str| dir.path().join(name).display().to_string();
+        let (pin, out) = (at("pin.toml"), at("build-manifest.json"));
+        write(Path::new(&pin), "[windows.xbox.drivers.virtio_win]\nupstream = \"https://example.invalid/stable-virtio/v.iso\"\n");
+        let run = tool(&["resolve_latest.py", "resolve", "--out", &out]);
+        let run = run.args(["--layers", &here("usr/share/mios/mios.toml"), &pin]);
+        stops(run, "pins are forbidden")?;
+        assert!(!Path::new(&out).exists());
         Ok(())
     }),
     ("the old image scripts refuse before doing anything", || {
