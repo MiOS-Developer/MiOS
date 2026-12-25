@@ -348,76 +348,115 @@ mod tests {
         json!({"role": "assistant", "content": text})
     }
 
-    #[test]
-    fn only_text_that_is_nothing_but_advertised_calls_becomes_a_call() {
-        let tools = [
-            json!({"type": "function", "function": {"name": "launch_app", "parameters": {
-            "properties": {"name": {"type": "string"}, "__labels__": {"type": "object"}}}}}),
-        ];
-        let call = r#"{"name": "launch_app", "arguments": {"labels": {"running": "Launching"}, "name": "demo"}}"#;
-        for text in [
-            call.to_owned(),
-            format!("```json\n{call}\n```"),
-            format!("<tool_call>{call}</tool_call>"),
-        ] {
-            let made = salvage_inline_calls(said(&text), &tools, "s");
-            assert_eq!(made["content"], "");
-            assert_eq!(
-                made["tool_calls"],
-                json!([{"id": "call_s_0", "type": "function", "function": {"name": "launch_app",
-                        "arguments": r#"{"name": "demo", "__labels__": {"running": "Launching"}}"#}}])
-            );
-        }
-        for text in [
-            r#"{"name": "evil_tool", "arguments": {"x": 1}}"#,
-            &format!("Sure, for example: {call}"),
-            &format!("<tool_call>{call}</tool_call> done"),
-            r#"[{"name": "launch_app", "arguments": {}}, 3]"#,
-            "[]",
-        ] {
-            assert_eq!(salvage_inline_calls(said(text), &tools, "s"), said(text));
-        }
+    fn user(text: &str) -> Value {
+        json!({"role": "user", "content": text})
     }
 
     #[test]
-    fn a_past_year_nobody_named_becomes_this_year() {
-        let search = json!({"tool_calls": [{"function": {"name": "web_search",
-                                                         "arguments": "{\"query\": \"latest games 2024\"}"}}]});
-        let asked =
-            |text: &str| vec![json!({"role": "user", "content": [{"type": "text", "text": text}]})];
-        let fixed = refresh_search_year(search.clone(), &asked("the latest games"), 2026);
-        assert_eq!(
-            fixed["tool_calls"][0]["function"]["arguments"],
-            "{\"query\": \"latest games 2026\"}"
-        );
-        for text in ["the latest reviews of 2024 games", "good games"] {
-            assert_eq!(
-                refresh_search_year(search.clone(), &asked(text), 2026),
-                search
-            );
-        }
-    }
-
-    #[test]
-    fn a_tool_the_user_asked_for_is_missed_until_it_is_called() {
-        let tools: Vec<Value> = ["web_search", "open_url", "open_app"]
+    fn calls_are_found_put_right_and_missed_as_python_does() {
+        let tools: Vec<Value> = ["launch_app", "web_search", "open_url", "open_app"]
             .iter()
-            .map(|name| json!({"type": "function", "function": {"name": name}}))
+            .map(|name| {
+                json!({"type": "function", "function": {"name": name, "parameters": {
+                    "properties": {"name": {"type": "string"}, "__labels__": {"type": "object"}}}}})
+            })
             .collect();
-        let user = |text: &str| json!({"role": "user", "content": text});
-        let missed = |messages: &[Value]| missing_tool(messages, &tools).map(|(tool, _)| tool);
-        let search = user("Search the web for latest 2026 realistic games");
-        let call = json!({"role": "assistant", "tool_calls": [{"id": "1", "function": {"name": "Web_Search"}}]});
-        assert_eq!(missed(std::slice::from_ref(&search)), Some("web_search"));
-        assert_eq!(missed(&[search, call]), None);
-        assert_eq!(
-            missed(&[user("Open https://www.beamng.com in my browser")]),
-            Some("open_url")
-        );
-        assert_eq!(missed(&[user("What is 2 + 2?")]), None);
-        assert_eq!(
-            missed(&[user("Launch customproto://launch/999")]),
-            Some("open_app")
-        );
+        let call = r#"{"name": "launch_app", "arguments": {"labels": {"running": "Launching", "completed": "Launched"}, "name": "demo"}}"#;
+        for (label, text, is_call) in [
+            ("the call alone", call.to_owned(), true),
+            ("a fenced call", format!("```json\n{call}\n```"), true),
+            (
+                "a tagged call",
+                format!("<tool_call>{call}</tool_call>"),
+                true,
+            ),
+            (
+                "a tool nobody offered",
+                r#"{"name": "evil_tool", "arguments": {"x": 1}}"#.into(),
+                false,
+            ),
+            (
+                "a call in a sentence",
+                format!("Sure, for example: {call}"),
+                false,
+            ),
+            (
+                "a call before a word",
+                format!("<tool_call>{call}</tool_call> done"),
+                false,
+            ),
+            (
+                "a list with something else",
+                r#"[{"name": "launch_app", "arguments": {}}, 3]"#.into(),
+                false,
+            ),
+            ("an empty list", "[]".into(), false),
+        ] {
+            let mut wanted = said(&text);
+            if is_call {
+                wanted["content"] = "".into();
+                wanted["tool_calls"] = json!([{"id": "call_s_0", "type": "function", "function": {"name": "launch_app",
+                    "arguments": r#"{"name": "demo", "__labels__": {"running": "Launching", "completed": "Launched"}}"#}}]);
+            }
+            assert_eq!(
+                salvage_inline_calls(said(&text), &tools, "s"),
+                wanted,
+                "{label}"
+            );
+        }
+
+        let search = |query: &str| {
+            let arguments = py::dumps(&json!({ "query": query }));
+            json!({"tool_calls": [{"function": {"name": "web_search", "arguments": arguments}}]})
+        };
+        let stale = "latest realistic graphics games 2024";
+        for (asked, wanted) in [
+            ("the latest games", "latest realistic graphics games 2026"),
+            (
+                "search the web for latest game releases with realistic graphics",
+                "latest realistic graphics games 2026",
+            ),
+            ("search the web for latest reviews of 2024 games", stale),
+            ("good games", stale),
+        ] {
+            for content in [json!(asked), json!([{"type": "text", "text": asked}])] {
+                let messages = [json!({"role": "user", "content": content})];
+                assert_eq!(
+                    refresh_search_year(search(stale), &messages, 2026),
+                    search(wanted),
+                    "{content}"
+                );
+            }
+        }
+
+        let web = user("Search the web for latest 2026 realistic games");
+        let made = json!({"role": "assistant", "content": "", "tool_calls": [{"id": "1", "function": {"name": "Web_Search"}}]});
+        let result = json!({"role": "tool", "tool_call_id": "1", "content": "{}"});
+        for (label, messages, wanted) in [
+            ("a search", vec![web.clone()], Some("web_search")),
+            (
+                "a search that was made",
+                vec![web.clone(), made.clone()],
+                None,
+            ),
+            ("a search that was answered", vec![web, made, result], None),
+            (
+                "a page",
+                vec![user("Open https://www.beamng.com in my browser")],
+                Some("open_url"),
+            ),
+            ("nothing to call", vec![user("What is 2 + 2?")], None),
+            (
+                "an address of a program",
+                vec![user("Launch customproto://launch/999")],
+                Some("open_app"),
+            ),
+        ] {
+            assert_eq!(
+                missing_tool(&messages, &tools).map(|(tool, _)| tool),
+                wanted,
+                "{label}"
+            );
+        }
     }
 }

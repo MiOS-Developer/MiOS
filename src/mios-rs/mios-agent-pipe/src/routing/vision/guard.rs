@@ -634,10 +634,12 @@ fn opens_gui(code: &str, args: &[Token], source: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
+    /// The verdicts on Python code are the ones its own parser leads to.
     #[test]
-    fn shell_text_that_opens_a_program_or_address_is_refused() {
-        for bad in [
+    fn code_that_opens_a_program_or_address_is_refused() {
+        let bad_shell = [
             "customproto://launch/999",
             "curl https://example.com && customproto://launch/999",
             "echo ok; customproto://launch/999",
@@ -652,10 +654,8 @@ mod tests {
             "sh -c \"ms-settings:display\"",
             "sh -c \"xdg-open https://example.com\"",
             "time customproto://launch/999",
-        ] {
-            assert!(in_shell(bad, 0), "{bad}");
-        }
-        for good in [
+        ];
+        let good_shell = [
             "git clone ssh://git@github.com/org/repo.git",
             "sh -c \"git clone ssh://git@github.com/org/repo.git\"",
             "podman pull docker://quay.io/org/img",
@@ -665,15 +665,8 @@ mod tests {
             "curl -s https://example.com && git clone ssh://git@github.com/org/repo.git",
             "ls C:\\Windows\\System32",
             "cat <<'EOF'\npostgresql://user:pass@localhost:5432/db\nEOF",
-        ] {
-            assert!(!in_shell(good, 0), "{good}");
-        }
-    }
-
-    /// Each verdict is the one Python's own parser leads to.
-    #[test]
-    fn python_calls_are_judged_by_their_first_argument() {
-        for bad in [
+        ];
+        let bad_python = [
             "import subprocess\nsubprocess.run(['xdg-open', 'https://example.com'])",
             "import subprocess\nsubprocess.run(['customproto://launch/999'])",
             "import subprocess\nsubprocess.run(['bash', '-c', 'customproto://launch/999'])",
@@ -685,10 +678,8 @@ mod tests {
             "subprocess.run(['pwsh', 'ms-settings:display'])",
             // Not valid Python: the text itself is searched.
             "subprocess.run(['echo', 'xdg-open'])\nx = (",
-        ] {
-            assert!(in_python(bad), "{bad}");
-        }
-        for good in [
+        ];
+        let good_python = [
             "dsn = 'postgresql://user:pass@localhost:5432/db'\nprint(dsn)",
             "url = (\n    'postgresql://localhost/db'\n)",
             "import subprocess\nsubprocess.run(['git', 'clone', 'ssh://git@github.com/org/repo.git'])",
@@ -697,8 +688,25 @@ mod tests {
             "f(os).system('customproto://launch/999')",
             "# os.system('customproto://x')\ns = '''\nos.system(\"customproto://x\")'''",
             "os.system(r'echo \\x' f'customproto://{x}')",
+        ];
+        for (tool, lang, key, texts, refused) in [
+            ("run_command", "", "command", &bad_shell[..], true),
+            ("run_command", "", "command", &good_shell, false),
+            ("run_sandboxed_code", "python", "code", &bad_python, true),
+            ("run_sandboxed_code", "python", "code", &good_python, false),
+            ("open_app", "", "name", &bad_shell, false),
         ] {
-            assert!(!in_python(good), "{good}");
+            for text in texts {
+                let arguments = json!({"lang": lang, key: text}).to_string();
+                let calls = [json!({"function": {"name": tool, "arguments": arguments}})];
+                let why = refuse_calls(&calls);
+                assert_eq!(why.is_some(), refused, "{tool}: {text}");
+                let start = format!("Guardrail rejected `{tool}`: ");
+                assert!(
+                    why.is_none_or(|why| why.starts_with(&start)),
+                    "{tool}: {text}"
+                );
+            }
         }
     }
 }

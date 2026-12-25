@@ -462,6 +462,8 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
         assert_eq!(json!(op_hash("tbl", &fields)), envelope["op_hash"]);
         let hi = "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4";
         assert_eq!(text_digest("hi"), hi);
+        let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        assert_eq!(text_digest(""), empty);
 
         // A bare envelope of another agent with the same key, and its signature.
         std::fs::create_dir(dir.path().join("a")).unwrap();
@@ -540,7 +542,6 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
         let mut nobody = block.clone();
         nobody["passport"]["agent"] = json!("");
         let empty = build_metadata(&app, "", "peer1", None, "");
-        let no_claims = json!({"claims": ["bad"], "passport": {"sig": "z"}});
         for (label, block, text, reason) in [
             ("as signed", &block, "dö it", "ok"),
             ("text", &block, "do more", "text_digest_mismatch"),
@@ -561,9 +562,15 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
                 "{label}"
             );
         }
-        let got = verify(&app, Some(&json!({METADATA_KEY: no_claims})), "");
-        let refused = (Some(false), "text_digest_mismatch".into(), json!({}));
-        assert_eq!(got, refused, "claims are a list");
+        for no_claims in [
+            r#"{"claims":["bad"],"passport":{"sig":"z"}}"#,
+            r#"{"passport":{"sig":"z"}}"#,
+        ] {
+            let block: Value = serde_json::from_str(no_claims).unwrap();
+            let got = verify(&app, Some(&json!({METADATA_KEY: block})), "");
+            let refused = (Some(false), "text_digest_mismatch".into(), json!({}));
+            assert_eq!(got, refused, "{no_claims}");
+        }
         let no_block = json!({METADATA_KEY: 1}).to_string();
         for metadata in ["", "\"text\"", "{}", &no_block] {
             let given: Option<Value> = serde_json::from_str(metadata).ok();

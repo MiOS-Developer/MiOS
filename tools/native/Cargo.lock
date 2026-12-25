@@ -3472,6 +3472,7 @@ dependencies = [
  "toml_edit 0.22.27",
  "tungstenite 0.26.2",
  "ureq",
+ "url",
  "zbus",
 ]
 

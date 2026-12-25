@@ -2,7 +2,7 @@
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/agent_call.py, src/mios-rs/mios-agent-pipe/src/streaming.rs, src/mios-rs/mios-agent-pipe/src/routing/dag_exec.rs, src/mios-rs/mios-agent-pipe/src/routing/native_loop.rs
 mod kv;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use kv::KvResident;
 

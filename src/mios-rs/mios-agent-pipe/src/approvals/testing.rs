@@ -839,10 +839,13 @@ async fn code_app() {
     };
     let form = format!("do=new&current={}", code(secret, 1)); // the one now is used up
     let (secret, setup) = shown(&portals.set_up(&cookie, &form).await.1).unwrap();
-    let form = format!("code={}&setup={setup}", code(&secret, 0));
+    let used = code(&secret, 0);
+    let form = format!("code={used}&setup={setup}");
     let pages = (0..4).map(|_| portals.set_up(&cookie, &form));
     let pages = futures_util::future::join_all(pages).await;
     let having = |text: &str| pages.iter().filter(|(_, page)| page.contains(text)).count();
     assert_eq!((having("Your code app is set up"), having(ended)), (1, 3));
     database.until(notices, 2).await;
+    let again = codes::totp_ok(&portals.app, PERSON, &used).await;
+    assert!(!again, "the code that set it up is used up");
 }

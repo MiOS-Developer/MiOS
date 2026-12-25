@@ -565,57 +565,47 @@ fn kernel_agent_handler<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::routing::turn::NodeLive;
+
+    async fn refused(reply: Response) -> (u16, String) {
+        let status = reply.status().as_u16();
+        let body = axum::body::to_bytes(reply.into_body(), 1 << 16).await;
+        (status, String::from_utf8(body.unwrap().to_vec()).unwrap())
+    }
 
     #[test]
-    fn a_conversation_needs_no_tools_and_no_domain() {
+    fn plans_and_answers_are_read_as_the_python_reads_them() {
         let chat = json!({"intent": "chat", "domain_type": "external", "web": false, "tasks": []});
-        assert!(is_tool_free(&chat, None, false));
-        assert!(!is_tool_free(&chat, Some("web"), false) && !is_tool_free(&chat, None, true));
-        for key in ["web", "needs_location", "hint_tools", "_needs_compute"] {
+        let with = |key: &str| {
             let mut plan = chat.clone();
             plan[key] = json!([1]);
-            assert!(!is_tool_free(&plan, None, false), "{key}");
-        }
-        assert!(!is_tool_free(&json!({"intent": "agent"}), None, false));
-    }
-
-    #[tokio::test]
-    async fn an_agent_that_is_not_there_is_refused() {
-        let app = App::for_test("[agents.away]\nenabled = false\n", &[]);
-        assert_eq!(named_agent(&app, &json!("MiOS")).await.unwrap(), None);
-        for (name, status, wanted) in [
-            (
-                "nobody",
-                400,
-                r#"{"error":{"type":"invalid_request_error","code":"invalid_agent","message":"force_delegate names an unknown agent"}}"#,
-            ),
-            (
-                "away",
-                503,
-                r#"{"error":{"type":"server_error","code":"agent_unavailable","message":"The requested agent is unavailable"}}"#,
-            ),
+            plan
+        };
+        for (label, plan, domain, forced, free) in [
+            ("a conversation", chat.clone(), None, false, true),
+            ("a domain", chat.clone(), Some("web"), false, false),
+            ("a forced tool", chat.clone(), None, true, false),
+            ("web", with("web"), None, false, false),
+            ("a place", with("needs_location"), None, false, false),
+            ("hints", with("hint_tools"), None, false, false),
+            ("a calculation", with("_needs_compute"), None, false, false),
+            ("an agent", json!({"intent": "agent"}), None, false, false),
         ] {
-            let refused = named_agent(&app, &json!(name)).await.unwrap_err();
-            assert_eq!(refused.status(), status);
-            let body = axum::body::to_bytes(refused.into_body(), 1000)
-                .await
-                .unwrap();
-            assert_eq!(String::from_utf8_lossy(&body), wanted);
+            assert_eq!(is_tool_free(&plan, domain, forced), free, "{label}");
         }
-    }
 
-    #[test]
-    fn a_claimed_tool_result_is_noticed_unless_the_check_is_off() {
-        let app = App::for_test("", &[]);
         let claim = r#"Done: {"success": true, "n": 1, "tool": "open_app"}"#;
-        assert!(fabricates(&app, claim) && fabricates(&app, "🤝 worker output: ok"));
-        assert!(!fabricates(&app, r#"{"success": true} and {"tool": "x"}"#));
-        let off = App::for_test("", &[("MIOS_VERITY_ANTIFAB_ENABLE", "Off")]);
-        assert!(!fabricates(&off, claim));
-    }
+        for (setting, text, found) in [
+            (None, claim, true),
+            (None, "🤝 worker output: ok", true),
+            (None, r#"{"success": true} and {"tool": "x"}"#, false),
+            (Some("Off"), claim, false),
+        ] {
+            let env = setting.map(|value| ("MIOS_VERITY_ANTIFAB_ENABLE", value));
+            let app = App::for_test("", env.as_slice());
+            assert_eq!(fabricates(&app, text), found, "{setting:?}: {text}");
+        }
 
-    #[test]
-    fn recalled_facts_and_launches_read_as_in_the_model_prompt() {
         let block =
             "Saved:\n- [0.82] Dog is Rex\n[0.59] Cat is Tom\n[1] dog is rex \n[0.6] Lives in é";
         assert_eq!(sure_facts(block), "- Dog is Rex\nLives in é");
@@ -630,11 +620,69 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refusal_reads_as_the_python_wrote_it() {
-        let body = unavailable("Gone").into_body();
-        let body = axum::body::to_bytes(body, 1 << 16).await.unwrap();
-        let expected =
+    async fn only_agents_that_are_there_are_called() {
+        let app = App::for_test("[agents.away]\nenabled = false\n", &[]);
+        let (agents, live) = (app.part::<AgentRegistry>(), app.part::<NodeLive>());
+        let worker = |at: &str| json!({"role": "research", "endpoint": at, "health_gate": true});
+        for (name, agent, reachable) in [
+            (
+                "mobile",
+                json!({"role": "mobile", "endpoint": "", "health_gate": true}),
+                None,
+            ),
+            (
+                "primary",
+                json!({"role": "general", "endpoint": "http://primary/v1", "default": true}),
+                Some(true),
+            ),
+            ("online", worker("http://online/v1"), Some(true)),
+            ("offline", worker("http://offline/v1"), Some(false)),
+            // Registered while the server runs.
+            ("added", worker("http://added/v1"), Some(true)),
+        ] {
+            agents.insert(name, agent);
+            if let Some(reachable) = reachable {
+                live.mark(name, reachable);
+            }
+        }
+        let nameless = r#"{"error":{"type":"invalid_request_error","code":"invalid_agent","message":"force_delegate must name a registered agent"}}"#;
+        let unknown = r#"{"error":{"type":"invalid_request_error","code":"invalid_agent","message":"force_delegate names an unknown agent"}}"#;
+        let absent = r#"{"error":{"type":"server_error","code":"agent_unavailable","message":"The requested agent is unavailable"}}"#;
+        for (name, wanted) in [
+            (json!("MiOS"), Ok(None)),
+            (json!("online"), Ok(Some("online"))),
+            (json!("added"), Ok(Some("added"))),
+            (json!(true), Err((400, nameless))),
+            (json!(["primary"]), Err((400, nameless))),
+            (
+                json!(["primary", {"role": "general"}]),
+                Err((400, nameless)),
+            ),
+            (json!("nobody"), Err((400, unknown))),
+            (json!("mobile"), Err((503, absent))),
+            (json!("away"), Err((503, absent))),
+            (json!("offline"), Err((503, absent))),
+        ] {
+            let got = match named_agent(&app, &name).await {
+                Ok(found) => Ok(found),
+                Err(reply) => Err(refused(reply).await),
+            };
+            let wanted = wanted
+                .map(|found| found.map(str::to_owned))
+                .map_err(|(status, body)| (status, body.to_owned()));
+            assert_eq!(got, wanted, "{name}");
+        }
+
+        let mut members = council(&app).await.unwrap();
+        members.sort();
+        assert_eq!(members, ["added", "online"]);
+        agents.replace(Default::default());
+        let none = refused(council(&app).await.unwrap_err()).await;
+        let wanted = r#"{"error":{"type":"server_error","code":"agent_unavailable","message":"No agents are available for the requested council"}}"#;
+        assert_eq!(none, (503, wanted.to_owned()));
+        let gone = refused(unavailable("Gone")).await.1.replace(' ', "");
+        let wanted =
             r#"{"error":{"type":"server_error","code":"agent_unavailable","message":"Gone"}}"#;
-        assert_eq!(String::from_utf8_lossy(&body).replace(' ', ""), expected);
+        assert_eq!(gone, wanted);
     }
 }

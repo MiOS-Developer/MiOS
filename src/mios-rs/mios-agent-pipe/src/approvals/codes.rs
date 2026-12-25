@@ -24,6 +24,8 @@ pub(super) struct Codes {
     folder: PathBuf,
     /// Two sign-ins with the same code at once: only one gets in.
     lock: Mutex<()>,
+    /// Held while the shared database and the store change together: what a copy read before a set-up may not land after it.
+    shared: tokio::sync::Mutex<()>,
     /// Code apps being set up, by a random value only the page that began it carries. A secret is shown on that page
     /// alone, not to the person's other sessions, and stored only after a right code.
     new: Mutex<HashMap<String, NewApp>>,
@@ -60,6 +62,7 @@ impl Codes {
         Codes {
             folder,
             lock: Mutex::default(),
+            shared: tokio::sync::Mutex::default(),
             new: Mutex::default(),
         }
     }
@@ -185,6 +188,8 @@ async fn save_shared(app: &Arc<App>, user: &str, secret: &str, now: f64) -> bool
 
 /// Copies every person's secret into this machine's store; how many changed, None without an answer.
 async fn sync_codes(app: &Arc<App>) -> Option<usize> {
+    let codes = app.part::<Approvals>().codes.clone();
+    let _whole = codes.shared.lock().await;
     let rows = auth::db(app, "SELECT name, secret, since FROM second_factor", None).await?;
     stored(app, move |codes| codes.copy(&rows)).await
 }
@@ -323,6 +328,7 @@ pub(super) async fn page(State(app): State<Arc<App>>, request: Request) -> Respo
         let step = step_of_code(&secret, code, &settings, now);
         // Of several right codes at once, the one that takes the set-up out has it.
         let taken = step.and_then(|_| held(&codes.new).remove(&setup));
+        let _whole = codes.shared.lock().await;
         // What could not be saved may be tried again, unless the person started another one meanwhile.
         let put_back = |app: NewApp| {
             let mut new = held(&codes.new);

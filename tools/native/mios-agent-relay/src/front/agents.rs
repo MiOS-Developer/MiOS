@@ -244,13 +244,16 @@ fn card_body(row: &Json, base: &str, version: Json, protocol: Json) -> Json {
     }
 }
 
+/// Only what registered with the relay has a card, not every client in the catalogue.
+fn registration<'a>(listed: &'a Json, agent: &str) -> Res<&'a Json> {
+    let mut rows = listed.list("agents").iter();
+    rows.find(|row| row.s("agent_id") == agent)
+        .ok_or_else(|| Fail::Other(format!("Unknown agent: {agent}")))
+}
+
 fn agent_card(agent: &str) -> Res<Json> {
     let listed = relay::agent_relay_call("mios_agent_list", &obj! {})?;
-    let row = listed
-        .list("agents")
-        .iter()
-        .find(|row| row.s("agent_id") == agent)
-        .ok_or_else(|| Fail::Other(format!("Unknown agent: {agent}")))?;
+    let row = registration(&listed, agent)?;
     let merged = merged()?;
     let setting = |name: &str| {
         support::at(&merged, name)
@@ -705,12 +708,26 @@ mod tests {
             fs::write(key.join("public.key"), held).unwrap();
             refused("proof-head", &passport, expected);
         }
+        fs::remove_file(key.join("public.key")).unwrap();
+        let no_trust = "AgentCard trust requires the provisioned passport public key";
+        refused("proof-head", &passport, no_trust);
         fs::write(key.join("kid"), " \n").unwrap();
         let no_kid = "AgentCard passport key identifier is missing";
         refused("proof-head", &passport, no_kid);
         let disabled = passport.with(&obj! { "enable" => false });
         let not_enabled = "AgentCard signing requires an enabled passport";
         refused("proof-head", &disabled, not_enabled);
+
+        let listed = obj! { "agents" => arr![row.clone()] };
+        assert_eq!(registration(&listed, "proof-head").unwrap(), &row);
+        for (listed, agent) in [
+            (&listed, "catalogue-only"),
+            (&listed, ""),
+            (&obj! {}, "proof-head"),
+        ] {
+            let refusal = registration(listed, agent).unwrap_err().to_string();
+            assert_eq!(refusal, format!("Unknown agent: {agent}"));
+        }
 
         let frame = strict_json(
             r#"{"schema":"s","ts":1.5,"agents":[{"agent_id":"a","runtime_pid":3,"source":"/state/x","online":true},{"source":"blade/2/x","kind":null},"junk",{"source":null},{"source":""}],"subagents":null,"panes":[1],"sources":[{"state":"ready","kind":"relay","source":"peer"}]}"#,

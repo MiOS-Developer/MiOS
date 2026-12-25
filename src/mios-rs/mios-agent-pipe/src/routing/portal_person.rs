@@ -679,137 +679,229 @@ mod tests {
         services.forge = { label = "Forge", scheme = "https" }
         services.rdp = { label = "Desktop", scheme = "rdp" }
     "#;
+    const PERSON: &[(&str, &str)] = &[("MIOS_PORTAL_PERSON", "1")];
 
-    fn person_app() -> Arc<App> {
-        App::for_test(TOML, &[("MIOS_PORTAL_PERSON", "1")])
+    #[track_caller]
+    fn same<A: PartialEq<B> + std::fmt::Debug, B: std::fmt::Debug>(label: &str, got: A, want: B) {
+        assert!(got == want, "{label}: {got:?}, not {want:?}");
+    }
+
+    fn rows(table: &Value) -> impl Iterator<Item = (&String, &Value)> {
+        table.as_object().unwrap().iter()
     }
 
     #[test]
-    fn who_gets_a_portal_of_their_own() {
+    fn a_person_gets_only_what_is_theirs() {
         let dir = tempfile::tempdir().unwrap();
         let (name, uid) = (own_name().unwrap(), own_uid());
-        let socket = dir.path().join(format!("{name}.sock"));
-        std::fs::write(&socket, "").unwrap();
-        let cfg =
-            json!({"enable": true, "socket": format!("{}/{{user}}.sock", dir.path().display())});
-        let person = |name: &str, uid: u32, admin: bool, service: &str| json!({"username": name, "uid": uid, "is_admin": admin, "meta": {"services": [service]}});
-        let theirs = person(&name, uid, false, "portal");
-        assert_eq!(socket_for(&theirs, &cfg), Some(socket.clone()));
-        for (who, cfg) in [
-            (person(&name, uid, true, "portal"), &cfg),
-            (person(&name, uid, false, "forge"), &cfg),
-            (person(&name, uid + 7, false, "portal"), &cfg),
-            (person("nobody-here-x", 2000, false, "portal"), &cfg),
-            (person("../etc", uid, false, "portal"), &cfg),
-            (theirs.clone(), &json!({})),
-            (theirs.clone(), &json!({"socket": "/a/../{user}"})),
-        ] {
-            assert_eq!(socket_for(&who, cfg), None, "{who} {cfg}");
+        let at = dir.path().join(format!("{name}.sock"));
+        std::fs::write(&at, "").unwrap();
+        let cfg = json!({"enable": true, "socket": dir.path().join("{user}.sock").to_str()});
+        let find = |row: &Value, cfg: &Value| {
+            socket_for(
+                &json!({"username": row[0], "uid": row[1], "is_admin": row[2], "meta": {"services": [row[3]]}}),
+                cfg,
+            )
+        };
+        let theirs = json!([name, uid, false, "portal"]);
+        same("their socket", find(&theirs, &cfg), Some(at.clone()));
+        for (label, who) in rows(&json!({
+            "an administrator": [name, uid, true, "portal"],
+            "portal not given": [name, uid, false, "forge"],
+            "another number here": [name, uid + 7, false, "portal"],
+            "no login here": ["nobody-here-x", 2000, false, "portal"],
+            "no login name": ["../etc", uid, false, "portal"],
+        })) {
+            same(label, find(who, &cfg), None);
         }
-        std::fs::remove_file(socket).unwrap();
-        assert_eq!(socket_for(&theirs, &cfg), None);
-        assert_eq!(forward_for(&App::for_test("", &[]), &theirs), None);
-    }
+        same("switched off", find(&theirs, &json!({})), None);
+        let climbs = json!({"socket": "/a/../{user}"});
+        same("a path that climbs", find(&theirs, &climbs), None);
+        std::fs::remove_file(at).unwrap();
+        same("not running", find(&theirs, &cfg), None);
 
-    #[test]
-    fn a_persons_portal_shows_only_what_is_theirs() {
-        let (person, owner) = (person_app(), App::for_test(TOML, &[]));
-        let services = vec![
-            json!({"port": 8310, "kind": "terminal", "container_name": ""}),
-            json!({"port": 8320, "kind": "terminal", "container_name": ""}),
-            json!({"port": 8900, "kind": "", "container_name": ""}),
-            json!({"port": 8300, "kind": "", "container_name": "mios-forge"}),
-        ];
-        let theirs = [services[0].clone(), services[3].clone()];
-        assert_eq!(visible(&person, services.clone()), theirs);
-        assert_eq!(visible(&owner, services.clone()), services);
+        let (person, owner) = (App::for_test(TOML, PERSON), App::for_test(TOML, &[]));
+        let unset = App::for_test("", PERSON);
+        same("nothing set", forward_for(&unset, &theirs), None);
+        let services = json!([
+            {"port": 8310, "kind": "terminal", "container_name": ""},
+            {"port": 8320, "kind": "terminal", "container_name": ""},
+            {"port": 8900, "kind": "", "container_name": ""},
+            {"port": 8300, "kind": "", "container_name": "mios-forge"},
+        ]);
+        let services = services.as_array().unwrap();
+        let shown = [services[0].clone(), services[3].clone()];
+        same("their services", visible(&person, services.clone()), shown);
+        same("the owner's", &visible(&owner, services.clone()), services);
         let pages = vec![
             json!({"id": "home", "cockpit": "/x", "services": ["cockpit", "forge_http"]}),
             json!({"id": "storage", "cockpit": "/y"}),
         ];
-        assert_eq!(
-            nav(&person, pages.clone()),
-            [json!({"id": "home", "cockpit": "", "services": ["forge_http"]})]
-        );
-        assert_eq!(nav(&owner, pages.clone()), pages);
-        let keys = vec!["code_server".to_owned(), "forge_http".to_owned()];
-        assert_eq!(pins(&person, keys.clone()), ["forge_http"]);
-        assert_eq!(pins(&owner, keys.clone()), keys);
+        let shown = [json!({"id": "home", "cockpit": "", "services": ["forge_http"]})];
+        same("their pages", nav(&person, pages.clone()), shown);
+        same("the owner's pages", nav(&owner, pages.clone()), pages);
+        let keys = ["code_server", "forge_http"].map(String::from).to_vec();
+        same("their pins", pins(&person, keys.clone()), ["forge_http"]);
+        same("the owner's pins", pins(&owner, keys.clone()), keys);
+        let own = format!("/run/t/{name}/bash.sock");
+        same("their terminal", terminal_socket(&person, "bash"), own);
+        same("the owner's terminal", terminal_socket(&owner, "bash"), "");
+        let none = terminal_socket(&unset, "bash");
+        same("a terminal without its setting", none, "/nonexistent");
 
-        let own = format!("/run/t/{}/bash.sock", own_name().unwrap());
-        assert_eq!(terminal_socket(&person, "bash"), own);
-        assert_eq!(terminal_socket(&owner, "bash"), "");
-        let unset = App::for_test("", &[("MIOS_PORTAL_PERSON", "1")]);
-        assert_eq!(terminal_socket(&unset, "bash"), "/nonexistent");
-    }
-
-    #[test]
-    fn the_ide_has_a_door_only_when_it_is_on() {
-        let door = |env: &[(&str, &str)]| doors(&App::for_test(TOML, env));
+        let door = |toml: &str, env: &[(&str, &str)]| doors(&App::for_test(toml, env));
         let ide = Forward {
             path: "/run/mios-ide/code-server.sock".into(),
             what: "the IDE".into(),
         };
-        assert_eq!(door(&[]), HashMap::from([(8900, ide.clone())]));
-        let moved = door(&[("MIOS_PORTS_CODE_SERVER", "18900")]);
-        assert_eq!(moved, HashMap::from([(18900, ide)]));
+        same("the IDE", door(TOML, &[]), [(8900, ide.clone())].into());
+        let moved = door(TOML, &[("MIOS_PORTS_CODE_SERVER", "18900")]);
+        same("a moved IDE", moved, [(18900, ide)].into());
         let off = TOML.replace("enabled = true", "enabled = false");
-        assert!(doors(&App::for_test(&off, &[])).is_empty());
-    }
+        same("no IDE", door(&off, &[]), HashMap::new());
 
-    #[test]
-    fn the_login_never_leaves_with_a_forwarded_request() {
         let mut asked = HeaderMap::new();
-        for (name, value) in [
-            ("host", b"p.t".as_slice()),
-            (
-                "cookie",
-                b"theme=d\xe9rk; __Host-mios_portal=S; mios_portal=S2; b=2",
-            ),
-            ("cookie", b"mios_portal=S"),
-            ("authorization", b"B S3"),
-            ("x-forwarded-for", b"6.6"),
-            ("te", b"x"),
-            ("accept", b"a"),
+        for line in [
+            b"host: p.t".as_slice(),
+            b"cookie: theme=d\xe9rk; __Host-mios_portal=S; mios_portal=S2; b=2",
+            b"cookie: mios_portal=S",
+            b"authorization: B S3",
+            b"x-forwarded-for: 6.6",
+            b"connection: keep-alive",
+            b"te: x",
+            b"accept: a",
         ] {
-            let name = HeaderName::from_static(name);
-            asked.append(name, HeaderValue::from_bytes(value).unwrap());
+            let end = line.iter().position(|b| *b == b':').unwrap();
+            let name = HeaderName::from_bytes(&line[..end]).unwrap();
+            asked.append(name, HeaderValue::from_bytes(&line[end + 2..]).unwrap());
         }
-        let sent = forward_headers(&asked, "wss");
-        let sent: Vec<_> = sent
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_bytes()))
-            .collect();
-        let expected = [
-            ("cookie", b"theme=d\xe9rk; b=2".as_slice()),
-            ("accept", b"a"),
-            ("x-forwarded-host", b"p.t"),
-            ("x-forwarded-proto", b"https"),
-        ];
-        assert_eq!(sent.len(), expected.len(), "{sent:?}");
-        assert!(expected.iter().all(|one| sent.contains(one)), "{sent:?}");
-    }
+        for (scheme, proto) in [("wss", "https"), ("https", "https"), ("ws", "http")] {
+            let sent = forward_headers(&asked, scheme);
+            let sent = sent
+                .iter()
+                .map(|(name, value)| format!("{name}: {}", latin1(value)));
+            let mut sent: Vec<_> = sent.collect();
+            sent.sort();
+            let proto = format!("x-forwarded-proto: {proto}");
+            let want = [
+                "accept: a",
+                "cookie: theme=d\u{e9}rk; b=2",
+                "x-forwarded-host: p.t",
+                &proto,
+            ];
+            same("headers without the login", sent, want);
+        }
 
-    #[test]
-    fn the_list_page_names_each_service() {
-        let app = App::for_test(TOML, &[]);
         let session =
             json!({"username": "o'x", "meta": {"services": ["portal", "forge", "rdp", "a&b"]}});
         let end = r#"<p>Try again.</p><p><a href="/portal/logout">Sign out</a></p>"#;
-        assert_eq!(
-            home_html(&app, &session, "t.ts.net"),
-            format!(
-                "<h1>&lt;MiOS&gt; for o&#x27;x</h1><p>Your services:</p><ul>\
-                 <li><a href=\"https://forge.t.ts.net/\">Forge</a></li>\
-                 <li>Desktop: <code>rdp.t.ts.net</code></li>\
-                 <li><a href=\"https://a&amp;b.t.ts.net/\">a&amp;b</a></li></ul>{end}"
-            )
+        let page = home_html(&owner, &session, "t.ts.net");
+        let want = format!(
+            "<h1>&lt;MiOS&gt; for o&#x27;x</h1><p>Your services:</p><ul>\
+             <li><a href=\"https://forge.t.ts.net/\">Forge</a></li>\
+             <li>Desktop: <code>rdp.t.ts.net</code></li>\
+             <li><a href=\"https://a&amp;b.t.ts.net/\">a&amp;b</a></li></ul>{end}"
         );
-        assert!(home_html(&app, &session, "").contains("<li>Forge: <code>forge</code></li>"));
-        assert_eq!(
-            home_html(&app, &json!({"username": "x"}), "t.ts.net"),
-            format!("<h1>&lt;MiOS&gt; for x</h1><p>None yet.</p>{end}")
-        );
+        same("the list page", page, want);
+        let page = home_html(&owner, &session, "");
+        let named = page.contains("<li>Forge: <code>forge</code></li>");
+        assert!(named, "the list page without a suffix: {page}");
+        let page = home_html(&owner, &json!({"username": "x"}), "t.ts.net");
+        let want = format!("<h1>&lt;MiOS&gt; for x</h1><p>None yet.</p>{end}");
+        same("the list page of nothing", page, want);
+
+        shipped_settings_and_units_keep_a_person_apart();
+    }
+
+    fn shipped_settings_and_units_keep_a_person_apart() {
+        let read = |path: &str| {
+            let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
+            std::fs::read_to_string(format!("{root}/{path}")).unwrap()
+        };
+        let mut table: toml::Table = read("usr/share/mios/mios.toml").parse().unwrap();
+        table.retain(|name, _| ["accounts", "desktop", "portal", "ports"].contains(&name));
+        let app = App::for_test(&table.to_string(), PERSON);
+        let (vendor, cfg) = (app.test_toml().unwrap(), settings(&app));
+        same("shipped: on", &cfg["enable"], true);
+        let (ports, home) = (&vendor["ports"], &vendor["portal"]["home"]);
+        let services = json!([
+            {"port": ports["ttyd_bash"], "kind": "terminal", "container_name": ""},
+            {"port": ports["ttyd_powershell"], "kind": "terminal", "container_name": ""},
+            {"port": ports["code_server"], "kind": "", "container_name": ""},
+            {"port": ports["cockpit"], "kind": "", "container_name": ""},
+            {"port": ports["open_webui"], "kind": "", "container_name": "mios-open-webui"},
+            {"port": 8220, "kind": "", "container_name": "mios-guacamole"},
+        ]);
+        let services = services.as_array().unwrap();
+        let shown = [services[0].clone(), services[4].clone()];
+        same("shipped: services", visible(&app, services.clone()), shown);
+        let admin = names(&vendor["accounts"]["people"], "admin_services");
+        assert!(!admin.is_empty(), "shipped: admin_services");
+        for app in names(&cfg, "apps") {
+            let service = app.trim_start_matches("mios-").replace('_', "-");
+            assert!(!admin.contains(&service), "shipped: admin app {app}");
+        }
+        let pages = home["nav"].as_array().unwrap().clone();
+        let id = |page: &Value| py::str(&page["id"]);
+        let (keep, open) = (names(&cfg, "nav"), names(&cfg, "services"));
+        let theirs = pages.iter().map(id).filter(|id| keep.contains(id));
+        let theirs: Vec<_> = theirs.collect();
+        same("shipped: nav names pages", theirs.len(), keep.len());
+        for key in open {
+            assert!(!ports[&key].is_null(), "shipped: {key} is no port");
+        }
+        let shown = nav(&app, pages);
+        let got: Vec<_> = shown.iter().map(id).collect();
+        same("shipped: pages", &got, &theirs);
+        for owners in ["overview", "services", "storage", "accounts", "updates"] {
+            assert!(!theirs.contains(&owners.into()), "shipped: page {owners}");
+        }
+        for page in &shown {
+            same("shipped: a Cockpit link", &page["cockpit"], "");
+            for owners in [
+                "code_server",
+                "cockpit",
+                "guacamole_web",
+                "hermes_dashboard",
+            ] {
+                let listed = names(page, "services").contains(owners);
+                assert!(!listed, "shipped: {owners} on {page}");
+            }
+        }
+        let default: Vec<_> = home["pins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(py::str)
+            .collect();
+        let kept = pins(&app, default.clone());
+        for (key, stays) in [("code_server", false), ("forge_http", true)] {
+            let found = (default.contains(&key.into()), kept.contains(&key.into()));
+            same(key, found, (true, stays));
+        }
+
+        let path = |key: &str| py::str(&cfg[key]).replace("{user}", "%i");
+        let terminal = path("terminal_socket").replace("/run/", "");
+        for (unit, wanted) in rows(&json!({
+            "mios-agent-pipe.service": {"User": [cfg["front_user"]]},
+            "mios-portal-person@.socket": {"ListenStream": [path("socket")], "SocketUser": ["%i"],
+                "SocketGroup": [cfg["front_user"]], "SocketMode": ["0660"]},
+            "mios-portal-person@.service": {"User": ["%i"], "Environment": ["MIOS_PORTAL_PERSON=1"],
+                "EnvironmentFile": ["-/etc/mios/install.env"], // never the owner's agent-pipe.env
+                "ImportCredential": [], "OpenFile": [], "SupplementaryGroups": []},
+            "mios-ttyd-person@.service": {"User": ["%i"], "Environment": ["MIOS_TTYD_PERSON=1"],
+                "RuntimeDirectory": [terminal.rsplit_once('/').unwrap().0]},
+        })) {
+            let unit_text = read(&format!("usr/lib/systemd/system/{unit}"));
+            for (key, values) in rows(wanted) {
+                let lines = unit_text.lines().filter_map(|line| line.split_once('='));
+                let found: Vec<_> = lines
+                    .filter(|(have, _)| have == key)
+                    .map(|set| set.1)
+                    .collect();
+                same(&format!("{unit} {key}"), json!(found), values.clone());
+            }
+        }
     }
 
     async fn text(response: Response) -> String {
@@ -817,85 +909,27 @@ mod tests {
         String::from_utf8(bytes.await.unwrap().to_vec()).unwrap()
     }
 
-    #[tokio::test]
-    async fn the_gate_signs_in_its_own_account_and_refuses_tcp() {
-        let inner = Router::new().route(
-            "/who",
-            get(|request: Request| async move {
-                let scope = request.extensions().get::<auth::Scope>().unwrap();
-                format!("{:?} {} {}", scope.username, scope.tailnet, scope.signed_in)
-            }),
-        );
-        let gate = person_gate(inner);
-        let ask = |path: &str, scope: Option<auth::Scope>| {
-            let mut request = Request::get(path).body(Body::empty()).unwrap();
-            scope.map(|scope| request.extensions_mut().insert(scope));
-            gate.clone().oneshot(request)
-        };
-        let unix = || Some(auth::Scope::default());
-        let name = own_name().unwrap();
-        let who = ask("/who", unix()).await.unwrap();
-        assert_eq!(text(who).await, format!("Some({name:?}) true true"));
-        let session = ask("/portal/session", unix()).await.unwrap();
-        assert_eq!(session.headers()["cache-control"], "no-store");
-        assert_eq!(
-            text(session).await,
-            format!(r#"{{"signed_in": true, "user": "{name}", "admin": false}}"#)
-        );
-        let tcp = Some(auth::Scope {
-            server: "127.0.0.1:8700".parse().ok(),
-            ..auth::Scope::default()
-        });
-        for scope in [tcp, None] {
-            let refused = ask("/portal/session", scope).await.unwrap();
-            assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-        }
-    }
-
-    #[tokio::test]
-    async fn only_the_person_and_the_front_account_may_connect() {
-        let guard = guard_protocol(&person_app());
-        let daemon = uid_of("daemon").unwrap();
-        assert_eq!(guard.allowed_uids, HashSet::from([own_uid(), daemon]));
-        let (near, _far) = UnixStream::pair().unwrap();
-        assert!(guard.admits(&near));
-        let others = PeerGuard {
-            allowed_uids: HashSet::from([own_uid() + 1]),
-        };
-        assert!(!others.admits(&near));
-    }
-
     /// The service on a unix socket, and a Portal on TCP that forwards everything to it.
     async fn portal(dir: &std::path::Path) -> (String, tokio::task::JoinHandle<()>) {
-        let service = Router::new()
-            .route(
-                "/echo",
-                any(|request: Request| async move {
-                    let (parts, body) = request.into_parts();
-                    let body = axum::body::to_bytes(body, 1 << 24).await.unwrap();
-                    let (method, uri, headers) = (parts.method, parts.uri, parts.headers);
-                    let seen = format!("{method} {uri} {} {headers:?}", body.len());
-                    (
-                        StatusCode::IM_A_TEAPOT,
-                        [("x-theirs", "1"), ("te", "x")],
-                        seen,
-                    )
-                }),
-            )
-            .route(
-                "/ws",
-                any(|upgrade: WebSocketUpgrade, headers: HeaderMap| async move {
-                    let origin = headers.contains_key("origin");
-                    upgrade
-                        .protocols(["tty"])
-                        .on_upgrade(move |mut ws| async move {
-                            let _ = ws.send(format!("origin={origin}").into()).await;
-                            while let Some(Ok(Message::Text(got))) = ws.recv().await {
-                                let _ = ws.send(format!("ide:{got}").into()).await;
-                            }
-                        })
-                }),
-            );
+        let echo = any(|request: Request| async move {
+            let (parts, body) = request.into_parts();
+            let body = axum::body::to_bytes(body, 1 << 24).await.unwrap();
+            let (method, uri, headers) = (parts.method, parts.uri, parts.headers);
+            let seen = format!("{method} {uri} {} {headers:?}", body.len());
+            let answer = [("x-theirs", "1"), ("te", "x")];
+            (StatusCode::IM_A_TEAPOT, answer, seen)
+        });
+        let ws = any(|upgrade: WebSocketUpgrade, headers: HeaderMap| async move {
+            let origin = headers.contains_key("origin");
+            let upgrade = upgrade.protocols(["tty"]);
+            upgrade.on_upgrade(move |mut ws| async move {
+                let _ = ws.send(format!("origin={origin}").into()).await;
+                while let Some(Ok(Message::Text(got))) = ws.recv().await {
+                    let _ = ws.send(format!("ide:{got}").into()).await;
+                }
+            })
+        });
+        let service = Router::new().route("/echo", echo).route("/ws", ws);
         let path = dir.join("s.sock");
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
         let serving = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
@@ -920,71 +954,117 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn requests_reach_the_service_or_say_it_is_away() {
+    async fn a_persons_portal_is_reached_through_its_gates() {
+        let who = get(|request: Request| async move {
+            let scope = request.extensions().get::<auth::Scope>().unwrap();
+            format!("{:?} {} {}", scope.username, scope.tailnet, scope.signed_in)
+        });
+        let gate = person_gate(Router::new().route("/who", who));
+        let ask = |path: &str, scope: Option<auth::Scope>| {
+            let mut request = Request::get(path).body(Body::empty()).unwrap();
+            scope.map(|scope| request.extensions_mut().insert(scope));
+            gate.clone().oneshot(request)
+        };
+        let unix = || Some(auth::Scope::default());
+        let name = own_name().unwrap();
+        let who = text(ask("/who", unix()).await.unwrap()).await;
+        same("signed in", who, format!("Some({name:?}) true true"));
+        let session = ask("/portal/session", unix()).await.unwrap();
+        same(
+            "their session",
+            &session.headers()["cache-control"],
+            "no-store",
+        );
+        let want = format!(r#"{{"signed_in": true, "user": "{name}", "admin": false}}"#);
+        same("their session", text(session).await, want);
+        let tcp = Some(auth::Scope {
+            server: "127.0.0.1:8700".parse().ok(),
+            ..auth::Scope::default()
+        });
+        for (label, scope) in [("over TCP", tcp), ("without a scope", None)] {
+            let refused = ask("/portal/session", scope).await.unwrap();
+            same(label, refused.status(), StatusCode::FORBIDDEN);
+        }
+
+        let guard = guard_protocol(&App::for_test(TOML, PERSON));
+        let accounts = [own_uid(), uid_of("daemon").unwrap()].into();
+        same("the person and front_user", &guard.allowed_uids, &accounts);
+        let (near, _far) = UnixStream::pair().unwrap();
+        same("their own process", guard.admits(&near), true);
+        let others = PeerGuard {
+            allowed_uids: [own_uid() + 1].into(),
+        };
+        same("another account", others.admits(&near), false);
+
         let dir = tempfile::tempdir().unwrap();
         let (at, serving) = portal(dir.path()).await;
+        let open = |path: &str| {
+            let mut request = format!("ws://{at}{path}").into_client_request().unwrap();
+            for (name, value) in [("origin", "https://a.b"), ("sec-websocket-protocol", "tty")] {
+                let value = HeaderValue::from_static(value);
+                request.headers_mut().insert(name, value);
+            }
+            tokio_tungstenite::connect_async(request)
+        };
+        let (mut ws, reply) = open("/ws").await.unwrap();
+        same("a websocket", reply.status(), 101);
+        let protocol = &reply.headers()["sec-websocket-protocol"];
+        same("a websocket's protocol", protocol, "tty");
+        ws.send("hello".into()).await.unwrap();
+        for expected in ["origin=false", "ide:hello"] {
+            let got = ws.next().await.unwrap().unwrap();
+            same("a websocket's text", got.to_text().unwrap(), expected);
+        }
+        // Anything but text ends the service's side; the browser then sees its connection end.
+        let binary = tungstenite::Message::Binary(vec![1].into());
+        ws.send(binary).await.unwrap();
+        let end = timeout(Duration::from_secs(10), ws.next()).await.unwrap();
+        let more = matches!(end, Some(Ok(tungstenite::Message::Text(_))));
+        assert!(!more, "a websocket's end: {end:?}");
+        match open("/none").await {
+            Err(tungstenite::Error::Http(reply)) => same("no websocket", reply.status(), 403),
+            other => panic!("no websocket: {other:?}"),
+        }
+
         let mut upload = crate::http::Request::new("PUT", format!("http://{at}/echo?a=%20b&c"));
         upload = upload.header("cookie", "mios_portal=SECRET");
         upload.body = vec![7; 3 << 20].into();
         let reply = upload.send().await.unwrap();
-        assert_eq!((reply.status, reply.header("x-theirs")), (418, Some("1")));
-        assert_eq!(reply.header("te"), None);
+        let got = (reply.status, reply.header("x-theirs"), reply.header("te"));
+        same("an upload", got, (418, Some("1"), None));
         let seen = reply.text().await.unwrap();
-        assert!(seen.starts_with("PUT /echo?a=%20b&c 3145728 "), "{seen}");
-        assert!(seen.contains(r#""host": "person-portal""#), "{seen}");
-        assert!(!seen.contains("SECRET"), "{seen}");
+        assert!(
+            seen.starts_with("PUT /echo?a=%20b&c 3145728 "),
+            "an upload: {seen}"
+        );
+        assert!(
+            seen.contains(r#""host": "person-portal""#),
+            "an upload: {seen}"
+        );
+        assert!(!seen.contains("SECRET"), "an upload: {seen}");
         let decoded = crate::http::get(format!("http://{at}/decoded"));
         let seen = decoded.send().await.unwrap().text().await.unwrap();
-        assert!(seen.starts_with("GET /echo?a%2Fb 0 "), "{seen}");
+        assert!(
+            seen.starts_with("GET /echo?a%2Fb 0 "),
+            "the sent address: {seen}"
+        );
 
         serving.abort();
         std::fs::remove_file(dir.path().join("s.sock")).unwrap();
-        let away = crate::http::get(format!("http://{at}/"));
-        let page = away.clone().header("accept", "text/html,*/*");
-        let reply = page.send().await.unwrap();
-        assert_eq!(
-            (reply.status, reply.header("retry-after")),
-            (503, Some("2"))
-        );
-        let page = reply.text().await.unwrap();
-        assert!(page.ends_with("<title>MiOS</title><p>The IDE is starting or not available; try again in a moment.</p>"), "{page}");
-        assert_eq!(
-            away.send().await.unwrap().text().await.unwrap(),
-            r#"{"error": "the IDE is starting or not available; try again in a moment"}"#
-        );
-    }
-
-    #[tokio::test]
-    async fn websockets_pass_through_until_a_side_ends() {
-        let dir = tempfile::tempdir().unwrap();
-        let (at, _serving) = portal(dir.path()).await;
-        let open = |path: &str| {
-            let mut request = format!("ws://{at}{path}").into_client_request().unwrap();
-            let headers = request.headers_mut();
-            headers.insert("origin", HeaderValue::from_static("https://a.b"));
-            let protocol = HeaderValue::from_static("tty");
-            headers.insert("sec-websocket-protocol", protocol);
-            tokio_tungstenite::connect_async(request)
-        };
-        let (mut ws, reply) = open("/ws").await.unwrap();
-        assert_eq!(reply.headers()["sec-websocket-protocol"], "tty");
-        ws.send("hello".into()).await.unwrap();
-        for expected in ["origin=false", "ide:hello"] {
-            let got = ws.next().await.unwrap().unwrap();
-            assert_eq!(got.to_text().unwrap(), expected);
-        }
-        // Anything but text ends the service's side; the browser then sees its connection end.
-        ws.send(tungstenite::Message::Binary(vec![1].into()))
-            .await
-            .unwrap();
-        let end = timeout(Duration::from_secs(10), ws.next()).await.unwrap();
-        assert!(
-            !matches!(end, Some(Ok(tungstenite::Message::Text(_)))),
-            "{end:?}"
-        );
-        match open("/none").await {
-            Err(tungstenite::Error::Http(reply)) => assert_eq!(reply.status(), 403),
-            other => panic!("{other:?}"),
+        let away = " is starting or not available; try again in a moment";
+        for (accept, want) in [
+            (
+                "text/html,*/*",
+                format!("<title>MiOS</title><p>The IDE{away}.</p>"),
+            ),
+            ("*/*", format!(r#"{{"error": "the IDE{away}"}}"#)),
+        ] {
+            let request = crate::http::get(format!("http://{at}/")).header("accept", accept);
+            let reply = request.send().await.unwrap();
+            let got = (reply.status, reply.header("retry-after"));
+            same("away", got, (503, Some("2")));
+            let page = reply.text().await.unwrap();
+            assert!(page.ends_with(&want), "away: {page}");
         }
     }
 }

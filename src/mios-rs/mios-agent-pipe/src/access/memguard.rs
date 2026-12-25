@@ -176,7 +176,11 @@ pub fn validate_for_store<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{access::policy::stub, redact::redact};
+    use crate::{
+        access::policy::stub,
+        memory::pg::{self, testing::Database},
+        redact::redact,
+    };
 
     #[test]
     fn the_scan_reads_shapes_and_not_words() {
@@ -235,7 +239,18 @@ mod tests {
                 "Secret leakage attempt: token=[REDACTED_API_KEY] pass=[REDACTED_SECRET]",
             ),
         ] {
-            assert_eq!(redact(&text), (clean.to_owned(), true));
+            assert_eq!(redact(&text), (clean.to_owned(), true), "{text}");
+        }
+        // The tables whose rows lose their secrets when nothing, or what the image ships, is configured.
+        for (config, app) in [
+            ("none", App::for_test("", &[])),
+            ("shipped", stub::shipped()),
+        ] {
+            for table in ["knowledge", "agent_memory", "event", "tool_call"] {
+                let row = json!({"text": "email is user@example.com"});
+                let clean = json!({"text": "email is [REDACTED_EMAIL]"});
+                assert_eq!(pg::redacted(&app, table, &row), clean, "{config}: {table}");
+            }
         }
     }
 
@@ -354,6 +369,31 @@ mod tests {
                 judges,
                 "{toml} {env:?}"
             );
+        }
+    }
+
+    // Apart from the others because it needs a real PostgreSQL.
+    #[tokio::test]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
+    async fn what_is_remembered_is_stored_without_its_secrets() {
+        let database = Database::with_schema("memguard").await;
+        let app = database.app("", &[]);
+        for (sql, params, stored, clean) in [
+            (
+                "INSERT INTO knowledge (q, answer) VALUES (%(q)s, %(answer)s)",
+                json!({"q": "q1", "answer": "contact sk-12345678901234567890123456789012"}),
+                "SELECT q, answer FROM knowledge",
+                json!([{"q": "q1", "answer": "contact [REDACTED_API_KEY]"}]),
+            ),
+            (
+                "INSERT INTO agent_memory (fact, mem_key) VALUES (%(fact)s, %(key)s)",
+                json!({"fact": "email is user@example.com", "key": "k1"}),
+                "SELECT mem_key, fact FROM agent_memory",
+                json!([{"mem_key": "k1", "fact": "email is [REDACTED_EMAIL]"}]),
+            ),
+        ] {
+            assert!(pg::execute(&app, sql, &params).await.is_some(), "{sql}");
+            assert_eq!(json!(database.rows(stored).await), clean, "{sql}");
         }
     }
 }

@@ -101,9 +101,12 @@ pub fn router() -> axum::Router<Arc<App>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shared_login::{
-        fake::{self, Does},
-        SharedLogin,
+    use crate::{
+        account_identity::tests::{page, shipped, PEER},
+        shared_login::{
+            fake::{self, Does},
+            SharedLogin,
+        },
     };
 
     #[test]
@@ -119,19 +122,24 @@ mod tests {
             "editor": {"label": "Editor", "entrypoint": "/usr/bin/editor", "dock_icon": "text-editor"},
             "chat": {"label": "Chat", "entrypoint": "chat", "status": "quarantined-publisher"},
         });
-        let got = of(json!({"apps": apps, "auto_start": 1})).unwrap();
-        assert_eq!(
-            got.to_string(),
-            concat!(
-                r#"{"schema_version":1,"optional":true,"declared":true,"present":false,"installation_verified":false,"#,
-                r#""auto_start":false,"apps":[{"id":"chat","desktop_id":"mios-agent-apps.chat.desktop","app":"chat","#,
-                r#""name":"Chat","icon":"application-x-executable-symbolic","payload_present":false,"#,
-                r#""launch_admitted":false,"quarantined":true,"reason":"publisher/package admission pending"},"#,
-                r#"{"id":"editor","desktop_id":"mios-agent-apps.editor.desktop","app":"editor","name":"Editor","#,
-                r#""icon":"text-editor","payload_present":false,"launch_admitted":false,"quarantined":false,"#,
-                r#""reason":"no verified local image membership"}]}"#
-            )
-        );
+        let chat = r#"{"id":"chat","desktop_id":"mios-agent-apps.chat.desktop","app":"chat","name":"Chat","icon":"application-x-executable-symbolic","payload_present":false,"launch_admitted":false,"quarantined":true,"reason":"publisher/package admission pending"}"#;
+        let editor = r#"{"id":"editor","desktop_id":"mios-agent-apps.editor.desktop","app":"editor","name":"Editor","icon":"text-editor","payload_present":false,"launch_admitted":false,"quarantined":false,"reason":"no verified local image membership"}"#;
+        for (more, auto_start, listed) in [
+            (json!({"auto_start": 1}), false, [chat, editor]),
+            (
+                json!({"auto_start": true, "default_apps": ["editor", "chat"]}),
+                true,
+                [editor, chat],
+            ),
+        ] {
+            let mut table = more.clone();
+            table["apps"] = apps.clone();
+            let want = format!(
+                r#"{{"schema_version":1,"optional":true,"declared":true,"present":false,"installation_verified":false,"auto_start":{auto_start},"apps":[{}]}}"#,
+                listed.join(",")
+            );
+            assert_eq!(of(table).unwrap().to_string(), want, "{more}");
+        }
         let one = json!({"label": "A", "entrypoint": "/a"});
         const ID: &str = "invalid optional GUI app id";
         const SPEC: &str = "optional GUI app needs a label and admitted entrypoint";
@@ -157,29 +165,53 @@ mod tests {
                 "optional GUI catalog order omitted declared apps",
             ),
         ] {
-            assert_eq!(of(table), Err(why.into()));
+            assert_eq!(of(table.clone()), Err(why.into()), "{table}");
         }
     }
 
     #[tokio::test]
-    async fn only_a_person_the_database_knows_gets_the_list() {
+    async fn a_known_person_gets_the_shipped_list_without_any_program_path() {
         for known in [true, false] {
             let server = fake::server(&[Does::SayYes], move |_| {
-                let person = json!({"uid": 1000, "name": "owner"});
+                let person = json!({"uid": PEER.0, "name": PEER.1});
                 known.then_some(person).into_iter().collect()
             })
             .await;
-            let toml =
-                "[agent_cli.desktop_apps.apps]\na = {label = 'A', entrypoint = '/opt/secret'}";
-            let app = App::for_test(toml, &[]);
+            let app = App::for_test(&shipped(), &[]);
             assert!(app.preset(SharedLogin {
                 servers: vec![server.url.clone()].into(),
             }));
-            let (status, body) = read(&app, &(1000, "owner".into())).await.unwrap();
-            assert_eq!(status, if known { 200 } else { 403 });
-            let body = body.map(|body| body.to_string());
-            assert_eq!(body.is_some(), known);
-            assert!(body.is_none_or(|text| !text.contains("/opt/secret")));
+            let (status, text) = page(&app, router(), PATH).await;
+            assert_eq!(status, if known { 200 } else { 403 }, "known: {known}");
+            for path in ["entrypoint", "/usr/bin/", "/opt/"] {
+                assert!(!text.contains(path), "known: {known}, {path}");
+            }
+            let body: Value = serde_json::from_str(&text).unwrap();
+            if !known {
+                assert_eq!(body.get("apps"), None, "nothing for a stranger");
+                continue;
+            }
+            assert_eq!(
+                (&body["declared"], &body["present"]),
+                (&json!(true), &json!(false))
+            );
+            let apps = portal_home::rows(&body["apps"]);
+            assert_eq!(apps.len(), 11, "apps listed");
+            let held = apps.iter().filter(|row| row["quarantined"] == true);
+            let held: Vec<_> = held.map(|row| str_of(&row["id"])).collect();
+            assert_eq!(held, ["vibe", "zcode"], "quarantined");
+            for row in apps {
+                let id = str_of(&row["id"]);
+                assert_eq!(row["app"], id);
+                assert_eq!(
+                    row["desktop_id"],
+                    format!("mios-agent-apps.{id}.desktop"),
+                    "{id}"
+                );
+                for never in ["payload_present", "launch_admitted"] {
+                    assert_eq!(row[never], false, "{id}: {never}");
+                }
+            }
         }
     }
 }

@@ -994,25 +994,29 @@ mod tests {
     use tokio_tungstenite::tungstenite;
     use tower::ServiceExt;
 
-    async fn ask(app: &Arc<App>, method: &str, path: &str, body: &str) -> (u16, Value) {
-        let request = Request::builder()
-            .method(method)
-            .uri(path)
-            .header("content-type", "application/json")
-            .header("host", "localhost:8640")
-            .body(Body::from(body.to_owned()))
-            .unwrap();
-        read(router().with_state(app.clone()).oneshot(request).await).await
+    #[track_caller]
+    fn same<A: PartialEq<B> + std::fmt::Debug, B: std::fmt::Debug>(label: &str, got: A, want: B) {
+        assert!(got == want, "{label}: {got:?}, not {want:?}");
     }
 
-    async fn read(answer: Result<Response, std::convert::Infallible>) -> (u16, Value) {
-        let answer = answer.unwrap();
+    async fn read(answer: Response) -> (u16, Value) {
         let status = answer.status().as_u16();
         let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
-        (
-            status,
-            serde_json::from_slice(&body.unwrap()).unwrap_or_default(),
-        )
+        let body = serde_json::from_slice(&body.unwrap());
+        (status, body.unwrap_or_default())
+    }
+
+    async fn ask(app: &Arc<App>, asked: &str) -> (u16, Value) {
+        let mut asked = asked.splitn(3, ' ');
+        let request = Request::builder()
+            .method(asked.next().unwrap())
+            .uri(asked.next().unwrap())
+            .header("content-type", "application/json")
+            .header("host", "localhost:8640")
+            .body(Body::from(asked.next().unwrap_or_default().to_owned()))
+            .unwrap();
+        let answer = router().with_state(app.clone()).oneshot(request).await;
+        read(answer.unwrap()).await
     }
 
     async fn listen(router: axum::Router) -> String {
@@ -1022,359 +1026,192 @@ mod tests {
         address
     }
 
-    #[test]
-    fn fits_as_a_layer() {
-        let app = App::for_test("", &[]);
-        let _: axum::Router =
-            axum::Router::new().layer(axum::middleware::from_fn_with_state(app, psi_shed_load_mw));
-    }
-
-    #[tokio::test]
-    async fn shedding_answers_as_configured_and_spares_health() {
-        let open = ["/v1/agents"];
-        for path in ["/v1/agents", "/health", "/v1/system/psi", "/.well-known/x"] {
-            assert!(stays_open(path, &open), "{path}");
-        }
-        for path in ["/v1/agents/x", "/v1/chat/completions", "/v1/system"] {
-            assert!(!stays_open(path, &open), "{path}");
-        }
-        let metrics = json!({"level": "CRITICAL"});
-        let answer = shed(Ok(418), Some(String::new()), metrics.clone());
-        assert_eq!(answer.headers()["retry-after"], "2");
-        assert_eq!(
-            read(Ok(answer)).await,
-            (
-                429,
-                json!({"error": {
-                    "message": "Request throttled due to system saturation: Linux PSI critical pressure stall",
-                    "type": "pressure_stall_shed", "code": 429, "psi": metrics}})
-            )
-        );
-        let answer = shed(Ok(503), Some("memory".into()), Value::Null);
-        assert_eq!(answer.status(), 503);
-        assert_eq!(shed(Err("unset".into()), None, Value::Null).status(), 429);
-    }
-
-    fn with_ceph(dir: &std::path::Path, script: &str) -> Arc<App> {
+    /// `script` is the `ceph` of this App.
+    fn with_ceph(dir: PathBuf, script: &str) -> Arc<App> {
+        std::fs::create_dir(&dir).unwrap();
         // Written by a child: a script this process has open for writing cannot start in a parallel test.
         let written = std::process::Command::new("sh")
-            .args([
-                "-c",
-                r#"printf '#!/bin/sh\n%s\n' "$1" >"$0"; chmod +x "$0""#,
-            ])
+            .arg("-c")
+            .arg(r#"printf '#!/bin/sh\n%s\n' "$1" >"$0"; chmod +x "$0""#)
             .args([dir.join("ceph").as_os_str(), script.as_ref()])
             .status();
         assert!(written.unwrap().success());
         let path = format!("{}:/usr/bin:/bin", dir.display());
         let keys = dir.join("keys").display().to_string();
-        App::for_test(
-            "",
-            &[
-                ("PATH", path.as_str()),
-                ("MIOS_STORAGE_CEPHFS_ENABLE", "Yes"),
-                ("MIOS_STORAGE_CEPHFS_KEYRING_DIR", keys.as_str()),
-                ("MIOS_CEPH_PROBE_TIMEOUT", "2"),
-            ],
-        )
+        let env = [
+            ("PATH", path.as_str()),
+            ("MIOS_STORAGE_CEPHFS_ENABLE", "Yes"),
+            ("MIOS_STORAGE_CEPHFS_KEYRING_DIR", &keys),
+            ("MIOS_CEPH_PROBE_TIMEOUT", "2"),
+        ];
+        App::for_test("", &env)
     }
 
     #[tokio::test]
-    async fn cephfs_reports_users_and_health() {
-        let dir = tempfile::tempdir().unwrap();
-        let keys = dir.path().join("keys");
-        std::fs::create_dir(&keys).unwrap();
-        for name in ["client.1000", "client.abc", "client.", "other"] {
-            std::fs::write(keys.join(name), "").unwrap();
+    async fn every_route_answers_or_refuses_as_in_python() {
+        // Load shedding.
+        let app = App::for_test("", &[]);
+        let layer = axum::middleware::from_fn_with_state(app.clone(), psi_shed_load_mw);
+        let _: axum::Router = axum::Router::new().layer(layer);
+        for (path, open) in [
+            ("/v1/agents", true),
+            ("/health", true),
+            ("/v1/system/psi", true),
+            ("/.well-known/x", true),
+            ("/v1/agents/x", false),
+            ("/v1/chat/completions", false),
+            ("/v1/system", false),
+        ] {
+            same(path, stays_open(path, &["/v1/agents"]), open);
         }
-        symlink("/nowhere", keys.join("client.7")).unwrap();
-        let app = with_ceph(
-            dir.path(),
+        let metrics = json!({"level": "CRITICAL"});
+        let answer = shed(Ok(418), Some(String::new()), metrics.clone());
+        same("shed", &answer.headers()["retry-after"], "2");
+        let want = json!({"error": {
+            "message": "Request throttled due to system saturation: Linux PSI critical pressure stall",
+            "type": "pressure_stall_shed", "code": 429, "psi": metrics}});
+        same("shed", read(answer).await, (429, want));
+        let status = |set, why: Option<&str>| shed(set, why.map(Into::into), Value::Null).status();
+        same("shed: 503", status(Ok(503), Some("memory")), 503);
+        same("shed: unset", status(Err("unset".into()), None), 429);
+
+        // Routes: "METHOD path body": [status, answer].
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let healthy = with_ceph(
+            at("healthy"),
             r#"case "$*" in
             "fs subvolume info cephfs 1000-home --group_name mios-users --format json") echo '{"path":"/volumes/a"}';;
             "health --format json") echo '{"status":"HEALTH_OK"}';;
             *) exit 2;;
             esac"#,
         );
-        let (status, mut users) = ask(&app, "GET", "/v1/storage/cephfs/users", "").await;
-        users
-            .as_array_mut()
-            .unwrap()
-            .sort_by_key(|user| user["uid"].as_u64());
-        assert_eq!(status, 200);
-        assert_eq!(
-            users,
-            json!([
-                {"uid": 7, "keyring_present": false, "subvolume_exists": false, "subvolume_path": ""},
-                {"uid": 1000, "keyring_present": true, "subvolume_exists": true, "subvolume_path": "/volumes/a"},
-            ])
-        );
-        assert_eq!(
-            ask(&app, "GET", "/v1/storage/cephfs/health", "").await,
-            (200, json!({"health": {"status": "HEALTH_OK"}, "df": {}}))
-        );
-        let off = App::for_test("", &[]);
-        for path in ["/v1/storage/cephfs/users", "/v1/storage/cephfs/health"] {
-            assert_eq!(
-                ask(&off, "GET", path, "").await,
-                (200, json!({"enabled": false}))
-            );
+        let keys = at("healthy/keys");
+        std::fs::create_dir(&keys).unwrap();
+        for name in ["client.1000", "client.abc", "client.", "other"] {
+            std::fs::write(keys.join(name), "").unwrap();
         }
-    }
+        symlink("/nowhere", keys.join("client.7")).unwrap();
+        let hanging = format!("echo $$ > {}; exec sleep 60", at("pid").display());
+        let away = json!({"GET /v1/storage/cephfs/health": [200,
+            {"health": {"status": "UNAVAILABLE", "error": "CephFS health probe unavailable"}, "df": {}}]});
 
-    #[tokio::test]
-    async fn a_ceph_that_fails_or_hangs_is_unavailable_and_killed() {
-        let dir = tempfile::tempdir().unwrap();
-        let pid_file = dir.path().join("pid");
-        let hang = format!("echo $$ > {}; exec sleep 60", pid_file.display());
-        for script in [hang.as_str(), "echo nonsense"] {
-            let app = with_ceph(dir.path(), script);
-            assert_eq!(
-                ask(&app, "GET", "/v1/storage/cephfs/health", "").await,
-                (
-                    200,
-                    json!({"health": {"status": "UNAVAILABLE", "error": "CephFS health probe unavailable"}, "df": {}})
-                )
-            );
-        }
-        let pid = std::fs::read_to_string(&pid_file).unwrap();
-        // Gone, or a zombie the runtime is about to reap.
-        let state = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()));
-        assert!(state.map_or(true, |stat| stat.contains(") Z ")), "{pid}");
-        let failing = with_ceph(dir.path(), "exit 1");
-        assert_eq!(
-            ask(&failing, "GET", "/v1/storage/cephfs/health", "")
-                .await
-                .1["health"],
-            json!({"status": "UNKNOWN"})
-        );
-    }
-
-    #[tokio::test]
-    async fn adapters_come_from_the_heavy_lane() {
         let models = json!({"data": [
             {"id": "base-model"},
             {"id": "adapter-coding", "parent": "base-model"},
             {"id": "adapter-reasoning", "parent": "", "root": "base-model"},
         ]});
+        let load = post(|body: String| async {
+            let kind = [(header::CONTENT_TYPE, "text/plain")];
+            (StatusCode::CONFLICT, kind, body)
+        });
+        let odd = get(|| async { Json(json!({"data": [1]})) });
         let heavy = axum::Router::new()
             .route("/v1/models", get(|| async { Json(models) }))
-            .route("/odd/models", get(|| async { Json(json!({"data": [1]})) }))
-            .route(
-                "/v1/load_lora_adapter",
-                post(|body: String| async {
-                    let kind = [(header::CONTENT_TYPE, "text/plain")];
-                    (StatusCode::CONFLICT, kind, body)
+            .route("/odd/models", odd)
+            .route("/v1/load_lora_adapter", load);
+        let heavy = format!("http://{}", listen(heavy).await);
+        let single = |base: &str| {
+            let url = format!("{heavy}{base}");
+            let mode = ("MIOS_CONVERGE_INFERENCE_HEAVY_ENGINE_MODE", "single");
+            App::for_test("", &[mode, ("MIOS_AGENT_PIPE_TOOL_BACKEND_HEAVY", &url)])
+        };
+        let none = json!({"GET /v1/inference/lora/list": [200, {"adapters": [], "enabled": true}]});
+
+        for (label, app, rows) in [
+            (
+                "ceph",
+                healthy,
+                json!({
+                    "GET /v1/storage/cephfs/users": [200, [
+                        {"uid": 7, "keyring_present": false, "subvolume_exists": false, "subvolume_path": ""},
+                        {"uid": 1000, "keyring_present": true, "subvolume_exists": true, "subvolume_path": "/volumes/a"}]],
+                    "GET /v1/storage/cephfs/health": [200, {"health": {"status": "HEALTH_OK"}, "df": {}}],
                 }),
-            );
-        let address = listen(heavy).await;
-        let app = |base: &str| {
-            let url = format!("http://{address}{base}");
-            App::for_test(
-                "",
-                &[
-                    ("MIOS_CONVERGE_INFERENCE_HEAVY_ENGINE_MODE", "single"),
-                    ("MIOS_AGENT_PIPE_TOOL_BACKEND_HEAVY", url.as_str()),
-                ],
-            )
-        };
-        assert_eq!(
-            ask(&app("/v1"), "GET", "/v1/inference/lora/list", "").await,
+            ),
+            ("ceph hangs", with_ceph(at("hangs"), &hanging), away.clone()),
             (
-                200,
-                json!({"adapters": [
-                    {"id": "adapter-coding", "parent": "base-model"},
-                    {"id": "adapter-reasoning", "parent": "base-model"},
-                ], "enabled": true})
-            )
-        );
-        for base in ["/odd", "/absent"] {
-            assert_eq!(
-                ask(&app(base), "GET", "/v1/inference/lora/list", "").await,
-                (200, json!({"adapters": [], "enabled": true})),
-                "{base}"
-            );
-        }
-        let dual = App::for_test("", &[]);
-        assert_eq!(
-            ask(&dual, "GET", "/v1/inference/lora/list", "").await,
-            (200, json!({"adapters": [], "enabled": false}))
-        );
-        let load = http::post(
-            format!("http://{address}/v1/load_lora_adapter"),
-            &json!({"a": 1}),
-        );
-        let answer = relay(load).await.unwrap();
-        assert_eq!(
-            answer.headers()["content-type"],
-            "text/plain; charset=utf-8"
-        );
-        assert_eq!(read(Ok(answer)).await, (409, json!({"a": 1})));
-        assert!(relay(http::get("http://127.0.0.1:1/")).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn bad_ast_requests_are_refused() {
-        let app = App::for_test("", &[]);
-        for (path, body, why) in [
-            ("diff", "[1]", "Invalid AST diff request"),
-            ("diff", r#"{"original": null}"#, "Invalid AST diff request"),
-            (
-                "diff",
-                r#"{"original": "a", "modified": "b", "language": null}"#,
-                "Invalid AST diff request",
+                "ceph prints no JSON",
+                with_ceph(at("odd"), "echo nonsense"),
+                away,
             ),
             (
-                "review",
-                r#"{"action": "vote", "role": 1}"#,
-                "Invalid AST review request",
+                "ceph fails",
+                with_ceph(at("fails"), "exit 1"),
+                json!({
+                    "GET /v1/storage/cephfs/health": [200, {"health": {"status": "UNKNOWN"}, "df": {}}],
+                }),
             ),
-            ("review", r#"{"action": "nope"}"#, "Unknown action: nope"),
-            ("review", r#"{"action": null}"#, "Unknown action: None"),
+            (
+                "heavy lane",
+                single("/v1"),
+                json!({
+                    "GET /v1/inference/lora/list": [200, {"adapters": [
+                        {"id": "adapter-coding", "parent": "base-model"},
+                        {"id": "adapter-reasoning", "parent": "base-model"}], "enabled": true}],
+                }),
+            ),
+            ("odd heavy lane", single("/odd"), none.clone()),
+            ("absent heavy lane", single("/absent"), none),
+            (
+                "retrieval off",
+                App::for_test("[knowledge]\nmanifest_enable = false", &[]),
+                json!({
+                    "POST /v1/retrieval/manifest {}": [404, {"error": "manifest retrieval is disabled"}],
+                }),
+            ),
+            (
+                "nothing set",
+                app,
+                json!({
+                    "GET /v1/storage/cephfs/users": [200, {"enabled": false}],
+                    "GET /v1/storage/cephfs/health": [200, {"enabled": false}],
+                    "GET /v1/inference/lora/list": [200, {"adapters": [], "enabled": false}],
+                    "GET /v1/drift": [200, {"enabled": false, "axes": {}, "alerting": false}],
+                    "GET /v1/events/ws": [404, {"detail": "Not Found"}],
+                    "POST /v1/ast/diff [1]": [400, {"error": "Invalid AST diff request"}],
+                    "POST /v1/ast/diff {\"original\": null}": [400, {"error": "Invalid AST diff request"}],
+                    "POST /v1/ast/diff {\"original\": \"a\", \"modified\": \"b\", \"language\": null}":
+                        [400, {"error": "Invalid AST diff request"}],
+                    "POST /v1/ast/review {\"action\": \"vote\", \"role\": 1}": [400, {"error": "Invalid AST review request"}],
+                    "POST /v1/ast/review {\"action\": \"nope\"}": [400, {"error": "Unknown action: nope"}],
+                    "POST /v1/ast/review {\"action\": null}": [400, {"error": "Unknown action: None"}],
+                    "POST /v1/retrieval/manifest [1]": [400, {"error": "a JSON object is required"}],
+                    "POST /v1/retrieval/manifest": [400, {"error": "a JSON object is required"}],
+                    "POST /v1/retrieval/manifest {\"action\": \"x\"}": [400, {"error": "Unknown action: x"}],
+                    "POST /v1/retrieval/manifest {\"action\": 5}": [400, {"error": "Unknown action: 5"}],
+                    "POST /v1/retrieval/manifest {\"query\": \" \"}": [400, {"error": "query must be a non-empty string"}],
+                    "POST /v1/retrieval/manifest {\"query\": \"\\u001f\", \"x\": NaN}":
+                        [400, {"error": "query must be a non-empty string"}],
+                    "POST /v1/retrieval/manifest {\"query\": \"q\", \"top_k\": \"x\"}": [400, {"error": "top_k must be an integer"}],
+                    "POST /v1/retrieval/manifest {\"query\": \"q\", \"top_k\": [1]}": [400, {"error": "top_k must be an integer"}],
+                }),
+            ),
         ] {
-            assert_eq!(
-                ask(&app, "POST", &format!("/v1/ast/{path}"), body).await,
-                (400, json!({ "error": why })),
-                "{body}"
-            );
-        }
-    }
-
-    #[test]
-    fn drift_reads_labels_from_both_payload_forms() {
-        let rows = [
-            json!({"kind": "satisfied", "payload": r#"{"refine_intent": "chat"}"#}),
-            json!({"kind": null, "payload": {"refine_intent": "web"}}),
-            json!({"kind": "x", "payload": "nope"}),
-            json!({"kind": 3, "payload": [1]}),
-        ];
-        assert_eq!(drift_labels(&rows, "verdict"), ["satisfied", "x", "3"]);
-        assert_eq!(drift_labels(&rows, "intent"), ["chat", "web"]);
-        assert!(drift_labels(&rows, "other").is_empty());
-        let report = json!({"max_axis": "intent", "max_divergence": 0.12345, "threshold": 0.1});
-        assert_eq!(
-            drift_alert(&report)["summary"],
-            "verdict-distribution drift on 'intent': JSD 0.123 >= 0.100"
-        );
-    }
-
-    #[tokio::test]
-    async fn drift_is_off_until_configured() {
-        assert_eq!(
-            ask(&App::for_test("", &[]), "GET", "/v1/drift", "").await,
-            (
-                200,
-                json!({"enabled": false, "axes": {}, "alerting": false})
-            )
-        );
-    }
-
-    #[test]
-    fn the_directory_points_at_each_agents_own_card() {
-        let registry = json!({
-            "zed": {"endpoint": "http://10.0.0.2:8700/v1//", "kind": "A2A", "role": "peer",
-                    "strengths": ["code", 3], "a2a_peer_id": "p1"},
-            "local": {"endpoint": "http://localhost:1/v1", "strengths": "chat"},
-            "node:b": {"endpoint": "http://b", "kind": "node", "role": null, "a2a_peer_id": "p2"},
-            "empty": {"kind": "edge"},
-        });
-        let base = "http://localhost:8640";
-        let listed = directory(
-            registry.as_object().unwrap(),
-            "MiOS",
-            "0.2.0",
-            base,
-            |peer| peer == "p1",
-        );
-        let row = |name: &str, role: &str, kind: &str, can: Value, card: &str, a2a: &str| {
-            json!({"author": "MiOS", "name": name, "version": "0.2.0", "role": role, "kind": kind,
-                   "capabilities": can, "card": card, "a2a": a2a})
-        };
-        let (card, a2a) = (
-            "http://localhost:8640/.well-known/agent-card.json",
-            "http://localhost:8640/a2a",
-        );
-        let expected = json!({
-        "object": "list", "provider": {"organization": "MiOS"}, "version": "0.2.0", "count": 4, "card": card,
-        "data": [
-            row("empty", "general", "edge", json!([]), card, a2a),
-            row("local", "general", "", json!(["chat"]), card, a2a),
-            row("node:b", "None", "node", json!([]), "http://b/.well-known/agent-card.json", "http://b/a2a"),
-            row("zed", "peer", "A2A", json!(["code", "3"]), "http://10.0.0.2:8700/v1/v1/models",
-                "http://10.0.0.2:8700/v1/a2a"),
-        ]});
-        assert_eq!(
-            serde_json::to_string(&listed).unwrap(),
-            expected.to_string()
-        );
-    }
-
-    #[test]
-    fn the_base_url_is_the_name_the_caller_used() {
-        let base = |host: Option<&str>, server: Option<&str>, scheme: &str| {
-            let mut request = Request::new(Body::empty());
-            if let Some(host) = host {
-                request
-                    .headers_mut()
-                    .insert(header::HOST, host.parse().unwrap());
+            for (asked, want) in rows.as_object().unwrap() {
+                let (status, mut answer) = ask(&app, asked).await;
+                if let Some(users) = answer.as_array_mut() {
+                    users.sort_by_key(|user| user["uid"].as_u64());
+                }
+                same(&format!("{label}: {asked}"), &json!([status, answer]), want);
             }
-            request.extensions_mut().insert(auth::Scope {
-                scheme: scheme.into(),
-                server: server.map(|address| address.parse().unwrap()),
-                ..Default::default()
-            });
-            base_url(&request.into_parts().0)
-        };
-        let server = Some("[::1]:443");
-        assert_eq!(
-            base(Some("blade.lan:8640"), server, "https"),
-            "https://blade.lan:8640"
-        );
-        for bad in ["x:", "x:99999", "x:http", "[fe80::1%25eth0]:1"] {
-            assert_eq!(base(Some(bad), server, "https"), "https://[::1]", "{bad}");
         }
-        assert_eq!(
-            base(Some("[fe80::1]:80"), server, "http"),
-            "http://[fe80::1]:80"
-        );
-        assert_eq!(base(None, server, "https"), "https://[::1]");
-        assert_eq!(base(Some("a@b"), server, "http"), "http://[::1]:443");
-        assert_eq!(base(None, None, "http"), "");
-    }
+        let pid = std::fs::read_to_string(at("pid")).unwrap();
+        // Gone, or a zombie the runtime is about to reap.
+        let state = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()));
+        let ended = state.map_or(true, |stat| stat.contains(") Z "));
+        assert!(ended, "a hanging ceph is killed: {pid}");
+        let load = format!("{heavy}/v1/load_lora_adapter");
+        let answer = relay(http::post(load, &json!({"a": 1}))).await.unwrap();
+        let kind = &answer.headers()["content-type"];
+        same("relayed", kind, "text/plain; charset=utf-8");
+        same("relayed", read(answer).await, (409, json!({"a": 1})));
+        let nobody = relay(http::get("http://127.0.0.1:1/")).await;
+        assert!(nobody.is_err(), "nobody listens there");
 
-    #[tokio::test]
-    async fn manifest_requests_are_checked_first() {
-        let app = App::for_test("", &[]);
-        for (body, why) in [
-            ("[1]", "a JSON object is required"),
-            ("", "a JSON object is required"),
-            (r#"{"action": "x"}"#, "Unknown action: x"),
-            (r#"{"action": 5}"#, "Unknown action: 5"),
-            (r#"{"query": " "}"#, "query must be a non-empty string"),
-            (
-                "{\"query\": \"\\u001f\", \"x\": NaN}",
-                "query must be a non-empty string",
-            ),
-            (
-                r#"{"query": "q", "top_k": "x"}"#,
-                "top_k must be an integer",
-            ),
-            (
-                r#"{"query": "q", "top_k": [1]}"#,
-                "top_k must be an integer",
-            ),
-        ] {
-            assert_eq!(
-                ask(&app, "POST", "/v1/retrieval/manifest", body).await,
-                (400, json!({ "error": why })),
-                "{body}"
-            );
-        }
-        let off = App::for_test("[knowledge]\nmanifest_enable = false", &[]);
-        assert_eq!(
-            ask(&off, "POST", "/v1/retrieval/manifest", "{}").await,
-            (404, json!({"error": "manifest retrieval is disabled"}))
-        );
-        for (asked, expected) in [
+        // The parts of the answers.
+        for (asked, want) in [
+            (json!(null), 5),
             (json!(2.9), 2),
             (json!("7"), 7),
             (json!(0), 5),
@@ -1382,9 +1219,88 @@ mod tests {
             (json!(900), 50),
             (json!("99999999999999999999"), 50),
         ] {
-            assert_eq!(top_k(Some(&asked), 5), Some(expected), "{asked}");
+            same(
+                &format!("top_k {asked}"),
+                top_k(Some(&asked), 5),
+                Some(want),
+            );
         }
-        assert_eq!(top_k(None, 99), Some(50));
+        same("top_k unset", top_k(None, 99), Some(50));
+
+        let rows = [
+            json!({"kind": "satisfied", "payload": r#"{"refine_intent": "chat"}"#}),
+            json!({"kind": null, "payload": {"refine_intent": "web"}}),
+            json!({"kind": "x", "payload": "nope"}),
+            json!({"kind": 3, "payload": [1]}),
+        ];
+        for (axis, want) in [
+            ("verdict", &["satisfied", "x", "3"][..]),
+            ("intent", &["chat", "web"]),
+            ("other", &[]),
+        ] {
+            same(axis, drift_labels(&rows, axis), want);
+        }
+        let report = json!({"max_axis": "intent", "max_divergence": 0.12345, "threshold": 0.1});
+        let want = "verdict-distribution drift on 'intent': JSD 0.123 >= 0.100";
+        same("drift alert", &drift_alert(&report)["summary"], want);
+
+        let registry = json!({
+            "zed": {"endpoint": "http://10.0.0.2:8700/v1//", "kind": "A2A", "role": "peer",
+                    "strengths": ["code", 3], "a2a_peer_id": "p1"},
+            "local": {"endpoint": "http://localhost:1/v1", "strengths": "chat"},
+            "node:b": {"endpoint": "http://b", "kind": "node", "role": null, "a2a_peer_id": "p2"},
+            "empty": {"kind": "edge"},
+        });
+        let (registry, base) = (registry.as_object().unwrap(), "http://localhost:8640");
+        let listed = directory(registry, "MiOS", "0.2.0", base, |peer| peer == "p1");
+        let row = |name, role, kind, can: &[&str], card: &str, a2a: &str| {
+            json!({"author": "MiOS", "name": name, "version": "0.2.0", "role": role, "kind": kind,
+                   "capabilities": can, "card": card, "a2a": a2a})
+        };
+        let card = "http://localhost:8640/.well-known/agent-card.json";
+        let a2a = "http://localhost:8640/a2a";
+        let want = json!({
+        "object": "list", "provider": {"organization": "MiOS"}, "version": "0.2.0", "count": 4, "card": card,
+        "data": [
+            row("empty", "general", "edge", &[], card, a2a),
+            row("local", "general", "", &["chat"], card, a2a),
+            row("node:b", "None", "node", &[], "http://b/.well-known/agent-card.json", "http://b/a2a"),
+            row("zed", "peer", "A2A", &["code", "3"], "http://10.0.0.2:8700/v1/v1/models",
+                "http://10.0.0.2:8700/v1/a2a"),
+        ]});
+        let listed = serde_json::to_string(&listed).unwrap();
+        same("each agent's own card", listed, want.to_string());
+
+        let server = Some("[::1]:443");
+        for (host, server, scheme, want) in [
+            (
+                Some("blade.lan:8640"),
+                server,
+                "https",
+                "https://blade.lan:8640",
+            ),
+            (Some("x:"), server, "https", "https://[::1]"),
+            (Some("x:99999"), server, "https", "https://[::1]"),
+            (Some("x:http"), server, "https", "https://[::1]"),
+            (Some("[fe80::1%25eth0]:1"), server, "https", "https://[::1]"),
+            (Some("[fe80::1]:80"), server, "http", "http://[fe80::1]:80"),
+            (Some("a@b"), server, "http", "http://[::1]:443"),
+            (None, server, "https", "https://[::1]"),
+            (None, None, "http", ""),
+        ] {
+            let mut request = Request::new(Body::empty());
+            if let Some(host) = host {
+                let host = host.parse().unwrap();
+                request.headers_mut().insert(header::HOST, host);
+            }
+            request.extensions_mut().insert(auth::Scope {
+                scheme: scheme.into(),
+                server: server.map(|address| address.parse().unwrap()),
+                ..Default::default()
+            });
+            let label = format!("base of {host:?} on {server:?}");
+            same(&label, base_url(&request.into_parts().0), want);
+        }
     }
 
     /// A websocket on a real connection, with the sender of its messages.
@@ -1397,87 +1313,69 @@ mod tests {
     ) {
         let (sender, messages) = mpsc::channel(4);
         let messages = Arc::new(tokio::sync::Mutex::new(messages));
-        let address = listen(axum::Router::new().route(
-            "/",
-            any(move |upgrade: WebSocketUpgrade| async move {
-                upgrade.on_upgrade(move |socket| async move {
-                    let (every, patience) = (
-                        Duration::from_millis(every_ms),
-                        Duration::from_millis(patience_ms),
-                    );
-                    stream_events(socket, &mut *messages.lock().await, every, patience).await;
-                    messages.lock().await.close();
-                })
-            }),
-        ))
-        .await;
+        let [every, patience] = [every_ms, patience_ms].map(Duration::from_millis);
+        let stream = any(move |upgrade: WebSocketUpgrade| async move {
+            upgrade.on_upgrade(move |socket| async move {
+                let mut messages = messages.lock().await;
+                stream_events(socket, &mut messages, every, patience).await;
+                messages.close();
+            })
+        });
+        let address = listen(axum::Router::new().route("/", stream)).await;
         let stream = tokio::net::TcpStream::connect(&address).await.unwrap();
-        let (client, _) = tokio_tungstenite::client_async(format!("ws://{address}/"), stream)
-            .await
-            .unwrap();
-        (client, sender)
+        let client = tokio_tungstenite::client_async(format!("ws://{address}/"), stream).await;
+        (client.unwrap().0, sender)
     }
-
-    const SOON: Duration = Duration::from_secs(5);
 
     #[tokio::test]
     async fn events_reach_the_client_until_either_side_ends() {
+        use tungstenite::Message as Sent;
+        let soon = Duration::from_secs(5);
         let (mut client, sender) = events(60_000, 60_000).await;
-        client
-            .send(tungstenite::Message::text("ignored"))
-            .await
-            .unwrap();
+        client.send(Sent::text("ignored")).await.unwrap();
+        client.send(Sent::Ping(Bytes::new())).await.unwrap();
+        // The pong shows that the text was read.
+        let got = client.next().await.unwrap();
+        assert!(
+            matches!(got, Ok(Sent::Pong(_))),
+            "a text is ignored: {got:?}"
+        );
         for text in ["one", "two"] {
             sender.send(text.into()).await.unwrap();
             let got = client.next().await.unwrap().unwrap();
-            assert_eq!(got.into_text().unwrap().as_str(), text);
+            same("an event", got, Sent::text(text));
         }
-        client
-            .send(tungstenite::Message::binary(vec![1]))
-            .await
-            .unwrap();
-        tokio::time::timeout(SOON, sender.closed()).await.unwrap();
+        client.send(Sent::binary(vec![1])).await.unwrap();
+        let ended = tokio::time::timeout(soon, sender.closed()).await;
+        assert!(ended.is_ok(), "bytes end it");
 
         let (mut client, sender) = events(60_000, 60_000).await;
         client.close(None).await.unwrap();
-        let end = tokio::time::timeout(SOON, client.next()).await.unwrap();
-        assert!(matches!(end, Some(Ok(tungstenite::Message::Close(_)))));
-        tokio::time::timeout(SOON, sender.closed()).await.unwrap();
+        let end = tokio::time::timeout(soon, client.next()).await.unwrap();
+        let closed = matches!(end, Some(Ok(Sent::Close(_))));
+        assert!(closed, "a close is answered: {end:?}");
+        let ended = tokio::time::timeout(soon, sender.closed()).await;
+        assert!(ended.is_ok(), "a close ends it");
 
-        // The hub drops a client that is too slow.
         let (mut client, sender) = events(60_000, 60_000).await;
         drop(sender);
-        let end = tokio::time::timeout(SOON, client.next()).await.unwrap();
-        assert!(!matches!(end, Some(Ok(tungstenite::Message::Text(_)))));
-    }
+        let end = tokio::time::timeout(soon, client.next()).await.unwrap();
+        let more = matches!(end, Some(Ok(Sent::Text(_))));
+        assert!(!more, "the hub drops a client that is too slow: {end:?}");
 
-    #[tokio::test]
-    async fn a_client_that_answers_no_pings_is_dropped() {
         // Never read, so tungstenite never answers.
         let (_silent, sender) = events(50, 100).await;
-        tokio::time::timeout(SOON, sender.closed()).await.unwrap();
-
+        let ended = tokio::time::timeout(soon, sender.closed()).await;
+        assert!(ended.is_ok(), "no pong ends it");
         let (mut client, sender) = events(50, 200).await;
         let reading = tokio::time::timeout(Duration::from_millis(600), async {
             while let Some(Ok(_)) = client.next().await {}
         });
-        assert!(reading.await.is_err());
-        assert!(!sender.is_closed());
-    }
+        assert!(reading.await.is_err(), "pongs keep it open");
+        assert!(!sender.is_closed(), "pongs keep it open");
 
-    #[tokio::test]
-    async fn only_a_websocket_finds_the_event_stream() {
-        let app = App::for_test(
-            "[portal.terminal]\nws_ping_interval_s = 7\nws_ping_timeout_s = true",
-            &[],
-        );
-        assert_eq!(
-            ask(&app, "GET", "/v1/events/ws", "").await,
-            (404, json!({"detail": "Not Found"}))
-        );
-        assert_eq!(
-            ws_ping(&app),
-            (Duration::from_secs(7), Duration::from_secs(20))
-        );
+        let set = "[portal.terminal]\nws_ping_interval_s = 7\nws_ping_timeout_s = true";
+        let want = (Duration::from_secs(7), Duration::from_secs(20));
+        same("ping settings", ws_ping(&App::for_test(set, &[])), want);
     }
 }

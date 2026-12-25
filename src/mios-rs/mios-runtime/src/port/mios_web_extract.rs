@@ -1,11 +1,14 @@
 // AI-hint: Fetches one web page and prints its readable text, links and stated article dates as JSON; publication, modification, retrieval and event dates stay distinct.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/web_research.py, usr/libexec/mios/mios-crawl, usr/libexec/mios/mios-firecrawl
-use crate::support::{Json, Outcome};
+use crate::{
+    shared::mios_public_web::{self, Web, WEB},
+    support::{Json, Outcome},
+};
 use std::{
     collections::{HashMap, HashSet},
     io::{BufRead, BufReader, Read},
     os::fd::AsRawFd,
-    process::{ChildStdout, Command, Stdio},
+    process::{ChildStdout, Stdio},
     sync::OnceLock,
 };
 
@@ -877,7 +880,7 @@ impl Read for Stream {
 }
 
 /// One GET through curl, which carries the TLS; `timeout` bounds the connect and each silent stretch.
-fn get(url: &str, timeout: f64) -> Outcome<Answer> {
+fn get(web: &Web, url: &str, timeout: f64) -> Outcome<Answer> {
     let host = split(url).1;
     if host.is_empty() {
         // curl would take the first path segment for the host.
@@ -889,18 +892,8 @@ fn get(url: &str, timeout: f64) -> Outcome<Answer> {
     if timeout.is_nan() || timeout <= 0.0 {
         return Err("the timeout must be above zero".into());
     }
-    let mut curl = Command::new("curl");
-    // The proxy variables Python reads: HTTP_PROXY too, never ALL_PROXY.
-    curl.env_remove("all_proxy").env_remove("ALL_PROXY");
-    if let (None, Some(proxy)) = (
-        std::env::var_os("http_proxy"),
-        std::env::var_os("HTTP_PROXY"),
-    ) {
-        curl.env("http_proxy", proxy);
-    }
-    let mut child = curl
+    let mut child = mios_public_web::curl(web, url)?
         .args([
-            "-q",
             "-sSgiN",
             "--http1.1",
             "--path-as-is",
@@ -959,7 +952,7 @@ fn get(url: &str, timeout: f64) -> Outcome<Answer> {
     if cut || done.status.success() || (done.status.code() == Some(18) && sized) {
         return Ok(answer);
     }
-    Err(String::from_utf8_lossy(&done.stderr).trim().into())
+    Err(mios_public_web::error_text(url, &done.stderr).into())
 }
 
 /// The answer in curl's output, and whether it stated its length.
@@ -1004,10 +997,10 @@ fn read_answer(mut pipe: impl BufRead) -> Outcome<(Answer, bool)> {
 }
 
 /// The page's text and the address it came from.
-fn fetch(url: &str, timeout: f64) -> Outcome<(String, String)> {
+fn fetch(web: &Web, url: &str, timeout: f64) -> Outcome<(String, String)> {
     let mut address = url.to_owned();
     for _ in 0..=REDIRECTS {
-        let answer = get(&address, timeout)?;
+        let answer = get(web, &address, timeout)?;
         match (answer.status, answer.location) {
             (200..=299, _) => {
                 let raw = String::from_utf8_lossy(&answer.body).into_owned();
@@ -1028,8 +1021,8 @@ fn fetch(url: &str, timeout: f64) -> Outcome<(String, String)> {
     Err("too many redirects".into())
 }
 
-fn document(url: &str, limit: usize, timeout: f64) -> Outcome<(bool, Json)> {
-    let (raw, resolved) = fetch(url, timeout)?;
+fn document(web: &Web, url: &str, limit: usize, timeout: f64) -> Outcome<(bool, Json)> {
+    let (raw, resolved) = fetch(web, url, timeout)?;
     let content = primary_text(&without_dropped(&raw));
     let content = first(&content, limit);
     let mut rows = vec![
@@ -1132,7 +1125,7 @@ fn main(args: &[String]) -> i32 {
         url.insert_str(0, "https://");
     }
     let limit = usize::try_from(limit).unwrap_or(0).max(200);
-    let (success, out) = document(&url, limit, timeout).unwrap_or_else(|error| {
+    let (success, out) = document(&WEB, &url, limit, timeout).unwrap_or_else(|error| {
         let string = |text: &str| Json::Str(text.into());
         let rows = vec![
             ("success".into(), Json::Bool(false)),
@@ -1228,7 +1221,17 @@ mod tests {
                "about":{"@type":"Event","startDate":"2026-10-10"}}]}"#
         );
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", server.server_addr());
+        let inside = format!("http://{}", server.server_addr());
+        let base = inside.replace("127.0.0.1", "localhost");
+        let secret = format!("{inside}/secret");
+        let web = Web {
+            excepted: &|host| host == "localhost",
+            proxy: &|_| None,
+        };
+        let proxied = Web {
+            excepted: &|_| false,
+            proxy: &|_| Some(inside.clone()),
+        };
         std::thread::spawn(move || {
             for request in server.incoming_requests() {
                 let (status, location, body) = match request.url() {
@@ -1238,6 +1241,12 @@ mod tests {
                     "/loop" => (302, "/loop", ""),
                     "/file" => (302, "file:///etc/passwd", ""),
                     "/named" => (302, "file://localhost/etc/passwd", ""),
+                    "/ftp" => (302, "ftp://localhost/x", ""),
+                    "/inside" => (302, secret.as_str(), ""),
+                    // As a proxy.
+                    "http://1.1.1.1/d" => (200, "", "<main>through"),
+                    "http://1.1.1.1/in" => (302, secret.as_str(), ""),
+                    "1.1.1.1:443" => (501, "", ""),
                     other => panic!("{other}"),
                 };
                 let header = tiny_http::Header::from_bytes("Location", location).unwrap();
@@ -1248,7 +1257,7 @@ mod tests {
             }
         });
 
-        let (success, out) = document(&format!("{base}/old"), 200, 5.0).unwrap();
+        let (success, out) = document(&web, &format!("{base}/old"), 200, 5.0).unwrap();
         assert!(success);
         let text = "Measured été ¬it; ’q’ it. ".repeat(9);
         let text = Json::Str(first(&text, 200).into());
@@ -1263,23 +1272,37 @@ mod tests {
         let resolved = format!("{base}/a/b/new?x=1");
         assert_eq!(out.get("resolved_url"), Some(&Json::Str(resolved)));
 
-        let error = |url: &str| fetch(url, 5.0).unwrap_err().to_string();
-        for (path, expected) in [
-            ("/gone", "HTTP Error 404: Not Found"),
-            ("/loop", "too many redirects"),
-            ("/file", "no host given"),
+        let refusal = " is an address inside this machine or its networks";
+        // The server panics on a request for /secret or for a private page.
+        for (web, url, expected) in [
+            (&web, format!("{base}/gone"), "HTTP Error 404: Not Found"),
+            (&web, format!("{base}/loop"), "too many redirects"),
+            (&web, format!("{base}/file"), "no host given"),
+            (&web, format!("{base}/named"), "unknown url type: file"),
+            (&web, format!("{base}/ftp"), "unknown url type: ftp"),
+            // curl alone would contact 127.0.0.1 here.
+            (&web, "http:///127.0.0.1:1/".into(), "no host given"),
+            (&web, format!("{base}/inside"), refusal),
+            (&web, format!("{inside}/secret"), refusal),
+            (&web, inside.replace("127.0.0.1", "127.1"), refusal),
+            (&web, "http://localhost:1/".into(), " to localhost port 1 "),
+            // A local proxy may be used, but not to go inside; the page's name need not resolve here.
+            (&proxied, "http://169.254.169.254/e".into(), refusal),
+            (&proxied, "https://169.254.169.254/e".into(), refusal),
+            (&proxied, "http://1.1.1.1/in".into(), refusal),
+            (&proxied, "https://1.1.1.1/d".into(), "501"),
         ] {
-            assert_eq!(error(&format!("{base}{path}")), expected, "{path}");
+            let error = fetch(web, &url, 5.0).unwrap_err().to_string();
+            assert!(error.contains(expected), "{url}: {error}");
         }
-        assert!(error(&format!("{base}/named")).contains("\"file\" not supported"));
-        // curl alone would contact 127.0.0.1 here.
-        assert_eq!(error("http:///127.0.0.1:1/"), "no host given");
+        let page = fetch(&proxied, "http://1.1.1.1/d", 5.0).unwrap().0;
+        assert_eq!(page, "<main>through");
         assert_eq!(main(&["-n".into(), "x".into(), "u".into()]), 2);
-        assert_eq!(main(&["http://127.0.0.1:1/".into()]), 1);
+        assert_eq!(main(&[format!("{inside}/secret")]), 1);
 
         // A body that stalls times out.
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/", server.local_addr().unwrap());
+        let url = format!("http://localhost:{}/", server.local_addr().unwrap().port());
         std::thread::spawn(move || {
             let (mut peer, _) = server.accept().unwrap();
             let _ = peer.read(&mut [0; 4096]);
@@ -1288,7 +1311,7 @@ mod tests {
             std::thread::sleep(Duration::from_secs(30));
         });
         let start = Instant::now();
-        assert_eq!(get(&url, 1.0).err().unwrap().to_string(), "timed out");
+        assert_eq!(get(&web, &url, 1.0).err().unwrap().to_string(), "timed out");
         assert!(start.elapsed().as_secs() < 5);
     }
 }

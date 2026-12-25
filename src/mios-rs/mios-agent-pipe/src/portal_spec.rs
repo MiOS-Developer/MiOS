@@ -236,7 +236,7 @@ TimeoutStopSec = "60s"
     }
 
     #[test]
-    fn a_broken_cadence_or_range_fails_closed() {
+    fn settings_fail_closed_stay_pinned_and_show_as_plain_text() {
         assert_eq!(cfg(&vendor()).unwrap().request_timeout_s, 4);
         let cases = [
             ("/portal/status/cache_s", json!(14), true),
@@ -279,92 +279,81 @@ TimeoutStopSec = "60s"
             *doc.pointer_mut(at).unwrap() = value.clone();
             assert_eq!(cfg(&doc).is_some(), holds, "{at} = {value}");
         }
-    }
 
-    #[test]
-    fn a_person_cannot_move_the_pinned_values() {
+        // Three tiers with drop-ins: a person cannot move the pinned values.
         let dir = tempfile::tempdir().unwrap();
-        let at = |name: &str| dir.path().join(name);
-        std::fs::write(at("vendor.toml"), VENDOR).unwrap();
-        for tier in ["v.d", "h.d", "u.d"] {
-            std::fs::create_dir(at(tier)).unwrap();
+        let tiers = |at: &str| {
+            let at = |name: &str| dir.path().join(at).join(name);
+            TierDirs {
+                vendor: at("vendor.toml"),
+                vendor_d: at("v.d"),
+                host: at("host.toml"),
+                host_d: at("h.d"),
+                user: at("user.toml"),
+                user_d: at("u.d"),
+            }
+        };
+        let service = "[units.\"mios-podman-ps.service\".Service]\nTimeoutStopSec =";
+        for (file, text) in [
+            ("vendor.toml", VENDOR.to_owned()),
+            ("v.d/10.toml", format!("{service} '50s'")),
+            ("host.toml", format!("[portal.status]\nsnapshot_dir = '/host/one'\n{service} '70s'")),
+            ("h.d/10.toml", "[portal.status]\nsnapshot_dir = '/host/two'\nrepo_root = ''".into()),
+            ("user.toml", format!("[portal.status]\nsnapshot_dir = '/user'\nrepo_root = '/user'\nindex_dir = '/user'\nprobe_timeout_s = 100\n{service} '600s'")),
+        ] {
+            let file = dir.path().join("set").join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
         }
-        let timeout = |s: &str| {
-            format!("[units.\"mios-podman-ps.service\".Service]\nTimeoutStopSec = \"{s}\"\n")
-        };
-        std::fs::write(at("v.d/10.toml"), timeout("50s")).unwrap();
-        std::fs::write(
-            at("host.toml"),
-            format!(
-                "[portal.status]\nsnapshot_dir = \"/host/one\"\n{}",
-                timeout("70s")
-            ),
-        )
-        .unwrap();
-        std::fs::write(
-            at("h.d/10.toml"),
-            "[portal.status]\nsnapshot_dir = \"/host/two\"\nrepo_root = \"\"\n",
-        )
-        .unwrap();
-        let user = format!("[portal.status]\nsnapshot_dir = \"/user\"\nrepo_root = \"/user\"\nprobe_timeout_s = 100\n{}", timeout("600s"));
-        std::fs::write(at("user.toml"), user).unwrap();
-        let tiers = TierDirs {
-            vendor: at("vendor.toml"),
-            vendor_d: at("v.d"),
-            host: at("host.toml"),
-            host_d: at("h.d"),
-            user: at("user.toml"),
-            user_d: at("u.d"),
-        };
-        let raw = config::merge_layers(tiers.layer_paths());
+        let set = tiers("set");
+        let raw = config::merge_layers(set.layer_paths());
         assert!(
             cfg(&raw).is_some(),
             "unpinned, the person's 600s would be accepted"
         );
-        let doc = pin(&raw, &file_pins(&tiers));
-        let status = &doc["portal"]["status"];
-        assert_eq!(status["snapshot_dir"], "/host/two");
-        assert_eq!(status["repo_root"], "/");
-        assert_eq!(status["index_dir"], "/run/mios/status-index");
-        assert_eq!(status["probe_timeout_s"], 100);
-        assert_eq!(
-            doc["units"]["mios-podman-ps.service"]["Service"]["TimeoutStopSec"],
-            "50s"
-        );
-        assert_eq!(cfg(&doc), None);
-        assert_eq!(
-            pin(
-                &json!({"portal": 1}),
-                &file_pins(&TierDirs {
-                    vendor: at("none"),
-                    vendor_d: at("none"),
-                    host: at("none"),
-                    host_d: at("none"),
-                    user: at("none"),
-                    user_d: at("none")
-                })
+        let doc = pin(&raw, &file_pins(&set));
+        for (at, want) in [
+            ("/portal/status/snapshot_dir", json!("/host/two")),
+            ("/portal/status/repo_root", json!("/")),
+            ("/portal/status/index_dir", json!("/run/mios/status-index")),
+            ("/portal/status/probe_timeout_s", json!(100)),
+            (
+                "/units/mios-podman-ps.service/Service/TimeoutStopSec",
+                json!("50s"),
             ),
-            json!({"portal": {"status": {"snapshot_dir": null, "repo_root": null, "index_dir": null}}, "units": null})
-        );
-    }
-
-    #[test]
-    fn text_shows_no_control_characters_or_home_names() {
-        let shown = |text: &str, limit| super::text(&json!(text), limit);
+        ] {
+            assert_eq!(doc.pointer(at), Some(&want), "{at}");
+        }
+        assert_eq!(cfg(&doc), None, "100s do not fit the shipped 50s");
+        let nothing = pin(&json!({"portal": 1}), &file_pins(&tiers("none")));
+        let want = r#"{"portal":{"status":{"snapshot_dir":null,"repo_root":null,"index_dir":null}},"units":null}"#;
         assert_eq!(
-            shown(" a\u{202e}b\u{0}\u{9f}\n /var/home/me/x /home/you ", 160),
-            "ab ~/x ~"
+            nothing,
+            serde_json::from_str::<Value>(want).unwrap(),
+            "no files"
         );
-        assert_eq!(shown("/ho\u{200b}me/me/x", 160), "~/x");
-        assert_eq!(shown("ééé", 2), "éé");
-        assert_eq!(super::text(&json!(5), 9), "");
+
+        for (shown, limit, want) in [
+            (
+                json!(" a\u{202e}b\u{0}\u{9f}\n /var/home/me/x /home/you "),
+                160,
+                "ab ~/x ~",
+            ),
+            (json!("/ho\u{200b}me/me/x"), 160, "~/x"),
+            (json!("ééé"), 2, "éé"),
+            (json!(5), 9, ""),
+        ] {
+            assert_eq!(text(&shown, limit), want, "{shown}");
+        }
         assert_eq!(opt(&json!(" \t"), 9), None);
-        assert!(
-            safe_rel("a/b")
-                && !safe_rel("/a")
-                && !safe_rel("a/../b")
-                && !safe_rel("a\\..")
-                && !safe_rel("")
-        );
+        for (path, safe) in [
+            ("a/b", true),
+            ("/a", false),
+            ("a/../b", false),
+            ("a\\..", false),
+            ("", false),
+        ] {
+            assert_eq!(safe_rel(path), safe, "{path:?}");
+        }
     }
 }

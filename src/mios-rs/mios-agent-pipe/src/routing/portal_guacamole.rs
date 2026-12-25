@@ -9,7 +9,7 @@ use base64::{
 use regex::Regex;
 use serde_json::Value;
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     io::Read,
     path::Path,
     sync::{Arc, LazyLock},
@@ -140,6 +140,23 @@ fn catalog(guacamole: &Value, runtime_root: &str) -> Option<HashSet<(String, Str
     Some(ids.collect())
 }
 
+/// This machine's own MiOS desktop (mios@<one of its names>) in its catalog. Two matches, or none, pick nothing.
+pub(super) fn guacamole_own_binding<'a>(
+    bindings: &'a HashSet<(String, String)>,
+    names: &BTreeSet<String>,
+) -> Option<&'a (String, String)> {
+    let own = |id: &str| {
+        let id = id.to_lowercase();
+        let machine = id.strip_prefix("mios@");
+        machine.is_some_and(|machine| {
+            let mut names = names.iter().map(|name| py::strip(name).to_lowercase());
+            names.any(|name| !name.is_empty() && name == machine)
+        })
+    };
+    let mut found = bindings.iter().filter(|(id, _)| own(id));
+    found.next().filter(|_| found.next().is_none())
+}
+
 /// The address of a Linux peer's own Portal for its private desktop, or "" when it does not apply.
 pub fn private_browser_host_portal(target: &Value, host: &Value, facts: &Value) -> String {
     static SUFFIX: LazyLock<Regex> = LazyLock::new(|| whole(r"[a-z0-9-]{1,100}\.ts\.net"));
@@ -205,139 +222,158 @@ mod tests {
     use base64::engine::general_purpose::STANDARD;
     use serde_json::json;
 
-    fn stream(raw: &str) -> Value {
-        let cid = quote(&STANDARD.encode(raw));
-        json!({"transport": "guacamole-browser", "browser": format!("https://b550/guacamole/#/client/{cid}")})
+    fn table<T: serde::de::DeserializeOwned>(rows: Value) -> Vec<T> {
+        serde_json::from_value(rows).unwrap()
     }
 
     #[test]
-    fn a_stream_opens_only_with_its_exact_connection() {
-        let allowed = HashSet::from([("gnome@x570-dev".to_owned(), "default".to_owned())]);
-        let good = "gnome@x570-dev\0c\0default";
-        for (raw, want) in [
-            (good, true),
-            ("gnome@x570-dev\0c\0postgresql", false),
-            ("gnome@x570-dev\0g\0default", false),
-            ("gnome@x570\0c\0default", false),
-            ("gnome@x570-dev\0c\0default\0extra", false),
+    fn the_own_desktop_is_one_connection_or_none() {
+        let pair = |id: &str| (id.to_owned(), "mios".to_owned());
+        let ids = [
+            "mios@b550",
+            "MIOS@X570",
+            "gnome@b550",
+            "mios@",
+            "mios@two",
+            "Mios@two",
+        ];
+        let bindings = HashSet::from(ids.map(pair));
+        for (names, want) in [
+            (&["b550"][..], Some("mios@b550")),
+            (&[" B550 ", "", "b550"], Some("mios@b550")),
+            (&["x570", "nobody"], Some("MIOS@X570")),
+            (&["b550", "x570"], None),
+            (&["two"], None),
+            (&["55"], None),
+            (&["", " "], None),
+            (&[], None),
         ] {
-            assert_eq!(
-                guacamole_target_available(&stream(raw), &allowed),
-                want,
-                "{raw:?}"
-            );
+            let names = names.iter().map(|name| name.to_string()).collect();
+            let found = guacamole_own_binding(&bindings, &names);
+            assert_eq!(found, want.map(pair).as_ref(), "{names:?}");
+        }
+    }
+
+    #[test]
+    fn only_this_machines_own_desktops_open_in_the_browser() {
+        let stream = |raw: &str| {
+            let cid = quote(&STANDARD.encode(raw));
+            json!({"transport": "guacamole-browser", "browser": format!("https://b550/guacamole/#/client/{cid}")})
+        };
+        let good = stream("gnome@x570-dev\0c\0default");
+        let page = "/portal/desktop?c=Z25vbWVAeDU3MC1kZXYAYwBkZWZhdWx0";
+        let at = |url: &str| json!({"transport": "guacamole-browser", "browser": url});
+        let allowed = HashSet::from([("gnome@x570-dev".to_owned(), "default".to_owned())]);
+        // Whether the row stays, and the page that shows its stream.
+        let rows = json! {[
+            [good, true, page],
+            [stream("gnome@x570-dev\0c\0postgresql"), false, "/portal/desktop?c=Z25vbWVAeDU3MC1kZXYAYwBwb3N0Z3Jlc3Fs"],
+            [stream("gnome@x570-dev\0g\0default"), false, ""],
+            [stream("gnome@x570\0c\0default"), false, "/portal/desktop?c=Z25vbWVAeDU3MABjAGRlZmF1bHQ%3D"],
+            [stream("gnome@x570-dev\0c\0default\0extra"), false, ""],
+            [{"transport": "rdp"}, true, ""], [{"transport": "rdp", "browser": good["browser"]}, true, ""],
+            [at("https://h/guacamole/#/settings"), false, ""],
+            [at("https://h/guacamole/#/client/bm90LWEtY2xpZW50"), false, ""],
+            [at("https://[h/#/client/Z25vbWVAeDU3MC1kZXYAYwBkZWZhdWx0"), false, ""],
+            [{"transport": "guacamole-browser"}, false, ""],
+        ]};
+        for (target, kept, href) in table::<(Value, bool, String)>(rows) {
+            let got = guacamole_target_available(&target, &allowed);
+            assert_eq!(got, kept, "{target}");
+            assert_eq!(portal_desktop_href(&target), href, "{target}");
         }
         assert!(guacamole_target_available(
             &json!({"transport": "rdp"}),
-            &allowed
+            &HashSet::new()
         ));
-        assert_eq!(
-            portal_desktop_href(&stream(good)),
-            "/portal/desktop?c=Z25vbWVAeDU3MC1kZXYAYwBkZWZhdWx0"
-        );
-        for bad in [
-            json!({"transport": "rdp", "browser": stream(good)["browser"]}),
-            json!({"transport": "guacamole-browser", "browser": "https://h/guacamole/#/settings"}),
-            json!({"transport": "guacamole-browser", "browser": "https://h/guacamole/#/client/bm90LWEtY2xpZW50"}),
-            json!({"transport": "guacamole-browser", "browser": "https://[h/#/client/Z25vbWVAeDU3MC1kZXYAYwBkZWZhdWx0"}),
-            json!({"transport": "guacamole-browser"}),
-        ] {
-            assert_eq!(portal_desktop_href(&bad), "", "{bad}");
-        }
-    }
 
-    #[test]
-    fn client_ids_decode_as_strictly_as_python() {
-        let want = Some(("a".to_owned(), "b".to_owned()));
-        // The third has leftover bits in its last character.
-        for good in ["YQBjAGI=", "YQBjAGI", "YQBjAGJ="] {
-            assert_eq!(client_binding(good), want, "{good}");
+        // Client ids decode as strictly as Python does it. The third has leftover bits in its last character.
+        for cid in ["YQBjAGI=", "YQBjAGI", "YQBjAGJ="] {
+            let want = Some(("a".into(), "b".into()));
+            assert_eq!(client_binding(cid), want, "{cid}");
         }
-        for bad in [
-            "YQBjAGI==",
-            "YQBjAGIAAAA=",
-            "YQBj AGI=",
-            "YQBjAGI=\n",
-            "A",
-            "",
-        ] {
-            assert_eq!(client_binding(bad), None, "{bad:?}");
+        for cid in "YQBjAGI==|YQBjAGIAAAA=|YQBj AGI=|YQBjAGI=\n|A|".split('|') {
+            assert_eq!(client_binding(cid), None, "{cid:?}");
         }
-    }
 
-    #[test]
-    fn only_this_guacamoles_own_catalog_counts() {
         let app = App::for_test("", &[]);
         let root = tempfile::tempdir().unwrap();
-        let at = root.path().to_str().unwrap();
-        let merged =
-            json!({"guacamole": {"runtime_dir": "mios-guacamole", "data_source": "default"}});
-        assert!(guacamole_bindings(&app, &merged, at).is_empty());
         let folder = root.path().join("mios-guacamole");
         std::fs::create_dir(&folder).unwrap();
-        let write = |text: String| std::fs::write(folder.join("connections.json"), text).unwrap();
-        write(
-            json!({"data_source": "default", "data": [{"id": "windows@x570"}, {"id": ""}, 3],
-                   "unavailable": [{"id": "mios@x570"}]})
-            .to_string(),
-        );
-        assert_eq!(
-            guacamole_bindings(&app, &merged, at),
-            HashSet::from([("windows@x570".to_owned(), "default".to_owned())])
-        );
-        for other in [
-            json!({"guacamole": "not a table"}),
-            json!({"guacamole": {"runtime_dir": "../mios-guacamole", "data_source": "default"}}),
-            json!({"guacamole": {"runtime_dir": "mios-guacamole", "data_source": "postgresql"}}),
-        ] {
-            assert!(guacamole_bindings(&app, &other, at).is_empty(), "{other}");
-        }
+        let guacamole =
+            |folder: &str, source: &str| json!({"runtime_dir": folder, "data_source": source});
+        let own = guacamole("mios-guacamole", "default");
+        let catalog = json!({"data_source": "default", "data": [{"id": "windows@x570"}, {"id": ""}, 3],
+                             "unavailable": [{"id": "mios@x570"}]});
         let row = r#"{"data_source": "default", "data": [{"id": "a"}]}"#;
-        write(format!("\u{feff}{row}"));
-        assert_eq!(guacamole_bindings(&app, &merged, at).len(), 1);
-        write(format!("{row}{}", " ".repeat((1 << 20) - row.len())));
-        assert_eq!(guacamole_bindings(&app, &merged, at).len(), 1);
-        write(format!("{row}{}", " ".repeat((1 << 20) + 1 - row.len())));
-        assert!(guacamole_bindings(&app, &merged, at).is_empty());
-    }
-
-    #[test]
-    fn a_private_desktop_opens_on_its_own_tailnet_portal() {
-        let facts = json!({"probes": {"tailnet": {"suffix": "tail1234.ts.net"}}});
-        let host = json!({"name": "mios-b550", "dns_name": "mios-b550.tail1234.ts.net.", "os": "linux", "online": true});
-        let target = json!({"entry": "mios", "transport": "guacamole-browser"});
-        assert_eq!(
-            private_browser_host_portal(&target, &host, &facts),
-            "https://mios-b550.tail1234.ts.net/#/@mios-b550/desktops"
-        );
-        for (key, value) in [
-            ("dns_name", json!("mios-b550.example.net")),
-            ("dns_name", json!("different.tail1234.ts.net")),
-            ("self", json!(true)),
-            ("online", json!(false)),
-            ("os", json!("windows")),
+        let sized = |size: usize| format!("{row}{}", " ".repeat(size - row.len()));
+        for (label, text, guacamole, want) in [
+            ("no catalog", None, &own, None),
+            (
+                "its catalog",
+                Some(catalog.to_string()),
+                &own,
+                Some("windows@x570"),
+            ),
+            ("no table", None, &json!("not a table"), None),
+            (
+                "a folder elsewhere",
+                None,
+                &guacamole("../mios-guacamole", "default"),
+                None,
+            ),
+            (
+                "another data source",
+                None,
+                &guacamole("mios-guacamole", "postgresql"),
+                None,
+            ),
+            (
+                "a byte order mark",
+                Some(format!("\u{feff}{row}")),
+                &own,
+                Some("a"),
+            ),
+            ("the largest catalog", Some(sized(1 << 20)), &own, Some("a")),
+            ("one byte more", Some(sized((1 << 20) + 1)), &own, None),
         ] {
-            let mut altered = host.clone();
-            altered[key] = value;
-            assert_eq!(
-                private_browser_host_portal(&target, &altered, &facts),
-                "",
-                "{altered}"
-            );
+            if let Some(text) = text {
+                std::fs::write(folder.join("connections.json"), text).unwrap();
+            }
+            let merged = json!({"guacamole": guacamole});
+            let got = guacamole_bindings(&app, &merged, root.path().to_str().unwrap());
+            let want = want.map(|id| (id.to_owned(), "default".to_owned()));
+            assert_eq!(got, HashSet::from_iter(want), "{label}");
         }
-        let live = json!({"entry": "mios-live", "transport": "guacamole-browser"});
-        assert_eq!(private_browser_host_portal(&live, &host, &facts), "");
-        assert_eq!(private_browser_host_portal(&target, &host, &json!({})), "");
-    }
 
-    #[test]
-    fn a_windows_peer_serves_only_its_native_desktops() {
+        let own = "https://mios-b550.tail1234.ts.net/#/@mios-b550/desktops";
+        let changed: Vec<(usize, String, Value, String)> = table(json! {[
+            [1, "online", true, own], [1, "dns_name", "mios-b550.example.net", ""],
+            [1, "dns_name", "different.tail1234.ts.net", ""], [1, "self", true, ""], [1, "online", false, ""],
+            [1, "os", "windows", ""], [0, "entry", "mios-live", ""], [0, "transport", "rdp", ""], [2, "probes", {}, ""],
+        ]});
+        for (at, key, value, want) in changed {
+            let mut asked = [
+                json!({"entry": "mios", "transport": "guacamole-browser"}),
+                json!({"name": "mios-b550", "dns_name": "mios-b550.tail1234.ts.net.", "os": "linux", "online": true}),
+                json!({"probes": {"tailnet": {"suffix": "tail1234.ts.net"}}}),
+            ];
+            asked[at][&key] = value;
+            let [target, host, facts] = &asked;
+            let got = private_browser_host_portal(target, host, facts);
+            assert_eq!(got, want, "private desktop: {asked:?}");
+        }
+
         let catalogue = json!({"roles": [{"id": "windows", "tailscale_os": ["windows"]},
             {"id": "dev", "tailscale_tag": "tag:mios-dev"}, {"id": "node", "default": true}]});
         let held = ["windows".to_owned(), "dev".to_owned()];
-        let roles = |host: Value| guacamole_target_roles(&catalogue, &host, &held);
-        assert_eq!(roles(json!({"os": "Windows"})), ["windows"]);
-        assert_eq!(roles(json!({"os": "windows", "self": true})), held);
-        assert_eq!(roles(json!({"os": "linux"})), held);
+        for (host, want) in [
+            (json!({"os": "Windows"}), &held[..1]),
+            (json!({"os": "windows", "self": true}), &held),
+            (json!({"os": "linux"}), &held),
+        ] {
+            let got = guacamole_target_roles(&catalogue, &host, &held);
+            assert_eq!(got, want, "roles of {host}");
+        }
     }
 }

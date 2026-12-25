@@ -1059,189 +1059,66 @@ mod tests {
         "[ports]\nagent_pipe = 8700\nllm_light = 8500\nllm_heavy = 8520\nhermes = 8720\n";
 
     #[test]
-    fn capabilities_are_listed_by_section() {
-        let app = App::for_test("", &[("MIOS_NATIVE_LOOP_CAPABILITY_PER_SECTION", "2")]);
-        let text = capability_grounding(
-            &app,
-            &json!({
-                "open": {"section": "Apps", "model_name": "open_app"},
-                "again": {"section": "Apps", "model_name": "open_app"},
-                "rare_one": {"section": "Apps", "tier": "rare"},
-                "a": {"section": "Web"}, "b": {"section": "Web"}, "c": {"section": "Web"},
-                "loose": {},
-                "broken": 3,
-            }),
-        );
-        assert!(text.starts_with("YOUR ACTUAL CAPABILITIES (this system's live tool catalog"));
-        assert!(text.ends_with(
-            "name the capabilities only:\n- Apps: open_app\n- Web: a, b, +1 more\n- Misc: loose"
-        ));
-        assert_eq!(capability_grounding(&app, &json!({})), "");
-    }
-
-    #[tokio::test]
-    async fn the_client_environment_is_read_from_the_body() {
-        let app = App::for_test("[identity]\nlocation = 'Home'\n", &[]);
-        let body = json!({
-            "metadata": {"variables": {
-                "{{USER_LOCATION}}": "New York, USA (40.7128, -74.0060)",
-                "{{CURRENT_TIMEZONE}}": "America/New_York",
-                "{{USER_NAME}}": "Unknown",
-                "extra": 5,
-            }},
-            "variables": {"cwd": "/srv", "extra": 6},
-            "origin": "api",
-            "user": " ada ",
-        });
-        let env = client_env(&app, &body, None).await;
-        assert_eq!(
-            env,
-            json!({
-                "location": "New York, USA", "timezone": "America/New_York", "date": "", "time": "",
-                "datetime": "", "weekday": "", "language": "", "user_name": "ada", "user_email": "",
-                "cwd": "/srv", "surface": "api", "host": "", "os": "", "shell": "",
-                "user_location": "New York, USA (40.7128, -74.0060)",
-                "current_timezone": "America/New_York", "extra": "5", "origin": "api",
-            })
-        );
-        assert_eq!(client_env(&app, &json!({}), None).await["location"], "Home");
-        assert_eq!(client_env(&app, &json!([1]), None).await, json!({}));
-    }
-
-    #[test]
-    fn a_location_stated_in_a_system_prompt_is_found() {
-        let place = |rows: Value| prompt_location(&rows);
-        assert_eq!(
-            place(json!([
-                {"role": "user", "content": "location: Rome"},
-                {"role": "system", "content": "The user location is {{USER_LOCATION}}."},
-                {"role": "system", "content": "location: unknown\n"},
-                {"role": "developer", "content": "LOCATION is\n  Oslo, Norway..."},
-            ])),
-            Some("Oslo, Norway".into())
-        );
-        assert_eq!(
-            place(json!([{"role": "system", "content": "no place"}])),
-            None
-        );
-    }
-
-    #[tokio::test]
-    async fn the_open_webui_account_fills_what_the_client_left_out() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let file = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
-        std::fs::write(file("webui.db"), "").unwrap();
-        let path = format!("{}:/usr/bin:/bin", dir.path().display());
-        let app = App::for_test("", &[("PATH", &path), ("MIOS_OWUI_DB", &file("webui.db"))]);
-        let mut headers = HeaderMap::new();
-        headers.insert("x-openwebui-user-id", "a'; DROP".parse().unwrap());
-        headers.insert("x-openwebui-user-email", "b@x".parse().unwrap());
-        let stub = |script: String| {
-            std::fs::write(file("sqlite3"), script).unwrap();
-            let mode = std::fs::Permissions::from_mode(0o755);
-            std::fs::set_permissions(file("sqlite3"), mode).unwrap();
-        };
-
-        stub(format!(
-            "#!/bin/sh\necho \"$@\" > {}\ncat > {}\ncat <<'END'\n{}\n{{\"name\":\"other\"}}\nEND\n",
-            file("argv"),
-            file("sql"),
-            r#"{"timezone":"Asia/Tokyo","info":"bad{","settings":"{\"ui\":{\"location\":\" Berlin \"}}","name":"Bob","email":"b@y"}"#
-        ));
-        let env = client_env(&app, &json!({"user": "claimed"}), Some(&headers)).await;
-        let told = ["timezone", "location", "user_name", "user_email"].map(|key| &env[key]);
-        assert_eq!(told, ["Asia/Tokyo", "Berlin", "claimed", "b@y"]);
-        let sql = std::fs::read_to_string(file("sql")).unwrap();
-        assert!(sql.contains("WHERE id = CAST(X'61273B2044524F50' AS TEXT) LIMIT 1;\n"));
-        assert!(sql.contains("WHERE email = CAST(X'624078' AS TEXT) LIMIT 1;\n"));
-        let argv = std::fs::read_to_string(file("argv")).unwrap();
-        assert!(argv.contains("-readonly") && !argv.contains("b@x"));
-
-        stub("#!/bin/sh\necho '{\"name\":\"x\"}'\nexit 1\n".into());
-        let env = client_env(&app, &json!({}), Some(&headers)).await;
-        assert_eq!(env["user_name"], "");
-        std::fs::remove_file(file("sqlite3")).unwrap();
-        let none = App::for_test(
-            "",
-            &[("PATH", &file("")), ("MIOS_OWUI_DB", &file("webui.db"))],
-        );
-        let env = client_env(&none, &json!({}), Some(&headers)).await;
-        assert_eq!(env["user_name"], "");
-    }
-
-    #[test]
-    fn an_unknown_bind_mode_fails_closed() {
-        use PrincipalBindMode::{Enforce, Off, Verify};
-        let parse = |raw: Value| parse_principal_bind_mode(&raw);
-        assert_eq!(parse(Value::Null), Some(Off));
-        assert_eq!(parse(json!(" AUDIT ")), Some(Verify));
-        for bad in [json!("on"), json!(true), json!(false), json!(["enforce"])] {
-            assert_eq!(parse(bad), None);
+    fn places_owners_zones_and_dates_are_read_strictly() {
+        for (rows, place) in [
+            (
+                json!([
+                    {"role": "user", "content": "location: Rome"},
+                    {"role": "system", "content": "The user location is {{USER_LOCATION}}."},
+                    {"role": "system", "content": "location: unknown\n"},
+                    {"role": "developer", "content": "LOCATION is\n  Oslo, Norway..."},
+                ]),
+                Some("Oslo, Norway"),
+            ),
+            (json!([{"role": "system", "content": "no place"}]), None),
+        ] {
+            assert_eq!(prompt_location(&rows).as_deref(), place, "{rows}");
         }
-        let mode =
-            |toml: &str, env: &[(&str, &str)]| principal_bind_mode(&App::for_test(toml, env));
+
+        use PrincipalBindMode::{Enforce, Off, Verify};
+        for (value, mode) in [
+            (Value::Null, Some(Off)),
+            (json!(""), Some(Off)),
+            (json!("off"), Some(Off)),
+            (json!("verify"), Some(Verify)),
+            (json!("audit"), Some(Verify)),
+            (json!(" AUDIT "), Some(Verify)),
+            (json!("enforce"), Some(Enforce)),
+            (json!("bogus"), None),
+            (json!("on"), None),
+            (json!("true"), None),
+            (json!(true), None),
+            (json!(false), None),
+            (json!(["enforce"]), None),
+        ] {
+            assert_eq!(parse_principal_bind_mode(&value), mode, "{value}");
+        }
         let audit = "[security]\nprincipal_bind_mode = 'audit'\n";
         let (first, second) = (
             "MIOS_SECURITY_PRINCIPAL_BIND_MODE",
             "MIOS_PRINCIPAL_BIND_MODE",
         );
-        assert_eq!(mode("", &[]), Off);
-        assert_eq!(mode(audit, &[]), Verify);
-        assert_eq!(mode(audit, &[(first, "enforce"), (second, "off")]), Enforce);
-        assert_eq!(mode(audit, &[(first, ""), (second, "off")]), Off);
-        assert_eq!(mode(audit, &[(second, "verfy")]), Enforce);
-    }
-
-    #[test]
-    fn only_enforce_replaces_the_claimed_user() {
-        let claim = json!({"user_name": "claimed", "user_email": "c@x"});
-        let mut out = claim.as_object().cloned().unwrap();
-        bind(&mut out, PrincipalBindMode::Verify, "bound");
-        assert_eq!(Value::Object(out.clone()), claim);
-        bind(&mut out, PrincipalBindMode::Enforce, "bound");
-        assert_eq!(
-            Value::Object(out),
-            json!({"user_name": "bound", "user_email": ""})
-        );
-    }
-
-    #[tokio::test]
-    async fn a_zone_never_stands_in_for_a_location() {
-        let app = App::for_test(PORTS, &[]);
-        let turn = |env: Value| {
-            ctx::scope(async {
-                ctx::set(ClientEnv(env));
-                (env_grounding(&app).await.unwrap(), current_year())
-            })
-        };
-        let (text, year) = turn(json!({
-            "surface": "cli", "cwd": "/srv/work", "timezone": "Asia/Kolkata", "time": "10:11",
-            "date": "2025-06-25", "weekday": "Wednesday", "os": "Windows 11",
-        }))
-        .await;
-        assert_eq!(year, "2025");
-        assert!(!text.contains("Kolkata"));
-        for part in [
-            "(:8700, model id 'MiOS AI')",
-            "  - Invocation context: invoked via the cli surface; the user's current working directory is \
-             /srv/work. Resolve",
-            "  - User location: NOT available this turn",
-            "  - Today is Wednesday, 2025-06-25.",
-            "  - Current local time: 10:11 UTC+05:30.\n<env>  # LIVE",
-            "\n  current_date: 2025-06-25\n  timezone: UTC+05:30\n  surface: cli\n  cwd: /srv/work\n  os: ",
-            " (client: Windows 11)\n  location: UNKNOWN -- not shared",
-        ] {
-            assert!(text.contains(part), "{part:?} is not in {text}");
+        #[rustfmt::skip]
+        let settings = [
+            ("", &[][..], Off),
+            (audit, &[], Verify),
+            (audit, &[(first, "enforce"), (second, "off")], Enforce),
+            (audit, &[(first, ""), (second, "off")], Off),
+            (audit, &[(second, "enforce")], Enforce),
+            (audit, &[(second, "verfy")], Enforce),
+        ];
+        for (toml, env, mode) in settings {
+            let app = App::for_test(toml, env);
+            assert_eq!(principal_bind_mode(&app), mode, "{toml:?} {env:?}");
         }
-        let (text, _) = turn(json!({"location": "Pune", "timezone": "Asia/Kolkata"})).await;
-        assert!(text.contains(" Asia/Kolkata.\n<env>"));
-        assert!(text.ends_with("\n  location: Pune\n  location_source: client\n</env>"));
-        assert!(env_grounding_static(&App::for_test("", &[])).is_err());
-    }
+        let claim = json!({"user_name": "claimed", "user_email": "c@x"});
+        let bound = json!({"user_name": "bound", "user_email": ""});
+        for (mode, owner) in [(Verify, &claim), (Enforce, &bound)] {
+            let mut out = claim.as_object().cloned().unwrap();
+            bind(&mut out, mode, "bound");
+            assert_eq!(&Value::Object(out), owner);
+        }
 
-    #[test]
-    fn offsets_follow_the_zone_rules() {
         // Values from Python's zoneinfo; the rules are those of New York, Dublin, Nuuk and Lord Howe.
         for (rule, january, july) in [
             ("EST5EDT,M3.2.0,M11.1.0", -18000, -14400),
@@ -1260,47 +1137,308 @@ mod tests {
         assert_eq!(posix_offset(rule, 1_772_953_200), Some(-14400));
         assert_eq!(posix_offset("nonsense", 0), None);
         assert_eq!(zone_offset(b"TZif2", 0), None);
-        for name in [
-            "",
-            "/etc/localtime",
-            "../zoneinfo/UTC",
-            "Nope/Zone",
-            "America",
-        ] {
+        #[rustfmt::skip]
+        let zones = ["", "/etc/localtime", "../zoneinfo/UTC", "Nope/Zone", "America"];
+        for name in zones {
             assert!(zone_now(name).is_none(), "{name}");
+        }
+
+        let day = Some("2001-02-03");
+        #[rustfmt::skip]
+        let references = [
+            (json!({"datetime": "2025-01-02 03:04", "timezone": " UTC "}), None,
+                json!({"date": "2025-01-02", "timezone": "UTC"})),
+            (json!({"timezone": "Nope/Zone"}), day, json!({"date": "2001-02-03", "timezone": "Nope/Zone"})),
+            (json!({}), day, json!({"date": "2001-02-03", "timezone": null})),
+        ];
+        for (env, fallback, expected) in references {
+            assert_eq!(temporal_reference(Some(&env), fallback), expected, "{env}");
+        }
+
+        let windows = "Microsoft Windows 11 Pro 10.0.26100";
+        for (said, caption) in [
+            (&*format!("noise\r\n{windows}\r\n\r\n"), Some(windows)),
+            ("bash: /mnt/c/Windows: Permission denied", None),
+            ("", None),
+        ] {
+            assert_eq!(windows_caption(said).as_deref(), caption, "{said:?}");
         }
     }
 
-    #[test]
-    fn a_time_reference_prefers_what_the_client_sent() {
-        let of = |env: Value, fallback| temporal_reference(Some(&env), fallback);
-        assert_eq!(
-            of(
-                json!({"datetime": "2025-01-02 03:04", "timezone": " UTC "}),
-                None
+    #[tokio::test]
+    async fn a_turn_is_grounded_in_its_catalog_client_and_account() {
+        let app = App::for_test("", &[("MIOS_NATIVE_LOOP_CAPABILITY_PER_SECTION", "2")]);
+        assert!(env_grounding_static(&app).is_err(), "no ports");
+        assert_eq!(capability_grounding(&app, &json!({})), "");
+        for (catalog, listed) in [
+            (
+                json!({
+                    "open": {"section": "Apps", "model_name": "open_app"},
+                    "again": {"section": "Apps", "model_name": "open_app"},
+                    "rare_one": {"section": "Apps", "tier": "rare"},
+                    "a": {"section": "Web"}, "b": {"section": "Web"}, "c": {"section": "Web"},
+                    "loose": {},
+                    "broken": 3,
+                }),
+                "- Apps: open_app\n- Web: a, b, +1 more\n- Misc: loose",
             ),
-            json!({"date": "2025-01-02", "timezone": "UTC"})
-        );
+            (
+                json!({
+                    "open_app": {"section": "Apps", "model_name": "open_app"},
+                    "close_app": {"section": "Apps", "model_name": "close_app"},
+                    "rare_one": {"section": "Apps", "model_name": "rare_one", "tier": "rare"},
+                    "web_search": {"section": "Web"},
+                }),
+                "- Apps: open_app, close_app\n- Web: web_search",
+            ),
+        ] {
+            let text = capability_grounding(&app, &catalog);
+            assert!(text.starts_with("YOUR ACTUAL CAPABILITIES (this system's live tool catalog"));
+            let end = format!("name the capabilities only:\n{listed}");
+            assert!(text.ends_with(&end), "{text}");
+        }
+
+        let app = App::for_test("[identity]\nlocation = 'Home'\n", &[]);
+        for (body, expected) in [
+            (
+                json!({
+                    "metadata": {"variables": {
+                        "{{USER_LOCATION}}": "New York, USA (40.7128, -74.0060)",
+                        "{{CURRENT_TIMEZONE}}": "America/New_York",
+                        "{{USER_NAME}}": "Unknown",
+                        "extra": 5,
+                    }},
+                    "variables": {"cwd": "/srv", "extra": 6},
+                    "origin": "api",
+                    "user": " ada ",
+                }),
+                json!({
+                    "location": "New York, USA", "timezone": "America/New_York", "date": "",
+                    "time": "", "datetime": "", "weekday": "", "language": "", "user_name": "ada",
+                    "user_email": "", "cwd": "/srv", "surface": "api", "host": "", "os": "",
+                    "shell": "", "user_location": "New York, USA (40.7128, -74.0060)",
+                    "current_timezone": "America/New_York", "extra": "5", "origin": "api",
+                }),
+            ),
+            (
+                json!({"user": "fallback-name", "metadata": {"variables": {
+                    "{{USER_LOCATION}}": "Paris, France",
+                    "{{CURRENT_TIMEZONE}}": "Europe/Paris",
+                    "{{USER_LANGUAGE}}": "fr-FR",
+                    "{{CURRENT_DATE}}": "2026-06-25",
+                    "{{USER_NAME}}": "Unknown",
+                }}}),
+                json!({
+                    "location": "Paris, France", "timezone": "Europe/Paris", "date": "2026-06-25",
+                    "time": "", "datetime": "", "weekday": "", "language": "fr-FR",
+                    "user_name": "fallback-name", "user_email": "", "cwd": "", "surface": "",
+                    "host": "", "os": "", "shell": "", "user_location": "Paris, France",
+                    "current_timezone": "Europe/Paris", "user_language": "fr-FR",
+                    "current_date": "2026-06-25",
+                }),
+            ),
+            (json!([1]), json!({})),
+            (Value::Null, json!({})),
+        ] {
+            assert_eq!(client_env(&app, &body, None).await, expected, "{body}");
+        }
+        assert_eq!(client_env(&app, &json!({}), None).await["location"], "Home");
+
+        let app = App::for_test(PORTS, &[]);
+        assert!(!os_info(&app).await.is_empty());
+        let env = json!({
+            "surface": "cli", "host": "mios-host", "cwd": "/srv/work", "location": "Testville",
+            "user_name": "Ada", "language": "en-US", "date": "2026-06-25", "timezone": "Etc/UTC",
+        });
+        let block = ctx::scope(async {
+            ctx::set(ClientEnv(env.clone()));
+            env_block(&app, &env, "Fedora")
+        });
         assert_eq!(
-            of(json!({"timezone": "Nope/Zone"}), Some("2001-02-03")),
-            json!({"date": "2001-02-03", "timezone": "Nope/Zone"})
+            block.await,
+            "<env>  # LIVE environment for THIS turn -- report cwd / surface / location ONLY from here, never \
+             from memory or a prior turn\n  current_date: 2026-06-25\n  timezone: Etc/UTC\n  surface: cli\n  \
+             host: mios-host\n  cwd: /srv/work\n  user: Ada\n  language: en-US\n  os: Fedora\n  \
+             location: Testville\n  location_source: client\n</env>"
         );
-        assert_eq!(
-            of(json!({}), Some("2001-02-03")),
-            json!({"date": "2001-02-03", "timezone": null})
+
+        // A zone never stands in for a location.
+        for (label, env, year, present, absent, end) in [
+            (
+                "a clock, a folder and no place",
+                json!({
+                    "surface": "cli", "cwd": "/srv/work", "timezone": "Asia/Kolkata", "time": "10:11",
+                    "date": "2025-06-25", "weekday": "Wednesday", "os": "Windows 11",
+                }),
+                Some("2025"),
+                &[
+                    "(:8700, model id 'MiOS AI')",
+                    "  - Invocation context: invoked via the cli surface; the user's current working \
+                     directory is /srv/work. Resolve",
+                    "  - User location: NOT available this turn",
+                    "  - Today is Wednesday, 2025-06-25.",
+                    "  - Current local time: 10:11 UTC+05:30.\n<env>  # LIVE",
+                    "\n  current_date: 2025-06-25\n  timezone: UTC+05:30\n  surface: cli\n  \
+                     cwd: /srv/work\n  os: ",
+                    " (client: Windows 11)\n  location: UNKNOWN -- not shared",
+                ][..],
+                "Kolkata",
+                "",
+            ),
+            (
+                "a place",
+                json!({"location": "Pune", "timezone": "Asia/Kolkata"}),
+                None,
+                &[" Asia/Kolkata.\n<env>"],
+                "UTC+05:30",
+                "\n  location: Pune\n  location_source: client\n</env>",
+            ),
+            (
+                "a zone west of UTC and no place",
+                json!({"surface": "cli", "timezone": "America/New_York"}),
+                None,
+                &[" UTC-0", "\n  timezone: UTC-0", "\n  location: UNKNOWN"],
+                "America/New_York",
+                "",
+            ),
+            (
+                "a zone west of UTC and a place",
+                json!({"surface": "cli", "location": "Testville", "timezone": "America/New_York"}),
+                None,
+                &[
+                    " America/New_York.\n<env>",
+                    "\n  timezone: America/New_York\n",
+                ],
+                "UTC-0",
+                "",
+            ),
+            (
+                "every part",
+                json!({"surface": "owui", "location": "Testville"}),
+                None,
+                &[
+                    "Identity (NON-NEGOTIABLE",
+                    "You run LOCAL, open-weight models on THIS machine",
+                    "What MiOS IS (ground",
+                    "Avoid stale information!",
+                    "Temporal grounding (resolve",
+                    "\n<env>",
+                ],
+                "location: UNKNOWN",
+                "\n</env>",
+            ),
+        ] {
+            let (text, this_year) = ctx::scope(async {
+                ctx::set(ClientEnv(env));
+                (env_grounding(&app).await.unwrap(), current_year())
+            })
+            .await;
+            for part in present {
+                assert!(text.contains(part), "{label}: {part:?} is not in {text}");
+            }
+            assert!(!text.contains(absent), "{label}: {absent:?} is in {text}");
+            assert!(text.ends_with(end), "{label}: {text}");
+            assert!(year.is_none_or(|y| y == this_year), "{label}: {this_year}");
+        }
+
+        // The Open WebUI account fills what the client left out.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+        std::fs::write(file("webui.db"), "").unwrap();
+        let path = format!("{}:/usr/bin:/bin", dir.path().display());
+        let app = App::for_test("", &[("PATH", &path), ("MIOS_OWUI_DB", &file("webui.db"))]);
+        let mut headers = HeaderMap::new();
+        headers.insert("x-openwebui-user-id", "a'; DROP".parse().unwrap());
+        headers.insert("x-openwebui-user-email", "b@x".parse().unwrap());
+        let stub = |script: String| {
+            std::fs::write(file("sqlite3"), script).unwrap();
+            let mode = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(file("sqlite3"), mode).unwrap();
+        };
+        stub(format!(
+            "#!/bin/sh\necho \"$@\" > {}\ncat > {}\ncat <<'END'\n{}\n{{\"name\":\"other\"}}\nEND\n",
+            file("argv"),
+            file("sql"),
+            r#"{"timezone":"Asia/Tokyo","info":"bad{","settings":"{\"ui\":{\"location\":\" Berlin \"}}","name":"Bob","email":"b@y"}"#
+        ));
+        let env = client_env(&app, &json!({"user": "claimed"}), Some(&headers)).await;
+        let told = ["timezone", "location", "user_name", "user_email"].map(|key| &env[key]);
+        assert_eq!(told, ["Asia/Tokyo", "Berlin", "claimed", "b@y"]);
+        let sql = std::fs::read_to_string(file("sql")).unwrap();
+        for lookup in [
+            "id = CAST(X'61273B2044524F50' AS TEXT)",
+            "email = CAST(X'624078' AS TEXT)",
+        ] {
+            assert!(
+                sql.contains(&format!("WHERE {lookup} LIMIT 1;\n")),
+                "{lookup}: {sql}"
+            );
+        }
+        let argv = std::fs::read_to_string(file("argv")).unwrap();
+        assert!(argv.contains("-readonly") && !argv.contains("b@x"));
+
+        stub("#!/bin/sh\necho '{\"name\":\"x\"}'\nexit 1\n".into());
+        let env = client_env(&app, &json!({}), Some(&headers)).await;
+        assert_eq!(env["user_name"], "", "sqlite3 failed");
+        std::fs::remove_file(file("sqlite3")).unwrap();
+        let none = App::for_test(
+            "",
+            &[("PATH", &file("")), ("MIOS_OWUI_DB", &file("webui.db"))],
         );
+        let env = client_env(&none, &json!({}), Some(&headers)).await;
+        assert_eq!(env["user_name"], "", "no sqlite3");
     }
 
-    #[test]
-    fn a_failed_windows_answer_names_no_host() {
-        assert_eq!(
-            windows_caption("noise\r\nMicrosoft Windows 11 Pro 10.0.26100\r\n\r\n"),
-            Some("Microsoft Windows 11 Pro 10.0.26100".into())
-        );
-        assert_eq!(
-            windows_caption("bash: /mnt/c/Windows: Permission denied"),
-            None
-        );
-        assert_eq!(windows_caption(""), None);
+    /// Runs itself again in each mode, because the log is what the process prints.
+    #[tokio::test]
+    async fn the_bind_mode_decides_whose_turn_it_is_and_what_is_logged() {
+        const MODE: &str = "MIOS_PRINCIPAL_BIND_MODE";
+        // Not MODE itself, which a real host may set.
+        const RUN: &str = "MIOS_TEST_BIND_MODE_RUN";
+        if let Ok(mode) = std::env::var(RUN) {
+            let dir = tempfile::tempdir().unwrap();
+            let keys = dir.path().join("keys.json");
+            std::fs::write(&keys, r#"{"k1": {"account": "bound"}}"#).unwrap();
+            let keys = keys.to_str().unwrap();
+            let ports = format!("{PORTS}pgvector = 8600\n");
+            let app = App::for_test(&ports, &[(MODE, &mode), ("MIOS_CALLER_KEYS_PATH", keys)]);
+            let mut headers = HeaderMap::new();
+            headers.insert("authorization", "Bearer k1".parse().unwrap());
+            for _ in 0..2 {
+                let env = client_env(&app, &json!({"user": "claimed"}), Some(&headers)).await;
+                println!("\nowner {}", env["user_name"]);
+            }
+            return;
+        }
+        let mismatch = "WARNING principal-bind mismatch (mode=verify): claimed='claimed' \
+             token-bound='bound' -- using claimed (observe mode)";
+        let unknown =
+            "ERROR [security].principal_bind_mode = 'verfy' is not a bind mode; use off, \
+             verify (alias audit) or enforce -- failing closed to enforce";
+        for (mode, owner, logged) in [
+            ("off", "owner \"claimed\"", &[][..]),
+            ("audit", "owner \"claimed\"", &[mismatch, mismatch]),
+            ("enforce", "owner \"bound\"", &[]),
+            // Once for two turns.
+            ("verfy", "owner \"bound\"", &[unknown]),
+        ] {
+            let name = "the_bind_mode_decides_whose_turn_it_is_and_what_is_logged";
+            let done = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg(format!("context::grounding::tests::{name}"))
+                .env(RUN, mode)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&done.stdout);
+            assert!(done.status.success(), "{mode}: {said}");
+            let owners: Vec<&str> = said.lines().filter(|l| l.starts_with("owner ")).collect();
+            assert_eq!(owners, [owner; 2], "{mode}");
+            let lines = said.lines().filter_map(|line| {
+                let at = line.find(" WARNING ").or_else(|| line.find(" ERROR "))?;
+                Some(&line[at + 1..])
+            });
+            assert_eq!(lines.collect::<Vec<_>>(), logged, "{mode}");
+        }
     }
 }
