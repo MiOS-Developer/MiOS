@@ -1,5 +1,5 @@
 // AI-hint: proptest differential suite: random [units.*] documents rendered by render_units and by tools/mios-unit-oracle.py must match byte for byte.
-// AI-related: tools/mios-unit-oracle.py, tests/test-task-1983-prove-rust-unit-renderer.py
+// AI-related: tools/mios-unit-oracle.py, tools/mios-unit-ref.py
 //! Set `PROPTEST_CASES` to raise N (default 256). `MIOS_UNIT_ORACLE` points at
 //! an alternative oracle, used to prove a divergence is caught and shrunk.
 
@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use mios_unit_gen::render_units;
+use mios_unit_gen::{project_units, render_units};
 use proptest::prelude::*;
 
 fn oracle() -> PathBuf {
@@ -18,6 +18,10 @@ fn oracle() -> PathBuf {
 }
 
 fn python_render(doc: &str) -> BTreeMap<String, String> {
+    python_try(doc).unwrap_or_else(|e| panic!("oracle failed: {e}"))
+}
+
+fn python_try(doc: &str) -> Result<BTreeMap<String, String>, String> {
     let mut child = Command::new("python3")
         .arg("-I")
         .arg(oracle())
@@ -28,24 +32,19 @@ fn python_render(doc: &str) -> BTreeMap<String, String> {
         .expect("python3 is required for the differential oracle");
     child.stdin.take().unwrap().write_all(doc.as_bytes()).unwrap();
     let out = child.wait_with_output().unwrap();
-    assert!(out.status.success(), "oracle failed: {}", String::from_utf8_lossy(&out.stderr));
-    serde_json::from_slice(&out.stdout).expect("oracle emits a JSON object")
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+    }
+    Ok(serde_json::from_slice(&out.stdout).expect("oracle emits a JSON object"))
 }
 
+/// What the typed unit schema accepts; it refuses floats, nested tables and mixed arrays.
 #[derive(Debug, Clone)]
 enum Val {
     Str(String),
     Bool(bool),
     Int(i64),
-    Arr(Vec<Item>),
-    Float(i32),
-    Nested(Vec<(String, String)>),
-}
-
-#[derive(Debug, Clone)]
-enum Item {
-    Str(String),
-    Int(i64),
+    Arr(Vec<String>),
 }
 
 fn text() -> impl Strategy<Value = String> {
@@ -67,53 +66,32 @@ fn val() -> impl Strategy<Value = Val> {
         4 => text().prop_map(Val::Str),
         1 => any::<bool>().prop_map(Val::Bool),
         1 => any::<i64>().prop_map(Val::Int),
-        2 => prop::collection::vec(
-            prop_oneof![text().prop_map(Item::Str), any::<i64>().prop_map(Item::Int)], 0..4)
-            .prop_map(Val::Arr),
-        1 => (-1000i32..1000).prop_map(Val::Float),
-        1 => prop::collection::vec(("[a-z]{1,3}", text()), 0..2).prop_map(Val::Nested),
+        2 => prop::collection::vec(text(), 0..4).prop_map(Val::Arr),
     ]
 }
 
-fn section() -> impl Strategy<Value = (String, Vec<(String, Val)>)> {
-    (
-        prop_oneof![
-            Just("Unit".to_string()), Just("Service".to_string()), Just("Install".to_string()),
-            Just("Timer".to_string()), Just("unit".to_string()), Just("X-Custom".to_string()),
-            "[A-Za-z-]{1,6}",
-        ],
-        prop::collection::vec((key(), val()), 0..6),
-    )
-}
-
-type Unit = (String, Option<String>, Vec<(String, Val)>, Vec<(String, Vec<(String, Val)>)>);
+type Section = (&'static str, Vec<(String, Val)>);
+type Unit = (String, Option<String>, Vec<(String, String)>, Vec<Section>);
 
 fn unit() -> impl Strategy<Value = Unit> {
-    (
-        "[a-z]{1,5}\\.(service|timer)",
-        prop::option::of(text()),
-        prop::collection::vec(("[a-z]{1,3}", val()), 0..1),
-        prop::collection::vec(section(), 0..5),
-    )
+    let kinds = vec![("service", "Service"), ("timer", "Timer"), ("socket", "Socket")];
+    ("[a-z]{1,5}", prop::sample::select(kinds)).prop_flat_map(|(name, (kind, own))| {
+        let section = prop::sample::select(vec![own, "Unit", "Install"]);
+        (
+            Just(format!("{name}.{kind}")),
+            prop::option::of(text()),
+            prop::collection::vec(("[a-z]{1,3}", text()), 0..2),
+            prop::collection::vec((section, prop::collection::vec((key(), val()), 0..6)), 1..5),
+        )
+    })
 }
 
 fn to_toml(v: &Val) -> toml::Value {
     match v {
-        Val::Str(s) => toml::Value::String(s.clone()),
-        Val::Bool(b) => toml::Value::Boolean(*b),
-        Val::Int(i) => toml::Value::Integer(*i),
-        Val::Float(f) => toml::Value::Float(f64::from(*f) / 4.0),
-        Val::Arr(a) => toml::Value::Array(
-            a.iter()
-                .map(|i| match i {
-                    Item::Str(s) => toml::Value::String(s.clone()),
-                    Item::Int(n) => toml::Value::Integer(*n),
-                })
-                .collect(),
-        ),
-        Val::Nested(t) => toml::Value::Table(
-            t.iter().map(|(k, s)| (k.clone(), toml::Value::String(s.clone()))).collect(),
-        ),
+        Val::Str(s) => s.clone().into(),
+        Val::Bool(b) => (*b).into(),
+        Val::Int(i) => (*i).into(),
+        Val::Arr(a) => a.clone().into(),
     }
 }
 
@@ -125,14 +103,14 @@ fn document(units: &[Unit]) -> String {
             u.insert("comment".into(), toml::Value::String(c.clone()));
         }
         for (k, v) in stray {
-            u.entry(format!("x{k}")).or_insert_with(|| to_toml(v));
+            u.entry(format!("x{k}")).or_insert_with(|| v.clone().into());
         }
         for (sec, keys) in sections {
             let mut t = toml::Table::new();
             for (k, v) in keys {
                 t.insert(k.clone(), to_toml(v));
             }
-            u.insert(sec.clone(), toml::Value::Table(t));
+            u.insert(sec.to_string(), toml::Value::Table(t));
         }
         all.insert(name.clone(), toml::Value::Table(u));
     }
@@ -153,8 +131,51 @@ proptest! {
 
 #[test]
 fn oracle_renders_a_known_document() {
-    let doc = "[units.\"a.service\"]\ncomment = \"# hi\"\n[units.\"a.service\".Service]\nExecStart = \"/bin/true\"\nEnvironment = [\"A=1\", \"B=\"]\n\"Environment#2\" = \"C=3\"\nRemain = true\n[units.\"a.service\".Install]\nWantedBy = \"multi-user.target\"\n";
-    let want = "# hi\n\n[Service]\nExecStart=/bin/true\nEnvironment=A=1\nEnvironment=B=\nEnvironment=C=3\nRemain=yes\n\n[Install]\nWantedBy=multi-user.target\n";
-    assert_eq!(render_units(doc).unwrap()["a.service"], want);
-    assert_eq!(python_render(doc)["a.service"], want);
+    let doc = r##"[units."a.service"]
+comment = "# hi"
+[units."a.service".Install]
+WantedBy = "multi-user.target"
+[units."a.service".Service]
+ExecStart = "/bin/true"
+Environment = ["A=1", "B="]
+"Environment#2" = "C=3"
+comment_1 = "# note"
+Remain = true
+Count = 3
+[units."empty.timer"]
+"##;
+    let want = "# hi\n\n[Service]\nExecStart=/bin/true\nEnvironment=A=1\nEnvironment=B=\nEnvironment=C=3\n# note\nRemain=yes\nCount=3\n\n[Install]\nWantedBy=multi-user.target\n";
+    let want = BTreeMap::from([("a.service".to_string(), want.to_string())]);
+    for doc in [doc.to_string(), doc.replace('\n', "\r\n")] {
+        assert_eq!(render_units(&doc).unwrap(), want);
+        assert_eq!(python_render(&doc), want);
+    }
+    let skipped = doc.replace("\"B=\"]", "\"B=\", 7]").replace("Count", "Skip = 1.5\nCount");
+    assert_eq!(python_render(&skipped), want, "a value no directive can hold is left out");
+    assert!(render_units(&skipped).is_err(), "and the compiled generator refuses it");
+    assert!(python_render("[other]\nx = 1\n").is_empty());
+    assert!(python_try("[units\n").unwrap_err().contains("TOMLDecodeError"));
+}
+
+/// The rollback renderer writes the shipped units byte for byte as this generator does.
+#[test]
+fn from_test_the_python_rollback_renders_every_shipped_unit_alike() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let ssot = std::fs::read_to_string(root.join("usr/share/mios/mios.toml")).unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let done = Command::new("python3")
+        .arg(root.join("tools/mios-unit-ref.py"))
+        .args(["render", "--root"])
+        .arg(&root)
+        .arg("--out")
+        .arg(out.path())
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    let units = project_units(&ssot).unwrap();
+    assert!(units.len() > 250, "{}", units.len());
+    for (name, body) in &units {
+        let python = std::fs::read_to_string(out.path().join(name)).unwrap_or_default();
+        assert_eq!(python, *body, "{name}");
+    }
 }

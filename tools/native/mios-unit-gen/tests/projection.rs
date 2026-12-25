@@ -1845,7 +1845,8 @@ fn operator_units_require_the_identity_projection_and_are_ordered_after_it() {
 #[test]
 fn render_cli_emits_lf_only_from_crlf_ssot_fixture() {
     let temp = tempfile::tempdir().unwrap();
-    let ssot = "[units.\"line-ending.service\".Unit]\nDescription = \"Offline line-ending fixture\"\n\n[units.\"line-ending.service\".Service]\nExecStart = \"/usr/bin/true\"\n";
+    let unit = "[units.\"line-ending.service\"]\ncomment = \"\"\"# line 1\n# line 2\"\"\"\n[units.\"line-ending.service\".Service]\nExecStart = \"/usr/bin/true\"\n";
+    let ssot = format!("{unit}{}", unit.replace("units.", "user_units."));
     write_fixture(
         temp.path(),
         "usr/share/mios/mios.toml",
@@ -1853,24 +1854,24 @@ fn render_cli_emits_lf_only_from_crlf_ssot_fixture() {
     );
 
     let binary = env!("CARGO_BIN_EXE_mios-unit-gen");
-    let rendered = std::process::Command::new(binary)
-        .args(["--root"])
-        .arg(temp.path())
-        .args(["--render", "line-ending.service"])
-        .output()
-        .unwrap();
-    assert!(
-        rendered.status.success(),
-        "render failed: {}",
-        String::from_utf8_lossy(&rendered.stderr)
-    );
-    assert!(rendered.stdout.contains(&b'\n'));
-    assert!(
-        !rendered.stdout.contains(&b'\r'),
-        "--render emitted carriage-return bytes: {:?}",
-        rendered.stdout
-    );
-    assert!(rendered.stdout.ends_with(b"ExecStart=/usr/bin/true\n"));
+    for scope in [&[][..], &["--user"]] {
+        let rendered = std::process::Command::new(binary)
+            .args(["--root"])
+            .arg(temp.path())
+            .args(["--render", "line-ending.service"])
+            .args(scope)
+            .output()
+            .unwrap();
+        assert!(
+            rendered.status.success(),
+            "render failed: {}",
+            String::from_utf8_lossy(&rendered.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&rendered.stdout),
+            "# line 1\n# line 2\n\n[Service]\nExecStart=/usr/bin/true\n"
+        );
+    }
 
     let invalid = std::process::Command::new(binary)
         .args(["--root"])
