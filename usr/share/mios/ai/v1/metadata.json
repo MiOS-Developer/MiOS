@@ -4,7 +4,7 @@
   "total_metadata_entries": 4462,
   "total_hints": 4456,
   "total_functions_indexed": 3645,
-  "total_related_links": 9940,
+  "total_related_links": 9937,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -47774,7 +47774,7 @@
         "mios-computer-use-server",
         "mios-pc-control",
         "mios-llm-light",
-        "mios-llm-heavy-alt"
+        "mios-llm-heavy"
       ],
       "functions": [],
       "doc": null,
@@ -48602,11 +48602,9 @@
       "hint": "MiOS architectural documentation: Inference consolidation (WS-CONV-07).",
       "related": [
         "mios-llm-heavy",
-        "mios-llm-heavy-alt",
         "mios-llm-light",
         "mios-sync-env",
-        "mios-llm-heavy.service",
-        "mios-llm-heavy-alt.service"
+        "mios-llm-heavy.service"
       ],
       "functions": [],
       "doc": null,
@@ -49514,7 +49512,7 @@
     },
     {
       "path": "usr/share/doc/mios/manual/ch11-heavy-gpu-lanes-and-sglang-vllm.md",
-      "hint": "Chapter 11: The Heavy GPU Lane and its Engines (vLLM or SGLang). One heavy dGPU lane, mios-llm-heavy, whose SSOT spec carries the engine choice ([ai].heavy_engine) and renders the matching Quadlet. Documents both engines' options, the one port/node/route, and VRAM gating, LoRA and the CPU fallback.",
+      "hint": "Chapter 11: The Heavy GPU Lane and its Engines. One heavy dGPU lane, mios-llm-heavy, on port key llm_heavy (8520), whose SSOT spec carries the engine choice ([ai].heavy_engine: default \"auto\" using llama.cpp, or \"llamacpp\", \"llamacpp-vulkan\", \"vllm\", \"sglang\") and renders the matching Quadlet. Documents the engines' options, the one port/node/route, and VRAM gating, LoRA and the CPU fallback.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -51229,7 +51227,7 @@
     },
     {
       "path": "usr/share/doc/mios/reference/api.md",
-      "hint": "Defines the OpenAI-compatible API surface that the unified MiOS AI endpoint (MIOS_AI_ENDPOINT, Architectural Law 5) targets, and maps it onto the MiOS inference lanes (mios-llm-light llama.cpp primary, mios-llm-heavy vLLM gated; [ports] keys llm_light/vllm) fronted by the agent-pipe orchestrator and MiOS-Hermes gateway ([ports] keys agent_pipe/hermes). Primary reference for any agent or OpenAI-API client talking to MiOS.",
+      "hint": "Defines the OpenAI-compatible API surface that the unified MiOS AI endpoint (MIOS_AI_ENDPOINT, Architectural Law 5) targets, and maps it onto the MiOS inference lanes (mios-llm-light llama.cpp primary, mios-llm-heavy gated with [ai].heavy_engine auto/llama.cpp default; [ports] keys llm_light/llm_heavy) fronted by the agent-pipe orchestrator and MiOS-Hermes gateway ([ports] keys agent_pipe/hermes). Primary reference for any agent or OpenAI-API client talking to MiOS.",
       "related": [
         "/usr/lib/mios/logs/openai-api-verification.txt",
         "/usr/share/mios/ai/system.md",
@@ -52167,11 +52165,10 @@
     },
     {
       "path": "usr/share/doc/mios/upstream/inference-engines.md",
-      "hint": "Upstream reference for the three inference engines behind the MiOS lanes \u2014 llama.cpp via the llama-swap proxy (mios-llm-light, primary), vLLM (mios-llm-heavy, gated) and SGLang (mios-llm-heavy-alt, gated/deprecated) \u2014 covering what each engine is, the official images and registries, version/CVE tracking policy, and how each maps onto the MiOS Quadlets and mios.toml SSOT keys.",
+      "hint": "Upstream reference for the inference engines behind the MiOS lanes \u2014 llama.cpp (mios-llm-light primary via llama-swap, and the default \"auto\" / \"llamacpp\" / \"llamacpp-vulkan\" engines of mios-llm-heavy), plus optional vLLM and SGLang engines for mios-llm-heavy ([ai].heavy_engine) \u2014 covering official images, registries, version/CVE tracking policy, and mios.toml SSOT keys.",
       "related": [
         "mios-llm-light",
         "mios-llm-heavy",
-        "mios-llm-heavy-alt",
         "mios-llm-worker@",
         "mios-cpu-node",
         "usr/share/mios/llamacpp/mios-llm-light.yaml",
@@ -52219,7 +52216,7 @@
         "mios-llm-light",
         "mios-llm-heavy",
         "mios-gpu.conf",
-        "34-gpu-detect.sh"
+        "mios-cdi-detect"
       ],
       "functions": [],
       "doc": null,
