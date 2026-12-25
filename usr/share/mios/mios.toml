@@ -40375,7 +40375,6 @@ files = [
   "usr/libexec/mios/mios-owui-install-tools",
   "usr/libexec/mios/mios-owui-signin",
   "usr/libexec/mios/mios-swarm-pack-firstboot",
-  "usr/libexec/mios/test_mios_mcp_gateway.py",
 ]
 
 [[scripts.register]]
