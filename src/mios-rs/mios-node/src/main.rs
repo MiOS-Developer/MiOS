@@ -136,6 +136,7 @@ async fn main() -> Result<()> {
                 input_data: input.into_bytes(),
                 signature: None,
                 public_key: None,
+                priority: None,
             };
 
             let frame = Frame::new(MessageType::TaskOffload, 999, serde_json::to_vec(&payload)?);
@@ -227,6 +228,7 @@ async fn run_offload_demo() -> Result<()> {
         input_data: b"sensor_readings=[24.5, 24.8, 25.1]".to_vec(),
         signature: None,
         public_key: None,
+        priority: None,
     };
 
     let frame = Frame::new(

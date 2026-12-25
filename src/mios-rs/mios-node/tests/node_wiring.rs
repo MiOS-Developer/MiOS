@@ -5,10 +5,13 @@ use chrono::Utc;
 use mios_node::heartbeat::PeerHealth;
 use mios_node::node::{parse_proc_meminfo_available_kb, MiOSNode, NodeConfig};
 use mios_node::protocol::{
-    Frame, HeartbeatPayload, MessageType, StateAckPayload, StateSyncPayload,
+    Frame, HeartbeatPayload, MessageType, StateAckPayload, StateSyncPayload, TaskOffloadPayload,
+    TaskResultPayload,
 };
+use mios_node::scheduler::TaskPriority;
 use mios_node::state_sync::{StateElement, VectorClock};
 use std::fs;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
@@ -35,6 +38,7 @@ fn test_config(
         tombstone_ttl: Duration::from_secs(86400),
         announce_interval: Duration::from_secs(60),
         announce_max_age: Duration::from_secs(90),
+        scheduler_workers: 2,
     }
 }
 
@@ -541,4 +545,233 @@ async fn capabilities_announce_registers_and_evicts_over_loopback() {
     }
 
     task_b.abort();
+}
+
+async fn send_task_offload(
+    sock: &UdpSocket,
+    target: std::net::SocketAddr,
+    sender_id: u32,
+    task_id: u64,
+    input: &[u8],
+    priority: Option<u8>,
+) {
+    let payload = TaskOffloadPayload {
+        task_id,
+        tier: 1,
+        target_arch: 0,
+        memory_limit_bytes: 32 * 1024 * 1024,
+        execution_timeout_ms: 5000,
+        code_bytes: mios_node::sandbox::wasm::ECHO_MODULE.to_vec(),
+        input_data: input.to_vec(),
+        signature: None,
+        public_key: None,
+        priority,
+    };
+    let frame = Frame::new(
+        MessageType::TaskOffload,
+        sender_id,
+        serde_json::to_vec(&payload).unwrap(),
+    );
+    sock.send_to(&frame.encode().unwrap(), target)
+        .await
+        .unwrap();
+}
+
+async fn recv_task_result(sock: &UdpSocket) -> TaskResultPayload {
+    let mut buf = vec![0u8; 65535];
+    let (len, _) = tokio::time::timeout(Duration::from_secs(3), sock.recv_from(&mut buf))
+        .await
+        .expect("timed out waiting for TaskResult")
+        .unwrap();
+    let frame = Frame::decode(&buf[..len]).expect("valid TaskResult frame header + CRC32");
+    assert_eq!(frame.header.msg_type, MessageType::TaskResult);
+    serde_json::from_slice(&frame.payload).expect("valid TaskResult JSON")
+}
+
+#[tokio::test]
+async fn task_offload_executes_through_scheduler_over_loopback() {
+    let dir_b = tempfile::tempdir().unwrap();
+    let sock_a = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let sock_b = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let addr_b = sock_b.local_addr().unwrap();
+
+    let node_b = Arc::new(
+        MiOSNode::with_config(
+            202,
+            test_config(
+                addr_b,
+                addr_b,
+                dir_b
+                    .path()
+                    .join("state.json")
+                    .to_str()
+                    .unwrap()
+                    .to_string(),
+            ),
+        )
+        .unwrap(),
+    );
+    let task_b = {
+        let n = node_b.clone();
+        let s = sock_b.clone();
+        tokio::spawn(async move {
+            let _ = n.run_with_socket(s).await;
+        })
+    };
+
+    send_task_offload(&sock_a, addr_b, 101, 1001, b"hello-sched", None).await;
+    let res = recv_task_result(&sock_a).await;
+    assert_eq!(res.task_id, 1001);
+    assert!(res.success, "Task execution failed: {:?}", res.error_msg);
+    assert_eq!(res.output_data, b"hello-sched");
+
+    let stats = node_b.scheduler.get_stats();
+    assert!(
+        stats.tasks_ingested >= 1,
+        "expected tasks_ingested >= 1, got {}",
+        stats.tasks_ingested
+    );
+    assert!(
+        stats.tasks_executed_local >= 1,
+        "expected tasks_executed_local >= 1, got {}",
+        stats.tasks_executed_local
+    );
+    assert_eq!(node_b.active_tasks.load(Ordering::Relaxed), 0);
+
+    task_b.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn task_offload_priority_orders_critical_before_low_over_loopback() {
+    let dir_b = tempfile::tempdir().unwrap();
+    let sock_a = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let sock_b = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let addr_b = sock_b.local_addr().unwrap();
+
+    let mut cfg_b = test_config(
+        addr_b,
+        addr_b,
+        dir_b
+            .path()
+            .join("state.json")
+            .to_str()
+            .unwrap()
+            .to_string(),
+    );
+    cfg_b.scheduler_workers = 1;
+
+    let node_b = Arc::new(MiOSNode::with_config(202, cfg_b).unwrap());
+    let task_b = {
+        let n = node_b.clone();
+        let s = sock_b.clone();
+        tokio::spawn(async move {
+            let _ = n.run_with_socket(s).await;
+        })
+    };
+
+    // Wait briefly so node_b's gossip t=0 tick finishes before we hold state_store.
+    tokio::time::sleep(Duration::from_millis(25)).await;
+
+    // Hold state_store on a dedicated OS thread so the single worker pops task 1 (blocker)
+    // and waits in spawn_blocking without blocking the UDP receive loop or Tokio workers.
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let lock_store = node_b.state_store.clone();
+    let lock_thread = std::thread::spawn(move || {
+        let _guard = lock_store.lock().unwrap();
+        let _ = locked_tx.send(());
+        let _ = release_rx.recv();
+    });
+    locked_rx.recv().unwrap();
+
+    send_task_offload(&sock_a, addr_b, 101, 1, b"blocker", Some(2)).await;
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if node_b.active_tasks.load(Ordering::Relaxed) == 1
+            && node_b.scheduler.total_queue_depth() == 0
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for single worker to pick up blocker task"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Enqueue Low first, then Critical while worker 0 is occupied.
+    send_task_offload(
+        &sock_a,
+        addr_b,
+        101,
+        10,
+        b"low",
+        Some(TaskPriority::Low.as_u8()),
+    )
+    .await;
+    send_task_offload(
+        &sock_a,
+        addr_b,
+        101,
+        20,
+        b"critical",
+        Some(TaskPriority::Critical.as_u8()),
+    )
+    .await;
+
+    let queue_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if node_b.scheduler.total_queue_depth() == 2 {
+            break;
+        }
+        assert!(
+            Instant::now() < queue_deadline,
+            "timed out waiting for both Low and Critical tasks to queue"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let _ = release_tx.send(());
+    lock_thread.join().unwrap();
+
+    let r1 = recv_task_result(&sock_a).await;
+    let r2 = recv_task_result(&sock_a).await;
+    let r3 = recv_task_result(&sock_a).await;
+    assert_eq!(vec![r1.task_id, r2.task_id, r3.task_id], vec![1, 20, 10]);
+    assert_eq!(r2.output_data, b"critical");
+    assert_eq!(r3.output_data, b"low");
+    assert_eq!(node_b.active_tasks.load(Ordering::Relaxed), 0);
+
+    task_b.abort();
+}
+
+#[test]
+fn task_offload_json_without_priority_defaults_to_normal() {
+    let legacy_json = r#"{
+        "task_id": 77,
+        "tier": 1,
+        "target_arch": 0,
+        "memory_limit_bytes": 1024,
+        "execution_timeout_ms": 500,
+        "code_bytes": [],
+        "input_data": [1, 2, 3],
+        "signature": null,
+        "public_key": null
+    }"#;
+    let decoded: TaskOffloadPayload =
+        serde_json::from_str(legacy_json).expect("legacy TaskOffloadPayload JSON must deserialize");
+    assert_eq!(decoded.task_id, 77);
+    assert_eq!(decoded.priority, None);
+    let mapped = decoded
+        .priority
+        .and_then(TaskPriority::from_u8)
+        .unwrap_or(TaskPriority::Normal);
+    assert_eq!(mapped, TaskPriority::Normal);
+
+    // Unknown out-of-range priority also falls back cleanly to Normal.
+    let unknown = Some(99u8)
+        .and_then(TaskPriority::from_u8)
+        .unwrap_or(TaskPriority::Normal);
+    assert_eq!(unknown, TaskPriority::Normal);
 }

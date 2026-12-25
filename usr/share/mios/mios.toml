@@ -33864,6 +33864,7 @@ compaction_interval_s = 3600
 tombstone_ttl_s = 86400
 announce_interval_s = 30
 announce_max_age_s = 90
+scheduler_workers = 4
 
 [services.node]
 image = "localhost/mios-node:latest"

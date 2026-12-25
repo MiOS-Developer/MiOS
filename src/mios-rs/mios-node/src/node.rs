@@ -9,6 +9,7 @@ use crate::protocol::{
     Frame, HeartbeatPayload, MessageType, StateAckPayload, StateSyncPayload, TaskOffloadPayload,
     TaskResultPayload,
 };
+use crate::scheduler::{TaskItem, TaskPriority, WorkStealingScheduler};
 use crate::state_sync::StateStore;
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
@@ -19,6 +20,7 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::net::UdpSocket;
+use tokio::sync::Notify;
 use tokio::time::{self, Duration};
 
 fn current_unix_secs() -> u64 {
@@ -55,6 +57,17 @@ fn require_positive_duration_secs(name: &str) -> Result<Duration> {
     Ok(Duration::from_secs(secs))
 }
 
+fn require_positive_usize(name: &str) -> Result<usize> {
+    let raw = crate::ssot::require(name)?;
+    let value = raw
+        .parse::<usize>()
+        .with_context(|| format!("{name} must be a positive integer, got {raw:?}"))?;
+    if value == 0 {
+        bail!("{name} must be greater than zero");
+    }
+    Ok(value)
+}
+
 /// Runtime configuration for [`MiOSNode`], loaded from layered `mios.toml` / `MIOS_NODE_*` env
 /// via [`NodeConfig::from_ssot`] in production or constructed directly in loopback tests.
 #[derive(Debug, Clone)]
@@ -70,6 +83,7 @@ pub struct NodeConfig {
     pub tombstone_ttl: Duration,
     pub announce_interval: Duration,
     pub announce_max_age: Duration,
+    pub scheduler_workers: usize,
 }
 
 impl NodeConfig {
@@ -86,6 +100,7 @@ impl NodeConfig {
             tombstone_ttl: require_positive_duration_secs("MIOS_NODE_TOMBSTONE_TTL_S")?,
             announce_interval: require_positive_duration_secs("MIOS_NODE_ANNOUNCE_INTERVAL_S")?,
             announce_max_age: require_positive_duration_secs("MIOS_NODE_ANNOUNCE_MAX_AGE_S")?,
+            scheduler_workers: require_positive_usize("MIOS_NODE_SCHEDULER_WORKERS")?,
         })
     }
 }
@@ -192,6 +207,9 @@ pub struct MiOSNode {
     pub active_tasks: Arc<AtomicU16>,
     pub state_store: Arc<Mutex<StateStore>>,
     pub execution_engine: Arc<ExecutionEngine>,
+    pub scheduler: Arc<WorkStealingScheduler>,
+    pending_replies: Arc<Mutex<HashMap<(u32, u64), SocketAddr>>>,
+    task_notify: Arc<Notify>,
     pub heartbeat_monitor: Arc<Mutex<HeartbeatMonitor>>,
     pub capability_registry: Arc<CapabilityRegistry>,
     pub routing_table: Arc<Mutex<HashMap<u32, PeerInfo>>>,
@@ -203,11 +221,20 @@ impl MiOSNode {
     }
 
     pub fn with_config(node_id: u32, config: NodeConfig) -> Result<Self> {
+        if config.scheduler_workers == 0 {
+            bail!("scheduler_workers must be greater than zero");
+        }
         let state_store = Arc::new(Mutex::new(StateStore::with_persistence(
             node_id,
             &config.state_path,
         )?));
         let execution_engine = Arc::new(ExecutionEngine::new(state_store.clone()));
+        let scheduler = Arc::new(WorkStealingScheduler::new(
+            node_id,
+            config.scheduler_workers,
+        ));
+        let pending_replies = Arc::new(Mutex::new(HashMap::new()));
+        let task_notify = Arc::new(Notify::new());
         let heartbeat_monitor = Arc::new(Mutex::new(HeartbeatMonitor::with_thresholds(
             node_id,
             config.heartbeat_interval.as_secs().max(1),
@@ -225,6 +252,9 @@ impl MiOSNode {
             active_tasks: Arc::new(AtomicU16::new(0)),
             state_store,
             execution_engine,
+            scheduler,
+            pending_replies,
+            task_notify,
             heartbeat_monitor,
             capability_registry,
             routing_table,
@@ -419,6 +449,66 @@ impl MiOSNode {
             }
         }));
 
+        // 5. Spawn WorkStealingScheduler worker tasks (Wasm executes on blocking pool)
+        for worker_id in 0..self.scheduler.num_workers {
+            let scheduler_w = self.scheduler.clone();
+            let engine_w = self.execution_engine.clone();
+            let replies_w = self.pending_replies.clone();
+            let notify_w = self.task_notify.clone();
+            let active_w = self.active_tasks.clone();
+            let socket_w = socket.clone();
+            _bg_tasks.0.push(tokio::spawn(async move {
+                loop {
+                    let notified = notify_w.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+
+                    if let Some(item) = scheduler_w.pop_task(worker_id) {
+                        let reply_key = item.origin_node_id.map(|src| (src, item.task_id));
+                        let reply_addr = reply_key.and_then(|key| {
+                            replies_w
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remove(&key)
+                        });
+                        let priority_u8 = (item.priority != TaskPriority::Normal)
+                            .then_some(item.priority.as_u8());
+                        let payload = TaskOffloadPayload {
+                            task_id: item.task_id,
+                            tier: item.tier,
+                            target_arch: item.target_arch,
+                            memory_limit_bytes: item.memory_limit_bytes,
+                            execution_timeout_ms: item.execution_timeout_ms,
+                            code_bytes: item.code_bytes,
+                            input_data: item.input_data,
+                            signature: item.signature,
+                            public_key: item.public_key,
+                            priority: priority_u8,
+                        };
+                        let engine_run = engine_w.clone();
+                        let exec_result =
+                            tokio::task::spawn_blocking(move || engine_run.execute_task(&payload))
+                                .await;
+                        let _ = active_w.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                            Some(v.saturating_sub(1))
+                        });
+                        if let (Ok(result), Some(addr)) = (exec_result, reply_addr) {
+                            if let Ok(result_bytes) = serde_json::to_vec(&result) {
+                                let resp_frame =
+                                    Frame::new(MessageType::TaskResult, node_id, result_bytes);
+                                if let Ok(encoded) = resp_frame.encode() {
+                                    let _ = socket_w.send_to(&encoded, addr).await;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
+                    notified.await;
+                }
+            }));
+        }
+
         // Main UDP Receive Loop
         let mut buf = vec![0u8; 65535];
         loop {
@@ -522,17 +612,41 @@ impl MiOSNode {
             }
             MessageType::TaskOffload => {
                 if let Ok(payload) = serde_json::from_slice::<TaskOffloadPayload>(&frame.payload) {
+                    let priority = payload
+                        .priority
+                        .and_then(TaskPriority::from_u8)
+                        .unwrap_or(TaskPriority::Normal);
                     println!(
-                        "⚡ [MiOS Node {}] Received Task Offload Request ID {} from Node {}",
-                        self.node_id, payload.task_id, frame.header.node_id
+                        "⚡ [MiOS Node {}] Queued Task Offload Request ID {} from Node {} (priority={:?})",
+                        self.node_id, payload.task_id, frame.header.node_id, priority
                     );
 
-                    let result = self.execution_engine.execute_task(&payload);
-                    let result_bytes = serde_json::to_vec(&result)?;
+                    let mut item = TaskItem::new(
+                        payload.task_id,
+                        priority,
+                        payload.tier,
+                        payload.code_bytes,
+                        payload.input_data,
+                    );
+                    item.target_arch = payload.target_arch;
+                    item.memory_limit_bytes = payload.memory_limit_bytes;
+                    item.execution_timeout_ms = payload.execution_timeout_ms;
+                    item.signature = payload.signature;
+                    item.public_key = payload.public_key;
+                    item.origin_node_id = Some(frame.header.node_id);
+                    item.submitted_at_ms =
+                        u64::try_from(self.start_instant.elapsed().as_millis()).unwrap_or(u64::MAX);
 
-                    let resp_frame =
-                        Frame::new(MessageType::TaskResult, self.node_id, result_bytes);
-                    socket.send_to(&resp_frame.encode()?, src_addr).await?;
+                    {
+                        let mut replies = self
+                            .pending_replies
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        replies.insert((frame.header.node_id, item.task_id), src_addr);
+                    }
+                    self.active_tasks.fetch_add(1, Ordering::Relaxed);
+                    self.scheduler.submit_task(item, None);
+                    self.task_notify.notify_waiters();
                 }
             }
             MessageType::TaskResult => {

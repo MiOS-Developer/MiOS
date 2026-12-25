@@ -540,6 +540,7 @@ pub mod executor {
                 input_data: Vec::new(),
                 signature: Some(signature.to_bytes().to_vec()),
                 public_key: Some(verifying_key.to_bytes().to_vec()),
+                priority: None,
             };
 
             let result = engine.execute_task(&payload);
@@ -584,6 +585,7 @@ pub mod executor {
                 input_data: Vec::new(),
                 signature: None,
                 public_key: None,
+                priority: None,
             }
         }
 
@@ -700,6 +702,8 @@ pub mod scheduler {
         pub signature: Option<Vec<u8>>,
         pub public_key: Option<Vec<u8>>,
         pub submitted_at_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub origin_node_id: Option<u32>,
     }
 
     impl TaskItem {
@@ -724,6 +728,7 @@ pub mod scheduler {
                 signature: None,
                 public_key: None,
                 submitted_at_ms: 0,
+                origin_node_id: None,
             }
         }
 
