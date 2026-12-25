@@ -676,89 +676,201 @@ mod tests {
                "tool_choice": {"type": "function", "function": {"name": "f9"}}, "max_tokens": 4096})
     }
 
+    /// Long turns that need no tools, then a short question.
+    fn long_talk() -> Value {
+        let say = |role: &str, text: &str, letter: &str, n: usize| json!({"role": role, "content": text.to_owned() + &letter.repeat(n)});
+        let mut messages = vec![say("system", "You are MiOS agent system prompt.", "", 0)];
+        for i in 0..10 {
+            messages.push(say("user", &format!("User question {i}: "), "x", 15000));
+            messages.push(say(
+                "assistant",
+                &format!("Assistant response {i}: "),
+                "y",
+                15000,
+            ));
+        }
+        messages.extend([
+            say("tool", "tool result: ", "z", 10000),
+            say("assistant", "Assistant final: ", "w", 5000),
+            say("user", "Current urgent user question", "", 0),
+        ]);
+        json!({"messages": messages,
+               "tools": [{"type": "function", "function": {"name": "f1", "description": "func 1"}}],
+               "max_tokens": 4096})
+    }
+
+    fn one_long_question() -> Value {
+        json!({"messages": [{"role": "system", "content": "sys"}, {"role": "user", "content": "u".repeat(150_000)}],
+               "tools": [{"type": "function", "function": {"name": "t1"}}], "tool_choice": "auto"})
+    }
+
     #[test]
-    fn a_long_request_is_pruned_exactly_as_the_python_did() {
+    fn requests_errors_and_pages_are_read_as_the_python_reads_them() {
         let app = app("", &[]);
-        for (ctx, overhead, messages, tools, max_tokens, digest) in [
-            (32768, 0, 16, 12, 4096, "a7ce50209beec87f"),
-            (8192, 0, 10, 12, 1067, "4452366d320119d0"),
-            (4096, 0, 4, 12, 1069, "a5fd6983350fa860"),
-            (4096, 900, 4, 12, 899, "d39fb1a5c398b6dd"),
-            (2048, 0, 4, 6, 65, "3abe006eb3a3ed68"),
+        let size = |request: &Value| {
+            count_messages(&app, rows(&request["messages"]), Some(&request["tools"]))
+        };
+        for (label, request, ctx, overhead, messages, tools, max_tokens, digest) in [
+            (
+                "turns with tools",
+                long_request(),
+                32768,
+                0,
+                16,
+                12,
+                4096,
+                "a7ce50209beec87f",
+            ),
+            (
+                "a small context",
+                long_request(),
+                8192,
+                0,
+                10,
+                12,
+                1067,
+                "4452366d320119d0",
+            ),
+            (
+                "a smaller context",
+                long_request(),
+                4096,
+                0,
+                4,
+                12,
+                1069,
+                "a5fd6983350fa860",
+            ),
+            (
+                "more overhead",
+                long_request(),
+                4096,
+                900,
+                4,
+                12,
+                899,
+                "d39fb1a5c398b6dd",
+            ),
+            (
+                "the smallest context",
+                long_request(),
+                2048,
+                0,
+                4,
+                6,
+                65,
+                "3abe006eb3a3ed68",
+            ),
+            (
+                "a long talk",
+                long_talk(),
+                32768,
+                0,
+                8,
+                1,
+                4096,
+                "e8c7cdb43807c5a5",
+            ),
+            (
+                "one long question",
+                one_long_question(),
+                32768,
+                0,
+                2,
+                1,
+                1088,
+                "149b165ff86af582",
+            ),
         ] {
-            let out = prune_request_to_context_budget(&app, long_request(), ctx, overhead).unwrap();
+            let out = prune_request_to_context_budget(&app, request, ctx, overhead).unwrap();
             let sizes = (rows(&out["messages"]).len(), rows(&out["tools"]).len());
             assert_eq!(
                 (sizes, &out["max_tokens"]),
                 ((messages, tools), &json!(max_tokens)),
-                "{ctx}"
+                "{label}"
             );
             let sum = format!("{:x}", Sha256::digest(py::dumps(&out)));
             assert_eq!(
                 &sum[..16],
                 digest,
-                "{ctx}: {}",
+                "{label}: {}",
                 py::head(&py::dumps(&out), 2000)
             );
         }
-    }
+        let pruned = |request| prune_request_to_context_budget(&app, request, 32768, 0).unwrap();
+        let talk = pruned(long_talk());
+        assert_eq!((size(&long_talk()), size(&talk)), (78889, 23818));
+        assert_eq!(size(&pruned(one_long_question())), 30644);
+        let ends = [&talk["messages"][0], &talk["messages"][7]].map(|m| py::str(&m["content"]));
+        assert_eq!(
+            ends,
+            [
+                "You are MiOS agent system prompt.",
+                "Current urgent user question"
+            ]
+        );
 
-    #[test]
-    fn a_request_that_forbids_tools_loses_them_and_a_bad_limit_is_refused() {
-        let app = app("", &[]);
-        let ask = |choice: &str, max: Value| {
-            let req = json!({"messages": [{"role": "user", "content": "hello"}], "tools": [tool(1), tool(2)],
-                             "tool_choice": choice, "max_tokens": max});
-            prune_request_to_context_budget(&app, req, 32768, 0)
-        };
-        let out = ask("\t\n NONE \r\n", json!(null)).unwrap();
-        assert!(out.get("tools").is_none() && out.get("tool_choice").is_none());
-        let out = ask("auto", json!("300")).unwrap();
-        assert_eq!(
-            (rows(&out["tools"]).len(), &out["max_tokens"]),
-            (2, &json!("300"))
-        );
-        assert!(ask("auto", json!("many")).is_err());
-    }
+        for (choice, max, tools) in [
+            ("\t\n NONE \r\n", json!(null), Some(0)),
+            ("auto", json!("300"), Some(2)),
+            ("auto", json!("many"), None),
+        ] {
+            let request = json!({"messages": [{"role": "user", "content": "hello"}], "tools": [tool(1), tool(2)],
+                                 "tool_choice": choice, "max_tokens": max});
+            let out = prune_request_to_context_budget(&app, request, 32768, 0);
+            assert_eq!(
+                out.as_ref().ok().map(|out| rows(&out["tools"]).len()),
+                tools,
+                "{choice} {max}"
+            );
+            let out = out.unwrap_or_default();
+            assert_eq!(
+                [out.get("tools"), out.get("tool_choice")].map(|v| v.is_some()),
+                [tools == Some(2); 2],
+                "{choice}"
+            );
+            assert!(tools != Some(2) || out["max_tokens"] == max, "{choice}");
+        }
 
-    #[test]
-    fn overflow_errors_and_media_urls_are_found() {
-        let sizes = parse_ctx_overflow_error;
-        assert_eq!(
-            sizes("request (40000 tokens) exceeds the available context size (32768 tokens), try"),
-            Some((40000, 32768))
-        );
-        assert_eq!(
-            sizes("maximum context length is 8192 tokens."),
-            Some((9216, 8192))
-        );
-        assert_eq!(sizes("Context window: 4096 token"), Some((5120, 4096)));
-        assert_eq!((sizes("context size 100"), sizes("")), (None, None));
-        let url = |html: &str| resolve_media_url_from_html(html).unwrap_or_default();
-        assert_eq!(
-            url(r#"{"contentUrl": "https://m\u0026x/a.GIF?x=1"}"#),
-            "https://m&x/a.GIF?x=1"
-        );
-        assert_eq!(url(r#""contentUrl": "a\q.png""#), r"a\q.png");
-        assert_eq!(
-            url(
-                r#"<meta property="og:video" content="v"><meta name='og:image' x content='i.png'>"#
+        for (error, sizes) in [
+            (
+                "request (40000 tokens) exceeds the available context size (32768 tokens), try",
+                Some((40000, 32768)),
             ),
-            "i.png"
-        );
-        assert_eq!(url(r#"<meta name="twitter:image" content="t">"#), "t");
-        assert_eq!(url("<p>"), "");
+            ("maximum context length is 8192 tokens.", Some((9216, 8192))),
+            ("Context window: 4096 token", Some((5120, 4096))),
+            ("context size 100", None),
+            ("", None),
+        ] {
+            assert_eq!(parse_ctx_overflow_error(error), sizes, "{error}");
+        }
+        for (html, url) in [
+            (
+                r#"{"contentUrl": "https://m\u0026x/a.GIF?x=1"}"#,
+                Some("https://m&x/a.GIF?x=1"),
+            ),
+            (r#""contentUrl": "a\q.png""#, Some(r"a\q.png")),
+            (
+                r#"<meta property="og:video" content="v"><meta name='og:image' x content='i.png'>"#,
+                Some("i.png"),
+            ),
+            (r#"<meta name="twitter:image" content="t">"#, Some("t")),
+            ("<p>", None),
+        ] {
+            assert_eq!(resolve_media_url_from_html(html).as_deref(), url, "{html}");
+        }
     }
 
     #[tokio::test]
     async fn the_context_size_comes_from_the_environment_the_backend_or_the_settings() {
         const SETTINGS: &str = "[llamacpp]\nheavy_context = 20000\n[memory]\nn_ctx = 18000\n";
-        assert_eq!(effective_tool_ctx(&app("", &[]), ""), DEFAULT_TOOL_CTX);
-        assert_eq!(effective_tool_ctx(&app(SETTINGS, &[]), ""), 18000);
-        assert_eq!(
-            effective_tool_ctx(&app(SETTINGS, &[("MIOS_MEMORY_N_CTX", "9000")]), ""),
-            9000
-        );
+        for (toml, env, size) in [
+            ("", &[][..], DEFAULT_TOOL_CTX),
+            (SETTINGS, &[], 18000),
+            (SETTINGS, &[("MIOS_MEMORY_N_CTX", "9000")], 9000),
+        ] {
+            assert_eq!(effective_tool_ctx(&app(toml, env), ""), size, "{env:?}");
+        }
         assert_eq!(
             tool_ctx(&app("", &[(TOOL_CTX_ENV, "-5")])),
             DEFAULT_TOOL_CTX

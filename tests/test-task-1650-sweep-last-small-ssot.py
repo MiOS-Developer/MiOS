@@ -22,6 +22,7 @@ PHASES = {
 }
 VARIANT = {"render-sshd": "RenderSshd", "render-dropins": "RenderDropins",
            "render-hostname": "RenderHostname", "render-locale": "RenderLocale"}
+ANY_OF = "usr/share/mios/dropins/blade-any-mios-llm-light.conf"
 # config written by the shell itself: redirection into a file, heredoc python, install of a literal
 EMITTER = re.compile(r"flatpak override|(printf|echo|cat)\b[^\n|]*>\s*[\"$/]|python3\s+-\s*<<|<<\s*'?EOF")
 
@@ -65,6 +66,13 @@ class StaticContract(unittest.TestCase):
         self.assertTrue(has_bash_emitter("python3 - <<'EOF' \"$ROOT\""))
         self.assertFalse(has_bash_emitter("# printf x > /etc/y\n\"$_miosd\" render-hostname"))
 
+    def test_shipped_any_of_dropin_is_an_or(self):
+        lines = [l for l in (ROOT / ANY_OF).read_text().splitlines() if l and not l.startswith("#")]
+        self.assertEqual(lines, ["[Unit]", "ConditionPathExists=|/etc/mios/blade.d/service-plane",
+                                 "ConditionPathExists=|/etc/mios/blade.d/seat-floor"])
+        self.assertFalse((ROOT / ANY_OF).with_name("blade-seat-floor.conf").exists(),
+                         "an opt-in capability has no drop-in of its own")
+
 
 @unittest.skipUnless(find_miosd(), "no miosd binary built")
 class LiveParity(unittest.TestCase):
@@ -92,6 +100,20 @@ class LiveParity(unittest.TestCase):
             got = r / "usr/lib/systemd/system/mios-a.service.d/50-blade-gpu.conf"
             self.assertEqual(got.read_bytes(), b"[Service]\nX=1\n")
             (r / "usr/share/mios/mios.toml").write_text('[blade.requires]\n"mios-a" = ["nope"]\n')
+            self.assertNotEqual(self.run_miosd("render-dropins", "--root", d).returncode, 0)
+
+    def test_any_of_dropin_is_installed_and_must_exist(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = Path(d)
+            (r / ANY_OF).parent.mkdir(parents=True)
+            (r / ANY_OF).write_bytes((ROOT / ANY_OF).read_bytes())
+            (r / "usr/share/mios/mios.toml").write_text(
+                '[blade.any_of]\nmios-llm-light = ["service-plane", "seat-floor"]\n')
+            ok = self.run_miosd("render-dropins", "--root", d)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            got = r / "usr/lib/systemd/system/mios-llm-light.service.d/50-blade-any.conf"
+            self.assertEqual(got.read_bytes(), (ROOT / ANY_OF).read_bytes())
+            (r / ANY_OF).unlink()
             self.assertNotEqual(self.run_miosd("render-dropins", "--root", d).returncode, 0)
 
     def test_sshd_golden_and_toggle(self):

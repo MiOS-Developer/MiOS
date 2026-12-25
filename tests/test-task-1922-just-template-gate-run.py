@@ -58,6 +58,18 @@ class Guard(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("no golden byte-parity command", r.stderr)
 
+    def test_a_link_to_miosd_is_a_retired_producer(self):
+        root = make_root(self.tmp, [("tools/a", "")])
+        os.makedirs(os.path.join(root, "tools"))
+        os.symlink("../bin/miosd", os.path.join(root, "tools/a"))
+        for built in (False, True):
+            if built:
+                os.makedirs(os.path.join(root, "bin"))
+                open(os.path.join(root, "bin/miosd"), "w").close()
+            r = guard(root)
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn("no golden byte-parity command", r.stderr)
+
     def test_deleted_with_replacement_not_built_fails(self):
         root = make_root(self.tmp, [("tools/a.py", "mios-no-such-replacement-1922 {root}")])
         r = guard(root)

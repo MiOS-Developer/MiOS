@@ -142,7 +142,7 @@ fn container_ports(ctx: &DriftCtx) -> audit::Audit {
     let mut subjects = 0;
     let mut errors = Vec::new();
     for dir in QUADLET_DIRS {
-        if !ctx.root.join(dir).is_dir() {
+        if !super::security::present(ctx, dir)? {
             continue;
         }
         for path in sources(&ctx.root, dir)? {
@@ -448,336 +448,196 @@ fn python_constants(
     Ok(parsed)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
+    use super::super::modules::table::*;
     use super::*;
-    use std::fs;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::PathBuf;
 
-    fn write(root: &Path, path: &str, text: &str) -> Result<(), Box<dyn std::error::Error>> {
-        let path = root.join(path);
-        fs::create_dir_all(path.parent().ok_or("no parent")?)?;
-        fs::write(path, text)?;
-        Ok(())
-    }
-
+    const TOML: &str = "usr/share/mios/mios.toml";
     const PORTS: &str = "[ports]\nstack_id = 0\nforge_http = 8400\npgvector = 8600\npgvector_internal = 5432\nunbound = []\n[ports.categories.forge]\nbase = 8400\n";
-
-    #[test]
-    fn quadlet_literals_fail_and_ssot_fallbacks_internal_ports_and_comments_pass(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        let ctx = DriftCtx::new(root.into(), false);
-        assert!(container_ports(&ctx).is_err_and(|e| e.contains("mios.toml")));
-        write(root, "usr/share/mios/mios.toml", PORTS)?;
-        assert!(container_ports(&ctx).is_err_and(|e| e.contains("no subjects")));
-        let unit = "usr/share/containers/systemd/mios-forge.container";
-        let clean = "[Container]\n# PublishPort=8400:8400 is documentation\n; 8600 too\nEnvironment=HTTP_PORT=${MIOS_PORTS_FORGE_HTTP:-8400}\nLabel=url=http://localhost:${MIOS_PORT_FORGE_HTTP:-8400}/\nPublishPort=127.0.0.1:${MIOS_PORTS_PGVECTOR:-8600}:5432\nEnvironment=PORT=5432\nExec=serve --threads 84000\n";
-        write(root, unit, clean)?;
-        write(
-            root,
-            "usr/share/containers/systemd/mios-forge.image",
-            "Image=x:8400\n",
-        )?;
-        assert!(container_ports(&ctx)?.contains(": 1 subject"));
-        write(root, unit, &format!("{clean}PublishPort=8400:8400\n"))?;
-        assert!(container_ports(&ctx).is_err_and(|e| e.contains(&format!(
-            "{unit}:9: manual port literal 8400 for [ports].forge_http"
-        ))));
-        write(root, unit, &format!("{clean}PublishPort=5432\n"))?;
-        assert!(container_ports(&ctx).is_err_and(
-            |e| e.contains(":9: manual port literal 5432 for [ports].pgvector_internal")
-        ));
-        write(
-            root,
-            unit,
-            &format!("{clean}Label=x=http://h/#/${{MIOS_PORTS_X:-1}}:8600\n"),
-        )?;
-        assert!(container_ports(&ctx)
-            .is_err_and(|e| e.contains(":9: manual port literal 8600 for [ports].pgvector;")));
-        write(root, "usr/share/mios/mios.toml", "[ports]\nstack_id = 0\n")?;
-        assert!(container_ports(&ctx).is_err_and(|e| e.contains("no integer port")));
-        Ok(())
-    }
-
+    const UNIT: &str = "usr/share/containers/systemd/mios-forge.container";
+    const CLEAN: &str = "[Container]\n# PublishPort=8400:8400 is documentation\n; 8600 too\nEnvironment=HTTP_PORT=${MIOS_PORTS_FORGE_HTTP:-8400}\nLabel=url=http://localhost:${MIOS_PORT_FORGE_HTTP:-8400}/\nPublishPort=127.0.0.1:${MIOS_PORTS_PGVECTOR:-8600}:5432\nEnvironment=PORT=5432\nExec=serve --threads 84000\n";
     const DOCS: &str = "[ports]\nigpu = 11436\n[docs]\nretired_ports = [11434, 3030]\nbare_port_lane_keys = ['igpu']\nbare_port_extra_banned = [11451]\nretired_code_exemptions = [\"usr/libexec/mios/Cleanup.ps1\"]\n[drift.lint]\npython = 'python3'\n";
+    const LANE: &str = "usr/lib/mios/agent-pipe/mios_lane.py";
 
-    fn corpus(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
-        write(root, "usr/share/mios/mios.toml", DOCS)?;
-        for index in 0..MIN_EXECUTION_PATH_FILES {
-            write(
-                root,
-                &format!("usr/bin/tool{index}.sh"),
-                "#!/bin/sh\nexec mios \"$@\"\n",
-            )?;
-        }
-        write(root, "usr/lib/mios/agent-pipe/mios_lane.py", "\"\"\"Was :11434 before the cutover.\"\"\"\nimport os\n# localhost:11434\nPORT = os.environ['MIOS_PORTS_LLM_LIGHT']\nSIZE = 114340\n")?;
-        write(
-            root,
-            "usr/lib/mios/agent-pipe/test_mios_lane.py",
-            "URL = 'http://h:11434/v1'\n",
-        )?;
-        write(
-            root,
-            "usr/libexec/mios/Cleanup.ps1",
-            "netsh delete port 3030\n",
-        )?;
-        write(
-            root,
-            "usr/libexec/mios/mios-verb",
-            "curl http://localhost:11434/\n",
-        )?;
-        write(
-            root,
-            "usr/lib/systemd/system/mios-lane.service",
-            "[Unit]\nDescription=was :11434\n[Service]\n# ExecStart=x :3030\nEnvironment=HINTS=${MIOS_PORTS_IGPU:-11436}\nExecStart=/usr/bin/lane 86400\n",
-        )?;
-        write(
-            root,
-            "usr/libexec/mios/notes.sh",
-            "echo 'was :3030'\n# :11434\n",
-        )?;
-        Ok(())
+    fn literal(at: &str, port: u32, key: &str, line: &str) -> String {
+        let name = key.to_uppercase();
+        format!("{at}: manual port literal {port} for [ports].{key}; write ${{MIOS_PORTS_{name}:-{port}}} so the SSOT value reaches the unit: {line}")
     }
 
-    #[test]
-    fn retired_ports_in_code_fail_while_prose_tests_and_register_pass(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        let ctx = DriftCtx::new(root.into(), false);
-        corpus(root)?;
-        let pass = bare_port_literals(&ctx)?;
-        assert!(pass.contains("4 retired port(s): 103 subject"), "{pass}");
-        write(
-            root,
-            "usr/share/mios/mios.toml",
-            &DOCS.replace("\"usr/libexec/mios/Cleanup.ps1\"", ""),
-        )?;
-        assert!(bare_port_literals(&ctx).is_err_and(
-            |e| e.contains("usr/libexec/mios/Cleanup.ps1:1: retired port 3030 in code")
-        ));
-        corpus(root)?;
-        write(root, "usr/lib/mios/agent-pipe/mios_lane.py", "def lane():\n    \"\"\"Docstring :11434.\"\"\"\n    return 'http://127.0.0.1:11434/v1'\n")?;
-        assert!(bare_port_literals(&ctx).is_err_and(|e| e
-            .contains("usr/lib/mios/agent-pipe/mios_lane.py:3: retired port 11434 in constant")));
-        write(
-            root,
-            "usr/lib/mios/agent-pipe/mios_lane.py",
-            "def broken(:\n    URL = 'http://h:3030/' # 11434\n",
-        )?;
-        let parse_fallback = bare_port_literals(&ctx).err().unwrap_or_default();
-        assert!(
-            parse_fallback.contains("mios_lane.py:2: retired port 3030 in code")
-                && !parse_fallback.contains("11434"),
-            "{parse_fallback}"
-        );
-        corpus(root)?;
-        write(
-            root,
-            "usr/libexec/mios/Lan.ps1",
-            "$p = 'http://localhost:3030/' // not a comment\n",
-        )?;
-        assert!(bare_port_literals(&ctx)
-            .is_err_and(|e| e.contains("usr/libexec/mios/Lan.ps1:1: retired port 3030 in code")));
-        fs::remove_file(root.join("usr/libexec/mios/Lan.ps1"))?;
-        write(root, "usr/libexec/mios/latest_ports.sh", "PORT=11434\n")?;
-        assert!(bare_port_literals(&ctx)
-            .is_err_and(|e| e.contains("latest_ports.sh:1: retired port 11434")));
-        fs::remove_file(root.join("usr/libexec/mios/latest_ports.sh"))?;
-        fs::remove_dir_all(root.join("usr/bin"))?;
-        assert!(bare_port_literals(&ctx)
-            .is_err_and(|e| e.contains("usr/bin: execution-path root is absent")));
-        fs::create_dir_all(root.join("usr/bin"))?;
-        assert!(
-            bare_port_literals(&ctx).is_err_and(|e| e.contains("only 3 execution-path file(s)"))
-        );
-        Ok(())
+    fn quadlet_rows() -> Vec<Row> {
+        let label = "Quadlet .container files scanned for hand-copied [ports] literals";
+        let clean = format!("[PASS] {label}: 1 subject(s) examined");
+        let added = |line: &str| vec![file(UNIT, format!("{CLEAN}{line}\n"))];
+        let ninth =
+            |port, key, line| format!("[FAIL] {}", literal(&format!("{UNIT}:9"), port, key, line));
+        let etc = "etc/containers/systemd";
+        let odd = [
+            literal(
+                &format!("{etc}/forge.container:1"),
+                8400,
+                "forge_http",
+                "PublishPort=8400:80",
+            ),
+            format!("{etc}/gone.container: unreadable, so its ports were never compared: *"),
+            literal(
+                &format!("{etc}/joiner.container:1"),
+                8600,
+                "pgvector",
+                "PublishPort=8600\u{200d}",
+            ),
+            literal(
+                &format!("{etc}/latin.container:2"),
+                8600,
+                "pgvector",
+                "PublishPort=8600",
+            ),
+            literal(
+                &format!("{etc}/users/a.container:1"),
+                8600,
+                "pgvector",
+                "Environment=P=8600",
+            ),
+        ];
+        vec![
+            row("fallbacks, internal ports, comments and an .image unit", vec![], clean.clone()),
+            row("no SSOT", vec![gone(TOML)], format!("[FAIL] {TOML}: *")),
+            row("no Quadlet", vec![gone(UNIT)], format!("[FAIL] {label}: no subjects examined")),
+            row("a host port copied by hand", added("PublishPort=8400:8400"), ninth(8400, "forge_http", "PublishPort=8400:8400")),
+            row("an internal port published bare", added("PublishPort=5432"), ninth(5432, "pgvector_internal", "PublishPort=5432")),
+            row("a literal after a mid-line #", added("Label=x=http://h/#/${MIOS_PORTS_X:-1}:8600"), ninth(8600, "pgvector", "Label=x=http://h/#/${MIOS_PORTS_X:-1}:8600")),
+            row("the fallback on both sides", added("PublishPort=127.0.0.1:${MIOS_PORTS_PGVECTOR:-8600}:${MIOS_PORTS_PGVECTOR:-8600}"), clean),
+            row("no port to look for", vec![file(TOML, "[ports]\nstack_id = 0\n")], "[FAIL] SSOT [ports] declares no integer port, so no Quadlet literal can be recognised"),
+            row(
+                "links, odd bytes and a user unit in /etc",
+                vec![
+                    file("usr/share/forge", "PublishPort=8400:80\n\u{e9}\n"),
+                    link(format!("{etc}/forge.container"), "../../../usr/share/forge"),
+                    link(format!("{etc}/gone.container"), "/nonexistent"),
+                    file(format!("{etc}/latin.container"), b"# \xe9\nPublishPort=8600\n"),
+                    file(format!("{etc}/joiner.container"), "PublishPort=8600\u{200d}\n"),
+                    file(format!("{etc}/users/a.container"), "Environment=P=8600\n"),
+                ],
+                format!("[FAIL] {}", odd.join("\n")),
+            ),
+            row(
+                "the tracked Quadlet directory is gone",
+                vec![file(format!("{etc}/a.container"), ""), git(), gone("usr/share/containers/systemd")],
+                "[FAIL] usr/share/containers/systemd: tracked directory is missing from the tree; restore it",
+            ),
+        ]
     }
 
-    /// One planted file per case; each must be the only finding.
-    fn planted(path: &str, text: &[u8]) -> Result<String, Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        corpus(root)?;
-        write(root, path, "")?;
-        fs::write(root.join(path), text)?;
-        Ok(bare_port_literals(&DriftCtx::new(root.into(), false))
-            .err()
-            .unwrap_or_default())
+    /// Each source kind that may name a port without running with it.
+    fn corpus() -> Vec<Plant> {
+        let mut plants: Vec<_> = (0..MIN_EXECUTION_PATH_FILES)
+            .map(|n| {
+                file(
+                    format!("usr/bin/tool{n}.sh"),
+                    "#!/bin/sh\nexec mios \"$@\"\n",
+                )
+            })
+            .collect();
+        plants.extend([
+            file(TOML, DOCS),
+            file(LANE, "\"\"\"Was :11434 before the cutover.\"\"\"\nimport os\n# localhost:11434\nPORT = os.environ['MIOS_PORTS_LLM_LIGHT']\nSIZE = 114340\n"),
+            file("usr/lib/mios/agent-pipe/test_mios_lane.py", "URL = 'http://h:11434/v1'\n"),
+            file("usr/libexec/mios/Cleanup.ps1", "netsh delete port 3030\n"),
+            file("usr/libexec/mios/mios-verb", "curl http://localhost:11434/\n"),
+            file("usr/lib/systemd/system/mios-lane.service", "[Unit]\nDescription=was :11434\n[Service]\n# ExecStart=x :3030\nEnvironment=HINTS=${MIOS_PORTS_IGPU:-11436}\nExecStart=/usr/bin/lane 86400\n"),
+            file("usr/libexec/mios/notes.sh", "echo 'was :3030'\n# :11434\n"),
+        ]);
+        plants
     }
 
-    #[test]
-    fn units_lane_ports_and_odd_encodings_are_scanned() -> Result<(), Box<dyn std::error::Error>> {
-        // Python refuses to print an integer this long, so the text is scanned.
-        let huge = format!("A = 0x{}\nB = 11434\n", "f".repeat(9000)).into_bytes();
-        for (path, text, finding) in [
-            (
-                "usr/lib/systemd/system/a.socket",
-                &b"[Socket]\nListenStream=127.0.0.1:11434\n"[..],
-                "a.socket:2: retired port 11434 in unit directive",
-            ),
-            (
-                "usr/lib/systemd/system/a.service.d/10.conf",
-                b"Environment=A=${MIOS_PORTS_IGPU:-11436} B=http://h:11436/\n",
-                "10.conf:1: retired port 11436 in unit directive",
-            ),
-            (
-                "usr/libexec/mios/lane.sh",
-                b"curl http://h:11436/v1\n",
-                "lane.sh:1: retired port 11436 in code",
-            ),
-            (
-                "usr/libexec/mios/extra.py",
-                b"PORT = 11451\n",
-                "extra.py:1: retired port 11451 in constant",
-            ),
-            // A lone surrogate is legal in a Python string but not in JSON.
-            (
-                "usr/libexec/mios/surrogate.py",
-                b"R = '[\\ud800-\\udfff]{1,3}'\nB = '\\ud800 11434'\n",
-                "surrogate.py:2: retired port 11434 in constant",
-            ),
-            (
-                "usr/libexec/mios/huge.py",
-                &huge,
-                "huge.py:2: retired port 11434 in code",
-            ),
-            (
-                "usr/libexec/mios/venv/cr.sh",
-                b"# note\rPORT=114\xff34\n",
-                "cr.sh:2: retired port 11434 in code",
-            ),
-        ] {
-            let errors = planted(path, text)?;
-            assert!(errors.contains(finding), "{path}: {errors}");
-            assert_eq!(errors.lines().count(), 2, "{errors}");
-        }
-        assert_eq!(planted("usr/bin/vendored/x.sh", b"PORT=11434\n")?, "");
-        Ok(())
-    }
-
-    #[test]
-    fn the_ban_follows_the_lane_and_a_broken_registry_fails(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        let ctx = DriftCtx::new(root.into(), false);
-        corpus(root)?;
-        write(root, "usr/bin/lane.sh", "curl http://h:12999/v1\n")?;
-        assert!(bare_port_literals(&ctx).is_ok());
-        let toml = "usr/share/mios/mios.toml";
-        write(root, toml, &DOCS.replace("igpu = 11436", "igpu = 12999"))?;
-        assert!(bare_port_literals(&ctx)
-            .is_err_and(|e| e.contains("usr/bin/lane.sh:1: retired port 12999")));
-        for (from, to, finding) in [
-            ("['igpu']", "['no_such_lane']", "names no_such_lane"),
-            (
-                "bare_port_lane_keys",
-                "other",
-                "bare_port_lane_keys is missing",
-            ),
-            (
-                "bare_port_extra_banned",
-                "other",
-                "bare_port_extra_banned is missing",
-            ),
-            ("[11434, 3030]", "['x']", "retired_ports holds a non-port"),
-        ] {
-            write(root, toml, &DOCS.replace(from, to))?;
-            let error = bare_port_literals(&ctx).err().unwrap_or_default();
-            assert!(error.contains(finding), "{error}");
-        }
+    fn retired_rows() -> Vec<Row> {
+        let clean = |n: usize| {
+            format!("[PASS] execution-path file(s) scanned for 4 retired port(s): {n} subject(s) examined")
+        };
+        let fail = |finding: String| {
+            format!("[FAIL] {finding}\nfix: replace each with its [ports] key, or register a cleanup/fixture file in [docs].retired_code_exemptions")
+        };
+        let code = |at: &str, port: u32| {
+            fail(format!(
+                "{at}: retired port {port} in code; read its [ports] successor key instead"
+            ))
+        };
+        let constant = |at: &str, port: u32, shown: &str| {
+            fail(format!("{at}: retired port {port} in constant {shown:?}; read its [ports] successor key instead"))
+        };
+        let unit = |at: &str, port: u32| {
+            fail(format!("{at}: retired port {port} in unit directive; write ${{MIOS_PORTS_<KEY>:-N}} with its [ports] successor key instead"))
+        };
+        let policy = |from: &str, to: &str| file(TOML, DOCS.replace(from, to));
         let empty = DOCS
             .replace("[11434, 3030]", "[]")
             .replace("['igpu']", "[]")
             .replace("[11451]", "[]");
-        write(root, toml, &empty)?;
-        assert!(bare_port_literals(&ctx).is_err_and(|e| e.contains("names no retired")));
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn linked_sources_are_scanned() -> Result<(), Box<dyn std::error::Error>> {
-        use std::os::unix::fs::symlink;
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        let ctx = DriftCtx::new(root.into(), false);
-        corpus(root)?;
-        write(root, "usr/share/lane", "PORT=11434\n")?;
-        symlink("/nonexistent/lane.sh", root.join("usr/bin/dangling.sh"))?;
-        assert!(bare_port_literals(&ctx).is_ok());
-        symlink("../share/lane", root.join("usr/bin/linked.sh"))?;
-        assert!(bare_port_literals(&ctx)
-            .is_err_and(|e| e.contains("usr/bin/linked.sh:1: retired port 11434")));
-
-        write(root, "usr/share/mios/mios.toml", PORTS)?;
-        write(root, "usr/share/forge", "PublishPort=8400:80\n\u{e9}\n")?;
-        let units = root.join("etc/containers/systemd");
-        fs::create_dir_all(&units)?;
-        symlink("../../../usr/share/forge", units.join("forge.container"))?;
-        symlink("/nonexistent", units.join("gone.container"))?;
-        fs::write(units.join("latin.container"), b"# \xe9\nPublishPort=8600\n")?;
-        fs::write(units.join("joiner.container"), "PublishPort=8600\u{200d}\n")?;
-        let errors = container_ports(&ctx).err().unwrap_or_default();
-        for finding in [
-            "forge.container:1: manual port literal 8400",
-            "gone.container: unreadable",
-            "latin.container:2: manual port literal 8600",
-            "joiner.container:1: manual port literal 8600",
-        ] {
-            assert!(errors.contains(finding), "{finding}: {errors}");
-        }
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_source_with_an_undecodable_name_fails() -> Result<(), Box<dyn std::error::Error>> {
-        use std::os::unix::ffi::OsStrExt;
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        corpus(root)?;
-        let name = std::ffi::OsStr::from_bytes(b"lane\xff.sh");
-        fs::write(root.join("usr/bin").join(name), "PORT=11434\n")?;
-        assert!(bare_port_literals(&DriftCtx::new(root.into(), false))
-            .is_err_and(|e| e.contains("name is not UTF-8")));
-        Ok(())
+        let lane = |port: &str| file("usr/bin/lane.sh", format!("curl http://h:{port}/v1\n"));
+        // Python refuses to print an integer this long, so the text is scanned.
+        let huge = format!("A = 0x{}\nB = 11434\n", "f".repeat(9000));
+        let undecodable = PathBuf::from("usr/bin").join(OsStr::from_bytes(b"lane\xff.sh"));
+        vec![
+            row("prose, tests, the register and longer numbers", vec![], clean(103)),
+            row("a cleanup script off the register", vec![policy("\"usr/libexec/mios/Cleanup.ps1\"", "")], code("usr/libexec/mios/Cleanup.ps1:1", 3030)),
+            row("a Python constant below a docstring", vec![file(LANE, "def lane():\n    \"\"\"Docstring :11434.\"\"\"\n    return 'http://127.0.0.1:11434/v1'\n")], constant(&format!("{LANE}:3"), 11434, "http://127.0.0.1:11434/v1")),
+            row("class and async docstrings", vec![file(LANE, "class A:\n    ':11434'\nasync def b():\n    ':11434'\n")], clean(103)),
+            row("Python that does not parse", vec![file(LANE, "def broken(:\n    URL = 'http://h:3030/' # 11434\n")], code(&format!("{LANE}:2"), 3030)),
+            row("prose in Python that does not parse", vec![file(LANE, "def broken(:\n# 11434\n''' 11434\n\"\"\" 11434\n")], clean(103)),
+            row("a URL in PowerShell", vec![file("usr/libexec/mios/Lan.ps1", "$p = 'http://localhost:3030/' // not a comment\n")], code("usr/libexec/mios/Lan.ps1:1", 3030)),
+            row("each prose prefix", vec![file("usr/libexec/mios/Lan.ps1", "# 3030\n// 3030\nWrite-Host 3030\n echo 3030\nhelp 3030\nusage: 3030\n")], clean(104)),
+            row("test_ inside a name is not a test", vec![file("usr/libexec/mios/latest_ports.sh", "PORT=11434\n")], code("usr/libexec/mios/latest_ports.sh:1", 11434)),
+            row("a shell URL", vec![file("usr/libexec/mios/planted.sh", "URL=http://localhost:3030/v1\n")], code("usr/libexec/mios/planted.sh:1", 3030)),
+            row("a socket", vec![file("usr/lib/systemd/system/a.socket", "[Socket]\nListenStream=127.0.0.1:11434\n")], unit("usr/lib/systemd/system/a.socket:2", 11434)),
+            row("a drop-in, one port wired and one not", vec![file("usr/lib/systemd/system/a.service.d/10.conf", "Environment=A=${MIOS_PORTS_IGPU:-11436} B=http://h:11436/\n")], unit("usr/lib/systemd/system/a.service.d/10.conf:1", 11436)),
+            row("a lane port", vec![lane("11436")], code("usr/bin/lane.sh:1", 11436)),
+            row("a port with no [ports] home", vec![file("usr/libexec/mios/extra.py", "PORT = 11451\n")], constant("usr/libexec/mios/extra.py:1", 11451, "11451")),
+            // A lone surrogate is legal in a Python string but not in JSON.
+            row("a lone surrogate", vec![file("usr/libexec/mios/surrogate.py", "R = '[\\ud800-\\udfff]{1,3}'\nB = '\\ud800 11434'\n")], constant("usr/libexec/mios/surrogate.py:2", 11434, "? 11434")),
+            row("an unprintable integer", vec![file("usr/libexec/mios/huge.py", huge)], code("usr/libexec/mios/huge.py:2", 11434)),
+            row("a lone CR and an invalid byte", vec![file("usr/libexec/mios/venv/cr.sh", b"# note\rPORT=114\xff34\n")], code("usr/libexec/mios/venv/cr.sh:2", 11434)),
+            row("longer numbers", vec![file("usr/bin/a.sh", "A=114340 B=211434\n")], clean(104)),
+            row("a longer number before the port", vec![file("usr/bin/a.sh", "A=211434 B=11434\n")], code("usr/bin/a.sh:1", 11434)),
+            row("vendored code", vec![file("usr/bin/vendored/x.sh", "PORT=11434\n")], clean(103)),
+            row("a number no lane uses", vec![lane("12999")], clean(104)),
+            row("the lane moved there", vec![lane("12999"), policy("igpu = 11436", "igpu = 12999")], code("usr/bin/lane.sh:1", 12999)),
+            row("the lane moved away", vec![lane("11436"), policy("igpu = 11436", "igpu = 12999")], clean(104)),
+            row("a lane [ports] lacks", vec![policy("['igpu']", "['no_such_lane']")], "[FAIL] SSOT docs.bare_port_lane_keys names no_such_lane, which [ports] does not declare"),
+            row("no lane list", vec![policy("bare_port_lane_keys", "other")], "[FAIL] SSOT docs.bare_port_lane_keys is missing"),
+            row("no extra list", vec![policy("bare_port_extra_banned", "other")], "[FAIL] SSOT docs.bare_port_extra_banned is missing"),
+            row("a retired port that is not a number", vec![policy("[11434, 3030]", "['x']")], "[FAIL] SSOT docs.retired_ports holds a non-port entry"),
+            row("an empty ban", vec![file(TOML, empty)], "[FAIL] SSOT names no retired or lane port, so none can be detected"),
+            row("no interpreter named", vec![policy("'python3'", "''")], "[FAIL] Invalid SSOT drift.lint.python"),
+            row("no SSOT", vec![gone(TOML)], format!("[FAIL] {TOML}: *")),
+            row("an execution path is gone", vec![gone("usr/bin")], "[FAIL] usr/bin: execution-path root is absent, so nothing there was scanned"),
+            row("too few files", vec![dir("usr/bin")], "[FAIL] only 3 execution-path file(s) under usr/lib/mios/agent-pipe, usr/libexec/mios, usr/bin, usr/lib/systemd/system -- the corpus is wrong, so an empty result is not a pass"),
+            row("a link to an installed path", vec![link("usr/bin/dangling.sh", "/nonexistent/lane.sh")], clean(103)),
+            row("a link to a source elsewhere", vec![file("usr/share/lane", "PORT=11434\n"), link("usr/bin/linked.sh", "../share/lane")], code("usr/bin/linked.sh:1", 11434)),
+            row("a name that is not UTF-8", vec![file(undecodable, "PORT=11434\n")], "[FAIL] usr/bin/*: name is not UTF-8, so it was not scanned"),
+        ]
     }
 
     #[test]
-    fn retired_port_match_is_digit_anchored() {
-        let retired = vec!["11434".to_owned()];
-        assert_eq!(retired_in("http://h:11434/v1", &retired), vec!["11434"]);
-        assert!(retired_in("114340 and 211434", &retired).is_empty());
-        assert_eq!(retired_in("211434 then 11434", &retired), vec!["11434"]);
-    }
-
-    /// The registered check, not only the helper: the corpus is a Pass and a
-    /// planted retired port in code is a Fail through `Check::run`.
-    #[test]
-    fn bare_port_literals_check_passes_the_corpus_and_fails_a_planted_retired_port(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        corpus(root)?;
-        let ctx = DriftCtx::new(root.into(), false);
-        let verdict = BarePortLiteralsCheck.run(&ctx);
-        assert!(
-            matches!(verdict, Verdict::Pass(ref t) if t.contains("4 retired port(s): 103 subject")),
-            "{verdict:?}"
-        );
-        write(
-            root,
-            "usr/libexec/mios/planted.sh",
-            "URL=http://localhost:3030/v1\n",
-        )?;
-        let verdict = BarePortLiteralsCheck.run(&ctx);
-        assert!(
-            matches!(verdict, Verdict::Fail(ref t) if t.contains("usr/libexec/mios/planted.sh:1: retired port 3030")),
-            "{verdict:?}"
-        );
-        Ok(())
+    fn port_checks_report_exactly_the_planted_literals() {
+        let quadlets = vec![
+            file(TOML, PORTS),
+            file(UNIT, CLEAN),
+            file(
+                "usr/share/containers/systemd/mios-forge.image",
+                "Image=x:8400\n",
+            ),
+        ];
+        assert_rows(vec![
+            (&ContainerPortsCheck, quadlets, quadlet_rows()),
+            (&BarePortLiteralsCheck, corpus(), retired_rows()),
+        ]);
+        // The shipped policy bans the port of the internal GPU's lane too.
+        let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let shipped: toml::Value = toml::from_str(&audit::read(&checkout, TOML).unwrap()).unwrap();
+        let lanes = audit::strings(&shipped, "docs.bare_port_lane_keys").unwrap();
+        assert!(lanes.iter().any(|lane| lane == "igpu"), "{lanes:?}");
     }
 }

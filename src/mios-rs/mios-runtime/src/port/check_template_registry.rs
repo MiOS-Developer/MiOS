@@ -1,5 +1,6 @@
 // AI-hint: Lints the [templates.*] registry of mios.toml against the templates directory, and writes the build catalog held in PostgreSQL as JSON files into the build context.
 // AI-related: usr/share/mios/mios.toml [templates] [template_registry] [materialize.projectors], usr/share/mios/templates/, automation/02-materialize-build-ctx.sh, automation/98-drift-checks.sh, src/mios-rs/mios-runtime/src/shared/mios_db_login.rs
+use super::seed_db_config::Log;
 use crate::{
     shared::mios_db_login,
     support::{at, Json, Outcome},
@@ -158,8 +159,9 @@ fn log(level: &str, text: impl std::fmt::Display) {
     let _ = writeln!(std::io::stderr(), "[materialize-build-ctx] {level}: {text}");
 }
 
-/// The rows of a query, one JSON object per row in column order.
-type Query<'a> = &'a mut dyn FnMut(&str) -> Outcome<Vec<String>>;
+/// The rows of a query, one JSON object per row in column order. The drift check of the program that
+/// reads puts tables in memory behind it.
+pub type Query<'a> = &'a mut dyn FnMut(&str) -> Outcome<Vec<String>>;
 
 /// The rows of `sql`; a `column` that holds JSON text inside a JSON string is unwrapped.
 fn rows(query: Query, sql: &str, column: &str) -> Outcome<Vec<Json>> {
@@ -179,7 +181,7 @@ fn rows(query: Query, sql: &str, column: &str) -> Outcome<Vec<Json>> {
 }
 
 /// Writes the catalog into `ctx`, and the build phases also beside the mios.toml at `ssot`.
-fn materialize(query: Query, ctx: &Path, ssot: Option<&Path>) -> Outcome<()> {
+pub fn materialize(query: Query, ctx: &Path, ssot: Option<&Path>, log: Log) -> Outcome<()> {
     let save = |folder: &Path, name: &str, value: &Json| {
         fs::write(folder.join(name), value.pretty(2, false, true))
     };
@@ -192,7 +194,7 @@ fn materialize(query: Query, ctx: &Path, ssot: Option<&Path>) -> Outcome<()> {
     save(ctx, "package_sets.json", &Json::List(sets))?;
     log(
         "INFO",
-        format_args!("Materialized package_sets.json ({count} sets)"),
+        &format!("Materialized package_sets.json ({count} sets)"),
     );
 
     let phases = rows(
@@ -206,7 +208,7 @@ fn materialize(query: Query, ctx: &Path, ssot: Option<&Path>) -> Outcome<()> {
     save(ctx, "build_phases.json", &phases)?;
     log(
         "INFO",
-        format_args!("Materialized build_phases.json ({count} phases)"),
+        &format!("Materialized build_phases.json ({count} phases)"),
     );
     if let Some(ssot) = ssot {
         let ssot = std::path::absolute(ssot)?;
@@ -218,11 +220,11 @@ fn materialize(query: Query, ctx: &Path, ssot: Option<&Path>) -> Outcome<()> {
             match done {
                 Ok(()) => log(
                     "INFO",
-                    format_args!("Also materialized build_phases.json to {folder}"),
+                    &format!("Also materialized build_phases.json to {folder}"),
                 ),
                 Err(error) => log(
                     "WARNING",
-                    format_args!("Could not write build_phases.json to {folder}: {error}"),
+                    &format!("Could not write build_phases.json to {folder}: {error}"),
                 ),
             }
         }
@@ -314,7 +316,8 @@ fn materialize_main(_: &[String]) -> i32 {
                 .map(|row| row.try_get(0))
                 .collect::<Result<_, _>>()?)
         };
-        materialize(&mut query, &ctx, ssot.as_deref().map(Path::new))
+        let ssot = ssot.as_deref().map(Path::new);
+        materialize(&mut query, &ctx, ssot, &mut |level, text| log(level, text))
     };
     match done() {
         Ok(()) => 0,
@@ -449,7 +452,7 @@ required_markers = [1]
         let read = |path: &Path| fs::read_to_string(path).unwrap();
 
         // A query that fails leaves what was written before it, and no later file.
-        assert!(materialize(&mut answer, &ctx, Some(&ssot)).is_err());
+        assert!(materialize(&mut answer, &ctx, Some(&ssot), &mut |_, _| {}).is_err());
         assert!(!ctx.join("debloat_profiles.json").exists());
         assert_eq!(
             read(&ctx.join("package_sets.json")),
@@ -465,7 +468,7 @@ required_markers = [1]
         // A folder that cannot be made beside mios.toml is only a warning.
         let blocked = ctx.join("package_sets.json/mios.toml");
         let mut empty = |_: &str| Ok(Vec::new());
-        materialize(&mut empty, &ctx, Some(&blocked)).unwrap();
+        materialize(&mut empty, &ctx, Some(&blocked), &mut |_, _| {}).unwrap();
         assert_eq!(
             read(&ctx.join("debloat_profiles.json")),
             "{\n  \"policies\": [],\n  \"profiles\": [],\n  \"presets\": []\n}"
