@@ -4253,6 +4253,15 @@ right = "C-f"
 enabled = true
 tmux_prefix = "C-b"
 vscode_prefix = "ctrl+b"
+vscode_direct_modifier = "ctrl+alt"
+vscode_direct_commands = [
+{ key = "p", command = "workbench.action.showCommands" },
+{ key = "o", command = "workbench.action.quickOpen" },
+{ key = "f", command = "workbench.action.findInFiles" },
+{ key = "e", command = "workbench.view.explorer" },
+{ key = "s", command = "workbench.view.scm" },
+]
+vscode_capture_commands = ["mios.home", "mios.terminal", "mios.newTerminal", "runCommands", "workbench.action.terminal.toggleTerminal", "workbench.action.showCommands", "workbench.action.quickOpen", "workbench.action.findInFiles", "workbench.view.explorer", "workbench.view.scm"]
 vscode_workspace = [
 { command = "mios.home", key = "ctrl+alt+h" },
 { command = "mios.terminal", key = "ctrl+alt+t" },
@@ -6681,9 +6690,9 @@ launcher_keys = ["SPACE", "R"]
 workspace_count = 10
 window_rules = [
 { name = "mios-nested-desktop", match = { class = "^aquamarine$", initial_title = "^aquamarine - WAYLAND-[0-9]+$" }, float = true, pin = true, no_initial_focus = true, no_follow_mouse = true, focus_on_activate = false, tag = "+mios-nested-desktop" },
-{ name = "mios-managed-pip-aspect", match = { tag = "^mios-pip-managed$" }, keep_aspect_ratio = true, no_follow_mouse = true, focus_on_activate = false },
-{ name = "mios-browser-pip", match = { class = "^(app\\.zen_browser\\.zen|zen|firefox|org\\.mozilla\\.firefox|mios-webshell|mios-portal)$", title = "^(Picture-in-Picture)$" }, float = true, pin = true, keep_aspect_ratio = true, size = "monitor_w*0.236 monitor_w*0.13275", move = "monitor_w*0.75 monitor_h*0.68" },
-{ name = "mios-chromium-pip", match = { class = "^(chromium|chromium-browser|Chromium-browser|org\\.chromium\\.Chromium|google-chrome|brave-browser|com\\.brave\\.Browser|microsoft-edge)$", title = "^(Picture in picture)$" }, float = true, pin = true, keep_aspect_ratio = true, size = "monitor_w*0.236 monitor_w*0.13275", move = "monitor_w*0.75 monitor_h*0.68" },
+{ name = "mios-managed-pip-aspect", match = { tag = "^mios-pip-managed$" }, keep_aspect_ratio = true, no_initial_focus = true, no_follow_mouse = true, focus_on_activate = false },
+{ name = "mios-browser-pip", match = { class = "^(app\\.zen_browser\\.zen|zen|firefox|org\\.mozilla\\.firefox|mios-webshell|mios-portal)$", title = "^(Picture-in-Picture)$" }, float = true, pin = true, keep_aspect_ratio = true, no_focus = true, no_initial_focus = true, size = "monitor_w*0.236 monitor_w*0.13275", move = "monitor_w*0.75 monitor_h*0.68" },
+{ name = "mios-chromium-pip", match = { class = "^(chromium|chromium-browser|Chromium-browser|org\\.chromium\\.Chromium|google-chrome|brave-browser|com\\.brave\\.Browser|microsoft-edge)$", title = "^(Picture in picture)$" }, float = true, pin = true, keep_aspect_ratio = true, no_focus = true, no_initial_focus = true, size = "monitor_w*0.236 monitor_w*0.13275", move = "monitor_w*0.75 monitor_h*0.68" },
 { name = "mios-browser-dialogs", match = { class = "^(app\\.zen_browser\\.zen|zen|firefox|org\\.mozilla\\.firefox|mios-webshell|mios-portal|org\\.gnome\\.Epiphany)$", title = "^(Library|About .*|Extension: .*|Page Info.*|Downloads|Print.*|Save As.*|Open File.*|Choose .*|Enter name of file.*)$" }, float = true, center = true },
 { name = "mios-modal-dialogs", match = { modal = true }, float = true, center = true },
 { name = "mios-file-portals", match = { class = "^(xdg-desktop-portal-gtk|xdg-desktop-portal-gnome|org\\.freedesktop\\.impl\\.portal\\..*)$" }, float = true, center = true },
@@ -6902,6 +6911,8 @@ enabled = true
 source_path = "usr/share/mios/hyprland/plugins/mios-appmenu"
 build_system = "make"
 path = "/usr/lib64/mios/mios-appmenu.so"
+[desktop.hyprland.native_hdr]
+enabled = false
 [desktop.hyprland.monitor]
 output = ""
 mode = "preferred"
@@ -7161,7 +7172,7 @@ confirm_seconds = 15
 scales = [1, 1.25, 1.5, 1.75, 2]
 transforms = ["Normal", "90", "180", "270", "Flipped", "Flipped 90", "Flipped 180", "Flipped 270"]
 window_width_px = 760
-window_height_px = 620
+window_height_px = 700
 canvas_height_px = 220
 snap_px = 64
 fill_opacity_pct = 88
@@ -7512,6 +7523,8 @@ notch_gap_px = 6
 shoulder_dot_px = 14
 app_menu = true
 island_motion = "fadeIn"
+island_date_format = "d MMM"
+island_yield = ["workspaces", "fps", "date", "sound", "notifications"]
 island_hold = ["windowsOut", "fadeOut"]
 window_controls = [
 { label = "Close", icon = "✕", action = "hyprctl dispatch 'hl.dsp.window.close({window = \"address:{address}\"})'" },
@@ -7523,9 +7536,7 @@ enabled = true
 applies_to = ["remote"]
 min_aspect = 2.0
 keyboard_max_aspect = 1.6
-height_per_width = 0.155
-row_px = 44
-start_per_width = 0.13
+height_per_width = 0.127
 hide = ["clock", "network"]
 [desktop.mobile.remote_effects]
 enabled = false
@@ -8112,6 +8123,7 @@ scale_mode = "native"
 seat = "remote"
 output = "HEADLESS-MIOS"
 scale_mode = "native"
+client_scale = true
 shell_entry = "/usr/share/mios/quickshell/Config.qml"
 services = ["mios-wallpaper.service", "mios-appmenu.service", "mios-placement.service"]
 min_available_mb = 2048
@@ -8544,12 +8556,16 @@ state_dir = "/run/mios-power"
 active_marker = "/run/mios-power/gamemode.active"
 paused_units_file = "/run/mios-power/gamemode-paused-units.json"
 status_file = "/run/mios-power/gamemode-status.json"
+placed_stamp = "/run/mios-power/gamemode.placed"
+require_placement = true
+zram_pressure_swap_free_frac = 0.15
 probe_timeout_s = 1.5
 drop_caches = true
 compact_memory = true
 game_oom_score_adj = -500
 bg_oom_score_adj = 300
 bg_process_names = ["opencode.exe", "codex", "gnome-software"]
+preserved_process_names = ["discord", "Discord", "discordptb", "discordcanary", "vesktop", "chatgpt", "ChatGPT", "chatgpt-desktop", "com.openai.chat"]
 quiesce_system_units = ["mios-cpu-node.service", "mios-llm-igpu.service", "mios-llm-light.service", "mios-searxng.service", "mios-webtools-crawl4ai.service", "mios-webtools-firecrawl-api.service", "mios-webtools-firecrawl-worker.service", "mios-webtools-redis.service", "mios-whisper.service", "mios-piper.service", "mios-guacamole.service", "mios-guacd.service", "mios-forge.service", "mios-agents.service", "hermes-dashboard.service", "mios-hermes-browser.service", "mios-otelcol.service"]
 [boot.grub]
 enabled = true
@@ -10681,6 +10697,7 @@ emitters = 24
 weights = [1.00, 0.30, 0.60, 0.55, 0.85, 0.35, 0.70, 0.95, 0.55, 0.22, 0.30, 0.28, 0.45, 0.22, 0.55, 0.18]
 [theme.wallpaper.native]
 sim_scale = 0.25
+remote_fps = 0
 [theme.windows]
 opacity_pct = 85
 theme_name = "MiOS"

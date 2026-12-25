@@ -8431,6 +8431,17 @@ readline_editing = "emacs"
 enabled = true
 tmux_prefix = "C-b"
 vscode_prefix = "ctrl+b"
+# Direct IDE commands stay usable in Blink, browsers and native editors; the
+# desktop modifier is projected as a second alias for the same actions.
+vscode_direct_modifier = "ctrl+alt"
+vscode_direct_commands = [
+  { key = "p", command = "workbench.action.showCommands" },
+  { key = "o", command = "workbench.action.quickOpen" },
+  { key = "f", command = "workbench.action.findInFiles" },
+  { key = "e", command = "workbench.view.explorer" },
+  { key = "s", command = "workbench.view.scm" },
+]
+vscode_capture_commands = ["mios.home", "mios.terminal", "mios.newTerminal", "runCommands", "workbench.action.terminal.toggleTerminal", "workbench.action.showCommands", "workbench.action.quickOpen", "workbench.action.findInFiles", "workbench.view.explorer", "workbench.view.scm"]
 # Single-stroke commands remain available while tmux owns the chord prefix.
 vscode_workspace = [
   { command = "mios.home", key = "ctrl+alt+h" },
@@ -15915,12 +15926,16 @@ state_dir = "/run/mios-power"
 active_marker = "/run/mios-power/gamemode.active"
 paused_units_file = "/run/mios-power/gamemode-paused-units.json"
 status_file = "/run/mios-power/gamemode-status.json"
+placed_stamp = "/run/mios-power/gamemode.placed"
+require_placement = true
+zram_pressure_swap_free_frac = 0.15
 probe_timeout_s = 1.5
 drop_caches = true
 compact_memory = true
 game_oom_score_adj = -500
 bg_oom_score_adj = 300
 bg_process_names = ["opencode.exe", "codex", "gnome-software"]
+preserved_process_names = ["discord", "Discord", "discordptb", "discordcanary", "vesktop", "chatgpt", "ChatGPT", "chatgpt-desktop", "com.openai.chat"]
 quiesce_system_units = [
     "mios-cpu-node.service",
     "mios-llm-igpu.service",
@@ -16024,9 +16039,9 @@ workspace_count = 10
 # width, 16:9) in the bottom-right corner until mios-pip-gravity adopts it onto a flank rail.
 window_rules = [
   { name = "mios-nested-desktop", match = { class = "^aquamarine$", initial_title = "^aquamarine - WAYLAND-[0-9]+$" }, float = true, pin = true, no_initial_focus = true, no_follow_mouse = true, focus_on_activate = false, tag = "+mios-nested-desktop" },
-  { name = "mios-managed-pip-aspect", match = { tag = "^mios-pip-managed$" }, keep_aspect_ratio = true, no_follow_mouse = true, focus_on_activate = false },
-  { name = "mios-browser-pip", match = { class = "^(app\\.zen_browser\\.zen|zen|firefox|org\\.mozilla\\.firefox|mios-webshell|mios-portal)$", title = "^(Picture-in-Picture)$" }, float = true, pin = true, keep_aspect_ratio = true, size = "monitor_w*0.236 monitor_w*0.13275", move = "monitor_w*0.75 monitor_h*0.68" },
-  { name = "mios-chromium-pip", match = { class = "^(chromium|chromium-browser|Chromium-browser|org\\.chromium\\.Chromium|google-chrome|brave-browser|com\\.brave\\.Browser|microsoft-edge)$", title = "^(Picture in picture)$" }, float = true, pin = true, keep_aspect_ratio = true, size = "monitor_w*0.236 monitor_w*0.13275", move = "monitor_w*0.75 monitor_h*0.68" },
+  { name = "mios-managed-pip-aspect", match = { tag = "^mios-pip-managed$" }, keep_aspect_ratio = true, no_initial_focus = true, no_follow_mouse = true, focus_on_activate = false },
+  { name = "mios-browser-pip", match = { class = "^(app\\.zen_browser\\.zen|zen|firefox|org\\.mozilla\\.firefox|mios-webshell|mios-portal)$", title = "^(Picture-in-Picture)$" }, float = true, pin = true, keep_aspect_ratio = true, no_focus = true, no_initial_focus = true, size = "monitor_w*0.236 monitor_w*0.13275", move = "monitor_w*0.75 monitor_h*0.68" },
+  { name = "mios-chromium-pip", match = { class = "^(chromium|chromium-browser|Chromium-browser|org\\.chromium\\.Chromium|google-chrome|brave-browser|com\\.brave\\.Browser|microsoft-edge)$", title = "^(Picture in picture)$" }, float = true, pin = true, keep_aspect_ratio = true, no_focus = true, no_initial_focus = true, size = "monitor_w*0.236 monitor_w*0.13275", move = "monitor_w*0.75 monitor_h*0.68" },
   { name = "mios-browser-dialogs", match = { class = "^(app\\.zen_browser\\.zen|zen|firefox|org\\.mozilla\\.firefox|mios-webshell|mios-portal|org\\.gnome\\.Epiphany)$", title = "^(Library|About .*|Extension: .*|Page Info.*|Downloads|Print.*|Save As.*|Open File.*|Choose .*|Enter name of file.*)$" }, float = true, center = true },
   { name = "mios-modal-dialogs", match = { modal = true }, float = true, center = true },
   { name = "mios-file-portals", match = { class = "^(xdg-desktop-portal-gtk|xdg-desktop-portal-gnome|org\\.freedesktop\\.impl\\.portal\\..*)$" }, float = true, center = true },
@@ -16512,6 +16527,13 @@ source_path = "usr/share/mios/hyprland/plugins/mios-appmenu"
 build_system = "make"
 path = "/usr/lib64/mios/mios-appmenu.so"
 
+# Native shell color management. Opt-in is intentionally off until the exact
+# native Wayland receipt, alpha-bearing FP16 presentation, output reference
+# and the selected surface's whole linear-authored scene have been verified.
+# This is not the monitor HDR toggle and never overrides ordinary SDR apps.
+[desktop.hyprland.native_hdr]
+enabled = false
+
 # Catch-all monitor rule (output = "" matches every output); projected first.
 [desktop.hyprland.monitor]
 output = ""
@@ -16542,7 +16564,7 @@ confirm_seconds = 15               # "Keep these settings?" countdown before the
 scales = [1, 1.25, 1.5, 1.75, 2]   # scale presets the UI offers; the CLI accepts any valid scale
 transforms = ["Normal", "90", "180", "270", "Flipped", "Flipped 90", "Flipped 180", "Flipped 270"]
 window_width_px = 760              # app window size (logical px)
-window_height_px = 620
+window_height_px = 700
 canvas_height_px = 220             # arrangement canvas height
 snap_px = 64                       # dragged outputs snap to a neighbour edge within this many logical px
 fill_opacity_pct = 88              # window pane opacity over the glass (readability of the form)
@@ -21099,6 +21121,8 @@ app_menu             = true             # right dot opens the focused app's expo
 # margin clear of each tab; it moves out of the tabs' way on island_motion and widens into room they left only once
 # the island_hold leaves have run, so it never runs under a tab.
 island_motion        = "fadeIn"                   # [desktop.hyprland] animations leaf the island moves on (the curve the tabs rise on)
+island_date_format   = "d MMM"                    # the island's date, shorter than [desktop.topbar].date_format to fit between the tabs
+island_yield         = ["workspaces", "fps", "date", "sound", "notifications"]   # island items that give way, in this order, where the room between the tabs is too small for all
 island_hold          = ["windowsOut", "fadeOut"]  # leaves that must have run (a closing window and its tabs melting) before it widens
 # Left-dot window controls, in order. {address} is the target window (0x...), validated by the shell.
 window_controls = [
@@ -21108,18 +21132,17 @@ window_controls = [
 ]
 
 # A phone shows a remote desktop edge to edge, with its own clock, signal, battery and camera cutout drawn over the top
-# of the picture. On such an output the status island becomes a header like the Portal's: one glass panel from the top
-# edge down past the phone's status line, with the island's row below it (PanelWindow.qml headerOn, Mobile.statusInset).
+# of the picture. On such an output the bar is the usual one, moved down to where the phone's status line ends
+# (PanelWindow.qml headerOn, Mobile.statusInset); the wallpaper shows behind the status line.
 # No remote protocol carries the phone's cutout, so its size comes from the output's shape: every phone with a cutout is
-# at least min_aspect tall, and its status line is about height_per_width of the screen's width (62 of 402 points).
+# at least min_aspect tall, and its camera cutout ends about 0.127 of the screen's width below the edge (51 of 402 points).
+# The bar starts right there (height_per_width).
 [desktop.mobile.status_area]
 enabled             = true
 applies_to          = ["remote"]             # which outputs: "local" and/or "remote"
 min_aspect          = 2.0                    # upright and at least this height / width = a whole phone screen with a cutout
 keyboard_max_aspect = 1.6                    # shorter than this after a whole screen = the phone's keyboard is open; the cutout is still there
-height_per_width    = 0.155                  # height of the phone's status line as a share of the output's width
-row_px              = 44                     # height of the island's row in the header (shell px): one touch target
-start_per_width     = 0.13                   # the row starts here (share of the width): the Portal viewer's menu button is left of it
+height_per_width    = 0.127                  # height of the phone's status line as a share of the output's width
 hide                = ["clock", "network"]   # island items the phone's status line already shows
 
 # Cheaper glass for windows on remote outputs (the RDP display): rendered and captured up to [remote.rdp].target_hz
@@ -29765,13 +29788,14 @@ repos = ["https://packages.microsoft.com/config/rhel/9/packages-microsoft-prod.r
 # (desktop-file-utils) builds.
 # mios-ssh-ca's integration test signs real certificates with ssh-keygen (openssh).
 # The shared login is tested against real PostgreSQL servers (postgresql-server).
+# test-ps5-verify-image builds a real zstd newc stage-1 initramfs (cpio, zstd).
 # .NET is Fedora's current LTS SDK: Fedora ships no 8.0, and Microsoft's repo may
 # not supply it ([ci.fedora.repo_excludepkgs]); pwsh carries its own runtime.
 packages = ["bubblewrap", "composefs", "systemd", "python3-pillow", "dotnet-sdk-10.0", "powershell",
             "systemd-ukify", "systemd-boot-unsigned", "sbsigntools", "lua", "edk2-ovmf",
             "quickshell", "qt6-qtdeclarative-devel", "python3-gobject",
             "perl-hivex", "wimlib-utils", "glib2", "xdg-utils", "desktop-file-utils",
-            "openssh", "postgresql-server"]
+            "openssh", "postgresql-server", "cpio", "zstd"]
 
 [ci.fedora.repo_excludepkgs]
 # Per-repository package exclusions, keyed by the repo id the [ci.fedora].repos
@@ -29806,6 +29830,7 @@ lint = [
 # Behavioural suites. Each asserts something about the tree it ships from.
 unit = [
     "tests/test-xdg-filechooser-routing.py",
+    "tests/test-qs-hdr-alpha-probe.py",
     "tests/test-task-927-ship-real-evaluation-suites.py",
     "tests/test-directory-dispatch.sh",
     "tests/test-local-producer-sbom.py",
@@ -29845,8 +29870,18 @@ unit = [
     "tests/test_mios_worker_remote_control.py",
     "tests/test_wsl_mirrored_net.py",
     "tools/mios-owui-migration/test_plan.py",
+    "tools/mios-owui-migration/test_sqlite_inventory.py",
     "tools/patches/portal/test_phone_mode.py",
     "tools/patches/portal/test_private_output_apply.py",
+    "tests/test-hyprglass-surface-decorations.py",
+    "tests/test-hyprland-touch-routing.py",
+    "tests/test-mios-wsl-sshd-ports.py",
+    "tests/test-ps5-verify-image.py",
+    "tests/test-theme-render-import.py",
+    "tests/test-opencode-gateway-readiness.py",
+    "tests/test-portal-default-browser.py",
+    "tests/test-wayvnc-build-cache.py",
+    "tests/test-task-3558-renovate-actually-runs-never.py",
     "tests/test-wait-live-program-trust.sh",
     "tests/test-grok-native-clis.py",
     "tests/test-grok-native-ancestry.py",
@@ -29854,6 +29889,9 @@ unit = [
     "tests/test-journald-kmsg.py",
     "tests/test-offload-overlay.py",
     "tests/test-gamemode-offload.py",
+    "tests/test-gamemode-placement-gate.py",
+    "tests/test-forza-companion-stack.py",
+    "tests/test-pip-launch-anchor.py",
     "tests/test-blade-reachability.sh",
     "tests/test-seat-auth-posture.sh",
     "tests/test-seat-activates-nothing.py",
@@ -29868,6 +29906,7 @@ unit = [
     "tests/test-role-apply-precedence.sh",
     "tests/test-placement-failover.sh",
     "tests/test-hyprland-direct-scanout.sh",
+    "tests/test-monitor-profile-geometry.sh",
     "tests/test-dnf5-pipeline.sh",
     "tests/test-theme-merge.py",
     "tests/test-theme-live-render.py",
@@ -30166,6 +30205,7 @@ unit = [
     "tests/test-mios-portal-build.sh",
     "tests/test-android-portal-themes.py",
     "tests/test-android-tv-browser.py",
+    "tests/test-android-portal-cold-home.py",
     "tests/test-mios-rdp-bridge.py",
     "tests/test-mios-rdp-gnome.py",
     "tests/test-selinux-rdp.py",
@@ -30194,6 +30234,10 @@ unit = [
     "tests/test-account-identity.py",
     "tests/test-dock-catalog.py",
     "tests/test-agent-apps-launcher.py",
+    "tests/test-mios-agent-apps.py",
+    "tests/test-mios-agent-apps-icons.py",
+    "tests/test-mios-agent-apps-storage-plan.py",
+    "tests/test-mios-agent-apps-waypipe-transport.py",
     "tests/test-dock-app-inventory.py",
     "tests/test-service-families.py",
     "tests/test-island-sysmon.py",
@@ -32036,6 +32080,10 @@ weights = [1.00, 0.30, 0.60, 0.55, 0.85, 0.35, 0.70, 0.95, 0.55, 0.22, 0.30, 0.2
 [theme.wallpaper.native]
 # [nsim] simulation grid as a fraction of the dpr-capped canvas (0.25 = 480x270 on a 1080p output)
 sim_scale = 0.25
+# [rfps] most steps per second on a desktop without a screen (a phone's or VNC desktop); 0 = play the intro, then hold
+# the picture. Each step is a whole new frame to send, and the browser desktop's server sends a picture that changes less
+# than 3 times a second lossless (PNG), so even 2 steps a second kept a phone's connection full.
+remote_fps = 0
 
 [desktop.hyprland.hyprglass.presets.mios]
 inherits = "glass"
@@ -32922,6 +32970,7 @@ scale_mode = "native"
 seat = "remote"                       # seat label without --seat; one desktop per seat, several remote clients of one seat share it
 output = "HEADLESS-MIOS"              # its display, in the size of the remote client ([desktop.nested].width x height until one connects)
 scale_mode = "native"
+client_scale = true                   # apps are drawn at the [desktop.scaling] size for the screen of the remote client (a phone: about 1.5); false = 1 px per point
 shell_entry = "/usr/share/mios/quickshell/Config.qml"   # the whole MiOS shell
 # The desktop programs of the live session that this one runs too (their units' own commands; the user manager runs one of each).
 services = ["mios-wallpaper.service", "mios-appmenu.service", "mios-placement.service"]

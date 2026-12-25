@@ -158,13 +158,14 @@ def _write_credentials_receipt(name: str, email: str, source: str,
 
 
 def _bcrypt_hash(password: str) -> str:
-    """OWUI uses passlib bcrypt $2b$ -- match it exactly so our row is valid."""
+    """OWUI uses passlib bcrypt $2b$ -- match it exactly so our row is valid. Like its sign-in,
+    use the first 72 bytes: bcrypt 5 refuses a longer password."""
     try:
         import bcrypt  # noqa
     except ImportError:
         return _bcrypt_hash_via_container(password)
     salt = bcrypt.gensalt(rounds=12)
-    return bcrypt.hashpw(password.encode("utf-8"), salt).decode("utf-8")
+    return bcrypt.hashpw(password.encode("utf-8")[:72], salt).decode("utf-8")
 
 
 def _bcrypt_hash_via_container(password: str) -> str:
@@ -172,7 +173,7 @@ def _bcrypt_hash_via_container(password: str) -> str:
     import subprocess
     code = (
         "import bcrypt, sys; "
-        "p = sys.stdin.read().rstrip('\\n').encode(); "
+        "p = sys.stdin.read().rstrip('\\n').encode()[:72]; "
         "print(bcrypt.hashpw(p, bcrypt.gensalt(rounds=12)).decode())"
     )
     try:

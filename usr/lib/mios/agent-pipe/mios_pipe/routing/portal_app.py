@@ -164,16 +164,20 @@ async def guacamole_token(merged: Json, user: str, password: str, timeout: float
 
 # Pure functions of the page (no DOM), so test_mios_portal_app.py runs them under node.
 # fit: the frame's CSS size for a w x h CSS px canvas at dpr, capped to maxW x maxH device px (0 = no limit), then
-# scaled UNIFORMLY back up and centred: never stretched, whatever the rotation.
+# scaled UNIFORMLY back up and centred: never stretched, whatever the rotation. A capped size is even in both
+# directions: a desktop can only draw at scale 2 when both divide by 2, so 735 px wide would leave its apps at 1.5.
 _FIT_JS = """function fit(w,h,dpr,maxW,maxH){
   var s=1;
   if(maxW>0&&w*dpr>maxW)s=Math.min(s,maxW/(w*dpr));
   if(maxH>0&&h*dpr>maxH)s=Math.min(s,maxH/(h*dpr));
-  var width=Math.max(1,Math.floor(w*s)),height=Math.max(1,Math.floor(h*s)),scale=Math.max(w/width,h/height);
+  var step=s<1?2:1,width=Math.max(1,step*Math.floor(w*s/step)),height=Math.max(1,step*Math.floor(h*s/step)),scale=Math.max(w/width,h/height);
   return {width:width,height:height,scale:scale,left:(w-width*scale)/2,top:(h-height*scale)/2,pixels:[Math.round(width*dpr),Math.round(height*dpr)]};
 }
 function canvasSize(cw,ch,iw,ih,vv,lastW,lastH){
   var w=cw||iw,h=ch||ih;
+  // While the phone turns, page and visual viewport change one after the other. Their widths differ then, and the
+  // smaller of each side would make a square desktop: go by the page until both agree.
+  if(vv&&vv.scale===1&&Math.abs(vv.width-w)>2)return {w:w,h:h};
   if(vv&&vv.scale===1){if(vv.width>0)w=Math.min(w,Math.floor(vv.width));if(vv.height>0)h=Math.min(h,Math.floor(vv.height));}
   else if(vv&&vv.scale>0&&lastW>0&&lastH>0){w=lastW;h=lastH;}
   return {w:w,h:h};
@@ -271,6 +275,9 @@ _PAGE_CSS = (
     "left:calc(var(--mios-view-x,0px) + var(--mios-safe-left,env(safe-area-inset-left)) + var(--mh-sp-3))}"
     "body[data-wide] #bar[data-place=top-center]{left:calc(var(--mios-view-x,0px) + var(--mios-visible-width,100vw) / 2);transform:translateX(-50%)}"
     "#bar.hide>:not(#handle){display:none}#bar.hide #handle{opacity:var(--mh-fold-opacity)}"
+    # On a phone the folded handle leaves the desktop's own top bar free: it waits at the right edge, halfway down.
+    "body:not([data-wide]) #bar.hide{top:calc(var(--mios-view-y,0px) + var(--mios-visible-height,100vh) / 2 - var(--mh-touch) / 2);left:auto;"
+    "right:calc(var(--mios-safe-right,env(safe-area-inset-right)) + var(--mh-sp-1))}"
     "@media (prefers-reduced-motion: no-preference){#bar #handle{transition:opacity var(--mh-motion)}}"
     "#bar a,#bar button{all:unset;cursor:pointer;min-width:var(--mh-row);height:var(--mh-row);padding:0 var(--mh-sp-5);border-radius:var(--mh-pill);box-sizing:border-box;"
     "display:flex;align-items:center;justify-content:center;white-space:nowrap;background:var(--mh-raised);box-shadow:var(--mh-g-edge);"
@@ -328,6 +335,7 @@ function size(){raf=0;
   document.documentElement.style.setProperty("--mios-view-x",origin.x+"px");
   document.documentElement.style.setProperty("--mios-view-y",origin.y+"px");
   document.documentElement.style.setProperty("--mios-visible-width",w+"px");
+  document.documentElement.style.setProperty("--mios-visible-height",h+"px");
   f.style.width=r.width+"px";f.style.height=r.height+"px";f.style.left=(origin.x+r.left)+"px";f.style.top=(origin.y+r.top)+"px";
   f.style.transform=r.scale===1?"":"scale("+r.scale+")";
   f.setAttribute("data-pixels",r.pixels.join("x"));onFit();nudgeFrame();}
