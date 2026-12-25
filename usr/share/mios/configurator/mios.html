@@ -2421,7 +2421,7 @@ fields = [
 { key = "deployment.target_pxe_tar_xz", label = "PXE network-boot tarball" },
 { key = "keybindings.global.bindings", label = "Shortcuts", keep = ["app-drawer", "terminal", "close-window", "toggle-placement", "fullscreen", "hypr3d-toggle", "keymap", "vm-passthrough-toggle", "vm-fullscreen", "vm-command-modifier"], entry = { id = "", label = "", tier = 1, chord = "", action = "", realized_by = "hyprland", passthrough = ["vm-passthrough"], mouse = "none", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } } },
 ]
-fixed = ["portal.status.snapshot_dir", "portal.status.repo_root", "portal.status.index_dir", "portal.status.probe_timeout_s", "portal.status.request_timeout_s", "settings_page", "security.secret_keys", "security.operator_tier", "users", "accounts"]
+fixed = ["portal.status.snapshot_dir", "portal.status.repo_root", "portal.status.index_dir", "portal.status.probe_timeout_s", "portal.status.request_timeout_s", "settings_page", "security.secret_keys", "security.operator_tier", "security.web_fetch_private_hosts", "users", "accounts"]
 rules = [
 { key = "keybindings.global.controller.nav.app_query_timeout_ms", than = "keybindings.global.controller.nav.app_poll_ms", most = true },
 { key = "mons.camera.motion_frame_ms", than = "mons.animation_frame_ms", most = true },
