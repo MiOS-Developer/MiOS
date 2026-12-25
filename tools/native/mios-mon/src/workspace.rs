@@ -413,10 +413,10 @@ impl Ui {
                     break;
                 }
                 let count = n(v, key).min(100);
-                let width = r.width.saturating_sub(11) as usize;
+                let width = r.width.saturating_sub(12) as usize;
                 let m = (width * count as usize + 50) / 100;
                 let line = Line::from(vec![
-                    format!(" {label} ").fg(fg),
+                    format!(" {label:4} ").fg(fg),
                     "━".repeat(m).fg(col),
                     "┄".repeat(width - m).fg(hi),
                     format!(" {count:3}%").fg(col).bold(),
@@ -581,6 +581,8 @@ impl Ui {
         let scope = [
             "Activity", "Workers", "Running", "Waiting", "Blocked", "Offline", "Sessions",
         ][self.scope];
+        // Only the agents come from the relay; clients and logs are this host's own.
+        let stale = v["stale"] == true && matches!(self.page, 0 | 2);
         let title = if self.editing || !self.filter.is_empty() {
             format!("⌕ {}▏", self.filter)
         } else if self.page == 1 {
@@ -589,7 +591,7 @@ impl Ui {
             "◈ Builds".into()
         } else if self.page == 5 {
             "◈ Flash".into()
-        } else if v["stale"] == true {
+        } else if stale {
             "⚠ Offline · last sample".into()
         } else {
             format!(
@@ -605,7 +607,7 @@ impl Ui {
         };
         let b = panel(
             &title,
-            if v["stale"] == true {
+            if stale {
                 bad
             } else if v["partial"] == true {
                 warn
@@ -659,7 +661,7 @@ impl Ui {
             let y = r.y + (idx - self.offset) as u16;
             let rect = Rect::new(r.x, y, r.width, 1);
             self.hits.push((rect, s(row, "id").to_string()));
-            let (icon, tone) = if v["stale"] == true {
+            let (icon, tone) = if stale {
                 ("?", warn)
             } else {
                 match s(row, "state") {
@@ -679,11 +681,7 @@ impl Ui {
             } else {
                 blend(bg, hi)
             };
-            let state = if v["stale"] == true {
-                "unknown"
-            } else {
-                s(row, "state")
-            };
+            let state = if stale { "unknown" } else { s(row, "state") };
             let tag = if r.width > 54 {
                 format!(" {}  {:<9}", s(row, "pane"), state)
             } else {
@@ -1121,7 +1119,7 @@ mod tests {
         assert_eq!(list.help_hit.height, 1);
 
         // Only a page with a log on screen has a source, and `b` turns it into a list and back.
-        let mut ui = showing(json!({
+        let mut ui = showing(json!({"stale": true,
             "build": [{"id": "/x/build-1.log", "name": "build-1.log", "kind": "Log"}],
             "flash": [{"id": "mios-flash.service", "name": "mios-flash.service", "kind": "Unit"}]}));
         ui.status = Some(Status {

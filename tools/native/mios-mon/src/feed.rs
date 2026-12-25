@@ -129,7 +129,7 @@ pub struct Observed {
 /// Ends with the stream, its first invalid or oversized line, or the feed.
 fn observe_stream(halt: &Halt, command: &[String], max: usize, shared: &Mutex<Observed>) {
     if let Ok(mut observer) = sys::in_guest(halt, &command[0]) {
-        let _ = halt.follow(observer.args(&command[1..]), max, |line| {
+        let _ = halt.follow(observer.args(&command[1..]), false, max, |line| {
             let Some(data) = serde_json::from_slice::<Value>(line).ok().filter(|d| {
                 FIELDS
                     .iter()
@@ -1536,7 +1536,7 @@ fn registry_responding(port: u16) -> bool {
     };
     port > 0 && ask().unwrap_or(false)
 }
-fn variable(name: &str) -> Option<String> {
+pub fn variable(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 /// The regular files among PATHS, oldest first.
