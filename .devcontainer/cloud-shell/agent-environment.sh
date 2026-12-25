@@ -36,15 +36,17 @@ install_packages() {
     for tool in cc curl git jq make pkg-config python3 rg shellcheck; do
         command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
     done
+    # The verb-catalog step of tools/sync-generated.sh imports pydantic.
+    /usr/bin/python3 -c 'import pydantic' >/dev/null 2>&1 || missing+=(pydantic)
     [[ -s /etc/ssl/certs/ca-certificates.crt || -s /etc/pki/tls/certs/ca-bundle.crt ]] || missing+=(ca-certificates)
     ((${#missing[@]})) || return 0
     log "installing packages for: ${missing[*]}"
     if command -v apt-get >/dev/null 2>&1; then
         as_root apt-get update -q
         as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-            build-essential ca-certificates curl git jq pkg-config python3 ripgrep shellcheck
+            build-essential ca-certificates curl git jq pkg-config python3 python3-pydantic ripgrep shellcheck
     elif command -v dnf >/dev/null 2>&1; then
-        as_root dnf install -y gcc gcc-c++ make ca-certificates curl git jq pkgconf-pkg-config python3 ripgrep ShellCheck
+        as_root dnf install -y gcc gcc-c++ make ca-certificates curl git jq pkgconf-pkg-config python3 python3-pydantic ripgrep ShellCheck
     else
         fail 'neither apt-get nor dnf is available'
     fi
@@ -78,6 +80,7 @@ check() {
         command -v "$tool" >/dev/null 2>&1 || { printf '[agent-env] missing: %s\n' "$tool" >&2; failed=1; }
     done
     ((failed == 0)) || return 1
+    /usr/bin/python3 -c 'import pydantic' || { printf '[agent-env] missing Python module: pydantic\n' >&2; return 1; }
     (cd "$root" && rustup target list --installed | grep -qxF "$(native_target)") \
         || { printf '[agent-env] missing Rust target: %s\n' "$(native_target)" >&2; return 1; }
     log "ready: $(cd "$root" && rustc --version), $(nproc) CPUs, $(awk '/MemAvailable/ {printf "%.1f GiB memory free", $2/1048576}' /proc/meminfo), $(df -Ph "$root" | awk 'NR==2 {print $4}') disk free"
