@@ -12,6 +12,7 @@ const HOST: &str = "portal.tail0000.ts.net";
 const ORIGIN: &str = "https://portal.tail0000.ts.net";
 /// What attempts through the stand-in for the tailnet's proxy count under.
 const COUNTED: &str = "127.0.0.1";
+const PHONE: &str = "100.64.0.9";
 /// Every Linux has this account, and it counts as a person's.
 const PERSON: &str = "nobody";
 const PERSON_UID: u32 = 65534;
@@ -45,19 +46,31 @@ impl Machine {
         let machine = Machine(tempfile::tempdir().unwrap());
         std::fs::write(machine.0.path().join("mios.toml"), sign_in).unwrap();
         machine.show(true);
+        // What the stand-in for the tailnet's proxy comes from is the phone; nothing else has a name.
+        machine.program(
+            "tailscale",
+            &format!(
+                "[ \"$3\" = {COUNTED} ] && echo '{{\"Node\": {{\"ComputedName\": \"phone\", \"Hostinfo\": {{\"OS\": \"android\"}}, \
+                 \"Tags\": [\"tag:owner\"], \"Addresses\": [\"{PHONE}/32\"]}}}}'"
+            ),
+        );
         machine
+    }
+
+    fn program(&self, name: &str, text: &str) {
+        let program = self.0.path().join(name);
+        std::fs::write(&program, format!("#!/bin/sh\n{text}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     /// The person's desktop is unlocked, or locked.
     fn show(&self, open: bool) {
-        let program = self.0.path().join("loginctl");
         let hint = if open { "no" } else { "yes" };
         let text = format!(
-            "#!/bin/sh\n[ $1 = list-sessions ] && echo '  c1 {PERSON_UID} {PERSON} seat0 tty2' && exit\n\
-             printf 'Type=wayland\\nRemote=no\\nActive=yes\\nLockedHint={hint}\\n'\n"
+            "[ $1 = list-sessions ] && echo '  c1 {PERSON_UID} {PERSON} seat0 tty2' && exit\n\
+             printf 'Type=wayland\\nRemote=no\\nActive=yes\\nLockedHint={hint}\\n'"
         );
-        std::fs::write(&program, text).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        self.program("loginctl", &text);
     }
 
     fn env(&self) -> [(&'static str, String); 4] {
@@ -355,6 +368,18 @@ impl Portals {
         form: &str,
         accept: &str,
     ) -> (u16, Vec<String>, String) {
+        self.device(PHONE, method, path, cookie, form, accept).await
+    }
+
+    async fn device(
+        &self,
+        address: &str,
+        method: &str,
+        path: &str,
+        cookie: &str,
+        form: &str,
+        accept: &str,
+    ) -> (u16, Vec<String>, String) {
         let scope = Scope {
             scheme: "http".into(),
             server: Some("127.0.0.1:8730".parse().unwrap()),
@@ -365,7 +390,7 @@ impl Portals {
             ("host", HOST),
             ("origin", ORIGIN),
             ("x-forwarded-proto", "https"),
-            ("x-forwarded-for", "100.64.0.9"),
+            ("x-forwarded-for", address),
             ("cookie", cookie),
             ("accept", accept),
         ];
@@ -400,7 +425,8 @@ impl Portals {
     /// The page where a code app is set up.
     async fn set_up(&self, cookie: &str, form: &str) -> (u16, String) {
         let path = "/portal/second-factor";
-        let (status, _, page) = self.phone("POST", path, cookie, form, "text/html").await;
+        let method = if form.is_empty() { "GET" } else { "POST" };
+        let (status, _, page) = self.phone(method, path, cookie, form, "text/html").await;
         (status, page)
     }
 
@@ -460,6 +486,18 @@ async fn answers() {
         ("no number", "login", "allow  denied", "deny"),
         ("\"none\" for one", "login", "allow none denied", "deny"),
         ("yes without one", rdp, "allow none allowed", "allow"),
+        (
+            "digits and letters that are not ASCII",
+            "login",
+            "allow %D9%A4%D9%A2 denied, allow right gone",
+            "deny",
+        ),
+        (
+            "not ASCII without one",
+            rdp,
+            "allow n%C3%B6ne denied, allow none gone",
+            "deny",
+        ),
         ("a guess there", rdp, "allow 10 denied", "deny"),
         ("too late", "login", "allow right gone", "timeout"),
     ] {
@@ -568,6 +606,16 @@ async fn second_step() {
             let names = ["__Host-mios_portal=", "__Host-mios_step=\"\"; "];
             for (cookie, name) in cookies.iter().zip(names) {
                 assert!(cookie.starts_with(name), "{case}: {cookie}");
+                // A browser takes a __Host- cookie, and drops it again, only with this path.
+                assert!(cookie.contains("; Path=/;"), "{case}: {cookie}");
+                assert!(cookie.ends_with("; Secure"), "{case}: {cookie}");
+            }
+            // The login opens on its own device and no other, as one without a second step.
+            let session = cookies[0].split(';').next().unwrap();
+            let page = "/portal/second-factor";
+            for (address, want) in [(PHONE, 200), ("100.64.0.10", 303)] {
+                let got = portals.device(address, "GET", page, session, "", "text/html");
+                assert_eq!(got.await.0, want, "{case}: from {address}");
             }
             let again = portals.step(&cookie, form).await.0;
             assert_eq!((cookies.len(), again), (2, 403), "{case}: a step ends");
@@ -624,23 +672,29 @@ async fn second_step() {
     assert_eq!(seen, [200, 200, 200, 200, 429, 429]);
 }
 
-/// A code app is set up in front of a machine.
+/// The secret and the page's own value, when a page shows them.
+fn shown(page: &str) -> Option<(String, String)> {
+    let after = |mark: &str, end: char| Some(page.split_once(mark)?.1.split_once(end)?.0);
+    let secret = after("letter-spacing:.1em\">", '<')?.replace(' ', "");
+    Some((secret, after("name=\"setup\" value=\"", '"')?.to_owned()))
+}
+
+/// A code app is set up on another machine, and replaced from the tailnet.
 async fn code_app() {
     let database = database("approval_codes").await;
     let portals = Portals::new(&database, &settings("on", true));
-    let session = auth::log_in(&portals.app, PERSON, PASSWORD_HASH, "phone", &[], 3600);
-    let cookie = format!("__Host-mios_portal={}", session.await.unwrap());
-    // An app being set up in front of the machine: a sign-in from elsewhere neither sees nor finishes it.
-    let codes = &portals.app.part::<Approvals>().codes;
-    let being_set_up = (SECRET.to_owned(), py::now() + 600.0);
-    held(&codes.new).insert((PERSON.to_owned(), String::new()), being_set_up);
-    let code = codes::code_at(b"12345678901234567890", (py::now() / 30.0) as i64).unwrap();
-    let (_, page) = portals.set_up(&cookie, &format!("code={code}")).await;
-    assert!(page.contains("No code app is set up"), "{page}");
+    let anna = format!(
+        "INSERT INTO account (name, kind, uid, enabled, is_admin, password_hash, meta)
+         VALUES ('anna', 'user', 1001, true, true, '{PASSWORD_HASH}', '{{\"services\": [\"portal\"]}}')"
+    );
+    database.client.batch_execute(&anna).await.unwrap();
+    let session = |user| auth::log_in(&portals.app, user, PASSWORD_HASH, "phone", &[], 3600);
+    let cookie = format!("__Host-mios_portal={}", session(PERSON).await.unwrap());
+    let anna = format!("__Host-mios_portal={}", session("anna").await.unwrap());
     let (status, page) = portals.set_up(&cookie, "do=new").await;
     assert_eq!(status, 200);
     let elsewhere = "Set up your first code app in front of one";
-    assert!(page.contains(elsewhere) && !page.contains("<svg"), "{page}");
+    assert!(page.contains(elsewhere) && shown(&page).is_none(), "{page}");
     // The app set up on another machine comes from the shared database, and is replaced only with its code.
     let other = format!("INSERT INTO second_factor VALUES ('{PERSON}', '{SECRET}', 1700000000)");
     database.client.batch_execute(&other).await.unwrap();
@@ -657,19 +711,112 @@ async fn code_app() {
     // Codes cannot be guessed here either.
     assert_eq!(portals.set_up(&cookie, guess).await.0, 429);
     auth::forgive_attempts(&portals.app, COUNTED);
-    let form = format!("do=new&current={}", portals.code());
-    let (_, page) = portals.set_up(&cookie, &form).await;
-    assert!(page.contains("<svg"), "{page}");
-    let (_, wrong) = portals.set_up(&cookie, "code=000000").await;
-    assert!(wrong.contains("That code is not right"), "{wrong}");
-    let new = page.split("letter-spacing:.1em\">").nth(1).unwrap();
-    let new = new.split("</code>").next().unwrap().replace(' ', "");
-    let rules = checked();
-    let mut every = (0..1_000_000).map(|n| format!("{n:06}"));
-    let right = every.find(|code| step_of_code(&new, code, &rules, py::now()).is_some());
-    let form = format!("code={}", right.unwrap());
-    let (_, page) = portals.set_up(&cookie, &form).await;
-    assert!(page.contains("Your code app is set up"), "{page}");
-    let shared = format!("SELECT count(*) FROM second_factor WHERE secret = '{new}'");
+    let mut started = vec![];
+    for _ in 0..2 {
+        let form = format!("do=new&current={}", portals.code());
+        let (_, page) = portals.set_up(&cookie, &form).await;
+        assert!(page.contains("<svg"), "{page}");
+        let (secret, setup) = shown(&page).expect(&page);
+        let key = codes::base32(&secret).unwrap();
+        let code = codes::code_at(&key, (py::now() / 30.0) as i64).unwrap();
+        started.push((secret, setup, code));
+    }
+    let (_, old_setup, old_code) = &started[0];
+    let (secret, setup, code) = &started[1];
+    let ended = "<b>This set-up ended. Start it again.</b>";
+    let since = "A code app is set up since";
+    for (case, who, form, want, shows) in [
+        ("their other page", &cookie, String::new(), since, false),
+        ("it finishes", &cookie, format!("code={code}"), ended, false),
+        (
+            "no value",
+            &cookie,
+            format!("code={code}&setup="),
+            ended,
+            false,
+        ),
+        (
+            "a wrong value",
+            &cookie,
+            format!("code={code}&setup=x"),
+            ended,
+            false,
+        ),
+        (
+            "started again",
+            &cookie,
+            format!("code={old_code}&setup={old_setup}"),
+            ended,
+            false,
+        ),
+        (
+            "the new code there",
+            &cookie,
+            format!("code={code}&setup={old_setup}"),
+            ended,
+            false,
+        ),
+        (
+            "another person",
+            &anna,
+            format!("code={code}&setup={setup}"),
+            ended,
+            false,
+        ),
+        (
+            "they look",
+            &anna,
+            format!("setup={setup}"),
+            "No code app is set up",
+            false,
+        ),
+        (
+            "its page",
+            &cookie,
+            format!("setup={setup}"),
+            "Scan this with",
+            true,
+        ),
+        (
+            "a wrong code",
+            &cookie,
+            format!("code=000000&setup={setup}"),
+            "That code is not right",
+            true,
+        ),
+        (
+            "not ASCII",
+            &cookie,
+            format!("code=%D9%A4&setup={setup}"),
+            "That code is not right",
+            true,
+        ),
+        (
+            "the right one",
+            &cookie,
+            format!("code={code}&setup={setup}"),
+            "Your code app is set up",
+            false,
+        ),
+        (
+            "once more",
+            &cookie,
+            format!("code={code}&setup={setup}"),
+            ended,
+            false,
+        ),
+    ] {
+        let (status, page) = portals.set_up(who, &form).await;
+        assert!(
+            status == 200 && page.contains(want),
+            "{case}: {status} {page}"
+        );
+        let seen = shown(&page).map(|(seen, _)| seen);
+        assert_eq!(seen.as_ref(), shows.then_some(secret), "{case}");
+        let stored = portals.app.part::<Approvals>().codes.read(PERSON).unwrap();
+        let done = ["the right one", "once more"].contains(&case);
+        assert_eq!(stored["secret"] == **secret, done, "{case}");
+    }
+    let shared = format!("SELECT count(*) FROM second_factor WHERE secret = '{secret}'");
     database.until(&shared, 1).await;
 }

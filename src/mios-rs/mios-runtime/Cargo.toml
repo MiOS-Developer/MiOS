@@ -25,6 +25,9 @@ serde_json = { workspace = true, features = ["preserve_order"] }
 sha2.workspace = true
 tempfile.workspace = true
 tiny_http = "0.12"
+tokio.workspace = true
+# What `postgres` is built on; it alone can give up a connection.
+tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
 toml.workspace = true
 toml_edit.workspace = true
 tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }

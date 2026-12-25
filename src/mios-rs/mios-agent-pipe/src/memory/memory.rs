@@ -318,6 +318,7 @@ pub fn letta_dispatch_handler<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ctx, server::registries::ConvKey};
     use std::{sync::Mutex, time::Duration};
 
     type Seen = Arc<Mutex<Vec<(String, Value)>>>;
@@ -434,7 +435,13 @@ mod tests {
                 vec![],
             ),
         ] {
-            let mut done = letta_dispatch_handler(app, tool, &args, Some("s")).await;
+            // A recall names no session here, so it is the one of the request.
+            let session = (tool != "recall").then_some("s");
+            let mut done = ctx::scope(async {
+                ctx::set(ConvKey("s".into()));
+                letta_dispatch_handler(app, tool, &args, session).await
+            })
+            .await;
             if case == "unreachable" {
                 let why = done.as_mut().unwrap()["stderr"].take();
                 assert_ne!(why, "", "{case}");

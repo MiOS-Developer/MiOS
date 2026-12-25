@@ -260,6 +260,22 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
+    async fn a_session_with_a_nul_is_stored() {
+        let database = pg::testing::Database::with_schema("chat_history").await;
+        let app = database.app("", &[]);
+        for text in ["a\0b", r"a\u0000b"] {
+            let sent = [json!({"role": "tool", "content": text})];
+            save_gateway_session(&app, "s\0", &sent).await;
+            let content = text.replace('\0', "\u{fffd}");
+            assert_eq!(
+                get_gateway_session(&app, "s\0").await,
+                [json!({"role": "tool", "content": content})]
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_summary_is_the_models_text_or_nothing() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = format!("http://{}", listener.local_addr().unwrap());

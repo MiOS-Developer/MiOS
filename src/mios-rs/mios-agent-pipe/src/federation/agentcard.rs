@@ -318,7 +318,11 @@ kind = "  "
             "node:potato": {"endpoint": "http://10.0.0.9:11435/v1", "model": "mios-agent-cpu", "role": "research", "job": "Concurrent research worker -- one MiOS-Agent brain dispatched on this node to research a facet in parallel with the rest of the pool.", "default": false, "strengths": ["research", "web_search", "summarize"], "lane": "cpu", "blade": "potato", "sub_lane": "", "vram_mb": 0, "ram_mb": 0, "tool_capable": true, "fanout": true, "cpu_endpoint": "", "cpu_model": "", "api": "", "health_gate": true, "failover_agents": [], "research_only": false, "kind": "gpu", "model_kind": "embed", "chat_template_kwargs": {"enable_thinking": false}, "engines": {"cpu": {"endpoint": "http://10.0.0.9:11435/v1", "model": "mios-agent-cpu"}, "alt": {"endpoint": "http://10.0.0.8:1/v1", "model": "mios-agent-cpu"}}},
             "node:loc": {"endpoint": "http://127.0.0.1:9/v1", "model": "mios-agent", "role": "research", "job": "Concurrent research worker -- one MiOS-Agent brain dispatched on this node to research a facet in parallel with the rest of the pool.", "default": false, "strengths": ["a"], "lane": "gpu", "blade": "", "sub_lane": "", "vram_mb": 0, "ram_mb": 512, "tool_capable": false, "fanout": true, "cpu_endpoint": "", "cpu_model": "", "api": "openai", "health_gate": false, "failover_agents": [], "research_only": false, "engines": {"gpu": {"endpoint": "http://127.0.0.1:9/v1", "model": "mios-agent"}}}
         });
-        assert_eq!(Value::Object(agents).to_string(), want.to_string());
+        assert_eq!(
+            Value::Object(agents).to_string(),
+            want.to_string(),
+            "the whole registry"
+        );
         let auth = app
             .part::<Config>()
             .agent_auth_by_hostport
@@ -329,7 +333,7 @@ kind = "  "
             "10.1.2.3:9000".to_owned(),
             "Authorization: Bearer tok9".to_owned(),
         )];
-        assert_eq!(auth, known.into());
+        assert_eq!(auth, known.into(), "the header for the remote agent");
 
         // The names that load, and why a node that insists on its catalogue will not start.
         let agent = "[agents.a]\nendpoint = 'http://localhost:1/v1'\n";
