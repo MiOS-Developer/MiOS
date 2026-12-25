@@ -21,12 +21,13 @@ use axum::{
     Json, Router,
 };
 use futures_util::future::{join_all, BoxFuture};
+use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
 };
 
 /// One registered tool: its key `mcp.<server>.<tool>` and its metadata object (`server_id`, `tool`,
@@ -128,9 +129,45 @@ fn enabled(cfg: &Value) -> bool {
     cfg.get("enabled").is_none_or(py::truthy)
 }
 
+/// Stands before the text of a value that a `Value` cannot hold, such as NaN, until `plain` or `unfit` has dealt with it.
+const MARK: char = '\u{10ffff}';
+
+fn marked(text: &str) -> Value {
+    json!(format!("{MARK}{text}"))
+}
+
+/// `str(value)`, where a marked text is the bare number that it stands for.
+fn plain(value: &Value) -> String {
+    static MARKED: LazyLock<Option<Regex>> =
+        LazyLock::new(|| Regex::new(&format!(r"{MARK}|'\\U0010ffff([^']*)'")).ok());
+    let text = py::str(value);
+    match &*MARKED {
+        Some(marked) => marked.replace_all(&text, "$1").into_owned(),
+        None => text,
+    }
+}
+
+/// Text for a value with a marked text in it, for the settings Python makes text of anyway.
+fn as_text(value: &mut Value) {
+    let text = plain(value);
+    if text != py::str(value) {
+        *value = text.into();
+    }
+}
+
+/// A mere number for each marked text, so that it is no more a list, a path or an address than it is in Python.
+fn unfit(value: &mut Value) {
+    match value {
+        Value::String(text) if text.starts_with(MARK) => *value = json!(1),
+        Value::Array(rows) => rows.iter_mut().for_each(unfit),
+        Value::Object(rows) => rows.values_mut().for_each(unfit),
+        _ => {}
+    }
+}
+
 /// One `[mcp.servers]` table in the shape of the JSON registries; None when it has no id.
 fn server_from_toml(cfg: &Value, key: &str) -> Option<(String, Value)> {
-    let id = py::str(&setting(
+    let id = plain(&setting(
         cfg,
         "id",
         setting(cfg, "server_label", json!(key)),
@@ -138,15 +175,15 @@ fn server_from_toml(cfg: &Value, key: &str) -> Option<(String, Value)> {
     let id = strip(&id).to_owned();
     let url = server_url(cfg);
     let kind = if py::truthy(&url) { "http" } else { "stdio" };
-    let text = |name, default: &str| py::str(&setting(cfg, name, json!(default)));
+    let text = |name, default: &str| plain(&setting(cfg, name, json!(default)));
     let texts = |name| match &cfg[name] {
-        Value::Array(rows) => rows.iter().map(py::str).collect(),
+        Value::Array(rows) => rows.iter().map(plain).collect(),
         _ => Value::Null,
     };
     let table = |name| match &cfg[name] {
         Value::Object(rows) => rows
             .iter()
-            .map(|(k, v)| (k.clone(), json!(py::str(v))))
+            .map(|(k, v)| (k.clone(), json!(plain(v))))
             .collect(),
         _ => Value::Null,
     };
@@ -175,6 +212,10 @@ fn server_from_toml(cfg: &Value, key: &str) -> Option<(String, Value)> {
     ] {
         if py::truthy(&value) {
             server[name] = value;
+            match name {
+                "command" | "label" => as_text(&mut server[name]),
+                _ => unfit(&mut server[name]),
+            }
         }
     }
     (!id.is_empty()).then_some((id, server))
@@ -193,27 +234,22 @@ fn registry_paths(app: &App) -> Vec<PathBuf> {
     paths
 }
 
-/// The servers of one registry file, by id. What a `Value` cannot hold, such as NaN, is its `str` where Python makes text of
-/// a setting anyway, and a mere number elsewhere, so that it is no more a list, a path or an address than it is there.
-/// A null byte for half a surrogate pair: no command, folder or header takes one.
+/// The servers of one registry file, by id. A null byte for half a surrogate pair: no command, folder or header takes one.
 fn servers_of(text: &str) -> Vec<(String, Value)> {
-    const TEXTS: [&str; 7] = [
-        "id",
-        "server_label",
-        "label",
-        "transport",
-        "command",
-        "env",
-        "headers",
-    ];
-    let read = |number: fn(&str) -> Value| py::loads_with(text, '\0', number).unwrap_or_default();
-    let (mut numbers, mut texts) = (read(|_| json!(1)), read(|word| json!(word)));
+    let mut registry = py::loads_with(text, '\0', marked).unwrap_or_default();
     let mut servers = Vec::new();
-    let rows = numbers.get_mut("servers").and_then(Value::as_array_mut);
-    for (at, server) in rows.into_iter().flatten().enumerate() {
+    let rows = registry.get_mut("servers").and_then(Value::as_array_mut);
+    for server in rows.into_iter().flatten() {
         for (name, value) in server.as_object_mut().into_iter().flatten() {
-            if TEXTS.contains(&name.as_str()) {
-                *value = texts["servers"][at][name].take();
+            match (name.as_str(), value) {
+                ("headers" | "env", Value::Object(rows)) => rows.values_mut().for_each(as_text),
+                ("examples", Value::Array(rows)) => rows.iter_mut().for_each(as_text),
+                (
+                    "id" | "server_label" | "label" | "transport" | "command" | "namespace"
+                    | "tier" | "taint",
+                    value,
+                ) => as_text(value),
+                (_, value) => unfit(value),
             }
         }
         let id = py::str_or_empty(&setting(server, "id", server["server_label"].clone()));
@@ -233,11 +269,12 @@ fn load_registry(app: &App, paths: &[PathBuf]) -> Vec<Value> {
             by_id.extend(servers_of(&text));
         }
     }
-    let servers = match config::toml_section(app, "mcp").get_mut("servers") {
-        Some(Value::Object(rows)) => std::mem::take(rows).into_iter().collect(),
-        Some(Value::Array(rows)) => rows.drain(..).map(|cfg| (String::new(), cfg)).collect(),
-        _ => Vec::new(),
-    };
+    let servers =
+        match config::toml_section_with(app, "mcp", &|text| marked(&text)).get_mut("servers") {
+            Some(Value::Object(rows)) => std::mem::take(rows).into_iter().collect(),
+            Some(Value::Array(rows)) => rows.drain(..).map(|cfg| (String::new(), cfg)).collect(),
+            _ => Vec::new(),
+        };
     by_id.extend(
         servers
             .iter()
@@ -852,6 +889,20 @@ mod tests {
                 r#"[{"id": "a", "enabled": false}, {"id": "b", "url": "http://b"}]"#,
             ),
             ("no server", "", ["[1]", r#"{"servers": 5}"#, "{}"], "[]"),
+            (
+                "what JSON has no form for",
+                r#"
+                [mcp.servers.a]
+                command = "run"
+                args = [nan, 07:32:00.5]
+                cwd = nan
+                tier = [inf, "q'x"]
+                examples = [2026-01-02T03:04:05Z]
+                headers = {A = 2026-01-02T03:04:05.120-02:30, B = [nan, "x"], C = nan}
+                label = 2026-01-02"#,
+                ["{}"; 3],
+                r#"[{"id": "a", "transport": "stdio", "enabled": true, "tier": "[inf, \"q'x\"]", "namespace": "", "taint": "", "command": "run", "args": ["nan", "07:32:00.500000"], "cwd": 1, "headers": {"A": "2026-01-02 03:04:05.120000-02:30", "B": "[nan, 'x']", "C": "nan"}, "label": "2026-01-02", "examples": ["2026-01-02 03:04:05+00:00"]}]"#,
+            ),
         ] {
             let mut paths = vec![dir.path().join("absent.json")];
             for (at, text) in files.iter().enumerate() {
@@ -864,7 +915,8 @@ mod tests {
 
         let odd = r#"{"servers": [5, {"id": NaN, "label": 123456789012345678901234567890, "allowed_tools": NaN,
             "cwd": -Infinity, "enabled": NaN, "headers": {"A": NaN, "B": -Infinity, "C": 123456789012345678901234567890,
-            "D": 18446744073709551615, "E": -0, "F": 1e999, "G": 1e16}, "env": {"V": "\ud800"}, "args": [NaN], "url": NaN}]}"#;
+            "D": 18446744073709551615, "E": -0, "F": 1e999, "G": 1e16, "H": [NaN, 1.0, null, "NaN"]},
+            "namespace": NaN, "tier": 123456789012345678901234567890, "taint": {"a": [Infinity]}, "examples": [NaN, "x", 1], "env": {"V": "\ud800"}, "args": [NaN], "url": NaN}]}"#;
         let (id, server) = servers_of(odd).pop().unwrap();
         assert_eq!(id, "nan");
         let big = "123456789012345678901234567890";
@@ -872,7 +924,11 @@ mod tests {
         let sent = sent.collect::<Vec<_>>().join(" ");
         assert_eq!(
             sent,
-            format!("nan -inf {big} 18446744073709551615 0 inf 1e+16")
+            format!("nan -inf {big} 18446744073709551615 0 inf 1e+16 [nan, 1.0, None, 'NaN']")
+        );
+        assert_eq!(
+            json!(["namespace", "tier", "taint", "examples"].map(|name| &server[name])),
+            json!(["nan", big, "{'a': [inf]}", ["nan", "x", 1]])
         );
         assert_eq!([&server["label"], &server["env"]["V"]], [big, "\0"]);
         for at in ["/allowed_tools", "/cwd", "/url", "/args/0"] {
@@ -1277,6 +1333,9 @@ mod tests {
                 "nullable": {"type": ["string", "null"]}, "needed": {"type": "string"}},
                 "required": ["needed"], "additionalProperties": false}},
             {"name": "remote", "inputSchema": {"type": "object", "$ref": "https://example.invalid/blocked.json"}},
+            {"name": "spare", "inputSchema": {"type": "object", "properties": {"a": {"$ref": "https://example.invalid/a.json"},
+                "b": {"not": {"$ref": "https://example.invalid/b.json#/definitions/x"}},
+                "d": {"anyOf": [{"type": "string"}, {"$ref": "other.json#name"}]}}}},
             {"name": "swap", "inputSchema": {"type": "object"}}, {"name": "fails", "inputSchema": {"type": "object"}}]"#,
         );
         // Arguments that cannot be passed on as sent are refused; such a number elsewhere in the body does no harm.
@@ -1294,6 +1353,11 @@ mod tests {
             pick | {"needed": null} | route | refused | []
             pick | {"needed": null} | model | refused | []
             remote | {} | route | refused | []
+            spare | {"c": 1} | route | ok | [{"c": 1}]
+            spare | {"a": 1} | route | refused | []
+            spare | {"b": 1} | route | refused | []
+            spare | {"d": "x"} | route | ok | [{"d": "x"}]
+            spare | {"d": 1} | route | refused | []
             hidden | {} | route | hidden | []
             swap | {} | route | replaced | [{}]
             fails | {} | route | unknown | [{}]"#;

@@ -342,15 +342,42 @@ pub fn section(data: &Value, name: &str) -> Value {
 /// The `[name]` table of the settings in use, with `$VAR` and `${VAR}` in its text replaced from the environment. A date
 /// or a nan is its text, as `str` gives it.
 pub fn toml_section(app: &App, name: &str) -> Value {
+    toml_section_with(app, name, &|text| text.into())
+}
+
+/// `toml_section` with a say in what stands for a date or a nan: `odd` gets its text.
+pub fn toml_section_with(app: &App, name: &str, odd: &dyn Fn(String) -> Value) -> Value {
     let mut table = section(&effective(app), name);
-    expand(app, &mut table);
+    expand(app, &mut table, odd);
     table
 }
 
-fn expand(app: &App, value: &mut Value) {
+/// `str` of a date, a time, an infinity or nan that stands so in TOML.
+fn python_text(literal: &str) -> String {
+    let Ok(at) = literal.parse::<toml::value::Datetime>() else {
+        return literal.to_owned();
+    };
+    let mut parts: Vec<_> = at.date.iter().map(ToString::to_string).collect();
+    if let Some(time) = at.time {
+        let mut text = format!("{:02}:{:02}:{:02}", time.hour, time.minute, time.second);
+        let micros = time.nanosecond / 1000;
+        if micros > 0 {
+            text += &format!(".{micros:06}");
+        }
+        text += &match at.offset {
+            Some(toml::value::Offset::Z) => "+00:00".into(),
+            Some(offset) => offset.to_string(),
+            None => String::new(),
+        };
+        parts.push(text);
+    }
+    parts.join(" ")
+}
+
+fn expand(app: &App, value: &mut Value, odd: &dyn Fn(String) -> Value) {
     static VARIABLE: LazyLock<Regex> = LazyLock::new(|| regex(r"\$([A-Za-z0-9_]+|\{[^}]*\})"));
     if let Some(text) = literal(value) {
-        *value = text.into();
+        *value = odd(python_text(text));
         return;
     }
     match value {
@@ -369,8 +396,8 @@ fn expand(app: &App, value: &mut Value) {
                 })
                 .into_owned();
         }
-        Value::Array(rows) => rows.iter_mut().for_each(|row| expand(app, row)),
-        Value::Object(rows) => rows.values_mut().for_each(|row| expand(app, row)),
+        Value::Array(rows) => rows.iter_mut().for_each(|row| expand(app, row, odd)),
+        Value::Object(rows) => rows.values_mut().for_each(|row| expand(app, row, odd)),
         _ => {}
     }
 }
@@ -1248,7 +1275,7 @@ fn huge_number(text: &str, at: usize) -> Option<(Range<usize>, i64)> {
 /// It holds the value's own text, so a save writes it back as it was.
 const LITERAL: &str = "$toml";
 
-fn from_toml(value: &toml::Value) -> Value {
+pub fn from_toml(value: &toml::Value) -> Value {
     match value {
         toml::Value::Datetime(at) => json!({ LITERAL: at.to_string() }),
         toml::Value::Float(number) if !number.is_finite() => {
@@ -2128,10 +2155,11 @@ mod tests {
         let t = toml_section(&app, "t");
         assert_eq!(t["url"], "h/h/${NONE}");
         let mut dated =
-            parse_toml("d = 2026-01-02\nh = { n = nan, t = [07:32:00, -inf] }").unwrap();
+            parse_toml("d = 2026-01-02T03:04:05.12Z\nh = { n = nan, t = [07:32:00, -inf, 2026-01-02t03:04:05-00:00, 07:32:00.0] }").unwrap();
         assert_eq!(section(&dated, "d"), json!({}));
-        expand(&app, &mut dated);
-        let texts = json!({"d": "2026-01-02", "h": {"n": "nan", "t": ["07:32:00", "-inf"]}});
+        expand(&app, &mut dated, &|text| text.into());
+        let list = json!(["07:32:00", "-inf", "2026-01-02 03:04:05+00:00", "07:32:00"]);
+        let texts = json!({"d": "2026-01-02 03:04:05.120000+00:00", "h": {"n": "nan", "t": list}});
         assert_eq!(dated, texts);
         assert_eq!(cfg_num(&app, &t, "A", "a", 5), 7);
         assert_eq!(cfg_num(&app, &t, "BAD", "a", 5), 0);
