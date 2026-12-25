@@ -169,29 +169,45 @@ const CASES: &[Case] = &[
         // No device of this machine is ever read.
         stand_in(dir.path(), "cryptsetup", "#!/bin/sh\nexit 1\n");
         let (vendor, host) = (dir.path().join("vendor.toml"), dir.path().join("host.toml"));
-        let disabled = "LUKS enrollment disabled in merged configuration.\n";
-        for (settings, own, is_off) in [
-            (table("recovery = true"), "", false),
-            (old.into(), "", true),
-            (format!("{old}{off}"), "", true),
-            (table("recovery = true"), off, true),
-        ] {
-            write(&vendor, &settings);
+        let enroll = |settings: &str, own: &str| {
+            write(&vendor, settings);
             write(&host, own);
-            let done = miosd("mios-luks-enroll")
+            miosd("mios-luks-enroll")
                 .args(["--check"])
                 .path_first(dir.path())
                 .env("MIOS_VENDOR_TOML", &vendor)
                 .env("MIOS_HOST_TOML", &host)
                 .env("MIOS_VENDOR_TOML_D", dir.path().join("none"))
                 .env("MIOS_HOST_TOML_D", dir.path().join("none"))
-                .done()?;
-            assert_eq!(done.out == disabled, is_off, "{settings}{own}{done:?}");
-            // An enabled run goes on to this machine's own devices, where it has some.
-            if is_off || !Path::new("/etc/crypttab").exists() {
-                assert_eq!((done.code, done.err.as_str()), (0, ""), "{settings}{own}");
-            }
+                .done()
+        };
+        let disabled = "LUKS enrollment disabled in merged configuration.\n";
+        let good = table("recovery = true");
+        for (settings, own) in [
+            (old, ""),
+            (&format!("{old}{off}"), ""),
+            (good.as_str(), off),
+        ] {
+            let done = enroll(settings, own)?;
+            let said = (done.code, done.out.as_str(), done.err.as_str());
+            assert_eq!(said, (0, disabled, ""), "{settings}{own}");
+        }
+        let done = enroll(&good, "")?;
+        if Path::new("/etc/crypttab").exists() {
+            // An enabled run goes on to this machine's own devices.
+            assert_ne!(done.out, disabled);
             lacks(&done.err, &["security.luks"])?;
+        } else {
+            let said = (done.code, done.out.as_str(), done.err.as_str());
+            assert_eq!(said, (0, "No encrypted devices configured.\n", ""));
+        }
+        for (settings, why) in [
+            (table("recovery = false"), "recovery"),
+            (good.replace("7,14", "7,99"), "PCRs must be"),
+        ] {
+            let done = enroll(&settings, "")?;
+            assert_eq!((done.code, done.out.as_str()), (1, ""), "{settings}");
+            has(&done.err, &["LUKS enrollment: ", why])?;
         }
         let projected = |settings: &str| {
             write(&vendor, settings);
@@ -343,7 +359,7 @@ const OFF: &str = "mode = 'off'";
 
 /// Settings; service; what is typed ($pw, $code, one `|` between answers, `;` before a second sign-in); what the
 /// owner's other screen says; what is out of order; the result: in or out, how many prompts, who was asked what;
-/// texts that the person sees or that were sent.
+/// texts that the person sees or that were sent, or after a `!` that no message to the person has, in any letter case.
 type SignIn = (
     &'static str,
     &'static str,
@@ -367,7 +383,7 @@ const SIGN_INS: &[SignIn] = &[
     (ON, "mios-remote-login", "$pw|", "unavailable", FINE, "out 2 portal/open portal/wait", &["the database does not answer"]),
     (ON, "greetd", "$pw|", "refused too many sign-ins are waiting from this source", FINE, "out 2 portal/open", &["too many sign-ins"]),
     (ON, "login", "$pw|$code;$pw|$code", "deny", FINE, "in 2; out 2 portal/open portal/wait", &[]),
-    (ON, "greetd", "$pw|$code", "allow", |lab| lab.real_key(), "in 2", &[]),
+    (ON, "greetd", "$pw|$code", "allow", |lab| lab.real_key(), "in 2", &["!touch"]),
     // A socket that others could have made is not the Portal.
     (ON, "greetd", "$pw|", "allow", |lab| chmod(&lab.portal, 0o666), "out 2", &["the Portal does not answer"]),
     (ON, "greetd", "$pw|", "allow", |lab| chmod(lab.portal.parent().unwrap(), 0o777), "out 2", &["the Portal does not answer"]),
@@ -680,9 +696,7 @@ impl Bench {
                 .done()?;
             let calls = std::mem::take(&mut *seen.lock().unwrap());
             let mut short = String::from(if done.code == 0 { "in" } else { "out" });
-            if self.modules.is_some() {
-                short += &format!(" {}", done.out.matches("PROMPT: ").count());
-            }
+            short += &format!(" {}", done.out.matches("PROMPT: ").count());
             for call in calls.lines() {
                 short += &format!(" {}", call.split_once(' ').unwrap().0);
             }
@@ -690,14 +704,21 @@ impl Bench {
             all += &format!("{}{}{calls}", done.out, done.err);
         }
         let want = match self.modules {
-            Some(_) => want.to_owned(),
-            // Without the real code module nobody is asked for a code.
-            None => want.replace(" 1", "").replace(" 2", ""),
+            // Every second prompt is the code module's, but for the lock screen, where MiOS's own module asks.
+            None if service != "hyprlock" => want.replace(" 2", " 1"),
+            _ => want.to_owned(),
         };
         if result.join("; ") != want {
             return Err(format!("{result:?}, expected {want}\n{all}").into());
         }
         for text in texts {
+            if let Some(unwanted) = text.strip_prefix('!') {
+                let mut told = all.lines().filter(|line| line.starts_with("INFO: "));
+                if told.any(|line| line.to_lowercase().contains(unwanted)) {
+                    return Err(format!("the person was told of {unwanted}\n{all}").into());
+                }
+                continue;
+            }
             let text = text.replace("$pw", PASSWORD).replace("$me", &self.me);
             has(&all, &[&text]).map_err(|e| format!("{e}\n{all}"))?;
         }
