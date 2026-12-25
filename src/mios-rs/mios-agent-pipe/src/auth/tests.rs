@@ -436,9 +436,31 @@ async fn the_gates_let_in_only_whom_they_should() {
         403 GET /v1 | Cookie: {session} | Tailscale-Funnel-Request: ?1
         401 GET /portal/proxy/3000/ | Cookie: {session} | {link}
         401 GET /portal/pr%6Fxy/3000/ | Cookie: {session} | {link}
-        401 GET /portal/search?q=x | Cookie: {session} | {link}"#
+        401 GET /portal/search?q=x | Cookie: {session} | {link}
+        101 GET /terminal | {WEBSOCKET} | Cookie: {session} | Origin: {ORIGIN}
+        403 GET /terminal | {WEBSOCKET} | Cookie: {session} | Origin: https://other.tail0000.ts.net"#
     ))
     .await;
+    // The name ai has several ports, and each signs in for itself.
+    for port in ["", ":8178", ":8179", ":8510", ":8800"] {
+        let at = format!("{AI}{port}");
+        let origin = format!("https://{at}");
+        let form = format!("password={}", quote("own pässword", ""));
+        let headers = [("Host", &*at), ("Origin", &origin), ("body", &form)];
+        let (status, headers, _) = pipe.ask("POST", "/portal/login", &headers).await;
+        assert_eq!(status, 303, "{at}");
+        let cookie = latin1(&headers["set-cookie"]);
+        let own = format!("Host: {at} | Cookie: {}", cookie.split(';').next().unwrap());
+        pipe.check(&format!(
+            "401 GET /v1 | Host: {at}
+            401 POST /inference | Host: {at}
+            403 GET /terminal | {WEBSOCKET} | Host: {at}
+            200 GET /v1 | {own} | Origin: {origin}
+            101 GET /terminal | {WEBSOCKET} | {own} | Origin: {origin}
+            401 GET /v1 | {own} | Origin: https://{AI}:9999"
+        ))
+        .await;
+    }
 
     // A request the server did not mark must sign in.
     let (unmarked, ()) = axum::http::Request::new(()).into_parts();
@@ -509,7 +531,8 @@ async fn the_gates_let_in_only_whom_they_should() {
         ("X-Forwarded-Proto", "http"),
     ];
     let here = direct("127.0.0.1:8700", "127.0.0.1:41000");
-    let rows = "403 GET /v1 | Origin: https://evil.example
+    let rows = format!(
+        "403 GET /v1 | Origin: https://evil.example
         403 GET /v1 | Origin: null
         403 GET /v1 | Origin: http://localhost:3000
         403 GET /v1 | Host: evil.example:8700
@@ -520,8 +543,10 @@ async fn the_gates_let_in_only_whom_they_should() {
         200 GET /v1 | Host: 127.0.0.1:8700
         200 GET /v1 | Host: host.containers.internal:8700
         200 GET /v1 | Origin: moz-extension://5f9c
-        200 GET /v1 | Sec-Fetch-Site: cross-site | Sec-Fetch-Mode: navigate";
-    check(&pipe.router, &usual, &here, rows).await;
+        200 GET /v1 | Sec-Fetch-Site: cross-site | Sec-Fetch-Mode: navigate
+        101 GET /terminal | {WEBSOCKET}"
+    );
+    check(&pipe.router, &usual, &here, &rows).await;
 
     // A wider listener still tells the tailnet apart.
     let gate = test_gate();
