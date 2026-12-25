@@ -140,7 +140,7 @@ How the rewrite decides a token, and what it keeps:
   corpus carries a landing by the comment's hash, which the rewrite changes: `mios-manual rehash` moves each
   rewritten comment's ledger rows and `mios-src` doc markers to its new hash, so `distill` does not land the
   same prose twice.
-- **The frozen-list gates.** `tools/check-tasks.py` reads the rewritten frozen lists: TASKS.md rows and
+- **The frozen-list gates.** The `mios-gate` task checks read the rewritten frozen lists: TASKS.md rows and
   sections by `task_<number>`; AGY-TASKS.md headings by `task_<number>` (a range banner is one task now).
   `[tasks].schema_from` names the first task the schema is demanded of and `schema_also` the ones created
   after it but filed before it, so the demanded set is exactly the one the AGY number floor described.

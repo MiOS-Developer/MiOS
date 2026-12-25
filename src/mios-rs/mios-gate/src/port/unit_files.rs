@@ -1,10 +1,10 @@
 // AI-hint: Checks over the shipped unit files: root-unit roster and hardening, preset decisions, dependency closure, greenboot probe coverage, and an OS updater in the package set.
 // AI-related: usr/lib/systemd/system, usr/lib/systemd/system-preset/90-mios.preset, usr/lib/greenboot/check, usr/share/mios/mios.toml
-use super::support::{self, Check, Walk, SSOT};
+use super::support::{self, Check, SSOT};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use toml::Value;
 
@@ -233,13 +233,23 @@ fn analyze(root: &Path, units: &[&String]) -> Result<Option<Output>, String> {
     Ok(None)
 }
 
-/// Every unit `systemd-analyze` scored, with its exposure level.
-fn scores(stdout: &str) -> Result<Vec<(String, f64)>, String> {
+/// How many units `systemd-analyze` scored, and a finding for each above `ceiling`.
+fn exposures(stdout: &str, ceiling: f64) -> Result<(usize, Vec<String>), String> {
     let line = regex(r"Overall exposure level for (mios-[^:\n]+): ([\d.]+)")?;
-    Ok(line
-        .captures_iter(stdout)
-        .filter_map(|c| Some((c[1].to_owned(), c[2].parse().ok()?)))
-        .collect())
+    let (mut scored, mut findings) = (0, Vec::new());
+    for found in line.captures_iter(stdout) {
+        let Ok(score) = found[2].parse::<f64>() else {
+            continue;
+        };
+        scored += 1;
+        if score > ceiling {
+            findings.push(format!(
+                "{}: exposure score {score:.1} exceeds threshold {ceiling:.1} (systemd-analyze security ratchet)",
+                &found[1]
+            ));
+        }
+    }
+    Ok((scored, findings))
 }
 
 fn unit_security(root: &Path) -> Result<Check, String> {
@@ -285,17 +295,15 @@ fn unit_security(root: &Path) -> Result<Check, String> {
     let mut notes = Vec::new();
     if !confined.is_empty() {
         if let Some(out) = analyze(root, &confined)? {
-            let scored = scores(&String::from_utf8_lossy(&out.stdout))?;
-            if scored.len() < confined.len() {
+            let (scored, exposed) = exposures(&String::from_utf8_lossy(&out.stdout), ceiling)?;
+            if scored < confined.len() {
                 notes.push(format!(
                     "WARNING: systemd-analyze scored {} of {} units",
-                    scored.len(),
+                    scored,
                     confined.len()
                 ));
             }
-            findings.extend(scored.iter().filter(|(_, s)| *s > ceiling).map(|(unit, score)| {
-                format!("{unit}: exposure score {score:.1} exceeds threshold {ceiling:.1} (systemd-analyze security ratchet)")
-            }));
+            findings.extend(exposed);
         } else {
             notes.push(
                 "WARNING: systemd-analyze not available (skipping dynamic exposure scoring)"
@@ -376,6 +384,21 @@ fn template_of(unit: &str) -> Option<String> {
     Some(format!("{name}@.{suffix}"))
 }
 
+/// Every file below `dir`, not following linked directories; one that cannot be listed is an error.
+fn files_below(root: &Path, dir: &str) -> Result<Vec<PathBuf>, String> {
+    let (mut files, mut below) = (Vec::new(), Vec::new());
+    for name in names(root, dir)? {
+        let path = root.join(dir).join(&name);
+        if !path.is_dir() {
+            files.push(path);
+        } else if !path.is_symlink() && !support::WALK_SKIP_DIRS.contains(&name.as_str()) {
+            below.extend(files_below(root, &format!("{dir}/{name}"))?);
+        }
+    }
+    files.extend(below);
+    Ok(files)
+}
+
 fn dependency_closure(root: &Path) -> Result<Check, String> {
     let units = names(root, UNITS)?;
     let mut known = upstream_units(&support::ssot(root)?)?;
@@ -416,7 +439,7 @@ fn dependency_closure(root: &Path) -> Result<Check, String> {
     let mut findings = Vec::new();
     let mut scanned = 0;
     for dir in [UNITS, QUADLETS] {
-        for path in support::walk(&root.join(dir), Walk::default()) {
+        for path in files_below(root, dir)? {
             // A dangling link names a file of the image, not of this tree.
             if !path.exists() {
                 continue;
@@ -583,169 +606,321 @@ fn os_update(root: &Path) -> Result<Check, String> {
     Ok(Check::of(vec![missing.to_owned()], ""))
 }
 
+/// The test bench of this module and storage_tiers: a small tree, a planted change, the exact outcome.
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub mod planted {
+    use super::super::{support::Ctx, Named};
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
 
-    const PRESET: &str = "usr/lib/systemd/system-preset/90-mios.preset";
+    /// A file's text, or one of the markers below. `@` in a link target is the tree's root.
+    pub type Files<'a> = &'a [(&'a str, &'a str)];
+    /// Check, case, the files planted over the check's base tree, the findings wanted.
+    pub type Row<'a> = (&'a str, &'a str, Files<'a>, &'a [&'a str]);
+    /// Removes the path planted before it.
+    pub const GONE: &str = "\0gone";
+    /// Puts everything planted before it into a git index.
+    pub const INDEXED: (&str, &str) = (".git", "\0index");
+    const LINK: &str = "-> ";
 
-    fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
+    pub fn tree(files: &[Files]) -> tempfile::TempDir {
         let tmp = tempfile::tempdir().unwrap();
-        for (file, text) in files {
-            let path = tmp.path().join(file);
+        for (rel, body) in files.iter().copied().flatten() {
+            let path = tmp.path().join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
+            if (*rel, *body) == INDEXED {
+                for args in [&["init", "-q"][..], &["add", "-A"]] {
+                    let git = Command::new("git")
+                        .arg("-C")
+                        .arg(tmp.path())
+                        .args(args)
+                        .status();
+                    assert!(git.unwrap().success(), "git {args:?}");
+                }
+            } else if *body == GONE && path.is_dir() {
+                std::fs::remove_dir_all(path).unwrap();
+            } else if *body == GONE {
+                std::fs::remove_file(path).unwrap();
+            } else if let Some(target) = body.strip_prefix(LINK) {
+                let target = target.replace('@', tmp.path().to_str().unwrap());
+                std::os::unix::fs::symlink(target, path).unwrap();
+            } else {
+                std::fs::write(path, body).unwrap();
+            }
         }
         tmp
     }
 
-    fn findings(run: fn(&Path) -> Result<Check, String>, files: &[(&str, &str)]) -> Vec<String> {
-        run(tree(files).path()).unwrap().findings
+    /// The checkout these sources belong to.
+    pub fn shipped() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
     }
 
-    #[test]
-    fn nothing_is_clean_without_the_ssot() {
-        for (name, run) in CHECKS {
-            let tmp = tree(&[(PRESET, "")]);
-            let root = tmp.path().to_owned();
-            let outcome = run(&support::Ctx { root, args: vec![] });
-            assert!(outcome.cannot_run.is_some(), "{name}");
+    /// The findings of one check, or the reason it could not run; `@` is the root.
+    pub fn outcome(checks: &[Named], check: &str, root: &Path) -> Vec<String> {
+        let (_, run) = checks.iter().find(|c| c.0 == check).unwrap();
+        let out = run(&Ctx {
+            root: root.to_owned(),
+            args: Vec::new(),
+        });
+        let lines = match out.cannot_run {
+            Some(why) => vec![format!("cannot run: {why}")],
+            None => out.findings,
+        };
+        let root = root.to_str().unwrap();
+        lines.iter().map(|l| l.replace(root, "@")).collect()
+    }
+
+    /// Runs every row, then fails with all that differ.
+    pub fn verify(checks: &[Named], base: fn(&str) -> Files<'static>, rows: &[Row]) {
+        let mut failed = Vec::new();
+        for (check, case, files, want) in rows {
+            let tmp = tree(&[base(check), files]);
+            let got = outcome(checks, check, tmp.path());
+            if got != *want {
+                failed.push(format!("{check}, {case}:\n got {got:#?}\nwant {want:#?}"));
+            }
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::planted::{outcome, shipped, tree, verify, Files, Row, GONE, INDEXED};
+    use super::*;
+
+    const PRESET: &str = "usr/lib/systemd/system-preset/90-mios.preset";
+    const X: &str = "usr/lib/systemd/system/mios-x.service";
+    const REQUIRED: &str = "usr/lib/greenboot/check/required.d/1.sh";
+    const WANTED: &str = "usr/lib/greenboot/check/wanted.d/2.sh";
+    const HARDENED: &str = "[Service]\nUser=x\nProtectHome=tmpfs\nExecStart=/bin/true\n";
+    const BARE: &str = "[Service]\nUser=x\nExecStart=/bin/true\n";
+    /// No root roster: only the sandboxing of long-running units is judged.
+    const UNROSTERED: &str = "[security.privileged_units]\nmax_exposure_score = 10.0\nunconfined = ['mios-exempt.service']\n";
+    const LACKS: &str = "usr/lib/systemd/system/mios-x.service: long-running service lacks basic sandboxing directives (NoNewPrivileges, ProtectSystem, ProtectHome, PrivateTmp)";
+    const UNLISTED: &str = "usr/lib/systemd/system/mios-x.service: root service absent from [security.privileged_units] (root/unconfined/legacy_root)";
+    const NO_SSOT: &str =
+        "cannot run: @/usr/share/mios/mios.toml: No such file or directory (os error 2)";
+
+    /// A tree in which the check finds nothing.
+    fn base(check: &str) -> Files<'static> {
+        match check {
+            "greenboot" => &[
+                (SSOT, "[greenboot]\ncritical_services = ['hermes', 'db']\n[greenboot.required]\nscripts = ['1.sh']\nforbidden_markers = ['/v1/models']\n[greenboot.probe]\nhermes = { unit = 'worker.service' }\n[containers.mios-db]\n"),
+                (REQUIRED, "# /v1/models\n"),
+                (WANTED, "for s in $MIOS_GREENBOOT_CRITICAL_SERVICES\n"),
+                ("usr/lib/systemd/system/worker.service", ""),
+            ],
+            "os-update-timer-enabled" => &[(SSOT, "[packages.a]\npkgs = ['x', 'uupd']\n")],
+            "preset-roster-complete" => &[
+                (SSOT, "[units.'up.service']\nexternal = true\n[units.'own.service']\nexternal = false\n"),
+                ("usr/lib/systemd/system/mios-a.timer", ""),
+                ("usr/lib/systemd/system/mios-a.timer.d/x.conf", ""),
+                ("usr/share/containers/systemd/mios-q.container", ""),
+                (PRESET, "enable up.service\nenable mios-a.timer\ndisable mios-q.service\n"),
+            ],
+            "unit-dependency-closure" => &[
+                (SSOT, "[drift.units_verify]\nexternal_units = ['up@one.service', 'getty-pre.target']\n[units.'greetd.service']\nexternal = true\n"),
+                ("usr/lib/systemd/system/t@.service", ""),
+                ("usr/share/containers/systemd/users/p.pod", ""),
+                ("usr/share/containers/systemd/n.network", ""),
+                ("usr/share/containers/systemd/c.container", ""),
+                ("usr/share/containers/systemd/w.pod", ""),
+                ("usr/share/containers/systemd/v.volume", ""),
+                ("usr/share/containers/systemd/i.image", ""),
+                (X, "[Unit]\nAfter=t@9.service up@one.service n-network.service getty-pre.target greetd.service\nWants=$X -.mount a.slice b.swap systemd-x.service\nBefore=c.service c-service w-pod.service w.pod v-volume.service i-image.service\n#After=gone.service\n;After=gone.service\n"),
+            ],
+            _ => &[
+                (SSOT, "[security.privileged_units]\nmax_exposure_score = 10\nroot = ['a.service']\nunconfined = ['mios-u.service']\nlegacy_root = ['old.service']\njustification = { 'a.service' = 'why' }\n"),
+                (X, HARDENED),
+                ("usr/lib/systemd/system/mios-u.service", "[Service]\n"),
+                ("usr/lib/systemd/system/old.service", "[Service]\nUser=root\n"),
+                ("usr/lib/systemd/system/a.service", "[Service]\nType=oneshot\n"),
+            ],
         }
     }
 
     #[test]
-    fn root_units_are_rostered_and_justified() {
-        let ssot = "[security.privileged_units]\nmax_exposure_score = 10\nroot = ['a.service', 'b.service']\nunconfined = ['mios-u.service']\njustification = { 'a.service' = 'why' }\n";
-        let unit = "usr/lib/systemd/system/mios-x.service";
-        assert_eq!(
-            findings(unit_security, &[(SSOT, ssot), (unit, "[Service]\nType=oneshot\n[Install]\nUser=x\n")]),
-            [
+    fn each_check_reports_exactly_what_is_planted() {
+        let rows: &[Row] = &[
+            ("unit-security", "sound tree", &[], &[]),
+            ("unit-security", "no SSOT", &[(SSOT, GONE)], &[NO_SSOT]),
+            ("unit-security", "root entries without a reason", &[(SSOT, "[security.privileged_units]\nmax_exposure_score = 10\nroot = ['b.service', 'a.service', 'c.service']\nunconfined = ['mios-u.service']\nlegacy_root = ['old.service']\njustification = { 'a.service' = 'why', 'c.service' = ' ' }\n")], &[
                 "[security.privileged_units] root entry b.service has no justification",
-                "usr/lib/systemd/system/mios-x.service: root service absent from [security.privileged_units] (root/unconfined/legacy_root)",
-            ]
-        );
-        let ssot = ssot.replace(", 'b.service'", "");
-        let clean = "[Service]\nUser=x\nProtectHome=tmpfs\nExecStart=/bin/true\n";
-        let exempt = "usr/lib/systemd/system/mios-u.service";
-        let files = [(SSOT, &*ssot), (unit, clean), (exempt, "[Service]\n")];
-        assert_eq!(findings(unit_security, &files), [""; 0]);
-        let disabled = clean.replace("tmpfs", "tmpfs\nProtectHome=no\n# PrivateTmp=yes");
-        assert_eq!(
-            findings(unit_security, &[(SSOT, &ssot), (unit, &disabled)]),
-            ["usr/lib/systemd/system/mios-x.service: long-running service lacks basic sandboxing directives (NoNewPrivileges, ProtectSystem, ProtectHome, PrivateTmp)"]
-        );
-    }
-
-    #[test]
-    fn the_attestation_server_stays_disabled() {
-        let files = [
-            (SSOT, ""),
-            (
-                "usr/lib/systemd/system/mios-attest.service",
-                "[Install]\nWantedBy=multi-user.target\n",
-            ),
-            (PRESET, "enable mios-attest.service\n"),
-        ];
-        assert_eq!(
-            findings(unit_security, &files),
-            [
+                "[security.privileged_units] root entry c.service has no justification",
+            ]),
+            ("unit-security", "unlisted oneshot; User= outside [Service]", &[(X, "[Service]\nType=oneshot\n[Install]\nUser=x\n")], &[UNLISTED]),
+            ("unit-security", "unlisted, User=0", &[(X, "[Service]\nUser=0\nNoNewPrivileges=yes\n")], &[UNLISTED]),
+            ("unit-security", "no root roster, hardened", &[(SSOT, UNROSTERED), (X, "[Service]\nNoNewPrivileges=yes\nProtectSystem=strict\n"), ("usr/lib/systemd/system/mios-u.service", GONE)], &[]),
+            ("unit-security", "no root roster, exempt and oneshot units", &[(SSOT, UNROSTERED), (X, "[Service]\nType=oneshot\n"), ("usr/lib/systemd/system/mios-u.service", GONE), ("usr/lib/systemd/system/mios-exempt.service", "[Service]\n")], &[]),
+            ("unit-security", "no root roster, bare unit", &[(SSOT, UNROSTERED), (X, "[Service]\nType=simple\n"), ("usr/lib/systemd/system/mios-u.service", GONE)], &[LACKS]),
+            ("unit-security", "bare unit", &[(X, BARE)], &[LACKS]),
+            ("unit-security", "one directive of each other kind", &[
+                (X, "[Service]\nUser=x\nSystemCallFilter=@system-service\n"),
+                ("usr/lib/systemd/system/mios-y.service", "[Service]\nUser=x\nCapabilityBoundingSet=CAP_CHOWN\n"),
+                ("usr/lib/systemd/system/mios-z.service", "[Service]\nUser=x\nPrivateTmp=true\n"),
+            ], &[]),
+            ("unit-security", "disabling values", &[(X, "[Service]\nUser=x\nNoNewPrivileges=no\nProtectSystem=no\nPrivateTmp=no\n")], &[LACKS]),
+            ("unit-security", "commented directive", &[(X, "[Service]\nUser=x\n# NoNewPrivileges=yes\n;PrivateTmp=yes\n")], &[LACKS]),
+            ("unit-security", "directive in another section", &[(X, "[Unit]\nPrivateTmp=yes\n[Service]\nUser=x\n")], &[LACKS]),
+            ("unit-security", "the last assignment wins", &[(X, "[Service]\nUser=x\nProtectHome=tmpfs\nProtectHome=no\n# PrivateTmp=yes\n")], &[LACKS]),
+            ("unit-security", "attestation server enabled", &[
+                ("usr/lib/systemd/system/mios-attest.service", "[Install]\nWantedBy=multi-user.target\n"),
+                ("usr/lib/systemd/system/mios-attest-server.service", "[Install]\nWantedBy=Keylime.target\nWantedBy=a.target\n"),
+                (PRESET, "disable mios-attest.service\nenable mios-attest.service\n"),
+                ("etc/systemd/system-preset/1.preset", "enable mios-attest-server.service\n"),
+            ], &[
                 "usr/lib/systemd/system/mios-attest.service: mios-attest-server has 'WantedBy=multi-user.target' (ruling Q7: unit must be disabled until Keylime)",
+                "usr/lib/systemd/system/mios-attest-server.service: mios-attest-server has 'WantedBy=a.target' (ruling Q7: unit must be disabled until Keylime)",
                 "usr/lib/systemd/system-preset/90-mios.preset: mios-attest-server enabled in preset (ruling Q7: unit must be disabled until Keylime)",
-            ]
-        );
-    }
-
-    #[test]
-    fn exposure_levels_are_read_per_unit() {
-        let out = "x\n→ Overall exposure level for mios-a.service: 9.6 UNSAFE :-{\n→ Overall exposure level for other.service: 9.9 UNSAFE\n";
-        assert_eq!(scores(out).unwrap(), [("mios-a.service".to_owned(), 9.6)]);
-    }
-
-    #[test]
-    fn presets_decide_every_unit_and_name_real_ones() {
-        let ssot = "[units.'up.service']\nexternal = true\n";
-        let units = [
-            (SSOT, ssot),
-            ("usr/lib/systemd/system/mios-a.timer", ""),
-            ("usr/share/containers/systemd/mios-q.container", ""),
-        ];
-        let with = |preset| [&units[..], &[(PRESET, preset)]].concat();
-        assert_eq!(
-            findings(preset_roster, &with("enable up.service\n# enable mios-a.timer\ndisable gone.service\n")),
-            [
+                "etc/systemd/system-preset/1.preset: mios-attest-server enabled in preset (ruling Q7: unit must be disabled until Keylime)",
+            ]),
+            ("unit-security", "tracked units gone", &[INDEXED, (UNITS, GONE)], &["cannot run: usr/lib/systemd/system is tracked but missing from the worktree -- the subject of this check is gone, which is not a pass"]),
+            ("preset-roster-complete", "sound tree", &[], &[]),
+            ("preset-roster-complete", "no SSOT", &[(SSOT, GONE)], &[NO_SSOT]),
+            ("preset-roster-complete", "no preset", &[(PRESET, GONE)], &["Missing preset file: @/usr/lib/systemd/system-preset/90-mios.preset"]),
+            ("preset-roster-complete", "undecided units and orphan lines", &[
+                ("usr/lib/systemd/system/mios-s.socket", ""),
+                ("usr/lib/systemd/system/other.service", ""),
+                (PRESET, "enable up.service\n# enable mios-a.timer\ndisable gone.service\nenable own.service\n"),
+            ], &[
                 "Undeclared MiOS unit: mios-a.timer has no enable/disable decision in usr/lib/systemd/system-preset/90-mios.preset",
+                "Undeclared MiOS unit: mios-s.socket has no enable/disable decision in usr/lib/systemd/system-preset/90-mios.preset",
                 "Undeclared Quadlet unit: mios-q.service (from mios-q.container) has no enable/disable decision in usr/lib/systemd/system-preset/90-mios.preset",
                 "Orphan preset line: 'disable gone.service' does not resolve to any real or upstream unit",
-            ]
-        );
-        let clean = "enable up.service\nenable mios-a.timer\ndisable mios-q.service\n";
-        assert_eq!(findings(preset_roster, &with(clean)), [""; 0]);
-    }
-
-    #[test]
-    fn every_dependency_resolves() {
-        let ssot = "[drift.units_verify]\nexternal_units = ['up@one.service']\n";
-        let unit = |text| {
-            [
-                (SSOT, ssot),
-                ("usr/lib/systemd/system/t@.service", ""),
-                ("usr/share/containers/systemd/users/p.pod", ""),
-                ("usr/share/containers/systemd/n.network", ""),
-                ("usr/lib/systemd/system/a.service.d/x.conf", text),
-            ]
-        };
-        let clean = "[Unit]\nAfter=t@9.service up@one.service n-network.service\nWants=$X -.mount\n#After=gone.service\n";
-        assert_eq!(findings(dependency_closure, &unit(clean)), [""; 0]);
-        assert_eq!(
-            findings(dependency_closure, &unit("After=up@two.service\nRequires= p-pod.service\n")),
-            [
+                "Orphan preset line: 'enable own.service' does not resolve to any real or upstream unit",
+            ]),
+            ("unit-dependency-closure", "sound tree", &[], &[]),
+            ("unit-dependency-closure", "no SSOT", &[(SSOT, GONE)], &[NO_SSOT]),
+            ("unit-dependency-closure", "tracked Quadlets gone", &[INDEXED, (QUADLETS, GONE)], &["cannot run: usr/share/containers/systemd is tracked but missing from the worktree -- the subject of this check is gone, which is not a pass"]),
+            ("unit-dependency-closure", "names near registered ones", &[(X, "[Unit]\nAfter=greetd-missing.service getty-pre-missing.target\nBindsTo=up@one_missing.service\n")], &[
+                "usr/lib/systemd/system/mios-x.service: dangling reference After=greetd-missing.service",
+                "usr/lib/systemd/system/mios-x.service: dangling reference After=getty-pre-missing.target",
+                "usr/lib/systemd/system/mios-x.service: dangling reference BindsTo=up@one_missing.service",
+            ]),
+            ("unit-dependency-closure", "drop-in and nested Quadlet", &[
+                ("usr/lib/systemd/system/a.service.d/x.conf", "After=up@two.service\nRequires= p-pod.service\n"),
+                ("usr/share/containers/systemd/users/u.container", "Requisite=gone.service\n"),
+            ], &[
                 "usr/lib/systemd/system/a.service.d/x.conf: dangling reference After=up@two.service",
                 "usr/lib/systemd/system/a.service.d/x.conf: dangling reference Requires=p-pod.service",
-            ]
-        );
-    }
-
-    #[test]
-    fn critical_services_are_probed_from_wanted_checks() {
-        let ssot = "[greenboot]\ncritical_services = ['hermes', 'db']\n[greenboot.required]\nscripts = ['1.sh']\nforbidden_markers = ['/v1/models']\n[greenboot.probe]\nhermes = { unit = 'worker.service' }\n[containers.mios-db]\n";
-        let required = "usr/lib/greenboot/check/required.d/1.sh";
-        let wanted = "usr/lib/greenboot/check/wanted.d/2.sh";
-        let worker = "usr/lib/systemd/system/worker.service";
-        let driven = "for s in $MIOS_GREENBOOT_CRITICAL_SERVICES\n";
-        let clean = [(SSOT, ssot), (required, "# /v1/models\n"), (wanted, driven)];
-        assert_eq!(
-            findings(greenboot, &[&clean[..], &[(worker, "")]].concat()),
-            [""; 0]
-        );
-        assert_eq!(
-            findings(greenboot, &clean),
-            ["(54) [greenboot].critical_services names 'hermes', but the probe would derive worker.service, which is not a shipped unit or a declared container"]
-        );
-        let broken = [
-            (SSOT, ssot),
-            (required, "curl /v1/models\n"),
-            (
-                "usr/lib/greenboot/check/required.d/9.sh",
-                "systemctl is-active mios-hermes.service\n# db.service",
-            ),
-        ];
-        assert_eq!(
-            findings(greenboot, &broken),
-            [
+                "usr/share/containers/systemd/users/u.container: dangling reference Requisite=gone.service",
+            ]),
+            ("greenboot", "sound tree", &[], &[]),
+            ("greenboot", "no SSOT", &[(SSOT, GONE)], &[NO_SSOT]),
+            ("greenboot", "empty critical set", &[(SSOT, "[greenboot]\ncritical_services = [' ']\n")], &["(54) [greenboot].critical_services is empty or absent -- greenboot coverage would pass vacuously over an empty set"]),
+            ("greenboot", "hermes not critical", &[(SSOT, "[greenboot]\ncritical_services = ['db']\n")], &["(54) [greenboot].critical_services must list 'hermes' as a critical service"]),
+            ("greenboot", "no required.d", &[("usr/lib/greenboot/check/required.d", GONE)], &["(54) greenboot required checks directory (@/usr/lib/greenboot/check/required.d) is missing"]),
+            ("greenboot", "derived unit not shipped", &[("usr/lib/systemd/system/worker.service", GONE)], &["(54) [greenboot].critical_services names 'hermes', but the probe would derive worker.service, which is not a shipped unit or a declared container"]),
+            ("greenboot", "critical service without a unit", &[(SSOT, "[greenboot]\ncritical_services = ['hermes', 'mios-absent']\n[containers.mios-hermes]\n")], &["(54) [greenboot].critical_services names 'mios-absent', but the probe would derive mios-mios-absent.service, which is not a shipped unit or a declared container"]),
+            ("greenboot", "probe script gone", &[(WANTED, GONE)], &[
+                "(54) greenboot missing health-check script for critical service: hermes (no required.d script references hermes.service outside comments)",
+                "(54) greenboot missing health-check script for critical service: db (no required.d script references db.service outside comments)",
+            ]),
+            ("greenboot", "named units cover services", &[(WANTED, "is-active mios-hermes.service db.service\n")], &[]),
+            ("greenboot", "app probe and unlisted script in required.d", &[
+                (REQUIRED, "curl /v1/models\n"),
+                (WANTED, GONE),
+                ("usr/lib/greenboot/check/required.d/9.sh", "systemctl is-active mios-hermes.service\n# db.service"),
+            ], &[
                 "(54) greenboot missing health-check script for critical service: db (no required.d script references db.service outside comments)",
                 "(54) greenboot required.d script 9.sh is not listed in [greenboot.required].scripts",
                 "(54) greenboot required.d script 1.sh holds an app-plane probe (/v1/models); move it to wanted.d",
-            ]
-        );
+            ]),
+            ("os-update-timer-enabled", "uupd packaged", &[], &[]),
+            ("os-update-timer-enabled", "bootc packaged", &[(SSOT, "[packages.a.b]\npkgs = ['bootc']\n")], &[]),
+            ("os-update-timer-enabled", "no SSOT", &[(SSOT, GONE)], &[NO_SSOT]),
+            ("os-update-timer-enabled", "only a like-named package and a note", &[(SSOT, "[packages.a]\npkgs = ['bootc-image-builder']\nnote = 'bootc'\n")], &["no OS updater package (uupd or bootc) declared in mios.toml [packages]"]),
+        ];
+        verify(CHECKS, base, rows);
     }
 
     #[test]
-    fn an_os_updater_is_packaged() {
-        let run = |ssot| findings(os_update, &[(SSOT, ssot)]);
-        assert_eq!(run("[packages.a]\npkgs = ['x', 'uupd']\n"), [""; 0]);
-        assert_eq!(
-            run("[packages.a]\npkgs = ['bootc-image-builder']\nnote = 'bootc'\n"),
-            ["no OS updater package (uupd or bootc) declared in mios.toml [packages]"]
-        );
+    fn the_shipped_policy_and_exposure_scores_read_as_declared() {
+        let root = shipped();
+        let ssot = support::ssot(&root).unwrap();
+        let strings = |key: &str| support::strings(&ssot, key);
+        let without = |all: &[&str], list: Vec<String>| -> Vec<String> {
+            let absent = all.iter().filter(|n| !list.iter().any(|l| l == *n));
+            absent.map(|n| (*n).to_owned()).collect()
+        };
+        let empty = |keys: &[&str]| -> Vec<String> {
+            let empty = keys.iter().filter(|k| strings(k).is_empty());
+            empty.map(|k| (*k).to_owned()).collect()
+        };
+
+        let app = ["40-mios-ai-plane.sh", "55-mios-db-check.sh"];
+        let checks = root.join("usr/lib/greenboot/check");
+        let misplaced = app.iter().filter(|n| {
+            checks.join("required.d").join(n).exists() || !checks.join("wanted.d").join(n).exists()
+        });
+        let misplaced = misplaced.map(|n| (*n).to_owned()).collect();
+        // The shipped markers recognise the shipped probe once it sits in required.d.
+        let shipped_ssot = support::text(&root.join(SSOT)).unwrap();
+        let probe = support::text(&checks.join("wanted.d").join(app[0])).unwrap();
+        let moved = tree(&[&[
+            (SSOT, &shipped_ssot),
+            (
+                "usr/lib/greenboot/check/required.d/40-mios-ai-plane.sh",
+                &probe,
+            ),
+        ]]);
+        let mut moved = outcome(CHECKS, "greenboot", moved.path());
+        moved.retain(|f| f.contains(app[0]));
+
+        let privileged = [
+            "k3s.service",
+            "mios-k3s-init.service",
+            "mios-libvirtd-setup.service",
+            "mios-ha-bootstrap.service",
+            "mios-mok-enroll.service",
+            "mios-luks-enroll.service",
+            "mios-ceph-bootstrap.service",
+            "mios-freeipa-enroll.service",
+        ];
+        // mios-k3s-init.service is on the roster ahead of its unit.
+        let authored: Vec<_> = privileged
+            .into_iter()
+            .filter(|u| *u != "mios-k3s-init.service")
+            .collect();
+        let units = ssot["units"].as_table().unwrap().keys().cloned().collect();
+        let mut terse = strings("security.privileged_units.root");
+        terse.extend(strings("security.privileged_units.unconfined"));
+        let reasons = &ssot["security"]["privileged_units"]["justification"];
+        // hermes-worker.service is unconfined with no reason written yet: the one known gap.
+        terse.retain(|u| {
+            let why = reasons.get(u).and_then(Value::as_str).unwrap_or_default();
+            why.trim().chars().count() < 20 && u != "hermes-worker.service"
+        });
+
+        let analyzed = "x\n→ Overall exposure level for mios-a.service: 9.6 UNSAFE :-{\n→ Overall exposure level for other.service: 9.9 UNSAFE\n→ Overall exposure level for mios-b.service: 9.2 UNSAFE\n";
+        let (scored, exposed) = exposures(analyzed, 9.2).unwrap();
+
+        let rows: [(&str, Vec<String>, &[&str]); 11] = [
+            ("shipped greenboot split", outcome(CHECKS, "greenboot", &root), &[]),
+            ("empty greenboot lists", empty(&["greenboot.required.scripts", "greenboot.required.forbidden_markers"]), &[]),
+            ("app probes missing from wanted.scripts", without(&app, strings("greenboot.wanted.scripts")), &[]),
+            ("app probes missing from required.scripts", without(&app, strings("greenboot.required.scripts")), &app),
+            ("app probes in the wrong directory", misplaced, &[]),
+            ("app probe moved to required.d", moved, &[
+                "(54) greenboot required.d script 40-mios-ai-plane.sh is not listed in [greenboot.required].scripts",
+                "(54) greenboot required.d script 40-mios-ai-plane.sh holds an app-plane probe (MIOS_GREENBOOT_CRITICAL_SERVICES); move it to wanted.d",
+            ]),
+            ("privileged units missing from the root roster", without(&privileged, strings("security.privileged_units.root")), &[]),
+            ("privileged units missing from [units]", without(&authored, units), &[]),
+            ("rostered units without a written reason", terse, &[]),
+            ("empty legacy_root", empty(&["security.privileged_units.legacy_root"]), &[]),
+            ("units over the ceiling", exposed, &["mios-a.service: exposure score 9.6 exceeds threshold 9.2 (systemd-analyze security ratchet)"]),
+        ];
+        let mut failed: Vec<String> = rows
+            .into_iter()
+            .filter(|(_, got, want)| got != want)
+            .map(|(case, got, want)| format!("{case}:\n got {got:#?}\nwant {want:#?}"))
+            .collect();
+        if scored != 2 {
+            failed.push(format!("scored units: got {scored}, want 2"));
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 }
