@@ -8,12 +8,130 @@ use crate::protocol::{
     TaskResultPayload,
 };
 use crate::state_sync::StateStore;
-use anyhow::Result;
+use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
+use std::fs;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use tokio::net::UdpSocket;
 use tokio::time::{self, Duration};
+
+fn require_positive_duration_secs(name: &str) -> Result<Duration> {
+    let raw = crate::ssot::require(name)?;
+    let secs = raw.parse::<u64>().with_context(|| {
+        format!("{name} must be a positive integer number of seconds, got {raw:?}")
+    })?;
+    if secs == 0 {
+        bail!("{name} must be greater than zero seconds");
+    }
+    Ok(Duration::from_secs(secs))
+}
+
+/// Runtime configuration for [`MiOSNode`], loaded from layered `mios.toml` / `MIOS_NODE_*` env
+/// via [`NodeConfig::from_ssot`] in production or constructed directly in loopback tests.
+#[derive(Debug, Clone)]
+pub struct NodeConfig {
+    pub bind_addr: SocketAddr,
+    pub broadcast_addr: SocketAddr,
+    pub heartbeat_interval: Duration,
+    pub gossip_interval: Duration,
+}
+
+impl NodeConfig {
+    pub fn from_ssot(port: u16) -> Result<Self> {
+        Ok(Self {
+            bind_addr: SocketAddr::from(([0, 0, 0, 0], port)),
+            broadcast_addr: SocketAddr::from(([255, 255, 255, 255], port)),
+            heartbeat_interval: require_positive_duration_secs("MIOS_NODE_HEARTBEAT_INTERVAL_S")?,
+            gossip_interval: require_positive_duration_secs("MIOS_NODE_GOSSIP_INTERVAL_S")?,
+        })
+    }
+}
+
+/// Parses the aggregate `cpu ` line from `/proc/stat` into `(idle_all, total)` jiffies.
+pub fn parse_proc_stat_cpu(content: &str) -> Option<(u64, u64)> {
+    let line = content.lines().find(|l| l.starts_with("cpu "))?;
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    if parts.len() < 5 {
+        return None;
+    }
+    let user: u64 = parts[1].parse().ok()?;
+    let nice: u64 = parts[2].parse().ok()?;
+    let system: u64 = parts[3].parse().ok()?;
+    let idle: u64 = parts[4].parse().ok()?;
+    let iowait: u64 = parts.get(5).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let irq: u64 = parts.get(6).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let softirq: u64 = parts.get(7).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let steal: u64 = parts.get(8).and_then(|s| s.parse().ok()).unwrap_or(0);
+
+    let idle_all = idle.saturating_add(iowait);
+    let non_idle = user
+        .saturating_add(nice)
+        .saturating_add(system)
+        .saturating_add(irq)
+        .saturating_add(softirq)
+        .saturating_add(steal);
+    Some((idle_all, idle_all.saturating_add(non_idle)))
+}
+
+/// Computes integer CPU utilization percent (`0..=100`) from two `(idle_all, total)` samples.
+pub fn cpu_pct_from_delta(prev: (u64, u64), curr: (u64, u64)) -> u8 {
+    let totald = curr.1.saturating_sub(prev.1);
+    if totald == 0 {
+        return 0;
+    }
+    let idled = curr.0.saturating_sub(prev.0).min(totald);
+    let busy = totald - idled;
+    ((busy as f64 / totald as f64) * 100.0)
+        .round()
+        .clamp(0.0, 100.0) as u8
+}
+
+/// Parses `MemAvailable:` (in KiB) from `/proc/meminfo`, clamped to wire `u32`.
+pub fn parse_proc_meminfo_available_kb(content: &str) -> Option<u32> {
+    let line = content.lines().find(|l| l.starts_with("MemAvailable:"))?;
+    let val = line.split_whitespace().nth(1)?.parse::<u64>().ok()?;
+    Some(val.min(u32::MAX as u64) as u32)
+}
+
+/// Reads available memory in KiB from `/proc/meminfo`; returns `0` if unavailable.
+pub fn sample_mem_available_kb() -> u32 {
+    fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|content| parse_proc_meminfo_available_kb(&content))
+        .unwrap_or(0)
+}
+
+struct CpuSampler {
+    prev: Option<(u64, u64)>,
+}
+
+impl CpuSampler {
+    fn new() -> Self {
+        let prev = fs::read_to_string("/proc/stat")
+            .ok()
+            .and_then(|content| parse_proc_stat_cpu(&content));
+        Self { prev }
+    }
+
+    fn sample(&mut self) -> u8 {
+        let curr = match fs::read_to_string("/proc/stat")
+            .ok()
+            .and_then(|content| parse_proc_stat_cpu(&content))
+        {
+            Some(sample) => sample,
+            None => return 0,
+        };
+        let pct = match self.prev {
+            Some(prev) => cpu_pct_from_delta(prev, curr),
+            None => 0,
+        };
+        self.prev = Some(curr);
+        pct
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct PeerInfo {
@@ -29,72 +147,86 @@ pub struct PeerInfo {
 pub struct MiOSNode {
     pub node_id: u32,
     pub port: u16,
+    pub config: NodeConfig,
+    pub active_tasks: Arc<AtomicU16>,
     pub state_store: Arc<Mutex<StateStore>>,
     pub execution_engine: Arc<ExecutionEngine>,
     pub routing_table: Arc<Mutex<HashMap<u32, PeerInfo>>>,
 }
 
 impl MiOSNode {
-    pub fn new(node_id: u32, port: u16) -> Self {
+    pub fn new(node_id: u32, port: u16) -> Result<Self> {
+        Self::with_config(node_id, NodeConfig::from_ssot(port)?)
+    }
+
+    pub fn with_config(node_id: u32, config: NodeConfig) -> Result<Self> {
         let state_store = Arc::new(Mutex::new(StateStore::new(node_id)));
         let execution_engine = Arc::new(ExecutionEngine::new(state_store.clone()));
         let routing_table = Arc::new(Mutex::new(HashMap::new()));
 
-        Self {
+        Ok(Self {
             node_id,
-            port,
+            port: config.bind_addr.port(),
+            config,
+            active_tasks: Arc::new(AtomicU16::new(0)),
             state_store,
             execution_engine,
             routing_table,
-        }
+        })
     }
 
     pub async fn run(&self) -> Result<()> {
-        let bind_addr = format!("0.0.0.0:{}", self.port);
-        let socket = Arc::new(UdpSocket::bind(&bind_addr).await?);
+        let socket = Arc::new(UdpSocket::bind(self.config.bind_addr).await?);
         socket.set_broadcast(true)?;
+        self.run_with_socket(socket).await
+    }
 
+    pub async fn run_with_socket(&self, socket: Arc<UdpSocket>) -> Result<()> {
+        let local_addr = socket.local_addr()?;
         println!(
             "🚀 [MiOS Node {}] Online & Listening on UDP {}",
-            self.node_id, bind_addr
+            self.node_id, local_addr
         );
+
+        let start_instant = Instant::now();
 
         // 1. Spawn Heartbeat broadcast task
         let node_id = self.node_id;
-        // Peers listen on the port this node was started on, not on a literal.
-        let broadcast = format!("255.255.255.255:{}", self.port);
-        let broadcast_hb = broadcast.clone();
+        let broadcast_hb = self.config.broadcast_addr;
+        let heartbeat_interval = self.config.heartbeat_interval;
+        let active_tasks_hb = self.active_tasks.clone();
         let socket_hb = socket.clone();
         tokio::spawn(async move {
-            let mut interval = time::interval(Duration::from_secs(3));
-            let mut uptime = 0u64;
+            let mut interval = time::interval(heartbeat_interval);
+            let mut cpu_sampler = CpuSampler::new();
             loop {
                 interval.tick().await;
-                uptime += 3;
                 let payload = HeartbeatPayload {
-                    uptime_secs: uptime,
-                    cpu_load_pct: 15,
-                    mem_available_kb: 512000,
-                    active_tasks: 0,
+                    uptime_secs: start_instant.elapsed().as_secs(),
+                    cpu_load_pct: cpu_sampler.sample(),
+                    mem_available_kb: sample_mem_available_kb(),
+                    active_tasks: active_tasks_hb.load(Ordering::Relaxed),
                 };
                 if let Ok(payload_bytes) = serde_json::to_vec(&payload) {
                     let frame = Frame::new(MessageType::Heartbeat, node_id, payload_bytes);
                     if let Ok(encoded) = frame.encode() {
-                        let _ = socket_hb.send_to(&encoded, broadcast_hb.as_str()).await;
+                        let _ = socket_hb.send_to(&encoded, broadcast_hb).await;
                     }
                 }
             }
         });
 
-        // 2. Spawn Anti-Entropy State Gossip task (every 10s)
+        // 2. Spawn Anti-Entropy State Gossip task
         let state_store_gossip = self.state_store.clone();
         let socket_gossip = socket.clone();
+        let broadcast_gossip = self.config.broadcast_addr;
+        let gossip_interval = self.config.gossip_interval;
         tokio::spawn(async move {
-            let mut interval = time::interval(Duration::from_secs(10));
+            let mut interval = time::interval(gossip_interval);
             loop {
                 interval.tick().await;
                 let (vc, elems) = {
-                    let store = state_store_gossip.lock().unwrap();
+                    let store = state_store_gossip.lock().unwrap_or_else(|e| e.into_inner());
                     (store.vector_clock.clone(), store.replicable_elements())
                 };
 
@@ -106,7 +238,7 @@ impl MiOSNode {
                     if let Ok(payload_bytes) = serde_json::to_vec(&sync_payload) {
                         let frame = Frame::new(MessageType::StateSync, node_id, payload_bytes);
                         if let Ok(encoded) = frame.encode() {
-                            let _ = socket_gossip.send_to(&encoded, broadcast.as_str()).await;
+                            let _ = socket_gossip.send_to(&encoded, broadcast_gossip).await;
                         }
                     }
                 }
@@ -135,7 +267,7 @@ impl MiOSNode {
         match frame.header.msg_type {
             MessageType::Heartbeat => {
                 if let Ok(payload) = serde_json::from_slice::<HeartbeatPayload>(&frame.payload) {
-                    let mut table = self.routing_table.lock().unwrap();
+                    let mut table = self.routing_table.lock().unwrap_or_else(|e| e.into_inner());
                     table.insert(
                         frame.header.node_id,
                         PeerInfo {
@@ -157,7 +289,7 @@ impl MiOSNode {
             MessageType::StateSync => {
                 if let Ok(payload) = serde_json::from_slice::<StateSyncPayload>(&frame.payload) {
                     let applied_count = {
-                        let mut store = self.state_store.lock().unwrap();
+                        let mut store = self.state_store.lock().unwrap_or_else(|e| e.into_inner());
                         store.merge_remote_store(payload.vector_clock, payload.mutations)
                     };
 
@@ -213,5 +345,44 @@ impl MiOSNode {
             _ => {}
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_proc_stat_cpu_and_computes_delta_pct() {
+        let sample_1 = "cpu  100 0 50 800 50 0 0 0 0 0\ncpu0 50 0 25 400 25 0 0 0 0 0\n";
+        let sample_2 = "cpu  150 0 75 825 50 0 0 0 0 0\n";
+
+        let s1 = parse_proc_stat_cpu(sample_1).unwrap();
+        let s2 = parse_proc_stat_cpu(sample_2).unwrap();
+        assert_eq!(s1, (850, 1000));
+        assert_eq!(s2, (875, 1100));
+        // delta total = 100, delta idle = 25, busy = 75 -> 75%
+        assert_eq!(cpu_pct_from_delta(s1, s2), 75);
+        // Zero delta returns 0 (no divide-by-zero).
+        assert_eq!(cpu_pct_from_delta(s1, s1), 0);
+        // Counter reset / malformed lines return safely.
+        assert_eq!(cpu_pct_from_delta(s2, s1), 0);
+        assert_eq!(parse_proc_stat_cpu("intr 123\n"), None);
+        assert_eq!(parse_proc_stat_cpu("cpu  10 20\n"), None);
+    }
+
+    #[test]
+    fn parses_proc_meminfo_available_kb_and_clamps_u32() {
+        let meminfo = "MemTotal:       16384000 kB\nMemFree:         2048000 kB\nMemAvailable:   12345678 kB\n";
+        assert_eq!(parse_proc_meminfo_available_kb(meminfo), Some(12_345_678));
+
+        let huge = format!("MemAvailable: {} kB\n", (u32::MAX as u64) + 999);
+        assert_eq!(parse_proc_meminfo_available_kb(&huge), Some(u32::MAX));
+
+        assert_eq!(parse_proc_meminfo_available_kb("MemTotal: 1000 kB\n"), None);
+        assert_eq!(
+            parse_proc_meminfo_available_kb("MemAvailable: nope kB\n"),
+            None
+        );
     }
 }

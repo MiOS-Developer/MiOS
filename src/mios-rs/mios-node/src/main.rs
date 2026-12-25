@@ -110,7 +110,7 @@ async fn main() -> Result<()> {
             );
             println!("====================================================");
 
-            let node = MiOSNode::new(node_id, port);
+            let node = MiOSNode::new(node_id, port)?;
             node.run().await?;
         }
         Some(Commands::Offload {

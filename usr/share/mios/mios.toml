@@ -33855,6 +33855,8 @@ state_directory = "mios/mons" # under XDG_STATE_HOME (or ~/.local/state); one pe
 # Every host derives a distinct stable wire identity unless the operator selects one.
 [node]
 id = "machine"
+heartbeat_interval_s = 5
+gossip_interval_s = 10
 
 [services.node]
 image = "localhost/mios-node:latest"
