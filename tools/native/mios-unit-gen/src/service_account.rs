@@ -36,7 +36,10 @@ fn placeholder(v: &str) -> Option<(String, &'static str, Option<i64>)> {
 /// unchanged when no unit uses one. Errors name the unit and the mismatch.
 pub fn bind(ssot: &str) -> Result<String, UnitGenError> {
     let mut doc: Value = toml::from_str(ssot)?;
-    let services = doc.get("services").cloned().unwrap_or(Value::Table(Default::default()));
+    let services = doc
+        .get("services")
+        .cloned()
+        .unwrap_or(Value::Table(Default::default()));
     let by_uid: Vec<(String, i64)> = services
         .as_table()
         .map(|t| {
@@ -57,11 +60,13 @@ pub fn bind(ssot: &str) -> Result<String, UnitGenError> {
             let account = sec.remove("service_account");
             if let Some(acct) = &account {
                 changed = true;
-                let key = acct
-                    .as_str()
-                    .ok_or_else(|| fail(format!("{table}.{name}: service_account must be a string")))?;
+                let key = acct.as_str().ok_or_else(|| {
+                    fail(format!("{table}.{name}: service_account must be a string"))
+                })?;
                 let svc = services.get(key).ok_or_else(|| {
-                    fail(format!("{table}.{name}: service_account `{key}` is not in [services.*]"))
+                    fail(format!(
+                        "{table}.{name}: service_account `{key}` is not in [services.*]"
+                    ))
                 })?;
                 let user = svc.get("user").and_then(Value::as_str);
                 let uid = svc.get("uid").and_then(Value::as_integer);
@@ -91,9 +96,14 @@ pub fn bind(ssot: &str) -> Result<String, UnitGenError> {
                 continue;
             }
             for k in ["User", "Group"] {
-                let Some(v) = sec.get(k).and_then(Value::as_str) else { continue };
+                let Some(v) = sec.get(k).and_then(Value::as_str) else {
+                    continue;
+                };
                 if let Some((key, kind, default)) = placeholder(v) {
-                    let want = services.get(&key).and_then(|s| s.get(kind)).and_then(Value::as_integer);
+                    let want = services
+                        .get(&key)
+                        .and_then(|s| s.get(kind))
+                        .and_then(Value::as_integer);
                     match (want, default) {
                         (None, _) => {
                             return Err(fail(format!("{table}.{name}: {k}={v} names [services.{key}].{kind}, which is not declared")))

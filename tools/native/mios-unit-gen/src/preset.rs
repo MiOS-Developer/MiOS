@@ -32,7 +32,10 @@ pub fn render_presets(ssot: &str) -> Result<Vec<(&'static str, String)>, UnitGen
     for (name, unit) in units.into_iter().flatten() {
         let s = unit.get("scope").and_then(toml::Value::as_str);
         if unit.get("scope").is_some() && !s.is_some_and(|s| SCOPES.iter().any(|(k, _)| *k == s)) {
-            return fail(format!("[units.\"{name}\"].scope must be system or user, not {:?}", unit.get("scope")));
+            return fail(format!(
+                "[units.\"{name}\"].scope must be system or user, not {:?}",
+                unit.get("scope")
+            ));
         }
     }
     let mut out = Vec::new();
@@ -64,7 +67,10 @@ pub fn render_presets(ssot: &str) -> Result<Vec<(&'static str, String)>, UnitGen
                     "[presets.{scope}].order names {item:?} with no [units.\"{item}\"]"
                 ))
             })?;
-            let unit_scope = unit.get("scope").and_then(toml::Value::as_str).unwrap_or("system");
+            let unit_scope = unit
+                .get("scope")
+                .and_then(toml::Value::as_str)
+                .unwrap_or("system");
             if !SCOPES.iter().any(|(s, _)| *s == unit_scope) {
                 return fail(format!(
                     "[units.\"{item}\"].scope must be system or user, not {unit_scope:?}"
@@ -104,7 +110,11 @@ pub fn render_presets(ssot: &str) -> Result<Vec<(&'static str, String)>, UnitGen
         if let Some(units) = units {
             for (name, unit) in units {
                 if unit.get("enable").is_some()
-                    && unit.get("scope").and_then(toml::Value::as_str).unwrap_or("system") == scope
+                    && unit
+                        .get("scope")
+                        .and_then(toml::Value::as_str)
+                        .unwrap_or("system")
+                        == scope
                     && !order.iter().any(|o| o.as_str() == Some(name))
                 {
                     return fail(format!(
@@ -145,7 +155,10 @@ pub fn run(args: &[String], root: &Path) -> i32 {
     let ssot = match fs::read_to_string(root.join("usr/share/mios/mios.toml")) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("mios-unit-gen: cannot read SSOT under {}: {e}", root.display());
+            eprintln!(
+                "mios-unit-gen: cannot read SSOT under {}: {e}",
+                root.display()
+            );
             return 1;
         }
     };

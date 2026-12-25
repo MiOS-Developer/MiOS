@@ -10,8 +10,12 @@ use std::path::Path;
 
 pub const USER_PRESET: &str = "usr/lib/systemd/user-preset/90-mios.preset";
 /// Targets only the system manager reaches; a user unit installed there never starts.
-const SYSTEM_ONLY_TARGETS: [&str; 4] =
-    ["multi-user.target", "sysinit.target", "basic.target", "network-online.target"];
+const SYSTEM_ONLY_TARGETS: [&str; 4] = [
+    "multi-user.target",
+    "sysinit.target",
+    "basic.target",
+    "network-online.target",
+];
 
 #[derive(Deserialize)]
 struct Entry {
@@ -55,12 +59,17 @@ pub fn user_scope_violations(ssot: &str, root: Option<&Path>) -> Result<Vec<Stri
         }
     }
     if let (Some(root), Some(preset)) = (root, doc.get("user_preset")) {
-        let preset: UserPreset = preset.clone().try_into().map_err(|e| fail(format!("[user_preset]: {e}")))?;
+        let preset: UserPreset = preset
+            .clone()
+            .try_into()
+            .map_err(|e| fail(format!("[user_preset]: {e}")))?;
         for unit in preset.entry.iter().flat_map(|e| &e.enable) {
             let shipped = root.join("usr/lib/systemd/user").join(unit).is_file()
                 || declared.is_some_and(|d| d.contains_key(unit));
             if !shipped {
-                bad.push(format!("[user_preset] enables {unit}, which ships no file under usr/lib/systemd/user"));
+                bad.push(format!(
+                    "[user_preset] enables {unit}, which ships no file under usr/lib/systemd/user"
+                ));
             }
         }
     }
@@ -70,8 +79,13 @@ pub fn user_scope_violations(ssot: &str, root: Option<&Path>) -> Result<Vec<Stri
 /// The preset file: the SSOT header, then each entry's comment and `enable` lines in order.
 pub fn render_user_preset(ssot: &str) -> Result<String, UnitGenError> {
     let doc: toml::Value = toml::from_str(ssot)?;
-    let table = doc.get("user_preset").ok_or_else(|| fail("[user_preset] is not declared in the SSOT".into()))?;
-    let preset: UserPreset = table.clone().try_into().map_err(|e| fail(format!("[user_preset]: {e}")))?;
+    let table = doc
+        .get("user_preset")
+        .ok_or_else(|| fail("[user_preset] is not declared in the SSOT".into()))?;
+    let preset: UserPreset = table
+        .clone()
+        .try_into()
+        .map_err(|e| fail(format!("[user_preset]: {e}")))?;
     let mut out = preset.header.clone();
     if !out.ends_with('\n') {
         out.push('\n');
@@ -79,7 +93,9 @@ pub fn render_user_preset(ssot: &str) -> Result<String, UnitGenError> {
     for entry in &preset.entry {
         for unit in &entry.enable {
             if !unit.contains('.') || unit.contains(char::is_whitespace) || unit.contains('/') {
-                return Err(fail(format!("[user_preset] unit name {unit:?} is not a unit")));
+                return Err(fail(format!(
+                    "[user_preset] unit name {unit:?} is not a unit"
+                )));
             }
         }
         if !entry.join {
@@ -104,7 +120,10 @@ mod tests {
 
     #[test]
     fn renders_header_comment_and_enable_lines() {
-        assert_eq!(render_user_preset(SSOT).unwrap(), "# h\n# c\nenable a.service\n\nenable b.timer\n");
+        assert_eq!(
+            render_user_preset(SSOT).unwrap(),
+            "# h\n# c\nenable a.service\n\nenable b.timer\n"
+        );
     }
 
     #[test]

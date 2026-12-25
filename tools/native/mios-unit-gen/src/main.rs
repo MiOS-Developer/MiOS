@@ -55,6 +55,15 @@ fn read_ssot(root: &Path) -> String {
 }
 
 pub fn main() -> miette::Result<()> {
+    // Never wrapped: a path split over two lines cannot be copied or searched for. A caller that
+    // already chose its own report style keeps it.
+    let _ = miette::set_hook(Box::new(|_| {
+        Box::new(
+            miette::MietteHandlerOpts::new()
+                .width(usize::from(u16::MAX))
+                .build(),
+        )
+    }));
     run().map_err(|e| miette::miette!("{e}"))
 }
 
@@ -129,7 +138,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         for f in &changed {
             eprintln!("  {} {f}", if write { "wrote" } else { "DRIFTED" });
         }
-        println!("[mios-unit-gen] windows-quadlets: {} file(s) {}", changed.len(), if write { "written" } else { "differ" });
+        println!(
+            "[mios-unit-gen] windows-quadlets: {} file(s) {}",
+            changed.len(),
+            if write { "written" } else { "differ" }
+        );
         if !write && !changed.is_empty() {
             std::process::exit(1);
         }
@@ -241,7 +254,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // every registered (drifting) one -- the file on disk is what boots.
     if let Some(i) = args.iter().position(|a| a == "--import") {
         let user = args.iter().any(|a| a == "--user");
-        let ssot = read_ssot(&root);
+        let ssot: toml::Value = toml::from_str(&read_ssot(&root))?;
         let p = if user {
             project_user(&root)?
         } else {

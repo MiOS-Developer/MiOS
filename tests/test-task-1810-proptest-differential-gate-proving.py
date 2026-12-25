@@ -32,7 +32,7 @@ class Static(unittest.TestCase):
     def test_drift_check_defined_and_registered(self):
         src = read(DRIFT)
         self.assertIn("check_resolver_differential_proptest() {", src)
-        self.assertRegex(src, r"\n\s+check_resolver_differential_proptest\n")
+        self.assertRegex(src, r"\n\s+(?:_run_check )?check_resolver_differential_proptest\n")
         self.assertIn("--test differential", src)
 
 
