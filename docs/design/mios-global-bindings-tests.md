@@ -1,5 +1,5 @@
 <!-- AI-hint: Two-sided tests (positive and negative control) for every step of the global bindings spec. -->
-<!-- AI-related: docs/design/mios-global-bindings-final.md, tests/test-keybind-collisions.py -->
+<!-- AI-related: docs/design/mios-global-bindings-final.md -->
 # MiOS global bindings: two-sided tests
 
 Every change has a **positive control**, which shows that the change does what it should, and a **negative control**, which shows that it does not break or leak anything nearby. A test that cannot fail is not a test, so each negative control names the exact wrong output it rejects.

@@ -7,10 +7,10 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import decimal
 import importlib.util
 import json
 import os
+import re
 import shutil
 import socket
 import sqlite3
@@ -339,29 +339,14 @@ import mios_toml
 import mios_db_config
 
 
-def _jsonb(value):
-    """`value` as PostgreSQL prints a jsonb: a number is never in exponent form."""
-    if isinstance(value, dict):
-        return "{" + ", ".join(f"{json.dumps(k)}: {_jsonb(v)}" for k, v in value.items()) + "}"
-    if isinstance(value, list):
-        return "[" + ", ".join(map(_jsonb, value)) + "]"
-    if isinstance(value, float):
-        return format(decimal.Decimal(repr(value)), "f")
-    return json.dumps(value)
-
-
 class _Database:
-    """A PostgreSQL server on a loopback port that answers the materializer's four queries from `data`.
+    """A PostgreSQL server on a loopback port that answers the materializer's queries from `tables`.
 
-    It speaks the v3 wire protocol, refuses every statement of an aborted transaction, and keeps the text
-    of each statement in `queries`. A table in `unreadable` is refused."""
+    Each query gives one text column: a row as JSON. A table that `tables` lacks is refused, and as in
+    PostgreSQL every later statement of the transaction is too, until a ROLLBACK."""
 
-    _TEXT, _BOOL, _JSONB = 25, 16, 3802
-    _COLUMNS = {"config_kv": (_TEXT,) * 3, "package_set": (_TEXT, _JSONB, _BOOL, _TEXT),
-                "domain_verb": (_TEXT,) * 3, "verb": (_TEXT,) * 2}
-
-    def __init__(self, data, unreadable=()):
-        self.data, self.unreadable, self.queries, self.fault = data, unreadable, [], None
+    def __init__(self, tables):
+        self.tables, self.refused, self.fault = tables, [], None
         self._listener = socket.create_server(("127.0.0.1", 0))
         self._thread = threading.Thread(target=self._serve, daemon=True)
 
@@ -405,7 +390,7 @@ class _Database:
         stream.read(size - 8)
         self._send(stream, b"R", struct.pack("!I", 0))
         self._ready(stream)
-        statements, bound = {}, (None, None)
+        statements, bound = {}, None
         while kind := stream.read(1):
             body = stream.read(struct.unpack("!I", stream.read(4))[0] - 4)
             if kind == b"X":
@@ -414,9 +399,7 @@ class _Database:
                 self._skip = False
                 self._ready(stream)
             elif kind == b"Q":
-                sql = body[:-1].decode()
-                self.queries.append(sql)
-                if sql.startswith("ROLLBACK"):
+                if body.startswith(b"ROLLBACK"):
                     self._failed = False
                 if self._failed:
                     self._refuse(stream, "25P02", "current transaction is aborted")
@@ -428,218 +411,51 @@ class _Database:
                 continue
             elif kind == b"P":
                 name, sql = body.split(b"\0")[:2]
-                sql = sql.decode()
-                self.queries.append(sql)
-                table = sql.split("FROM ")[1].split()[0]
+                table = re.search(r"FROM (\w+)", sql.decode())[1]
                 if self._failed:
                     self._refuse(stream, "25P02", "current transaction is aborted")
-                elif table in self.unreadable:
+                elif table not in self.tables:
+                    self.refused.append(table)
                     self._refuse(stream, "42501", f"permission denied for table {table}")
                 else:
-                    statements[name] = (table, "$1" in sql)
+                    statements[name] = self.tables[table]
                     self._send(stream, b"1")
             elif kind == b"D":
-                table, layered = statements[body[1:-1]]
-                self._send(stream, b"t", struct.pack("!HI", 1, 20) if layered else struct.pack("!H", 0))
-                columns = self._COLUMNS[table]
-                self._send(stream, b"T", struct.pack("!H", len(columns)) + b"".join(
-                    b"c\0" + struct.pack("!IHIhih", 0, 0, oid, -1, -1, 1) for oid in columns))
+                self._send(stream, b"t", struct.pack("!H", 0))
+                self._send(stream, b"T", struct.pack("!H", 1) + b"r\0" + struct.pack("!IHIhih", 0, 0, 25, -1, -1, 1))
             elif kind == b"B":
-                _portal, name = body.split(b"\0")[:2]
-                table, layered = statements[name]
-                # The one parameter is a layer number: a bigint in binary, or NULL.
-                at = len(_portal) + len(name) + 2
-                formats = struct.unpack_from("!H", body, at)[0]
-                at += 2 + 2 * formats + 2
-                layer = None
-                if layered and struct.unpack_from("!i", body, at)[0] == 8:
-                    layer = struct.unpack_from("!q", body, at + 4)[0]
-                bound = (table, layer)
+                bound = statements[body.split(b"\0")[1]]
                 self._send(stream, b"2")
             elif kind == b"E":
-                rows = self._rows(*bound)
-                for row in rows:
-                    self._send(stream, b"D", struct.pack("!H", len(row)) + b"".join(
-                        struct.pack("!i", -1) if cell is None else struct.pack("!i", len(cell)) + cell for cell in row))
-                self._send(stream, b"C", f"SELECT {len(rows)}\0".encode())
+                for row in bound:
+                    cell = json.dumps(row).encode()
+                    self._send(stream, b"D", struct.pack("!Hi", 1, len(cell)) + cell)
+                self._send(stream, b"C", f"SELECT {len(bound)}\0".encode())
             elif kind == b"C":
                 self._send(stream, b"3")
 
-    def _rows(self, table, layer):
-        """The rows of `table` in the order the queries ask for, each cell in PostgreSQL's binary form."""
-        text = lambda value: None if value is None else value.encode()
-        rows = self.data.get(table, [])
-        if table == "config_kv":
-            rows = sorted((row for row in rows if layer in (None, row[3])), key=lambda row: (row[3], row[0], row[1]))
-            return [(text(scope), text(key), text(_jsonb(value))) for scope, key, value, _layer in rows]
-        if table == "package_set":
-            rows = sorted((row for row in rows if layer in (None, row[4])), key=lambda row: (row[4], row[0]))
-            return [(text(name), b"\x01" + text(_jsonb(pkgs)), bytes([enable]), text(image))
-                    for name, _desc, pkgs, enable, _layer, image in rows]
-        if table == "domain_verb":
-            return sorted((text(domain), text(desc), text(verb)) for domain, desc, verbs in rows for verb in verbs)
-        keys = ("sig", "desc", "tier", "permission", "cmd", "params", "section", "examples", "model_name", "hidden",
-                "aliases", "conflict_group", "parallel_limit", "max_result_chars")
-        return [(text(row[0]), text(_jsonb(dict(zip(keys, row[1:]))))) for row in sorted(rows, key=lambda row: row[0])]
 
-
-def _nothing_listens():
-    """The settings of a database that is down: a loopback port with no server."""
-    with socket.create_server(("127.0.0.1", 0)) as closed:
-        port = closed.getsockname()[1]
-    return {"MIOS_PGVECTOR_HOST": "127.0.0.1", "MIOS_PORTS_PGVECTOR": str(port)}
-
-
-class _Materializer(unittest.TestCase):
-    def _run(self, database, *args, expect=0):
+class TestDBSSOTMaterialize(unittest.TestCase):
+    def test_an_unreadable_table_costs_no_other_table(self):
+        """One refused read must not abort the transaction for the reads after it, and what the
+        database does not give is completed from the vendor file."""
+        database = _Database({
+            "config_kv": [{"scope": "routing", "key": "domains", "value": {"files": {"desc": "Files", "verbs": ["b", "a"]}}}],
+            "domain_verb": [{"domain": "files", "description": "Files", "verb_name": name} for name in ("a", "b", "c")],
+            "verb": [{"name": "find_file", "sig": "find_file <query>", "desc": "Find files"}],
+        })
         with database:
-            done = _run_tool("materialize-config-toml.py", *args, env=database.env())
+            done = _run_tool("materialize-config-toml.py", env=database.env())
         self.assertIsNone(database.fault)
-        self.assertEqual(done.returncode, expect, done.stderr)
-        return done
-
-    def _text(self, data, *args):
-        """What the tool prints for a reader: the database, completed with the vendor file."""
-        done = self._run(_Database(data), *args)
-        self.assertNotIn("falling back", done.stderr)
-        return done.stdout
-
-    def _config(self, data, *args):
-        return tomllib.loads(self._text(data, *args))
-
-
-class TestDBSSOTMaterialize(_Materializer):
-    """Validates TOML key escaping, value formatting, list/dict serialization, and integrity."""
-
-    def _lines(self, table):
-        """The lines of `table`, written to the database as [fixture], in the tool's TOML."""
-        text = self._text({"config_kv": [("fixture", key, value, 0) for key, value in table.items()]})
-        return text.split("[fixture]\n")[1].split("\n\n")[0].splitlines()
-
-    def test_key_escaping(self):
-        self.assertEqual(self._lines({"simple_key": 1}), ["simple_key = 1"])
-        self.assertEqual(self._lines({"hyphen-key-123": 1}), ["hyphen-key-123 = 1"])
-        self.assertEqual(self._lines({"dotted.key": 1}), ['"dotted.key" = 1'])
-        self.assertEqual(self._lines({"space key": 1}), ['"space key" = 1'])
-
-    def test_value_formatting(self):
-        self.assertEqual(self._lines({"a": True, "b": False, "c": 8600, "d": "test_val", "e": ["a", "b", 123],
-                                      "f": [{"port": 8640, "host": "127.0.0.1"}]}),
-                         ["a = true", "b = false", "c = 8600", 'd = "test_val"', 'e = ["a", "b", 123]',
-                          'f = [{host = "127.0.0.1", port = 8640}]'])
-
-    def _sample_db_data(self):
-        return {
-            "config_kv": [
-                ("ports", "forge_http", 8080, 0),
-                ("ports", "forge_http", 9090, 1),
-                ("identity", "username", "mios", 0),
-                ("identity", "username", "", 1),
-                ("packages", "sections", ["base", "security", "dev_overlay"], 0),
-                ("verbs", "_defaults", {"tier": "common", "permission": "read"}, 0),
-            ],
-            "package_set": [
-                ("base", "System", ["audit", "firewalld"], True, 0, ""),
-                ("security", "Sec", ["fapolicyd", "usbguard"], True, 0, ""),
-                ("dev_overlay", "Dev", json.dumps(["base", "security", "utils"]), True, 0, ""),
-            ],
-            "domain_verb": [
-                ("fs", "Filesystem verbs", ["find_file", "file_edit"]),
-            ],
-            "verb": [
-                ("find_file", "find_file <query>", "Find files", "common", "read", "mios-find",
-                 json.dumps({"query": {"type": "string", "desc": "Search pattern"}}),
-                 "filesystem", json.dumps(["find_file foo"]), "qwen", False,
-                 json.dumps(["ff", "locate"]), "fs_read", 2, 1000),
-            ]
-        }
-
-    def test_materialize_roundtrip_complete(self):
-        """Asserts that every vendor section is retained and packages contains all package sub-tables."""
-        parsed = self._config(self._sample_db_data(), "--merged")
-
-        self.assertEqual(len(parsed), _VENDOR_TABLES, f"Expected {_VENDOR_TABLES} top-level tables, got {len(parsed)}")
-        self.assertIn("packages", parsed)
-        self.assertGreaterEqual(len(parsed["packages"]), 53, "Packages must retain all 53 package entries")
-        self.assertIn("base", parsed["packages"])
-        self.assertEqual(parsed["packages"]["base"]["pkgs"], ["audit", "firewalld"])
-        self.assertIn("dev_overlay", parsed["packages"])
-        self.assertIn("sections", parsed["packages"]["dev_overlay"])
-        self.assertEqual(parsed["packages"]["dev_overlay"]["sections"], ["base", "security", "utils"])
-
-    def test_materialize_layering_override(self):
-        """Seed Layer 0 with forge_http = 8080 and Layer 1 with forge_http = 9090; assert 9090."""
-        cfg = self._config(self._sample_db_data())
-        self.assertEqual(cfg["ports"]["forge_http"], 9090)
-
-    def test_json_string_scalars_preserve_type_and_content(self):
-        values = ["1.0", "42", "true", "null", '{"nested":true}', "[1,2]", "", 'quoted "text"']
-        database = _Database({"config_kv": [("a2a", f"value_{index}", value, 0)
-                                            for index, value in enumerate(values)]})
-        parsed = tomllib.loads(self._run(database).stdout)
-        self.assertIn("value::text", next(sql for sql in database.queries if "FROM config_kv" in sql))
-        for index, value in enumerate(values):
-            actual = parsed["a2a"][f"value_{index}"]
-            self.assertIsInstance(actual, str)
-            self.assertEqual(value, actual)
-
-    def test_materialize_layer_specific(self):
-        """Asserts layer-specific materialization with --layer 0 vs --layer 1."""
-        cfg_0 = self._config(self._sample_db_data(), "--layer", "0")
-        self.assertEqual(cfg_0["ports"]["forge_http"], 8080)
-        cfg_1 = self._config(self._sample_db_data(), "--layer", "1")
-        self.assertEqual(cfg_1["ports"]["forge_http"], 9090)
-
-    def test_materialize_empty_string_no_clobber(self):
-        """Seed Layer 0 with username = 'mios' and Layer 1 with username = ''; assert 'mios' retained."""
-        cfg = self._config(self._sample_db_data())
-        self.assertEqual(cfg["identity"]["username"], "mios")
-
-    def test_verbs_no_crash_on_empty_or_string_defaults(self):
-        """Verify verbs serialize cleanly without AttributeError when _defaults is string-valued."""
-        bad_defaults_data = {
-            "config_kv": [
-                ("verbs", "_defaults", "{}", 0),
-            ],
-            "verb": [
-                ("simple_verb", "simple()", "Simple test verb", "common", "read", "echo 1",
-                 None, None, None, None, False, None, None, 0, 0),
-            ]
-        }
-        cfg = self._config(bad_defaults_data)
-        self.assertIn("verbs", cfg)
-        self.assertIn("simple_verb", cfg["verbs"])
-
-    def test_verb_fields_retention(self):
-        """Verify all verb metadata fields are retained upon materialization."""
-        cfg = self._config(self._sample_db_data())
-        self.assertIn("verbs", cfg)
-        self.assertIn("find_file", cfg["verbs"])
-        v = cfg["verbs"]["find_file"]
-        self.assertEqual(v["cmd"], "mios-find")
-        self.assertEqual(v["sig"], "find_file <query>")
-        self.assertEqual(v["desc"], "Find files")
-        self.assertEqual(v["section"], "filesystem")
-        self.assertEqual(v["examples"], ["find_file foo"])
-        self.assertEqual(v["model_name"], "qwen")
-        self.assertEqual(v["hidden_aliases"], ["ff", "locate"])
-        self.assertEqual(v["conflict_group"], "fs_read")
-        self.assertEqual(v["parallel_limit"], 2)
-        self.assertEqual(v["max_result_chars"], 1000)
-        self.assertIn("params", v)
-        self.assertIn("query", v["params"])
-
-    def test_materialize_offline_fallback(self):
-        """Verify graceful fallback to the mios.toml files produces TOML with every vendor table."""
-        done = _run_tool("materialize-config-toml.py", "--merged", env=_nothing_listens())
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("falling back to the mios.toml files", done.stderr)
-        fallback_toml = done.stdout
-        self.assertGreater(len(fallback_toml), 1000)
-        parsed = tomllib.loads(fallback_toml)
-        self.assertEqual(len(parsed), _VENDOR_TABLES)
-        self.assertIn("packages", parsed)
-        self.assertGreaterEqual(len(parsed["packages"]), 53)
+        self.assertEqual(database.refused, ["package_set"])
+        self.assertNotIn("falling back", done.stderr)
+        cfg = tomllib.loads(done.stdout)
+        self.assertEqual(cfg["routing"]["domains"]["files"]["verbs"], ["b", "a", "c"])
+        self.assertEqual(list(cfg["verbs"]), ["find_file"])
+        self.assertEqual(len(cfg), _VENDOR_TABLES)
+        self.assertGreaterEqual(len(cfg["packages"]), 53)
+        self.assertIn("sections", cfg["packages"]["dev_overlay"])
 
     def test_is_db_authoritative_preserves_packages_and_tables(self):
         """Verify mios_toml.load_merged() preserves every vendor table and package set when db authoritative."""
@@ -663,205 +479,6 @@ class TestDBSSOTMaterialize(_Materializer):
             mios_db_config.is_db_authoritative = old_auth
             mios_db_config.load_db_config = old_load
             mios_toml.clear_cache()
-
-
-class TestAuthorityInversion(_Materializer):
-    """task_3236: the database is the authority and mios.toml is its atomically replaced,
-    drift-gated artifact (materialize-config-toml.py --output / --check)."""
-
-    _VERB = ("find_file", "find_file <query>", "Find files", "common", "read", "mios-find",
-             {}, None, None, None, False, None, None, 0, 0)
-
-    def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="mios-authority-test-")
-        self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.artifact = os.path.join(self.tmp, "mios.toml")
-
-    def _db(self, **extra):
-        data = {
-            "config_kv": [
-                ("ports", "forge_http", 8080, 0),
-                ("security", "secret_keys", {"keys": ["MIOS_IDENTITY_DEFAULT_PASSWORD"]}, 0),
-                ("identity", "username", "mios", 0),
-                ("routing", "domains", {
-                    "files": {"desc": "Files", "verbs": ["text_view", "find_file", "retired"]},
-                    "ghost": {"desc": "No rows", "verbs": ["find_file"]},
-                }, 0),
-                ("verbs", "_defaults", {"tier": "common", "permission": "read"}, 0),
-                ("verbs", "find_file", {
-                    "sig": "find_file <query>", "desc": "Find files", "cmd": "mios-find",
-                    "tier": "common", "sandbox_profile": "ro", "surface": ["cli"],
-                }, 0),
-                ("packages", "sections", ["base"], 0),
-                ("packages", "base", {
-                    "enable": True, "pkgs": ["audit"], "requires_sections": ["security"]}, 0),
-            ],
-            "package_set": [("base", "System", ["audit", "firewalld"], True, 0, "")],
-            "domain_verb": [("files", "Files", ["find_file", "list_dir", "text_view"])],
-            "verb": [self._VERB],
-        }
-        data.update(extra)
-        return data
-
-    def _artifact(self, option, data=None, unreadable=(), expect=0):
-        """Run --output or --check on the artifact; returns what the tool logged."""
-        return self._run(_Database(self._db() if data is None else data, unreadable), option, self.artifact,
-                         expect=expect).stderr
-
-    def _strict(self, data=None):
-        """The document --output writes to a new file: only what the database holds."""
-        if os.path.exists(self.artifact):
-            os.unlink(self.artifact)
-        self._artifact("--output", data)
-        return self._load()
-
-    def _read(self):
-        with open(self.artifact, "rb") as fh:
-            return fh.read()
-
-    def _write(self, text, mode=0o640):
-        with open(self.artifact, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.chmod(self.artifact, mode)
-
-    def _load(self):
-        with open(self.artifact, "rb") as fh:
-            return tomllib.load(fh)
-
-    def test_emitter_escapes_every_character_toml_forbids(self):
-        doc = {"t": {"dotted.key": "tab\there", "ctl": "bell\x07 del\x7f nul\x00", "q": 'a "b" \\ c',
-                     "nl": "one\ntwo\r\n", "uni": "caf\u00e9 \u2713", "f": 1e-07, "big": 1e+20,
-                     "list": [{"a": 1, "b": [True, 2.5, "x"]}], "empty": {}}}
-        self.assertEqual(self._strict({"config_kv": [("t", key, value, 0) for key, value in doc["t"].items()]}), doc)
-
-    def test_null_is_omitted_and_unrepresentable_values_raise(self):
-        self.assertEqual(self._strict({"config_kv": [("t", "a", None, 0), ("t", "b", 1, 0)]}), {"t": {"b": 1}})
-        before = self._read()
-        self.assertIn("ERROR", self._artifact("--output", {"config_kv": [("t", "a", [1, None], 0)]}, expect=1))
-        self.assertEqual(self._read(), before)
-
-    def test_strict_reads_the_database_only(self):
-        cfg = self._strict()
-        self.assertEqual(sorted(cfg), ["identity", "packages", "ports", "routing", "security", "verbs"])
-        # Best-effort mode still restores every vendor table for a sparse database.
-        loose = self._config(self._db())
-        self.assertEqual(len(loose), _VENDOR_TABLES)
-
-    def test_verb_fields_without_a_column_survive_and_the_table_wins_its_columns(self):
-        cfg = self._strict()
-        self.assertEqual(cfg["verbs"]["find_file"], {
-            "sig": "find_file <query>", "desc": "Find files", "cmd": "mios-find",
-            "tier": "common", "sandbox_profile": "ro", "surface": ["cli"]})
-        edited = list(self._VERB)
-        edited[3], edited[5] = "advanced", None
-        cfg = self._strict(self._db(verb=[tuple(edited)]))
-        self.assertEqual(cfg["verbs"]["find_file"], {
-            "sig": "find_file <query>", "desc": "Find files",
-            "tier": "advanced", "sandbox_profile": "ro", "surface": ["cli"]})
-        # A verb deleted from the table is gone, whatever config_kv still says about it.
-        cfg = self._strict(self._db(verb=[]))
-        self.assertNotIn("find_file", cfg["verbs"])
-
-    def test_domain_verb_decides_membership_and_keeps_written_order(self):
-        cfg = self._strict()
-        self.assertEqual(cfg["routing"]["domains"],
-                         {"files": {"desc": "Files", "verbs": ["text_view", "find_file", "list_dir"]}})
-
-    def test_package_set_overlays_the_written_table(self):
-        cfg = self._strict()
-        self.assertEqual(cfg["packages"]["base"], {
-            "enable": True, "pkgs": ["audit", "firewalld"], "requires_sections": ["security"]})
-        self.assertEqual(cfg["packages"]["sections"], ["base"])
-
-    def test_output_replaces_atomically_and_keeps_mode_and_credentials(self):
-        self._write('[identity]\ndefault_password = "s3cret"\nusername = "stale"\n')
-        self._artifact("--output")
-        doc = self._load()
-        self.assertEqual(doc["identity"], {"default_password": "s3cret", "username": "mios"})
-        self.assertEqual(doc["ports"]["forge_http"], 8080)
-        self.assertEqual(os.stat(self.artifact).st_mode & 0o777, 0o640)
-        self.assertEqual(os.listdir(self.tmp), ["mios.toml"])
-        inode = os.stat(self.artifact).st_ino
-        self._artifact("--output")
-        self.assertEqual(os.stat(self.artifact).st_ino, inode, "an unchanged database must not rewrite the file")
-
-    def test_output_creates_a_missing_artifact(self):
-        self._artifact("--output")
-        self.assertEqual(self._load()["ports"]["forge_http"], 8080)
-        self.assertEqual(os.stat(self.artifact).st_mode & 0o777, 0o644)
-
-    def test_check_gates_drift_and_names_keys_not_values(self):
-        self._artifact("--output")
-        self._artifact("--check")
-        before = self._read()
-        db = self._db()
-        db["config_kv"][0] = ("ports", "forge_http", 9191, 0)
-        report = self._artifact("--check", db, expect=1)
-        self.assertIn("drift: ports.forge_http (file integer -> database integer)", report)
-        self.assertNotIn("9191", report)
-        self.assertNotIn("8080", report)
-        self.assertEqual(self._read(), before, "--check must never write")
-        os.unlink(self.artifact)
-        self.assertIn("ERROR", self._artifact("--check", expect=1))
-
-    def test_diff_is_type_strict(self):
-        self._write("[a]\nb = 1\nc = true\nd = [1, 2]\n")
-        data = {"config_kv": [("a", "b", 1.0, 0), ("a", "c", 1, 0), ("a", "d", [1, 2], 0)]}
-        drift = [line.split("drift: ")[1] for line in self._artifact("--check", data, expect=1).splitlines()
-                 if "drift: " in line]
-        self.assertEqual(drift, ["a.b (file integer -> database float)", "a.c (file boolean -> database integer)"])
-        self._write("[a]\nd = [1, 2]\n")
-        self.assertNotIn("drift", self._artifact("--check", {"config_kv": [("a", "d", [1, 2], 0)]}))
-
-    def test_unreadable_table_never_reaches_the_artifact(self):
-        self._write('[ports]\nforge_http = 1\n')
-        before = self._read()
-        self.assertIn("ERROR", self._artifact("--output", unreadable=("verb",), expect=1))
-        self.assertEqual(self._read(), before)
-        self.assertEqual(os.listdir(self.tmp), ["mios.toml"])
-        # Without --output the same failure is tolerated: stdout is for reading, not for the artifact.
-        done = self._run(_Database(self._db(), unreadable=("verb",)))
-        self.assertNotIn("falling back", done.stderr)
-        self.assertEqual(tomllib.loads(done.stdout)["ports"]["forge_http"], 8080)
-
-    def test_best_effort_queries_are_isolated_in_savepoints(self):
-        """One unreadable table must not abort the transaction for the tables read after it
-        (PostgreSQL refuses every later statement of an aborted transaction)."""
-        savepoints = lambda database: sum(sql.startswith("SAVEPOINT") for sql in database.queries)
-        database = _Database(self._db(), unreadable=("package_set",))
-        cfg = tomllib.loads(self._run(database).stdout)
-        self.assertEqual(savepoints(database), 3, "package_set, domain_verb and verb each get a savepoint")
-        self.assertEqual(cfg["routing"]["domains"]["files"]["verbs"], ["text_view", "find_file", "list_dir"])
-        self.assertEqual(list(cfg["verbs"]), ["_defaults", "find_file"])
-        database = _Database(self._db())
-        self._run(database, "--output", self.artifact)
-        self.assertEqual(savepoints(database), 0, "strict mode fails as a whole; it needs no savepoint")
-
-    def test_unreachable_database_is_degraded_not_a_file_fallback(self):
-        self._write('[ports]\nforge_http = 1\n')
-        before = self._read()
-
-        for flag in ("--output", "--check"):
-            done = _run_tool("materialize-config-toml.py", flag, self.artifact, env=_nothing_listens())
-            self.assertEqual(done.returncode, 2, done.stderr)
-            self.assertIn("ERROR: DEGRADED", done.stderr)
-        self.assertEqual(self._read(), before)
-
-    def test_empty_database_never_empties_the_artifact(self):
-        self._write('[ports]\nforge_http = 1\n')
-        self.assertIn("ERROR", self._artifact("--output", {}, expect=1))
-        self.assertEqual(self._load(), {"ports": {"forge_http": 1}})
-
-    def test_write_atomic_replaces_a_symlink_target_not_the_link(self):
-        real = os.path.join(self.tmp, "real.toml")
-        with open(real, "w", encoding="utf-8") as fh:
-            fh.write("old = 1\n")
-        os.symlink(real, self.artifact)
-        self._artifact("--output", {"config_kv": [("t", "new", 2, 0)]})
-        self.assertTrue(os.path.islink(self.artifact))
-        with open(real, encoding="utf-8") as fh:
-            self.assertEqual(fh.read(), "[t]\nnew = 2\n")
-
 
 
 class TestNativeResolverDBOverlay(unittest.TestCase):

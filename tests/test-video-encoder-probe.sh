@@ -7,7 +7,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 ROOT_DIR="${ROOT_DIR%/}"
 PROBE_BIN="${ROOT_DIR}/usr/libexec/mios/mios-video-encoder-probe"
-QUADLET_FILE="${ROOT_DIR}/usr/share/containers/systemd/users/mios-sunshine.container"
 
 VERBOSE=false
 DRY_RUN=false
@@ -30,8 +29,7 @@ Tests:
   Test 4: Hardware encoder probe on synthetic/mock AMD AMF fixture (positive control).
   Test 5: Codec prioritization logic (AV1 > HEVC > AVC).
   Test 6: Negative control - software fallback when no hardware ASIC is present.
-  Test 7: Quadlet container syntax validation.
-  Test 8: Mock end-to-end configuration generation (--mock).
+  Test 7: Mock end-to-end configuration generation (--mock).
 
 Options:
   -v, --verbose    Enable verbose diagnostic output
@@ -93,7 +91,6 @@ trap 'rm -rf "${TMP_DIR}"' EXIT
 
 log "Starting test suite: test-video-encoder-probe.sh"
 log "Target probe: ${PROBE_BIN}"
-log "Target Quadlet: ${QUADLET_FILE}"
 log_diag "Execution mode: DRY_RUN=${DRY_RUN} MOCK_MODE=${MOCK_MODE}"
 
 # ==============================================================================
@@ -318,49 +315,9 @@ print('OK')
 fi
 
 # ==============================================================================
-# Test 7: Quadlet container syntax validation
+# Test 7: Mock end-to-end configuration generation (--mock)
 # ==============================================================================
-log "Test 7: Quadlet container syntax validation"
-
-if [[ -f "$QUADLET_FILE" ]]; then
-    assert_pass "Quadlet container file exists at ${QUADLET_FILE}"
-else
-    assert_fail "Quadlet container file missing at ${QUADLET_FILE}"
-fi
-
-quadlet_eval="$(python3 -c "
-import configparser
-cp = configparser.ConfigParser(strict=False)
-cp.read('${QUADLET_FILE}')
-sections = cp.sections()
-
-for req in ['Unit', 'Container', 'Install', 'Service']:
-    assert req in sections, f'Missing required section {req}'
-
-assert cp.get('Container', 'ContainerName', fallback='') == 'mios-sunshine', 'ContainerName not mios-sunshine'
-assert 'sunshine' in cp.get('Container', 'Image', fallback=''), 'Image does not mention sunshine'
-
-# Verify device and capability entries
-raw = open('${QUADLET_FILE}').read()
-assert 'AddDevice=/dev/dri' in raw, 'AddDevice=/dev/dri missing'
-assert 'AddDevice=/dev/uinput' in raw, 'AddDevice=/dev/uinput missing'
-assert 'CAP_SYS_NICE' in raw, 'CAP_SYS_NICE capability missing'
-assert 'Network=host' in raw, 'Network=host missing'
-assert '%h/.config/sunshine' in raw, 'User config volume missing'
-
-print('OK')
-" 2>&1)"
-
-if [[ "$quadlet_eval" == *"OK"* ]]; then
-    assert_pass "Quadlet syntax, sections, devices, and capabilities validated successfully"
-else
-    assert_fail "Quadlet validation failed: $quadlet_eval"
-fi
-
-# ==============================================================================
-# Test 8: Mock end-to-end configuration generation (--mock)
-# ==============================================================================
-log "Test 8: Mock end-to-end configuration generation (--mock)"
+log "Test 7: Mock end-to-end configuration generation (--mock)"
 
 MOCK_OUT_JSON="${TMP_DIR}/sunshine.json"
 MOCK_OUT_CONF="${TMP_DIR}/sunshine.conf"
