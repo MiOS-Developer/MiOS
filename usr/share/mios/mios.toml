@@ -19493,24 +19493,20 @@ data    = "per-host"
 # name is data = "per-host" (each machine serves its own copy), so every k3s and pinned name is
 # pending. The gate refuses an entry that is delivered, and an undelivered name that is not listed.
 #
-# Open contradictions, recorded as the SSOT has them and not settled here:
-#   code-server, ttyd -- k3s records in [k3s.workloads], but docs/design/doc-k3s-fleet-conversion.md
-#                        section 1 keeps the IDE and the host terminals on each Blade;
-#   ai, agent-share   -- that design moves them to k3s, but no [k3s.workloads] record exists, so
-#                        one instance per Blade is what keeps them available today.
+# Each mode follows where the k3s tables place the name: [k3s.workloads], [k3s.stateful] or [k3s.per_blade].
 [tailscale.availability]
-pending = ["portal", "forge", "open-webui", "code-server", "ttyd"]
+pending = ["portal", "forge", "open-webui", "guacamole", "agent-share"]
 
 [tailscale.availability.names]
 portal      = "k3s-replicas"
 forge       = "pinned-restore"
 open-webui  = "k3s-replicas"
-code-server = "k3s-replicas"
-guacamole   = "per-blade"
+code-server = "per-blade"
+guacamole   = "k3s-replicas"
 cockpit     = "per-blade"
-ttyd        = "k3s-replicas"
+ttyd        = "per-blade"
 ai          = "per-blade"
-agent-share = "per-blade"
+agent-share = "k3s-replicas"
 rdp-gnome   = "per-blade"
 
 # Replicas in k3s, spread over nodes: a [k3s.workloads] record with more replicas than a drain must leave.

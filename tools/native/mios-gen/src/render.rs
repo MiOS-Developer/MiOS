@@ -467,26 +467,14 @@ pub mod render_desktop {
             return Err((msg, 1));
         }
 
-        let mut unmanaged = Vec::new();
-        for f in &on_disk {
-            let base = &f[..f.len() - 8];
-            if !launchers.contains_key(base) {
-                unmanaged.push(f.clone());
-            }
-        }
-
-        if !unmanaged.is_empty() && check {
-            let mut lines = Vec::new();
-            for f in &unmanaged {
-                let base = &f[..f.len() - 8];
-                lines.push(format!(
-                "[render-desktop] DRIFT: {f} ships but no [desktop.launchers.{base}] declares it"
-            ));
-            }
-            return Err((lines.join("\n"), 1));
-        }
-
-        let mut drifted = Vec::new();
+        let mut drifted: Vec<String> = on_disk
+            .iter()
+            .filter_map(|file| Some((file, file.strip_suffix(".desktop")?)))
+            .filter(|(_, base)| !launchers.contains_key(*base))
+            .map(|(file, base)| {
+                format!("{file} ships but no [desktop.launchers.{base}] declares it")
+            })
+            .collect();
         for (name, cfg) in &launchers {
             let rendered = render_launcher(name, cfg, &ports);
             let to_write = rendered.replace("\r\n", "\n");

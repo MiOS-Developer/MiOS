@@ -1800,7 +1800,8 @@ check_kargs_projection() {
     done
 
     local rc=0 out
-    out="$(MIOS_TOML="$ROOT/usr/share/mios/mios.toml" KARGS_DIR="$tmp_dir"            bash "$ROOT/automation/75-kargs-render.sh" 2>&1)" || rc=$?
+    out="$(MIOS_TOML="$ROOT/usr/share/mios/mios.toml" KARGS_DIR="$tmp_dir" \
+        MIOS_MIOSD_BIN="$(native_bin miosd "${MIOS_MIOSD_BIN:-}" || true)" bash "$ROOT/automation/75-kargs-render.sh" 2>&1)" || rc=$?
     if (( rc != 0 )); then
         rm -rf "$tmp_dir"
         _violation "kargs renderer automation/75-kargs-render.sh exited ${rc}: ${out}"
@@ -2460,7 +2461,7 @@ check_portal_home_bundle() {
         return 0
     fi
     if node --experimental-strip-types -e 0 >/dev/null 2>&1; then flags+=(--experimental-strip-types); fi
-    if out="$(node "${flags[@]}" --no-warnings "$ROOT/usr/lib/mios/ts/portal/bundle.ts" --root "$ROOT" --check 2>&1)"; then
+    if out="$(node "${flags[@]}" --no-warnings "$ROOT/usr/lib/mios/ts/portal/bundle.ts" --root "$ROOT" --check 2>&1 >/dev/null)"; then
         echo "[98-drift-checks]   Portal home bundle and the settings page as a file match usr/lib/mios/ts/portal"
     else
         _violations_from "check_portal_home_bundle: " "$out"
