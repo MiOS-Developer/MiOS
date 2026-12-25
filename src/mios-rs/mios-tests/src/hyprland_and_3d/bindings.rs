@@ -120,6 +120,40 @@ fn wallpaper_faults(qml: &str) -> Vec<&'static str> {
 
 pub const CASES: &[Case] = &[
     (
+        "a changed mode, scale or turn keeps the monitor's colour profile",
+        || {
+            let Some(lua) = ["lua", "luajit"].into_iter().find(|p| installed(p)) else {
+                return skip("lua is not installed");
+            };
+            let source = text("tools/native/mios-gen/src/render.rs");
+            let start = "const MONITOR_PROFILE_HELPERS: &str = r#\"";
+            let helpers = source.split_once(start).ok_or("no helpers")?.1;
+            let helpers = helpers.split_once("\"#;").unwrap().0;
+            let fixture = "src/mios-rs/mios-tests/fixtures/hyprland_and_3d/monitor_geometry.lua";
+            let check = |helpers: &str| run(lua).args([fixture]).input(helpers);
+            check(helpers).ok()?;
+            for (from, to) in [
+                (
+                    "mios_monitor_profiles[change.output] or mios_monitor_base",
+                    "mios_monitor_base",
+                ),
+                ("transform=true}", "transform=true, cm=true}"),
+                (
+                    " mios_monitor_profiles[change.output] = mios_copy_monitor_spec(merged)\n",
+                    "",
+                ),
+            ] {
+                check(&swap(helpers, from, to)).refused("assertion failed")?;
+            }
+            // A rule the compositor refused must not be remembered.
+            let kept = " mios_monitor_profiles[change.output] = mios_copy_monitor_spec(merged)\n";
+            let early = swap(helpers, kept, "");
+            let call = " local result = hl.monitor(merged)\n";
+            let early = swap(&early, call, &format!("{kept}{call}"));
+            check(&early).refused("assertion failed").map(|_| ())
+        },
+    ),
+    (
         "the key binding check passes the shipped files and refuses broken ones",
         || {
             let gate = |root: &Path| {

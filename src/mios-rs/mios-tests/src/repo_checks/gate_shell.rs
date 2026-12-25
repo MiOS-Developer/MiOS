@@ -567,6 +567,89 @@ fn watchdog_stays_off() -> Check {
     Ok(())
 }
 
+/// The gate's version check on a small tree, with a stand-in for each native program it can ask.
+fn version_check(
+    delegated: bool,
+    program: &str,
+    edit: (&str, &str),
+) -> Result<Done, Box<dyn std::error::Error>> {
+    let osr = "VERSION=\"1.2.3\"\nVERSION_ID=\"45\"\nPLATFORM_ID=\"platform:f45\"\nPRETTY_NAME=\"MiOS 1.2.3\"\nCPE_NAME=\"cpe:/o:x:mios:1.2.3\"\n";
+    assert!(osr.contains(edit.0));
+    let ssot = format!("[meta]\nmios_version = \"1.2.3\"\n[versions]\nfedora = \"45\"\n[migration]\nuse_rust_version_check = {delegated}\n");
+    let dir = tempfile::tempdir()?;
+    for (path, content) in [
+        ("VERSION", "1.2.3\n"),
+        (SSOT, &ssot),
+        ("Containerfile", "ARG MIOS_VERSION=1.2.3\n"),
+        ("usr/lib/os-release", &osr.replacen(edit.0, edit.1, 1)),
+    ] {
+        write(&dir.path().join(path), content);
+    }
+    let bin = dir.path().join("bin");
+    stand_in(&bin, "mios-gate", "#!/bin/sh\n");
+    stand_in(
+        &bin,
+        "mios-version-check",
+        &format!("#!/bin/sh\n{program}\n"),
+    );
+    let script = repo().join(GATE);
+    let run = run("bash")
+        .args([script.to_str().unwrap(), "check_version_ssot"])
+        .dir(dir.path());
+    run.env("MIOS_DRIFT_CHECK_ROOT", dir.path())
+        .env("MIOS_NATIVE_BIN_DIR", bin)
+        .done()
+}
+
+fn the_version_check_needs_a_verdict() -> Check {
+    const DRIFT: &str = "echo '    fake-rust-surface drift' >&2; exit 1";
+    const CLEAN: &str = "== mios.toml [meta].mios_version";
+    let passes = |done: Done| {
+        assert_eq!(done.code, 0, "{done:?}");
+        has(&done.out, &[CLEAN])?;
+        lacks(&(done.out + &done.err), &["fake-rust-surface", "VIOLATION"])
+    };
+    let fails = |done: Done, why: &str| {
+        assert_eq!(done.code, 1, "{done:?}");
+        lacks(&done.out, &[CLEAN])?;
+        has(&(done.out + &done.err), &[why, "VIOLATION"])
+    };
+    let same = ("", "");
+    // Off, the native program is not asked and the shell compares by itself.
+    passes(version_check(false, DRIFT, same)?)?;
+    for (from, to, why) in [
+        (
+            "MiOS 1.2.3",
+            "MiOS 9.9.9",
+            "os-release PRETTY_NAME version = [9.9.9]",
+        ),
+        // A line that lost its marker is named whole, as the native program names it.
+        (
+            "MiOS 1.2.3",
+            "Other 1.2.3",
+            "os-release PRETTY_NAME version = [PRETTY_NAME=",
+        ),
+        (
+            ":mios:1.2.3",
+            ":other:1.2.3",
+            "os-release CPE_NAME version = [CPE_NAME=",
+        ),
+    ] {
+        fails(version_check(false, DRIFT, (from, to))?, why)?;
+    }
+    // On, its verdict counts. Without one nothing was compared, which must not pass.
+    passes(version_check(true, "echo PASS", same)?)?;
+    fails(version_check(true, DRIFT, same)?, "fake-rust-surface drift")?;
+    for program in [
+        "echo 'ERROR: cannot read' >&2; exit 2",
+        "exit 126",
+        "exit 1",
+    ] {
+        fails(version_check(true, program, same)?, "without a verdict")?;
+    }
+    Ok(())
+}
+
 pub const CASES: &[Case] = &[
     (
         "gate: every violation and every silent failure is reported",
@@ -615,6 +698,10 @@ pub const CASES: &[Case] = &[
     (
         "gate: a suite that runs nowhere or twice is found",
         every_suite_runs_somewhere,
+    ),
+    (
+        "gate: the version check fails when its native program gives no verdict",
+        the_version_check_needs_a_verdict,
     ),
     (
         "gate: no test armed the hardware watchdog",

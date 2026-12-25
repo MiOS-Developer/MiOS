@@ -387,13 +387,25 @@ pub const CASES: &[Case] = &[
                 [{}, ["{\"wallpaper_paced\": \"yes\"}"], false, []],
                 [{}, [""], false, []]]"#;
             let paced = r#"[
-                [{"pacedByCompositor": true, "pacedRefused": false, "fixedSteps": 0}, [], true, []],
+                [{"pacedByCompositor": true, "pacedRefused": false, "fixedSteps": 0, "remoteOnly": false}, [], true, []],
+                [{"pacedByCompositor": true, "pacedRefused": false, "fixedSteps": 0, "remoteOnly": true}, [], false, []],
                 [{"pacedByCompositor": true, "pacedRefused": true, "fixedSteps": 0}, [], false, []],
                 [{"pacedByCompositor": false, "pacedRefused": false, "fixedSteps": 0}, [], false, []]]"#;
             // Its own timer must rest while the compositor sets the pace, or every step is shown twice.
             let timer = r#"[
                 [{"host": {"fixedSteps": 0, "paced": true}}, [], false, []],
-                [{"host": {"fixedSteps": 0, "paced": false}}, [], true, []]]"#;
+                [{"host": {"fixedSteps": 0, "paced": false, "still": false}}, [], true, []],
+                [{"host": {"fixedSteps": 0, "paced": false, "still": true, "settling": true}}, [], true, []],
+                [{"host": {"fixedSteps": 0, "paced": false, "still": true, "settling": false}}, [], false, []]]"#;
+            // A desktop watched only over a network plays the intro slowly and then holds its picture.
+            let still = r#"[
+                [{"remoteOnly": true, "fixedSteps": 0, "remoteFps": 0}, [], true, []],
+                [{"remoteOnly": true, "fixedSteps": 0, "remoteFps": 2}, [], false, []],
+                [{"remoteOnly": false, "fixedSteps": 0, "remoteFps": 0}, [], false, []]]"#;
+            let rate = r#"[
+                [{"remoteOnly": true, "fixedSteps": 0, "fps": 60, "still": true, "remoteFps": 0}, [], 5, []],
+                [{"remoteOnly": true, "fixedSteps": 0, "fps": 60, "still": false, "remoteFps": 12}, [], 12, []],
+                [{"remoteOnly": false, "fixedSteps": 0, "fps": 60, "still": false, "remoteFps": 12}, [], 60, []]]"#;
             let frame = r#"[
                 [{"host": {"paced": true, "introMs": 0, "simTime": "@time"}, "win": {"visible": true, "update": "@update"},
                   "ocean": {"step": "@step"}}, [], null, ["time", "step", "update"]],
@@ -411,7 +423,9 @@ pub const CASES: &[Case] = &[
                 (HOST, "function rateFrom(", rates),
                 (HOST, "function pacedFrom(", told),
                 (HOST, "readonly property bool paced:", paced),
-                (HOST, "running:", timer),
+                (HOST, "        running:", timer),
+                (HOST, "readonly property bool still:", still),
+                (HOST, "readonly property real rate:", rate),
                 (HOST, "onAfterAnimating: {", frame),
                 (
                     HOST,

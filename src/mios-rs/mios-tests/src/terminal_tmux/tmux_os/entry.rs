@@ -1,6 +1,7 @@
 // AI-hint: Tests of mios-terminal, the one entry of every local and SSH terminal: where it routes to, its test guard, and the shell profile around it.
 // AI-related: src/mios-rs/mios-tests/src/terminal_tmux/tmux_os.rs, usr/libexec/mios/mios-terminal, etc/profile.d/50-mios.sh
 use super::*;
+use std::os::unix::net::UnixListener;
 
 /// Answers as every program mios-terminal calls and records each call with the terminal settings it got.
 const BACKEND: &str = r#"#!/bin/sh
@@ -276,6 +277,14 @@ const CASES: &[Case] = &[
         outside,
     ),
     (
+        "only a live compositor instance reaches the tmux server",
+        adopted_instance,
+    ),
+    (
+        "after a new desktop login new panes address the compositor that runs",
+        relogin,
+    ),
+    (
         "a new shell reloads only the human server, and only for a changed configuration",
         reload,
     ),
@@ -283,6 +292,101 @@ const CASES: &[Case] = &[
 #[test]
 fn entry() {
     table(CASES);
+}
+
+const INSTANCE: &str = "HYPRLAND_INSTANCE_SIGNATURE";
+/// The command socket of a compositor instance below this runtime folder.
+fn command_socket(runtime: &Path, instance: &str) -> Out<UnixListener> {
+    let folder = runtime.join("hypr").join(instance);
+    fs::create_dir_all(&folder)?;
+    Ok(UnixListener::bind(folder.join(".socket.sock"))?)
+}
+
+/// The entry that forgets to tell the server.
+fn stale(entry: &str) -> String {
+    let set = format!("set-environment -g {INSTANCE}");
+    assert!(entry.contains(&set));
+    entry.replace(&set, "set-environment -g MIOS_PLANTED_STALE")
+}
+
+fn adopted_instance() -> Check {
+    let entry = Entry::new()?;
+    let _live = command_socket(entry.dir.path(), "live_1_1")?;
+    // All an instance leaves behind when it ends.
+    write(&entry.dir.path().join("hypr/gone_1_1/.socket2.sock"), "");
+    let told = |env: &[(&str, &str)]| -> Out<Vec<String>> {
+        let calls = entry.piped("--session kept", env)?;
+        let tmux = calls.into_iter().filter(|c| c.kind == "tmux");
+        let words = tmux.map(|c| {
+            c.args
+                .split_whitespace()
+                .skip(2)
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+        Ok(words.filter(|args| args.contains(INSTANCE)).collect())
+    };
+    let live = [format!("set-environment -g {INSTANCE} live_1_1")];
+    assert_eq!(told(&[(INSTANCE, "live_1_1")])?, live);
+    // An SSH login or a console has no instance at all.
+    for other in [&[(INSTANCE, "gone_1_1")][..], &[]] {
+        assert_eq!(told(other)?, [""; 0]);
+    }
+    let file = entry.dir.path().join("entry");
+    write(&file, &stale(&fs::read_to_string(&file)?));
+    assert_eq!(told(&[(INSTANCE, "live_1_1")])?, [""; 0]);
+    Ok(())
+}
+
+fn relogin() -> Check {
+    need(&["mios-gen", "mios-unit-gen", "mios-toml-get"])?;
+    // What a new pane sees after a second desktop login, and after an SSH login on top of it.
+    let seen = |entry: &str| -> Out<[String; 2]> {
+        let mut os = Os::new("[mcp.tmux.workspace]\nglobal_sessions = false\n")?;
+        os.set("TMUXOS_HELPER", "1");
+        let terminal = os.at("bin/mios-terminal");
+        stand_in(&os.dir.path().join("bin"), "mios-terminal", &os.here(entry));
+        let runtime = os.dir.path().join("run");
+        let enter = |count: usize, instance: &str| -> Check {
+            let env = match instance {
+                "" => format!("env -u {INSTANCE}"),
+                _ => format!("env {INSTANCE}={instance}"),
+            };
+            let start = format!("{env} {terminal} --session env; sleep 30");
+            os.terminal(&format!("entry{count}"), &start, 100, 30)?;
+            until("the client attaches", || {
+                let clients = os.t("list-clients -F #{client_name}")?;
+                Ok(clients.lines().count() >= count)
+            })
+        };
+        // Opened by a command with no client and no desktop of its own, as the workspace service does it.
+        let new_pane = |name: &str| -> Out<String> {
+            let file = os.at(name);
+            let print = format!(
+                "printf %s \"${{{INSTANCE}-unset}}\" > {file}.new; mv {file}.new {file}; sleep 30"
+            );
+            os.tmux(&["new-window", "-d", "-t", "=env:", &print])?;
+            wait(
+                "the pane answers",
+                25,
+                || Ok(fs::read_to_string(&file).ok()),
+            )
+        };
+        let old = command_socket(&runtime, "old_1_1")?;
+        enter(1, "old_1_1")?;
+        assert_eq!(new_pane("first")?, "old_1_1");
+        drop(old);
+        fs::remove_file(runtime.join("hypr/old_1_1/.socket.sock"))?;
+        let _new = command_socket(&runtime, "new_1_1")?;
+        enter(2, "new_1_1")?;
+        let second = new_pane("second")?;
+        enter(3, "")?;
+        Ok([second, new_pane("third")?])
+    };
+    let entry = text("usr/libexec/mios/mios-terminal");
+    assert_eq!(seen(entry)?, ["new_1_1"; 2]);
+    assert_eq!(seen(&stale(entry))?, ["old_1_1"; 2]);
+    Ok(())
 }
 
 fn outside() -> Check {
