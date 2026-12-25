@@ -175,6 +175,9 @@ _FIT_JS = """function fit(w,h,dpr,maxW,maxH){
 }
 function canvasSize(cw,ch,iw,ih,vv,lastW,lastH){
   var w=cw||iw,h=ch||ih;
+  // While the phone turns, page and visual viewport change one after the other. Their widths differ then, and the
+  // smaller of each side would make a square desktop: go by the page until both agree.
+  if(vv&&vv.scale===1&&Math.abs(vv.width-w)>2)return {w:w,h:h};
   if(vv&&vv.scale===1){if(vv.width>0)w=Math.min(w,Math.floor(vv.width));if(vv.height>0)h=Math.min(h,Math.floor(vv.height));}
   else if(vv&&vv.scale>0&&lastW>0&&lastH>0){w=lastW;h=lastH;}
   return {w:w,h:h};
