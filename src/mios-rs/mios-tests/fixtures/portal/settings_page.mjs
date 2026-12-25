@@ -120,7 +120,7 @@ const cases = {
     none("entries nobody can add", typed.filter((k) => k.includes("*") && !s.fields.some((f) => f.key === k.split(".*")[0] && "add" in f)));
     none("a setting with a value needs no type", typed.filter(has));
     // [users] is there only on a machine that declares its people.
-    const named = [...s.cards.flatMap((c) => c.keys), ...s.essentials, ...s.fixed.filter((k) => k !== "users"), ...s.rules.flatMap((r) => [r.key, r.than])];
+    const named = [...s.fields.map((f) => f.key).filter((k) => !k.includes("*")), ...s.cards.flatMap((c) => c.keys), ...s.essentials, ...s.fixed.filter((k) => k !== "users"), ...s.rules.flatMap((r) => [r.key, r.than])];
     none("no such setting", named.filter((k) => !typed.includes(k) && !has(k)));
     none("no such color", s.palettes.flatMap((p) => Object.keys(p.colors)).filter((k) => !(k in data.colors)));
     none("no such table", s.not_in_file.filter((t) => !(t in data)));
