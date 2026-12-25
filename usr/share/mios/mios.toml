@@ -2650,7 +2650,7 @@ max_unconforming = 0
 # usr/share/mios/templates/conformance-grandfathered.list (check_grandfather_ceiling).
 # Appending an entry fails the gate; lower this number as each de-grandfathering
 # tranche lands.
-grandfather_ceiling = 426
+grandfather_ceiling = 366
 
 # Sidecar AI-hint registry for compiled ports (task 1693). A binary has no
 # `# AI-hint:` header, so its hint metadata lives here and is the SSOT for it:
@@ -15321,7 +15321,6 @@ pkgs = [
     "python3-rich",
     "python3-textual",
     "python3-psutil",
-    "python3-rpm", # read-only desktop package provenance for the native dock
     "python3-pillow", # bounded local PNG/ICO normalization for authenticated dock icons
     # The manual reader itself: without it the rendered pages are
     # unreachable on the running system.
@@ -33180,7 +33179,8 @@ min_width = 64           # minimum packed-raster width for detailed mode
 min_height = 48          # minimum packed-raster height for detailed mode
 hysteresis_percent = 15  # retain detailed mode through minor size fluctuations
 
-[mons.verify]
+# Its own table: mios-mons refuses a key it does not know under [mons].
+[mons_verify]
 # Terminal-rendering verification matrix (tests/test-task-3705-verify-mios-mons-terminal.py).
 quit_key = "q"
 enter_sequence = "\u001b[?1049h"                        # alternate screen entered before the first frame

@@ -67,7 +67,7 @@ fn inspect(root: &Path) -> Result<Report, String> {
     let mut findings = Vec::new();
     for source in &sources {
         let path = root.join(source);
-        // A ported generator is a link to miosd: its source is the mios-runtime module.
+        // A ported generator is a link to a MiOS program: its source is the module there.
         let text = match crate::port::support::ported_source(root, &path) {
             Some(ported) => ported,
             None => std::fs::read_to_string(&path)

@@ -894,13 +894,13 @@ mod tests {
 
         for (line, code) in [
             ("--selftest", 0),
-            ("--dry --root=/nonexistent --limit -5", 0),
+            ("--dry --root=/dev/null/x --limit -5", 0),
             ("", 2),
             ("--root", 2),
             ("--root . extra", 2),
             ("--root . --t x", 2),
             ("--root . --limit x", 2),
-            ("--root /nonexistent --manifest /nonexistent/x", 1),
+            ("--root /dev/null/x --manifest /dev/null/x", 1),
         ] {
             assert_eq!(run(line), code, "{line:?}");
         }
