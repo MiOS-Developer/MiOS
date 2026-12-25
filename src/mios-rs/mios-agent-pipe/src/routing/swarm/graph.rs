@@ -241,8 +241,14 @@ mod tests {
         rows.as_object().cloned().unwrap()
     }
 
-    /// Each node as "id agent deps: title", from Python's `_agent_dag_from_tasks` with the same agents and limits.
-    fn plan(tasks: Value, live: Option<&[&str]>, research: bool) -> (String, Vec<String>) {
+    fn names(live: &[&str]) -> HashSet<String> {
+        live.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    /// Expected: the summary, then each node as "id agent deps: title", from Python's `_agent_dag_from_tasks` with
+    /// the same agents and limits.
+    #[test]
+    fn each_task_gets_an_agent_of_its_own() {
         let app = App::for_test(
             "[ports]\nagent_pipe = 1\nllm_light = 2\npgvector = 3\n[dispatch]\nswarm_max_width = 3\nswarm_max_cpu_nodes = 1\n",
             &[],
@@ -259,82 +265,104 @@ mod tests {
             dedup: &<[String]>::to_vec,
             slow: &|endpoint| endpoint.contains("cpu"),
         };
-        let live = live.map(|names| names.iter().map(|name| (*name).to_owned()).collect());
-        let settings = app.part::<Settings>();
-        let tasks = tasks.as_array().unwrap();
-        let dag = build_dag(&fleet, &settings, tasks, live.as_ref(), research);
-        let nodes = dag["nodes"].as_array().unwrap().iter().map(|node| {
-            let [id, agent, title] = ["id", "agent", "title"].map(|key| py::str(&node[key]));
-            format!("{id} {agent} {}: {title}", node["deps"])
-        });
-        (py::str(&dag["summary"]), nodes.collect())
-    }
-
-    #[test]
-    fn tasks_go_to_distinct_agents_and_idle_live_ones_get_copies() {
-        let tasks = json!([
+        let mixed = json!([
             {"target_agent": "a", "refined_text": "look at it", "title": "one"},
             {"refined_text": "news thing", "web": true},
             {"title": "mine", "local_state": "yes"},
         ]);
-        let web = "Use your WEB tools (web_search / web_extract) to fetch CURRENT external ";
-        let given = [
-            "t1 a []: one".to_owned(),
-            format!("t2 b []: {web}"),
-            r#"t3 c ["t2"]: mine"#.to_owned(),
-        ];
-        let (summary, nodes) = plan(tasks.clone(), None, false);
-        assert_eq!((summary.as_str(), &nodes[..]), ("one; ; mine", &given[..]));
-        let everyone = ["a", "b", "c", "d", "r", "off"];
-        let (_, nodes) = plan(tasks.clone(), Some(&everyone), false);
-        assert_eq!(nodes[..3], given);
-        assert_eq!(nodes[3..], ["t4 d []: one"]);
-        let (_, nodes) = plan(tasks, Some(&everyone), true);
-        assert_eq!(nodes[2], r#"t3 c ["t2","t5"]: mine"#);
-        assert_eq!(
-            nodes[3..],
-            ["t4 r []: one".to_owned(), format!("t5 d []: {web}")]
-        );
-    }
-
-    #[test]
-    fn repeats_blanks_and_ineligible_agents_are_not_planned() {
-        let tasks = json!([
+        let messy = json!([
             {"target_agent": "a", "refined_text": "look at it", "title": "one"},
             {"target_agent": "a", "refined_text": "Look at it ", "title": "dup"},
             "junk", {"title": ""}, {"target_agent": "off", "title": "to off"}, {"title": "cut"},
         ]);
-        let (summary, nodes) = plan(tasks, Some(&["b", "d"]), false);
-        assert_eq!(summary, "one; ; to off");
-        assert_eq!(nodes, ["t1 a []: one", "t3 b []: to off", "t3 d []: one"]);
-        // Nobody is known to be up: every eligible agent counts.
         let same =
             json!([{"title": "x", "target_agent": "a"}, {"title": "y", "target_agent": "a"}]);
-        let (_, nodes) = plan(same, Some(&[]), false);
-        assert_eq!(nodes, ["t1 a []: x", "t2 b []: y", "t3 d []: x"]);
-        let (_, nodes) = plan(
-            json!([{"title": "x", "target_agent": "coder"}]),
-            None,
-            false,
-        );
-        assert_eq!(nodes, ["t1 picked-coder []: x"]);
-    }
+        let role = json!([{"title": "x", "target_agent": "coder"}]);
+        let everyone: &[&str] = &["a", "b", "c", "d", "r", "off"];
+        // The title of the second task is the start of its prompt.
+        let web = "Use your WEB tools (web_search / web_extract) to fetch CURRENT external ";
+        let (web_b, web_d) = (format!("t2 b []: {web}"), format!("t5 d []: {web}"));
+        let web_b = web_b.as_str();
+        let (local, later) = (r#"t3 c ["t2"]: mine"#, r#"t3 c ["t2","t5"]: mine"#);
+        for (label, tasks, live, research, summary, expected) in [
+            (
+                "distinct agents",
+                &mixed,
+                None,
+                false,
+                "one; ; mine",
+                &["t1 a []: one", web_b, local][..],
+            ),
+            (
+                "idle live agents get copies",
+                &mixed,
+                Some(everyone),
+                false,
+                "one; ; mine",
+                &["t1 a []: one", web_b, local, "t4 d []: one"],
+            ),
+            (
+                "research agents too",
+                &mixed,
+                Some(everyone),
+                true,
+                "one; ; mine",
+                &["t1 a []: one", web_b, later, "t4 r []: one", &web_d],
+            ),
+            (
+                "repeats, blanks and agents that take no task",
+                &messy,
+                Some(&["b", "d"]),
+                false,
+                "one; ; to off",
+                &["t1 a []: one", "t3 b []: to off", "t3 d []: one"],
+            ),
+            (
+                "nobody known to be up: every eligible agent counts",
+                &same,
+                Some(&[]),
+                false,
+                "x; y",
+                &["t1 a []: x", "t2 b []: y", "t3 d []: x"],
+            ),
+            (
+                "a role is not a name",
+                &role,
+                None,
+                false,
+                "x",
+                &["t1 picked-coder []: x"],
+            ),
+        ] {
+            let live = live.map(names);
+            let settings = app.part::<Settings>();
+            let tasks = tasks.as_array().unwrap();
+            let dag = build_dag(&fleet, &settings, tasks, live.as_ref(), research);
+            let nodes = dag["nodes"].as_array().unwrap().iter().map(|node| {
+                let [id, agent, title] = ["id", "agent", "title"].map(|key| py::str(&node[key]));
+                format!("{id} {agent} {}: {title}", node["deps"])
+            });
+            assert_eq!(nodes.collect::<Vec<_>>(), expected, "{label}");
+            assert_eq!(dag["summary"], summary, "{label}");
+        }
 
-    #[test]
-    fn nodes_of_agents_that_are_down_move_to_live_ones() {
         let dag = json!({"nodes": [
             {"id": "1", "agent": "a"}, {"id": "2", "agent": "x"}, {"id": "3", "tool": "k"},
             {"id": "4", "agent": "y"},
         ]});
-        let moved = |live: &[&str]| {
+        for (live, expected) in [
+            (&["a", "d"][..], &["2:x->d", "4:y->a"][..]),
+            (&["a", "x", "y"], &[]),
+            (&[], &[]),
+        ] {
             let mut dag = dag.clone();
-            let live = live.iter().map(|name| (*name).to_owned()).collect();
-            let moved = reroute_dead_nodes(&mut dag, &live, &registry(), |_| "a".to_owned());
-            assert_eq!(dag["nodes"][2], json!({"id": "3", "tool": "k"}));
-            moved
-        };
-        assert_eq!(moved(&["a", "d"]), ["2:x->d", "4:y->a"]);
-        assert_eq!(moved(&["a", "x", "y"]), [""; 0]);
-        assert_eq!(moved(&[]), [""; 0]);
+            let moved = reroute_dead_nodes(&mut dag, &names(live), &registry(), |_| "a".to_owned());
+            assert_eq!(moved, expected, "live: {live:?}");
+            assert_eq!(
+                dag["nodes"][2],
+                json!({"id": "3", "tool": "k"}),
+                "live: {live:?}"
+            );
+        }
     }
 }

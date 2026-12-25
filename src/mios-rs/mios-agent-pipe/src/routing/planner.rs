@@ -447,20 +447,33 @@ pub fn dag_levels(nodes: &[Value]) -> Vec<Vec<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ctx, routing::replay::intent_key, server::enrich::RoutedDomain};
+    use axum::{extract::State, routing::post, Router};
     use sha2::{Digest, Sha256};
+    use std::sync::Mutex;
 
-    #[test]
-    fn the_prompt_is_the_one_the_python_builds() {
-        let digest = Sha256::digest(prompt("V", "R", "A", 8));
-        let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(
-            digest,
-            "401d465259aa6c6895464f125670eaad3fad358e1ffd6cef165b4d1c657362c3"
-        );
+    /// A request whose plan is stored.
+    const STORED: &str =
+        "search the web for the latest linux kernel CVEs and summarise the top three";
+    const PARTLY: &str = "search the web for linux kernel CVEs";
+
+    fn stored_plan() -> Value {
+        json!({"intent": STORED, "intent_key": intent_key(STORED),
+               "dag": {"nodes": [{"id": 1, "tool": "web_search"}, {"id": 2, "tool": "web_search"}]}})
     }
 
     #[test]
-    fn levels_follow_the_dependencies_and_break_cycles() {
+    fn plans_are_asked_for_ordered_checked_and_replayed() {
+        let digest = Sha256::digest(prompt("V", "R", "A", 8));
+        let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            digest, "401d465259aa6c6895464f125670eaad3fad358e1ffd6cef165b4d1c657362c3",
+            "the prompt is the one the Python builds"
+        );
+        for text in ["{}", "```json\n{}\n```\n", "```\n{}```", " ```json{} "] {
+            assert_eq!(without_fence(text), "{}", "{text}");
+        }
+
         for (nodes, levels) in [
             (
                 json!([{"id": "n1"}, {"id": "n4", "deps": ["n2", "n3"]}, {"id": "n2", "deps": ["n1"]},
@@ -479,6 +492,19 @@ mod tests {
                 json!([{"id": "a"}, {"id": "b", "deps": "a"}]),
                 json!([["a"], ["b"]]),
             ),
+            (
+                json!([{"id": "n3", "deps": ["n2"]}, {"id": "n1", "deps": []}, {"id": "n2", "deps": ["n1"]}]),
+                json!([["n1"], ["n2"], ["n3"]]),
+            ),
+            (
+                json!([{"id": "a", "deps": []}, {"id": "b", "deps": []}, {"id": "c", "deps": ["a"]}]),
+                json!([["a", "b"], ["c"]]),
+            ),
+            (
+                json!([{"id": "X"}, {"id": "Y"}, {"id": "Z", "deps": ["X", "Y"]}]),
+                json!([["X", "Y"], ["Z"]]),
+            ),
+            (json!([{"id": "n1", "deps": ["ghost"]}]), json!([["n1"]])),
             // A text is its characters, so "n1" waits for nothing here and "ab" for both.
             (
                 json!([{"id": "n1"}, {"id": "n2", "deps": "n1"}]),
@@ -500,10 +526,7 @@ mod tests {
                 .collect();
             assert_eq!(json!(got), levels, "{nodes}");
         }
-    }
 
-    #[test]
-    fn a_plan_with_a_node_that_cannot_run_is_refused() {
         let agents = Registry::from_iter([("helper".to_owned(), json!({}))]);
         let check = |nodes: Value| {
             let mut dag = json!({"nodes": nodes});
@@ -516,11 +539,13 @@ mod tests {
         let tool = json!({"id": "n1", "tool": "find", "args": {"q": "x"}});
         let checked = json!({"id": "n1", "tool": "find", "args": {"q": "x", "seen": true}});
         let agent = json!({"id": "n2", "agent": "helper", "prompt": "pick"});
-        assert_eq!(check(json!([tool, agent])), Some(json!([checked, agent])));
+        let found = check(json!([tool, agent]));
+        assert_eq!(found, Some(json!([checked, agent])), "a tool, an agent");
         let bare = json!({"id": 1, "tool": "find"});
         assert_eq!(
             check(json!([bare, bare, bare, {"bad": 1}])),
-            Some(json!([bare, bare, bare]))
+            Some(json!([bare, bare, bare])),
+            "only the first three count"
         );
         for bad in [
             json!({"id": "x", "agent": "ghost", "prompt": "p"}),
@@ -532,109 +557,325 @@ mod tests {
         ] {
             assert_eq!(check(json!([tool, bad])), None, "{bad}");
         }
-        assert_eq!(check(json!([tool])), None);
-        assert_eq!(check(json!({"n1": 1, "n2": 2})), None);
-    }
+        assert_eq!(check(json!([tool])), None, "one node");
+        assert_eq!(check(json!({"n1": 1, "n2": 2})), None, "no list");
 
-    #[test]
-    fn a_code_fence_is_removed() {
-        for text in ["{}", "```json\n{}\n```\n", "```\n{}```", " ```json{} "] {
-            assert_eq!(without_fence(text), "{}", "{text}");
+        let template =
+            |intent: &str| json!({"intent": intent, "dag": {"nodes": [{"id": 1}, {"id": 2}]}});
+        let (report, whole) = (template("open the big report file"), stored_plan());
+        for (text, stored, threshold, score) in [
+            ("open report file", &report, 0.7, Some(0.75)),
+            ("open report file", &report, 0.8, None),
+            // Neither order, case, marks nor small words make another request of it.
+            (
+                "summarise the top three latest linux kernel CVEs and search the web",
+                &whole,
+                0.85,
+                Some(1.0),
+            ),
+            (
+                "SEARCH the WEB for the LATEST, linux kernel CVEs -- and summarise the top three!",
+                &whole,
+                0.85,
+                Some(1.0),
+            ),
+            (
+                "beta alpha beta",
+                &template("alpha the beta"),
+                1.0,
+                Some(1.0),
+            ),
+            // Shared words over all words, not over those of the shorter text.
+            ("alpha beta", &template("beta gamma"), 0.3, Some(0.3333)),
+            ("alpha beta", &template("beta gamma"), 0.34, None),
+            ("alpha", &template("beta"), 0.0, None),
+            ("alpha", &template(""), 0.0, None),
+            ("", &template(""), 0.0, None),
+            ("what is the weather in Paris tomorrow", &whole, 0.85, None),
+        ] {
+            let expected = score.map(|score| {
+                let mut dag = stored["dag"].clone();
+                dag["replayed"] = json!(true);
+                dag["replay_score"] = json!(score);
+                dag
+            });
+            let got = replayed(text, std::slice::from_ref(stored), threshold);
+            assert_eq!(got, expected, "{text:?} at {threshold}");
         }
-    }
+        assert_eq!(intent_key(""), "");
+        // How close a miss was is told too.
+        let whole = [whole];
+        for (text, expected) in [
+            ("what is the price of a bicycle in Amsterdam", 0.0),
+            (PARTLY, 5.0 / 9.0),
+        ] {
+            let (found, score, _) = match_template(text, &whole, 0.85);
+            assert_eq!((found, score), (None, expected), "{text}");
+        }
 
-    #[test]
-    fn a_stored_plan_is_replayed_only_when_it_matches() {
-        let stored = [
-            json!({"intent": "open the big report file", "dag": {"nodes": [{"id": 1}, {"id": 2}]}}),
-        ];
-        assert_eq!(
-            replayed("open report file", &stored, 0.7),
-            Some(json!({"nodes": [{"id": 1}, {"id": 2}], "replayed": true, "replay_score": 0.75}))
-        );
-        assert_eq!(replayed("open report file", &stored, 0.8), None);
-    }
-
-    #[test]
-    fn settings_come_from_the_configuration_with_the_python_defaults() {
         let app = App::for_test("", &[]);
-        assert_eq!(short_prompt_limits(&app), (60, 10));
-        assert_eq!(replay_settings(&app), (false, 0.85, 50));
+        assert_eq!(short_prompt_limits(&app), (60, 10), "defaults");
+        assert_eq!(replay_settings(&app), (false, 0.85, 50), "defaults");
         let app = App::for_test(
             "[planner]\nshort_prompt_chars = 4\nshort_prompt_words = 1\n\
              [run_template]\nreplay_threshold = \"x\"\nreplay_candidates = 0",
             &[("MIOS_RUN_TEMPLATE_REPLAY", "On")],
         );
-        assert_eq!(short_prompt_limits(&app), (4, 1));
-        assert_eq!(replay_settings(&app), (true, 0.85, 1));
+        assert_eq!(short_prompt_limits(&app), (4, 1), "configured");
+        assert_eq!(replay_settings(&app), (true, 0.85, 1), "configured");
     }
 
-    #[tokio::test]
-    async fn a_request_is_planned_by_the_model_and_a_short_one_is_not() {
-        use axum::{extract::State, routing::post, Router};
-        use std::sync::Mutex;
-        type Asked = Arc<Mutex<Vec<Value>>>;
-        let asked = Asked::default();
+    /// A planner model that always gives the same answer, and a store with one plan.
+    #[derive(Default)]
+    struct Host {
+        says: Mutex<String>,
+        asked: Mutex<Vec<Value>>,
+    }
+
+    async fn serve() -> (Arc<Host>, String) {
+        let host = Arc::new(Host::default());
+        let model = |State(host): State<Arc<Host>>, body: String| async move {
+            let content = host.says.lock().unwrap().clone();
+            let request = serde_json::from_str(&body).unwrap();
+            host.asked.lock().unwrap().push(request);
+            json!({"choices": [{"message": {"content": content}}]}).to_string()
+        };
+        let store = || async { json!([{ "result": [stored_plan()] }]).to_string() };
         let router = Router::new()
-            .route(
-                "/v1/chat/completions",
-                post(|State(asked): State<Asked>, body: String| async move {
-                    let request: Value = serde_json::from_str(&body).unwrap();
-                    let said = request["messages"][1]["content"].as_str().unwrap();
-                    let content = if said.contains("garbled") {
-                        "no plan here"
-                    } else {
-                        "```json\n{\"summary\": \"find then pick\", \"nodes\": [\
-                         {\"id\": \"n1\", \"tool\": \"open_url\", \"args\": {\"url\": \"about:blank\"}, \"deps\": []},\
-                         {\"id\": \"n2\", \"agent\": \"helper\", \"prompt\": \"pick\", \"deps\": [\"n1\"]},]}\n```"
-                    };
-                    let reply = json!({"choices": [{"message": {"content": content}}]});
-                    asked.lock().unwrap().push(request);
-                    reply.to_string()
-                }),
-            )
-            .with_state(asked.clone());
+            .route("/v1/chat/completions", post(model))
+            .route("/sql", post(store))
+            .with_state(host.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let at = format!("http://{}/v1", listener.local_addr().unwrap());
+        let at = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, router).await });
+        (host, at)
+    }
+
+    const TOML: &str = r#"
+        [agents.helper]
+        endpoint = "http://127.0.0.1:1/v1"
+        [verbs]
+        write_a = {section = "Web", desc = "Open a page", cmd = "mios-open {url}", permission = "write"}
+        probe_a = {section = "Web", desc = "Look", cmd = "mios-look", permission = "read"}
+        read_b = {section = "Web", desc = "Read", cmd = "mios-read", permission = "read"}
+        write_c = {section = "Web", desc = "Store", cmd = "mios-store", permission = "write"}
+    "#;
+
+    fn app(toml: &str, at: &str, replay: &str) -> Arc<App> {
         let app = App::for_test(
-            "[agents.helper]\nendpoint = \"http://127.0.0.1:1/v1\"\n\
-             [verbs.open_url]\nsection = \"Web\"\ndesc = \"Open a page\"\ncmd = \"mios-open {url}\"\n\
-             permission = \"write\"\n[verbs.zz_unrelated]\nsection = \"Web\"\ndesc = \"Other\"\npermission = \"read\"\n",
+            &format!("{TOML}{toml}"),
             &[
-                ("MIOS_AGENT_PIPE_PLANNER_ENDPOINT", &at),
+                ("MIOS_AGENT_PIPE_PLANNER_ENDPOINT", &format!("{at}/v1")),
                 ("MIOS_AGENT_PIPE_PLANNER_MODEL", "planner"),
+                ("MIOS_DB_URL", at),
+                ("MIOS_PGVECTOR_ENABLE", "false"),
+                ("MIOS_RUN_TEMPLATE_REPLAY", replay),
             ],
         );
         assert!(app.preset(RoutingDomains {
-            domains: json!({"apps": {"desc": "Apps", "verbs": ["open_url"]}}),
+            domains: json!({
+                "a": {"desc": "A", "verbs": ["write_a", "probe_a"]},
+                "b": {"desc": "B", "verbs": ["read_b"]},
+                "c": {"desc": "C", "verbs": ["write_c"]},
+                "none": {"desc": "None", "verbs": []},
+            }),
             enabled: true,
         }));
-        let request =
-            "please find my report file and then open it in the editor after locating the newest";
-        let dag = decompose_intent(&app, request).await.unwrap();
-        assert_eq!(dag["intent"], request);
-        assert_eq!(dag["nodes"][1]["agent"], "helper");
-        let sent = asked.lock().unwrap().pop().unwrap();
-        assert_eq!(
-            (&sent["model"], &sent["max_tokens"]),
-            (&json!("planner"), &json!(1536))
-        );
-        assert_eq!(sent["messages"][0]["content"], planner_system(&app));
+        app
+    }
 
-        assert_eq!(decompose_intent(&app, "open steam").await, None);
-        assert!(asked.lock().unwrap().is_empty());
-        crate::ctx::scope(async {
-            crate::ctx::set(crate::server::enrich::RoutedDomain(Some("apps".into())));
-            assert!(decompose_intent(&app, "open steam").await.is_some());
-        })
-        .await;
-        let sent = asked.lock().unwrap().pop().unwrap();
-        let system = sent["messages"][0]["content"].as_str().unwrap();
-        assert!(system.contains("Open a page") && !system.contains("zz_unrelated"));
+    #[tokio::test]
+    async fn a_request_is_planned_by_the_model_unless_it_is_short_or_its_plan_is_stored() {
+        let (host, at) = serve().await;
+        let long = "please find my report file and then open it in the editor after locating the \
+                    most recent revision on disk";
+        let price = "what is the current price of a second-hand bicycle in Amsterdam right now";
+        let rephrased =
+            "SEARCH the WEB for the LATEST, linux kernel CVEs -- summarise the top three!";
+        let good = "```json\n{\"action\": \"decompose\", \"summary\": \"find then pick\", \"nodes\": [\
+                    {\"id\": \"n1\", \"tool\": \"write_a\", \"args\": {\"url\": \"about:blank\"}, \"deps\": []},\
+                    {\"id\": \"n2\", \"agent\": \"helper\", \"prompt\": \"pick\", \"deps\": [\"n1\"]},]}\n```";
+        let first = json!({"id": "n1", "tool": "probe_a", "args": {}, "deps": []});
+        let plan = |nodes: &[Value]| {
+            json!({"action": "decompose", "summary": "", "nodes": nodes}).to_string()
+        };
+        let ghost = json!({"id": "n2", "agent": "ghost_agent", "prompt": "x", "deps": ["n1"]});
+        let bogus = json!({"id": "n2", "tool": "bogus_verb", "args": {}, "deps": ["n1"]});
+        let many: Vec<Value> = (0..11)
+            .map(|id| json!({"id": format!("m{id}"), "tool": "probe_a", "args": {}, "deps": []}))
+            .collect();
+        let (ghost, bogus) = (plan(&[first.clone(), ghost]), plan(&[first.clone(), bogus]));
+        let (single, many) = (plan(&[first]), plan(&many));
+        let chars = "[planner]\nshort_prompt_chars = 4\n";
+        let words = "[planner]\nshort_prompt_words = 1\n";
+        let any = "[planner]\nshort_prompt_chars = 0\nshort_prompt_words = 0\n";
+        let planned = Some(json!(["n1", "n2"]));
+        let capped = Some(json!(["m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7"]));
+        let kept = Some(json!([1, 2]));
+        for (label, toml, replay, domain, request, says, ids, calls) in [
+            ("a plan in a fence", "", "", None, long, good, &planned, 1),
+            ("no plan", "", "", None, long, "no plan here", &None, 1),
+            ("an unknown agent", "", "", None, long, &ghost, &None, 1),
+            ("an unknown verb", "", "", None, long, &bogus, &None, 1),
+            ("one node", "", "", None, long, &single, &None, 1),
+            ("too many nodes", "", "", None, long, &many, &capped, 1),
+            ("short", "", "", None, "open steam", good, &None, 0),
+            (
+                "short, to act",
+                "",
+                "",
+                Some("a"),
+                "open steam",
+                good,
+                &planned,
+                1,
+            ),
+            (
+                "short, to read",
+                "",
+                "",
+                Some("b"),
+                "open steam",
+                good,
+                &None,
+                0,
+            ),
+            (
+                "more characters than the limit",
+                chars,
+                "",
+                None,
+                "open steam",
+                good,
+                &planned,
+                1,
+            ),
+            (
+                "more words than the limit",
+                words,
+                "",
+                None,
+                "open steam",
+                good,
+                &planned,
+                1,
+            ),
+            (
+                "its plan is stored",
+                any,
+                "true",
+                None,
+                STORED,
+                good,
+                &kept,
+                0,
+            ),
+            (
+                "the same in other words",
+                any,
+                "true",
+                None,
+                rephrased,
+                good,
+                &kept,
+                0,
+            ),
+            (
+                "another request",
+                any,
+                "true",
+                None,
+                price,
+                good,
+                &planned,
+                1,
+            ),
+            (
+                "only partly the same",
+                any,
+                "true",
+                None,
+                PARTLY,
+                good,
+                &planned,
+                1,
+            ),
+            (
+                "replay switched off",
+                any,
+                "false",
+                None,
+                STORED,
+                good,
+                &planned,
+                1,
+            ),
+            (
+                "replay not asked for",
+                any,
+                "",
+                None,
+                STORED,
+                good,
+                &planned,
+                1,
+            ),
+        ] {
+            let app = app(toml, &at, replay);
+            *host.says.lock().unwrap() = says.to_owned();
+            let dag = ctx::scope(async {
+                ctx::set(RoutedDomain(domain.map(str::to_owned)));
+                decompose_intent(&app, request).await
+            })
+            .await;
+            let asked = std::mem::take(&mut *host.asked.lock().unwrap());
+            assert_eq!(asked.len(), calls, "{label}");
+            let got = dag.as_ref().map(|dag| {
+                let nodes = dag["nodes"].as_array().unwrap().iter();
+                json!(nodes.map(|node| node["id"].clone()).collect::<Vec<_>>())
+            });
+            assert_eq!(got, *ids, "{label}");
+            let Some(dag) = dag else { continue };
+            if calls == 0 {
+                assert_eq!(dag["replayed"], true, "{label}");
+                continue;
+            }
+            assert_eq!(dag.get("replayed"), None, "{label}");
+            // Without the request in it, a stored plan could never be found again.
+            assert_eq!(dag["intent"], request, "{label}");
+            assert_ne!(intent_key(request), "", "{label}");
+            assert_eq!(dag["action"], "decompose", "{label}");
+            if says == good {
+                assert_eq!(dag["nodes"][1]["agent"], "helper", "{label}");
+            }
+            let sent = &asked[0];
+            assert_eq!(
+                (&sent["model"], &sent["max_tokens"]),
+                (&json!("planner"), &json!(1536)),
+                "{label}"
+            );
+            let system = planner_system_for(&app, domain);
+            let messages = json!([{"role": "system", "content": system}, {"role": "user", "content": request}]);
+            assert_eq!(sent["messages"], messages, "{label}");
+        }
 
-        let garbled = format!("garbled {request}");
-        assert_eq!(decompose_intent(&app, &garbled).await, None);
-        assert_eq!(asked.lock().unwrap().len(), 1);
+        // An action crosses domains, so it gets the verbs of all that write.
+        let app = app("", &at, "");
+        let every = ["write_a", "probe_a", "read_b", "write_c"];
+        for (domain, verbs) in [
+            (Some("a"), &["write_a", "probe_a", "write_c"][..]),
+            (Some("b"), &["read_b"]),
+            (Some("none"), &every),
+            (Some("ghost_domain"), &every),
+            (None, &every),
+        ] {
+            let system = planner_system_for(&app, domain);
+            let told = every.map(|verb| system.contains(&format!("  {verb}(")));
+            assert_eq!(told, every.map(|verb| verbs.contains(&verb)), "{domain:?}");
+            let whole = system == planner_system(&app);
+            assert_eq!(whole, verbs.len() == every.len(), "{domain:?}");
+            let described = system.contains("Open a page");
+            assert_eq!(described, verbs.contains(&"write_a"), "{domain:?}");
+        }
     }
 }

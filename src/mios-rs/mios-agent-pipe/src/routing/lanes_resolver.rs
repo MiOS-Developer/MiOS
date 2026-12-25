@@ -915,69 +915,99 @@ pub fn lane_resolver_current(app: &Arc<App>) -> Option<Arc<LaneResolver>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        os::unix::fs::{chown, symlink, PermissionsExt},
+        process::Command,
+    };
+    use tower::ServiceExt;
 
-    /// A lane's server: replies by path (404 when none is set) and keeps each path with its Authorization.
+    /// One request a server saw.
+    #[derive(Clone, Debug)]
+    struct Hit {
+        path: String,
+        /// The Authorization header, "" when there was none.
+        auth: String,
+        body: Value,
+    }
+
+    /// A lane's server: replies by path (404 when none is set, never for status 0) and keeps what it saw.
     #[derive(Clone)]
     struct Node {
         port: u16,
         url: String,
+        /// The only Authorization it accepts, "" for any.
+        key: Arc<Mutex<&'static str>>,
         replies: Arc<Mutex<HashMap<String, (u16, Value)>>>,
-        hits: Arc<Mutex<Vec<(String, String)>>>,
-    }
-
-    async fn node(host: &str) -> Node {
-        let listener = tokio::net::TcpListener::bind((host, 0)).await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let shown = if host == "127.0.0.1" {
-            "localhost"
-        } else {
-            host
-        };
-        let node = Node {
-            port,
-            url: format!("http://{shown}:{port}/v1"),
-            replies: Arc::default(),
-            hits: Arc::default(),
-        };
-        let own = node.clone();
-        let routes = axum::Router::new().fallback(move |request: axum::extract::Request| {
-            let path = request.uri().path().to_owned();
-            let auth = request
-                .headers()
-                .get("authorization")
-                .map_or(String::new(), |value| value.to_str().unwrap().into());
-            own.hits.lock().unwrap().push((path.clone(), auth));
-            let (status, body) = own
-                .replies
-                .lock()
-                .unwrap()
-                .get(&path)
-                .cloned()
-                .unwrap_or((404, json!({})));
-            std::future::ready((
-                axum::http::StatusCode::from_u16(status).unwrap(),
-                axum::Json(body),
-            ))
-        });
-        tokio::spawn(async move { axum::serve(listener, routes).await });
-        node
+        seen: Arc<Mutex<Vec<Hit>>>,
     }
 
     impl Node {
-        fn say(&self, path: &str, status: u16, body: Value) {
-            self.replies
-                .lock()
-                .unwrap()
-                .insert(path.into(), (status, body));
-        }
-        fn hits(&self) -> usize {
-            self.hits.lock().unwrap().len()
-        }
+        /// A server that lists this model and answers its questions.
         async fn serving(host: &str, model: &str) -> Node {
-            let node = node(host).await;
+            let listener = tokio::net::TcpListener::bind((host, 0)).await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let shown = if host == "127.0.0.1" {
+                "localhost"
+            } else {
+                host
+            };
+            let node = Node {
+                port,
+                url: format!("http://{shown}:{port}/v1"),
+                key: Arc::default(),
+                replies: Arc::default(),
+                seen: Arc::default(),
+            };
+            let own = node.clone();
+            let answer = move |request: axum::extract::Request| {
+                let own = own.clone();
+                async move { own.answer(request).await }
+            };
+            let routes = axum::Router::new().fallback(answer);
+            tokio::spawn(async move { axum::serve(listener, routes).await });
             let listing = json!({"data": [{"id": model, "meta": {"n_ctx": 24576}}]});
             node.say("/v1/models", 200, listing);
+            let message = json!({"role": "assistant", "content": "READY"});
+            let choices = json!([{"message": message, "finish_reason": "stop"}]);
+            node.say("/v1/chat/completions", 200, json!({"choices": choices}));
             node
+        }
+        async fn answer(
+            &self,
+            request: axum::extract::Request,
+        ) -> (axum::http::StatusCode, String) {
+            let (parts, body) = request.into_parts();
+            let auth = parts.headers.get("authorization");
+            let auth = auth.map_or("", |value| value.to_str().unwrap()).to_owned();
+            let path = parts.uri.path().to_owned();
+            let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+            let key = *held(&self.key);
+            let reply = if key.is_empty() || key == auth {
+                held(&self.replies).get(&path).cloned()
+            } else {
+                Some((401, json!({})))
+            };
+            let body = json_of(&body);
+            held(&self.seen).push(Hit { path, auth, body });
+            let (status, body) = reply.unwrap_or((404, json!({})));
+            if status == 0 {
+                return std::future::pending().await;
+            }
+            let status = axum::http::StatusCode::from_u16(status).unwrap();
+            (status, body.to_string())
+        }
+        fn say(&self, path: &str, status: u16, body: Value) {
+            held(&self.replies).insert(path.into(), (status, body));
+        }
+        /// What it saw since the last call.
+        fn hits(&self) -> Vec<Hit> {
+            std::mem::take(&mut *held(&self.seen))
+        }
+        fn paths(&self) -> Vec<String> {
+            self.hits().into_iter().map(|hit| hit.path).collect()
+        }
+        fn lane(&self, model: &str) -> (String, String) {
+            (self.url.clone(), model.to_owned())
         }
     }
 
@@ -1022,187 +1052,40 @@ mod tests {
         App::for_test(toml, &env)
     }
 
-    #[test]
-    fn a_receipt_must_prove_this_lane_and_be_fresh() {
-        let url = "http://heavy.invalid/v1";
-        let policy = EnginePolicy {
-            table: json!({"primary_receipt_max_age_s": 120}),
-            selector: "auto".into(),
-            refused: None,
-        };
-        let valid = receipt(url, "big");
-        let ok = |payload: &Value, selector: &str| {
-            check_receipt(payload, url, "big", &policy, selector).is_ok()
-        };
-        assert!(ok(&valid, "auto"));
-        assert!(!ok(&valid, "llamacpp-vulkan"));
-        assert!(ok(
-            &changed(&valid, "backend", json!("vulkan")),
-            "llamacpp-vulkan"
-        ));
-        let now = py::now();
-        for (field, value) in [
-            ("schema", json!(true)),
-            ("engine", json!("sglang")),
-            ("backend", json!("cpu")),
-            ("model", json!("other")),
-            ("process_id", json!(true)),
-            ("executable_sha256", json!("alias")),
-            ("source_commit", json!("unknown")),
-            ("actual_native_device", json!(" ")),
-            ("image_id", json!("")),
-            ("container_id", Value::Null),
-            ("endpoint_aliases", json!("localhost")),
-            ("endpoint_aliases", json!(["http://${HOST}/v1"])),
-            ("captured_unix_s", json!(now + 30.0)),
-            ("captured_unix_s", json!(now - 121.0)),
-            ("expires_unix_s", json!(now - 1.0)),
-            ("expires_unix_s", json!(now + 1000.0)),
-            ("expires_unix_s", json!(true)),
-            ("native_gpu_layers", json!(0)),
-            ("native_gpu_buffer_bytes", json!(1.5)),
-            ("endpoint", json!("http://other.invalid/v1")),
-        ] {
-            assert!(
-                !ok(&changed(&valid, field, value.clone()), "auto"),
-                "{field} {value}"
-            );
-        }
-        let mut aliased = changed(&valid, "endpoint", json!("http://other.invalid/v1"));
-        aliased["endpoint_aliases"] = json!([format!("{url}/")]);
-        assert!(ok(&aliased, "auto"));
+    /// `[ai]` with this selector and the receipt in `folder`.
+    fn ai(selector: &str, folder: &Path) -> String {
+        format!(
+            "[ai]\nheavy_engine = \"{selector}\"\n\
+             [ai.engine_policy]\nprimary_receipt_file = \"{}/primary.json\"\n",
+            folder.display()
+        )
     }
 
-    #[test]
-    fn a_receipt_that_others_can_write_is_not_read() {
-        use std::os::unix::fs::{symlink, PermissionsExt};
-        let Some(folder) = protected_folder() else {
-            return;
-        };
-        let path = folder.path().join("primary.json");
-        let mode = |at: &Path, bits| {
-            std::fs::set_permissions(at, PermissionsExt::from_mode(bits)).unwrap()
-        };
-        std::fs::write(&path, "{\"schema\": 1}").unwrap();
-        mode(&path, 0o644);
-        assert_eq!(read_receipt(&path), Ok(json!({"schema": 1})));
-        let link = folder.path().join("link.json");
-        symlink(&path, &link).unwrap();
-        assert!(read_receipt(&link).is_err());
-        mode(&path, 0o666);
-        assert!(read_receipt(&path).is_err());
-        mode(&path, 0o644);
-        std::os::unix::fs::chown(&path, Some(65534), None).unwrap();
-        assert!(read_receipt(&path).is_err());
-        std::os::unix::fs::chown(&path, Some(0), None).unwrap();
-        mode(folder.path(), 0o777);
-        assert!(read_receipt(&path).is_err());
-        mode(folder.path(), 0o700);
-        std::fs::write(&path, vec![b' '; 65537]).unwrap();
-        assert_eq!(read_receipt(&path), Err("oversized primary receipt"));
-        assert!(read_receipt(folder.path()).is_err());
-        assert!(read_receipt(Path::new("primary.json")).is_err());
-        let fifo = folder.path().join("fifo");
-        assert!(std::process::Command::new("mkfifo")
-            .args(["-m", "600"])
-            .arg(&fifo)
-            .status()
-            .unwrap()
-            .success());
-        assert!(read_receipt(&fifo).is_err());
-    }
-
-    #[tokio::test]
-    async fn the_heavy_lane_leads_only_while_its_receipt_is_valid() {
-        let Some(folder) = protected_folder() else {
-            return;
-        };
-        let light = Node::serving("127.0.0.1", "brain").await;
-        let heavy = Node::serving("127.0.0.1", "big").await;
-        let path = folder.path().join("primary.json");
-        let write = |payload: &Value| std::fs::write(&path, payload.to_string()).unwrap();
-        let valid = receipt(&heavy.url, "big");
-        write(&valid);
-        let toml = |selector: &str| {
-            format!(
-                "[ai]\nheavy_engine = \"{selector}\"\n[ai.engine_policy]\nprimary_receipt_file = \"{}\"\n",
-                path.display()
-            )
-        };
-        let app = app_of(&light, &heavy, &toml("auto"), &[]);
-        let floor = (light.url.clone(), "brain".to_owned());
-        assert!(lane_resolver_current(&app).is_none());
-        // The probe carries the heavy lane's own key.
-        app.part::<Config>()
-            .agent_auth_by_hostport
-            .lock()
-            .unwrap()
-            .insert(
-                config::hostport(&heavy.url).into(),
-                "Authorization: Bearer own".into(),
-            );
-        let lead = (heavy.url.clone(), "big".to_owned());
-        assert_eq!(pick_tool_backend(&app).await, Ok(lead.clone()));
-        assert_eq!(leading_card(&app).await, Some(lead.clone()));
-        assert_eq!(
-            *heavy.hits.lock().unwrap(),
-            [("/v1/models".to_owned(), "Bearer own".to_owned())]
+    fn hold_key(app: &Arc<App>, node: &Node, key: &str) {
+        let config = app.part::<Config>();
+        held(&config.agent_auth_by_hostport).insert(
+            config::hostport(&node.url).into(),
+            format!("Authorization: {key}"),
         );
-        assert!(heavy_lane_up(&app).await && heavy_lane_up(&app).await);
-        assert_eq!(heavy.hits(), 2);
-        let snapshot = lane_resolver_current(&app).unwrap().snapshot();
-        assert_eq!(snapshot["chains"]["tool"], json!(["heavy", "light"]));
-        assert_eq!(snapshot["lanes"].as_object().unwrap().len(), 3);
-        assert_eq!(
-            pick_tool_backend_alternative(&app, &[lead]).await,
-            Some(floor.clone())
-        );
-
-        write(&changed(&valid, "expires_unix_s", json!(py::now() - 1.0)));
-        assert_eq!(pick_tool_backend(&app).await, Ok(floor.clone()));
-        assert_eq!(leading_card(&app).await, None);
-        assert!(!heavy_lane_up(&app).await);
-        std::fs::remove_file(&path).unwrap();
-        assert_eq!(pick_tool_backend(&app).await, Ok(floor.clone()));
-
-        write(&valid);
-        let before = heavy.hits();
-        for selector in ["vllm", "sglang,vllm,light", "light"] {
-            let app = app_of(&light, &heavy, &toml(selector), &[]);
-            assert_eq!(pick_tool_backend(&app).await, Ok(floor.clone()));
-        }
-        let state = folder.path().join("state");
-        std::fs::write(&state, "VM_ATTACHED\n").unwrap();
-        let env = [("MIOS_GPU_STATE_FILE", state.to_str().unwrap())];
-        let app = app_of(&light, &heavy, &toml("auto"), &env);
-        assert_eq!(pick_tool_backend(&app).await, Ok(floor));
-        assert_eq!(heavy.hits(), before);
-
-        heavy.say("/v1/models", 200, json!({"data": [{"id": "other"}]}));
-        let app = app_of(&light, &heavy, &toml("auto"), &[]);
-        assert_eq!(pick_tool_backend(&app).await.unwrap().1, "brain");
     }
 
-    #[tokio::test]
-    async fn an_unreadable_setting_still_leaves_the_light_lane() {
-        let light = Node::serving("127.0.0.1", "brain").await;
-        let env = [("MIOS_AGENT_PIPE_LANE_COOLDOWN", "soon")];
-        let app = app_of(&light, &light, "", &env);
-        assert_eq!(
-            pick_tool_backend(&app).await,
-            Ok((light.url.clone(), "brain".into()))
-        );
-        assert_eq!(pick_tool_backend_alternative(&app, &[]).await, None);
-        assert!(lane_resolver_current(&app).is_none());
-    }
+    const NAMESPACE: &str = "mios-primary-inference-v1";
 
     fn keygen(folder: &Path, args: &[&str]) {
-        let done = std::process::Command::new("ssh-keygen")
-            .current_dir(folder)
-            .args(args)
-            .output()
-            .unwrap();
+        let mut command = Command::new("ssh-keygen");
+        let done = command.current_dir(folder).args(args).output().unwrap();
         assert!(done.status.success(), "{done:?}");
+    }
+
+    /// The keys "peer" and "stranger" in `folder`; returns the public half of "peer".
+    fn make_keys(folder: &Path) -> String {
+        for name in ["peer", "stranger"] {
+            keygen(
+                folder,
+                &["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", name],
+            );
+        }
+        std::fs::read_to_string(folder.join("peer.pub")).unwrap()
     }
 
     fn sign(folder: &Path, key: &str, namespace: &str, payload: &Value) -> Value {
@@ -1219,222 +1102,686 @@ mod tests {
         envelope
     }
 
-    const NAMESPACE: &str = "mios-primary-inference-v1";
-
-    #[tokio::test]
-    async fn only_the_pinned_key_signs_for_a_peer() {
-        let folder = tempfile::tempdir().unwrap();
-        let at = folder.path();
-        for name in ["peer", "stranger"] {
-            keygen(at, &["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", name]);
-        }
-        let key = std::fs::read_to_string(at.join("peer.pub")).unwrap();
-        let pinned = format!("# note\npeer.invalid,other.invalid {key}");
-        let payload = json!({"schema": 1});
-        let good = sign(at, "peer", NAMESPACE, &payload);
-        assert_eq!(
-            signed_by("other.invalid", &pinned, &good).await,
-            Ok(payload.clone())
-        );
-        assert!(signed_by("third.invalid", &pinned, &good).await.is_err());
-        for bad in [
-            sign(at, "stranger", NAMESPACE, &payload),
-            sign(at, "peer", "file", &payload),
-            changed(&good, "payload", json!("{\"schema\": 2}")),
-            json!({"payload": "{}"}),
+    fn receipts_prove_one_lane_for_a_while() {
+        let url = "http://heavy.invalid/v1";
+        let policy = EnginePolicy {
+            table: json!({"primary_receipt_max_age_s": 120}),
+            selector: "auto".into(),
+            refused: None,
+        };
+        let valid = receipt(url, "big");
+        let (now, other) = (py::now(), json!("http://other.invalid/v1"));
+        let elsewhere = changed(&valid, "endpoint", other.clone());
+        let old = changed(&valid, "captured_unix_s", json!(now - 121.0));
+        for (payload, selector, proves) in [
+            (valid.clone(), "auto", true),
+            (valid.clone(), "llamacpp-vulkan", false),
+            (
+                changed(&valid, "backend", json!("vulkan")),
+                "llamacpp-vulkan",
+                true,
+            ),
+            (
+                changed(&elsewhere, "endpoint_aliases", json!([format!("{url}/")])),
+                "auto",
+                true,
+            ),
+            (
+                changed(&old, "expires_unix_s", json!(now + 1.0)),
+                "auto",
+                false,
+            ),
         ] {
-            assert!(signed_by("peer.invalid", &pinned, &bad).await.is_err());
+            let found = check_receipt(&payload, url, "big", &policy, selector);
+            assert_eq!(found.is_ok(), proves, "{selector} {payload}");
+        }
+        for (field, value) in [
+            ("schema", json!(true)),
+            ("engine", json!("sglang")),
+            ("backend", json!("cpu")),
+            ("model", json!("other")),
+            ("process_id", json!(true)),
+            ("executable_sha256", json!("alias")),
+            ("source_commit", json!("unknown")),
+            ("actual_native_device", json!("")),
+            ("actual_native_device", json!(" ")),
+            ("image_id", json!("")),
+            ("container_id", json!("")),
+            ("container_id", Value::Null),
+            ("endpoint_aliases", json!("localhost")),
+            ("endpoint_aliases", json!(["http://${HOST}/v1"])),
+            ("captured_unix_s", json!(now + 30.0)),
+            ("captured_unix_s", json!(now - 121.0)),
+            ("expires_unix_s", json!(now - 1.0)),
+            ("expires_unix_s", json!(now + 1000.0)),
+            ("expires_unix_s", json!(true)),
+            // Infinity, as JSON has it.
+            ("expires_unix_s", Value::Null),
+            ("native_gpu_layers", json!(0)),
+            ("native_gpu_buffer_bytes", json!(0)),
+            ("native_gpu_buffer_bytes", json!(1.5)),
+            ("endpoint", other),
+        ] {
+            let payload = changed(&valid, field, value.clone());
+            let found = check_receipt(&payload, url, "big", &policy, "auto");
+            assert!(found.is_err(), "{field} {value}");
         }
     }
 
-    #[tokio::test]
-    async fn the_largest_signed_card_of_the_mesh_leads() {
-        let Some(folder) = protected_folder() else {
-            return;
-        };
-        let at = folder.path();
-        for name in ["peer", "stranger"] {
-            keygen(at, &["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", name]);
+    fn the_policy_names_the_engine_that_may_lead() {
+        let by_env = [("MIOS_AGENT_PIPE_HEAVY_ENGINE", " Light ")];
+        for (label, toml, env, selector, refused) in [
+            ("nothing is set", "", &[][..], "auto", None),
+            (
+                "the environment wins",
+                "[ai]\nheavy_engine = 'auto'",
+                &by_env,
+                "light",
+                Some("light-only route explicitly selected"),
+            ),
+            (
+                "another primary engine",
+                "[ai.engine_policy]\nprimary = 'vllm'",
+                &[],
+                "auto",
+                Some("primary engine policy requires llama.cpp"),
+            ),
+            (
+                "no table",
+                "[ai]\nengine_policy = 'llamacpp'",
+                &[],
+                "",
+                Some("invalid engine policy"),
+            ),
+        ] {
+            let policy = engine_policy(&App::for_test(toml, env));
+            let found = (&*policy.selector, policy.refused);
+            assert_eq!(found, (selector, refused), "{label}");
         }
-        let key = std::fs::read_to_string(at.join("peer.pub")).unwrap();
-        std::fs::write(at.join("pinned"), format!("127.0.0.2,127.0.0.3 {key}")).unwrap();
+    }
 
+    fn receipts_that_others_can_write_are_not_read(folder: &Path) {
+        let path = folder.join("primary.json");
+        let mode = |at: &Path, bits| {
+            std::fs::set_permissions(at, PermissionsExt::from_mode(bits)).unwrap()
+        };
+        std::fs::write(&path, "{\"schema\": 1}").unwrap();
+        mode(&path, 0o644);
+        assert_eq!(read_receipt(&path), Ok(json!({"schema": 1})));
+        let link = folder.join("link.json");
+        symlink(&path, &link).unwrap();
+        let fifo = folder.join("fifo");
+        let mut mkfifo = Command::new("mkfifo");
+        assert!(mkfifo
+            .args(["-m", "600"])
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
+        for at in [&link, &fifo, folder, Path::new("primary.json")] {
+            assert!(read_receipt(at).is_err(), "{}", at.display());
+        }
+        for (label, bits, owner, folder_bits) in [
+            ("a file others can write", 0o666, 0, 0o700),
+            ("another owner", 0o644, 65534, 0o700),
+            ("a folder others can write", 0o644, 0, 0o777),
+        ] {
+            mode(&path, bits);
+            chown(&path, Some(owner), None).unwrap();
+            mode(folder, folder_bits);
+            assert!(read_receipt(&path).is_err(), "{label}");
+            chown(&path, Some(0), None).unwrap();
+            mode(&path, 0o644);
+            mode(folder, 0o700);
+            assert!(read_receipt(&path).is_ok(), "{label}, repaired");
+        }
+        std::fs::write(&path, vec![b' '; 65537]).unwrap();
+        assert_eq!(read_receipt(&path), Err("oversized primary receipt"));
+    }
+
+    async fn only_the_pinned_key_signs_for_a_peer() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = folder.path();
+        let pinned = format!("# note\npeer.invalid,other.invalid {}", make_keys(at));
+        let payload = json!({"schema": 1});
+        let good = sign(at, "peer", NAMESPACE, &payload);
+        let forged = changed(&good, "payload", json!("{\"schema\": 2}"));
+        for (label, host, pinned, envelope, valid) in [
+            ("signed", "other.invalid", &*pinned, good.clone(), true),
+            (
+                "another host",
+                "third.invalid",
+                &pinned,
+                good.clone(),
+                false,
+            ),
+            (
+                "nobody is pinned",
+                "peer.invalid",
+                "# nobody\n",
+                good,
+                false,
+            ),
+            (
+                "a key that nobody pinned",
+                "peer.invalid",
+                &pinned,
+                sign(at, "stranger", NAMESPACE, &payload),
+                false,
+            ),
+            (
+                "a signature for something else",
+                "peer.invalid",
+                &pinned,
+                sign(at, "peer", "file", &payload),
+                false,
+            ),
+            ("another payload", "peer.invalid", &pinned, forged, false),
+            (
+                "no signature",
+                "peer.invalid",
+                &pinned,
+                json!({"payload": "{}"}),
+                false,
+            ),
+        ] {
+            let found = signed_by(host, pinned, &envelope).await.ok();
+            assert_eq!(found, valid.then(|| payload.clone()), "{label}");
+        }
+        for (url, parts) in [
+            (
+                "http://Peer.Invalid:80/v1?x",
+                Some(["http://Peer.Invalid:80", "peer.invalid", "80", "/v1"]),
+            ),
+            (
+                "http://[fd7a::1]:9/v1",
+                Some(["http://[fd7a::1]:9", "fd7a::1", "9", "/v1"]),
+            ),
+            ("http://peer.invalid/v1", None),
+            ("peer.invalid:1", None),
+        ] {
+            let found = Address::of(url).map(|at| [at.origin, at.host, at.port, at.path]);
+            assert_eq!(found, parts.map(|parts| parts.map(str::to_owned)), "{url}");
+        }
+    }
+
+    async fn this_machines_card_needs_its_own_receipt(folder: &Path) {
+        let light = Node::serving("127.0.0.1", "brain").await;
+        let heavy = Node::serving("127.0.0.1", "big").await;
+        let path = folder.join("primary.json");
+        let write = |payload: &Value| std::fs::write(&path, payload.to_string()).unwrap();
+        let state = folder.join("state");
+        let valid = receipt(&heavy.url, "big");
+        let vulkan = changed(&valid, "backend", json!("vulkan"));
+        let expired = changed(&valid, "expires_unix_s", json!(py::now() - 1.0));
+        let (floor, lead) = (light.lane("brain"), heavy.lane("big"));
+        let all = "AI_EXCLUSIVE\n";
+        let (up, down, other) = ((200, "big"), (503, "big"), (200, "other"));
+        // Each row: the selector, the receipt, the arbiter's word, what the lane answers, whether the card leads and
+        // whether it is asked at all.
+        for (selector, proof, arbiter, (status, model), leads, asked) in [
+            ("auto", Some(&valid), all, up, true, true),
+            ("auto", Some(&vulkan), all, up, true, true),
+            ("llamacpp", Some(&valid), all, up, true, true),
+            ("llamacpp", Some(&vulkan), all, up, true, true),
+            ("llamacpp-vulkan", Some(&vulkan), all, up, true, true),
+            ("llamacpp-vulkan", Some(&valid), all, up, false, false),
+            ("vllm", Some(&valid), all, up, false, false),
+            ("sglang", Some(&valid), all, up, false, false),
+            ("sglang,vllm,light", Some(&valid), all, up, false, false),
+            ("unknown", Some(&valid), all, up, false, false),
+            ("light", Some(&valid), all, up, false, false),
+            ("auto", Some(&expired), all, up, false, false),
+            ("auto", None, all, up, false, false),
+            ("auto", Some(&valid), "VM_ATTACHED\n", up, false, false),
+            ("auto", Some(&valid), "DRAINING_SLEEP", up, false, false),
+            ("auto", Some(&valid), "RESTORING_AI", up, false, false),
+            ("auto", Some(&valid), all, down, false, true),
+            ("auto", Some(&valid), all, other, false, true),
+        ] {
+            let backend = proof.map(|own| [&own["backend"], &own["expires_unix_s"]]);
+            let label = format!("{selector}, {backend:?}, {arbiter:?}, {status} {model}");
+            match proof {
+                Some(payload) => write(payload),
+                None => std::fs::remove_file(&path).unwrap(),
+            }
+            std::fs::write(&state, arbiter).unwrap();
+            heavy.say("/v1/models", status, json!({"data": [{"id": model}]}));
+            let env = [("MIOS_GPU_STATE_FILE", state.to_str().unwrap())];
+            let app = app_of(&light, &heavy, &ai(selector, folder), &env);
+            hold_key(&app, &heavy, "Bearer own");
+            let policy = engine_policy(&app);
+            assert_eq!(policy.selector, selector, "{label}: kept as it is written");
+            let unknown = !["auto", "llamacpp", "llamacpp-vulkan", "light"].contains(&selector);
+            let advice = policy.refused.is_some_and(|why| why.contains("migrate"));
+            assert_eq!(advice, unknown, "{label}: the reason names the way out");
+            let chain = match policy.refused {
+                Some(_) => json!(["light"]),
+                None => json!(["heavy", "light"]),
+            };
+            let view = lane_resolver(&app).unwrap().snapshot();
+            assert_eq!(view["chains"]["tool"], chain, "{label}");
+
+            let want = if leads { &lead } else { &floor };
+            assert_eq!(pick_tool_backend(&app).await.as_ref(), Ok(want), "{label}");
+            let card = leads.then(|| lead.clone());
+            assert_eq!(leading_card(&app).await, card, "{label}");
+            for _ in 0..2 {
+                assert_eq!(heavy_lane_up(&app).await, leads, "{label}");
+            }
+            let hits = heavy.hits();
+            if leads {
+                assert_eq!(hits.len(), 2, "{label}: one pick and one probe, both kept");
+            }
+            assert_eq!(!hits.is_empty(), asked, "{label}");
+            for hit in hits {
+                assert_eq!(
+                    (&*hit.path, &*hit.auth),
+                    ("/v1/models", "Bearer own"),
+                    "{label}"
+                );
+            }
+            // A lease or a missing proof also holds for the address with a slash, which no lane has.
+            let slash = (!leads).then(|| format!("{}/", heavy.url));
+            for url in slash.into_iter().chain([heavy.url.clone()]) {
+                let lane = Lane::new("any", url, "big");
+                assert_eq!(
+                    probe(&app, &lane, &[]).await,
+                    leads,
+                    "{label}: {}",
+                    lane.url
+                );
+            }
+            assert_eq!(!heavy.hits().is_empty(), asked, "{label}");
+        }
+
+        // Kept health does not outlive the proof.
+        heavy.say("/v1/models", 200, json!({"data": [{"id": "big"}]}));
+        for lost in [Some(&expired), None] {
+            write(&valid);
+            let app = app_of(&light, &heavy, &ai("auto", folder), &[]);
+            assert!(lane_resolver_current(&app).is_none());
+            assert_eq!(pick_tool_backend(&app).await, Ok(lead.clone()));
+            assert!(heavy_lane_up(&app).await);
+            let resolver = lane_resolver_current(&app).unwrap();
+            assert!(Arc::ptr_eq(&resolver, &lane_resolver(&app).unwrap()));
+            assert_eq!(
+                resolver.snapshot()["chains"]["tool"],
+                json!(["heavy", "light"])
+            );
+            heavy.hits();
+            match lost {
+                Some(payload) => write(payload),
+                None => std::fs::remove_file(&path).unwrap(),
+            }
+            assert_eq!(pick_tool_backend(&app).await, Ok(floor.clone()));
+            assert_eq!(leading_card(&app).await, None);
+            assert!(!heavy_lane_up(&app).await);
+            assert_eq!(heavy.paths(), [""; 0]);
+            write(&valid);
+            let next = pick_tool_backend_alternative(&app, std::slice::from_ref(&lead)).await;
+            assert_eq!(
+                next,
+                Some(floor.clone()),
+                "the lane that failed is not offered"
+            );
+        }
+
+        // Without a resolver the heavy lane is asked directly.
+        let unreadable = [("MIOS_AGENT_PIPE_LANE_COOLDOWN", "soon")];
+        let gone = Node {
+            url: "http://localhost:1/v1".into(),
+            ..heavy.clone()
+        };
+        for (heavy, proven, want) in [
+            (&heavy, true, &lead),
+            (&heavy, false, &floor),
+            (&gone, true, &floor),
+        ] {
+            let endpoint = if proven {
+                &heavy.url
+            } else {
+                "http://other.invalid/v1"
+            };
+            write(&receipt(endpoint, "big"));
+            let app = app_of(&light, heavy, &ai("auto", folder), &unreadable);
+            assert_eq!(
+                pick_tool_backend(&app).await.as_ref(),
+                Ok(want),
+                "{}",
+                heavy.url
+            );
+            assert_eq!(heavy_lane_up(&app).await, *want == lead, "{}", heavy.url);
+            assert_eq!(pick_tool_backend_alternative(&app, &[]).await, None);
+            assert!(lane_resolver_current(&app).is_none());
+        }
+    }
+
+    /// Neither configuration nor a name makes another address a lane that can lead, or the light one a heavy one.
+    async fn only_known_lanes_are_asked() {
+        let light = Node::serving("127.0.0.1", "brain").await;
+        let heavy = Node::serving("127.0.0.1", "big").await;
+        let other = Node::serving("127.0.0.2", "remote").await;
+        let old_number = (11400 + 41).to_string();
+        let card = |machine: &str, id: u8| {
+            format!("{{machine = '{machine}', physical_id = '{id}', sglang_probe = true, backend = 'cuda'}}")
+        };
+        let sglang = |devices: &[String]| {
+            let devices = devices.join(", ");
+            format!("[ai.engine_policy]\nprimary = 'llamacpp'\nsupplementary = 'sglang'\ndevices = [{devices}]\n")
+        };
+        let node = |name: &str| {
+            format!(
+                "[nodes.{name}]\nendpoint = '{}'\nmodel = 'remote'\n",
+                other.url
+            )
+        };
+        let named = [("MIOS_AGENT_PIPE_TOOL_BACKEND_VLLM", other.url.as_str())];
+        for (label, toml, env) in [
+            (
+                "one card for another engine",
+                sglang(&[card("local", 1)]),
+                &[][..],
+            ),
+            (
+                "two cards",
+                sglang(&[card("local", 1), card("local", 2)]),
+                &[],
+            ),
+            ("far cards", sglang(&[card("far", 1), card("far", 2)]), &[]),
+            ("an old node", node("local-vllm"), &[]),
+            ("an old variable", String::new(), &named),
+            (
+                "remote escalation",
+                format!("[ai]\nremote_escalation = 'on'\n{}", node("remote-lane")),
+                &[],
+            ),
+        ] {
+            for state in [AI_EXCLUSIVE, "VM_ATTACHED"] {
+                let mut env = env.to_vec();
+                env.push(("MIOS_GPU_STATE", state));
+                let app = app_of(&light, &heavy, &toml, &env);
+                assert_eq!(
+                    pick_tool_backend(&app).await,
+                    Ok(light.lane("brain")),
+                    "{label}"
+                );
+                let tried = [light.lane("brain")];
+                assert_eq!(
+                    pick_tool_backend_alternative(&app, &tried).await,
+                    None,
+                    "{label}"
+                );
+                let view = lane_resolver(&app).unwrap().snapshot();
+                let ids: Vec<_> = view["lanes"].as_object().unwrap().keys().collect();
+                assert_eq!(ids, ["light", "cpu_node", "heavy"], "{label}");
+                assert_eq!(view["lanes"]["heavy"]["url"], heavy.url, "{label}");
+                assert_eq!(view["chains"]["tool"], json!(["heavy", "light"]), "{label}");
+            }
+        }
+        assert_eq!((heavy.paths(), other.paths()), (vec![], vec![]));
+
+        light.hits();
+        for name in ["heavy-vllm-light", &old_number] {
+            let url = format!("http://localhost:{}/{name}/v1", light.port);
+            light.say(&format!("/{name}/v1/models"), 200, json!({}));
+            let env = [
+                ("MIOS_AGENT_PIPE_TOOL_BACKEND", url.as_str()),
+                ("MIOS_GPU_STATE", "VM_ATTACHED"),
+            ];
+            let app = app_of(&light, &heavy, "", &env);
+            let lanes = lane_resolver(&app).unwrap();
+            let lane = lanes.pick(&app, "tool").await.unwrap();
+            assert_eq!(lane.url, url, "{name}");
+            assert_eq!(lanes.snapshot()["health"]["light"][1], true, "{name}");
+            assert_eq!(light.paths(), [format!("/{name}/v1/models")]);
+        }
+    }
+
+    async fn the_largest_signed_card_of_the_mesh_leads(at: &Path) {
+        let key = make_keys(at);
+        std::fs::write(at.join("pinned"), format!("127.0.0.2,127.0.0.3 {key}")).unwrap();
         let light = Node::serving("127.0.0.1", "brain").await;
         let small = Node::serving("127.0.0.2", "big").await;
         let large = Node::serving("127.0.0.3", "big").await;
+        let unasked = Node::serving("127.0.0.4", "big").await;
         for peer in [&small, &large] {
             let own = receipt(&format!("http://127.0.0.1:{}/v1", peer.port), "big");
             peer.say("/primary.json", 200, sign(at, "peer", NAMESPACE, &own));
             peer.say("/slots", 200, json!([]));
         }
-        let toml = format!(
-            "[dispatch]\ncompact_context = 32768\n[llamacpp.sharing]\nssh_known_hosts = \"{}\"\n\
-             [blades.a]\nvram_budget_mb = 24576\n[blades.b]\nvram_budget_mb = 8192\n\
-             [nodes.small]\nlane = \"gpu\"\nendpoint = \"{}\"\nmodel = \"big\"\nblade = \"b\"\n\
-             [nodes.large]\nlane = \"gpu\"\nendpoint = \"{}/\"\nmodel = \"big\"\nblade = \"a\"\n\
-             [nodes.processor]\nlane = \"cpu\"\nendpoint = \"http://127.0.0.4:1/v1\"\nmodel = \"big\"\n\
-             [nodes.off]\nlane = \"gpu\"\nendpoint = \"http://127.0.0.4:1/v1\"\nmodel = \"big\"\nenabled = false\n",
-            at.join("pinned").display(),
-            small.url,
-            large.url
-        );
-        let new = || app_of(&light, &light, &toml, &[]);
-        let first = async |app: Arc<App>| pick_tool_backend(&app).await.unwrap().0;
+        let node = |name: &str, kind: &str, url: &str, more: &str| {
+            format!("[nodes.{name}]\nlane = '{kind}'\nendpoint = '{url}'\nmodel = 'big'\n{more}\n")
+        };
+        let toml = [
+            format!(
+                "[dispatch]\ncompact_context = 32768\n[blades.a]\nvram_budget_mb = 24576\n\
+                 [blades.b]\nvram_budget_mb = 8192\n\
+                 [llamacpp.sharing]\nssh_known_hosts = '{}/pinned'\n",
+                at.display()
+            ),
+            node("small", "gpu", &small.url, "blade = 'b'"),
+            node("large", "gpu", &format!("{}/", large.url), "blade = 'a'"),
+            node("processor", "cpu", &unasked.url, "blade = 'a'"),
+            node("off", "gpu", &unasked.url, "enabled = false"),
+            node("own", "gpu", "http://localhost:1/v1", "blade = 'a'"),
+        ]
+        .concat();
+        let new = |env| app_of(&light, &light, &toml, env);
+        let first = async |app: &Arc<App>| pick_tool_backend(app).await.unwrap().0;
 
-        let app = new();
+        let app = new(&[]);
         assert!(!is_compact_lane(&app, &large.url));
-        assert_eq!(first(app.clone()).await, large.url);
-        assert!(is_compact_lane(&app, &format!("{}/", large.url)));
-        let chain = lane_resolver_current(&app).unwrap().snapshot()["chains"]["tool"].clone();
-        assert_eq!(chain, json!(["node:large", "node:small", "heavy", "light"]));
-        large.say("/slots", 503, json!({}));
-        assert_eq!(first(app.clone()).await, small.url);
-        small.say("/slots", 503, json!({}));
-        assert_eq!(first(app).await, large.url);
-
-        // A peer still leads while a virtual machine holds this machine's own card.
+        for (label, large_slots, small_slots, leader) in [
+            ("both are free", 200, 200, &large),
+            ("the large one is busy", 503, 200, &small),
+            (
+                "a busy card is still faster than the processor",
+                503,
+                503,
+                &large,
+            ),
+        ] {
+            large.say("/slots", large_slots, json!({}));
+            small.say("/slots", small_slots, json!({}));
+            assert_eq!(first(&app).await, leader.url, "{label}");
+        }
+        let chain = &lane_resolver_current(&app).unwrap().snapshot()["chains"]["tool"];
         assert_eq!(
-            first(app_of(
-                &light,
-                &light,
-                &toml,
-                &[("MIOS_GPU_STATE", "VM_ATTACHED")]
-            ))
-            .await,
-            large.url
+            *chain,
+            json!(["node:large", "node:small", "heavy", "light"])
         );
+        assert!(is_compact_lane(&app, &format!("{}/", large.url)));
+        held(&app.part::<LaneState>().contexts).insert(large.url.clone(), Some(65536));
+        assert!(!is_compact_lane(&app, &large.url));
+        // A peer still leads while a virtual machine holds this machine's own card.
+        let attached = new(&[("MIOS_GPU_STATE", "VM_ATTACHED")]);
+        assert_eq!(first(&attached).await, large.url);
 
         let own = receipt(&format!("http://127.0.0.1:{}/v1", large.port), "big");
+        let but =
+            |field: &str, value: Value| sign(at, "peer", NAMESPACE, &changed(&own, field, value));
         small.say("/primary.json", 404, json!({}));
-        for bad in [
-            sign(at, "stranger", NAMESPACE, &own),
-            sign(
-                at,
-                "peer",
-                NAMESPACE,
-                &changed(&own, "endpoint", json!("http://127.0.0.1:1/v1")),
+        for (label, envelope) in [
+            ("a stranger", sign(at, "stranger", NAMESPACE, &own)),
+            ("another purpose", sign(at, "peer", "file", &own)),
+            (
+                "another lane",
+                but("endpoint", json!("http://127.0.0.1:1/v1")),
             ),
-            sign(
-                at,
-                "peer",
-                NAMESPACE,
-                &changed(&own, "native_gpu_layers", json!(0)),
+            ("another model", but("model", json!("other"))),
+            ("no card", but("native_gpu_layers", json!(0))),
+            ("expired", but("expires_unix_s", json!(py::now() - 1.0))),
+            (
+                "too long",
+                json!({"payload": "x".repeat(70000), "signature": ""}),
             ),
-            json!({"payload": "x".repeat(70000), "signature": ""}),
         ] {
-            large.say("/primary.json", 200, bad);
-            assert_eq!(first(new()).await, light.url);
+            large.say("/primary.json", 200, envelope);
+            assert_eq!(first(&new(&[])).await, light.url, "{label}");
         }
+        large.say("/primary.json", 200, sign(at, "peer", NAMESPACE, &own));
+        assert_eq!(first(&new(&[])).await, large.url, "valid again");
+        std::fs::write(at.join("pinned"), "# nobody\n").unwrap();
+        assert_eq!(first(&new(&[])).await, light.url, "no pinned key");
+        assert_eq!(unasked.paths(), [""; 0]);
 
         // This machine's own receipt does not make a peer's address lead without the peer's proof.
-        let path = at.join("primary.json");
-        std::fs::write(&path, receipt(&large.url, "big").to_string()).unwrap();
-        let toml = format!(
-            "{toml}[ai.engine_policy]\nprimary_receipt_file = \"{}\"\n",
-            path.display()
-        );
-        assert_eq!(first(app_of(&light, &large, &toml, &[])).await, light.url);
+        let own = receipt(&large.url, "big").to_string();
+        std::fs::write(at.join("primary.json"), own).unwrap();
+        let app = app_of(&light, &large, &format!("{toml}{}", ai("auto", at)), &[]);
+        assert_eq!(first(&app).await, light.url);
     }
 
     #[tokio::test]
+    async fn a_card_leads_only_while_its_engine_is_proven() {
+        receipts_prove_one_lane_for_a_while();
+        the_policy_names_the_engine_that_may_lead();
+        only_the_pinned_key_signs_for_a_peer().await;
+        only_known_lanes_are_asked().await;
+        for block in 0..3 {
+            let Some(folder) = protected_folder() else {
+                return;
+            };
+            match block {
+                0 => receipts_that_others_can_write_are_not_read(folder.path()),
+                1 => this_machines_card_needs_its_own_receipt(folder.path()).await,
+                _ => the_largest_signed_card_of_the_mesh_leads(folder.path()).await,
+            }
+        }
+    }
+
     async fn a_stage_keeps_what_it_was_given_unless_it_is_the_default() {
         let light = Node::serving("127.0.0.1", "brain").await;
+        let floor = light.url.as_str();
         let toml = "[ai]\nagent_model = \"MiOS AI\"\n[owui]\nmodel_id = \"mios-ai\"\n";
         let env = [
             ("MIOS_REFINE_MODEL", "brain"),
+            ("MIOS_REFINE_ENDPOINT", floor),
             ("MIOS_AGENT_PIPE_BACKEND_LIGHT", "1"),
             ("MIOS_AI_MODEL", "stack"),
             ("MIOS_PORTS_CPU_NODE", "1"),
         ];
         let app = app_of(&light, &light, toml, &env);
-        let floor = light.url.as_str();
-        let pick = async |endpoint: &str, model: &str, env: &[&str], explicit| {
-            pick_inference_backend(&app, endpoint, model, &[], env, explicit)
-                .await
-                .unwrap()
-        };
-        let pair = |url: &str, model: &str| (url.to_owned(), model.to_owned());
-        assert_eq!(
-            pick(
-                "http://custom.invalid/v1/chat/completions",
+        for (endpoint, model, url) in [
+            ("http://h.invalid/v1", "brain", "http://h.invalid/v1"),
+            ("http://h.invalid/v1/", "brain", "http://h.invalid/v1"),
+            (
+                "http://h.invalid/v1/chat/completions",
                 "brain",
-                &[],
-                false
-            )
-            .await,
-            pair("http://custom.invalid/v1", "brain")
-        );
-        assert_eq!(
-            pick("http://custom.invalid/v1/", "brain", &[], false).await,
-            pair("http://custom.invalid/v1", "brain")
-        );
-        assert_eq!(pick("", "x", &[], false).await, pair("", "x"));
-        assert_eq!(pick(floor, "small", &[], false).await, pair(floor, "small"));
-        assert_eq!(light.hits(), 0);
-        assert_eq!(
-            pick(floor, "stack", &["MIOS_REFINE_MODEL"], false).await,
-            pair(floor, "stack")
-        );
-        assert_eq!(pick(floor, "stack", &[], true).await, pair(floor, "stack"));
-        assert!(lane_resolver_current(&app).is_none());
-        // The default pair goes through the lanes, which name their own model.
-        assert_eq!(pick(floor, "stack", &[], false).await, pair(floor, "brain"));
-        assert!(lane_resolver_current(&app).is_some());
-
-        for name in [json!("mios-ai"), json!("MiOS AI"), Value::Null, json!("")] {
-            let chosen = pick_client_inference_backend(&app, &name).await;
-            assert_eq!(chosen, Ok(pair(floor, "brain")), "{name}");
+                "http://h.invalid/v1",
+            ),
+            ("", "x", ""),
+            (floor, "small", floor),
+        ] {
+            let found = pick_inference_backend(&app, endpoint, model, &[], &[], false).await;
+            assert_eq!(found, Ok((url.into(), model.into())), "{endpoint}");
         }
-        assert_eq!(
-            pick_client_inference_backend(&app, &json!("mios-agent")).await,
-            Ok(pair(floor, "mios-agent"))
-        );
+        assert!(lane_resolver_current(&app).is_none());
+        assert_eq!(light.paths(), [""; 0], "no lane was asked");
+
+        let url = &["MIOS_REFINE_ENDPOINT"][..];
+        let model = &["MIOS_REFINE_MODEL"][..];
+        let none: [&[&str]; 2] = [&[], &[]];
+        // "stack" is a default model too; the lanes answer with their own model, "brain".
+        for (label, asked, by, explicit, answered) in [
+            ("a named url", "stack", [url, &[]], false, "stack"),
+            ("a named model", "stack", [&[], model], false, "stack"),
+            ("an explicit model", "stack", none, true, "stack"),
+            ("unset names", "stack", [&["X"], &["Y"]], false, "brain"),
+            ("the default", "stack", none, false, "brain"),
+        ] {
+            let app = app_of(&light, &light, toml, &env);
+            let [by_url, by_model] = by;
+            let found =
+                pick_inference_backend(&app, floor, asked, by_url, by_model, explicit).await;
+            assert_eq!(found, Ok(light.lane(answered)), "{label}");
+            let by_lanes = lane_resolver_current(&app).is_some();
+            assert_eq!(by_lanes, answered == "brain", "{label}");
+        }
+
+        // Every name that the model list shows selects the configured model.
+        let app = app_of(&light, &light, toml, &env);
+        let listing = call(
+            &app,
+            crate::federation::http_caps::router(),
+            "/v1/models",
+            None,
+        )
+        .await;
+        let keys = ["id", "slug", "name", "display_name"];
+        let shown = listing["data"].as_array().unwrap().iter();
+        let mut names: Vec<Value> = shown
+            .flat_map(|row| keys.map(|key| row[key].clone()))
+            .collect();
+        names.sort_by_key(Value::to_string);
+        names.dedup();
+        assert_eq!(names, [json!("MiOS AI"), json!("mios-ai")]);
+        names.extend([Value::Null, json!("")]);
+        for name in names {
+            let chosen = pick_client_inference_backend(&app, &name).await;
+            assert_eq!(chosen, Ok(light.lane("brain")), "{name}");
+        }
+        let chosen = pick_client_inference_backend(&app, &json!("mios-agent")).await;
+        assert_eq!(chosen, Ok(light.lane("mios-agent")));
     }
 
-    #[tokio::test]
     async fn a_model_that_only_the_processor_serves_goes_straight_to_it() {
-        let light = node("127.0.0.1").await;
+        let light = Node::serving("127.0.0.1", "brain").await;
         let cpu = Node::serving("127.0.0.1", "x").await;
         let peer = json!({"llamaswap": {"type": "peer", "peerID": "cpu-node"}});
         let listing = json!({"data": [
             {"id": "cpu-node/brain", "meta": peer},
+            {"id": "cpu-node/mios-agent-cpu", "meta": peer},
             {"id": "cpu-node/both", "meta": peer},
             {"id": "own", "meta": {"llamaswap": {"type": "model", "aliases": ["both"]}}},
         ]});
-        light.say("/v1/models", 200, listing);
+        light.say("/v1/models", 200, listing.clone());
         let port = cpu.port.to_string();
         let env = [("MIOS_PORTS_CPU_NODE", port.as_str())];
         let app = app_of(&light, &light, "", &env);
-        let ask = async |model: &str| should_bypass_light_cpu_proxy(&app, &light.url, model).await;
-        assert!(!ask("own").await);
-        assert!(ask("brain").await);
-        assert_eq!(light.hits(), 2, "the processor had not been asked yet");
-        assert!(ask("cpu-node/brain").await);
-        assert!(!ask("both").await && !ask("unknown").await && !ask(" ").await);
-        assert_eq!((light.hits(), cpu.hits()), (2, 1));
-        assert!(!should_bypass_light_cpu_proxy(&app, "http://h:1/v1", "brain").await);
+        // The last column: how often the proxy and the processor are asked for this answer.
+        for (endpoint, model, direct, asked) in [
+            (&*light.url, "own", false, (1, 0)),
+            // The processor had not been asked yet, so both are.
+            (&light.url, "brain", true, (1, 1)),
+            (&light.url, "mios-agent-cpu", true, (0, 0)),
+            (&light.url, "cpu-node/brain", true, (0, 0)),
+            (&light.url, "both", false, (0, 0)),
+            (&light.url, "unknown", false, (0, 0)),
+            (&light.url, " ", false, (0, 0)),
+            ("http://h:1/v1", "brain", false, (0, 0)),
+        ] {
+            let found = should_bypass_light_cpu_proxy(&app, endpoint, model).await;
+            let hits = (light.hits().len(), cpu.hits().len());
+            assert_eq!((found, hits), (direct, asked), "{endpoint} {model}");
+        }
         assert_eq!(cpu_node_base(&app), format!("http://localhost:{port}/v1"));
         assert!(is_compact_lane(
             &app,
             &format!("{}/chat/completions", cpu.url)
         ));
-        assert_eq!(
-            pick_tool_backend(&app).await,
-            Ok((cpu.url.clone(), "brain".into()))
-        );
+        assert_eq!(pick_tool_backend(&app).await, Ok(cpu.lane("brain")));
         assert_eq!(leading_card(&app).await, None);
 
-        cpu.say("/v1/models", 503, json!({}));
-        let app = app_of(&light, &light, "", &env);
-        assert!(!should_bypass_light_cpu_proxy(&app, &light.url, "brain").await);
-        let off = [env[0], ("MIOS_AGENT_PIPE_DIRECT_CPU_PROXY", "off")];
-        let app = app_of(&light, &light, "", &off);
-        let before = light.hits();
-        assert!(!should_bypass_light_cpu_proxy(&app, &light.url, "brain").await);
-        assert_eq!(light.hits(), before);
+        let own = json!({"data": [{"id": "brain", "meta": {"llamaswap": {"type": "model"}}}]});
+        let off = ("MIOS_AGENT_PIPE_DIRECT_CPU_PROXY", "off");
+        for (label, listing, status, env, asked) in [
+            ("the proxy runs it itself", &own, 200, &[env[0]][..], (1, 0)),
+            ("the processor is down", &listing, 503, &[env[0]], (1, 1)),
+            ("switched off", &listing, 200, &[env[0], off], (0, 0)),
+        ] {
+            light.say("/v1/models", 200, listing.clone());
+            cpu.say("/v1/models", status, json!({}));
+            let app = app_of(&light, &light, "", env);
+            light.hits();
+            cpu.hits();
+            let found = should_bypass_light_cpu_proxy(&app, &light.url, "brain").await;
+            let hits = (light.hits().len(), cpu.hits().len());
+            assert_eq!((found, hits), (false, asked), "{label}");
+        }
     }
 
-    #[tokio::test]
     async fn a_shared_pool_without_a_lease_is_an_error_and_not_another_lane() {
         let light = Node::serving("127.0.0.1", "brain").await;
         let toml = "[llamacpp.distributed]\nmodel_name = \"pool\"\n\
@@ -1449,22 +1796,179 @@ mod tests {
         assert!(shared.is_err());
         let tried = [("http://h/v1".to_owned(), "pool".to_owned())];
         assert_eq!(pick_tool_backend_alternative(&app, &tried).await, None);
-        assert_eq!(pick_tool_backend(&app).await.unwrap().0, light.url);
-        assert_eq!(light.hits(), 0, "no lane was asked");
+        assert_eq!(pick_tool_backend(&app).await, Ok(light.lane("brain")));
+        assert_eq!(light.paths(), [""; 0], "no lane was asked");
     }
 
-    #[test]
-    fn an_address_is_read_as_it_is_written() {
-        let at = Address::of("http://Peer.Invalid:80/v1?x").unwrap();
-        assert_eq!(
-            (&*at.origin, &*at.host, &*at.port, &*at.path),
-            ("http://Peer.Invalid:80", "peer.invalid", "80", "/v1")
+    /// The JSON answer of a route: a GET, or a POST of `body`. A refusal shows its status.
+    async fn call(
+        app: &Arc<App>,
+        routes: axum::Router<Arc<App>>,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Value {
+        let method = if body.is_some() { "POST" } else { "GET" };
+        let body = body.map_or(String::new(), Value::to_string);
+        let request = axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        let routes = routes.with_state(app.clone());
+        let reply = routes.oneshot(request).await.unwrap();
+        let status = reply.status().as_u16();
+        let bytes = axum::body::to_bytes(reply.into_body(), usize::MAX).await;
+        match status {
+            200 => json_of(&bytes.unwrap()),
+            _ => json!(status),
+        }
+    }
+
+    async fn a_plain_request_takes_the_card_and_falls_back_once(folder: &Path) {
+        const PATH: &str = "/v1/chat/completions";
+        let chat = async |app: &Arc<App>, body: &Value| {
+            call(app, crate::routing::chat::router(), PATH, Some(body)).await
+        };
+        let light = Node::serving("127.0.0.1", "brain").await;
+        let card = Node::serving("127.0.0.1", "big").await;
+        let proof = receipt(&card.url, "big").to_string();
+        std::fs::write(folder.join("primary.json"), proof).unwrap();
+        let toml = ai("auto", folder).replacen("[ai]", "[ai]\nagent_model = 'public'", 1);
+        let new = |more: &[(&str, &str)]| {
+            let mut env = vec![
+                ("MIOS_AGENT_PIPE_BACKEND_LIGHT", "1"),
+                ("MIOS_AI_MODEL", "brain"),
+                ("MIOS_AGENT_PIPE_BACKEND_KEY", "floor-secret"),
+            ];
+            env.extend(more);
+            app_of(&light, &card, &toml, &env)
+        };
+        let body = json!({"model": "public", "messages": [{"role": "user", "content": "Hello"}],
+            "tool_choice": "none", "max_tokens": 8, "stop": ["END"], "store": false});
+        let own = "Bearer gpu-secret";
+        let (attached, named) = (
+            ("MIOS_GPU_STATE", "VM_ATTACHED"),
+            ("MIOS_AGENT_PIPE_BACKEND", light.url.as_str()),
         );
+        // Each row: whether the card asks for its key and MiOS has it, the model the card lists, the status of its
+        // answer, the setting, the model asked for; then how many requests go to the card and to the light lane, and
+        // whether the card is probed.
+        for row in [
+            "ready:                  open   -   big   200 -        public 1 0 probed",
+            "protected:              locked key big   200 -        public 1 0 probed",
+            "protected and failing:  locked key big   503 -        public 1 1 probed",
+            "no key for the card:    locked -   big   200 -        public 0 1 probed",
+            "another model:          open   -   other 200 -        public 0 1 probed",
+            "lent to a machine:      open   -   big   200 attached public 0 1 unasked",
+            "failing:                open   -   big   503 -        public 1 1 probed",
+            "the caller's own model: open   -   big   200 -        brain  0 1 unasked",
+            "a named backend:        open   -   big   200 named    public 0 1 unasked",
+        ] {
+            let (label, columns) = row.split_once(':').unwrap();
+            let columns: Vec<&str> = columns.split_whitespace().collect();
+            let [lock, key, lists, status, setting, model, to_card, to_light, probed] = columns[..]
+            else {
+                panic!("{row}");
+            };
+            let asks = if lock == "locked" { own } else { "" };
+            let has = if key == "key" { own } else { "" };
+            let env = match setting {
+                "attached" => vec![attached],
+                "named" => vec![named],
+                _ => vec![],
+            };
+            let status = status.parse().unwrap();
+            let probed = probed == "probed";
+            *held(&card.key) = asks;
+            card.say("/v1/models", 200, json!({"data": [{"id": lists}]}));
+            let ready =
+                json!({"choices": [{"message": {"role": "assistant", "content": "READY"}}]});
+            card.say(PATH, status, ready);
+            let app = new(&env);
+            if !has.is_empty() {
+                hold_key(&app, &card, has);
+            }
+            let reply = chat(&app, &changed(&body, "model", json!(model))).await;
+            assert_eq!(
+                reply["choices"][0]["message"]["content"], "READY",
+                "{label}"
+            );
+            for (node, count, key, serves) in [
+                (&card, to_card, has, "big"),
+                (&light, to_light, "Bearer floor-secret", "brain"),
+            ] {
+                let (posts, probes): (Vec<Hit>, Vec<Hit>) =
+                    node.hits().into_iter().partition(|hit| hit.path == PATH);
+                assert_eq!(posts.len().to_string(), count, "{label}: {serves}");
+                assert!(
+                    posts.iter().all(|hit| hit.auth == key),
+                    "{label}: {posts:?}"
+                );
+                for Hit { body, .. } in &posts {
+                    let sent = json!([
+                        body["model"],
+                        body["max_tokens"],
+                        body["stop"],
+                        body["store"]
+                    ]);
+                    assert_eq!(sent, json!([serves, 8, ["END"], false]), "{label}");
+                }
+                if serves == "big" {
+                    assert_eq!(!probes.is_empty(), probed, "{label}");
+                    assert!(
+                        probes.iter().all(|hit| hit.auth == has),
+                        "{label}: {probes:?}"
+                    );
+                } else if !probed {
+                    assert_eq!(probes.len(), 0, "{label}: one request in all");
+                }
+            }
+        }
+        let app = new(&[]);
+        let settings = app.part::<Config>();
+        let (url, model) = (&settings.backend, &settings.backend_model);
+        let stage = pick_inference_backend(&app, url, model, &[], &[], false).await;
+        assert_eq!(stage, Ok(card.lane("big")), "a stage takes the card too");
+
+        // A caller that leaves during the probe frees its place among the unattended turns, of which one may run.
+        let app = new(&[("MIOS_BUDGET_AUTO_MAX_INFLIGHT", "1")]);
+        let unattended = changed(&body, "metadata", json!({"mios_autonomous": true}));
+        card.say("/v1/models", 0, json!({}));
+        card.hits();
+        let turn = {
+            let (app, body) = (app.clone(), unattended.clone());
+            tokio::spawn(async move {
+                call(&app, crate::routing::chat::router(), PATH, Some(&body)).await
+            })
+        };
+        let entered = async {
+            while card.hits().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), entered)
+            .await
+            .unwrap();
         assert_eq!(
-            Address::of("http://[fd7a::1]:9/v1").unwrap().host,
-            "fd7a::1"
+            chat(&app, &unattended).await,
+            429,
+            "the first one still runs"
         );
-        assert!(Address::of("http://peer.invalid/v1").is_none());
-        assert!(Address::of("peer.invalid:1").is_none());
+        turn.abort();
+        assert!(turn.await.unwrap_err().is_cancelled());
+        card.say("/v1/models", 200, json!({"data": [{"id": "big"}]}));
+        let reply = chat(&app, &unattended).await;
+        assert_eq!(reply["choices"][0]["message"]["content"], "READY");
+    }
+
+    #[tokio::test]
+    async fn a_request_goes_where_it_was_sent_or_to_the_best_lane() {
+        a_stage_keeps_what_it_was_given_unless_it_is_the_default().await;
+        a_model_that_only_the_processor_serves_goes_straight_to_it().await;
+        a_shared_pool_without_a_lease_is_an_error_and_not_another_lane().await;
+        if let Some(folder) = protected_folder() {
+            a_plain_request_takes_the_card_and_falls_back_once(folder.path()).await;
+        }
     }
 }

@@ -498,13 +498,10 @@ fn one_per_target(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::routing::fanout::council_lanes;
 
-    fn names(rows: &[&str]) -> Vec<String> {
-        rows.iter().map(|row| row.to_string()).collect()
-    }
-
-    #[test]
-    fn agents_take_defaults_and_a_bad_one_ends_the_list() {
+    #[tokio::test]
+    async fn agents_and_nodes_are_read_from_their_tables() {
         let toml = r#"
 [agents._defaults]
 role = "general"
@@ -521,6 +518,16 @@ auth.header_template = "Authorization: Bearer ${TOKEN}"
 [agents.unset]
 endpoint = "http://10.1.2.4:9000/v1"
 auth.header_template = "Authorization: Bearer ${NO_TOKEN}"
+[agents.home]
+endpoint = "http://h:1/v1"
+model = "m"
+lane = ""
+cpu_endpoint = "http://c:3/v1"
+cpu_model = "cm"
+[agents.moved]
+endpoint = "http://h:1/v1"
+model = "m"
+engines.GPU = { endpoint = "http://g:2/v1/", model = "gm" }
 "#;
         let app = App::for_test(toml, &[("TOKEN", "tok123")]);
         let agents = load_agent_registry(&app).unwrap();
@@ -528,11 +535,24 @@ auth.header_template = "Authorization: Bearer ${NO_TOKEN}"
             py::dumps(&agents["near"]),
             r#"{"endpoint": "http://localhost:8643/v1", "model": "lm", "role": "general", "default": false, "strengths": ["x"], "lane": "cpu", "denied_verbs": [], "allowed_verbs": [], "max_permission": "", "fanout": true, "cpu_endpoint": "http://c:3/v1", "cpu_model": "", "health_gate": false, "failover_agents": [], "research_only": false, "kind": "local-http", "enabled": true, "transport": "http", "timeout_s": 0, "auth": {}, "trust": {}, "engines": {"cpu": {"endpoint": "http://c:3/v1", "model": "lm"}, "gpu": {"endpoint": "http://g:2/v1", "model": "gm"}}}"#
         );
-        let far = &agents["far"];
-        assert_eq!(
-            (&far["model"], &far["health_gate"], &far["kind"]),
-            (&json!("far"), &json!(true), &json!("remote-http"))
-        );
+        for (name, key, expected) in [
+            ("far", "model", json!("far")),
+            ("far", "health_gate", json!(true)),
+            ("far", "kind", json!("remote-http")),
+            // No lane means the graphics card; a binding of its own there wins over the endpoint.
+            (
+                "home",
+                "engines",
+                json!({"gpu": {"endpoint": "http://h:1/v1", "model": "m"}, "cpu": {"endpoint": "http://c:3/v1", "model": "cm"}}),
+            ),
+            (
+                "moved",
+                "engines",
+                json!({"gpu": {"endpoint": "http://g:2/v1", "model": "gm"}}),
+            ),
+        ] {
+            assert_eq!(agents[name][key], expected, "{name}.{key}");
+        }
         let config = app.part::<Config>();
         let auth = config.agent_auth_by_hostport.lock().unwrap().clone();
         let known = (
@@ -543,26 +563,24 @@ auth.header_template = "Authorization: Bearer ${NO_TOKEN}"
 
         let toml = format!("{toml}[agents.bad]\nlane = \"a b\"\n[agents.later]\n");
         let kept = load_agent_registry(&App::for_test(&toml, &[])).unwrap();
-        assert_eq!(kept.keys().collect::<Vec<_>>(), ["near", "far", "unset"]);
+        assert_eq!(
+            kept.keys().collect::<Vec<_>>(),
+            ["near", "far", "unset", "home", "moved"]
+        );
         let strict = App::for_test(&toml, &[("MIOS_CATALOG_FAIL_MODE", "fail")]);
         assert_eq!(
             strict.part::<AgentRegistry>().check(),
             Err("agent 'bad': malformed lane 'a b'".into())
         );
-    }
 
-    #[test]
-    fn without_agents_the_backend_answers() {
+        // Without agents the backend answers.
         let app = App::for_test("", &[("MIOS_AGENT_PIPE_BACKEND", "http://b:1/v1")]);
-        let agents = load_agent_registry(&app).unwrap();
         assert_eq!(
-            py::dumps(&Value::Object(agents)),
+            py::dumps(&Value::Object(load_agent_registry(&app).unwrap())),
             r#"{"hermes": {"endpoint": "http://b:1/v1", "model": "hermes-agent", "role": "general", "default": true, "strengths": []}}"#
         );
-    }
 
-    #[test]
-    fn nodes_keep_only_well_formed_settings() {
+        // Nodes: only well-formed settings are kept.
         let toml = r#"
 [nodes.a]
 endpoint = "http://10.0.0.9:1/v1"
@@ -601,20 +619,49 @@ strengths = [1]
         let failed = load_node_pool(&app, &mut nodes);
         assert_eq!(failed, Err("node 'b': strengths is not a list".into()));
         assert_eq!(nodes["node:a"]["research_only"], true);
+
+        // The council reads what the loader kept: `kind` may be a hardware role, and two models may share a server.
+        let toml = r#"
+[ports]
+agent_pipe = 1
+llm_light = 2
+pgvector = 3
+[dispatch]
+council_max = 8
+council_beside_answer = true
+[nodes]
+a = { endpoint = "http://localhost:1/v1", model = "model-a", lane = "cpu", kind = "Blade", model_kind = "chat", chat_template_kwargs = { enable_thinking = true, unreviewed = "ignored" } }
+b = { endpoint = "http://localhost:1/v1", model = "model-b", lane = "cpu", kind = "Node" }
+embed = { endpoint = "http://localhost:2/v1", model = "embed", model_kind = "embedding" }
+asr = { endpoint = "http://localhost:3/v1", model = "asr", kind = "asr" }
+"#;
+        let writer = ("http://localhost:9/v1".to_owned(), "w".to_owned());
+        let council = council_lanes(&App::for_test(toml, &[]), Some(&writer)).await;
+        let members: Vec<_> = council.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(members, ["node:a", "node:b"]);
+        let thinking = &council[0].1["chat_template_kwargs"];
+        assert_eq!(thinking, &json!({"enable_thinking": true}));
     }
 
     #[test]
-    fn a_lane_is_named_or_guessed() {
+    fn an_agent_has_a_lane_a_role_and_a_place_in_the_pool() {
         let app = App::for_test("", &[("MIOS_PORTS_CPU_NODE", "7")]);
-        for (cfg, lane) in [
-            (json!({"lane": "IGPU"}), "igpu"),
-            (json!({"endpoint": "http://h:8500/v1"}), "igpu"),
-            (json!({"model": "mios-iGPU"}), "igpu"),
-            (json!({"lane": "edge", "endpoint": "http://h:7/v1"}), "cpu"),
-            (json!({"model": "mios-agent-cpu"}), "cpu"),
-            (json!({"endpoint": "http://h:9999/v1"}), "gpu"),
+        let plain = App::for_test("", &[]);
+        for (app, cfg, lane) in [
+            (&app, json!({"lane": "IGPU"}), "igpu"),
+            (&app, json!({"endpoint": "http://h:8500/v1"}), "igpu"),
+            (&app, json!({"model": "mios-iGPU"}), "igpu"),
+            (
+                &app,
+                json!({"lane": "edge", "endpoint": "http://h:7/v1"}),
+                "cpu",
+            ),
+            (&plain, json!({"endpoint": "http://h:8510/v1"}), "cpu"),
+            (&plain, json!({"endpoint": "http://h:8740/v1"}), "cpu"),
+            (&app, json!({"model": "mios-agent-cpu"}), "cpu"),
+            (&app, json!({"endpoint": "http://h:9999/v1"}), "gpu"),
         ] {
-            assert_eq!(agent_lane(&app, &cfg), lane, "{cfg}");
+            assert_eq!(agent_lane(app, &cfg), lane, "{cfg}");
         }
         let agents = json!({
             "rsrch": {"role": "research", "strengths": ["web", "x"], "endpoint": "http://h:7/v1"},
@@ -625,22 +672,20 @@ strengths = [1]
             "  -- sub-agents (delegate a sub-task via an `agent` node) --\n  every agent wields ALL MiOS tools/recipes/skills; pick by the JOB it\n  is best at + its compute lane (spread work across lanes), NOT by tools:\n  a-name-longer-than-the-column[gpu lane] -- writes code\n  rsrch                 [cpu lane] -- research (web, x)"
         );
         assert_eq!(render_agent_catalog(&app, &Registry::new()), "");
-    }
 
-    #[test]
-    fn role_text_is_read_or_empty() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("coder.md"), "  ROLE \n").unwrap();
+        std::fs::write(dir.path().join("coder.md"), "  ROLE OVERLAY  \n").unwrap();
         std::fs::write(dir.path().join("odd.md"), [0xff]).unwrap();
-        let read = |name: &str| role_text(dir.path(), name);
-        assert_eq!(
-            [read("coder"), read("odd"), read("nope"), read("")],
-            ["ROLE", "", "", ""]
-        );
-    }
+        for (name, text) in [
+            ("coder", "ROLE OVERLAY"),
+            ("odd", ""),
+            ("nope", ""),
+            ("", ""),
+        ] {
+            assert_eq!(role_text(dir.path(), name), text, "role {name:?}");
+        }
 
-    #[test]
-    fn one_agent_answers_for_each_target() {
+        let names = |rows: &[&str]| rows.iter().map(|row| row.to_string()).collect::<Vec<_>>();
         let agents = json!({
             "a": {"endpoint": "http://h:1/v1", "model": "m"},
             "b": {"endpoint": "http://h:1/v1", "model": "m"},
@@ -652,31 +697,25 @@ strengths = [1]
             "peer": {},
         });
         let bind = |cfg: &Value| {
-            (
-                py::str_or_empty(&cfg["endpoint"]),
-                py::str_or_empty(&cfg["model"]),
-            )
+            let [endpoint, model] = ["endpoint", "model"].map(|key| py::str_or_empty(&cfg[key]));
+            (endpoint, model)
         };
         let pool = names(&["a", "b", "node:n", "c", "d", "s1", "s2", "peer", "unknown"]);
         assert_eq!(
             one_per_target(agents.as_object().unwrap(), &pool, bind),
             ["node:n", "d", "s1", "s2", "peer", "unknown"]
         );
-    }
 
-    #[test]
-    fn the_effort_level_limits_the_pool() {
         let agents = "[agents.a]\nendpoint = \"http://h:1\"\n[agents.b]\nendpoint = \"http://h:2\"\n[agents.c]\nendpoint = \"http://h:3\"\n";
-        let kept = |env: &[(&str, &str)]| {
-            let app = App::for_test(agents, env);
-            dedup_pool_by_target(&app, &names(&["c", "b", "a"])).join("")
-        };
-        assert_eq!(kept(&[]), "cba");
-        assert_eq!(kept(&[("MIOS_SWARM_MAX_WIDTH", "2")]), "cb");
-        assert_eq!(kept(&[("MIOS_EFFORT", "low")]), "c");
-        assert_eq!(
-            kept(&[("MIOS_EFFORT", "low"), ("MIOS_SWARM_MAX_WIDTH", "0")]),
-            "cba"
-        );
+        let (width, effort) = ("MIOS_SWARM_MAX_WIDTH", "MIOS_EFFORT");
+        for (env, kept) in [
+            (&[][..], "cba"),
+            (&[(width, "2")], "cb"),
+            (&[(effort, "low")], "c"),
+            (&[(effort, "low"), (width, "0")], "cba"),
+        ] {
+            let pool = dedup_pool_by_target(&App::for_test(agents, env), &names(&["c", "b", "a"]));
+            assert_eq!(pool.join(""), kept, "{env:?}");
+        }
     }
 }

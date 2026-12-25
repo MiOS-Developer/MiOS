@@ -346,31 +346,30 @@ mod tests {
     }
 
     #[test]
-    fn only_files_root_alone_can_change_are_read() {
-        assert_eq!(
-            protected(Path::new("/etc/passwd")).unwrap(),
-            std::fs::read("/etc/passwd").unwrap()
-        );
-        let why = |path: &str| protected(Path::new(path)).unwrap_err();
-        assert!(why("/etc/../etc/passwd").contains("canonical"));
-        assert!(why("etc/passwd").contains("canonical"));
-        assert!(why("/etc").contains("bounded protected file"));
+    fn a_carrier_is_exact_and_comes_from_a_protected_place() {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path().canonicalize().unwrap();
         let file = dir.join("lease");
         std::fs::write(&file, "{}").unwrap();
         std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o666))
             .unwrap();
-        assert!(protected(&file).unwrap_err().contains("protected"));
         std::os::unix::fs::symlink("/etc/passwd", dir.join("link")).unwrap();
-        assert!(protected(&dir.join("link"))
-            .unwrap_err()
-            .contains("canonical"));
-        assert!(protected(&dir.join("missing")).is_err());
-    }
+        assert_eq!(
+            protected(Path::new("/etc/passwd")).unwrap(),
+            std::fs::read("/etc/passwd").unwrap()
+        );
+        for (path, why) in [
+            ("/etc/../etc/passwd".into(), "canonical"),
+            ("etc/passwd".into(), "canonical"),
+            (dir.join("link"), "canonical"),
+            ("/etc".into(), "bounded protected file"),
+            (file, "protected"),
+            (dir.join("missing"), ""),
+        ] {
+            let refused = protected(&path).unwrap_err();
+            assert!(refused.contains(why), "{path:?}: {refused}");
+        }
 
-    #[test]
-    fn a_carrier_is_exactly_a_payload_and_a_signature() {
         let lease = envelope(1);
         assert_eq!(
             read_carrier(lease.to_string().as_bytes()),
@@ -384,43 +383,35 @@ mod tests {
             json!(["payload", "signature"]),
             json!({"payload": "\u{e9}".repeat(11_000), "signature": "s"}),
         ] {
-            assert_eq!(read_carrier(bad.to_string().as_bytes()), None);
+            assert_eq!(read_carrier(bad.to_string().as_bytes()), None, "{bad}");
         }
         let app = App::for_test("[llamacpp.sharing]\nreceipt_file = '/etc/passwd'", &[]);
         assert_eq!(local_carrier(&app), None);
-    }
 
-    #[test]
-    fn the_carrier_comes_from_a_literal_tailnet_address_only() {
-        for good in [
-            "http://100.64.0.1:8700/v1/cluster/health",
-            "http://100.127.255.254/v1/cluster/health",
-            "http://[fd7a:115c:a1e0::1]:8700/v1/cluster/health",
-            "http://[fd7a:115c:a1e0::1]/v1/cluster/health",
+        for (url, taken) in [
+            ("http://100.64.0.1:8700/v1/cluster/health", true),
+            ("http://100.127.255.254/v1/cluster/health", true),
+            ("http://[fd7a:115c:a1e0::1]:8700/v1/cluster/health", true),
+            ("http://[fd7a:115c:a1e0::1]/v1/cluster/health", true),
+            ("", false),
+            ("http://example.invalid/v1/cluster/health", false),
+            ("http://100.64.0.1:8700/v1/mcp/mesh", false),
+            ("http://user@100.64.0.1:8700/v1/cluster/health", false),
+            ("http://100.64.0.1@192.0.2.1/v1/cluster/health", false),
+            ("https://100.64.0.1:8700/v1/cluster/health", false),
+            ("http://100.64.0.1:8700/v1/cluster/health?x=1", false),
+            ("http://100.64.0.1:8700/x/v1/cluster/health", false),
+            ("http://100.64.1/v1/cluster/health", false),
+            ("http://100.128.0.1/v1/cluster/health", false),
+            ("http://127.0.0.1/v1/cluster/health", false),
+            ("http://[fd7a:115c:a1e1::1]/v1/cluster/health", false),
+            ("http://[::ffff:100.64.0.1]/v1/cluster/health", false),
         ] {
-            assert!(is_tailnet_health(good), "{good}");
-        }
-        for bad in [
-            "",
-            "http://example.invalid/v1/cluster/health",
-            "http://100.64.0.1:8700/v1/mcp/mesh",
-            "http://user@100.64.0.1:8700/v1/cluster/health",
-            "http://100.64.0.1@192.0.2.1/v1/cluster/health",
-            "https://100.64.0.1:8700/v1/cluster/health",
-            "http://100.64.0.1:8700/v1/cluster/health?x=1",
-            "http://100.64.0.1:8700/x/v1/cluster/health",
-            "http://100.64.1/v1/cluster/health",
-            "http://100.128.0.1/v1/cluster/health",
-            "http://127.0.0.1/v1/cluster/health",
-            "http://[fd7a:115c:a1e1::1]/v1/cluster/health",
-            "http://[::ffff:100.64.0.1]/v1/cluster/health",
-        ] {
-            assert!(!is_tailnet_health(bad), "{bad}");
+            assert_eq!(is_tailnet_health(url), taken, "{url}");
         }
     }
 
-    #[tokio::test]
-    async fn cluster_health_is_read_without_redirects_and_with_a_limit() {
+    async fn health_is_read_without_redirects_and_with_a_limit() {
         use axum::{response::Redirect, routing::get, Router};
         let app = Router::new()
             .route(
@@ -435,22 +426,50 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await });
-        let fetch = |path: &str| {
-            let url = format!("{at}/{path}");
-            async move { fetch_carrier(&url).await }
-        };
-        assert_eq!(
-            fetch("good").await,
-            Ok(Some(json!({"payload": "p", "signature": "s"})))
-        );
-        assert_eq!(fetch("none").await, Ok(None));
-        assert!(fetch("moved").await.unwrap_err().contains("307"));
-        assert!(fetch("big").await.unwrap_err().contains("262144"));
+        for (path, expected) in [
+            ("good", Ok(Some(json!({"payload": "p", "signature": "s"})))),
+            ("none", Ok(None)),
+            ("moved", Err("307")),
+            ("big", Err("262144")),
+        ] {
+            match (fetch_carrier(&format!("{at}/{path}")).await, expected) {
+                (Err(why), Err(part)) => assert!(why.contains(part), "{path}: {why}"),
+                (got, expected) => assert_eq!(got, expected.map_err(str::to_owned), "{path}"),
+            }
+        }
     }
 
     #[tokio::test]
-    async fn a_verified_lease_is_kept_for_a_while_and_never_goes_backwards() {
+    async fn only_a_current_verified_lease_selects_the_pool() {
+        health_is_read_without_redirects_and_with_a_limit().await;
+
+        // Whether it is on, and whether for the main model too; without a carrier nothing is selected.
+        let off = "[llamacpp.sharing]\nroute_primary = true".to_owned();
+        let primary = format!("{ON}route_primary = true\n");
+        let elsewhere = "health_url = 'http://example.invalid/v1/cluster/health'";
+        for (toml, is, got) in [
+            (String::new(), (false, false), Ok(None)),
+            (off, (false, false), Ok(None)),
+            (ON.to_owned(), (true, false), Err(NativePoolUnavailable)),
+            (
+                format!("{ON}{elsewhere}"),
+                (true, false),
+                Err(NativePoolUnavailable),
+            ),
+            (primary.clone(), (true, true), Err(NativePoolUnavailable)),
+        ] {
+            let app = App::for_test(&toml, &[]);
+            assert_eq!((enabled(&app), primary_enabled(&app)), is, "{toml}");
+            assert_eq!(selected(&app).await, got, "{toml}");
+            assert!(app.part::<Pool>().held.lock().await.route.is_none());
+            // The place is refused before anything is asked.
+            let refused = current_envelope(&app).await.unwrap_err();
+            assert!(refused.contains("provisioned tailnet"), "{toml}: {refused}");
+        }
+
+        // A verified lease is kept for a while and never goes backwards.
         let dir = tempfile::tempdir().unwrap();
+        let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
         let app = App::for_test(ON, &[]);
         let program = says(dir.path(), &verdict("n1", json!({})));
         assert!(app.preset(Pool {
@@ -459,102 +478,102 @@ mod tests {
         }));
         let pool = app.part::<Pool>();
         let route = ("http://100.64.0.1:8500/v1".to_owned(), "pool".to_owned());
-        {
-            let mut held = pool.held.lock().await;
-            let first = admit(&program, &mut held, &envelope(100), false).await;
-            assert_eq!(first, Ok(route.clone()));
-        }
+        let mut held = pool.held.lock().await;
+        let first = admit(&program, &mut held, &envelope(100), false).await;
+        assert_eq!(first, Ok(route.clone()));
+        drop(held);
         assert_eq!(
-            std::fs::read_to_string(dir.path().join("args")).unwrap(),
-            "distributed-inference verify-shared --envelope\n"
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("envelope")).unwrap(),
+            read("envelope"),
             r#"{"payload":"{\"captured_unix_s\":100}","signature":"signed"}"#
         );
         // From the cache: health_url is unset, so a new check could only fail.
-        assert_eq!(selected(&app).await, Ok(Some(route.clone())));
-        assert_eq!(selected(&app).await, Ok(Some(route.clone())));
-
-        let mut held = pool.held.lock().await;
-        let older = admit(&program, &mut held, &envelope(99), false).await;
-        assert!(older.unwrap_err().contains("backwards"));
-        let other = says(dir.path(), &verdict("n2", json!({})));
-        let twin = admit(&other, &mut held, &envelope(100), false).await;
-        assert!(twin.unwrap_err().contains("backwards"));
+        for _ in 0..2 {
+            assert_eq!(selected(&app).await, Ok(Some(route.clone())));
+        }
         assert_eq!(
-            admit(&other, &mut held, &envelope(101), false).await,
-            Ok(route)
+            read("args"),
+            "distributed-inference verify-shared --envelope\n",
+            "asked once"
         );
+        let other = says(dir.path(), &verdict("n2", json!({})));
+        let mut held = pool.held.lock().await;
+        for (label, captured, expected) in [
+            ("older", 99, None),
+            ("another of the same time", 100, None),
+            ("newer", 101, Some(route)),
+        ] {
+            let got = admit(&other, &mut held, &envelope(captured), false).await;
+            match expected {
+                Some(route) => assert_eq!(got, Ok(route), "{label}"),
+                None => assert!(got.unwrap_err().contains("backwards"), "{label}"),
+            }
+        }
         if let Some((route, _)) = &mut held.route {
             route.expires_unix_s = py::now() - 1.0;
         }
         drop(held);
         assert_eq!(selected(&app).await, Err(NativePoolUnavailable));
         assert!(pool.held.lock().await.route.is_none());
-    }
 
-    #[tokio::test]
-    async fn anything_the_verifier_does_not_vouch_for_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        for (answer, why) in [
-            (json!({"state": "stale"}), "did not admit"),
-            (json!({"model": null}), "did not admit"),
-            (json!({"nonce": null}), "lacks"),
-            (json!({"expires_unix_s": py::now()}), "expired"),
+        // What the verifier does not vouch for is refused; the main model needs its own qualification.
+        let qualified = |yes: bool| json!({"primary_qualified": yes});
+        for (answer, main, why) in [
+            (json!({"state": "stale"}), false, "did not admit"),
+            (json!({"model": null}), false, "did not admit"),
+            (json!({"nonce": null}), false, "lacks"),
+            (json!({"expires_unix_s": py::now()}), false, "expired"),
+            (qualified(false), true, "qualification"),
+            (qualified(true), true, ""),
+            (qualified(false), false, ""),
         ] {
-            let program = says(dir.path(), &verdict("n", answer));
+            let program = says(dir.path(), &verdict("n", answer.clone()));
             let mut held = Held::default();
-            let got = admit(&program, &mut held, &envelope(1), false).await;
-            assert!(got.unwrap_err().contains(why));
-            assert!(held.route.is_none());
+            let got = admit(&program, &mut held, &envelope(1), main).await;
+            assert_eq!(got.is_ok(), why.is_empty(), "{answer}: {got:?}");
+            assert_eq!(held.route.is_some(), why.is_empty(), "{answer}");
+            assert!(got.err().unwrap_or_default().contains(why), "{answer}");
+            if !main && why.is_empty() {
+                // A route admitted for named use is not reused for the main model.
+                let app = App::for_test(&primary, &[]);
+                assert!(app.preset(Pool {
+                    verifier: program,
+                    held: tokio::sync::Mutex::new(held),
+                }));
+                assert_eq!(selected(&app).await, Err(NativePoolUnavailable));
+            }
         }
+
         let refuses = verifier(dir.path(), "echo '{}'; exit 1");
-        assert!(verify(&refuses, &envelope(1)).await.is_err());
-        let args = dir.path().join("args");
-        std::fs::remove_file(&args).unwrap();
-        assert!(verify(&refuses, &json!({"payload": "{}"})).await.is_err());
+        let mut held = Held::default();
+        let forged = admit(&refuses, &mut held, &envelope(1), false).await;
+        assert!(forged.unwrap_err().contains("refused") && held.route.is_none());
+        std::fs::remove_file(dir.path().join("args")).unwrap();
         let huge = json!({"payload": "x".repeat(MAX_CARRIER_BYTES), "signature": "s"});
-        assert!(verify(&refuses, &huge)
-            .await
-            .unwrap_err()
-            .contains("oversized"));
-        assert!(!args.exists(), "a bad carrier never reaches the verifier");
-        assert!(verify(&dir.path().join("absent"), &envelope(1))
-            .await
-            .is_err());
-    }
+        for (carrier, why) in [(json!({"payload": "{}"}), "invalid"), (huge, "oversized")] {
+            let refused = verify(&refuses, &carrier).await.unwrap_err();
+            assert!(refused.contains(why), "{refused}");
+        }
+        let reached = dir.path().join("args").exists();
+        assert!(!reached, "a bad carrier never reaches the verifier");
+        let absent = dir.path().join("absent");
+        assert!(verify(&absent, &envelope(1)).await.is_err());
 
-    #[tokio::test]
-    async fn the_primary_route_needs_its_own_qualification() {
-        let dir = tempfile::tempdir().unwrap();
-        let app = App::for_test(&format!("{ON}route_primary = true"), &[]);
-        assert!(primary_enabled(&app));
-        let off = App::for_test("[llamacpp.sharing]\nroute_primary = true", &[]);
-        assert!(!primary_enabled(&off));
-        assert_eq!(selected(&off).await, Ok(None));
-
-        let plain = says(
-            dir.path(),
-            &verdict("n", json!({"primary_qualified": false})),
+        // An idle lane's configured places are not reported as calls in flight.
+        use tower::ServiceExt;
+        let limits = "[dispatch]\nlane_concurrency = 5\nlane_concurrency_cpu_node = 3";
+        let app = App::for_test(limits, &[]);
+        crate::vram_scheduler::lane_sem(&app, "cpu-node");
+        let request = axum::http::Request::get("/v1/scheduler");
+        let request = request.body(axum::body::Body::empty()).unwrap();
+        let router = crate::kernel::clusterhealth::router().with_state(app);
+        let reply = router.oneshot(request).await.unwrap().into_body();
+        let shown = axum::body::to_bytes(reply, 1 << 20).await.unwrap();
+        let shown: Value = serde_json::from_slice(&shown).unwrap();
+        let lane =
+            json!({"lane": "cpu-node", "cap": 3, "in_flight": 0, "available": 3, "queued": 0});
+        assert!(
+            shown["lanes"].as_array().unwrap().contains(&lane),
+            "{shown}"
         );
-        let mut held = Held::default();
-        assert!(admit(&plain, &mut held, &envelope(1), false).await.is_ok());
-        // A route admitted for named use is not reused for the primary one.
-        app.preset(Pool {
-            verifier: plain.clone(),
-            held: tokio::sync::Mutex::new(held),
-        });
-        assert_eq!(selected(&app).await, Err(NativePoolUnavailable));
-        let mut held = Held::default();
-        let refused = admit(&plain, &mut held, &envelope(1), true).await;
-        assert!(refused.unwrap_err().contains("qualification"));
-        let qualified = says(
-            dir.path(),
-            &verdict("n", json!({"primary_qualified": true})),
-        );
-        assert!(admit(&qualified, &mut held, &envelope(1), true)
-            .await
-            .is_ok());
     }
 }

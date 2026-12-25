@@ -104,25 +104,26 @@ mod tests {
         (url, log)
     }
 
-    /// Research, then local work. The store answers with bare rows, as the callers read them; `db::read` really wraps
-    /// them in `{"result": rows}`.
+    /// Research, then local work. The Python takes the store's list of answers for the rows, so it puts "Claim: None"
+    /// after each task and never counts a stall.
     #[tokio::test]
     async fn a_task_graph_writes_and_reads_its_sessions_ledgers_and_runs_again_after_three_stalls()
     {
         // The stalls counted, the local agent's answer, and how often the graph then runs.
-        for (stalls, done, runs) in [
-            (3, "changes complete", 2),
-            (2, "changes complete", 1),
-            (2, "", 1),
+        for (stalls, done, runs, known) in [
+            (3, "changes complete", 2, true),
+            (2, "changes complete", 1, true),
+            (2, "", 1, true),
+            (0, "changes complete", 1, false),
         ] {
-            let case = format!("{stalls} stalls, {done:?}");
+            let case = format!("{stalls} stalls, {done:?}, facts {known}");
             let (db, sql) = server("/sql", move |sql| {
                 if sql.contains("SELECT count(*) AS c FROM progress_ledger") {
-                    json!([{"c": stalls}])
-                } else if sql.contains("SELECT claim, source FROM fact_ledger") {
-                    json!([{"claim": "GPU temperature is 72C", "source": "nvidia-smi"}])
+                    json!([{"result": [{"c": stalls}]}])
+                } else if known && sql.contains("SELECT claim, source FROM fact_ledger") {
+                    json!([{"result": [{"claim": "GPU temperature is 72C", "source": "nvidia-smi"}]}])
                 } else {
-                    json!([])
+                    json!([{"result": []}])
                 }
             })
             .await;
@@ -190,6 +191,7 @@ mod tests {
             assert!(answer.is_ok(), "{case}");
 
             let facts = "\n\n[Grounded Facts from Research]:\n- Claim: GPU temperature is 72C (Source: nvidia-smi)\n";
+            let facts = if known { facts } else { "" };
             let mut prompts = Vec::new();
             let mut statements = vec![
                 r#"SELECT claim, source FROM fact_ledger WHERE session_id = "session-1""#
@@ -264,7 +266,10 @@ mod tests {
             } else {
                 "\n\n[agent:local]:\nVerb-Output Schema: changes complete"
             };
-            let facts = "Claims & Sources:\n  * Claim: GPU temperature is 72C [Source: nvidia-smi]";
+            let facts = match known {
+                true => "Claims & Sources:\n  * Claim: GPU temperature is 72C [Source: nvidia-smi]",
+                false => r#"[{"claim": "The bridge is 40 m long", "source": "survey"}]"#,
+            };
             assert_eq!(findings, format!("{facts}{changes}"), "{case}");
         }
     }

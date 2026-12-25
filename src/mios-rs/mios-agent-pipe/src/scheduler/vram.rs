@@ -365,46 +365,94 @@ pub(crate) mod tests {
         (ep, calls)
     }
 
-    fn sleepy() -> Arc<App> {
-        App::for_test("", &[("MIOS_VLLM_SLEEP_MODE", "true")])
-    }
-
     #[tokio::test]
-    async fn an_idle_engine_sleeps_and_the_next_call_wakes_it() {
-        let (ep, calls) = engine(200).await;
-        let app = sleepy();
-        let busy = model_active(&app, &ep, "m", 0).await;
-        let more = model_active(&app, &ep, "m:latest", 0).await;
-        drop(busy);
-        assert!(!sleep_idle_engine(&app, &ep).await);
-        drop(more);
-        assert!(app.part::<Engines>().lock().active.is_empty());
-        assert!(calls.lock().unwrap().is_empty());
+    async fn an_idle_heavy_engine_sleeps_wakes_and_takes_adapters_only_when_allowed() {
+        let sleepy = |level| {
+            let env = [
+                ("MIOS_VLLM_SLEEP_MODE", "true"),
+                ("MIOS_VLLM_SLEEP_LEVEL", level),
+            ];
+            App::for_test("", &env)
+        };
+        for level in ["1", "2"] {
+            let (ep, calls) = engine(200).await;
+            let app = sleepy(level);
+            let busy = model_active(&app, &ep, "m", 0).await;
+            let more = model_active(&app, &ep, "m:latest", 0).await;
+            drop(busy);
+            assert!(!sleep_idle_engine(&app, &ep).await, "a call in flight");
+            drop(more);
+            assert!(
+                app.part::<Engines>().lock().active.is_empty(),
+                "every call taken back"
+            );
+            assert!(calls.lock().unwrap().is_empty(), "nothing to wake");
 
-        assert!(sleep_idle_engine(&app, &ep).await);
-        assert!(!sleep_idle_engine(&app, &ep).await);
-        drop(model_active(&app, &ep, "", 0).await);
-        drop(model_active(&app, &ep, "m", 0).await);
-        drop(model_active(&app, &ep, "m", 0).await);
-        assert_eq!(
-            *calls.lock().unwrap(),
-            ["POST /sleep?level=1", "POST /wake_up"]
-        );
-    }
+            assert!(sleep_idle_engine(&app, &ep).await, "idle");
+            assert!(!sleep_idle_engine(&app, &ep).await, "asleep already");
+            drop(model_active(&app, &ep, "", 0).await);
+            let slept = format!("POST /sleep?level={level}");
+            assert_eq!(
+                *calls.lock().unwrap(),
+                [slept.as_str()],
+                "no model, no wake"
+            );
+            drop(model_active(&app, &ep, "m", 0).await);
+            drop(model_active(&app, &ep, "m", 0).await);
+            assert_eq!(
+                *calls.lock().unwrap(),
+                [slept.as_str(), "POST /wake_up"],
+                "woken once"
+            );
+        }
 
-    #[tokio::test]
-    async fn a_refused_sleep_is_not_remembered_and_the_default_is_never_to_sleep() {
         let (ep, calls) = engine(500).await;
-        let app = sleepy();
-        assert!(!sleep_idle_engine(&app, &ep).await);
+        let app = sleepy("1");
+        assert!(!sleep_idle_engine(&app, &ep).await, "refused");
         drop(model_active(&app, &ep, "m", 0).await);
-        assert_eq!(*calls.lock().unwrap(), ["POST /sleep?level=1"]);
-        assert!(!sleep_idle_engine(&App::for_test("", &[]), &ep).await);
-        assert_eq!(calls.lock().unwrap().len(), 1);
+        assert_eq!(*calls.lock().unwrap(), ["POST /sleep?level=1"], "refused");
+        for (label, env) in [
+            ("default", &[][..]),
+            ("off", &[("MIOS_VLLM_SLEEP_MODE", "false")]),
+        ] {
+            assert!(
+                !sleep_idle_engine(&App::for_test("", env), &ep).await,
+                "{label}"
+            );
+            assert_eq!(calls.lock().unwrap().len(), 1, "{label}");
+        }
+
+        // Adapters are loaded only while the host runs a single heavy engine.
+        let heavy = axum::Router::new().route(
+            "/v1/load_lora_adapter",
+            axum::routing::post(|body: String| async move { body }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, heavy).await });
+        let wanted = json!({"lora_name": "coding", "lora_path": "/path"});
+        let refused =
+            json!({"error": "LoRA loading is only supported when heavy_engine_mode is 'single'"});
+        for (mode, status, answer) in [("dual", 400, &refused), ("single", 200, &wanted)] {
+            let env = [
+                ("MIOS_CONVERGE_INFERENCE_HEAVY_ENGINE_MODE", mode),
+                ("MIOS_AGENT_PIPE_TOOL_BACKEND_HEAVY", backend.as_str()),
+            ];
+            let request = axum::http::Request::post("/v1/inference/lora/load")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(wanted.to_string()))
+                .unwrap();
+            let router = crate::server::ops::router().with_state(App::for_test("", &env));
+            let got = tower::ServiceExt::oneshot(router, request).await.unwrap();
+            assert_eq!(got.status(), status, "{mode}");
+            let body = axum::body::to_bytes(got.into_body(), 4096).await.unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body, *answer, "{mode}");
+        }
     }
 
     #[test]
-    fn memory_budget_follows_the_machine_only_when_told_to() {
+    fn budgets_limits_and_priorities() {
         let toml = "[identity]\nhostname = 'ws'\n[blades]\nfar = {vram_budget_mb = 8000}\n\
                     [admission]\nmultiblade_enable = ";
         for (switch, budget) in [("true", 8000), ("false", 24000)] {
@@ -416,13 +464,12 @@ pub(crate) mod tests {
                 &app,
                 json!({"node:a": {"endpoint": "http://h:1/v1", "blade": "far"}}),
             );
-            assert_eq!(blade_vram_budget(&app, "http://h:1/v1"), budget);
-            assert_eq!(blade_vram_budget(&app, "http://h:2/v1"), 24000);
+            for (ep, budget) in [("http://h:1/v1", budget), ("http://h:2/v1", 24000)] {
+                let got = blade_vram_budget(&app, ep);
+                assert_eq!(got, budget, "{ep}, multiblade {switch}");
+            }
         }
-    }
 
-    #[test]
-    fn a_limit_is_passed_only_by_a_reading_above_it() {
         for (stats, over) in [
             (json!({"load": ["9.5", "1", "1"], "mem_used_pct": 92}), true),
             (
@@ -432,19 +479,19 @@ pub(crate) mod tests {
             (json!({"mem_used_pct": 93}), true),
             (json!({"psi": {}}), false),
         ] {
-            assert_eq!(over_limit(&stats, 8.0, 92.0), over);
+            assert_eq!(over_limit(&stats, 8.0, 92.0), over, "{stats}");
         }
-    }
 
-    #[test]
-    fn priority_follows_the_lane() {
-        let app = App::for_test("", &[]);
-        for (cfg, priority) in [
-            (json!({"lane": "GPU"}), 8.0),
-            (json!({"lane": "mobile", "research_only": true}), 1.0),
-            (json!({"lane": "cpu", "research_only": 1}), 5.0),
+        let own = "[dispatch]\nlane_priority = 'gpu:9'";
+        for (toml, cfg, priority) in [
+            ("", json!({"lane": "GPU"}), 8.0),
+            ("", json!({"lane": "mobile", "research_only": true}), 1.0),
+            ("", json!({"lane": "cpu", "research_only": 1}), 5.0),
+            ("", json!({"lane": "unknown"}), 8.0),
+            (own, json!({"lane": "cpu"}), 5.0),
         ] {
-            assert_eq!(dispatch_priority(&app, &cfg), priority);
+            let app = App::for_test(toml, &[]);
+            assert_eq!(dispatch_priority(&app, &cfg), priority, "{toml} {cfg}");
         }
     }
 }

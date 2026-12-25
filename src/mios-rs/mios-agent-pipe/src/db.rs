@@ -147,6 +147,15 @@ pub fn read<'a>(
     })
 }
 
+/// The rows of the last statement in an answer of `read`; none when it failed or holds no list.
+pub fn rows(answer: Option<Value>) -> Vec<Value> {
+    let Some(Value::Array(mut statements)) = answer else {
+        return Vec::new();
+    };
+    let last = statements.pop().unwrap_or_default();
+    last["result"].as_array().cloned().unwrap_or_default()
+}
+
 pub fn update<'a>(
     app: &'a Arc<App>,
     surreal_sql: &'a str,

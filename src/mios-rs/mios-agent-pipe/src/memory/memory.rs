@@ -318,7 +318,7 @@ pub fn letta_dispatch_handler<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ctx, server::registries::ConvKey};
+    use crate::{ctx, redact::redact, server::registries::ConvKey};
     use std::{sync::Mutex, time::Duration};
 
     type Seen = Arc<Mutex<Vec<(String, Value)>>>;
@@ -514,6 +514,22 @@ mod tests {
             ],
             "blocks without text are no rows"
         );
+
+        // What is remembered may hold a key or an address with a password.
+        for (case, text, clean) in [
+            (
+                "a key",
+                "Stored memory with token sk-mios-sentinel-private-token-778899aabbcc",
+                "Stored memory with token [REDACTED_API_KEY]",
+            ),
+            (
+                "a password",
+                "Connecting to postgresql://mios:SENTINEL_MIOS_SECRET_PASS_998877@127.0.0.1:8600/mios",
+                "Connecting to postgresql://mios:[REDACTED_SECRET]@127.0.0.1:8600/mios",
+            ),
+        ] {
+            assert_eq!(redact(text), (clean.to_owned(), true), "{case}");
+        }
     }
 
     /// The report goes to the log, so the names are checked in a process of their own.
