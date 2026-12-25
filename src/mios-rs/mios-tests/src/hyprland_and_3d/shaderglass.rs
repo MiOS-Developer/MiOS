@@ -1,18 +1,16 @@
 // AI-hint: Tests of the ShaderGlass overlay: its settings, key glue, WineCap patch, image step, and the built `miosd shaderglass` in private directories.
-// AI-related: src/mios-rs/mios-tests/src/support.rs, src/mios-rs/miosd/src/shaderglass.rs, usr/bin/mios-shaderglass, usr/share/mios/shaderglass, tests/test-shaderglass.py, tests/test-shaderglass-state.py
+// AI-related: src/mios-rs/mios-tests/src/support.rs, src/mios-rs/miosd/src/shaderglass.rs, usr/bin/mios-shaderglass, usr/share/mios/shaderglass
+use super::live::{needs, Fallible};
 use crate::support::*;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,
-    error::Error,
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-
-type Try<T> = Result<T, Box<dyn Error>>;
 
 const GLUE: &str = "usr/bin/mios-shaderglass";
 const PATCH: &str = "usr/share/mios/shaderglass/patches/winecap-mios-portal.patch";
@@ -37,16 +35,17 @@ fn mode(path: &Path) -> u32 {
 }
 
 /// The part of `whole` from `start` up to the next `end`.
-fn part<'a>(whole: &'a str, start: &str, end: &str) -> &'a str {
+pub fn part<'a>(whole: &'a str, start: &str, end: &str) -> &'a str {
     let from = whole.split_once(start).expect(start).1;
     from.split_once(end).expect(end).0
 }
-/// Fails unless `whole` has both texts, the first one first.
-fn ordered(whole: &str, first: &str, then: &str) -> Check {
-    has(whole, &[first, then])?;
-    match whole.find(first) < whole.find(then) {
-        true => Ok(()),
-        false => Err(format!("{first} must come before {then}").into()),
+/// Fails unless `whole` has every text, each first found after the one before it.
+fn ordered(whole: &str, wanted: &[&str]) -> Check {
+    has(whole, wanted)?;
+    let mut pairs = wanted.windows(2);
+    match pairs.find(|two| whole.find(two[0]) >= whole.find(two[1])) {
+        Some(two) => Err(format!("{} must come before {}", two[0], two[1]).into()),
+        None => Ok(()),
     }
 }
 /// Every text the group of `pattern` matches.
@@ -57,6 +56,11 @@ fn found(pattern: &str, whole: &str) -> BTreeSet<String> {
 }
 fn words(all: &str) -> BTreeSet<String> {
     all.split(' ').map(String::from).collect()
+}
+/// What the state file keeps of a session with one pane.
+fn one_pane(runtime: &str, address: &str) -> Value {
+    json!({"runtime": runtime, "attached":
+        [{"address": address, "pid": 1, "stable_id": "", "class": "kitty", "setup": false}]})
 }
 
 /// Private homes and overlay settings that install in here, for the built `miosd shaderglass`.
@@ -105,7 +109,7 @@ impl Session {
     fn sg(&self, args: &str) -> Run {
         self.env(native("miosd").args(["shaderglass"]).args(args.split(' ')))
     }
-    fn status(&self) -> Try<Value> {
+    fn status(&self) -> Fallible<Value> {
         Ok(serde_json::from_str(&self.sg("status").ok()?)?)
     }
     fn stored(&self, path: &str) -> Value {
@@ -117,16 +121,12 @@ impl Session {
     /// A tree miosd takes for an installed ShaderGlass.
     fn image(&self) {
         let record = r#"{"release": {"tag": "v1.0.0"}, "files": {}}"#;
-        for (name, text) in [
-            ("ShaderGlass.exe", ""),
-            ("WineCap.dll", ""),
-            ("INSTALLED.json", record),
-        ] {
-            write(&self.at("image").join(name), text);
-        }
+        write(&self.at("image/ShaderGlass.exe"), "");
+        write(&self.at("image/WineCap.dll"), "");
+        write(&self.at("image/INSTALLED.json"), record);
     }
     /// Makes a release zip, the release list with its digest and a WineCap.dll; returns the install command.
-    fn release(&self, licence: &str, library: &str) -> Try<String> {
+    fn release(&self, licence: &str, library: &str) -> Fallible<String> {
         let zip = "ShaderGlass-9.9.9-win-x64.zip";
         for name in ["ShaderGlass.exe", "README.txt", "MANUAL.pdf", "extra.txt"] {
             write(&self.at(name), "MZ body");
@@ -147,29 +147,27 @@ impl Session {
             "install --releases-json {list} --archive {zip} --winecap {dll}"
         ))
     }
-    /// Runs the key glue with stand-ins for miosd and hyprctl, after `change` to its text; also returns their calls.
-    fn glue(
-        &self,
-        change: (&str, &str),
-        verb: &str,
-        room: &str,
-        nested: bool,
-    ) -> Try<(Done, String)> {
+    /// Runs the key glue with stand-ins for miosd and hyprctl; also returns their calls. The room is "0" for closed,
+    /// "1" for open or "1 old" for open in a plugin without Lua.
+    fn glue(&self, glue: &str, verb: &str, room: &str, nested: bool) -> Fallible<(Done, String)> {
         assert_eq!(mode(&repo().join(GLUE)) & 0o100, 0o100, "not executable");
         let miosd = self.text("bin/miosd");
         let libexec = repo().join("usr/libexec/mios").display().to_string();
-        let script = text(GLUE)
+        // It does not wait for what it leaves in the background; here it must.
+        let waits = "set -euo pipefail\ntrap wait EXIT\n";
+        let script = glue
             .replace("MIOSD=/usr/bin/miosd", &format!("MIOSD={miosd}"))
             .replace("/usr/libexec/mios", &libexec)
-            .replace("/tmp/hypr3d-status.txt", &self.text("status"));
-        assert!(script.contains(&miosd) && script.contains(change.0));
-        let script = script.replace(change.0, change.1);
+            .replace("/tmp/hypr3d-status.txt", &self.text("status"))
+            .replace("set -euo pipefail\n", waits);
+        assert!(script.contains(&miosd) && script.contains(waits));
         let script = stand_in(self.0.path(), "glue", &script);
         // The question about the room is answered in the file it names.
-        let asked = r#"if [[ "$2" =~ io\.open\(\'([^\']+)\' ]]; then printf %s "$ROOM" >"${BASH_REMATCH[1]}""#;
         self.program(
             "hyprctl",
-            &format!("{asked}; else echo hyprctl \"$@\" >>\"$LOG\"; fi"),
+            r#"if [[ "$2" =~ io\.open\(\'([^\']+)\' ]]; then printf %s "${ROOM% old}" >"${BASH_REMATCH[1]}"; exit; fi
+            echo hyprctl "$@" >>"$LOG"
+            [[ $1 != eval || $ROOM != *old ]]"#,
         );
         fs::remove_file(self.at("log")).ok();
         let run = run(script)
@@ -178,10 +176,11 @@ impl Session {
             .limit(20);
         let run = run.env("ROOM", room).env("LOG", self.at("log"));
         let run = run.env("MIOS_TOML_ROOT", repo());
-        let done = match nested {
-            true => run.env("XDG_RUNTIME_DIR", self.at("run")).done()?,
-            false => run.done()?,
+        let run = match nested {
+            true => run.env("XDG_RUNTIME_DIR", self.at("run")),
+            false => run,
         };
+        let done = run.done()?;
         Ok((done, read(&self.at("log"))))
     }
 }
@@ -234,8 +233,9 @@ pub const CASES: &[Case] = &[
         let source = text("src/mios-rs/miosd/src/shaderglass.rs");
         let attach = part(source, "\nfn attach(cfg:", "\nfn ");
         let launch = part(source, "\n    fn launch(\n", "\n    fn ");
-        ordered(attach, "can_begin_capture", "ensure_portal_backend")?;
-        ordered(launch, "can_begin_capture", "ensure_portal_backend")
+        let order = ["can_begin_capture", "ensure_portal_backend"];
+        ordered(attach, &order)?;
+        ordered(launch, &order)
     }),
     ("the ShaderGlass drawer entry follows the settings", || {
         let launcher = setting(&["desktop", "launchers", "mios-shaderglass"]);
@@ -290,9 +290,7 @@ pub const CASES: &[Case] = &[
         Ok(())
     }),
     ("the settings page shows the ShaderGlass settings", || {
-        if !installed("node") {
-            return skip("node is not installed");
-        }
+        needs(&["node"])?;
         let wanted = "state.persist state.restart_limit state.resume state.save_timeout_ms wine.driver launch.cycle_shortcut";
         let ids = format!("{wanted} no_such_setting");
         let page = run("node").args([
@@ -319,7 +317,7 @@ pub const CASES: &[Case] = &[
         run("bash")
             .args(["-n", "automation/65-bake-hyprland.sh"])
             .ok()?;
-        ordered(step, "install_packages \"shaderglass\"", "_sg_bake ||")?;
+        ordered(step, &["install_packages \"shaderglass\"", "_sg_bake ||"])?;
         has(step, &["desktop.shaderglass.bake enabled"])?;
         let bake = part(step, "_sg_bake() {", "\n}\n");
         let order = [
@@ -331,9 +329,7 @@ pub const CASES: &[Case] = &[
             "comm -13",
             "remove --noautoremove",
         ];
-        order
-            .windows(2)
-            .try_for_each(|two| ordered(bake, two[0], two[1]))
+        ordered(bake, &order)
     }),
     ("git never tracks an installed ShaderGlass", || {
         let ignored = |path: &str| {
@@ -389,7 +385,7 @@ pub const CASES: &[Case] = &[
         lacks(patch, &["!strcmp(verb, \"menu\"))"])?;
         // A selection counts only once the portal has answered.
         let marked = "+\tmios_mark_selected(sc.pipewire_node);";
-        ordered(patch, "on_start_response_received_cb", marked)?;
+        ordered(patch, &["on_start_response_received_cb", marked])?;
         has(miosd, &["p.selected_file.as_deref()"])
     }),
     ("the WineCap builder gets what it asks for", || {
@@ -412,8 +408,9 @@ pub const CASES: &[Case] = &[
     ("the ShaderGlass keys reach the overlay or the room", || {
         let s = Session::new(&[]);
         s.program("miosd", "[[ $2 == --help ]] || echo \"$@\" >>\"$LOG\"");
-        let same = ("", "");
+        let glue = text(GLUE);
         for verbs in [
+            "toggle toggle",
             "cycle cycle",
             "preset cycle",
             "setup setup",
@@ -421,7 +418,7 @@ pub const CASES: &[Case] = &[
             "on attach",
         ] {
             let (verb, wanted) = verbs.split_once(' ').unwrap();
-            let (done, calls) = s.glue(same, verb, "0", true)?;
+            let (done, calls) = s.glue(glue, verb, "0", true)?;
             assert_eq!(calls, format!("shaderglass {wanted}\n"), "{}", done.err);
             assert_eq!(done.code, 0, "{}", done.err);
         }
@@ -435,11 +432,29 @@ pub const CASES: &[Case] = &[
             (false, "1", "active=1 target=0\n", overlay),
         ] {
             write(&s.at("status"), status);
-            assert_eq!(s.glue(same, "cycle", answer, nested)?.1, wanted, "{status}");
+            assert_eq!(s.glue(glue, "cycle", answer, nested)?.1, wanted, "{status}");
         }
         write(&s.at("status"), "active=0\n");
-        let never_asks = ("[[ \"$rdir\" != \"/run/user/$uid\" ]]", "false");
-        assert_eq!(s.glue(never_asks, "cycle", "1", true)?.1, overlay);
+        let asks = "[[ \"$rdir\" != \"/run/user/$uid\" ]]";
+        assert!(glue.contains(asks));
+        let never_asks = glue.replace(asks, "false");
+        assert_eq!(s.glue(&never_asks, "cycle", "1", true)?.1, overlay);
+        // Some keys act on both; a plugin without Lua is told by its dispatcher.
+        for (verb, room_verb, flat) in [
+            ("toggle", "toggle", "shaderglass toggle\n"),
+            ("setup", "select", ""),
+        ] {
+            let eval = format!("hyprctl eval hl.plugin.hypr3d.crt(\"{room_verb}\")\n");
+            let dispatch = format!("hyprctl dispatch hypr3d:crt {room_verb}\n");
+            for (room, wanted) in [
+                ("1", format!("{eval}{flat}")),
+                ("1 old", format!("{eval}{dispatch}{flat}")),
+            ] {
+                let (done, calls) = s.glue(glue, verb, room, true)?;
+                assert_eq!(calls, wanted, "{}", done.err);
+                assert_eq!(done.code, 0, "{}", done.err);
+            }
+        }
         Ok(())
     }),
     ("a silent notification bus does not hold the key", || {
@@ -454,7 +469,7 @@ pub const CASES: &[Case] = &[
         for (server, silent) in [("exit 0", false), ("exec sleep 60", true)] {
             s.program("notify-send", &format!("echo \"$@\" >>\"$LOG\"\n{server}"));
             let start = Instant::now();
-            let (done, notice) = s.glue(("", ""), "cycle", "0", true)?;
+            let (done, notice) = s.glue(text(GLUE), "cycle", "0", true)?;
             // Far below the 25 seconds of the bus, with room for a busy machine.
             assert!(start.elapsed() < Duration::from_secs_f64(wait + 10.0));
             assert_eq!(done.code, 3, "{}", done.err);
@@ -466,9 +481,7 @@ pub const CASES: &[Case] = &[
     }),
     ("the ShaderGlass key glue passes shellcheck", || {
         // The repo's shell lint does not look in usr/bin.
-        if !installed("shellcheck") {
-            return skip("shellcheck is not installed");
-        }
+        needs(&["shellcheck"])?;
         run("shellcheck").args([GLUE]).ok().map(drop)
     }),
     ("the share picker falls back to the stock picker", || {
@@ -547,10 +560,9 @@ pub const CASES: &[Case] = &[
         assert_eq!(first.code, 0, "{}", first.err);
         has(&first.err, &["resolved mausimus/ShaderGlass v9.9.9"])?;
         let names = |dir: &Path| -> BTreeSet<String> {
-            let all = fs::read_dir(dir)
-                .unwrap()
-                .map(|file| file.unwrap().file_name());
-            all.map(|name| name.into_string().unwrap()).collect()
+            let all = fs::read_dir(dir).unwrap();
+            let all = all.map(|file| file.unwrap().file_name().into_string().unwrap());
+            all.collect()
         };
         // Only the files the settings name, so not extra.txt.
         let wanted = "INSTALLED.json LICENSE MANUAL.pdf README.txt ShaderGlass.exe WineCap.dll";
@@ -627,14 +639,10 @@ pub const CASES: &[Case] = &[
         assert!(status["supervisor"].is_null());
         let mine = status["state"]["session"].as_str().unwrap();
         fs::create_dir(s.at("other"))?;
-        let session = |dir: &str, address| {
-            json!({"runtime": if dir.is_empty() { String::new() } else { s.text(dir) }, "attached":
-                [{"address": address, "pid": 1, "stable_id": "", "class": "kitty", "setup": false}]})
-        };
         let store = json!({"version": 1,
             "classes": {"kitty": {"profile": "kitty.sgp", "shader": "crt/crt-geom", "saved_ms": 1}},
-            "sessions": {mine: session("run", "0x1"), "overlay": session("", "0x2"),
-                "overlay-0000beef": session("other", "0x3")}});
+            "sessions": {mine: one_pane(&s.text("run"), "0x1"), "overlay": one_pane("", "0x2"),
+                "overlay-0000beef": one_pane(&s.text("other"), "0x3")}});
         write(&s.at(RECORDS), &store.to_string());
         let own = s.status()?["state"]["attached"].clone();
         assert_eq!(own.as_array().unwrap().len(), 1);
@@ -670,9 +678,7 @@ pub const CASES: &[Case] = &[
             }
             let own = s.status().unwrap()["state"]["session"].clone();
             let session = session.unwrap_or(own.as_str().unwrap());
-            let pane = json!({"address": "0x1", "pid": 1, "stable_id": "", "class": "kitty", "setup": false});
-            let store =
-                json!({"version": 1, "sessions": {session: {"runtime": "", "attached": [pane]}}});
+            let store = json!({"version": 1, "sessions": {session: one_pane("", "0x1")}});
             write(&s.at(RECORDS), &store.to_string());
             s
         };
