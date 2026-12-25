@@ -93,6 +93,9 @@ fn from_prose(output: &str) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::routing::native_loop_step::{
+        entity_tokens, guard_entity_grounding, guard_fabricated_execution, is_punt,
+    };
 
     #[test]
     fn claims_come_from_json_or_prose() {
@@ -112,9 +115,45 @@ mod tests {
              json!([{"claim": "The tower was finished in 1889 by engineers", "source": "web_search"},
                     {"claim": "  see http://example.org for more", "source": "web_search"}])),
             ("", json!([])),
+            (r#"[{"claim":"a","source":"s"},{"nope":1}]"#, json!([{"claim": "a", "source": "s"}])),
+            (r#"[{"claim":"b"}]"#, json!([{"claim": "b", "source": null}])),
+            (r#"{"claims":[{"claim":"x","source":"y"}]}"#, json!([{"claim": "x", "source": "y"}])),
+            ("Claim: Water boils Source: wiki\nPlain line [1][b] thing",
+             json!([{"claim": "Water boils", "source": "wiki"},
+                    {"claim": "Plain line  thing", "source": "1, b"}])),
+            ("this line has number 12345 and is long enough ok\nshort",
+             json!([{"claim": "this line has number 12345 and is long enough ok", "source": "web_search"}])),
         ];
         for (output, claims) in cases {
             assert_eq!(json!(parse_research_claims(output)), claims, "{output}");
         }
+    }
+
+    /// What the Python gave for these answers before their checks moved to a module of their own.
+    #[test]
+    fn finished_answers_are_still_judged_as_recorded() {
+        for (answer, punt) in [
+            ("", true),
+            ("I cannot help", true),
+            ("I cannot help but 2025 says [1] x", false),
+            ("fine answer", false),
+        ] {
+            assert_eq!(is_punt(answer), punt, "{answer:?}");
+        }
+        for (answer, kept) in [
+            ("hi\n\u{1f91d} tool output here\n\nrest", "hi\n\n\nrest"),
+            ("done ok", "done ok"),
+        ] {
+            let got = guard_fabricated_execution(answer, false, &json!([]), true);
+            assert_eq!(got, kept, "{answer:?}");
+        }
+        let names = entity_tokens("The Alpha Corp met Beta Ltd in Paris 2024");
+        let expected = ["2024", "Alpha", "Beta", "Corp", "Ltd", "Paris", "The"];
+        assert_eq!(names, expected.map(str::to_owned).into());
+        let real = "## Alpha Corp\nAlpha Corp Beta Ltd Gamma Inc Delta";
+        let answer = format!("{real}\n\n## Z\nZed Yak Xan Wolf Vee Uma");
+        let corpus = "alpha corp beta ltd gamma inc delta";
+        let got = guard_entity_grounding(&answer, corpus, 3, 0.34, "(note)");
+        assert_eq!(got, format!("{real}\n\n(note)"));
     }
 }
