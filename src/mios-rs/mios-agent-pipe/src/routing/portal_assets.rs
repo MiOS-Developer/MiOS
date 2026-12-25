@@ -758,6 +758,7 @@ mod tests {
             ("password", false),
             ("token", false),
             ("mios-1", false),
+            ("kabu", false),
         ] {
             assert_eq!(page.contains(part), there, "offline page: {part}");
         }
@@ -769,6 +770,25 @@ mod tests {
             ["24px", "#fff", "-.5em", "rgb"],
             "a fixed value is found"
         );
+
+        // The sign-in page scales the frost of the shared glass to device pixels.
+        assert!(portal_glass::glass_head(&app, Some(&vendor)).contains("var(--mh-device-px,1px)"));
+        let (_, script) = PORTAL_LOGIN_HTML.split_once("<script>").unwrap();
+        let (script, _) = script.split_once("</script>").unwrap();
+        let line = r#"document.documentElement.style.setProperty("--mh-device-px",1/(window.devicePixelRatio||1)+"px");"#;
+        let without = script.replace(line, "");
+        #[rustfmt::skip]
+        let rows = [
+            ("a phone", script, 3, json!({"--mh-device-px": format!("{}px", 1.0 / 3.0)})),
+            ("a plain screen", script, 1, json!({"--mh-device-px": "1px"})),
+            ("without the line", &without, 3, json!({})),
+        ];
+        for (row, script, dpr, want) in rows {
+            let Some(set) = node(SIGN_IN, &json!({"script": script, "dpr": dpr})) else {
+                break;
+            };
+            assert_eq!(set, want, "the sign-in page's script on {row}");
+        }
 
         // The shipped PNGs are drawn in the shipped colours; so is what this machine draws, if it has a font.
         let want = ["bg", "cursor", "fg"].map(|name| rgb(role(name)));
@@ -811,6 +831,14 @@ mod tests {
         );
         assert!(icon_png(&app, Some(&merged), 0).is_err());
     }
+
+    /// Runs the sign-in page's script and says which style properties it set.
+    const SIGN_IN: &str = r#"
+const { script, dpr } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const set = {}, style = { setProperty(name, value) { set[name] = value; } };
+require('vm').runInNewContext(script, { navigator: {}, document: { documentElement: { style } }, window: { devicePixelRatio: dpr } });
+process.stdout.write(JSON.stringify(set));
+"#;
 
     /// Runs the worker `js` of each case, where a path ending in "?offline" (or every path of an `offline` case) has no
     /// network, and says what it answered, kept, looked up and deleted.

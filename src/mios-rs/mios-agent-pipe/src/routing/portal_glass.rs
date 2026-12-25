@@ -574,7 +574,7 @@ async fn portal_glass_css(State(app): State<Arc<App>>, headers: HeaderMap) -> Re
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
     use axum::{body::Body, http::Request};
     use regex::Regex;

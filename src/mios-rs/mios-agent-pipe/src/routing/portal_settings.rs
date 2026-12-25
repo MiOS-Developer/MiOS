@@ -227,7 +227,7 @@ mod tests {
 
     #[test]
     fn the_page_learns_what_the_person_changed_and_no_secret() {
-        let (_dir, app) = tree(
+        let (dir, app) = tree(
             VENDOR,
             "[identity]\nhostname = \"neu\"\nfullname = \"MiOS\"\ndefault_password = \"fixture-secret\"\n\
              [brand_new]\nx = 1\n",
@@ -253,6 +253,26 @@ mod tests {
         for secret in ["fixture-secret", "shipped-secret", "planted"] {
             assert!(!got.to_string().contains(secret), "{secret}");
         }
+
+        // A save of the whole configuration writes the change, and not what is in use from elsewhere.
+        let mut live = config::merged(&app).as_ref().clone();
+        live["locale"] = json!({"timezone": "From/Elsewhere"});
+        let mut posted = live.clone();
+        posted["identity"]["hostname"] = "later".into();
+        let secret = posted["identity"].as_object_mut().unwrap();
+        secret.remove("default_password");
+        config::write_user_config(&app, &posted, Some(&live), "").unwrap();
+        let saved = std::fs::read_to_string(dir.path().join("user.toml")).unwrap();
+        assert_eq!(
+            saved.parse::<toml::Table>().unwrap(),
+            toml::toml! {
+                [identity]
+                hostname = "later"
+                [brand_new]
+                x = 1
+            },
+            "saved"
+        );
 
         // The mark names exactly the settings in use.
         let app = App::for_test("[portal]\npassword = 'x'\nuser = 'op'\n", &[]);

@@ -1801,6 +1801,7 @@ mod tests {
             ("--bg:#101010;", true),
             ("--fg:red", false),
             ("<nav id=\"bar\" data-place=\"top-left\"", true),
+            ("--mh-g-filter:", false),
         ];
         for (part, there) in rows {
             assert_eq!(full.contains(part), there, "page: {part}");
@@ -1908,6 +1909,27 @@ mod tests {
             ..page(merged.clone(), &glass, "dark")
         };
         let full = vendor.desktop("/x", true, None, None);
+        assert!(full.contains(&glass), "the page draws the shipped glass");
+        vendor.theme = "light".into();
+        let refused = vendor.message(
+            StatusCode::FORBIDDEN,
+            "Owner only",
+            NOT_FOR_YOU,
+            "Refused",
+            "bad",
+        );
+        let (status, _, refused) = read(refused).await;
+        assert_eq!(status, 403, "message page");
+        for part in [
+            "<html lang=\"en\" data-theme=\"light\">",
+            "<span class=\"mh-pill bad\">Refused</span>",
+            "href=\"/#/desktops\"",
+            "class=\"mios-glass\"",
+            &glass,
+        ] {
+            assert!(refused.contains(part), "message page: {part}");
+        }
+        vendor.theme = "dark".into();
         #[rustfmt::skip]
         let rows = [
             ("glass", &*glass, ":root", "--mh-g-filter:blur("),

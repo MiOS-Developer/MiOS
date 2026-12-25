@@ -459,7 +459,7 @@ async fn routes_open_for_a_signed_in_person_and_show_what_answers() {
     let number = unread("port", "path", "abc");
     type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], u16, &'a str, &'a str);
     #[rustfmt::skip]
-    let rows: [Row; 41] = [
+    let rows: [Row; 42] = [
         ("/portal/stats", &[], 401, "", needed),
         ("/portal/swarm", &[], 401, "", needed),
         ("/portal/service/9302", &[], 401, "", needed),
@@ -475,6 +475,7 @@ async fn routes_open_for_a_signed_in_person_and_show_what_answers() {
         ("/portal/search?q=x", &[], 303, "/login", ""),
         ("/portal/proxy/9302", &[], 303, "/login", ""),
         ("/", &own, 200, "", "<!DOCTYPE html>"),
+        ("/configure", &own, 200, "", "<!DOCTYPE html>"),
         ("/mios.html", &own, 303, "/configure", ""),
         ("/portal/configurator", &own, 303, "/configure", ""),
         ("/portal/proxy/9302", &own, 307, "/portal/proxy/9302/", ""),
@@ -520,6 +521,9 @@ async fn routes_open_for_a_signed_in_person_and_show_what_answers() {
             "{row}"
         );
     }
+    // One page for both; its script opens the settings at the second address.
+    let page = |path| ask(app, path, &own, "");
+    assert_eq!(page("/configure").await.text, page("/").await.text);
 
     let closed = App::for_test("[colors]\nbg = '#010203'\n", &[]);
     let page = ask(&closed, "/login?e=1", &[], "").await;

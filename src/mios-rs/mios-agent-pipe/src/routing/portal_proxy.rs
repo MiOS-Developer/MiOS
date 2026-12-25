@@ -1164,6 +1164,10 @@ mod tests {
         ] {
             assert_eq!(rewrite_set_cookie(from, 9302, scheme), to, "cookie {from}");
         }
+        // Relative links stay: the base leads them to the page's own folder.
+        const GUACAMOLE: &str = r#"<head><link href="images/logo-64.png"><link href="guacamole.css"></head><script src="guacamole-common-js/all.min.js">"#;
+        let based = r#"<head><base href="/portal/proxy/9302/guacamole/">"#;
+        let based = GUACAMOLE.replace("<head>", based);
         for (from, path, to) in [
             (
                 r#"<html><head></head><body><a href="/repo">r</a><img src="/logo.png"><a href="//cdn/x"></body></html>"#,
@@ -1185,8 +1189,25 @@ mod tests {
                 "/guacamole/",
                 r#"<base href="/portal/proxy/9302/k/"><form ACTION="/portal/proxy/9302/z src="/portal/proxy/9302/y"><a data-href="/portal/proxy/9302/q" xhref="/n">"#,
             ),
+            (GUACAMOLE, "/guacamole/", &based),
+            (GUACAMOLE, "/guacamole/index.html", &based),
+            (
+                r#"<head><base href=""></head>"#,
+                "/guacamole/",
+                r#"<head><base href="/portal/proxy/9302/guacamole/"></head>"#,
+            ),
+            (
+                r#"<head><base href="/a b"></head>"#,
+                "/",
+                r#"<head><base href="/portal/proxy/9302/a%20b"></head>"#,
+            ),
+            (
+                "<head></head>",
+                "/\"><script>alert(1)</script>/x",
+                r#"<head><base href="/portal/proxy/9302/%22%3E%3Cscript%3Ealert%281%29%3C/script%3E/"></head>"#,
+            ),
         ] {
-            assert_eq!(rewrite_html(from, 9302, path), to, "page {from}");
+            assert_eq!(rewrite_html(from, 9302, path), to, "page {from} at {path}");
         }
         for (path, climbs) in [
             ("..", true),
@@ -1276,6 +1297,8 @@ mod tests {
                     ("x-frame-options", "DENY"),
                     ("clear-site-data", "*"),
                     ("etag", "\"e\""),
+                    ("last-modified", "Fri, 12 Dec 2026 00:00:00 GMT"),
+                    ("cache-control", "max-age=3600"),
                     ("content-security-policy", &csp),
                     ("location", &format!("http://{own}/login")),
                     ("set-cookie", "a=1"),
@@ -1299,12 +1322,16 @@ mod tests {
         };
         let common =
             "cookie: mios_portal=abc.sig; keep=1\ncookie: mios_device=2\norigin: http://portal\n\
-                      if-none-match: \"old\"\nte: trailers\n";
+                      if-none-match: \"old\"\nif-modified-since: Thu, 11 Dec 2026 00:00:00 GMT\nte: trailers\n";
         let html = format!("{common}accept: text/html,*/*");
         let page = send("app/é x", &html, "hi").await;
         let file = send("app/x.js", common, "").await;
         let empty = send("empty", "range: bytes=0-1", "").await;
         let session = send("a", "cookie: mios_portal=abc.sig", "").await;
+        let framed = send("a", &format!("{common}sec-fetch-dest: iframe"), "").await;
+        let opened = send("a", &format!("{common}sec-fetch-dest: document"), "").await;
+        let whole = json!({"if-none-match": null, "if-modified-since": null});
+        let fresh = json!({"etag": [], "last-modified": [], "cache-control": ["no-cache"]});
         let saw = |row: &str, r: &Response| -> Value {
             let seen = r.headers().get("x-saw");
             let seen = seen.unwrap_or_else(|| panic!("{row}: {}", r.status()));
@@ -1317,8 +1344,8 @@ mod tests {
                 "page",
                 &page,
                 json!({"url": "/app/%C3%A9%20x?q=1%202", "body": "hi", "cookie": "keep=1", "host": own,
-                       "origin": format!("http://{own}"), "if-none-match": null, "te": null}),
-                json!({"x-frame-options": [], "clear-site-data": [], "etag": [], "cache-control": ["no-cache"],
+                       "origin": format!("http://{own}"), "if-none-match": null, "if-modified-since": null, "te": null}),
+                json!({"x-frame-options": [], "clear-site-data": [], "etag": [], "last-modified": [], "cache-control": ["no-cache"],
                        "content-type": ["text/html; charset=utf-8"], "location": [format!("{base}login")],
                        "content-security-policy": ["img-src 'self'; frame-ancestors 'self'"],
                        "set-cookie": [format!("a=1; Path={base}"), format!("b=2; Path={base}")]}),
@@ -1326,9 +1353,12 @@ mod tests {
             (
                 "file",
                 &file,
-                json!({"if-none-match": "\"old\""}),
-                json!({"etag": ["\"e\""], "content-type": ["application/javascript"]}),
+                json!({"if-none-match": "\"old\"", "if-modified-since": "Thu, 11 Dec 2026 00:00:00 GMT"}),
+                json!({"etag": ["\"e\""], "content-type": ["application/javascript"], "cache-control": ["max-age=3600"],
+                       "last-modified": ["Fri, 12 Dec 2026 00:00:00 GMT"]}),
             ),
+            ("page in a frame", &framed, whole.clone(), fresh.clone()),
+            ("page opened by itself", &opened, whole, fresh),
             (
                 "range without a body",
                 &empty,

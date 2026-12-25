@@ -451,19 +451,22 @@ pub fn render_v1_chat_html(fg: &str, bg: &str, cursor: &str, model: &str, glass:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{app::App, auth, routing::portal};
+    use crate::{
+        app::App,
+        auth,
+        routing::{portal, portal_glass::tests::node},
+    };
     use axum::{body::Body, http::Request, Extension};
     use serde_json::json;
     use sha2::{Digest, Sha256};
-    use std::process::Stdio;
-    use tokio::io::AsyncWriteExt;
     use tower::ServiceExt;
 
     /// A page without a browser: it gets a stream with an event split across two reads, and is asked two questions.
     const BEFORE: &str = r#"
 const sent = [], els = {}, children = [];
 const el = () => ({ textContent: "", value: "", on: {}, addEventListener(n, f) { this.on[n] = f; }, focus() {},
-  appendChild(c) { children.push(c); }, remove() { children.splice(children.indexOf(this), 1); } });
+  appendChild(c) { children.push(c); }, remove() { children.splice(children.indexOf(this), 1); },
+  requestSubmit() { this.done = this.on.submit({ preventDefault() {} }); } });
 globalThis.document = { getElementById: (id) => (els[id] = els[id] || el()), createElement: el };
 globalThis.fetch = async (url, o) => {
   sent.push(JSON.parse(o.body));
@@ -481,6 +484,25 @@ globalThis.fetch = async (url, o) => {
     await els["mios-chat-form"].on.submit({ preventDefault() {} });
   }
   console.log(JSON.stringify({ sent, shown: children.map((c) => c.textContent) }));
+})();
+"#;
+    /// The same page in a frame: another origin and another window ask it, then the page around it.
+    const FRAME: &str = r#"
+const told = [];
+let hear;
+globalThis.location = { origin: "https://here" };
+globalThis.parent = { postMessage: (data, to) => told.push([data, to]) };
+globalThis.addEventListener = (name, f) => { if (name === "message") hear = f; };
+"#;
+    const ASKED: &str = r#"
+(async () => {
+  const data = { mios: "chat", ask: "capital of Norway?", turns: [{ role: "user", content: "hi" }, { role: "system", content: "no" }] };
+  hear({ origin: "https://other", source: parent, data });
+  hear({ origin: "https://here", source: {}, data });
+  const refused = sent.length;
+  hear({ origin: "https://here", source: parent, data });
+  await els["mios-chat-form"].done;
+  console.log(JSON.stringify({ refused, sent, told }));
 })();
 "#;
 
@@ -550,29 +572,13 @@ globalThis.fetch = async (url, o) => {
             assert!(page.contains(part), "{row}: {part}");
         }
 
-        let started = tokio::process::Command::new("node")
-            .arg("-")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn();
-        let Ok(mut node) = started else {
-            eprintln!("skipped: node is not installed");
-            return;
-        };
         let (_, script) = chat.rsplit_once("<script>").unwrap();
         let (script, _) = script.split_once("</script>").unwrap();
-        let mut stdin = node.stdin.take().unwrap();
-        let program = [BEFORE, script, AFTER].concat();
-        stdin.write_all(program.as_bytes()).await.unwrap();
-        drop(stdin);
-        let limit = std::time::Duration::from_secs(30);
-        let ran = tokio::time::timeout(limit, node.wait_with_output()).await;
-        let ran = ran.expect("the chat page does not end").unwrap();
-        let failed = String::from_utf8_lossy(&ran.stderr);
-        assert!(ran.status.success(), "chat page: {failed}");
-        let got: Value = serde_json::from_slice(&ran.stdout).unwrap();
+        let run =
+            |before: &str, after| node(&[before, BEFORE, script, after].concat(), &json!(null));
+        let (Some(got), Some(framed)) = (run("", AFTER), run(FRAME, ASKED)) else {
+            return;
+        };
         let first = json!({"role": "user", "content": "capital of Norway?"});
         let answer = json!({"role": "assistant", "content": "Oslo."});
         let second = json!({"role": "user", "content": "and its river?"});
@@ -587,6 +593,14 @@ globalThis.fetch = async (url, o) => {
             got["shown"],
             json!(["capital of Norway?", "Oslo.", "and its river?", "Oslo."]),
             "chat page: answers are shown, progress is not"
+        );
+        let hello = json!({"role": "user", "content": "hi"});
+        let whole = json!([hello, first, answer]);
+        assert_eq!(
+            framed,
+            json!({"refused": 0, "sent": [asked(json!([hello, first]))],
+                   "told": [[{"mios": "turns", "turns": whole}, "https://here"]]}),
+            "chat page in the Portal: only that page asks, and it gets the conversation back"
         );
     }
 }

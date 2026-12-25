@@ -1,6 +1,7 @@
 // AI-hint: Tests of the Portal status view over planted work trees, snapshots and stub programs; the expected values are the Python view's.
 // AI-related: src/mios-rs/mios-agent-pipe/src/portal_status.rs, usr/lib/mios/schemas/portal_status.schema.json
 use super::*;
+use crate::routing::portal_glass::tests::node;
 use std::{
     fs::{create_dir_all, read_to_string, set_permissions, write, Permissions},
     os::unix::fs::symlink,
@@ -96,18 +97,28 @@ unit = \"agent.socket\"
             spec_uid: self.uid.into(),
             held: Mutex::default(),
         });
+        let script = read_to_string(repo().join("usr/share/mios/portal/status.js"));
+        app.preset(Script(script.unwrap()));
         app
+    }
+    /// The only place in these settings that holds `from` gets `to`.
+    fn set(&mut self, from: &str, to: &str) {
+        assert_eq!(self.toml.matches(from).count(), 1, "{from}");
+        self.toml = self.toml.replace(from, to);
     }
     fn body(&self) -> Value {
         let (body, _) = aggregate(&self.app(), &mut Held::default(), "blade-a", NOW);
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let schema = root.join("usr/lib/mios/schemas/portal_status.schema.json");
+        let schema = repo().join("usr/lib/mios/schemas/portal_status.schema.json");
         let schema: Value = serde_json::from_str(&read_to_string(schema).unwrap()).unwrap();
         if let Err(error) = jsonschema::validate(&schema["schema"], &body) {
             panic!("{error}: {body}");
         }
         body
     }
+}
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
 }
 
 fn frame(ts: i64) -> Value {
@@ -285,7 +296,10 @@ fn the_view_shows_what_can_be_trusted_and_says_what_cannot() {
         assert_eq!(agents["state"], state, "{case}");
         let shown = matches!(state, "ok" | "stale");
         assert_eq!(!rows(&agents["rows"]).is_empty(), shown, "{case}");
-        assert!(state != "stale" || agents["online"] == 0, "{case}");
+        if state == "stale" {
+            let kept = ["online", "total", "age_s"].map(|key| agents[key].clone());
+            assert_eq!(json!(kept), json!([0, 5, 121]), "{case}");
+        }
     }
     // Another user's spec.json says nothing about this machine.
     let tree = Tree::new();
@@ -296,7 +310,12 @@ fn the_view_shows_what_can_be_trusted_and_says_what_cannot() {
     });
     let (body, _) = aggregate(&app, &mut Held::default(), "blade-a", NOW);
     assert_eq!(source(&body, "spec"), ("refused", D_OWNER));
-    assert_eq!(body["nodes"][0]["bootc_state"], "unknown");
+    let node = &body["nodes"][0];
+    assert_eq!(
+        (&node["bootc_state"], &node["state"]),
+        (&json!("unknown"), &json!("unknown")),
+        "another user's spec.json"
+    );
 
     // A publisher that is not trusted invents no peers.
     let frames = [Frame {
@@ -317,8 +336,72 @@ fn the_view_shows_what_can_be_trusted_and_says_what_cannot() {
     );
     assert_eq!((&view["total"], &view["online"]), (&json!(5), &json!(0)));
 
+    // Two publishers have an agent of the same id; the flags of the one that stopped count for nothing.
+    let frames = [(0, NOW, false), (7, NOW - 7200, true)].map(|(uid, ts, dead)| Frame {
+        uid,
+        doc: frame(ts),
+        dead,
+    });
+    let both = project_agents(&frames, 99, &HashSet::from([0, 7])).view;
+    let heads = rows(&both["rows"])
+        .iter()
+        .filter(|row| row["agent_id"] == "head");
+    let heads: Vec<_> = heads.map(|row| &row["online"]).collect();
+    assert_eq!(heads, [&json!(true), &Value::Null], "two publishers");
+    assert_eq!((&both["total"], &both["online"]), (&json!(10), &json!(2)));
+    let tree = Tree::new();
+    let other = tree.at("status/agents-65534.json");
+    tree.put("status/agents-65534.json", &frame(NOW - 7200).to_string());
+    if std::os::unix::fs::chown(&other, Some(65534), None).is_err() {
+        eprintln!("skipped: only root plants another account's snapshot");
+    } else {
+        let body = tree.body();
+        assert_eq!(source(&body, "agents"), ("stale", D_PARTIAL), "one stopped");
+        let agents = &body["agents"];
+        assert_eq!(
+            (&agents["age_s"], &agents["online"]),
+            (&json!(7200), &json!(2))
+        );
+    }
+
+    // The rows are capped, those online first; the totals are not.
+    let mut many = frame(NOW);
+    for n in 0..20 {
+        let id = format!("extra-{n:02}");
+        let row = json!({"agent_id": id, "label": id, "online": n % 2 == 0, "source": RELAY});
+        many["agents"].as_array_mut().unwrap().push(row);
+    }
+    let mut tree = Tree::new();
+    tree.put(&tree.agents(), &many.to_string());
+    let capped = tree.body();
+    tree.set("agent_rows = 12", "agent_rows = 40");
+    let wide = tree.body();
+    for (body, shown) in [(&capped, 12), (&wide, 26)] {
+        let agents = &body["agents"];
+        let found = rows(&agents["rows"]);
+        assert_eq!(found.len(), shown, "rows of {shown}");
+        assert!(found[..12].iter().all(|row| row["online"] == true));
+        let totals = (&agents["total"], &agents["online"]);
+        assert_eq!(totals, (&json!(25), &json!(12)), "totals of {shown}");
+    }
+
     // Missing sources and settings.
     let mut tree = Tree::new();
+    tree.program("systemctl", "echo 'Failed to connect to bus' >&2; exit 1");
+    let body = tree.body();
+    let silent = source(&body, "services");
+    assert_eq!(silent, ("unavailable", D_NO_SYSTEMCTL), "no bus");
+    let active = r#"[["unknown"],["unknown"]]"#;
+    assert_eq!(each(&body["services"], "active"), active, "no bus");
+    let folder = tree.at("status").display().to_string();
+    let shipped = tree.toml.clone();
+    tree.set(&folder, &format!("{folder}-missing"));
+    let body = tree.body();
+    for name in ["agents", "spec"] {
+        assert_eq!(source(&body, name), ("absent", D_NO_SNAPSHOT), "{name}");
+    }
+    assert_eq!(body["agents"]["state"], "absent");
+    tree.toml = shipped;
     tree.program("systemctl", "echo active");
     // The tool's answer is text already, where a byte order mark is an error.
     tree.program("mios-task", r#"printf '\357\273\277{"overrides":3}'"#);
@@ -333,6 +416,14 @@ fn the_view_shows_what_can_be_trusted_and_says_what_cannot() {
         assert_eq!(source(&body, name), state, "{name}");
     }
     assert_eq!(body["tasks"]["overrides"], Value::Null);
+    assert_eq!(body["goal"], Value::Null, "no goal");
+    // A bad line of the ledger is counted and the others are kept, also without the task tool.
+    std::fs::remove_file(tree.at("bin/mios-task")).unwrap();
+    tree.put("repo/tasks.jsonl", &(ledger.join("\n") + "\nnot json\n"));
+    let body = tree.body();
+    assert_eq!(source(&body, "tasks"), ("ok", D_INVALID), "a bad line");
+    let tasks = ["invalid_lines", "total", "ready", "overrides"].map(|key| &body["tasks"][key]);
+    assert_eq!(json!(tasks), json!([1, 5, [], null]), "a bad line");
     std::fs::remove_file(tree.at("repo/tasks.jsonl")).unwrap();
     symlink("tasks.jsonl", tree.at("repo/tasks.jsonl")).unwrap();
     assert_eq!(
@@ -340,21 +431,377 @@ fn the_view_shows_what_can_be_trusted_and_says_what_cannot() {
         ("unavailable", D_FAILED),
         "a link to itself"
     );
-    let valid = "refresh_s = 15\ncache_s";
-    tree.toml = tree.toml.replace(valid, "refresh_s = 0\ncache_s");
-    let body = tree.body();
-    assert_eq!(
-        (&body["refresh_s"], &body["nodes"]),
-        (&json!(0), &json!([]))
-    );
-    for name in SOURCES {
-        assert_eq!(source(&body, name), ("unavailable", D_CONFIG), "{name}");
+    let shipped = tree.toml.clone();
+    for (row, from, to) in [
+        (
+            "refresh_s of 0",
+            "refresh_s = 15\ncache_s",
+            "refresh_s = 0\ncache_s",
+        ),
+        ("no [portal.status]", "[portal.status]", "[portal.other]"),
+    ] {
+        tree.toml = shipped.clone();
+        tree.set(from, to);
+        let body = tree.body();
+        assert_eq!(
+            (&body["refresh_s"], &body["nodes"]),
+            (&json!(0), &json!([])),
+            "{row}"
+        );
+        for name in SOURCES {
+            let line = source(&body, name);
+            assert_eq!(line, ("unavailable", D_CONFIG), "{row}: {name}");
+        }
+        assert_eq!(poll_s(&tree.app()), 0, "{row}");
     }
-    assert_eq!(poll_s(&tree.app()), 0);
 }
 
-#[test]
-fn programs_files_and_patterns_are_read_as_in_python() {
+/// A page without a browser that mounts the served script; each answer is one poll.
+const PAGE: &str = r#"
+const { js, answers, now } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const seen = { fetch: [], timers: [], html: [], steps: [] };
+let pending = null, shown = false;
+function node(tag) {
+  let own = '';
+  const children = [];
+  return { tag, children, style: {}, appendChild(c) { children.push(c); return c; },
+    get textContent() { return own + children.map((c) => c.textContent).join(''); },
+    set textContent(v) { own = String(v); children.length = 0; },
+    set innerHTML(v) { seen.html.push(String(v)); } };
+}
+const [grid, note, ver] = ['div', 'span', 'sup'].map(node);
+class Clock extends Date { static now() { return now * 1000; } }
+const page = { Date: Clock, document: { hidden: false, createElement: node, addEventListener() {} },
+  setTimeout(f, ms) { seen.timers.push(ms / 1000); pending = f; return 1; }, clearTimeout() {},
+  async fetch(...asked) {
+    const answer = answers[seen.fetch.length];
+    seen.fetch.push(asked);
+    if (!answer) throw new Error('offline');
+    return { ok: answer.object !== undefined, json: async () => answer };
+  } };
+page.window = page;
+require('vm').runInNewContext(js, page);
+const settle = async () => { for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r)); };
+(async () => {
+  page.MiosStatus.mount({ grid, note, ver, reveal: () => { shown = true; } });
+  for (;;) {
+    await settle();
+    seen.steps.push({ shown, text: grid.textContent, ver: ver.textContent, note: note.textContent, opacity: grid.style.opacity || '' });
+    if (seen.fetch.length >= answers.length || !pending) break;
+    const next = pending;
+    pending = null;
+    next();
+  }
+  process.stdout.write(JSON.stringify(seen));
+})();
+"#;
+
+/// What the page shows and asks for, over the view's own answers.
+fn the_page_shows_the_view(js: &str) {
+    let mut tree = Tree::new();
+    let mut hostile = frame(NOW);
+    hostile["agents"][1]["label"] = "<img src=x onerror=1>".into();
+    tree.put(&tree.agents(), &hostile.to_string());
+    let criteria = r#"{"objective": "Ship", "criteria": [{"id": "C-01", "passed": false, "description": "gate"}, {"id": "C-02", "passed": true, "details": "ok", "description": "clean"},
+        {"id": "C-03", "passed": false, "details": "exit code 1", "description": "lint"}]}"#;
+    tree.put("repo/.devloop/goal_state.json", criteria);
+    let good = tree.body();
+    let failed = degraded(NOW, "blade-a", D_FAILED, 15);
+    let config = degraded(NOW, "blade-a", D_CONFIG, 0);
+    let mut old = good.clone();
+    old["ts"] = json!(NOW - 1200);
+    let none = Value::Null;
+    let bad = json!({"error": "bad gateway"}); // an answer that is no success
+    let since = |marked: bool| ["", "stale since"][usize::from(marked)];
+    let unserved = app_script(&tree);
+    // Each poll: what the page then shows, whether it is marked stale, and a part of its text.
+    type Poll<'a> = (&'a Value, bool, bool, &'a str);
+    #[rustfmt::skip]
+    let cases: [(&str, &str, Vec<Poll>, Vec<u32>); 7] = [
+        ("a good answer", js, vec![(&good, true, false, "<img src=x onerror=1>")], vec![15]),
+        ("a failed poll after a good one", js,
+         vec![(&good, true, false, ""), (&bad, true, true, ""), (&good, true, false, "")], vec![15; 3]),
+        ("a first poll that fails", js,
+         vec![(&none, false, false, ""), (&bad, false, false, ""), (&none, false, false, ""), (&none, false, false, ""),
+              (&none, false, false, ""), (&none, false, false, ""), (&good, true, false, "")], vec![1, 2, 4, 8, 15, 15, 15]),
+        ("a script without the server's cadence", &unserved, vec![(&none, false, false, "")], vec![]),
+        ("a failed aggregate", js,
+         vec![(&failed, true, false, "collector failed"), (&good, true, false, "")], vec![15; 2]),
+        ("a configuration error", js, vec![(&config, true, false, D_CONFIG)], vec![]),
+        ("an old answer", js, vec![(&old, true, true, "")], vec![15]),
+    ];
+    for (case, js, polls, timers) in cases {
+        let answers: Vec<_> = polls.iter().map(|poll| poll.0).collect();
+        let input = json!({"js": js, "answers": answers, "now": NOW});
+        let Some(seen) = node(PAGE, &input) else {
+            return;
+        };
+        let ask = json!(["/portal/status", {"credentials": "same-origin", "cache": "no-store"}]);
+        assert_eq!(seen["fetch"], json!(vec![ask; polls.len()]), "{case}");
+        assert_eq!(
+            seen["timers"],
+            json!(timers),
+            "{case}: seconds to the next poll"
+        );
+        assert_eq!(
+            seen["html"],
+            json!([]),
+            "{case}: nothing is written as HTML"
+        );
+        assert_eq!(rows(&seen["steps"]).len(), polls.len(), "{case}");
+        for (n, (step, (_, shown, stale, part))) in
+            rows(&seen["steps"]).iter().zip(polls).enumerate()
+        {
+            let has = |key: &str, part: &str| step[key].as_str().unwrap().contains(part);
+            assert_eq!(step["shown"], shown, "{case}, poll {n}");
+            assert_eq!(
+                step["opacity"],
+                ["", "0.5"][usize::from(stale)],
+                "{case}, poll {n}"
+            );
+            assert!(
+                has("note", since(stale)) && (stale || !has("note", "stale")),
+                "{case}, poll {n}: {step}"
+            );
+            assert!(has("text", part), "{case}, poll {n}: {step}");
+            assert!(
+                part == D_FAILED || !has("text", D_FAILED),
+                "{case}, poll {n}: {step}"
+            );
+        }
+        if case == "a good answer" {
+            let step = &seen["steps"][0];
+            assert_eq!(step["ver"], "9.8.7", "{case}");
+            for (key, part) in [
+                ("text", "C-01not evaluated · gate"),
+                ("text", "C-02pass · clean"),
+                ("text", "C-03fail · lint"),
+                ("note", "blade-a"),
+            ] {
+                assert!(
+                    step[key].as_str().unwrap().contains(part),
+                    "{case}: {part}: {step}"
+                );
+            }
+        }
+    }
+    // Every row it is given is drawn.
+    for n in 0..20 {
+        let row = json!({"agent_id": format!("extra-{n:02}"), "label": format!("Extra {n:02}"), "online": true, "source": RELAY});
+        hostile["agents"].as_array_mut().unwrap().push(row);
+    }
+    tree.put(&tree.agents(), &hostile.to_string());
+    tree.set("agent_rows = 12", "agent_rows = 40");
+    let input = json!({"js": js, "answers": [tree.body()], "now": NOW});
+    let seen = node(PAGE, &input).unwrap();
+    let text = seen["steps"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("Extra 00") && text.contains("Extra 19"),
+        "{text}"
+    );
+}
+
+fn app_script(tree: &Tree) -> String {
+    tree.app().part::<Script>().0.clone()
+}
+
+/// (status, headers, body) of a route for these headers.
+async fn ask(
+    app: &Arc<App>,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> (u16, axum::http::HeaderMap, String) {
+    let mut request = axum::http::Request::get(path).extension(crate::auth::Scope::default());
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let request = request.body(axum::body::Body::empty()).unwrap();
+    let reply = tower::ServiceExt::oneshot(router().with_state(app.clone()), request).await;
+    let (parts, body) = reply.unwrap().into_parts();
+    let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+    (
+        parts.status.as_u16(),
+        parts.headers,
+        String::from_utf8(body.to_vec()).unwrap(),
+    )
+}
+
+/// Whether `work` leaves the thread to others while something else holds the settings.
+async fn leaves_the_thread<T>(
+    app: &Arc<App>,
+    work: impl std::future::Future<Output = T>,
+) -> (bool, T) {
+    let (held, holds) = tokio::sync::oneshot::channel();
+    let part = app.part::<Ssot>();
+    let holder = std::thread::spawn(move || {
+        let _held = lock(&part.0);
+        held.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+    });
+    holds.await.unwrap();
+    let from = Instant::now();
+    let other = async {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        from.elapsed() < Duration::from_millis(300)
+    };
+    let done = tokio::join!(other, work);
+    assert!(
+        from.elapsed() >= Duration::from_millis(300),
+        "it did not need the settings"
+    );
+    holder.join().unwrap();
+    done
+}
+
+async fn the_routes_answer_a_signed_in_person() {
+    let mut tree = Tree::new();
+    let app = tree.app();
+    let cookie = format!(
+        "mios_portal={}",
+        crate::routing::portal::portal_make_token(&app, "op", None)
+    );
+    let own = [("cookie", cookie.as_str())];
+    for path in ["/portal/status", "/portal/status.js"] {
+        for headers in [&[][..], &[("cookie", "mios_portal=forged.0")]] {
+            let (status, _, body) = ask(&app, path, headers).await;
+            assert_eq!(
+                (status, body.as_str()),
+                (401, r#"{"error":"auth required"}"#),
+                "{path}"
+            );
+        }
+    }
+    let (free, (status, headers, body)) =
+        leaves_the_thread(&app, ask(&app, "/portal/status", &own)).await;
+    assert!(free, "the view is built off the async threads");
+    assert_eq!(
+        (status, &headers[CACHE_CONTROL]),
+        (200, &"no-store".parse().unwrap())
+    );
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (&body["object"], &body["agents"]["total"]),
+        (&json!("mios.portal.status"), &json!(5))
+    );
+    let (free, (status, headers, js)) =
+        leaves_the_thread(&app, ask(&app, "/portal/status.js", &own)).await;
+    assert!(free, "the cadence is read off the async threads");
+    let kind = (status, &headers[CONTENT_TYPE]);
+    assert_eq!(kind, (200, &"application/javascript".parse().unwrap()));
+    assert!(js.contains("var RETRY_MAX_S=15;"));
+    the_page_shows_the_view(&js);
+
+    // A view that cannot be built keeps the cadence, so a page recovers; only broken settings stop it.
+    let app = tree.app();
+    let (free, body) = leaves_the_thread(&app, answer(&app, |_| panic!("planted"))).await;
+    assert!(free, "a failed view is told off the async threads");
+    assert_eq!(body["refresh_s"], 15, "a failed view");
+    for name in SOURCES {
+        let line = source(&body, name);
+        assert_eq!(line, ("unavailable", D_FAILED), "a failed view: {name}");
+    }
+    assert_eq!(
+        answer(&app, |_| "n".into()).await["agents"]["total"],
+        5,
+        "the next one"
+    );
+    tree.set("refresh_s = 15\ncache_s", "refresh_s = 0\ncache_s");
+    let body = answer(&tree.app(), |_| panic!("planted")).await;
+    assert_eq!(body["refresh_s"], 0, "failed, with broken settings");
+}
+
+/// The rows of the real task tool over this repository's own ledger.
+fn the_task_tool_is_understood() {
+    let path = std::env::var("PATH").unwrap();
+    let app = App::for_test("", &[("PATH", &path)]);
+    let source = std::env::var_os("MIOS_TOML_ROOT").map(PathBuf::from);
+    let root = [Some(repo()), source].into_iter().flatten();
+    let root = root.map(|root| root.join("tasks.jsonl"));
+    let (Some(program), Some(ledger)) = (
+        which(&app, "mios-task"),
+        root.into_iter().find(|f| f.is_file()),
+    ) else {
+        eprintln!("skipped: no mios-task on PATH, or no ledger");
+        return;
+    };
+    let root = ledger.parent().unwrap().to_str().unwrap();
+    let mut cfg = portal_spec::cfg(&portal_spec::tests::vendor()).unwrap();
+    (cfg.repo_root, cfg.task_rows) = (root.into(), 3);
+    // The whole ledger can take a busy machine longer than the shipped limit; the limit has its own case.
+    cfg.request_timeout_s = 30;
+    let tool = task_tool(&app, &mut Held::default(), &cfg, (None, None));
+    assert!((1..=3).contains(&tool.ready.len()), "{:?}", tool.ready);
+    for row in &tool.ready {
+        let keys: Vec<_> = row.as_object().unwrap().keys().collect();
+        assert_eq!(
+            keys,
+            ["id", "number", "title", "priority", "owner"],
+            "{row}"
+        );
+        assert!(
+            row["id"].as_str().is_some_and(|id| id.starts_with("task_")),
+            "{row}"
+        );
+    }
+    let report = output(
+        &program,
+        &["check", "--json", "--root", root],
+        Duration::from_secs(30),
+    );
+    let report: Value = serde_json::from_str(&report.unwrap()).unwrap();
+    let overrides = report["overrides"].as_i64();
+    assert!(overrides.is_some(), "the tool counts overrides");
+    assert_eq!(tool.overrides, overrides, "the tool's overrides");
+}
+
+const SETTINGS: &str = "MIOS_STATUS_TEST_SETTINGS";
+
+/// In a process of its own, whose environment names the files: a changed layer and a new one are read again.
+fn changed_settings_are_read_again(at: &Path) {
+    let app = App::with_env(std::env::vars());
+    for (file, version) in [
+        ("vendor.toml", "1.0.0"),
+        ("vendor.toml", "1.0.10"),
+        ("user.toml", "2.0.0"),
+    ] {
+        write(
+            at.join(file),
+            format!("[meta]\nmios_version = \"{version}\"\n"),
+        )
+        .unwrap();
+        assert_eq!(ssot(&app)["meta"]["mios_version"], version, "{file}");
+    }
+}
+
+#[tokio::test]
+async fn programs_files_and_patterns_are_read_as_in_python() {
+    if let Some(at) = std::env::var_os(SETTINGS) {
+        return changed_settings_are_read_again(Path::new(&at));
+    }
+    let place = tempfile::tempdir().unwrap();
+    let mut again = Command::new(std::env::current_exe().unwrap());
+    let name = "portal_status::tests::programs_files_and_patterns_are_read_as_in_python";
+    again.args(["--exact", name]).env(SETTINGS, place.path());
+    again
+        .env("MIOS_DB_AUTHORITATIVE", "0")
+        .env_remove("MIOS_TOML_ROOT");
+    for (key, file) in [
+        ("MIOS_VENDOR_TOML", "vendor.toml"),
+        ("MIOS_VENDOR_TOML_D", "vendor.d"),
+        ("MIOS_HOST_TOML", "host.toml"),
+        ("MIOS_HOST_TOML_D", "host.d"),
+        ("MIOS_USER_TOML", "user.toml"),
+        ("MIOS_USER_TOML_D", "user.d"),
+    ] {
+        again.env(key, place.path().join(file));
+    }
+    let done = again.output().unwrap();
+    let said = String::from_utf8_lossy(&done.stdout);
+    assert!(said.contains(" 1 passed"), "settings read again: {said}");
+
+    the_routes_answer_a_signed_in_person().await;
+    the_task_tool_is_understood();
+
     // A program that hangs is cut off.
     let tree = Tree::new();
     let limit = Duration::from_millis(300);
