@@ -747,17 +747,7 @@ pub const CASES: &[Case] = &[
             assert!(old.tools()?.contains(&RUN.into()));
             assert_eq!(old.send("DELETE", "", json!({}))?.status, 200);
             assert_eq!(old.send("POST", "tools/list", json!({}))?.status, 404);
-            let version = setting(&["mcp", "protocol_version"]).as_str().unwrap();
-            let modern = [
-                ("Accept", "application/json, text/event-stream"),
-                ("Content-Type", "application/json"),
-                ("Mcp-Protocol-Version", version),
-                ("Mcp-Method", "tools/list"),
-            ];
-            let meta = json!({"io.modelcontextprotocol/protocolVersion": version,
-            "io.modelcontextprotocol/clientCapabilities": {}});
-            let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": meta}});
-            let list = two.send("POST", "/mcp", "owner-token", &modern, &list.to_string())?;
+            let list = modern(port, "/mcp", &headers, "tools/list", json!({}))?;
             assert!(names(&list.json()).contains(&RUN.into()));
             Ok(())
         },

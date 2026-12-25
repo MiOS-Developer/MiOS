@@ -375,6 +375,31 @@ impl Session {
     }
 }
 
+/// One request of the newest protocol, which has no handshake and no session.
+fn modern(port: u16, path: &str, headers: Rows, method: &str, params: Value) -> Res<Answer> {
+    let version = setting(&["mcp", "protocol_version"]).as_str().unwrap();
+    let mut params = params;
+    params["_meta"] = json!({"io.modelcontextprotocol/protocolVersion": version,
+        "io.modelcontextprotocol/clientCapabilities": {}});
+    let name = params["name"].as_str().unwrap_or_default().to_owned();
+    let own = [
+        ("Accept", "application/json, text/event-stream"),
+        ("Content-Type", "application/json"),
+        ("Mcp-Protocol-Version", version),
+        ("Mcp-Method", method),
+        ("Mcp-Name", &name),
+    ];
+    let own = &own[..own.len() - usize::from(name.is_empty())];
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+    ask(
+        port,
+        "POST",
+        path,
+        &[headers, own].concat(),
+        &body.to_string(),
+    )
+}
+
 fn names(list: &Value) -> Vec<String> {
     let rows = list["result"]["tools"].as_array();
     let rows = rows.unwrap_or_else(|| panic!("no tools: {list}"));
@@ -483,7 +508,11 @@ impl Home {
     }
     fn http(&self, words: &[&str]) -> Res<(Program, u16)> {
         let port = free_port();
-        let mut command = self.command(&[&["--http", "--port", &port.to_string()], words].concat());
+        let mut command = match words {
+            [] => self.command(&["--http", "--port", &port.to_string()]),
+            _ => self.command(&[&["--http"], words].concat()),
+        };
+        command.env("MIOS_PORTS_MCP", port.to_string()); // as its unit names it
         command.env("RUNTIME_DIRECTORY", self.at("run"));
         fs::create_dir_all(self.at("run"))?;
         let program = Program::listening(command, port, &self.at("log"))?;

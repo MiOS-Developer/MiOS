@@ -390,10 +390,8 @@ pub const CASES: &[Case] = &[
                 Session::open(port, "/mcp", &[])?,
             );
             assert!(one.tools()?.contains(&RUN.into()));
-            assert!(
-                one.call(RUN, json!({"command": "printf PLANTED-SHARED"}))?
-                    .error
-            );
+            one.call(RUN, json!({"command": "printf PLANTED-SHARED"}))?
+                .refused("require session")?;
             let begin = |client: &Session| -> Res<Value> {
                 let made = client.call("mios_tmux_session_open", json!({}))?.good()?;
                 Ok(made["session"].clone())
@@ -409,10 +407,20 @@ pub const CASES: &[Case] = &[
             assert_eq!(shell(&two, &b, none)?.output()?, "PRIVATE");
             one.call("mios_tmux_session_close", json!({"session": a}))?
                 .good()?;
-            assert!(shell(&one, &a, "printf PLANTED-REUSE")?.error);
+            shell(&one, &a, "printf PLANTED-REUSE")?.refused("unknown or expired")?;
             assert_eq!(one.send("DELETE", "", json!({}))?.status, 200);
             assert_eq!(shell(&two, &b, "printf SURVIVOR")?.output()?, "SURVIVOR");
-            // One session is still open.
+            // The newest protocol has no session of its own, so the terminal's name is all that keeps it private.
+            let call = |name: &str, args: Value| -> Res<Given> {
+                let params = json!({"name": name, "arguments": args});
+                let given = modern(port, "/mcp", &[], "tools/call", params)?;
+                Ok(Given::new(given.json()))
+            };
+            let c = call("mios_tmux_session_open", json!({}))?.good()?["session"].clone();
+            let private = call(RUN, json!({"session": c, "command": none}))?;
+            assert_eq!(private.output()?, "PRIVATE");
+            call(RUN, json!({"command": "printf PLANTED-SHARED"}))?.refused("require session")?;
+            // Two sessions are still open.
             server.stop()?;
             assert_eq!(
                 fs::read_dir(home.at("run"))?.count(),
@@ -675,8 +683,8 @@ pub const CASES: &[Case] = &[
                     .ok()
             };
             let written = || {
-                let words = ". -type f ! -name asked -print -exec cat {} +";
-                run("find").args(words.split(' ')).dir(&user).ok()
+                let all = "find . -type f ! -name asked | sort | xargs tail -vn +1";
+                run("sh").args(["-c", all]).dir(&user).ok()
             };
             project()?;
             let first = written()?;

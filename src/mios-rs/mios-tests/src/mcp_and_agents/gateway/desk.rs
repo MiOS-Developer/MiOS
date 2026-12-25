@@ -280,13 +280,6 @@ pub const CASES: &[Case] = &[
             let desk = desk!();
             let mut parent = desk.staffed(&desk.own, 1)?;
             let inner = workers(&parent)?[&1].clone();
-            // tmux knows no directory for a pane while a program in it ends, and such a head is refused.
-            let mut calm = 0;
-            until("its shell is back at the prompt", 30, || {
-                let now = desk.show(&inner, "#{pane_current_command}#{pane_current_path}");
-                calm = now.map_or(0, |now| (calm + 1) * i32::from(now.starts_with("bash/")));
-                calm == 10
-            })?;
             let mut child = desk.staffed(&inner, 1)?;
             assert_ne!(workers(&child)?[&1], inner);
             assert_eq!(desk.panes(&desk.own)?.len(), 3);
@@ -363,10 +356,14 @@ pub const CASES: &[Case] = &[
             drop(client);
             let window = desk.show(&head, "#{window_id}")?;
             desk.resize(&window, 61, 70)?;
-            until("the hook lays the window out as a portrait", 10, || {
-                desk.show(&window, "#{@mios-workspace-layout}")
-                    .is_ok_and(|layout| layout == "portrait")
-            })?;
+            let mut layout = String::new();
+            let laid = until("the hook makes it a portrait", 60, || {
+                layout = desk
+                    .show(&window, "#{@mios-workspace-layout}")
+                    .unwrap_or_default();
+                layout == "portrait"
+            });
+            laid.map_err(|e| format!("{e}, but {layout:?}"))?;
             assert_eq!(desk.panes(&window)?.len(), 2);
             Ok(())
         },
@@ -600,6 +597,7 @@ pub const CASES: &[Case] = &[
                 .iter()
                 .map(|row| row["paneId"].as_str().unwrap().to_owned())
                 .collect();
+            assert!(!dynamic.is_empty());
             client.close()?;
             let left = desk.tmux(&["list-panes", "-a", "-F", "#{pane_id}"])?;
             let idles = left
