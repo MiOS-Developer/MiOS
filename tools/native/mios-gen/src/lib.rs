@@ -565,6 +565,28 @@ pub mod names_registry {
         }
 
         #[test]
+        fn the_naming_document_is_written_and_checked_with_the_registry() {
+            let root = fixture();
+            let doc = root.path().join(crate::naming_doc::DOC);
+            fs::create_dir_all(doc.parent().unwrap()).unwrap();
+            fs::write(&doc, "no markers\n").unwrap();
+            type Done = Result<(), Box<dyn std::error::Error>>;
+            let refused = |done: Done, why: &str| done.unwrap_err().to_string().contains(why);
+            assert!(refused(run(root.path()), "no generated block markers"));
+            let empty = "<!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->\n<!-- END GENERATED: names-registry -->";
+            fs::write(&doc, format!("intro\n{empty}\ntail\n")).unwrap();
+            assert!(refused(check(root.path()), crate::naming_doc::DOC));
+            run(root.path()).unwrap();
+            check(root.path()).unwrap();
+            let text = fs::read_to_string(&doc).unwrap();
+            assert!(text.contains("Registry total: 1 keys."));
+            assert!(text.contains("| `ports` | 1 | `MIOS_PORTS_` |"));
+            assert!(text.starts_with("intro\n") && text.ends_with("\ntail\n"));
+            fs::write(&doc, text.replace("total: 1", "total: 2")).unwrap();
+            assert!(refused(check(root.path()), crate::naming_doc::DOC));
+        }
+
+        #[test]
         fn check_requires_complete_readable_inputs_and_both_outputs() {
             let root = fixture();
             let consumer = root.path().join("consumer.sh");

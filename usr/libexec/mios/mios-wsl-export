@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: The one WSL exporter: turns an exported rootfs tar into mios.wsl (gzip tar) with /etc/wsl-distribution.conf rendered from [wsl2.distribution], and gates an archive (no kernel, no resolv.conf, [oobe] present).
-# AI-related: usr/share/mios/mios.toml, usr/libexec/mios/wsl-setup, tests/test-task-3565-wsl-exporter-writes-mios.py
+# AI-related: usr/share/mios/mios.toml, usr/libexec/mios/wsl-setup, src/mios-rs/mios-tests/src/image_build/formats.rs
 """usage: mios-wsl-export export ROOTFS.tar OUT.wsl [--toml F] | gate ARCHIVE [--toml F]"""
 import fnmatch, io, os, sys, tarfile, tomllib
 
