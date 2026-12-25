@@ -387,6 +387,7 @@ const REGISTRY_CASES: &[Case] = &[
             "runs in no tier",
             "that no tier or glob claims",
             "matches no file",
+            "stale entry",
         ];
         let other = checked
             .out
