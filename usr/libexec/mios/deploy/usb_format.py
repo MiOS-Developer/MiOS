@@ -67,6 +67,7 @@ class UsbFormatEngine:
         label_repo: str = "MiOS-Repo",
         label_data: str = "MiOS-Data",
         fs_data: str = "exfat",
+        min_data_disk_gb: Optional[int] = None,
         force: bool = False,
         dry_run: bool = False,
         mock: bool = False,
@@ -76,9 +77,16 @@ class UsbFormatEngine:
         self.label_repo = label_repo[:11]  # FAT32 max 11 chars
         self.label_data = label_data[:15]  # exFAT max 15 chars
         self.fs_data = fs_data.lower()
+        self.min_data_disk_gb = min_data_disk_gb
         self.force = force
         self.dry_run = dry_run
         self.mock = mock
+
+    def include_data_partition(self, dev: DeviceInfo) -> bool:
+        """Return True when the disk meets the MiOS-Data bulk-store size gate."""
+        if self.min_data_disk_gb is None or self.min_data_disk_gb <= 0:
+            return True
+        return dev.size_gb >= float(self.min_data_disk_gb)
 
     def probe_device(self) -> DeviceInfo:
         """Inspect device properties and assert removable media safety."""
@@ -195,6 +203,9 @@ class UsbFormatEngine:
             bootable=True,
         )
 
+        if not self.include_data_partition(dev):
+            return [repo_part]
+
         data_part = PartitionInfo(
             index=2,
             name="MiOS-Data",
@@ -213,25 +224,56 @@ class UsbFormatEngine:
     def execute_format(self, dev: DeviceInfo, layout: List[PartitionInfo]) -> Dict[str, Any]:
         """Execute or simulate the partition and formatting commands."""
         commands_run: List[str] = []
+        has_data = len(layout) > 1
         part1_dev = f"{self.target_dev}1" if not self.target_dev.startswith("/dev/nvme") else f"{self.target_dev}p1"
         part2_dev = f"{self.target_dev}2" if not self.target_dev.startswith("/dev/nvme") else f"{self.target_dev}p2"
 
         # Construct sgdisk commands for GPT creation + Hybrid MBR
         cmd_wipe = f"wipefs -a {self.target_dev}"
-        cmd_gpt = (
-            f"sgdisk -Z {self.target_dev} "
-            f"-n 1:{layout[0].start_sector}:{layout[0].end_sector} -t 1:ef00 -c 1:'{layout[0].name}' "
-            f"-n 2:{layout[1].start_sector}:{layout[1].end_sector} -t 2:0700 -c 2:'{layout[1].name}' "
-            f"-h 1:2"
-        )
+        if has_data:
+            cmd_gpt = (
+                f"sgdisk -Z {self.target_dev} "
+                f"-n 1:{layout[0].start_sector}:{layout[0].end_sector} -t 1:ef00 -c 1:'{layout[0].name}' "
+                f"-n 2:{layout[1].start_sector}:{layout[1].end_sector} -t 2:0700 -c 2:'{layout[1].name}' "
+                f"-h 1:2"
+            )
+            sgdisk_argv = [
+                "sgdisk",
+                "-Z",
+                self.target_dev,
+                "-n", f"1:{layout[0].start_sector}:{layout[0].end_sector}",
+                "-t", "1:ef00",
+                "-c", f"1:{layout[0].name}",
+                "-n", f"2:{layout[1].start_sector}:{layout[1].end_sector}",
+                "-t", "2:0700",
+                "-c", f"2:{layout[1].name}",
+                "-h", "1:2",
+            ]
+        else:
+            cmd_gpt = (
+                f"sgdisk -Z {self.target_dev} "
+                f"-n 1:{layout[0].start_sector}:{layout[0].end_sector} -t 1:ef00 -c 1:'{layout[0].name}' "
+                f"-h 1"
+            )
+            sgdisk_argv = [
+                "sgdisk",
+                "-Z",
+                self.target_dev,
+                "-n", f"1:{layout[0].start_sector}:{layout[0].end_sector}",
+                "-t", "1:ef00",
+                "-c", f"1:{layout[0].name}",
+                "-h", "1",
+            ]
         cmd_mkfs_repo = f"mkfs.vfat -F32 -n '{layout[0].label}' {part1_dev}"
-        cmd_mkfs_data = (
-            f"mkfs.exfat -n '{layout[1].label}' {part2_dev}"
-            if self.fs_data == "exfat"
-            else f"mkfs.ext4 -F -L '{layout[1].label}' {part2_dev}"
-        )
-
-        planned_commands = [cmd_wipe, cmd_gpt, cmd_mkfs_repo, cmd_mkfs_data]
+        planned_commands = [cmd_wipe, cmd_gpt, cmd_mkfs_repo]
+        cmd_mkfs_data: Optional[str] = None
+        if has_data:
+            cmd_mkfs_data = (
+                f"mkfs.exfat -n '{layout[1].label}' {part2_dev}"
+                if self.fs_data == "exfat"
+                else f"mkfs.ext4 -F -L '{layout[1].label}' {part2_dev}"
+            )
+            planned_commands.append(cmd_mkfs_data)
 
         if not self.mock and not self.dry_run:
             # Run unmount if partitions are mounted
@@ -248,21 +290,7 @@ class UsbFormatEngine:
 
             # Partition using sgdisk or parted
             if shutil.which("sgdisk"):
-                subprocess.run(
-                    [
-                        "sgdisk",
-                        "-Z",
-                        self.target_dev,
-                        "-n", f"1:{layout[0].start_sector}:{layout[0].end_sector}",
-                        "-t", "1:ef00",
-                        "-c", f"1:{layout[0].name}",
-                        "-n", f"2:{layout[1].start_sector}:{layout[1].end_sector}",
-                        "-t", "2:0700",
-                        "-c", f"2:{layout[1].name}",
-                        "-h", "1:2",
-                    ],
-                    check=True,
-                )
+                subprocess.run(sgdisk_argv, check=True)
                 commands_run.append(cmd_gpt)
 
             # Format FAT32 repo
@@ -271,12 +299,13 @@ class UsbFormatEngine:
                 commands_run.append(cmd_mkfs_repo)
 
             # Format exFAT / ext4 data
-            if self.fs_data == "exfat" and shutil.which("mkfs.exfat"):
-                subprocess.run(["mkfs.exfat", "-n", layout[1].label, part2_dev], check=True)
-                commands_run.append(cmd_mkfs_data)
-            elif shutil.which("mkfs.ext4"):
-                subprocess.run(["mkfs.ext4", "-F", "-L", layout[1].label, part2_dev], check=True)
-                commands_run.append(cmd_mkfs_data)
+            if has_data and cmd_mkfs_data is not None:
+                if self.fs_data == "exfat" and shutil.which("mkfs.exfat"):
+                    subprocess.run(["mkfs.exfat", "-n", layout[1].label, part2_dev], check=True)
+                    commands_run.append(cmd_mkfs_data)
+                elif shutil.which("mkfs.ext4"):
+                    subprocess.run(["mkfs.ext4", "-F", "-L", layout[1].label, part2_dev], check=True)
+                    commands_run.append(cmd_mkfs_data)
         else:
             commands_run = planned_commands
 
@@ -284,6 +313,7 @@ class UsbFormatEngine:
             "status": "success",
             "device": asdict(dev),
             "layout": [asdict(p) for p in layout],
+            "data_partition_skipped": not has_data,
             "commands_planned": planned_commands,
             "commands_executed": commands_run,
             "dry_run": self.dry_run,
@@ -310,6 +340,7 @@ def main() -> int:
     parser.add_argument("--label-repo", default="MiOS-Repo", help="Filesystem label for EFI repo partition")
     parser.add_argument("--label-data", default="MiOS-Data", help="Filesystem label for Data partition")
     parser.add_argument("--fs-data", choices=["exfat", "ext4"], default="exfat", help="Data partition filesystem")
+    parser.add_argument("--min-data-disk-gb", type=int, default=None, help="Minimum disk size in GB to create MiOS-Data (skip on smaller disks)")
     parser.add_argument("--force", "--yes", action="store_true", help="Force formatting even if non-removable or warning")
     parser.add_argument("--dry-run", action="store_true", help="Simulate partition and format steps without writing")
     parser.add_argument("--mock", action="store_true", help="Deterministic mock execution for CI testing")
@@ -323,6 +354,7 @@ def main() -> int:
         label_repo=args.label_repo,
         label_data=args.label_data,
         fs_data=args.fs_data,
+        min_data_disk_gb=args.min_data_disk_gb,
         force=args.force,
         dry_run=args.dry_run,
         mock=args.mock,
@@ -335,7 +367,10 @@ def main() -> int:
         else:
             print(f"[usb_format] SUCCESS: Formatted {args.target_dev} with hybrid GPT/MBR")
             print(f"  Partition 1 ({res['layout'][0]['name']}): {res['layout'][0]['filesystem'].upper()} {res['layout'][0]['size_mb']}MB, Label: {res['layout'][0]['label']}")
-            print(f"  Partition 2 ({res['layout'][1]['name']}): {res['layout'][1]['filesystem'].upper()} {res['layout'][1]['size_mb']}MB, Label: {res['layout'][1]['label']}")
+            if len(res["layout"]) > 1:
+                print(f"  Partition 2 ({res['layout'][1]['name']}): {res['layout'][1]['filesystem'].upper()} {res['layout'][1]['size_mb']}MB, Label: {res['layout'][1]['label']}")
+            else:
+                print(f"  Partition 2 ({args.label_data}): skipped (disk below {args.min_data_disk_gb} GB threshold)")
         return 0
     except Exception as e:
         err = {"status": "error", "error": str(e), "target_dev": args.target_dev}

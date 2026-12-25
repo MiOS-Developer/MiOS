@@ -111,6 +111,49 @@ class TestUsbFormat(unittest.TestCase):
             exit_code = usb_format.main()
             self.assertEqual(exit_code, 0)
 
+    def test_mios_data_created_on_512gb_disk_and_skipped_on_small_disk(self):
+        with open(os.path.join(_ROOT, "usr", "share", "mios", "mios.toml"), "rb") as fh:
+            ssot = tomllib.load(fh)
+        min_gb = int(ssot["field"]["data_partition"]["min_disk_gb"])
+        self.assertGreaterEqual(min_gb, 512)
+
+        engine = usb_format.UsbFormatEngine(
+            target_dev="/dev/sdb",
+            repo_size_mb=2048,
+            min_data_disk_gb=min_gb,
+            mock=True,
+        )
+
+        # Positive control: 512 GB disk creates both MiOS-Repo and MiOS-Data.
+        large_dev = usb_format.DeviceInfo(
+            device_path="/dev/sdb",
+            model="Large USB SSD",
+            size_bytes=min_gb * 1024 * 1024 * 1024,
+            size_gb=float(min_gb),
+            is_removable=True,
+            bus_type="usb",
+        )
+        large_layout = engine.plan_layout(large_dev)
+        self.assertEqual([p.name for p in large_layout], ["MiOS-Repo", "MiOS-Data"])
+        large_res = engine.execute_format(large_dev, large_layout)
+        self.assertFalse(large_res["data_partition_skipped"])
+        self.assertTrue(any("mkfs.exfat" in c for c in large_res["commands_planned"]))
+
+        # Negative control: smaller disk (64 GB < min_disk_gb) skips MiOS-Data.
+        small_dev = usb_format.DeviceInfo(
+            device_path="/dev/sdb",
+            model="Small USB Stick",
+            size_bytes=64 * 1024 * 1024 * 1024,
+            size_gb=64.0,
+            is_removable=True,
+            bus_type="usb",
+        )
+        small_layout = engine.plan_layout(small_dev)
+        self.assertEqual([p.name for p in small_layout], ["MiOS-Repo"])
+        small_res = engine.execute_format(small_dev, small_layout)
+        self.assertTrue(small_res["data_partition_skipped"])
+        self.assertFalse(any("mkfs.exfat" in c or "mkfs.ext4" in c for c in small_res["commands_planned"]))
+
 FIELD_IMAGE = os.path.join(_ROOT, "installation", "field-image.sh")
 EFI_PROGRAM = "/usr/lib/systemd/boot/efi/systemd-bootx64.efi"
 TOOLS = ("curl", "git", "jq", "mcopy", "mformat", "mkfs.vfat", "openssl", "sbsign", "sbverify", "sfdisk", "unzip")
