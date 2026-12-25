@@ -36,8 +36,13 @@ echo "[mios-oci-install] Path-B offline immutable install starting..."
 REPO_MP=/mnt/mios-repo
 repo_dev="$(blkid -L "$REPO_LABEL" 2>/dev/null || true)"
 if [ -n "$repo_dev" ]; then
-    mkdir -p /mnt/mios-repo
-    grep -q " /mnt/mios-repo " /proc/mounts 2>/dev/null || mount -o ro "$repo_dev" /mnt/mios-repo || true
+    repo_mp="$(findmnt -rn -o TARGET --source "$repo_dev" 2>/dev/null | head -1 || true)"
+    if [ -n "$repo_mp" ]; then
+        REPO_MP="${repo_mp%/}"
+    else
+        mkdir -p /mnt/mios-repo
+        grep -q " /mnt/mios-repo " /proc/mounts 2>/dev/null || mount -o ro "$repo_dev" /mnt/mios-repo || true
+    fi
 else
     usb=""
     while read -r _ mp _; do
@@ -86,6 +91,92 @@ fi
 # 3. The zero-network source of the immutable image: tools/install.sh mounts MiOS-Data
 #    and finds [field.data_partition].image_archive there, else the legacy
 #    /mnt/mios-repo/mios-latest.tar, and stops by name when neither exists.
+#    On <512 GiB sticks (MiOS-Field + MiOS-Repo, no MiOS-Data partition), probe the
+#    [field.sysrescue].ar_source_label volume (default MiOS-Field) or scan block devices
+#    for <mp>/MiOS-Data/{manifest.json,mios.toml} and export MIOS_USB_MP.
+DATA_LABEL="MiOS-Data"
+AR_SOURCE_LABEL="MiOS-Field"
+ssot_toml=""
+for cand in \
+    "$REPO_MP/mios.toml" \
+    "$(dirname "$(dirname "$installer")")/usr/share/mios/mios.toml" \
+    /usr/share/mios/mios.toml; do
+    if [ -f "$cand" ]; then
+        ssot_toml="$cand"
+        break
+    fi
+done
+if [ -n "$ssot_toml" ]; then
+    if command -v python3 >/dev/null 2>&1; then
+        _labels="$(python3 - "$ssot_toml" <<'PY' 2>/dev/null || true
+import sys, tomllib
+try:
+    field = tomllib.load(open(sys.argv[1], "rb")).get("field") or {}
+    dl = (field.get("data_partition") or {}).get("label") or ""
+    al = (field.get("sysrescue") or {}).get("ar_source_label") or ""
+    print(dl.strip() if isinstance(dl, str) else "")
+    print(al.strip() if isinstance(al, str) else "")
+except Exception:
+    pass
+PY
+)"
+        _dl="$(printf '%s\n' "$_labels" | sed -n '1p')"
+        _al="$(printf '%s\n' "$_labels" | sed -n '2p')"
+    else
+        _dl="$(awk '/^\[field\.data_partition\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*label[[:space:]]*=/{if (match($0, /"[^"]*"/)) {print substr($0, RSTART+1, RLENGTH-2); exit}}' "$ssot_toml" 2>/dev/null || true)"
+        _al="$(awk '/^\[field\.sysrescue\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*ar_source_label[[:space:]]*=/{if (match($0, /"[^"]*"/)) {print substr($0, RSTART+1, RLENGTH-2); exit}}' "$ssot_toml" 2>/dev/null || true)"
+    fi
+    [ -n "${_dl:-}" ] && DATA_LABEL="$_dl"
+    [ -n "${_al:-}" ] && AR_SOURCE_LABEL="$_al"
+fi
+
+if [ -z "${MIOS_USB_MP:-}" ] && [ -z "${MIOS_DATA_MP:-}" ]; then
+    data_dev="$(blkid -L "$DATA_LABEL" 2>/dev/null || true)"
+    if [ -z "$data_dev" ]; then
+        usb_data=""
+        while read -r _ mp _; do
+            mp="$(printf '%b' "$mp")"
+            if [ -f "$mp/$DATA_LABEL/manifest.json" ] || [ -f "$mp/$DATA_LABEL/mios.toml" ]; then
+                usb_data="$mp"
+                break
+            fi
+        done < /proc/mounts
+        if [ -z "$usb_data" ]; then
+            ar_dev="$(blkid -L "$AR_SOURCE_LABEL" 2>/dev/null || true)"
+            if [ -n "$ar_dev" ]; then
+                ar_mp="$(findmnt -rn -o TARGET --source "$ar_dev" 2>/dev/null | head -1 || true)"
+                if [ -n "$ar_mp" ] && { [ -f "$ar_mp/$DATA_LABEL/manifest.json" ] || [ -f "$ar_mp/$DATA_LABEL/mios.toml" ]; }; then
+                    usb_data="$ar_mp"
+                else
+                    mkdir -p /mnt/mios-usb
+                    if mount -o ro "$ar_dev" /mnt/mios-usb 2>/dev/null; then
+                        if [ -f "/mnt/mios-usb/$DATA_LABEL/manifest.json" ] || [ -f "/mnt/mios-usb/$DATA_LABEL/mios.toml" ]; then
+                            usb_data=/mnt/mios-usb
+                        else
+                            umount /mnt/mios-usb 2>/dev/null || true
+                        fi
+                    fi
+                fi
+            fi
+        fi
+        if [ -z "$usb_data" ]; then
+            for dev in /dev/sd* /dev/nvme* /dev/mmcblk* ; do
+                [ -b "$dev" ] || continue
+                mkdir -p /mnt/mios-usb
+                mount -o ro "$dev" /mnt/mios-usb 2>/dev/null || continue
+                if [ -f "/mnt/mios-usb/$DATA_LABEL/manifest.json" ] || [ -f "/mnt/mios-usb/$DATA_LABEL/mios.toml" ]; then
+                    usb_data=/mnt/mios-usb
+                    break
+                fi
+                umount /mnt/mios-usb 2>/dev/null || true
+            done
+        fi
+        if [ -n "$usb_data" ]; then
+            export MIOS_USB_MP="${usb_data%/}"
+            echo "[mios-oci-install] Data volume ($DATA_LABEL) via $MIOS_USB_MP"
+        fi
+    fi
+fi
 
 # 4. Auto-select the first FIXED (non-removable, RM=0) disk as the install target;
 #    the boot USB is removable (RM=1) and loop devices are TYPE=loop, so both are
