@@ -139,7 +139,7 @@ fn collect(frame: &Value) -> Vec<Row> {
             scopes.extend(found.get(&key).into_iter().flat_map(|old| &old.scopes));
             let row = Row {
                 key: key.clone(),
-                name: clean(&name, 100),
+                name,
                 state: clean(&state, 100),
                 kind,
                 turn,
@@ -364,6 +364,7 @@ impl Inventory {
             return Act::Ignored;
         }
         self.scroll(wheel);
+        self.searching &= !press;
         let bar = self.table.width > 0 && at.x + 1 == self.table.right();
         let (row, height) = (at.y.saturating_sub(self.table.y), self.table.height);
         if self.table.contains(at) && (press || mouse.kind == M::Drag(MouseButton::Left)) {
@@ -372,7 +373,6 @@ impl Inventory {
                 let to = self.shown.len() * usize::from(row) / usize::from(height);
                 self.scroll(to as isize - self.top as isize);
             } else if press && to < self.shown.len() {
-                self.searching = false;
                 if to == self.selected {
                     self.inspect();
                 } else {
@@ -380,8 +380,9 @@ impl Inventory {
                 }
             }
         } else if press && self.scopes.contains(at) {
-            let cell = usize::from(at.x - self.scopes.x) * SCOPES.len();
-            self.set_scope(cell / usize::from(self.scopes.width));
+            // The last scope that starts at or before this column.
+            let end = usize::from(at.x + 1 - self.scopes.x) * SCOPES.len();
+            self.set_scope((end - 1) / usize::from(self.scopes.width));
         } else if press && self.search.contains(at) {
             self.searching = true;
         } else if press && self.lines.iter().any(|line| line.contains(at)) {
@@ -552,6 +553,7 @@ impl Inventory {
         };
         for (y, at) in (self.top..self.shown.len()).take(height).enumerate() {
             let row = &self.all[self.shown[at]];
+            let name = clean(&row.name, 100);
             let line = if narrow {
                 let (mark, role) = match &*row.state {
                     "Online" | "Ready" => ("●", "success"),
@@ -580,14 +582,14 @@ impl Inventory {
                     "Session" => "▤",
                     _ => "◎",
                 };
-                let name = clip(&row.name, first, ellipsis);
+                let name = clip(&name, first, ellipsis);
                 let gap = " ".repeat(first.saturating_sub(width(&name)));
                 Line::from(vec![
                     name.fg(color(role)),
                     format!("{gap} {mark}{turn} {kind}").into(),
                 ])
             } else {
-                columns_of(&row.name, &row.state, row.kind).into()
+                columns_of(&name, &row.state, row.kind).into()
             };
             let area = Rect::new(wide.x, table.y + y as u16, wide.width, 1);
             f.render_widget(line, area);
@@ -856,8 +858,8 @@ mod tests {
                 "Online",
             ),
             (
-                json!({"inventory": {"agents": many(1), "sources": [{"state": "missing"}, {"state": "ready"}]}}),
-                ["Sources: 2", "Row 000", "Online"],
+                json!({"inventory": {"agents": many(1), "sources": [{"state": "missing"}, {"state": "ready"}, {"state": "unsupported"}]}}),
+                ["Sources: 3", "Row 000", "Online"],
                 "Row 001",
             ),
             (
@@ -978,6 +980,13 @@ mod tests {
             );
             assert_eq!((view.scope, view.shown.len()), (i.into(), count));
         }
+        // The names stand shoulder to shoulder here; each column belongs to the scope drawn on it.
+        let row = &draw(&mut view, 25, 12)[2];
+        assert_eq!(row, "  All AgentsSessioSubage");
+        for (column, scope) in [(5, 0), (6, 1), (11, 1), (12, 2), (17, 2), (18, 3), (1, 0)] {
+            mouse(&mut view, CLICK, column, 2);
+            assert_eq!(view.scope, scope, "column {column}");
+        }
         // Names, ids, sources and parents are found, letters in any case; the keyboard is with the field meanwhile.
         for (words, count) in [
             ("NODE:095 ", 2),
@@ -1045,7 +1054,17 @@ mod tests {
         ] {
             assert_eq!(mouse(&mut view, CLICK, 5, y), act, "line {y}");
         }
-        mouse(&mut view, CLICK, 5, 3);
-        assert!(view.typing());
+        for (y, typing) in [(3, true), (20, false)] {
+            mouse(&mut view, CLICK, 5, y);
+            assert_eq!(view.typing(), typing, "line {y}");
+        }
+        // A cell shows 100 characters of a name; search and details know the rest.
+        let long = format!("{}tail", "x".repeat(120));
+        view.update(&json!({"inventory": {"agents": [agent("a", &long)]}}));
+        typed(&mut view, "xtail");
+        press(&mut view, K::Enter, 1);
+        assert!(!draw(&mut view, 180, 12)[5].contains("tail"));
+        press(&mut view, K::Enter, 1);
+        assert!(draw(&mut view, 180, 12).concat().contains("xtail"));
     }
 }
