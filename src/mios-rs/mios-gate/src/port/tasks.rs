@@ -347,6 +347,9 @@ fn schema(root: &Path) -> Result<Check, String> {
         })
         .collect();
     let mut violations = Vec::new();
+    if tasks.is_empty() {
+        violations.push(format!("{AGY_TASKS} has no parseable task heading"));
+    }
     for (number, block) in &demanded {
         for field in REQUIRED {
             if !block.contains(&format!("**{field}:**")) {
@@ -430,6 +433,9 @@ fn agy(root: &Path) -> Result<Check, String> {
     let mut repeated: Vec<_> = headings.iter().filter(|(_, at)| at.len() > 1).collect();
     repeated.sort_unstable_by_key(|(_, at)| at[0]);
     let mut problems = Vec::new();
+    if headings.is_empty() {
+        problems.push(format!("{AGY_TASKS} has no parseable task heading"));
+    }
     for (number, at) in repeated {
         let at: Vec<_> = at.iter().map(|n| format!("line {n}")).collect();
         problems.push(format!(
@@ -471,123 +477,325 @@ fn agy(root: &Path) -> Result<Check, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::support::fixture::{verify, Do, Do::*, Row};
     use super::*;
 
-    fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
-        let tmp = tempfile::tempdir().unwrap();
-        for (path, body) in files {
-            let path = tmp.path().join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, body).unwrap();
-        }
-        tmp
-    }
-
     #[test]
-    fn status_parity_names_each_disagreement() {
-        let clean = "| task_1 | P1 | done |\n| task_2 | P2 | planned |\n\n## task_1 -- A\n**Status:** Done -- see task_2 | x\n## task_2 : B\n**Status:** planned (later)\n";
-        let check = status_parity(tree(&[(TASKS, clean)]).path()).unwrap();
-        assert_eq!(check.findings, [""; 0]);
-        assert!(check
-            .summary
-            .ends_with("(tasks=2 sections=2 open=1 references=5)"));
-
-        let broken = "| task_1 | P1 | ? |\n| task_2 | P2 | done |\n| task_3 | P1 | odd |\n| task_4 | P1 | ? |\n## task_1 -- A\n**Status:** done\n## task_2 -- B\n**Status:** finished; see task_40, task_9\n## task_5 -- C\n**Status:** done\n";
-        let check = status_parity(tree(&[(TASKS, broken)]).path()).unwrap();
-        assert_eq!(
-            check.findings,
-            [
-                "task_1: summary table says '?' while the task section says 'done'",
-                "task_2: summary table says 'done', the task section says 'finished; see task_40, task_9'",
-                "task_2: unknown status 'finished; see task_40, task_9' in the task section",
-                "task_3: unknown status 'odd' in the summary table",
-                "task_4: status is '?' and the task has no section to resolve it",
-                "task_5: has a task section but no row in the summary table",
-                "VIOLATION: TASKS.md references task_9, which names no task",
-                "VIOLATION: TASKS.md references task_40, which names no task",
-            ]
-        );
-    }
-
-    const SCHEMA: &str = "[tasks]\nschema_from = \"task_10\"\nschema_also = [\"task_3\"]\nmax_duplicate_ids = 0\n[tasks.store]\npath = \"tasks.jsonl\"\n";
-
-    #[test]
-    fn schema_demands_every_field_from_the_floor_on() {
+    fn task_lists_that_disagree_or_cannot_be_read_are_named() {
+        const POLICY: &str = "[tasks]\nschema_from = \"task_10\"\nschema_also = [\"task_3\"]\nmax_duplicate_ids = 0\n[tasks.store]\npath = \"tasks.jsonl\"\n";
+        const STORE: &str = "tasks.jsonl";
+        const PARITY: &str = "status-parity";
+        const LIST: Do = Write(AGY_TASKS, "## task_10 -- a [DONE]\n");
         let full: String = REQUIRED.map(|f| format!("**{f}:** task_2\n")).concat();
-        let clean = format!("## task_2 -- old\n### task_3 -- a\n{full}## task_12 -- b [DONE]\n");
-        let check = schema(tree(&[(SSOT, SCHEMA), (AGY_TASKS, &clean)]).path()).unwrap();
-        assert_eq!(check.findings, [""; 0]);
-        assert_eq!(
-            check.summary,
-            "2 task(s) carry the full schema; 0/0 duplicate ids"
-        );
-
-        let broken = format!(
-            "{clean}## task_12 -- c\n{}",
-            full.replace("**Verify:**", "")
-                .replace("**Dep:** ", "**Dep:** task_77, ")
-        );
-        let check = schema(tree(&[(SSOT, SCHEMA), (AGY_TASKS, &broken)]).path()).unwrap();
-        assert_eq!(
-            check.findings,
-            [
-                "task_12: missing **Verify:**",
-                "task_12: **Dep:** names task_77, which does not exist",
-                "duplicate task ids 1 > ceiling 0: ['task_12']",
-            ]
-        );
-    }
-
-    #[test]
-    fn agy_reads_the_frozen_slices_in_order() {
-        let store = |second: &str| {
-            let record = |number, offset, text: &str| {
-                serde_json::json!({"number": number, "provenance": {"sources": [
-                    {"file": "MiOS:AGY-TASKS.md", "offset": offset, "text": text}
-                ]}})
-            };
-            let (first, second) = (record(1, 0, "## task_1 -- A\n"), record(2, 15, second));
-            tree(&[
-                (SSOT, SCHEMA),
-                ("tasks.jsonl", &format!("{second}\n{first}\n")),
-            ])
+        let complete = format!("## task_2 -- old\n### task_3 -- a\n{full}## task_12 -- b [DONE]\n");
+        let broken = full
+            .replace("**Verify:**", "")
+            .replace("**Do NOT:**", "")
+            .replace("**Dep:** ", "**Dep:** task_77, ");
+        let broken = format!("{complete}## task_12 -- c\n{broken}");
+        let twice: String = (20..30)
+            .map(|n| format!("## task_{n} -- a [DONE]\n## task_{n} -- b [DONE]\n"))
+            .collect();
+        let record = |number, file: &str, offset, text: &str| {
+            let source = serde_json::json!({"file": file, "offset": offset, "text": text});
+            serde_json::json!({"number": number, "provenance": {"sources": [source]}}).to_string()
         };
-        let check = agy(store("## task_2 -- B\n**Dep:** task_1\n").path()).unwrap();
-        assert_eq!(check.findings, [""; 0]);
-        assert_eq!(
-            check.summary,
-            "AGY task id parity check passed (headings=2, dep_references=1)"
+        let agy_store = |second: &str| {
+            let second = record(2, "MiOS:AGY-TASKS.md", 15, second);
+            let first = record(1, "MiOS:AGY-TASKS.md", 0, "## task_1 -- A\n");
+            format!("{second}\n{first}\n")
+        };
+        let (ordered, dangling, incomplete) = (
+            agy_store("## task_2 -- B\n**Dep:** task_1\n"),
+            agy_store("## task_1 -- B\n**Dep:** task_1..task_9\n"),
+            agy_store(&format!("## task_12 -- c\n{full}").replace("**Verify:**", "")),
         );
-        let check = agy(store("## task_1 -- B\n**Dep:** task_1..task_9\n").path()).unwrap();
-        assert_eq!(
-            check.findings,
-            [
-                "VIOLATION: task_1 is defined multiple times (line 1, line 2)",
-                "VIOLATION: line 3 has dangling dependency reference task_9",
-            ]
+        let row = "| task_1 | P1 | done |\n## task_1 -- A\n**Status:** done -- see task_2\n";
+        let frozen_list = record(1, "MiOS:TASKS.md", 0, row);
+        let (frozen, frozen_dangling) = (
+            format!("{frozen_list}\n{{\"number\": 2}}\n"),
+            format!("{frozen_list}\n"),
         );
-    }
-
-    #[test]
-    fn a_schema_also_that_is_not_a_list_cannot_run() {
-        let ssot = SCHEMA.replace("[\"task_3\"]", "\"task_3\"");
-        assert!(schema(tree(&[(SSOT, &ssot), (AGY_TASKS, "")]).path()).is_err());
-    }
-
-    #[test]
-    fn an_unreadable_list_or_store_is_not_clean() {
-        let empty = tree(&[]);
-        let torn = tree(&[
-            (SSOT, SCHEMA),
-            ("tasks.jsonl", "{\n"),
-            (AGY_TASKS, "## task_1 -- A\n"),
-        ]);
+        let policy = |from: &str, to: &str| {
+            assert!(POLICY.contains(from));
+            POLICY.replace(from, to)
+        };
+        let no_floor = policy("schema_from = \"task_10\"\n", "");
+        let odd_floor = policy("\"task_10\"", "10");
+        let zero_floor = policy("\"task_10\"", "\"task_010\"");
+        let odd_also = policy("[\"task_3\"]", "[\"T-3\"]");
+        let flat_also = policy("[\"task_3\"]", "\"task_3\"");
+        let no_ceiling = policy("max_duplicate_ids = 0\n", "");
+        let odd_ceiling = policy("max_duplicate_ids = 0", "max_duplicate_ids = \"0\"");
+        let rows: &[Row] = &[
+            (
+                "both heading styles; prose, qualifier and case after a status are ignored",
+                PARITY,
+                &[&[Write(TASKS, "| task_1 | P1 | done |\n| task_2 | P2 | planned |\n\n## task_1 -- A\n**Status:** Done -- see task_2 -- or not | x\n## task_2 : B\n**Status:** planned (later)\n")]],
+                &[],
+                &["clean: TASKS.md summary table matches every task section and every task it names exists (tasks=2 sections=2 open=1 references=5)"],
+            ),
+            (
+                "each disagreement",
+                PARITY,
+                &[&[Write(TASKS, "| task_1 | P1 | ? |\n| task_2 | P2 | done |\n| task_3 | P1 | odd |\n| task_4 | P1 | ? |\n## task_1 -- A\n**Status:** done\n## task_2 -- B\n**Status:** finished; see task_40, task_9\n## task_5 -- C\n**Status:** done\n")]],
+                &[],
+                &[
+                    "task_1: summary table says '?' while the task section says 'done'",
+                    "task_2: summary table says 'done', the task section says 'finished; see task_40, task_9'",
+                    "task_2: unknown status 'finished; see task_40, task_9' in the task section",
+                    "task_3: unknown status 'odd' in the summary table",
+                    "task_4: status is '?' and the task has no section to resolve it",
+                    "task_5: has a task section but no row in the summary table",
+                    "VIOLATION: TASKS.md references task_9, which names no task",
+                    "VIOLATION: TASKS.md references task_40, which names no task",
+                ],
+            ),
+            (
+                "an unknown status both sides agree on",
+                PARITY,
+                &[&[Write(TASKS, "| task_1 | P1 | finished |\n## task_1 -- A\n**Status:** finished\n")]],
+                &[],
+                &["task_1: unknown status 'finished' in the task section"],
+            ),
+            (
+                "a row with a real status needs no section, and an AGY heading is a task",
+                PARITY,
+                &[&[
+                    Write(TASKS, "| task_1 | P1 | done |\nsee task_9\n"),
+                    Write(AGY_TASKS, "## task_9 -- A\n"),
+                ]],
+                &[],
+                &["clean: TASKS.md summary table matches every task section and every task it names exists (tasks=1 sections=0 open=0 references=2)"],
+            ),
+            (
+                "a list without a table",
+                PARITY,
+                &[&[Write(TASKS, "| ID | Pri | Status |\n")]],
+                &[],
+                &["TASKS.md summary table has no parseable rows"],
+            ),
+            (
+                "the frozen list wins over the file, and its tasks are the store's",
+                PARITY,
+                &[&[Write(SSOT, POLICY), Write(STORE, &frozen), Write(TASKS, "stub\n")]],
+                &[],
+                &["clean: TASKS.md summary table matches every task section and every task it names exists (tasks=1 sections=1 open=0 references=3)"],
+            ),
+            (
+                "a task the frozen list names and the store lacks",
+                PARITY,
+                &[&[Write(SSOT, POLICY), Write(STORE, &frozen_dangling)]],
+                &[],
+                &["VIOLATION: TASKS.md references task_2, which names no task"],
+            ),
+            (
+                "no TASKS.md",
+                PARITY,
+                &[],
+                &[],
+                &["cannot run: TASKS.md not found under <root>, on disk or in tasks.jsonl"],
+            ),
+            (
+                "every field from the floor on, and [DONE] exempts",
+                "schema",
+                &[&[Write(SSOT, POLICY), Write(AGY_TASKS, &complete)]],
+                &[],
+                &["clean: 2 task(s) carry the full schema; 0/0 duplicate ids"],
+            ),
+            (
+                "missing fields, a dangling Dep and a repeated id",
+                "schema",
+                &[&[Write(SSOT, POLICY), Write(AGY_TASKS, &broken)]],
+                &[],
+                &[
+                    "task_12: missing **Verify:**",
+                    "task_12: missing **Do NOT:**",
+                    "task_12: **Dep:** names task_77, which does not exist",
+                    "duplicate task ids 1 > ceiling 0: ['task_12']",
+                ],
+            ),
+            (
+                "the first eight repeated ids are shown",
+                "schema",
+                &[&[Write(SSOT, POLICY), Write(AGY_TASKS, &twice)]],
+                &[],
+                &["duplicate task ids 10 > ceiling 0: ['task_20', 'task_21', 'task_22', 'task_23', 'task_24', 'task_25', 'task_26', 'task_27']"],
+            ),
+            (
+                "a missing field in the frozen list",
+                "schema",
+                &[&[Write(SSOT, POLICY), Write(STORE, &incomplete)]],
+                &[],
+                &["task_12: missing **Verify:**"],
+            ),
+            (
+                "no schema floor",
+                "schema",
+                &[&[Write(SSOT, &no_floor), LIST]],
+                &[],
+                &["mios.toml has no [tasks].schema_from -- without it the schema floor is a constant nobody can lower on purpose"],
+            ),
+            (
+                "no mios.toml",
+                "schema",
+                &[&[LIST]],
+                &[],
+                &["mios.toml has no [tasks].schema_from -- without it the schema floor is a constant nobody can lower on purpose"],
+            ),
+            (
+                "a floor that is no task id",
+                "schema",
+                &[&[Write(SSOT, &odd_floor), LIST]],
+                &[],
+                &["[tasks].schema_from = 10 is not a typed task id (task_<number>)"],
+            ),
+            (
+                "a floor with a leading zero",
+                "schema",
+                &[&[Write(SSOT, &zero_floor), LIST]],
+                &[],
+                &["[tasks].schema_from = 'task_010' is not a typed task id (task_<number>)"],
+            ),
+            (
+                "an extra task that is no task id",
+                "schema",
+                &[&[Write(SSOT, &odd_also), LIST]],
+                &[],
+                &["[tasks].schema_also = 'T-3' is not a typed task id (task_<number>)"],
+            ),
+            (
+                "extra tasks that are not a list",
+                "schema",
+                &[&[Write(SSOT, &flat_also), LIST]],
+                &[],
+                &["cannot run: mios.toml [tasks].schema_also = 'task_3' is not a list"],
+            ),
+            (
+                "no ceiling on repeated ids",
+                "schema",
+                &[&[Write(SSOT, &no_ceiling), LIST]],
+                &[],
+                &["mios.toml has no [tasks].max_duplicate_ids -- absent is a broken ceiling, not an open one"],
+            ),
+            (
+                "a ceiling that is not a number",
+                "schema",
+                &[&[Write(SSOT, &odd_ceiling), LIST]],
+                &[],
+                &["cannot run: mios.toml [tasks].max_duplicate_ids = '0' is not an integer"],
+            ),
+            (
+                "a schema list without a task",
+                "schema",
+                &[&[Write(SSOT, POLICY), Write(AGY_TASKS, "")]],
+                &[],
+                &["AGY-TASKS.md has no parseable task heading"],
+            ),
+            (
+                "no AGY-TASKS.md for the schema",
+                "schema",
+                &[],
+                &[],
+                &["cannot run: AGY-TASKS.md unreadable: not on disk and not in tasks.jsonl"],
+            ),
+            (
+                "the frozen slices are read in order",
+                "agy",
+                &[&[Write(SSOT, POLICY), Write(STORE, &ordered)]],
+                &[],
+                &["clean: AGY task id parity check passed (headings=2, dep_references=1)"],
+            ),
+            (
+                "a repeated heading and a dangling span end in the frozen list",
+                "agy",
+                &[&[Write(SSOT, POLICY), Write(STORE, &dangling)]],
+                &[],
+                &[
+                    "VIOLATION: task_1 is defined multiple times (line 1, line 2)",
+                    "VIOLATION: line 3 has dangling dependency reference task_9",
+                ],
+            ),
+            (
+                "a file on disk; a Dep of none and a leading zero name nothing",
+                "agy",
+                &[&[Write(AGY_TASKS, "\n## task_1 -- A\n**Dep:** none\n\n## task_2 -- B\n**dep:** task_1, task_09\n## task_02 -- C\n")]],
+                &[],
+                &["clean: AGY task id parity check passed (headings=2, dep_references=1)"],
+            ),
+            (
+                "a repeated heading and a dangling Dep in a file on disk",
+                "agy",
+                &[&[Write(AGY_TASKS, "\n## task_1 -- A\n**Dep:** none\n## task_1 -- B\n## task_3 -- C\n**Dep:** task_99999\n")]],
+                &[],
+                &[
+                    "VIOLATION: task_1 is defined multiple times (line 2, line 4)",
+                    "VIOLATION: line 6 has dangling dependency reference task_99999",
+                ],
+            ),
+            (
+                "an AGY list without a task",
+                "agy",
+                &[&[Write(AGY_TASKS, "# Tasks\n")]],
+                &[],
+                &["AGY-TASKS.md has no parseable task heading"],
+            ),
+            (
+                "no AGY-TASKS.md",
+                "agy",
+                &[],
+                &[],
+                &["cannot run: VIOLATION: AGY-TASKS.md not found under <root>, on disk or in tasks.jsonl"],
+            ),
+        ];
+        // A store that cannot be read stops every check, whatever is on disk.
         let list = "| task_1 | P1 | done |\n## task_1 -- A\n**Status:** done\n";
-        let flat = tree(&[(SSOT, "tasks = 1\n"), (TASKS, list), (AGY_TASKS, list)]);
-        for run in [status_parity, schema, agy] {
-            assert!(run(empty.path()).is_err());
-            assert!(run(torn.path()).is_err());
-            assert!(run(flat.path()).is_err());
-        }
+        let unread: &[(&str, &[Do], &[&str])] = &[
+            (
+                "a torn store",
+                &[Write(SSOT, POLICY), Write(STORE, "{\n")],
+                &["cannot run: <root>/tasks.jsonl:1: invalid JSON: *"],
+            ),
+            (
+                "a store line that is no record",
+                &[Write(SSOT, POLICY), Write(STORE, "{}\n[]\n")],
+                &["cannot run: <root>/tasks.jsonl:2: not a task record"],
+            ),
+            (
+                "a malformed slice",
+                &[
+                    Write(SSOT, POLICY),
+                    Write(
+                        STORE,
+                        "{\"id\": \"a\", \"provenance\": {\"sources\": [{}]}}\n",
+                    ),
+                ],
+                &["cannot run: a provenance slice of \"a\" is malformed"],
+            ),
+            (
+                "[tasks] is not a table",
+                &[Write(SSOT, "tasks = 1\n")],
+                &["cannot run: mios.toml [tasks] is not a table"],
+            ),
+            (
+                "a store path that is not a string",
+                &[Write(SSOT, "[tasks.store]\npath = 1\n")],
+                &["cannot run: mios.toml [tasks.store].path is not a string"],
+            ),
+        ];
+        let lists = [Write(TASKS, list), Write(AGY_TASKS, list)];
+        let trees: Vec<[&[Do]; 2]> = unread
+            .iter()
+            .map(|(_, tree, _)| [&lists[..], tree])
+            .collect();
+        let unread = unread
+            .iter()
+            .zip(&trees)
+            .flat_map(|((name, _, want), tree)| {
+                let checks = CHECKS.iter().map(|c| c.0);
+                checks.map(move |check| (*name, check, &tree[..], &[][..], *want))
+            });
+        let unread: Vec<Row> = unread.collect();
+        verify(CHECKS, &[rows, &unread].concat());
     }
 }

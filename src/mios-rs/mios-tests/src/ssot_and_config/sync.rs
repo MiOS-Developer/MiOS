@@ -820,6 +820,27 @@ fn signature_policy() -> Check {
     Ok(())
 }
 
+/// Every machine variant is on the manual page made from the settings.
+fn variants_page() -> Check {
+    let dir = tree(&[
+        SSOT,
+        "VERSION",
+        "usr/share/doc/mios/manual/ch01-introduction-and-core-concepts.md",
+    ]);
+    native("mios-gen")
+        .args(["render-manpages", "--root"])
+        .args([dir.path()])
+        .ok()?;
+    let page = fs::read_to_string(dir.path().join("usr/share/man/man7/mios-variants.7"))?;
+    let variants = setting(&["variants", "entries"]).as_table().unwrap();
+    assert!(!variants.is_empty());
+    for variant in variants.values() {
+        let title = variant["title"].as_str().unwrap().replace('-', "\\-");
+        has(&page, &[&format!(".B {title} (")])?;
+    }
+    Ok(())
+}
+
 // ---- the settings themselves ----
 
 /// The tables that a program asks a database for; every one is empty.
@@ -1066,6 +1087,7 @@ const CASES: &[Case] = &[
     ("mios-ssot-regen starts miosd", ssot_regen),
     ("Quadlets: rendered and checked", quadlets),
     ("signature policy: vendor only", signature_policy),
+    ("manual: every machine variant", variants_page),
     ("database projectors registered", projectors),
     ("a pin is written once", pinned_versions),
     ("line ends: tracked files", line_ends_tracked),

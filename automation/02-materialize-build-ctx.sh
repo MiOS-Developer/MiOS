@@ -3,6 +3,7 @@
 # AI-hint: Gated build context materializer. Runs materialize-build-ctx.py if build_catalog_authoritative is true.
 # AI-related: /usr/libexec/mios/materialize-build-ctx.py
 set -euo pipefail
+# shellcheck source=/dev/null
 for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mios/log.sh; do [ -r "$_mlog" ] && . "$_mlog" && break; done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

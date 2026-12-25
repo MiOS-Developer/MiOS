@@ -274,6 +274,9 @@ fn ci_workflow_parity(ctx: &Ctx) -> Findings {
     let doc = ssot(root)?;
     let parity = section(&doc, "ci.parity")?;
     let gate = section(&doc, "ci.parity.steps")?;
+    if gate.is_empty() {
+        return Err("[ci.parity.steps] names no gate step, so nothing was compared".into());
+    }
     let mut out = Vec::new();
     for label in ["github", "forgejo"] {
         let workflow = string(parity, label)?;
@@ -394,27 +397,11 @@ fn projector_coverage(ctx: &Ctx) -> Findings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::port::registrations::fixture::*;
     use crate::port::support::SSOT;
 
-    fn run(name: &str, files: &[(&str, &str)]) -> Check {
-        let tmp = tempfile::tempdir().unwrap();
-        for (path, body) in files {
-            let path = tmp.path().join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, body).unwrap();
-        }
-        let check = CHECKS.iter().find(|c| c.0 == name).unwrap();
-        check.1(&Ctx {
-            root: tmp.path().to_owned(),
-            args: Vec::new(),
-        })
-    }
-
-    fn clean(check: &Check) -> bool {
-        check.findings.is_empty() && check.cannot_run.is_none()
-    }
-
-    const BLADE: &str = r#"
+    /// The three checks read one SSOT, so one clean tree serves them all.
+    const CLEAN: &str = r#"
 [blade]
 node_kind = "node"
 bare_metal_marker = "/etc/mios/bare"
@@ -440,115 +427,336 @@ roles = ["radio"]
 each = ["ap"]
 [blade.hardware_roles]
 ap = "radio"
+[ci.parity]
+github = "g.yml"
+forgejo = "f.yml"
+[ci.parity.steps]
+"Lint" = "run lint"
+"Unit" = "run unit"
+[projector_coverage]
+handoff_token = "engine"
+artifacts = ["etc/a", "etc/b"]
+producers = ["p.sh", "q.sh", "gone.sh"]
+[projector_coverage.pending]
+"etc/b" = "later"
+"q.sh" = "soon"
+[dotfiles.registry]
+note = "no surface"
+[dotfiles.registry.a]
+target = "/etc/a/file"
+[dotfiles.registry.b]
+source = "x"
 "#;
+    const WORKFLOW: &str = "steps:\n  - name: 'Lint'\n    run: |\n# note\n\n      run lint\n  - name: Unit\n    run: run unit\n";
     const UNIT: &str = "usr/lib/systemd/system/ap.service";
     const DROPIN: &str = "usr/lib/systemd/system/ap.service.d/50-role.conf";
+    const PLANE: &str = "check-plane-boundary";
+    const PARITY: &str = "check-ci-workflow-parity";
+    const COVERAGE: &str = "check-projector-coverage";
+    const PLANE_OK: &str = "ok: plane boundary: ok";
+    const PARITY_OK: &str = "ok: both workflows carry every gate step";
+    const COVERAGE_OK: &str =
+        "ok: every projected artifact is on the registry and every demoted producer hands off";
+    const NO_MARKER: &str = "hardware-role unit ap (role radio) lacks ConditionPathExists=/etc/mios/bare: it could start on a hosted node";
+    const NO_VIRT: &str = "hardware-role unit ap (role radio) lacks ConditionVirtualization=no: it could start on a hosted node";
+    const CLAIMS_RADIO: &str = "guest-plane archetype headless claims hardware role radio";
 
-    #[test]
-    fn plane_boundary_passes_a_gated_hardware_unit() {
-        let conditions = "[Unit]\nConditionPathExists=/etc/mios/bare\nConditionVirtualization=no\n";
-        let files = [(SSOT, BLADE), (UNIT, "[Unit]\n"), (DROPIN, conditions)];
-        assert!(clean(&run("check-plane-boundary", &files)));
-    }
+    /// Name, the check with its operand below the tree, the planted changes and what it says.
+    type Row = (
+        &'static str,
+        &'static str,
+        &'static [Edit<'static>],
+        &'static [&'static str],
+    );
 
-    #[test]
-    fn plane_boundary_names_every_breach() {
-        let broken = BLADE
-            .replace(r#"node_kind = "node""#, r#"node_kind = "blade""#)
-            .replace(
-                r#"headless = ["web"]"#,
-                r#"headless = ["web", "gpu", "tpu"]"#,
-            )
-            .replace("web = \"hosted\"", "web = \"hosted\"\nfan = \"lost\"")
-            .replace(
-                "[blade.shapes.each]",
-                "[blade.any_of]\nap = [\"web\", \"x\"]\n[blade.shapes.each]",
-            );
-        let files = [
-            (SSOT, broken.as_str()),
-            (UNIT, "[Unit]\nConditionVirtualization=no\n"),
-        ];
-        assert_eq!(
-            run("check-plane-boundary", &files).findings,
-            [
+    const ROWS: &[Row] = &[
+        // The Blade/guest plane boundary.
+        ("a gated hardware unit", PLANE, &[], &[PLANE_OK]),
+        (
+            "a guest with a Blade capability",
+            PLANE,
+            &[Swap(SSOT, "headless = [\"web\"]", "headless = [\"web\", \"gpu\"]")],
+            &["guest-plane archetype headless claims Blade-plane capability gpu (shape metal)"],
+        ),
+        (
+            "another SSOT as operand",
+            "check-plane-boundary other.toml",
+            &[Put("other.toml", "[blade]\nnode_kind = \"node\"\n[blade.node_kinds]\nnode = 1\n[blade.archetypes]\nx = [\"y\"]\n")],
+            &["capability y is granted but has no shape in [blade.capability_shapes]"],
+        ),
+        (
+            "a granted capability without a shape",
+            PLANE,
+            &[Swap(SSOT, "web = \"hosted\"\n", "")],
+            &["capability web is granted but has no shape in [blade.capability_shapes]"],
+        ),
+        (
+            "a shape nothing grants",
+            PLANE,
+            &[Swap(SSOT, "web = \"hosted\"", "web = \"hosted\"\nradio = \"metal\"")],
+            &["capability radio has a shape but no archetype grants it (retire the entry)"],
+        ),
+        (
+            "shapes on no plane",
+            PLANE,
+            &[
+                Swap(SSOT, "web = \"hosted\"", "web = \"unknown\""),
+                Swap(SSOT, "plane = \"blade\"", "plane = \"moon\""),
+            ],
+            &[
+                "capability gpu has shape 'metal' with no plane in [blade.role_shapes]",
+                "capability web has shape 'unknown' with no plane in [blade.role_shapes]",
+            ],
+        ),
+        (
+            "a guest archetype that is none",
+            PLANE,
+            &[Swap(SSOT, "= [\"headless\"]", "= [\"headles\"]")],
+            &["guest archetype headles is not a key of [blade.archetypes]"],
+        ),
+        (
+            "a relative bare-metal marker",
+            PLANE,
+            &[Swap(SSOT, "\"/etc/mios/bare\"", "\"bare\"")],
+            &[
+                "[blade].bare_metal_marker 'bare' is not an absolute path",
+                "hardware-role unit ap (role radio) lacks ConditionPathExists=bare: it could start on a hosted node",
+            ],
+        ),
+        (
+            "no bare-metal marker and an unknown node kind",
+            PLANE,
+            &[Swap(SSOT, "node_kind = \"node\"\nbare_metal_marker = \"/etc/mios/bare\"", "node_kind = \"pod\"")],
+            &[
+                "[blade].bare_metal_marker None is not an absolute path",
+                "[blade].node_kind 'pod' is not a key of [blade.node_kinds]",
+                "hardware-role unit ap (role radio) lacks ConditionPathExists=None: it could start on a hosted node",
+            ],
+        ),
+        (
+            "a default node kind that hosts a hardware role",
+            PLANE,
+            &[Swap(SSOT, "node_kind = \"node\"", "node_kind = \"blade\"")],
+            &["hardware role radio (ap) is open to the default node kind blade: [blade].node_kind must default to a kind that hosts no hardware role"],
+        ),
+        (
+            "a hardware role in no shape",
+            PLANE,
+            &[Swap(SSOT, "roles = [\"radio\"]", "roles = []")],
+            &["hardware role radio (ap) is in no [blade.shapes] roles list"],
+        ),
+        (
+            "a hardware unit its shape does not serve",
+            PLANE,
+            &[Swap(SSOT, "each = [\"ap\"]", "each = []")],
+            &["hardware-role unit ap is not in [blade.shape_services].each"],
+        ),
+        (
+            "a condition on the hardware unit itself",
+            PLANE,
+            &[Del(DROPIN), Put(UNIT, "[Unit]\nConditionVirtualization=no\n")],
+            &[NO_MARKER],
+        ),
+        ("a hardware unit without its drop-in", PLANE, &[Del(DROPIN)], &[NO_MARKER, NO_VIRT]),
+        (
+            "a hardware unit a virtual machine could start",
+            PLANE,
+            &[Swap(DROPIN, "ConditionVirtualization=no\n", "")],
+            &[NO_VIRT],
+        ),
+        (
+            "a drop-in that waits for another marker",
+            PLANE,
+            &[Swap(DROPIN, "/etc/mios/bare", "/etc/mios/other")],
+            &[NO_MARKER],
+        ),
+        (
+            "a hardware unit that is a container",
+            PLANE,
+            &[
+                Del("usr/lib/systemd/system"),
+                Put("usr/share/containers/systemd/net/ap.container", "[Unit]\n ConditionVirtualization=no \n"),
+            ],
+            &[NO_MARKER],
+        ),
+        (
+            "a hardware unit only the SSOT declares",
+            PLANE,
+            &[
+                Del("usr/lib/systemd/system"),
+                Swap(SSOT, "[ci.parity]", "[units.\"ap.service\"]\n[ci.parity]"),
+            ],
+            &[NO_MARKER, NO_VIRT],
+        ),
+        ("a hardware unit this tree does not ship", PLANE, &[Del("usr/lib/systemd/system")], &[PLANE_OK]),
+        (
+            "a guest with a hardware role by name",
+            PLANE,
+            &[
+                Swap(SSOT, "headless = [\"web\"]", "headless = [\"web\", \"radio\"]"),
+                Swap(SSOT, "web = \"hosted\"", "web = \"hosted\"\nradio = \"hosted\""),
+            ],
+            &[CLAIMS_RADIO],
+        ),
+        (
+            "a guest with all a hardware unit requires",
+            PLANE,
+            &[Swap(SSOT, "[blade.shapes.each]", "[blade.requires]\nap = [\"web\"]\n[blade.shapes.each]")],
+            &[CLAIMS_RADIO],
+        ),
+        (
+            "a guest with part of what a hardware unit requires",
+            PLANE,
+            &[Swap(SSOT, "[blade.shapes.each]", "[blade.requires]\nap = [\"web\", \"gpu\"]\n[blade.shapes.each]")],
+            &[PLANE_OK],
+        ),
+        (
+            "a guest with one alternative of a hardware unit",
+            PLANE,
+            &[Swap(SSOT, "[blade.shapes.each]", "[blade.any_of]\nap = [\"gpu\", \"web\"]\n[blade.shapes.each]")],
+            &[CLAIMS_RADIO],
+        ),
+        (
+            "every plane at once",
+            PLANE,
+            &[
+                Swap(SSOT, "node_kind = \"node\"", "node_kind = \"blade\""),
+                Swap(SSOT, "headless = [\"web\"]", "headless = [\"web\", \"gpu\", \"tpu\"]"),
+                Swap(SSOT, "[blade.shapes.each]", "[blade.any_of]\nap = \"web\"\n[blade.shapes.each]"),
+                Swap(DROPIN, "ConditionPathExists=/etc/mios/bare\n", ""),
+            ],
+            &[
                 "capability tpu is granted but has no shape in [blade.capability_shapes]",
-                "capability fan has a shape but no archetype grants it (retire the entry)",
-                "capability fan has shape 'lost' with no plane in [blade.role_shapes]",
                 "guest-plane archetype headless claims Blade-plane capability gpu (shape metal)",
                 "hardware role radio (ap) is open to the default node kind blade: [blade].node_kind must default to a kind that hosts no hardware role",
-                "hardware-role unit ap (role radio) lacks ConditionPathExists=/etc/mios/bare: it could start on a hosted node",
-                "guest-plane archetype headless claims hardware role radio",
-            ]
-        );
-    }
-
-    const PARITY: &str = "[ci.parity]\ngithub = \"g.yml\"\nforgejo = \"f.yml\"\n[ci.parity.steps]\n\"Lint\" = \"run lint\"\n\"Unit\" = \"run unit\"\n";
-    const WORKFLOW: &str = "steps:\n  - name: 'Lint'\n    run: |\n# note\n      run lint\n  - name: Unit\n    run: run unit\n";
+                NO_MARKER,
+                CLAIMS_RADIO,
+            ],
+        ),
+        (
+            "capabilities that are no list",
+            PLANE,
+            &[Swap(SSOT, "headless = [\"web\"]", "headless = \"web\"")],
+            &["cannot run: headless is not a list of strings"],
+        ),
+        ("planes without an SSOT", PLANE, &[Del(SSOT)], &["cannot run: ROOT/usr/share/mios/mios.toml: No such file*"]),
+        ("planes in an empty SSOT", PLANE, &[Put(SSOT, "")], &["[blade].node_kind None is not a key of [blade.node_kinds]"]),
+        // The gate steps of the two workflows.
+        ("workflows with the same steps", PARITY, &[], &[PARITY_OK]),
+        ("another root as operand", "check-ci-workflow-parity sub", &[], &["cannot run: ROOT/sub/usr/share/mios/mios.toml: No such file*"]),
+        (
+            "a renamed step",
+            PARITY,
+            &[Swap("f.yml", "- name: Unit", "- name: Units")],
+            &["f.yml: gate step missing: Unit"],
+        ),
+        (
+            "a hollowed step",
+            PARITY,
+            &[Swap("g.yml", "run: run unit", "run: true")],
+            &["g.yml: gate step 'Unit' no longer runs 'run unit'"],
+        ),
+        (
+            "a marker that moved to an unnamed step",
+            PARITY,
+            &[Swap("g.yml", "      run lint\n", "  - uses: x\n    with: run lint\n")],
+            &["g.yml: gate step 'Lint' no longer runs 'run lint'"],
+        ),
+        (
+            "a repeated name whose first step runs the marker",
+            PARITY,
+            &[Swap("g.yml", "  - name: Unit", "  - name: Lint\n    run: x\n  - name: Unit")],
+            &[PARITY_OK],
+        ),
+        (
+            "a repeated name whose second step runs the marker",
+            PARITY,
+            &[Swap("g.yml", "  - name: 'Lint'", "  - name: \"Lint\"\n    run: x\n  - name: Lint")],
+            &["g.yml: gate step 'Lint' no longer runs 'run lint'"],
+        ),
+        ("a workflow that is gone", PARITY, &[Del("f.yml")], &["f.yml: workflow missing"]),
+        (
+            "no gate step declared",
+            PARITY,
+            &[Swap(SSOT, "\"Lint\" = \"run lint\"\n\"Unit\" = \"run unit\"\n", "")],
+            &["cannot run: [ci.parity.steps] names no gate step, so nothing was compared"],
+        ),
+        ("workflows without an SSOT", PARITY, &[Del(SSOT)], &["cannot run: ROOT/usr/share/mios/mios.toml: No such file*"]),
+        ("workflows in an empty SSOT", PARITY, &[Put(SSOT, "")], &["cannot run: mios.toml has no [ci.parity] table"]),
+        // Projected artifacts and their producers.
+        ("claimed artifacts and producers that hand off", COVERAGE, &[], &[COVERAGE_OK]),
+        (
+            "an artifact nothing claims",
+            COVERAGE,
+            &[Swap(SSOT, "\"/etc/a/file\"", "\"/etc/ab/file\"")],
+            &["etc/a: no [dotfiles.registry.*] surface claims this projected artifact"],
+        ),
+        (
+            "a pending artifact that is claimed",
+            COVERAGE,
+            &[Swap(SSOT, "source = \"x\"", "target = \"/etc/b/\"")],
+            &["etc/b: now claimed by a registry surface -- drop it from [projector_coverage.pending] (later)"],
+        ),
+        (
+            "a producer that renders standalone",
+            COVERAGE,
+            &[Put("p.sh", "cat > conf <<EOF\nEOF\n")],
+            &["p.sh: renders standalone; it must hand off to `engine`"],
+        ),
+        (
+            "a pending producer that hands off",
+            COVERAGE,
+            &[Put("q.sh", "exec engine\n")],
+            &["q.sh: now hands off to `engine` -- drop it from [projector_coverage.pending] (soon)"],
+        ),
+        (
+            "a producer that cannot be read",
+            COVERAGE,
+            &[Del("p.sh"), Put("p.sh/x", "")],
+            &["cannot run: ROOT/p.sh: Is a directory (os error 21)"],
+        ),
+        (
+            "no list of producers",
+            COVERAGE,
+            &[Swap(SSOT, "producers = [\"p.sh\", \"q.sh\", \"gone.sh\"]\n", "")],
+            &["cannot run: [projector_coverage] has no producers"],
+        ),
+        (
+            "no list of artifacts",
+            COVERAGE,
+            &[Swap(SSOT, "artifacts = [\"etc/a\", \"etc/b\"]\n", "")],
+            &["cannot run: [projector_coverage] has no artifacts"],
+        ),
+        ("artifacts without an SSOT", COVERAGE, &[Del(SSOT)], &["cannot run: ROOT/usr/share/mios/mios.toml: No such file*"]),
+        ("artifacts in an empty SSOT", COVERAGE, &[Put(SSOT, "")], &["cannot run: mios.toml has no [projector_coverage] table"]),
+    ];
 
     #[test]
-    fn workflows_with_the_same_steps_agree() {
-        let files = [(SSOT, PARITY), ("g.yml", WORKFLOW), ("f.yml", WORKFLOW)];
-        assert!(clean(&run("check-ci-workflow-parity", &files)));
-    }
-
-    #[test]
-    fn a_step_block_is_its_lines_and_the_first_of_a_name_wins() {
-        let found = steps("- name: A\n  x: 1\n\n  y: 2\n- name: 'A'\n  z: 3\n").unwrap();
-        assert_eq!(found["A"], "  x: 1\n\n  y: 2");
-    }
-
-    #[test]
-    fn a_renamed_step_a_lost_marker_and_a_missing_workflow_are_named() {
-        let broken = WORKFLOW
-            .replace("- name: Unit", "- name: Units")
-            .replace("      run lint\n", "  - uses: x\n    with: run lint\n");
-        let files = [(SSOT, PARITY), ("g.yml", broken.as_str())];
-        assert_eq!(
-            run("check-ci-workflow-parity", &files).findings,
-            [
-                "g.yml: gate step 'Lint' no longer runs 'run lint'",
-                "g.yml: gate step missing: Unit",
-                "f.yml: workflow missing",
-            ]
-        );
-    }
-
-    const COVERAGE: &str = "[projector_coverage]\nhandoff_token = \"engine\"\nartifacts = [\"etc/a\", \"etc/b\"]\nproducers = [\"p.sh\", \"q.sh\", \"gone.sh\"]\n[projector_coverage.pending]\n\"etc/b\" = \"later\"\n\"q.sh\" = \"soon\"\n[dotfiles.registry.a]\ntarget = \"/etc/a/file\"\n";
-
-    #[test]
-    fn claimed_artifacts_and_handed_off_producers_pass() {
-        let files = [
-            (SSOT, COVERAGE),
-            ("p.sh", "exec engine\n"),
-            ("q.sh", "echo\n"),
-        ];
-        assert!(clean(&run("check-projector-coverage", &files)));
-    }
-
-    #[test]
-    fn unclaimed_standalone_and_stale_pending_entries_are_named() {
-        let broken = COVERAGE.replace("/etc/a/file", "/etc/b");
-        let files = [
-            (SSOT, broken.as_str()),
-            ("p.sh", "echo\n"),
-            ("q.sh", "exec engine\n"),
-        ];
-        assert_eq!(
-            run("check-projector-coverage", &files).findings,
-            [
-                "etc/a: no [dotfiles.registry.*] surface claims this projected artifact",
-                "etc/b: now claimed by a registry surface -- drop it from [projector_coverage.pending] (later)",
-                "p.sh: renders standalone; it must hand off to `engine`",
-                "q.sh: now hands off to `engine` -- drop it from [projector_coverage.pending] (soon)",
-            ]
-        );
-    }
-
-    #[test]
-    fn a_tree_without_its_subject_is_never_clean() {
-        for (name, _) in CHECKS {
-            assert!(!clean(&run(name, &[])), "{name}: no SSOT");
-            assert!(!clean(&run(name, &[(SSOT, "")])), "{name}: empty SSOT");
+    fn each_registry_check_names_every_breach() {
+        let conditions = "[Unit]\nConditionPathExists=/etc/mios/bare\nConditionVirtualization=no\n";
+        let mut table = Rows::default();
+        for (name, command, edits, want) in ROWS {
+            let tmp = tree(&[
+                (SSOT, CLEAN),
+                (UNIT, "[Unit]\n"),
+                (DROPIN, conditions),
+                ("g.yml", WORKFLOW),
+                ("f.yml", WORKFLOW),
+                ("p.sh", "exec engine\n"),
+                ("q.sh", "echo\n"),
+            ]);
+            let root = tmp.path();
+            plant(root, edits);
+            let mut words = command.split(' ');
+            let named = words.next().unwrap();
+            let check = CHECKS.iter().find(|c| c.0 == named).unwrap().1(&Ctx {
+                root: root.to_owned(),
+                args: words
+                    .map(|operand| root.join(operand).to_str().unwrap().to_owned())
+                    .collect(),
+            });
+            table.row(name, &said(check, root), want);
         }
+        table.done();
     }
 }

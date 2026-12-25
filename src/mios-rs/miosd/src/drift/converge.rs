@@ -351,8 +351,8 @@ fn parity(ctx: &DriftCtx) -> Result<(), String> {
     Err(format!("{PARITY_TEST}:1: router parity test {} on {CORPUS}; the Stage-2 router and the server.py intent cascade disagree -- fix the router or the corpus row:\n    {}", output.status, detail.join("\n    ")))
 }
 
-/// Port of tools/drift-checks.py check_router_intent_coverage: every `intent == "x"` branch
-/// in server.py or mios_pipe/**/*.py must have a corpus row, or parity never exercises it.
+/// Every `intent == "x"` branch in server.py or mios_pipe/**/*.py must have a corpus
+/// row, or parity never exercises it.
 fn intent_coverage(
     ctx: &DriftCtx,
     intents: &BTreeSet<String>,
@@ -374,7 +374,7 @@ fn intent_coverage(
             continue;
         }
         scanned += 1;
-        // Unlike the legacy scan, an unreadable source fails instead of being skipped.
+        // An unreadable source fails instead of being skipped.
         let text = audit::read(&ctx.root, &path)?;
         for capture in branch.captures_iter(&text) {
             let (Some(whole), Some(intent)) = (capture.get(0), capture.get(1)) else {
@@ -390,252 +390,91 @@ fn intent_coverage(
     Ok(scanned)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
+    use super::super::laws::table::{run, Edit::*};
     use super::*;
 
-    fn write(
-        root: &std::path::Path,
-        rel: &str,
-        body: &str,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let path = root.join(rel);
-        fs::create_dir_all(path.parent().ok_or("no parent")?)?;
-        fs::write(path, body)?;
-        Ok(())
-    }
-
+    const REQUIREMENTS: &str = "usr/lib/mios/agent-pipe/requirements.txt";
+    const ROUTER: &str = "usr/lib/mios/agent-pipe/mios_pipe/routing/router.py";
     const LANE: &str = "[containers.mios-llm-heavy.engine]\nselect = \"ai.heavy_engine\"\n[containers.mios-llm-heavy.engine.vllm.Container]\nImage = \"v\"\n[containers.mios-llm-heavy.engine.sglang.Container]\nImage = \"s\"\n";
-    const CONVERGE: &str = "[ai]\nheavy_engine = \"vllm\"\n[converge.inference]\nvllm_allow_runtime_lora = false\n[converge.memory]\nsqlite_vec_enable = false\ncold_storage_dir = \"/var/lib/mios/history/\"\ncold_retention_days = 90\ncold_zstd_level = 10\n";
 
     #[test]
-    fn converge_reads_ssot_bounds_and_fails_on_missing_or_illegal_values(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        let ctx = DriftCtx::new(root.into(), false);
-        assert!(converge(&ctx).is_err());
-        write(root, SSOT, "[other]\nx = 1\n")?;
-        assert!(converge(&ctx).is_err_and(|e| e.contains("ai.heavy_engine is missing")));
-        write(root, SSOT, &format!("{CONVERGE}{LANE}"))?;
-        assert!(converge(&ctx).is_ok_and(|m| m.contains("7 subject")));
-        write(
-            root,
-            SSOT,
-            &format!(
-                "{}{LANE}",
-                CONVERGE.replace("/var/lib/mios/history/", "/mnt/ceph/tenants/a/")
-            ),
-        )?;
-        assert!(converge(&ctx).is_err_and(|e| e
-            .contains("mios.toml:7: [converge.memory].cold_storage_dir")
-            && e.contains("tenants mount")));
-        write(
-            root,
-            SSOT,
-            &format!("{}{LANE}", CONVERGE.replace("= 90", "= 0")),
-        )?;
-        assert!(converge(&ctx)
-            .is_err_and(|e| e.contains("mios.toml:8:") && e.contains("integer >= 1, got 0")));
-        write(
-            root,
-            SSOT,
-            &format!("{}{LANE}", CONVERGE.replace("= 90", "= \"90\"")),
-        )?;
-        assert!(converge(&ctx).is_err_and(|e| e.contains("cold_retention_days must be an integer")));
-        write(
-            root,
-            SSOT,
-            &format!("{}{LANE}", CONVERGE.replace("= 10", "= 20")),
-        )?;
-        assert!(converge(&ctx)
-            .is_err_and(|e| e.contains("mios.toml:9:") && e.contains("1..19, got 20")));
-        write(
-            root,
-            SSOT,
-            &format!(
-                "{}{LANE}",
-                CONVERGE.replace("runtime_lora = false", "runtime_lora = \"no\"")
-            ),
-        )?;
-        assert!(converge(&ctx).is_err_and(|e| e.contains("must be a boolean")));
-        Ok(())
+    fn every_convergence_check_names_each_plant() {
+        let ssot = format!("[ai]\nheavy_engine = \"vllm\"\n[converge.inference]\nvllm_allow_runtime_lora = false\n[converge.memory]\nsqlite_vec_enable = false\ncold_storage_dir = \"/var/lib/mios/history/\"\ncold_retention_days = 90\ncold_zstd_level = 10\n{LANE}[packages.ai]\npython_requirements = [\"{REQUIREMENTS}\"]\npkgs = [\"python3\"]\n[packages.bloat]\nenable = false\npkgs = [\"python3-sqlite-vec\"]\n");
+        let converge = [
+            Put(SSOT, &ssot),
+            Put(REQUIREMENTS, "# sqlite-vec\nfastapi\nsqlite-vecx\n"),
+        ];
+        let sglang = Sub(SSOT, "= \"vllm\"", "= \"sglang\"");
+        let lora = Sub(SSOT, "runtime_lora = false", "runtime_lora = true");
+        let vec = Sub(SSOT, "vec_enable = false", "vec_enable = true");
+
+        let desktop = [
+            Put("render-desktop", "echo \"$@\"\n"),
+            Link("tools/mios-gen", "/bin/sh"),
+        ];
+
+        let router = [
+            Put(SSOT, "[drift.lint]\npython = \"python3\"\n"),
+            Put(PARITY_TEST, "import json, os, sys\nrows = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tests', 'router_corpus.json')))\nbad = [r for r in rows if r.get('expected_mode') != r.get('input', {}).get('intent')]\nfor r in bad:\n    print('[FAIL] ' + r['description'])\nprint('[PASS] ran')\nsys.exit(1 if bad else 0)\n"),
+            Put(CORPUS, "[{\"description\":\"chat row\",\"input\":{\"intent\":\"chat\"},\"expected_mode\":\"chat\"},{\"description\":\"empty\",\"input\":{}}]"),
+            Put(SERVER, "def route(plan):\n    if plan.get(\"intent\") == \"chat\":\n        return 1\n"),
+            Put(ROUTER, "def r(intent):\n    return intent == 'CHAT'\n"),
+            Put("usr/lib/mios/agent-pipe/mios_pipe/routing/test_router.py", "assert intent == 'ghost'\n"),
+        ];
+
+        run(&[
+            (&ConvergeSSOTCheck, &converge, &[
+                ("in bounds", &[], Ok("7 subject")),
+                ("the other declared engine", &[sglang], Ok("7 subject")),
+                ("runtime LoRA on vLLM", &[lora], Ok("7 subject")),
+                ("runtime LoRA on another engine", &[sglang, lora], Err(&["mios.toml:4: [converge.inference].vllm_allow_runtime_lora = true, but runtime LoRA is a vLLM feature and [ai].heavy_engine = \"sglang\" (usr/share/mios/mios.toml:2)"])),
+                ("runtime LoRA that is no boolean", &[Sub(SSOT, "runtime_lora = false", "runtime_lora = \"no\"")], Err(&["mios.toml:4: [converge.inference].vllm_allow_runtime_lora must be a boolean"])),
+                ("engine no overlay declares", &[Sub(SSOT, "= \"vllm\"", "= \"tgi\"")], Err(&["mios.toml:2: [ai].heavy_engine = \"tgi\" names no overlay of [containers.mios-llm-heavy.engine] (declared: sglang, vllm)"])),
+                ("engine no lane reads", &[Sub(SSOT, LANE, "")], Err(&["mios.toml:2: [ai].heavy_engine selects nothing"])),
+                ("no engine", &[Put(SSOT, "[other]\nx = 1\n")], Err(&["ai.heavy_engine is missing"])),
+                ("cold storage in a tenants mount", &[Sub(SSOT, "/var/lib/mios/history/", "/mnt/ceph/tenants/a/")], Err(&["mios.toml:7: [converge.memory].cold_storage_dir \"/mnt/ceph/tenants/a/\" sits inside a CephFS tenants mount"])),
+                ("retention below 1", &[Sub(SSOT, "= 90", "= 0")], Err(&["mios.toml:8: [converge.memory].cold_retention_days must be an integer >= 1, got 0"])),
+                ("retention that is no integer", &[Sub(SSOT, "= 90", "= \"90\"")], Err(&["mios.toml:8: [converge.memory].cold_retention_days must be an integer"])),
+                ("zstd level above 19", &[Sub(SSOT, "= 10", "= 20")], Err(&["mios.toml:9: [converge.memory].cold_zstd_level must be an integer 1..19, got 20"])),
+                ("zstd level below 1", &[Sub(SSOT, "= 10", "= 0")], Err(&["1..19, got 0"])),
+                ("sqlite-vec required in another spelling", &[vec, Put(REQUIREMENTS, "fastapi\nSqlite_Vec>=0.1 ; python_version >= '3.9'\n")], Ok("9 subject")),
+                ("sqlite-vec from an enabled package set", &[vec, Sub(SSOT, "enable = false\npkgs", "enable = true\npkgs")], Ok("10 subject")),
+                ("sqlite-vec nothing installs", &[vec], Err(&["mios.toml:6: [converge.memory].sqlite_vec_enable = true but no package set"])),
+                ("sqlite-vec with no requirements file", &[vec, Gone(REQUIREMENTS)], Err(&["requirements.txt: No such file"])),
+                ("sqlite-vec with no requirements key", &[vec, Sub(SSOT, "python_requirements", "other")], Err(&["packages.ai.python_requirements is missing"])),
+                ("no SSOT", &[Gone(SSOT)], Err(&["mios.toml: No such file"])),
+            ]),
+            (&GuacamoleConsistencyCheck, &desktop, &[
+                ("launchers as projected", &[], Ok("exit 0: --check --root ")),
+                ("a drifted launcher", &[Put("render-desktop", "echo DRIFT: x.desktop\nexit 1\n")], Err(&["exit status: 1: DRIFT: x.desktop"])),
+                ("no generator", &[Gone("tools/mios-gen")], Err(&["required native mios-gen unavailable"])),
+            ]),
+            (&RouterParityCheck, &router, &[
+                ("parity and full coverage", &[], Ok("4 subject")),
+                ("router disagrees with the corpus", &[Sub(CORPUS, "\"expected_mode\":\"chat\"", "\"expected_mode\":\"agent\"")], Err(&["router parity test exit status: 1 on", "[FAIL] chat row"])),
+                ("unmapped branch in the server", &[Put(SERVER, "def route(plan):\n    if plan.get(\"intent\") == \"chat\":\n        return 1\n    elif intent == 'dag':\n        return 2\n")], Err(&["server.py:4: intent == \"dag\" branch is not represented in"])),
+                ("unmapped branch in the routing package", &[Put("usr/lib/mios/agent-pipe/mios_pipe/routing/new.py", "def b(intent):\n    if intent == \"bogus\": return True\n")], Err(&["mios_pipe/routing/new.py:2: intent == \"bogus\" branch is not represented"])),
+                ("corpus with no rows", &[Put(CORPUS, "[]")], Err(&["router_corpus.json:1: corpus has no rows"])),
+                ("corpus that is no array", &[Put(CORPUS, "{}")], Err(&["router_corpus.json:1: not a JSON array of corpus rows"])),
+                ("row that is no object", &[Put(CORPUS, "[1]")], Err(&["row 0 is not an object"])),
+                ("intent that is no string", &[Put(CORPUS, "[{\"input\":{\"intent\":1}}]")], Err(&["row 0 input.intent 1 is not a string"])),
+                ("no corpus and no test", &[Gone(CORPUS), Gone(PARITY_TEST)], Err(&["test_mios_router_parity.py:1: router parity input is missing", "router_corpus.json:1: router parity input is missing"])),
+                ("no server", &[Gone(SERVER)], Err(&["server.py: No such file"])),
+                ("no interpreter named", &[Put(SSOT, "[drift.lint]\npython = \"\"\n")], Err(&["SSOT drift.lint.python is empty"])),
+                ("interpreter not installed", &[Sub(SSOT, "python3", "mios-no-such-python")], Err(&["cannot run SSOT drift.lint.python \"mios-no-such-python\""])),
+            ]),
+        ]);
     }
 
     #[test]
-    fn the_heavy_engine_must_select_a_declared_overlay_and_bind_runtime_lora(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        let ctx = DriftCtx::new(root.into(), false);
-        // Either declared engine passes; the selector reads both overlays.
-        let sglang = CONVERGE.replace("\"vllm\"", "\"sglang\"");
-        write(root, SSOT, &format!("{sglang}{LANE}"))?;
-        assert!(converge(&ctx).is_ok());
-        // An engine no overlay declares fails, naming the ones that exist.
-        write(
-            root,
-            SSOT,
-            &format!("{}{LANE}", CONVERGE.replace("\"vllm\"", "\"tgi\"")),
-        )?;
-        assert!(converge(&ctx)
-            .is_err_and(|e| e.contains("mios.toml:2: [ai].heavy_engine = \"tgi\"")
-                && e.contains("[containers.mios-llm-heavy.engine] (declared: sglang, vllm)")));
-        // A selector no lane reads is a dead key.
-        write(root, SSOT, CONVERGE)?;
-        assert!(converge(&ctx).is_err_and(|e| e.contains("[ai].heavy_engine selects nothing")));
-        // Runtime LoRA is vLLM-only: it passes on vllm and fails on sglang.
-        let lora = CONVERGE.replace("runtime_lora = false", "runtime_lora = true");
-        write(root, SSOT, &format!("{lora}{LANE}"))?;
-        assert!(converge(&ctx).is_ok());
-        let lora = lora.replace("\"vllm\"", "\"sglang\"");
-        write(root, SSOT, &format!("{lora}{LANE}"))?;
-        assert!(converge(&ctx).is_err_and(|e| e
-            .contains("mios.toml:4: [converge.inference].vllm_allow_runtime_lora = true")
-            && e.contains("[ai].heavy_engine = \"sglang\"")));
-        Ok(())
-    }
-
-    #[test]
-    fn sqlite_vec_must_be_declared_by_an_installed_package_set(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        let ctx = DriftCtx::new(root.into(), false);
-        let config = format!(
-            "{}{LANE}",
-            CONVERGE.replace("sqlite_vec_enable = false", "sqlite_vec_enable = true")
-        );
-        write(root, SSOT, &config)?;
-        assert!(
-            converge(&ctx).is_err_and(|e| e.contains("packages.ai.python_requirements is missing"))
-        );
-        let packages = "[packages.ai]\npython_requirements = [\"usr/lib/mios/agent-pipe/requirements.txt\"]\npkgs = [\"python3\"]\n[packages.bloat]\nenable = false\npkgs = [\"python3-sqlite-vec\"]\n";
-        write(root, SSOT, &format!("{config}{packages}"))?;
-        assert!(converge(&ctx).is_err_and(|e| e.contains("requirements.txt")));
-        write(
-            root,
-            "usr/lib/mios/agent-pipe/requirements.txt",
-            "# sqlite-vec\nfastapi\nsqlite-vecx\n",
-        )?;
-        assert!(converge(&ctx).is_err_and(|e| e.contains(
-            "mios.toml:6: [converge.memory].sqlite_vec_enable = true but no package set"
-        )));
-        write(
-            root,
-            "usr/lib/mios/agent-pipe/requirements.txt",
-            "fastapi\nSqlite_Vec>=0.1 ; python_version >= '3.9'\n",
-        )?;
-        assert!(converge(&ctx).is_ok());
-        write(
-            root,
-            "usr/lib/mios/agent-pipe/requirements.txt",
-            "fastapi\n",
-        )?;
-        write(
-            root,
-            SSOT,
-            &format!(
-                "{config}{}",
-                packages.replace("enable = false", "enable = true")
-            ),
-        )?;
-        assert!(converge(&ctx).is_ok());
-        assert_eq!(
-            requirement("  Foo.Bar__baz[extra]>=1 # c").as_deref(),
-            Some("foo-bar-baz")
-        );
-        assert_eq!(requirement("-r other.txt"), None);
-        Ok(())
-    }
-
-    #[test]
-    fn router_parity_runs_the_test_and_maps_every_intent_branch(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        let ctx = DriftCtx::new(root.into(), false);
-        assert!(router(&ctx).is_err_and(|e| e.contains("router parity input is missing")));
-        write(root, SSOT, "[drift.lint]\npython = \"python3\"\n")?;
-        let test = "import json, os, sys\nrows = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tests', 'router_corpus.json')))\nbad = [r for r in rows if r.get('expected_mode') != r.get('input', {}).get('intent')]\nfor r in bad:\n    print('[FAIL] ' + r['description'])\nprint('[PASS] ran')\nsys.exit(1 if bad else 0)\n";
-        write(root, PARITY_TEST, test)?;
-        write(root, CORPUS, "[]")?;
-        write(
-            root,
-            SERVER,
-            "def route(plan):\n    if plan.get(\"intent\") == \"chat\":\n        return 1\n",
-        )?;
-        write(
-            root,
-            "usr/lib/mios/agent-pipe/mios_pipe/routing/router.py",
-            "def r(intent):\n    return intent == 'CHAT'\n",
-        )?;
-        write(
-            root,
-            "usr/lib/mios/agent-pipe/mios_pipe/routing/test_router.py",
-            "assert intent == 'ghost'\n",
-        )?;
-        assert!(router(&ctx).is_err_and(|e| e.contains("router_corpus.json:1: corpus has no rows")));
-        let corpus = "[{\"description\":\"chat row\",\"input\":{\"intent\":\"chat\"},\"expected_mode\":\"chat\"},{\"description\":\"empty\",\"input\":{}}]";
-        write(
-            root,
-            CORPUS,
-            &corpus.replace(",\"input\":{}}", ",\"input\":{},\"expected_mode\":null}"),
-        )?;
-        assert!(router(&ctx).is_ok_and(|m| m.contains("4 subject")));
-        write(
-            root,
-            CORPUS,
-            &corpus.replace("\"expected_mode\":\"chat\"", "\"expected_mode\":\"agent\""),
-        )?;
-        assert!(router(&ctx).is_err_and(|e| e.contains("router parity test")
-            && e.contains("[FAIL] chat row")
-            && !e.contains("[PASS]")));
-        write(
-            root,
-            CORPUS,
-            &corpus.replace(",\"input\":{}}", ",\"input\":{},\"expected_mode\":null}"),
-        )?;
-        write(root, SERVER, "def route(plan):\n    if plan.get(\"intent\") == \"chat\":\n        return 1\n    elif intent == 'dag':\n        return 2\n")?;
-        assert!(router(&ctx).is_err_and(|e| e
-            .contains("server.py:4: intent == \"dag\" branch is not represented")
-            && !e.contains("ghost")));
-        fs::remove_file(root.join(SERVER))?;
-        assert!(router(&ctx).is_err_and(|e| e.contains("server.py")));
-        write(root, SERVER, "\n")?;
-        write(
-            root,
-            SSOT,
-            "[drift.lint]\npython = \"mios-no-such-python\"\n",
-        )?;
-        assert!(router(&ctx).is_err_and(|e| e.contains("cannot run SSOT drift.lint.python")));
-        Ok(())
-    }
-
-    /// The registered check, not only the helper: in-bounds SSOT is a Pass and
-    /// a planted out-of-bounds value is a Fail through `Check::run`.
-    #[test]
-    fn converge_ssot_check_passes_in_bounds_ssot_and_fails_a_planted_zstd_level(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        write(root, SSOT, &format!("{CONVERGE}{LANE}"))?;
-        let ctx = DriftCtx::new(root.into(), false);
-        let verdict = ConvergeSSOTCheck.run(&ctx);
-        assert!(
-            matches!(verdict, Verdict::Pass(ref t) if t.contains("7 subject")),
-            "{verdict:?}"
-        );
-        write(
-            root,
-            SSOT,
-            &format!("{}{LANE}", CONVERGE.replace("= 10", "= 20")),
-        )?;
-        let verdict = ConvergeSSOTCheck.run(&ctx);
-        assert!(
-            matches!(verdict, Verdict::Fail(ref t) if t.contains("mios.toml:9:") && t.contains("1..19, got 20")),
-            "{verdict:?}"
-        );
-        Ok(())
+    fn requirement_names_are_normalised() {
+        for (line, want) in [
+            ("  Foo.Bar__baz[extra]>=1 # c", Some("foo-bar-baz")),
+            ("-r other.txt", None),
+        ] {
+            assert_eq!(requirement(line).as_deref(), want, "{line}");
+        }
     }
 }

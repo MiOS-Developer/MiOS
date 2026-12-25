@@ -198,6 +198,36 @@ const CASES: &[Case] = &[
         set(root, "[blade.requires]\n\"mios-a\" = [\"nope\"]\n");
         fan_out().refused("nope").map(drop)
     }),
+    (
+        "render-dropins copies an any-of drop-in, which must exist",
+        || {
+            const ANY: &str = "usr/share/mios/dropins/blade-any-mios-llm-light.conf";
+            let kept = |line: &&str| !line.is_empty() && !line.starts_with('#');
+            assert_eq!(
+                text(ANY).lines().filter(kept).collect::<Vec<_>>(),
+                [
+                    "[Unit]",
+                    "ConditionPathExists=|/etc/mios/blade.d/service-plane",
+                    "ConditionPathExists=|/etc/mios/blade.d/seat-floor",
+                ]
+            );
+            let lone = files("^usr/share/mios/dropins/blade-seat-floor.conf$");
+            assert!(lone.is_empty(), "an opt-in capability has its own drop-in");
+            let dir =
+                scratch("[blade.any_of]\nmios-llm-light = [\"service-plane\", \"seat-floor\"]\n");
+            write(&dir.path().join(ANY), text(ANY));
+            let fan_out = || {
+                native("miosd")
+                    .args(["render-dropins", "--root"])
+                    .args([dir.path()])
+            };
+            fan_out().ok()?;
+            let made = "usr/lib/systemd/system/mios-llm-light.service.d/50-blade-any.conf";
+            assert_eq!(read(dir.path(), made), text(ANY));
+            fs::remove_file(dir.path().join(ANY))?;
+            fan_out().refused("blade-any-mios-llm-light").map(drop)
+        },
+    ),
     ("render-sshd writes the sshd files", || {
         let good = "[ports]\nssh=8100\nssh_wsl=22\n[ssh]\nuser=\"agent\"\nlogin_networks=[\"10.0.0.0/8\"]\n\
             [ssh.ca]\nca_file=\"/etc/ssh/ca.pub\"\nprincipals_dir=\"/usr/lib/ssh/p\"\n";

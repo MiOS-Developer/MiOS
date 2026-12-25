@@ -1,17 +1,10 @@
 #!/usr/bin/env python3
-"""task_1759: planner/compute-judge calls ride the pooled httpx client; the
-no-adhoc-httpx-client drift gate rejects a planted per-call client."""
-import asyncio, os, shutil, subprocess, sys, tempfile, unittest
+"""task_1759: planner/compute-judge calls ride the pooled httpx client."""
+import asyncio, os, sys, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PIPE = os.path.join(ROOT, "usr/lib/mios/agent-pipe")
 sys.path.insert(0, PIPE)
-
-
-def gate(root):
-    env = dict(os.environ, MIOS_DRIFT_ROOT=root)
-    return subprocess.run([sys.executable, os.path.join(ROOT, "tools/drift-checks.py"),
-                           "no-adhoc-httpx-client"], env=env, capture_output=True, text=True)
 
 
 class Pool(unittest.TestCase):
@@ -64,35 +57,6 @@ class Pool(unittest.TestCase):
         for rel in ("mios_pipe/routing/planner.py", "server.py"):
             src = open(os.path.join(PIPE, rel)).read()
             self.assertNotIn("httpx.AsyncClient(", src, rel)
-
-
-class Gate(unittest.TestCase):
-    def test_clean_tree_passes(self):
-        r = gate(ROOT)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-
-    def _scratch(self):
-        d = tempfile.mkdtemp(prefix="mios-gate-")
-        self.addCleanup(shutil.rmtree, d, True)
-        os.makedirs(os.path.join(d, "usr/share/mios"))
-        shutil.copy(os.path.join(ROOT, "usr/share/mios/mios.toml"), os.path.join(d, "usr/share/mios/mios.toml"))
-        os.makedirs(os.path.join(d, "usr/lib/mios/agent-pipe/mios_pipe/routing"))
-        return d
-
-    def test_planted_client_rejected(self):
-        d = self._scratch()
-        open(os.path.join(d, "usr/lib/mios/agent-pipe/mios_pipe/routing/new.py"), "w").write(
-            "import httpx\nasync def f():\n    async with httpx.AsyncClient(timeout=1) as s:\n        pass\n")
-        r = gate(d)
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("routing/new.py", r.stdout)
-
-    def test_comment_and_tests_ignored(self):
-        d = self._scratch()
-        base = os.path.join(d, "usr/lib/mios/agent-pipe")
-        open(os.path.join(base, "ok.py"), "w").write("# httpx.AsyncClient( only in a comment\n")
-        open(os.path.join(base, "test_x.py"), "w").write("httpx.AsyncClient(\n")
-        self.assertEqual(gate(d).returncode, 0)
 
 
 if __name__ == "__main__":
