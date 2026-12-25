@@ -23,10 +23,17 @@ use axum::{
     Json,
 };
 use futures_util::{future::BoxFuture, stream::BoxStream, StreamExt};
+use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fmt, sync::Arc, time::Duration};
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    fmt,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 use tokio::{sync::mpsc, task::JoinError, time::sleep};
 
 /// The most that is read of one model's reply.
@@ -416,6 +423,33 @@ pub fn collect_chat_stream<'a>(
     })
 }
 
+fn regex(pattern: &str) -> Regex {
+    Regex::new(pattern).unwrap_or_else(|e| unreachable!("a fixed pattern: {e}"))
+}
+
+/// Some servers cut a text inside an emoji. `event` with `half`, the first half of a surrogate pair that ended a text of the event
+/// before, put back where the second one stands, and the half this event ends with, taken out of it. A half whose other never comes
+/// is left out.
+fn rejoined<'a>(event: &'a str, half: &str) -> (Cow<'a, str>, String) {
+    static LAST: LazyLock<Regex> =
+        LazyLock::new(|| regex(r#"((?:^|[^\\])(?:\\\\)*)(\\u[dD][89abAB][[:xdigit:]]{2})""#));
+    static FIRST: LazyLock<Regex> =
+        LazyLock::new(|| regex(r#"([:\[,]\s*")(\\u[dD][c-fC-F][[:xdigit:]]{2})"#));
+    let mut event = Cow::Borrowed(event);
+    if !half.is_empty() {
+        event = FIRST
+            .replace_all(&event, format!("${{1}}{half}${{2}}"))
+            .into_owned()
+            .into();
+    }
+    let Some(found) = LAST.captures(&event) else {
+        return (event, String::new());
+    };
+    let half = found[2].to_owned();
+    let event = LAST.replace_all(&event, "${1}\"").into_owned();
+    (event.into(), half)
+}
+
 /// The lines of a reply put together. A partial, malformed or unacknowledged stream is never a result.
 async fn read_chat_stream(
     response: http::Response,
@@ -442,6 +476,7 @@ async fn read_chat_stream(
     // The data lines of the event being read, and the lines of a reply that is no event stream.
     let (mut data, mut plain) = (Vec::<String>::new(), Vec::<String>::new());
     let (mut saw_sse, mut over) = (false, false);
+    let mut half = String::new();
     'reply: while !over {
         let found = match pieces.next().await {
             Some(piece) => lines.feed(&piece?),
@@ -479,9 +514,11 @@ async fn read_chat_stream(
                 data.clear();
                 break 'reply;
             }
+            let (event, rest) = rejoined(&event, &half);
             match py::loads(&event) {
                 Ok(raw) => {
                     data.clear();
+                    half = rest;
                     whole.take(&raw).await?;
                 }
                 Err(_) if line.is_empty() => return Err(code("invalid_sse_json")),
@@ -1479,6 +1516,27 @@ mod tests {
             let read = collect(&app, &label, "200 OK", wire).await;
             assert_eq!(read, (Ok(wanted), events), "{label}");
         }
+
+        // An emoji cut in two between events is whole again. The third text ends with a backslash and "ud83d"; the last half
+        // stays alone.
+        let say = |text: &str| {
+            let delta = format!(r#"{{"content": "{text}", "reasoning": "{text}"}}"#);
+            format!(r#"data: {{"choices": [{{"delta": {delta}, "finish_reason": null}}]}}"#)
+                + "\n\n"
+        };
+        let end = "data: {\"choices\": [{\"delta\": {}, \"finish_reason\": \"stop\"}]}\n\n";
+        let texts = [
+            r"a \ud83d",
+            r"\uDE00\ud83d",
+            r"\ude01 \\ud83d",
+            r"\ude00",
+            r"b\ud83d",
+        ];
+        let wire = cut(&(texts.map(say).concat() + end), 65536);
+        let (result, _) = collect(&app, "an emoji cut in two", "200 OK", wire).await;
+        let message = &result.unwrap()["choices"][0]["message"];
+        assert_eq!(message["content"], "a 😀😁 \\ud83d\u{fffd}b");
+        assert_eq!(message["reasoning_content"], message["content"]);
 
         // ---- what is never one
         let stop = r#"data: {"choices":[{"delta":{},"finish_reason":"stop"}]}"#;

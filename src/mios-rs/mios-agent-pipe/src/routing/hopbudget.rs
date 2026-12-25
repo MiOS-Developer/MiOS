@@ -63,38 +63,84 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_chain_grows_and_finds_its_own_member() {
-        assert_eq!(append_via("", "a"), "a");
-        assert_eq!(append_via(" a,b ", " c "), "a,b,c");
-        assert_eq!(append_via("a", " "), "a");
-        assert!(is_loop("A, b ,C", "c") && is_loop("a, B", " b"));
-        assert!(!is_loop("a,b", "z") && !is_loop("", "a") && !is_loop("a,,b", ""));
-        assert!(!is_loop("node-10", "node-1"));
-    }
-
-    #[test]
-    fn the_depth_crosses_the_hop_and_never_resets_by_overflow() {
-        let depths = ["3", " 4 ", "+5", "-2", "abc", "", "1.5"].map(seed_depth);
-        assert_eq!(depths, [3, 4, 5, 0, 0, 0, 0]);
+    fn hops_are_counted_named_and_limited() {
+        for (depth, limit, expected) in [
+            (2, 4, false),
+            (3, 4, false),
+            (4, 4, true),
+            (5, 4, true),
+            (99, 0, false),
+        ] {
+            assert_eq!(
+                depth_exhausted(depth, limit),
+                expected,
+                "{depth} of {limit}"
+            );
+        }
+        for (header, depth) in [
+            ("3", 3),
+            (" 4 ", 4),
+            ("+5", 5),
+            ("-2", 0),
+            ("abc", 0),
+            ("", 0),
+            ("1.5", 0),
+        ] {
+            assert_eq!(seed_depth(header), depth, "header {header:?}");
+        }
         for huge in ["99999999999999999999", "9223372036854775807"] {
             // One more hop, as the server counts it, must stay past the limit.
-            assert!(depth_exhausted(seed_depth(huge).wrapping_add(1), 4));
+            let next = seed_depth(huge).wrapping_add(1);
+            assert!(depth_exhausted(next, 4), "header {huge}");
         }
-        assert!(depth_exhausted(4, 4) && !depth_exhausted(3, 4) && !depth_exhausted(99, 0));
+
+        for (chain, id, expected) in [
+            ("", "a", "a"),
+            ("a,b", "c", "a,b,c"),
+            (" a,b ", " c ", "a,b,c"),
+            ("a", "", "a"),
+            ("a", " ", "a"),
+        ] {
+            assert_eq!(append_via(chain, id), expected, "{chain:?} + {id:?}");
+        }
+        for (chain, id, expected) in [
+            ("A,b,C", "c", true),
+            ("A, b ,C", "c", true),
+            ("a, B", " b", true),
+            ("a,b", "z", false),
+            ("", "a", false),
+            ("a,b", "", false),
+            ("a,,b", "", false),
+            ("node-10", "node-1", false),
+        ] {
+            assert_eq!(is_loop(chain, id), expected, "{id:?} in {chain:?}");
+        }
     }
 
     #[test]
     fn effort_scales_the_width_within_the_cap() {
-        let at = |effort| effort_width(effort, 2, 6);
-        assert_eq!(
-            ["low", "medium", "High ", "max", "xhigh", "weird", ""].map(at),
-            [1, 2, 5, 6, 6, 2, 2]
-        );
-        // 0.5 gives 3.5 and 0.3 gives 2.5: ties go to the even number.
-        assert_eq!(
-            ["0.0", "0.3", "0.5", "1.0", "7", "-3", "nan"].map(at),
-            [1, 2, 4, 6, 6, 1, 2]
-        );
-        assert_eq!(effort_width("high", 9, 0), 1);
+        for (effort, base, cap, width) in [
+            ("low", 2, 6, 1),
+            ("medium", 2, 6, 2),
+            ("High ", 2, 6, 5),
+            ("max", 2, 6, 6),
+            ("xhigh", 2, 6, 6),
+            ("weird", 2, 6, 2),
+            ("weird", 3, 6, 3),
+            ("", 2, 6, 2),
+            ("0.0", 2, 6, 1),
+            // 2.5 and 3.5: ties go to the even number.
+            ("0.3", 2, 6, 2),
+            ("0.5", 2, 6, 4),
+            ("1.0", 2, 6, 6),
+            ("7", 2, 6, 6),
+            ("-3", 2, 6, 1),
+            ("nan", 2, 6, 2),
+            ("low", 1, 1, 1),
+            ("high", 9, 0, 1),
+        ] {
+            let got = effort_width(effort, base, cap);
+            assert_eq!(got, width, "{effort:?} from {base} to {cap}");
+        }
     }
 }

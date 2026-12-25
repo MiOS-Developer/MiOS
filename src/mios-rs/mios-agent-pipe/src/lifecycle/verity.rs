@@ -506,7 +506,7 @@ async fn quick_search(app: &Arc<App>, query: &str) -> Vec<String> {
 }
 
 /// What a model gave as a list, as Python walks it: an object by its names, a text by its characters.
-fn listed(value: &Value) -> Vec<String> {
+pub fn listed(value: &Value) -> Vec<String> {
     match value {
         Value::Array(items) => items.iter().map(py::str).collect(),
         Value::Object(items) => items.keys().cloned().collect(),

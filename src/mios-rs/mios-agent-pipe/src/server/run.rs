@@ -52,7 +52,10 @@ use axum::{
     routing::get,
     Json, Router,
 };
-use futures_util::FutureExt;
+use futures_util::{
+    future::{ready, BoxFuture},
+    FutureExt,
+};
 use head::{is_plainly_framed, refuse_handshake, respelled, Heads};
 use regex::Regex;
 use serde_json::json;
@@ -738,8 +741,7 @@ async fn connection(stream: Stream, mut scope: Scope, serving: Arc<Serving>) {
     // `Io` has the only receiver but this one, which ends with this task: right after `Io` itself.
     let mut is_cut = cut.subscribe();
     let service = hyper::service::service_fn(|request| {
-        let (serving, scope, wire) = (serving.clone(), scope.clone(), wire.clone());
-        async move { Ok::<_, Infallible>(answer(&serving, scope, &wire, request).await) }
+        answer(&serving, scope.clone(), wire.clone(), request).map(Ok::<_, Infallible>)
     });
     let mut halted = serving.halted.clone();
     {
@@ -776,45 +778,19 @@ async fn connection(stream: Stream, mut scope: Scope, serving: Arc<Serving>) {
     let _ = gone.await;
 }
 
-async fn answer(
+/// Begins the request before it returns: when the client left right behind its request, the HTTP library drops what this
+/// gives without ever polling it.
+fn answer(
     serving: &Arc<Serving>,
     mut scope: Scope,
-    wire: &Arc<Wire>,
+    wire: Arc<Wire>,
     request: hyper::Request<hyper::body::Incoming>,
-) -> Response {
-    let refused = |why: &'static str| {
-        let close = [(header::CONNECTION, "close")];
-        (StatusCode::BAD_REQUEST, close, why).into_response()
-    };
-    let mut hosts = request.headers().get_all(header::HOST).iter();
-    if hosts.next().is_none() && request.version() == Version::HTTP_11
-        || hosts.next().is_some()
-        || !is_plainly_framed(request.headers())
-    {
-        return refused("Invalid HTTP request received.");
-    }
-    let (path, query) = (request.uri().path(), request.uri().query());
-    if !path.is_ascii() || !query.unwrap_or_default().is_ascii() {
-        return refused("Invalid HTTP request received.");
-    }
+) -> BoxFuture<'static, Response> {
     let websocket = is_websocket(request.headers());
-    if let Some(refusal) = websocket.then(|| refuse_handshake(&request)).flatten() {
-        return refusal;
-    }
-    let mut request = request.map(Body::new);
-    // Before any gate, so that none sees another path than the routes do.
-    match respelled(request.uri()) {
-        Ok(None) => {}
-        Ok(Some(uri)) => scope.sent_uri = Some(std::mem::replace(request.uri_mut(), uri)),
-        Err(_) => return refused("Invalid HTTP request received."),
-    }
-    if websocket {
-        scope.scheme = "ws".into();
-        // axum reads the first of several headers.
-        let upgrade = HeaderValue::from_static("Upgrade");
-        request.headers_mut().insert(header::CONNECTION, upgrade);
-    }
-    request.extensions_mut().insert(scope);
+    let request = match accepted(request, &mut scope, websocket) {
+        Ok(request) => request,
+        Err(refusal) => return ready(*refusal).boxed(),
+    };
     let abandon = ctx::Abandon::new();
     let router = serving.router.clone();
     let work = ctx::scope({
@@ -826,32 +802,81 @@ async fn answer(
     });
     let work = AssertUnwindSafe(work).catch_unwind();
     let answered = if websocket {
-        work.await.ok()
+        work.map(Result::ok).boxed()
     } else {
         // The handler finishes what it began, also for a client that left, unless it is in work that ends with it.
-        let (_client, left) = oneshot::channel::<Infallible>();
+        let (client, left) = oneshot::channel::<Infallible>();
         let run = serving.spawn(async move {
             tokio::select! {
                 done = work => done.ok(),
                 () = async { let _ = left.await; abandon.wanted().await } => None,
             }
         });
-        run.await.ok().flatten().flatten()
+        async move {
+            let _client = client;
+            run.await.ok().flatten().flatten()
+        }
+        .boxed()
     };
-    let Some(Ok(mut response)) = answered else {
-        crate::error!("a request handler failed");
-        return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
-    };
-    if response.status() == StatusCode::SWITCHING_PROTOCOLS {
-        wire.upgraded();
-    } else if websocket {
-        let headers = response.headers_mut();
-        headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
-        headers
-            .entry(header::CONTENT_TYPE)
-            .or_insert(HeaderValue::from_static("text/plain"));
+    async move {
+        let Some(Ok(mut response)) = answered.await else {
+            crate::error!("a request handler failed");
+            return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
+        };
+        if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+            wire.upgraded();
+        } else if websocket {
+            let headers = response.headers_mut();
+            headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
+            headers
+                .entry(header::CONTENT_TYPE)
+                .or_insert(HeaderValue::from_static("text/plain"));
+        }
+        response
     }
-    response
+    .boxed()
+}
+
+/// The request as the gates and routes get it, or the refusal of one that the Python does not take.
+fn accepted(
+    request: hyper::Request<hyper::body::Incoming>,
+    scope: &mut Scope,
+    websocket: bool,
+) -> Result<Request, Box<Response>> {
+    let refused = || {
+        let close = [(header::CONNECTION, "close")];
+        let why = "Invalid HTTP request received.";
+        Box::new((StatusCode::BAD_REQUEST, close, why).into_response())
+    };
+    let mut hosts = request.headers().get_all(header::HOST).iter();
+    if hosts.next().is_none() && request.version() == Version::HTTP_11
+        || hosts.next().is_some()
+        || !is_plainly_framed(request.headers())
+    {
+        return Err(refused());
+    }
+    let (path, query) = (request.uri().path(), request.uri().query());
+    if !path.is_ascii() || !query.unwrap_or_default().is_ascii() {
+        return Err(refused());
+    }
+    if let Some(refusal) = websocket.then(|| refuse_handshake(&request)).flatten() {
+        return Err(Box::new(refusal));
+    }
+    let mut request = request.map(Body::new);
+    // Before any gate, so that none sees another path than the routes do.
+    match respelled(request.uri()) {
+        Ok(None) => {}
+        Ok(Some(uri)) => scope.sent_uri = Some(std::mem::replace(request.uri_mut(), uri)),
+        Err(_) => return Err(refused()),
+    }
+    if websocket {
+        scope.scheme = "ws".into();
+        // axum reads the first of several headers.
+        let upgrade = HeaderValue::from_static("Upgrade");
+        request.headers_mut().insert(header::CONNECTION, upgrade);
+    }
+    request.extensions_mut().insert(scope.clone());
+    Ok(request)
 }
 
 #[cfg(test)]
@@ -1781,6 +1806,30 @@ mod tests {
         }
         running.stop().await; // waits for the work nobody listens to any more
         assert!(done[0].load(Ordering::SeqCst) && !done[1].load(Ordering::SeqCst));
+    }
+
+    /// The bytes and the end of the connection lie there together, so the first read of the server finds both.
+    #[tokio::test]
+    async fn a_whole_request_is_served_when_its_client_left_right_behind_it() {
+        let bodies: Arc<Mutex<Vec<String>>> = Arc::default();
+        let kept = bodies.clone();
+        let keep = post(move |body: String| async move { kept.lock().unwrap().push(body) });
+        let running = Running::new(Router::new().route("/work", keep), |_| {}).await;
+        for body in ["one", "two"] {
+            let mut stream = std::net::TcpStream::connect(running.address).unwrap();
+            let text = format!("POST /work HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\n{body}");
+            std::io::Write::write_all(&mut stream, text.as_bytes()).unwrap();
+        }
+        // One of them leaves its body unfinished: that is no request.
+        let mut stream = std::net::TcpStream::connect(running.address).unwrap();
+        let text = b"POST /work HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\nhalf";
+        std::io::Write::write_all(&mut stream, text).unwrap();
+        drop(stream);
+        sleep(Duration::from_millis(300)).await;
+        running.stop().await;
+        let mut bodies = bodies.lock().unwrap().clone();
+        bodies.sort();
+        assert_eq!(bodies, ["one", "two"]);
     }
 
     #[tokio::test]

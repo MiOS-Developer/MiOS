@@ -317,7 +317,8 @@ async fn an_answer_is_finished_and_paid_for_whole_or_in_pieces() {
                 "options": null, "think": null, "num_ctx": null, "_allow_write": null}),
             ..after(
                 "tools go with the request, private fields do not",
-                vec![(200, chrome.to_string())],
+                // A server written in Python may say NaN.
+                vec![(200, chrome.to_string().replacen('{', "{\"ms\":NaN,", 1))],
                 "the real answer",
             )
         },
@@ -677,6 +678,34 @@ async fn an_answer_is_finished_and_paid_for_whole_or_in_pieces() {
         })
         .collect();
     assert_eq!(sent, ["0123456", "13456", "13456"]);
+
+    // ---- a limited caller never reaches Hermes, and the other agents hear of the limit
+    for (without, others, hermes_asked) in [
+        (None, None, 2),
+        (Some(""), None, 2),
+        (Some("desktop"), Some("desktop"), 0),
+    ] {
+        let (hermes, hermes_at) = Script::new(&[]).serve().await;
+        let (other, other_at) = Script::new(&[]).serve().await;
+        let app = App::for_test(PLAIN, &[("MIOS_AGENTS_HERMES_ENDPOINT", &hermes_at)]);
+        let hermes_cfg = json!({"endpoint": hermes_at, "model": "h"});
+        app.part::<AgentRegistry>()
+            .insert("hermes", hermes_cfg.clone());
+        let cfg = json!({"endpoint": other_at, "model": "m", "failover_agents": ["hermes"]});
+        ctx::scope(async {
+            without.map(|without| ctx::set(Without(without.into())));
+            // As the stand-in of an agent that failed, then asked for itself.
+            let _ = call_agent_complete(&app, "secondary", &cfg, &request(), &[], true).await;
+            let q: Arc<dyn StreamSink> = Arc::new(Seen::default());
+            call_agent_stream_inner(&app, "hermes", &hermes_cfg, &request(), &[], q, true).await;
+        })
+        .await;
+        assert_eq!(hermes.lines().len(), hermes_asked, "{without:?}");
+        let asked = lock(&other.asked);
+        assert_eq!(asked.len(), 1, "{without:?}");
+        let told = asked[0].1.get("mios-without").map(String::as_str);
+        assert_eq!(told, others, "{without:?}");
+    }
 
     // ---- the cost of a call goes to its lane
     for (enable, dispatches) in [("true", 1), ("false", 0)] {

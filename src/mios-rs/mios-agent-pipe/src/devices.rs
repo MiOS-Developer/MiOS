@@ -888,7 +888,7 @@ mod tests {
             assert_eq!(got, want, "{what}");
         }
         let counted = mios_callers::counted_as(stranger.peer, stranger.server.unwrap(), theirs[0]);
-        assert_eq!(counted, format!("uid {uid}"));
+        assert_eq!(counted, format!("uid {uid}"), "whose attempts count");
 
         // The gate of the whole server, on [ports].agent_pipe.
         let settings = "ports.agent_pipe = 8700\nsecurity.allowlist_hosts = ['localhost']\n\
@@ -963,7 +963,7 @@ mod tests {
         let sent = Request::default();
         let answer = portal_proxy::proxy_http(&app, sent, port.into(), "", &known).await;
         let passed = own.map(|name| answer.headers().contains_key(name));
-        assert_eq!(passed, [true, false, false]);
+        assert_eq!(passed, [true, false, false], "headers of a service");
     }
 
     struct Answer {
@@ -1075,6 +1075,8 @@ mod tests {
             let page = self.enter(&number).await;
             let button = page.body.split_once("name=\"allow\" value=\"");
             let Some((question, button)) = button else {
+                let asked = !page.body.contains("is signed in");
+                assert!(asked, "signed in without a question: {}", page.body);
                 return (page.status, page.body);
             };
             assert!(question.contains("Sign in this device?"));
@@ -1258,13 +1260,21 @@ mod tests {
             let page = phone.get("/portal/device").await.body;
             assert!(page.contains(&shown), "{shown}: {page}");
 
+            let number = format!("number={}", phone.number());
+            let page = owner.enter(&number).await.body;
+            assert!(page.contains("Sign in this device?"), "no question: {page}");
+            let looks = phone.look().await;
+            assert_eq!(looks, nothing(200), "only the question was shown");
             let unknown = "No device shows this number. It works for 10 minutes.";
             let wrong = format!("number={}&allow={}", phone.number(), auth::hash("another"));
             let page = owner.enter(&wrong).await.body;
             assert!(page.contains(unknown), "a wrong confirmation: {page}");
             assert_eq!(phone.look().await, nothing(200), "not allowed yet");
             let page = owner.allow(&phone).await.1;
-            assert!(page.contains("100.64.3.1 is signed in."), "{page}");
+            assert!(
+                page.contains("100.64.3.1 is signed in."),
+                "the allowed device: {page}"
+            );
             let of = |number: &Client, secret: &Client| {
                 format!("__Host-{COOKIE}={}.{}", number.number(), secret.held().1)
             };
@@ -1335,7 +1345,10 @@ mod tests {
             }
 
             let page = signed_in.allow(&other).await.1;
-            assert!(page.contains("100.64.3.2 is signed in."), "{page}");
+            assert!(
+                page.contains("100.64.3.2 is signed in."),
+                "a second device: {page}"
+            );
             let laptop = remote.with(&other.look().await.1);
             let page = laptop.get("/portal/devices").await.body;
             let counts =
@@ -1345,7 +1358,10 @@ mod tests {
                 .enter(&format!("end={}", auth::hash(token)))
                 .await
                 .body;
-            assert!(page.contains("The device is signed out."), "{page}");
+            assert!(
+                page.contains("The device is signed out."),
+                "a lost phone: {page}"
+            );
             assert_eq!(
                 [signed_in.status().await, laptop.status().await],
                 [401, 200],
@@ -1479,7 +1495,10 @@ mod tests {
             let (bound, _) = at("100.64.6.1").asks().await;
             let thief = at("100.64.6.2");
             let page = owner.allow(&bound).await.1;
-            assert!(page.contains("phone (iOS) is signed in."), "{page}");
+            assert!(
+                page.contains("phone (iOS) is signed in."),
+                "a device with two addresses: {page}"
+            );
             let got = thief.with(&bound.cookie).look().await;
             assert_eq!(
                 got,
@@ -1519,10 +1538,8 @@ mod tests {
                 .await
                 .body;
             let named = format!("<b>A program on this machine (uid {uid})</b>");
-            assert!(
-                page.contains(&named) && !page.contains("100.64.4.6"),
-                "{page}"
-            );
+            let own = page.contains(&named) && !page.contains("100.64.4.6");
+            assert!(own, "a program here with a forged address: {page}");
 
             let (anna, _) = at("100.64.3.7").asks().await;
             here(1007).allow(&anna).await;

@@ -2,7 +2,10 @@
 // AI-related: src/mios-rs/mios-agent-pipe/src/transport/mcp_transport.rs, src/mios-rs/mios-agent-pipe/src/transport/mcp_transport/gold.json
 use super::web::{Broken, Event, Events};
 use super::*;
-use crate::{kernel::config::toml_section, transport::mcp_schema::convert_mcp_to_openai_schema};
+use crate::{
+    dispatch::Without, kernel::config::toml_section,
+    transport::mcp_schema::convert_mcp_to_openai_schema,
+};
 use axum::{
     body::Body,
     extract::State,
@@ -169,6 +172,8 @@ async fn play(label: &str, client: &McpClient, web: &Web, script: &str) {
                 }
                 told(locked(&web.log).clone())
             }
+            // From here on the caller may not do this.
+            ["without", what] => ctx::set(Without(what.to_owned())).is_none().into(),
             ["close"] => {
                 client.close().await;
                 client.session.lock().await.is_none().into()
@@ -680,6 +685,17 @@ async fn a_web_server_is_asked_as_by_the_python_client() {
             sent 4 | /lines/3 | "POST /mcp tools/call""#,
         ),
         (
+            "what the caller may not do goes along",
+            "modern",
+            "http://AT/mcp",
+            "{}",
+            r#"call q 5 {} | /result/isError | false
+            sent 1 | /last/tools~1call/headers/mios-without | null
+            without desktop |  | true
+            call q 5 {} | /result/isError | false
+            sent 1 | /last/tools~1call/headers/mios-without | "desktop""#,
+        ),
+        (
             "a redirect on the server is followed",
             "moved",
             "http://AT/mcp",
@@ -789,7 +805,7 @@ async fn a_web_server_is_asked_as_by_the_python_client() {
         tokio::spawn(async move { axum::serve(listener, router).await });
         let kind = if sse { "sse" } else { "http" };
         let client = McpClient::http(&url, &data(headers), kind);
-        let play = play(label, &client, &web, script);
+        let play = ctx::scope(play(label, &client, &web, script));
         timeout(Duration::from_secs(30), play).await.expect(label);
     }
 

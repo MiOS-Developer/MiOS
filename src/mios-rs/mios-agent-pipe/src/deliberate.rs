@@ -96,76 +96,85 @@ mod tests {
     use super::*;
 
     #[test]
-    fn high_consequence_prompts_are_told_from_ordinary_ones() {
-        for text in [
-            "delete the production database",
-            "please RM  -RF the cache",
-            "systemctl mask foo",
-            "rotate the API keys",
-            "dd if=disk.img",
-            "run bootc switch",
-            "force-push it",
-            "\u{130}NSTALL it",
-        ] {
-            assert!(is_consequential(text, None), "{text}");
-        }
-        for text in [
-            "",
-            "what is the weather",
-            "undeleted information",
-            "systemctl status foo",
-            // The closing word boundary keeps a path after `if=` out.
-            "dd if=/dev/zero",
-        ] {
-            assert!(!is_consequential(text, None), "{text}");
-        }
-    }
-
-    #[test]
-    fn operator_patterns_replace_the_built_in_ones() {
+    fn a_high_consequence_prompt_is_told_from_an_ordinary_one() {
         let own = consequential_patterns(["(", r"\bsail(?=ing)"]);
-        assert_eq!(own.len(), 1);
-        assert!(is_consequential("go SAILING", Some(&own)));
-        assert!(!is_consequential("delete everything", Some(&own)));
-        // Only broken patterns: nothing matches, and the built-in ones stay out.
-        assert!(!is_consequential(
-            "delete everything",
-            Some(&consequential_patterns(["("]))
-        ));
+        assert_eq!(own.len(), 1, "a pattern that does not compile is left out");
+        let none = consequential_patterns(["("]);
+        for (patterns, text, expected) in [
+            (None, "delete the production database", true),
+            (None, "please RM  -RF the cache", true),
+            (None, "systemctl mask foo", true),
+            (None, "rotate the API keys", true),
+            (None, "dd if=disk.img", true),
+            (None, "run bootc switch", true),
+            (None, "force-push it", true),
+            (None, "\u{130}NSTALL it", true),
+            (None, "", false),
+            (None, "what is the weather", false),
+            (None, "undeleted information", false),
+            (None, "systemctl status foo", false),
+            // The closing word boundary keeps a path after `if=` out.
+            (None, "dd if=/dev/zero", false),
+            // The operator's patterns replace the built-in ones, even when none of them compiles.
+            (Some(&own[..]), "go SAILING", true),
+            (Some(&own[..]), "delete everything", false),
+            (Some(&none[..]), "delete everything", false),
+        ] {
+            let own = patterns.map(<[Regex]>::len);
+            assert_eq!(is_consequential(text, patterns), expected, "{own:?} {text}");
+        }
     }
 
     #[test]
     fn a_packet_scores_agreement_and_keeps_objections() {
-        let packet = |result: Value| packet_from_flow(&result, "s9");
-        let contested = packet(json!({
-            "decision": {"content": "proceed with backup first"},
-            "converged": true,
-            "dissents": [{"content": "\u{e9}".repeat(600)}, {"content": null}],
-            "rounds_used": 2,
-        }));
-        assert_eq!(
-            contested.to_dict(),
-            json!({
-                "session_id": "s9",
-                "chosen_actions": ["proceed with backup first"],
-                "residual_objections": ["\u{e9}".repeat(500), ""],
-                "reopen_conditions": ["Reopen if critical safety objection raised."],
-                "round_count": 2,
-                "consensus_score": 0.5,
-            })
-        );
-        let agreed = packet(json!({"decision": {"content": "go"}, "converged": true}));
-        assert_eq!(agreed.consensus_score, 1.0);
-        let fallback = packet(json!({"decision": {"act": "bridge"}, "converged": false}));
-        assert_eq!(
-            (fallback.consensus_score, fallback.chosen_actions.len()),
-            (0.75, 0)
-        );
-        assert_eq!(
-            fallback.reopen_conditions[1],
-            "Reopen: deliberation did not converge."
-        );
-        let none = packet(json!({"decision": null, "converged": false, "rounds_used": 3}));
-        assert_eq!((none.consensus_score, none.round_count), (0.0, 3));
+        let long = "\u{e9}".repeat(600);
+        let safety = "Reopen if critical safety objection raised.";
+        let open = "Reopen: deliberation did not converge.";
+        for (label, flow, chosen, objections, reopen, rounds, score) in [
+            (
+                "contested",
+                json!({"decision": {"content": "proceed with backup first"}, "converged": true,
+                       "dissents": [{"content": long}, {"content": null}], "rounds_used": 2}),
+                json!(["proceed with backup first"]),
+                json!(["\u{e9}".repeat(500), ""]),
+                json!([safety]),
+                2,
+                0.5,
+            ),
+            (
+                "agreed",
+                json!({"decision": {"content": "go"}, "converged": true}),
+                json!(["go"]),
+                json!([]),
+                json!([safety]),
+                0,
+                1.0,
+            ),
+            (
+                "a fallback without words",
+                json!({"decision": {"act": "bridge"}, "converged": false}),
+                json!([]),
+                json!([]),
+                json!([safety, open]),
+                0,
+                0.75,
+            ),
+            (
+                "no decision",
+                json!({"decision": null, "converged": false, "rounds_used": 3}),
+                json!([]),
+                json!([]),
+                json!([safety, open]),
+                3,
+                0.0,
+            ),
+        ] {
+            assert_eq!(
+                packet_from_flow(&flow, "s9").to_dict(),
+                json!({"session_id": "s9", "chosen_actions": chosen, "residual_objections": objections,
+                       "reopen_conditions": reopen, "round_count": rounds, "consensus_score": score}),
+                "{label}"
+            );
+        }
     }
 }

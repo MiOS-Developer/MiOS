@@ -502,6 +502,8 @@ pub struct Config {
     pub backend_hostport: String,
     /// Where the backend's key may be sent.
     pub auth_hostports: HashSet<String>,
+    /// Host and port of Hermes as a helper agent.
+    pub hermes_worker_hostport: String,
     /// The Authorization of each agent's own endpoint; the agent registry rebuilds it on each load.
     pub agent_auth_by_hostport: Mutex<HashMap<String, String>>,
     pub client_tools_passthrough: bool,
@@ -721,7 +723,8 @@ impl Part for Config {
         let hermes_worker = set("MIOS_AGENTS_HERMES_ENDPOINT")
             .or_else(|| text_of(&table("agents")["hermes"], "endpoint"))
             .unwrap_or(hermes_v1);
-        let auth_hostports = [&backend, &url(hermes), &url(hermes_worker)]
+        let hermes_worker_hostport = hostport(&url(hermes_worker)).to_owned();
+        let auth_hostports = [&backend, &url(hermes), &hermes_worker_hostport]
             .into_iter()
             .map(|endpoint| hostport(endpoint).to_owned())
             .collect();
@@ -780,6 +783,7 @@ impl Part for Config {
             backend_hostport: hostport(&backend).to_owned(),
             backend,
             auth_hostports,
+            hermes_worker_hostport,
             agent_auth_by_hostport: Mutex::default(),
             client_tools_passthrough: is_on(&env(
                 "MIOS_AGENT_PIPE_CLIENT_TOOLS_PASSTHROUGH",
