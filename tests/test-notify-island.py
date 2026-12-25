@@ -4,14 +4,8 @@
 # org.freedesktop.Notifications (Config.qml NotificationServer) and the shell's own toasts -- as ONE glass blob per output
 # that starts as the status island (ShellGeometry.drawnIslands, published by PanelWindow.qml) and grows on the island menus'
 # morph (Emerge.qml) into the card / stack below it, melting back on dismiss / expiry.
-#   1. SSOT (always): [desktop.notifications] is well-formed (position "island", timeout, max_visible, width, morph,
-#      history_max_height_px >= 1 (the NotificationCenter list cap) ...); the key set is closed;
-#      mutated copies fail (negative controls).
-#   2. static (always, MIOS_QS_DIR or the repo QML): the surface spans the output's top row (never anchored top-right), its
-#      layer namespace is glass-covered (not in [desktop.hyprland.hyprglass.config.layers] exclude_namespaces), it grows
-#      out of the drawn island with Emerge on the island's Glass.fill, its input mask is the blob, the island publishes its
-#      drawn rectangle and a notification-only reveal hook; no literal colour or radius. Mutated copies fail.
-#   3. nested (MIOS_NOTIFY_NEST_SIG + MIOS_NOTIFY_NEST_WL: a NESTED test compositor -- only HEADLESS-*/WAYLAND-* outputs, the
+#   The settings and the text checks are rows of src/mios-rs/mios-tests/src/dock_and_shell_qml/islands.rs.
+#   nested (MIOS_NOTIFY_NEST_SIG + MIOS_NOTIFY_NEST_WL: a NESTED test compositor -- only HEADLESS-*/WAYLAND-* outputs, the
 #      lane harness notify-island/nest/start.sh -- with hyprglass loaded and outputs HEADLESS-DESK 1920x1080@1 and
 #      HEADLESS-PHONE 1100x2080@2.5; never the live desktop): the test starts its OWN private dbus-daemon (a config with no
 #      service directories: nothing is ever activated, no portals) and its own Quickshell from a staged copy of the QML,
@@ -29,12 +23,11 @@
 # AI-related: usr/share/mios/quickshell/Notifications.qml, usr/share/mios/quickshell/NotifModel.qml,
 # usr/share/mios/quickshell/Config.qml, usr/share/mios/quickshell/PanelWindow.qml, usr/share/mios/quickshell/EdgeReveal.qml,
 # usr/share/mios/quickshell/ShellGeometry.qml, usr/share/mios/quickshell/Emerge.qml, usr/share/mios/quickshell/Glass.qml,
-# usr/share/mios/mios.toml [desktop.notifications] [desktop.hyprland.hyprglass], tests/test-island-sysmon.py
+# usr/share/mios/mios.toml [desktop.notifications] [desktop.hyprland.hyprglass], src/mios-rs/mios-tests/src/dock_and_shell_qml/islands.rs
 """Island notification blob tests."""
 
 from __future__ import annotations
 
-import copy
 import io
 import json
 import os
@@ -66,149 +59,6 @@ def ssot() -> dict:
 def read(name: str, qs_dir: str = QS_DIR) -> str:
     with open(os.path.join(qs_dir, name), encoding="utf-8") as f:
         return f.read()
-
-
-# ---- SSOT --------------------------------------------------------------------------------------------------------
-def notifications_errors(d: dict) -> list[str]:
-    t = d.get("desktop", {}).get("notifications")
-    if not isinstance(t, dict):
-        return ["[desktop.notifications] missing"]
-    e = []
-    if t.get("position") != "island":
-        e.append("position must be \"island\" (the only placement: out of the status island, top centre)")
-    for k, lo in (("timeout_ms", 1000), ("max_visible", 1), ("history_max_height_px", 1)):
-        if not isinstance(t.get(k), int) or isinstance(t.get(k), bool) or t[k] < lo:
-            e.append(f"{k} must be an integer >= {lo}")
-    for k in ("width_px", "morph_ms", "image_max_height_px", "actions_max"):
-        if not isinstance(t.get(k), int) or isinstance(t.get(k), bool) or t[k] < 0:
-            e.append(f"{k} must be a non-negative integer")
-    if not isinstance(t.get("body_max_lines"), int) or t["body_max_lines"] < 1:
-        e.append("body_max_lines must be an integer >= 1")
-    if not isinstance(t.get("do_not_disturb"), bool):
-        e.append("do_not_disturb must be a boolean")
-    if t.get("no_anim") is not True:
-        e.append("no_anim must be true (the blob's layer box moves; an animated box stretches the blob)")
-    extra = set(t) - {"position", "timeout_ms", "max_visible", "width_px", "morph_ms", "history_max_height_px",
-                      "image_max_height_px", "body_max_lines", "actions_max", "do_not_disturb", "no_anim"}
-    if extra:
-        e.append(f"unknown keys {sorted(extra)}")
-    return e
-
-
-class Ssot(unittest.TestCase):
-    def test_positive_table(self):
-        self.assertEqual(notifications_errors(ssot()), [])
-
-    def test_negative_bad_values(self):
-        for key, val, frag in (("position", "top-right", "position"), ("position", "top-center", "position"),
-                               ("max_visible", 0, "max_visible"),
-                               ("timeout_ms", -1, "timeout_ms"), ("width_px", -5, "width_px"), ("morph_ms", "fast", "morph_ms"),
-                               ("do_not_disturb", "no", "do_not_disturb"), ("body_max_lines", 0, "body_max_lines"),
-                               ("no_anim", False, "no_anim"), ("history_max_height_px", 0, "history_max_height_px"),
-                               ("history_max_height_px", "tall", "history_max_height_px"),
-                               ("history_max_height_px", True, "history_max_height_px"),
-                               ("anchor", "right", "unknown")):
-            d = copy.deepcopy(ssot())
-            d["desktop"]["notifications"][key] = val
-            self.assertTrue(any(frag in x for x in notifications_errors(d)), (key, notifications_errors(d)))
-        d = copy.deepcopy(ssot())
-        del d["desktop"]["notifications"]["history_max_height_px"]
-        self.assertTrue(any("history_max_height_px" in x for x in notifications_errors(d)), notifications_errors(d))
-        d = copy.deepcopy(ssot())
-        del d["desktop"]["notifications"]
-        self.assertTrue(notifications_errors(d))
-
-
-# ---- static ------------------------------------------------------------------------------------------------------
-LITERAL = re.compile(r"#[0-9a-fA-F]{6,8}\b|\b(?:color|fill|fromFill|outline|[a-zA-Z]*[rR]adius)\s*:\s*(?:-?\d|\"(?!transparent\"))")
-
-
-def glass_namespace_ok(namespace: str, d: dict) -> list[str]:
-    layers = d["desktop"]["hyprland"]["hyprglass"]
-    cfg = layers.get("config", {}).get("layers", {})
-    e = []
-    if cfg.get("enabled") is not True:
-        e.append("hyprglass layer glass is off")
-    if namespace in [x.strip() for x in str(cfg.get("exclude_namespaces", "")).split(",") if x.strip()]:
-        e.append(f"{namespace} is in the hyprglass exclude list")
-    white = layers.get("layers", [])
-    if white and namespace not in white:
-        e.append(f"{namespace} is not in the hyprglass layer whitelist")
-    return e
-
-
-def static_errors(notif: str, panel: str, edge: str, config: str, geometry: str, model: str = "") -> list[str]:
-    e = []
-    if "WlrLayershell.namespace: NotifModel.layerNamespace" not in notif:
-        e.append("the surfaces do not take NotifModel's layer namespace (the one the no_anim rule names)")
-    anchors = re.search(r"anchors\s*\{([^}]*)\}", notif)
-    a = anchors.group(1) if anchors else ""
-    if not (re.search(r"\btop:\s*true", a) and re.search(r"\bleft:\s*true", a)) or re.search(r"\bright:\s*true", a):
-        e.append("the surface must be placed from the output's top-left corner (anchors top + left), never anchored right")
-    for box in ("morphBox", "restBox"):
-        if f"margins.left: root.{box}.x" not in notif or f"implicitWidth: root.{box}.width" not in notif:
-            e.append(f"a surface box ({box}) is not placed / sized from its box")
-    if "morphBox = boxOf([islandRect, finalRect])" not in notif:
-        e.append("the morph surface's box does not hold the island while the blob grows out of it")
-    if "restBox = boxOf([finalRect])" not in notif:
-        e.append("the rest surface's box is not exactly the stack (edge light on the card)")
-    if "ShellGeometry.drawnIslands" not in notif:
-        e.append("the blob does not start from the drawn island (ShellGeometry.drawnIslands)")
-    if not re.search(r"Emerge\s*\{", notif) or "fromRect: root.islandRect" not in notif:
-        e.append("the blob is not the Emerge morph out of the island rectangle")
-    if not re.search(r"fill:\s*Glass\.fill", notif) or not re.search(r"fromFill:\s*Glass\.fill", notif) \
-            or not re.search(r"color:\s*Glass\.fill", notif):
-        e.append("the blob is not the island's material (Glass.fill)")
-    if not re.search(r"mask: RoundedRegion \{\s*rx: blob\.glass\.x", notif) or "rw: blob.shown ? blob.glass.width : 0" not in notif \
-            or "mask: RoundedRegion { rx: restGlass.x" not in notif or "shape: QS.RegionShape.Ellipse" not in notif:
-        e.append("the input mask is not the blob alone (its rounded shape)")
-    if "exclusionMode: QS.ExclusionMode.Ignore" not in notif:
-        e.append("the surface must ignore exclusive zones (the island's coordinates are output-local)")
-    for line in notif.splitlines():
-        code = line.split("//", 1)[0]
-        if LITERAL.search(code):
-            e.append(f"literal colour/radius: {line.strip()}")
-    if "ShellGeometry.setDrawnIsland" not in panel or "reveal.islandShown" not in panel:
-        e.append("PanelWindow does not publish the drawn island / honour the notification reveal")
-    if not re.search(r"property bool notifyPopup", edge) or "islandShown" not in edge:
-        e.append("EdgeReveal has no notification reveal hook")
-    if "drawnIslands" not in geometry:
-        e.append("ShellGeometry has no drawn-island map")
-    if "NotificationServer" not in config or not re.search(r"MiOS\.Notifications \{[^}]*reveal: edgeReveal", config):
-        e.append("Config.qml does not route notifications to the per-output blob with its reveal")
-    if model and not ("hl.layer_rule(" in model and "no_anim = true" in model and 'layerNamespace: "mios-notifications"' in model
-                      and "configreloaded" in model):
-        e.append("NotifModel does not ask Hyprland for the no_anim layer rule (at start and after a config reload)")
-    return e
-
-
-class Static(unittest.TestCase):
-    def files(self):
-        return (read("Notifications.qml"), read("PanelWindow.qml"), read("EdgeReveal.qml"), read("Config.qml"),
-                read("ShellGeometry.qml"), read("NotifModel.qml"))
-
-    def test_positive_source(self):
-        self.assertEqual(static_errors(*self.files()), [])
-        ns = re.search(r'layerNamespace:\s*"([^"]+)"', self.files()[5]).group(1)
-        self.assertEqual(ns, "mios-notifications")
-        self.assertEqual(glass_namespace_ok(ns, ssot()), [])
-
-    def test_negative_mutations(self):
-        notif, panel, edge, config, geo, model = self.files()
-        for bad in (notif.replace("anchors { top: true; left: true }", "anchors { top: true; right: true }"),
-                    notif.replace("margins.left: root.restBox.x", "margins.left: 0"),
-                    notif.replace("restBox = boxOf([finalRect])", "restBox = boxOf([islandRect, finalRect])"),
-                    notif.replace("fill: Glass.fill", 'fill: "#282262"', 1),
-                    notif.replace("rw: blob.shown ? blob.glass.width : 0", "rw: root.outputWidth"),
-                    notif.replace("toRadius: root.cardRadius", "toRadius: 12"),
-                    notif.replace("ShellGeometry.drawnIslands", "ShellGeometry.islands")):
-            self.assertTrue(static_errors(bad, panel, edge, config, geo, model), "a mutation passed")
-        self.assertTrue(static_errors(notif, panel.replace("reveal.islandShown", "reveal.topShown"), edge, config, geo, model))
-        self.assertTrue(static_errors(notif, panel, edge, config, geo, model.replace("no_anim = true", "no_anim = false")))
-        d = copy.deepcopy(ssot())
-        cfg = d["desktop"]["hyprland"]["hyprglass"]["config"]["layers"]
-        cfg["exclude_namespaces"] = cfg["exclude_namespaces"] + ",mios-notifications"
-        self.assertTrue(glass_namespace_ok("mios-notifications", d))
 
 
 # ---- nested ------------------------------------------------------------------------------------------------------
