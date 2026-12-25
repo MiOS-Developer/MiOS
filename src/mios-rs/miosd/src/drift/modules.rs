@@ -378,9 +378,13 @@ fn parse(
         .as_str()
         .filter(|s| !s.is_empty())
         .ok_or("Missing Python syntax compiler")?;
-    // A tool that is now a link to miosd has no Python left to parse.
+    // A tool that is now a link to a MiOS program has no Python left to parse.
     let native = |path: &String| {
-        std::fs::read_link(ctx.root.join(path)).is_ok_and(|to| to.ends_with("bin/miosd"))
+        std::fs::read_link(ctx.root.join(path)).is_ok_and(|to| {
+            ["bin/miosd", "bin/mios-install", "mios-agent-relay"]
+                .iter()
+                .any(|program| to.ends_with(program))
+        })
     };
     let paths: BTreeSet<String> = paths.into_iter().filter(|p| !native(p)).collect();
     let request = serde_json::to_vec(&paths).map_err(|e| e.to_string())?;
@@ -940,6 +944,14 @@ tools/within.py is now 3 lines, within the 3-line ceiling -- delete its [debt.mo
             row(
                 "a tool that is now a link to miosd",
                 vec![link(format!("{CORE}/mios_caller.py"), "../../../bin/miosd")],
+                clean(2),
+            ),
+            row(
+                "a tool that is now a link to another MiOS program",
+                vec![link(
+                    format!("{CORE}/mios_caller.py"),
+                    "../../../bin/mios-install",
+                )],
                 clean(2),
             ),
             row(

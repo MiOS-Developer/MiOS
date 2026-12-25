@@ -6805,7 +6805,6 @@ lanes = []
 # transitional unwired (imported-but-dead) status in check_unwired_modules.
 denylist = [
     "mios_ctxpack",
-    "mios_deliberate",
     "mios_embed_backfill",
     "mios_persona",
     "mios_provider_translate",

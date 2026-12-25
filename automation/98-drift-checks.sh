@@ -2963,8 +2963,9 @@ check_python_lint() {
         _violation "automation/lint-python.sh is missing"
         return
     fi
-    local res=0
-    bash "$lint_script" >/dev/null 2>&1 || res=$?
+    local out res=0
+    out="$(bash "$lint_script" 2>&1)" || res=$?
+    (( res == 0 )) || grep -E '^\[lint-python\] (ERROR|FAIL)|undefined name' <<<"$out" >&2 || true
     if [[ "$res" -eq 1 ]]; then
         _violation "python linting reported compilation/syntax error(s)"
     elif [[ "$res" -eq 2 ]]; then
@@ -3681,9 +3682,11 @@ check_vllm_name_canonical() {
 check_pipe_extraction_parity() {
     _need_python || return 0
 
-    if MIOS_DRIFT_ROOT="$ROOT" python3 "$ROOT/tools/pipe-parity-check.py" >/dev/null 2>&1; then
+    local out
+    if out="$(MIOS_DRIFT_ROOT="$ROOT" python3 "$ROOT/tools/pipe-parity-check.py" 2>&1)"; then
         echo "[98-drift-checks]   extraction surface parity + one-way imports clean"
     else
+        printf '%s\n' "$out" >&2
         _violation "mios_pipe extraction surface parity or one-way import rule violated"
     fi
 }
