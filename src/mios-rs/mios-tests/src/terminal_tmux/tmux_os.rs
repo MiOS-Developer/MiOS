@@ -189,22 +189,10 @@ impl Os {
     }
     fn serve(&self, columns: u32, rows: u32) -> Check {
         let conf = self.render("runtime")?;
-        let (dir, x, y) = (self.at(""), columns.to_string(), rows.to_string());
-        self.tmux(&[
-            "-f",
-            &conf,
-            "new-session",
-            "-d",
-            "-s",
-            "main",
-            "-c",
-            &dir,
-            "-x",
-            &x,
-            "-y",
-            &y,
-            "bash --norc --noprofile",
-        ])
+        let size = format!("-c {} -x {columns} -y {rows}", self.at(""));
+        self.t(&format!(
+            "-f {conf} new-session -d -s main {size} bash --norc --noprofile"
+        ))
         .map(|_| ())
     }
     fn at(&self, name: &str) -> String {

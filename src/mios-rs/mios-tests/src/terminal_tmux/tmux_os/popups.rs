@@ -231,7 +231,7 @@ enabled = false
 "#;
     write(&os.dir.path().join("host.toml"), small);
     let small = os.render("smaller")?;
-    os.tmux(&["source-file", &small])?;
+    os.t(&format!("source-file {small}"))?;
     lacks(&os.t("show -s command-alias")?, &["mios-menu-pane"])?;
     let after = count()?;
     assert_eq!((after.0, after.1), (7, 1));
@@ -259,11 +259,16 @@ fn run_shell() -> Check {
         }
         Ok(found)
     };
-    let mut seen = 0;
-    for line in conf.lines().chain(menu.split('\0')) {
-        seen += jobs(line).map_err(|e| format!("{e} in {line}"))?;
+    for (lines, least) in [
+        (conf.lines().collect::<Vec<_>>(), 11),
+        (menu.split('\0').collect(), 1),
+    ] {
+        let mut seen = 0;
+        for line in lines {
+            seen += jobs(line).map_err(|e| format!("{e} in {line}"))?;
+        }
+        assert!(seen >= least, "only {seen} jobs");
     }
-    assert!(seen > 10, "only {seen} jobs");
     os.look(100, 30)?;
     let (named, bare) = (os.at("named"), os.at("bare"));
     // Single quotes: inside double quotes tmux itself would expand $TMUX_PANE.
@@ -336,7 +341,7 @@ fn menus() -> Check {
     until("Escape closes the console menu", || {
         Ok(!os.screen("vt")?.contains('┌'))
     })?;
-    let of = |client: &str, format: &str| os.tmux(&["display", "-p", "-c", client, format]);
+    let of = |client: &str, format: &str| os.t(&format!("display -p -c {client} {format}"));
     for (client, is_console) in [(&console, "1"), (&client, "0")] {
         assert!(!of(client, "#{T:status-left}")?.trim().is_empty());
         assert_eq!(of(client, "#{E:@mios-console-client}")?, is_console);
@@ -387,7 +392,7 @@ fn float_shell() -> Check {
     os.gone(title)?;
     assert!(os.sessions()?.contains(&name), "hiding keeps it");
     assert_eq!(
-        os.tmux(&["display", "-p", "-c", &client, "#{client_session}"])?,
+        os.t(&format!("display -p -c {client} #{{client_session}}"))?,
         "main"
     );
     os.keys("C-b `")?;
@@ -395,15 +400,7 @@ fn float_shell() -> Check {
     os.keys("C-b `")?;
     os.gone(title)?;
 
-    let lifted = os.tmux(&[
-        "split-window",
-        "-P",
-        "-F",
-        "#{pane_id}",
-        "-t",
-        "main",
-        "sleep 300",
-    ])?;
+    let lifted = os.t("split-window -P -F #{pane_id} -t main sleep 300")?;
     let window = os.ask(&lifted, "#{window_id}")?;
     os.keys("C-b F")?;
     until("the pane is lifted", || {
@@ -451,7 +448,7 @@ fn float_reaper() -> Check {
     let mut shells = Vec::new();
     for parent in ["main", "second", "third"] {
         if parent != "main" {
-            os.tmux(&["new-session", "-d", "-s", parent, "sleep 300"])?;
+            os.t(&format!("new-session -d -s {parent} sleep 300"))?;
         }
         if parent != "third" {
             let id = os.ask(&format!("={parent}:"), "#{session_id}")?;
@@ -478,7 +475,7 @@ fn hidden_sessions() -> Check {
     let os = Os::start(PLAIN, 100, 30)?;
     let client = os.look(100, 30)?;
     for name in ["mios-workspace-9", "mios-float-77", "zz-visible"] {
-        os.tmux(&["new-session", "-d", "-s", name, "sleep 300"])?;
+        os.t(&format!("new-session -d -s {name} sleep 300"))?;
     }
     os.keys("C-b w")?;
     let screen = os.see("zz-visible")?;
@@ -489,7 +486,7 @@ fn hidden_sessions() -> Check {
     for (key, lands_on) in [(")", "zz-visible"), (")", "main"), ("(", "zz-visible")] {
         os.keys(&format!("C-b {key}"))?;
         until(lands_on, || {
-            Ok(os.tmux(&["display", "-p", "-c", &client, "#{client_session}"])? == lands_on)
+            Ok(os.t(&format!("display -p -c {client} #{{client_session}}"))? == lands_on)
         })?;
     }
     os.t("choose-tree -t main -f #{==:1,0}").ok();
@@ -540,7 +537,7 @@ fn apps_menu() -> Check {
     until("the console's own command", || Ok(os.started("vt") == 1))?;
     start("novt", 1)?;
     start("pop", 0)?;
-    os.see("FAKE-TUI popup")?;
+    has(&os.see("FAKE-TUI popup")?, &["Fake Popup"])?;
     assert_eq!(
         (os.started("novt"), os.started("gui")),
         (0, 0),
@@ -563,16 +560,8 @@ fn apps_menu() -> Check {
 fn launcher() -> Check {
     need(&["mios-gen", "mios-unit-gen", "miosd"])?;
     let os = Os::start(&apps(PLAIN), 120, 36)?;
-    os.tmux(&[
-        "new-window",
-        "-d",
-        "-t",
-        "main:",
-        "-n",
-        "editor",
-        "sleep 300",
-    ])?;
-    os.tmux(&["split-window", "-d", "-t", "main:editor", "sleep 300"])?;
+    os.t("new-window -d -t main: -n editor sleep 300")?;
+    os.t("split-window -d -t main:editor sleep 300")?;
     let client = os.look(120, 36)?;
     let pad = |keys: &str| os.t(&format!("send-keys -c {client} -K {keys}"));
     let open = || -> Out<String> {
@@ -603,7 +592,7 @@ fn launcher() -> Check {
     let right = 120 - 1 - top.iter().rposition(|c| *c == '╮').unwrap();
     assert!(left.abs_diff(right) <= 2, "not centred: {left} and {right}");
 
-    let window = || os.tmux(&["display", "-p", "-c", &client, "#{window_name}"]);
+    let window = || os.t(&format!("display -p -c {client} #{{window_name}}"));
     assert_eq!(window()?, "bash");
     // The d-pad types on the virtual keyboard; tmux drops cursor keys that -K aims at a popup.
     os.keys("Down")?;
@@ -734,16 +723,8 @@ fn launcher_starts() -> Check {
         return skip(format!("{terminal} is not installed"));
     }
     let os = Os::start(&apps(PLAIN), 120, 36)?;
-    os.tmux(&[
-        "new-window",
-        "-d",
-        "-t",
-        "main:",
-        "-n",
-        "editor",
-        "sleep 300",
-    ])?;
-    os.tmux(&["split-window", "-d", "-t", "main:editor", "sleep 300"])?;
+    os.t("new-window -d -t main: -n editor sleep 300")?;
+    os.t("split-window -d -t main:editor sleep 300")?;
     os.look(120, 36)?;
     for count in 1..=2 {
         os.keys("C-b Space")?;
@@ -788,7 +769,12 @@ fn centred() -> Check {
     let client = os.look(240, 67)?;
     let pane = os.ask("main", "#{pane_id}")?;
     let process = os.ask(&pane, "#{pane_pid}")?;
-    has(&os.t("list-keys -T root")?, &["mios-menu-pane-mouse"])?;
+    // The menu opens when the button is released, or the release would choose from it.
+    let root_keys = os.t("list-keys -T root")?;
+    let released = root_keys
+        .lines()
+        .find(|line| line.contains("MouseUp3Pane "));
+    has(released.unwrap_or_default(), &["mios-menu-pane-mouse"])?;
     let (width, height) = window_size();
     let middle = |format: &str| -> Out<i64> { Ok(os.ask(&pane, format)?.parse()?) };
     let left = (middle("#{window_width}")? - width) / 2;

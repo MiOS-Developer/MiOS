@@ -14,20 +14,9 @@ fn workspace_setting(key: &str) -> i64 {
 fn plain(columns: u32, rows: u32) -> Out<Os> {
     need(&["mios-agent-relay"])?;
     let os = Os::new(HOST)?;
-    let (x, y) = (columns.to_string(), rows.to_string());
-    os.tmux(&[
-        "-f",
-        "/dev/null",
-        "new-session",
-        "-d",
-        "-s",
-        "main",
-        "-x",
-        &x,
-        "-y",
-        &y,
-        "sleep 3600",
-    ])?;
+    os.t(&format!(
+        "-f /dev/null new-session -d -s main -x {columns} -y {rows} sleep 3600"
+    ))?;
     os.t(&format!("set -g default-shell {}", os.at("bin/pane-shell")))?;
     Ok(os)
 }
@@ -91,17 +80,9 @@ const CASES: &[Case] = &[
             }
             // An agent that joins gets its place.
             os.t(&format!("resize-window -t {head} -x 200 -y 60"))?;
-            let agent = os.tmux(&[
-                "split-window",
-                "-d",
-                "-v",
-                "-P",
-                "-F",
-                "#{pane_id}",
-                "-t",
-                &head,
-                "sleep 3600",
-            ])?;
+            let agent = os.t(&format!(
+                "split-window -d -v -P -F #{{pane_id}} -t {head} sleep 3600"
+            ))?;
             for (key, value) in [("worker", &head[..]), ("slot", "1"), ("dynamic", "1")] {
                 os.t(&format!("set -p -t {agent} @mios-workspace-{key} {value}"))?;
             }
@@ -139,10 +120,11 @@ const CASES: &[Case] = &[
             std::thread::scope(|scope| {
                 let open = || open(&os, "shared").map_err(|e| e.to_string());
                 let all: Vec<_> = (0..4).map(|_| scope.spawn(open)).collect();
-                all.into_iter()
-                    .try_for_each(|one| one.join().unwrap().map(|_| ()))
-            })?;
-            Ok(())
+                let heads: Result<BTreeSet<String>, String> =
+                    all.into_iter().map(|one| one.join().unwrap()).collect();
+                assert_eq!(heads?.len(), 1, "one workspace for all");
+                Ok(())
+            })
         },
     ),
     (
@@ -186,7 +168,7 @@ const CASES: &[Case] = &[
                 ))
             };
             // Up to tmux 3.7 any layout made a floating pane a tiled one, so the workspace must not apply one over it.
-            os.tmux(&["split-window", "-d", "-t", "main", "sleep 3600"])?;
+            os.t("split-window -d -t main sleep 3600")?;
             let probe = float("main")?;
             os.t("select-layout -t main tiled")?;
             let version = os.ask("main", "#{version}")?;
@@ -241,6 +223,10 @@ const CASES: &[Case] = &[
     (
         "a flood of resizes runs few layout jobs, ends, and leaves the right layout",
         resize_flood,
+    ),
+    (
+        "a terminal that changes size during every layout still gets its last one",
+        resize_chase,
     ),
 ];
 #[test]
@@ -395,6 +381,7 @@ fn grid_pages() -> Check {
     let second = grid.shown_ids()?;
     let last = grid.agents.last().unwrap();
     assert!(second != first && second.contains(last), "{second:?}");
+    assert_eq!(grid.os.ask(last, "#{pane_active}")?, "1");
     assert_eq!(grid.fixed()?, before);
     grid.relay("--workspace-view page-up")?;
     assert_eq!(grid.shown_ids()?, first);
@@ -476,31 +463,58 @@ fn resize_flood() -> Check {
         pause(50);
     }
     os.resize(160, 48)?;
-    let (mut quiet, mut seen) = (0, String::new());
-    until("the layout fits the last size and nothing runs", || {
+    settled(&os, "160x", || counts().0 == 0).map_err(|e| format!("{e}, jobs {:?}", counts()))?;
+    let (_, most, all) = counts();
+    assert!(all > 0 && most <= 24, "{all} jobs, {most} at once");
+    Ok(())
+}
+
+/// Waits until the layout fits a window this wide and, for a while, stays so and `quiet`.
+fn settled(os: &Os, width: &str, quiet: impl Fn() -> bool) -> Check {
+    let (mut calm, mut seen) = (0, String::new());
+    until("the layout fits the last size", || {
         seen = os.ask(
             "main",
             "#{window_width}x#{window_height}|#{@mios-workspace-applied}|#{@mios-workspace-head}",
         )?;
         let state: Vec<&str> = seen.split('|').collect();
-        let done =
-            state[0].starts_with("160x") && state[0] == state[1] && state[2].starts_with('%');
-        quiet = if done && counts().0 == 0 {
-            quiet + 1
-        } else {
-            0
-        };
-        Ok(quiet > 12)
+        let fits = state[0].starts_with(width) && state[0] == state[1] && state[2].starts_with('%');
+        calm = if fits && quiet() { calm + 1 } else { 0 };
+        Ok(calm > 12)
     })
     .map_err(|e| {
         let log = fs::read_to_string(os.at("run/mios-workspace-hook/hook.log"));
-        format!(
-            "{e}: {seen}, jobs {:?}\n{}",
-            counts(),
-            log.unwrap_or_default()
-        )
-    })?;
-    let (_, most, all) = counts();
-    assert!(all > 0 && most <= 24, "{all} jobs, {most} at once");
-    Ok(())
+        format!("{e}: {seen}\n{}", log.unwrap_or_default()).into()
+    })
+}
+
+fn resize_chase() -> Check {
+    need(&["mios-gen", "mios-unit-gen", "mios-agent-relay"])?;
+    let os = Os::new(HOST)?;
+    os.serve(200, 50)?;
+    os.t(&format!("set -g default-shell {}", os.at("bin/pane-shell")))?;
+    os.look(200, 50)?;
+    settled(&os, "200x", || true)?;
+    // From here on a new size arrives at the end of each of the first five layouts, just before the job checks its work.
+    let tmux = os.dir.path().join("bin/tmux");
+    let real = fs::canonicalize(&tmux)?.display().to_string();
+    fs::remove_file(&tmux)?;
+    let sizes = os.at("sizes");
+    write(Path::new(&sizes), "");
+    let script = format!(
+        r#"#!/bin/sh
+case "$*" in *"@mios-workspace-viewport "[0-9]*)
+    n=$(wc -c < {sizes})
+    if [ "$n" -lt 5 ]; then
+        printf x >> {sizes}
+        {real} -L {OUTER} resize-window -t =v:view -x $((150 + n)) -y 45
+        sleep 0.5
+    fi ;;
+esac
+exec {real} "$@"
+"#
+    );
+    stand_in(&os.dir.path().join("bin"), "tmux", &script);
+    os.resize(180, 50)?;
+    settled(&os, "154x", || true)
 }

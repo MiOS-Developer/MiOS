@@ -454,16 +454,10 @@ impl Canvas {
 fn records() -> Check {
     need(&["mios-gen", "mios-unit-gen"])?;
     let mut c = Canvas::new("", 157, 41)?;
-    let app = c.os.tmux(&[
-        "split-window",
-        "-d",
-        "-P",
-        "-F",
-        "#{pane_id}",
-        "-t",
-        &c.canvas,
-        "sleep 300",
-    ])?;
+    let app = c.os.t(&format!(
+        "split-window -d -P -F #{{pane_id}} -t {} sleep 300",
+        c.canvas
+    ))?;
     let title = "MiOS \u{3c6} | window";
     c.os.tmux(&["select-pane", "-t", &app, "-T", title])?;
     let prefix = setting(&["keybindings", "tmux", "float", "session_prefix"])
@@ -472,7 +466,7 @@ fn records() -> Check {
     let parent = c.os.ask(&c.canvas, "#{session_id}")?;
     let (live, orphan) = (format!("{prefix}live|c"), format!("{prefix}orphan|c"));
     for (name, origin) in [(&live, &parent[..]), (&orphan, "$999999999")] {
-        c.os.tmux(&["new-session", "-d", "-s", name, "sleep 300"])?;
+        c.os.t(&format!("new-session -d -s {name} sleep 300"))?;
         c.os.tmux(&[
             "set-option",
             "-t",
@@ -772,19 +766,7 @@ impl Focus {
     fn new() -> Out<Focus> {
         need_patch()?;
         let os = Os::new("")?;
-        os.tmux(&[
-            "-f",
-            "/dev/null",
-            "new-session",
-            "-d",
-            "-s",
-            "main",
-            "-x",
-            "100",
-            "-y",
-            "32",
-            "sleep 300",
-        ])?;
+        os.t("-f /dev/null new-session -d -s main -x 100 -y 32 sleep 300")?;
         os.t("set-option -g status off")?;
         os.t("set-option -g mouse on")?;
         let base = os.ask("main", "#{pane_id}")?;

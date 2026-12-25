@@ -323,15 +323,7 @@ fn outside() -> Check {
     has(&os.t("display -p #{socket_path}")?, &[&os.at("")])?;
 
     let session = format!("={base}:");
-    os.tmux(&[
-        "new-window",
-        "-d",
-        "-t",
-        &session,
-        "-n",
-        "third",
-        "sleep 300",
-    ])?;
+    os.t(&format!("new-window -d -t {session} -n third sleep 300"))?;
     os.t(&format!("select-window -t {session}third"))?;
     let again = format!("{terminal} --session {base}; sleep 30");
     os.terminal("again", &again, 100, 30)?;
@@ -358,12 +350,16 @@ fn reload() -> Check {
         os.run("bash").args([&script]).env("TMUX", &tmux).ok()?;
         Ok(os.t("list-keys -T prefix")?.contains("mios-canary"))
     };
+    let current = os.t("show -gqv @mios-conf-digest")?;
+    os.t("set -g @mios-conf-digest stale")?;
     assert!(survives()?, "this is not the human server");
+    os.t(&format!("set -g @mios-conf-digest {current}"))?;
     let human = format!(
         "[mcp.tmux.workspace]\nglobal_sessions = false\n[keybindings]\nsocket_name = \"{INNER}\"\n[terminal]\nsocket_root = \"{}\"\n",
         os.at("")
     );
     write(&os.dir.path().join("host.toml"), &human);
+    assert!(survives()?, "what the human server runs is current");
     os.t("set -g @mios-conf-digest stale")?;
     assert!(!survives()?, "a stale human server is reloaded");
     assert_ne!(os.t("show -gqv @mios-conf-digest")?, "stale");
