@@ -95,7 +95,15 @@ jobs:
             test "$(stat -c %d "$HOME")" = "$(stat -c %d "$PWD")"
             grep -E '^(MemTotal|MemAvailable):' /proc/meminfo
             if test -r /sys/fs/cgroup/memory.max; then cat /sys/fs/cgroup/memory.max; fi
-            for tool in git python3 timeout findmnt sudo apt-get apt-cache dpkg-query; do command -v "$tool"; done
+            for tool in git python3 timeout findmnt sudo apt-get apt-cache dpkg-query systemctl systemd-run; do command -v "$tool"; done
+            test "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs
+            uid="$(id -u)"
+            runtime="/run/user/$uid"
+            cat /proc/self/cgroup
+            test -S "$runtime/bus" || { echo "No existing user systemd bus; cannot request delegated cgroups without privileged policy changes"; exit 1; }
+            test "$(stat -c %u "$runtime")" = "$uid"
+            XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" timeout 10 systemctl --user show --property=Version --value
+            echo "Existing user bus reachable; delegated service will be verified before container execution."
             git init -q .
             GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 timeout --kill-after=5s 60 git -c credential.helper= fetch --no-tags --depth=1 https://github.com/MiOS-Developer/MiOS.git "$CIRCLE_SHA1"
             timeout --kill-after=5s 20 git checkout --detach FETCH_HEAD
@@ -135,43 +143,18 @@ jobs:
             python3 -c 'import os; fd=os.open("/dev/fuse",os.O_RDWR|os.O_CLOEXEC); os.close(fd); print("FUSE device opened by unprivileged user")'
             python3 -c 'import os,shutil,tomllib; c=tomllib.load(open("usr/share/mios/mios.toml","rb")); floor=c["preflight"]["build"]["min_disk_free_gb"]; free=min(shutil.disk_usage(".").free,shutil.disk_usage(os.environ["HOME"]).free); print(f"after package installation available bytes={free}; source working floor={floor} GB"); raise SystemExit(0 if free >= floor*1024**3 else "insufficient pilot disk headroom")'
       - run:
-          name: Rootless FUSE-backed public Fedora build and negative check
+          name: Rootless FUSE Fedora build in a delegated transient user service
           command: |
             set -euo pipefail
-            # Private storage, configs and auth for this disposable VM only; no
-            # sudo, service changes, privileged containers, caches or exports.
-            pilot="$(mktemp -d "$HOME/mios-machine-pilot.XXXXXXXX")"
-            findmnt --noheadings --output TARGET,SOURCE,FSTYPE --target "$pilot"
-            test "$(stat -c %d "$pilot")" = "$(stat -c %d "$PWD")"
-            install -d -m 0700 "$pilot/home" "$pilot/config" "$pilot/data" "$pilot/runtime" "$pilot/context" "$pilot/storage" "$pilot/run"
-            export HOME="$pilot/home" XDG_CONFIG_HOME="$pilot/config" XDG_DATA_HOME="$pilot/data" XDG_RUNTIME_DIR="$pilot/runtime"
-            unset CONTAINER_HOST CONTAINER_CONNECTION DOCKER_HOST
-            export REGISTRY_AUTH_FILE="$pilot/auth.json"
-            printf '{"auths":{}}\n' > "$REGISTRY_AUTH_FILE"
-            chmod 0600 "$REGISTRY_AUTH_FILE"
-            p=(podman --remote=false --root "$pilot/storage" --runroot "$pilot/run" --storage-driver overlay --storage-opt "overlay.mount_program=$(command -v fuse-overlayfs)")
-            test "$(timeout --kill-after=5s 15 "${p[@]}" info --format '{{.Host.Security.Rootless}}')" = true
-            test "$(timeout --kill-after=5s 15 "${p[@]}" info --format '{{.Store.GraphDriverName}}')" = overlay
-            timeout --kill-after=5s 20 "${p[@]}" unshare cat /proc/self/uid_map | awk '{print; if ($3 > 1) mapped=1} END {exit !mapped}'
-            base=registry.fedoraproject.org/fedora@sha256:4de6843a213aa8533d273f1de00ab7e71bec7d33c6481b810d63fc07efd3ca83
-            expected="$(python3 -c 'import tomllib; print(tomllib.load(open("usr/share/mios/mios.toml","rb"))["versions"]["fedora"])')"
-            [[ "$expected" =~ ^[0-9]+$ ]]
-            timeout --kill-after=5s 70 "${p[@]}" pull --authfile "$REGISTRY_AUTH_FILE" "$base"
-            printf 'FROM %s\nARG EXPECTED_FEDORA\nRUN set -eu; . /etc/os-release; test "$ID" = fedora; test "$VERSION_ID" = "$EXPECTED_FEDORA"; printf mios-pilot-verified > /mios-pilot-marker\n' "$base" > "$pilot/context/Containerfile"
-            tag=localhost/mios-machine-pilot:local
-            timeout --kill-after=5s 60 "${p[@]}" build --pull=never --network=none --no-cache --build-arg "EXPECTED_FEDORA=$expected" -t "$tag" "$pilot/context"
-            result="$(timeout --kill-after=5s 20 "${p[@]}" run --rm --pull=never --network=none --cap-drop=all "$tag" cat /mios-pilot-marker)"
-            test "$result" = mios-pilot-verified
-            if timeout --kill-after=5s 20 "${p[@]}" run --rm --pull=never --network=none --cap-drop=all "$tag" test -f /absent-mios-pilot-marker; then
-              echo "Negative test unexpectedly succeeded"; exit 1
-            else
-              test "$?" -eq 1
-            fi
-            image_id="$(timeout 10 "${p[@]}" image inspect --format '{{.Id}}' "$tag")"
-            [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$|^[0-9a-f]{64}$ ]]
-            printf 'synthetic image ID=%s\n' "$image_id"
+            uid="$(id -u)"
+            test "$uid" -ne 0
+            runtime="/run/user/$uid"
+            test -S "$runtime/bus"
+            test "$(stat -c %u "$runtime")" = "$uid"
+            export XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus"
+            unit="mios-pilot-$$.service"
+            timeout --kill-after=5s 270 systemd-run --user --wait --pipe --collect --unit="$unit" --service-type=exec --property=Delegate=yes --property=DelegateSubgroup=supervisor --property=RuntimeMaxSec=260s --working-directory="$PWD" --setenv="XDG_RUNTIME_DIR=$runtime" --setenv="DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus" /bin/bash "$PWD/.circleci/rootless-vm-pilot.sh" "$unit"
             test -z "$(git status --porcelain)"
-            echo "Rootless synthetic container build and negative control passed; NOT a MiOS image, release, or full-build admission."
 
 workflows:
   manual-source-preflight:
