@@ -839,10 +839,11 @@ mod tests {
         ] {
             let signed = signed_fields(&app(&[]), &json!(7), nul.as_object().unwrap(), session);
             assert_eq!(signed.get("session"), stored.as_ref(), "{session:?}");
-            assert_eq!(signed["params"], json!({"p": "a\u{fffd}b"}));
+            assert_eq!(signed["params"], json!({"p": "a\u{fffd}b"}), "{session:?}");
             assert_eq!(
                 (&signed["skill"], &signed["started_at"]),
-                (&json!(7), &json!("time::now()"))
+                (&json!(7), &json!("time::now()")),
+                "{session:?}"
             );
         }
 
@@ -858,7 +859,7 @@ mod tests {
             (&"q".repeat(200), &"q".repeat(60)),
             ("İx", "i-x"),
         ] {
-            assert_eq!(slug(query), expected);
+            assert_eq!(slug(query), expected, "{query}");
         }
         let history = [
             json!({"tool": "b", "args": {"k": "é", "n": [1, 2.0, null]}}),
@@ -993,6 +994,8 @@ mod tests {
                 "list-from" => json!([skill(json!({"steps": [
                     {"verb": "noop", "expand_from": ["l"]}, {"verb": "second"}]}))]),
                 "bad-args" => json!([skill(json!({"steps": [{"verb": "noop", "args": "text"}]}))]),
+                // A blank name is refused even when the database holds it.
+                "   " => json!([skill(json!({"steps": [{"verb": "second"}]}))]),
                 _ => json!([]),
             }
         } else if sql.starts_with("CREATE skill_invocation") && !sql.contains("unrecorded") {
