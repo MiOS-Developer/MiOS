@@ -1,4 +1,4 @@
-// AI-hint: Live tests of the 3D room on screen: keyboard focus, room verbs, edges, glass, wallpaper and cost, each judged by a small function that made-up data proves here.
+// AI-hint: Live tests of the 3D room on screen: keyboard focus, room verbs, edges, glass, wallpaper and cost, each judged by a small function that made-up data proves here; and the Hypr3D patches on their upstream source.
 // AI-related: src/mios-rs/mios-tests/src/hyprland_and_3d/live.rs, tests/fixtures/hypr3d-room, usr/share/mios/hyprland/patches/hypr3d-mios-edge-quality.patch, usr/share/mios/hyprland/patches/hypr3d-mios-ssaa.patch, usr/share/mios/hyprland/patches/hypr3d-mios-input-transitions.patch, usr/share/mios/hyprland/patches/hypr3d-mios-room-input.patch
 use super::*;
 use std::ops::Range;
