@@ -47,7 +47,7 @@ use crate::{
         httpclient,
     },
     lifecycle::verity::{
-        polish_response, recover_final_answer, respond_news_evidence, PolishOptions,
+        self, polish_response, recover_final_answer, respond_news_evidence, PolishOptions,
     },
     memory::knowledge::store_knowledge,
     py,
@@ -502,8 +502,8 @@ fn forced(turn: &NativeTurn) -> Option<&str> {
 /// The verbs the plan prefers, with those of the turn's local routing domain.
 fn hints(app: &Arc<App>, plan: &Plan, domain: Option<&str>) -> Vec<String> {
     let listed = |value: &Value| -> Vec<String> {
-        let rows = value.as_array().into_iter().flatten();
-        rows.map(|row| py::str(row).trim().to_owned())
+        let rows = verity::listed(value).into_iter();
+        rows.map(|row| row.trim().to_owned())
             .filter(|row| !row.is_empty())
             .collect()
     };
@@ -1251,6 +1251,23 @@ mod tests {
         }
         for question in ["who are your parents", "who are youtube stars"] {
             assert!(!asks_who_we_are(question), "{question}");
+        }
+    }
+
+    #[tokio::test]
+    async fn preferred_tools_need_not_come_as_a_list() {
+        let app = App::for_test("", &[]);
+        for (given, read) in [
+            (
+                json!({"web_search": 1, " open_url ": 2}),
+                vec!["web_search", "open_url"],
+            ),
+            (json!("a b"), vec!["a", "b"]),
+            (json!(["web_search", 5, ""]), vec!["web_search"]),
+            (json!(null), vec![]),
+        ] {
+            let plan = Plan(Some(json!({"hint_tools": given})));
+            assert_eq!(hints(&app, &plan, Some("web")), read);
         }
     }
 
