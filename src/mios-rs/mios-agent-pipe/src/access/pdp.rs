@@ -107,6 +107,10 @@ mod tests {
     };
     use axum::{body::Body, extract::Request, middleware::from_fn_with_state, Router};
     use serde_json::{json, Value};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
     use tower::ServiceExt;
 
     #[test]
@@ -229,8 +233,11 @@ mod tests {
             ("MIOS_AGENT_PIPE_BACKEND_KEY", "backend"),
             ("MIOS_TOKENIZER_BACKEND", "heuristic"),
         ];
+        let ran = Arc::new(AtomicUsize::new(0));
+        let counted = ran.clone();
         // The route answers with the principal, or with the body it was sent.
-        let route = |request: Request| async move {
+        let route = move |request: Request| async move {
+            counted.fetch_add(1, Ordering::Relaxed);
             let (parts, body) = request.into_parts();
             let scope = parts.extensions.get::<Scope>().cloned().unwrap_or_default();
             let kind = parts.headers.get("x-kind").cloned();
@@ -253,43 +260,56 @@ mod tests {
         let [open, gated] = ["false", "true"].map(|on| {
             let app = App::for_test(&format!("[security]\napi_require_auth = {on}"), &env);
             let layers = Router::new()
-                .fallback(route)
+                .fallback(route.clone())
                 .layer(from_fn_with_state(app.clone(), usage_completeness_mw))
                 .layer(from_fn_with_state(app.clone(), inbound_auth_mw))
                 .layer(from_fn_with_state(app.clone(), peercred_auth_mw));
             (app, layers)
         });
-        let ask = |router: &Router, path: &str, headers: &[(&str, &str)], body: &str| {
-            let mut request = Request::post(path).extension(Scope::default());
-            for (name, value) in headers {
-                request = request.header(*name, *value);
-            }
-            let answer = router
-                .clone()
-                .oneshot(request.body(Body::from(body.to_owned())).unwrap());
-            async move {
-                let (head, body) = answer.await.unwrap().into_parts();
-                let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
-                let length = head.headers["content-length"].to_str().unwrap();
-                assert_eq!(length, body.len().to_string(), "{}", head.status);
-                (
-                    head.status.as_u16(),
-                    String::from_utf8(body.to_vec()).unwrap(),
-                )
-            }
-        };
+        let ask =
+            |router: &Router, scope: Scope, path: &str, headers: &[(&str, &str)], body: &str| {
+                let mut request = Request::post(path).extension(scope);
+                for (name, value) in headers {
+                    request = request.header(*name, *value);
+                }
+                let answer = router
+                    .clone()
+                    .oneshot(request.body(Body::from(body.to_owned())).unwrap());
+                async move {
+                    let (head, body) = answer.await.unwrap().into_parts();
+                    let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+                    let length = head.headers["content-length"].to_str().unwrap();
+                    assert_eq!(length, body.len().to_string(), "{}", head.status);
+                    (
+                        head.status.as_u16(),
+                        String::from_utf8(body.to_vec()).unwrap(),
+                    )
+                }
+            };
         let chat = "/v1/chat/completions";
         let worker = r#"{"principal":"worker_agent","via":"caller-key","scope":"read"}"#;
         let refused = r#"{"error":{"message":"unauthorized: a valid credential is required","type":"invalid_request_error","code":"unauthorized"}}"#;
         // The names a program once could claim a unix socket's caller with.
         let forged = [("x-mock-unix-socket", "1"), ("x-mock-peercred-uid", "0")];
-        for (router, path, headers, status, seen) in [
-            (&open.1, chat, &[][..], 200, "null"),
-            (&gated.1, "/health", &[], 200, "null"),
-            (&gated.1, "/portal", &[], 200, "null"),
-            (&gated.1, chat, &[], 401, refused),
+        let stranger = |uid: &str| {
+            format!(
+                r#"{{"error":{{"message":"unauthorized caller: uid {uid} not permitted on unix domain socket","type":"peercred_auth_error","code":401}}}}"#
+            )
+        };
+        let tcp = Scope::default;
+        let unix = |uid: Option<u32>| Scope {
+            is_unix_socket: true,
+            peercred: uid.map(|uid| (42, uid, uid)),
+            ..Scope::default()
+        };
+        for (router, scope, path, headers, status, seen) in [
+            (&open.1, tcp(), chat, &[][..], 200, "null"),
+            (&gated.1, tcp(), "/health", &[], 200, "null"),
+            (&gated.1, tcp(), "/portal", &[], 200, "null"),
+            (&gated.1, tcp(), chat, &[], 401, refused),
             (
                 &gated.1,
+                tcp(),
                 "/a2a/tasks",
                 &[("authorization", "Bearer good")],
                 200,
@@ -297,16 +317,47 @@ mod tests {
             ),
             (
                 &gated.1,
+                tcp(),
                 chat,
                 &[("authorization", "Bearer bad")],
                 401,
                 refused,
             ),
-            (&gated.1, chat, &forged, 401, refused),
-            (&gated.1, "/a2a", &forged, 401, refused),
+            (&gated.1, tcp(), chat, &forged, 401, refused),
+            (&gated.1, tcp(), "/a2a", &forged, 401, refused),
+            (
+                &gated.1,
+                unix(Some(0)),
+                chat,
+                &[],
+                200,
+                r#""peercred:uid=0""#,
+            ),
+            (
+                &gated.1,
+                unix(Some(1000)),
+                chat,
+                &[],
+                200,
+                r#""peercred:uid=1000""#,
+            ),
+            (
+                &gated.1,
+                unix(Some(4242)),
+                chat,
+                &[],
+                401,
+                &stranger("4242"),
+            ),
+            (&gated.1, unix(None), chat, &[], 401, &stranger("unknown")),
         ] {
-            let answer = ask(router, path, headers, "").await;
-            assert_eq!(answer, (status, seen.to_owned()), "{path} {headers:?}");
+            let label = format!("{path} {headers:?} {:?}", scope.peercred);
+            ran.store(0, Ordering::Relaxed);
+            let answer = ask(router, scope, path, headers, "").await;
+            assert_eq!(answer, (status, seen.to_owned()), "{label}");
+            // Who is refused has no effect: the route never ran.
+            let runs = ran.load(Ordering::Relaxed);
+            assert_eq!(runs, usize::from(status == 200), "{label}");
         }
 
         let bare =
@@ -336,7 +387,7 @@ mod tests {
             (chat, "text/event-stream", "200", bare, bare),
         ] {
             let headers = [("x-kind", kind), ("x-status", status)];
-            let answer = ask(&open.1, path, &headers, body).await;
+            let answer = ask(&open.1, tcp(), path, &headers, body).await;
             assert_eq!(
                 answer,
                 (status.parse().unwrap(), wanted.to_owned()),

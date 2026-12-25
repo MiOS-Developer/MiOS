@@ -560,7 +560,7 @@ mod tests {
             secondary_loop::{v1_secondary_tool_loop, ToolLoop},
         },
     };
-    use axum::http::{StatusCode, Uri};
+    use axum::http::{HeaderMap, StatusCode, Uri};
     use std::{sync::Mutex, time::Duration};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -627,6 +627,9 @@ mod tests {
             [{"tool": "t", "args": {}}, {"stderr": "e".repeat(401), "error": "less said", "exit_code": null}, {}, [],
              format!("Plan summary: \nFailed step: tool=t args={{}}\nExit code: None\nStderr/error: {}\n/no_think",
                 "e".repeat(400))],
+            [{"tool": "t", "args": {"a": "x".repeat(400)}}, {}, {"summary": "p".repeat(201)}, [],
+             format!("Plan summary: {}\nFailed step: tool=t args={{\"a\":\"{}\nExit code: ?\nStderr/error: (empty)\n/no_think",
+                "p".repeat(200), "x".repeat(294))],
             [{}, {}, {}, [],
              "Plan summary: \nFailed step: tool=? args={}\nExit code: ?\nStderr/error: (empty)\n/no_think"],
         ])) {
@@ -661,9 +664,25 @@ mod tests {
                 "{case}"
             );
         }
-        let body = judge_body("m", "", &"é".repeat(401), "a");
-        let asked = format!("QUERY: {}\n\nANSWER:\na /no_think", "é".repeat(400));
-        assert_eq!(body["messages"][1]["content"], asked, "a long query is cut");
+        for (examples, shown) in [
+            ("", "a punt, refusal, 'I cannot', or 'where to look'"),
+            ("a shrug", "a shrug"),
+        ] {
+            let system = format!(
+                "Reply ONLY 'yes' or 'no'. Does the ANSWER substantively satisfy the QUERY with concrete \
+                 specifics -- NOT {shown}?"
+            );
+            let body = judge_body("m", examples, &"é".repeat(401), &"a".repeat(2001));
+            let asked = format!(
+                "QUERY: {}\n\nANSWER:\n{} /no_think",
+                "é".repeat(400),
+                "a".repeat(2000)
+            );
+            let messages =
+                json!([{"role": "system", "content": system}, {"role": "user", "content": asked}]);
+            let expected = json!({"model": "m", "messages": messages, "temperature": 0.0, "max_tokens": 8, "stream": false});
+            assert_eq!(body, expected, "the request, examples {examples:?}");
+        }
 
         let lanes = json!([{"name": "a", "weight": 3}, {"weight": 0}, {"name": "a"}]);
         let said = [Some(true), None, Some(false)].into_iter();
@@ -679,7 +698,7 @@ mod tests {
     /// The model servers and the database.
     struct Outside {
         at: String,
-        /// Who was asked, a model server's name or "sql", and what.
+        /// Who was asked, a model server's name or "sql", and what, with the credential a model server was shown.
         seen: Arc<Mutex<Vec<(String, Value)>>>,
     }
 
@@ -689,7 +708,7 @@ mod tests {
         async fn new(replies: Value, stored: Value) -> Outside {
             let seen = Arc::<Mutex<Vec<(String, Value)>>>::default();
             let log = seen.clone();
-            let answer = move |uri: Uri, body: String| async move {
+            let answer = move |uri: Uri, headers: HeaderMap, body: String| async move {
                 let name = uri.path().split('/').nth(1).unwrap().to_owned();
                 if name == "sql" {
                     let rows = stored.as_object().unwrap().iter();
@@ -703,7 +722,11 @@ mod tests {
                 let asked = log.iter().filter(|(who, _)| *who == name).count();
                 let choices = replies[&name].as_array();
                 let choice = choices.and_then(|all| all.get(asked).or(all.last()));
-                log.push((name, serde_json::from_str(&body).unwrap()));
+                let mut body: Value = serde_json::from_str(&body).unwrap();
+                if let Some(credential) = headers.get("authorization") {
+                    body["authorization"] = credential.to_str().unwrap().into();
+                }
+                log.push((name, body));
                 let choice = choice.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
                 Ok(json!({ "choices": [choice] }).to_string())
             };
@@ -769,7 +792,7 @@ mod tests {
     #[tokio::test]
     async fn judges_corrections_and_records_use_the_models_and_the_store() {
         // One judge decides, unless a panel with a quorum does; a lane without an answer abstains.
-        // Panel on, weights of the lanes a, b and c, what each says, the answer judged, the verdict.
+        // Panel on, weights of the lanes a, b and c, what each says, the answer judged, the verdict, more settings.
         for case in cases(&json!([
             [false, [], {"one": "yes"}, "", false],
             [false, [], {"one": "yes"}, " ", false],
@@ -787,11 +810,18 @@ mod tests {
             [true, [1, 1, 3], {"one": "no", "a": "yes", "b": "yes"}, "a", true],
             [true, [1, 1, 3], {"one": "no", "a": "yes", "b": "yes", "c": "unreachable"}, "a", true],
             [true, [1, 1, 1], {"one": "yes", "a": "no", "b": "unreachable"}, "a", true],
+            [true, [1, 1, 1], {"one": "no", "a": "yes", "b": "yes"}, "a", false, "min_lanes = 3"],
+            [true, [1], {"one": "no", "a": "yes"}, "a", false, "min_lanes = 1"],
+            [true, [1, 1, 1], {"one": "yes", "a": "yes", "b": "yes", "c": "no"}, "a", false, "threshold = 0.7"],
         ])) {
             let said = case[2].as_object().unwrap().iter();
             let replies = said.map(|(name, text)| (name.clone(), json!([says(&py::str(text))])));
             let outside = Outside::new(replies.collect(), json!({})).await;
-            let mut toml = format!("[consensus]\nenable = {}\n", case[0]);
+            let mut toml = format!(
+                "[consensus]\nenable = {}\n{}\n",
+                case[0],
+                py::str_or_empty(&case[5])
+            );
             for (name, weight) in ["a", "b", "c"].iter().zip(cases(&case[1])) {
                 let gone = case[2][name] == "unreachable";
                 let at = if gone {
@@ -828,6 +858,8 @@ mod tests {
             ["yes", "123", [says(r#"{"tool": "", "args": {}, "rationale": "unfixable"}"#)], null,
                 "\"reflect_unfixable\" & \"reflection declined: broken_verb\" & \"rationale\": \"unfixable\""],
             ["yes", "123", [says(r#"{"tool": "", "rationale": null}"#)], null, "\"reflect_unfixable\""],
+            ["yes", "123", [says(&json!({"tool": "", "rationale": "r".repeat(201)}).to_string())], null,
+                format!("\"reflect_unfixable\" & \"rationale\": \"{}\"", "r".repeat(200))],
             ["yes", null, [says(&fix.to_string())], step, "\"reflect_corrected\" & \"broken_verb -> open_app\""],
             ["yes", "123", [says(" ")], null, null],
             ["yes", "123", [], null, null],
@@ -836,6 +868,9 @@ mod tests {
             let stored = json!({"SELECT summary": [{"summary": "a -> b"}]});
             let outside = Outside::new(json!({ "one": case[2] }), stored).await;
             let app = outside.app("", &[("MIOS_REFINE_ENABLE", case[0].as_str().unwrap())]);
+            let host = outside.at.replace("http://", "");
+            let keys = &app.part::<Config>().agent_auth_by_hostport;
+            keys.lock().unwrap().insert(host, "Authorization: Bearer key".into());
             let session = case[1].as_str();
             let step = reflect_on_step_failure(&app, &node, &failed, &plan, session).await;
             assert_eq!(json!(step), case[3], "{case}");
@@ -843,6 +878,10 @@ mod tests {
             assert_eq!(asked.len(), usize::from(case[0] == "yes"), "{case}");
             for body in asked {
                 let prompt = py::str(&body["messages"][1]["content"]);
+                let messages = json!([{"role": "system", "content": REFLECT_SYSTEM}, {"role": "user", "content": prompt}]);
+                let expected = json!({"model": "m", "messages": messages, "stream": false, "temperature": 0.0,
+                    "max_tokens": 400, "response_format": {"type": "json_object"}, "authorization": "Bearer key"});
+                assert_eq!(body, expected, "{case}");
                 assert!(prompt.contains("do a thing\n"), "{case}: {prompt}");
                 let recalled = prompt.contains("\n  - a -> b\n");
                 assert_eq!(recalled, session.is_some(), "{case}: {prompt}");
@@ -886,6 +925,8 @@ mod tests {
                 );
                 let event = format!("CREATE event & {}", py::str(&case[3]));
                 assert!(wrote(&statements, &event), "{event} in {statements:?}");
+                let read = "session = 123 & ts > time::now() - 5m ORDER BY ts ASC;";
+                assert!(wrote(&statements, read), "{read} in {statements:?}");
             }
         }
         let stored = json!({"FROM event": [{"kind": "user_query_unsatisfied"}],

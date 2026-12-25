@@ -1,4 +1,4 @@
-// AI-hint: Decides whether a tool call brings in untrusted content, and whether a session already holds some.
+// AI-hint: Decides whether a tool call brings in untrusted content, and whether a session or conversation already holds some.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/access/firewall.py, src/mios-rs/mios-agent-pipe/src/server/settings.rs
 use crate::{
     app::{App, Part},
@@ -12,8 +12,9 @@ use futures_util::future::BoxFuture;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::{
+    collections::VecDeque,
     net::Ipv6Addr,
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, Mutex, PoisonError},
 };
 
 /// The `[security]` lists only this module reads, as they were at start.
@@ -163,6 +164,46 @@ pub fn classify_verb_taint(app: &Arc<App>, tool: &str, args: Option<&Value>) -> 
         _ => None,
     };
     (reason.is_some(), reason.unwrap_or_default())
+}
+
+/// The conversations of this process that read untrusted content, oldest first, each with what first brought it in.
+/// It feeds the rule-of-two and quarantine checks; the firewall itself refuses only by the tool_call rows below.
+#[derive(Default)]
+struct Untrusted(Mutex<VecDeque<(String, String)>>);
+
+impl Part for Untrusted {
+    fn build(_: &App) -> Self {
+        Self::default()
+    }
+}
+
+/// A helper agent works for the chat it was forked from.
+fn conversation(key: &str) -> &str {
+    key.split_once("#fork:").map_or(key, |(chat, _)| chat)
+}
+
+/// Remembers that the conversation read untrusted content. The first reason stays; "" is no conversation.
+pub fn note_untrusted(app: &Arc<App>, key: &str, reason: &str) {
+    let chat = conversation(key);
+    if chat.is_empty() {
+        return;
+    }
+    let part = app.part::<Untrusted>();
+    let mut chats = part.0.lock().unwrap_or_else(PoisonError::into_inner);
+    if !chats.iter().any(|(known, _)| known == chat) {
+        chats.push_back((chat.to_owned(), py::head(reason, 200).to_owned()));
+        if chats.len() > 2000 {
+            chats.pop_front();
+        }
+    }
+}
+
+/// What first brought untrusted content into the conversation, "" when nothing did.
+pub fn read_untrusted(app: &Arc<App>, key: &str) -> String {
+    let part = app.part::<Untrusted>();
+    let chats = part.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let found = chats.iter().find(|(known, _)| known == conversation(key));
+    found.map_or_else(String::new, |(_, reason)| reason.clone())
 }
 
 /// Whether the session has a tainted tool call, and its first few as "tool:reason; ...".
@@ -410,6 +451,33 @@ mod tests {
                 "{tool}"
             );
         }
+
+        // Conversations are remembered per App: the first reason, cut, and for the helpers of a chat too.
+        let long = "é".repeat(201);
+        for (key, reason) in [
+            ("", "nowhere"),
+            ("#fork:x", "nowhere"),
+            ("one", "first"),
+            ("one", "second"),
+            ("two#fork:a#fork:b", &long),
+        ] {
+            note_untrusted(&on, key, reason);
+        }
+        let read = |keys: &[&str]| -> Vec<String> {
+            keys.iter().map(|key| read_untrusted(&on, key)).collect()
+        };
+        assert_eq!(read(&["one", "one#fork:x"]), ["first", "first"]);
+        assert_eq!(read(&["two", "two#fork:c"]), [&long[..400], &long[..400]]);
+        assert_eq!(read(&["", "#fork:x", "On", "one#"]), [""; 4]);
+        assert_eq!(read_untrusted(&own, "one"), "");
+        for n in 0..1998 {
+            note_untrusted(&on, &format!("chat {n}"), "more");
+        }
+        assert_eq!(read(&["one", "chat 1997"]), ["first", "more"], "2000 fit");
+        note_untrusted(&on, "one", "again");
+        note_untrusted(&on, "last", "more");
+        let kept = read(&["one", "two", "last"]);
+        assert_eq!(kept, ["", &long[..400], "more"], "the oldest goes");
 
         let (db, _) = stub::serve(|_, sql| {
             let rows = match sql.contains("session = abc AND tainted = true") {

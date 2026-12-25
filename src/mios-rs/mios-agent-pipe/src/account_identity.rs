@@ -54,12 +54,47 @@ pub fn router() -> axum::Router<Arc<App>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::shared_login::fake::{self, Does};
+    use crate::{
+        memory::pg::{self, testing::Database},
+        shared_login::fake::{self, Does},
+    };
+    use tower::ServiceExt;
 
-    #[test]
-    fn what_the_authority_says_is_checked() {
+    /// An account every machine has, so that a request can come from it.
+    pub(crate) const PEER: (u32, &str) = (65534, "nobody");
+
+    pub(crate) fn shipped() -> String {
+        let root = env!("CARGO_MANIFEST_DIR");
+        std::fs::read_to_string(format!("{root}/../../../usr/share/mios/mios.toml")).unwrap()
+    }
+
+    /// What `PEER` gets from a page of the desktop; its headers name somebody else.
+    pub(crate) async fn page(
+        app: &Arc<App>,
+        routes: axum::Router<Arc<App>>,
+        path: &str,
+    ) -> (u16, String) {
+        let scope = auth::Scope {
+            peercred: Some((1, PEER.0, PEER.0)),
+            ..Default::default()
+        };
+        let request = axum::http::Request::builder().uri(path).extension(scope);
+        let request = request.header("x-uid", "2000").header("x-user", "owner");
+        let request = request.body(axum::body::Body::empty()).unwrap();
+        let answer = routes.with_state(app.clone()).oneshot(request);
+        let (parts, body) = answer.await.unwrap().into_parts();
+        assert_eq!(parts.headers["cache-control"], "no-store", "{path}");
+        let body = axum::body::to_bytes(body, 99999).await.unwrap();
+        (
+            parts.status.as_u16(),
+            String::from_utf8(body.into()).unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn only_a_whole_row_of_the_authority_is_an_identity() {
         let good = json!({"uid": 1000, "name": "owner", "display": "Owner", "enabled": true, "revision": 2});
         let wanted = r#"{"revision":2,"uid":1000,"name":"owner","display":"Owner","enabled":true}"#;
         assert_eq!(snapshot(&good).unwrap().to_string(), wanted);
@@ -75,18 +110,39 @@ mod tests {
             ("revision", json!(1i64 << 53), "invalid identity revision"),
         ] {
             let mut row = good.clone();
-            row[key] = value;
-            assert_eq!(snapshot(&row), Err(why.into()));
+            row[key] = value.clone();
+            assert_eq!(snapshot(&row), Err(why.into()), "{key} = {value}");
+        }
+        // An unknown person, and an outage.
+        for (does, status) in [(Does::SayYes, 403), (Does::HaveEnded, 503)] {
+            let server = fake::server(&[does], |_| Vec::new()).await;
+            let got = read(&fake::app(&[&server]), &(1000, "owner".into())).await;
+            assert_eq!(got, Ok((status, None)), "{does:?}");
         }
     }
 
     #[tokio::test]
-    async fn an_unknown_person_and_an_outage_are_told_apart() {
-        for (does, status) in [(Does::SayYes, 403), (Does::HaveEnded, 503)] {
-            let server = fake::server(&[does], |_| Vec::new()).await;
-            let app = fake::app(&[&server]);
-            let got = read(&app, &(1000, "owner".into())).await;
-            assert_eq!(got, Ok((status, None)), "{does:?}");
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
+    async fn the_connection_and_the_login_database_name_the_person() {
+        let database = Database::empty("identity").await;
+        let table = "CREATE TABLE account (name text, uid integer, kind text DEFAULT 'user', display text, enabled boolean DEFAULT true, identity_revision bigint);
+            INSERT INTO account (name, uid, display, identity_revision) VALUES ('nobody', 65534, 'N', 4), ('owner', 2000, 'O', 1)";
+        database.client.batch_execute(table).await.unwrap();
+        let app = database.app("", &[]);
+        app.preset(crate::shared_login::SharedLogin {
+            servers: vec![pg::dsn(&app).unwrap()].into(),
+        });
+        let known = r#"{"revision":4,"uid":65534,"name":"nobody","display":"N","enabled":true}"#;
+        let unknown = r#"{"error":"the login database does not know this person"}"#;
+        for (change, want) in [
+            ("SELECT 1", (200, known.to_owned())),
+            (
+                "UPDATE account SET enabled = false",
+                (403, unknown.to_owned()),
+            ),
+        ] {
+            database.client.batch_execute(change).await.unwrap();
+            assert_eq!(page(&app, router(), PATH).await, want, "{change}");
         }
     }
 }

@@ -175,42 +175,100 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ceilings_and_running_turns_limit_until_they_end() {
-        let app = App::for_test(
-            "[budget]\nper_turn_estimate = 10\nconversation_token_ceil = 20\nautonomous_token_ceil = 0",
-            &[("MIOS_BUDGET_WINDOW_S", "60")],
-        );
-        assert!(admit(&app, "a", None, "1").is_ok() && admit(&app, "a", None, "2").is_ok());
-        assert_eq!(
-            admit(&app, "a", None, "3").err().unwrap(),
-            "conversation token budget exhausted (20/20 in 60s)"
-        );
-        let running = admit(&app, "b", Some("cron"), "4").unwrap();
-        assert_eq!(
-            admit(&app, "c", Some("cron"), "5").err().unwrap(),
-            "autonomous concurrency limit reached (1/1 in flight)"
-        );
-        assert!(admit(&app, "c", None, "6").is_ok());
-        drop(running);
-        assert!(admit(&app, "c", Some("cron"), "7").is_ok());
-    }
-
-    #[test]
-    fn unattended_tokens_have_their_own_ceiling_and_old_keys_are_forgotten() {
-        let app = App::for_test(
-            "[budget]\nautonomous_token_ceil = 8192\nconversation_token_ceil = 1",
-            &[("MIOS_BUDGET_LEDGER_MAX", "2")],
-        );
-        drop(admit(&app, "a", Some("rule"), "1").unwrap());
-        assert_eq!(
-            admit(&app, "b", Some("rule"), "2").err().unwrap(),
-            "autonomous token budget exhausted (8192/8192 in 3600s)"
-        );
-        for n in 0..16 {
-            assert!(admit(&app, &format!("n{n}"), None, "x").is_ok());
+    fn a_turn_is_refused_over_a_limit_until_there_is_room() {
+        const ON: Result<(), &str> = Ok(());
+        /// A step with this source ends the unattended turns that run.
+        const END: Option<&str> = Some("end");
+        type Step = (&'static str, Option<&'static str>, Result<(), &'static str>);
+        /// Its name, the `[budget]` table, the environment and the turns.
+        type Case<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], Vec<Step>);
+        let (cron, rule) = (Some("cron"), Some("rule"));
+        let mut old_keys: Vec<Step> = vec![
+            ("a", rule, ON),
+            ("", END, ON),
+            (
+                "b",
+                rule,
+                Err("autonomous token budget exhausted (8192/8192 in 3600s)"),
+            ),
+        ];
+        // At least 16 keys are kept, and after these "a" is not among them.
+        const NEW: [&str; 16] = [
+            "n0", "n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9", "n10", "n11", "n12", "n13",
+            "n14", "n15",
+        ];
+        old_keys.extend(NEW.map(|key| (key, None, ON)));
+        old_keys.push(("a", None, ON));
+        let cases: [Case; 4] = [
+            (
+                "ceilings",
+                "per_turn_estimate = 10\nconversation_token_ceil = 20\nautonomous_token_ceil = 0",
+                &[("MIOS_BUDGET_WINDOW_S", "60")],
+                vec![
+                    ("a", None, ON),
+                    ("a", None, ON),
+                    (
+                        "a",
+                        None,
+                        Err("conversation token budget exhausted (20/20 in 60s)"),
+                    ),
+                    ("b", cron, ON),
+                    (
+                        "c",
+                        cron,
+                        Err("autonomous concurrency limit reached (1/1 in flight)"),
+                    ),
+                    ("c", None, ON),
+                    ("", END, ON),
+                    ("c", cron, ON),
+                ],
+            ),
+            (
+                "unattended tokens and old keys",
+                "autonomous_token_ceil = 8192\nconversation_token_ceil = 1",
+                &[("MIOS_BUDGET_LEDGER_MAX", "2")],
+                old_keys,
+            ),
+            (
+                "one unattended turn at a time, whatever started it",
+                "per_turn_estimate = 100\nconversation_token_ceil = 100\nautonomous_token_ceil = 10_000_000",
+                &[],
+                vec![
+                    ("k", None, ON),
+                    (
+                        "k",
+                        None,
+                        Err("conversation token budget exhausted (100/100 in 3600s)"),
+                    ),
+                    ("c1", Some("src-alpha"), ON),
+                    (
+                        "c2",
+                        Some("src-beta"),
+                        Err("autonomous concurrency limit reached (1/1 in flight)"),
+                    ),
+                    ("", END, ON),
+                    ("c3", Some("src-gamma"), ON),
+                ],
+            ),
+            (
+                "switched off",
+                "enable = false\nconversation_token_ceil = 1",
+                &[],
+                vec![("a", None, ON), ("a", None, ON)],
+            ),
+        ];
+        for (label, toml, env, steps) in cases {
+            let app = App::for_test(&format!("[budget]\n{toml}"), env);
+            let mut running = Vec::new();
+            for (at, (conversation, source, wanted)) in steps.into_iter().enumerate() {
+                if source == END {
+                    running.clear();
+                    continue;
+                }
+                let got = admit(&app, conversation, source, &at.to_string());
+                let got = got.map(|turn| running.push(turn));
+                assert_eq!(got, wanted.map_err(String::from), "{label}, step {at}");
+            }
         }
-        assert!(admit(&app, "a", None, "3").is_ok());
-        let off = App::for_test("[budget]\nenable = false\nconversation_token_ceil = 1", &[]);
-        assert!(admit(&off, "a", None, "1").is_ok() && admit(&off, "a", None, "2").is_ok());
     }
 }

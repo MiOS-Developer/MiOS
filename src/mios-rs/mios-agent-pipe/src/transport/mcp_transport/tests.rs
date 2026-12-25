@@ -18,7 +18,7 @@ use mios_runtime::shared::mios_callers::{Refusal, Seal};
 use std::path::Path;
 
 /// A stub MCP server: a call replies with its "reply" argument, a listing with its cursor.
-const SERVER: &str = r#####"
+pub(in crate::transport) const SERVER: &str = r#####"
 import json, os, sys, time
 modern = sys.argv[1] == "modern"
 def out(message):
@@ -64,6 +64,9 @@ for line in sys.stdin:
                 reply = {"content": [{"type": "text", "text": params["requestState"]}]}
         elif reply == "garbled":
             print('{"jsonrpc":"2.0","id":%d,"result":{"a":"\\ud800"}}' % i, flush=True)
+            continue
+        elif reply == "beyond":
+            print('{"jsonrpc":"2.0","id":%d,"result":{"a":1e999}}' % i, flush=True)
             continue
         elif reply == "silent":
             continue
@@ -278,6 +281,7 @@ async fn a_child_process_is_started_asked_and_ended() {
             "a dead child fails every call until closed",
             "modern",
             r#"list |  | LISTING
+            call echo 60 {"reply": "beyond"} |  | UNKNOWN
             both silent die |  | BOTH UNKNOWN
             init | /protocolVersion | "2026-07-28"
             list |  | LISTING
@@ -413,17 +417,21 @@ async fn a_child_process_is_started_asked_and_ended() {
     let client = stdio("modern");
     client.initialize(&app).await;
     let (session, _) = client.session.lock().await.clone().unwrap();
-    for (content, fits) in [(json!({"n": 1}), true), (json!({}), false)] {
-        // A dialect nobody knows is read as the newest one.
-        let schema = json!({"$schema": "https://example.invalid/own", "required": ["n"]});
+    // A dialect nobody knows is read as the newest one, and a schema without an end fits nothing.
+    for [schema, content, fits] in rows(
+        r##"{"$schema": "https://example.invalid/own", "required": ["n"]} | {"n": 1} | true
+        {"$schema": "https://example.invalid/own", "required": ["n"]} | {} | false
+        {"$schema": "http://json-schema.org/draft-07/schema#", "dependencies": {"n": ["m"]}} | {"n": 1} | false
+        {"dependencies": {"n": ["m"]}} | {"n": 1} | true
+        {"$ref": "#"} | {} | false"##,
+    ) {
         let tool = Listed {
-            output_schema: Some(schema),
-            validator: OnceLock::new(),
+            output_schema: Some(data(schema)),
             mirrored: Vec::new(),
         };
         locked(&session.tools).insert("t".into(), Arc::new(tool));
-        let checked = session.check_output("t", Some(&content), None).await;
-        assert_eq!(checked.is_ok(), fits, "{content}");
+        let checked = session.check_output("t", Some(&data(content)), None).await;
+        assert_eq!(checked.is_ok().to_string(), fits, "{schema} {content}");
     }
     client.close().await;
 }
@@ -579,6 +587,14 @@ async fn serve_sse(
         "tools/list" => json!({"result": {"tools": []}}),
         "tools/call" if body["params"]["name"] == "end" => {
             *locked(&web.stream) = None;
+            return StatusCode::ACCEPTED.into_response();
+        }
+        "tools/call" if body["params"]["name"] == "beyond" => {
+            let id = &body["id"];
+            let stream = locked(&web.stream).clone().unwrap();
+            let event =
+                format!("data: {{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"a\":1e999}}}}\n\n");
+            stream.send(event).await.unwrap();
             return StatusCode::ACCEPTED.into_response();
         }
         "tools/call" => return StatusCode::BAD_GATEWAY.into_response(),
@@ -765,6 +781,7 @@ async fn a_web_server_is_asked_as_by_the_python_client() {
             r#"{"Authorization": "Bearer ${TOK}"}"#,
             r#"init | /protocolVersion | "2024-11-05"
             list | /result/tools | []
+            call beyond 60 {} |  | UNKNOWN
             call end 60 {} |  | UNKNOWN
             list |  | CLOSED
             close |  | true
@@ -873,6 +890,7 @@ async fn a_web_server_is_asked_as_by_the_python_client() {
             Err(why) => format!("{id:?} {}", why.code),
         },
     };
+    let deeper = Regex::new(r"DEEP(\d+)").unwrap();
     for [rest, expected] in rows(
         r#""id":1,"result":{},"error":{"code":"1","message":"m"} | Some(1) 1
         "id":null,"method":"m","error":{"code":"1","message":"m"} | None 1
@@ -882,8 +900,16 @@ async fn a_web_server_is_asked_as_by_the_python_client() {
         "id":1,"method":"m","result":{} | request
         "id":true,"method":"m" | notice
         "id":1,"result":{"a":[NaN,-Infinity]} | Some(1) result
-        "id":1,"result":{"a":-NaN} | none"#,
+        "id":1,"result":{"a":-NaN} | none
+        "id":1,"result":{"a":DEEP198} | Some(1) result
+        "id":1,"result":{"a":DEEP199} | none
+        "id":1,"result":{"a":DEEP100000} | none"#,
     ) {
+        let deep = |found: &regex::Captures| {
+            let levels = found[1].parse().unwrap();
+            format!("{}1{}", "[".repeat(levels), "]".repeat(levels))
+        };
+        let rest = deeper.replace(rest, deep);
         let text = format!(r#"{{"jsonrpc":"2.0",{rest}}}"#);
         assert_eq!(kind(&text), expected, "{text}");
     }

@@ -17,7 +17,7 @@ use std::{
 };
 
 /// How often an open request is checked again. With ANSWER_S it ends within 5 seconds of its session.
-const RECHECK_S: u64 = 3;
+pub(super) const RECHECK_S: u64 = 3;
 /// How long an open request goes on while nobody can say: a database that restarts signs nobody out.
 const NO_ANSWER_GRACE_S: u64 = 60;
 /// Counts that a page of another machine's Portal reads with the person's session here.

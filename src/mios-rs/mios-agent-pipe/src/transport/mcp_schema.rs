@@ -12,7 +12,10 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     fmt,
     pin::Pin,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, PoisonError,
+    },
 };
 use tokio::task::JoinError;
 
@@ -84,14 +87,47 @@ fn make_nullable(property: &mut Value) {
 const DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
 const PLAIN_TYPES: [&str; 6] = ["array", "boolean", "integer", "number", "object", "string"];
 
-/// References outside the schema are never fetched.
-struct NoRetrieval;
+/// The keyword of a schema that stands in for one from elsewhere.
+const UNFETCHED: &str = "\u{10ffff}unfetched";
+
+/// References outside the schema are never fetched. They get this instead, which tells when one was needed.
+struct NoRetrieval(Value);
+
+impl NoRetrieval {
+    /// Has a place for each reference that names a definition or an anchor; one to any other place inside a schema from
+    /// elsewhere makes the whole schema unusable.
+    fn of(references: &References) -> NoRetrieval {
+        let mut kept = json!({UNFETCHED: true, "$defs": {}, "definitions": {}});
+        for (node, key) in references
+            .from
+            .iter()
+            .flat_map(|node| REFERENCES.map(|key| (node, key)))
+        {
+            let Some((_, fragment)) = node[key].as_str().and_then(|to| to.split_once('#')) else {
+                continue;
+            };
+            let named = fragment.strip_prefix('/').and_then(|to| to.split_once('/'));
+            let (place, name) = named.unwrap_or(("$defs", fragment));
+            if name.is_empty() || name.contains(['/', '%', '~']) {
+                continue;
+            }
+            if let Some(rows) = kept.get_mut(place).and_then(Value::as_object_mut) {
+                let row = rows.entry(name).or_insert_with(|| json!({UNFETCHED: true}));
+                if named.is_none() {
+                    row["$anchor"] = name.into();
+                }
+            }
+        }
+        NoRetrieval(kept)
+    }
+}
+
 impl jsonschema::Retrieve for NoRetrieval {
     fn retrieve(
         &self,
         _: &jsonschema::Uri<String>,
     ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
-        Err("remote schemas are not resolved".into())
+        Ok(self.0.clone())
     }
 }
 
@@ -138,7 +174,11 @@ pub fn canonical_mcp_arguments(
 /// remote server and the validator recurses along its references, so endless ones are refused
 /// first and the rest run on a stack sized for the longest path they allow.
 #[allow(clippy::result_large_err)] // The error type is the crate's.
-fn satisfies(schema: &Value, value: &Value) -> Option<bool> {
+pub(super) fn satisfies(schema: &Value, value: &Value) -> Option<bool> {
+    // A dialect nobody knows is read as the newest one.
+    let draft = jsonschema::Draft::default()
+        .detect(schema)
+        .unwrap_or_default();
     let mut references = References::default();
     references.collect(schema, 1);
     if references.endless(schema) {
@@ -157,10 +197,12 @@ fn satisfies(schema: &Value, value: &Value) -> Option<bool> {
         return None;
     }
     on_stack(stack, || {
-        let validator = jsonschema::options()
-            .with_draft(jsonschema::Draft::Draft202012)
+        let needed = Arc::new(AtomicBool::new(false));
+        let missing = needed.clone();
+        let mut options = jsonschema::options()
+            .with_draft(draft)
             .should_validate_formats(false)
-            .with_retriever(NoRetrieval)
+            .with_retriever(NoRetrieval::of(&references))
             .with_keyword("pattern", |_, pattern, _| {
                 // Unlike the crate's own engine, \d and \w also match non-ASCII text.
                 let source = pattern.as_str().unwrap_or_default().replace(r"\Z", r"\z");
@@ -176,11 +218,20 @@ fn satisfies(schema: &Value, value: &Value) -> Option<bool> {
                 let divisor = divisor.clone();
                 Ok(Rule::new(move |value| is_multiple(value, &divisor)))
             })
+            .with_keyword(UNFETCHED, move |_, _, _| {
+                let missing = missing.clone();
+                Ok(Rule::new(move |_| {
+                    missing.store(true, Ordering::Relaxed);
+                    false
+                }))
+            });
+        if draft == jsonschema::Draft::Draft202012 {
             // Not a keyword of this dialect.
-            .with_keyword("dependencies", |_, _, _| Ok(Rule::new(|_| true)))
-            .build(schema)
-            .ok()?;
-        Some(validator.is_valid(value))
+            options = options.with_keyword("dependencies", |_, _, _| Ok(Rule::new(|_| true)));
+        }
+        let validator = options.build(schema).ok()?;
+        let valid = validator.is_valid(value);
+        (!needed.load(Ordering::Relaxed)).then_some(valid)
     })
 }
 
@@ -199,14 +250,14 @@ pub(super) fn on_stack<T: Send>(
     })
 }
 
-/// JSON text cannot nest deeper than this.
-const NESTING: usize = 128;
+/// The MCP client reads no JSON that nests deeper than this, the innermost value counted.
+pub(super) const NESTING: usize = 201;
 /// Stack the validator needs for one level of schema nesting.
 const LEVEL_STACK: usize = 8 << 10;
 pub(super) const LEAST_STACK: usize = 16 << 20;
 const MOST_STACK: usize = 1 << 30;
 
-fn depth(value: &Value) -> usize {
+pub(super) fn depth(value: &Value) -> usize {
     1 + match value {
         Value::Array(items) => items.iter().map(depth).max().unwrap_or(0),
         Value::Object(fields) => fields.values().map(depth).max().unwrap_or(0),
@@ -1972,7 +2023,40 @@ mod tests {
 
     #[tokio::test]
     async fn a_callers_tools_go_out_flat_and_come_back() {
-        tokio::join!(check_requests(), check_replies());
+        if std::env::var_os(LOG_ONLY).is_some() {
+            let app = App::for_test("", &[]);
+            for _ in 0..2 {
+                let made = ClientToolProjection::project(&app, &twins()).await;
+                made.unwrap().unwrap();
+            }
+            return;
+        }
+        tokio::join!(check_requests(), check_replies(), check_log());
+    }
+
+    /// Set for the process whose log `check_log` reads.
+    const LOG_ONLY: &str = "MIOS_TEST_PROJECTION_LOG";
+
+    /// The log goes to standard output, so a second process of this test projects one catalog twice.
+    async fn check_log() {
+        let done = tokio::process::Command::new("/proc/self/exe")
+            .args(["--exact", "--nocapture"])
+            .arg("transport::mcp_schema::tests::a_callers_tools_go_out_flat_and_come_back")
+            .env(LOG_ONLY, "1")
+            .kill_on_drop(true)
+            .output()
+            .await
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+        let text = String::from_utf8(done.stdout).unwrap();
+        let logged = text
+            .lines()
+            .filter_map(|line| line.split_once(" INFO Client tool projection inventory: "));
+        let logged: Vec<&str> = logged.map(|(_, record)| record).collect();
+        let tools = project("", &twins()).await.unwrap().catalog.tools;
+        let record = LoggedInventories::default().record(&tools, &json!("auto"));
+        assert_eq!(logged, [record.unwrap()], "logged once");
+        assert!(!text.contains("PRIVATE_"), "{text}");
     }
 
     async fn check_requests() {
@@ -2062,7 +2146,11 @@ mod tests {
             "the log is bounded"
         );
 
-        // All grammars and earlier inputs of a request go to one check; plain text needs none.
+        // All grammars and earlier inputs of a request go to one check; plain text needs none, not even a child, which
+        // could not start in so little memory.
+        let text = with(mixed(), "/tools/1/tools/0/format", json!({"type": "text"}));
+        let refused = project("[agent_pipe]\nclient_grammar_memory_mb = 1", &text).await;
+        assert_eq!(refused.err(), None, "plain text starts no child");
         let calls = (0..30).map(|n| {
             json!({"type": "custom", "custom": {"name": format!("t{}", n % 3), "input": format!("x{n}")}})
         });
@@ -2301,6 +2389,14 @@ mod tests {
                 Some(BAD_GRAMMAR),
             ),
         ];
+        // One child, and so one time limit, for all grammars of a request.
+        let second = "client_grammar_cpu_seconds = 1";
+        for (case, count, expected) in [
+            ("one small grammar", 1, None),
+            ("16384 small grammars", 16384, Some(BAD_GRAMMAR)),
+        ] {
+            limits.push((case, second, vec!["a".into(); count], expected));
+        }
         // Only a positive whole number is a limit.
         for unset in [
             "client_grammar_max_bytes = 0",

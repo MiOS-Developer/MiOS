@@ -1,26 +1,18 @@
-// AI-hint: Tests of the AI header catalog (its Python and Rust readers must agree), the decision records, the roadmap's unit count and the produced manual.
-// AI-related: usr/libexec/mios/mios-ai-metadata.py, tools/native/mios-gen/src/ai_metadata.rs, usr/lib/mios/mios_comments.py, usr/share/doc/mios/adr/, ROADMAP.md
+// AI-hint: Tests of the AI header catalog (what counts as a header, and what is refused), the decision records, the roadmap's unit count and the produced manual.
+// AI-related: tools/native/mios-gen/src/ai_metadata.rs, usr/lib/mios/mios_comments.py, usr/share/doc/mios/adr/, ROADMAP.md
 use crate::support::*;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::{fs, os::unix::fs::symlink, path::Path};
 
-const PYTHON: &str = "usr/libexec/mios/mios-ai-metadata.py";
-const COMMENTS: &str = "usr/lib/mios/mios_comments.py";
 const CATALOG: &str = "usr/share/mios/ai/v1/metadata.json";
-type Reader = fn() -> Run;
-const READERS: [Reader; 2] = [
-    || script(&repo().join(PYTHON)),
-    || native("mios-gen").args(["ai-metadata"]),
-];
 type Text = Result<String, Box<dyn std::error::Error>>;
 
-fn script(path: &Path) -> Run {
-    run("python3")
-        .env("PYTHONDONTWRITEBYTECODE", "1")
-        .args([path])
+fn reader() -> Run {
+    native("mios-gen").args(["ai-metadata"])
 }
 
+/// The catalog `reader` writes for `root`.
 fn export(reader: Run, root: &Path) -> Text {
     let out = tempfile::tempdir()?;
     let file = out.path().join("catalog.json");
@@ -29,13 +21,8 @@ fn export(reader: Run, root: &Path) -> Text {
     Ok(fs::read_to_string(file)?)
 }
 
-/// The catalog both readers write, which must be the same to the byte.
-fn both(root: &Path) -> Text {
-    let [python, rust] = READERS.map(|reader| export(reader(), root));
-    let (python, rust) = (python?, rust?);
-    let differs = python.lines().zip(rust.lines()).find(|(a, b)| a != b);
-    assert!(python == rust, "first difference: {differs:?}");
-    Ok(rust)
+fn catalog(root: &Path) -> Text {
+    export(reader(), root)
 }
 
 fn paths(catalog: &str) -> Vec<String> {
@@ -123,27 +110,18 @@ fn edge_cases() -> tempfile::TempDir {
 }
 
 const HEADERS: &[Case] = &[
-    ("both readers agree on this checkout", || {
-        assert!(paths(&both(repo())?).len() > 1000);
+    ("this checkout has a catalog", || {
+        assert!(paths(&catalog(repo())?).len() > 1000);
         Ok(())
     }),
-    ("both readers agree on every reading rule", || {
+    ("every reading rule holds", || {
         let dir = edge_cases();
-        let catalog = both(dir.path())?;
+        let catalog = catalog(dir.path())?;
         has(&catalog, &[r#""path": "late.sh""#])?;
         lacks(
             &catalog,
             &["line 61", "8192-character", "skipped dir", "dot dir"],
         )?;
-
-        // A reader that goes one line too far must not pass for the same.
-        let copy = tree(&[PYTHON, COMMENTS]);
-        let path = copy.path().join(PYTHON);
-        assert_eq!(text(PYTHON).matches("[:60]").count(), 1);
-        write(&path, &text(PYTHON).replace("[:60]", "[:61]"));
-        let further = export(script(&path), dir.path())?;
-        has(&further, &["line 61"])?;
-        assert_ne!(further, catalog);
         Ok(())
     }),
     ("a header becomes an entry of the published schema", || {
@@ -172,21 +150,14 @@ const HEADERS: &[Case] = &[
         for (path, content, entry) in &files {
             let dir = tempfile::tempdir()?;
             write(&dir.path().join(path), content);
-            let catalog: Value = serde_json::from_str(&both(dir.path())?)?;
+            let catalog: Value = serde_json::from_str(&catalog(dir.path())?)?;
             assert_eq!(catalog["entries"], json!([entry]));
             let mut keys: Vec<_> = catalog["entries"][0].as_object().unwrap().keys().collect();
             keys.sort_unstable();
             assert!(keys.into_iter().eq(&required));
-            for reader in READERS {
-                // A GIT_DIR of the caller must not matter.
-                let reader = reader().env("GIT_DIR", dir.path().join("none"));
-                assert_eq!(paths(&export(reader, dir.path())?), [*path]);
-            }
-            let check = READERS[0]().args([Path::new("--check"), Path::new("--root"), dir.path()]);
-            has(
-                &check.ok()?,
-                &["PASS: 1 entries verified against strict schema"],
-            )?;
+            // A GIT_DIR of the caller must not matter.
+            let elsewhere = reader().env("GIT_DIR", dir.path().join("none"));
+            assert_eq!(paths(&export(elsewhere, dir.path())?), [*path]);
         }
         Ok(())
     }),
@@ -198,16 +169,16 @@ const HEADERS: &[Case] = &[
             let python = run("python3").env("PYTHONDONTWRITEBYTECODE", "1");
             python.args([Path::new("-c"), Path::new(list), root]).ok()
         };
-        let before = both(root)?;
+        let before = catalog(root)?;
         has(&before, &[r#""total_files_scanned": 2,"#])?;
         assert_eq!(paths(&before), ["real.conf"]);
         assert_eq!(sources()?.trim(), "real.conf");
         write(&root.join("untracked.conf"), "# AI-hint: Private.\n");
-        assert_eq!(both(root)?, before);
+        assert_eq!(catalog(root)?, before);
         // A checkout with real links gives the same catalog.
         fs::remove_file(root.join("alias.conf"))?;
         symlink("real.conf", root.join("alias.conf"))?;
-        assert_eq!(both(root)?, before);
+        assert_eq!(catalog(root)?, before);
         assert_eq!(sources()?.trim(), "real.conf");
         Ok(())
     }),
@@ -223,27 +194,21 @@ const HEADERS: &[Case] = &[
             symlink(found.trim(), bin.path().join(program))?;
         }
         let file = bin.path().join("catalog.json");
-        for reader in READERS {
-            let reader =
-                || reader().args([Path::new("--root"), root, Path::new("--export"), &file]);
-            reader().ok()?;
-            fs::remove_file(&file)?;
-            let without = reader().env("PATH", bin.path());
-            without.refused("cannot read the tracked source index")?;
-            assert!(!file.exists());
-        }
+        let export = || reader().args([Path::new("--root"), root, Path::new("--export"), &file]);
+        export().ok()?;
+        fs::remove_file(&file)?;
+        let without = export().env("PATH", bin.path());
+        without.refused("cannot read the tracked source index")?;
+        assert!(!file.exists());
         let zero = "0".repeat(40);
         let unmerged = format!("0 {zero}\talias.conf\0120000 {id} 1\talias.conf\0");
         git(root, "update-index -z --index-info", &unmerged)?;
-        for reader in READERS {
-            let reader = reader().args([Path::new("--root"), root, Path::new("--export"), &file]);
-            reader.refused("unmerged source index entry: alias.conf")?;
-            assert!(!file.exists());
-        }
+        export().refused("unmerged source index entry: alias.conf")?;
+        assert!(!file.exists());
         Ok(())
     }),
     ("a stale catalog is refused and names what moved", || {
-        for reader in READERS {
+        {
             let dir = tempfile::tempdir()?;
             let root = dir.path();
             let (source, catalog) = (root.join("usr/lib/a.sh"), root.join(CATALOG));

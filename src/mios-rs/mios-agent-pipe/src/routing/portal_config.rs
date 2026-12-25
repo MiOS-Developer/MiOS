@@ -291,7 +291,7 @@ mod tests {
 
     const VENDOR: &str =
         "[meta]\nmios_version = \"1\"\n[identity]\nmios_user = \"ann\"\nhostname = \"mios\"\n\
-                          [portal]\nconfig_max_body_bytes = 4096\nsecret = \"s3cret\"\n";
+                          [portal]\nconfig_max_body_bytes = 4096\nsecret = \"s3cret\"\n[ai]\nenabled = true\nn = 3\n";
 
     /// An App that reads and writes the settings below `dir`.
     fn app(dir: &Path, more: &[(&str, &str)]) -> Arc<App> {
@@ -333,24 +333,41 @@ mod tests {
         (parts.status.as_u16(), parts.headers, text)
     }
 
-    /// A program that writes what it was given to `out`, whole or not at all.
     fn stub(path: &Path, script: &str) -> String {
         std::fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path.to_str().unwrap().to_owned()
     }
 
+    /// Waits for the file that a program started by a save writes.
+    async fn written(file: &Path) -> String {
+        for _ in 0..500 {
+            if let Ok(text) = std::fs::read_to_string(file) {
+                return text;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the database was not seeded");
+    }
+
     #[tokio::test]
     async fn a_save_writes_only_the_change_and_seeds_the_database() {
         let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("seeded");
+        let at = |name: &str| dir.path().join(name);
+        let out = at("seeded");
         let shown = out.display();
-        let seeder = stub(
-            &dir.path().join("seed"),
-            &format!("stat -c %a \"$MIOS_TOML\" > {shown}.tmp; cat \"$MIOS_VENDOR_TOML\" >> {shown}.tmp; mv {shown}.tmp {shown}"),
+        let seed = format!("stat -c %a \"$MIOS_TOML\" > {shown}.tmp; cat \"$MIOS_VENDOR_TOML\" >> {shown}.tmp; mv {shown}.tmp {shown}");
+        let seeder = stub(&at("seed"), &seed);
+        let render = stub(&at("render"), "echo x; echo ' FAIL: drift ' >&2; exit 3");
+        let app = app(
+            dir.path(),
+            &[
+                ("MIOS_SEED_DB_CONFIG", &seeder),
+                ("MIOS_THEME_RENDER", &render),
+            ],
         );
-        let app = app(dir.path(), &[("MIOS_SEED_DB_CONFIG", &seeder)]);
-        let (status, headers, text) = ask(&app, "GET", "/portal/config", &[], "").await;
+        let config = "/portal/config";
+        let (status, headers, text) = ask(&app, "GET", config, &[], "").await;
         assert_eq!(status, 200);
         assert_eq!(headers[CONTENT_TYPE], "text/plain; charset=utf-8");
         assert_eq!(headers[CACHE_CONTROL], "no-store");
@@ -363,41 +380,54 @@ mod tests {
             ("if-match", mark),
             ("content-type", "application/json; x=1"),
         ];
-        let (status, _, answer) = ask(&app, "POST", "/portal/config", &sent, envelope).await;
+        let (status, _, answer) = ask(&app, "POST", config, &sent, envelope).await;
         assert_eq!((status, answer.as_str()), (200, r#"{"status":"ok"}"#));
-        let saved = std::fs::read_to_string(dir.path().join("user.toml")).unwrap();
+        let saved = std::fs::read_to_string(at("user.toml")).unwrap();
         assert_eq!(saved.trim(), "[identity]\nhostname = \"neu\"");
-
-        // The seeder got the whole configuration, secrets included, in a file only this account reads.
-        for _ in 0..500 {
-            if out.exists() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let seeded = std::fs::read_to_string(&out).unwrap();
-        assert!(seeded.starts_with("600\n") && seeded.contains("secret = \"s3cret\""));
-    }
-
-    #[tokio::test]
-    async fn a_browser_that_leaves_during_a_save_does_not_stop_the_seeding() {
-        let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("seeded");
-        let seeder = stub(
-            &dir.path().join("seed"),
-            &format!("touch {}", out.display()),
+        let seeded = written(&out).await;
+        assert!(
+            seeded.starts_with("600\n"),
+            "a file only this account reads: {seeded}"
         );
-        let app = app(dir.path(), &[("MIOS_SEED_DB_CONFIG", &seeder)]);
-        let posted = VENDOR.replace("hostname = \"mios\"", "hostname = \"neu\"");
-        let gone = ask(&app, "POST", "/portal/config", &[], posted);
+        assert!(
+            seeded.contains("secret = \"s3cret\""),
+            "with the secrets: {seeded}"
+        );
+
+        // A browser that leaves during a save does not stop the seeding.
+        std::fs::remove_file(&out).unwrap();
+        let gone = ask(
+            &app,
+            "POST",
+            config,
+            &[],
+            VENDOR.replace("\"mios\"", "\"old\""),
+        );
         assert!(futures_util::FutureExt::now_or_never(gone).is_none());
-        for _ in 0..500 {
-            if out.exists() {
-                return;
+        written(&out).await;
+        let saved = std::fs::read_to_string(at("user.toml")).unwrap();
+        assert_eq!(
+            saved.trim(),
+            "[identity]\nhostname = \"old\"",
+            "nobody waits"
+        );
+
+        // The state of the settings, with and without the program that checks the theme.
+        let user = at("user.toml");
+        std::fs::remove_file(&user).unwrap();
+        let mut want = json!({"user": "ann", "version": "1", "sections": 4, "override": false, "override_path": user.to_str(),
+                              "theme": "FAIL", "theme_exit": 3, "theme_summary": "FAIL: drift"});
+        for theme in ["FAIL", "unknown"] {
+            let (status, _, text) = ask(&app, "GET", "/portal/config/status", &[], "").await;
+            let mut got: Value = serde_json::from_str(&text).unwrap();
+            if theme == "unknown" {
+                want["theme"] = json!(theme);
+                want["theme_exit"] = Value::Null;
+                got["theme_summary"] = want["theme_summary"].clone();
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            assert_eq!((status, &got), (200, &want), "theme {theme}");
+            let _ = std::fs::remove_file(&render);
         }
-        panic!("the database was not seeded");
     }
 
     #[tokio::test]
@@ -406,72 +436,55 @@ mod tests {
         let app = app(dir.path(), &[]);
         let json = [("content-type", "application/json")];
         let stale = [("if-match", "\"old\"")];
-        let port = format!("{VENDOR}[ports]\nweb = 70000\n");
-        let kind = VENDOR.replace("hostname = \"mios\"", "hostname = 7");
-        for (headers, body, status, says) in [
-            (
-                &json[..],
-                "{\"toml\": 1}",
-                400,
-                r#"{"error":"Invalid JSON envelope: expected {\"toml\": \"<text>\"}"}"#,
-            ),
-            (
-                &[],
-                "invalid = [toml",
-                400,
-                r#"{"error":"Invalid TOML syntax"}"#,
-            ),
-            (
-                &stale,
-                VENDOR,
-                412,
-                r#"{"error":"The settings changed while this was being saved; nothing was written."}"#,
-            ),
-            (
-                &[],
-                &port,
-                422,
-                "errors\":[\"[ports].web is out of the valid 1-65535 range.\"]",
-            ),
-            (&[], &kind, 422, "\"field\":\"identity.hostname\""),
-        ] {
-            let got = ask(&app, "POST", "/portal/config", headers, body.to_owned()).await;
-            assert_eq!(got.0, status, "{}", got.2);
-            assert!(got.2.contains(says), "{}", got.2);
+        let field = |name: &str, line: u8, why: &str| {
+            format!("\"fields\":[{{\"field\":\"{name}\",\"line\":{line},\"message\":\"{why}\"}}]")
+        };
+        let (port, range) = (
+            "must be an integer 1-65535",
+            "is out of the valid 1-65535 range",
+        );
+        let (name, kind) = (
+            "must be a non-empty string",
+            "must be a boolean, not a string",
+        );
+        let user = "[identity]\nmios_user = \"mios\"\n[ports]\n";
+        #[rustfmt::skip]
+        let rows = [
+            ("envelope", &json[..], "{\"toml\": 1}".to_owned(), 400, r#"{"error":"Invalid JSON envelope: expected {\"toml\": \"<text>\"}"}"#.to_owned()),
+            ("syntax", &[], "invalid = [toml".into(), 400, r#"{"error":"Invalid TOML syntax"}"#.into()),
+            ("stale page", &stale, VENDOR.into(), 412, r#"{"error":"The settings changed while this was being saved; nothing was written."}"#.into()),
+            ("large port", &[], format!("{VENDOR}[ports]\nweb = 70000\n"), 422, "errors\":[\"[ports].web is out of the valid 1-65535 range.\"]".into()),
+            ("large port, its line", &[], format!("{user}a = 70000\n"), 422, field("ports.a", 4, range)),
+            ("a port that is text", &[], format!("{user}hermes = \"x\"\n"), 422, field("ports.hermes", 4, port)),
+            ("a user that is a number", &[], "[identity]\nmios_user = 5\n".into(), 422, field("identity.mios_user", 2, name)),
+            ("a name that is a number", &[], VENDOR.replace("\"mios\"", "7"), 422, "\"field\":\"identity.hostname\"".into()),
+            ("a switch that is text", &[], format!("{user}a = 1\n[ai]\nenabled = \"yes\"\nn = 4\n"), 422, field("ai.enabled", 6, kind)),
+        ];
+        for (row, headers, body, status, says) in rows {
+            let got = ask(&app, "POST", "/portal/config", headers, body).await;
+            assert_eq!(got.0, status, "{row}: {}", got.2);
+            assert!(got.2.contains(&says), "{row}: {}", got.2);
         }
-        assert!(!dir.path().join("user.toml").exists());
+        let user = dir.path().join("user.toml");
+        assert!(!user.exists());
+        let fits = "[identity]\nmios_user = \"mios\"\n[ports]\na = 8\n[ai]\nenabled = false\n";
+        let got = ask(&app, "POST", "/portal/config", &[], fits).await;
+        assert_eq!(
+            (got.0, got.2.as_str()),
+            (200, r#"{"status":"ok"}"#),
+            "a save that fits"
+        );
+        std::fs::remove_file(&user).unwrap();
 
         // The settings below did not resolve: the save is refused rather than copied over them.
         std::fs::write(dir.path().join("vendor.toml"), "= =").unwrap();
         let (status, _, text) = ask(&app, "POST", "/portal/config", &[], VENDOR).await;
-        assert_eq!(status, 500);
-        assert!(text.contains("did not resolve"), "{text}");
-        assert!(!dir.path().join("user.toml").exists());
-        let (status, _, _) = ask(&app, "GET", "/portal/config?about=1", &[], "").await;
-        assert_eq!(status, 500);
-    }
-
-    #[tokio::test]
-    async fn the_status_names_the_user_and_the_theme() {
-        let dir = tempfile::tempdir().unwrap();
-        let render = stub(
-            &dir.path().join("render"),
-            "echo x; echo ' FAIL: drift ' >&2; exit 3",
-        );
-        let app = app(dir.path(), &[("MIOS_THEME_RENDER", &render)]);
-        let (status, _, text) = ask(&app, "GET", "/portal/config/status", &[], "").await;
-        assert_eq!(status, 200);
-        let path = dir.path().join("user.toml");
-        assert_eq!(
-            serde_json::from_str::<Value>(&text).unwrap(),
-            json!({"user": "ann", "version": "1", "sections": 3, "override": false, "override_path": path.to_str(),
-                   "theme": "FAIL", "theme_exit": 3, "theme_summary": "FAIL: drift"})
-        );
-        std::fs::remove_file(render).unwrap();
-        let (_, _, text) = ask(&app, "GET", "/portal/config/status", &[], "").await;
         assert!(
-            text.contains(r#""theme":"unknown","theme_exit":null"#),
-            "{text}"
+            status == 500 && text.contains("did not resolve"),
+            "{status} {text}"
         );
+        assert!(!user.exists());
+        let (status, _, _) = ask(&app, "GET", "/portal/config?about=1", &[], "").await;
+        assert_eq!(status, 500, "about these settings");
     }
 }

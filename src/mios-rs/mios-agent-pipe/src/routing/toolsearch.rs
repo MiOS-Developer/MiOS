@@ -1233,6 +1233,7 @@ mod tests {
                 .push(AppEntry { key, vec, record });
         }
         let chat = chat_turn(&app);
+        let mut refreshes = Vec::new();
         for pass in ["first search", "refresh still running"] {
             let answer = get(&app, "/v1/app-search?query=surf&limit=1");
             let answer = tokio::time::timeout(Duration::from_secs(2), answer).await;
@@ -1244,7 +1245,10 @@ mod tests {
             assert_eq!(body, expected, "{pass}");
             tokio::time::sleep(Duration::from_millis(50)).await;
             assert_eq!(taken(&seen), ["search_query: surf"], "{pass}");
+            let task = search.apps_task.lock().unwrap();
+            refreshes.push(task.as_ref().unwrap().id());
         }
+        assert_eq!(refreshes[0], refreshes[1], "one refresh for both");
         drop(chat);
         for _ in 0..500 {
             if held() == 3 {

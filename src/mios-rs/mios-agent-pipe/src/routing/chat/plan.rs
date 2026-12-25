@@ -354,43 +354,137 @@ pub fn queue_tasks(app: &Arc<App>, tasks: &[Value], session_id: Option<&str>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ctx, server::enrich::RoutedDomain};
+    use crate::{
+        ctx,
+        routing::chat::tests::{Host, Says},
+        server::enrich::RoutedDomain,
+    };
 
     #[tokio::test]
     async fn the_domain_alone_makes_a_plan() {
         let app = App::for_test("", &[]);
         ctx::scope(async {
-            for (domain, text, intent, hints) in [
-                (None, "who wrote Hamlet", "chat", json!([])),
+            for (domain, text, intent, hints, here) in [
+                (None, "who wrote Hamlet", "chat", json!([]), false),
+                (
+                    None,
+                    "What was the last item number acknowledged?",
+                    "chat",
+                    json!([]),
+                    false,
+                ),
                 (
                     Some("apps_windows"),
                     "list my open windows",
                     "agent",
                     json!(["list_windows", "window_op"]),
+                    true,
                 ),
-                (Some("apps_windows"), "what is a window", "chat", json!([])),
+                (
+                    Some("apps_windows"),
+                    "Open your dark\u{2011}theme editor for a coding session.",
+                    "agent",
+                    json!([
+                        "app_search",
+                        "launch_windows_app",
+                        "list_installed_apps",
+                        "apps"
+                    ]),
+                    false,
+                ),
+                (
+                    Some("apps_windows"),
+                    "what is a window",
+                    "chat",
+                    json!([]),
+                    false,
+                ),
                 (
                     Some("memory"),
                     "Remember my dog",
                     "agent",
                     json!(["memory", "remember"]),
+                    false,
                 ),
                 (
                     Some("memory"),
                     "my dog's name",
                     "chat",
                     json!(["memory", "recall"]),
+                    false,
                 ),
             ] {
                 ctx::set(RoutedDomain(domain.map(str::to_owned)));
                 let plan = plan_by_rules(&app, text);
                 assert_eq!(
-                    (&plan["intent"], &plan["hint_tools"]),
-                    (&json!(intent), &hints),
+                    (&plan["intent"], &plan["hint_tools"], &plan["local_state"]),
+                    (&json!(intent), &hints, &json!(here)),
                     "{text}"
                 );
             }
         })
         .await;
+        assert!(queue_tasks(&app, &[], None).is_empty());
+    }
+
+    /// Each question to a small model, with the answers of one that is there and of one that is not.
+    #[tokio::test]
+    async fn a_model_that_cannot_answer_changes_nothing() {
+        let host = Host::start(Says {
+            external: true,
+            quick: "Hi.",
+            ..Says::default()
+        })
+        .await;
+        let there = host.app("", &[]);
+        let dead = [
+            ("MIOS_REFINE_ENDPOINT", "http://127.0.0.1:1/v1"),
+            ("MIOS_AGENT_PIPE_PLANNER_ENDPOINT", "http://127.0.0.1:1/v1"),
+        ];
+        let dead = host.app("", &dead);
+        for (label, app, text, facts, wanted, asked) in [
+            (
+                "a good lane",
+                &there,
+                "zxq-token",
+                "zxq-fact",
+                ("Hi.", true, true),
+                &["quick", "memq", "kgap"][..],
+            ),
+            (
+                "nothing asked",
+                &there,
+                "   ",
+                "   ",
+                ("", false, false),
+                &[],
+            ),
+            ("no text", &there, "", "", ("", false, false), &[]),
+            (
+                "a dead lane",
+                &dead,
+                "zxq-token",
+                "zxq-fact",
+                ("", false, false),
+                &[],
+            ),
+        ] {
+            let quick = quick_reply(app, text, &[]).await.unwrap();
+            let known = facts_answer(app, text, facts).await;
+            let outside = needs_external_knowledge(app, text).await;
+            assert_eq!((quick.as_str(), known, outside), wanted, "{label}");
+            assert_eq!(host.kinds(), asked, "{label}");
+        }
+        host.says(Says::default());
+        let outside = needs_external_knowledge(&there, "zxq-token").await;
+        assert!(!outside, "the model says false");
+
+        let rules = host.app(
+            "[planner]\nshort_prompt_chars = 60\nshort_prompt_words = 10\n",
+            &[],
+        );
+        for (text, by_rules) in [("hello", true), (&"word ".repeat(40), false)] {
+            assert_eq!(rules_plan(&rules, text).await, by_rules, "{text}");
+        }
     }
 }

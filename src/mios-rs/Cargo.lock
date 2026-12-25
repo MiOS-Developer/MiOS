@@ -3521,6 +3521,7 @@ dependencies = [
  "bcrypt",
  "chrono",
  "ed25519-dalek",
+ "flate2",
  "hmac 0.12.1",
  "image",
  "libc",
@@ -3531,6 +3532,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tar",
  "tempfile",
  "tiny_http",
  "tokio",
@@ -3539,6 +3541,7 @@ dependencies = [
  "toml_edit 0.22.27",
  "tungstenite 0.26.2",
  "ureq",
+ "url",
  "zbus",
 ]
 

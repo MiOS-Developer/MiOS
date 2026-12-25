@@ -326,7 +326,8 @@ mod tests {
                 }
             }
             if arch == AUDIT_ARCH_X86_64 {
-                assert_eq!(run(&program, arch, u32::MAX), deny);
+                let case = format!("{} {deny:#x}", denied.len());
+                assert_eq!(run(&program, arch, u32::MAX), deny, "u32::MAX {case}");
             }
         }
 

@@ -248,7 +248,12 @@ mod tests {
         }
 
         // The last question and all that followed it is kept.
-        for (roles, keep) in [("suauatatsat", 7), ("suau", 4), ("sdaaaaaaa", 4)] {
+        for (roles, keep) in [
+            ("suauatatsat", 7),
+            ("suau", 4),
+            ("sdaaaaaaa", 4),
+            ("suaaaada", 6),
+        ] {
             assert_eq!(safe_keep_recent(&chat(roles), 4), keep, "{roles}");
         }
 

@@ -253,11 +253,20 @@ fn wallpaper(merged: &Value) -> Option<Map<String, Value>> {
 }
 
 #[cfg(test)]
+// 1.4142 is the frost as the settings write it, to four places.
+#[allow(clippy::approx_constant)]
 mod tests {
+    use super::super::tests::{set, shipped, table};
     use super::*;
+    use crate::routing::portal_glass::{glass_head, roles_css, style_tokens};
+    use std::process::Command;
 
-    fn settings() -> Value {
-        json!({
+    const TREE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
+    const PRESET: &str = "/desktop/hyprland/hyprglass/presets/mios";
+
+    #[test]
+    fn the_glass_and_the_wallpaper_are_the_desktops() {
+        let settings = json!({
             "theme": {"mode": "light", "shell": {"inset_px": 6, "corner_power": 4, "glass_states": {"focused_pct": 19}},
                       "portal_style": {"radius_px": 13, "fill_pct": 1}},
             "colors": {"bg": "#000000", "fg": "#ffffff", "subtle": "#888888"},
@@ -271,13 +280,8 @@ mod tests {
                         "base": {"inherits": "glass", "blur_iterations": 4,
                                  "light": {"palette_tint": "fg", "tint_alpha": 0.2}},
                     }}}},
-        })
-    }
-
-    #[test]
-    fn the_preset_chain_ends_in_the_plugins_own_values() {
-        let got = glass_tokens(&settings());
-        // What the Python gives for the same settings.
+        });
+        // What the Python gives for the same settings: the preset chain ends in the plugin's own values.
         let want = json!({
             "radius": 13, "inset": 6, "fill": 19, "corner_power": 4.0,
             "dark": {"blur_strength": 0.25, "blur_iterations": 4.0, "specular_strength": 0.8, "specular_angle": 0.0,
@@ -292,50 +296,412 @@ mod tests {
                       "fresnel": {"name": "subtle", "alpha": 1.0}, "frost": 2.0},
             "theme": "light", "edge_pass": 4.0, "edge_width": 8.0,
         });
-        assert_eq!(got.to_string(), want.to_string());
-        assert_eq!(glass_tokens(&json!({})), json!({}));
-    }
-
-    #[test]
-    fn a_preset_that_inherits_itself_ends() {
-        let mut settings = settings();
-        settings["desktop"]["hyprland"]["hyprglass"]["presets"]["base"]["inherits"] = "mios".into();
-        assert_eq!(glass_tokens(&settings)["dark"]["fresnel_strength"], 0.6);
-    }
-
-    #[test]
-    fn the_wallpaper_gets_all_its_values_or_none() {
-        let mut colors: Map<String, Value> = (0..16)
-            .map(|slot| (format!("ansi_{slot}_x"), format!("#00000{slot:x}").into()))
-            .collect();
-        colors.insert("bg".into(), "#111111".into());
-        colors.insert("fg".into(), "#222222".into());
-        let weights = vec![0.5; 16];
-        let on = json!({
-            "branding": {"living_wallpaper": true, "living_wallpaper_mode": "shader"}, "colors": colors,
-            "theme": {"wallpaper": {
-                "framerate": 60, "edge_mobile_fps": 30, "html_path": "/hush", "native": {"sim_scale": 0.5},
-                "motion": {"speed": 1, "dpr_cap": 2, "sim_scale": 0.25, "emitters": 7, "weights": weights}}},
-        });
-        let params = wallpaper_params(&on);
         assert_eq!(
-            (&params["a10"], &params["bg"]),
-            (&"00000a".into(), &"111111".into())
+            glass_tokens(&settings).to_string(),
+            want.to_string(),
+            "the inherited preset"
         );
-        assert_eq!(
-            (&params["fps"], &params["w15"]),
-            (&json!(60.0), &json!(0.5))
-        );
-        assert!(!params.to_string().contains("hush"));
+        assert_eq!(glass_tokens(&json!({})), json!({}), "no settings");
+        let changed: Vec<(String, Value, String, Value)> = table(json! {[
+            ["/desktop/hyprland/hyprglass/presets/base/inherits", "mios", "/dark/fresnel_strength", 0.6],
+            ["/desktop/hyprland/hyprglass/presets/mios/inherits", "glass", "/dark/frost", 1.4142],
+            ["/desktop/hyprland/hyprglass/presets/mios/inherits", "glass", "/dark/specular_strength", 0.8],
+            ["/desktop/hyprland/hyprglass/presets/base/specular_strength", 0.5, "/dark/specular_strength", 0.5],
+            ["/desktop/hyprland/config/decoration/rounding", 37, "/radius", 37],
+            ["/theme/shell/corner_power", "bogus", "/corner_power", null],
+            ["/theme/mode", "dark", "/theme", "dark"],
+        ]});
+        for (path, value, seen, want) in changed {
+            let mut settings = settings.clone();
+            set(&mut settings, &path, value);
+            let got = glass_tokens(&settings);
+            let got = got.pointer(&seen).unwrap_or(&Value::Null);
+            assert_eq!(got, &want, "{path} at {seen}");
+        }
+
+        let (_, settings) = shipped();
+        let (got, preset) = (glass_tokens(&settings), settings.pointer(PRESET).unwrap());
+        let config = &settings["desktop"]["hyprland"]["hyprglass"]["config"];
+        let (dark, light, theme) = (&got["dark"], &got["light"], &settings["theme"]);
+        let mut same = json! {[
+            ["edge_pass", got["edge_pass"], config["edge_pass"]],
+            ["edge_width", got["edge_width"], config["edge_pass_width"]],
+            ["inset", got["inset"], theme["shell"]["inset_px"]],
+            ["radius", got["radius"], settings["desktop"]["hyprland"]["config"]["decoration"]["rounding"]],
+            ["page", got["page"], theme["web"]["page_opacity_pct"]],
+            ["theme", got["theme"], theme["mode"]],
+            ["frost", dark["frost"], 1.4142],
+            ["saturation", dark["saturation"], preset["dark"]["saturation"]],
+            // No light table in the preset: the plugin's light defaults, and no tint.
+            ["light saturation", light["saturation"], 0.85],
+            ["light tint", light["tint"]["alpha"], 0],
+        ]};
+        for key in GLASS_KEYS.iter().filter(|key| preset.get(**key).is_some()) {
+            same.as_array_mut()
+                .unwrap()
+                .push(json!([key, dark[key], preset[key]]));
+        }
+        for role in ["tint", "bevel", "fresnel"] {
+            let (name, alpha) = (format!("palette_{role}"), format!("{role}_alpha"));
+            let look = json!([
+                [role, dark[role]["name"], preset["dark"][name]],
+                [role, dark[role]["alpha"], preset["dark"][alpha]]
+            ]);
+            same.as_array_mut().unwrap().extend(table(look));
+        }
+        let alike = |rows: Value| {
+            for (label, got, want) in table::<(String, Value, Value)>(rows) {
+                assert!(!want.is_null(), "{label}");
+                assert!(
+                    got == want || got.is_number() && got.as_f64() == want.as_f64(),
+                    "{label}: {got} for {want}"
+                );
+            }
+        };
+        alike(same);
+        for (strength, passes, want) in [(0.25, 2.0, 1.4142), (1.0, 3.0, 6.9282), (0.5, 1.0, 2.0)] {
+            assert_eq!(
+                glass_frost(strength, passes),
+                want,
+                "frost {strength} {passes}"
+            );
+        }
+
+        // The desktop's generator holds the plugin's own values too.
+        let source =
+            std::fs::read_to_string(format!("{TREE}/tools/native/mios-gen/src/render.rs")).unwrap();
+        let values = |name: &str| -> Value {
+            let (_, rest) = source
+                .split_once(&format!("const {name}: &[(&str, f64)] = &["))
+                .unwrap();
+            let rows = pattern(r#"\("([a-z_]+)",\s*([0-9_.]+)"#);
+            let rows = rows.captures_iter(rest.split("];").next().unwrap());
+            rows.map(|row| {
+                (
+                    row[1].to_owned(),
+                    json!(row[2].replace('_', "").parse::<f64>().unwrap()),
+                )
+            })
+            .collect()
+        };
+        let every = values("HYPRGLASS_GLOBAL_DEFAULTS");
+        let builtin = values("HYPRGLASS_BUILTIN_GLASS");
+        for (theme, own) in [
+            ("dark", values("HYPRGLASS_DARK_DEFAULTS")),
+            ("light", values("HYPRGLASS_LIGHT_DEFAULTS")),
+        ] {
+            for key in GLASS_KEYS {
+                let theirs = own.get(key).or(every.get(key)).and_then(Value::as_f64);
+                assert_eq!(Some(hyprglass_default(theme, key)), theirs, "{theme} {key}");
+                assert_eq!(hyprglass_glass(key), builtin[key].as_f64(), "glass {key}");
+            }
+        }
+
+        // The wallpaper gets all its values or none, and never a path.
+        let mut settings = settings;
+        set(&mut settings, "/theme/wallpaper/html_path", "/hush".into());
+        let (params, palette) = (wallpaper_params(&settings), &settings["colors"]);
+        let theme = &settings["theme"]["wallpaper"];
+        assert!(!params.to_string().contains("hush"), "{params}");
+        let hex = |role: &str| str_of(&palette[role])[1..].to_owned();
+        alike(json! {[
+            ["a0", params["a0"], hex("ansi_0_black")], ["a10", params["a10"], hex("ansi_10_bright_green")],
+            ["bg", params["bg"], hex("bg")], ["fps", params["fps"], theme["framerate"]],
+            ["speed", params["speed"], theme["motion"]["speed"]], ["w15", params["w15"], theme["motion"]["weights"][15]],
+            ["nativeSim", params["nativeSim"], theme["native"]["sim_scale"]],
+        ]});
+        assert!(params["fps"].is_f64(), "{params}");
+        for slot in ["a", "w"] {
+            let count = entries(&params)
+                .filter(|(key, _)| key.starts_with(slot))
+                .count();
+            assert_eq!(count, 16, "{slot}");
+        }
         for (path, value) in [
+            ("/branding/living_wallpaper", json!(false)),
+            ("/branding/living_wallpaper_mode", json!("static")),
             ("/branding/living_wallpaper_mode", json!("video")),
-            ("/colors/ansi_0_x", json!("<script>")),
+            ("/colors/ansi_0_black", json!("<script>")),
             ("/theme/wallpaper/motion/speed", json!(11)),
             ("/theme/wallpaper/motion/weights/3", json!(true)),
         ] {
-            let mut off = on.clone();
-            *off.pointer_mut(path).unwrap() = value;
-            assert_eq!(wallpaper_params(&off), json!({}), "{path}");
+            let mut off = settings.clone();
+            *off.pointer_mut(path).unwrap() = value.clone();
+            assert_eq!(wallpaper_params(&off), json!({}), "{path} {value}");
+        }
+    }
+
+    /// What `script`, a JavaScript expression over `d`, gives in node; None without node.
+    fn node(modules: &str, script: &str, d: &Value) -> Option<Value> {
+        let mut node = Command::new("node");
+        let strip = "--experimental-strip-types";
+        match Command::new("node").args([strip, "-e", "0"]).output() {
+            Err(_) => {
+                eprintln!("skipped: node is not installed");
+                return None;
+            }
+            Ok(probe) if probe.status.success() => node.arg(strip),
+            Ok(_) => &mut node,
+        };
+        let file = tempfile::Builder::new().suffix(".mjs").tempfile().unwrap();
+        let text =
+            format!("{modules}\nconst d = {d};\nprocess.stdout.write(JSON.stringify({script}));");
+        std::fs::write(file.path(), text).unwrap();
+        let out = node.arg("--no-warnings").arg(file.path()).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Some(serde_json::from_slice(&out.stdout).unwrap())
+    }
+
+    /// The page's own stylesheet and this server's port of it, for the shipped settings and for changed ones.
+    #[test]
+    fn the_page_draws_the_same_glass_on_every_surface() {
+        let (app, shipped) = shipped();
+        // Each case: the settings changed, and what its sheet then has and the shipped one has not.
+        let cases: Vec<(String, Map<String, Value>, Vec<String>)> = table(json! {[
+            ["shipped", {}, []],
+            ["blur_strength", {"glass/presets/mios/blur_strength": 0.5}, ["blur(calc(2.8284 *"]],
+            ["blur_iterations", {"glass/presets/mios/blur_iterations": 4}, ["blur(calc(2 *"]],
+            ["specular_angle", {"glass/presets/mios/specular_angle": 90.0}, ["--mh-g-spec:linear-gradient(270deg,"]],
+            ["bevel_angle", {"glass/presets/mios/bevel_angle": 90.0}, ["--mh-g-edge:inset -2.5px 0px 5px"]],
+            ["specular_strength", {"glass/presets/mios/specular_strength": 0.1}, ["var(--fg) 20%,transparent),transparent 8px"]],
+            ["edge_pass", {"glass/config/edge_pass": 0}, ["inset 0 0 8px color-mix(in srgb,var(--subtle) 18%,transparent)"]],
+            ["a light style of its own", {
+                "/theme/mode": "light", "glass/presets/mios/specular_angle": 33.3, "glass/presets/mios/bevel_angle": 91.0,
+                "glass/presets/mios/bevel_size": 7.0, "glass/presets/mios/light": {"palette_tint": "fg", "tint_alpha": 0.125},
+                "/theme/portal_style/gap_px": 21.5, "/theme/portal_style/font_sans": "Inter,sans-serif",
+                "/theme/portal_style/sp_px": [1, 3, 5]
+            }, ["--mh-gap:21.5px;", "radial-gradient(ellipse 66% 24px at 77% 8%", "--mh-font-sans:Inter,sans-serif;--mh-",
+                "var(--fg,var(--bg)) 12.5%,transparent)"]],
+            ["window corner and fill", {"/desktop/hyprland/config/decoration/rounding": 37, "/theme/portal_style/radius_px": 13,
+                                        "/theme/shell/glass_states": {"focused_pct": 19}}, ["--mh-rad:37px", "--mh-fill:19%"]],
+            ["superellipse", {"/desktop/hyprland/config/decoration/rounding": 32, "/theme/shell/corner_power": 4.0},
+             ["--mh-rad:32px;", "--mh-corner-k:2;"]],
+            ["a corner that is no number", {"/theme/shell/corner_power": "bogus"}, []],
+            ["dock", {"/theme/shell/dock_height_px": 58, "/theme/shell/edge_margin_px": 9}, ["--mh-dock-height:58px;--mh-edge-margin:9px;"]],
+            ["sizes out of range", {"/desktop/hyprland/config/decoration/rounding": 1000000000, "/theme/shell/inset_px": -1,
+                                    "/theme/shell/glass_states": {"focused_pct": 300}, "/theme/shell/outline_opacity_pct": 10}, []],
+            ["no preset", {"glass/presets": {}}, []],
+            ["no preset and no sizes", {"glass/presets": {}, "/theme/shell": {}, "/theme/web": {},
+                                        "/desktop/hyprland/config/decoration": {}}, []],
+        ]});
+        let cases: Vec<_> = cases
+            .into_iter()
+            .map(|(label, changes, own)| {
+                let mut settings = shipped.clone();
+                for (path, value) in changes {
+                    let path = path.replace("glass/", "/desktop/hyprland/hyprglass/");
+                    set(&mut settings, &path, value);
+                }
+                let head = glass_head(&app, Some(&settings));
+                let roles = format!("<style>{}", roles_css(&app, Some(&settings)));
+                let port = head
+                    .strip_prefix(&roles)
+                    .unwrap()
+                    .strip_suffix("</style>")
+                    .unwrap()
+                    .to_owned();
+                (
+                    label,
+                    json!([glass_tokens(&settings), style_tokens(&app, &settings)]),
+                    port,
+                    own,
+                )
+            })
+            .collect();
+
+        // The stylesheet, and three with a fault in them.
+        let portal = format!("{TREE}/usr/lib/mios/ts/portal");
+        let sheet = std::fs::read_to_string(format!("{portal}/styles.ts")).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::copy(format!("{portal}/facts.ts"), folder.path().join("facts.ts")).unwrap();
+        let mut modules = format!(
+            "import {{ glassCss, homeCss }} from {:?};\nimport {{ renderShell }} from {:?};\nimport {{ stubView }} from {:?};\n",
+            format!("{portal}/styles.ts"), format!("{portal}/render.ts"), format!("{portal}/view.ts")
+        );
+        let faults = [
+            (
+                "--mh-g-filter:blur(calc(${frost} * var(--mh-device-px,1px)))",
+                "--mh-g-filter:blur(18px)",
+            ),
+            ("${surfaces}{box-shadow:var(--mh-g-edge)}", ""),
+            ("+ 180) % 360", "+ 0) % 360"),
+        ];
+        for (at, (right, wrong)) in faults.iter().enumerate() {
+            assert!(sheet.contains(right), "{right}");
+            let file = folder.path().join(format!("fault{at}.ts"));
+            std::fs::write(&file, sheet.replace(right, wrong)).unwrap();
+            modules += &format!("import {{ homeCss as fault{at} }} from {file:?};\n");
+        }
+        // The browser window's own chrome computes the frost by itself.
+        let chrome = format!("{TREE}/usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl");
+        let chrome = std::fs::read_to_string(chrome).unwrap();
+        let frost = pattern(r"calc\(\$\{(4 \* @MIOS:[^}]+)\} \* var\(--mios-device-px");
+        let frost = &frost.captures(&chrome).unwrap()[1];
+        let frosts = [(0.25, 2.0), (1.0, 3.0), (0.5, 1.0)];
+        let formulas = frosts.map(|(strength, passes): (f64, f64)| {
+            let mios = "@MIOS:desktop.hyprland.hyprglass.presets.mios";
+            frost
+                .replace(&format!("{mios}.blur_strength@"), &strength.to_string())
+                .replace(&format!("{mios}.blur_iterations@"), &passes.to_string())
+        });
+        let boot = json!({"nav": [{"id": "home", "label": "Home"}, {"id": "apps", "label": "Apps"}], "title": "MiOS", "host": "test", "user": "user"});
+        let script = "{glass: d.cases.map(([g, s]) => glassCss(g, s)), home: d.cases.map(([g, s]) => homeCss(760, g, s)),
+            faults: [fault0, fault1, fault2].map((css) => css(760, ...d.cases[0])), frost: d.formulas.map((f) => eval(f)),
+            pages: ['home', 'apps'].map((page) => renderShell(stubView(d.boot), {host: '', page}))}";
+        let inputs: Vec<_> = cases.iter().map(|case| &case.1).collect();
+        let Some(out) = node(
+            &modules,
+            script,
+            &json!({"cases": inputs, "formulas": formulas, "boot": boot}),
+        ) else {
+            return;
+        };
+
+        // A sheet is right when it starts with the server's glass and gives every surface its edge and its frost.
+        let right = |css: &str, port: &str| {
+            let dressed = |rule: &str| {
+                let rule = pattern(&format!(r":where\(([^)]*)\){}", regex::escape(rule)));
+                let on = rule
+                    .captures(css)
+                    .map_or(String::new(), |found| found[1].to_owned());
+                let on: Vec<_> = on.split(',').collect();
+                let surfaces = ".mh-top,.mh-side,.mh-card,.mh-wrap,.mh-banner,.mh-seg,.mh-frame,.mh-chip,.mh-set-nav summary,.mh-set-links";
+                surfaces.split(',').all(|surface| on.contains(&surface))
+            };
+            css.starts_with(port)
+                && dressed("{box-shadow:var(--mh-g-edge)}")
+                && dressed("{-webkit-backdrop-filter:var(--mh-g-filter);backdrop-filter:var(--mh-g-filter)}")
+        };
+        let port = &cases[0].2;
+        let home = str_of(&out["home"][0]);
+        for (at, (label, _, own_port, own)) in cases.iter().enumerate() {
+            let css = str_of(&out["home"][at]);
+            assert_eq!(
+                out["glass"][at],
+                own_port.as_str(),
+                "{label}: the server's glass is the page's"
+            );
+            assert!(
+                label.starts_with("no preset") || right(css, own_port),
+                "{label}"
+            );
+            assert!(
+                own.is_empty() || !right(css, port),
+                "{label}: the shipped glass does not pass for it"
+            );
+            for part in own {
+                assert!(
+                    css.contains(part) && !home.contains(part),
+                    "{label}: {part}"
+                );
+            }
+        }
+        for (at, (_, wrong)) in faults.iter().enumerate() {
+            assert!(
+                !right(str_of(&out["faults"][at]), port),
+                "a sheet with {wrong:?}"
+            );
+        }
+        for (at, (strength, passes)) in frosts.into_iter().enumerate() {
+            let got = round4(out["frost"][at].as_f64().unwrap());
+            assert_eq!(
+                got,
+                glass_frost(strength, passes),
+                "the chrome's frost {strength} {passes}"
+            );
+        }
+        let case = |label: &str| {
+            let at = cases.iter().position(|case| case.0 == label).unwrap();
+            str_of(&out["home"][at])
+        };
+        assert!(
+            !case("no preset").contains("--mh-g-filter:"),
+            "no preset, no invented glass"
+        );
+        assert!(case("a corner that is no number").contains("--mh-corner-k:1;"));
+
+        for part in [
+            "blur(calc(1.4142 * var(--mh-device-px,1px)))",
+            "--mh-g-edge:inset 0px 2.5px 5px color-mix(in srgb,var(--fg) 24%,transparent),inset 0px -2.5px 5px \
+             color-mix(in srgb,var(--bg) 24%,transparent),inset 0 0 8px color-mix(in srgb,var(--subtle) 36%,transparent)",
+            "--mh-glass:var(--mh-g-spec),linear-gradient(var(--mh-g-tint),var(--mh-g-tint)),",
+            "--mh-raised:linear-gradient(var(--mh-page-tint),var(--mh-page-tint)),var(--mh-glass)",
+            ".mios-glass{background:var(--mh-glass)",
+            "visibility:hidden;background:var(--mh-raised)",
+            // The app's own backdrop and dock stay visible behind the page.
+            "--mios-native-backdrop-contract:1",
+            r#":root[data-mios-native-backdrop="true"] body{background:transparent"#,
+            r#".mh-shell[data-embed="true"] .mh-portal-dock"#,
+            r#":root[data-mios-native-dock="true"] .mh-portal-dock{display:none}"#,
+            "prefers-reduced-transparency:reduce",
+            "prefers-reduced-motion:reduce",
+            // The bar, the question and the cards share one material and corner.
+            ".mh-top,.mh-ask-row,.mh-card{background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}",
+            "min-height:max(var(--mh-hero),var(--mh-touch));border-radius:var(--mh-rad-in)",
+            ".mh-ask-row:focus-within{border-color:var(--c-link)}",
+            ".mh-drop{position:absolute",
+        ] {
+            assert!(home.contains(part), "{part}");
+        }
+        for part in [
+            "blur(18px)",
+            "background:var(--mh-solid)",
+            r#"data-mios-native-backdrop="true"] body{background:var(--mh-backdrop)}"#,
+        ] {
+            assert!(!home.contains(part), "{part}");
+        }
+        let first = |rule: &str| pattern(rule).captures(home).unwrap()[1].to_owned();
+        let ask = first(r"\.mh-ask-row\{([^}]*)\}");
+        assert!(ask.contains("padding:var(--mh-inset)"), "{ask}");
+        for own in "--mh-raised --mh-pill --mh-page-alpha --mh-elevation".split(' ') {
+            assert!(!ask.contains(own), "{own} in {ask}");
+        }
+        let curved = first(r"@supports \(corner-shape:superellipse\(1\)\)\{:where\(([^)]*)\)");
+        for surface in [".mh-top", ".mh-ask-row", ".mh-ask-row .mh-btn", ".mh-card"] {
+            assert!(
+                curved.split(',').any(|on| on == surface),
+                "{surface} in {curved}"
+            );
+        }
+        assert!(
+            pattern(r"@media \(max-width:760px\)\{[\s\S]*\}\s*$").is_match(home),
+            "the phone block stays last"
+        );
+        assert!(
+            !pattern(r"#[0-9a-fA-F]{3,8}\b").is_match(home),
+            "a colour literal"
+        );
+
+        // The dock has the search, the menu and, away from home, the way back.
+        let hidden = pattern("<a data-dock-home [^>]+ hidden>");
+        for (at, search, away) in [(0, "Search", false), (1, "Find", true)] {
+            let page = str_of(&out["pages"][at]);
+            for (part, count) in [
+                (r#"class="mh-portal-dock mios-glass""#, 1),
+                (r#"data-act="nav-toggle""#, 1),
+                (&format!(r#"data-act="dock-find" aria-label="{search}""#), 1),
+                (r#"data-dock-home aria-label="Home""#, 1),
+                ("<span data-native-menu></span>", 1),
+            ] {
+                assert_eq!(page.matches(part).count(), count, "page {at}: {part}");
+            }
+            assert!(page.contains(r#"aria-controls="mh-side""#), "page {at}");
+            assert_eq!(hidden.is_match(page), !away, "page {at}: the way home");
+            let (_, dock) = page
+                .split_once(r#"aria-label="Portal quick actions">"#)
+                .unwrap();
+            let dock = dock.split("</nav>").next().unwrap();
+            assert_eq!(
+                dock.matches(r#"stroke="currentColor" aria-hidden="true" focusable="false""#)
+                    .count(),
+                3,
+                "page {at}"
+            );
+            assert!(!dock.contains(">Menu<"), "page {at}");
         }
     }
 }

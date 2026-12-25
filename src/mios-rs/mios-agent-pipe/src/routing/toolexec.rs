@@ -2,7 +2,7 @@
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/toolexec.py, src/mios-rs/mios-agent-pipe/src/routing/toolexec_results.rs, src/mios-rs/mios-agent-pipe/src/routing/codemode.rs, src/mios-rs/mios-agent-pipe/src/routing/native_loop.rs
 //! `tools` is always the request's `tools` list; pass an empty slice when it has none, which allows every known verb name.
 use crate::{
-    access::firewall,
+    access::{firewall, policy::asks_arbiter},
     app::App,
     ctx,
     dbwrite::{db_create, db_fire_post, tool_call_sql, Create},
@@ -13,7 +13,8 @@ use crate::{
     py,
     routing::{
         aci, chat, codemode,
-        jsonsalvage::{has_half_character, loads_lenient},
+        dispatch_cmd::build_dispatch_cmd,
+        jsonsalvage::{has_half_character, loads_lenient, whole_characters},
         skills::execute_skill,
         swarm::{agent_dag_from_tasks, plan_swarm, respond_agent_dag, SwarmTurn},
         toolcatalogue,
@@ -31,6 +32,7 @@ use futures_util::future::BoxFuture;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::{
+    cell::Cell,
     collections::HashSet,
     future::Future,
     sync::{Arc, LazyLock},
@@ -121,7 +123,22 @@ fn xml_calls(text: &str) -> Vec<(String, Value)> {
 fn args_object(args: &Value) -> Value {
     match args {
         Value::Object(_) => args.clone(),
-        Value::String(text) => loads_lenient(text).unwrap_or_else(|| json!({})),
+        Value::String(text) => {
+            let mut args = loads_lenient(text).unwrap_or_else(|| json!({}));
+            // A `Value` holds no NaN or infinity. As text the command line still says what the model wrote; dropped, the
+            // tool would run on its default.
+            let odd = Cell::new(false);
+            let read = py::loads_with(text, char::REPLACEMENT_CHARACTER, |number| {
+                odd.set(true);
+                number.into()
+            });
+            if let (Ok(Value::Object(read)), true, Some(args)) =
+                (read, odd.get(), args.as_object_mut())
+            {
+                args.extend(read);
+            }
+            args
+        }
         _ => json!({}),
     }
 }
@@ -360,9 +377,10 @@ struct Round<'a> {
     orch: Option<OrchCtx>,
     push: Push<'a>,
     allow_write: bool,
-    /// The current call's arguments hold half a character. Running it with a stand-in would act on another path or text
-    /// than the model named, so it fails, as it does in Python.
-    garbled: bool,
+    /// The current call's arguments when they hold half a character, for which `run` gets one stand-in and this another.
+    /// Acting on a stand-in would touch another path or text than the model named, so such a call fails, as it does in
+    /// Python.
+    garbled: Option<Value>,
 }
 
 impl Round<'_> {
@@ -376,9 +394,27 @@ impl Round<'_> {
 
     /// The failure of a call whose arguments cannot be sent; None when they can.
     fn unsendable(&self) -> Option<Value> {
-        self.garbled.then(|| {
+        self.garbled.as_ref().map(|_| {
             json!({"error": "'utf-8' codec can't encode character in the arguments: surrogates not allowed"})
         })
+    }
+
+    /// `unsendable` for `verb`, whose arguments `call` makes. Half a character stops nothing when neither the command
+    /// line nor the policy arbiter gets it: in a key given twice, or a parameter the verb does not have.
+    fn unsendable_verb(
+        &self,
+        verb: &str,
+        args: &Value,
+        call: impl Fn(&Value) -> Value,
+    ) -> Option<Value> {
+        let (one, other) = (call(args), call(self.garbled.as_ref()?));
+        let command = |args: &Value| build_dispatch_cmd(self.app, verb, &mut args.clone());
+        let same = match (command(&one), command(&other)) {
+            (Ok(Some(one)), Ok(Some(other))) => one == other,
+            _ => false,
+        };
+        let unseen = same && (one == other || !asks_arbiter(self.app, verb, &one));
+        self.unsendable().filter(|_| !unseen)
     }
 
     /// READ_TOOL_ENRICH_CHARS of a result.
@@ -434,13 +470,16 @@ impl Round<'_> {
         }
         let label = format!("recipe:{recipe}");
         self.announce(&format!("🔧 {label}"), args);
-        let mut params = args.clone();
-        let os = params.as_object_mut().and_then(|p| p.shift_remove("os"));
-        let mut call = json!({"name": key, "params": params});
-        if let Some(os) = os.filter(|os| !os.is_null()) {
-            call["os"] = os;
-        }
-        let res = self.dispatch("os_recipe", &call, 2.0).await;
+        let call = |args: &Value| {
+            let mut params = args.clone();
+            let os = params.as_object_mut().and_then(|p| p.shift_remove("os"));
+            let mut call = json!({"name": key, "params": params});
+            if let Some(os) = os.filter(|os| !os.is_null()) {
+                call["os"] = os;
+            }
+            call
+        };
+        let res = self.dispatch("os_recipe", args, call, 2.0).await;
         ran(
             label,
             cap_verb_result(self.app, "os_recipe", &result_text(&res)),
@@ -448,11 +487,19 @@ impl Round<'_> {
     }
 
     /// Run a verb for `rounds` times the usual limit; a failure comes back as `{"error": ...}`.
-    async fn dispatch(&self, verb: &str, args: &Value, rounds: f64) -> Value {
-        if let Some(failure) = self.unsendable() {
+    /// `call` makes the verb's arguments from those of the model.
+    async fn dispatch(
+        &self,
+        verb: &str,
+        args: &Value,
+        call: impl Fn(&Value) -> Value,
+        rounds: f64,
+    ) -> Value {
+        if let Some(failure) = self.unsendable_verb(verb, args, &call) {
             return failure;
         }
-        let work = dispatch_mios_verb(self.app, verb, args, None);
+        let args = call(args);
+        let work = dispatch_mios_verb(self.app, verb, &args, None);
         match within(self.settings.read_tool_enrich_timeout * rounds, work).await {
             Some(Ok(res)) => res,
             Some(Err(why)) => json!({"error": why}),
@@ -526,7 +573,7 @@ impl Round<'_> {
             ));
         }
         self.announce("🧮 code_mode", args);
-        let res = self.dispatch(name, args, 4.0).await;
+        let res = self.dispatch(name, args, Value::clone, 4.0).await;
         ran(name, cap_verb_result(self.app, name, &result_text(&res)))
     }
 
@@ -607,7 +654,7 @@ impl Round<'_> {
                 "error": "Refused search-engine SERP URL; call fetch_page on a real target result \
                           URL from web_search instead.",
             })
-        } else if let Some(failure) = self.unsendable() {
+        } else if let Some(failure) = self.unsendable_verb(&key, args, Value::clone) {
             failure
         } else {
             let limit = toolcatalogue::time_limit(
@@ -844,7 +891,7 @@ pub fn exec_tool_calls<'a>(
             orch,
             push,
             allow_write,
-            garbled: false,
+            garbled: None,
         };
         let outer = ctx::set(chat::InExecToolCalls(true));
         let mut messages = Vec::with_capacity(tcs.len());
@@ -853,7 +900,10 @@ pub fn exec_tool_calls<'a>(
             let (name, mut message) = tool_message(call);
             let written = &call["function"]["arguments"];
             let args = args_object(written);
-            round.garbled = written.as_str().is_some_and(has_half_character);
+            round.garbled = written
+                .as_str()
+                .filter(|text| has_half_character(text))
+                .map(|text| args_object(&whole_characters(text).replace(r"\ufffd", "?").into()));
             let outcome = round.run(&name, &args).await;
             if let Some(label) = &outcome.label {
                 push(&format!("\n\n🤝 {label} output:\n{}\n", outcome.content));
@@ -1097,6 +1147,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_number_json_has_not_reaches_the_command_as_its_text() {
+        for (written, read) in [
+            (
+                r#"{"d": NaN, "e": {"f": NaN}}"#,
+                json!({"d": "nan", "e": {"f": "nan"}}),
+            ),
+            (
+                r#"{"d": -Infinity, "e": {"f": 1e400}, "t": "NaN"}"#,
+                json!({"d": "-inf", "e": {"f": "inf"}, "t": "NaN", "f": 1}),
+            ),
+            // Python repairs a broken text first, and that makes it null.
+            (r#"{"d": NaN,}"#, json!({"d": null})),
+            (
+                r#"{"d": 2e0, "n": 12345678901234567890123}"#,
+                json!({"d": 2.0, "n": "12345678901234567890123"}),
+            ),
+        ] {
+            assert_eq!(args_object(&written.into()), read, "{written}");
+        }
+    }
+
     #[tokio::test]
     async fn calls_run_or_are_refused_as_their_permission_says() {
         const TOML: &str = r#"
@@ -1112,6 +1184,7 @@ mod tests {
             fetch_page = {cmd = "fetch {url!}", permission = "read"}
             view = {cmd = "cat {path}", permission = "read"}
             delete_file = {cmd = "delete", permission = "write"}
+            tap = {cmd = "tap", permission = "interactive"}
             os_recipe.permission = "read"
             [recipes]
             disk-space.permission = "read"
@@ -1231,6 +1304,22 @@ mod tests {
             (r#"{"path": "/a\ud83d"}"#, true),
             (r#"{"path": "/a\ud83d\ude00 \\ud83d"}"#, false),
         ];
+        // Nor does one the command line does not show; Python runs that call too.
+        for args in [
+            r#"{"path": "/b", "note": "\ud83d"}"#,
+            r#"{"path": "/a\ud83d", "path": "/b"}"#,
+            r#"{"path": "/b", "\ud83d": 1}"#,
+        ] {
+            asked.lock().unwrap().clear();
+            exec(&app, call("view", json!(args)), true).await;
+            assert_eq!(*asked.lock().unwrap(), ["cat /b"], "{args}");
+        }
+        // The arbiter would get this one.
+        asked.lock().unwrap().clear();
+        let gated = call("tap", json!(r#"{"note": "\ud83d"}"#));
+        let refused = exec(&app, gated, true).await.0;
+        assert!(refused.contains("surrogates not allowed"), "{refused}");
+        assert!(asked.lock().unwrap().is_empty());
         for name in ["view", "mios_recipe__x", "mios_skill__x", "mcp.a.b"] {
             for (args, stopped) in halves {
                 asked.lock().unwrap().clear();

@@ -833,8 +833,8 @@ fn sync_copies_tracked_files() -> Check {
     assert_eq!(git(&src, &["ls-files", "-s"])?, before);
 
     let catalog = dir.path().join("metadata.json");
-    run("python3")
-        .args(["usr/libexec/mios/mios-ai-metadata.py", "--root"])
+    native("mios-gen")
+        .args(["ai-metadata", "--root"])
         .args([&src])
         .args(["--export"])
         .args([&catalog])

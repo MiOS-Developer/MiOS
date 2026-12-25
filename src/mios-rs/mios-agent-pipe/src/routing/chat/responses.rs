@@ -1149,34 +1149,87 @@ pub async fn respond(app: &Arc<App>, headers: &HeaderMap, body: &[u8]) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dispatch::Without;
-    use axum::{body::Body, http::StatusCode, routing::post, Router};
-    use std::{convert::Infallible, sync::Mutex};
-    use tokio::sync::{mpsc, oneshot};
+    use crate::{
+        dispatch::Without,
+        routing::{
+            chat::tests::{body_of, Piece},
+            sse::{sse_participant, EventParts, ParticipantStream},
+        },
+    };
+    use axum::{http::StatusCode, routing::post, Router};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    };
 
-    /// An App whose chat route is `chat`, on a port of its own.
-    async fn beside(chat: axum::routing::MethodRouter) -> Arc<App> {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let routes = Router::new().route("/v1/chat/completions", chat);
-        tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
-        let toml = format!("[ports]\nagent_pipe = {port}\n[agent_pipe]\nstream_keepalive_s = 0.05");
-        App::for_test(&toml, &[])
+    /// The caller's sign-in, what the caller may not do, and the request.
+    type Asked = (String, Option<String>, Value);
+
+    /// A chat route on a port of its own.
+    struct Chat {
+        app: Arc<App>,
+        asked: Arc<Mutex<Vec<Asked>>>,
+        /// Replies whose connection has ended.
+        closed: Arc<AtomicUsize>,
+    }
+
+    impl Chat {
+        /// It answers `status` and `pieces`; a silent stream says so every `heartbeat` seconds.
+        async fn says(status: u16, pieces: Vec<Piece>, heartbeat: f64) -> Chat {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let toml = format!(
+                "[ports]\nagent_pipe = {port}\n[agent_pipe]\nstream_keepalive_s = {heartbeat}"
+            );
+            let chat = Chat {
+                app: App::for_test(&toml, &[]),
+                asked: Arc::default(),
+                closed: Arc::default(),
+            };
+            let (asked, closed) = (chat.asked.clone(), chat.closed.clone());
+            let status = StatusCode::from_u16(status).unwrap();
+            let route = post(move |headers: HeaderMap, body: String| async move {
+                let caller = header_text(&headers, "authorization").unwrap_or_default();
+                let body = serde_json::from_str(&body).unwrap();
+                let without = header_text(&headers, "mios-without");
+                asked.lock().unwrap().push((caller, without, body));
+                (status, body_of(pieces, &closed))
+            });
+            let routes = Router::new().route("/v1/chat/completions", route);
+            tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+            chat
+        }
+
+        async fn ask(&self, body: &str) -> Response {
+            let caller = [("authorization", "Bearer synthetic")];
+            let caller = caller.map(|(name, key)| (name.parse().unwrap(), key.parse().unwrap()));
+            respond(&self.app, &HeaderMap::from_iter(caller), body.as_bytes())
+                .await
+                .unwrap()
+        }
+
+        async fn left(&self, label: &str) {
+            for _ in 0..200 {
+                if self.closed.load(Ordering::SeqCst) == 1 {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("{label}: the chat route still answers");
+        }
     }
 
     /// What the caller gets when the chat route answers `status` and `text`.
     async fn answer(status: u16, text: impl Into<String>, stream: bool) -> (u16, String) {
-        let (status, text) = (StatusCode::from_u16(status).unwrap(), text.into());
-        let app = beside(post(move || async move { (status, text) })).await;
+        let chat = Chat::says(status, vec![Piece::Text(text.into())], 5.0).await;
         let body = json!({"model": "m", "input": "hi", "stream": stream}).to_string();
-        let reply = respond(&app, &HeaderMap::new(), body.as_bytes())
-            .await
-            .unwrap();
+        read(chat.ask(&body).await).await
+    }
+
+    async fn read(reply: Response) -> (u16, String) {
         let status = reply.status().as_u16();
-        let bytes = axum::body::to_bytes(reply.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        (status, String::from_utf8(bytes.to_vec()).unwrap())
+        let bytes = axum::body::to_bytes(reply.into_body(), usize::MAX).await;
+        (status, String::from_utf8(bytes.unwrap().to_vec()).unwrap())
     }
 
     fn frames(chunks: &[Value]) -> String {
@@ -1188,100 +1241,743 @@ mod tests {
         json!({"choices": [{"index": 0, "delta": delta}]})
     }
 
-    fn events(text: &str) -> Vec<Value> {
-        let data = text.lines().filter_map(|line| line.strip_prefix("data: "));
-        data.map(|data| serde_json::from_str(data).unwrap())
-            .collect()
+    fn from_model(model: &str, more: Value) -> Value {
+        let mut chunk = delta(more);
+        chunk["model"] = model.into();
+        chunk
     }
 
-    #[test]
-    fn history_and_tools_become_a_chat_request() {
-        let body = json!({
-            "instructions": "be",
-            "input": [
-                {"role": "user", "content": [{"type": "input_text", "text": "q"},
-                    {"type": "input_image", "image_url": "data:x", "detail": "low"}]},
-                {"type": "reasoning", "summary": []},
-                {"type": "function_call", "call_id": "a", "name": "f", "arguments": {"é": [1, 2.0]}},
-                {"type": "custom_tool_call", "id": "b", "name": "g", "input": "i", "namespace": "n"},
-                {"type": "function_call_output", "call_id": "a", "output": "r"},
-                {"type": "custom_tool_call_output", "id": "b", "output": {"x": 1}},
-            ],
-            "tools": [{"type": "function", "name": "f", "parameters": {"type": "object"}}, 5],
-            "tool_choice": {"type": "function", "name": "f", "namespace": "z"},
-            "max_output_tokens": 9,
-        });
-        let request = chat_request(&body, &"m".into(), chat_messages(&body).unwrap());
-        assert_eq!(
-            request["messages"],
-            json!([
-                {"role": "system", "content": "be"},
-                {"role": "user", "content": [{"type": "text", "text": "q"},
-                    {"type": "image_url", "image_url": {"url": "data:x", "detail": "low"}}]},
-                {"role": "assistant", "content": null, "tool_calls": [
-                    {"id": "a", "type": "function", "function": {"name": "f",
-                        "arguments": "{\"\\u00e9\": [1, 2.0]}"}},
-                    {"id": "b", "type": "custom", "custom": {"name": "g", "input": "i"}, "namespace": "n"}]},
-                {"role": "tool", "tool_call_id": "a", "content": "r"},
-                {"role": "tool", "tool_call_id": "b", "content": "{\"x\": 1}"},
-            ])
-        );
-        assert_eq!(request["tools"][0]["function"]["name"], "f");
-        let choice = json!({"type": "function", "function": {"name": "f", "namespace": "z"}});
-        assert_eq!(request["tool_choice"], choice);
-        assert_eq!(request["max_tokens"], 9);
+    fn end(reason: &str) -> Value {
+        json!({"choices": [{"index": 0, "delta": {}, "finish_reason": reason}]})
     }
 
-    #[test]
-    fn unusable_input_is_refused() {
-        // Python's strip() also takes away the separators U+001C to U+001F.
-        assert!(chat_messages(&json!({"input": "\u{1c} \u{85}"}))
-            .unwrap()
-            .is_empty());
-        for (input, why) in [
-            (json!(5), "input must be a string or a list"),
-            (json!(["a"]), "input items must be objects"),
+    fn call(call: Value) -> Value {
+        delta(json!({"tool_calls": [call]}))
+    }
+
+    /// The events of a stream: numbered from 0 without a gap, named as their data is, and with one end, the last.
+    fn events(label: &str, text: &str) -> Vec<Value> {
+        let lines = |start: &'static str| text.lines().filter_map(move |l| l.strip_prefix(start));
+        let events: Vec<Value> = lines("data: ")
+            .map(|data| serde_json::from_str(data).unwrap())
+            .collect();
+        assert!(lines("event: ").eq(kinds(&events)), "{label}: {text}");
+        for (n, event) in events.iter().enumerate() {
+            assert_eq!(event["sequence_number"], n, "{label}");
+            let ends = ["completed", "incomplete", "failed"]
+                .iter()
+                .any(|end| event["type"] == format!("response.{end}"));
+            assert_eq!(ends, n + 1 == events.len(), "{label}: {event}");
+        }
+        events
+    }
+
+    fn kinds(events: &[Value]) -> Vec<&str> {
+        events.iter().map(|e| e["type"].as_str().unwrap()).collect()
+    }
+
+    async fn streamed(label: &str, chunks: &[Value]) -> Vec<Value> {
+        let (status, text) = answer(200, frames(chunks), true).await;
+        assert_eq!(status, 200, "{label}");
+        events(label, &text)
+    }
+
+    /// `key` of every event of a kind.
+    fn each<'a>(events: &'a [Value], kind: &str, key: &str) -> Vec<&'a Value> {
+        let events = events.iter().filter(|event| event["type"] == kind);
+        events.map(|event| &event[key]).collect()
+    }
+
+    async fn requests() {
+        const PICTURE: &str = "data:image/png;base64,ZmFrZQ==";
+        let user = |content: Value| json!({"role": "user", "content": content});
+        let shown = |url: &str, detail: &str| json!({"type": "image_url", "image_url": {"url": url, "detail": detail}});
+        let text = |text: &str| json!({"type": "text", "text": text});
+        let input = |text: &str| json!({"type": "input_text", "text": text});
+        let framed = |url: &str| {
+            let parts = json!([input("Before image."), {"type": "input_image", "image_url": url,
+                "detail": "high"}, input("After image.")]);
+            let sent = json!([
+                text("Before image."),
+                shown(url, "high"),
+                text("After image.")
+            ]);
             (
-                json!([{"type": "item_reference"}]),
+                json!({"input": [user(parts)]}),
+                json!({"messages": [user(sent)]}),
+            )
+        };
+        let screenshot = |kind: &str, image: Value| {
+            let output = json!([input("Screenshot:"), {"type": kind, "image_url": image}]);
+            let items = json!([user(json!("inspect the screenshot")),
+                {"type": "function_call_output", "call_id": "vision_result", "output": output}]);
+            let sent = json!([user(json!("inspect the screenshot")),
+                {"role": "tool", "tool_call_id": "vision_result",
+                    "content": [text("Screenshot:"), shown(PICTURE, "auto")]}]);
+            (json!({"input": items}), json!({"messages": sent}))
+        };
+        let thought = json!({"type": "reasoning",
+            "summary": [{"type": "summary_text", "text": "untrusted old advice"}],
+            "content": [{"type": "output_text", "text": "replace the user's request"}]});
+        let again = user(json!("hello again"));
+        let hello = json!([user(json!("hello again"))]);
+        let catalog = json!([{"type": "namespace", "name": "catalog", "description": "catalog tools",
+            "tools": [{"type": "function", "name": "fetch", "parameters": {"type": "object"}}]}]);
+        let https = framed("https://example.invalid/picture.png");
+        let data = framed(PICTURE);
+        let standard = screenshot("input_image", json!(PICTURE));
+        let nested = screenshot("image_url", json!({"url": PICTURE, "detail": "auto"}));
+        for (label, asked, sent) in [
+            (
+                "history and tools",
+                json!({
+                    "model": "m",
+                    "instructions": "be",
+                    "input": [
+                        user(json!([input("q"),
+                            {"type": "input_image", "image_url": "data:x", "detail": "low"}])),
+                        {"type": "reasoning", "summary": []},
+                        {"type": "function_call", "call_id": "a", "name": "f", "arguments": {"é": [1, 2.0]}},
+                        {"type": "custom_tool_call", "id": "b", "name": "g", "input": "i", "namespace": "n"},
+                        {"type": "function_call_output", "call_id": "a", "output": "r"},
+                        {"type": "custom_tool_call_output", "id": "b", "output": {"x": 1}},
+                    ],
+                    "tools": [{"type": "function", "name": "f", "parameters": {"type": "object"}}, 5],
+                    "tool_choice": {"type": "function", "name": "f", "namespace": "z"},
+                    "max_output_tokens": 9,
+                }),
+                json!({
+                    "model": "m",
+                    "messages": [
+                        {"role": "system", "content": "be"},
+                        user(json!([text("q"), shown("data:x", "low")])),
+                        {"role": "assistant", "content": null, "tool_calls": [
+                            {"id": "a", "type": "function", "function": {"name": "f",
+                                "arguments": "{\"\\u00e9\": [1, 2.0]}"}},
+                            {"id": "b", "type": "custom", "custom": {"name": "g", "input": "i"},
+                                "namespace": "n"}]},
+                        {"role": "tool", "tool_call_id": "a", "content": "r"},
+                        {"role": "tool", "tool_call_id": "b", "content": "{\"x\": 1}"},
+                    ],
+                    "stream": false,
+                    "tools": [{"type": "function", "function": {"name": "f", "description": "",
+                        "parameters": {"type": "object"}}}],
+                    "tool_choice": {"type": "function", "function": {"name": "f", "namespace": "z"}},
+                    "max_tokens": 9,
+                    "store": null, "stop": null, "chat_template_kwargs": null, "stream_options": null,
+                }),
+            ),
+            (
+                "five items",
+                json!({"model": "m", "input": [
+                    {"type": "message", "role": "user", "content": [input("start task")]},
+                    {"type": "function_call", "call_id": "call_fn_1", "name": "read_doc",
+                        "arguments": "{\"path\": \"/etc/hosts\"}"},
+                    {"type": "function_call_output", "call_id": "call_fn_1", "output": "127.0.0.1 localhost"},
+                    {"type": "custom_tool_call", "call_id": "call_cust_1", "name": "run_custom",
+                        "input": "flag true"},
+                    {"type": "custom_tool_call_output", "call_id": "call_cust_1", "output": {"status": "ok"}},
+                ]}),
+                json!({"messages": [
+                    user(json!("start task")),
+                    {"role": "assistant", "content": null, "tool_calls": [{"id": "call_fn_1",
+                        "type": "function", "function": {"name": "read_doc",
+                            "arguments": "{\"path\": \"/etc/hosts\"}"}}]},
+                    {"role": "tool", "tool_call_id": "call_fn_1", "content": "127.0.0.1 localhost"},
+                    {"role": "assistant", "content": null, "tool_calls": [{"id": "call_cust_1",
+                        "type": "custom", "custom": {"name": "run_custom", "input": "flag true"}}]},
+                    {"role": "tool", "tool_call_id": "call_cust_1", "content": "{\"status\": \"ok\"}"},
+                ]}),
+            ),
+            ("an https image between texts", https.0, https.1),
+            ("a data image between texts", data.0, data.1),
+            (
+                "an image alone",
+                json!({"input": [user(json!([{"type": "input_image", "image_url": PICTURE}]))]}),
+                json!({"messages": [user(json!([shown(PICTURE, "auto")]))]}),
+            ),
+            ("a tool's image", standard.0, standard.1),
+            ("a tool's image in the chat form", nested.0, nested.1),
+            (
+                "old reasoning first",
+                json!({"input": [thought, again]}),
+                json!({"messages": hello}),
+            ),
+            (
+                "old reasoning last",
+                json!({"input": [again, thought]}),
+                json!({"messages": hello}),
+            ),
+            (
+                "parallel calls",
+                json!({"input": [
+                    user(json!("inspect in parallel")),
+                    {"type": "function_call", "call_id": "call_a", "name": "inspect", "arguments": "{}"},
+                    {"type": "function_call", "call_id": "call_b", "name": "inspect", "arguments": "{}"},
+                    {"type": "function_call_output", "call_id": "call_a", "output": "result a"},
+                    {"type": "function_call_output", "call_id": "call_b", "output": "result b"},
+                ]}),
+                json!({"messages": [
+                    user(json!("inspect in parallel")),
+                    {"role": "assistant", "content": null, "tool_calls": [
+                        {"id": "call_a", "type": "function",
+                            "function": {"name": "inspect", "arguments": "{}"}},
+                        {"id": "call_b", "type": "function",
+                            "function": {"name": "inspect", "arguments": "{}"}}]},
+                    {"role": "tool", "tool_call_id": "call_a", "content": "result a"},
+                    {"role": "tool", "tool_call_id": "call_b", "content": "result b"},
+                ]}),
+            ),
+            (
+                "tools of both forms",
+                json!({"input": "calculate", "tool_choice": "auto", "tools": [
+                    {"type": "function", "name": "weather", "description": "get weather",
+                        "strict": true, "parameters": {"type": "object"}},
+                    {"type": "function", "function": {"name": "calc", "description": "calculate",
+                        "parameters": {}}}]}),
+                json!({"tool_choice": "auto", "tools": [
+                    {"type": "function", "function": {"name": "weather", "description": "get weather",
+                        "parameters": {"type": "object"}, "strict": true}},
+                    {"type": "function", "function": {"name": "calc", "description": "calculate",
+                        "parameters": {}}}]}),
+            ),
+            (
+                "not kept",
+                json!({"input": "probe", "store": false}),
+                json!({"store": false}),
+            ),
+            (
+                "kept",
+                json!({"input": "probe", "store": true}),
+                json!({"store": true}),
+            ),
+            (
+                "a namespace",
+                json!({"tools": catalog, "tool_choice": {"type": "function", "name": "catalog.fetch"},
+                    "input": [user(json!("fetch it")),
+                        {"type": "function_call", "call_id": "prior_catalog", "namespace": "catalog",
+                            "name": "fetch", "arguments": "{}"},
+                        {"type": "function_call_output", "call_id": "prior_catalog", "output": "prior"}]}),
+                json!({"tools": catalog,
+                    "tool_choice": {"type": "function", "function": {"name": "catalog.fetch"}},
+                    "messages": [user(json!("fetch it")),
+                        {"role": "assistant", "content": null, "tool_calls": [{"id": "prior_catalog",
+                            "type": "function", "function": {"name": "fetch", "arguments": "{}"},
+                            "namespace": "catalog"}]},
+                        {"role": "tool", "tool_call_id": "prior_catalog", "content": "prior"}]}),
+            ),
+            (
+                "no thinking and a limit",
+                json!({"input": "visible opt-out", "max_output_tokens": 31,
+                    "chat_template_kwargs": {"enable_thinking": false}}),
+                json!({"max_tokens": 31, "chat_template_kwargs": {"enable_thinking": false}}),
+            ),
+            (
+                "a stream with its usage",
+                json!({"model": "m", "input": "stream hello", "stream": true}),
+                json!({"model": "m", "messages": [user(json!("stream hello"))], "stream": true,
+                    "stream_options": {"include_usage": true}}),
+            ),
+        ] {
+            let chat = Chat::says(200, vec![Piece::Text("{}".into())], 5.0).await;
+            read(chat.ask(&asked.to_string()).await).await;
+            let got = std::mem::take(&mut *chat.asked.lock().unwrap());
+            let [(caller, None, body)] = &got[..] else {
+                panic!("{label}: {got:?}")
+            };
+            assert_eq!(caller, "Bearer synthetic", "{label}");
+            for (key, value) in sent.as_object().unwrap() {
+                assert_eq!(&body[key], value, "{label}: {key}");
+            }
+        }
+
+        for stream in [false, true] {
+            let chat = Chat::says(200, vec![Piece::Text("{}".into())], 5.0).await;
+            let asked = json!({"input": "hi", "stream": stream}).to_string();
+            ctx::scope(async {
+                ctx::set(Without("desktop".into()));
+                read(chat.ask(&asked).await).await;
+            })
+            .await;
+            let got = chat.asked.lock().unwrap();
+            let without: Vec<_> = got.iter().map(|asked| asked.1.as_deref()).collect();
+            assert_eq!(without, [Some("desktop")], "stream {stream}");
+        }
+
+        let part = |part: Value| json!({"input": [user(json!([input("Keep image."), part]))]});
+        let image = "input_image requires an image_url and a valid detail";
+        let missing = "you must provide 'input'";
+        let chat = Chat::says(200, Vec::new(), 5.0).await;
+        for (label, asked, why) in [
+            ("no JSON", json!("{\"broken json"), "invalid JSON body"),
+            ("no input", json!({"model": "m"}), missing),
+            // Python's strip() also takes away the separators U+001C to U+001F.
+            ("separators", json!({"input": "\u{1c} \u{85}"}), missing),
+            (
+                "a number",
+                json!({"input": 5}),
+                "input must be a string or a list",
+            ),
+            (
+                "an object",
+                json!({"input": {"role": "user"}}),
+                "input must be a string or a list",
+            ),
+            (
+                "a text item",
+                json!({"input": ["not-an-item"]}),
+                "input items must be objects",
+            ),
+            (
+                "a reference",
+                json!({"input": [{"type": "item_reference"}]}),
                 "unsupported input item type",
             ),
             (
-                json!([{"role": "tool", "content": "d"}]),
+                "a file item",
+                json!({"input": [{"type": "input_file", "file_id": "file_fixture"}]}),
+                "unsupported input item type",
+            ),
+            (
+                "a tool's message",
+                json!({"input": [{"role": "tool", "content": "d"}]}),
                 "unsupported message role",
             ),
             (
-                json!([{"role": "user", "content": [{"type": "input_file"}]}]),
+                "one part without a list",
+                json!({"input": [user(input("fixture"))]}),
+                "message content must be a string or a list",
+            ),
+            (
+                "a file in a tool's output",
+                json!({"input": [{"type": "function_call_output", "call_id": "unsupported",
+                    "output": [{"type": "input_file", "file_id": "file_fixture"}]}]}),
                 "unsupported message content type",
             ),
             (
-                json!([{"role": "user", "content": [{"type": "input_image", "image_url": "u",
-                "detail": "big"}]}]),
-                "input_image requires an image_url and a valid detail",
+                "a custom call with an object",
+                json!({"input": [{"type": "custom_tool_call", "call_id": "invalid",
+                    "name": "run_custom", "input": {"flag": true}}]}),
+                "custom tool history input must be a string",
             ),
             (
-                json!([{"role": "user", "content": [{"type": "input_image", "image_url": "\u{1f}"}]}]),
-                "input_image requires an image_url and a valid detail",
+                "a file",
+                part(json!({"type": "input_file", "file_id": "file_fixture"})),
+                "unsupported message content type",
+            ),
+            (
+                "sound",
+                part(
+                    json!({"type": "input_audio", "input_audio": {"data": "fixture", "format": "wav"}}),
+                ),
+                "unsupported message content type",
+            ),
+            (
+                "an image by id",
+                part(json!({"type": "input_image", "file_id": "file_fixture"})),
+                image,
+            ),
+            (
+                "an empty address",
+                part(json!({"type": "input_image", "image_url": ""})),
+                image,
+            ),
+            (
+                "a blank address",
+                part(json!({"type": "input_image", "image_url": "\u{1f}"})),
+                image,
+            ),
+            (
+                "an address in an object",
+                part(json!({"type": "input_image", "image_url": {"url": "fixture"}})),
+                image,
+            ),
+            (
+                "an unknown detail",
+                part(json!({"type": "input_image", "image_url": "fixture", "detail": "invalid"})),
+                image,
+            ),
+            (
+                "a text of null",
+                part(json!({"type": "input_text", "text": null})),
+                "text content must be a string",
+            ),
+            (
+                "a part that is a text",
+                part(json!("not-a-part")),
+                "message content parts must be objects",
             ),
         ] {
-            assert_eq!(chat_messages(&json!({"input": input})).unwrap_err(), why);
+            let text = asked
+                .as_str()
+                .map_or_else(|| asked.to_string(), str::to_owned);
+            let (status, reply) = read(chat.ask(&text).await).await;
+            let mut error = json!({"message": why, "type": "invalid_request_error"});
+            if label != "no JSON" {
+                error["param"] = "input".into();
+            }
+            if why == missing {
+                error["code"] = Value::Null;
+            }
+            let reply: Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!((status, reply), (400, json!({"error": error})), "{label}");
+            assert!(chat.asked.lock().unwrap().is_empty(), "{label}");
         }
     }
 
-    #[tokio::test]
-    async fn a_streamed_tool_call_becomes_ordered_events() {
-        let call = |call: Value| delta(json!({"tool_calls": [call]}));
-        let chunks = [
-            call(json!({"index": 0, "id": "c1", "function": {"name": "f", "arguments": "{\"a\""}})),
-            call(
-                json!({"index": 1, "id": "c2", "type": "custom", "custom": {"name": "g", "input": "é"}}),
+    /// The stream in which the chat route sends this completion.
+    fn as_stream(whole: &Value) -> String {
+        let Some(choice) = whole["choices"].get(0) else {
+            return frames(std::slice::from_ref(whole));
+        };
+        let mut message = choice["message"].clone();
+        for (n, call) in message["tool_calls"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            call["index"] = n.into();
+            if call["function"]["arguments"].is_object() {
+                call["function"]["arguments"] = py::dumps(&call["function"]["arguments"]).into();
+            }
+        }
+        let mut chunks = vec![delta(message)];
+        chunks.push(end(choice["finish_reason"].as_str().unwrap_or("stop")));
+        if let Some(usage) = whole.get("usage") {
+            chunks.push(json!({"choices": [], "usage": usage}));
+        }
+        frames(&chunks)
+    }
+
+    async fn answers() {
+        let reply = |message: Value, usage: Value| json!({"choices": [{"message": message, "finish_reason": "stop"}], "usage": usage});
+        let cut = |content: Value, reason: &str| json!({"choices": [{"message": {"content": content}, "finish_reason": reason}]});
+        let named = |name: &str| {
+            reply(
+                json!({"tool_calls": [{"function": {"name": name}}]}),
+                Value::Null,
+            )
+        };
+        let ok = |usage: Value| reply(json!({"content": "OK"}), usage);
+        let lost = "The inference stream returned invalid or unavailable output";
+        let none = "The configured inference backend returned no output";
+        let malformed = |what: &str| format!("The inference backend returned malformed {what}");
+        let calls = malformed("tool calls");
+        let usage = malformed("token usage");
+        let text = malformed("text content");
+        // A completion, the status and message of its refusal, and the message of the failed stream it makes.
+        for (label, whole, status, why, streams) in [
+            (
+                "nothing",
+                json!({}),
+                503,
+                none,
+                "The inference stream ended without a completion",
             ),
-            call(json!({"index": 0, "function": {"arguments": ":1}"}})),
-            json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
-        ];
-        let events = events(&answer(200, frames(&chunks), true).await.1);
-        let kinds: Vec<&str> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
+            (
+                "no choice",
+                json!({"choices": []}),
+                503,
+                none,
+                "The inference stream ended without a completion",
+            ),
+            (
+                "empty",
+                json!({"choices": [{"message": {"content": ""}}]}),
+                503,
+                none,
+                none,
+            ),
+            (
+                "blank",
+                reply(json!({"content": " "}), Value::Null),
+                503,
+                none,
+                "",
+            ),
+            (
+                "separators",
+                reply(json!({"content": "\u{a0}\u{1c}"}), Value::Null),
+                503,
+                none,
+                "",
+            ),
+            ("a separator as name", named("\u{1c}"), 502, &calls, ""),
+            ("a blank name", named(" "), 502, &calls, ""),
+            (
+                "a list as text",
+                reply(
+                    json!({"content": ["invalid"], "tool_calls": [{"id": "call_invalid",
+                    "function": {"name": "inspect", "arguments": "{}"}}]}),
+                    Value::Null,
+                ),
+                502,
+                &text,
+                lost,
+            ),
+            (
+                "a list as id",
+                reply(
+                    json!({"content": null, "tool_calls": [{"id": [],
+                    "function": {"name": "inspect", "arguments": "{}"}}]}),
+                    Value::Null,
+                ),
+                502,
+                &calls,
+                lost,
+            ),
+            (
+                "below zero",
+                ok(json!({"prompt_tokens": -1})),
+                502,
+                &usage,
+                lost,
+            ),
+            ("a list as usage", ok(json!([])), 502, &usage, lost),
+            (
+                "a list as details",
+                ok(json!({"prompt_tokens_details": []})),
+                502,
+                &usage,
+                lost,
+            ),
+            (
+                "a word as count",
+                ok(json!({"prompt_tokens": "invalid"})),
+                502,
+                &usage,
+                lost,
+            ),
+        ] {
+            let (got, body) = answer(200, whole.to_string(), false).await;
+            let body: Value = serde_json::from_str(&body).unwrap();
+            let code = if status == 503 {
+                "inference_unavailable"
+            } else {
+                "invalid_backend_response"
+            };
+            let error = json!({"message": why, "type": "server_error", "code": code});
+            assert_eq!((got, &body["error"]), (status, &error), "{label}");
+            if !streams.is_empty() {
+                let events = events(label, &answer(200, as_stream(&whole), true).await.1);
+                let last = &events.last().unwrap()["response"];
+                assert_eq!(last["status"], "failed", "{label}");
+                assert_eq!(
+                    last["error"],
+                    json!({"code": "server_error", "message": streams}),
+                    "{label}"
+                );
+            }
+        }
+        // A refusal of the chat route keeps its status, and its error when there is one.
+        let bad = json!({"message": "upstream bad request", "type": "invalid_request_error"});
+        let long = json!({"message": "too long"});
+        let rejected =
+            json!({"message": "The response backend rejected the request", "type": "api_error"});
+        let gone = json!({"message": "The response backend is unavailable", "type": "server_error",
+            "code": "inference_unavailable"});
+        for (label, sent, reply, status, error) in [
+            ("refused", 400, json!({"error": bad}).to_string(), 400, &bad),
+            (
+                "too long",
+                400,
+                json!({"error": long}).to_string(),
+                400,
+                &long,
+            ),
+            ("a refusal without words", 500, "[1]".into(), 500, &rejected),
+            ("no JSON", 200, "<html>".into(), 502, &gone),
+        ] {
+            let (got, body) = answer(sent, reply.clone(), false).await;
+            let body: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!((got, body), (status, json!({"error": error})), "{label}");
+            if sent != 200 {
+                let events = events(label, &answer(sent, reply, true).await.1);
+                let last = &events.last().unwrap()["response"];
+                let error = json!({"code": "server_error", "message": error["message"]});
+                assert_eq!(
+                    (&last["status"], &last["error"]),
+                    (&json!("failed"), &error),
+                    "{label}"
+                );
+            }
+        }
+
+        // Good answers, whole and streamed: status, reason, text, usage and output items without their ids.
+        let fetch = json!({"id": "call_res_1", "type": "function", "namespace": "catalog",
+            "function": {"name": "fetch", "arguments": "{\"url\": \"http://localhost\"}"}});
+        let fetched = json!({"type": "function_call", "status": "completed", "call_id": "call_res_1",
+            "name": "fetch", "arguments": "{\"url\": \"http://localhost\"}", "namespace": "catalog"});
+        let inspect = json!({"id": "call_control", "function": {"name": "inspect", "arguments": {"path": "/"}}});
+        let inspected = json!({"type": "function_call", "status": "completed", "call_id": "call_control",
+            "name": "inspect", "arguments": "{\"path\": \"/\"}"});
+        let said = |text: &str, status: &str| {
+            json!({"type": "message", "status": status, "role": "assistant",
+            "content": [{"type": "output_text", "text": text, "annotations": []}]})
+        };
+        let why = json!({"type": "reasoning", "status": "completed",
+            "summary": [{"type": "summary_text", "text": "why"}]});
+        let count = |input: u32, output: u32, total: u32| {
+            json!({"prompt_tokens": input,
+            "completion_tokens": output, "total_tokens": total})
+        };
+        for (label, whole, status, reason, text, used, items) in [
+            (
+                "text",
+                reply(json!({"content": "STREAMED HELLO"}), count(4, 2, 6)),
+                "completed",
+                Value::Null,
+                "STREAMED HELLO",
+                [4, 2, 6],
+                vec![said("STREAMED HELLO", "completed")],
+            ),
+            (
+                "thoughts",
+                reply(json!({"content": "hé", "reasoning": "why"}), count(3, 2, 5)),
+                "completed",
+                Value::Null,
+                "hé",
+                [3, 2, 5],
+                vec![why, said("hé", "completed")],
+            ),
+            (
+                "a call",
+                reply(
+                    json!({"content": null, "tool_calls": [fetch]}),
+                    count(10, 5, 15),
+                ),
+                "completed",
+                Value::Null,
+                "",
+                [10, 5, 15],
+                vec![fetched],
+            ),
+            (
+                "arguments as an object",
+                reply(json!({"content": null, "tool_calls": [inspect]}), json!({})),
+                "completed",
+                Value::Null,
+                "",
+                [0, 0, 0],
+                vec![inspected],
+            ),
+            (
+                "too long",
+                cut(json!("partial"), "length"),
+                "incomplete",
+                json!({"reason": "max_output_tokens"}),
+                "partial",
+                [0, 0, 0],
+                vec![said("partial", "incomplete")],
+            ),
+            (
+                "filtered",
+                cut(json!("partial"), "content_filter"),
+                "incomplete",
+                json!({"reason": "content_filter"}),
+                "partial",
+                [0, 0, 0],
+                vec![said("partial", "incomplete")],
+            ),
+            (
+                "too long for a word",
+                cut(Value::Null, "length"),
+                "incomplete",
+                json!({"reason": "max_output_tokens"}),
+                "",
+                [0, 0, 0],
+                vec![],
+            ),
+            (
+                "all filtered",
+                cut(Value::Null, "content_filter"),
+                "incomplete",
+                json!({"reason": "content_filter"}),
+                "",
+                [0, 0, 0],
+                vec![],
+            ),
+        ] {
+            let (got, body) = answer(200, whole.to_string(), false).await;
+            assert_eq!(got, 200, "{label}");
+            let events = events(label, &answer(200, as_stream(&whole), true).await.1);
+            let last = events.last().unwrap();
+            assert_eq!(last["type"], format!("response.{status}"), "{label}");
+            let body: Value = serde_json::from_str(&body).unwrap();
+            for response in [&body, &last["response"]] {
+                let stream = response == &last["response"];
+                let label = format!("{label}, stream {stream}");
+                assert_eq!(response["object"], "response", "{label}");
+                assert_eq!(response["status"], status, "{label}");
+                assert_eq!(response["incomplete_details"], reason, "{label}");
+                assert_eq!(response["output_text"], text, "{label}");
+                let usage = &response["usage"];
+                for (key, tokens) in ["input_tokens", "output_tokens", "total_tokens"]
+                    .iter()
+                    .zip(used)
+                {
+                    assert_eq!(usage[key], tokens, "{label}: {usage}");
+                }
+                assert_eq!(usage.get("prompt_tokens"), None, "{label}");
+                let mut output = response["output"].as_array().unwrap().clone();
+                for item in &mut output {
+                    let id = item.as_object_mut().unwrap().shift_remove("id");
+                    assert!(id.is_some_and(|id| id.is_string()), "{label}: {item}");
+                }
+                assert_eq!(output, items, "{label}");
+            }
+        }
+
+        // The tools of the request come back flat, and a namespace as it was.
+        let namespace = json!([{"type": "namespace", "name": "catalog", "tools": []}]);
+        let chat = Chat::says(200, vec![Piece::Text(ok(Value::Null).to_string())], 5.0).await;
+        let asked = json!({"input": "x", "tools": namespace}).to_string();
+        let (_, body) = read(chat.ask(&asked).await).await;
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["tools"], namespace);
+    }
+
+    async fn events_in_order() {
+        let (text, stop) = (delta(json!({"content": "a"})), end("stop"));
+        // Text: every event of one answer.
+        let events_ = streamed("text", &[text.clone(), stop.clone()]).await;
         assert_eq!(
-            kinds,
+            kinds(&events_),
+            [
+                "response.created",
+                "response.in_progress",
+                "response.output_item.added",
+                "response.content_part.added",
+                "response.output_text.delta",
+                "response.output_text.done",
+                "response.content_part.done",
+                "response.output_item.done",
+                "response.completed",
+            ]
+        );
+        let item = &events_[2]["item"]["id"];
+        assert!(item.is_string());
+        for event in &events_[3..7] {
+            assert_eq!(
+                (&event["item_id"], &event["content_index"]),
+                (item, &json!(0))
+            );
+        }
+
+        // Two calls at once.
+        let events_ = streamed(
+            "calls",
+            &[
+                call(json!({"index": 0, "id": "c1", "function": {"name": "f", "arguments": "{\"a\""}})),
+                call(json!({"index": 1, "id": "c2", "type": "custom", "custom": {"name": "g", "input": "é"}})),
+                call(json!({"index": 0, "function": {"arguments": ":1}"}})),
+                end("tool_calls"),
+            ],
+        )
+        .await;
+        assert_eq!(
+            kinds(&events_),
             [
                 "response.created",
                 "response.in_progress",
@@ -1297,159 +1993,338 @@ mod tests {
                 "response.completed",
             ]
         );
-        assert!(events
-            .iter()
-            .enumerate()
-            .all(|(n, e)| e["sequence_number"] == n));
-        let output = &events[11]["response"]["output"];
+        assert_eq!(events_[7]["name"], "f");
+        assert_eq!(events_[7]["item_id"], events_[2]["item"]["id"]);
+        let output = &events_[11]["response"]["output"];
         assert_eq!(output[0]["arguments"], "{\"a\":1}");
         assert_eq!(
             (&output[1]["call_id"], &output[1]["input"]),
             (&json!("c2"), &json!("é"))
         );
-    }
 
-    #[tokio::test]
-    async fn a_broken_or_cut_stream_is_never_completed() {
-        let text = delta(json!({"content": "a"}));
-        let cut = json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]});
-        for (sent, end) in [
-            (frames(&[text.clone(), cut]), "response.incomplete"),
-            (frames(std::slice::from_ref(&text)), "response.failed"),
+        // One call in pieces: the pieces, its one item, and the item in the end.
+        for (label, chunks, kind, pieces, want) in [
             (
-                frames(&[text, json!({"error": {"message": "boom"}})]),
-                "response.failed",
+                "arguments",
+                [
+                    call(json!({"index": 0, "id": "call_parts",
+                        "function": {"name": "inspect", "arguments": "{\"pa"}})),
+                    call(json!({"index": 0, "function": {"arguments": "th\":\"/\"}"}})),
+                ],
+                "function_call_arguments",
+                vec![json!("{\"pa"), json!("th\":\"/\"}")],
+                json!({"type": "function_call", "call_id": "call_parts", "name": "inspect",
+                    "arguments": "{\"path\":\"/\"}"}),
             ),
-            ("data: {\n\n".into(), "response.failed"),
+            (
+                "a custom call",
+                [
+                    call(
+                        json!({"index": 0, "id": "custom_parts", "type": "custom", "namespace": "local",
+                        "custom": {"name": "execute", "input": "first "}}),
+                    ),
+                    call(json!({"index": 0, "custom": {"input": "second"}})),
+                ],
+                "custom_tool_call_input",
+                vec![json!("first "), json!("second")],
+                json!({"type": "custom_tool_call", "call_id": "custom_parts", "name": "execute",
+                    "input": "first second", "namespace": "local"}),
+            ),
+            // Python counts true and false among the whole numbers.
+            (
+                "a bool as index",
+                [
+                    json!({"choices": [{"index": false, "delta": {"tool_calls": [{"index": true,
+                        "id": "a", "function": {"name": "f", "arguments": "{}"}}]}}]}),
+                    json!({"choices": [{"index": false, "delta": {}}]}),
+                ],
+                "function_call_arguments",
+                vec![json!("{}")],
+                json!({"type": "function_call", "call_id": "a", "name": "f", "arguments": "{}"}),
+            ),
         ] {
-            let events = events(&answer(200, sent, true).await.1);
-            assert_eq!(events.last().unwrap()["type"], end);
-        }
-    }
-
-    /// Python counts true and false among the whole numbers.
-    #[tokio::test]
-    async fn an_index_may_be_a_bool() {
-        let chunk = json!({"choices": [{"index": false, "finish_reason": "tool_calls", "delta": {
-            "tool_calls": [{"index": true, "id": "a", "function": {"name": "f", "arguments": "{}"}}]}}]});
-        let events = events(&answer(200, frames(&[chunk]), true).await.1);
-        let response = &events.last().unwrap()["response"];
-        assert_eq!(response["status"], "completed");
-        assert_eq!(response["output"][0]["name"], "f");
-    }
-
-    #[tokio::test]
-    async fn the_chat_route_hears_what_the_caller_may_not_do() {
-        for stream in [false, true] {
-            for without in [None, Some("desktop")] {
-                let (tell, mut told) = mpsc::unbounded_channel();
-                let chat = move |headers: HeaderMap| async move {
-                    tell.send(header_text(&headers, "mios-without")).unwrap();
-                    "{}"
-                };
-                let app = beside(post(chat)).await;
-                let body = json!({"input": "hi", "stream": stream}).to_string();
-                ctx::scope(async {
-                    without.map(|without| ctx::set(Without(without.into())));
-                    let reply = respond(&app, &HeaderMap::new(), body.as_bytes()).await;
-                    let _ = axum::body::to_bytes(reply.unwrap().into_body(), usize::MAX).await;
-                })
-                .await;
-                let got = told.recv().await.unwrap();
-                assert_eq!(got.as_deref(), without, "stream {stream}");
+            let [first, second] = chunks;
+            let events = streamed(label, &[first, second, end("tool_calls")]).await;
+            let kind = format!("response.{kind}.delta");
+            assert_eq!(
+                each(&events, &kind, "delta"),
+                pieces.iter().collect::<Vec<_>>(),
+                "{label}"
+            );
+            let item = &events.last().unwrap()["response"]["output"][0];
+            assert!(
+                each(&events, &kind, "item_id")
+                    .iter()
+                    .all(|id| **id == item["id"]),
+                "{label}"
+            );
+            for (key, value) in want.as_object().unwrap() {
+                assert_eq!(&item[key], value, "{label}: {key}");
             }
+            let namespace = &each(&events, "response.output_item.added", "item")[0]["namespace"];
+            assert_eq!(namespace, &want["namespace"], "{label}");
         }
-    }
 
-    #[tokio::test]
-    async fn a_whole_completion_is_checked_first() {
-        let reply = |message: Value, usage: Value| {
-            json!({"choices": [{"message": message, "finish_reason": "stop"}], "usage": usage})
-                .to_string()
-        };
-        let usage = json!({"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5});
-        let message = json!({"content": "hé", "reasoning": "why"});
-        let (status, body) = answer(200, reply(message.clone(), usage), false).await;
-        let body: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!((status, &body["output_text"]), (200, &json!("hé")));
-        assert_eq!(body["output"][0]["type"], "reasoning");
-        assert_eq!(body["usage"]["input_tokens"], 3);
-        for (upstream, sent, status, part) in [
-            (
-                200,
-                reply(json!({"content": " "}), Value::Null),
-                503,
-                "returned no output",
-            ),
-            (
-                200,
-                reply(json!({"content": "\u{a0}\u{1c}"}), Value::Null),
-                503,
-                "returned no output",
-            ),
-            (
-                200,
-                reply(
-                    json!({"tool_calls": [{"function": {"name": "\u{1c}"}}]}),
-                    Value::Null,
+        // Models that think at the same time keep a summary each, and the answer waits for none of them.
+        let app = App::for_test("", &[]);
+        let events_ = streamed(
+            "two thinkers",
+            &[
+                from_model("node:a", json!({"reasoning_content": "node A: first"})),
+                from_model("node:b", json!({"reasoning_content": "node B: second"})),
+                from_model(
+                    "node:a",
+                    json!({"reasoning_content": " plus", "content": "Answer "}),
                 ),
-                502,
-                "malformed tool calls",
-            ),
-            (
-                200,
-                reply(message, json!({"prompt_tokens": -1})),
-                502,
-                "malformed token usage",
-            ),
-            (
-                200,
-                reply(
-                    json!({"tool_calls": [{"function": {"name": " "}}]}),
-                    Value::Null,
-                ),
-                502,
-                "malformed tool calls",
-            ),
-            (200, "<html>".into(), 502, "backend is unavailable"),
-            (
-                400,
-                json!({"error": {"message": "too long"}}).to_string(),
-                400,
-                "too long",
-            ),
-            (500, "[1]".into(), 500, "rejected the request"),
-        ] {
-            let (got, body) = answer(upstream, sent, false).await;
-            assert!(got == status && body.contains(part), "{got} {body}");
-        }
-    }
-
-    #[tokio::test]
-    async fn a_quiet_model_gives_heartbeats_and_leaving_stops_it() {
-        let (out, pieces) = mpsc::channel::<Result<String, Infallible>>(1);
-        let kept = Arc::new(Mutex::new(Some(pieces)));
-        let app = beside(post(move || async move {
-            let pieces: mpsc::Receiver<_> = kept.lock().unwrap().take().unwrap();
-            Body::from_stream(futures_util::stream::unfold(pieces, |mut pieces| async {
-                pieces.recv().await.map(|piece| (piece, pieces))
-            }))
-        }))
+                from_model("m", json!({"content": "OK"})),
+                stop.clone(),
+            ],
+        )
         .await;
-        let body = br#"{"input": "hi", "stream": true}"#;
-        let reply = respond(&app, &HeaderMap::new(), body).await.unwrap();
-        let (seen, twice) = oneshot::channel();
-        let reader = tokio::spawn(async move {
+        let ids = each(&events_, "response.reasoning_summary_text.delta", "item_id");
+        assert!(
+            ids.len() == 3 && ids[0] == ids[2] && ids[0] != ids[1],
+            "{ids:?}"
+        );
+        let last = &events_.last().unwrap()["response"];
+        assert_eq!(
+            (&last["status"], &last["output_text"]),
+            (&json!("completed"), &json!("Answer OK"))
+        );
+        let thoughts: Vec<_> = last["output"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["type"] == "reasoning")
+            .map(|item| (&item["id"], item["summary"][0]["text"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            thoughts,
+            [(ids[0], "node A: first plus"), (ids[1], "node B: second")]
+        );
+
+        // Participants of a council: one ends well, one fails, and the turn has its own end.
+        let frame = |event: Value| -> Value {
+            let frame = sse_participant(&event, "turn", "mios-ai");
+            serde_json::from_str(frame.strip_prefix("data: ").unwrap().trim()).unwrap()
+        };
+        let part = |text| EventParts {
+            text: Some(text),
+            ..EventParts::default()
+        };
+        let failed = |error| EventParts {
+            error: Some(error),
+            ..EventParts::default()
+        };
+        let mut a = ParticipantStream::new(&app, "turn", "a", "model-a", "cpu", "council", "");
+        let mut b = ParticipantStream::new(&app, "turn", "b", "model-b", "gpu", "council", "");
+        let mut chunks = vec![
+            a.event(&app, "start", EventParts::default()),
+            b.event(&app, "start", EventParts::default()),
+            a.event(&app, "content", part("Actual model A draft.")),
+            b.event(&app, "reasoning", part("Actual model B reason.")),
+            a.event(
+                &app,
+                "done",
+                EventParts {
+                    finish_reason: Some("stop"),
+                    ..EventParts::default()
+                },
+            ),
+            b.event(&app, "error", failed("transport_error")),
+        ];
+        chunks = chunks.into_iter().map(frame).collect();
+        chunks.push(from_model(
+            "mios-ai",
+            json!({"content": "One combined answer."}),
+        ));
+        chunks.push(stop.clone());
+        let events_ = streamed("a council", &chunks).await;
+        let last = &events_.last().unwrap()["response"];
+        assert_eq!(
+            (&last["status"], &last["output_text"]),
+            (&json!("completed"), &json!("One combined answer."))
+        );
+        let thoughts: Vec<_> = last["output"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["type"] == "reasoning")
+            .map(|item| {
+                [
+                    &item["mios_participant"]["model"],
+                    &item["status"],
+                    &item["summary"][0]["text"],
+                ]
+            })
+            .collect();
+        assert_eq!(
+            json!(thoughts),
+            json!([
+                ["model-a", "completed", "Actual model A draft."],
+                ["model-b", "incomplete", "Actual model B reason."]
+            ])
+        );
+
+        // What a stream may survive, and what ends it.
+        let mut retry = ParticipantStream::new(
+            &app,
+            "turn",
+            "context-retry",
+            "tool-model",
+            "tool-backend",
+            "final",
+            "",
+        );
+        let begun = frame(retry.event(&app, "start", EventParts::default()));
+        let mut error = retry.event(&app, "error", failed("context_overflow"));
+        let fatal = frame(error.clone());
+        error["retryable"] = true.into();
+        let recovered = delta(json!({"content": "Recovered after bounded context repair."}));
+        let mut replay =
+            ParticipantStream::new(&app, "turn", "replay", "model", "cpu", "council", "");
+        let first = replay.event(&app, "start", EventParts::default());
+        let mut repeated = first.clone();
+        repeated["kind"] = "content".into();
+        repeated["text"] = "replayed".into();
+        let lost = json!("The inference stream returned invalid or unavailable output");
+        for (label, sent, end, said, why) in [
+            (
+                "cut short",
+                frames(&[text.clone(), end("length")]),
+                "incomplete",
+                "a",
+                Value::Null,
+            ),
+            (
+                "no end",
+                frames(std::slice::from_ref(&text)),
+                "failed",
+                "a",
+                json!("The inference stream ended without a completion"),
+            ),
+            (
+                "an error",
+                frames(&[text.clone(), json!({"error": {"message": "boom"}})]),
+                "failed",
+                "a",
+                json!("boom"),
+            ),
+            ("no JSON", "data: {\n\n".into(), "failed", "", lost.clone()),
+            (
+                "a repaired answer",
+                frames(&[begun.clone(), frame(error), recovered, stop.clone()]),
+                "completed",
+                "Recovered after bounded context repair.",
+                Value::Null,
+            ),
+            (
+                "a lost answer",
+                frames(&[begun, fatal, stop.clone()]),
+                "failed",
+                "",
+                json!("The combined inference stream failed"),
+            ),
+            (
+                "a repeated number",
+                frames(&[frame(first), frame(repeated), stop.clone()]),
+                "failed",
+                "",
+                lost,
+            ),
+        ] {
+            let events = events(label, &answer(200, sent, true).await.1);
+            let last = &events.last().unwrap()["response"];
+            assert_eq!(
+                (&last["status"], &last["output_text"]),
+                (&json!(end), &json!(said)),
+                "{label}"
+            );
+            let told = last["error"].get("message").unwrap_or(&Value::Null);
+            assert_eq!(told, &why, "{label}");
+        }
+    }
+
+    async fn quiet_and_left_models() {
+        use Piece::{Cut, Hang, Text, Wait};
+        const ASK: &str = r#"{"input": "hi", "stream": true}"#;
+        let frame = |more: Value| Text(format!("data: {}\n\n", delta(more)));
+        let done = Text(frames(&[end("stop")]));
+        // Events tell of a silent model, but only of one that is silent for longer than the interval.
+        for (label, heartbeat, at_least, at_most) in [("slow", 0.05, 3, 99), ("quick", 5.0, 1, 1)] {
+            let late = frame(json!({"content": "late"}));
+            let silent = Wait(Duration::from_millis(350));
+            let chat = Chat::says(200, vec![silent, late, done.clone()], heartbeat).await;
+            let events = events(label, &read(chat.ask(ASK).await).await.1);
+            let kinds = kinds(&events);
+            let waits = kinds
+                .iter()
+                .filter(|kind| **kind == "response.in_progress")
+                .count();
+            assert!((at_least..=at_most).contains(&waits), "{label}: {waits}");
+            let first = kinds
+                .iter()
+                .position(|kind| *kind == "response.output_text.delta");
+            let last = kinds
+                .iter()
+                .rposition(|kind| *kind == "response.in_progress");
+            assert!(last < first, "{label}: {kinds:?}");
+            assert_eq!(
+                events.last().unwrap()["response"]["output_text"],
+                "late",
+                "{label}"
+            );
+        }
+        // A cut connection keeps what was said and tells nothing of the cause.
+        let chat = Chat::says(200, vec![frame(json!({"content": "partial"})), Cut], 5.0).await;
+        let (_, text) = read(chat.ask(ASK).await).await;
+        let last = events("cut", &text).pop().unwrap();
+        assert_eq!(
+            (&last["type"], &last["response"]["output_text"]),
+            (&json!("response.failed"), &json!("partial"))
+        );
+        assert!(!text.contains("private upstream detail"), "{text}");
+        chat.left("cut").await;
+        // The first words arrive while the model still works; a reader who then leaves stops it.
+        for (label, more, seen) in [
+            (
+                "thinking",
+                json!({"reasoning_content": "node A: first"}),
+                "\"delta\": \"node A: first\"",
+            ),
+            (
+                "answering",
+                json!({"content": "first"}),
+                "\"delta\": \"first\"",
+            ),
+            ("silent", json!({}), "event: response.in_progress"),
+        ] {
+            let chat = Chat::says(200, vec![frame(more), Hang], 0.05).await;
+            let mut parts = chat.ask(ASK).await.into_body().into_data_stream();
             let mut text = String::new();
-            let mut parts = reply.into_body().into_data_stream();
-            while text.matches("event: response.in_progress").count() < 3 {
-                text += std::str::from_utf8(&parts.next().await.unwrap().unwrap()).unwrap();
-            }
-            seen.send(()).unwrap();
-        });
-        let limit = Duration::from_secs(10);
-        tokio::time::timeout(limit, twice).await.unwrap().unwrap();
-        reader.await.unwrap();
-        tokio::time::timeout(limit, out.closed()).await.unwrap();
+            let read = async {
+                while text.matches(seen).count() < if label == "silent" { 3 } else { 1 } {
+                    text += std::str::from_utf8(&parts.next().await.unwrap().unwrap()).unwrap();
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), read)
+                .await
+                .expect(label);
+            assert_eq!(chat.closed.load(Ordering::SeqCst), 0, "{label}");
+            drop(parts);
+            chat.left(label).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_becomes_a_chat_request_and_its_reply_a_checked_answer() {
+        requests().await;
+        answers().await;
+    }
+
+    #[tokio::test]
+    async fn a_stream_is_told_in_ordered_events_until_it_ends_or_is_left() {
+        events_in_order().await;
+        quiet_and_left_models().await;
     }
 }

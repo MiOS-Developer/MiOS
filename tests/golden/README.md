@@ -92,7 +92,7 @@ $ mios-gen ai-manifest --check
 
 ### ai-metadata
 
-Port of `usr/libexec/mios/mios-ai-metadata.py` (the `ai.metadata` sync stage); the committed catalog is the Python leg's output, so the positive control is byte parity with it. `tests/test-ai-metadata-native-parity.py` diffs both legs over the tree and planted edge cases.
+The `ai.metadata` sync stage. Its reading rules are tested in `tools/native/mios-gen/src/ai_metadata.rs`.
 
 ```console
 $ mios-gen ai-metadata --root [CWD]/nonexistent --check-fresh

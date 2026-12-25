@@ -390,15 +390,15 @@ fn peer_id(cfg: &Value) -> String {
     py::strip(&id).to_owned()
 }
 
-/// The part of a card that a peer's state shows.
-fn declared(card: &Value) -> Value {
+/// The part of a card that a peer's state shows, with the text `str` makes of the skill ids.
+fn declared(card: &Value, str: impl Fn(&Value) -> String) -> Value {
     let interfaces = card["supportedInterfaces"].as_array().into_iter().flatten();
     let mut versions = std::iter::once(&card["protocolVersion"])
         .chain(interfaces.map(|interface| &interface["protocolVersion"]));
     let skills = card["skills"].as_array().into_iter().flatten();
     let skill = |skill: &Value| {
         json!({
-            "id": py::str(&skill["id"]),
+            "id": str(&skill["id"]),
             "name": skill["name"],
             "description": skill["description"],
             "tags": either(&skill["tags"], &json!([])),
@@ -476,11 +476,15 @@ async fn probe_peer(app: &Arc<App>, cfg: &Value) {
             }
         },
     };
-    let mut shown = declared(&card);
-    let exact = sent.and_then(|mut sent| {
-        sent.value = declared(&sent.value);
-        (sent.value != shown).then_some(sent)
-    });
+    let (mut shown, exact) = match sent {
+        Some(mut sent) => {
+            sent.value = declared(&sent.value, |id| sent.str(id));
+            let shown = sent.plain(sent.value.clone());
+            let differs = sent.value != shown;
+            (shown, differs.then_some(sent))
+        }
+        None => (declared(&card, py::str), None),
+    };
     let protocol = shown["protocolVersion"].clone();
     let skills = shown["skills"].take();
     let ids = skills.as_array().into_iter().flatten();
@@ -832,7 +836,7 @@ mod tests {
     type Seen = Arc<Mutex<Vec<(String, Value)>>>;
 
     const CARD: &str = r#"{"name":"One","supportedInterfaces":[{"protocolVersion":"1.0"}],"capabilities":{"extensions":[{"uri":"urn:mios:a2a:ext:semantic-frame:v1","params":{"mediaType":"application/vnd.mios.semantic-frame+json","version":1}},{"uri":"REASONING","params":{"effort":"high","max_output_tokens":512}}]},"skills":[{"id":"plan","name":"Plan","tags":["t"]},{"name":"no id"},{"id":7}]}"#;
-    const WIDE: &str = r#"{"name":-123456789012345678901234567890,"supportedInterfaces":[{"protocolVersion":1.5}],"skills":[{"name":"no id"},{"id":98765432109876543210,"name":123456789012345678901,"description":18446744073709551615,"tags":[1,-9223372036854775809]}]}"#;
+    const WIDE: &str = r#"{"name":-123456789012345678901234567890,"supportedInterfaces":[{"protocolVersion":1.5}],"skills":[{"name":"no id"},{"id":NaN,"name":"other"},{"id":98765432109876543210,"name":123456789012345678901,"description":18446744073709551615,"tags":[1,-9223372036854775809]}]}"#;
     const MODELS: &str =
         r#"{"data":[{"id":"Llama-3-8b"},{"id":"bge-large"},{"id":"flux-1"},{"x":1}]}"#;
 
@@ -858,6 +862,7 @@ mod tests {
                 "/bare/v1/models" => ok(MODELS),
                 "/bad/v1/agent-card" => ok("nope"),
                 "/wide/.well-known/agent-card.json" => ok(WIDE),
+                "/none/.well-known/agent.json" => say(StatusCode::INTERNAL_SERVER_ERROR, "", b"{}"),
                 _ => say(StatusCode::NOT_FOUND, "", b"{}"),
             };
         }
@@ -1031,7 +1036,7 @@ mod tests {
         index.sort();
         assert_eq!(
             json!(index).to_string(),
-            r#"[["7",["one"]],["98765432109876543210",["wide"]],["embeddings",["bare"]],["image-generation",["bare"]],["plan",["one"]],["text-generation",["bare"]]]"#
+            r#"[["7",["one"]],["98765432109876543210",["wide"]],["embeddings",["bare"]],["image-generation",["bare"]],["nan",["wide"]],["plan",["one"]],["text-generation",["bare"]]]"#
         );
 
         // Numbers stay numbers for a caller, whatever their size; a new probe with another card replaces them.

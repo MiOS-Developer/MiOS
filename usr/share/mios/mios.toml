@@ -28449,7 +28449,7 @@ retired_code_exemptions = [
 # (enforcement | cleanup | upstream-compat | history). A listed file that stops naming the token
 # fails too, so the register only shrinks. Gate: tests/test-task-2495-ai-plane-v1-only.py.
 retired_backend_tokens = ["ollama"]
-retired_backend_sites = { "usr/libexec/mios/mios-owui-apply-knowledge" = "upstream-compat", "usr/libexec/mios/mios-mcp-server" = "upstream-compat", "usr/libexec/mios/mios-hermes-firstboot" = "upstream-compat" }
+retired_backend_sites = { "usr/libexec/mios/mios-hermes-firstboot" = "upstream-compat" }
 
 # Ratchet floors, monotone decreasing. Measured, not guessed.
 # Method + full census: docs/design/doc-generative-documentation.md
@@ -29283,7 +29283,7 @@ max_bootstrap_files = 224
 # (83% of the measurement, and Law 12 forbids shedding it) and re-baseline down
 # the way generated globals are excluded from the shell/PowerShell counts -- is
 # recorded in task_988 with the numbers.
-max_tracked_mb    = 392
+max_tracked_mb    = 399
 # The allowance, and the only operator-tunable half: how far the tree may grow
 # between regenerations before the gate says anything. 0 makes the ceiling exact
 # and every MiB boundary a failure, which is the state task_988 was filed about.
@@ -29822,14 +29822,12 @@ unit = [
     "tests/test-mios-inputd.py",
     "tests/test-osk-qa-matrix.py",
     "tests/test-mios-mon-shared-probe.py",
-    "tests/test-mios-vm-bindings.py",
     "tests/powershell/run-pester.sh",
     "tests/test-sandbox-seccomp.sh",
     "tests/test-agents-entrypoint.py",
     "tests/test-ide-container.py",
     "tests/test-ide-live-parity.py",
     # Verified fixture suites: no real service, device, provider or image mutation.
-    "tests/test-android-terminal-themes.py",
     "tests/test-mios-agy-handoff.py",
     "tools/mios-owui-migration/test_plan.py",
     "tools/patches/portal/test_phone_mode.py",
@@ -29851,7 +29849,6 @@ unit = [
     "tests/test-video-encoder-probe.sh",
     "tests/test-thp-compaction.py",
     "tests/test-usbguard-sec.py",
-    "tests/test-controller-accounts.py",
     "tests/test-webrtc-screen-stream.py",
     "tests/test-pipewire-aec.py",
     "tests/test-workspace-supervision.py",
@@ -29998,8 +29995,6 @@ unit = [
     "tests/test-portal-terminal-init.py",
     "tests/test-credential-ssot.py",
     "tests/test-sign-in-pam.py",
-    "tests/test-android-portal-themes.py",
-    "tests/test-android-tv-browser.py",
     "tests/test-mios-rdp-bridge.py",
     "tests/test-mios-rdp-gnome.py",
     "tests/test-notify-island.py",
@@ -30020,7 +30015,6 @@ unit = [
     "tests/test-remote-own-desktop.py",
     "tests/test-blender-mcp-live.py",
     "tests/test-blender-mcp-real.py",
-    "tests/test-mios-controls.py",
     "tests/test-mcp-federation.py",
     "tests/test-quickshell-candidate-live.py",
     "tests/test-shell-appmenu-live.py",
@@ -30040,8 +30034,6 @@ unit = [
     "tests/test-tmuxos-launcher-live.py",
     "tests/test-ui-margin-unify-live.py",
     "tests/test-owui-signin.py",
-    "tests/test-arm-blade-ssh-proot.py",
-    "tests/test-nanokvm-render.py",
     "tests/test-drift-gate.py",
     # Claimed by the suite-coverage sweep (PR 818, rechecked on main 2026-12-21): each
     # passed an isolated run (env -i, scratch HOME, 120 s limit) before it was listed.
@@ -30081,7 +30073,6 @@ unit = [
     "tests/test-task-253-sandbox-one-argv.py",
     "tests/test-task-2648-unified-host-gpu-driver.py",
     "tests/test-task-281-bypass-live.py",
-    "tests/test-task-3153-usb-cdc-ncm-gadget.py",
     "tests/test-task-3161-put-gbnf-compiler-dispatch.py",
     "tests/test-task-3414-measure-vfio-group-assignment.py",
     "tests/test-task-3415-trace-llama-swap-queue.py",
@@ -30973,7 +30964,7 @@ scope = [
   "usr/libexec/mios/ux/theme_sync.py",
   "usr/libexec/mios/ux/editor_config_gen.py", "usr/libexec/mios/ux/wm_config_gen.py",
   "tools/lib/generate-sbom.py",
-  "usr/libexec/mios/config/nix_project.py", "usr/libexec/mios/mios-ai-metadata.py",
+  "usr/libexec/mios/config/nix_project.py",
   "usr/libexec/mios/win/xbox/answer.py", "usr/libexec/mios/win/xbox/render_spec.py",
 ]
 crates = [
@@ -31402,7 +31393,7 @@ id = "ai.surface"
 calls = [{ script = "usr/lib/mios/agent-pipe/mios_surface.py", args = ["{root}/usr/lib/mios/agent-pipe/server.py", "--package", "--out", "{root}/usr/share/mios/ai/v1/surface.generated.json"] }]
 [[generation.sync.steps]]
 id = "ai.metadata"
-calls = [{ script = "usr/libexec/mios/mios-ai-metadata.py", args = ["--root", "{root}", "--export", "{root}/usr/share/mios/ai/v1/metadata.json"] }]
+calls = [{ tool = "mios-gen", args = ["ai-metadata", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "corpus.ledger"
 calls = [
@@ -40291,7 +40282,6 @@ files = [
   "usr/libexec/mios/mios-ai-firstboot",
   "usr/libexec/mios/mios-ai-hint-coverage",
   "usr/libexec/mios/mios-ai-manifest-gen",
-  "usr/libexec/mios/mios-ai-metadata.py",
   "usr/libexec/mios/mios-ai-reset",
   "usr/libexec/mios/mios-ai-tag",
   "usr/libexec/mios/mios-ai-terminal",

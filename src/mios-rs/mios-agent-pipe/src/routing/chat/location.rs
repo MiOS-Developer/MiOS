@@ -292,54 +292,105 @@ pub async fn say(app: &Arc<App>, out: &ctx::Yield, text: String, chat_id: &str, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::routing::chat::tests::shipped;
 
     #[test]
     fn only_a_question_without_a_place_asks_for_one() {
-        let app = App::for_test(
+        let small = App::for_test(
             "[routing]\nlocation_sensitive_phrases = ['weather', 'forecast', 'near me']\n\
              [search]\nanchor_stopwords = ['the', 'my', 'and']",
             &[],
         );
+        let shipped = App::for_test(&shipped(&["routing", "search"]).to_string(), &[]);
+        let phrases = words(&shipped, "routing", "location_sensitive_phrases");
+        assert!(phrases.contains(&"weather".to_owned()));
+        assert!(!phrases
+            .iter()
+            .any(|phrase| phrase == "local" || phrase == "closest"));
+
+        let nowhere = json!({"location": " "});
         let needed = json!({"intent": "agent", "web": true, "needs_location": true});
-        let check = |text: &str, plan: Option<&Value>| {
-            missing_location(&app, text, plan, &json!({"location": " "}))
-        };
-        for text in [
-            "",
-            "list local git branches",
-            "tokyo weather today",
-            "weather tokyo",
-            "weather İstanbul",
-            "weather ın Ankara",
-            "in Tokyo, what's the weather?",
-            "how do weather models work?",
-            "write a python script to fetch local weather",
-        ] {
-            assert_eq!(check(text, None), Missing::No, "{text}");
-        }
-        for text in [
-            "weather today",
-            "local weather",
-            "restaurants near me",
-            "Hey MiOS, what's the weather?",
-            "Hey MiOS, could you please tell me what the current weather conditions and forecast are?",
-        ] {
-            assert_eq!(check(text, None), Missing::Pure, "{text}");
-        }
-        assert_eq!(
-            check("check my PC specs, weather, and news", None),
-            Missing::Mixed
-        );
-        assert_eq!(check("where can I eat?", Some(&needed)), Missing::Pure);
-        assert_eq!(
-            check("what's the weather like in Tokyo?", Some(&needed)),
-            Missing::No
-        );
-        let split = json!({"needs_location": true, "tasks": ["a", "b"]});
-        assert_eq!(check("weather", Some(&split)), Missing::Mixed);
         let not_needed = json!({"intent": "chat", "needs_location": false});
-        assert_eq!(check("weather", Some(&not_needed)), Missing::No);
-        let known = json!({"location": "Oslo"});
-        assert_eq!(missing_location(&app, "weather", None, &known), Missing::No);
+        let split = json!({"needs_location": true, "tasks": ["a", "b"]});
+        let cases: [(Missing, Option<&Value>, &[&str]); 7] = [
+            (
+                Missing::No,
+                None,
+                &[
+                    "",
+                    "list local git branches",
+                    "list local docker containers",
+                    "tokyo weather today",
+                    "toronto weather",
+                    "weather tokyo",
+                    "weather İstanbul",
+                    "weather ın Ankara",
+                    "in Tokyo, what's the weather?",
+                    "how do weather models work?",
+                    "explain local weather phenomena like tornadoes",
+                    "write a python script to fetch local weather",
+                ],
+            ),
+            (
+                Missing::Pure,
+                None,
+                &[
+                    "weather today",
+                    "local weather",
+                    "weather forecast",
+                    "current weather",
+                    "what's the weather",
+                    "what is the weather today",
+                    "forecast today",
+                    "restaurants near me",
+                    "Hey MiOS, what's the weather?",
+                    "Hey MiOS, could you please tell me what the current weather conditions and forecast are?",
+                    "Hey MiOS, could you please tell me what the current weather conditions and forecast are right now?",
+                ],
+            ),
+            (
+                Missing::Mixed,
+                None,
+                &[
+                    "check my PC specs, weather, and news",
+                    "hello--how are you today? whats 10 things or more you know about my PC and its hardware, location, time, weather, news, etc? create a detailed report",
+                ],
+            ),
+            (
+                Missing::Pure,
+                Some(&needed),
+                &[
+                    "where can I eat?",
+                    "Could you please tell me what the current weather forecast is looking like outside for today?",
+                ],
+            ),
+            (
+                Missing::No,
+                Some(&needed),
+                &["what's the weather like in Tokyo?", "Tokyo weather today"],
+            ),
+            (Missing::Mixed, Some(&split), &["weather"]),
+            (
+                Missing::No,
+                Some(&not_needed),
+                &[
+                    "weather",
+                    "explain local variables in Python",
+                    "what is the closest prime number to 100?",
+                ],
+            ),
+        ];
+        for (wanted, plan, texts) in cases {
+            for text in texts {
+                for (label, app) in [("small", &small), ("shipped", &shipped)] {
+                    let got = missing_location(app, text, plan, &nowhere);
+                    assert_eq!(got, wanted, "{label}: {text} ({plan:?})");
+                }
+            }
+        }
+        for (place, wanted) in [("Oslo", Missing::No), ("", Missing::Pure)] {
+            let got = missing_location(&small, "weather", None, &json!({"location": place}));
+            assert_eq!(got, wanted, "the known place is {place:?}");
+        }
     }
 }

@@ -450,11 +450,11 @@ mod tests {
             ("v", &Value::Null, "v\0{}", empty),
             ("v", &json!({}), "v\0{}", empty),
         ] {
-            assert_eq!(action_hash(tool, args), text);
-            assert_eq!(pending_hash(tool, args), stored, "{text}");
+            assert_eq!(action_hash(tool, args), text, "{tool} {args}");
+            assert_eq!(pending_hash(tool, args), stored, "{tool} {args}");
         }
         for (tool, args) in [("web_search", json!({"q": "é\"\n"})), ("other_verb", args)] {
-            assert_ne!(action_hash(tool, &args), action);
+            assert_ne!(action_hash(tool, &args), action, "{tool} {args}");
             assert_ne!(pending_hash(tool, &args), hashed, "{tool} {args}");
         }
 
@@ -679,11 +679,12 @@ mod tests {
             let (app, seen) = app(toml, stored, "").await;
             let at = stub::listen(router().with_state(app)).await + "/v1/hitl";
             let listed = http::get(format!("{at}/pending")).send().await.unwrap();
-            assert_eq!(listed.status, 200);
+            assert_eq!(listed.status, 200, "{count} stored");
             assert_eq!(
                 listed.json().await.unwrap(),
                 json!({"object": "mios.hitl.pending", "enabled": true, "mode": "gate",
-                    "scope": ["a", "b"], "count": count, "pending": told})
+                    "scope": ["a", "b"], "count": count, "pending": told}),
+                "{count} stored"
             );
             // No approval can be stored from outside, whatever the body says.
             for body in [
@@ -696,10 +697,10 @@ mod tests {
                     request.send().await.unwrap().json().await.unwrap(),
                     json!({"success": false,
                         "error": "missing/invalid 'id' (a pending_action id from /v1/hitl/pending)"}),
-                    "{body}"
+                    "{count} stored: {body}"
                 );
             }
-            assert_eq!(seen.lock().unwrap().len(), 1, "one read");
+            assert_eq!(seen.lock().unwrap().len(), 1, "one read of {count} stored");
         }
     }
 
