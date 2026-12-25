@@ -680,6 +680,8 @@ class AgentView(Vertical):
             self.host = await asyncio.to_thread(host_sample)
             self.render_snapshot(await asyncio.to_thread(self.observer))
         except Exception:
+            if self.refresh_paused:
+                return  # Hidden meanwhile: the relay was not asked, so nothing is known to be wrong.
             # Never retain green live indicators when the source can no longer be read.
             stale = dict(self.snapshot)
             stale["stale"] = True

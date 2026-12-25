@@ -241,7 +241,7 @@ impl Tui {
         let (x, y) = (line[..at].chars().count() + 1, y + 1);
         self.raw(&format!("\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m"))
     }
-    /// Presses a key that changes the view and waits until it has. A second one sent at once would be lost.
+    /// Presses a key that changes the view and waits until it has and the keyboard followed.
     fn view(&self, key: &str, shown: &[&str], gone: &[&str]) -> Check {
         self.keys(&[key])?;
         self.shows(shown, gone)?;
@@ -408,7 +408,11 @@ fn chooser(lean: bool) -> Check {
         .collect();
     now.push(json!({"name": "outside", "installed": true}));
     t.put("server-reply", &json!({"agents": now}).to_string());
-    t.keys(&["F1"])?;
+    // The selected row and the typed text stay; Enter in the list starts the row.
+    // The first arrow only moves the keyboard to the list.
+    t.keys(&["Down"])?;
+    sleep(Duration::from_millis(500));
+    t.keys(&["Down", "F1"])?;
     t.shows(
         &[
             "Clients updated",
@@ -422,10 +426,13 @@ fn chooser(lean: bool) -> Check {
         t.read("mios-mcp-server.log"),
         "--monitor-request\n".repeat(2)
     );
-    t.keys(&["w", "o", "Enter"])?;
+    t.keys(&["Enter"])?;
     t.started("two")?;
 
-    // By number, by arrows (the last one is reachable in a short pane) and by mouse.
+    // By name, by number, by arrows (the last one is reachable in a short pane) and by mouse.
+    t.keys(&["-l", "three"])?;
+    t.keys(&["Enter"])?;
+    t.started("three")?;
     t.keys(&["7", "Enter"])?;
     t.started("seven")?;
     t.size(35, 10)?;
@@ -441,6 +448,7 @@ fn chooser(lean: bool) -> Check {
             t.keys(&["Down", "Up", "F2", "C-Right", "-", "C-u"])?;
             t.shows(&["Client"], &["CPU", "Search", "MiOS Monitor"])?;
         }
+        sleep(Duration::from_secs(1));
         for collector in [
             "relay",
             "observer",
@@ -449,7 +457,7 @@ fn chooser(lean: bool) -> Check {
             "mios-task",
             "podman",
         ] {
-            assert_eq!(t.settled(collector), 0, "{collector}");
+            assert_eq!(t.calls(collector), 0, "{collector}");
         }
     }
     Ok(())
@@ -632,6 +640,8 @@ const CASES: &[Case] = &[
                 None => lacks(&details, &["Peer mail"])?,
             }
         }
+        // Only a desktop panel asks whether it is visible.
+        assert_eq!(t.calls("desktop-tmux"), 0);
         Ok(())
     }),
     ("search and scopes cover the whole inventory", || {
@@ -924,6 +934,9 @@ const CASES: &[Case] = &[
                 t.keys(&["F7"])?;
                 assert_eq!(t.settled("relay"), calls);
                 t.shows(&["Row 000", "Row 002"], &[OFFLINE])?;
+                t.view("F4", &["Ready tasks"], &["Row 000"])?;
+                assert_eq!(t.settled("mios-task"), 0);
+                t.view("F1", &["Row 000"], &["Ready tasks"])?;
                 t.put("forge", back);
                 t.more("relay", 2)?;
                 t.until("a new observer", |_| {
@@ -947,7 +960,7 @@ const CASES: &[Case] = &[
             t.view("F4", &["Ready tasks"], &["Row 007"])?;
             assert_eq!(t.settled("desktop-tmux"), 1);
             t.remove("hold-desktop-tmux");
-            t.more("desktop-tmux", 0)
+            t.more("desktop-tmux", 1)
         },
     ),
     (
@@ -1002,6 +1015,15 @@ const CASES: &[Case] = &[
                     .into_iter()
                     .filter(|v| !["", "Input", shown].contains(v));
                 t.view(key, &[shown], &others.collect::<Vec<_>>())?;
+            }
+            // Of two keys pressed at once the last one wins.
+            for (last, shown, gone) in [
+                ("F2", "Resource", "Ready tasks"),
+                ("F1", "Row 000", "Resource"),
+            ] {
+                t.keys(&["F4", last])?;
+                sleep(Duration::from_secs(1));
+                t.shows(&[shown], &[gone, "Ready tasks"])?;
             }
             t.keys(&["Down", "Down"])?;
             for (w, h) in [(35, 8), (20, 4), (8, 2), (120, 18), (80, 12)] {
