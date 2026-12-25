@@ -110,6 +110,12 @@ fn is_hex(text: &str, length: usize) -> bool {
     text.len() == length && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// True for the same address, or the same file of the same hub repository at any revision.
+fn same_origin(a: &str, b: &str) -> bool {
+    let file = |source| hub_source(source).map(|(repo, _, path)| (repo, path));
+    a == b || (file(a).is_some() && file(a) == file(b))
+}
+
 /// (repository, revision, path) of a hub `resolve/<revision>` source.
 fn hub_source(source: &str) -> Option<(String, &str, &str)> {
     let mut parts = source.strip_prefix(HUB)?.strip_prefix('/')?.splitn(5, '/');
@@ -515,7 +521,12 @@ pub fn record(
         read => on(&ledger, read)?,
     };
     let row = format!("{name}\t{source}\t{commit}\t{digest}\t");
-    if prior.lines().any(|line| line.starts_with(&row)) {
+    // A row naming the commit is not repeated by a later run that proved the file from that row.
+    let known = |line: &str| match line.split('\t').collect::<Vec<_>>()[..] {
+        [n, recorded, _, d, ..] => n == name && d == digest && same_origin(recorded, source),
+        _ => false,
+    };
+    if prior.lines().any(known) {
         return publish_access(&ledger, directory);
     }
     let now = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%z");
@@ -556,9 +567,7 @@ fn seed_digest(directory: &Path, name: &str, source: &str) -> Option<String> {
                     digest,
                 ),
                 [n, recorded, _, digest, ..] if n == name => {
-                    let held = hub_source(recorded).map(|(repo, _, path)| (repo, path));
-                    let same = recorded == source || (held.is_some() && held == wanted);
-                    (same, digest)
+                    (same_origin(recorded, source), digest)
                 }
                 _ => continue,
             };
@@ -886,6 +895,7 @@ mod tests {
     struct Hub(
         std::sync::Arc<tiny_http::Server>,
         Option<std::thread::JoinHandle<()>>,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     );
 
     impl Hub {
@@ -893,15 +903,26 @@ mod tests {
             format!("http://{}", self.0.server_addr())
         }
 
+        /// The paths asked for since the last call.
+        fn asked(&self) -> Vec<String> {
+            std::mem::take(&mut self.2.lock().unwrap())
+        }
+
         fn start(digest: &str, body: &'static [u8]) -> Hub {
+            Hub::sized(digest, body, body.len())
+        }
+
+        fn sized(digest: &str, body: &'static [u8], size: usize) -> Hub {
             let server = std::sync::Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
             let api = format!(
-                r#"{{"sha":"{COMMIT}","siblings":[{{"rfilename":"w.gguf","lfs":{{"sha256":"{digest}","size":{}}}}}]}}"#,
-                body.len()
+                r#"{{"sha":"{COMMIT}","siblings":[{{"rfilename":"w.gguf","lfs":{{"sha256":"{digest}","size":{size}}}}}]}}"#
             );
             let held = server.clone();
+            let asked = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
+            let log = asked.clone();
             let worker = std::thread::spawn(move || {
                 for request in held.incoming_requests() {
+                    log.lock().unwrap().push(request.url().to_owned());
                     let reply = match request.url() {
                         "/api/models/acme/repo/revision/main?blobs=true" => api.clone().into(),
                         url if url == format!("/acme/repo/resolve/{COMMIT}/w.gguf") => {
@@ -912,7 +933,7 @@ mod tests {
                     let _ = request.respond(tiny_http::Response::from_data(reply));
                 }
             });
-            Hub(server, Some(worker))
+            Hub(server, Some(worker), asked)
         }
     }
 
@@ -1136,7 +1157,10 @@ mod tests {
                 { model_file = "split-00002-of-00003.gguf", need_mib = 9000 },
                 { name = "big", model_file = "big.gguf", need_mib = 90000, discrete_only = true },
             ]
-            cpu_node = [{ model_file = "cpu.gguf", min_ram_mib = 8000 }]
+            cpu_node = [
+                { model_file = "cpu.gguf", min_ram_mib = 8000 },
+                { model_file = "cpu-00001-of-00002.gguf", need_mib = 8000 },
+            ]
             "#,
         )
         .unwrap();
@@ -1162,6 +1186,9 @@ mod tests {
             ("cpu.gguf", Some(7999), false),
             ("cpu.gguf", Some(8000), true),
             ("cpu.gguf", None, true),
+            ("cpu-00002-of-00002.gguf", Some(7999), false),
+            ("cpu-00002-of-00002.gguf", Some(8000), true),
+            ("loose-00002-of-00002.gguf", Some(1), true),
         ] {
             let fits = eligible(name, at(&cfg, "llamacpp.tiers"), ram, &heavy).unwrap();
             assert_eq!(fits, expected, "{name} ram={ram:?}");
@@ -1172,6 +1199,7 @@ mod tests {
         const Q8: &str = "Qwen3.5-4B-Q8_0.gguf";
         const MOE: &str = "gpt-oss-20b-MXFP4.gguf";
         const DENSE: &str = "Muse-Glimmer-1.5-30B-Q4_K_M.gguf";
+        const DENSE8: &str = "Muse-Glimmer-1.5-30B-Q8_0.gguf";
         const HELD: &[&str] = &[Q4, Q8, MOE];
         const ALL: &[&str] = &[DENSE, Q4, Q8, MOE];
         /// (VRAM, GTT, RAM) in MiB.
@@ -1214,6 +1242,289 @@ mod tests {
                 "{label}"
             );
         }
+
+        // The same rows on an NVIDIA card, measured by the first tool that answers.
+        cfg["ai"]["heavy_engine"] = "auto".into();
+        cfg["llamacpp"]["tier_pin"]["heavy"] = "".into();
+        let rows = |path: &str, key: &str| -> BTreeSet<String> {
+            let rows = at(&cfg, path).unwrap().as_array().unwrap();
+            let name = |row: &Value| row[key].as_str().unwrap().to_owned();
+            rows.iter().map(name).collect()
+        };
+        let heavy = rows("llamacpp.tiers.heavy", "model_file");
+        assert!(heavy.is_subset(&rows("ai.firstboot_models", "name")));
+        let tools = tempfile::tempdir().unwrap();
+        let tool = |name: &str, body: &str| {
+            let path = tools.path().join(name).to_str().unwrap().to_owned();
+            // Written by a shell: a file this process still has open cannot be run.
+            let write = "printf '#!/bin/sh\n%s\n' \"$2\" >\"$1\" && chmod +x \"$1\"";
+            let done = run(&["sh", "-c", write, "sh", &path, body], None, None);
+            assert_eq!(done.unwrap().code, 0);
+            Value::from(path)
+        };
+        for (cards, expected) in [
+            ("", &[][..]),
+            ("2048", &[Q4]),
+            ("6144", &[Q4]),
+            ("8192", &[Q4]),
+            ("12282", &[Q4, Q8]),
+            ("16380", HELD),
+            ("8192 24564", ALL),
+            ("32607", &[DENSE, DENSE8, Q4, Q8, MOE]),
+        ] {
+            let answer = match cards {
+                "" => "exit 9".into(),
+                _ => format!("printf '%s\\n' {cards}"),
+            };
+            cfg["llamacpp"]["tier_policy"]["nvidia_smi"] = Value::Array(vec![
+                "/absent/nvidia-smi".into(),
+                tool("dead", "echo 99999; exit 9"),
+                tool("answers", &answer),
+                tool("later", if cards.is_empty() { "" } else { "echo 99999" }),
+            ]);
+            let gpu = heavy_gpu(&cfg, Path::new("/absent")).unwrap();
+            let files = gpu.map(|gpu| heavy_files(&cfg, &gpu, 32100).unwrap());
+            let files = Vec::from_iter(files.unwrap_or_default());
+            assert_eq!(files, expected, "cards of {cards} MiB");
+        }
+    }
+
+    #[test]
+    fn a_run_starts_from_any_state_the_host_is_in() {
+        const GOOD: &[u8] = b"GGUF good";
+        const LISTED: &str = "https://huggingface.co/acme/repo/resolve/main/w.gguf";
+        let api = "/api/models/acme/repo/revision/main?blobs=true".to_owned();
+        let blob = format!("/acme/repo/resolve/{COMMIT}/w.gguf");
+        let good = hex(GOOD);
+        let hub = Hub::start(&good, GOOD);
+        let start = || {
+            let root = tempfile::tempdir().unwrap();
+            let paths = paths(root.path(), &hub.url());
+            fs::create_dir(&paths.models).unwrap();
+            (root, paths)
+        };
+        let mode = |path: &Path| fs::metadata(path).unwrap().mode() & 0o777;
+        let optional = |more: &str| -> Value {
+            let list = format!("[{{ name = 'w.gguf', source = '{LISTED}' }}]");
+            toml::from_str(&format!("[ai]\nfirstboot_models = {list}\n{more}")).unwrap()
+        };
+
+        // Settings that cannot be used leave no marker, and nothing is asked of the hub.
+        let models = "firstboot_models = ";
+        let bake = "[llamacpp]\nbake_models = ";
+        for (setting, value, asked) in [
+            (
+                models,
+                "[{ name = '../escaped', source = 'https://x.invalid/w' }]",
+                0,
+            ),
+            (models, "[{ name = 'x.gguf', source = 7 }]", 0),
+            (
+                models,
+                "[{ name = { bad = 1 }, source = 'https://x.invalid/x' }]",
+                0,
+            ),
+            (models, "{}", 0),
+            ("firstboot_pulls = ", "'false'", 0),
+            (bake, "['bad']", 0),
+            (
+                bake,
+                "'w.gguf=acme/repo:w.gguf'\nmodels_dir = '/absent/served'",
+                0,
+            ),
+            (bake, "'missing.gguf=acme/repo:missing.gguf'", 1),
+        ] {
+            let config = format!("[ai]\n{setting}{value}");
+            let (root, paths) = start();
+            let ready = paths.models.join(".ready");
+            touch(&paths.sentinel).unwrap();
+            touch(&ready).unwrap();
+            attempt(Ok(toml::from_str(&config).unwrap()), &paths);
+            assert!(!paths.sentinel.exists() && !ready.exists(), "{config}");
+            assert!(!root.path().join("escaped").exists(), "{config}");
+            assert_eq!(hub.asked().len(), asked, "{config}");
+        }
+
+        // Pulls turned off: nothing is fetched, and a later run may still do it.
+        let (_root, paths) = start();
+        let mut cfg = ssot(&paths.models);
+        let ai = cfg["ai"].as_table_mut().unwrap();
+        ai.insert("firstboot_pulls".into(), false.into());
+        attempt(Ok(cfg), &paths);
+        assert!(hub.asked().is_empty() && !paths.sentinel.exists());
+
+        // A broken file is replaced; a model that is both listed and required is fetched once.
+        let weight = paths.models.join("w.gguf");
+        fs::write(&weight, "broken").unwrap();
+        let mut cfg = optional("");
+        let lane = ssot(&paths.models)["llamacpp"].clone();
+        cfg.as_table_mut().unwrap().insert("llamacpp".into(), lane);
+        attempt(Ok(cfg), &paths);
+        assert_eq!(fs::read(&weight).unwrap(), GOOD);
+        assert_eq!(hub.asked(), [api.clone(), blob]);
+        assert!(paths.sentinel.is_file() && paths.models.join(".ready").is_file());
+
+        // A file its ledger proves needs no network; only its permissions are repaired.
+        let (_root, paths) = start();
+        let (weight, ledger) = (paths.models.join("w.gguf"), paths.models.join(LEDGER));
+        let at_commit = LISTED.replace("main", COMMIT);
+        let row = format!("w.gguf\t{at_commit}\t{COMMIT}\t{good}\tbuilt\n");
+        let written = format!("name\tsource\tcommit\tsha256\trecorded_at\n{row}");
+        for (file, content) in [(&weight, GOOD), (&ledger, written.as_bytes())] {
+            fs::write(file, content).unwrap();
+            fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        attempt(Ok(optional("")), &paths);
+        assert!(hub.asked().is_empty() && paths.sentinel.is_file());
+        assert_eq!((mode(&weight), mode(&ledger)), (0o640, 0o640));
+        assert_eq!(fs::read_to_string(&ledger).unwrap(), written);
+
+        // A baked seed is proven by the image's bill of materials, but only for the same source.
+        for (repo, sbom, proven) in [
+            ("acme/repo", true, true),
+            ("other/repo", true, false),
+            ("other/repo", false, false),
+        ] {
+            let (root, paths) = start();
+            let seed = root.path().join("llamacpp/models");
+            fs::create_dir_all(&seed).unwrap();
+            fs::create_dir_all(root.path().join("artifacts/sbom")).unwrap();
+            fs::write(seed.join("w.gguf"), GOOD).unwrap();
+            touch(&seed.join(".ready")).unwrap();
+            if sbom {
+                let row = format!("w.gguf\tgguf\t{repo}\tw.gguf\t{good}\n");
+                fs::write(root.path().join("artifacts/sbom/models.tsv"), row).unwrap();
+            } else {
+                let row = row.replace("acme/repo", repo);
+                fs::write(seed.join(LEDGER), row.replace(&good, &hex(b"prior"))).unwrap();
+                fs::write(seed.join("w.gguf"), "prior").unwrap();
+            }
+            let held = fs::read(seed.join("w.gguf")).unwrap();
+            attempt(Ok(ssot(&seed)), &paths);
+            let label = format!("{repo} sbom={sbom}");
+            // Without a record the hub's digest decides; the seed itself is never written.
+            assert_eq!(hub.asked().len(), usize::from(!proven), "{label}");
+            assert_eq!(paths.sentinel.exists(), held == GOOD, "{label}");
+            assert_eq!(fs::read(seed.join("w.gguf")).unwrap(), held, "{label}");
+            assert!(!paths.models.join("w.gguf").exists(), "{label}");
+        }
+
+        // A serving directory that does not exist yet becomes a link to the store.
+        let (root, paths) = start();
+        let served = root.path().join("served");
+        attempt(Ok(ssot(&served)), &paths);
+        assert!(served.is_symlink() && served.join(".ready").is_file());
+        assert_eq!(fs::read(served.join("w.gguf")).unwrap(), GOOD);
+        hub.asked();
+
+        // A model this host cannot serve is left out and does not keep the run open.
+        let ram = host_ram_mib().unwrap();
+        let huge = Hub::sized(&good, GOOD, 1 << 60);
+        let tier = |lane: &str, need: i64| {
+            format!(
+                "firstboot_min_free_gib = 0\n[llamacpp.heavy_auto]\nprefer = ['cuda']\n\
+                 [llamacpp.tier_policy]\nnvidia_smi = ['/absent']\n\
+                 [[llamacpp.tiers.{lane}]]\nmodel_file = 'w.gguf'\nneed_mib = {need}"
+            )
+        };
+        let floor = |gib: i64| format!("firstboot_min_free_gib = {gib}");
+        let (no_gpu, full) = (tier("heavy", 1), floor(1 << 30));
+        for (label, hub, more, held, fetched) in [
+            ("fits the memory", &hub, tier("cpu_node", ram), false, true),
+            (
+                "too much memory",
+                &hub,
+                tier("cpu_node", ram + 1),
+                false,
+                false,
+            ),
+            ("needs a GPU", &hub, no_gpu, false, false),
+            ("fits the disk", &hub, floor(1), false, true),
+            ("too big for the disk", &huge, floor(1), false, false),
+            ("a full disk", &hub, full.clone(), false, false),
+            ("already there on a full disk", &hub, full, true, true),
+        ] {
+            let (_root, mut paths) = start();
+            paths.hub = hub.url();
+            let weight = paths.models.join("w.gguf");
+            if held {
+                fs::write(&weight, GOOD).unwrap();
+            }
+            attempt(Ok(optional(&more)), &paths);
+            assert_eq!(weight.is_file(), fetched, "{label}");
+            assert!(paths.sentinel.is_file(), "{label}");
+        }
+
+        // A failed download keeps its partial file for the next run, and marks nothing.
+        let (_root, paths) = start();
+        let part = paths.models.join("w.gguf.part");
+        fs::write(&part, "GGUF").unwrap();
+        let mut cfg = optional("");
+        let entry = cfg["ai"]["firstboot_models"][0].as_table_mut().unwrap();
+        entry.insert("source".into(), "--no-such-option".into());
+        entry.insert("sha256".into(), good.as_str().into());
+        attempt(Ok(cfg), &paths);
+        assert!(!paths.sentinel.exists() && !paths.models.join("w.gguf").exists());
+        assert_eq!(fs::read(&part).unwrap(), b"GGUF");
+    }
+
+    #[test]
+    fn an_interrupted_download_resumes_where_it_stopped() {
+        use std::{io::BufRead, net::TcpListener};
+        let payload: Vec<u8> = (0..16384u32).map(|n| (n % 251) as u8).collect();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/w.gguf", listener.local_addr().unwrap());
+        let (tell, ranges) = std::sync::mpsc::channel();
+        let served = payload.clone();
+        std::thread::spawn(move || {
+            for (turn, stream) in listener.incoming().flatten().enumerate() {
+                let head = std::io::BufReader::new(&stream)
+                    .lines()
+                    .map_while(Result::ok);
+                let head: Vec<String> = head.take_while(|line| !line.is_empty()).collect();
+                let range = head
+                    .iter()
+                    .find_map(|line| line.strip_prefix("Range: bytes="));
+                let range = range.unwrap_or("0-").trim_end_matches('-').to_owned();
+                let from: usize = range.parse().unwrap();
+                tell.send(from).unwrap();
+                let (rest, all) = (&served[from..], served.len());
+                let length = rest.len();
+                let _ = write!(
+                    &stream,
+                    "HTTP/1.1 206 Partial Content\r\nConnection: close\r\nContent-Length: {length}\r\n\
+                     Content-Range: bytes {from}-{}/{all}\r\n\r\n",
+                    all - 1
+                );
+                // The first answer breaks off halfway.
+                let cut = if turn == 0 { length / 2 } else { length };
+                let _ = (&stream).write_all(&rest[..cut]);
+            }
+        });
+        let root = tempfile::tempdir().unwrap();
+        let paths = paths(root.path(), "");
+        fs::create_dir(&paths.models).unwrap();
+        let part = paths.models.join("w.gguf.part");
+        fs::write(&part, &payload[..1024]).unwrap();
+        // What a service with a strict umask leaves behind.
+        fs::set_permissions(&part, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut cfg = ssot(&paths.models);
+        let entry = format!(
+            "name = 'w.gguf'\nsource = '{url}'\nsha256 = '{}'",
+            hex(&payload)
+        );
+        let entry: Value = toml::from_str(&entry).unwrap();
+        let ai = cfg["ai"].as_table_mut().unwrap();
+        ai.insert("firstboot_models".into(), vec![entry].into());
+        attempt(Ok(cfg), &paths);
+        let weight = paths.models.join("w.gguf");
+        assert_eq!(fs::read(&weight).unwrap(), payload);
+        assert_eq!(fs::metadata(&weight).unwrap().mode() & 0o777, 0o640);
+        assert!(!part.exists() && paths.sentinel.is_file());
+        assert!(paths.models.join(".ready").is_file());
+        let ranges: Vec<usize> = ranges.try_iter().collect();
+        assert_eq!(ranges[0], 1024);
+        assert!(ranges.len() >= 2, "{ranges:?}");
     }
 
     fn paths(root: &Path, hub: &str) -> Paths {
