@@ -4403,6 +4403,68 @@ fido2 = { origin = "pam://mios", user_presence = true, pin = false }
     }
 
     #[test]
+    fn the_ide_login_is_generated_and_shown_only_when_asked() {
+        let site = Site(tempfile::tempdir().unwrap(), Default::default());
+        let show = |surface, reveal| {
+            let data = operator_load().unwrap().data;
+            login_report(surface, &data, reveal).map(|lines| lines.join("\n"))
+        };
+        // Before the first apply there is none, and asking makes none.
+        site.reset("");
+        let user = "user: fixop\nsource: ";
+        says(
+            show("code_server", true).unwrap(),
+            &format!("{user}a generated login, not made yet*"),
+        );
+        assert!(!site.at("var/ledger").exists());
+        says(
+            failure(show("portal", true)),
+            "show reports code_server, not 'portal'",
+        );
+
+        // An IDE that runs as the operator is restarted in the operator's own manager.
+        fs::create_dir(site.at("ide")).unwrap();
+        let scoped = "[units]\ncode_server = \"mios-ide.service\"\n[quadlets.scope]\nuser = [\"mios-ide\"]\n";
+        site.put(HOST_TIER, scoped, 0o644);
+        site.applies("portal code_server", 0, "*");
+        let restarts = site.restarts();
+        for (unit, own) in [
+            ("mios-ide.service", true),
+            ("mios-agent-pipe.service", false),
+        ] {
+            let call = restarts.iter().find(|call| call.ends_with(unit)).unwrap();
+            assert_eq!(
+                call.starts_with("--user --machine=fixop@.host "),
+                own,
+                "{call}"
+            );
+        }
+        let file = "var/ledger/code_server.generated";
+        let made = site.read(file);
+        assert!(made.len() >= 24 && site.mode(file) == 0o600);
+        site.applies("code_server", 0, "*unchanged*");
+        assert_eq!(site.read(file), made);
+        assert_eq!(
+            site.read(PORTAL_LOGIN),
+            "published",
+            "only the IDE gets a generated one"
+        );
+        says(
+            show("code_server", true).unwrap(),
+            &format!("*password: {made}"),
+        );
+        assert!(!show("code_server", false).unwrap().contains(&made));
+
+        site.tier(OWN); // The operator's own login is never shown.
+        let own = show("code_server", true).unwrap();
+        says(
+            &own,
+            &format!("{user}the operator credential (*your mios.html login"),
+        );
+        assert!(!own.contains("own secret"));
+    }
+
+    #[test]
     fn a_host_applies_its_operators_credentials() {
         let site = Site(tempfile::tempdir().unwrap(), Default::default());
 
