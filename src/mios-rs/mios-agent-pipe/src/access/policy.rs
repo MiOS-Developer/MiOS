@@ -132,6 +132,11 @@ fn call_tier(app: &App, tool: &str, args: Option<&Value>) -> (String, bool) {
     (tier, in_scope)
 }
 
+/// Whether the policy arbiter is asked about this call.
+pub fn asks_arbiter(app: &App, tool: &str, args: &Value) -> bool {
+    call_tier(app, tool, Some(args)).1
+}
+
 fn tier_verdict(policy: &Policy, in_tier_scope: bool) -> Verdict {
     hitl::decide(Gates {
         in_tier_scope,
