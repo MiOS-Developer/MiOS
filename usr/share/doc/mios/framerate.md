@@ -1,5 +1,5 @@
 <!-- AI-hint: Desktop frame-rate policy: tiers, VRR cap, extended-vblank display modes (DP-3 90 Hz) and the confirm-or-revert guard; plus how Hypr3D windows open at Retina size. -->
-<!-- AI-related: usr/share/mios/mios.toml [desktop.framerate], src/mios-rs/miosd/src/framerate.rs, src/mios-rs/miosd/src/framerate/plan.rs, tools/native/mios-resolver/src/framerate.rs, tools/native/mios-resolver/src/edid_timing.rs, tools/native/mios-gen/src/hypr3d_spawn.rs, tests/test-framerate.py, tests/test-hypr3d-retina-spawn.py, tests/test-framerate-retina-nested-live.py -->
+<!-- AI-related: usr/share/mios/mios.toml [desktop.framerate], src/mios-rs/miosd/src/framerate.rs, src/mios-rs/miosd/src/framerate/plan.rs, tools/native/mios-resolver/src/framerate.rs, tools/native/mios-resolver/src/edid_timing.rs, tools/native/mios-gen/src/hypr3d_spawn.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/framerate.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/live/framerate.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/live/spawn.rs -->
 # Desktop frame rate and Retina window opening
 
 ## Frame-rate tiers
@@ -139,19 +139,20 @@ Windows larger than the work area are handled in two steps:
    is cropped.
 
 The configurator shows the criterion, reading distance, fit, legibility floor, cascade and pixel snap.
-`mios-gen hyprland-3d-spawn` prints the plan for each output. `tests/test-hypr3d-retina-spawn.py` measures M on
-screen in a nested room, and `MIOS_H3R_NEST_OUTPUT` selects that room's output.
+`mios-gen hyprland-3d-spawn` prints the plan for each output. `src/mios-rs/mios-tests/src/hyprland_and_3d/live/spawn.rs`
+measures M on screen in a nested room.
 
 ## Verifying in a nested session
 
-`tests/test-framerate-retina-nested-live.py` (opt-in, `MIOS_LIVE_NESTED=1`) runs every check in an owned nested
-PiP session (`mios-gen nested-session --layout pip`). The daemon there uses private buses with fake power-profile,
-UPower and GameMode services, and a private SSOT tier. The test checks the following:
+`MIOS_LIVE_NESTED=1 cargo test -p mios-tests hyprland_and_3d_live`, run from `src/mios-rs` inside a MiOS desktop session, runs
+every check in a nested PiP session of its own (`mios-gen nested-session --layout pip`). In `live/framerate.rs` the
+daemon uses a private bus with stand-in power-profile, UPower and GameMode services, and private SSOT tiers. Without a
+desktop, the daemon's part runs against a stand-in compositor. The tests check the following:
 
 - each tier's cap, presented rate, glass rate and wallpaper rate;
 - the Hypr3D room's rates;
 - the extended-vblank plan and its revert path;
-- the Retina numbers of the plugin and of `mios-gen hyprland-3d-toggle`, compared with an independent oracle.
+- the Retina numbers of the plugin and of `mios-gen hyprland-3d-toggle` (`live/spawn.rs`).
 
 A nested session has these limits:
 
@@ -163,4 +164,5 @@ A nested session has these limits:
 - **The PiP window sets the viewport.** The primary owns the PiP window's size and orientation. A mode, scale or
   transform requested from inside the nested session shows in `hyprctl`, but the output keeps the size the parent
   gave it. Headless outputs do not work in a nested session: they get no swapchain. So rotated and phone outputs
-  (1170x2532 at scale 3, mobile) are covered by the oracle and CLI tiers of `tests/test-hypr3d-retina-spawn.py`.
+  (1170x2532 at scale 3, mobile) are covered by the plans that `src/mios-rs/mios-tests/src/hyprland_and_3d/room.rs`
+checks without a desktop.

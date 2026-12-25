@@ -2,6 +2,15 @@
 // AI-related: tests/run.sh
 use std::{path::Path, process::Command};
 
+/// The directory cargo builds this workspace's programs into, whatever target directory is set.
+fn built_programs() -> std::path::PathBuf {
+    let exe = std::env::current_exe().expect("test program path");
+    exe.ancestors()
+        .find(|dir| dir.join("mios-gen").is_file())
+        .expect("mios-gen is built: cargo build -p mios-gen -p mios-oscap-gate")
+        .to_path_buf()
+}
+
 const TARGETS: [&str; 4] = [
     "oscap-gate",
     "enroll-mok-status",
@@ -13,6 +22,9 @@ const TARGETS: [&str; 4] = [
 fn golden_cli() {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
     let cases = trycmd::TestCases::new();
+    if std::env::var_os("MIOS_NATIVE_BIN_DIR").is_none() {
+        cases.env("MIOS_NATIVE_BIN_DIR", built_programs().to_string_lossy());
+    }
     cases.register_bin("golden", here.join("tests/run.sh"));
     for target in TARGETS {
         let case = format!("tests/cmd/{target}.trycmd");

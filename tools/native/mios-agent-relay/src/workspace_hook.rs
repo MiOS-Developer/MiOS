@@ -214,13 +214,19 @@ fn receipt_applied(result: &Value) -> bool {
     result["managed"] == true
         && matches!(
             result["layout"].as_str(),
-            Some("desktop" | "compact" | "portrait")
+            Some("desktop" | "compact" | "portrait" | "workers_expanded" | "workers_scroll")
         )
 }
 
 #[test]
 fn resize_receipt_never_commits_a_deferred_or_unmanaged_layout() {
-    for layout in ["desktop", "compact", "portrait"] {
+    for layout in [
+        "desktop",
+        "compact",
+        "portrait",
+        "workers_expanded",
+        "workers_scroll",
+    ] {
         assert!(receipt_applied(&json!({"managed": true, "layout": layout})));
     }
     for layout in ["floating", "operator_modified", "automation", "bare"] {

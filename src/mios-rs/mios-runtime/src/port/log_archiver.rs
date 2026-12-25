@@ -236,6 +236,11 @@ mod tests {
             ("compaction", "parquet_bytes", Json::Int(87)),
             ("compaction", "compression_ratio", text("84.0%")),
             ("vector_indexing", "clusters_indexed", Json::Int(2)),
+            (
+                "vector_indexing",
+                "embedding_model",
+                text("nomic-embed-text"),
+            ),
         ] {
             let found = report.get(block).unwrap().get(key);
             assert_eq!(found, Some(&expected), "dry run: {key}");
