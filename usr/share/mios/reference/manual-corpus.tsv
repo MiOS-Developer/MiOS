@@ -32739,6 +32739,7 @@ usr/lib/mios/agent-pipe/mios_dispatch.py			3	45	17a9a15a0062	STAY	midsize-why		0
 usr/lib/mios/agent-pipe/mios_dispatch.py			1	6	1de9363fce44	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_dispatch.py			1	3	240fa1f7442d	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_dispatch.py			1	14	3708b761dbd1	STAY	inline-scoped		0				0
+usr/lib/mios/agent-pipe/mios_dispatch.py			1	17	39fd38c23569	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_dispatch.py			1	6	3f5cf0e83f19	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_dispatch.py			1	4	5269531b62a4	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_dispatch.py			1	9	550e293e744d	STAY	inline-scoped		0				0
@@ -33135,8 +33136,10 @@ usr/lib/mios/agent-pipe/mios_pipe/access/firewall.py			2	14	120f4d3ecb68	STAY	ai
 usr/lib/mios/agent-pipe/mios_pipe/access/firewall.py			1	4	268959496c80	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/firewall.py			1	5	45eb6bfb39ee	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/firewall.py			1	2	64605522d6f9	DROP	banner		0				0
+usr/lib/mios/agent-pipe/mios_pipe/access/firewall.py			1	11	73269802334e	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/firewall.py			3	24	92bd83c458a7	STAY	midsize-why		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/firewall.py			2	12	a2dad0f6eb91	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/access/firewall.py			2	31	f60ef857fc4c	STAY	midsize-why		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/hitl.py			3	34	101035175224	STAY	midsize-why		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/hitl.py			2	29	30a6cb881118	STAY	ai-header		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/hitl.py	89	104	16	170	52ccc6eeb8ae	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/access.md	mios-src:52ccc6eeb8ae	170	1
@@ -34501,7 +34504,7 @@ usr/lib/mios/agent-pipe/mios_pipe/routing/applet_webresearch.py			3	28	143b4c511
 usr/lib/mios/agent-pipe/mios_pipe/routing/applet_webresearch.py			1	9	151f89839d82	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/applet_webresearch.py			1	12	174ea662b34b	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/applet_webresearch.py			2	16	1890765a2131	STAY	ai-header		0				0
-usr/lib/mios/agent-pipe/mios_pipe/routing/applet_webresearch.py			2	24	230ebc92196b	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/routing/applet_webresearch.py			3	41	5fe9c0a3f38b	STAY	midsize-why		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/applet_webresearch.py			3	34	6d8b0e9cf4dc	STAY	midsize-why		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/applet_webresearch.py			1	9	b0b0d7145060	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/applet_webresearch.py			2	23	c8016bafa2bb	STAY	local-scoped		0				0
@@ -35996,6 +35999,7 @@ usr/lib/mios/agent-pipe/mios_pipe/routing/web_research.py			1	2	f56ee1e18c22	STA
 usr/lib/mios/agent-pipe/mios_pipe/routing/web_research.py			1	2	f56ee1e18c22	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/web_research.py			1	2	f56ee1e18c22	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/web_research.py			1	9	f6c8b1eb956d	STAY	inline-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/routing/web_research.py			1	11	f7af33d620e5	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/web_research.py			4	44	f96ab7882d52	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/routing.md	mios-src:f96ab7882d52	44	0
 usr/lib/mios/agent-pipe/mios_pipe/routing/web_research.py			1	9	f98e0c895646	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/web_research.py			1	2	fd6e869eb23d	STAY	inline-scoped		0				0
@@ -37530,7 +37534,6 @@ usr/lib/mios/agent-pipe/test_mios_devices.py			1	22	daefb81f4abf	STAY	local-scop
 usr/lib/mios/agent-pipe/test_mios_devices.py			1	13	dc147735b009	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_devices.py			1	23	edb73c501c4f	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_devices.py			1	17	f6edecd6907f	STAY	local-scoped		0				0
-usr/lib/mios/agent-pipe/test_mios_dispatch.py			1	10	04eb22e16fa7	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_dispatch.py			2	23	06545082e431	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_dispatch.py			5	27	0abd6a70d679	STAY	midsize-why		0				0
 usr/lib/mios/agent-pipe/test_mios_dispatch.py			5	33	0b485b19afed	STAY	midsize-why		0				0
@@ -37553,6 +37556,7 @@ usr/lib/mios/agent-pipe/test_mios_dispatch.py			1	11	5a02d7c705bd	STAY	local-sco
 usr/lib/mios/agent-pipe/test_mios_dispatch.py			1	9	5ca8548222ef	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_dispatch.py			1	15	5f0c8c986858	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_dispatch.py			1	9	67ef8dc34ca5	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/test_mios_dispatch.py			1	11	76742d4fc205	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_dispatch.py			1	6	7d548b720280	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_dispatch.py			1	20	8279e9747136	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_dispatch.py			1	12	907e4c914c8c	STAY	local-scoped		0				0
@@ -38312,6 +38316,7 @@ usr/lib/mios/agent-pipe/test_mios_psi.py			1	11	fa6320b92a0c	STAY	local-scoped		
 usr/lib/mios/agent-pipe/test_mios_psi.py			1	9	fbdc516498aa	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_psi.py			1	7	fe257e887f9b	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_quarantine.py			1	4	0d590e36a6d5	STAY	inline-scoped		0				0
+usr/lib/mios/agent-pipe/test_mios_quarantine.py			1	15	13bf1994a1c9	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_quarantine.py			1	4	1949a0ad548a	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_quarantine.py			1	6	21cd7b007832	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_quarantine.py			1	7	437fcfc245ac	STAY	inline-scoped		0				0
@@ -38755,10 +38760,12 @@ usr/lib/mios/agent-pipe/test_mios_web_research.py			1	3	3758119bc76a	STAY	inline
 usr/lib/mios/agent-pipe/test_mios_web_research.py			1	9	40b439bf54ae	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_web_research.py			1	4	4123df56b356	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_web_research.py			1	2	42a969f6495d	STAY	inline-scoped		0				0
+usr/lib/mios/agent-pipe/test_mios_web_research.py			1	12	44b04a8dc3cf	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_web_research.py			1	5	466696bdbbe8	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_web_research.py			6	19	4b449cadde23	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/agent-pipe.md	mios-src:f65b48453236	19	0
 usr/lib/mios/agent-pipe/test_mios_web_research.py			1	3	5bf33ac14f01	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_web_research.py			1	4	6253bf436f27	STAY	inline-scoped		0				0
+usr/lib/mios/agent-pipe/test_mios_web_research.py			1	11	657bbb5e292b	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_web_research.py			1	4	666fc3c21cd1	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_web_research.py			1	4	7b9de76c22c4	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_web_research.py			1	11	7bfed494ae1b	STAY	local-scoped		0				0
@@ -39470,6 +39477,13 @@ usr/lib/mios/mios_people.py			4	72	db5548da1ff4	MIGRATE	narrative-rationale		0		
 usr/lib/mios/mios_people.py			1	9	dd92e0eed109	STAY	inline-scoped		0				0
 usr/lib/mios/mios_people.py			2	34	ede65b6f4134	STAY	midsize-why		0				0
 usr/lib/mios/mios_people.py			5	69	ee7d34adde03	MIGRATE	narrative-rationale		0				0
+usr/lib/mios/mios_public_web.py			1	9	0508f95d2cf9	STAY	inline-scoped		0				0
+usr/lib/mios/mios_public_web.py			3	58	7b49c4d972d8	STAY	ai-header		0				0
+usr/lib/mios/mios_public_web.py			1	18	8fdd5dd03f81	STAY	local-scoped		0				0
+usr/lib/mios/mios_public_web.py			1	17	ab7e93bedf4a	STAY	local-scoped		0				0
+usr/lib/mios/mios_public_web.py			1	6	bfaaa00d4170	STAY	local-scoped		0				0
+usr/lib/mios/mios_public_web.py			1	12	e428c80984b5	STAY	inline-scoped		0				0
+usr/lib/mios/mios_public_web.py			1	18	ee7ab9ae3cea	STAY	local-scoped		0				0
 usr/lib/mios/mios_sign_in.py			1	10	0225f64dcab1	STAY	local-scoped		0				0
 usr/lib/mios/mios_sign_in.py			1	12	0bdde105974e	STAY	local-scoped		0				0
 usr/lib/mios/mios_sign_in.py			1	6	12b52f48b772	STAY	inline-scoped		0				0
@@ -43235,6 +43249,7 @@ usr/libexec/mios/mios-crash-parse			1	3	8729ba6ff88e	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-crash-parse			1	8	92f369032084	STAY	local-scoped		0				0
 usr/libexec/mios/mios-crawl			35	242	1f9c643d5a38	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:1f9c643d5a38	242	0
 usr/libexec/mios/mios-crawl			3	43	8d2dd04352b7	STAY	ai-header		0	usr/share/doc/mios/manual/_harvest/mios.md	mios-src:8d2dd04352b7	43	0
+usr/libexec/mios/mios-crawl			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-crawl			4	41	a1a39056a33f	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/mios.md	mios-src:a1a39056a33f	41	0
 usr/libexec/mios/mios-crawl			1	7	b4e93bb89d0f	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-credential			1	8	1f6c1f1f92b4	STAY	inline-scoped		0				0
@@ -43689,6 +43704,7 @@ usr/libexec/mios/mios-firecrawl			18	157	1efd8454f24e	MIGRATE	narrative-history	
 usr/libexec/mios/mios-firecrawl			1	7	55b47b51bb5e	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-firecrawl			1	8	598d8cc87d35	STAY	local-scoped		0				0
 usr/libexec/mios/mios-firecrawl			3	38	5b52d3914741	STAY	ai-header		0	usr/share/doc/mios/manual/_harvest/mios.md	mios-src:5b52d3914741	38	0
+usr/libexec/mios/mios-firecrawl			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-firecrawl			3	26	b1a9000f340c	STAY	midsize-why		0				0
 usr/libexec/mios/mios-firecrawl			3	26	bc896cbc1344	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/mios.md	mios-src:bc896cbc1344	26	0
 usr/libexec/mios/mios-first-password			4	64	246eade6f3af	STAY	ai-header		0				0
@@ -46666,6 +46682,7 @@ usr/libexec/mios/mios-vscode-custom-css			1	5	ff36a7356900	STAY	local-scoped		0	
 usr/libexec/mios/mios-wallpaper			3	20	f67d727ee15c	STAY	ai-header		0				0
 usr/libexec/mios/mios-web-extract			1	12	0e5e163d59fe	STAY	local-scoped		0				0
 usr/libexec/mios/mios-web-extract			1	13	1f466d8df638	STAY	local-scoped		0				0
+usr/libexec/mios/mios-web-extract			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-web-extract			7	41	adafae55a7c3	MIGRATE	narrative-history		0				0
 usr/libexec/mios/mios-web-extract			3	26	b24ebcef99c9	STAY	ai-header		0				0
 usr/libexec/mios/mios-web-extract			1	9	bc59a2098284	STAY	local-scoped		0				0
@@ -52465,6 +52482,7 @@ usr/share/mios/mios.toml			2	21	68961bf0b9ce	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	8	689657a8badf	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	10	68a862bed2d6	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	27	68aa17753e23	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			2	37	68b2f16e4822	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	20	68d00b965dd5	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	16	68d506826af3	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			15	167	68db395b6e2e	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:68db395b6e2e	167	0

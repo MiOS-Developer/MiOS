@@ -2085,6 +2085,9 @@ text_view_taint_prefixes = [
     "/mnt/c/Program Files (x86)/",
 ]
 internal_tld_suffixes = [".local", ".lan", ".internal"]
+# The web readers (web_extract, crawl, web_scrape, fetch_page) open public pages only: a page or a search result could
+# otherwise point them at this machine, the router or a cloud metadata address. Hosts listed here are opened anyway.
+web_fetch_private_hosts = []
 arbiter_deny       = []        # verbs the arbiter ALWAYS refuses (hard floor)
 arbiter_allow      = ""        # exclusive allow-list when non-empty (CSV); "" = no allow-list
 arbiter_block_tier = ""        # refuse verbs at/above this risk tier (read|write|interactive); "" = no tier ceiling
@@ -40861,6 +40864,7 @@ files = [
   "usr/lib/mios/mios_fleet_peers.py",
   "usr/lib/mios/mios_oscontrol_client.py",
   "usr/lib/mios/mios_people.py",
+  "usr/lib/mios/mios_public_web.py",
   "usr/lib/mios/mios_toml.py",
   "usr/lib/mios/mios_translate.py",
   "usr/lib/mios/mios_worker_launch.py",
