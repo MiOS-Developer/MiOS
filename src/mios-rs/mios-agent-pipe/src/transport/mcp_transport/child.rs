@@ -179,7 +179,8 @@ impl Session {
                         Ok(_) if line.last() != Some(&b'\n') => break peer.close(),
                         Ok(_) => {}
                     }
-                    let answer = child_message(&line).and_then(|message| peer.heard(message));
+                    let answer =
+                        Message::parse_shared(&line).and_then(|message| peer.heard(message));
                     // Not waited for: a server that is busy writing does not read.
                     if let (Some(answer), Some(lines)) = (answer, lines.upgrade()) {
                         ctx::spawn(async move { lines.send(format!("{answer}\n")).await.is_ok() });
@@ -197,29 +198,6 @@ impl Session {
             })),
         };
         Ok(Session::new(peer, Link::Stdio(Box::new(child))))
-    }
-}
-
-/// One line of a child's output. A reply whose text cannot be decoded still fails its request.
-pub(super) fn child_message(line: &[u8]) -> Option<Message> {
-    static ESCAPE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\\.").ok());
-    let text = String::from_utf8_lossy(line);
-    if let Some(message) = Message::parse(text.as_bytes()) {
-        return Some(message);
-    }
-    if !text.trim().is_empty() {
-        crate::warning!("mcp: a server sent a line that is not a JSON-RPC message");
-    }
-    let bare = ESCAPE.as_ref()?.replace_all(&text, "");
-    match Message::parse(bare.as_bytes())? {
-        Message::Reply { id, .. } => Some(Message::Reply {
-            id,
-            outcome: Err(RpcError::new(
-                PARSE_ERROR,
-                "Server response contains undecodable text",
-            )),
-        }),
-        _ => None,
     }
 }
 

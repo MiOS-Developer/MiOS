@@ -298,7 +298,7 @@ pub fn db<'a>(
 ) -> BoxFuture<'a, Option<Vec<Value>>> {
     Box::pin(async move {
         #[cfg(test)]
-        if let Some(rows) = app.part::<tests::Store>().answer(sql, params) {
+        if let Some(rows) = app.part::<tests::Store>().answer(sql, params).await {
             return rows;
         }
         if shared_login::enabled(app) {

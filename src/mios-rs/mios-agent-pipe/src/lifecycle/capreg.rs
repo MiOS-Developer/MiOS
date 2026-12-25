@@ -404,94 +404,154 @@ mod tests {
         })
     }
 
-    fn manifest(ceiling: &str) -> Value {
-        build_capability_manifest(&verbs(), &recipes(), ceiling, &skills()).unwrap()
-    }
-
-    const WRITE: &str = r#"[{"name": "open-folder", "kind": "recipe", "tier": "read", "platforms": ["linux", "windows"], "description": "open"}, {"name": "empty", "kind": "skill", "tier": "read", "uses": [], "description": ""}, {"name": "flat", "kind": "skill", "tier": "read", "uses": ["bare"], "description": ""}, {"name": "launch", "kind": "skill", "tier": "write", "uses": ["open_app"], "description": "d"}, {"name": "peek", "kind": "skill", "tier": "READ", "uses": ["list_windows"], "description": "d"}, {"name": "top", "kind": "skill", "tier": "write", "uses": ["list_windows", "peek", "launch"], "description": "d"}, {"name": "bare", "kind": "verb", "tier": "read", "description": ""}, {"name": "list_windows", "kind": "verb", "tier": "READ", "description": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9"}, {"name": "open_app", "kind": "verb", "tier": "write", "description": "launch an app"}]"#;
-    const DAG: &str = r#"{"nodes": [{"name": "bare", "kind": "verb"}, {"name": "list_windows", "kind": "verb"}, {"name": "null_tier", "kind": "verb"}, {"name": "open_app", "kind": "verb"}, {"name": "run_shell", "kind": "verb"}, {"name": "weird", "kind": "verb"}, {"name": "open-folder", "kind": "recipe"}, {"name": "reboot", "kind": "recipe"}, {"name": "dang", "kind": "skill"}, {"name": "empty", "kind": "skill"}, {"name": "flat", "kind": "skill"}, {"name": "launch", "kind": "skill"}, {"name": "loop1", "kind": "skill"}, {"name": "loop2", "kind": "skill"}, {"name": "over", "kind": "skill"}, {"name": "peek", "kind": "skill"}, {"name": "risky", "kind": "skill"}, {"name": "top", "kind": "skill"}], "edges": [{"from": "dang", "to": "bare", "to_kind": "verb"}, {"from": "dang", "to": "ghost", "to_kind": "unknown"}, {"from": "flat", "to": "bare", "to_kind": "verb"}, {"from": "launch", "to": "open_app", "to_kind": "verb"}, {"from": "loop1", "to": "loop2", "to_kind": "skill"}, {"from": "loop2", "to": "loop1", "to_kind": "skill"}, {"from": "loop2", "to": "bare", "to_kind": "verb"}, {"from": "over", "to": "dang", "to_kind": "skill"}, {"from": "peek", "to": "list_windows", "to_kind": "verb"}, {"from": "risky", "to": "weird", "to_kind": "verb"}, {"from": "top", "to": "list_windows", "to_kind": "verb"}, {"from": "top", "to": "peek", "to_kind": "skill"}, {"from": "top", "to": "launch", "to_kind": "skill"}], "cycles": ["loop1 -> loop2 -> loop1"], "dangling": ["ghost"]}"#;
-
-    #[test]
-    fn the_manifest_matches_the_python() {
-        let made = manifest(" Write ");
-        assert_eq!(py::dumps(&made), WRITE);
-        assert_eq!(
-            py::dumps(&manifest_summary(&made)),
-            r#"{"total": 9, "by_kind": {"recipe": 1, "skill": 5, "verb": 3}, "by_tier": {"read": 4, "write": 3, "READ": 2}}"#
-        );
-        assert_eq!(
-            manifest_summary(&json!([])),
-            json!({"total": 0, "by_kind": {}, "by_tier": {}})
-        );
-    }
-
-    #[test]
-    fn a_ceiling_admits_only_known_tiers_it_covers() {
-        let names = |ceiling: &str| -> Vec<String> {
-            let rows = manifest(ceiling);
-            let rows = rows.as_array().unwrap().iter();
-            rows.map(|row| row["name"].as_str().unwrap().to_owned())
-                .collect()
+    /// `kind:name:tier` of every row, or "refused".
+    fn brief(made: Result<Value, String>) -> String {
+        let Ok(made) = made else {
+            return "refused".into();
         };
-        let read = [
-            "open-folder",
-            "empty",
-            "flat",
-            "peek",
-            "bare",
-            "list_windows",
-        ];
-        assert_eq!(names("read"), read);
-        let all = names("interactive");
-        for name in ["reboot", "loop1", "loop2", "run_shell"] {
-            assert!(all.iter().any(|n| n == name), "{name}");
+        let row = |r: &Value| {
+            ["kind", "name", "tier"]
+                .map(|key| py::str(&r[key]))
+                .join(":")
+        };
+        let rows: Vec<_> = made.as_array().unwrap().iter().map(row).collect();
+        rows.join(" ")
+    }
+
+    const WRITE: &str = r#"[{"name": "open-folder", "kind": "recipe", "tier": "read", "platforms": ["linux", "windows"], "description": "open"}, {"name": "empty", "kind": "skill", "tier": "read", "uses": [], "description": ""}, {"name": "flat", "kind": "skill", "tier": "read", "uses": ["bare"], "description": ""}, {"name": "launch", "kind": "skill", "tier": "write", "uses": ["open_app"], "description": "d"}, {"name": "peek", "kind": "skill", "tier": "READ", "uses": ["list_windows"], "description": "d"}, {"name": "top", "kind": "skill", "tier": "write", "uses": ["list_windows", "peek", "launch"], "description": "d"}, {"name": "bare", "kind": "verb", "tier": "read", "description": ""}, {"name": "list_windows", "kind": "verb", "tier": "READ", "description": "E200"}, {"name": "open_app", "kind": "verb", "tier": "write", "description": "launch an app"}]"#;
+    const DAG: &str = r#"{"nodes": [{"name": "bare", "kind": "verb"}, {"name": "list_windows", "kind": "verb"}, {"name": "null_tier", "kind": "verb"}, {"name": "open_app", "kind": "verb"}, {"name": "run_shell", "kind": "verb"}, {"name": "weird", "kind": "verb"}, {"name": "open-folder", "kind": "recipe"}, {"name": "reboot", "kind": "recipe"}, {"name": "dang", "kind": "skill"}, {"name": "empty", "kind": "skill"}, {"name": "flat", "kind": "skill"}, {"name": "launch", "kind": "skill"}, {"name": "loop1", "kind": "skill"}, {"name": "loop2", "kind": "skill"}, {"name": "over", "kind": "skill"}, {"name": "peek", "kind": "skill"}, {"name": "risky", "kind": "skill"}, {"name": "top", "kind": "skill"}], "edges": [{"from": "dang", "to": "bare", "to_kind": "verb"}, {"from": "dang", "to": "ghost", "to_kind": "unknown"}, {"from": "flat", "to": "bare", "to_kind": "verb"}, {"from": "launch", "to": "open_app", "to_kind": "verb"}, {"from": "loop1", "to": "loop2", "to_kind": "skill"}, {"from": "loop2", "to": "loop1", "to_kind": "skill"}, {"from": "loop2", "to": "bare", "to_kind": "verb"}, {"from": "over", "to": "dang", "to_kind": "skill"}, {"from": "peek", "to": "list_windows", "to_kind": "verb"}, {"from": "risky", "to": "weird", "to_kind": "verb"}, {"from": "top", "to": "list_windows", "to_kind": "verb"}, {"from": "top", "to": "peek", "to_kind": "skill"}, {"from": "top", "to": "launch", "to_kind": "skill"}], "cycles": ["loop1 -> loop2 -> loop1"], "dangling": ["ghost"]}"#;
+    const ROWS: &str = r#"[{"uri": "mios://skill/s", "name": "s", "description": "", "mimeType": "text/markdown", "annotations": {"miosKind": "skill", "status": "active"}}, {"uri": "mios://recipe/r", "name": "r", "description": "sum", "mimeType": "application/json", "annotations": {"miosKind": "recipe"}}, {"uri": "mios://verb/v", "name": "v", "description": "D300", "mimeType": "application/json", "annotations": {"miosKind": "verb", "tier": null}}]"#;
+
+    #[test]
+    fn catalogs_project_to_a_manifest_and_a_graph() {
+        for (tier, privilege) in [
+            ("read", Some(0)),
+            (" READ ", Some(0)),
+            ("write", Some(1)),
+            ("interactive", Some(2)),
+            ("superuser", None),
+            ("", None),
+        ] {
+            assert_eq!(rank(tier), privilege, "{tier}");
         }
-        for name in ["weird", "null_tier", "dang", "over", "risky"] {
-            assert!(!all.iter().any(|n| n == name), "{name}");
+        for (tier, ceiling, admitted) in [
+            ("read", "interactive", true),
+            ("write", "write", true),
+            ("write", "read", false),
+            ("superuser", "interactive", false),
+            ("superuser", "superuser", false),
+            ("read", "bogus", false),
+        ] {
+            assert_eq!(allowed(tier, ceiling), admitted, "{tier} under {ceiling}");
         }
-        assert!(names("root").is_empty() && names("").is_empty());
-        // One step of an unknown tier refuses the whole skill, whatever the others are.
+
+        let (verbs, recipes, skills, none) = (verbs(), recipes(), skills(), Value::Null);
+        let write = build_capability_manifest(&verbs, &recipes, " Write ", &skills).unwrap();
+        assert_eq!(
+            py::dumps(&write),
+            WRITE.replace("E200", &"\\u00e9".repeat(200))
+        );
+        let summary = r#"{"total": 9, "by_kind": {"recipe": 1, "skill": 5, "verb": 3}, "by_tier": {"read": 4, "write": 3, "READ": 2}}"#;
+        assert_eq!(py::dumps(&manifest_summary(&write)), summary);
+        let empty = json!({"total": 0, "by_kind": {}, "by_tier": {}});
+        assert_eq!(manifest_summary(&json!([])), empty);
+
+        let read = "recipe:open-folder:read skill:empty:read skill:flat:read skill:peek:READ verb:bare:read verb:list_windows:READ";
+        // What names an unknown tier or nothing that exists is never admitted; a loop counts as the strictest tier.
+        let all = "recipe:open-folder:read recipe:reboot:interactive skill:empty:read skill:flat:read skill:launch:write \
+                   skill:loop1:interactive skill:loop2:interactive skill:peek:READ skill:top:write \
+                   verb:bare:read verb:list_windows:READ verb:open_app:write verb:run_shell:interactive";
         let mixed = json!({"s": skill(&["open_app", "weird", "list_windows"])});
-        let made = build_capability_manifest(&verbs(), &json!({}), "interactive", &mixed).unwrap();
-        assert!(made
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|row| row["name"] != "s"));
+        let chain: Value = Value::Object(
+            (0..2000)
+                .map(|i| (format!("s{i}"), skill(&[&format!("s{}", i + 1)])))
+                .collect(),
+        );
+        for (case, verbs, recipes, skills, ceiling, expected) in [
+            ("read ceiling", &verbs, &recipes, &skills, "read", read),
+            (
+                "highest ceiling",
+                &verbs,
+                &recipes,
+                &skills,
+                "interactive",
+                all,
+            ),
+            ("unknown ceiling", &verbs, &recipes, &skills, "root", ""),
+            ("no ceiling", &verbs, &recipes, &skills, "", ""),
+            (
+                "one step of an unknown tier",
+                &json!({"open_app": {}, "list_windows": {}, "weird": {"permission": "x"}}),
+                &none,
+                &mixed,
+                "interactive",
+                "verb:list_windows:read verb:open_app:read",
+            ),
+            ("no catalogs", &none, &none, &none, "read", ""),
+            (
+                "a verb that is text",
+                &json!({"v": "text"}),
+                &none,
+                &none,
+                "read",
+                "refused",
+            ),
+            (
+                "recipes in a list",
+                &none,
+                &json!([1]),
+                &none,
+                "read",
+                "refused",
+            ),
+            (
+                "a skill body in a list",
+                &none,
+                &none,
+                &json!({"s": {"body": [1]}}),
+                "read",
+                "refused",
+            ),
+            (
+                "steps that are a number",
+                &none,
+                &none,
+                &json!({"s": {"steps": 4}}),
+                "read",
+                "refused",
+            ),
+            ("an endless chain", &none, &none, &chain, "read", "refused"),
+        ] {
+            let made = build_capability_manifest(verbs, recipes, ceiling, skills);
+            assert_eq!(brief(made), expected, "{case}");
+        }
+        for (recipe, platforms) in [
+            (
+                json!({"windows": "x {path}", "linux": "x {path}"}),
+                json!(["linux", "windows"]),
+            ),
+            (json!({"windows": "x"}), json!(["windows"])),
+            (json!({"linux": "x"}), json!(["linux"])),
+            (json!({"permission": "read"}), json!([])),
+        ] {
+            let made =
+                build_capability_manifest(&none, &json!({"r": recipe}), "read", &none).unwrap();
+            assert_eq!(made[0]["platforms"], platforms);
+        }
+
+        let graph = build_capability_dag(&verbs, &recipes, &skills).unwrap();
+        assert_eq!(py::dumps(&graph), DAG);
+        assert!(build_capability_dag(&none, &none, &chain).is_err());
     }
 
     #[test]
-    fn malformed_catalogs_are_errors() {
-        let none = Value::Null;
-        let build = |v: &Value, r: &Value, s: &Value| build_capability_manifest(v, r, "read", s);
-        assert_eq!(build(&none, &none, &none), Ok(json!([])));
-        assert!(build(&json!({"v": "text"}), &none, &none).is_err());
-        assert!(build(&none, &json!([1]), &none).is_err());
-        assert!(build(&none, &none, &json!({"s": {"body": [1]}})).is_err());
-        assert!(build(&none, &none, &json!({"s": {"steps": 4}})).is_err());
-        let chain: Table = (0..2000)
-            .map(|i| (format!("s{i}"), skill(&[&format!("s{}", i + 1)])))
-            .collect();
-        assert!(build(&none, &none, &chain.clone().into()).is_err());
-        assert!(build_capability_dag(&none, &none, &chain.into()).is_err());
-    }
-
-    #[test]
-    fn the_graph_matches_the_python() {
-        let made = build_capability_dag(&verbs(), &recipes(), &skills()).unwrap();
-        assert_eq!(py::dumps(&made), DAG);
-    }
-
-    #[test]
-    fn one_toml_and_its_skills_project_together() {
+    fn files_differences_and_resource_rows_read_as_in_python() {
         let dir = tempfile::tempdir().unwrap();
         let toml = dir.path().join("mios.toml");
-        let (app, path) = (App::for_test("", &[]), toml.to_str().unwrap());
-        std::fs::write(
-            &toml,
-            "[verbs.v1]\nsection = \"S\"\n[verbs.button]\nlabel = \"x\"\n[recipes]\nnote = 1\n[recipes.r]\nlinux = \"x\"\n",
-        )
-        .unwrap();
+        let app = App::for_test("", &[]);
+        let project = |ceiling| brief(project_from_toml(&app, toml.to_str().unwrap(), ceiling));
+        assert_eq!(project("interactive"), "", "neither a file nor skills");
+        assert_eq!(load_skills_from_dir(&app, "/no/such"), json!({}));
         let seed = dir.path().join("skills");
         std::fs::create_dir(&seed).unwrap();
         for (file, body) in [
@@ -504,60 +564,59 @@ mod tests {
         ] {
             std::fs::write(seed.join(file), body).unwrap();
         }
-        let made = project_from_toml(&app, path, "interactive").unwrap();
-        let names: Vec<_> = made
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|r| &r["name"])
-            .collect();
-        assert_eq!(names, ["r", "a.b", "other", "v1"]);
-        assert_eq!(load_skills_from_dir(&app, "/no/such"), json!({}));
+        let good = "[verbs.v1]\nsection = 'S'\n[verbs.button]\nlabel = 'x'\n[recipes]\nnote = 1\n\
+                    [recipes.reboot]\npermission = 'interactive'\nwindows = 'x'\n[recipes.r]\nlinux = 'x'\n";
+        for (case, text, ceiling, expected) in [
+            ("all of it", good, "interactive",
+                "recipe:r:read recipe:reboot:interactive skill:a.b:read skill:other:read verb:v1:read"),
+            ("below the reboot", good, "write", "recipe:r:read skill:a.b:read skill:other:read verb:v1:read"),
+            // Only the skills are left, and one that needs a verb is refused.
+            ("unreadable", "[verbs", "interactive", "skill:other:read"),
+            ("recipes that are a number", "recipes = 3", "interactive", "refused"),
+        ] {
+            std::fs::write(&toml, text).unwrap();
+            assert_eq!(project(ceiling), expected, "{case}");
+        }
 
-        // The file unreadable: only the skills are left, and one that needs a verb is refused.
-        std::fs::write(&toml, "[verbs").unwrap();
-        let made = project_from_toml(&app, path, "interactive").unwrap();
-        assert_eq!(made.as_array().unwrap().len(), 1);
-        std::fs::write(&toml, "recipes = 3").unwrap();
-        assert!(project_from_toml(&app, path, "interactive").is_err());
-    }
-
-    #[test]
-    fn differences_match_the_python() {
         let ours = json!([
             {"kind": "verb", "name": "a", "tier": "read"},
             {"kind": "verb", "name": "b", "tier": "write"},
+            {"kind": "verb", "name": "c", "tier": "write"},
             {"kind": "recipe", "name": "r", "platforms": ["linux", "windows"]},
             {"kind": "recipe", "name": "same", "tier": "read", "platforms": ["linux", "windows"]},
         ]);
         let theirs = json!([
             {"kind": "recipe", "name": "same", "tier": "read", "platforms": ["windows", "linux"]},
             {"kind": "verb", "name": "a"},
+            {"kind": "verb", "name": "c", "tier": "read"},
             {"kind": "verb", "name": "gone"},
             {"kind": "recipe", "name": "r"},
         ]);
-        assert_eq!(
-            diff_capabilities(&ours, &theirs),
-            [
-                "+ verb:b (in SSOT, missing from committed)",
-                "- verb:gone (committed, no longer in SSOT)",
-                "~ recipe:r platforms None -> ['linux', 'windows']",
-                "~ verb:a tier None -> 'read'",
-            ]
-        );
-        assert!(diff_capabilities(&ours, &ours).is_empty());
-        assert_eq!(diff_capabilities(&json!([]), &json!(["garbage"])).len(), 1);
-    }
+        let changes: &[&str] = &[
+            "+ verb:b (in SSOT, missing from committed)",
+            "- verb:gone (committed, no longer in SSOT)",
+            "~ recipe:r platforms None -> ['linux', 'windows']",
+            "~ verb:a tier None -> 'read'",
+            "~ verb:c tier 'read' -> 'write'",
+        ];
+        for (case, ours, theirs, expected) in [
+            ("changes", &ours, &theirs, changes),
+            ("none", &ours, &ours, &[]),
+            (
+                "garbage",
+                &json!([]),
+                &json!(["garbage"]),
+                &["- : (committed, no longer in SSOT)"],
+            ),
+        ] {
+            assert_eq!(diff_capabilities(ours, theirs), expected, "{case}");
+        }
 
-    #[test]
-    fn resource_rows_match_the_python() {
         let rows = json!([
             skill_to_mcp_resource(&json!({"name": "s", "description": null, "status": "active"})),
             recipe_to_mcp_resource("r", &json!({"description": "", "summary": "sum"})),
             verb_to_mcp_resource("v", &json!({"desc": "d".repeat(301)})),
         ]);
-        assert_eq!(py::dumps(&rows), ROWS);
+        assert_eq!(py::dumps(&rows), ROWS.replace("D300", &"d".repeat(300)));
     }
-
-    const ROWS: &str = r#"[{"uri": "mios://skill/s", "name": "s", "description": "", "mimeType": "text/markdown", "annotations": {"miosKind": "skill", "status": "active"}}, {"uri": "mios://recipe/r", "name": "r", "description": "sum", "mimeType": "application/json", "annotations": {"miosKind": "recipe"}}, {"uri": "mios://verb/v", "name": "v", "description": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "mimeType": "application/json", "annotations": {"miosKind": "verb", "tier": null}}]"#;
 }

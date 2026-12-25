@@ -132,6 +132,11 @@ fn call_tier(app: &App, tool: &str, args: Option<&Value>) -> (String, bool) {
     (tier, in_scope)
 }
 
+/// Whether the policy arbiter is asked about this call.
+pub fn asks_arbiter(app: &App, tool: &str, args: &Value) -> bool {
+    call_tier(app, tool, Some(args)).1
+}
+
 fn tier_verdict(policy: &Policy, in_tier_scope: bool) -> Verdict {
     hitl::decide(Gates {
         in_tier_scope,
@@ -911,27 +916,40 @@ mod tests {
         let recipe = |name: &str| json!({"name": name});
         // What a person approved, and whether the call is then held.
         for (mode, tool, args, approved, held) in [
-            ("Block", "powershell_run", &args, None, true),
-            ("Block", "powershell_run", &args, Some(&args), false),
+            ("Block", "powershell_run", Some(&args), None, true),
+            ("Block", "powershell_run", None, None, true),
+            ("Block", "powershell_run", Some(&args), Some(&args), false),
             // The approval is for exactly this call.
-            ("Block", "powershell_run", &Value::Null, Some(&args), true),
-            ("Block", "create_file", &args, None, false),
-            ("Block", "web_search", &args, None, false),
+            (
+                "Block",
+                "powershell_run",
+                Some(&Value::Null),
+                Some(&args),
+                true,
+            ),
+            ("Block", "powershell_run", None, Some(&args), true),
+            ("Block", "create_file", Some(&args), None, false),
+            ("Block", "create_file", None, None, false),
+            ("Block", "web_search", Some(&args), None, false),
+            ("Block", "web_search", None, None, false),
             // A recipe is judged by its own tier.
             (
                 "Block",
                 "os_recipe",
-                &recipe(" service_status "),
+                Some(&recipe(" service_status ")),
                 None,
                 false,
             ),
-            ("Block", "os_recipe", &recipe("no-such"), None, true),
-            ("audit", "powershell_run", &args, None, false),
-            ("off", "powershell_run", &args, None, false),
-            ("bogus", "powershell_run", &args, None, false),
+            ("Block", "os_recipe", Some(&recipe("no-such")), None, true),
+            ("audit", "powershell_run", Some(&args), None, false),
+            ("audit", "powershell_run", None, None, false),
+            ("off", "powershell_run", Some(&args), None, false),
+            ("off", "powershell_run", None, None, false),
+            ("bogus", "powershell_run", Some(&args), None, false),
+            ("bogus", "powershell_run", None, None, false),
         ] {
             let app = app(NOWHERE, &format!("[ai]\nhitl_mode = \"{mode}\""));
-            let label = format!("{mode} {tool} {args} {approved:?}");
+            let label = format!("{mode} {tool} {args:?} {approved:?}");
             let refusal = held.then(|| format!(
                 "'{tool}' is a interactive-tier action and HITL block-mode is ON: it needs explicit human \
                  approval before running, so it was NOT executed. Approve it, or set [ai].hitl_mode to \
@@ -941,13 +959,9 @@ mod tests {
                 if let Some(args) = approved {
                     ctx::set(HitlApproved(pending_hash("powershell_run", args)));
                 } else {
-                    assert_eq!(needs_approval(&app, tool, Some(args)), held, "{label}");
+                    assert_eq!(needs_approval(&app, tool, args), held, "{label}");
                 }
-                assert_eq!(
-                    hitl_block_reason(&app, tool, Some(args)),
-                    refusal,
-                    "{label}"
-                );
+                assert_eq!(hitl_block_reason(&app, tool, args), refusal, "{label}");
             })
             .await;
         }
@@ -1120,7 +1134,8 @@ mod tests {
             let app = gate(url, "");
             assert_eq!(
                 hitl_arbiter_verdict(&app, "web_search", &json!({})).await,
-                None
+                None,
+                "{url}"
             );
         }
         assert_eq!(seen.lock().unwrap().len(), before);
@@ -1138,15 +1153,28 @@ mod tests {
         }
 
         let port = "[ports]\narbiter = 9";
-        for (app, url) in [
-            (App::for_test("", &[]), "http://127.0.0.1:8760"),
-            (App::for_test(port, &[]), "http://127.0.0.1:9"),
-            (stub::shipped(), "http://127.0.0.1:8760"),
+        for (label, app, url) in [
+            (
+                "nothing configured",
+                App::for_test("", &[]),
+                "http://127.0.0.1:8760",
+            ),
+            (
+                "[ports].arbiter",
+                App::for_test(port, &[]),
+                "http://127.0.0.1:9",
+            ),
+            (
+                "shipped mios.toml",
+                stub::shipped(),
+                "http://127.0.0.1:8760",
+            ),
         ] {
             let policy = app.part::<Policy>();
             assert_eq!(
                 (policy.hitl_arbiter_url.as_str(), policy.arbiter_fail_closed),
-                (url, true)
+                (url, true),
+                "{label}"
             );
         }
         // What the image ships names the arbiter's own port and a list of trusted hosts that is read whole.

@@ -769,20 +769,22 @@ pub fn council_read_tools(app: &Arc<App>) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        context::grounding::ClientEnv,
+        routing::chat::tests::{script, Host, Says},
+        transport::mcp_gateway::put_test_tool,
+    };
     use axum::{extract::State, routing::post, Json, Router};
 
-    /// A model lane that answers every POST with `reply` and keeps the bodies it got.
-    async fn lane(status: u16, reply: Value) -> (String, Arc<Mutex<Vec<Value>>>) {
-        let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+    /// A model lane that answers every POST with `reply` and keeps the texts it got.
+    async fn lane(status: u16, reply: Value) -> (String, Arc<Mutex<Vec<String>>>) {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let status = axum::http::StatusCode::from_u16(status).unwrap();
-        let routes = Router::new()
-            .fallback(post(
-                move |State(seen): State<Arc<Mutex<Vec<Value>>>>, Json(body): Json<Value>| async move {
-                    seen.lock().unwrap().push(body);
-                    (status, Json(reply))
-                },
-            ))
-            .with_state(seen.clone());
+        let keep = move |State(seen): State<Arc<Mutex<Vec<String>>>>, body: String| async move {
+            seen.lock().unwrap().push(body);
+            (status, Json(reply))
+        };
+        let routes = Router::new().fallback(post(keep)).with_state(seen.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, routes).await });
@@ -790,61 +792,60 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_allowlist_trusts_no_host() {
-        let hosts = |value: Value| {
-            parse_allowlist_hosts(&value)
-                .into_iter()
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-        assert_eq!(
-            hosts(json!(["localhost", "127.0.0.1", "::1", "MiOS-Hermes"])),
-            "127.0.0.1 ::1 localhost mios-hermes"
-        );
-        assert_eq!(
-            hosts(json!("Localhost, mios-hermes,, a.example.")),
-            "a.example. localhost mios-hermes"
-        );
-        for good in ["fe80::1%eth0", "1.2.3", "a.b"] {
-            assert_eq!(hosts(json!(good)), good);
-        }
-        for bad in [
-            json!(null),
-            json!({}),
-            json!([]),
-            json!(["localhost", 7]),
-            json!(["localhost", ""]),
-            json!(["localhost", "https://outside.example"]),
-            json!("localhost, a@b"),
-            json!("1.2.3.400"),
-            json!("1.2.3.4."),
-            json!("fe80::1%"),
-            json!("[::1]"),
-            json!("host:80"),
-            json!("bad host"),
-            json!("x..y"),
-            json!("a_b"),
-            json!("-invalid"),
-            json!(["a".repeat(64)]),
+    fn settings_hosts_and_plans_are_read_as_the_python_reads_them() {
+        let label = "a".repeat(64);
+        for (value, hosts) in [
+            (
+                json!(["localhost", "127.0.0.1", "::1", "MiOS-Hermes"]),
+                "127.0.0.1 ::1 localhost mios-hermes",
+            ),
+            (
+                json!("Localhost, mios-hermes,, a.example."),
+                "a.example. localhost mios-hermes",
+            ),
+            (json!("fe80::1%eth0"), "fe80::1%eth0"),
+            (json!("1.2.3"), "1.2.3"),
+            (json!("a.b"), "a.b"),
+            // One malformed entry, and no host is trusted.
+            (json!(null), ""),
+            (json!({}), ""),
+            (json!([]), ""),
+            (json!(["localhost", 7]), ""),
+            (json!(["localhost", ""]), ""),
+            (json!(["localhost", "https://outside.example"]), ""),
+            (json!("localhost, a@b"), ""),
+            (json!("1.2.3.400"), ""),
+            (json!("1.2.3.4."), ""),
+            (json!("fe80::1%"), ""),
+            (json!("[::1]"), ""),
+            (json!("host:80"), ""),
+            (json!("bad host"), ""),
+            (json!("x..y"), ""),
+            (json!("a_b"), ""),
+            (json!("-invalid"), ""),
+            (json!([label]), ""),
         ] {
-            assert_eq!(hosts(bad.clone()), "", "{bad}");
+            let got: Vec<_> = parse_allowlist_hosts(&value).into_iter().collect();
+            assert_eq!(got.join(" "), hosts, "{value}");
         }
-        let toml = "[security]\nallowlist_hosts = ['vendor']";
-        let of = |env: &[(&str, &str)]| App::for_test(toml, env).part::<AllowlistHosts>();
-        assert_eq!(of(&[]).0, BTreeSet::from(["vendor".to_owned()]));
-        let set = of(&[("MIOS_SECURITY_ALLOWLIST_HOSTS", " mine, other ")]);
-        assert_eq!(
-            set.0,
-            BTreeSet::from(["mine".to_owned(), "other".to_owned()])
-        );
-        // A malformed override does not fall back to the shipped list.
-        assert!(of(&[("MIOS_SECURITY_ALLOWLIST_HOSTS", "mine, a/b")])
-            .0
-            .is_empty());
-    }
+        for (set, hosts) in [
+            (None, "vendor"),
+            (Some(" mine, other "), "mine other"),
+            // A malformed override does not fall back to the shipped list.
+            (Some("mine, a/b"), ""),
+        ] {
+            let toml = "[security]\nallowlist_hosts = ['vendor']";
+            let env = set.map(|hosts| ("MIOS_SECURITY_ALLOWLIST_HOSTS", hosts));
+            let app = App::for_test(toml, &env.into_iter().collect::<Vec<_>>());
+            let got: Vec<_> = app
+                .part::<AllowlistHosts>()
+                .0
+                .iter()
+                .map(|host| host.to_owned())
+                .collect();
+            assert_eq!(got.join(" "), hosts, "{set:?}");
+        }
 
-    #[test]
-    fn endpoints_are_remote_or_local_as_in_python() {
         for (url, remote, local) in [
             ("", false, true),
             ("http://localhost:8500/v1", false, true),
@@ -867,21 +868,17 @@ mod tests {
             let got = (is_remote_endpoint(url), is_local_endpoint(url));
             assert_eq!(got, (remote, local), "{url}");
         }
-        assert!(should_health_probe(&json!({"health_gate": true})));
-        assert!(!should_health_probe(
-            &json!({"endpoint": "http://localhost:1"})
-        ));
-    }
-
-    #[test]
-    fn the_posture_names_endpoints_outside_the_network() {
-        let app = App::for_test(
-            "",
-            &[
-                ("MIOS_REFINE_ENDPOINT", "https://api.example.com"),
-                ("MIOS_OFFLINE_ENFORCE", "no"),
-            ],
-        );
+        for (agent, probed) in [
+            (json!({"health_gate": true}), true),
+            (json!({"endpoint": "http://localhost:1"}), false),
+        ] {
+            assert_eq!(should_health_probe(&agent), probed, "{agent}");
+        }
+        let env = [
+            ("MIOS_REFINE_ENDPOINT", "https://api.example.com"),
+            ("MIOS_OFFLINE_ENFORCE", "no"),
+        ];
+        let app = App::for_test("", &env);
         app.part::<AgentRegistry>().insert(
             "far",
             json!({"endpoint": "http://10.0.0.2:1/v1", "cpu_endpoint": "http://8.8.8.8/v1"}),
@@ -898,10 +895,171 @@ mod tests {
         );
         let far = json!({"role": "agent:far", "endpoint": "http://10.0.0.2:1/v1", "local": true});
         assert!(posture["checks"].as_array().unwrap().contains(&far));
+
+        // The verbs a plan needs to know the state of the machine.
+        let mut verbs = json!({
+            "mios_apps": {"permission": "read", "params": {"filter": {"type": "string"}}},
+            "service_status": {"permission": "read",
+                "params": {"name": {"type": "string"}, "n": {"default": 5}}},
+            "open_app": {"permission": "write"},
+            "read_file": {"permission": "read", "params": {"path": {}}},
+        });
+        for verb in [
+            "list_windows",
+            "system_status",
+            "container_status",
+            "process_list",
+            "web_search",
+            "service_list",
+        ] {
+            verbs[verb] = json!({"permission": "read"});
+        }
+        let state = |scope: &str| json!({"local_state": true, "state_scope": scope});
+        for (plan, domain, expected) in [
+            (
+                json!({"hint_tools": ["open_app", "web_search", "read_file", "service_list", "mios_apps"]}),
+                Some("system"),
+                "service_list",
+            ),
+            (
+                json!({"hint_tools": ["mios_apps", "service_status"],
+                    "inventory_filter": " steam ", "_target_service": "sshd "}),
+                None,
+                r#"mios_apps{"filter":"steam"} service_status{"name":"sshd"}"#,
+            ),
+            (
+                state("live"),
+                None,
+                "list_windows process_list container_status system_status",
+            ),
+            (
+                state("Live "),
+                Some("system"),
+                "system_status container_status",
+            ),
+            (state("live"), Some("apps_windows"), "list_windows"),
+            (state("inventory"), Some("system"), "mios_apps"),
+            (
+                state(""),
+                None,
+                "system_status mios_apps process_list container_status list_windows",
+            ),
+            (state(""), Some("system"), "system_status"),
+            (state(""), Some("apps_windows"), "list_windows"),
+            (
+                json!({"local_state": true, "state_scope": "live",
+                    "hint_tools": ["service_status", "system_status"], "_target_service": "sshd"}),
+                Some("system"),
+                r#"service_status{"name":"sshd"} system_status"#,
+            ),
+            // A state verb that is also hinted is asked for once, even when it fails.
+            (
+                json!({"local_state": true, "state_scope": "inventory",
+                    "hint_tools": ["mios_apps", "service_list"]}),
+                None,
+                "mios_apps service_list",
+            ),
+        ] {
+            let core = live_state_verbs(&plan, domain);
+            let calls: Vec<_> = read_tool_calls(&verbs, &plan, core, &["web_search"])
+                .iter()
+                .map(|(tool, args)| format!("{tool}{args}").replace("{}", ""))
+                .collect();
+            assert_eq!(calls.join(" "), expected, "{plan} {domain:?}");
+        }
+
+        let failures = EmbedFailures::default();
+        for (at, logged) in [
+            (100.0, Some("embed call failed: down")),
+            (101.0, None),
+            (159.0, None),
+            (
+                160.0,
+                Some("embed call failed: down (+2 more suppressed in last 60s)"),
+            ),
+            (220.0, Some("embed call failed: down")),
+        ] {
+            assert_eq!(failures.note("down", 60.0, at).as_deref(), logged, "{at}");
+        }
+        for base in ["http://h:1/v1/", "http://h:1"] {
+            let (url, body) = polish_post(base, "m", &json!([]), 5, 0.0);
+            assert_eq!(url, "http://h:1/v1/chat/completions", "{base}");
+            assert_eq!(
+                py::dumps(&body),
+                r#"{"model": "m", "messages": [], "stream": false, "max_tokens": 5, "temperature": 0.0}"#,
+                "{base}"
+            );
+        }
+    }
+
+    /// Every writer of a tainting call puts its row in the conversation, for both stores.
+    async fn taint_rows() {
+        let host = Host::start(Says::default()).await;
+        let toml = "[security]\nprovenance_taint = true\ntaint_verbs = ['fetch_page']\n\
+            [verbs.fetch_page]\nsection = 'Web'\npermission = 'read'\ncmd = 'fetch {url!}'";
+        let app = host.app(toml, &[]);
+        put_test_tool(&app, "mcp.web.open", json!({"taint": "untrusted_web"}));
+        for (tool, session, linked) in [
+            ("mcp.web.open", "openwebui:chat-7", true),
+            ("mcp.web.open", "chat-1; REMOVE TABLE tool_call", false),
+            ("fetch_page", "chat-2", true),
+        ] {
+            host.stored.lock().unwrap().clear();
+            let args = json!({"url": "https://x.test"});
+            let work = async {
+                if tool == "fetch_page" {
+                    let mut plan = json!({"nodes": [{"id": "n1", "tool": tool, "args": args}]});
+                    kernel_dag_handler(&app, &mut plan, Some(session)).await;
+                    return;
+                }
+                ctx::set(toolexec::OrchCtx {
+                    refined: None,
+                    chat_id: String::new(),
+                    model: String::new(),
+                    session_id: Some(session.into()),
+                    last_user_text: String::new(),
+                    persona_system: String::new(),
+                });
+                let call = json!({"id": "c", "type": "function",
+                    "function": {"name": tool, "arguments": args.to_string()}});
+                toolexec::exec_tool_calls(&app, &[call], &|_| {}, true).await;
+            };
+            ctx::scope(work).await;
+            let written = || {
+                let rows = host.stored.lock().unwrap();
+                let quoted = format!("tool = \"{tool}\"");
+                let mut rows = rows
+                    .iter()
+                    .filter(|sql| sql.contains("; CREATE tool_call ") && sql.contains(&quoted));
+                rows.next_back().cloned()
+            };
+            let mut row = written();
+            for _ in 0..400 {
+                if row.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                row = written();
+            }
+            let label = format!("{tool} in {session}");
+            let row = row.unwrap_or_else(|| panic!("{label}: {:?}", host.stored.lock().unwrap()));
+            assert!(row.contains("tainted = true"), "{label}: {row}");
+            assert!(
+                row.contains(&format!("session_id = \"{session}\"")),
+                "{label}: {row}"
+            );
+            // An id that is no conversation key is a value and never a part of the statement.
+            let link = format!(", session = {session};");
+            assert_eq!(row.ends_with(&link), linked, "{label}: {row}");
+            assert_eq!(row.contains(", session = "), linked, "{label}: {row}");
+        }
     }
 
     #[tokio::test]
-    async fn a_span_ends_with_its_work_and_restores_its_parent() {
+    async fn a_turn_keeps_its_depth_tenant_spans_and_sources() {
+        taint_rows().await;
+
+        // Spans end with their work and give the parent back.
         let app = App::for_test("", &[]);
         ctx::scope(async {
             drop(trace_span(&app, "untraced", Map::new()));
@@ -911,9 +1069,8 @@ mod tests {
             let done = traced_stage(&app, "stage", Box::pin(async { 7 }));
             assert_eq!(done.await, 7);
             let stuck = traced_stage(&app, "stuck", Box::pin(std::future::pending::<()>()));
-            assert!(tokio::time::timeout(Duration::from_millis(5), stuck)
-                .await
-                .is_err());
+            let stuck = tokio::time::timeout(Duration::from_millis(5), stuck);
+            assert!(stuck.await.is_err());
             assert_eq!(ctx::get::<SpanId>(), Some(parent.clone()));
             outer.fail("ValueError");
             assert_eq!(ctx::get::<SpanId>(), None);
@@ -932,24 +1089,16 @@ mod tests {
             );
         })
         .await;
-    }
 
-    #[tokio::test]
-    async fn dispatch_depth_crosses_requests_and_a_loop_ends_fan_out() {
-        let app = App::for_test(
-            "[dispatch]\nmax_dispatch_depth = 2\n[a2a]\nself_id = 'Me'",
-            &[],
-        );
+        // The depth crosses requests, and a loop ends the fan-out.
+        let toml = "[dispatch]\nmax_dispatch_depth = 2\n[a2a]\nself_id = 'Me'";
+        let app = App::for_test(toml, &[]);
         ctx::scope(async {
             seed_hop_from_headers(&app, Some("1"), Some(" other "));
             assert!(!depth_exhausted(&app));
-            let sent = |hop: &str, via: &str| {
-                vec![
-                    (HOP_HEADER.to_owned(), hop.to_owned()),
-                    (VIA_HEADER.to_owned(), via.to_owned()),
-                ]
-            };
-            assert_eq!(hop_via_headers(&app), sent("2", "other,me"));
+            let sent = [(HOP_HEADER, "2"), (VIA_HEADER, "other,me")];
+            let sent = sent.map(|(name, value)| (name.to_owned(), value.to_owned()));
+            assert_eq!(hop_via_headers(&app), sent);
             assert_eq!(enter_dispatch_hop(), 2);
             assert!(depth_exhausted(&app));
         })
@@ -960,11 +1109,8 @@ mod tests {
             assert!(depth_exhausted(&app));
         })
         .await;
-    }
 
-    #[tokio::test]
-    async fn the_tenant_is_the_name_else_the_address() {
-        use crate::context::grounding::ClientEnv;
+        // The tenant is the name, else the address.
         ctx::scope(async {
             assert_eq!(turn_tenant(), None);
             for (env, tenant) in [
@@ -976,124 +1122,40 @@ mod tests {
                 (json!({"user_name": " ", "user_email": "a@x"}), None),
                 (json!([]), None),
             ] {
-                ctx::set(ClientEnv(env));
-                assert_eq!(turn_tenant().as_deref(), tenant);
+                ctx::set(ClientEnv(env.clone()));
+                assert_eq!(turn_tenant().as_deref(), tenant, "{env}");
             }
         })
         .await;
-    }
 
-    #[tokio::test]
-    async fn stored_knowledge_comes_from_the_helper() {
-        use std::os::unix::fs::PermissionsExt;
+        // Stored knowledge comes from the helper.
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("rag");
-        let script = r#"#!/bin/sh
+        let text = r#"#!/bin/sh
 printf '%s|' "$@" > "$0.args"
 echo '{"hits":[{"source":"a.md","text":"  one "},{"text":"two"},{"source":null,"text":3},"x",{"source":"n","text":""}]}'
 "#;
-        std::fs::write(&bin, script).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // A child another test starts meanwhile may hold the script open for writing for a moment.
-        for _ in 0..100 {
-            if std::process::Command::new(&bin).output().is_ok() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+        script(&bin, text).await;
+        let bin = bin.to_str().unwrap();
+        for (bin, question, found, args) in [
+            (
+                bin,
+                "how \u{e9}",
+                "MiOS knowledge relevant to this request (retrieved; cite/use if helpful, ignore if not):\n\
+                 - (a.md) one\n- () two\n- (None) 3",
+                "query|how \u{e9}|--k|4|",
+            ),
+            (bin, " ", "", "query|how \u{e9}|--k|4|"),
+            ("/nonexistent/rag", "q", "", "query|how \u{e9}|--k|4|"),
+        ] {
+            let app = App::for_test("", &[("MIOS_RAG_BIN", bin)]);
+            assert_eq!(rag_enrich(&app, question).await, found, "{bin} {question}");
+            let asked = std::fs::read_to_string(dir.path().join("rag.args")).unwrap();
+            assert_eq!(asked, args, "{bin} {question}");
         }
-        let app = App::for_test("", &[("MIOS_RAG_BIN", bin.to_str().unwrap())]);
-        assert_eq!(
-            rag_enrich(&app, "how \u{e9}").await,
-            "MiOS knowledge relevant to this request (retrieved; cite/use if helpful, ignore if not):\n\
-             - (a.md) one\n- () two\n- (None) 3"
-        );
-        let args = std::fs::read_to_string(dir.path().join("rag.args")).unwrap();
-        assert_eq!(args, "query|how \u{e9}|--k|4|");
-        assert_eq!(rag_enrich(&app, " ").await, "");
         assert_eq!(knowledge_block("no such table"), "");
-        let app = App::for_test("", &[("MIOS_RAG_BIN", "/nonexistent/rag")]);
-        assert_eq!(rag_enrich(&app, "q").await, "");
-    }
 
-    #[test]
-    fn a_plan_leads_to_the_calls_python_makes() {
-        let read = json!({"permission": "read"});
-        let mut verbs = json!({
-            "mios_apps": {"permission": "read", "params": {"filter": {"type": "string"}}},
-            "service_status": {"permission": "read",
-                "params": {"name": {"type": "string"}, "n": {"default": 5}}},
-            "open_app": {"permission": "write"},
-            "read_file": {"permission": "read", "params": {"path": {}}},
-        });
-        for verb in [
-            "list_windows",
-            "system_status",
-            "container_status",
-            "process_list",
-            "web_search",
-            "service_list",
-        ] {
-            verbs[verb] = read.clone();
-        }
-        let calls = |plan: Value, domain: Option<&str>| {
-            let core = live_state_verbs(&plan, domain);
-            read_tool_calls(&verbs, &plan, core, &["web_search"])
-                .iter()
-                .map(|(tool, args)| format!("{tool}{args}").replace("{}", ""))
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-        let hints = json!([
-            "open_app",
-            "web_search",
-            "read_file",
-            "service_list",
-            "mios_apps"
-        ]);
-        assert_eq!(
-            calls(json!({"hint_tools": hints}), Some("system")),
-            "service_list"
-        );
-        let given = json!({"hint_tools": ["mios_apps", "service_status"],
-            "inventory_filter": " steam ", "_target_service": "sshd "});
-        assert_eq!(
-            calls(given, None),
-            r#"mios_apps{"filter":"steam"} service_status{"name":"sshd"}"#
-        );
-        for (scope, domain, expected) in [
-            (
-                "live",
-                None,
-                "list_windows process_list container_status system_status",
-            ),
-            ("Live ", Some("system"), "system_status container_status"),
-            ("live", Some("apps_windows"), "list_windows"),
-            ("inventory", Some("system"), "mios_apps"),
-            (
-                "",
-                None,
-                "system_status mios_apps process_list container_status list_windows",
-            ),
-            ("", Some("system"), "system_status"),
-            ("", Some("apps_windows"), "list_windows"),
-        ] {
-            let plan = json!({"local_state": true, "state_scope": scope});
-            assert_eq!(calls(plan, domain), expected, "{scope} {domain:?}");
-        }
-        let plan = json!({"local_state": true, "state_scope": "live",
-            "hint_tools": ["service_status", "system_status"], "_target_service": "sshd"});
-        assert_eq!(
-            calls(plan, Some("system")),
-            r#"service_status{"name":"sshd"} system_status"#
-        );
-        // A state verb that is also hinted is asked for once, even when it fails.
-        let plan = json!({"local_state": true, "state_scope": "inventory",
-            "hint_tools": ["mios_apps", "service_list"]});
-        assert_eq!(calls(plan, None), "mios_apps service_list");
-    }
-
-    #[tokio::test]
-    async fn a_calculation_is_needed_only_when_the_model_says_true() {
+        // A calculation is needed only when the model says true.
         for (status, content, needed) in [
             (200, "{\"needs_compute\": true}", true),
             (200, "{\"needs_compute\": \"true\"}", false),
@@ -1104,123 +1166,114 @@ echo '{"hits":[{"source":"a.md","text":"  one "},{"text":"two"},{"source":null,"
             let (url, seen) = lane(status, reply).await;
             let env = [("MIOS_AGENT_PIPE_PLANNER_ENDPOINT", url.as_str())];
             let app = App::for_test("", &env);
-            assert_eq!(needs_compute(&app, "19387*4472").await, needed, "{content}");
-            assert!(!needs_compute(&app, " ").await);
+            assert_eq!(
+                needs_compute(&app, "19387*4472").await,
+                needed,
+                "{status} {content}"
+            );
+            assert!(!needs_compute(&app, " ").await, "{status} {content}");
             let seen = seen.lock().unwrap();
-            assert_eq!(seen.len(), 1);
-            assert_eq!(seen[0]["messages"][1]["content"], "19387*4472");
+            assert_eq!(seen.len(), 1, "{status} {content}");
+            let asked: Value = serde_json::from_str(&seen[0]).unwrap();
+            assert_eq!(
+                asked["messages"][1]["content"], "19387*4472",
+                "{status} {content}"
+            );
         }
-    }
 
-    #[tokio::test]
-    async fn an_embedding_request_is_written_as_python_writes_it() {
-        let sent = Arc::new(Mutex::new(String::new()));
-        let keep = sent.clone();
-        let reply = move |body: String| async move {
-            *keep.lock().unwrap() = body;
-            axum::Json(json!({"data": [{"embedding": [1.0]}]}))
-        };
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/v1/embeddings", listener.local_addr().unwrap());
-        let router = axum::Router::new().route("/v1/embeddings", axum::routing::post(reply));
-        tokio::spawn(async move { axum::serve(listener, router).await });
-        let env = [
-            ("MIOS_VERB_EMBED_URL", url.as_str()),
-            ("MIOS_AI_EMBED_MODEL", "e"),
-        ];
-        embed_one(&App::for_test("", &env), "\u{e9}", None, "t", false).await;
-        assert_eq!(
-            *sent.lock().unwrap(),
-            r#"{"model": "e", "input": "\u00e9"}"#
-        );
-    }
-
-    #[tokio::test]
-    async fn one_text_becomes_one_vector() {
-        let (url, seen) = lane(200, json!({"data": [{"embedding": [1, 0.5]}]})).await;
-        let env = [
-            ("MIOS_VERB_EMBED_URL", url.as_str()),
-            ("MIOS_AI_EMBED_MODEL", "e"),
-        ];
-        let app = App::for_test("", &env);
-        let prefix = Some(SEARCH_QUERY);
-        assert_eq!(
-            embed_one(&app, "a", prefix, "t", false).await,
-            Some(vec![1.0, 0.5])
-        );
-        embed_one(&app, "search_query: b", prefix, "t", false).await;
-        embed_one(&app, "c", None, "t", false).await;
-        assert_eq!(embed_one(&app, " ", prefix, "t", false).await, None);
-        assert_eq!(
-            *seen.lock().unwrap(),
-            [
-                json!({"model": "e", "input": "search_query: a"}),
-                json!({"model": "e", "input": "search_query: b"}),
-                json!({"model": "e", "input": "c"}),
-            ]
-        );
-        for (status, reply) in [
-            (200, json!({"data": []})),
-            (200, json!({"data": [{"embedding": []}]})),
-            (200, json!({"data": [{"embedding": ["x"]}]})),
-            (200, json!([])),
-            (503, json!({"data": [{"embedding": [1]}]})),
+        // One text becomes one vector, asked for in Python's own spelling of JSON.
+        let good = json!({"data": [{"embedding": [1, 0.5]}]});
+        let whole = json!({"data": [{"embedding": [1]}]});
+        let asked = Some(SEARCH_QUERY);
+        let vector = Some(vec![1.0, 0.5]);
+        for (status, reply, text, prefix, got, sent) in [
+            (
+                200,
+                good.clone(),
+                "a",
+                asked,
+                vector.clone(),
+                r#"{"model": "e", "input": "search_query: a"}"#,
+            ),
+            (
+                200,
+                good.clone(),
+                "search_query: b",
+                asked,
+                vector.clone(),
+                r#"{"model": "e", "input": "search_query: b"}"#,
+            ),
+            (
+                200,
+                good.clone(),
+                "c",
+                None,
+                vector,
+                r#"{"model": "e", "input": "c"}"#,
+            ),
+            (
+                200,
+                whole.clone(),
+                "\u{e9}",
+                None,
+                Some(vec![1.0]),
+                r#"{"model": "e", "input": "\u00e9"}"#,
+            ),
+            (200, good, " ", asked, None, ""),
+            (
+                200,
+                json!({"data": []}),
+                "a",
+                asked,
+                None,
+                r#"{"model": "e", "input": "search_query: a"}"#,
+            ),
+            (
+                200,
+                json!({"data": [{"embedding": []}]}),
+                "a",
+                asked,
+                None,
+                r#"{"model": "e", "input": "search_query: a"}"#,
+            ),
+            (
+                200,
+                json!({"data": [{"embedding": ["x"]}]}),
+                "a",
+                asked,
+                None,
+                r#"{"model": "e", "input": "search_query: a"}"#,
+            ),
+            (
+                200,
+                json!([]),
+                "a",
+                asked,
+                None,
+                r#"{"model": "e", "input": "search_query: a"}"#,
+            ),
+            (
+                503,
+                whole,
+                "a",
+                asked,
+                None,
+                r#"{"model": "e", "input": "search_query: a"}"#,
+            ),
         ] {
-            let (url, _) = lane(status, reply).await;
-            let app = App::for_test("", &[("MIOS_VERB_EMBED_URL", &url)]);
-            assert_eq!(embed_one(&app, "a", prefix, "t", false).await, None);
+            let label = format!("{status} {reply} {text}");
+            let (url, seen) = lane(status, reply).await;
+            let env = [
+                ("MIOS_VERB_EMBED_URL", url.as_str()),
+                ("MIOS_AI_EMBED_MODEL", "e"),
+            ];
+            let app = App::for_test("", &env);
+            assert_eq!(
+                embed_one(&app, text, prefix, "t", false).await,
+                got,
+                "{label}"
+            );
+            assert_eq!(seen.lock().unwrap().join(" "), sent, "{label}");
         }
-    }
-
-    #[tokio::test]
-    async fn an_embedding_request_is_worded_like_the_other_requests() {
-        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
-        let keep = |State(seen): State<Arc<Mutex<Vec<String>>>>, body: String| async move {
-            seen.lock().unwrap().push(body);
-            Json(json!({"data": [{"embedding": [1]}]}))
-        };
-        let routes = Router::new().fallback(post(keep)).with_state(seen.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, routes).await });
-        let env = [
-            ("MIOS_VERB_EMBED_URL", url.as_str()),
-            ("MIOS_AI_EMBED_MODEL", "m"),
-        ];
-        let app = App::for_test("", &env);
-        assert!(embed_one(&app, "é", None, "t", false).await.is_some());
-        assert_eq!(
-            *seen.lock().unwrap(),
-            [r#"{"model": "m", "input": "\u00e9"}"#]
-        );
-    }
-
-    #[test]
-    fn repeated_embedding_failures_are_logged_once_an_interval() {
-        let failures = EmbedFailures::default();
-        let first = failures.note("down", 60.0, 100.0);
-        assert_eq!(first.as_deref(), Some("embed call failed: down"));
-        assert_eq!(failures.note("down", 60.0, 101.0), None);
-        assert_eq!(failures.note("down", 60.0, 159.0), None);
-        assert_eq!(
-            failures.note("down", 60.0, 160.0).as_deref(),
-            Some("embed call failed: down (+2 more suppressed in last 60s)")
-        );
-        let next = failures.note("down", 60.0, 220.0);
-        assert_eq!(next.as_deref(), Some("embed call failed: down"));
-    }
-
-    #[test]
-    fn a_polish_call_goes_to_v1_once() {
-        let (url, body) = polish_post("http://h:1/v1/", "m", &json!([]), 5, 0.0);
-        assert_eq!(url, "http://h:1/v1/chat/completions");
-        assert_eq!(
-            py::dumps(&body),
-            r#"{"model": "m", "messages": [], "stream": false, "max_tokens": 5, "temperature": 0.0}"#
-        );
-        assert_eq!(
-            polish_post("http://h:1", "m", &json!([]), 5, 0.0).0,
-            "http://h:1/v1/chat/completions"
-        );
     }
 }

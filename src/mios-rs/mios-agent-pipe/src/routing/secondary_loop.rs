@@ -820,55 +820,63 @@ async fn run(app: &Arc<App>, turn: ToolLoop<'_>) -> Result<LoopEnd, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        ctx,
-        routing::chat::{ReplayActive, ReplayLlmQueue, ReplayQueue, ReplayToolQueue},
+    use axum::{body::Body, http::StatusCode, response::IntoResponse, Router};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
     };
-    use std::sync::Mutex;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-    const BAD: &str = r#"{"success": false}"#;
-    const GOOD: &str = r#"{"success": true, "n": 1}"#;
-
-    fn call(id: &str, args: &str) -> Value {
-        json!({"id": id, "type": "function", "function": {"name": "look", "arguments": args}})
+    fn call(id: &str, name: &str, q: &str) -> Value {
+        let args = json!({ "q": q }).to_string();
+        json!({"id": id, "type": "function", "function": {"name": name, "arguments": args}})
     }
 
     fn says(text: &str) -> Value {
-        json!({"choices": [{"message": {"role": "assistant", "content": text}, "finish_reason": "stop"}]})
+        json!({"content": text})
     }
 
     fn calls(calls: &[Value]) -> Value {
-        json!({"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": calls},
-            "finish_reason": "tool_calls"}]})
+        json!({"content": "", "tool_calls": calls})
     }
 
-    fn app(settings: &str) -> Arc<App> {
+    fn look(id: &str, q: &str) -> Value {
+        calls(&[call(id, "look", q)])
+    }
+
+    fn tools(names: &[&str]) -> Vec<Value> {
+        let tool = |name| json!({"type": "function", "function": {"name": name}});
+        names.iter().map(tool).collect()
+    }
+
+    /// What the model reads of a `look` that failed (every command with "bad" in it does).
+    const BAD: &str = "tool 1: {\"error\": {\"message\": \"verb execution failed\", \"type\": \
+                       \"invalid_request_error\", \"code\": \"tool_execution_failed\"}}";
+
+    /// And of one that did not.
+    fn good(id: &str, q: &str) -> String {
+        format!("tool {id}: look {q}")
+    }
+
+    /// `text` with what the tools printed in place of the executor's envelope around it, which holds a duration.
+    fn printed(text: &str) -> String {
+        static ENVELOPE: LazyLock<Regex> = LazyLock::new(|| {
+            pattern(r#"\{\\*"success\\*": true, .*?"output\\*": \\*"(.*?)\\*", .*?\}\}"#)
+        });
+        ENVELOPE.replace_all(text, "$1").into_owned()
+    }
+
+    fn app(settings: &str, env: &[(&str, &str)]) -> Arc<App> {
         let toml = format!(
-            "[ports]\nagent_pipe = 8640\ncpu_node = 8530\n[agent_pipe]\n{settings}\n\
-             [verbs.look]\nsection = 'x'\npermission = 'read'\n"
+            "[ai]\nhitl_arbiter_fail = 'open'\nhitl_arbiter_url = 'http://127.0.0.1:1'\n\
+             [verbs]\n_defaults.section = 'x'\nlook = {{cmd = 'look {{q}}', permission = 'read'}}\n\
+             change = {{cmd = 'change {{q}}', permission = 'Write'}}\n\
+             [ports]\nagent_pipe = 8640\ncpu_node = 8530\n[agent_pipe]\n{settings}"
         );
-        let nowhere = "http://127.0.0.1:1/v1";
-        App::for_test(
-            &toml,
-            &[
-                ("MIOS_DB_URL", "http://127.0.0.1:1"),
-                ("MIOS_DAEMON_ENDPOINT", nowhere),
-                ("MIOS_REFINE_ENDPOINT", nowhere),
-                ("MIOS_REFINE_MODEL", "r"),
-            ],
-        )
+        App::for_test(&toml, env)
     }
 
-    fn start() -> [Value; 2] {
-        [json!({"role": "system", "content": "sys"}), user("go")]
-    }
-
-    fn turn<'a>(
-        messages: &'a [Value],
-        tools: &'a [Value],
-        push: Push<'a>,
-        endpoint: &'a str,
-    ) -> ToolLoop<'a> {
+    fn turn<'a>(endpoint: &'a str, messages: &'a [Value], tools: &'a [Value]) -> ToolLoop<'a> {
         ToolLoop {
             endpoint,
             model: "m",
@@ -876,7 +884,7 @@ mod tests {
             messages,
             tools,
             timeout: 5.0.into(),
-            push,
+            push: &|_| (),
             allow_write: false,
             tool_choice: None,
             session_id: None,
@@ -888,326 +896,438 @@ mod tests {
         }
     }
 
-    /// One turn whose model replies and tool results come from the replay queues. Returns its end, its new messages
-    /// (role and text) and its progress notes.
-    async fn replay(
+    fn start() -> [Value; 2] {
+        [json!({"role": "system", "content": "sys"}), user("go")]
+    }
+
+    /// Counts the streamed replies that are over or that the loop has let go of.
+    struct Closed(Arc<AtomicUsize>);
+
+    impl Drop for Closed {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    async fn until(done: impl Fn() -> bool) -> bool {
+        for _ in 0..500 {
+            if done() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    /// Everything one turn did, and the requests it sent, for `replies` of the model in order. null is a refused
+    /// request. A list is a streamed reply: its pieces, where null is its proper end, "stall" never goes on, "break"
+    /// cuts the connection and any other text is waited for in an event. `how` holds what the caller asks for; with
+    /// `room`, no more events than that are ever taken.
+    async fn run_turn(
+        label: &Value,
         settings: &str,
+        how: &Value,
         replies: Vec<Value>,
-        results: &[&str],
-    ) -> (LoopEnd, Vec<(String, String)>, Vec<String>) {
-        let rows = |key: &str, values: Vec<Value>| {
-            ReplayQueue::new(
-                values
-                    .into_iter()
-                    .map(|v| json!({"meta": {key: v}}))
-                    .collect(),
-            )
-        };
-        let model = rows("completion", replies);
-        let tools = rows("output", results.iter().map(|text| json!(text)).collect());
-        let left = model.clone();
-        let app = app(settings);
-        let notes = Mutex::new(Vec::new());
-        let push = |text: &str| notes.lock().unwrap().push(text.to_owned());
-        let end = ctx::scope(async {
-            ctx::set(ReplayActive(true));
-            ctx::set(ReplayLlmQueue(model));
-            ctx::set(ReplayToolQueue(tools));
-            let offered = [json!({"type": "function", "function": {"name": "look"}})];
-            let messages = start();
-            let turn = turn(&messages, &offered, &push, "http://127.0.0.1:1/v1");
-            v1_secondary_tool_loop(&app, turn).await.unwrap()
-        })
-        .await;
-        assert_eq!(left.pop(), None, "every recorded reply was asked for");
-        let added = end.messages[2..].iter();
-        let added = added.map(|m| (py::str(&m["role"]), py::str(&m["content"])));
-        let added = added.collect();
-        (end, added, notes.into_inner().unwrap())
-    }
+    ) -> (Value, Vec<Value>) {
+        let (asked, events, commands, notes) = <(
+            Arc<Mutex<Vec<Value>>>,
+            Arc<Mutex<Vec<Value>>>,
+            Arc<Mutex<Vec<String>>>,
+            Mutex<Vec<String>>,
+        )>::default();
+        let closed = Arc::new(AtomicUsize::new(0));
+        let streams = replies.iter().filter(|reply| reply.is_array()).count();
+        let expected = replies.len();
 
-    fn answer(end: &LoopEnd) -> Option<&str> {
-        end.answer.as_ref()?["content"].as_str()
-    }
-
-    #[tokio::test]
-    async fn a_disclaimer_is_nudged_once() {
-        let mut second = says("X is so, no news.");
-        second["choices"][0]["message"]["reasoning_content"] = "hm".into();
-        let (end, added, notes) = replay("", vec![says("I cannot, no data."), second], &[]).await;
-        assert_eq!(answer(&end), Some("X is so, no news."));
-        assert_eq!(end.finish_reason.as_deref(), Some("stop"));
-        assert_eq!(added[1], ("user".into(), TOOL_NUDGE.into()));
-        assert_eq!(notes, [" \u{1faa4}", "\n\n\u{1f916} m thinking:\nhm\n"]);
-        assert_eq!(added.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn giving_up_after_a_failure_gets_a_diagnosis_and_another_try() {
-        let replies = vec![
-            calls(&[call("1", "{}")]),
-            says("I stop."),
-            says("Try another path."),
-            says("<think> t </think>Done."),
-        ];
-        let (end, added, notes) = replay("reflexion_enable = false", replies, &[BAD]).await;
-        assert_eq!(answer(&end), Some("<think> t </think>Done."));
-        assert_eq!(
-            added[3].1,
-            format!(
-                "{REPLAN_NUDGE}\n\nMONITOR DIAGNOSIS (a second perspective): Try another path."
-            )
-        );
-        let expected = [
-            " \u{1f501}1",
-            " \u{1fa7a}",
-            "\n\n\u{1f916} m thinking:\nt\n",
-        ];
-        assert_eq!(notes, expected);
-    }
-
-    #[tokio::test]
-    async fn a_correction_is_followed_and_the_failed_call_is_not_run_again() {
-        let fix = says(r#"{"tool":"look","args":{"q":"b"},"rationale":"why"}"#);
-        let again = calls(&[call("2", r#"{"q": "\u00e9"}"#), call("3", r#"{"q":"b"}"#)]);
-        let replies = vec![
-            calls(&[call("1", "{\"q\":\"\u{e9}\"}")]),
-            fix,
-            again,
-            says("Fine."),
-            says("No idea why."),
-            says("Really fine."),
-        ];
-        let (end, added, notes) = replay("no_progress_window = 5", replies, &[BAD, GOOD]).await;
-        assert_eq!(answer(&end), Some("Really fine."));
-        let texts: Vec<_> = added.iter().map(|(_, text)| text.as_str()).collect();
-        assert_eq!(
-            texts[2],
-            "SYSTEM REFLEXION: A tool call failed. Corrective action suggested: tool=look, \
-            args={\"q\": \"b\"}. Analyze and proceed with this revised approach."
-        );
-        assert_eq!(texts[4], GOOD);
-        assert_eq!(
-            texts[5],
-            "{\"success\": false, \"error\": \"tool_execution_failed: This exact tool call \
-            previously failed in this turn. Do not retry the same call.\"}"
-        );
-        assert_eq!(notes[0], " \u{1f9e0}[Reflecting]");
-        assert_eq!(notes[1], "\n\n\u{1f916} Reflexion correction: why\n");
-    }
-
-    #[tokio::test]
-    async fn every_limit_ends_the_turn_without_an_answer() {
-        let one = || calls(&[call("1", "{}")]);
-        let two = || calls(&[call("2", r#"{"q":2}"#)]);
-        let half =
-            json!({"choices": [{"message": {"content": "Half"}, "finish_reason": "length"}]});
-        let cases = [
-            ("no_progress_window = 2", vec![one(), two()], vec![GOOD, GOOD],
-                "SYSTEM ALERT: Runaway loop detected (repeated identical tool names). Terminating loop."),
-            ("", vec![one(), says(r#"{"tool":""}"#)], vec![BAD],
-                "SYSTEM ALERT: Reflection determined the failure is unfixable. Terminating loop."),
-            ("max_consecutive_failures = 1", vec![one()], vec![BAD],
-                "SYSTEM ALERT: Maximum consecutive tool failures reached. Terminating loop."),
-            ("tool_max_iters = 1", vec![one()], vec![GOOD], OUT_OF_ROUNDS),
-            ("", vec![one(), one()], vec![GOOD], GOOD),
-            ("", vec![half], vec![], ""),
-            ("wall_clock_budget_s = 0", vec![], vec![],
-                "SYSTEM ALERT: You have exceeded the maximum execution time budget of 0.0 seconds for this turn. \
-                 Do NOT make any more tool calls. Summarize the information you have gathered and provide a final \
-                 answer to the user now."),
-        ];
-        for (settings, replies, results, last) in cases {
-            let (end, added, _) = replay(settings, replies, &results).await;
-            assert!(end.answer.is_none(), "{settings}");
-            let text = added.last().map_or("", |(_, text)| text);
-            assert_eq!(text, last, "{settings}");
-            assert_eq!(end.backend_failed, added.is_empty(), "{settings}");
-        }
-    }
-
-    #[tokio::test]
-    async fn only_a_state_changing_success_clears_a_failure() {
-        let settings = |permission: &str| {
-            format!(
-                "reflexion_enable = false\nno_progress_window = 9\n\
-                 [verbs.next]\nsection = 'x'\npermission = '{permission}'"
-            )
-        };
-        let mut second = call("2", "{}");
-        second["function"]["name"] = "next".into();
-        let replies = || {
-            vec![
-                calls(&[call("1", "{}")]),
-                calls(std::slice::from_ref(&second)),
-                says("Done."),
-            ]
-        };
-        let (end, _, notes) = replay(&settings("Write"), replies(), &[BAD, GOOD]).await;
-        assert_eq!((answer(&end), notes.len()), (Some("Done."), 0));
-        let more = [replies(), vec![says("Why."), says("Really done.")]].concat();
-        let (end, _, notes) = replay(&settings("read"), more, &[BAD, GOOD]).await;
-        assert_eq!(answer(&end), Some("Really done."));
-        assert_eq!(notes, [" \u{1f501}1", " \u{1fa7a}"]);
-    }
-
-    #[tokio::test]
-    async fn a_written_call_is_run() {
-        let written = "Now <tool_call>{\"name\":\"look\",\"arguments\":{\"q\":1}}</tool_call>";
-        let (end, added, notes) = replay("", vec![says(written), says("Got it.")], &[GOOD]).await;
-        assert_eq!(answer(&end), Some("Got it."));
-        assert_eq!((added[0].1.as_str(), added[1].1.as_str()), ("Now", GOOD));
-        assert_eq!(notes, [" \u{1f6df}"]);
-    }
-
-    #[test]
-    fn a_processor_lane_summarizes_without_tools_in_its_last_round() {
-        let app = app("tool_max_iters = 9");
-        let at = "http://localhost:8530/v1";
-        let tools = [json!({"type": "function", "function": {"name": "look"}})];
-        let mut messages = start().to_vec();
-        let first = messages.clone();
-        let mut turn = turn(&first, &tools, &|_| (), at);
-        let limits = Limits::of(&app, at, 0).unwrap();
-        assert_eq!(
-            (limits.rounds, limits.replans, limits.reflexion),
-            (2, 0, false)
-        );
-        assert_eq!(Limits::of(&app, at, 1).unwrap().rounds, 9);
-        let (body, offered) = round_body(&app, &turn, &limits, &messages, 0, false, false);
-        assert!(offered);
-        assert_eq!(body["max_tokens"], 240);
-        assert_eq!(
-            body["chat_template_kwargs"],
-            json!({"enable_thinking": false})
-        );
-        messages.push(json!({"role": "tool", "name": "look", "content": GOOD}));
-        let (body, offered) = round_body(&app, &turn, &limits, &messages, 1, true, false);
-        assert!(!offered);
-        assert_eq!(
-            py::dumps(&body),
-            r#"{"model": "m", "messages": [{"role": "system", "content": "sys\n\nSummarize the verified tool result concisely in 1-2 short sentences (max 60 words). Do not emit tool calls or XML tags."}, {"role": "user", "content": "go\n\nVERIFIED TOOL OUTPUT:\n[look]\n{\"success\": true, \"n\": 1}"}], "stream": false, "chat_template_kwargs": {"enable_thinking": false}, "max_tokens": 150}"#
-        );
-        assert!(round_body(&app, &turn, &limits, &messages, 1, true, true).1);
-        turn.tools = &[];
-        for asked in [json!(300), json!(1.5), json!("12"), json!([])] {
-            turn.max_tokens = Some(asked.clone());
-            let (body, _) = round_body(&app, &turn, &limits, &messages, 0, false, false);
-            assert_eq!(body["max_tokens"], asked);
-        }
-    }
-
-    #[derive(Clone, Copy)]
-    enum Ending {
-        Whole,
-        Stall,
-        Break,
-    }
-
-    /// A streamed turn whose reply starts with `piece`.
-    async fn stream_turn(
-        piece: &'static str,
-        ending: Ending,
-        budget: &str,
-    ) -> (LoopEnd, Vec<Value>, Duration) {
-        use axum::{body::Body, routing::post, Router};
-        let reply = move || async move {
-            Body::from_stream(futures_util::stream::unfold(0, move |n| async move {
-                match (n, ending) {
-                    (0, _) => Some((Ok(format!("data: {piece}\n\n")), 1)),
-                    (1, Ending::Whole) => Some((Ok("data: [DONE]\n\n".into()), 2)),
-                    (1, Ending::Break) => {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                        Some((Err(std::io::Error::other("private detail")), 2))
-                    }
-                    (_, Ending::Stall) => std::future::pending().await,
-                    _ => None,
+        let row = label.to_string();
+        let (log, sent, over) = (asked.clone(), events.clone(), closed.clone());
+        let model = move |body: String| async move {
+            let body: Value = serde_json::from_str(&body).unwrap();
+            let streamed = body["stream"] == true;
+            let mut log = log.lock().unwrap();
+            log.push(body);
+            let reply = replies.get(log.len() - 1).cloned();
+            let Some(mut reply) = reply.filter(|reply| !reply.is_null()) else {
+                let whole = json!({"choices": [{"message": says("No."), "finish_reason": "stop"}]});
+                return (StatusCode::SERVICE_UNAVAILABLE, whole.to_string()).into_response();
+            };
+            assert_eq!(streamed, reply.is_array(), "{row}: streamed");
+            let Value::Array(pieces) = reply else {
+                if reply.get("choices").is_none() && !reply.is_string() {
+                    let finish =
+                        ["stop", "tool_calls"][usize::from(reply["tool_calls"].is_array())];
+                    reply = json!({"choices": [{"message": reply, "finish_reason": finish}]});
                 }
-            }))
+                return reply.to_string().into_response();
+            };
+            let state = (pieces.into_iter(), sent, Closed(over));
+            Body::from_stream(futures_util::stream::unfold(
+                state,
+                |mut state| async move {
+                    loop {
+                        let sent = match state.0.next()? {
+                            Value::String(what) if what == "stall" => std::future::pending().await,
+                            Value::String(what) if what == "break" => {
+                                Err(std::io::Error::other("private detail"))
+                            }
+                            Value::String(text) => {
+                                let shown =
+                                    || state.1.lock().unwrap().iter().any(|e| e["text"] == *text);
+                                assert!(until(shown).await, "{text:?} was not passed on");
+                                continue;
+                            }
+                            piece if piece.is_null() => Ok("data: [DONE]\n\n".to_owned()),
+                            piece => Ok(format!("data: {piece}\n\n")),
+                        };
+                        return Some((sent, state));
+                    }
+                },
+            ))
+            .into_response()
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let at = format!("http://{}/v1", listener.local_addr().unwrap());
-        let server = Router::new().route("/v1/chat/completions", post(reply));
+        let port = listener.local_addr().unwrap().port().to_string();
+        let server = Router::new().route("/v1/chat/completions", axum::routing::post(model));
         tokio::spawn(async move { axum::serve(listener, server).await });
-        let app = app(budget);
-        let messages = start();
-        let tools = [json!({"type": "function", "function": {"name": "look"}})];
-        let mut turn = turn(&messages, &tools, &|_| (), &at);
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let kept = events.clone();
-        turn.on_delta = Some(Arc::new(move |event| {
-            kept.lock().unwrap().push(event);
-            Box::pin(async {})
-        }));
-        let began = Instant::now();
-        let end = v1_secondary_tool_loop(&app, turn).await.unwrap();
-        let events = events.lock().unwrap().clone();
-        (end, events, began.elapsed())
-    }
 
-    #[tokio::test]
-    async fn a_broken_stream_reports_within_the_budget() {
-        let first = r#"{"choices":[{"delta":{"content":"First"}}]}"#;
-        let (end, events, _) = stream_turn(first, Ending::Break, "").await;
-        assert!(end.backend_failed && end.answer.is_none());
-        assert_eq!(
-            (&events[0]["text"], &events[0]["round"]),
-            (&json!("First"), &json!(0))
+        let folder = tempfile::tempdir().unwrap();
+        let socket = folder.path().join("launcher.sock");
+        let broker = tokio::net::UnixListener::bind(&socket).unwrap();
+        let log = commands.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = broker.accept().await {
+                let (mut stream, mut line) = (BufReader::new(stream), String::new());
+                stream.read_line(&mut line).await.unwrap();
+                let line = line
+                    .trim_end()
+                    .trim_start_matches("CAPTURE_JSON: ")
+                    .to_owned();
+                let reply = json!({"stdout": line, "exit_code": i32::from(line.contains("bad"))});
+                log.lock().unwrap().push(line);
+                stream
+                    .write_all(reply.to_string().as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let at = format!("http://localhost:{port}/v1");
+        let diagnose = (how["diagnose"] != false).to_string();
+        let cpu = if how["cpu"] == true { &port } else { "8530" };
+        let app = app(
+            settings,
+            &[
+                ("MIOS_DB_URL", "http://127.0.0.1:1"),
+                ("MIOS_LAUNCHER_SOCK", socket.to_str().unwrap()),
+                ("MIOS_REFINE_ENDPOINT", &at),
+                ("MIOS_REFINE_MODEL", "r"),
+                ("MIOS_DAEMON_ENDPOINT", &at),
+                ("MIOS_DAEMON_MODEL", "d"),
+                ("MIOS_DAEMON_DIAGNOSE", &diagnose),
+                ("MIOS_PORTS_CPU_NODE", cpu),
+            ],
         );
-        let error =
-            json!({"kind": "error", "model": "m", "error": "inference_unavailable", "round": 0});
-        assert_eq!(events[1..], [error]);
-        let (end, events, took) =
-            stream_turn(first, Ending::Stall, "wall_clock_budget_s = 0.3").await;
-        assert!(end.backend_failed && events.len() == 1, "{events:?}");
-        assert!(took < Duration::from_secs(4), "{took:?}");
+        let (messages, offered) = (start(), tools(&["look", "change"]));
+        let offered = &offered[..if how["tools"] == false { 0 } else { 2 }];
+        let push = |text: &str| {
+            // How a tool's own use is announced is the executor's matter.
+            if !text.starts_with(" \u{1f527}") && !text.starts_with("\n\n\u{1f91d}") {
+                notes.lock().unwrap().push(text.to_owned());
+            }
+        };
+        let mut turn = turn(&at, &messages, offered);
+        turn.push = &push;
+        turn.allow_write = how["allow_write"] == true;
+        turn.tool_choice = how.get("tool_choice").cloned();
+        turn.max_tokens = how.get("max_tokens").cloned();
+        if streams > 0 {
+            let (kept, room) = (events.clone(), how["room"].as_u64().unwrap_or(99));
+            turn.on_delta = Some(Arc::new(move |event| {
+                let mut kept = kept.lock().unwrap();
+                if kept.len() as u64 >= room {
+                    return Box::pin(std::future::pending());
+                }
+                kept.push(event);
+                Box::pin(async {})
+            }));
+        }
+        // Less than the request's own five seconds.
+        let limit = [60.0, 4.0][usize::from(settings.contains("wall_clock"))];
+        let end = timeout(seconds(limit), v1_secondary_tool_loop(&app, turn)).await;
+        let end = end
+            .unwrap_or_else(|_| panic!("{label}: out of time"))
+            .unwrap();
+        let requests = asked.lock().unwrap().len();
+        assert_eq!(requests, expected, "{label}: requests");
+        let let_go = until(|| closed.load(Ordering::SeqCst) == streams).await;
+        assert!(let_go, "{label}: a reply is left open");
+        assert_eq!(end.messages[..2], messages);
+        let added = end.messages[2..].iter().map(|message| {
+            let text = py::str_or_empty(&message["content"]);
+            let mut who = py::str(&message["role"]);
+            for call in message["tool_calls"].as_array().into_iter().flatten() {
+                who = format!("{who} +{}", py::str(&call["id"]));
+            }
+            if who == "tool" {
+                who = format!("tool {}", py::str(&message["tool_call_id"]));
+            }
+            format!("{who}: {}", printed(&text))
+        });
+        let done = json!({
+            "answer": end.answer.map(|message| message["content"].clone()),
+            "finish": end.finish_reason,
+            "failed": end.backend_failed,
+            "added": added.collect::<Vec<_>>(),
+            "commands": *commands.lock().unwrap(),
+            "notes": *notes.lock().unwrap(),
+            "events": *events.lock().unwrap(),
+        });
+        let asked = asked.lock().unwrap().clone();
+        (done, asked)
     }
 
+    /// One turn a row: its label, settings, what the caller asks for, the model's replies and what comes of it. What a
+    /// row leaves out is as in `usual`; `asked` names the requests to compare by their place.
     #[tokio::test]
-    async fn a_streamed_tool_call_is_shown_with_the_reasoning() {
-        let piece = r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"1","type":"function",
-            "function":{"name":"nope","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#;
-        let piece = Box::leak(piece.replace('\n', "").into_boxed_str());
-        let (end, events, _) = stream_turn(piece, Ending::Whole, "").await;
-        let shown = json!({"kind": "reasoning", "model": "m", "round": 0, "text": "\n\u{1f527} nope({})\n"});
-        assert_eq!(events, [shown]);
-        // An unknown tool is skipped, which ends the turn for a final answer without tools.
-        assert_eq!(end.messages.len(), 4);
-        assert_eq!(end.messages[2]["tool_calls"][0]["id"], "1");
-        assert!(end.answer.is_none() && !end.backend_failed);
+    async fn a_turn_does_what_its_replies_and_limits_say() {
+        let usual = json!({"answer": null, "finish": "stop", "failed": false, "added": [], "commands": [], "notes": [],
+            "events": []});
+        let alert = |text: &str| format!("user: SYSTEM ALERT: {text} Terminating loop.");
+        let nudge = format!("user: {TOOL_NUDGE}");
+        let replan = format!("user: {REPLAN_NUDGE}");
+        let diagnosed =
+            format!("{replan}\n\nMONITOR DIAGNOSIS (a second perspective): Try another path.");
+        let asks_monitor = format!(
+            "You are the MiOS pipeline MONITOR. A step just FAILED.\nUser goal: go\nFailed step result: {}\nIn 1-2 \
+             sentences: WHY did it likely fail, and what DIFFERENT, concrete tool action should be tried next to \
+             fulfil the goal? Be specific and actionable. If it genuinely cannot succeed, say so plainly.",
+            BAD.replacen("tool 1: ", "", 1)
+        );
+        let written = "<tool_call>{\"name\":\"look\",\"arguments\":{\"q\":1}}</tool_call>";
+        let example = format!("Literal syntax: `{written}`");
+        let escaped =
+            json!({"id": "2", "function": {"name": "look", "arguments": r#"{"q": "bad \u00e9"}"#}});
+        let fix = says(r#"{"tool":"look","args":{"q":"b"},"rationale":"why"}"#);
+        let whole = json!([
+            ["a plain answer ends the turn", "", {}, [says("A plain final answer.")], {"answer": "A plain final answer."}],
+            ["a disclaimer is nudged once", "", {},
+                [says("I cannot, no data."), {"content": "X is so, no news.", "reasoning_content": "hm"}],
+                {"answer": "X is so, no news.", "added": ["assistant: I cannot, no data.", nudge],
+                 "notes": [" \u{1faa4}", "\n\n\u{1f916} m thinking:\nhm\n"]}],
+            ["no tools, no nudge", "", {"tools": false}, [says("I cannot, no data.")], {"answer": "I cannot, no data."}],
+            ["giving up after a failure gets a diagnosis and another try", "reflexion_enable = false", {},
+                [look("1", "bad"), says("I stop."), says("Try another path."), says("<think> t </think>Done.")],
+                {"answer": "<think> t </think>Done.", "commands": ["look bad"],
+                 "added": ["assistant +1: ", BAD, "assistant: I stop.", diagnosed],
+                 "notes": [" \u{1f501}1", " \u{1fa7a}", "\n\n\u{1f916} m thinking:\nt\n"],
+                 "asked": {"2": {"model": "d", "messages": [user(asks_monitor)], "stream": false, "max_tokens": 220,
+                    "chat_template_kwargs": {"enable_thinking": false}}}}],
+            ["another try without a diagnosis, once", "reflexion_enable = false\nreplan_max = 1", {"diagnose": false},
+                [look("1", "bad"), says("I stop."), look("1", "bad too"), says("It failed.")],
+                {"answer": "It failed.", "commands": ["look bad", "look 'bad too'"], "notes": [" \u{1f501}1"],
+                 "added": ["assistant +1: ", BAD, "assistant: I stop.", replan, "assistant +1: ", BAD]}],
+            ["a correction is followed and the failed call is not run again", "no_progress_window = 5", {},
+                [look("1", "bad \u{e9}"), fix, calls(&[escaped, call("3", "look", "b")]), says("Fine."),
+                 says("Try another path."), says("Really fine.")],
+                {"answer": "Really fine.", "commands": ["look 'bad \u{e9}'", "look b"],
+                 "added": ["assistant +1: ", BAD, "user: SYSTEM REFLEXION: A tool call failed. Corrective action \
+                    suggested: tool=look, args={\"q\": \"b\"}. Analyze and proceed with this revised approach.",
+                    "assistant +2 +3: ", good("3", "b"), "tool 2: {\"success\": false, \"error\": \
+                    \"tool_execution_failed: This exact tool call previously failed in this turn. Do not retry the same \
+                    call.\"}", "assistant: Fine.", diagnosed],
+                 "notes": [" \u{1f9e0}[Reflecting]", "\n\n\u{1f916} Reflexion correction: why\n", " \u{1f501}1",
+                    " \u{1fa7a}"]}],
+            ["a written call is run", "", {}, [says(&format!("Now {written}")), says("Got it.")],
+                {"answer": "Got it.", "commands": ["look 1"], "notes": [" \u{1f6df}"],
+                 "added": ["assistant +rescue0: Now", good("rescue0", "1")]}],
+            ["an example of a call is an answer", "", {}, [says(&example)], {"answer": example}],
+            ["a write is refused", "", {}, [calls(&[call("1", "change", "x")])],
+                {"finish": "tool_calls", "added": ["assistant +1: ", "tool 1: (skipped change: not a read-only tool)"]}],
+            ["a successful write clears a failure", "reflexion_enable = false", {"allow_write": true},
+                [look("1", "bad"), calls(&[call("2", "change", "x")]), says("Done.")],
+                {"answer": "Done.", "commands": ["look bad", "change x"],
+                 "added": ["assistant +1: ", BAD, "assistant +2: ", good("2", "x").replace("look", "change")]}],
+            ["a successful read does not", "reflexion_enable = false", {"allow_write": true},
+                [look("1", "bad"), look("2", "x"), says("Done."), says("Try another path."), says("Really done.")],
+                {"answer": "Really done.", "commands": ["look bad", "look x"], "notes": [" \u{1f501}1", " \u{1fa7a}"],
+                 "added": ["assistant +1: ", BAD, "assistant +2: ", good("2", "x"), "assistant: Done.", diagnosed]}],
+            ["the same tool again and again", "no_progress_window = 2", {}, [look("1", "a"), look("2", "b")],
+                {"finish": "tool_calls", "commands": ["look a"], "added": ["assistant +1: ", good("1", "a"),
+                    alert("Runaway loop detected (repeated identical tool names).")]}],
+            ["the same call again and again", "no_progress_window = 1", {}, [look("1", "a")],
+                {"finish": "tool_calls", "added": [alert("Runaway loop detected (repeated identical tool calls).")]}],
+            ["no new call", "", {}, [look("1", "a"), look("2", "a")],
+                {"finish": "tool_calls", "commands": ["look a"], "added": ["assistant +1: ", good("1", "a")]}],
+            ["unfixable", "", {}, [look("1", "bad"), says(r#"{"tool":""}"#)],
+                {"finish": "tool_calls", "commands": ["look bad"], "notes": [" \u{1f9e0}[Reflecting]"],
+                 "added": ["assistant +1: ", BAD, alert("Reflection determined the failure is unfixable.")]}],
+            ["too many failures", "max_consecutive_failures = 1", {}, [look("1", "bad")],
+                {"finish": "tool_calls", "commands": ["look bad"],
+                 "added": ["assistant +1: ", BAD, alert("Maximum consecutive tool failures reached.")]}],
+            ["too many rounds", "tool_max_iters = 1", {}, [look("1", "a")],
+                {"finish": "tool_calls", "commands": ["look a"],
+                 "added": ["assistant +1: ", good("1", "a"), format!("user: {OUT_OF_ROUNDS}")]}],
+            ["no time", "wall_clock_budget_s = 0", {}, [],
+                {"finish": null, "added": ["user: SYSTEM ALERT: You have exceeded the maximum execution time budget of \
+                    0.0 seconds for this turn. Do NOT make any more tool calls. Summarize the information you have \
+                    gathered and provide a final answer to the user now."]}],
+            ["a blank answer is none", "", {}, [says(" ")], {}],
+            ["a refused request", "", {}, [null], {"finish": null, "failed": true}],
+            ["a reply that is no completion", "", {}, ["no"], {"finish": null, "failed": true}],
+            ["an answer that is no text", "", {}, [{"content": ["A"]}], {"failed": true}],
+        ]);
+        let mut rows = whole.as_array().unwrap().clone();
+        for finish in [
+            json!(null),
+            json!("length"),
+            json!("content_filter"),
+            json!("tool_calls"),
+        ] {
+            for (tools, message) in [
+                (true, says("Half")),
+                (false, says("Half")),
+                (true, look("1", "x")),
+            ] {
+                // Calls that came whole are the one thing "tool_calls" is right for.
+                if finish == "tool_calls" && message["tool_calls"].is_array() {
+                    continue;
+                }
+                let half = json!({"choices": [{"message": message, "finish_reason": finish}]});
+                let how = json!({ "tools": tools });
+                rows.push(json!(["an incomplete reply", "", how, [half], {"finish": finish, "failed": true}]));
+            }
+        }
+
+        let offered = tools(&["look", "change"]);
+        let [system, go] = start();
+        let own = json!([{"id": "own", "type": "function", "function": {"name": "look", "arguments": "{\"q\":\"x\"}"}}]);
+        let found = good("own", "x").replacen("tool own: ", "", 1);
+        let short = "sys\n\nSummarize the verified tool result concisely in 1-2 short sentences (max 60 words). Do not \
+                     emit tool calls or XML tags.";
+        let piece = |delta: Value, finish: Value| json!({"model": "served", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]});
+        let part = |part: Value| piece(json!({ "tool_calls": [part] }), Value::Null);
+        let first = piece(says("First"), Value::Null);
+        let event = |round: i64, kind: &str, model: &str, text: &str| json!({"kind": kind, "text": text, "model": model, "round": round});
+        let told = event(0, "content", "served", "First");
+        let bodies = json!([
+            ["a processor lane answers from the results alone", "tool_max_iters = 9", {"cpu": true},
+                [calls(own.as_array().unwrap()), says("X is active.")],
+                {"answer": "X is active.", "commands": ["look x"], "added": ["assistant +own: ", good("own", "x")],
+                 "asked": {
+                    "0": {"model": "m", "messages": [system, go], "stream": false, "tools": offered,
+                        "parallel_tool_calls": false, "chat_template_kwargs": {"enable_thinking": false},
+                        "max_tokens": 240},
+                    "1": {"model": "m", "messages": [{"role": "system", "content": short},
+                            {"role": "user", "content": format!("go\n\nVERIFIED TOOL OUTPUT:\n[look]\n{found}")}],
+                        "stream": false, "chat_template_kwargs": {"enable_thinking": false}, "max_tokens": 150}}}],
+            ["a processor lane without tools keeps the caller's limit", "",
+                {"cpu": true, "tools": false, "max_tokens": 300}, [says("ok")],
+                {"answer": "ok", "asked": {"0": {"model": "m", "messages": [system, go], "stream": false,
+                    "chat_template_kwargs": {"enable_thinking": false}, "max_tokens": 300}}}],
+            ["a streamed call goes round", "", {"max_tokens": 17, "tool_choice": "required"},
+                [[piece(json!({"reasoning_content": "Checking."}), json!(null)),
+                    part(json!({"index": 0, "id": "own", "type": "function",
+                        "function": {"name": "look", "arguments": "{\"q\":"}})),
+                    part(json!({"index": 0, "function": {"arguments": "\"x\"}"}})),
+                    piece(json!({}), json!("tool_calls")), null],
+                 [piece(json!({"reasoning_content": "Positive.", "content": "X is "}), json!(null)), "X is ",
+                    piece(says("active."), json!("stop")), null]],
+                {"answer": "X is active.", "commands": ["look x"], "added": ["assistant +own: ", good("own", "x")],
+                 "events": [event(0, "reasoning", "served", "Checking."),
+                    event(0, "reasoning", "m", "\n\u{1f527} look({\"q\":\"x\"})\n"),
+                    event(1, "reasoning", "served", "Positive."), event(1, "content", "served", "X is "),
+                    event(1, "content", "served", "active.")],
+                 "asked": {
+                    "0": {"model": "m", "messages": [system, go], "stream": true, "tools": offered,
+                        "parallel_tool_calls": false, "tool_choice": "required",
+                        "chat_template_kwargs": {"enable_thinking": true}, "max_tokens": 17},
+                    "1": {"model": "m", "messages": [system, go, {"role": "assistant", "content": "", "tool_calls": own},
+                            {"role": "tool", "tool_call_id": "own", "name": "look", "content": found}],
+                        "stream": true, "tools": offered, "parallel_tool_calls": false,
+                        "chat_template_kwargs": {"enable_thinking": true}, "max_tokens": 17}}}],
+            ["a streamed call of an unknown tool", "", {},
+                [[part(json!({"index": 0, "id": "1", "type": "function",
+                    "function": {"name": "nope", "arguments": "{}"}})), piece(json!({}), json!("tool_calls")), null]],
+                {"finish": "tool_calls", "added": ["assistant +1: ", "tool 1: (skipped nope: not a read-only tool)"],
+                 "events": [event(0, "reasoning", "m", "\n\u{1f527} nope({})\n")]}],
+            ["a broken stream is reported", "", {}, [[first, "First", "break"]],
+                {"finish": null, "failed": true, "events": [told, {"kind": "error", "model": "m",
+                    "error": "inference_unavailable", "round": 0}]}],
+            ["a stalled stream ends with the budget", "wall_clock_budget_s = 1", {"room": 1}, [[first, "stall"]],
+                {"finish": null, "failed": true, "events": [told]}],
+            ["a report nobody takes ends with the budget", "wall_clock_budget_s = 1", {"room": 1},
+                [[first, "First", "break"]], {"finish": null, "failed": true, "events": [told]}],
+        ]);
+        rows.extend(bodies.as_array().unwrap().iter().cloned());
+
+        for row in rows {
+            let [label, settings, how, replies, want] = &row.as_array().unwrap()[..] else {
+                panic!("a row has five parts: {row}")
+            };
+            let replies = replies.as_array().unwrap().clone();
+            let (got, asked) = run_turn(label, settings.as_str().unwrap(), how, replies).await;
+            let mut expected = usual.clone();
+            for (name, value) in want.as_object().unwrap() {
+                if name != "asked" {
+                    expected[name] = value.clone();
+                }
+            }
+            assert_eq!(got, expected, "{label} {how}");
+            for (at, body) in want["asked"].as_object().into_iter().flatten() {
+                let at: usize = at.parse().unwrap();
+                // As text, because the order of the fields counts too.
+                let sent = printed(&py::dumps(&asked[at]));
+                assert_eq!(sent, py::dumps(body), "{label}: request {at}");
+            }
+        }
     }
 
     #[test]
-    fn signatures_failures_and_windows() {
+    fn signatures_failures_windows_and_requests_of_a_round() {
         let sig =
             |args: Value| tool_call_sig(&json!({"function": {"name": "web", "arguments": args}}));
-        assert_eq!(
-            sig(json!({"q": "x", "n": 3})),
-            "web\0{\"n\": 3, \"q\": \"x\"}"
-        );
-        assert_eq!(
-            sig(json!({"q": "x", "n": 3})),
-            sig(json!(r#"{"n": 3, "q": "x"}"#))
-        );
-        assert_eq!(tool_call_sig(&json!({})), "\0null");
+        let web = "web\0{\"n\": 3, \"q\": \"x\"}";
+        for (label, got, want) in [
+            ("sorted", sig(json!({"q": "x", "n": 3})), web),
+            ("in another order", sig(json!({"n": 3, "q": "x"})), web),
+            ("as text", sig(json!(r#"{"q": "x", "n": 3}"#)), web),
+            (
+                "another tool",
+                tool_call_sig(&json!({"function": {"name": "open_url"}})),
+                "open_url\0null",
+            ),
+            ("nothing", tool_call_sig(&json!({})), "\0null"),
+        ] {
+            assert_eq!(got, want, "signature: {label}");
+        }
         for (text, expected) in [
-            (BAD, true),
+            (r#"{"success": false}"#, true),
             ("dispatch error: text_not_delivered", true),
             (r#"{"error": null}"#, true),
+            ("Dispatch Error", true),
+            ("text_not_delivered", true),
+            ("text_mismatch", true),
+            ("it is not verified", true),
+            ("no_verifiable_target", true),
+            ("tool_execution_failed", true),
+            (r#"log: "success" : false"#, true),
             (r#"{"success": true, "data": []}"#, false),
             ("", false),
         ] {
-            assert_eq!(failed(&json!({"content": text})), expected, "{text}");
+            assert_eq!(
+                failed(&json!({"role": "tool", "content": text})),
+                expected,
+                "failure: {text}"
+            );
         }
-        assert!(looks_like_disclaimer(
-            "I cannot find that, no data available."
-        ));
-        assert!(!looks_like_disclaimer(
-            "Here is the concrete answer you asked for."
-        ));
-        let rounds = |names: &[&str]| -> Vec<Vec<String>> {
-            names.iter().map(|name| vec![name.to_string()]).collect()
-        };
+        for (text, expected) in [
+            ("I cannot find that, no data available.", true),
+            ("NO DATA", true),
+            ("Here is the concrete answer you asked for.", false),
+            ("", false),
+        ] {
+            assert_eq!(looks_like_disclaimer(text), expected, "disclaimer: {text}");
+        }
         for (names, window, expected) in [
             (vec!["a", "b", "b"], 2, true),
             (vec!["a", "b", "b"], 3, false),
@@ -1216,15 +1336,58 @@ mod tests {
             (vec!["a", "b"], -1, true),
             (vec!["b"], -1, false),
         ] {
+            let rounds: Vec<_> = names.iter().map(|name| vec![name.to_string()]).collect();
             assert_eq!(
-                stuck(&rounds(&names), window),
+                stuck(&rounds, window),
                 expected,
-                "{names:?} {window}"
+                "stuck: {names:?} {window}"
             );
         }
-        let bad = Limits::of(&app("replan_max = 'x'"), "http://h/v1", 0);
+
+        let bad = Limits::of(&app("replan_max = 'x'", &[]), "http://h/v1", 0);
         assert!(bad.is_err_and(|why| why.contains("replan_max")));
-        let endless = Limits::of(&app("wall_clock_budget_s = inf"), "http://h/v1", 0);
+        let endless = Limits::of(&app("wall_clock_budget_s = inf", &[]), "http://h/v1", 0);
         assert!(endless.unwrap().budget_s.is_infinite());
+
+        // A processor lane: a lookup has two rounds, and the last one offers tools again only after a failure.
+        let (app, at) = (app("tool_max_iters = 9", &[]), "http://localhost:8530/v1");
+        let (messages, tools) = (start(), tools(&["look"]));
+        let mut turn = turn(at, &messages, &tools);
+        let limits = Limits::of(&app, at, 0).unwrap();
+        assert_eq!(
+            (limits.rounds, limits.replans, limits.reflexion),
+            (2, 0, false),
+            "a processor lane's lookup"
+        );
+        let action = Limits::of(&app, at, 1).unwrap();
+        assert_eq!(action.rounds, 9, "a processor lane's action");
+        for (round, ran, last_failed, offers) in [
+            (0, false, false, true),
+            (0, true, false, true),
+            (1, false, false, true),
+            (1, true, false, false),
+            (1, true, true, true),
+        ] {
+            let (body, offered) =
+                round_body(&app, &turn, &limits, &messages, round, ran, last_failed);
+            let label = format!("round {round}, ran {ran}, failed {last_failed}");
+            assert_eq!(
+                (offered, body.get("tools").is_some()),
+                (offers, offers),
+                "{label}"
+            );
+        }
+        for (keep, thinks) in [(false, json!(false)), (true, Value::Null)] {
+            turn.keep_thinking = keep;
+            let (body, _) = round_body(&app, &turn, &limits, &messages, 0, false, false);
+            let set = &body["chat_template_kwargs"]["enable_thinking"];
+            assert_eq!(*set, thinks, "thinking kept: {keep}");
+        }
+        turn.tools = &[];
+        for asked in [json!(300), json!(1.5), json!("12"), json!([])] {
+            turn.max_tokens = Some(asked.clone());
+            let (body, _) = round_body(&app, &turn, &limits, &messages, 0, false, false);
+            assert_eq!(body["max_tokens"], asked, "the caller's limit {asked}");
+        }
     }
 }

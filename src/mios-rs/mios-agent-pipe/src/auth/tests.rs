@@ -5,9 +5,17 @@ use super::{
     oauth::{redirect_ok, same_redirect},
     *,
 };
-use crate::shared_login::SharedLogin;
-use axum::{middleware::from_fn_with_state, routing::any};
+use crate::{
+    routing::{portal_app, portal_glass, portal_person::Forward},
+    shared_login::SharedLogin,
+};
+use axum::{
+    extract::ws::{rejection::WebSocketUpgradeRejection, WebSocketUpgrade},
+    middleware::from_fn_with_state,
+    routing::any,
+};
 use futures_util::StreamExt;
+use std::sync::atomic::AtomicUsize;
 use tower::ServiceExt;
 
 const HOST: &str = "portal.tail0000.ts.net";
@@ -31,6 +39,8 @@ type Change = fn(&mut Tables);
 pub(super) struct Store {
     tables: Mutex<Option<Tables>>,
     down: std::sync::atomic::AtomicBool,
+    /// How long it takes to answer.
+    hangs: Mutex<Duration>,
 }
 
 impl Part for Store {
@@ -47,7 +57,19 @@ fn take(rows: &mut Vec<Value>, out: impl Fn(&Value) -> bool) -> Vec<Value> {
 
 impl Store {
     /// None when this App has no such store; then `db` asks PostgreSQL.
-    pub(super) fn answer(&self, sql: &str, params: Option<&Value>) -> Option<Option<Vec<Value>>> {
+    pub(super) async fn answer(
+        &self,
+        sql: &str,
+        params: Option<&Value>,
+    ) -> Option<Option<Vec<Value>>> {
+        let hangs = *self.hangs.lock().unwrap();
+        if !hangs.is_zero() {
+            tokio::time::sleep(hangs).await;
+        }
+        self.rows(sql, params)
+    }
+
+    fn rows(&self, sql: &str, params: Option<&Value>) -> Option<Option<Vec<Value>>> {
         let mut tables = self.tables.lock().unwrap();
         let t = tables.as_mut()?;
         if self.down.load(std::sync::atomic::Ordering::SeqCst) {
@@ -55,7 +77,11 @@ impl Store {
         }
         let p = params.cloned().unwrap_or_default();
         let before = |row: &Value, end: &Value| row["expires"].as_f64() < end.as_f64();
-        let account = |row: &&Value| row["enabled"] == true && !row["password_hash"].is_null();
+        // Only what the statement itself asks for keeps an account out.
+        let account = |row: &&Value| {
+            (row["enabled"] == true || !sql.contains("enabled"))
+                && !(row["password_hash"].is_null() && sql.contains("password_hash IS NOT NULL"))
+        };
         let words: Vec<_> = sql.split_whitespace().take(3).collect();
         let rows = match (words.join(" ").as_str(), sql) {
             ("SELECT l.id, l.username,", _) => {
@@ -89,7 +115,12 @@ impl Store {
             }
             (_, sql) if sql.contains("FROM account WHERE uid") => {
                 let admin = |row: &&Value| row["uid"] == p["uid"] && row["is_admin"] == true;
-                t.accounts.iter().filter(admin).cloned().collect()
+                t.accounts
+                    .iter()
+                    .filter(admin)
+                    .filter(account)
+                    .cloned()
+                    .collect()
             }
             ("DELETE FROM portal_session", sql) if sql.contains("expires <") => {
                 take(&mut t.sessions, |row| before(row, &p["now"]));
@@ -154,6 +185,8 @@ impl Store {
 
 struct Pipe {
     app: Arc<App>,
+    /// What the gate stands before.
+    routes: Router,
     router: Router,
     cut: watch::Receiver<bool>,
     scope: Scope,
@@ -176,6 +209,47 @@ fn portal_part(user: &str, password: &str) -> Portal {
 impl Pipe {
     /// The gate as the server puts it around its routes, behind a proxy of root's that names a caller on the tailnet.
     fn new(extra: &str) -> Pipe {
+        Pipe::of(extra, true)
+    }
+
+    /// The same with this machine's own logins instead of `shared` ones. FOLDER in `extra` is this pipe's own folder.
+    fn of(extra: &str, shared: bool) -> Pipe {
+        let app = |toml: &str, env: &[(&str, &str)]| App::for_test(toml, env);
+        let pipe = Pipe::over(extra, vec!["one".to_owned()], app);
+        if !shared {
+            let part = pipe.app.part::<SharedLogin>();
+            part.servers.lock().unwrap().clear();
+        }
+        let person = |name: &str, uid: u32, meta: Value| {
+            json!({"name": name, "uid": uid, "is_admin": uid == 1000, "meta": meta, "enabled": true,
+                   "password_hash": OWN_PASSWORD})
+        };
+        let (mut off, mut program) = (
+            person("off", 1000, json!({})),
+            person("program", 1000, json!({})),
+        );
+        off["enabled"] = false.into();
+        program["password_hash"] = Value::Null;
+        *pipe.app.part::<Store>().tables.lock().unwrap() = Some(Tables {
+            accounts: vec![
+                person("owner", 1000, Value::Null),
+                person("chats", 1005, json!({"services": ["open-webui"]})),
+                person("anna", 1006, json!({"services": ["portal"]})),
+                person("nobody", 65534, json!({"services": ["portal"]})), // every Linux has this account
+                off,
+                program,
+            ],
+            ..Tables::default()
+        });
+        pipe
+    }
+
+    /// Without a store in place of PostgreSQL.
+    fn over(
+        extra: &str,
+        servers: Vec<String>,
+        app: impl FnOnce(&str, &[(&str, &str)]) -> Arc<App>,
+    ) -> Pipe {
         let folder = tempfile::tempdir().unwrap();
         let settings = folder.path().join("mcp-gateway.json");
         let known =
@@ -187,8 +261,9 @@ impl Pipe {
             crate::approvals::testing::settings("off", true)
         );
         std::fs::write(&shipped, known).unwrap();
+        let extra = extra.replace("FOLDER", folder.path().to_str().unwrap());
         let toml = format!("[mcp.gateway]\nsettings = {:?}\n{extra}", settings);
-        let app = App::for_test(
+        let app = app(
             &toml,
             &[
                 ("MIOS_VENDOR_TOML", shipped.to_str().unwrap()),
@@ -200,21 +275,12 @@ impl Pipe {
             ],
         );
         // Shared logins: a token is then plain text, and each person has their own password.
-        let servers = Mutex::new(vec!["one".to_owned()]);
+        let servers = Mutex::new(servers);
         assert!(app.preset(SharedLogin { servers }));
-        assert!(app.preset(portal_part("owner", "planted login")));
-        let person = |name: &str, uid: u32, meta: Value| {
-            json!({"name": name, "uid": uid, "is_admin": uid == 1000, "meta": meta, "enabled": true,
-                   "password_hash": OWN_PASSWORD})
-        };
-        *app.part::<Store>().tables.lock().unwrap() = Some(Tables {
-            accounts: vec![
-                person("owner", 1000, Value::Null),
-                person("chats", 1005, json!({"services": ["open-webui"]})),
-                person("anna", 1006, json!({"services": ["portal"]})),
-            ],
-            ..Tables::default()
-        });
+        assert!(app.preset(Portal {
+            secret: random_token().into_bytes(), // each machine has its own
+            ..portal_part("owner", "planted login")
+        }));
         let seen = any(|request: Request| async move {
             let scope = request.extensions().get::<Scope>().unwrap();
             let sent = json!({"signed_in": scope.signed_in, "tailnet": scope.tailnet, "user": scope.username,
@@ -224,13 +290,15 @@ impl Pipe {
         });
         let inner = Router::new()
             .route("/v1", seen.clone())
-            .route("/login", seen.clone())
-            .route("/portal/logout", seen.clone())
             .route("/portal/home/stats", seen)
             .route("/stream", get_stream())
             .route("/terminal", any(|| async { respond(101, &[], ()) }))
             .merge(router().with_state(app.clone()));
-        let router = test_gate().around(&app, inner);
+        let pages = portal::router()
+            .merge(portal_app::router())
+            .merge(portal_glass::router());
+        let routes = inner.fallback_service(pages.with_state(app.clone()));
+        let router = test_gate().around(&app, routes.clone());
         let (sender, cut) = watch::channel(false);
         let scope = Scope {
             scheme: "http".into(),
@@ -241,6 +309,7 @@ impl Pipe {
         };
         Pipe {
             app,
+            routes,
             router,
             cut,
             scope,
@@ -273,6 +342,30 @@ impl Pipe {
     fn change(&self, change: impl FnOnce(&mut Tables)) {
         let store = self.app.part::<Store>();
         change(store.tables.lock().unwrap().as_mut().unwrap());
+    }
+
+    /// What a session opens: a tool, a page of the Portal (there is no such terminal) and a websocket.
+    async fn opened(&self, cookie: &str) -> [u16; 3] {
+        let cookie = ("Cookie", cookie);
+        let socket = [cookie, ("Connection", "Upgrade"), ("Upgrade", "websocket")];
+        let terminal = self.send("/terminal", &socket).await.status().as_u16();
+        let page = self.ask("GET", "/portal/terminal/0", &[cookie]).await.0;
+        [self.ask("GET", "/v1", &[cookie]).await.0, page, terminal]
+    }
+
+    /// These requests from a program on this machine.
+    async fn check_here(&self, rows: &str) {
+        let here = direct("127.0.0.1:8700", "127.0.0.1:41000");
+        check(&self.router, &[("host", "127.0.0.1:8700")], &here, rows).await;
+    }
+
+    /// Two machines with one login database: it moves to the other one.
+    fn hand_over(&self, other: &Pipe) {
+        let [ours, theirs] = [self, other].map(|pipe| pipe.app.part::<Store>());
+        std::mem::swap(
+            &mut *ours.tables.lock().unwrap(),
+            &mut *theirs.tables.lock().unwrap(),
+        );
     }
 
     fn down(&self, down: bool) {
@@ -322,6 +415,9 @@ const PROXIED: [(&str, &str); 3] = [
     ("X-Forwarded-Proto", "https"),
     ("X-Forwarded-For", "100.64.0.9"),
 ];
+/// What `Pipe::opened` says of an administrator, and of nobody.
+const EVERYTHING: [u16; 3] = [200, 404, 101];
+const NOTHING: [u16; 3] = [401, 401, 403];
 const WEBSOCKET: &str = "Connection: keep-alive, Upgrade | Upgrade: websocket";
 
 /// `usual` headers are those of a request that does not give its own. The one named "body" is the body.
@@ -349,7 +445,8 @@ async fn send(
 }
 
 /// Rows of `STATUS METHOD PATH | NAME: VALUE | ... => WANT | ...`. A WANT is `@NAME: VALUE` for a header (`@NAME:` for
-/// none), `.KEY=JSON` for one value of a JSON body, `~TEXT` for a part of the body, else the whole body.
+/// none), `.KEY=JSON` for one value of a JSON body, `~TEXT` for a part of the body, `!TEXT` for what is not in it, else the
+/// whole body.
 async fn check(router: &Router, usual: &[(&str, &str)], scope: &Scope, rows: &str) {
     for row in rows.lines().map(str::trim).filter(|row| !row.is_empty()) {
         let (asked, wants) = row.split_once(" => ").unwrap_or((row, ""));
@@ -371,6 +468,8 @@ async fn check(router: &Router, usual: &[(&str, &str)], scope: &Scope, rows: &st
                 assert_eq!(body.get(key), Some(&value), "{row}");
             } else if let Some(want) = want.strip_prefix('~') {
                 assert!(body.contains(want), "{row}\n{body}");
+            } else if let Some(other) = want.strip_prefix('!') {
+                assert!(!body.contains(other), "{row}\n{body}");
             } else {
                 assert_eq!(body, want, "{row}");
             }
@@ -395,15 +494,30 @@ async fn the_gates_let_in_only_whom_they_should() {
     let pipe = Pipe::new("");
     let refused = r#"@set-cookie: | {"error":"sign in to the MiOS Portal first"}"#;
     pipe.check(&format!(
-        "401 GET /v1 => {refused}
+        r#"401 GET /v1 => {refused}
         401 GET / => {refused}
         401 GET /nothing/here => {refused}
         401 GET /portal/%6cogin => {refused}
         401 GET /portal/session => {refused}
         401 GET /v1 | Authorization: Bearer forged | Cookie: mios_portal=forged.0 | Tailscale-User-Login: owner@example.com | X-Forwarded-For: 127.0.0.1 | Host: localhost
         403 GET /terminal | {WEBSOCKET}
-        200 GET /login | Cookie: __Host-mios_device=1.x => ~Resume device sign-in | ~without a password
-        403 GET /login | Tailscale-Funnel-Request: ?1"
+        401 GET /portal/terminal/1
+        401 GET /portal/home.js
+        401 GET /portal/home.json
+        401 GET /portal/home/stats => @access-control-allow-origin: | {refused}
+        401 GET /portal/desktop
+        401 GET /portal/config
+        401 GET /portal/osk.json
+        401 GET /portal/osk.js/x
+        200 GET /portal/offline => ~No connection to MiOS
+        200 GET /portal/icon-maskable.svg => ~<svg
+        200 GET /portal/icon-monochrome.svg => ~<svg
+        200 GET /portal/manifest.webmanifest => ~start_url
+        200 GET /sw.js => ~addEventListener
+        200 GET /portal/glass.css => @content-type: text/css; charset=utf-8 | ~:root{{--bg:# | !password | !secret | !token
+        200 GET /portal/osk.js => @location:
+        200 GET /login | Cookie: __Host-mios_device=1.x => ~Resume device sign-in | ~without a password | ~name="password"
+        403 GET /login | Tailscale-Funnel-Request: ?1"#
     ))
     .await;
     let (status, headers, _) = pipe.ask("GET", "/", &[("Accept", "text/html")]).await;
@@ -421,6 +535,24 @@ async fn the_gates_let_in_only_whom_they_should() {
     let session = pipe.sign_in("owner", "own pässword").await;
     let token = session.strip_prefix("__Host-mios_portal=").unwrap();
     let link = "Sec-Fetch-Site: same-site | Sec-Fetch-Mode: navigate";
+    // A page of another machine's Portal reads the counts with the session, and nothing else.
+    let (stats, mesh) = ("/portal/home/stats", "https://b550.tail0000.ts.net");
+    let (page, admitted) = (
+        format!("Cookie: {session} | Origin: {mesh}"),
+        format!("@access-control-allow-origin: {mesh} | @access-control-allow-credentials: true"),
+    );
+    pipe.check(&format!(
+        r#"200 GET {stats} | {page} => .user="owner" | .signed_in=true
+        200 OPTIONS {stats} | Origin: {mesh} => .user=null | .signed_in=false
+        401 GET {stats} | Origin: {mesh} => {admitted} | {{"error":"sign in to the MiOS Portal first"}}
+        401 POST {stats} | {page}
+        401 GET /portal/home.json | {page} => {refused_there}
+        401 GET {stats} | Cookie: {session} | Origin: https://evil.example => {refused_there}
+        401 GET {stats} | Cookie: {session} | Origin: http://b550.tail0000.ts.net => {refused_there}
+        401 OPTIONS {stats} | Origin: https://evil.example => {refused_there}"#,
+        refused_there = "@access-control-allow-origin:"
+    ))
+    .await;
     // The Portal's own token stays at the gate.
     pipe.check(&format!(
         r#"200 GET /v1 | Cookie: {session} => .user="owner" | .signed_in=true | .authorization=null
@@ -478,6 +610,20 @@ async fn the_gates_let_in_only_whom_they_should() {
     let pipe = Pipe::new(&format!(
         "[security]\noffbox_accept = [\"caller_key\", \"whois\"]\ntailnet_allow_users = [\"owner@example.com\"]\ntailscaled_socket = {socket:?}"
     ));
+    let keys = json!({"keys": {"planted-caller-key": {"principal": "ci-runner", "scope": "full"},
+                               "narrow-caller-key": {"principal": "reader", "scope": "read"}}});
+    std::fs::write(pipe._folder.path().join("keys.json"), keys.to_string()).unwrap();
+    let strangers = format!(
+        r#"401 GET /v1/mcp/dispatch
+        401 GET /portal/session
+        401 GET /portal/terminal/1
+        401 GET /v1/models
+        403 GET /terminal | {WEBSOCKET}
+        403 GET /terminal | {WEBSOCKET} | Tailscale-User-Login: owner@example.com
+        401 GET /v1 | Tailscale-User-Login: owner@example.com
+        401 GET /v1 | Authorization: Bearer narrow-caller-key
+        200 GET /v1 | Authorization: Bearer planted-caller-key => .principal={{"principal":"ci-runner","scope":"full","via":"caller-key"}}"#
+    );
     let token = log_in(&pipe.app, "owner", OWN_PASSWORD, "a laptop", &[], 60).await;
     let token = token.unwrap();
     let who = r#"{"principal": "tailnet:owner@example.com", "via": "tailscale-whois"}"#;
@@ -494,7 +640,12 @@ async fn the_gates_let_in_only_whom_they_should() {
                 401 GET /nothing | {bearer}
                 403 GET /terminal | {WEBSOCKET}
                 200 GET /v1 | Cookie: mios_portal={token} | Origin: http://192.168.1.2:8700
-                401 GET /v1 | Cookie: mios_portal={token} | Origin: http://192.168.1.2:9999"
+                401 GET /v1 | Cookie: mios_portal={token} | Origin: http://192.168.1.2:9999
+                101 GET /terminal | {WEBSOCKET} | Cookie: mios_portal={token} | Origin: http://192.168.1.2:8700
+                403 GET /terminal | {WEBSOCKET} | Cookie: mios_portal={token} | Origin: http://192.168.1.2:9999
+                403 GET /terminal | {WEBSOCKET} | Cookie: mios_portal={token} | Origin: http://evil.example
+                401 POST /portal/login | body: password=x
+                {strangers}"
             ),
         ),
         (
@@ -502,6 +653,7 @@ async fn the_gates_let_in_only_whom_they_should() {
             "100.64.0.9:40000",
             &format!(
                 r#"200 GET /v1 => .principal={who} | .user="tailnet:owner@example.com"
+                101 GET /terminal | {WEBSOCKET}
                 401 GET /v1 | Origin: https://evil.example
                 401 GET /v1 | Host: rebound.example"#
             ),
@@ -509,7 +661,7 @@ async fn the_gates_let_in_only_whom_they_should() {
         (
             "100.64.0.1:8700",
             "100.64.0.10:40000",
-            "401 GET /v1 | Tailscale-User-Login: owner@example.com",
+            &strangers,
         ),
         // This machine goes on to the check of its own accounts.
         ("127.0.0.1:8700", "127.0.0.1:41000", local),
@@ -571,20 +723,23 @@ async fn the_gates_let_in_only_whom_they_should() {
         assert_eq!(gate.through_tailnet(&scope), want, "{server} {client}");
     }
     let mut headers = HeaderMap::new();
-    let through = HeaderValue::from_static("6.6.6.6, 100.64.0.9, 127.0.0.1");
-    headers.insert("x-forwarded-for", through);
     headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
     // Only a proxy here is believed.
-    for (peer, client, scheme) in [
-        ("127.0.0.1:5", "100.64.0.9", "wss"),
-        ("192.168.1.9:5", "192.168.1.9", "ws"),
+    let chain = "6.6.6.6, 100.64.0.9, 127.0.0.1";
+    for (peer, chain, client, scheme) in [
+        ("127.0.0.1:5", chain, "100.64.0.9", "wss"),
+        ("127.0.0.1:41000", "127.0.0.9", "127.0.0.9", "wss"),
+        ("192.168.1.9:5", chain, "192.168.1.9", "ws"),
     ] {
+        headers.insert("x-forwarded-for", HeaderValue::from_static(chain));
         let mut scope = Scope {
             peer: Some(peer.parse().unwrap()),
             ..Scope::default()
         };
         forwarded(&headers, true, &mut scope);
         assert_eq!((&*scope.client, &*scope.scheme), (client, scheme), "{peer}");
+        // It does not hide the caller's own socket.
+        assert_eq!(scope.peer, peer.parse().ok(), "{peer}");
     }
 
     // The credential layers refuse strangers.
@@ -639,6 +794,140 @@ async fn the_gates_let_in_only_whom_they_should() {
     ] {
         check(&router, &[("authorization", "")], &scope, &rows).await;
     }
+}
+
+/// A service on a unix socket that takes websockets, and says its name and what it was sent; how many requests it got.
+fn on_socket(
+    path: &std::path::Path,
+    name: &'static str,
+) -> (Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+    let got = Arc::new(AtomicUsize::new(0));
+    let count = got.clone();
+    let answer = any(
+        move |upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>, headers: HeaderMap| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move {
+                match upgrade {
+                    Ok(upgrade) => upgrade.protocols(["tty"]).on_upgrade(|_| async {}),
+                    Err(_) => respond(200, &[], format!("{name} {headers:?}")),
+                }
+            }
+        },
+    );
+    let listener = tokio::net::UnixListener::bind(path).unwrap();
+    let service = Router::new().fallback_service(answer);
+    let serving = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+    (got, serving)
+}
+
+#[tokio::test]
+async fn the_gate_leads_each_person_to_their_own_service() {
+    let folder = tempfile::tempdir().unwrap();
+    let tailscaled = authn::tests::tailscaled(folder.path());
+    let mut pipe = Pipe::new(&format!(
+        "[security]\noffbox_accept = [\"caller_key\", \"whois\"]\ntailnet_allow_users = [\"owner@example.com\"]\n\
+         tailscaled_socket = {tailscaled:?}\n[desktop.portal.person]\nenable = true\nsocket = \"FOLDER/{{user}}.sock\""
+    ));
+    let own = pipe._folder.path();
+    let keys = json!({"keys": {"planted-caller-key": {"principal": "ci", "scope": "full"}}});
+    std::fs::write(own.join("keys.json"), keys.to_string()).unwrap();
+    let (theirs, _serving) = on_socket(&own.join("nobody.sock"), "their Portal");
+    let (ide, serving) = on_socket(&own.join("ide.sock"), "the IDE");
+    let door = Forward {
+        path: own.join("ide.sock"),
+        what: "the IDE".into(),
+    };
+    let gate = Gate {
+        doors: [(8900, door)].into(),
+        ..test_gate()
+    };
+    pipe.router = gate.around(&pipe.app, pipe.routes.clone());
+    let count = |of: &AtomicUsize| of.load(std::sync::atomic::Ordering::SeqCst);
+    let socket = format!(
+        "{WEBSOCKET} | Sec-WebSocket-Version: 13 | Sec-WebSocket-Key: bWlvcy1wb3J0YWwtdGVzdA=="
+    );
+    let owner = pipe.sign_in("owner", "own pässword").await;
+    let person = pipe.sign_in("nobody", "own pässword").await;
+    let token = owner.trim_start_matches("__Host-mios_portal=");
+
+    // A person's own Portal, which the owner never gets.
+    let term = format!("GET /portal/term/8310 | {socket} | Sec-WebSocket-Protocol: tty");
+    pipe.check(&format!(
+        "200 GET /portal/session | Cookie: {person} => ~their Portal | !mios_portal
+        101 {term} | Cookie: {person} => @sec-websocket-protocol: tty
+        404 GET /portal/session | Cookie: {owner} => ~this machine only"
+    ))
+    .await;
+    assert_eq!(count(&theirs), 2);
+    let given = |services: Value| {
+        pipe.change(|t| t.accounts[3]["meta"] = json!({ "services": services }));
+    };
+    given(json!(["forge"]));
+    pipe.check(&format!(
+        "401 GET /portal/session | Cookie: {person} => !their Portal
+        403 {term} | Cookie: {person}"
+    ))
+    .await;
+    given(json!(["portal"]));
+    assert_eq!(count(&theirs), 2, "without portal in the login database");
+
+    // The IDE has no login of its own.
+    let usual = [
+        ("Host", "code-server.tail0000.ts.net"),
+        PROXIED[1],
+        PROXIED[2],
+    ];
+    let at = |address: &str, peer: &str| Scope {
+        cut: pipe.scope.cut.clone(),
+        ..direct(address, peer)
+    };
+    let door = at("127.0.0.1:8900", "127.0.0.1:1");
+    let evil = "Origin: https://evil.tail0000.ts.net";
+    let rows = format!(
+        "303 GET / | Accept: text/html => @location: /login
+        401 GET /healthz
+        403 GET /stable-x | {socket}
+        200 GET /login | Accept: text/html => ~action=\"/portal/login\" | !the IDE
+        403 GET /stable-x | {socket} | Cookie: {owner} | {evil}
+        401 GET / | Cookie: {owner} | {evil}
+        403 GET / | Cookie: {owner} | Tailscale-Funnel-Request: ?1
+        401 GET / | Authorization: Bearer planted-caller-key
+        403 GET / | Cookie: {person} | Accept: text/html
+        403 GET /x | Cookie: {person} => {{\"error\":\"administrators only\"}}
+        403 GET /stable-x | {socket} | Cookie: {person}
+        401 GET /sw.js"
+    );
+    check(&pipe.router, &usual, &door, &rows).await;
+    // What signs a program or a device in elsewhere opens no IDE.
+    let (key, device) = (
+        "Authorization: Bearer planted-caller-key",
+        "100.64.0.9:40000",
+    );
+    for (port, status) in [(8730, 200), (8900, 401)] {
+        let scope = at(&format!("100.64.0.1:{port}"), device);
+        let rows = format!("{status} GET /v1\n{status} GET /v1 | {key}");
+        check(&pipe.router, &usual, &scope, &rows).await;
+    }
+    assert_eq!(
+        (count(&ide), count(&theirs)),
+        (0, 2),
+        "nobody was let through"
+    );
+    let rows = format!(
+        "200 GET / | Cookie: {owner} | Accept: text/html => ~the IDE | !{token} | !mios_portal
+        101 GET /stable-x | {socket} | Cookie: {owner} | Origin: https://code-server.tail0000.ts.net"
+    );
+    check(&pipe.router, &usual, &door, &rows).await;
+    assert_eq!(count(&ide), 2);
+    let elsewhere = format!(
+        "200 GET /v1 | Cookie: {owner} => .user=\"owner\"
+        200 GET /sw.js => ~addEventListener"
+    );
+    check(&pipe.router, &usual, &pipe.scope, &elsewhere).await;
+    serving.abort();
+    std::fs::remove_file(pipe._folder.path().join("ide.sock")).unwrap();
+    let rows = format!("503 GET / | Cookie: {owner} | Accept: text/html => ~The IDE is starting");
+    check(&pipe.router, &usual, &door, &rows).await;
 }
 
 #[tokio::test]
@@ -819,43 +1108,79 @@ async fn an_admitted_account_keeps_its_own_mcp_sessions() {
 
 #[tokio::test]
 async fn a_session_is_one_persons_on_one_device_until_it_ends() {
-    let pipe = Pipe::new("");
-    let changes: [(&str, Change); 4] = [
+    let changes: [(&str, Change); 5] = [
         ("signed out", |t| t.sessions.clear()),
         ("switched off", |t| t.accounts[0]["enabled"] = false.into()),
         ("a new password", |t| {
             t.accounts[0]["password_hash"] = "$6$other".into()
         }),
+        ("deleted", |t| t.accounts[0]["name"] = "gone".into()),
         ("too old", |t| t.sessions[0]["expires"] = 1.0.into()),
     ];
-    for (what, change) in changes {
-        let session = pipe.sign_in("owner", "own pässword").await;
-        let cookie = [("Cookie", session.as_str())];
-        assert_eq!(pipe.ask("GET", "/v1", &cookie).await.0, 200, "{what}");
-        pipe.change(change);
-        assert_eq!(pipe.ask("GET", "/v1", &cookie).await.0, 401, "{what}");
-        pipe.change(|t| {
-            t.sessions.clear();
-            t.accounts[0]["enabled"] = true.into();
-            t.accounts[0]["password_hash"] = OWN_PASSWORD.into();
-        });
+    let (pipe, alone) = (Pipe::new(""), Pipe::of("", false));
+    for (pipe, password) in [(&pipe, "own pässword"), (&alone, "planted login")] {
+        for (what, change) in changes {
+            let what = format!("{what}, {password}");
+            let session = pipe.sign_in("owner", password).await;
+            assert_eq!(pipe.opened(&session).await, EVERYTHING, "{what}");
+            pipe.change(change);
+            assert_eq!(pipe.opened(&session).await, NOTHING, "{what}");
+            pipe.change(|t| {
+                t.sessions.clear();
+                t.accounts[0]["name"] = "owner".into();
+                t.accounts[0]["enabled"] = true.into();
+                t.accounts[0]["password_hash"] = OWN_PASSWORD.into();
+            });
+        }
+    }
+    // A signature without its login signs nobody in.
+    for text in ["owner", "a text of its own"] {
+        let token = portal::portal_make_token(&alone.app, text, None);
+        assert!(portal::portal_token_ok(&alone.app, Some(&token)));
+        let opened = alone.opened(&format!("__Host-mios_portal={token}")).await;
+        assert_eq!(opened, NOTHING, "{text}");
     }
     let session = pipe.sign_in("owner", "own pässword").await;
     pipe.down(true); // the person can try again
     pipe.check(&format!(
         "503 GET /v1 | Cookie: {session}
         503 GET /v1 | Cookie: {session} | Accept: text/html => ~{NO_ANSWER}
+        403 GET /terminal | {WEBSOCKET} | Cookie: {session}
         503 GET /portal/logout | Cookie: {session} => @set-cookie:"
     ))
     .await;
-    pipe.down(false); // another machine's page signs nobody out
+    pipe.down(false);
+    // One that hangs is no answer after 2 seconds, however many tokens there are, and an open request ends within 5.
+    *pipe.app.part::<Store>().hangs.lock().unwrap() = Duration::from_secs(8);
+    let bearer = session.replace("__Host-mios_portal=", "Bearer ");
+    let (began, both) = (
+        Instant::now(),
+        [("Cookie", &*session), ("Authorization", &bearer)],
+    );
+    let status = pipe.ask("GET", "/v1", &both).await.0;
+    let took = began.elapsed().as_secs();
+    assert!(status == 503 && (2..4).contains(&took), "{status} {took}");
+    assert_eq!(ANSWER_S + RECHECK_S, 5);
+    *pipe.app.part::<Store>().hangs.lock().unwrap() = Duration::ZERO;
+
+    let other = pipe.sign_in("owner", "own pässword").await;
+    let ended = pipe.sign_in("owner", "own pässword").await;
+    pipe.change(|t| t.accounts[0]["enabled"] = false.into());
+    pipe.check(&format!("303 GET /portal/logout | Cookie: {ended}"))
+        .await;
+    pipe.change(|t| t.accounts[0]["enabled"] = true.into());
+    let opened = pipe.opened(&ended).await;
+    assert_eq!(opened, NOTHING, "signed out while switched off");
+    // Another machine's page signs nobody out.
     pipe.check(&format!(
         "401 GET /portal/logout | Cookie: {session} | Sec-Fetch-Site: same-site
         200 GET /v1 | Cookie: {session}
-        200 GET /portal/logout | Cookie: {session}
+        303 GET /portal/logout | Cookie: {session} => @location: /login
         401 GET /v1 | Cookie: {session}"
     ))
     .await;
+    assert_eq!(pipe.opened(&session).await, NOTHING);
+    assert_eq!(pipe.opened(&other).await, EVERYTHING, "another device");
 
     // A copied session works on no other device.
     let addresses = ["100.64.0.9".to_owned(), "fd7a::9".to_owned()];
@@ -957,16 +1282,25 @@ async fn who_may_sign_in_with_which_password_and_how_often() {
     for (user, password, want) in [
         ("anna", "own pässword", true),
         ("chats", "own pässword", false),
-        ("nobody", "own pässword", false),
+        ("anna", "own pässword", true), // which forgives the attempts before
+        ("somebody", "own pässword", false),
+        ("off", "own pässword", false),
+        ("program", "own pässword", false),
+        ("a%00b", "own pässword", false),
+        ("anna", "own pässword", true),
         ("owner", "planted login", false),
+        ("anna", "planted login", false),
     ] {
         let cookie = pipe.sign_in(user, password).await;
         assert_eq!(!cookie.is_empty(), want, "{user}");
     }
     // The kernel names nobody behind the proxy here, so every address is the proxy's own.
     let no = "POST /portal/login | Accept: application/json | body: password=no";
+    // Opening the login address is no attempt.
+    let opened = "405 GET /portal/login\n".repeat(8);
     pipe.check(&format!(
         r#"200 POST /portal/login | Accept: application/json | body: password=own+p%C3%A4ssword => .user="owner" | .expires_in=604800 | @cache-control: no-store
+        {opened}
         401 {no}
         401 {no}
         401 {no}
@@ -1060,6 +1394,14 @@ async fn who_may_sign_in_with_which_password_and_how_often() {
         assert!(!accepted, "{published}");
     }
 
+    // Nor one that somebody made their own.
+    let published = "$6$saltsalt$56AUsbwcBXupaqP7X3gN62LnBdCfFkP.giRKVISb3sFvE1.kWTefYekmOGyRmQ/Z2SAtV3FXW367vLIFhQDYX/";
+    assert!(crypt_accepts("mios", published));
+    let app = alone("[accounts]\napply = [\"portal\"]", "planted login");
+    for app in [&app, &pipe.app] {
+        assert!(!password_ok(app, "owner", "mios", &json!(published)).await);
+    }
+
     // Stored hashes are checked one at a time.
     let app = alone("[accounts]\napply = [\"portal\"]", "planted login");
     let yescrypt = json!(YESCRYPT);
@@ -1079,6 +1421,213 @@ async fn who_may_sign_in_with_which_password_and_how_often() {
     drop(login);
     assert!(checking.try_lock().is_err());
     assert!(password_ok(&app, "anna", "own phrase", &yescrypt).await);
+}
+
+#[tokio::test]
+async fn one_login_database_decides_on_every_machine() {
+    let home = "[desktop.portal.person_home]\nnote = \"Ask <the> owner\"";
+    let (here, there) = (Pipe::new(home), Pipe::new(home));
+    here.change(|t| t.accounts[2]["password_hash"] = YESCRYPT.into());
+    for (user, password, want) in [
+        ("owner", "planted login", false),
+        ("anna", "own pässword", false), // the owner's
+        ("anna", "own phrasE", false),
+        ("anna", "own phrase", true),
+        ("owner", "own pässword", true),
+    ] {
+        let session = here.sign_in(user, password).await;
+        assert_eq!(!session.is_empty(), want, "{user}: {password}");
+    }
+    let session = here.sign_in("owner", "own pässword").await;
+    let anna = here.sign_in("anna", "own phrase").await;
+    assert_eq!(here.opened(&anna).await, [403; 3], "no administrator");
+    here.check(&format!(
+        r#"403 GET / | Cookie: {anna} | Accept: text/html => ~Ask &lt;the&gt; owner
+        200 GET /login => ~name="username""#
+    ))
+    .await;
+    here.change(|t| t.accounts[2]["is_admin"] = true.into());
+    assert_eq!(here.opened(&anna).await, EVERYTHING, "an administrator");
+    here.check_here(
+        r#"200 GET /portal/administrator?uid=1006 => {"admin":true}
+        200 GET /portal/administrator?uid=1005 => {"admin":false}
+        200 GET /login => !name="username" | ~name="password""#,
+    )
+    .await;
+    let asked = format!("404 GET /portal/administrator?uid=1006 | Cookie: {anna}");
+    here.check(&asked).await;
+
+    // Signed in on one machine, the other knows the person, and gives a program a token that works on both.
+    here.hand_over(&there);
+    assert_eq!(here.opened(&session).await, NOTHING);
+    assert_eq!(there.opened(&session).await, EVERYTHING, "another machine");
+    let program = |pipe, client| Program {
+        pipe,
+        session: session.clone(),
+        client,
+    };
+    let (_, client) = register(&there, &[BACK]).await;
+    let token = program(&there, client.clone()).token("/mcp").await;
+    let (_, pending) = program(&there, client.clone()).allow(AS_IS).await;
+    there.hand_over(&here);
+    let program = program(&here, client);
+    let status = program.exchange(&pending, AS_IS).await.0;
+    assert_eq!(status, 200, "a code of another machine");
+    let tools = format!("{AI}/mcp");
+    assert_eq!(service(&here, &tools, &token).await, 200);
+    let opened = here.opened(&format!("__Host-mios_portal={token}")).await;
+    assert_eq!(opened, NOTHING, "a program's token");
+
+    // A machine's own password opens that machine itself, also without PostgreSQL, and nothing else.
+    here.down(true);
+    let at = [
+        ("host", "127.0.0.1:8700"),
+        ("body", "password=planted+login"),
+    ];
+    let scope = direct("127.0.0.1:8700", "127.0.0.1:41000");
+    let made = send(&here.router, &[], &scope, "POST", "/portal/login", &at).await;
+    let own = latin1(&made.headers()["set-cookie"]);
+    assert!(made.status() == 303 && !own.contains("Secure"), "{own}");
+    let own = own.split(';').next().unwrap();
+    here.check_here(&format!("404 GET /portal/terminal/0 | cookie: {own}"))
+        .await;
+    here.down(false);
+    for own in [own.to_owned(), format!("__Host-{own}")] {
+        assert_eq!(here.opened(&own).await, NOTHING, "{own}");
+    }
+    let shared = session.trim_start_matches("__Host-");
+    let row = format!("303 GET /portal/terminal/0 | cookie: {shared} => @location: /login");
+    here.check_here(&row).await;
+
+    here.change(|t| t.accounts[2]["enabled"] = false.into());
+    assert_eq!(here.opened(&anna).await, NOTHING, "switched off");
+    here.down(true); // no answer is a no to everything
+    assert_eq!(here.opened(&session).await, [503, 503, 403]);
+    assert_eq!(service(&here, &tools, &token).await, 503);
+    assert_eq!(program.allow(AS_IS).await.0, 503);
+    here.check(&format!(
+        "503 GET /portal/logout | Cookie: {session}
+        503 POST /portal/login | body: username=owner&password=own+p%C3%A4ssword"
+    ))
+    .await;
+    here.down(false);
+    assert_eq!(here.opened(&session).await, EVERYTHING);
+    here.hand_over(&there);
+    there
+        .check(&format!("303 GET /portal/logout | Cookie: {session}"))
+        .await;
+    there.hand_over(&here);
+    assert_eq!(here.opened(&session).await, NOTHING, "signed out there");
+    assert_eq!(service(&here, &tools, &token).await, 401);
+
+    // On the machine's own address only an administrator's password from that database counts besides its own.
+    let on_the_machine = |shared: bool| {
+        let app = App::for_test("", &[]);
+        let servers = Mutex::new(vec!["one".to_owned(); usize::from(shared)]);
+        app.preset(SharedLogin { servers });
+        app.preset(Portal {
+            toml: Arc::new(json!({"identity": {"username": "captain"}})),
+            ..portal_part("", "") // as where no login was applied
+        });
+        let row = |name: &str, uid: u32, meta: Value| {
+            json!({"name": name, "uid": uid, "is_admin": false, "meta": meta, "enabled": true,
+                   "password_hash": OWN_PASSWORD})
+        };
+        *app.part::<Store>().tables.lock().unwrap() = Some(Tables {
+            accounts: vec![
+                row("captain", 1000, json!({})),
+                row("anna", 2000, json!({"services": ["portal"]})),
+            ],
+            ..Tables::default()
+        });
+        app
+    };
+    let right = "password=own+p%C3%A4ssword";
+    for (what, shared, down, form, want) in [
+        (
+            "a password alone is the owner's",
+            true,
+            false,
+            right.into(),
+            200,
+        ),
+        ("a wrong one", true, false, "password=x".into(), 401),
+        (
+            "a regular person",
+            true,
+            false,
+            format!("username=anna&{right}"),
+            401,
+        ),
+        (
+            "no such account",
+            true,
+            false,
+            format!("username=x&{right}"),
+            401,
+        ),
+        ("no answer", true, true, right.into(), 503),
+        ("no shared logins", false, false, right.into(), 401),
+        (
+            "an empty password asks nobody",
+            true,
+            true,
+            "password=".into(),
+            401,
+        ),
+    ] {
+        let app = on_the_machine(shared);
+        let down_ = &app.part::<Store>().down;
+        down_.store(down, std::sync::atomic::Ordering::SeqCst);
+        let router = portal::router().with_state(app.clone());
+        let headers = [("accept", "application/json"), ("body", &*form)];
+        let scope = Scope::default();
+        let answer = send(&router, &[], &scope, "POST", "/portal/login", &headers).await;
+        let (status, _, body) = parts(answer).await;
+        assert_eq!(status, want, "{what}: {body}");
+        if want == 200 {
+            let body: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(body["user"], "captain");
+            assert!(portal::portal_token_ok(&app, body["token"].as_str()));
+        }
+    }
+
+    // Only the shared database is asked where there is one, else only this machine's own.
+    for shared in [true, false] {
+        let ((own, own_asked), (all, all_asked)) = (hangs_up().await, hangs_up().await);
+        let env = [
+            ("MIOS_PGVECTOR_HOST", "127.0.0.1"),
+            ("MIOS_PORTS_PGVECTOR", &*own),
+        ];
+        let app = App::for_test("", &env);
+        let server = format!("host=127.0.0.1 dbname=login user=one port={all}");
+        let servers = Mutex::new(vec![server; usize::from(shared)]);
+        app.preset(SharedLogin { servers });
+        let count = |asked: &AtomicUsize| asked.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(db(&app, "SELECT 1", None).await, None);
+        let asked = (count(&own_asked) > 0, count(&all_asked) > 0);
+        assert_eq!(asked, (!shared, shared));
+        // Its failure does not pause the machine's own database for others, as theirs does.
+        for pauses in [false, true] {
+            let before = count(&own_asked);
+            assert!(pg::execute(&app, "SELECT 1", &json!({})).await.is_none());
+            assert_eq!(count(&own_asked) == before, pauses, "shared: {shared}");
+        }
+    }
+}
+
+/// A server that hangs up on everybody: its port, and how many came.
+async fn hangs_up() -> (String, Arc<AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let came = asked.clone();
+    tokio::spawn(async move {
+        while listener.accept().await.is_ok() {
+            came.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    (port, asked)
 }
 
 // ---- crypt.rs ----------------------------------------------------------------------------------
@@ -1116,6 +1665,24 @@ fn password_hashes_are_those_of_libcrypt() {
 
 #[test]
 fn addresses_cookies_and_pages_are_those_of_the_python() {
+    for (own, scheme, host, origin) in [
+        (true, "https", "p.t.ts.net", "https://p.t.ts.net"),
+        (true, "https", "p.t.ts.net:443", "https://p.t.ts.net"),
+        (false, "https", "p.t.ts.net", "http://p.t.ts.net"),
+        (false, "https", "p.t.ts.net", "http://p.t.ts.net:443"),
+        (false, "https", "p.t.ts.net", "https://p.t.ts.net:8443"),
+        (false, "https", "p.t.ts.net", "null"),
+        (true, "wss", "p.t.ts.net", "https://p.t.ts.net"),
+        (true, "http", "[fd7a::1]:8700", "http://[fd7a::1]:8700"),
+        (false, "http", "[fd7a::1]:8700", "http://[fd7a::2]:8700"),
+        (false, "http", "", "http://"),
+    ] {
+        let conn = axum::http::Request::builder().header("host", host);
+        let conn = conn.header("origin", origin).body(()).unwrap();
+        let (mut conn, ()) = conn.into_parts();
+        mark(&mut conn, |scope| scope.scheme = scheme.into());
+        assert_eq!(own_page(&conn), own, "{origin} at {scheme}://{host}");
+    }
     // `_url(text)` as scheme|netloc|path|query|fragment, and its hostname.
     for (text, want, hostname) in [
         ("http://[::1]:80/a?b#c", "http|[::1]:80|/a|b|c", Some("::1")),
@@ -1194,7 +1761,22 @@ struct Program<'a> {
 
 const VERIFIER: &str = "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv";
 const BACK: &str = "http://127.0.0.1:5999/callback";
+const HOSTED: &str = "https://app.example.com/callback?a=1";
 const AS_IS: (&str, &str) = ("", "");
+
+fn proof(verifier: &str) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier))
+}
+
+/// The status, and the program's client_id.
+async fn register(pipe: &Pipe, callbacks: &[&str]) -> (u16, String) {
+    let body = json!({ "redirect_uris": callbacks }).to_string();
+    let body = [("body", body.as_str())];
+    let (status, _, body) = pipe.ask("POST", "/portal/register", &body).await;
+    let made: Value = serde_json::from_str(&body).unwrap();
+    let client = made["client_id"].as_str().unwrap_or_default();
+    (status, client.to_owned())
+}
 
 /// The fields as a form, one of them changed.
 fn form_of(fields: &[(&str, &str)], change: (&str, &str)) -> String {
@@ -1207,7 +1789,7 @@ fn form_of(fields: &[(&str, &str)], change: (&str, &str)) -> String {
 
 impl Program<'_> {
     fn page(&self, change: (&str, &str)) -> String {
-        let proof = URL_SAFE_NO_PAD.encode(Sha256::digest(VERIFIER));
+        let proof = proof(VERIFIER);
         let resource = format!("https://{AI}/mcp");
         let ask = [
             ("response_type", "code"),
@@ -1252,6 +1834,27 @@ impl Program<'_> {
             body["access_token"].as_str().unwrap_or_default().to_owned(),
         )
     }
+
+    /// A token for `https://<AI><path>`.
+    async fn token(&self, path: &str) -> String {
+        let resource = format!("https://{AI}{path}");
+        let resource = ("resource", resource.as_str());
+        let (status, code) = self.allow(resource).await;
+        assert_eq!(status, 303, "{path}");
+        let (status, token) = self.exchange(&code, resource).await;
+        assert_eq!(status, 200, "{path}");
+        token
+    }
+}
+
+/// What this machine answers its service at `host` about a request with this token.
+async fn service(pipe: &Pipe, host: &str, token: &str) -> u16 {
+    let here = direct("127.0.0.1:8700", "127.0.0.1:41000");
+    let bearer = format!("Bearer {token}");
+    let headers = [("host", "127.0.0.1:8700"), ("authorization", &bearer)];
+    let path = format!("/portal/session?host={host}");
+    let answer = send(&pipe.router, &[], &here, "GET", &path, &headers).await;
+    answer.status().as_u16()
 }
 
 #[tokio::test]
@@ -1271,13 +1874,16 @@ async fn a_program_gets_a_token_for_one_service() {
         assert_eq!(same_redirect(uri, registered), want, "{uri}");
     }
 
-    let pipe = Pipe::new("");
+    let pipe = Pipe::new("[security]\nhost_guard_suffixes = [\".ts.net\"]"); // as shipped
     let session = pipe.sign_in("owner", "own pässword").await;
-    let good = json!({ "redirect_uris": [BACK] }).to_string();
+    let good = json!({ "redirect_uris": [BACK, HOSTED] }).to_string();
     let sent = [("body", good.as_str())];
     let (status, _, body) = pipe.ask("POST", "/portal/register", &sent).await;
     let made: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!((status, &made["redirect_uris"]), (201, &json!([BACK])));
+    assert_eq!(
+        (status, &made["redirect_uris"]),
+        (201, &json!([BACK, HOSTED]))
+    );
     let client = made["client_id"].as_str().unwrap().to_owned();
     let marked = format!("\u{feff}{good}");
     let odd = good.replace('{', r#"{"client_name": [NaN, "\ud800"], "#);
@@ -1295,6 +1901,8 @@ async fn a_program_gets_a_token_for_one_service() {
         session: session.clone(),
         client,
     };
+    let (_, other) = register(&pipe, &["http://127.0.0.1:5999/other"]).await;
+    assert!(other.len() == 32 && other != program.client);
 
     let page = program.page(AS_IS);
     let (status, headers, _) = pipe.ask("GET", &page, &[]).await;
@@ -1308,29 +1916,111 @@ async fn a_program_gets_a_token_for_one_service() {
     let back = next.split(';').next().unwrap();
     pipe.check(&format!(
         "303 POST /portal/login | Cookie: {back} | body: username=owner&password=own+p%C3%A4ssword => @location: {page}
-        200 GET {page} | Cookie: {session} => ~<p>A program on this device asks to use <b>{AI}/mcp</b> as <b>owner</b>.</p>"
+        200 GET {page} | Cookie: {session} => ~<p>A program on this device asks to use <b>{AI}/mcp</b> as <b>owner</b>.</p>
+        200 GET {hosted} | Cookie: {session} => ~<p>The website <b>app.example.com</b> asks to use <b>{AI}/mcp</b> as | @content-security-policy: frame-ancestors 'none'
+        401 POST {page} | Cookie: {session} | Origin: https://other.tail0000.ts.net => @location:
+        400 GET {unknown} | Cookie: {session} => ~does not know this program",
+        hosted = program.page(("redirect_uri", HOSTED)),
+        unknown = program.page(("client_id", "00000000000000000000000000000000")),
     ))
     .await;
+    // The issuer is the configured address, whatever Host the caller sends; one outside the tailnet gets no answer.
+    let known = "GET /.well-known/oauth-authorization-server | Host:";
+    let guard = from_fn_with_state(pipe.app.clone(), crate::host_guard::host_guard_mw);
+    let guarded = test_gate().around(&pipe.app, pipe.routes.clone().layer(guard));
+    let rows = format!(
+        r#"200 {known} other.tail0000.ts.net => .issuer="{ORIGIN}" | .token_endpoint="{ORIGIN}/portal/token"
+        403 {known} evil.example => !issuer"#
+    );
+    check(&guarded, &PROXIED, &pipe.scope, &rows).await;
+    let cookie = [("Cookie", session.as_str())];
+    let (_, headers, _) = pipe.ask("POST", &page, &cookie).await;
+    let to = latin1(&headers["location"]);
+    let end = "&iss=https%3A%2F%2Fportal.tail0000.ts.net&state=s1";
+    assert!(to.starts_with(BACK) && to.ends_with(end), "{to}");
     for change in [
         ("client_id", ""),
         ("client_id", "00000000000000000000000000000000"),
         ("client_id", "\0"),
+        ("client_id", &other),
         ("redirect_uri", "http://127.0.0.1:5999/else"),
+        ("redirect_uri", "http://x@127.0.0.1:5999/callback"),
+        ("redirect_uri", "http://127.0.0.1:99999/callback"),
+        ("redirect_uri", "https://app.example.com/callback?a=11"),
+        ("redirect_uri", "https://app.example.com:8443/callback?a=1"),
         ("code_challenge", "x"),
         ("code_challenge_method", "plain"),
         ("resource", "https://ai.tail0000.ts.net/v1"),
+        ("resource", "https://ai.tail0000.ts.net/"),
+        ("resource", "https://ai.tail0000.ts.net/mcp/x"),
+        ("resource", "https://ai.tail0000.ts.net/mcp#x"),
+        ("resource", "https://x@ai.tail0000.ts.net/mcp"),
+        ("resource", "http://ai.tail0000.ts.net/mcp"),
+        ("resource", "ftp://ai.tail0000.ts.net/mcp"),
+        ("resource", "https://forge.tail0000.ts.net/mcp"),
         ("resource", ""),
     ] {
         assert_eq!(program.allow(change).await.0, 400, "{change:?}");
     }
+    pipe.down(true);
+    let status = program.allow(("client_id", "\0")).await.0;
+    assert_eq!(status, 400, "PostgreSQL is never asked for it");
+    pipe.down(false);
+    // Any port on the person's own device, the other service, and a website at its registered callback.
+    let desktop = format!("https://{AI}/mcp/computer");
+    for change in [
+        ("redirect_uri", "http://127.0.0.1:6001/callback"),
+        ("resource", &desktop),
+        ("redirect_uri", HOSTED),
+    ] {
+        let (status, code) = program.allow(change).await;
+        assert_eq!((status, code.len()), (303, 43), "{change:?}");
+        let status = program.exchange(&code, change).await.0;
+        assert_eq!(status, 200, "{change:?}");
+    }
+    // A proof has 43 to 128 of the allowed characters.
+    for (verifier, want) in [
+        ("v".to_owned(), 400),
+        ("v".repeat(42), 400),
+        ("v".repeat(43), 200),
+        ("v".repeat(128), 200),
+        ("v".repeat(129), 400),
+        ("+".repeat(43), 400),
+    ] {
+        let (_, code) = program.allow(("code_challenge", &proof(&verifier))).await;
+        let status = program
+            .exchange(&code, ("code_verifier", &verifier))
+            .await
+            .0;
+        assert_eq!(status, want, "{verifier}");
+    }
+    // A code ends after a minute.
+    for (age, want) in [(57.0, 200), (61.0, 400)] {
+        pipe.change(|t| t.codes.clear());
+        let (_, code) = program.allow(AS_IS).await;
+        pipe.change(|t| {
+            t.codes[0]["expires"] = (t.codes[0]["expires"].as_f64().unwrap() - age).into()
+        });
+        let status = program.exchange(&code, AS_IS).await.0;
+        assert_eq!(status, want, "after {age} seconds");
+    }
+    let (_, code) = program.allow(AS_IS).await;
+    let all = (0..8).map(|_| program.exchange(&code, AS_IS));
+    let all = futures_util::future::join_all(all).await;
+    let mut all: Vec<_> = all.into_iter().map(|(status, _)| status).collect();
+    all.sort();
+    assert_eq!(all, [200, 400, 400, 400, 400, 400, 400, 400]);
     // A code works once, and a refusal spends it.
     let mut token = String::new();
     for (change, want) in [
         (AS_IS, 200),
-        (("client_id", "other"), 400),
+        (("client_id", &other), 400),
+        (("client_id", ""), 400),
         (("resource", ""), 400),
-        (("redirect_uri", "https://app.example.com/c"), 400),
+        (("resource", &desktop), 400),
+        (("redirect_uri", HOSTED), 400),
         (("code_verifier", "x"), 400),
+        (("code_verifier", &"x".repeat(43)), 400),
         (("grant_type", "password"), 400),
     ] {
         let (status, code) = program.allow(AS_IS).await;
@@ -1366,8 +2056,14 @@ async fn a_program_gets_a_token_for_one_service() {
         401 GET /portal/session"
     );
     check(&pipe.router, &theirs, &here, &rows).await;
-    pipe.check(&format!("401 GET /v1 | Authorization: {bearer}"))
-        .await;
+    pipe.check(&format!(
+        "401 GET /v1 | Authorization: {bearer}
+        404 GET /portal/session | Cookie: {session} => ~this machine only
+        404 GET /portal/administrator?uid=1000 | Cookie: {session}"
+    ))
+    .await;
+    let nobody = [("host", "127.0.0.1:8700")];
+    check(&pipe.router, &nobody, &here, "401 GET /portal/session").await;
     let rows = r#"200 GET /portal/session => {"signed_in":true,"user":"owner","admin":true}
         200 GET /portal/administrator?uid=1000 => {"admin":true}
         200 GET /portal/administrator?uid=1_000.0 => {"admin":true}
@@ -1381,6 +2077,104 @@ async fn a_program_gets_a_token_for_one_service() {
         503 GET /portal/session";
     check(&pipe.router, &own, &here, rows).await;
     assert_eq!(program.exchange("x", AS_IS).await.0, 503);
+    assert_eq!(program.allow(AS_IS).await.0, 503);
+    assert_eq!(register(&pipe, &[BACK]).await.0, 503);
+}
+
+#[tokio::test]
+async fn a_token_opens_its_own_service_while_its_login_lasts() {
+    let (tools, desktop) = (format!("{AI}/mcp"), format!("{AI}/mcp/computer"));
+    for (shared, password) in [(false, "planted login"), (true, "own pässword")] {
+        let pipe = Pipe::of("", shared);
+        let mut program = Program {
+            pipe: &pipe,
+            session: pipe.sign_in("owner", password).await,
+            client: register(&pipe, &[BACK]).await.1,
+        };
+        let own = program.session.trim_start_matches("__Host-mios_portal=");
+        let made = program.token("/mcp").await;
+        let tokens = [
+            ("tools", made.clone()),
+            ("desktop", program.token("/mcp/computer").await),
+            ("Portal", own.to_owned()),
+        ];
+        for (host, want) in [
+            (&*tools, "tools"),
+            (&desktop, "desktop"),
+            ("", "Portal"),
+            (AI, ""),
+            (&format!("{AI}/"), ""),
+            (&format!("{tools}/x"), ""),
+            ("forge.tail0000.ts.net", ""),
+            ("forge.tail0000.ts.net/mcp", ""),
+        ] {
+            for (name, token) in &tokens {
+                let status = service(&pipe, host, token).await;
+                let want = if *name == want { 200 } else { 401 };
+                assert_eq!(status, want, "{name} at {host:?}, shared: {shared}");
+            }
+        }
+        // Neither is the other's as a cookie.
+        let opened = pipe.opened(&format!("__Host-mios_portal={made}")).await;
+        assert_eq!(opened, NOTHING);
+        let cookie = program.session.trim_start_matches("__Host-");
+        let asked = format!("GET /portal/session?host={tools} | cookie: {cookie}");
+        pipe.check_here(&format!("401 {asked}")).await;
+        if !shared {
+            // A program that writes to this machine's database cannot change what a token is for.
+            let id = hash(&made);
+            for (host, want) in [(&desktop, 401), (&tools, 200)] {
+                pipe.change(|t| {
+                    let row = t.sessions.iter_mut().find(|row| row["id"] == id);
+                    row.unwrap()["host"] = host.as_str().into();
+                });
+                assert_eq!(service(&pipe, host, &made).await, want, "moved to {host}");
+            }
+        }
+
+        let ends: [(&str, Option<Change>); 3] = [
+            ("signed out", None),
+            (
+                "switched off",
+                Some(|t| t.accounts[0]["enabled"] = false.into()),
+            ),
+            (
+                "a new password",
+                Some(|t| t.accounts[0]["password_hash"] = "$6$z".into()),
+            ),
+        ];
+        for (what, end) in ends {
+            program.session = pipe.sign_in("owner", password).await;
+            let token = program.token("/mcp").await;
+            let (_, pending) = program.allow(AS_IS).await;
+            assert_eq!(service(&pipe, &tools, &token).await, 200, "{what}");
+            match end {
+                Some(change) => pipe.change(change),
+                None => {
+                    let out = format!("303 GET /portal/logout | Cookie: {}", program.session);
+                    pipe.check(&out).await;
+                    let late = program.exchange(&pending, AS_IS).await.0;
+                    assert_eq!(late, 400, "a code from before signing out");
+                }
+            }
+            assert_eq!(service(&pipe, &tools, &token).await, 401, "{what}");
+            pipe.change(|t| {
+                t.accounts[0]["enabled"] = true.into();
+                t.accounts[0]["password_hash"] = OWN_PASSWORD.into();
+            });
+        }
+        // A person with the Portal but not ai.
+        program.session = pipe.sign_in("owner", password).await;
+        let token = program.token("/mcp").await;
+        pipe.change(|t| {
+            t.accounts[0]["uid"] = 1006.into();
+            t.accounts[0]["meta"] = json!({"services": ["portal"]});
+        });
+        let cookie = program.session.trim_start_matches("__Host-");
+        pipe.check_here(&format!("200 GET /portal/session | cookie: {cookie}"))
+            .await;
+        assert_eq!(service(&pipe, &tools, &token).await, 401);
+    }
 }
 
 /// As Python's `json.load` of a text file: NaN is a value, and a byte order mark or other encoding is damage.
@@ -1416,5 +2210,103 @@ async fn a_damaged_settings_file_signs_no_program_in() {
         let answer = send(&router, &[], &Scope::default(), "GET", path, &[]).await;
         let text = String::from_utf8_lossy(&text);
         assert_eq!(answer.status(), status, "{text}");
+    }
+}
+
+/// What the lists in place of PostgreSQL cannot show: that it accepts the statements, and answers one of several at once.
+#[tokio::test]
+#[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
+async fn postgresql_itself_keeps_the_logins() {
+    let database = crate::devices::testing::login_database("auth_logins").await;
+    let person = |name: &str, uid: u32, enabled: bool, stored: &str, services: &str| {
+        let meta = json!({"services": [services]});
+        format!(
+            "('{name}', 'user', {uid}, {enabled}, {}, {stored}, '{meta}')",
+            [1000, 1006].contains(&uid)
+        )
+    };
+    let own = format!("'{OWN_PASSWORD}'");
+    let people = [
+        person("owner", 1000, true, &own, ""),
+        person("anna", 1006, true, &own, "portal"),
+        person("chats", 1005, true, &own, "open-webui"),
+        person("off", 1007, false, &own, "portal"),
+        person("program", 1008, true, "NULL", "portal"),
+    ]
+    .join(", ");
+    let sql =
+        "INSERT INTO account (name, kind, uid, enabled, is_admin, password_hash, meta) VALUES";
+    let sql = format!("{sql} {people}");
+    database.client.batch_execute(&sql).await.unwrap();
+    let pipe = Pipe::over("", vec![], |toml, env| database.app(toml, env));
+    let server = pg::dsn(&pipe.app).unwrap();
+    pipe.app
+        .part::<SharedLogin>()
+        .servers
+        .lock()
+        .unwrap()
+        .push(server);
+    for (user, want) in [
+        ("owner", true),
+        ("anna", true),
+        ("chats", false),
+        ("off", false),
+        ("program", false),
+        ("somebody", false),
+        ("anna", true),
+    ] {
+        let session = pipe.sign_in(user, "own pässword").await;
+        assert_eq!(!session.is_empty(), want, "{user}");
+    }
+    let nul = [("body", "username=a%00b&password=own+p%C3%A4ssword")];
+    let (status, headers, _) = pipe.ask("POST", "/portal/login", &nul).await;
+    assert!(
+        status >= 300 && !headers.contains_key("set-cookie"),
+        "{status}"
+    );
+
+    let program = Program {
+        pipe: &pipe,
+        session: pipe.sign_in("owner", "own pässword").await,
+        client: register(&pipe, &[BACK]).await.1,
+    };
+    let (_, code) = program.allow(AS_IS).await;
+    let all = (0..8).map(|_| program.exchange(&code, AS_IS));
+    let all = futures_util::future::join_all(all).await;
+    let mut given: Vec<_> = all.iter().map(|(status, _)| *status).collect();
+    given.sort();
+    assert_eq!(given, [200, 400, 400, 400, 400, 400, 400, 400]);
+    let token = &all.iter().find(|(status, _)| *status == 200).unwrap().1;
+    let (_, late) = program.allow(AS_IS).await;
+    let older = "UPDATE portal_code SET expires = expires - 61";
+    database.client.batch_execute(older).await.unwrap();
+    assert_eq!(
+        program.exchange(&late, AS_IS).await.0,
+        400,
+        "after a minute"
+    );
+    let tools = format!("{AI}/mcp");
+    assert_eq!(service(&pipe, &tools, token).await, 200);
+    let (_, pending) = program.allow(AS_IS).await;
+    pipe.check(&format!(
+        "303 GET /portal/logout | Cookie: {}",
+        program.session
+    ))
+    .await;
+    assert_eq!(program.exchange(&pending, AS_IS).await.0, 400, "signed out");
+    assert_eq!(service(&pipe, &tools, token).await, 401, "signed out");
+    // The table itself refuses a change that would lock the owner out, so this is another administrator.
+    for (what, change, back) in [
+        ("switched off", "enabled = false", "enabled = true"),
+        ("deleted", "name = 'gone'", "name = 'anna'"),
+        ("a new password", "password_hash = '$6$z'", "enabled = true"),
+    ] {
+        let session = pipe.sign_in("anna", "own pässword").await;
+        assert_eq!(pipe.opened(&session).await, EVERYTHING, "{what}");
+        let change = format!("UPDATE account SET {change} WHERE uid = 1006");
+        database.client.batch_execute(&change).await.unwrap();
+        assert_eq!(pipe.opened(&session).await, NOTHING, "{what}");
+        let back = format!("UPDATE account SET {back} WHERE uid = 1006");
+        database.client.batch_execute(&back).await.unwrap();
     }
 }

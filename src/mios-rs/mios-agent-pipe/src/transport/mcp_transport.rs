@@ -4,9 +4,11 @@ use crate::{
     app::App,
     ctx::{self, Owned},
     http, py,
+    transport::mcp_schema::{depth, satisfies, NESTING},
 };
 use base64::Engine;
 use futures_util::future::BoxFuture;
+use mios_runtime::support::Json;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::{
@@ -331,8 +333,41 @@ impl Message {
             ("-0", "0"),
         ];
         let text = py::reworded(std::str::from_utf8(text).ok()?, &NUMBERS);
-        serde_json::from_str(&text).ok().and_then(Message::read)
+        serde_json::from_str(&text)
+            .ok()
+            .or_else(|| nested(&text))
+            .and_then(Message::read)
     }
+
+    /// `parse` for a stream that many requests share. A reply that cannot be read still fails its request, which would
+    /// wait until its time is over.
+    fn parse_shared(text: &[u8]) -> Option<Message> {
+        static ESCAPE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\\.").ok());
+        if let Some(message) = Message::parse(text) {
+            return Some(message);
+        }
+        let text = String::from_utf8_lossy(text);
+        if !text.trim().is_empty() {
+            crate::warning!("mcp: a server sent something that is not a JSON-RPC message");
+        }
+        let bare = ESCAPE.as_ref()?.replace_all(&text, "");
+        match Message::read(py::loads(&bare).ok()?)? {
+            Message::Reply { id, .. } => Some(Message::Reply {
+                id,
+                outcome: Err(RpcError::new(
+                    PARSE_ERROR,
+                    "Server response contains undecodable text",
+                )),
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// JSON nested deeper than serde_json reads, but not deeper than Python's client does.
+fn nested(text: &str) -> Option<Value> {
+    let value = serde_json::to_value(Json::parse_exact(text).ok()?).ok()?;
+    (depth(&value) <= NESTING).then_some(value)
 }
 
 fn frame(id: Option<i64>, method: &str, params: Map<String, Value>) -> Value {
@@ -722,8 +757,6 @@ const INPUT_ROUNDS: usize = 10;
 /// What a listing said about one tool.
 struct Listed {
     output_schema: Option<Value>,
-    /// Compiled on first use; None when the schema is not valid.
-    validator: OnceLock<Option<jsonschema::Validator>>,
     /// Argument paths to repeat in `Mcp-Param-*` headers.
     mirrored: Vec<(Vec<String>, String)>,
 }
@@ -762,7 +795,6 @@ impl Session {
                 };
                 let listed = Listed {
                     output_schema: tool.get("outputSchema").cloned(),
-                    validator: OnceLock::new(),
                     mirrored,
                 };
                 known.insert(name.to_owned(), Arc::new(listed));
@@ -927,23 +959,8 @@ impl Session {
         let Some(schema) = &tool.output_schema else {
             return Ok(());
         };
-        let valid = content.is_some_and(|content| {
-            tool.validator
-                .get_or_init(|| {
-                    // A dialect nobody knows is read as the newest one.
-                    let mut schema = schema.clone();
-                    if jsonschema::Draft::default().detect(&schema).is_err() {
-                        schema.as_object_mut().map(|rows| rows.remove("$schema"));
-                    }
-                    jsonschema::options()
-                        .should_validate_formats(false)
-                        .build(&schema)
-                        .ok()
-                })
-                .as_ref()
-                .is_some_and(|validator| validator.is_valid(content))
-        });
-        valid.then_some(()).ok_or_else(|| {
+        let valid = content.and_then(|content| satisfies(schema, content));
+        (valid == Some(true)).then_some(()).ok_or_else(|| {
             let why = format!("tool {name} returned content that does not fit its output schema");
             RpcError::new(INTERNAL_ERROR, why)
         })

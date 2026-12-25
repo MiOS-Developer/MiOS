@@ -77,18 +77,110 @@ mod tests {
 
     #[test]
     fn long_output_keeps_both_ends() {
-        let text = |max_chars, max_lines| {
-            normalize_output("a\rb\r\nc\u{85}d\ne\n", max_chars, max_lines, 0.6, "cmd")
+        let cut = |what: &str, kind: &str| {
+            format!("\n…⟪{what} {kind} OMITTED from the middle — NOT shown. Report ONLY the content shown above and below and say it continues. Do NOT infer, complete, or invent the omitted {kind}, items, PIDs, names, counts, or values.⟫\n")
         };
-        assert_eq!(text(0, 5), "a\rb\r\nc\u{85}d\ne\n");
-        assert_eq!(text(0, 3), "a\n…⟪cmd: 2 lines OMITTED from the middle — NOT shown. Report ONLY the content shown above and below and say it continues. Do NOT infer, complete, or invent the omitted lines, items, PIDs, names, counts, or values.⟫\nd\ne");
+        let rows = "a\rb\r\nc\u{85}d\ne\n";
         let words = "één twee drie vier";
-        assert_eq!(normalize_output(words, 18, 0, 0.6, ""), words);
-        assert_eq!(
-            normalize_output(words, 8, 0, 0.6, ""),
-            "één\n…⟪10 characters OMITTED from the middle — NOT shown. Report ONLY the content shown above and below and say it continues. Do NOT infer, complete, or invent the omitted characters, items, PIDs, names, counts, or values.⟫\nvier"
-        );
-        assert_eq!(normalize_output("abc", 1, 0, 9.0, ""), "a\n…⟪1 characters OMITTED from the middle — NOT shown. Report ONLY the content shown above and below and say it continues. Do NOT infer, complete, or invent the omitted characters, items, PIDs, names, counts, or values.⟫\nc");
-        assert_eq!(normalize_output("abc", 2, 0, 0.5, ""), "a\n…⟪1 characters OMITTED from the middle — NOT shown. Report ONLY the content shown above and below and say it continues. Do NOT infer, complete, or invent the omitted characters, items, PIDs, names, counts, or values.⟫\nc");
+        let body = format!("HEAD_START{}TAIL_END_ERROR", "x".repeat(5000));
+        let halves = "A".repeat(1000) + &"B".repeat(1000);
+        let log = |range: std::ops::Range<i32>| {
+            let lines: Vec<_> = range.map(|i| format!("line{i}")).collect();
+            lines.join("\n")
+        };
+        for (case, text, max_chars, max_lines, head_frac, label, expected) in [
+            (
+                "short text",
+                "short output",
+                1000,
+                0,
+                0.6,
+                "",
+                "short output".into(),
+            ),
+            ("few lines", "a\nb\nc", 1000, 10, 0.6, "", "a\nb\nc".into()),
+            ("no limit", "abc", 0, 0, 0.6, "", "abc".into()),
+            ("every line fits", rows, 0, 5, 0.6, "cmd", rows.into()),
+            (
+                "each separator ends a line",
+                rows,
+                0,
+                3,
+                0.6,
+                "cmd",
+                format!("a{}d\ne", cut("cmd: 2", "lines")),
+            ),
+            (
+                "limits count characters",
+                words,
+                18,
+                0,
+                0.6,
+                "",
+                words.into(),
+            ),
+            (
+                "blanks at the cut go",
+                words,
+                8,
+                0,
+                0.6,
+                "",
+                format!("één{}vier", cut("10", "characters")),
+            ),
+            (
+                "one character each way at least",
+                "abc",
+                1,
+                0,
+                9.0,
+                "",
+                format!("a{}c", cut("1", "characters")),
+            ),
+            (
+                "an even share",
+                "abc",
+                2,
+                0,
+                0.5,
+                "",
+                format!("a{}c", cut("1", "characters")),
+            ),
+            (
+                "the result at the end stays",
+                &body,
+                400,
+                0,
+                0.6,
+                "cmd",
+                format!(
+                    "HEAD_START{}{}{}TAIL_END_ERROR",
+                    "x".repeat(230),
+                    cut("cmd: 4624", "characters"),
+                    "x".repeat(146)
+                ),
+            ),
+            (
+                "first and last lines",
+                &log(0..200),
+                100_000,
+                20,
+                0.6,
+                "",
+                log(0..12) + &cut("180", "lines") + &log(192..200),
+            ),
+            (
+                "mostly the start",
+                &halves,
+                200,
+                0,
+                0.9,
+                "",
+                "A".repeat(180) + &cut("1800", "characters") + &"B".repeat(20),
+            ),
+        ] {
+            let got = normalize_output(text, max_chars, max_lines, head_frac, label);
+            assert_eq!(got, expected, "{case}");
+        }
     }
 }
