@@ -94,6 +94,8 @@ const KEEP_ALIVE: Duration = Duration::from_secs(5);
 /// The agent-pipe process: serves until SIGTERM or SIGINT and returns the exit status. It takes no arguments.
 /// Call it before the process has other threads: it removes systemd's variables from the environment.
 pub fn main(_args: Vec<String>) -> i32 {
+    // A panic may quote what a caller sent, so it goes to the log, which redacts.
+    std::panic::set_hook(Box::new(|panic| crate::error!("{panic}")));
     match process() {
         Ok(status) => status,
         Err(why) => {
