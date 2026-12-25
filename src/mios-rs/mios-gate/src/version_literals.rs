@@ -67,7 +67,10 @@ fn cannot_run(why: &str) -> Report {
 /// nothing. Only NON-canonical literals are ever reported, so a test hardcoding
 /// the real version was never flagged and no coverage is lost.
 ///
-/// Brace-matched. Braces inside string literals are not parsed, so an unbalanced
+/// A module declared there and kept in its own file is skipped too: see
+/// [`cfg_test_files`].
+///
+/// Brace-matched, or to the `;` of an item without braces. Braces inside string literals are not parsed, so an unbalanced
 /// one ends a range EARLY -- scanning more lines, never fewer, so this can
 /// over-flag but never miss a real hardcoded version.
 fn cfg_test_lines(rel: &str, lines: &[&str]) -> HashSet<usize> {
@@ -88,7 +91,8 @@ fn cfg_test_lines(rel: &str, lines: &[&str]) -> HashSet<usize> {
         while j < n {
             depth += lines[j].matches('{').count() as i64 - lines[j].matches('}').count() as i64;
             opened = opened || lines[j].contains('{');
-            if opened && depth <= 0 {
+            let bare = !opened && lines[j].trim_end().ends_with(';');
+            if bare || (opened && depth <= 0) {
                 break;
             }
             j += 1;
@@ -98,6 +102,28 @@ fn cfg_test_lines(rel: &str, lines: &[&str]) -> HashSet<usize> {
             out.insert(l);
         }
         i = end + 1;
+    }
+    out
+}
+
+/// The files, out of `files`, of the modules declared `#[cfg(test)] mod NAME;`.
+fn cfg_test_files(root: &Path, files: &[String]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let Ok(declared) =
+        Regex::new(r"(?m)^\s*#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;")
+    else {
+        return out;
+    };
+    for rel in files.iter().filter(|rel| rel.ends_with(".rs")) {
+        let text = std::fs::read_to_string(root.join(rel)).unwrap_or_default();
+        let (dir, file) = rel.rsplit_once('/').unwrap_or(("", rel));
+        let dir = match file {
+            "mod.rs" | "lib.rs" | "main.rs" => dir.to_string(),
+            _ => format!("{dir}/{}", file.trim_end_matches(".rs")),
+        };
+        for (_, [name]) in declared.captures_iter(&text).map(|c| c.extract()) {
+            out.extend([format!("{dir}/{name}.rs"), format!("{dir}/{name}/mod.rs")]);
+        }
     }
     out
 }
@@ -268,10 +294,11 @@ fn scan(root: &Path, git: &str, given: Option<&str>) -> Report {
         }
     };
 
+    let test_files = cfg_test_files(root, &files);
     let mut findings: Vec<String> = Vec::new();
     let mut scanned = 0usize;
     for rel in &files {
-        if vet_stores.iter().any(|store| rel.starts_with(store)) {
+        if test_files.contains(rel) || vet_stores.iter().any(|store| rel.starts_with(store)) {
             continue;
         }
         let path = root.join(rel);
@@ -539,6 +566,30 @@ mod tests {
                 "a cfg(test) item is skipped to its closing brace and no further",
                 case("", &[("tools/b.rs", cfg_test)]),
                 Ok(&["tools/b.rs:1 [0.9.1]", "tools/b.rs:6 [0.9.7]"]),
+            ),
+            (
+                "a cfg(test) module in its own file is skipped, the file beside it is not",
+                case(
+                    "",
+                    &[
+                        (
+                            "tools/x/src/mod.rs",
+                            "#[cfg(test)]\npub(crate) mod testing;\nmod real; // 0.9.1\n",
+                        ),
+                        ("tools/x/src/testing.rs", "// 0.9.2\n"),
+                        (
+                            "tools/x/src/real.rs",
+                            "// 0.9.3\n#[cfg(test)]\nmod tests;\n",
+                        ),
+                        ("tools/x/src/real/tests.rs", "// 0.9.4\n"),
+                        ("tools/x/src/tests.rs", "// 0.9.5\n"),
+                    ],
+                ),
+                Ok(&[
+                    "tools/x/src/mod.rs:3 [0.9.1]",
+                    "tools/x/src/real.rs:1 [0.9.3]",
+                    "tools/x/src/tests.rs:1 [0.9.5]",
+                ]),
             ),
             (
                 "only Rust has cfg(test) items",
