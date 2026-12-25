@@ -104,6 +104,8 @@ async fn ask(request: &Request) -> io::Result<Verdict> {
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()?;
+    #[cfg(test)]
+    STARTED.set(STARTED.get() + 1);
     let mut answer = String::new();
     if let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) {
         stdin.write_all(&serde_json::to_vec(request)?).await?;
@@ -116,6 +118,12 @@ async fn ask(request: &Request) -> io::Result<Verdict> {
     }
     let answer = answer.strip_prefix(BEFORE_ANSWER).unwrap_or_default();
     serde_json::from_str(answer).map_err(|_| io::ErrorKind::InvalidData.into())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The children that this thread, and so one test, has started.
+    pub(super) static STARTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(not(test))]

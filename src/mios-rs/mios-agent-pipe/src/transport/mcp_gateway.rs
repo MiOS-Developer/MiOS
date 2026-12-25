@@ -3,6 +3,7 @@
 use crate::{
     app::{App, Part},
     argval::strip,
+    dispatch::{has_inexact_number, INEXACT},
     kernel::config,
     mcp_manifest::validate_tool_manifest,
     py,
@@ -698,6 +699,9 @@ pub fn mcp_call_tool<'a>(
         let Some(client) = client else {
             return json!({"error": format!("MCP client unavailable: {key}"), "tool": key});
         };
+        if has_inexact_number(args) {
+            return json!({"error": INEXACT, "code": -32602, "tool": key});
+        }
         let Ok(wire) = canonical_mcp_arguments(&info["inputSchema"], args, from_model) else {
             return json!({"error": "MCP arguments or admitted input schema failed validation",
                           "code": -32602, "tool": key});
@@ -1344,6 +1348,7 @@ mod tests {
             query | {"q": "select 1", "n": null} | route | refused | []
             query | {"q": "select 1", "n": null} | model | ok | [{"q": "select 1"}]
             query | {"q": "a", "n": 18446744073709551616} | route | refused | []
+            query | {"q": "a", "n": 18446744073709551616} | model | inexact | []
             query | {"q": "a", "x": NaN} | route | refused | []
             query | {"q": "\ud800"} | route | refused | []
             query | {"q": "a", "n": 18446744073709551615}, "note": [NaN, 18446744073709551616] | route | ok | [{"q": "a", "n": 18446744073709551615}]
@@ -1382,6 +1387,7 @@ mod tests {
                     json!({"error": "MCP arguments or admitted input schema failed validation",
                                     "code": -32602, "tool": key})
                 }
+                "inexact" => json!({"error": INEXACT, "code": -32602, "tool": key}),
                 "replaced" => {
                     lost("MCP inventory changed after dispatch; operation outcome unknown")
                 }
