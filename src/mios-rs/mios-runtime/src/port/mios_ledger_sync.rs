@@ -646,12 +646,18 @@ mod tests {
             "Block 0 signature verification failed",
             "Block 1 signature verification failed",
         ];
-        for (key, want) in [("k1", vec![]), ("no", wrong_key)] {
-            assert_eq!(
-                verify(&blocks(&src).unwrap(), Some(key)).unwrap(),
-                want,
-                "{key}"
-            );
+        for (key, want) in [
+            (None, vec![]),
+            (Some("k1"), vec![]),
+            (Some("no"), wrong_key),
+        ] {
+            let found = verify(&blocks(&src).unwrap(), key).unwrap();
+            assert_eq!(found, want, "{key:?}");
+        }
+        for (key, code) in [("k1", 0), ("no", 1)] {
+            let line = format!("--secret-key={key} verify --dir={src}");
+            let args: Vec<_> = line.split(' ').map(String::from).collect();
+            assert_eq!(main(&args), code, "{key}");
         }
         let log = dir("r/x.log");
         for copied in [2, 0] {
@@ -661,6 +667,32 @@ mod tests {
         let journal = fs::read_to_string(Path::new(&dst).join("ledger.jsonl")).unwrap();
         assert_eq!(journal, PYTHON_BLOCKS.join("\n") + "\n");
 
+        let long = dir("long");
+        let mut head: Option<Block> = None;
+        blocks(&long).unwrap();
+        for index in 0..150 {
+            let block = Block::next(head.as_ref(), Json::Int(index), Some("k1")).unwrap();
+            assert!(block.signature.is_some());
+            commit(&long, &block).unwrap();
+            head = Some(block);
+        }
+        let copy = dir("copy");
+        assert_eq!(replicate(&long, &copy, "", None).unwrap().0, 150);
+        let copied = blocks(&copy).unwrap();
+        assert_eq!(copied.len(), 150);
+        assert!(verify(&copied, Some("k1")).unwrap().is_empty());
+        // A chain starts at block 0, which follows nothing.
+        for (index, parent, why) in [
+            (1, GENESIS.to_owned(), "Genesis block index must be 0"),
+            (0, "1".repeat(64), "Genesis block prev_hash must be"),
+        ] {
+            let mut first = Block::next(None, Json::Int(1), None).unwrap();
+            (first.index, first.prev_hash) = (index, parent);
+            first.block_hash = first.header_hash();
+            let found = verify(&[first], None).unwrap();
+            assert!(found.len() == 1 && found[0].starts_with(why), "{found:?}");
+        }
+
         let refused = |dst: &str, start: &str, held: usize| {
             let error = replicate(&src, dst, "", None).unwrap_err().to_string();
             assert!(error.starts_with(start), "{error}");
@@ -669,6 +701,16 @@ mod tests {
         blocks(&fork).unwrap();
         commit(&fork, &Block::next(None, Json::Int(7), None).unwrap()).unwrap();
         refused(&fork, "Ledger fork/divergence detected at block index 0", 1);
+        let (later, held) = (dir("later"), blocks(&src).unwrap());
+        blocks(&later).unwrap();
+        commit(&later, &held[0]).unwrap();
+        let other = Block::next(Some(&held[0]), Json::Int(7), None).unwrap();
+        commit(&later, &other).unwrap();
+        refused(
+            &later,
+            "Ledger fork/divergence detected at block index 1",
+            2,
+        );
         let path = Path::new(&src).join("blocks/block_00000001.json");
         fs::write(&path, PYTHON_BLOCKS[1].replace("\"s\"", "\"t\"")).unwrap();
         refused(

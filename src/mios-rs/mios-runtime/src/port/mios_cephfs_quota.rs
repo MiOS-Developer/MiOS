@@ -723,6 +723,7 @@ mod tests {
             (1125, 0, "WARNING"),
             (1000, 0, "CRITICAL"),
             (900, 0, "EXCEEDED"),
+            (800, 0, "EXCEEDED"),
             (0, 1, "EXCEEDED"),
         ] {
             set_quota(&tenant, Some(bytes), Some(files)).unwrap();

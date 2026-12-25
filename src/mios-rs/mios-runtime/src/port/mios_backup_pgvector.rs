@@ -593,6 +593,7 @@ mod tests {
         assert!(regex::Regex::new(r"^mios_backup_\d{8}_\d{6}Z\.sql\.zst$")
             .unwrap()
             .is_match(name));
+        assert!(fs::metadata(&target).unwrap().len() > 10);
         let folder = target.parent().unwrap();
         let eight_days_ago = SystemTime::now() - std::time::Duration::from_secs(8 * 86400);
         for old in ["old.sql.zst", "old.txt"] {
