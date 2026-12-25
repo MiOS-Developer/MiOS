@@ -6,7 +6,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::{error::Error, fs, path::Path, path::PathBuf};
 use tempfile::tempdir;
 
-type Fallible<T> = Result<T, Box<dyn Error>>;
+pub type Fallible<T> = Result<T, Box<dyn Error>>;
 
 /// `Pull FILE NAME...` is the text of those functions of a script, without running the script.
 const PULL: &str = r#"$ErrorActionPreference = 'Stop'
@@ -32,7 +32,7 @@ fn pwsh(dir: &Path, input: &Value, script: &str) -> Fallible<Run> {
     write(&dir.join("case.ps1"), &script);
     pwsh_file(&dir.join("case.ps1"))
 }
-fn pwsh_file(file: &Path) -> Fallible<Run> {
+pub fn pwsh_file(file: &Path) -> Fallible<Run> {
     if !installed("pwsh") {
         skip("pwsh is not installed")?;
     }
@@ -52,7 +52,7 @@ fn sha256(path: &Path) -> Fallible<String> {
 }
 
 /// The mios-bootstrap checkout: MIOS_BOOTSTRAP_ROOT, or the one beside this repo.
-fn bootstrap() -> Fallible<PathBuf> {
+pub fn bootstrap() -> Fallible<PathBuf> {
     let root = std::env::var_os("MIOS_BOOTSTRAP_ROOT")
         .map_or_else(|| repo().join("../mios-bootstrap"), PathBuf::from);
     if !root.join("build-mios.ps1").is_file() {

@@ -152,10 +152,10 @@ verify-both-repos:
     ./tools/lib/native.sh mios-gate check-cross-repo-equivalence.py
 
 ps-gate:
-    @echo "[ps-gate] Running PowerShell AST parse, PSScriptAnalyzer, Pester, and Signature gates"
+    @echo "[ps-gate] Running PowerShell AST parse, PSScriptAnalyzer and Pester"
     bash ./automation/lint-powershell.sh
     bash ./automation/lint-ps-analyzer.sh
-    bash ./tests/powershell/run-pester.sh
+    cargo test --manifest-path src/mios-rs/Cargo.toml -p mios-tests pester
 
 # Regenerate every SSOT projection in dependency order. Run this before
 # committing any change under automation/ or tools/ -- several drift gates
@@ -286,8 +286,6 @@ drift-gate: agent-pipe-check
     bash ./tests/test-firstboot-prestage.sh
     @echo "[drift-gate] tests/test-pgvector-major-upgrade.sh"
     bash ./tests/test-pgvector-major-upgrade.sh
-    @echo "[drift-gate] tests/test-powershell-flatten.sh"
-    bash ./tests/test-powershell-flatten.sh
     @echo "[drift-gate] tests/test-sandbox-seccomp.sh"
     bash ./tests/test-sandbox-seccomp.sh
     @echo "[drift-gate] usr/lib/mios/test_mios_comments.py"
