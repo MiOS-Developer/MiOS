@@ -449,12 +449,13 @@ mod tests {
         let write = build_capability_manifest(&verbs, &recipes, " Write ", &skills).unwrap();
         assert_eq!(
             py::dumps(&write),
-            WRITE.replace("E200", &"\\u00e9".repeat(200))
+            WRITE.replace("E200", &"\\u00e9".repeat(200)),
+            "manifest text"
         );
         let summary = r#"{"total": 9, "by_kind": {"recipe": 1, "skill": 5, "verb": 3}, "by_tier": {"read": 4, "write": 3, "READ": 2}}"#;
-        assert_eq!(py::dumps(&manifest_summary(&write)), summary);
+        assert_eq!(py::dumps(&manifest_summary(&write)), summary, "summary");
         let empty = json!({"total": 0, "by_kind": {}, "by_tier": {}});
-        assert_eq!(manifest_summary(&json!([])), empty);
+        assert_eq!(manifest_summary(&json!([])), empty, "empty summary");
 
         let read = "recipe:open-folder:read skill:empty:read skill:flat:read skill:peek:READ verb:bare:read verb:list_windows:READ";
         // What names an unknown tier or nothing that exists is never admitted; a loop counts as the strictest tier.
@@ -540,8 +541,9 @@ mod tests {
         }
 
         let graph = build_capability_dag(&verbs, &recipes, &skills).unwrap();
-        assert_eq!(py::dumps(&graph), DAG);
-        assert!(build_capability_dag(&none, &none, &chain).is_err());
+        assert_eq!(py::dumps(&graph), DAG, "graph");
+        let endless = build_capability_dag(&none, &none, &chain);
+        assert!(endless.is_err(), "graph of an endless chain");
     }
 
     #[test]

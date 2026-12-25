@@ -94,22 +94,12 @@ mios_install_open_terminal() {
     "$python" -c 'import sys; assert sys.version_info[:2] == (3, 13), "artifact lock requires CPython 3.13"'
     temporary="$(mktemp)"
     # Convert the reviewed build-tools manifest to pip's hash-locked input.
-    if ! "$python" - "$tools_lock" >"$temporary" <<'PY'
-import json
-import re
-import sys
-from urllib.parse import urlsplit
-rows = json.load(open(sys.argv[1], encoding="utf-8"))
-assert rows, "empty build tool lock"
-for row in rows:
-    assert re.fullmatch(r"[a-zA-Z0-9_.-]+", row["name"])
-    assert re.fullmatch(r"[a-f0-9]{64}", row["sha256"])
-    url = urlsplit(row["url"])
-    assert url.scheme == "https" and url.netloc == "files.pythonhosted.org"
-    assert not url.query and not url.fragment and not any(c.isspace() for c in row["url"])
-    print(f'{row["name"]} @ {row["url"]} --hash=sha256:{row["sha256"]}')
-PY
-    then rm -f -- "$temporary"; return 1; fi
+    local name='[a-zA-Z0-9_.-]+' url='https://files\.pythonhosted\.org/[!"$->@-~]*' sha='[a-f0-9]{64}'
+    if ! "${MIOS_TOML_GET:-/usr/bin/mios-toml-get}" --from "$tools_lock" --rows . name url sha256 |
+        LC_ALL=C sed -E "s,^($name)\t($url)\t($sha)\$,\1 @ \2 --hash=sha256:\3,;t;Q1" >"$temporary" || [[ ! -s "$temporary" ]]; then
+        mios_err "Open Terminal build tool lock is empty or has a row that is not a hash-locked package"
+        rm -f -- "$temporary"; return 1
+    fi
     local rc=0
     "$python" -m venv "$venv" &&
         "$venv/bin/python" -m pip --isolated install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --no-compile -r "$temporary" &&

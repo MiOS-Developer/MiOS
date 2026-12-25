@@ -164,6 +164,12 @@ fn hardware(strict: bool) -> Image {
         let path = format!("automation/lib/{lib}");
         image.write(&path, &image.moved(&path));
     }
+    let native = repo().join("tools/lib/native.sh");
+    let getter = format!(
+        "#!/bin/bash\nexec bash '{}' mios-toml-get \"$@\"\n",
+        native.display()
+    );
+    program(&image.path("usr/bin/mios-toml-get"), &getter).unwrap();
     image.copy(PV_PROBE);
     image.copy(PV_UNIT);
     let mut drivers = setting(&["build", "host_gpu_drivers"])

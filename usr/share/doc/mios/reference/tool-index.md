@@ -748,9 +748,6 @@ is generated, its generator is here.
 | `usr/lib/mios/ai/streaming_llm.py` | MiOS system and orchestration module providing streaming llm capabilities. |
 | `usr/lib/mios/ai/tensor_pipeline.py` | MiOS system and orchestration module providing tensor pipeline capabilities. |
 | `usr/lib/mios/ai/train_elastic.py` | Asynchronous non-blocking PyTorch checkpoint engine and TorchElastic preemption manager (task_613, task_614). |
-| `usr/lib/mios/cli/__init__.py` | Package init for the MiOS CLI engine: exports the output formatter and plugin loader. |
-| `usr/lib/mios/cli/formatter.py` | Dynamic TTY / Rich / JSON / YAML output formatter and adaptive CLI engine (task_457). |
-| `usr/lib/mios/cli/plugin_loader.py` | Dynamic plugin loader and subcommand discovery for MiOS CLI (task_458). |
 | `usr/lib/mios/crawl4ai/mios-crawl4ai-service.py` | FastAPI service providing a persistent crawl4ai/camoufox backend that converts URLs to LLM-ready markdown by maintaining w... |
 | `usr/lib/mios/desktop_inventory.py` | Generative desktop inventory from XDG entries and source/RPM/Flatpak provenance. User-installed apps stay loose; system folders are categories, never a hardcoded app list. |
 | `usr/lib/mios/gateway-agent/__init__.py` | MiOS system and orchestration module providing init capabilities. |
@@ -791,7 +788,7 @@ is generated, its generator is here.
 | `usr/lib/mios/test_mios_owner_password.py` | Tests that no build path of an image passes or bakes a password: the owner's login is made locked, and mios-owner-password fills it at runtime. |
 | `usr/lib/mios/test_mios_people.py` | Tests what scripts do for the people of mios.toml: a refused entry does not stop an installation, the first start adds nobody, and a person's own tier cannot add anyone. The Rust tests check... |
 
-<!-- derived from the AI-hint headers of 546 file(s) matching usr/lib/mios/*.py -->
+<!-- derived from the AI-hint headers of 543 file(s) matching usr/lib/mios/*.py -->
 <!-- /MIOS-GEN:index:usr/lib/mios/*.py -->
 
 ## Cross-refs
