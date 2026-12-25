@@ -318,6 +318,7 @@ mod tests {
             [FORMAT_TEXT, card(card_extensions(None, false))],
             [FORMAT_TEXT, card(json!([{"uri": "urn:other:ext"}, "junk", null]))],
             [FORMAT_TEXT, declares(json!({"mediaType": media, "version": 2}))],
+            [FORMAT_TEXT, declares(json!({"version": 2}))],
             [FORMAT_TEXT, declares(json!({"version": null}))],
             [FORMAT_TEXT, declares(json!({"version": "1"}))],
             [FORMAT_TEXT, declares(json!({"mediaType": "application/json", "version": 1}))],

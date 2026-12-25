@@ -459,98 +459,191 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
         )
     }
 
+    fn app_with(dir: &Path, more: &[(&str, &str)]) -> Arc<App> {
+        let dir = [("MIOS_PASSPORT_KEY_DIR", dir.to_str().unwrap())];
+        App::for_test("", &[&dir, more].concat())
+    }
+
     #[test]
-    fn a_python_passport_verifies_and_our_own_does_too() {
-        let (_dir, app) = keyed_app();
+    fn only_what_was_signed_verifies() {
+        let (dir, app) = keyed_app();
         let (fields, envelope) = signed_by_python();
-        let ok = (true, "ok".to_owned());
-        assert_eq!(passport_verify(&app, &envelope, Some(("tbl", &fields))), ok);
-        let ours = passport_sign(&app, "tbl", &fields).unwrap();
-        assert_eq!(ours["op_hash"], envelope["op_hash"]);
-        assert_eq!(ours["kid"], "agent-pipe-v3");
-        assert!(ours["nonce"] != envelope["nonce"]);
-        assert_eq!(passport_verify(&app, &ours, Some(("tbl", &fields))), ok);
-        assert_eq!(
-            passport_verify(&app, &ours, Some(("other", &fields))).1,
-            "op_hash_mismatch"
-        );
-        // Python's hash of integers up to 2 to the power 64.
+
+        // Python's own digests, whole numbers up to 2 to the power 64 included.
         let whole = json!({"p": 1u64 << 63, "q": [u64::MAX, i64::MIN], "passport": 1});
-        assert_eq!(
-            op_hash("tbl", &whole),
-            "sha256:ed1c0675f5d040dfd88a847d999bf2e86846bcf1500894b9a5f3c05a0ebff297"
-        );
-    }
-
-    #[test]
-    fn large_whole_numbers_are_hashed_exactly() {
-        let fields = json!({"b": [u64::MAX, i64::MIN, 1e19]});
-        let digest = "6815bee5697464356e8d2e97683f59440414c6cdcb2a232a6de5073720e312ad";
-        assert_eq!(op_hash("t", &fields), format!("sha256:{digest}"));
-    }
-
-    #[test]
-    fn a_changed_envelope_is_refused_with_the_python_reason() {
-        let (_dir, app) = keyed_app();
-        let (_, envelope) = signed_by_python();
-        let sig = envelope["sig"].as_str().unwrap();
-        let reason = |name: &str, value: Value| {
-            let mut changed = envelope.clone();
-            changed[name] = value;
-            passport_verify(&app, &changed, None).1
-        };
-        for (value, expected) in [
-            ("c2ln", "invalid_signature"),
-            ("a b=c=", "invalid_signature"),
-            ("abc", "verify_error:Incorrect padding"),
-            (sig.trim_end_matches('='), "verify_error:Incorrect padding"),
-            ("é", "verify_error:string argument should contain only ASCII characters"),
-            ("A", "verify_error:Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4"),
-            (&format!("{}-_ !={}=", &sig[..10], &sig[10..]), "ok"),
-            (&format!("{sig}QQ=="), "invalid_signature"),
+        for (table, fields, digest) in [
+            (
+                "tbl",
+                &fields,
+                "02c02abba2a897ac6c8552699a8f0a1f5f580c25676d5d8e178b7e705708a15e",
+            ),
+            (
+                "tbl",
+                &whole,
+                "ed1c0675f5d040dfd88a847d999bf2e86846bcf1500894b9a5f3c05a0ebff297",
+            ),
+            (
+                "t",
+                &json!({"b": [u64::MAX, i64::MIN, 1e19]}),
+                "6815bee5697464356e8d2e97683f59440414c6cdcb2a232a6de5073720e312ad",
+            ),
+            (
+                "a2a_delegation",
+                &json!({"b": 1, "a": "x"}),
+                "974e8a192749cfab35cd21978cc357976c8acd9ef65bc9c4e466b4b831fac203",
+            ),
         ] {
-            assert_eq!(reason("sig", json!(value)), expected, "{value}");
+            assert_eq!(
+                op_hash(table, fields),
+                format!("sha256:{digest}"),
+                "{table} {fields}"
+            );
         }
-        assert_eq!(reason("ts", json!("later")), "invalid_signature");
-        assert_eq!(reason("nonce", json!(0)), "envelope_missing_field");
-        assert_eq!(reason("alg", json!(null)), "unsupported_alg:None");
-        assert_eq!(reason("alg", json!("rsa")), "unsupported_alg:rsa");
-        assert_eq!(reason("agent", json!("bob")), "no_public_key:bob");
         assert_eq!(
-            passport_verify(&app, &json!("nope"), None).1,
-            "envelope_not_dict"
+            text_digest("hi"),
+            "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4"
         );
+
+        // A bare envelope of another agent with the same key, and its signature.
+        std::fs::create_dir(dir.path().join("a")).unwrap();
+        std::fs::write(dir.path().join("a/public.key"), PUBLIC).unwrap();
+        let golden = "5yegKwdXcmt75LXMXyKQ1dmA2v1iacsQDEMTaeL5NR/G/I/xPw5l0hX1uIYBBuOH1TtULmxAy2TDNqfLM1DrDg==";
+        let key = passport_load_priv(&app).unwrap();
+        let signature = key.sign(signed_text("a", "ts", "n", "sha256:x").as_bytes());
+        assert_eq!(
+            STANDARD.encode(signature.to_bytes()),
+            golden,
+            "golden signature"
+        );
+        let bare =
+            json!({"agent": "a", "ts": "ts", "nonce": "n", "op_hash": "sha256:x", "sig": golden});
+
+        let ours = passport_sign(&app, "tbl", &fields).unwrap();
+        assert_eq!(ours["op_hash"], envelope["op_hash"], "our digest");
+        assert_eq!(ours["kid"], "agent-pipe-v3", "our key id");
+        assert_ne!(ours["nonce"], envelope["nonce"], "our nonce");
+
+        let reason = |envelope: &Value, name: &str, value: &str| {
+            let mut changed = envelope.clone();
+            changed[name] = serde_json::from_str(value).unwrap_or(json!(value));
+            let (ok, reason) = passport_verify(&app, &changed, None);
+            assert_eq!(ok, reason == "ok", "{name}: {value}");
+            reason
+        };
+        let sig = envelope["sig"].as_str().unwrap();
+        let spaced = format!("{}-_ !={}=", &sig[..10], &sig[10..]);
+        let longer = format!("{sig}QQ==");
+        let one_more = "verify_error:Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4";
+        let not_ascii = "verify_error:string argument should contain only ASCII characters";
+        let padding = "verify_error:Incorrect padding";
+        for (name, value, expected) in [
+            ("sig", sig, "ok"),
+            ("sig", "c2ln", "invalid_signature"),
+            ("sig", "a b=c=", "invalid_signature"),
+            ("sig", "abc", padding),
+            ("sig", sig.trim_end_matches('='), padding),
+            ("sig", "é", not_ascii),
+            ("sig", "A", one_more),
+            ("sig", &spaced, "ok"),
+            ("sig", &longer, "invalid_signature"),
+            ("ts", "later", "invalid_signature"),
+            ("nonce", "0", "envelope_missing_field"),
+            ("alg", "null", "unsupported_alg:None"),
+            ("alg", "rsa", "unsupported_alg:rsa"),
+            ("agent", "bob", "no_public_key:bob"),
+        ] {
+            let got = reason(&envelope, name, value);
+            assert_eq!(got, expected, "{name}: {value}");
+        }
+        for (name, value, expected) in [
+            ("nonce", "n", "ok"),
+            ("nonce", "m", "invalid_signature"),
+            ("agent", "zz", "no_public_key:zz"),
+        ] {
+            let got = reason(&bare, name, value);
+            assert_eq!(got, expected, "bare envelope, {name}: {value}");
+        }
+        for (label, envelope, table, reason) in [
+            ("Python's", &envelope, "tbl", "ok"),
+            ("ours", &ours, "tbl", "ok"),
+            ("ours for another table", &ours, "other", "op_hash_mismatch"),
+            ("no object", &json!("nope"), "tbl", "envelope_not_dict"),
+        ] {
+            let got = passport_verify(&app, envelope, Some((table, &fields)));
+            assert_eq!(got, (reason == "ok", reason.into()), "{label}");
+        }
+
+        // A delegation block binds the text and every claim.
+        let block = build_metadata(&app, "ann", "peer1", None, "dö it");
+        let claims = json!({
+            "agent": "agent-pipe", "principal": "ann", "peer": "peer1", "context": "",
+            "text_sha256": "8809efd2a3b2b35e8c390ba948022ffb28eff1fb9eda12f0b6a172b343930c97",
+        });
+        assert_eq!(block["claims"], claims, "delegation claims");
+        assert_eq!(
+            block["passport"]["op_hash"],
+            "sha256:5abf0037d194baaf0b236c5fec059c879902186997815b844cc63a1d6dac64c7",
+            "delegation digest"
+        );
+        let mut forged = block.clone();
+        forged["claims"]["principal"] = json!("mallory");
+        let mut other = claims.clone();
+        other["agent"] = json!("a");
+        let other = json!({"claims": other, "passport": passport_sign(&app, TABLE, &other)});
+        let unsigned = json!({"claims": claims, "passport": null});
+        let no_claims = json!({"claims": ["bad"], "passport": {"sig": "z"}});
+        for (label, block, text, reason, claims) in [
+            ("as signed", &block, "dö it", "ok", &claims),
+            ("text", &block, "do more", "text_digest_mismatch", &claims),
+            (
+                "claim",
+                &forged,
+                "dö it",
+                "op_hash_mismatch",
+                &forged["claims"],
+            ),
+            ("no passport", &unsigned, "dö it", "unsigned", &claims),
+            (
+                "other agent",
+                &other,
+                "dö it",
+                "agent_mismatch",
+                &other["claims"],
+            ),
+            (
+                "claims are a list",
+                &no_claims,
+                "",
+                "text_digest_mismatch",
+                &json!({}),
+            ),
+        ] {
+            let got = verify(&app, Some(&json!({METADATA_KEY: block})), text);
+            let expected = (Some(reason == "ok"), reason.into(), claims.clone());
+            assert_eq!(got, expected, "{label}");
+        }
+        for metadata in [
+            None,
+            Some(json!("text")),
+            Some(json!({})),
+            Some(json!({METADATA_KEY: 1})),
+        ] {
+            let got = verify(&app, metadata.as_ref(), "");
+            assert_eq!(got, (None, "absent".into(), json!({})), "{metadata:?}");
+        }
     }
 
     #[test]
-    fn an_agent_name_never_leaves_the_key_directory() {
-        let longest = "a".repeat(63);
+    fn keys_come_from_their_directory_as_their_files_are_now() {
+        use ed25519_dalek::pkcs8::{spki::der::pem::LineEnding, EncodePrivateKey, EncodePublicKey};
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let (longest, too_long) = ("a".repeat(63), "a".repeat(64));
         for name in ["agent-pipe", "a", "9", "9_b-", &longest] {
             assert!(is_agent_name(name), "{name}");
         }
-        let too_long = "a".repeat(64);
-        let refused = [
-            "",
-            ".",
-            "..",
-            ".hidden",
-            "-a",
-            "_a",
-            "Agent",
-            "aGent",
-            "a.b",
-            "a..b",
-            "a/b",
-            "../agent-pipe",
-            "a\\b",
-            "a b",
-            "a\n",
-            "a\0",
-            "\u{e9}",
-            "a\u{661}",
-            &too_long,
-        ];
-        for name in refused {
+        let refused = "|.|..|.hidden|-a|_a|Agent|aGent|a.b|a..b|a/b|../agent-pipe|a\\b|a b|a\n|a\0|\u{e9}|a\u{661}";
+        for name in refused.split('|').chain([too_long.as_str()]) {
             assert!(!is_agent_name(name), "{name:?}");
         }
 
@@ -559,134 +652,60 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
         let nested = dir.path().join("nested");
         std::fs::create_dir(&nested).unwrap();
         let own = dir.path().join("agent-pipe");
-        let absolute = own.to_str().unwrap();
-        for name in ["../agent-pipe", "../nested/../agent-pipe", absolute] {
+        for name in [
+            "../agent-pipe",
+            "../nested/../agent-pipe",
+            own.to_str().unwrap(),
+        ] {
             assert!(nested.join(name).join("public.key").exists(), "{name}");
-            let env = [
-                ("MIOS_PASSPORT_KEY_DIR", nested.to_str().unwrap()),
-                ("MIOS_PASSPORT_AGENT_NAME", name),
-            ];
-            let app = App::for_test("", &env);
+            let app = app_with(&nested, &[("MIOS_PASSPORT_AGENT_NAME", name)]);
             assert_eq!(app.part::<PassportKeys>().agent_name, name);
             assert!(passport_load_public(&app, name).is_none(), "{name}");
             assert!(passport_load_priv(&app).is_none(), "{name}");
             assert_eq!(passport_kid(&app), format!("{name}-v1"));
-            assert!(passport_sign(&app, "t", &json!({})).is_none());
+            assert_eq!(passport_sign(&app, "t", &json!({})), None, "{name}");
             let (_, mut envelope) = signed_by_python();
             envelope["agent"] = json!(name);
-            assert_eq!(
-                passport_verify(&app, &envelope, None),
-                (false, format!("no_public_key:{name}"))
-            );
+            let refused = (false, format!("no_public_key:{name}"));
+            assert_eq!(passport_verify(&app, &envelope, None), refused);
         }
-    }
 
-    #[test]
-    fn a_key_file_may_hold_text_around_its_key() {
-        let (dir, _) = keyed_app();
-        let own = dir.path().join("agent-pipe");
+        let off = app_with(dir.path(), &[("MIOS_PASSPORT_ENABLE", "No")]);
+        assert_eq!(passport_sign(&off, "t", &json!({})), None, "switched off");
+        assert!(
+            passport_load_public(&off, "agent-pipe").is_some(),
+            "switched off"
+        );
+
         let around =
             |key: &str| [b"caf\xe9\r\n", key.as_bytes(), b"\nnote\n", key.as_bytes()].concat();
         std::fs::write(own.join("private.key"), around(PRIVATE)).unwrap();
         std::fs::write(own.join("public.key"), around(PUBLIC)).unwrap();
-        let app = App::for_test(
-            "",
-            &[("MIOS_PASSPORT_KEY_DIR", dir.path().to_str().unwrap())],
+        let app = app_with(dir.path(), &[]);
+        let envelope = passport_sign(&app, "t", &json!({})).expect("text around the key");
+        assert!(
+            passport_verify(&app, &envelope, None).0,
+            "text around the key"
         );
-        let envelope = passport_sign(&app, "t", &json!({})).unwrap();
-        assert!(passport_verify(&app, &envelope, None).0);
-    }
 
-    #[test]
-    fn a_delegation_block_binds_the_text_and_every_claim() {
-        let (_dir, app) = keyed_app();
-        let block = build_metadata(&app, "ann", "peer1", None, "dö it");
-        assert_eq!(
-            block["claims"],
-            json!({
-                "agent": "agent-pipe", "principal": "ann", "peer": "peer1", "context": "",
-                "text_sha256": "8809efd2a3b2b35e8c390ba948022ffb28eff1fb9eda12f0b6a172b343930c97",
-            })
-        );
-        assert_eq!(
-            block["passport"]["op_hash"],
-            "sha256:5abf0037d194baaf0b236c5fec059c879902186997815b844cc63a1d6dac64c7"
-        );
-        let check = |block: &Value, text| {
-            let (verdict, reason, claims) =
-                verify(&app, Some(&json!({METADATA_KEY: block.clone()})), text);
-            (verdict, reason, claims == block["claims"])
-        };
-        assert_eq!(check(&block, "dö it"), (Some(true), "ok".into(), true));
-        assert_eq!(
-            check(&block, "do more"),
-            (Some(false), "text_digest_mismatch".into(), true)
-        );
-        let mut forged = block.clone();
-        forged["claims"]["principal"] = json!("mallory");
-        assert_eq!(
-            check(&forged, "dö it"),
-            (Some(false), "op_hash_mismatch".into(), true)
-        );
-        for metadata in [
-            None,
-            Some(json!("text")),
-            Some(json!({})),
-            Some(json!({METADATA_KEY: 1})),
-        ] {
-            assert_eq!(
-                verify(&app, metadata.as_ref(), ""),
-                (None, "absent".into(), json!({}))
-            );
-        }
-        let no_claims = json!({METADATA_KEY: {"claims": ["bad"], "passport": {"sig": "z"}}});
-        assert_eq!(
-            verify(&app, Some(&no_claims), ""),
-            (Some(false), "text_digest_mismatch".into(), json!({}))
-        );
-    }
-
-    #[test]
-    fn without_a_usable_key_claims_go_out_unsigned_and_are_refused() {
+        // Without a key the claims go out unsigned, and are refused.
         let dir = tempfile::tempdir().unwrap();
-        let env = [("MIOS_PASSPORT_KEY_DIR", dir.path().to_str().unwrap())];
-        let app = App::for_test("", &env);
-        assert_eq!(passport_kid(&app), "agent-pipe-v1");
+        let app = app_with(dir.path(), &[]);
+        assert_eq!(passport_kid(&app), "agent-pipe-v1", "no key id on file");
         let block = build_metadata(&app, "", "p", Some("c"), "t");
-        assert!(block["passport"].is_null());
         assert_eq!(
-            verify(&app, Some(&json!({METADATA_KEY: block})), "t").1,
-            "unsigned"
+            (&block["claims"]["context"], &block["passport"]),
+            (&json!("c"), &Value::Null)
         );
-        std::fs::create_dir(dir.path().join("agent-pipe")).unwrap();
-        let path = dir.path().join("agent-pipe/private.key");
-        std::fs::write(&path, PRIVATE).unwrap();
-        assert!(passport_load_priv(&app).is_some(), "provisioned later");
-        std::fs::write(&path, "damaged").unwrap();
-        assert!(passport_load_priv(&app).is_none(), "damaged");
-
-        let (dir, _) = keyed_app();
-        let off = App::for_test(
-            "",
-            &[
-                ("MIOS_PASSPORT_KEY_DIR", dir.path().to_str().unwrap()),
-                ("MIOS_PASSPORT_ENABLE", "No"),
-            ],
+        let (verdict, reason, _) = verify(&app, Some(&json!({METADATA_KEY: block})), "t");
+        assert_eq!(
+            (verdict, reason.as_str()),
+            (Some(false), "unsigned"),
+            "no key"
         );
-        assert_eq!(passport_sign(&off, "t", &json!({})), None);
-        assert!(passport_load_public(&off, "agent-pipe").is_some());
-    }
 
-    #[test]
-    fn a_changed_key_file_takes_effect_at_once() {
-        use ed25519_dalek::pkcs8::{spki::der::pem::LineEnding, EncodePrivateKey, EncodePublicKey};
-        use std::time::{Duration, UNIX_EPOCH};
-
-        let dir = tempfile::tempdir().unwrap();
         let own = dir.path().join("agent-pipe");
         std::fs::create_dir(&own).unwrap();
-        let env = [("MIOS_PASSPORT_KEY_DIR", dir.path().to_str().unwrap())];
-        let app = App::for_test("", &env);
         let fields = json!({"x": 1});
         let sign = || passport_sign(&app, "tbl", &fields);
         let check = |envelope: &Value| passport_verify(&app, envelope, Some(("tbl", &fields))).1;
@@ -696,9 +715,8 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
             let target = path.with_extension(if rename { "new" } else { "key" });
             std::fs::write(&target, text).unwrap();
             let file = std::fs::File::options().write(true).open(&target).unwrap();
-            let time =
-                UNIX_EPOCH + Duration::from_secs(1_700_000_000) + Duration::from_nanos(nanos);
-            file.set_modified(time).unwrap();
+            let time = Duration::from_secs(1_700_000_000) + Duration::from_nanos(nanos);
+            file.set_modified(UNIX_EPOCH + time).unwrap();
             std::fs::rename(&target, &path).unwrap();
         };
         let provision = |seed: u8, tail: &str, rename: bool, nanos: u64| {
@@ -706,17 +724,12 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
             let private = key.to_pkcs8_pem(LineEnding::LF).unwrap();
             let public = key.verifying_key().to_public_key_pem(LineEnding::LF);
             let private = format!("{}{tail}", private.as_str());
+            let public = format!("{}{tail}", public.unwrap());
             write("private.key", &private, rename, nanos);
-            write(
-                "public.key",
-                &format!("{}{tail}", public.unwrap()),
-                rename,
-                nanos,
-            );
+            write("public.key", &public, rename, nanos);
             private
         };
 
-        assert_eq!(sign(), None, "no key yet");
         let mut old: Option<Value> = None;
         for (seed, (label, tail, rename, nanos)) in (1..).zip([
             ("appears later", "", false, 0),
@@ -747,19 +760,19 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
         // A failed read of the private key is remembered with the file; one of a public key is not.
         let good = provision(9, "", false, 2);
         let bad = "x".repeat(good.len());
-        write("private.key", &bad, false, 3);
-        assert_eq!(sign(), None, "damaged private key");
-        write("private.key", &good, false, 3);
-        assert_eq!(
-            sign(),
-            None,
-            "a file that looks unchanged is not read again"
-        );
-        write("private.key", &good, false, 4);
-        assert_eq!(
-            check(&sign().expect("repaired")),
-            "ok",
-            "repaired private key"
-        );
+        for (label, text, nanos, signs) in [
+            ("damaged", &bad, 3, false),
+            ("repaired, but looks unchanged", &good, 3, false),
+            ("repaired", &good, 4, true),
+            ("damaged and shorter", &"damaged".to_owned(), 4, false),
+        ] {
+            write("private.key", text, false, nanos);
+            let verified = sign().map(|envelope| check(&envelope));
+            assert_eq!(
+                verified,
+                signs.then(|| "ok".to_owned()),
+                "private key {label}"
+            );
+        }
     }
 }

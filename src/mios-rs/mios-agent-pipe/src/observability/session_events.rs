@@ -56,6 +56,15 @@ pub fn sanitize_tool_text(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        py,
+        routing::{
+            agentreg::AgentRegistry,
+            swarm::{agent_dag_from_tasks, respond_agent_dag, SwarmTurn},
+        },
+    };
+    use serde_json::json;
+    use std::{sync::Mutex, time::Duration};
 
     #[test]
     fn controls_are_removed_and_the_session_is_the_last_field() {
@@ -72,6 +81,191 @@ mod tests {
         let with = "CREATE event SET ts = time::now(), session = session:7;";
         for (session, expected) in [(Some("session:7"), with), (Some(""), sql), (None, sql)] {
             assert_eq!(linked(sql.to_owned(), session), expected, "{session:?}");
+        }
+    }
+
+    type Log = Arc<Mutex<Vec<String>>>;
+
+    /// Serves one path; `answer` gets each request's text, which is also logged.
+    async fn server(
+        path: &str,
+        answer: impl Fn(&str) -> Value + Clone + Send + Sync + 'static,
+    ) -> (String, Log) {
+        let log = Log::default();
+        let seen = log.clone();
+        let handler = move |body: String| {
+            seen.lock().unwrap().push(body.clone());
+            std::future::ready(axum::Json(answer(&body)))
+        };
+        let router = axum::Router::new().route(path, axum::routing::post(handler));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        (url, log)
+    }
+
+    /// Research, then local work. The store answers with bare rows, as the callers read them; `db::read` really wraps
+    /// them in `{"result": rows}`.
+    #[tokio::test]
+    async fn a_task_graph_writes_and_reads_its_sessions_ledgers_and_runs_again_after_three_stalls()
+    {
+        // The stalls counted, the local agent's answer, and how often the graph then runs.
+        for (stalls, done, runs) in [
+            (3, "changes complete", 2),
+            (2, "changes complete", 1),
+            (2, "", 1),
+        ] {
+            let case = format!("{stalls} stalls, {done:?}");
+            let (db, sql) = server("/sql", move |sql| {
+                if sql.contains("SELECT count(*) AS c FROM progress_ledger") {
+                    json!([{"c": stalls}])
+                } else if sql.contains("SELECT claim, source FROM fact_ledger") {
+                    json!([{"claim": "GPU temperature is 72C", "source": "nvidia-smi"}])
+                } else {
+                    json!([])
+                }
+            })
+            .await;
+            let (models, asked) = server("/v1/chat/completions", move |body| {
+                let body: Value = serde_json::from_str(body).unwrap();
+                let content = match body["model"].as_str().unwrap() {
+                    "researcher" => r#"[{"claim": "The bridge is 40 m long", "source": "survey"}]"#,
+                    "local" => done,
+                    _ => "All done.",
+                };
+                json!({"choices": [{"index": 0, "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": content}}]})
+            })
+            .await;
+            let models = models + "/v1";
+            let app = App::for_test(
+                "[ports]\nagent_pipe = 1\nllm_light = 1\npgvector = 1\nllm_heavy = 1\nhermes = 1\n\
+                 open_webui = 1\nsearxng = 1\nopencode_gateway = 1\nprefilter = 1\n\
+                 [run_template]\nenable = false\n",
+                &[
+                    ("MIOS_DB_URL", &db),
+                    ("MIOS_PG_BACKEND", "other"),
+                    ("MIOS_PGVECTOR_ENABLE", "0"),
+                    ("MIOS_POLISH_ENDPOINT", &models),
+                    ("MIOS_POLISH_MODEL", "writer"),
+                    ("MIOS_POLISH_ENABLE", "true"),
+                    ("MIOS_VERITY_ENABLE", "0"),
+                    ("MIOS_SKILLS_EPISODIC_ENABLED", "false"),
+                    ("MIOS_SWARM_DEEPEN", "false"),
+                    ("MIOS_DAG_NODE_RETRY", "0"),
+                    ("MIOS_DAG_REPLAN_MAX", "1"),
+                ],
+            );
+            for name in ["researcher", "local"] {
+                let agent = json!({"endpoint": models, "model": name, "lane": "gpu"});
+                app.part::<AgentRegistry>().insert(name, agent);
+            }
+            let dag = agent_dag_from_tasks(
+                &app,
+                &[
+                    json!({"title": "Find it", "web": true, "target_agent": "researcher"}),
+                    json!({"title": "Apply it", "local_state": true, "target_agent": "local"}),
+                ],
+                None,
+                false,
+            );
+            let tasks = [0, 1].map(|at| dag["nodes"][at]["prompt"].as_str().unwrap().to_owned());
+            #[rustfmt::skip]
+            assert_eq!(dag["nodes"], json!([
+                {"id": "t1", "agent": "researcher", "prompt": tasks[0], "title": "Find it", "deps": [],
+                 "local_state": false, "web": true, "inventory_filter": null},
+                {"id": "t2", "agent": "local", "prompt": tasks[1], "title": "Apply it", "deps": ["t1"],
+                 "local_state": true, "web": false, "inventory_filter": null},
+            ]));
+            let turn = SwarmTurn {
+                streaming: false,
+                chat_id: "c".into(),
+                model: "m".into(),
+                session_id: Some("session-1".into()),
+                last_user_text: "hi".into(),
+                persona_system: String::new(),
+                chat_template_kwargs: None,
+            };
+            let answer = respond_agent_dag(&app, dag, None, turn).await;
+            assert!(answer.is_ok(), "{case}");
+
+            let facts = "\n\n[Grounded Facts from Research]:\n- Claim: GPU temperature is 72C (Source: nvidia-smi)\n";
+            let mut prompts = Vec::new();
+            let mut statements = vec![
+                r#"SELECT claim, source FROM fact_ledger WHERE session_id = "session-1""#
+                    .to_owned(),
+            ];
+            for run in 0..runs {
+                // Every run puts the facts after the local task; the row shows it as it was before.
+                let local = tasks[1].clone() + &facts.repeat(run);
+                prompts.push(("researcher".to_owned(), tasks[0].clone()));
+                prompts.push(("local".to_owned(), local.clone() + facts));
+                let ended = if done.is_empty() {
+                    "stalled"
+                } else {
+                    "completed"
+                };
+                for (agent, task, ended) in [
+                    ("researcher", &tasks[0], "completed"),
+                    ("local", &local, ended),
+                ] {
+                    for (stamp, state) in [("assigned_at", "assigned"), ("completed_at", ended)] {
+                        statements.push(format!(
+                            "CREATE progress_ledger SET {stamp} = time::now(), session_id = \"session-1\", \
+                             agent = \"agent:{agent}\", task = {}, state = \"{state}\";", json!(task)));
+                    }
+                }
+                statements.extend([
+                    r#"CREATE fact_ledger SET ts = time::now(), session_id = "session-1", claim = "The bridge is 40 m long", source = "survey";"#,
+                    "SELECT claim, source FROM fact_ledger WHERE session_id = 'session-1'",
+                    r#"SELECT count(*) AS c FROM progress_ledger WHERE session_id = "session-1" AND state = 'stalled'"#,
+                ].map(str::to_owned));
+            }
+            if runs == 2 {
+                statements.push(r#"CREATE event SET ts = time::now(), source = "mios-agent-pipe", kind = "replan", severity = "warning", summary = "Progress Ledger stall count is 3 > 2 -> triggering re-plan event", session_id = "session-1";"#.to_owned());
+            }
+            statements.sort();
+            let sent = || {
+                let sql = sql.lock().unwrap();
+                let sql = sql
+                    .iter()
+                    .map(|sql| sql.replace("USE NS mios DB mios; ", ""));
+                let mut sql: Vec<_> = sql
+                    .filter(|sql| sql.contains("_ledger") || sql.contains("CREATE event"))
+                    .collect();
+                sql.sort();
+                sql
+            };
+            // Rows are written in the background.
+            for _ in 0..400 {
+                if sent().len() >= statements.len() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(sent(), statements, "{case}");
+
+            let mut requests: Vec<(String, String)> = asked
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|body| {
+                    let body: Value = serde_json::from_str(body).unwrap();
+                    let last = &body["messages"].as_array().unwrap().last().unwrap()["content"];
+                    (py::str(&body["model"]), py::str(last))
+                })
+                .collect();
+            let (writer, findings) = requests.pop().unwrap();
+            assert_eq!((requests, writer.as_str()), (prompts, "writer"), "{case}");
+            let findings = findings.split_once("[agent:researcher]:\n").unwrap().1;
+            let findings = findings.split_once("\n\nGROUNDING RULES").unwrap().0;
+            let changes = if done.is_empty() {
+                ""
+            } else {
+                "\n\n[agent:local]:\nVerb-Output Schema: changes complete"
+            };
+            let facts = "Claims & Sources:\n  * Claim: GPU temperature is 72C [Source: nvidia-smi]";
+            assert_eq!(findings, format!("{facts}{changes}"), "{case}");
         }
     }
 }
