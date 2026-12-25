@@ -28759,6 +28759,36 @@ no_display = false                  # hidden from the drawer and search until [d
 ai_hint = "App-drawer entry for the ShaderGlass overlay: mios-shaderglass toggle attaches a ShaderGlass pane (Wine, RetroArch shaders, Hyprglass glass) to the active window, or removes it. No StartupWMClass: the pane must never be taken for this entry's window."
 ai_related = "/usr/bin/mios-shaderglass, src/mios-rs/miosd/src/shaderglass.rs, usr/share/mios/mios.toml [desktop.shaderglass]"
 
+[desktop.launchers.mios-bluetooth]
+exec_cmd = "/usr/libexec/mios/mios-bluetooth settings"
+title = "Bluetooth"
+comment = "Turn Bluetooth on and off and connect HID devices"
+icon = "org.gnome.Settings-bluetooth-symbolic"
+categories = "Settings;HardwareSettings;"
+keywords = "bluetooth;radio;hid;controller;"
+only_show_in = "Hyprland;GNOME;Phosh;Unity;"
+ai_hint = "Hyprland-visible Bluetooth settings entry. The stock GNOME panel is OnlyShowIn=GNOME;Unity and stays hidden on a Hyprland session; this launcher opens the same panel with XDG_CURRENT_DESKTOP=GNOME."
+ai_related = "usr/libexec/mios/mios-bluetooth, usr/lib/systemd/user/mios-gnome-rfkill.service, usr/share/mios/mios.toml [desktop.topbar.commands]"
+
+[desktop.launchers.mios-field]
+exec_cmd = "/usr/bin/mios-winapp --field"
+title = "MiOS Field PortableApps"
+icon = "/usr/share/mios/ventoy/autorun/glass/field.png"
+categories = "Utility;"
+startup_notify = false
+ai_hint = "App-drawer entry for the MiOS Field PortableApps launcher, run through mios-winapp."
+ai_related = "/usr/bin/mios-winapp"
+
+[desktop.launchers.mios-winapp]
+exec_cmd = "/usr/bin/mios-winapp -- %f"
+title = "MiOS Windows App Launcher"
+icon = "/usr/share/mios/branding/icon.png"
+no_display = true                   # reached by opening a Windows program, never from the drawer
+mime_type = "application/vnd.microsoft.portable-executable;application/x-ms-dos-executable;application/x-msdownload;application/x-msi;"
+startup_notify = false
+ai_hint = "File handler for Windows programs and installers: opens them through mios-winapp (Proton or Wine)."
+ai_related = "/usr/bin/mios-winapp"
+
 # System-wide default applications: mios-gen render-desktop writes etc/xdg/mimeapps.list from this
 # table, and check_desktop_launchers diffs it. Each named launcher is the [Default Applications] entry
 # for every type its mime_type declares; a type two launchers declare lists both, in table order. A
@@ -31333,7 +31363,10 @@ calls = [
 # MiOS-Portal product tree (src/mios-portal) from [desktop.portal.gecko] through [dotfiles.registry.portal-*].
 [[generation.sync.steps]]
 id = "portal.projection"
-calls = [{ tool = "miosd", args = ["run", "mios-dotfiles-render", "render", "portal-*"] }]
+calls = [
+  { tool = "miosd", args = ["run", "mios-dotfiles-render", "render", "portal-*"] },
+  { tool = "mios-gen", args = ["render-ios-portal-themes.py", "--out", "tools/mios-portal-ios"] },
+]
 [[generation.sync.steps]]
 id = "wsl.reference"
 copy = ["etc/wsl.conf", "usr/lib/wsl.conf"]
