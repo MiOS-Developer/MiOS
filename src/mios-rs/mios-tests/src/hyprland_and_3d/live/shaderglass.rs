@@ -3,7 +3,6 @@
 //! `MIOS_SHADERGLASS_INSTALL_DIR`, `MIOS_HYPRGLASS_SO` and `MIOS_HYPRBARS_SO` test a build that is not installed.
 //! `MIOS_SHADERGLASS_SRC`, `MIOS_HYPRGLASS_SRC` and `MIOS_HYPRLAND_SOURCE` name checkouts; `MIOS_TEST_ONLINE=1` clones the first two.
 use super::*;
-use regex::Regex;
 use std::{
     io::{BufRead, BufReader, Write},
     os::unix::{fs::symlink, net::UnixStream},
@@ -18,16 +17,6 @@ fn word(path: &str) -> &'static str {
     let path: Vec<_> = ["desktop"].into_iter().chain(path.split('.')).collect();
     setting(&path).as_str().unwrap()
 }
-/// A file the caller names, or the installed one.
-fn build(name: &str, installed: &str) -> Fallible<String> {
-    let path = std::env::var(name).unwrap_or_else(|_| installed.into());
-    needs_path(&path)?;
-    Ok(path)
-}
-fn plugin(name: &str) -> Fallible<String> {
-    let installed = word(&format!("hyprland.{name}.path"));
-    build(&format!("MIOS_{}_SO", name.to_uppercase()), installed)
-}
 /// The text of a plugin that must have these names in it.
 fn own_build(name: &str, names: &str) -> Fallible<String> {
     let code = fs::read(plugin(name)?)?;
@@ -35,12 +24,6 @@ fn own_build(name: &str, names: &str) -> Fallible<String> {
     has(&code, &names.split(' ').collect::<Vec<_>>())?;
     Ok(code)
 }
-/// Whether a program still runs; one that ended and was not collected does not.
-fn running(pid: u32) -> bool {
-    let state = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-    !state.is_empty() && !state.contains(") Z")
-}
-
 /// The shader in a pane's title, once it captures.
 fn shader_in(title: &str) -> Option<String> {
     let inside = title.strip_prefix("ShaderGlass (")?.strip_suffix(')')?;
@@ -147,32 +130,6 @@ fn whole_controls(plugin: &str) -> Check {
     has(shader, &["if (shapeMode == 0 && cornerSdf > 0.0) discard;"])
 }
 
-/// git in a checkout, with the caller's way to the network.
-fn git(at: &Path, args: &[&str]) -> Run {
-    let mut git = run("git").dir(at).args(args).limit(300);
-    for name in ["HTTPS_PROXY", "SSL_CERT_FILE", "GIT_SSL_CAINFO"] {
-        if let Some(value) = std::env::var_os(name) {
-            git = git.env(name, value);
-        }
-    }
-    git
-}
-/// The checkout the caller names, or a new clone; the folder is for scratch files.
-fn checkout(name: &str, url: &str) -> Fallible<(PathBuf, tempfile::TempDir)> {
-    let dir = tempfile::tempdir()?;
-    if let Some(given) = std::env::var_os(name) {
-        return Ok((fs::canonicalize(given)?, dir));
-    }
-    if std::env::var("MIOS_TEST_ONLINE").as_deref() != Ok("1") {
-        skip(format!("needs a checkout in {name}, or MIOS_TEST_ONLINE=1"))?;
-    }
-    let clone = git(dir.path(), &["clone", "-q", "-n", "--filter=blob:none"]);
-    if let Err(why) = clone.args([url, "src"]).ok() {
-        skip(format!("needs {url}: {why}"))?;
-    }
-    Ok((dir.path().join("src"), dir))
-}
-
 /// The programs of a Wine prefix.
 fn wine(prefix: &Path) -> Vec<u32> {
     let find = "grep -lsxzF \"WINEPREFIX=$0\" /proc/[0-9]*/environ";
@@ -265,17 +222,18 @@ impl Glass {
         let mut daemon = session.command("dbus-daemon");
         daemon.args(["--nofork", "--config-file", &at("bus.conf")]);
         session.start("bus", &mut daemon)?;
-        wait(5.0, || home.at("bus").exists().then_some(())).ok_or("no private bus")?;
+        until(5.0, "there is a private bus", || home.at("bus").exists())?;
         for (program, name) in portal() {
             let mut command = session.command(format!("/usr/libexec/{program}"));
             session.start(program, &mut command)?;
-            let asked = || session.run("busctl").args(["--user", "status", name]).ok();
-            wait(20.0, || asked().ok()).ok_or(format!("{program} did not start"))?;
+            let status = || session.run("busctl").args(["--user", "status", name]).ok();
+            let started = || status().is_ok();
+            until(20.0, &format!("{program} started"), started)?;
         }
         let ask = "--user get-property org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.portal.ScreenCast AvailableSourceTypes";
-        let sources = || session.run("busctl").args(ask.split(' ')).ok().ok();
-        let some = || sources().filter(|told| !told.trim().ends_with(" 0"));
-        wait(20.0, some).ok_or("the private portal offers no screen cast")?;
+        let sources = || session.run("busctl").args(ask.split(' ')).ok();
+        let some = || sources().is_ok_and(|told| !told.trim().ends_with(" 0"));
+        until(20.0, "the private portal offers a screen cast", some)?;
         let prefix = session.run(&miosd).args(["shaderglass", "prefix"]);
         prefix.limit(400).ok()?;
         let (target, supervisor) = (String::new(), 0);
@@ -328,9 +286,7 @@ impl Glass {
     /// What the supervisor says about the target's pane: "pid", "window", "state"...; null without a pane.
     fn pane(&self, key: &str) -> Value {
         let status = self.ask("status");
-        let mut panes = status["panes"].as_array().into_iter().flatten();
-        let own = panes.find(|pane| pane["target"] == *self.target);
-        own.map(|pane| pane[key].clone()).unwrap_or_default()
+        named(&status["panes"], "target", &self.target)[key].clone()
     }
     /// The pane's window.
     fn window(&self) -> Option<Value> {
@@ -342,12 +298,16 @@ impl Glass {
     }
     /// Waits for this, or fails with all there is to know.
     fn until(&self, seconds: f64, what: &str, holds: impl Fn() -> bool) -> Check {
-        if wait(seconds, || holds().then_some(())).is_some() {
-            return Ok(());
-        }
-        let windows = (self.session.window(&self.target), self.window());
-        let (told, saved) = (self.ask("status"), self.store());
-        Err(format!("not seen: {what}\n{told}\n{windows:?}\n{saved}").into())
+        until(seconds, what, holds).map_err(|e| {
+            let windows = (self.session.window(&self.target), self.window());
+            let (told, saved) = (self.ask("status"), self.store());
+            format!("{e}\n{told}\n{windows:?}\n{saved}").into()
+        })
+    }
+    /// Waits until the pane shows this shader.
+    fn shows(&self, shader: &str, seconds: f64, when: &str) -> Check {
+        let same = || self.shader().as_deref() == Some(shader);
+        self.until(seconds, &format!("{shader} {when}"), same)
     }
     /// Waits for a pane that shows another shader than this one.
     fn shader_after(&self, old: &str, seconds: f64) -> Fallible<String> {
@@ -360,9 +320,8 @@ impl Glass {
         self.until(0.0, when, || {
             self.pane("pid") == *pid && self.shader().as_deref() == Some(shader)
         })?;
-        let place = |name: &str| self.session.place(name);
-        let own = || self.pane("window").as_str().and_then(place);
-        let over = || own().is_some() && own() == place(&self.target);
+        let own = || self.session.place(self.pane("window").as_str()?);
+        let over = || own().is_some() && own() == self.session.place(&self.target);
         self.until(seconds, &format!("the pane over its window {when}"), over)
     }
     fn attach(&self) -> Fallible<String> {
@@ -374,11 +333,11 @@ impl Glass {
         self.until(30.0, "no pane", || self.pane("pid").is_null())
     }
     fn change(&self, calls: &str) -> Check {
-        change_window(&self.session, &self.target, calls)
+        self.session.act(&self.target, calls)
     }
     /// Opens a floating terminal there and makes it the target.
     fn aim(&mut self, class: &str, script: &str, place: [i32; 4]) -> Check {
-        self.target = show(&mut self.session, class, "MiOS test", script)?;
+        self.target = show(&mut self.session, class, script)?;
         self.change("float({action='enable',W})")?;
         self.change(&at(place))?;
         pause(1.0);
@@ -429,7 +388,8 @@ impl Glass {
     }
     /// A picture of where the target is.
     fn picture(&self, name: &str) -> Fallible<Picture> {
-        crop(&self.session, &self.session.picture(name)?, &self.target)
+        let all = self.session.picture(name)?;
+        self.session.crop(&all, &self.target)
     }
     /// No capture request is left for another picker.
     fn no_requests(&self) -> Check {
@@ -439,30 +399,15 @@ impl Glass {
         Ok(())
     }
 }
-/// Window calls such as "pin({W,action='enable'}); close({W})", where W is the window.
-fn change_window(session: &Session, window: &str, calls: &str) -> Check {
-    for call in calls.split("; ") {
-        let call = call.replace('W', &format!("window='address:{window}'"));
-        session.dispatch(&format!("window.{call}"))?;
-    }
-    Ok(())
-}
 fn at([x, y, width, height]: [i32; 4]) -> String {
     format!("resize({{x={width},y={height},W}}); move({{x={x},y={y},W}})")
 }
 /// Opens an opaque terminal whatever the person's own terminal settings are; gives its address.
-fn show(session: &mut Session, class: &str, title: &str, script: &str) -> Fallible<String> {
+fn show(session: &mut Session, class: &str, script: &str) -> Fallible<String> {
     let mut terminal = session.command("alacritty");
-    terminal.args(["--class", class, "--title", title]);
+    terminal.args(["--class", class, "--title", "MiOS test"]);
     terminal.args(["-o", "window.opacity=1.0", "-e", "sh", "-c", script]);
     session.opened(class, &mut terminal)
-}
-/// The part of a picture of the output that a window covers.
-fn crop(session: &Session, all: &Picture, window: &str) -> Fallible<Picture> {
-    let scale = session.monitor()["scale"].as_f64().ok_or("no scale")?;
-    let place = session.place(window).ok_or("the window is gone")?;
-    let [x, y, width, height] = place.map(|n| (n * scale) as usize);
-    Ok(all.part(x, y, width, height))
 }
 /// A terminal script that draws when its size changes.
 fn drawn(draw: &str) -> String {
@@ -623,14 +568,15 @@ pub const CASES: &[Case] = &[
     }),
     ("the WineCap patches fit ShaderGlass' sources", || {
         let url = word("shaderglass.source_repository");
-        let (source, scratch) = checkout("MIOS_SHADERGLASS_SRC", url)?;
-        let header = git(&source, &["show", "HEAD:ShaderGlass/resource.h"]).ok()?;
+        let clone = checkout("MIOS_SHADERGLASS_SRC", url)?;
+        let source = clone.path();
+        let header = git(source, &["show", "HEAD:ShaderGlass/resource.h"]).ok()?;
         assert_eq!(wrong_commands(text(WINECAP), &header), [""; 0]);
 
         // The head, the newest release, the pinned one and the installed one.
         let pin = setting(&["build", "pins", word("shaderglass.bake.pin")]);
         let [prefix, pin] = ["tag_prefix", "version"].map(|key| pin[key].as_str().unwrap());
-        let tags = git(&source, &["tag", "--sort=-v:refname"]).ok()?;
+        let tags = git(source, &["tag", "--sort=-v:refname"]).ok()?;
         let newest = tags.lines().next().ok_or("no release tags")?;
         let mut versions = vec!["HEAD".into(), newest.into(), format!("{prefix}{pin}")];
         let record = Path::new(word("shaderglass.install_dir")).join("INSTALLED.json");
@@ -638,36 +584,31 @@ pub const CASES: &[Case] = &[
             let record: Value = serde_json::from_slice(&record)?;
             versions.push(record["source_commit"].as_str().ok_or("no commit")?.into());
         }
-        // Only a private index is written, never the checkout.
-        let index = scratch.path().join("index");
-        let apply = |version: &str, patch: &Path| {
-            let read = git(&source, &["read-tree", version]);
-            read.env("GIT_INDEX_FILE", &index).ok()?;
-            let apply = git(&source, &["apply", "--cached", "--check"]);
-            apply.args([patch]).env("GIT_INDEX_FILE", &index).ok()
+        let apply = |version: &str, patch: &str| {
+            git(source, &["read-tree", version]).ok()?;
+            let apply = git(source, &["apply", "--cached", "--check"]);
+            apply.input(patch).ok()
         };
         let patches = setting(&["desktop", "shaderglass", "winecap", "patches"]);
         for patch in patches.as_array().ok_or("no patches")? {
-            let patch = repo().join(patch.as_str().ok_or("no patch")?);
+            let patch = text(patch.as_str().ok_or("no patch")?);
             for version in &versions {
-                apply(version, &patch).map_err(|e| format!("{version}: {e}"))?;
+                apply(version, patch).map_err(|e| format!("{version}: {e}"))?;
             }
         }
         let line = " #include <gio/gunixfdlist.h>";
         let bad = text(WINECAP).replacen(line, " #include <gio/other.h>", 1);
-        let file = scratch.path().join("bad.patch");
-        write(&file, &bad);
-        let refused = apply("HEAD", &file).unwrap_err().to_string();
+        let refused = apply("HEAD", &bad).unwrap_err().to_string();
         has(&refused, &["does not apply"])
     }),
     ("hyprglass takes a rate of 0 as no limit", || {
         let own = |key: &str| word(&format!("hyprland.hyprglass.{key}"));
-        let (source, _scratch) = checkout("MIOS_HYPRGLASS_SRC", own("source_repository"))?;
-        let at = |file: String| git(&source, &["show", &file]).ok();
+        let clone = checkout("MIOS_HYPRGLASS_SRC", own("source_repository"))?;
+        let at = |file: String| git(clone.path(), &["show", &file]).ok();
         // The build takes the commit hyprpm.toml pins for the Hyprland release, else HEAD.
         let tag = format!("refs/tags/v{}", own("hyprland_version"));
         let ask = ["ls-remote", own("hyprland_repository"), &tag];
-        let told = git(&source, &ask).args([format!("{tag}^{{}}")]).ok()?;
+        let told = git(clone.path(), &ask).args([format!("{tag}^{{}}")]).ok()?;
         let release = told.lines().last().ok_or("Hyprland has no such release")?;
         let release = release.split('\t').next();
         let file: toml::Table = at("HEAD:hyprpm.toml".into())?.parse()?;
@@ -693,11 +634,9 @@ pub const CASES: &[Case] = &[
 
         // Control: with saving off, a picked shader is lost with its pane.
         let settings = fs::read_to_string(glass.session.out.join("mios.toml"))?;
-        let (args, env) = (Vec::new(), Vec::new());
         let plan = Plan {
             settings,
-            args,
-            env,
+            ..Plan::default()
         };
         let plan = plan.set("desktop.shaderglass.state", "persist", "false");
         let forgets = glass.session.out.join("forgets.toml");
@@ -707,11 +646,7 @@ pub const CASES: &[Case] = &[
         glass.pick()?;
         glass.detach()?;
         glass.attach()?;
-        let shows = |glass: &Glass, shader: &str, when: &str| {
-            let same = || glass.shader().as_deref() == Some(shader);
-            glass.until(20.0, &format!("{shader} {when}"), same)
-        };
-        shows(&glass, &first, "in a new pane, with saving off")?;
+        glass.shows(&first, 20.0, "in a new pane, with saving off")?;
         glass.detach()?;
         glass.quit()?;
 
@@ -765,7 +700,7 @@ pub const CASES: &[Case] = &[
         glass.attach()?;
         let new = || glass.pane("pid") != pid && glass.pane("profile").is_string();
         glass.until(0.0, "a new pane with the profile", new)?;
-        shows(&glass, &shader, "in a new pane")?;
+        glass.shows(&shader, 20.0, "in a new pane")?;
 
         let kill = |pid: &Value| signal(pid.as_u64().unwrap() as u32, "KILL");
         let pid = glass.pane("pid");
@@ -773,8 +708,7 @@ pub const CASES: &[Case] = &[
         let shown = || glass.pane("window").is_string();
         let new = || glass.pane("restarts") == 1 && glass.pane("pid") != pid && shown();
         glass.until(90.0, "a killed ShaderGlass started again", new)?;
-        let same = || glass.shader().as_ref() == Some(&shader);
-        glass.until(30.0, "the shader after ShaderGlass was killed", same)?;
+        glass.shows(&shader, 30.0, "after ShaderGlass was killed")?;
 
         // As when its unit is killed: the supervisor and its Wine programs.
         let (pid, window) = (glass.pane("pid"), glass.pane("window"));
@@ -789,7 +723,7 @@ pub const CASES: &[Case] = &[
         glass.until(0.0, "a record of the pane", recorded)?;
         glass.supervise("resumes", None)?;
         glass.shader_after("", 90.0)?;
-        shows(&glass, &shader, "after the supervisor was killed")?;
+        glass.shows(&shader, 20.0, "after the supervisor was killed")?;
 
         let [on, off] = glass.pick()?;
         let picked = glass.shader().ok_or("no shader")?;
@@ -801,7 +735,7 @@ pub const CASES: &[Case] = &[
         glass.keeps("after setup", 10.0, &glass.pane("pid"), &picked)?;
         glass.detach()?;
         glass.attach()?;
-        shows(&glass, &picked, "after it was picked")?;
+        glass.shows(&picked, 20.0, "after it was picked")?;
 
         // Another session writes the shared store; this one's next save keeps that.
         commands(&glass)?;
@@ -892,7 +826,6 @@ pub const CASES: &[Case] = &[
         glass.session.close()
     }),
     ("a ShaderGlass pane floats on a phone-sized output", || {
-        needs(&["alacritty"])?;
         let class = word("shaderglass.window.class").replace(['^', '(', ')', '$', '\\'], "");
         let mut session = Plan::default()
             .set("desktop.scaling", "mobile_short_side_px", "8192")
@@ -900,14 +833,15 @@ pub const CASES: &[Case] = &[
             .open()?;
         let file = session.runtime.join("mios-mobile-outputs.json");
         let mobile = || {
-            let told: Value = serde_json::from_slice(&fs::read(&file).ok()?).ok()?;
-            let mut all = told["outputs"].as_object()?.values();
-            all.any(|one| one["mobile"] == true).then_some(())
+            let told = fs::read(&file).unwrap_or_default();
+            let told: Value = serde_json::from_slice(&told).unwrap_or_default();
+            let mut all = told["outputs"].as_object().into_iter().flatten();
+            all.any(|(_, one)| one["mobile"] == true)
         };
-        wait(10.0, mobile).ok_or("the output is not a mobile one")?;
-        let pane = show(&mut session, &class, "ShaderGlass (mobile)", "sleep 600")?;
+        until(10.0, "the output is a mobile one", mobile)?;
+        let pane = session.terminal(&class, "ShaderGlass (mobile)", "sleep 600")?;
         // Control: any other window is tiled there.
-        let other = show(&mut session, "mios-glass-other", "other", "sleep 600")?;
+        let other = session.terminal("mios-glass-other", "other", "sleep 600")?;
         pause(0.5);
         for (window, up) in [(pane, true), (other, false)] {
             let window = session.window(&window).ok_or("a window is gone")?;
@@ -928,22 +862,21 @@ pub const CASES: &[Case] = &[
         // The session's own terminal opens late, and must not cover the windows of this case.
         wait(20.0, || session.windows().first().cloned());
         for window in session.windows() {
-            change_window(&session, window["address"].as_str().unwrap(), "close({W})")?;
+            session.act(window["address"].as_str().unwrap(), "close({W})")?;
         }
-        let empty = || session.windows().is_empty().then_some(());
-        wait(10.0, empty).ok_or("a window stayed")?;
+        until(10.0, "no window is left", || session.windows().is_empty())?;
         // One tiled window; the two that float over it leave its edges and its middle free.
         let (width, height) = session.size();
         let part = |all: f64, share: f64| (all * share) as i32;
         let mut windows = Vec::new();
         for left in [0.0, 0.08, 0.72] {
-            let window = show(&mut session, "mios-edge", "edge", &filled("30;60;90"))?;
+            let window = show(&mut session, "mios-edge", &filled("30;60;90"))?;
             let (x, y) = (part(width, left), part(height, 0.3));
             let floats = at([x, y, part(width, 0.2), part(height, 0.4)]);
             let floats = format!("float({{action='enable',W}}); {floats}");
             let tiled = "float({action='disable',W})";
             let calls = if left > 0.0 { &floats } else { tiled };
-            change_window(&session, &window, calls)?;
+            session.act(&window, calls)?;
             windows.push(window);
         }
         let look = |name: &str| -> Fallible<Vec<[u8; 2]>> {
@@ -955,7 +888,7 @@ pub const CASES: &[Case] = &[
             };
             let (off, on) = (shot("0")?, shot("1.0")?);
             let each = |one: &String| {
-                let part = |shot| crop(&session, shot, one);
+                let part = |shot| session.crop(shot, one);
                 Ok(change(&part(&off)?, &part(&on)?))
             };
             windows.iter().map(each).collect()
@@ -964,14 +897,14 @@ pub const CASES: &[Case] = &[
         let all = seen.iter().all(|one| lit(*one));
         assert!(all, "edge and middle of each window: {seen:?}");
         // Control: a window without glass is seen to have no light.
-        change_window(&session, &windows[1], "tag({tag='+hyprglass_disabled',W})")?;
+        session.act(&windows[1], "tag({tag='+hyprglass_disabled',W})")?;
         let seen = look("excluded")?;
         let only = lit(seen[0]) && !lit(seen[1]) && lit(seen[2]);
         assert!(only, "the second has no glass: {seen:?}");
         session.close()
     }),
     ("closing or losing captured windows ends nothing", || {
-        needs(&["alacritty", "quickshell"])?;
+        needs(&["quickshell"])?;
         let mut session = Session::open()?;
         let capture = |session: &mut Session, name: &str| {
             let mut shell = session.command("quickshell");
@@ -985,13 +918,13 @@ pub const CASES: &[Case] = &[
             assert!(compositor, "the compositor ended: {name}\n{log}");
             assert!(running(client), "the client ended: {name}\n{log}");
         };
-        let window = |session: &mut Session| show(session, "mios-captured", "x", "sleep 600");
+        let window = |session: &mut Session| session.terminal("mios-captured", "x", "sleep 600");
         let client = capture(&mut session, "closed")?;
         pause(1.5);
         for _ in 0..6 {
             let window = window(&mut session)?;
             pause(0.4);
-            change_window(&session, &window, "close({W})")?;
+            session.act(&window, "close({W})")?;
             pause(0.3);
             survived(&session, "closed", client);
         }
@@ -1003,19 +936,17 @@ pub const CASES: &[Case] = &[
         let windows = [window(&mut session)?, window(&mut session)?];
         session.ctl(&["output", "create", "headless", "MIOS-GONE"]);
         let made = || {
-            let all = session.json("monitors");
-            let mut all = all.as_array()?.iter();
-            let one = all.find(|one| one["name"] == "MIOS-GONE")?;
+            let one = session.output("MIOS-GONE");
             one["activeWorkspace"]["name"].as_str().map(String::from)
         };
         let desk = wait(5.0, made).ok_or("no second output")?;
         let client = capture(&mut session, "before")?;
         for window in &windows {
             let there = format!("move({{workspace='{desk}',W,follow=false}})");
-            change_window(&session, window, &there)?;
+            session.act(window, &there)?;
         }
         let pin = "float({action='enable',W}); pin({action='enable',W})";
-        change_window(&session, &windows[1], pin)?;
+        session.act(&windows[1], pin)?;
         pause(1.0);
         session.ctl(&["output", "remove", "MIOS-GONE"]);
         pause(1.5);

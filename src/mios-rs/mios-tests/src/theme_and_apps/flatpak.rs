@@ -1,32 +1,19 @@
 // AI-hint: Tests of Flatpak apps and the default browser: the image build installs the chosen apps, apps start with a small environment and safe streams, web links open MiOS-Portal, and test buses stay off the user's document portal.
 // AI-related: src/mios-rs/mios-tests/src/support.rs, automation/61-flatpak-bake.sh, usr/libexec/mios/mios-flatpak-run, usr/libexec/mios/mios-desktop-launch, etc/xdg/mimeapps.list
-use crate::support::*;
-use std::{error::Error, fs, os::unix::fs::PermissionsExt, path::Path};
-use tempfile::{tempdir, TempDir};
+use super::*;
+use std::os::unix::fs::PermissionsExt;
 use toml::{Table, Value};
 
-/// A script run in this checkout, which it knows as $REPO, with a directory of its own as $DIR.
-fn bash(dir: &Path, script: &str) -> Run {
-    let script = format!("export REPO=\"$PWD\" PATH=\"$DIR/bin:$PATH\"\n{script}");
-    run("bash").args(["-c", &script]).env("DIR", dir)
-}
-
-fn need(tool: &str) -> Check {
-    if installed(tool) {
-        return Ok(());
+impl Tree {
+    /// A script run in this checkout, which it knows as $REPO, with this folder as $DIR.
+    fn bash(&self, script: &str) -> Run {
+        let script = format!("export REPO=\"$PWD\" PATH=\"$DIR/bin:$PATH\"\n{script}");
+        run("bash").args(["-c", &script]).env("DIR", self.0.path())
     }
-    skip(format!("needs {tool}"))
-}
-
-/// A table written as text: one row per line, its cells between bars.
-fn rows<const N: usize>(table: &'static str) -> Vec<[&'static str; N]> {
-    let lines = table.trim().lines();
-    let cells = |line: &'static str| line.splitn(N, '|').map(str::trim).collect::<Vec<_>>();
-    lines.map(|line| cells(line).try_into().unwrap()).collect()
-}
-
-fn read(path: impl AsRef<Path>) -> String {
-    fs::read_to_string(path).unwrap_or_default()
+    /// A stand-in program that $DIR/bin puts before the real one.
+    fn program(&self, name: &str, script: &str) {
+        stand_in(&self.at("bin"), name, script);
+    }
 }
 
 const FLATPAK: &str = r#"#!/bin/bash
@@ -91,14 +78,18 @@ bad | --if-not-exists gnome-nightly | export MIOS_DESKTOP_FLATPAKS=gnome-nightly
 "#;
 
 fn bake() -> Check {
-    for tool in "dbus-run-session dbus-send gdbus findmnt python3".split(' ') {
-        need(tool)?;
-    }
+    needs(&[
+        "dbus-run-session",
+        "dbus-send",
+        "gdbus",
+        "findmnt",
+        "python3",
+    ])?;
     for [end, says, change] in rows(BAKES) {
-        let dir = tempdir()?;
-        stand_in(&dir.path().join("bin"), "flatpak", FLATPAK);
-        stand_in(&dir.path().join("bin"), "authenticator", AUTHENTICATOR);
-        let done = bash(dir.path(), &format!("{BAKE}{change}{BAKED}")).done()?;
+        let t = Tree::new();
+        t.program("flatpak", FLATPAK);
+        t.program("authenticator", AUTHENTICATOR);
+        let done = t.bash(&format!("{BAKE}{change}{BAKED}")).done()?;
         let told = format!("{says}: {change}: {}{}", done.out, done.err);
         assert_eq!(done.code == 0, end == "good", "{told}");
         for say in says.split(" & ") {
@@ -127,15 +118,17 @@ for round in 1 2; do
     find apps -name '*.desktop' -printf '%f>%l\n' | sort
 done"#;
 
+/// The entries after each round, and what each links to.
+const ENTRIES: &str = "org.App.desktop>@/exports/org.App.desktop
+org.Custom.desktop>/mine
+org.Custom_flatpak.desktop>/mine-too
+org.Native.desktop>
+";
+
 fn menu() -> Check {
-    let dir = tempdir()?;
-    let base = dir.path().display();
-    let own = format!("org.App.desktop>{base}/exports/org.App.desktop");
-    let kept =
-        "org.Custom.desktop>/mine\norg.Custom_flatpak.desktop>/mine-too\norg.Native.desktop>";
-    let round = format!("{own}\n{kept}\n");
-    let menu = bash(dir.path(), MENU).env("LC_ALL", "C").ok()?;
-    assert_eq!(menu, round.repeat(2));
+    let t = Tree::new();
+    let menu = t.bash(MENU).env("LC_ALL", "C").ok()?;
+    assert_eq!(menu, t.fill(ENTRIES).repeat(2));
     Ok(())
 }
 
@@ -154,13 +147,13 @@ fn by_name() -> Check {
     let cases = "com.spotify.Client | \nSpotify | \norg.spotify.flatpak | \nnotes | 2\norg.nothing.Here | 0";
     for [name, offers] in rows(cases) {
         let offers: Option<usize> = offers.parse().ok();
-        let dir = tempdir()?;
-        stand_in(&dir.path().join("bin"), "flatpak", CATALOG);
+        let t = Tree::new();
+        t.program("flatpak", CATALOG);
         // The script itself: the native program that replaces it has this test in its own crate.
         let tool = "MIOS_FLATPAK_NATIVE=/none usr/libexec/mios/mios-flatpak";
-        let install = bash(dir.path(), &format!("{tool} install {name} --user"));
+        let install = t.bash(&format!("{tool} install {name} --user"));
         let answer: serde_json::Value = serde_json::from_str(&install.done()?.out)?;
-        let calls = read(dir.path().join("log"));
+        let calls = t.get("log");
         let installs: Vec<&str> = calls.lines().filter(|l| l.starts_with("install")).collect();
         assert_eq!(answer["ok"], offers.is_none(), "{answer}");
         let offered = answer["did_you_mean"].as_array().map(Vec::len);
@@ -180,8 +173,8 @@ export MIOS_HOST_TOML=/none MIOS_USER_TOML=/none XDG_DATA_HOME=$DIR/data
 export DISPLAY=:fixture OPENAI_API_KEY=synthetic MIOS_CUSTOM_AGENT='custom agent value'
 "#;
 /// Settings with 7000 generated names, more than a sandbox's argument list can carry.
-fn big_settings() -> Result<TempDir, Box<dyn Error>> {
-    let dir = tempdir()?;
+fn big_settings() -> Fallible<Tree> {
+    let t = Tree::new();
     let mut launch = setting(&["desktop", "launch"]).as_table().unwrap().clone();
     launch.insert("scope_program".into(), "/none".into());
     let key = |i| format!("key{i} = 'value{i}'\n");
@@ -194,7 +187,7 @@ MIOS_EXPLICIT_APP = "operator value"
 session_env_keep = ["MIOS_AI_ENDPOINT"]
 [desktop.launch]"#;
     let all = format!("[build_data]\n{keys}{rest}\n{launch}");
-    write(&dir.path().join("usr/share/mios/mios.toml"), &all);
+    t.put("usr/share/mios/mios.toml", &all);
     let prepare = r#"cd "$DIR"
 mkdir -p bin data/applications
 printf 'MIOS_BUILD_DATA_KEY0\ninvalid-name\n7INVALID\n' > usr/share/mios/referenced_names.txt
@@ -206,14 +199,14 @@ chmod +x bin/*
 printf '[Desktop Entry]\nType=Application\nName=Probe\nExec=%s\n' "$DIR/bin/probe" \
     > data/applications/probe.desktop
 mios-resolver --emit=shell > shell && mios-resolver --emit=login-shell > login"#;
-    bash(dir.path(), &format!("{SURROUNDINGS}{prepare}")).ok()?;
-    Ok(dir)
+    t.bash(&format!("{SURROUNDINGS}{prepare}")).ok()?;
+    Ok(t)
 }
 /// The environment the probe gets when this script starts it.
-fn seen(dir: &Path, script: &str) -> Result<String, Box<dyn Error>> {
+fn seen(t: &Tree, script: &str) -> Fallible<String> {
     let wait = "for i in $(seq 200); do cat $DIR/seen 2>/dev/null && break; sleep 0.05; done";
     let script = format!("{SURROUNDINGS}rm -f $DIR/seen\n({script}) || exit\n{wait}");
-    let done = bash(dir, &script).done()?;
+    let done = t.bash(&script).done()?;
     if done.code != 0 || !done.err.is_empty() {
         return Err(format!("{script}: {} {}", done.code, done.err).into());
     }
@@ -223,32 +216,29 @@ fn seen(dir: &Path, script: &str) -> Result<String, Box<dyn Error>> {
 fn small(env: &str) -> Check {
     assert!(env.lines().count() < 100, "{} names", env.lines().count());
     lacks(env, &["DATA_KEY6999=", "DATA_KEY1="])?;
-    let kept = "MIOS_BUILD_DATA_KEY0=value0
-        MIOS_EXPLICIT_APP=operator value
-        MIOS_AI_ENDPOINT=http://configured.invalid/v1
-        MIOS_CUSTOM_AGENT=custom agent value
-        OPENAI_API_KEY=synthetic
-        DISPLAY=:fixture";
-    for name in kept.lines().map(str::trim) {
-        assert!(env.lines().any(|line| line == name), "no {name}");
-    }
-    Ok(())
+    has_lines(env, KEPT)
 }
+const KEPT: &str = "MIOS_BUILD_DATA_KEY0=value0
+MIOS_EXPLICIT_APP=operator value
+MIOS_AI_ENDPOINT=http://configured.invalid/v1
+MIOS_CUSTOM_AGENT=custom agent value
+OPENAI_API_KEY=synthetic
+DISPLAY=:fixture";
 /// The shell keeps every setting even when its programs do not get them.
 const PROBE: &str = r#"test "$MIOS_BUILD_DATA_KEY6999" = value6999 && probe"#;
 
 fn login() -> Check {
-    let dir = big_settings()?;
+    let t = big_settings()?;
     let userenv = "usr/lib/mios/userenv.sh";
     let full = format!("MIOS_USERENV_SCOPE=full . {userenv}");
     let scoped = format!("MIOS_USERENV_SCOPE=login . {userenv}");
     for script in [". $DIR/shell", &full] {
-        let env = seen(dir.path(), &format!("{script}; {PROBE}"))?;
+        let env = seen(&t, &format!("{script}; {PROBE}"))?;
         assert!(env.lines().count() > 7000, "{script}");
         has(&env, &["MIOS_CUSTOM_AGENT="])?;
     }
     for script in [". $DIR/shell; . $DIR/login", &scoped] {
-        small(&seen(dir.path(), &format!("{script}; {PROBE}"))?)?;
+        small(&seen(&t, &format!("{script}; {PROBE}"))?)?;
     }
     let calls = "MIOS_USERENV_SCOPE=login . \"$_ue\"";
     assert_eq!(text("etc/profile.d/50-mios.sh").matches(calls).count(), 2);
@@ -256,7 +246,7 @@ fn login() -> Check {
 }
 
 fn zsh_login() -> Check {
-    need("zsh")?;
+    needs(&["zsh"])?;
     // zsh has no `export -n`; a login printed one error for each name.
     let script = r#"zsh -f -c '
 emulate ksh
@@ -264,45 +254,45 @@ mios-resolver() { cat $DIR/login; }
 export MIOS_USERENV_SCOPE=login MIOS_BUILD_DATA_KEY1=old
 . usr/lib/mios/userenv.sh
 "#;
-    small(&seen(big_settings()?.path(), &format!("{script}{PROBE}'"))?)
+    small(&seen(&big_settings()?, &format!("{script}{PROBE}'"))?)
 }
 
 fn app_environment() -> Check {
-    let dir = big_settings()?;
+    let t = big_settings()?;
     let own = ". $DIR/shell; export MIOS_BUILD_DATA_KEY2='caller override'";
     let direct = "mios-gen application-exec --root $DIR --";
     let desktop =
         "usr/libexec/mios/mios-desktop-launch launch $DIR/data/applications/probe.desktop";
     for start in [&format!("{direct} probe"), &format!("{desktop} >/dev/null")] {
-        let env = seen(dir.path(), &format!("{own}; {start}"))?;
+        let env = seen(&t, &format!("{own}; {start}"))?;
         small(&env)?;
-        has(&env, &["MIOS_BUILD_DATA_KEY2=caller override\n"])?;
+        has_lines(&env, "MIOS_BUILD_DATA_KEY2=caller override")?;
     }
-    fs::remove_file(dir.path().join("usr/share/mios/referenced_names.txt"))?;
+    fs::remove_file(t.at("usr/share/mios/referenced_names.txt"))?;
     let app = format!("{direct} echo started");
     for command in [&app, "mios-resolver --emit=login-shell"] {
-        let run = bash(dir.path(), &format!("{SURROUNDINGS}{command}"));
+        let run = t.bash(&format!("{SURROUNDINGS}{command}"));
         lacks(&run.refused("runtime environment catalog")?, &["started"])?;
     }
     Ok(())
 }
 
 fn outlive() -> Check {
-    let dir = big_settings()?;
+    let t = big_settings()?;
     let app = r#"#!/bin/sh
 until [ -e "$DIR/go" ]; do sleep 0.05; done
 i=0; while [ $i -lt 10000 ]; do echo "out $i"; echo "err $i" >&2; i=$((i+1)); done
 echo written > "$DIR/part"; mv "$DIR/part" "$DIR/seen"
 "#;
-    stand_in(&dir.path().join("bin"), "probe", app);
+    t.program("probe", app);
     let launch = |entry: &str| {
         let command = format!("usr/libexec/mios/mios-desktop-launch launch {entry}");
-        bash(dir.path(), &format!("{SURROUNDINGS}{command}"))
+        t.bash(&format!("{SURROUNDINGS}{command}"))
     };
     // This ends only if the app holds none of the launcher's pipes; they are closed before it writes.
     launch("$DIR/data/applications/probe.desktop").ok()?;
-    assert!(!dir.path().join("seen").exists());
-    assert_eq!(seen(dir.path(), "touch $DIR/go")?, "written\n");
+    assert!(!t.at("seen").exists());
+    assert_eq!(seen(&t, "touch $DIR/go")?, "written\n");
     launch("/none/app.desktop").refused("desktop-dispatch")?;
     launch("").refused("Usage")?;
     let program = setting(&["desktop", "launch"])["desktop_launcher_program"].as_str();
@@ -327,33 +317,33 @@ MIOS_AI_ENDPOINT=https://elsewhere.invalid/v1 $DIR/usr/libexec/mios/mios-flatpak
 sed "s|$REPO|REPO|" $DIR/log"#;
 
 fn adapter() -> Check {
-    let dir = tempdir()?;
-    bash(dir.path(), PROFILES).ok()?;
+    let t = Tree::new();
+    t.bash(PROFILES).ok()?;
     let start = |app: &str| -> Check {
         // Nobody may be left to read the pipes, so the app must not have them.
         let call = format!(
             "application-exec --root REPO -- /usr/bin/flatpak run --branch=x {app} \
              out:/dev/null err:/dev/null\n"
         );
-        assert_eq!(bash(dir.path(), START).env("APP", app).ok()?, call);
+        assert_eq!(t.bash(START).env("APP", app).ok()?, call);
         Ok(())
     };
-    let own = dir.path().join(".var/app/app.zen_browser.zen/.zen/own");
-    let (css, prefs) = (own.join("chrome/userChrome.css"), own.join("user.js"));
+    let css = ".var/app/app.zen_browser.zen/.zen/own/chrome/userChrome.css";
+    let prefs = ".var/app/app.zen_browser.zen/.zen/own/user.js";
     start("org.gnome.Epiphany")?;
-    assert!(!css.exists(), "another app's start themed Zen");
+    assert!(!t.at(css).exists(), "another app's start themed Zen");
     start("app.zen_browser.zen")?;
-    has(&read(&css), &["BEGIN MiOS managed theme"])?;
-    has(&read(&prefs), &["zen.view.compact.enable-at-"])?;
-    lacks(&read(&prefs), &["elsewhere.invalid"])?;
+    has(&t.get(css), &["BEGIN MiOS managed theme"])?;
+    has(&t.get(prefs), &["zen.view.compact.enable-at-"])?;
+    lacks(&t.get(prefs), &["elsewhere.invalid"])?;
     // A themed profile keeps the user's changes; an old theme is replaced.
-    write(&prefs, "// mine\n");
+    t.put(prefs, "// mine\n");
     start("app.zen_browser.zen")?;
-    assert_eq!(read(&prefs), "// mine\n");
-    fs::write(&css, read(&css).replacen('{', "{ /* old */", 1))?;
+    assert_eq!(t.get(prefs), "// mine\n");
+    t.put(css, &t.get(css).replacen('{', "{ /* old */", 1));
     start("app.zen_browser.zen")?;
-    lacks(&read(&css), &["/* old */"])?;
-    let mut firefox = fs::read_dir(dir.path().join(".mozilla/firefox/own"))?;
+    lacks(&t.get(css), &["/* old */"])?;
+    let mut firefox = fs::read_dir(t.at(".mozilla/firefox/own"))?;
     assert!(firefox.next().is_none(), "Zen's theme went to Firefox");
     for tool in "flatpak-launch mios-flatpak-preflight mios-hermes-browser mios-launch".split(' ') {
         let script = text(&format!("usr/libexec/mios/{tool}"));
@@ -413,12 +403,11 @@ fn one_browser() -> Check {
     for [why, path, value] in rows(PLANTS) {
         let mut broken = desktop.clone();
         let (path, key) = path.rsplit_once(' ').unwrap();
-        let mut table = &mut broken;
-        for part in path.split(' ') {
-            table = table[part].as_table_mut().unwrap();
-        }
         let new = format!("new = {value}").replace("$WEB", &WEB.join(";"));
         let new: Table = new.parse()?;
+        let table = path
+            .split(' ')
+            .fold(&mut broken, |table, key| table[key].as_table_mut().unwrap());
         table.insert(key.into(), new["new"].clone());
         has(&web_only(&broken).unwrap_err().to_string(), &[why])?;
     }
@@ -478,7 +467,7 @@ const RESOLVED: &str =
     [mios-portal][--new-tab][https://example.invalid/page]";
 
 fn tools_open() -> Check {
-    let out = bash(tempdir()?.path(), RESOLVERS).ok()?;
+    let out = Tree::new().bash(RESOLVERS).ok()?;
     let json = out.lines().nth(7).unwrap();
     let answer: serde_json::Value = serde_json::from_str(json)?;
     assert_eq!(answer["target"], PORTAL);
@@ -494,32 +483,32 @@ fn rival(app: &str) -> String {
     format!("[Default Applications]\n{}", rules.concat())
 }
 /// The shipped entries and lists in a session that also has other browsers and Fedora's own lists.
-fn session() -> Result<TempDir, Box<dyn Error>> {
+fn session() -> Fallible<Tree> {
     let mut paths = files(r"^usr/share/applications/.*\.desktop$");
     paths.push("usr/share/mios/mios.toml");
-    let dir = tree(&paths);
+    let t = Tree(tree(&paths));
     let render = "bash tools/lib/native.sh mios-gen render-desktop --root $DIR";
-    bash(dir.path(), render).ok()?;
-    let apps = dir.path().join("usr/share/applications");
-    let exports = dir.path().join("exports/applications");
+    t.bash(render).ok()?;
+    let [apps, exports] = ["usr/share/applications", "exports/applications"];
     let web = WEB.join(";");
     let zen = format!("{web};{}", OTHER.replace(' ', ";"));
     for (app, types) in [("app.zen_browser.zen", &zen), ("org.gnome.Epiphany", &web)] {
         let head = format!("[Desktop Entry]\nType=Application\nName={app}\nExec=/bin/true %u");
         let entry = format!("{head}\nMimeType={types};\n");
-        write(&exports.join(format!("{app}.desktop")), &entry);
+        t.put(&format!("{exports}/{app}.desktop"), &entry);
     }
-    write(&apps.join("mimeapps.list"), &rival("app.zen_browser.zen"));
-    let gnome = apps.join("gnome-mimeapps.list");
-    write(&gnome, &rival("org.gnome.Epiphany"));
-    for folder in [&apps, &exports] {
+    let list = rival("app.zen_browser.zen");
+    t.put(&format!("{apps}/mimeapps.list"), &list);
+    let list = rival("org.gnome.Epiphany");
+    t.put(&format!("{apps}/gnome-mimeapps.list"), &list);
+    for folder in [apps, exports] {
         let mut cache = String::from("[MIME Cache]\n");
-        for path in fs::read_dir(folder)?.map(|entry| entry.unwrap().path()) {
+        for path in fs::read_dir(t.at(folder))?.map(|entry| entry.unwrap().path()) {
             let name = path.file_name().unwrap().to_str().unwrap();
             if name.ends_with(".list") {
                 continue;
             }
-            let entry = read(&path);
+            let entry = fs::read_to_string(&path)?;
             let program = unit_values(&entry, "Desktop Entry", "Exec").join("\n");
             assert!(!program.is_empty() && !program.contains('\n'), "{name}");
             if name == "mios-portal.desktop" {
@@ -535,13 +524,13 @@ fn session() -> Result<TempDir, Box<dyn Error>> {
                 cache += &format!("{kind}={name};\n");
             }
         }
-        write(&folder.join("mimeinfo.cache"), &cache);
+        t.put(&format!("{folder}/mimeinfo.cache"), &cache);
     }
     let list = text("etc/xdg/mimeapps.list");
-    assert_eq!(read(dir.path().join("etc/xdg/mimeapps.list")), list);
+    assert_eq!(t.get("etc/xdg/mimeapps.list"), list);
     let rules: Vec<_> = list.lines().filter(|l| !l.starts_with('#')).collect();
     assert_eq!(rules.join("\n") + "\n", rival(PORTAL));
-    Ok(dir)
+    Ok(t)
 }
 
 /// Prints "DESKTOP TYPE APP" for every type each desktop opens with the wrong app.
@@ -570,9 +559,9 @@ mimeapps | mailto | none x-scheme-handler/mailto mios-portal
 ";
 
 fn links(tool: &str) -> Check {
-    need(tool)?;
-    let wrong = |dir: &TempDir| {
-        let run = bash(dir.path(), PICKS).env("WEB", WEB.join(" "));
+    needs(&[tool])?;
+    let wrong = |t: &Tree| {
+        let run = t.bash(PICKS).env("WEB", WEB.join(" "));
         run.env("OTHER", OTHER).env("TOOL", tool).ok()
     };
     assert_eq!(wrong(&session()?)?, "");
@@ -586,8 +575,7 @@ fn links(tool: &str) -> Check {
             _ => String::new(),
         };
         let broken = session()?;
-        let list = format!("etc/xdg/{list}.list");
-        write(&broken.path().join(list), &content);
+        broken.put(&format!("etc/xdg/{list}.list"), &content);
         has(&wrong(&broken)?, &[says])?;
     }
     Ok(())
@@ -627,24 +615,24 @@ fn private_buses() -> Check {
     assert_eq!(unsafe_buses(shared), [2]);
     for path in files(r"^(tests|tools|usr/libexec/mios|src/mios-rs)/.*\.py$") {
         // A file that is deleted but not committed yet is still listed.
-        let found = unsafe_buses(&read(repo().join(path)));
+        let found = unsafe_buses(&fs::read_to_string(repo().join(path)).unwrap_or_default());
         assert!(found.is_empty(), "{path}: lines {found:?}");
     }
     Ok(())
 }
 
 fn agent_browser() -> Check {
-    let dir = tempdir()?;
+    let t = Tree::new();
     let argv = "#!/bin/sh\nprintf '%s\\n' \"$@\"\n";
-    stand_in(&dir.path().join("bin"), "dbus-run-session", argv);
+    t.program("dbus-run-session", argv);
     let start = r#"export HERMES_BROWSER_PROFILE_DIR=$DIR/p HERMES_BROWSER_LOG=$DIR/log
 BLADE_D=$DIR usr/libexec/mios/mios-hermes-browser start"#;
     for (chosen, app) in [("", "com.google.ChromeDev"), ("org.x.Y", "org.x.Y")] {
-        let argv = bash(dir.path(), start)
-            .env("HERMES_BROWSER_APP_ID", chosen)
-            .ok()?;
-        has(&argv, &["\n--remote-debugging-address=127.0.0.1\n"])?;
-        has(&argv, &[&format!("\n{app}\n")])?;
+        let argv = t.bash(start).env("HERMES_BROWSER_APP_ID", chosen).ok()?;
+        has_lines(
+            &argv,
+            &format!("--remote-debugging-address=127.0.0.1\n{app}"),
+        )?;
     }
     Ok(())
 }
@@ -669,9 +657,9 @@ fn portal_restart() -> Check {
 }
 
 fn shim() -> Check {
-    let dir = tempdir()?;
+    let t = Tree::new();
     let native = "#!/bin/sh\nprintf '%s|' \"$@\"\nexit 3\n";
-    let native = stand_in(dir.path(), "native", native);
+    let native = stand_in(t.0.path(), "native", native);
     let shim = run("usr/libexec/mios/flatpaks-manage.sh").env("MIOS_FLATPAKS_BIN", native);
     let done = shim.args(["add", "flathub", "a b"]).done()?;
     assert_eq!((done.code, done.out.as_str()), (3, "add|flathub|a b|"));

@@ -6,87 +6,48 @@ use std::{collections::BTreeMap, os::unix::fs::PermissionsExt};
 const SECOND: &str = "HEADLESS-LAMP";
 const MAIN: &str = "WAYLAND-1";
 
-/// Runs a case in its own session and checks that it left the person's desktop, settings and mounts alone.
-fn inside(plan: Plan, test: impl FnOnce(&mut Session) -> Check) -> Check {
-    let host = Host::here()?;
-    let mine = PathBuf::from(&host.env["HOME"]).join(".config/mios/mios.toml");
-    let around = || -> Fallible<_> {
-        let mounts = fs::read_to_string("/proc/self/mountinfo")?;
-        let mounts = mounts.matches("fuse.portal").count();
-        let pid = compositor(&host).ok_or("no pid of the person's compositor")?;
-        Ok((pid, fs::read(&mine).ok(), mounts))
-    };
-    let before = around()?;
-    let mut session = plan.open()?;
-    let runtime = session.runtime.clone();
-    test(&mut session)?;
-    session.close()?;
-    until(15.0, "the session's folder is gone", || !runtime.exists())?;
-    let same = around()? == before;
-    ensure(same, "the person's desktop, settings and mounts", mine)
-}
-fn compositor(host: &Host) -> Option<u64> {
-    let all = host.json("instances");
-    let ours = |one: &&Value| one["instance"] == host.env["HYPRLAND_INSTANCE_SIGNATURE"].as_str();
-    all.as_array()?.iter().find(ours)?["pid"].as_u64()
-}
-/// Fails with what was expected and what was seen.
-fn ensure(holds: bool, expected: &str, seen: impl std::fmt::Debug) -> Check {
-    match holds {
-        true => Ok(()),
-        false => Err(format!("not so: {expected}; seen: {seen:?}").into()),
-    }
-}
-/// Waits at most this long until it holds.
-fn until(seconds: f64, expected: &str, mut holds: impl FnMut() -> bool) -> Check {
-    let held = wait(seconds, || holds().then_some(()));
-    ensure(held.is_some(), expected, format!("not in {seconds} s"))
-}
-/// The caller's build of a compositor plugin, or the installed one.
-fn plugin(variable: &str, name: &str) -> Fallible<String> {
-    let installed = setting(&["desktop", "hyprland", name, "path"]).as_str();
-    let path = std::env::var(variable).unwrap_or(installed.unwrap().into());
-    needs_path(&path)?;
-    Ok(path)
-}
-
 const QUIT: &str = "q -> EXITED:0";
-/// The key-binding editor in a private tmux; `press` sends it one key, by its tmux name.
-struct Editor<'a> {
+/// The key-binding editor in a private tmux.
+struct Editor {
     folder: tempfile::TempDir,
-    press: Box<dyn Fn(&str) -> Check + 'a>,
+    /// The desktop and window its keys go through; without one tmux sends them.
+    window: Option<(Host, String)>,
 }
-impl Drop for Editor<'_> {
+impl Drop for Editor {
     fn drop(&mut self) {
         self.tmux("kill-server").ok();
     }
 }
-impl<'a> Editor<'a> {
-    fn start() -> Fallible<Editor<'a>> {
+impl Editor {
+    fn start() -> Fallible<Editor> {
         needs(&["tmux"])?;
         native("mios-controls").args(["--help"]).ok()?;
-        let mut editor = Editor {
-            folder: tempfile::tempdir()?,
-            press: Box::new(|_| Ok(())),
-        };
-        let (dir, top) = (editor.folder.path(), repo().canonicalize()?);
+        let folder = tempfile::tempdir()?;
+        let (dir, top) = (folder.path(), repo().canonicalize()?);
         // A root of its own, since saving also writes the settings' history below the root.
         for tier in ["usr", "etc"] {
             std::os::unix::fs::symlink(top.join(tier), dir.join(tier))?;
         }
-        let (at, top) = (dir.display(), top.display());
-        let tool = format!("bash '{top}/tools/lib/native.sh'");
+        let at = dir.display();
+        let tool = format!("bash '{}/tools/lib/native.sh'", top.display());
         let maker = format!("#!/bin/sh\nexec {tool} mios-gen \"$@\"\n");
-        let maker = stand_in(dir, "mios-gen", &maker);
-        let settings = format!("MIOS_USER_TOML='{at}/mios.toml' MIOS_USER_TOML_D='{at}/none'");
-        let command = format!("MIOS_GEN='{}' {settings} TERM=xterm-256color {tool} mios-controls --root '{at}'; echo EXITED:$?; sleep 600", maker.display());
+        stand_in(dir, "mios-gen", &maker);
+        let script = format!(
+            "#!/bin/sh
+export MIOS_GEN='{at}/mios-gen' TERM=xterm-256color
+export MIOS_USER_TOML='{at}/mios.toml' MIOS_USER_TOML_D='{at}/none'
+{tool} mios-controls --root '{at}'; echo EXITED:$?; sleep 600
+"
+        );
+        let script = stand_in(dir, "editor", &script).display().to_string();
+        let editor = Editor {
+            folder,
+            window: None,
+        };
         // Older tmux reads Escape and a key sent soon after it as one chord.
-        let new =
-            "-f /dev/null start-server ; set -s escape-time 10 ; new-session -d -s c -x 150 -y 42"
-                .split(' ');
-        let socket = editor.socket();
-        tmux(&socket, &new.chain([&*command]).collect::<Vec<_>>())?;
-        editor.press = Box::new(move |key| tmux(&socket, &["send-keys", "-t", "c", key]).map(drop));
+        let quick = "-f /dev/null start-server ; set -s escape-time 10";
+        let new = "new-session -d -s c -x 150 -y 42";
+        editor.tmux(&format!("{quick} ; {new} {script}"))?;
         Ok(editor)
     }
     fn socket(&self) -> PathBuf {
@@ -97,7 +58,29 @@ impl<'a> Editor<'a> {
         self.folder.path().join("mios.toml")
     }
     fn tmux(&self, args: &str) -> Fallible<String> {
-        tmux(&self.socket(), &args.split(' ').collect::<Vec<_>>())
+        let told = run("tmux").args([Path::new("-S"), &self.socket()]);
+        Ok(told.args(args.split(' ')).limit(10).ok()?.trim_end().into())
+    }
+    /// Sends one key, by its tmux name.
+    fn press(&self, key: &str) -> Check {
+        let Some((host, window)) = &self.window else {
+            return self.tmux(&format!("send-keys -t c {key}")).map(drop);
+        };
+        let (mods, key) = match key {
+            "?" => ("SHIFT", "slash"),
+            "R" => ("SHIFT", "r"),
+            "/" => ("", "slash"),
+            "]" => ("", "bracketright"),
+            "Enter" => ("", "Return"),
+            key => ("", key),
+        };
+        let answers = ["down", "up"].map(|state| {
+            let key = format!("mods='{mods}',key='{key}',state='{state}'");
+            let key = format!("{key},window='address:{window}'");
+            let send = format!("hl.dispatch(hl.dsp.send_key_state({{{key}}}))");
+            host.ctl(&["eval", &send])
+        });
+        ensure(answers == ["ok", "ok"], "a key is sent", &answers)
     }
     /// Plays lines of "what to do -> what the screen then shows". `=text` replaces the text of the open prompt and
     /// enters it, anything else is keys.
@@ -113,7 +96,7 @@ impl<'a> Editor<'a> {
                 None => act,
             };
             for key in keys.split(' ').filter(|key| *key != "wait") {
-                (self.press)(key)?;
+                self.press(key)?;
                 pause(0.08);
             }
             let texts: Vec<&str> = shown.split(" | ").collect();
@@ -175,16 +158,7 @@ impl<'a> Editor<'a> {
         self.play("] -> [desktop-3d]")
     }
 }
-fn tmux(socket: &Path, args: &[&str]) -> Fallible<String> {
-    let socket = socket.display().to_string();
-    let told = run("tmux").args(["-S", &socket]).args(args);
-    Ok(told.limit(10).ok()?.trim_end().into())
-}
 
-/// Runs a dispatcher on one window: `how` is what the call says besides the window.
-fn on(s: &Session, window: &str, call: &str, how: &str) -> Fallible<String> {
-    s.dispatch(&format!("{call}({{{how}window='address:{window}'}})"))
-}
 /// A coloured window in the lamp session: its fill colour, and for "W" a grey ramp over colour bars.
 fn paint(s: &mut Session, name: &str, [r, g, b]: [u8; 3]) -> Fallible<String> {
     let class = format!("lampt.{name}");
@@ -199,8 +173,8 @@ for r in 1 2 3 4 5 6 7 8; do printf '\033[48;2;128;128;128m%20s\033[48;2;220;120
     command.args(["--class", &class, "-T", &class, "-e", "bash", "-c", &script]);
     let window = s.opened(&class, &mut command)?;
     // The shipped opacity would mix the background into the colours.
-    let opaque = "prop='opacity', value='1 override 1 override', ";
-    on(s, &window, "window.set_prop", opaque)?;
+    let opaque = "set_prop({prop='opacity', value='1 override 1 override', W})";
+    s.act(&window, opaque)?;
     pause(0.8);
     Ok(window)
 }
@@ -370,26 +344,26 @@ fn wobble(rest: &Picture, frames: &[Picture], settled: &Picture) -> Wobble {
 fn with_lamp(test: impl FnOnce(&mut Session) -> Check) -> Check {
     Host::here()?;
     needs(&["alacritty", "grim", "quickshell", "bwrap", "bash"])?;
-    let path = plugin("MIOS_LAMP_PLUGIN", "mios-wobbly")?;
-    let quoted = |path: &str| toml::Value::from(path).to_string();
-    let plan = Plan::default()
-        .set("desktop.hyprland.mios-wobbly", "path", &quoted(&path))
-        .set("desktop.nested", "shell_entry", &quoted(&shell()))
-        .set("desktop.mobile", "enabled", "false");
-    inside(plan, |s| {
-        let maps = |pid: u64| fs::read_to_string(format!("/proc/{pid}/maps"));
-        let loaded = maps(s.pid.into())?.contains(&path);
-        ensure(loaded, "the plugin is loaded", &path)?;
-        if !text("usr/share/mios/mios.toml").contains(&quoted(&path)) {
-            let pid = compositor(&s.parent).ok_or("no pid of the person's compositor")?;
-            ensure(!maps(pid)?.contains(&path), "loaded only inside", &path)?;
-        }
-        until(30.0, "a dock", || docks(s)[MAIN].is_object())?;
-        let list = published(s, "mios-lamp-minimized.json");
-        ensure(list["minimized"] == json!([]), "an empty list", list)?;
-        test(s)?;
-        ensure(s.alive(), "the compositor answers", s.log("launcher"))
-    })
+    let path = plugin("mios-wobbly")?;
+    let quoted = format!("{path:?}");
+    let mut s = Plan::default()
+        .set("desktop.hyprland.mios-wobbly", "path", &quoted)
+        .set("desktop.nested", "shell_entry", &format!("{:?}", shell()))
+        .set("desktop.mobile", "enabled", "false")
+        .open()?;
+    let loaded = |pid: &Value| -> Fallible<bool> {
+        Ok(fs::read_to_string(format!("/proc/{pid}/maps"))?.contains(&path))
+    };
+    ensure(loaded(&json!(s.pid))?, "the plugin is loaded", &path)?;
+    if !text("usr/share/mios/mios.toml").contains(&quoted) {
+        ensure(!loaded(&s.before["pid"])?, "loaded only inside", &path)?;
+    }
+    until(30.0, "a dock", || docks(&s)[MAIN].is_object())?;
+    let list = published(&s, "mios-lamp-minimized.json");
+    ensure(list["minimized"] == json!([]), "an empty list", list)?;
+    test(&mut s)?;
+    ensure(s.alive(), "the compositor answers", s.log("launcher"))?;
+    s.close()
 }
 
 fn lamp_and_tiles(s: &mut Session) -> Check {
@@ -400,20 +374,20 @@ fn lamp_and_tiles(s: &mut Session) -> Check {
     let green = [30, 200, 30];
     let a = paint(s, "A", [230, 30, 30])?;
     let b = paint(s, "B", green)?;
-    on(s, &a, "focus", "")?;
+    s.focus(&a)?;
     s.dispatch("layout('splitratio 0.6 exact')")?;
-    on(s, &b, "focus", "")?;
+    s.focus(&b)?;
     let c = paint(s, "C", [30, 30, 230])?;
-    on(s, &c, "focus", "")?;
+    s.focus(&c)?;
     s.dispatch("layout('splitratio 1.4 exact')")?;
     pause(0.8);
-    let tiles = |s: &Session| -> Fallible<Vec<[f64; 4]>> {
+    let tiles = || -> Fallible<Vec<[f64; 4]>> {
         let each = [&a, &b, &c].into_iter().map(|window| s.place(window));
         Ok(each.collect::<Option<_>>().ok_or("a tile is gone")?)
     };
-    let before = tiles(s)?;
-    let wide = [before[0][2], before[1][2], before[2][2]];
-    let uneven = wide[0] < wide[1] + wide[2] - 50.0 && wide[1] > wide[2] + 20.0;
+    let before = tiles()?;
+    let wide = |tile: usize| before[tile][2];
+    let uneven = wide(0) < wide(1) + wide(2) - 50.0 && wide(1) > wide(2) + 20.0;
     ensure(uneven, "three uneven tiles", &before)?;
     for tree in [true, false] {
         s.eval(&format!(
@@ -432,7 +406,7 @@ fn lamp_and_tiles(s: &mut Session) -> Check {
         let start = first.and_then(|one| one["t"].as_f64());
         ensure(start >= Some(0.5), "a flight out of the dock", &account)?;
         pause(0.6);
-        let after = tiles(s)?;
+        let after = tiles()?;
         let off = moved(&before, &after);
         // Without the recorded tree the custom ratios are lost, which shows that the check can fail.
         let expected = if tree { off <= 2.0 } else { off > 8.0 };
@@ -447,12 +421,12 @@ fn parked(s: &Session, window: &str) -> bool {
 }
 
 fn two_outputs(s: &mut Session) -> Check {
-    let second = second_output(s, SECOND)?;
+    let second = s.add_output(SECOND, "1920x1080", "4000x0", 1.0)?;
     until(6.0, "a second dock", || docks(s).get(SECOND).is_some())?;
     let d = paint(s, "D", [230, 200, 30])?;
-    let workspace = second["activeWorkspace"]["name"].as_str();
-    let there = format!("workspace='{}', follow=false, ", workspace.unwrap_or("2"));
-    on(s, &d, "window.move", &there)?;
+    let there = second["activeWorkspace"]["name"].as_str().unwrap_or("2");
+    let to_there = format!("move({{workspace='{there}', follow=false, W}})");
+    s.act(&d, &to_there)?;
     pause(0.6);
     let of = |s: &Session, window: &str| s.window(window).unwrap_or_default()["monitor"].clone();
     ensure(of(s, &d) == second["id"], "D on the second output", &second)?;
@@ -491,12 +465,10 @@ fn two_outputs(s: &mut Session) -> Check {
     ensure(s.alive(), "the compositor survives the unplugging", "")?;
     // Read before any `mios-lamp status`, which would move D itself.
     ensure(origins(s) == home, "D has a new home", origins(s))?;
-    let dropped = || {
-        docks(s)
-            .as_object()
-            .is_some_and(|all| !all.contains_key(SECOND))
-    };
-    until(4.0, "the dock drops the unplugged output", dropped)?;
+    until(4.0, "the dock drops the unplugged output", || {
+        let all = docks(s);
+        all.is_object() && all.get(SECOND).is_none()
+    })?;
     let status: Value = serde_json::from_str(&s.ctl(&["mios-lamp", "status"]))?;
     let agrees = told(&status["minimized"], "monitor") == home;
     ensure(agrees, "the lamp agrees", &status)?;
@@ -506,33 +478,18 @@ fn two_outputs(s: &mut Session) -> Check {
     let place = back["workspace"]["name"].as_str().unwrap_or("special");
     let visible = !place.starts_with("special") && back["monitor"] == s.monitor()["id"];
     ensure(visible, "D is back on the output that is left", &back)?;
-    on(s, &e, "window.close", "")?;
+    s.act(&e, "close({W})")?;
     until(4.0, "E closed", || s.window(&e).is_none())?;
     let list = published(s, "mios-lamp-minimized.json");
     let left = list["minimized"].is_array() && !origins(s).contains_key(&e);
     ensure(left, "a closed window leaves the list", list)
 }
-/// Adds a 1920x1080 output that nobody sees.
-fn second_output(s: &Session, name: &str) -> Fallible<Value> {
-    s.ctl(&["output", "create", "headless", name]);
-    s.eval(&format!(
-        "hl.monitor({{output='{name}', mode='1920x1080', position='4000x0', scale=1}})"
-    ))?;
-    let find = || {
-        let all = s.json("monitors");
-        let mut all = all.as_array()?.iter();
-        all.find(|one| one["name"] == name).cloned()
-    };
-    Ok(wait(5.0, find).ok_or(format!("no output {name}"))?)
-}
-
 fn wobbles(s: &mut Session) -> Check {
     s.dispatch("focus({workspace='5'})")?;
     let w = paint(s, "W", [106, 90, 205])?;
-    let (start, there) = ("x=200, y=200, ", "x=560, y=330, ");
-    on(s, &w, "window.float", "action='toggle', ")?;
-    on(s, &w, "window.resize", "x=760, y=420, ")?;
-    on(s, &w, "window.move", start)?;
+    let (start, there) = ("move({x=200, y=200, W})", "move({x=560, y=330, W})");
+    s.act(&w, "float({action='toggle', W}); resize({x=760, y=420, W})")?;
+    s.act(&w, start)?;
     pause(1.2);
     let [_, _, width, height] = s.place(&w).ok_or("no window")?;
     let scale = s.monitor()["scale"].as_f64().ok_or("no scale")?;
@@ -543,7 +500,7 @@ fn wobbles(s: &mut Session) -> Check {
         || -> Fallible<Picture> { Ok(s.picture("frame")?.part(x, y, right - x, bottom - y)) };
     let film = |to| -> Fallible<Wobble> {
         let rest = part()?;
-        on(s, &w, "window.move", to)?;
+        s.act(&w, to)?;
         let (end, mut frames) = (Instant::now() + Duration::from_millis(1400), Vec::new());
         while Instant::now() < end {
             frames.push(part()?);
@@ -554,7 +511,7 @@ fn wobbles(s: &mut Session) -> Check {
     let set = |what: &str| s.eval(&format!("hl.config({{plugin={{mios_wobbly={{{what}}}}}}})"));
     set("enabled=false")?;
     let still = film(there)?;
-    on(s, &w, "window.move", start)?;
+    s.act(&w, start)?;
     set("enabled=true")?;
     pause(1.2);
     let full = film(there)?;
@@ -605,72 +562,49 @@ path, = call("/org/freedesktop/portal/desktop", "FileChooser", "OpenFile", GLib.
 signal.sigtimedwait({signal.SIGTERM}, 30)
 call(path, "Request", "Close", None)
 "#;
-/// A program that is asked to end with the case.
-struct Kept(Child);
-impl Drop for Kept {
-    fn drop(&mut self) {
-        end(&mut self.0, 10.0);
-    }
-}
 
 fn room_and_resize() -> Check {
     Host::here()?;
     needs(&["alacritty"])?;
-    let path = toml::Value::from(plugin("MIOS_HYPR3D_SO", "hypr3d")?).to_string();
+    let path = format!("{:?}", plugin("hypr3d")?);
     let plan = Plan::default().set("desktop.hyprland.hypr3d", "path", &path);
     let mut editor = Editor::start()?;
-    inside(plan, move |s| {
-        let class = "mios-controls-live";
-        let mut terminal = s.command("alacritty");
-        terminal.args(["--class", class, "-o", "font.size=9", "-e", "tmux", "-S"]);
-        terminal.arg(editor.socket()).args(["attach", "-t", "c"]);
-        let window = s.opened(class, &mut terminal)?;
-        on(s, &window, "focus", "")?;
-        let (host, target) = (s.host.clone(), format!("window='address:{window}'"));
-        editor.press = Box::new(move |key| {
-            let (mods, key) = match key {
-                "?" => ("SHIFT", "slash"),
-                "R" => ("SHIFT", "r"),
-                "/" => ("", "slash"),
-                "]" => ("", "bracketright"),
-                "Enter" => ("", "Return"),
-                key => ("", key),
-            };
-            let answers = ["down", "up"].map(|state| {
-                let key = format!("mods='{mods}',key='{key}',state='{state}',{target}");
-                let send = format!("hl.dispatch(hl.dsp.send_key_state({{{key}}}))");
-                host.ctl(&["eval", &send])
-            });
-            ensure(answers == ["ok", "ok"], "a key is sent", &answers)
-        });
-        editor.edits()?;
-        let open = || s.ask("tostring(hl.plugin.hypr3d.active())");
-        s.toggle_room()?;
-        ensure(open().contains("true"), "the room is open", open())?;
-        pause(1.5);
-        let active = s.json("activewindow")["address"].clone();
-        ensure(active == *window, "the editor keeps the focus", active)?;
-        editor.restores()?;
-        s.terminal("mios-controls-live-2", "second", "sleep 120")?;
-        pause(1.0);
-        on(s, &window, "focus", "")?;
-        editor.play("] -> [terminal]")?;
-        s.toggle_room()?;
-        let open = s.ask("tostring(hl.plugin.hypr3d.active())");
-        ensure(open.contains("false"), "the room is closed", open)?;
-        pause(1.0);
-        on(s, &window, "focus", "")?;
-        let size = || editor.tmux("display-message -p -t c #{window_width}x#{window_height}");
-        let whole = "window.fullscreen({mode='fullscreen',action='toggle'})";
-        let tiled = size()?;
-        s.dispatch(whole)?;
-        let grown = || size().is_ok_and(|now| now != tiled);
-        until(5.0, "fullscreen resizes the editor", grown)?;
-        editor.play("Tab -> MiOS Controls")?;
-        s.dispatch(whole)?;
-        pause(0.8);
-        editor.play(QUIT)
-    })
+    let mut s = plan.open()?;
+    let class = "mios-controls-live";
+    let mut terminal = s.command("alacritty");
+    terminal.args(["--class", class, "-o", "font.size=9", "-e", "tmux", "-S"]);
+    terminal.arg(editor.socket()).args(["attach", "-t", "c"]);
+    let window = s.opened(class, &mut terminal)?;
+    s.focus(&window)?;
+    editor.window = Some((s.host.clone(), window.clone()));
+    editor.edits()?;
+    s.toggle_room()?;
+    ensure(s.in_room(), "the room is open", s.room())?;
+    pause(1.5);
+    let active = s.json("activewindow")["address"].clone();
+    ensure(active == *window, "the editor keeps the focus", active)?;
+    editor.restores()?;
+    s.terminal("mios-controls-live-2", "second", "sleep 120")?;
+    pause(1.0);
+    s.focus(&window)?;
+    editor.play("] -> [terminal]")?;
+    s.toggle_room()?;
+    // No answer, or no plugin any more, is not a closed room.
+    let open = s.ask("tostring(hl.plugin.hypr3d.active())");
+    ensure(open.contains("false"), "the room is closed", open)?;
+    pause(1.0);
+    s.focus(&window)?;
+    let size = || editor.tmux("display-message -p -t c #{window_width}x#{window_height}");
+    let whole = "window.fullscreen({mode='fullscreen',action='toggle'})";
+    let tiled = size()?;
+    s.dispatch(whole)?;
+    let grown = || size().is_ok_and(|now| now != tiled);
+    until(5.0, "fullscreen resizes the editor", grown)?;
+    editor.play("Tab -> MiOS Controls")?;
+    s.dispatch(whole)?;
+    pause(0.8);
+    editor.play(QUIT)?;
+    s.close()
 }
 
 fn added_output() -> Check {
@@ -679,34 +613,26 @@ fn added_output() -> Check {
     for key in ["linux_runner", "linux_host"] {
         needs_path(setting(&["theme", "wallpaper", key]).as_str().unwrap())?;
     }
-    inside(Plan::default(), |s| {
-        let mut host = s.command("bash");
-        host.arg(repo().join("tools/lib/native.sh"));
-        s.start("wallpaper", host.args(["mios-wallpaperd", "host"]))?;
-        let settled = |outputs: &[&str]| {
-            let wanted = outputs.iter().map(|name| (name.to_string(), 1)).collect();
-            let count = || wallpapers(&s.json("layers"));
-            wait(10.0, || (count() == wanted).then_some(()));
-            // A second layer would come late.
-            pause(1.0);
-            let seen = (count(), s.log("wallpaper"));
-            ensure(seen.0 == wanted, "one wallpaper on each output", seen)
-        };
-        settled(&[MAIN])?;
-        let added = "MIOS-WPTEST";
-        second_output(s, added)?;
-        let sized = || {
-            let all = s.json("monitors");
-            let mut all = all.as_array()?.iter().filter(|one| one["name"] == added);
-            all.any(|one| one["width"] != 0).then_some(())
-        };
-        if wait(5.0, sized).is_none() {
-            return skip("needs a graphics device that can draw an output without a screen");
-        }
-        settled(&[MAIN, added])?;
-        s.ctl(&["output", "remove", added]);
-        settled(&[MAIN])
-    })
+    let mut s = Session::open()?;
+    let mut host = s.command("bash");
+    host.arg(repo().join("tools/lib/native.sh"));
+    s.start("wallpaper", host.args(["mios-wallpaperd", "host"]))?;
+    let settled = |outputs: &[&str]| {
+        let wanted = outputs.iter().map(|name| (name.to_string(), 1)).collect();
+        let count = || wallpapers(&s.json("layers"));
+        wait(10.0, || (count() == wanted).then_some(()));
+        // A second layer would come late.
+        pause(1.0);
+        let seen = (count(), s.log("wallpaper"));
+        ensure(seen.0 == wanted, "one wallpaper on each output", seen)
+    };
+    settled(&[MAIN])?;
+    let added = "MIOS-WPTEST";
+    s.add_output(added, "1920x1080", "4000x0", 1.0)?;
+    settled(&[MAIN, added])?;
+    s.ctl(&["output", "remove", added]);
+    settled(&[MAIN])?;
+    s.close()
 }
 
 fn dialogs() -> Check {
@@ -722,12 +648,14 @@ fn dialogs() -> Check {
         let token = format!("mios_canary_{}_{kind}", std::process::id());
         let title = format!("MiOS disposable {kind} chooser {token}");
         let mut ask = host.command("python3");
-        let _dialog = Kept(ask.args(["-c", DIALOG, &token, &title, kind]).spawn()?);
-        until(10.0, &format!("a {kind} dialog"), || {
+        let mut ask = ask.args(["-c", DIALOG, &token, &title, kind]).spawn()?;
+        let shown = until(10.0, &format!("a {kind} dialog"), || {
             let all = host.json("clients");
             let mut all = all.as_array().into_iter().flatten();
             all.any(|one| one["title"] == *title && one["class"] == "xdg-desktop-portal-gtk")
-        })?;
+        });
+        end(&mut ask, 10.0);
+        shown?;
     }
     Ok(())
 }
@@ -809,11 +737,11 @@ pub const CASES: &[Case] = &[
     ("an added output gets exactly one wallpaper", added_output),
     ("file and folder dialogs are portal windows", dialogs),
     ("the built title bar plugin has phone controls", || {
-        let built = fs::read(plugin("MIOS_HYPRBARS_SO", "hyprbars")?)?;
+        let built = fs::read(plugin("hyprbars")?)?;
         let built = String::from_utf8_lossy(&built);
         let option = "plugin:hyprbars:mobile";
         let options = ["touch_target", "menu_action"].map(|name| format!("{option}_{name}"));
-        has(&built, &["hyprbars:mobile", &options[0], &options[1]])?;
+        has(&built, &options.each_ref().map(String::as_str))?;
         lacks(&built, &["hyprbars:phone"])
     }),
 ];

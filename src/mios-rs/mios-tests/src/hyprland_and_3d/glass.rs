@@ -1,5 +1,6 @@
 // AI-hint: Tests of the window glass: the Hyprland, hyprglass, hyprbars and Hypr3D patches, their settings, touch routing and shaders.
 // AI-related: src/mios-rs/mios-tests/src/support.rs, usr/share/mios/hyprland/patches, usr/share/mios/hyprland/shaders, tests/fixtures/touch_routes.cpp
+use super::{live::needs, part};
 use crate::support::*;
 use regex::Regex;
 use toml::Value;
@@ -229,11 +230,12 @@ fn one_glass(data: &Value) -> Check {
     ] {
         let found = at(data, path).map_or("nothing".into(), Value::to_string);
         let number: Option<f64> = found.parse().ok();
-        if !match want {
+        let right = match want {
             ">0" => number.is_some_and(|n| n > 0.0),
             ">=0" => number.is_some_and(|n| n >= 0.0),
             _ => found == want,
-        } {
+        };
+        if !right {
             return Err(format!("{path} is {found}, not {want}").into());
         }
     }
@@ -311,8 +313,8 @@ pub const CASES: &[Case] = &[
         follows(bars, TAB_GLASS)?;
         let field = Regex::new(r"(?m)^\s+([\w*]+)\s+(\w+(?:\[\d\])?);")?;
         let fields = |code: String| -> Vec<String> {
-            let (_, body) = code.split_once("struct SMiosGlassShapeV1 {").unwrap();
-            let found = field.captures_iter(body.split("};").next().unwrap());
+            let body = part(&code, "struct SMiosGlassShapeV1 {", "};");
+            let found = field.captures_iter(body);
             found.map(|f| format!("{} {}", &f[1], &f[2])).collect()
         };
         let ours = fields(patched(glass, "src/MiosGlass.hpp"));
@@ -375,17 +377,14 @@ pub const CASES: &[Case] = &[
         {
             has(routing, &[&format!("{event}.listen(cancel)")])?;
         }
-        for part in [
+        let kept = [
             "seat->client() != route->client",
             "route->origin",
             "route->monitor.lock()",
-        ] {
-            has(routing, &[part])?;
-        }
-        has(routing, &["sendTouchMotion(e.timeMs, route->id, local)"])?;
-        if !installed("c++") {
-            return skip("no c++");
-        }
+            "sendTouchMotion(e.timeMs, route->id, local)",
+        ];
+        has(routing, &kept)?;
+        needs(&["c++"])?;
         let dir = tempfile::tempdir()?;
         let header = patched(routing, "src/managers/input/TouchRoutes.hpp");
         write(&dir.path().join("TouchRoutes.hpp"), &header);

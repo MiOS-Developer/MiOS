@@ -72,8 +72,92 @@ pub fn wait<T>(seconds: f64, mut ask: impl FnMut() -> Option<T>) -> Option<T> {
         }
     }
 }
+/// Fails with what was expected and what was seen.
+pub fn ensure(holds: bool, what: &str, seen: impl std::fmt::Debug) -> Check {
+    match holds {
+        true => Ok(()),
+        false => Err(format!("not so: {what}; seen: {seen:?}").into()),
+    }
+}
+/// Waits at most this long until it holds.
+pub fn until(seconds: f64, what: &str, mut holds: impl FnMut() -> bool) -> Check {
+    let held = wait(seconds, || holds().then_some(()));
+    ensure(held.is_some(), what, format!("not in {seconds} s"))
+}
 pub fn pause(seconds: f64) {
     thread::sleep(Duration::from_secs_f64(seconds));
+}
+
+/// Qt's program that shows a QML file.
+pub const QML: &str = "/usr/lib64/qt6/bin/qml";
+/// The file this variable of the caller names, or the installed one.
+pub fn build(name: &str, installed: &str) -> Fallible<String> {
+    let path = std::env::var(name).unwrap_or_else(|_| installed.into());
+    needs_path(&path)?;
+    Ok(path)
+}
+/// The path of a compositor plugin: "hypr3d" is MIOS_HYPR3D_SO or the installed one.
+pub fn plugin(name: &str) -> Fallible<String> {
+    let installed = setting(&["desktop", "hyprland", name, "path"]);
+    let own = name.trim_start_matches("mios-").to_uppercase();
+    build(&format!("MIOS_{own}_SO"), installed.as_str().unwrap())
+}
+/// A program of this checkout by its name, else the installed file.
+pub fn program(installed: &str) -> Fallible<PathBuf> {
+    let installed = Path::new(installed);
+    let ours = std::env::var_os("MIOS_NATIVE_BIN_DIR").map(PathBuf::from);
+    let ours = ours.map(|dir| dir.join(installed.file_name().unwrap()));
+    let path = ours.filter(|path| path.is_file());
+    let path = path.unwrap_or_else(|| installed.into());
+    needs_path(&path)?;
+    Ok(path)
+}
+/// git in a folder, with the caller's way to the network.
+pub fn git(at: &Path, args: &[&str]) -> Run {
+    let mut git = run("git").dir(at).limit(300);
+    for name in ["HTTPS_PROXY", "SSL_CERT_FILE", "GIT_SSL_CAINFO"] {
+        if let Some(value) = std::env::var_os(name) {
+            git = git.env(name, value);
+        }
+    }
+    git.args(["-c", "safe.directory=*"]).args(args)
+}
+/// A clone of the whole checkout this variable of the caller names, or with MIOS_TEST_ONLINE=1 of its source.
+pub fn checkout(name: &str, url: &str) -> Fallible<tempfile::TempDir> {
+    let dir = tempfile::tempdir()?;
+    let own = std::env::var(name).ok().filter(|own| !own.is_empty());
+    let own = own.map(|own| fs::canonicalize(own).unwrap().display().to_string());
+    let online = std::env::var("MIOS_TEST_ONLINE").as_deref() == Ok("1");
+    if own.is_none() && !online {
+        skip(format!("needs a checkout in {name}, or MIOS_TEST_ONLINE=1"))?;
+    }
+    let mut clone = git(dir.path(), &["clone", "-q", "-n"]);
+    if own.is_none() {
+        clone = clone.args(["--filter=blob:none"]);
+    }
+    let from = own.as_deref().unwrap_or(url);
+    match clone.args([from, "."]).ok() {
+        Err(why) if own.is_none() => Err(skip(format!("needs {url}: {why}")).unwrap_err()),
+        done => done.map(|_| dir),
+    }
+}
+
+/// The entry of a list whose `key` is `name`, or null.
+pub fn named(list: &Value, key: &str, name: &str) -> Value {
+    let mut list = list.as_array().into_iter().flatten();
+    let one = list.find(|one| one[key] == name);
+    one.cloned().unwrap_or_default()
+}
+/// Whether a program still runs; one that ended and was not collected does not.
+pub fn running(pid: u32) -> bool {
+    let state = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    !state.is_empty() && !state.contains(") Z")
+}
+/// The middle value, not a number if there is none.
+pub fn median(values: impl IntoIterator<Item = f64>) -> f64 {
+    let mut values: Vec<f64> = values.into_iter().collect();
+    values.sort_by(f64::total_cmp);
+    values.get(values.len() / 2).copied().unwrap_or(f64::NAN)
 }
 
 /// The desktop the sessions open in: the person's own, or another session of this case.
@@ -96,14 +180,9 @@ impl Host {
             needs_env(name, "run it inside a MiOS desktop session")?;
         }
         needs(&["hyprctl"])?;
-        let ours = std::env::var_os("MIOS_NATIVE_BIN_DIR")
-            .map(|dir| PathBuf::from(dir).join("mios-gen"))
-            .filter(|path| path.is_file());
-        let launcher = ours.unwrap_or_else(|| "/usr/bin/mios-gen".into());
-        needs_path(&launcher)?;
         Ok(Host {
             env: std::env::vars().collect(),
-            launcher,
+            launcher: program("/usr/bin/mios-gen")?,
         })
     }
     fn command(&self, program: impl AsRef<OsStr>) -> Command {
@@ -123,12 +202,26 @@ impl Host {
         let args: Vec<&str> = std::iter::once("-j").chain(what.split(' ')).collect();
         serde_json::from_str(&self.ctl(&args)).unwrap_or(Value::Null)
     }
-    /// Its outputs: name, place, size and scale. They must be the same after a case.
-    fn outputs(&self) -> Vec<Value> {
+    /// What a case must leave alone: the compositor and its outputs, the person's settings and portal mounts.
+    fn as_it_is(&self) -> Fallible<Value> {
+        let instances = self.json("instances");
+        let ours = named(
+            &instances,
+            "instance",
+            &self.env["HYPRLAND_INSTANCE_SIGNATURE"],
+        );
+        let pid = ours["pid"].as_u64().ok_or("no pid of the compositor")?;
         let keep = ["name", "x", "y", "width", "height", "scale", "transform"];
         let all = self.json("monitors all");
         let each = |one: &Value| json!(keep.map(|key| &one[key]));
-        all.as_array().into_iter().flatten().map(each).collect()
+        let outputs: Vec<Value> = all.as_array().into_iter().flatten().map(each).collect();
+        let home = self.env.get("HOME").cloned().unwrap_or_default();
+        let settings = fs::read(Path::new(&home).join(".config/mios/mios.toml")).ok();
+        // Sessions mount theirs in their own folders.
+        let own = |l: &&str| l.contains("fuse.portal") && !l.contains("/mios-nested-desktop-");
+        let mounts = fs::read_to_string("/proc/self/mountinfo")?;
+        let mounts = mounts.lines().filter(own).count();
+        Ok(json!({"pid": pid, "outputs": outputs, "settings": settings, "mounts": mounts}))
     }
 }
 
@@ -256,7 +349,7 @@ pub struct Session {
     pub pid: u32,
     launcher: Child,
     started: Vec<Child>,
-    outputs: Vec<Value>,
+    before: Value,
     _scratch: Option<tempfile::TempDir>,
     _turn: Option<MutexGuard<'static, ()>>,
 }
@@ -278,7 +371,7 @@ impl Session {
             }
             None => (scratch.path().to_path_buf(), Some(scratch)),
         };
-        let outputs = host.outputs();
+        let before = host.as_it_is()?;
         let mut launcher = plan.launch(&host, &out)?;
         let folder = Path::new(&host.env["XDG_RUNTIME_DIR"])
             .join(format!("mios-nested-desktop-{}", launcher.id()));
@@ -323,7 +416,7 @@ impl Session {
             pid,
             launcher,
             started: Vec::new(),
-            outputs,
+            before,
             _scratch: scratch,
             _turn: turn,
         };
@@ -361,6 +454,25 @@ impl Session {
     pub fn monitor(&self) -> Value {
         self.json("monitors")[0].clone()
     }
+    pub fn output(&self, name: &str) -> Value {
+        named(&self.json("monitors"), "name", name)
+    }
+    /// Adds an output that nobody sees: add_output("A", "1920x1080", "4000x0", 1.0).
+    pub fn add_output(&self, name: &str, mode: &str, at: &str, scale: f64) -> Fallible<Value> {
+        self.ctl(&["output", "create", "headless", name]);
+        self.eval(&format!(
+            "hl.monitor({{output='{name}', mode='{mode}', position='{at}', scale={scale}}})"
+        ))?;
+        let drawn = || Some(self.output(name)).filter(|one| one["width"].as_u64() > Some(0));
+        let none = "needs a graphics driver that draws a headless output in a nested session";
+        let one = wait(10.0, drawn);
+        ensure(
+            self.output(name).is_object(),
+            "the new output is listed",
+            name,
+        )?;
+        one.ok_or_else(|| skip(none).unwrap_err())
+    }
     /// The output's size as windows see it.
     pub fn size(&self) -> (f64, f64) {
         let one = self.monitor();
@@ -381,6 +493,20 @@ impl Session {
         let one = self.window(name)?;
         let of = |key: &str, at: usize| one[key][at].as_f64();
         Some([of("at", 0)?, of("at", 1)?, of("size", 0)?, of("size", 1)?])
+    }
+    /// Window calls, where W is the window: act(address, "pin({W, action='enable'}); close({W})").
+    pub fn act(&self, address: &str, calls: &str) -> Check {
+        for call in calls.split("; ") {
+            let call = call.replace('W', &format!("window='address:{address}'"));
+            self.dispatch(&format!("window.{call}"))?;
+        }
+        Ok(())
+    }
+    /// Gives a window the keyboard.
+    pub fn focus(&self, address: &str) -> Check {
+        self.dispatch(&format!("focus({{window='address:{address}'}})"))?;
+        let focused = || self.json("activewindow")["address"] == address;
+        until(4.0, &format!("{address} has the focus"), focused)
     }
     /// A command in the session. It gets the session's own screen, bus and settings.
     pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
@@ -451,10 +577,12 @@ impl Session {
     }
     /// A picture of the session's output, at the output's own pixels.
     pub fn picture(&self, name: &str) -> Fallible<Picture> {
+        let output = self.monitor()["name"].clone();
+        self.picture_of(output.as_str().ok_or("no output")?, name)
+    }
+    pub fn picture_of(&self, output: &str, name: &str) -> Fallible<Picture> {
         needs(&["grim"])?;
-        let monitor = self.monitor();
-        let scale = monitor["scale"].to_string();
-        let output = monitor["name"].as_str().ok_or("no output")?;
+        let scale = self.output(output)["scale"].to_string();
         let file = self.out.join(format!("{name}.ppm"));
         let mut grim = self.command("grim");
         let done = grim
@@ -466,6 +594,25 @@ impl Session {
         }
         Picture::read(&fs::read(&file)?)
     }
+    /// The part of a picture of the session's output that a window covers.
+    pub fn crop(&self, all: &Picture, window: &str) -> Fallible<Picture> {
+        let scale = self.monitor()["scale"].as_f64().ok_or("no scale")?;
+        let place = self.place(window).ok_or("the window is gone")?;
+        let [x, y, width, height] = place.map(|n| (n * scale) as usize);
+        Ok(all.part(x, y, width, height))
+    }
+    /// Whether the 3D room is open.
+    pub fn in_room(&self) -> bool {
+        let active = "tostring(hl.plugin.hypr3d and hl.plugin.hypr3d.active())";
+        self.ask(active).contains("true")
+    }
+    /// The 3D room's status file, which the session keeps apart from the desktop's.
+    pub fn room_status(&self) -> Fallible<PathBuf> {
+        let files = fs::read_dir(self.runtime.join("private"))?.flatten();
+        let mut files = files.map(|file| file.path());
+        let found = files.find(|path| path.to_string_lossy().ends_with("-hypr3d-status.txt"));
+        Ok(found.ok_or("the session has no room status file of its own")?)
+    }
     /// The 3D room's own account of itself, while its plugin is loaded.
     pub fn room(&self) -> Option<Value> {
         let told = self.ask("hl.plugin.hypr3d.export_layout()");
@@ -474,29 +621,34 @@ impl Session {
     }
     /// Opens or closes the 3D room, and waits until it has.
     pub fn toggle_room(&self) -> Check {
-        let active = || {
-            self.ask("tostring(hl.plugin.hypr3d.active())")
-                .contains("true")
-        };
-        let before = active();
+        let before = self.in_room();
         self.run(&self.host.launcher)
             .args(["hyprland-3d-toggle"])
             .ok()?;
-        wait(10.0, || (active() != before).then_some(())).ok_or("the room did not change")?;
-        Ok(())
+        until(10.0, "the room opens or closes", || {
+            self.in_room() != before
+        })
     }
     /// Whether the compositor still answers.
     pub fn alive(&self) -> bool {
         self.json("monitors").is_array()
     }
-    /// Ends the session and checks that the desktop around it is as it was.
+    /// Ends the session and checks that it is gone and the desktop around it is as it was.
     pub fn close(self) -> Check {
-        let (parent, outputs) = (self.parent.clone(), self.outputs.clone());
+        let (parent, before) = (self.parent.clone(), self.before.clone());
+        let runtime = self.runtime.clone();
         drop(self);
-        match parent.outputs() == outputs {
-            true => Ok(()),
-            false => Err("the case changed the outputs of the desktop around it".into()),
+        until(15.0, "the session's folder is gone", || !runtime.exists())?;
+        let after = parent.as_it_is()?;
+        for key in ["pid", "outputs", "mounts"] {
+            let what = format!("the {key} around the session are still {}", before[key]);
+            ensure(before[key] == after[key], &what, &after[key])?;
         }
+        ensure(
+            before["settings"] == after["settings"],
+            "the person's settings are untouched",
+            (),
+        )
     }
 }
 fn stop_group(pid: u32) {
@@ -593,6 +745,7 @@ mv "$d/s" "$d/session.json"; wait $c; rm -r "$d"
         let hyprctl = r#"#!/bin/sh
 echo "$HYPRLAND_INSTANCE_SIGNATURE $*" >> "$CALLS"
 case "$*" in
+*instances*) echo '[{"instance":"outer","pid":7},{"instance":"inner","pid":8}]' ;;
 *monitors*) echo '[{"name":"A","width":300,"height":200,"scale":2.0}]' ;;
 *clients) echo '[{"address":"0x5","class":"x","title":"T","at":[1,2],"size":[3,4]}]' ;;
 *export_layout*) echo 'error: {"owns_input":true}' ;;
@@ -615,12 +768,15 @@ esac
             launcher: stand_in(dir.path(), "mios-gen", launcher),
         };
         let mut session = Session::begin(host, Plan::default(), None)?;
-        let (runtime, pid, out) = (session.runtime.clone(), session.pid, session.out.clone());
+        let (pid, out) = (session.pid, session.out.clone());
         assert_eq!(session.size(), (150.0, 100.0));
         assert_eq!(session.place("x"), Some([1.0, 2.0, 3.0, 4.0]));
         assert!(session.window("T").is_some() && session.window("Z").is_none());
         assert_eq!(session.room().unwrap()["owns_input"], true);
         assert!(session.eval("bad").is_err());
+        session.act("0x5", "pin({W}); close({W})")?;
+        assert!(session.focus("0x5").is_err() && !session.in_room());
+        assert_eq!(session.output("A")["width"], 300);
         session.tap("SUPER", "k");
         let seen = session.run("sh").args(["-c", "env"]).ok()?;
         has(&seen, &["WAYLAND_DISPLAY=wl-9", "SIGNATURE=inner"])?;
@@ -629,11 +785,7 @@ esac
         let sleeper =
             session.start("sleeper", sleeper.args(["-c", "sleep 300 & echo $!; wait"]))?;
         let child = wait(5.0, || session.log("sleeper").trim().parse::<u32>().ok()).unwrap();
-        let alive = |pid: u32| {
-            let state = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-            !state.is_empty() && !state.contains(") Z")
-        };
-        assert!([pid, sleeper, child].iter().all(|pid| alive(*pid)));
+        assert!([pid, sleeper, child].into_iter().all(running));
         let refused = Plan::default().args(&["--layout", "refuse"]);
         let (code, told) = refused.refused_in(&session)?;
         assert_eq!((code, told.trim()), (2, "no such layout"));
@@ -641,17 +793,19 @@ esac
         let failed = failed.open_in(&session).err().unwrap().to_string();
         has(&failed, &["did not start", "no such layout"])?;
         session.close()?;
-        let gone = || (![pid, sleeper, child].iter().any(|pid| alive(*pid))).then_some(());
-        wait(5.0, gone).ok_or("something still runs")?;
-        assert!(!runtime.exists() && (std::env::var("MIOS_LIVE_OUT").is_ok() || !out.exists()));
+        let gone = || ![pid, sleeper, child].into_iter().any(running);
+        until(5.0, "nothing still runs", gone)?;
+        assert!(std::env::var("MIOS_LIVE_OUT").is_ok() || !out.exists());
         // Only keys for its own window went to the desktop around it.
         let calls = fs::read_to_string(at("calls"))?;
         let outer = calls.lines().filter(|call| call.starts_with("outer"));
-        let outer = outer.filter(|call| !call.ends_with("-j monitors all"));
+        let outer = outer.filter(|call| !call.contains(" -j "));
         assert!(outer
             .clone()
             .all(|call| call.contains("window='address:0x1'")));
         assert_eq!(outer.count(), 2);
+        let sent = "hl.dispatch(hl.dsp.window.close({window='address:0x5'}))";
+        has(&calls, &[sent])?;
         Ok(())
     }),
     ("a session's settings change only where asked", || {

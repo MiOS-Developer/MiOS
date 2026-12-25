@@ -29,12 +29,6 @@ fn client_rate(log: &str) -> Option<f64> {
     })
 }
 
-fn same(address: &Value, other: &str) -> bool {
-    let number = |text: &str| u64::from_str_radix(text.trim_start_matches("0x"), 16).ok();
-    let one = address.as_str().and_then(number);
-    one.is_some() && one == number(other)
-}
-
 /// This checkout's top bar for a private session.
 fn shell() -> String {
     let shell = repo().join("usr/share/mios/quickshell/Nested.qml");
@@ -56,11 +50,7 @@ struct Rates {
 impl Rates {
     fn open(shown: bool) -> Fallible<Rates> {
         needs(&["quickshell"])?;
-        let plugin = setting(&["desktop", "hyprland", "mios-pacing", "path"]);
-        let plugin = plugin.as_str().unwrap().into();
-        let plugin = std::env::var("MIOS_PACING_SO").unwrap_or(plugin);
-        needs_path(&plugin)?;
-        let session = rate_plan(&plugin, shown).open()?;
+        let session = rate_plan(&plugin("mios-pacing")?, shown).open()?;
         let rates = Rates { session, shown };
         rates.island(|state| state["fps"].as_f64() >= Some(0.0))?;
         // A change of size while a video window opens can stop it.
@@ -82,23 +72,17 @@ impl Rates {
         });
         Ok(state.ok_or(format!("the top bar says {last}"))?)
     }
+    /// Asks for the focus again if it went elsewhere: the room may take it.
     fn focus(&self, address: &str) -> Check {
-        let focused = || same(&self.session.json("activewindow")["address"], address);
-        for _ in 0..3 {
-            let call = format!("focus({{window='address:{address}'}})");
-            self.session.dispatch(&call)?;
-            if wait(3.0, || focused().then_some(())).is_some() {
-                return Ok(());
-            }
-        }
-        Err(format!("{address} did not get the focus").into())
+        let focused = wait(9.0, || self.session.focus(address).ok());
+        Ok(focused.ok_or(format!("{address} did not get the focus"))?)
     }
     /// The status after the meter followed this window for a while without a break.
     fn held(&self, address: &str, seconds: f64) -> Fallible<Value> {
         let end = Instant::now() + Duration::from_secs(15);
         while Instant::now() < end {
             let before = &self.status()["window"];
-            if !same(&before["address"], address) {
+            if before["address"] != address {
                 self.focus(address).ok();
                 pause(0.3);
                 continue;
@@ -106,7 +90,7 @@ impl Rates {
             pause(seconds);
             let status = self.status();
             let now = &status["window"];
-            if same(&now["address"], address) && now["follows"] == before["follows"] {
+            if now["address"] == address && now["follows"] == before["follows"] {
                 return Ok(status);
             }
         }
@@ -117,11 +101,8 @@ impl Rates {
         self.focus(address)?;
         pause(1.0);
         let mut status = self.held(address, 1.6)?;
-        let share = if matches!(rate, Some(r) if r != 20.0) {
-            0.08
-        } else {
-            0.1
-        };
+        let loose = rate.is_none() || rate == Some(20.0);
+        let share = if loose { 0.1 } else { 0.08 };
         // The output's rate swings with the desktop around it.
         let tries = if rate.is_some() { 1 } else { 4 };
         for left in (0..tries).rev() {
@@ -129,27 +110,25 @@ impl Rates {
             let own = status["window"]["fps"].as_f64().unwrap_or(-1.0);
             let want = rate.or(output).unwrap_or(0.0);
             let above = rate.is_none() && own > want * 1.1 + 1.5;
-            right(
-                !above,
-                "more frames than the output shows",
-                (what, own, want),
-            )?;
+            ensure(!above, "it keeps to the output's rate", (what, own, want))?;
             if want > 0.0 && agrees(own, want, share, 1.5) {
                 break;
             }
-            right(left > 0, "the wrong rate", (what, own, want))?;
+            ensure(left > 0, "the right rate", (what, own, want))?;
             pause(0.5);
             status = self.held(address, 0.6)?;
         }
         let output = &status["window"]["output"];
-        right(*output == self.session.monitor()["name"], what, output)?;
+        let here = *output == self.session.monitor()["name"];
+        ensure(here, &format!("{what} is on the output"), output)?;
         let state = self.island(|state| {
             let window = state["window_fps"].as_f64() >= Some(0.0);
             let text = state["fps_text"].as_str().unwrap_or_default();
             window == self.shown && !text.is_empty()
         })?;
         let want = rate.or(state["fps"].as_f64()).filter(|_| self.shown);
-        right(island_right(&state, want), what, (state, want))
+        let right = island_right(&state, want);
+        ensure(right, &format!("the top bar shows {what}"), (state, want))
     }
     /// A video window of this rate, measured and checked against what it says itself.
     fn video(&mut self, rate: u32) -> Check {
@@ -163,7 +142,8 @@ impl Rates {
         self.measure(&what, &address, Some(rate.into()))?;
         let own = client_rate(&self.session.log(&what)).unwrap_or(-9.0);
         let meter = self.status()["window"]["fps"].as_f64().unwrap_or(-1.0);
-        right(agrees(meter, own, 0.08, 1.5), &what, (meter, own))?;
+        let agreed = agrees(meter, own, 0.08, 1.5);
+        ensure(agreed, &format!("{what} says so too"), (meter, own))?;
         self.session.stop(pid);
         Ok(())
     }
@@ -202,7 +182,6 @@ pub fn judged_right() -> Check {
         "dropped: 0, current: 1.5, average: 2\ndropped: 0, current: 23.98, average: 24\ncurrent: 2";
     assert_eq!(client_rate(log), Some(23.98));
     assert_eq!(client_rate("no rate"), None);
-    assert!(same(&json!("0x00aF"), "0xaf") && !same(&Value::Null, "0xaf"));
     let plan: toml::Table = rate_plan("/a.so", false).settings.parse()?;
     let desktop = &plan["desktop"];
     let plugin = &desktop["hyprland"]["mios-pacing"]["path"];
@@ -211,8 +190,9 @@ pub fn judged_right() -> Check {
     assert_eq!(desktop["nested"]["shell_entry"].as_str(), Some(&*shell()));
     // 20 lines take a second, however long each takes to print.
     let from = Instant::now();
-    let printer = "sleep 3 | bash -c \"$0\" - 20";
-    let lines = run("sh").args(["-c", printer, PRINTER]).ok()?;
+    // The input stays open longer than that, and nobody waits for it to end.
+    let printer = "bash -c \"$0\" - 20 < <(exec sleep 5 2>&-)";
+    let lines = run("bash").args(["-c", printer, PRINTER]).ok()?;
     assert_eq!(lines.matches('\r').count(), 20);
     assert!(from.elapsed() >= Duration::from_secs(1));
     Ok(())
@@ -245,18 +225,19 @@ pub fn shown() -> Check {
     rates.focus(&address)?;
     pause(3.0);
     let window = &rates.status()["window"];
-    let none = window["fps"].as_f64().is_some_and(|fps| fps < 1.0);
-    right(none && same(&window["address"], &address), "idle", window)?;
+    let idle = window["fps"].as_f64().is_some_and(|fps| fps < 1.0);
+    let idle = idle && window["address"] == *address;
+    ensure(idle, "an idle window has no rate", window)?;
     let state = rates.island(|state| state["window_fps"] == 0)?;
     let text = state["fps_text"].as_str().unwrap_or_default();
-    right(text.ends_with("/0 FPS"), "idle", text)?;
+    ensure(text.ends_with("/0 FPS"), "the top bar says so", text)?;
     rates.session.dispatch("focus({workspace=9})")?;
     pause(1.5);
     let status = rates.status();
     let none = status.get("window") == Some(&Value::Null);
-    right(none, "nothing has the focus", status)?;
+    ensure(none, "without focus there is no window", status)?;
     let state = rates.island(|state| state["window_fps"] == -1)?;
-    right(island_right(&state, None), "nothing has the focus", state)?;
+    ensure(island_right(&state, None), "nor in the top bar", state)?;
     rates.session.close()
 }
 pub fn hidden() -> Check {
@@ -270,9 +251,8 @@ pub fn forgotten() -> Check {
     let built = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
     let built = built.unwrap_or_else(|| repo().join("tools/native/target"));
     let built = built.join("x86_64-unknown-linux-musl/release/examples");
-    let churn = std::env::var_os("MIOS_WL_CHURN").map(PathBuf::from);
-    let churn = churn.unwrap_or_else(|| built.join("mios-subsurface-churn"));
-    needs_path(&churn)?;
+    let built = built.join("mios-subsurface-churn");
+    let churn = build("MIOS_WL_CHURN", &built.display().to_string())?;
     let mut rates = Rates::open(true)?;
     // 30 frames a second, a new subsurface every 3 frames, for 20 seconds.
     let mut command = rates.session.command(churn);
@@ -282,17 +262,17 @@ pub fn forgotten() -> Check {
     let mut watched = Vec::new();
     for _ in 0..12 {
         let window = &rates.status()["window"];
-        let ours = same(&window["address"], &address);
+        let ours = window["address"] == *address;
         watched.extend(window["watched"].as_u64().filter(|_| ours));
         pause(0.5);
     }
     let few = watched.iter().max().is_some_and(|most| *most <= 3);
-    right(few, "it watches closed surfaces", watched)?;
+    ensure(few, "it watches no closed surfaces", watched)?;
     let closed = || {
         let log = rates.session.log("churn");
         log.rsplit_once("destroyed=")?.1.trim().parse::<u32>().ok()
     };
     let closed = wait(30.0, closed);
-    right(closed >= Some(100), "too few surfaces were closed", closed)?;
+    ensure(closed >= Some(100), "100 surfaces were closed", closed)?;
     rates.session.close()
 }

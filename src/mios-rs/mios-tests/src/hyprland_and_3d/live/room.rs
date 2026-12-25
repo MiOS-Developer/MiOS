@@ -1,9 +1,8 @@
-// AI-hint: Live tests of the 3D room on screen: keyboard focus, room verbs, edges, glass, wallpaper and cost, each judged by a small function that made-up data proves here.
+// AI-hint: Live tests of the 3D room on screen: keyboard focus, room verbs, edges, glass, wallpaper and cost, each judged by a small function that made-up data proves here; and the Hypr3D patches on their upstream source.
 // AI-related: src/mios-rs/mios-tests/src/hyprland_and_3d/live.rs, tests/fixtures/hypr3d-room, usr/share/mios/hyprland/patches/hypr3d-mios-edge-quality.patch, usr/share/mios/hyprland/patches/hypr3d-mios-ssaa.patch, usr/share/mios/hyprland/patches/hypr3d-mios-input-transitions.patch, usr/share/mios/hyprland/patches/hypr3d-mios-room-input.patch
 use super::*;
 use std::ops::Range;
 
-const QML: &str = "/usr/lib64/qt6/bin/qml";
 const DESK: &str = "HEADLESS-DESK";
 const SHIPPED: &str = "scale=2, msaa=4, sharpen=0.25";
 /// Sixteen samples per pixel and nothing else.
@@ -11,29 +10,12 @@ const REFERENCE: &str = "scale=4, msaa=0, sharpen=0";
 /// Metres to a window drawn at half scale, for one window pixel per output pixel.
 const HEAD_ON: f64 = 4.238;
 
-fn verdict(good: bool, seen: String) -> Check {
-    if good {
-        return Ok(());
-    }
-    Err(seen.into())
-}
-fn within(seconds: f64, holds: impl Fn() -> bool) -> bool {
-    wait(seconds, || holds().then_some(())).is_some()
-}
 fn grid(xs: Range<i32>, ys: Range<i32>) -> impl Iterator<Item = (i32, i32)> {
     ys.flat_map(move |y| xs.clone().map(move |x| (x, y)))
 }
 fn mean(values: impl IntoIterator<Item = f64>) -> f64 {
-    let (mut sum, mut count) = (0.0, 0);
-    for value in values {
-        (sum, count) = (sum + value, count + 1);
-    }
-    sum / f64::from(count.max(1))
-}
-fn median(values: impl IntoIterator<Item = f64>) -> f64 {
-    let mut values: Vec<f64> = values.into_iter().collect();
-    values.sort_by(f64::total_cmp);
-    values[values.len() / 2]
+    let values: Vec<f64> = values.into_iter().collect();
+    values.iter().sum::<f64>() / values.len().max(1) as f64
 }
 fn share(holds: impl IntoIterator<Item = bool>) -> f64 {
     mean(holds.into_iter().map(|h| f64::from(u8::from(h))))
@@ -67,8 +49,8 @@ fn clean_corners(g: &Gray, radius: f64) -> Check {
         let band = average(&|x, y| near(x) && y >= -12.0 || near(y) && x >= -12.0);
         let wall = average(&|x, y| x < -60.0 && y < -60.0);
         let off = wedge.max(band).max(wall) - wedge.min(band).min(wall);
-        let seen = format!("corner {corner}: {wedge:.4} {band:.4} {wall:.4}");
-        verdict(off < 0.004, seen)?;
+        let seen = format_args!("corner {corner}: {wedge:.4} {band:.4} {wall:.4}");
+        ensure(off < 0.004, "only wall past the page's corners", seen)?;
     }
     Ok(())
 }
@@ -115,8 +97,8 @@ fn unbroken_rules(new: &Gray, reference: &Gray, columns: Range<i32>) -> Check {
     let [exact, varies] = [0, 1].map(|which| mean(whole().map(|l| l[which][1])));
     let gapless = lines.iter().all(|[r, n]| n[2] <= r[2] + 0.03);
     let good = lines.len() >= 3 && whole().count() >= 2 && varies < exact + 0.03 && gapless;
-    let seen = format!("rules vary {varies:.3}, not {exact:.3}: {lines:.3?}");
-    verdict(good, seen)
+    let seen = format_args!("rules vary {varies:.3}, not {exact:.3}: {lines:.3?}");
+    ensure(good, "the rules are unbroken", seen)
 }
 /// Round the page's white dots and white text it is no darker than on the desktop.
 fn no_halos(room: &Gray, flat: &Gray) -> Check {
@@ -133,8 +115,7 @@ fn no_halos(room: &Gray, flat: &Gray) -> Check {
         };
         let (new, old) = (look(room), look(flat));
         let good = new.0 < old.0 + 0.015 && new.1 < 0.01;
-        let seen = format!("dark rings round {what}: {new:?}, flat {old:?}");
-        verdict(good, seen)?;
+        ensure(good, &format!("no dark rings round {what}"), (new, old))?;
     }
     Ok(())
 }
@@ -147,8 +128,8 @@ fn same_glass(room: &Picture, flat: &Picture) -> Check {
     };
     let (new, old) = (look(room), look(flat));
     let good = (new.0 - old.0).abs() / old.0 < 0.10 && (new.1 - old.1).abs() < 0.06;
-    let seen = format!("light and saturation {new:.3?}, flat {old:.3?}");
-    verdict(good, seen)
+    let seen = format_args!("light and saturation {new:.3?}, flat {old:.3?}");
+    ensure(good, "the page looks as on the flat desktop", seen)
 }
 /// A pane blurs the text of the window behind it as on the flat desktop.
 fn same_frost(room: &Gray, flat: &Gray) -> Check {
@@ -164,8 +145,8 @@ fn same_frost(room: &Gray, flat: &Gray) -> Check {
     let (new, old) = (look(room), look(flat));
     let (through, relative) = (new.0 / old.0, new.0 / new.1 / (old.0 / old.1));
     let good = (through - 1.0).abs() < 0.30 && relative < 1.7;
-    let seen = format!("detail through the pane: {through:.2} of flat, {relative:.2}");
-    verdict(good, seen)
+    let seen = format_args!("detail through the pane: {through:.2} of flat, {relative:.2}");
+    ensure(good, "the pane blurs as on the flat desktop", seen)
 }
 /// Drawing at twice the size takes the stair steps out of window edges; the single size must show them.
 fn smoother(single: &Gray, double: &Gray, exact: &Gray) -> Check {
@@ -179,8 +160,8 @@ fn smoother(single: &Gray, double: &Gray, exact: &Gray) -> Check {
     };
     let (one, two) = (look(single), look(double));
     let good = one.0 > 50.0 && two.0 < one.0 * 0.4 && two.1 < one.1 * 0.9;
-    let seen = format!("wrong pixels and error {one:.3?}, doubled {two:.3?}");
-    verdict(good, seen)
+    let seen = format_args!("wrong pixels and error {one:.3?}, doubled {two:.3?}");
+    ensure(good, "twice the size is smoother", seen)
 }
 /// How alike a circle of values is to itself a quarter turn on: 1 is the same.
 fn quarter(circle: &[f64]) -> f64 {
@@ -196,15 +177,15 @@ fn mirrored(yaw: usize) -> f64 {
     let t = ((yaw + 90) % 360) as f64 / 180.0;
     1.0 - (1.0 - t).abs()
 }
-/// The wallpaper goes round the horizon once, mirrored behind, with no seam.
-fn wraps_once(ahead: &[f64], strip: &[f64]) -> Check {
+/// The wallpaper goes round the horizon once, mirrored behind, with no seam: see [`horizon`].
+fn wraps_once([ahead, strip]: &[Vec<f64>; 2]) -> Check {
     let (count, again) = (ahead.len(), quarter(strip));
     let most = |far: &dyn Fn(usize) -> f64| (0..count).map(far).fold(0.0, f64::max);
     let far = most(&|i| (ahead[i] - mirrored(i * 360 / count)).abs());
     let jump = most(&|i| (ahead[(i + 1) % count] - ahead[i]).abs());
     let good = far < 0.03 && jump <= 2.0 / count as f64 + 0.03 && again < 0.3;
-    let seen = format!("off {far:.3}, jump {jump:.3}, quarter {again:.3}");
-    verdict(good, seen)
+    let seen = format_args!("off {far:.3}, jump {jump:.3}, quarter {again:.3}");
+    ensure(good, "the wallpaper goes round once", seen)
 }
 
 fn number(of: &Value, key: &str) -> f64 {
@@ -238,16 +219,11 @@ fn recentered(before: f64, path: &[f64]) -> bool {
     before > 20.0 && steps && path.last().is_some_and(|d| *d < 2.0)
 }
 
-/// The shipped settings with the installed room plugin, or that of MIOS_HYPR3D_SO, and its path.
-fn plan() -> Fallible<(Plan, String)> {
+/// The shipped settings with the room plugin under test.
+fn plan() -> Fallible<Plan> {
     Host::here()?;
-    let shipped = setting(&["desktop", "hyprland", "hypr3d", "path"]);
-    let shipped = shipped.as_str().unwrap().to_string();
-    let plugin = std::env::var("MIOS_HYPR3D_SO").unwrap_or(shipped);
-    needs_path(&plugin)?;
-    let path = format!("{plugin:?}");
-    let plan = Plan::default().set("desktop.hyprland.hypr3d", "path", &path);
-    Ok((plan, plugin))
+    let path = format!("{:?}", plugin("hypr3d")?);
+    Ok(Plan::default().set("desktop.hyprland.hypr3d", "path", &path))
 }
 /// Changes a setting of the room's windows; the next opening of the room reads it.
 fn change(s: &Session, key: &str, value: f64) -> Check {
@@ -258,10 +234,6 @@ fn change(s: &Session, key: &str, value: f64) -> Check {
     let plan = plan.set(table, key, &format!("{value:?}"));
     Ok(fs::write(file, plan.settings)?)
 }
-fn in_room(s: &Session) -> bool {
-    let active = "tostring(hl.plugin.hypr3d and hl.plugin.hypr3d.active())";
-    s.ask(active).contains("true")
-}
 fn settled(room: &Value) -> bool {
     room["owns_input"] == true && room["view_morph"] == 0
 }
@@ -271,64 +243,40 @@ fn room(s: &Session, seconds: f64, wanted: impl Fn(&Value) -> bool) -> Value {
     let found = wait(seconds, || s.room().filter(|room| wanted(room)));
     found.unwrap_or_else(|| panic!("the room is not as wanted: {:?}", s.room()))
 }
-fn focus(s: &Session, window: &str) -> bool {
-    let lua = format!("hl.dispatch(hl.dsp.focus({{window='address:{window}'}}))");
-    s.ctl(&["eval", &lua]);
-    within(4.0, || s.json("activewindow")["address"] == window)
-}
-/// What a session must leave alone: the running compositor, the document portal, the user's settings.
-fn outside() -> String {
-    let look = "pgrep -x Hyprland -o; sha256sum ~/.config/mios/mios.toml 2>/dev/null
-grep -c \" $XDG_RUNTIME_DIR/doc .*fuse.portal\" /proc/self/mountinfo";
-    let told = Command::new("sh").args(["-c", look]).output().unwrap();
-    String::from_utf8(told.stdout).unwrap()
-}
-fn finish(s: Session, before: String) -> Check {
-    let runtime = s.runtime.clone();
-    s.close()?;
-    assert!(within(15.0, || !runtime.exists()), "it left {runtime:?}");
-    assert_eq!(outside(), before);
-    Ok(())
-}
 
 /// A session with an empty 1920x1080 output for the pictures.
-fn desk() -> Fallible<(Session, String)> {
-    let (mut plan, plugin) = plan()?;
+fn desk() -> Fallible<Session> {
+    let mut plan = plan()?;
     needs(&["grim"])?;
     needs_path(QML)?;
     needs_path("/usr/lib64/qt6/qml/org/kde/layershell")?;
-    let room = "hyprland.hypr3d.config";
+    let monitor = format!("{DESK:?}");
     for (table, key, value) in [
         ("nested", "width", "1920"),
         ("nested", "height", "1080"),
         ("nested", "terminal_argv", "[\"true\"]"),
         ("hyprland.hypr3d.spawn", "enabled", "false"),
-        (&format!("{room}.windows"), "window_scale", "0.5"),
-        (&format!("{room}.world"), "monitor", "\"HEADLESS-DESK\""),
-        (&format!("{room}.world"), "grid", "false"),
-        (&format!("{room}.world"), "live_wrap", "\"mirror\""),
-        (&format!("{room}.render"), "stills", "true"),
-        (&format!("{room}.player"), "flying", "true"),
+        ("hyprland.hypr3d.config.windows", "window_scale", "0.5"),
+        ("hyprland.hypr3d.config.world", "monitor", &monitor),
+        ("hyprland.hypr3d.config.world", "grid", "false"),
+        ("hyprland.hypr3d.config.world", "live_wrap", "\"mirror\""),
+        ("hyprland.hypr3d.config.render", "stills", "true"),
+        ("hyprland.hypr3d.config.player", "flying", "true"),
     ] {
         plan = plan.set(&format!("desktop.{table}"), key, value);
     }
     let s = plan.open()?;
-    s.ctl(&["output", "create", "headless", DESK]);
-    rate(&s, 60)?;
-    let ours = |m: &Value| m["name"] == DESK && m["width"] == 1920 && m["scale"] == 1.0;
-    let shown = || s.json("monitors").as_array().unwrap().iter().any(ours);
-    assert!(within(10.0, shown), "no 1920x1080 test output");
+    s.add_output(DESK, "1920x1080@60", "0x2000", 1.0)?;
+    until(10.0, "the test output is 1920x1080", || {
+        let one = s.output(DESK);
+        one["width"] == 1920 && one["scale"] == 1.0
+    })?;
+    pause(1.0);
     s.dispatch("focus({monitor='HEADLESS-DESK'})")?;
     // The cursor hides after a second, in a corner.
     s.eval("hl.config({cursor={inactive_timeout=1}})")?;
     s.dispatch("cursor.move({x=1919,y=3079})")?;
-    Ok((s, plugin))
-}
-fn rate(s: &Session, hz: u32) -> Check {
-    let mode = format!("mode='1920x1080@{hz}',position='0x2000',scale=1");
-    s.eval(&format!("hl.monitor({{output='{DESK}',{mode}}})"))?;
-    pause(1.0);
-    Ok(())
+    Ok(s)
 }
 fn qml(s: &mut Session, file: &str, argument: &str, shell: &str) -> Fallible<u32> {
     let mut command = s.command(QML);
@@ -350,8 +298,8 @@ fn qml(s: &mut Session, file: &str, argument: &str, shell: &str) -> Fallible<u32
 fn wall(s: &mut Session, colours: &str) -> Fallible<u32> {
     let pid = qml(s, "wall.qml", colours, "layer-shell")?;
     let layers = || s.json("layers")[DESK].to_string();
-    let shown = within(20.0, || layers().contains("\"mios-wallpaper\""));
-    assert!(shown, "no wallpaper");
+    let shown = || layers().contains("\"mios-wallpaper\"");
+    until(20.0, "the wallpaper shows", shown)?;
     pause(2.5);
     Ok(pid)
 }
@@ -360,23 +308,17 @@ fn show(s: &mut Session, kind: &str, width: u32, height: u32) -> Fallible<u32> {
     let pid = qml(s, "windows.qml", kind, "xdg-shell")?;
     let title = format!("mios-room-{kind}");
     let window = wait(20.0, || s.window(&title)).ok_or("no test window")?;
-    let window = format!("window='address:{}'", window["address"].as_str().unwrap());
     let (x, y) = ((1920 - width) / 2, 2000 + (1080 - height) / 2);
-    s.dispatch(&format!("window.float({{action='enable',{window}}})"))?;
-    let size = format!("x={width},y={height},exact=true");
-    s.dispatch(&format!("window.resize({{{size},{window}}})"))?;
-    s.dispatch(&format!("window.move({{x={x},y={y},{window}}})"))?;
+    let size = format!("resize({{x={width},y={height},exact=true,W}})");
+    let calls = format!("float({{action='enable',W}}); {size}; move({{x={x},y={y},W}})");
+    s.act(window["address"].as_str().unwrap(), &calls)?;
     pause(3.0);
     let place = [x, y, width, height].map(f64::from);
     assert_eq!(s.place(&title), Some(place));
     Ok(pid)
 }
-fn shot(s: &Session, name: &str) -> Fallible<Picture> {
-    let file = s.out.join(format!("{name}.ppm"));
-    let mut grim = s.command("grim");
-    grim.args(["-t", "ppm", "-s", "1", "-o", DESK]).arg(&file);
-    assert!(grim.status()?.success(), "no picture {name}");
-    Picture::read(&fs::read(file)?)
+fn shot(s: &Session, name: &str) -> Fallible<Gray> {
+    Ok(Gray::of(&s.picture_of(DESK, name)?))
 }
 fn config(s: &Session, change: &str) -> Check {
     s.eval(&format!("hl.plugin.hypr3d.config({{{change}}})"))?;
@@ -389,29 +331,26 @@ fn look(s: &Session, yaw: i32, pitch: i32) -> Check {
 /// Draws the room this way, checks that its status file says so, and gives the last line of it.
 fn render(s: &Session, how: &str) -> Fallible<String> {
     config(s, &format!("render={{{how}}}"))?;
-    let files = fs::read_dir(s.runtime.join("private"))?.flatten();
-    let mut files = files.map(|file| file.path().display().to_string());
-    let file = files.find(|name| name.ends_with("hypr3d-status.txt"));
-    let told = fs::read(file.ok_or("the session has no status file of its own")?)?;
-    let told = String::from_utf8_lossy(&told).into_owned();
+    let told = String::from_utf8_lossy(&fs::read(s.room_status()?)?).into_owned();
     let last = |kind| told.lines().rfind(|l| l.starts_with(kind)).unwrap_or("");
     let scale = how.split(',').next().unwrap();
     has(last("render:"), &[&format!("{scale} ")])?;
     Ok(format!("{} {}", last("texture:"), last("render:")))
 }
 /// Opens the room with the windows at this distance. A fresh plugin remembers no earlier places.
-fn enter(s: &Session, plugin: &str, distance: f64) -> Check {
-    if in_room(s) {
+fn enter(s: &Session, distance: f64) -> Check {
+    if s.in_room() {
         leave(s)?;
     }
-    s.ctl(&["plugin", "unload", plugin]);
+    s.ctl(&["plugin", "unload", &plugin("hypr3d")?]);
     let gone = || s.ask("tostring(hl.plugin.hypr3d)").contains("nil");
-    assert!(within(5.0, gone), "the room plugin did not unload");
+    until(5.0, "the room plugin is unloaded", gone)?;
     change(s, "spawn_distance", distance)?;
     s.toggle_room()?;
     room(s, 10.0, settled);
     pause(2.5);
-    render(s, SHIPPED).map(|_| ())
+    render(s, SHIPPED)?;
+    Ok(())
 }
 fn leave(s: &Session) -> Check {
     s.toggle_room()?;
@@ -420,30 +359,30 @@ fn leave(s: &Session) -> Check {
 }
 
 fn windows() -> Check {
-    let (mut s, plugin) = desk()?;
+    let mut s = desk()?;
     wall(&mut s, "#9684b0,#9684b0")?;
     let page = show(&mut s, "page", 1400, 900)?;
-    let flat = shot(&s, "page-flat")?;
-    enter(&s, &plugin, HEAD_ON)?;
+    let flat = s.picture_of(DESK, "page-flat")?;
+    enter(&s, HEAD_ON)?;
     has(&render(&s, SHIPPED)?, &["texture: mip=1 aniso=16"])?;
-    let new = shot(&s, "page-room")?;
+    let new = s.picture_of(DESK, "page-room")?;
     let round = setting(&["desktop", "hyprland", "config", "decoration", "rounding"]);
     clean_corners(&Gray::of(&new), round.as_integer().unwrap() as f64)?;
     no_halos(&Gray::of(&new), &Gray::of(&flat))?;
     same_glass(&new, &flat)?;
     config(&s, "glass={brightness=0}")?;
-    let black = shot(&s, "page-black-glass")?;
+    let black = s.picture_of(DESK, "page-black-glass")?;
     assert!(same_glass(&black, &flat).is_err(), "black glass passes");
     let plain = format!("{SHIPPED}, texture_supersample=false");
     has(&render(&s, &plain)?, &["texture: mip=0"])?;
 
-    enter(&s, &plugin, 2.0)?;
+    enter(&s, 2.0)?;
     // The rules run at 45 to 65 degrees from the viewer in these columns.
     for (yaw, pitch, columns) in [(45, 14, 700..1150), (55, 18, 560..1000)] {
         look(&s, yaw, pitch)?;
         let take = |how, name| -> Fallible<Gray> {
             render(&s, how)?;
-            Ok(Gray::of(&shot(&s, &format!("rules-{yaw}-{name}"))?))
+            shot(&s, &format!("rules-{yaw}-{name}"))
         };
         let (exact, new) = (take(REFERENCE, "exact")?, take(SHIPPED, "shipped")?);
         unbroken_rules(&new, &exact, columns)?;
@@ -453,22 +392,23 @@ fn windows() -> Check {
 
     show(&mut s, "rear", 1400, 900)?;
     show(&mut s, "front", 900, 560)?;
-    let flat = Gray::of(&shot(&s, "stack-flat")?);
-    enter(&s, &plugin, HEAD_ON)?;
-    same_frost(&Gray::of(&shot(&s, "stack-room")?), &flat)?;
+    let flat = shot(&s, "stack-flat")?;
+    enter(&s, HEAD_ON)?;
+    same_frost(&shot(&s, "stack-room")?, &flat)?;
     config(&s, "glass={blur_sigma=0}")?;
-    let clear = Gray::of(&shot(&s, "stack-clear-glass")?);
+    let clear = shot(&s, "stack-clear-glass")?;
     assert!(same_frost(&clear, &flat).is_err(), "clear glass passes");
     s.close()
 }
-/// The wallpaper's red, which is its place from left to right, all round the horizon.
+/// The wallpaper's red, which is its place from left to right, all round the horizon:
+/// straight ahead at every 15 degrees, and at each degree.
 fn horizon(s: &Session, wrap: &str) -> Fallible<[Vec<f64>; 2]> {
     config(s, &format!("world={{live_wrap='{wrap}'}}"))?;
     let (mut ahead, mut strip) = (Vec::new(), vec![0.0; 360]);
     let per_tangent = 540.0 / 32.5f64.to_radians().tan();
     for yaw in (0..360).step_by(15) {
         look(s, yaw, 0)?;
-        let picture = shot(s, &format!("{wrap}-{yaw}"))?;
+        let picture = s.picture_of(DESK, &format!("{wrap}-{yaw}"))?;
         for degrees in -8..8 {
             let x = 960.0 + per_tangent * f64::from(degrees).to_radians().tan();
             let red = picture.part(x.round() as usize, 500, 1, 21).mean()[0] / 255.0;
@@ -482,24 +422,22 @@ fn horizon(s: &Session, wrap: &str) -> Fallible<[Vec<f64>; 2]> {
 }
 /// Also reports the frame rates, at 240 Hz so that the GPU sets them.
 fn drawing() -> Check {
-    let (mut s, plugin) = desk()?;
+    let mut s = desk()?;
     let ramp = wall(&mut s, "#000080,#ff0080")?;
-    enter(&s, &plugin, 5.0)?;
-    let [ahead, strip] = horizon(&s, "mirror")?;
-    wraps_once(&ahead, &strip)?;
-    let [ahead, strip] = horizon(&s, "repeat")?;
-    let repeated = wraps_once(&ahead, &strip);
+    enter(&s, 5.0)?;
+    wraps_once(&horizon(&s, "mirror")?)?;
+    let repeated = wraps_once(&horizon(&s, "repeat")?);
     assert!(repeated.is_err(), "a repeated wallpaper passes");
     leave(&s)?;
     s.stop(ramp);
 
     wall(&mut s, "#000000,#000000")?;
     let white = show(&mut s, "white", 1400, 900)?;
-    enter(&s, &plugin, 5.0)?;
+    enter(&s, 5.0)?;
     look(&s, 25, 10)?;
     let take = |scale: u32, msaa: u32| -> Fallible<Gray> {
         render(&s, &format!("scale={scale}, msaa={msaa}, sharpen=0.25"))?;
-        Ok(Gray::of(&shot(&s, &format!("edge-{scale}-{msaa}"))?))
+        shot(&s, &format!("edge-{scale}-{msaa}"))
     };
     let exact = take(4, 0)?;
     for msaa in [4, 0] {
@@ -508,10 +446,12 @@ fn drawing() -> Check {
     leave(&s)?;
     s.stop(white);
 
-    rate(&s, 240)?;
+    let mode = "mode='1920x1080@240',position='0x2000',scale=1";
+    s.eval(&format!("hl.monitor({{output='{DESK}',{mode}}})"))?;
+    pause(1.0);
     for kind in ["page", "moving"] {
         let window = show(&mut s, kind, 1400, 900)?;
-        enter(&s, &plugin, HEAD_ON)?;
+        enter(&s, HEAD_ON)?;
         for (scale, msaa) in ["1", "1.5", "2"].into_iter().flat_map(|s| [(s, 4), (s, 0)]) {
             let how = format!("scale={scale}, msaa={msaa}, max_fps=0, glass_fps=0");
             let told = [0; 6].map(|_| render(&s, &how).unwrap());
@@ -540,7 +480,7 @@ impl Typist {
     fn types(&self, key: &str, want: &str) {
         let before = self.got();
         self.s.tap("", key);
-        within(3.0, || self.got() != before);
+        until(3.0, "the terminal gets a key", || self.got() != before).ok();
         assert_eq!(self.got().strip_prefix(&before), Some(want), "after {key}");
     }
     fn chord(&self, key: &str) {
@@ -557,9 +497,9 @@ impl Typist {
     fn back(&self) {
         if self.searching() {
             self.s.tap("", "Escape");
-            within(4.0, || !self.searching());
+            until(4.0, "the search closes", || !self.searching()).ok();
         }
-        focus(&self.s, &self.window);
+        self.s.focus(&self.window).ok();
     }
     #[track_caller]
     fn focused(&self) {
@@ -573,8 +513,8 @@ impl Typist {
     #[track_caller]
     fn switch(&self, open: bool, seconds: f64) {
         self.toggle();
-        let done = within(seconds, || in_room(&self.s) == open);
-        assert!(done, "the room does not switch, open: {open}");
+        let what = format!("the room is open: {open}");
+        until(seconds, &what, || self.s.in_room() == open).unwrap();
     }
     #[track_caller]
     fn enters(&self, stay: f64) {
@@ -596,33 +536,30 @@ impl Typist {
         let new = self.s.terminal("mios-input-second", "second", "sleep 300");
         let new = new.unwrap();
         let active = || self.s.json("activewindow")["address"] == new;
-        assert!(within(5.0, active), "a new window does not take the focus");
+        until(5.0, "a new window takes the focus", active).unwrap();
         new
     }
     #[track_caller]
     fn end(&self, window: &str) {
         let pid = self.s.window(window).unwrap()["pid"].as_u64().unwrap();
         signal(pid as u32, "TERM");
-        let gone = within(6.0, || self.s.window(window).is_none());
-        assert!(gone, "the window stays open");
+        let gone = || self.s.window(window).is_none();
+        until(6.0, "the window closes", gone).unwrap();
     }
 }
 fn inputd() -> Fallible<String> {
-    let shipped = "/usr/libexec/mios/mios-inputd".to_string();
-    let inputd = std::env::var("MIOS_INPUTD").unwrap_or(shipped);
-    needs(&["alacritty", "pgrep"])?;
-    needs_path(&inputd)?;
-    Ok(inputd)
+    needs(&["alacritty"])?;
+    build("MIOS_INPUTD", "/usr/libexec/mios/mios-inputd")
 }
 fn keyboard() -> Check {
-    let (plan, plugin) = plan()?;
-    let (inputd, before) = (inputd()?, outside());
+    let (plan, inputd) = (plan()?, inputd()?);
     let mut s = plan.open()?;
     let got = s.out.join("keys.txt");
     let script = "stty -icanon -echo min 1; exec dd bs=1 status=none of=";
     let script = format!("{script}'{}'", got.display());
     let window = s.terminal("mios-input-rec", "keys", &script)?;
-    assert!(focus(&s, &window) && within(10.0, || got.exists()));
+    s.focus(&window)?;
+    until(10.0, "the terminal reads keys", || got.exists())?;
     let mut t = Typist { s, got, window };
     t.types("k", "k");
     t.types("w", "w");
@@ -637,11 +574,11 @@ fn keyboard() -> Check {
         let mut second = None;
         if round == 1 {
             let loaded = fs::read_to_string(format!("/proc/{}/maps", t.s.pid))?;
-            has(&loaded, &[&plugin])?;
+            has(&loaded, &[&plugin("hypr3d")?])?;
             // Super + left Alt gives the window every key, and takes them back.
             for want in ["w", ""] {
                 t.chord("Alt_L");
-                within(2.0, || t.searching());
+                until(2.0, "the search opens", || t.searching()).ok();
                 t.back();
                 t.types("w", want);
             }
@@ -670,8 +607,8 @@ fn keyboard() -> Check {
     }
     for (open, key) in [(true, "k"), (false, "w")] {
         t.chord("F12");
-        let done = within(15.0, || in_room(&t.s) == open);
-        assert!(done, "Super+F12 does nothing, open: {open}");
+        let what = format!("Super+F12, the room is open: {open}");
+        until(15.0, &what, || t.s.in_room() == open)?;
         assert!(!t.searching(), "Super+F12 opened the search too");
         pause(1.2);
         t.focused();
@@ -700,20 +637,20 @@ fn keyboard() -> Check {
     t.s.hold("", "s", 1.5);
     pause(1.0);
     t.leaves();
-    finish(t.s, before)
+    t.s.close()
 }
 
 /// A picture-in-picture window that the room manages.
 struct Pip<'a> {
     s: &'a Session,
-    id: String,
+    id: &'a str,
 }
 impl Pip<'_> {
     const TURNED: f64 = -0.7;
     fn of<'l>(&self, room: &'l Value) -> Option<&'l Value> {
         let id = |text: &str| u64::from_str_radix(text.trim_start_matches("0x"), 16).ok();
         let mut all = room["windows"].as_array()?.iter();
-        all.find(|w| w["id"].as_str().and_then(id) == id(&self.id))
+        all.find(|w| w["id"].as_str().and_then(id) == id(self.id))
     }
     /// What the room says of the window, its degrees off the camera and its distance.
     #[track_caller]
@@ -760,15 +697,22 @@ impl Pip<'_> {
         Ok(())
     }
 }
+/// Every value it had in this time.
+fn sampled(seconds: f64, value: impl Fn() -> f64) -> Vec<f64> {
+    let (start, mut values) = (Instant::now(), Vec::new());
+    while start.elapsed().as_secs_f64() < seconds {
+        values.push(value());
+    }
+    values
+}
 fn pip() -> Check {
-    let (plan, _) = plan()?;
-    let (inputd, before) = (inputd()?, outside());
+    let (plan, inputd) = (plan()?, inputd()?);
     let mut session = plan.open()?;
     let id = session.terminal("mios-room-pip", "Picture-in-Picture", "sleep 900")?;
-    let (s, window) = (&session, format!("window='address:{id}'"));
-    s.dispatch(&format!("window.tag({{{window},tag='+mios-pip-managed'}})"))?;
-    assert!(focus(s, &id));
-    let pip = Pip { s, id: id.clone() };
+    let s = &session;
+    s.act(&id, "tag({W,tag='+mios-pip-managed'})")?;
+    s.focus(&id)?;
+    let pip = Pip { s, id: &id };
 
     // Within 1 m the window stays as placed where within the shipped 2 m it turns.
     for near in [1.0, 2.0] {
@@ -778,10 +722,7 @@ fn pip() -> Check {
         assert!((set - near).abs() < 1e-3, "{set}, not {near}");
         pip.walk("w", |far| far < 1.6);
         s.hold("", "d", 0.25);
-        let (start, mut series) = (Instant::now(), Vec::new());
-        while start.elapsed().as_secs_f64() < 1.5 {
-            series.push(pip.seen().1);
-        }
+        let series = sampled(1.5, || pip.seen().1);
         let (now, off, far) = pip.seen();
         println!("facing within {near} m: {far:.2} m away, {off:.1} degrees off");
         if near == 1.0 {
@@ -811,10 +752,11 @@ fn pip() -> Check {
     let walking = input("sprint");
     for same in [false, true] {
         verb("sprint")?;
-        assert!(within(2.0, || (input("sprint") == walking) == same));
+        let what = format!("sprint is as at first: {same}");
+        until(2.0, &what, || (input("sprint") == walking) == same)?;
     }
 
-    focus(s, &id);
+    s.focus(&id).ok();
     for (turn, seconds) in [(0, 0.3), (900, 0.4), (0, 0.3)] {
         s.eval(&format!("hl.plugin.hypr3d.camera({turn}, 0)"))?;
         pause(seconds);
@@ -826,33 +768,30 @@ fn pip() -> Check {
         all.map(|w| aim(&now["camera"], w)).fold(180.0, f64::min)
     };
     if nearest() < 10.0 {
-        focus(s, &id);
+        s.focus(&id).ok();
     }
     let now = room(s, 2.0, settled);
     let away = aim(&now["camera"], pip.of(&now).unwrap());
     verb("recenter")?;
-    let (start, mut path) = (Instant::now(), Vec::new());
-    while start.elapsed().as_secs_f64() < 2.0 {
-        path.push(nearest());
-    }
+    let path = sampled(2.0, nearest);
     assert!(recentered(away, &path), "{away:.1}: {path:.1?}");
 
     let grabbing = || input("drag") == true || input("gesture") != 0;
     s.eval("hl.plugin.hypr3d.grab(\"on\")")?;
-    assert!(within(2.0, grabbing), "nothing was grabbed");
+    until(2.0, "something is grabbed", grabbing)?;
     has(&s.ask("hl.plugin.hypr3d.cancel()"), &["grab"])?;
-    assert!(within(2.0, || !grabbing()), "cancel keeps the grab");
+    until(2.0, "cancel ends the grab", || !grabbing())?;
     has(&s.ask("hl.plugin.hypr3d.cancel()"), &["none"])?;
     s.eval("hl.plugin.hypr3d.mode(\"cursor\")")?;
     verb("cancel")?;
-    assert!(within(2.0, || input("cursor") == false));
+    until(2.0, "cancel ends the cursor", || input("cursor") == false)?;
 
     // Maximized, the window faces the camera from four metres.
     s.eval("hl.plugin.hypr3d.mode(\"camera\")")?;
-    focus(s, &id);
+    s.focus(&id).ok();
     let maximize = |action: &str| {
-        let how = format!("mode='maximized',action='{action}'");
-        s.dispatch(&format!("window.fullscreen({{{window},{how}}})"))
+        let call = format!("fullscreen({{W,mode='maximized',action='{action}'}})");
+        s.act(&id, &call)
     };
     maximize("set")?;
     let big = |now: &Value| now["pip_theatre"] != "0x0" && now["view_morph"] == 0;
@@ -865,58 +804,118 @@ fn pip() -> Check {
     assert!(off < 3.0, "{off} degrees: {now}");
     assert!(far > 2.2 && far < 4.0, "{far} m: {now}");
     maximize("unset")?;
-    finish(session, before)
+    session.close()
 }
 
-/// Clones the source to `whole` and `without`; the second stops before the patch that needs room-input.
-const APPLY: &str = r#"set -e
-git() { command git -c safe.directory='*' "$@"; }
-git clone -q "$1" "$2/whole"
-git -C "$2/whole" checkout -q "$3"
-cp -r "$2/whole" "$2/without"
-repo=$4; to=$2; shift 4
-for p; do git -C "$to/whole" apply "$repo/$p" || { echo "$p does not apply"; exit 1; }; done
-for p; do case $p in
-*-room-input.patch) ;;
-*-input-transitions.patch) ! git -C "$to/without" apply "$repo/$p" || { echo "$p needs no base"; exit 1; }; exit 0 ;;
-*) git -C "$to/without" apply "$repo/$p" ;;
-esac; done
-exit 1
-"#;
+/// The patches in the order of the settings, on the held revision of the upstream source.
 fn patches() -> Check {
-    let plugin = setting(&["desktop", "hyprland", "hypr3d"]);
-    let shipped = plugin["source_repository"].as_str().unwrap().to_string();
-    let mut source = needs_env("MIOS_H3D_UPSTREAM", "its source, or MIOS_TEST_ONLINE=1");
-    if std::env::var("MIOS_TEST_ONLINE").is_ok_and(|v| v == "1") {
-        source = source.or(Ok(shipped));
+    needs(&["git"])?;
+    let hypr3d = setting(&["desktop", "hyprland", "hypr3d"]);
+    let repository = hypr3d["source_repository"].as_str().unwrap();
+    let held = hypr3d["compatibility"]["revision"].as_str().unwrap();
+    let patches = hypr3d["patches"].as_array().unwrap().iter();
+    let patches: Vec<&str> = patches.map(|patch| patch.as_str().unwrap()).collect();
+    let dir = checkout("MIOS_H3D_UPSTREAM", repository)?;
+    let git = |args: &[&str]| git(dir.path(), args);
+    if std::env::var("MIOS_TEST_ONLINE").as_deref() == Ok("1") {
+        let latest = git(&["ls-remote", repository, "HEAD"]).ok()?;
+        let ours = git(&["rev-parse", "HEAD"]).ok()?;
+        assert!(latest.starts_with(ours.trim()), "{ours} is not {latest}");
     }
-    let source = source?;
-    let tree = tempfile::tempdir()?;
-    let revision = plugin["compatibility"]["revision"].as_str().unwrap();
-    let patches = plugin["patches"].as_array().unwrap().iter();
-    let mut apply = run("sh").limit(110).args(["-c", APPLY, "sh", &source]);
-    apply = apply.args([tree.path()]).args([revision]).args([repo()]);
-    for name in ["HTTPS_PROXY", "GIT_SSL_CAINFO"] {
-        apply = apply.env(name, std::env::var(name).unwrap_or_default());
+    if git(&["cat-file", "-e", held]).ok().is_err() {
+        git(&["fetch", "-q", "--depth=1", "origin", held]).ok()?;
     }
-    apply.args(patches.map(|p| p.as_str().unwrap())).ok()?;
-    let source = fs::read_to_string(tree.path().join("whole/src/main.cpp"))?;
-    let ordered = |function: &str, steps: &[&str]| {
-        let start = source.find(&format!("\nstatic void {function}() {{\n"));
-        let body = source[start.unwrap()..].split("\n}\n").next().unwrap();
-        let places: Option<Vec<_>> = steps.iter().map(|s| body.find(s)).collect();
-        places.is_some_and(|p| p.is_sorted())
+    let bare = || {
+        git(&["checkout", "-q", "-f", held]).ok()?;
+        git(&["clean", "-fdqx"]).ok()
+    };
+    let apply = |patch: &str| git(&["apply", repo().join(patch).to_str().unwrap()]);
+    // Each of these builds on the ones before it: "" leaves out all of them, a name only that one.
+    for (name, missing) in [
+        ("frame-rate", ""),
+        ("retina-spawn", ""),
+        ("transform", "retina-spawn"),
+        ("input-transitions", "room-input"),
+    ] {
+        bare()?;
+        let file = format!("/hypr3d-mios-{name}.patch");
+        let at = patches.iter().position(|patch| patch.ends_with(&file));
+        let at = at.ok_or(format!("no {name} patch"))?;
+        for before in patches[..at].iter().filter(|p| !p.contains(missing)) {
+            apply(before).ok()?;
+        }
+        let refused = apply(patches[at]).refused("does not apply");
+        refused.map_err(|e| format!("{name} without {missing:?}: {e}"))?;
+    }
+    bare()?;
+    assert_eq!(git(&["rev-parse", "HEAD"]).ok()?.trim(), held);
+    for patch in &patches {
+        let done = apply(patch).ok();
+        done.map_err(|e| format!("{patch} on {held}: {e}"))?;
+    }
+
+    let main = fs::read_to_string(dir.path().join("src/main.cpp"))?;
+    for (kind, keys) in [
+        ("BOOL", "pixel_exact pixel_snap texel_sharp"),
+        ("NUM", "fit_margin cascade min_magnification"),
+        ("NUM", "max_fps glass_fps glass_cache_mib live_fps"),
+        ("STRING", "fit"),
+    ] {
+        for key in keys.split(' ') {
+            has(&main, &[&format!("SET_{kind}(idx, \"{key}\"")])?;
+        }
+    }
+    let turned = "ROOM_MON ? static_cast<int>(ROOM_MON->m_transform) : 0";
+    has(&main, &[turned])?;
+    let ordered = |function: &str, first: &str, second: &str| {
+        let start = main.find(&format!("\nstatic void {function}() {{\n"));
+        let body = main[start.unwrap()..].split("\n}\n").next().unwrap();
+        let place = |step| body.find(step);
+        place(first).is_some() && place(first) < place(second)
     };
     // The room's focus is read before it is dropped, and given back once the window is in its place.
     let read = "exitFocus = Compat::focusedWindow()";
     let give = "restoreFocusAfterRoom(exitFocus)";
     let save = "g_preRoomFocus = Compat::focusedWindow()";
-    let (leave, drop) = ("deactivate3D", "clearAimFocus();");
-    assert!(ordered(leave, &[read, drop]));
-    assert!(ordered(leave, &["unghostWindows();", give]));
-    assert!(ordered(leave, &[give, "fireOnState(false)"]));
-    assert!(ordered("enter3D", &[save, "g_active = true;"]));
-    assert!(ordered("enter3D", &[save, drop]) && !ordered("enter3D", &[drop, save]));
+    let drop = "clearAimFocus();";
+    for (function, first, second) in [
+        ("deactivate3D", read, drop),
+        ("deactivate3D", "unghostWindows();", give),
+        ("deactivate3D", give, "fireOnState(false)"),
+        ("enter3D", save, "g_active = true;"),
+        ("enter3D", save, drop),
+    ] {
+        let good = ordered(function, first, second);
+        ensure(good, &format!("{function} has {first} first"), second)?;
+    }
+    assert!(!ordered("enter3D", drop, save));
+
+    // The build stops when upstream changes a constant that mios-gen repeats.
+    needs(&["g++"])?;
+    let guard = r#"static_assert\(kFovDeg == 65\.0f && World3D::LOGICAL_PX_PER_UNIT == 100\.0f,\s*"[^"]*"\);"#;
+    let guard = Regex::new(guard)?.find(&main);
+    let guard = guard.ok_or("no static_assert")?.as_str();
+    let (scene, world) = ("src/Render/GLScene.hpp", "src/World/World3D.hpp");
+    let guard = format!(
+        "#include \"../{scene}\"\n#include \"../{world}\"\nnamespace H3D {{\n{guard}\n}}\n"
+    );
+    write(&dir.path().join("src/guard.cpp"), &guard);
+    let compile = || {
+        let flags = ["-std=c++23", "-fsyntax-only", "-Isrc", "src/guard.cpp"];
+        run("g++").args(flags).dir(dir.path())
+    };
+    compile().ok()?;
+    for (file, old, new) in [
+        (scene, "kFovDeg = 65.0f", "kFovDeg = 60.0f"),
+        (world, "PX_PER_UNIT = 100.0f", "PX_PER_UNIT = 128.0f"),
+    ] {
+        let file = dir.path().join(file);
+        let whole = fs::read_to_string(&file)?;
+        assert_eq!(whole.matches(old).count(), 1, "{old}");
+        write(&file, &whole.replace(old, new));
+        compile().refused("hypr3d-mios-retina-spawn")?;
+        write(&file, &whole);
+    }
     Ok(())
 }
 
@@ -1009,14 +1008,12 @@ fn judges_drawing() -> Check {
         [15, 1].map(|step| (0..360).step_by(step).map(place).collect())
     };
     assert_eq!([0, 90, 180, 270].map(mirrored), [0.5, 1.0, 0.5, 0.0]);
-    let [ahead, strip] = round(&mirrored);
-    wraps_once(&ahead, &strip)?;
+    wraps_once(&round(&mirrored))?;
     // One wallpaper on each of four walls, and one with a seam behind.
-    let [ahead, strip] = round(&|yaw| mirrored(yaw * 4 % 360));
-    assert!(wraps_once(&ahead, &strip).is_err());
-    assert!(quarter(&strip) > 0.6);
-    let [ahead, strip] = round(&|yaw| ((yaw + 180) % 360) as f64 / 360.0);
-    assert!(wraps_once(&ahead, &strip).is_err());
+    let four = round(&|yaw| mirrored(yaw * 4 % 360));
+    assert!(wraps_once(&four).is_err() && quarter(&four[1]) > 0.6);
+    let seam = round(&|yaw| ((yaw + 180) % 360) as f64 / 360.0);
+    assert!(wraps_once(&seam).is_err());
     Ok(())
 }
 fn judges_turns() -> Check {
@@ -1048,7 +1045,7 @@ pub const CASES: &[Case] = &[
     ("live room: a PiP faces the viewer, room verbs", pip),
     ("live room: windows as on the desktop", windows),
     ("live room: edges, wallpaper and cost", drawing),
-    ("room patches on their upstream source", patches),
+    ("the Hypr3D patches build on their upstream source", patches),
     ("room windows are judged right", judges_windows),
     ("room edges and wallpaper are judged right", judges_drawing),
     ("room angles and turns are judged right", judges_turns),
