@@ -2717,8 +2717,7 @@ mod tests {
         );
     }
 
-    // The bound-store contract tools/test_drift-checks.py held over the retired
-    // generate-pod-quadlets.py, carried to the implementation that replaced it.
+    // The bound-store contract, kept from the retired generate-pod-quadlets.py.
     const STORE: &str = "/usr/lib/bootc/storage";
     const BAKE: &str =
         "additional_image_store = \"/usr/lib/bootc/storage\"\nfirstboot_tokens = [\"floating\"]\n";
