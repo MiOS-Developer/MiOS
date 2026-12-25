@@ -4,7 +4,8 @@ use super::*;
 use regex::Regex;
 use std::{
     io::{Read, Write},
-    os::unix::net::UnixListener,
+    os::unix::net::{UnixListener, UnixStream},
+    sync::Arc,
 };
 
 /// Power state, its rate here and the divisor of its glass rate; the wallpaper has half the rate. A nested window gets
@@ -449,13 +450,18 @@ fn stand_in_desktop(dir: &Path) -> Fallible<Host> {
     }
     let events = UnixListener::bind(sockets.join(".socket2.sock"))?;
     let calls = UnixListener::bind(sockets.join(".socket.sock"))?;
+    let listeners = Arc::new(Mutex::new(Vec::new()));
+    let open = listeners.clone();
     thread::spawn(move || {
-        let mut open = Vec::new();
-        events.incoming().for_each(|call| open.push(call));
+        let listens = |call| open.lock().unwrap().push(call);
+        events.incoming().for_each(listens);
     });
     let sent = Regex::new(r"(max_fps|wallpaper_fps|live_resample_fps) = (\d+)")?;
     let mode = Regex::new(r"output = 'HEADLESS-[^']+', mode = '\d+x\d+@([\d.]+)'")?;
     let mut serve = move |text: &str| {
+        if text == "hang up" {
+            listeners.lock().unwrap().clear();
+        }
         if let Some(what) = text.strip_prefix("j/") {
             let file = answers.join(what.trim_end_matches(" all"));
             return fs::read_to_string(file).unwrap_or("{}".into());
@@ -981,6 +987,23 @@ pub const CASES: &[Case] = &[
         let dir = tempfile::tempdir()?;
         let mut rates = Rates::new(stand_in_desktop(dir.path())?, dir.path(), 144)?;
         new_modes_need_an_answer(&mut rates, 3)
+    }),
+    ("the daemon restores modes after the events end", || {
+        let dir = tempfile::tempdir()?;
+        let mut rates = Rates::new(stand_in_desktop(dir.path())?, dir.path(), 144)?;
+        // It connects again 5 s after the events ended; until then it must still know the compositor.
+        rates.settings(&format!("{NO_WAIT}mechanism = \"mode\"\ndebounce_ms = 5000\nexclude_prefixes = [\"WAYLAND-\"]\ntiers.power-saver.desktop_hz = 60\n"));
+        let modes = format!("{DESK}=1920x1080@60,1920x1080@144");
+        rates.start(&[("MIOS_FRAMERATE_TEST_MODES", &modes)])?;
+        rates.shows(DESK, 60.0, 12.0)?;
+        rates.logged(0, "waits for confirmation")?;
+        let calls = dir.path().join("hypr/stand-in/.socket.sock");
+        UnixStream::connect(calls)?.write_all(b"hang up")?;
+        pause(0.5);
+        rates.stop();
+        rates.shows(DESK, 144.0, 0.0)?;
+        rates.left_nothing();
+        Ok(())
     }),
     ("the daemon undoes a timing the screen refuses", || {
         let dir = tempfile::tempdir()?;
