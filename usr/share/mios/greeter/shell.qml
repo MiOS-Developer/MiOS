@@ -297,6 +297,7 @@ ShellRoot {
                 shell.writeStatus("ready")
                 if (login.username.length > 0) passwordField.forceActiveFocus()
                 else userField.forceActiveFocus()
+                root.requestControllerGridFocus()
             }
         }
 
@@ -328,9 +329,27 @@ ShellRoot {
             property var lastField: userField
             readonly property var targetField: login.phase === "prompt" ? promptField
                 : lastField === passwordField ? passwordField : userField
+            // Explicitly leaving the grid remains possible. Otherwise a
+            // controller-only user gets the desktop-style keyboard highlight
+            // immediately when the local input field becomes the target.
+            property bool suppressControllerGridFocus: false
+            function requestControllerGridFocus() {
+                if (shell.statusWord !== "ready" || suppressControllerGridFocus
+                        || !keyboard.controllerFocusMode || login.busy)
+                    return
+                Qt.callLater(() => {
+                    const field = root.targetField
+                    if (shell.statusWord === "ready" && !root.suppressControllerGridFocus
+                            && keyboard.controllerFocusMode && !login.busy
+                            && field && field.visible && field.enabled && !keyboard.activeFocus
+                            && field.activeFocus)
+                        keyboard.enterFocus(false)
+                })
+            }
             function followFocus(item) {
                 lastField = item
                 Qt.callLater(scroll.reveal)
+                requestControllerGridFocus()
             }
 
             Keys.onPressed: event => {
@@ -625,6 +644,12 @@ ShellRoot {
                     devicesPath: shell.dryRun ? shell.env("MIOS_GREETER_TEST_DEVICES", "/proc/bus/input/devices")
                                               : "/proc/bus/input/devices"
                     enabled: !login.busy
+                    onControllerFocusModeChanged: {
+                        if (controllerFocusMode) root.requestControllerGridFocus()
+                        else if (physicalKeyboardPresent && activeFocus
+                                 && field && field.visible && field.enabled)
+                            field.forceActiveFocus()
+                    }
                     width: loginDock.width - 2 * Glass.inset
                     height: loginDock.keyboardHeight
                     anchors.horizontalCenter: parent.horizontalCenter
@@ -632,8 +657,11 @@ ShellRoot {
                     KeyNavigation.tab: keyboardButton
                     KeyNavigation.backtab: loginButton
                     onExitFocus: dir => {
-                        if (dir < 0) root.targetField.forceActiveFocus()
-                        else keyboardButton.forceActiveFocus()
+                        if (dir < 0) {
+                            root.suppressControllerGridFocus = true
+                            root.targetField.forceActiveFocus()
+                            Qt.callLater(() => { root.suppressControllerGridFocus = false })
+                        } else keyboardButton.forceActiveFocus()
                     }
                     onCancelRequested: login.cancel()
                 }
