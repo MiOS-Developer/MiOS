@@ -676,7 +676,7 @@ mod tests {
             commit(&long, &block).unwrap();
             head = Some(block);
         }
-        let copy = dir("copy");
+        let copy = dir("long-copy");
         assert_eq!(replicate(&long, &copy, "", None).unwrap().0, 150);
         let copied = blocks(&copy).unwrap();
         assert_eq!(copied.len(), 150);
