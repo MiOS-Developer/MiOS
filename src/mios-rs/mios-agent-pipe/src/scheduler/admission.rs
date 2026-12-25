@@ -76,51 +76,74 @@ pub fn priority_gate<'a>(app: &'a Arc<App>, priority: f64) -> BoxFuture<'a, Gate
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use crate::{
+        scheduler::vram::norm_model_tag,
+        vram_scheduler::{endpoint_key, lane_sem},
+    };
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering::SeqCst},
+        time::Duration,
+    };
 
     #[test]
-    fn lane_caps_skip_what_does_not_parse() {
+    fn limits_are_kept_under_one_name_each() {
         let caps = parse_lane_caps(" iGPU: 15 ,mobile:x,cpu,gpu:-1,:3,a:1:2,igpu:9");
         let want = [("igpu", 9), ("gpu", -1), ("", 3)];
-        assert_eq!(caps, want.map(|(k, v)| (k.to_owned(), v)).into());
-    }
-
-    /// The most dispatches three at once reach under this switch.
-    async fn peak(switch: &str) -> usize {
-        let app = App::for_test(
-            "[dispatch]\nglobal_concurrency = 1",
-            &[("MIOS_PRIORITY_QUEUE", switch)],
+        assert_eq!(
+            caps,
+            want.map(|(k, v)| (k.to_owned(), v)).into(),
+            "lane caps"
         );
-        let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
-        let run = || async {
-            let _held = priority_gate(&app, 5.0).await;
-            most.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst);
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            now.fetch_sub(1, SeqCst);
-        };
-        futures_util::future::join_all([run(), run(), run()]).await;
-        assert_eq!(app.part::<PriorityGate>().stats()["in_flight"], 0);
-        most.into_inner()
+
+        for (url, key) in [
+            ("http://localhost:11434/v1", "localhost:11434"),
+            ("https://127.0.0.1:8000/api/chat", "127.0.0.1:8000"),
+        ] {
+            assert_eq!(endpoint_key(url), key, "{url}");
+        }
+        for (model, tagged) in [
+            ("mios-hermes", "mios-hermes:latest"),
+            ("qwen3.5:4b", "qwen3.5:4b"),
+            ("llama3:latest", "llama3:latest"),
+        ] {
+            assert_eq!(norm_model_tag(model), tagged, "{model}");
+        }
+        let app = App::for_test("", &[]);
+        let lane = lane_sem(&app, "gpu_test");
+        assert!(Arc::ptr_eq(&lane, &lane_sem(&app, "gpu_test")));
+        assert!(!Arc::ptr_eq(&lane, &lane_sem(&app, "other")));
     }
 
     #[tokio::test]
-    async fn the_gate_limits_only_when_the_queue_is_on() {
-        assert_eq!(peak("yes").await, 1);
+    async fn a_guard_holds_a_permit_and_the_priority_variable() {
         // Python takes 1, true and yes here, not on.
-        assert_eq!(peak("on").await, 3);
-    }
+        for (switch, most) in [("yes", 1), ("on", 3)] {
+            let app = App::for_test(
+                "[dispatch]\nglobal_concurrency = 1",
+                &[("MIOS_PRIORITY_QUEUE", switch)],
+            );
+            let (now, peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
+            let run = || async {
+                let _held = priority_gate(&app, 5.0).await;
+                peak.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                now.fetch_sub(1, SeqCst);
+            };
+            let all = futures_util::future::join_all([run(), run(), run()]);
+            let all = tokio::time::timeout(Duration::from_secs(10), all).await;
+            assert!(all.is_ok(), "queue {switch}: a permit was lost");
+            assert_eq!(peak.into_inner(), most, "queue {switch}");
+            assert_eq!(app.part::<PriorityGate>().stats()["in_flight"], 0);
+        }
 
-    #[tokio::test]
-    async fn the_priority_variable_lasts_as_long_as_the_guard() {
         ctx::scope(async {
             let app = App::for_test("[dispatch]\nglobal_concurrency = 1", &[]);
             let outer = priority_gate(&app, 8.0).await;
             assert_eq!(ctx::get(), Some(DispatchPrio(8.0)));
             // A wait that is given up leaves the outer value and no waiter.
-            let wait = std::time::Duration::from_millis(20);
-            assert!(tokio::time::timeout(wait, priority_gate(&app, 2.0))
-                .await
-                .is_err());
+            let wait = Duration::from_millis(20);
+            let inner = tokio::time::timeout(wait, priority_gate(&app, 2.0)).await;
+            assert!(inner.is_err());
             assert_eq!(ctx::get(), Some(DispatchPrio(8.0)));
             assert_eq!(app.part::<PriorityGate>().stats()["queued"], 0);
             drop(outer);

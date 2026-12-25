@@ -74,68 +74,98 @@ impl Coalescer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures_util::future::join_all;
+    use futures_util::{future::join_all, FutureExt};
 
-    async fn took(work: impl std::future::Future) -> Duration {
-        let start = Instant::now();
-        work.await;
-        start.elapsed()
-    }
-
-    /// Long enough that a test which waits for it fails, short enough to wait for.
+    /// Long enough that a test which waits for it fails.
     const LONG: f64 = 30.0;
     const SHORT: f64 = 0.05;
 
-    fn at_once(took: Duration) -> bool {
-        took < Duration::from_secs(10)
-    }
-    fn waited(took: Duration) -> bool {
-        took >= Duration::from_millis(50) && at_once(took)
+    /// Hold these calls together and check of each whether it waited out `SHORT` or went at once.
+    async fn check(label: &str, open: &Coalescer, calls: &[(&str, &str)], waits: bool) {
+        let start = Instant::now();
+        let took = calls.iter().map(|(endpoint, model)| async {
+            open.hold(endpoint, model).await;
+            start.elapsed()
+        });
+        for (took, call) in join_all(took).await.into_iter().zip(calls) {
+            assert!(took < Duration::from_secs(10), "{label}: {call:?} {took:?}");
+            // A caller may join a window that opened just before `start`.
+            let waited = took >= Duration::from_millis(40);
+            assert!(waited || !waits, "{label}: {call:?} {took:?}");
+        }
     }
 
     #[tokio::test]
     async fn a_window_closes_when_full_or_after_its_interval() {
-        let full = Coalescer::new(LONG, 3, &[]);
-        for _ in 0..2 {
-            let three = join_all((0..3).map(|_| full.hold("remote:9999", "m")));
-            assert!(at_once(took(three).await));
-        }
-        assert!(full.windows.lock().unwrap().is_empty());
-
-        let open = Coalescer::new(SHORT, 2, &[]);
-        // Another model or endpoint does not fill the window, and a closed one is not joined again.
+        let one = ("remote:9999", "m");
         let apart = [("a:1", "m1"), ("a:1", "m2"), ("b:2", "m1")];
-        for _ in 0..2 {
-            let calls = join_all(apart.map(|(endpoint, model)| open.hold(endpoint, model)));
-            assert!(waited(took(calls).await));
+        // Each is called twice: a closed window is not joined again.
+        for (label, interval_s, max_size, calls, waits) in [
+            ("full", LONG, 3, &[one; 3][..], false),
+            ("not full", SHORT, 8, &[one; 4], true),
+            ("alone", SHORT, 2, &[one], true),
+            ("other models and endpoints", SHORT, 2, &apart, true),
+            ("no interval", 0.0, 8, &[one], false),
+            ("negative interval", -1.0, 8, &[one], false),
+            ("no size", LONG, 0, &[one], false),
+            ("huge interval", 1e18, 2, &[one; 2], false),
+            ("endless interval", f64::INFINITY, 2, &[one; 2], false),
+        ] {
+            let open = Coalescer::new(interval_s, max_size, &[]);
+            for _ in 0..2 {
+                check(label, &open, calls, waits).await;
+            }
+            // Joining clears the windows whose time is over.
+            open.join("last", "m");
+            let left = open.windows.lock().unwrap().len();
+            assert_eq!(
+                left,
+                usize::from(interval_s > 0.0 && max_size > 1),
+                "{label}"
+            );
         }
-    }
 
-    #[tokio::test]
-    async fn a_leader_that_gives_up_does_not_strand_the_others() {
-        let held = Coalescer::new(SHORT, 8, &[]);
-        let leader = tokio::time::timeout(Duration::from_millis(5), held.hold("a:1", "m"));
-        let (gone, follower) = tokio::join!(leader, took(held.hold("a:1", "m")));
+        let open = Coalescer::new(SHORT, 8, &[]);
+        let leader = tokio::time::timeout(Duration::from_millis(5), open.hold("a:1", "m"));
+        let followers = check("the leader gave up", &open, &[("a:1", "m"); 2], true);
+        let (gone, ()) = tokio::join!(leader, followers);
         assert!(gone.is_err());
-        assert!(waited(follower));
     }
 
     #[tokio::test]
-    async fn native_lanes_and_empty_windows_do_not_wait() {
-        let native = Coalescer::new(LONG, 8, &[" 8500 ".into(), " ".into()]);
-        assert!(at_once(took(native.hold("localhost:8500", "m")).await));
-        let other = native.hold("localhost:8501", "m");
-        assert!(tokio::time::timeout(Duration::from_millis(20), other)
-            .await
-            .is_err());
-        for (interval, size) in [(0.0, 8), (-1.0, 8), (LONG, 0)] {
-            let open = Coalescer::new(interval, size, &[]);
-            assert!(at_once(took(open.hold("a:1", "m")).await));
+    async fn native_lanes_do_not_wait_and_the_others_share_a_window_by_key() {
+        let hints = [" 8442 ", "8441", "8450", " "].map(str::to_owned);
+        for (hints, endpoint, at_once) in [
+            (&hints[..], "localhost:8442", true),
+            (&hints, "localhost:8441", true),
+            (&hints, "localhost:8450", true),
+            (&hints, "localhost:8501", false),
+            (&hints, "api.example.com", false),
+            (&[], "localhost:8442", false),
+        ] {
+            let open = Coalescer::new(LONG, 8, hints);
+            let gone = open.hold(endpoint, "m").now_or_never().is_some();
+            assert_eq!(gone, at_once, "{endpoint} {hints:?}");
         }
-        for interval in [1e18, f64::INFINITY] {
-            let open = Coalescer::new(interval, 2, &[]);
-            let two = join_all((0..2).map(|_| open.hold("a:1", "m")));
-            assert!(at_once(took(two).await));
+
+        let open = Coalescer::new(LONG, 3, &[]);
+        let calls = [("e", "a"), ("e", "b"), ("f", "a"), ("e", "a")];
+        let interval = Duration::from_secs(30);
+        let opened = Instant::now() + interval;
+        let places = calls.map(|(endpoint, model)| open.join(endpoint, model));
+        let latest = Instant::now() + interval;
+        for (place, call) in places.iter().zip(calls) {
+            let (_, closes) = place
+                .as_ref()
+                .unwrap_or_else(|| panic!("{call:?} did not wait"));
+            assert!(
+                opened <= *closes && *closes <= latest,
+                "{call:?} {closes:?}"
+            );
         }
+        let windows = open.windows.lock().unwrap();
+        let held = |endpoint: &str, model: &str| windows[&(endpoint.into(), model.into())].held;
+        assert_eq!(windows.len(), 3);
+        assert_eq!([held("e", "a"), held("e", "b"), held("f", "a")], [2, 1, 1]);
     }
 }

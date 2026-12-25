@@ -174,21 +174,151 @@ fn planned_tasks(parsed: &Value) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ctx, server::enrich::enter_dispatch_hop};
+    use std::sync::Mutex;
 
     #[tokio::test]
-    async fn the_turn_fails_when_a_port_the_prompt_names_is_missing() {
-        let env = [
-            ("MIOS_AGENT_PIPE_PLANNER_ENABLED", "true"),
-            ("MIOS_PGVECTOR_ENABLE", "false"),
-        ];
-        let app = App::for_test("[ports]\nagent_pipe = 8640\nllm_light = 8500", &env);
-        let why = plan_swarm(&app, "compare two things", &[]).await;
-        let why = why.unwrap_err();
-        assert!(why.contains("ports.llm_heavy is missing"), "{why}");
+    async fn a_request_is_split_only_when_it_may_be() {
+        const PORTS: &str =
+            "agent_pipe = 8640\nllm_light = 8500\nllm_heavy = 1\nhermes = 1\npgvector = 1\n\
+                             open_webui = 1\nsearxng = 1\nopencode_gateway = 1\nprefilter = 1\n";
+        let split = json!({"subtasks": [
+            {"agent": "a", "task": "research the economy angle", "query": "economy news"},
+            {"agent": "b", "task": "research the technology angle", "query": "tech news"},
+        ]});
+        let good = json!({"choices": [{"message": {"content": split.to_string()}}]}).to_string();
+        let tasks = json!([
+            {"target_agent": "a", "refined_text": "research the economy angle", "title": "economy news"},
+            {"target_agent": "b", "refined_text": "research the technology angle", "title": "tech news"},
+        ]);
+        let none = json!([]);
+        for (label, enabled, ports, ask, hops, reply, asked, expected) in [
+            (
+                "split",
+                "true",
+                PORTS,
+                "what is happening in the world",
+                0,
+                (200, good.as_str()),
+                1,
+                Ok(&tasks),
+            ),
+            (
+                "planner off",
+                "false",
+                PORTS,
+                "a real ask",
+                0,
+                (200, &good),
+                0,
+                Ok(&none),
+            ),
+            (
+                "blank request",
+                "true",
+                PORTS,
+                "   ",
+                0,
+                (200, &good),
+                0,
+                Ok(&none),
+            ),
+            (
+                "dispatch depth used up",
+                "true",
+                PORTS,
+                "a real ask",
+                2,
+                (200, &good),
+                0,
+                Ok(&none),
+            ),
+            (
+                "one hop is left",
+                "true",
+                PORTS,
+                "a real ask",
+                1,
+                (200, &good),
+                1,
+                Ok(&tasks),
+            ),
+            (
+                "model fails",
+                "true",
+                PORTS,
+                "a real ask",
+                0,
+                (500, &good),
+                1,
+                Ok(&none),
+            ),
+            (
+                "reply is no JSON",
+                "true",
+                PORTS,
+                "a real ask",
+                0,
+                (200, "<html>"),
+                1,
+                Ok(&none),
+            ),
+            (
+                "a port the prompt names is missing",
+                "true",
+                "agent_pipe = 8640\nllm_light = 8500\n",
+                "compare two things",
+                0,
+                (200, &good),
+                0,
+                Err("ports.llm_heavy is missing"),
+            ),
+        ] {
+            let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+            let (log, reply) = (seen.clone(), (reply.0, reply.1.to_owned()));
+            let router = axum::Router::new().fallback(move |body: String| async move {
+                log.lock()
+                    .unwrap()
+                    .push(serde_json::from_str(&body).unwrap());
+                (axum::http::StatusCode::from_u16(reply.0).unwrap(), reply.1)
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/v1", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, router).await });
+            let app = App::for_test(
+                &format!("[ports]\n{ports}[dispatch]\nmax_dispatch_depth = 2\n"),
+                &[
+                    ("MIOS_AGENT_PIPE_PLANNER_ENABLED", enabled),
+                    ("MIOS_AGENT_PIPE_PLANNER_ENDPOINT", &url),
+                    ("MIOS_SWARM_MODEL", "splitter"),
+                    ("MIOS_PGVECTOR_ENABLE", "false"),
+                ],
+            );
+            let got = ctx::scope(async {
+                for _ in 0..hops {
+                    enter_dispatch_hop();
+                }
+                plan_swarm(&app, ask, &[]).await
+            })
+            .await;
+            match (got, expected) {
+                (Err(why), Err(expected)) => assert!(why.contains(expected), "{label}: {why}"),
+                (got, expected) => {
+                    let expected = expected.map(|tasks| tasks.as_array().unwrap().clone());
+                    assert_eq!(got, expected.map_err(String::from), "{label}");
+                }
+            }
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), asked, "{label}");
+            assert!(
+                seen.iter().all(|body| body["model"] == "splitter"),
+                "{label}"
+            );
+        }
     }
 
     #[test]
-    fn the_request_carries_the_last_messages_cut_to_size() {
+    fn the_last_messages_go_out_cut_to_size_and_tasks_come_back() {
         let history = json!([
             {"role": "user", "content": "too old"},
             {"role": "user", "content": "u".repeat(600)},
@@ -196,8 +326,8 @@ mod tests {
             {"role": "tool", "content": "t"},
             {"role": "user", "content": [{"type": "text"}]},
         ]);
-        let history = history.as_array().unwrap();
-        let messages = planner_messages("ROSTER", 2, "ask me", history);
+        let ask = "é".repeat(4001);
+        let messages = planner_messages("ROSTER", 2, &ask, history.as_array().unwrap());
         let system = py::str(&messages[0]["content"]);
         assert!(system.starts_with("ROSTER\n\n2 agents are available and the dispatcher SPREADS"));
         assert_eq!(
@@ -206,13 +336,10 @@ mod tests {
                 json!({"role": "user", "content": "u".repeat(500)}),
                 json!({"role": "assistant", "content": "é ".repeat(110)}),
                 json!({"role": "user", "content": "[{'type': 'text'}]"}),
-                json!({"role": "user", "content": "ask me /no_think"}),
+                json!({"role": "user", "content": format!("{} /no_think", "é".repeat(4000))}),
             ]
         );
-    }
 
-    #[test]
-    fn tasks_are_read_from_a_fenced_answer_after_its_thinking() {
         let long = "q".repeat(80);
         let given = json!({"subtasks": [
             {"agent": "a", "task": " t1 ", "query": ""}, {"task": ""}, 7,
