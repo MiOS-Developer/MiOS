@@ -17,10 +17,9 @@ fn l1_problems(l1: &toml::Table) -> Vec<&'static str> {
         "early-vfio-by-class-selector",
         "wg-ipkvm-admin-plane",
     ];
-    let mut table = settings().get(one("class_selectors").split('.').next().unwrap());
-    for part in one("class_selectors").split('.').skip(1) {
-        table = table.and_then(|table| table.get(part));
-    }
+    let mut path = one("class_selectors").split('.');
+    let table = path.next().and_then(|first| settings().get(first));
+    let table = table.and_then(|table| path.try_fold(table, |table, key| table.get(key)));
     [
         (
             of("flavours") == BTreeSet::from(["field", "metal"]),
@@ -48,7 +47,7 @@ fn old_names() -> BTreeSet<&'static str> {
 
 /// How each language reads one variable straight from the environment.
 const PYTHON: &str = r#"os\.(?:environ(?:\.get\(|\[)|getenv\()\s*['"](MIOS_\w+)['"]"#;
-const RUST: &str = r#"\b(?:env|var|var_os|setting)\(\s*"(MIOS_\w+)""#;
+const RUST: &str = r#"(?m)(?:^|[^.\w])(?:env|var|var_os|setting)\(\s*"(MIOS_\w+)""#;
 
 /// The old names that these texts read raw.
 fn raw_reads<'a>(call: &str, sources: impl IntoIterator<Item = &'a str>) -> BTreeSet<&'a str> {
@@ -84,7 +83,7 @@ const CASES: &[Case] = &[
     ("an old variable name that is still read is guarded", || {
         let guard = |key| words(setting(&["env_alias_guard", key]));
         let (roots, blocked) = (guard("scan_roots"), guard("blocked_aliases"));
-        assert!(!roots.is_empty() && blocked.is_subset(&old_names()));
+        assert!(!roots.is_empty());
         let mut scripts = files(&format!("^({})/", Vec::from_iter(roots).join("|")));
         // Links to a program that is only built into the image lead nowhere here.
         scripts.retain(|path| repo().join(path).is_file());
@@ -94,18 +93,17 @@ const CASES: &[Case] = &[
         });
         assert!(!scripts.is_empty());
         let mut read = raw_reads(PYTHON, scripts.into_iter().map(text));
-        let new: Vec<_> = read.difference(&blocked).collect();
-        assert!(new.is_empty(), "read raw but not guarded: {new:?}");
-        // Some readers are Rust programs now; their names stay guarded too.
-        let programs = files(r"^(src/mios-rs|tools/native)/.*/src/.*\.rs$");
+        // Some readers are Rust programs now. This crate only plants reads.
+        let mut programs = files(r"^(src/mios-rs|tools/native)/.*/src/.*\.rs$");
+        programs.retain(|path| !path.contains("/mios-tests/"));
         read.extend(raw_reads(RUST, programs.into_iter().map(text)));
-        let stale: Vec<_> = blocked.difference(&read).collect();
-        assert!(stale.is_empty(), "guarded but read nowhere: {stale:?}");
+        assert_eq!(read, blocked, "read raw / guarded");
 
         // The canonical name is no old name.
         let planted = "os.environ['MIOS_PG_USER']\nos.environ.get('MIOS_PGVECTOR_USER')\n";
         assert_eq!(raw_reads(PYTHON, [planted]), ["MIOS_PG_USER"].into());
-        let planted = "env(\"MIOS_PG_USER\") env(\"MIOS_PGVECTOR_USER\")";
+        // Passing a name on to a child process is no read.
+        let planted = r#"env("MIOS_PG_USER") env("MIOS_PGVECTOR_USER") .env("MIOS_TOML", x)"#;
         assert_eq!(raw_reads(RUST, [planted]), ["MIOS_PG_USER"].into());
         Ok(())
     }),
