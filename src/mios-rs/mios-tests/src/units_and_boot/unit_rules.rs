@@ -616,8 +616,6 @@ const CASES: &[Case] = &[
                 );
             }
             for path in [
-                "usr/share/applications/mios-field.desktop",
-                "usr/share/applications/mios-winapp.desktop",
                 "usr/share/applications/hyprland-mimeapps.list",
                 "usr/share/mios/dropins/bare-metal-only.conf",
                 "usr/share/mios/dropins/mios-virt-gate.conf",

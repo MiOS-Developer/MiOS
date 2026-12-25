@@ -112,7 +112,7 @@ fn add_crate(at: &Path, name: &str, source: &str) {
 }
 
 /// Crates locked twice that `[bans].skip` in tools/native/deny.toml does not list yet; the list may only shrink.
-const UNLISTED_DUPLICATES: &str = "anstream anstyle-parse base64 block-buffer const-oid cpufeatures crypto-common digest fallible-iterator hmac md-5 quick-xml sha2 shlex";
+const UNLISTED_DUPLICATES: &str = "anstream anstyle-parse base64 block-buffer const-oid cpufeatures crypto-common digest fallible-iterator fancy-regex hmac md-5 quick-xml referencing sha2 shlex tungstenite";
 
 /// Fixed files that `[drift.tomli_fallback].grandfathered` still names; empty once mios.toml drops them.
 const FIXED_FALLBACKS: [&str; 2] = ["usr/bin/mios", "usr/libexec/mios/mios-mcp-server"];

@@ -226,7 +226,7 @@ _prune_old() {
     done
 }
 
-# shellcheck disable=SC2329 # invoked indirectly via EXIT trap
+# shellcheck disable=SC2317,SC2329 # invoked indirectly via EXIT trap
 _cleanup_tmp() {
     if [ -n "${_TMP_FILE:-}" ] && [ -e "$_TMP_FILE" ]; then
         rm -f -- "$_TMP_FILE" 2>/dev/null || true

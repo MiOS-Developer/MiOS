@@ -1519,8 +1519,10 @@ usr/share/mios/virtio/*.iso
 
 # M9 F1 (task 3655): rendered by the build (mios-gen render-desktop, mios-unit-gen blade-dropins) from the SSOT, not tracked.
 /usr/share/applications/mios-ai.desktop
+/usr/share/applications/mios-bluetooth.desktop
 /usr/share/applications/mios-configurator.desktop
 /usr/share/applications/mios-displays.desktop
+/usr/share/applications/mios-field.desktop
 /usr/share/applications/mios-nested-session.desktop
 /usr/share/applications/mios-portal.desktop
 /usr/share/applications/mios-shaderglass.desktop
@@ -1533,6 +1535,7 @@ usr/share/mios/virtio/*.iso
 /usr/share/applications/mios-svc-hermes.desktop
 /usr/share/applications/mios-svc-searxng.desktop
 /usr/share/applications/mios-terminal.desktop
+/usr/share/applications/mios-winapp.desktop
 /usr/share/applications/mios-xbox.desktop
 /usr/share/mios/dropins/blade-agent-browser.conf
 /usr/share/mios/dropins/blade-controller.conf
