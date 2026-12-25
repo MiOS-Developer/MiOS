@@ -20,6 +20,7 @@ from mios_mcp import _mcp_render_headers
 from mios_jsonsalvage import loads_lenient as _loads_lenient
 from mios_config import _toml_section
 from mios_pipe.federation import payload_negotiation as _pn
+from mios_pipe.federation.agentcard_sign import _verify_agent_card_signature
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -247,6 +248,15 @@ def _a2a_load_peers() -> list:
             by_id[pid] = s
     return list(by_id.values())
 
+def _card_signature(pid: str, card: dict) -> str:
+    """Whether the card is signed with the public key on file for this peer. Recorded
+    and logged only: it never keeps a peer out."""
+    sent = {k: v for k, v in card.items() if k != "_fetched_from"}
+    verdict, reason = _verify_agent_card_signature(sent, passport_agent_name=pid)
+    if verdict is False and reason != "no_public_key":
+        log.warning("a2a client: agent card of peer %s does not match its key: %s", pid, reason)
+    return reason
+
 async def _a2a_probe_peer(cfg: dict) -> None:
     """Fetch ONE peer's agent card, index its declared skills. Errors land in
     the per-peer state dict (never raise) so a single bad peer doesn't break
@@ -281,6 +291,7 @@ async def _a2a_probe_peer(cfg: dict) -> None:
             return
         card = cardless_card
     state["card"] = card
+    state["card_signature"] = _card_signature(pid, card)
     state["protocolVersion"] = card.get("protocolVersion") or next(
         (i.get("protocolVersion")
          for i in (card.get("supportedInterfaces") or [])

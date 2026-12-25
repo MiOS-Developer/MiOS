@@ -193,7 +193,11 @@ def device_names():
     got = asked({"Node": {**node, "Tags": ["tag:mios"]}, "UserProfile": {"LoginName": "tagged-devices"}})
     check("a tagged machine belongs to nobody", got == (("phone (iOS)", addresses), 1), got)
     got = asked("no match"), asked({}, "--socket=/tmp/x")
-    check("an address is only asked about when it is one", got == ((("100.64.0.9", []), 1), (("--socket=/tmp/x", []), 0)), got)
+    check("an address is only asked about when it is one, and a tailnet address holds the login without Tailscale's answer",
+          got == ((("100.64.0.9", ["100.64.0.9"]), 1), (("--socket=/tmp/x", []), 0)), got)
+    got = asked("no match", "fd7a:115c:a1e0:0::9"), asked("no match", "192.168.1.9")
+    check("so does its IPv6 one, and no address from elsewhere",
+          got == ((("fd7a:115c:a1e0:0::9", ["fd7a:115c:a1e0::9"]), 1), (("192.168.1.9", []), 1)), got)
 
 
 def published_key():
@@ -540,6 +544,16 @@ def second_step(shared):
         got = [ask("/v1", cookie=session, address=a)[0] for a in (phone, other)]
         check(f"that login opens on its own device and no other {label}", got == [200, 303], got)
 
+        begun = password()[2].partition(";")[0]
+        kept = pipe.store.run("SELECT password_hash FROM account WHERE name = 'owner'")[0]["password_hash"]
+        pipe.store.run("UPDATE account SET password_hash = :h WHERE name = 'owner'", {"h": mios_credentials._sha512_crypt("a new one")})
+        approvals._write_store("owner", {"secret": secret, "since": 0, "last": -1})
+        got = ask("/portal/second-step", {"code": code(secret)}, begun)
+        check(f"a second step begun before a password change signs nobody in {label}",
+              got[0] == 403 and "mios_portal=" not in got[1].get("set-cookie", ""), got)
+        pipe.store.run("UPDATE account SET password_hash = :h WHERE name = 'owner'", {"h": kept})
+        approvals._write_store("owner", {"secret": secret, "since": 0, "last": -1})
+
         rid = "one yes"
         pipe.store.run("INSERT INTO portal_code (code_hash, client_id, redirect_uri, resource, challenge, login, expires) VALUES"
                        " (:i, '', '{}', 'approval', '42', 'allow:here', :e)", {"i": auth._hash(rid), "e": time.time() + 60})
@@ -565,13 +579,40 @@ def second_step(shared):
               not any(new.encode() in page.replace(b" ", b"") for page in got) and approvals._read_store("owner")["secret"] == secret, got)
         ask("/portal/second-factor", {"code": code(new), "setup": setup}, session)
         check(f"the page that has it sets it up {label}", approvals._read_store("owner")["secret"] == new)
+        if not shared:
+            return
+        newer = approvals._new_secret()
+
+        async def setup_meanwhile():        # another code app is saved after the copy read the old one
+            saving = []
+
+            async def save():
+                async with approvals._SECRET_LOCK:
+                    await approvals.save_shared_code("owner", newer, time.time())
+                    approvals._write_store("owner", {"secret": newer, "since": time.time(), "last": 7})
+
+            async def slow(sql, params=None):
+                rows = await read(sql, params)
+                if sql.startswith("SELECT name, secret"):
+                    saving.append(asyncio.create_task(save()))
+                    await asyncio.sleep(0.5)
+                return rows
+            with mock.patch.object(approvals, "_db", slow):
+                await approvals.sync_codes()
+                await saving[0]
+        asyncio.run(setup_meanwhile())
+        got = approvals._read_store("owner")
+        check(f"a copy never brings an old code app back, nor forgets a used code {label}",
+              (got["secret"], got["last"]) == (newer, 7), got)
 
 
 if __name__ == "__main__":
+    device_names()
+    # The rest asks from any address with any login: no address there is one of the tailnet's.
+    mock.patch.object(auth, "_TAILNET", ((), ())).start()
     second_step(False)
     second_step(True)
     same_tab_links()
-    device_names()
     published_key()
     run(False)
     run(True)

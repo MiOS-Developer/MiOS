@@ -504,9 +504,12 @@ async def sync_codes():
     from mios_pipe import shared_login
     if not shared_login.enabled():
         return None
-    rows = await _db("SELECT name, secret, since FROM second_factor", {})
-    if rows is None:
-        return None
+    async with _SECRET_LOCK:
+        rows = await _db("SELECT name, secret, since FROM second_factor", {})
+        return None if rows is None else _keep_codes(rows)
+
+
+def _keep_codes(rows):
     changed = 0
     with _TOTP_LOCK:
         for row in rows:
@@ -560,6 +563,7 @@ def _counter_of(secret, code, s, now=None):
     return None
 
 
+_SECRET_LOCK = asyncio.Lock()       # the shared secret and its copy here change together, or an old copy comes back
 _TOTP_LOCK = threading.Lock()       # two sign-ins with the same code at once: only one gets in
 
 
@@ -649,12 +653,14 @@ async def second_factor_page(request: Request) -> Response:
         if counter is None:
             told = "That code is not right. Type the code the app shows now."
         else:
-            saved = await save_shared_code(user, secret, now)
+            async with _SECRET_LOCK:
+                saved = await save_shared_code(user, secret, now)
+                if saved is not None:
+                    _write_store(user, {"secret": secret, "since": now, "last": counter})
             if saved is None:
                 told = ("The login database does not answer, so the code app was not set up: every machine takes the same "
                         "one, and none may have another. Try again in a minute.")
             else:
-                _write_store(user, {"secret": secret, "since": now, "last": counter})
                 del _PENDING_SECRETS[setup]
                 setup = ""
                 told = ("Your code app is set up, for all your MiOS machines. Their sign-ins take its codes once they "
@@ -721,14 +727,16 @@ def portal_needs_second_factor():
     return s if s["mode"] != "off" and "portal" in s["services"] else False
 
 
-async def start_step(user, where, addresses):
-    """A step token for a person whose password was right; None when it could not be saved."""
+async def start_step(user, password_hash, where, addresses):
+    """A step token for a person whose password was right, good while they keep that password; None when it could not be
+    saved."""
     token = secrets.token_urlsafe(32)
     now = time.time()
     saved = await _db("INSERT INTO portal_code (code_hash, client_id, redirect_uri, resource, challenge, login, expires) VALUES"
                       " (%(id)s, '', %(detail)s, 'second-step', '', %(user)s, %(expires)s)",
                       {"id": _hash(token), "user": user, "expires": now + STEP_S,
-                       "detail": json.dumps({"where": where, "addresses": addresses, "approval": ""})})
+                       "detail": json.dumps({"where": where, "addresses": addresses, "approval": "",
+                                             "password": _hash(password_hash)})})
     return None if saved is None else token
 
 
@@ -741,7 +749,7 @@ async def step_of(token):
 
 
 async def set_step(token, step):
-    detail = json.dumps({k: step.get(k, "") for k in ("where", "addresses", "approval", "number")})
+    detail = json.dumps({k: step.get(k, "") for k in ("where", "addresses", "approval", "number", "password")})
     return await _db("UPDATE portal_code SET redirect_uri = %(detail)s WHERE code_hash = %(id)s AND resource = 'second-step'"
                      " RETURNING code_hash", {"id": _hash(token), "detail": detail})
 
@@ -784,6 +792,9 @@ async def second_step(request):
             log.warning("sign-in (dry run): this Portal sign-in of %s would have been refused (%s)", user, why)
         rows = await auth._db("SELECT password_hash FROM account WHERE name = %(user)s AND kind = 'user' AND enabled"
                               " AND password_hash IS NOT NULL", {"user": user})
+        if rows is not None and not (rows and _hash(rows[0]["password_hash"]) == step.get("password")):
+            await end_step(token)
+            return auth._page('<p>Your password changed. <a href="/login">Sign in again</a></p>', 403)
         _, addresses = await auth.device(address)      # the login holds on this device alone, as one without a second step
         token_ = await auth._log_in(user, rows[0]["password_hash"], step["where"], addresses, portal.PORTAL_SESSION_TTL) if rows else None
         if token_ is None:
