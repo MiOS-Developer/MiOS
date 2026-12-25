@@ -105,113 +105,46 @@ pub fn route(app: &Arc<App>, refined: Option<&Value>) -> RouteDecision {
 mod tests {
     use super::*;
 
-    fn routed(toml: &str, plan: Value) -> Value {
-        route(&App::for_test(toml, &[]), Some(&plan)).to_dict()
-    }
-
     #[test]
     fn plans_route_as_the_python_routed_them() {
+        let off = "[routing]\nprefilter_conversational_bypass_mode = \"off\"";
+        let bypass = "conversational bypass disabled by prefilter_conversational_bypass_mode";
+        let (chat, verb) = ("conversational reply", "single verb dispatch");
+        let (swarm, dag) = ("broad swarm fan-out", "structured DAG plan");
+        let (agent, deep) = ("agent tool-loop", "agent tool-loop (deep)");
+        let other = "default: unclassified -> full agent pipeline";
+        // The last column is broad, deterministic and fanout.
+        #[rustfmt::skip]
         let cases = [
-            (
-                json!({"intent": " Chat ", "deep": true}),
-                "chat",
-                "chat",
-                "",
-                false,
-                false,
-                false,
-                "conversational reply",
-            ),
-            (
-                json!({"intent": "dispatch", "tool": "", "verb": " pc_type ", "_deterministic": 1}),
-                "dispatch",
-                "dispatch",
-                "pc_type",
-                false,
-                true,
-                false,
-                "single verb dispatch",
-            ),
-            (
-                json!({"intent": "multi_task"}),
-                "multi_task",
-                "multi_task",
-                "",
-                true,
-                false,
-                true,
-                "broad swarm fan-out",
-            ),
-            (
-                json!({"intent": "\u{1c}DAG\u{1f}"}),
-                "dag",
-                "dag",
-                "",
-                true,
-                false,
-                true,
-                "structured DAG plan",
-            ),
-            (
-                json!({"intent": "agent", "tool": "x"}),
-                "agent",
-                "agent",
-                "",
-                false,
-                false,
-                false,
-                "agent tool-loop",
-            ),
-            (
-                json!({"intent": "agent", "deep": true}),
-                "agent",
-                "agent",
-                "",
-                true,
-                false,
-                true,
-                "agent tool-loop (deep)",
-            ),
-            (
-                json!({"intent": "Weird"}),
-                "agent",
-                "weird",
-                "",
-                false,
-                false,
-                false,
-                "default: unclassified -> full agent pipeline",
-            ),
-            (
-                json!("notadict"),
-                "agent",
-                "(none)",
-                "",
-                false,
-                false,
-                false,
-                "default: unclassified -> full agent pipeline",
-            ),
+            ("", json!({"intent": " Chat ", "deep": true}), "chat", "chat", "", chat, [false; 3]),
+            ("", json!({"intent": "chat", "refined_text": "Hello world"}), "chat", "chat", "", chat, [false; 3]),
+            ("", json!({"intent": "dispatch", "tool": "", "verb": " pc_type ", "_deterministic": 1}), "dispatch", "dispatch", "pc_type", verb, [false, true, false]),
+            ("", json!({"intent": "dispatch", "tool": "open_app", "_deterministic": true}), "dispatch", "dispatch", "open_app", verb, [false, true, false]),
+            ("", json!({"intent": "dispatch", "verb": "pc_type"}), "dispatch", "dispatch", "pc_type", verb, [false; 3]),
+            ("", json!({"intent": "multi_task"}), "multi_task", "multi_task", "", swarm, [true, false, true]),
+            ("", json!({"intent": "multi_task", "refined_text": "Task A and Task B"}), "multi_task", "multi_task", "", swarm, [true, false, true]),
+            ("", json!({"intent": "\u{1c}DAG\u{1f}"}), "dag", "dag", "", dag, [true, false, true]),
+            ("", json!({"intent": "dag", "nodes": []}), "dag", "dag", "", dag, [true, false, true]),
+            ("", json!({"intent": "agent", "tool": "x"}), "agent", "agent", "", agent, [false; 3]),
+            ("", json!({"intent": "agent", "deep": false}), "agent", "agent", "", agent, [false; 3]),
+            ("", json!({"intent": "agent", "deep": true}), "agent", "agent", "", deep, [true, false, true]),
+            ("", json!({"intent": "Weird"}), "agent", "weird", "", other, [false; 3]),
+            ("", json!({"intent": "unrecognized_intent"}), "agent", "unrecognized_intent", "", other, [false; 3]),
+            ("", json!({"intent": ""}), "agent", "(none)", "", other, [false; 3]),
+            ("", json!({}), "agent", "(none)", "", other, [false; 3]),
+            ("", json!("notadict"), "agent", "(none)", "", other, [false; 3]),
+            (off, json!({"intent": "chat", "deep": true}), "agent", "agent", "", bypass, [true, false, true]),
+            (off, json!({"intent": "dag"}), "dag", "dag", "", dag, [true, false, true]),
         ];
-        for (plan, mode, intent, tool, broad, deterministic, fanout, reason) in cases {
+        for (toml, plan, mode, intent, tool, reason, [broad, deterministic, fanout]) in cases {
             assert_eq!(
-                routed("", plan.clone()),
+                route(&App::for_test(toml, &[]), Some(&plan)).to_dict(),
                 json!({"mode": mode, "intent": intent, "tool": tool, "broad": broad,
                     "deterministic": deterministic, "fanout": fanout, "reason": reason}),
-                "{plan}"
+                "{toml} {plan}"
             );
         }
-        assert_eq!(route(&App::for_test("", &[]), None).intent, "(none)");
-    }
-
-    #[test]
-    fn a_chat_verdict_runs_the_agent_when_the_bypass_is_off() {
-        let off = "[routing]\nprefilter_conversational_bypass_mode = \"off\"";
-        let got = routed(off, json!({"intent": "chat", "deep": true}));
-        assert_eq!(
-            (&got["mode"], &got["intent"], &got["fanout"]),
-            (&json!("agent"), &json!("agent"), &json!(true))
-        );
-        assert_eq!(routed(off, json!({"intent": "dag"}))["mode"], "dag");
+        let nothing = route(&App::for_test("", &[]), None);
+        assert_eq!((nothing.mode, &*nothing.intent), (Mode::Agent, "(none)"));
     }
 }

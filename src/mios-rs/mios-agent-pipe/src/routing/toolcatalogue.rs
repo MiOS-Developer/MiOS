@@ -783,7 +783,7 @@ shell = { model_name = "shell_facing" }
                 .as_object_mut()
                 .and_then(|got| got.shift_remove("mios_unavailable"));
             assert_eq!(json!(cause)["reason_code"], row[0], "{}", row[1]);
-            assert_eq!(got, row[1], "the rest stays");
+            assert_eq!(got, row[1], "the rest stays: {}", row[1]);
         }
         let lane = unavailable_text(&app, "lane_unavailable");
         assert!(
