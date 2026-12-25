@@ -476,6 +476,37 @@ engine = ["cpu"]
     }
 
     #[test]
+    fn an_opt_in_alternative_is_clean_until_unused_ungranted_or_gated_twice() {
+        const ANY: &str = "[blade.any_of]\nengine = [\"gpu-serving\", \"seat\"]\n";
+        let opt_in = |caps: &str| format!("[blade]\nopt_in_caps = [{caps}]");
+        let clean = CLEAN
+            .replace("engine = \"gpu-serving\"\n", "")
+            .replace("[blade]", &opt_in("\"seat\""))
+            .replace("engine = [\"cpu\"]\n", "")
+            + ANY;
+        let units = [("browser.service", "[Service]\nExecStart=x\n")];
+        assert_eq!(run(&clean, &units).findings, Vec::<String>::new());
+        let twice = "[blade.requires]\nengine = \"gpu-serving\"";
+        for (broken, why) in [
+            (
+                clean.replace("[\"seat\"]", "[\"seat\", \"ghost\"]"),
+                "names 'ghost', which no unit",
+            ),
+            (
+                clean.replace("[\"seat\"]", "[]"),
+                "capability 'seat' (any-of for engine) is granted by NO archetype",
+            ),
+            (
+                clean.replace("[blade.requires]", twice),
+                "unit 'engine' is classified more than once",
+            ),
+        ] {
+            let found = run(&broken, &units).findings;
+            assert!(found.iter().any(|f| f.contains(why)), "{why}: {found:?}");
+        }
+    }
+
+    #[test]
     fn an_empty_or_mistyped_subject_is_not_clean() {
         assert_eq!(
             run("", &[]).findings,
