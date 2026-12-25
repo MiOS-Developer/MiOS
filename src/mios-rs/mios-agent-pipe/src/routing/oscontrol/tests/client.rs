@@ -7,6 +7,7 @@ use mios_runtime::{shared::mios_oscontrol_client as client, support::Json as Dat
 use std::{
     ffi::CString,
     fs,
+    io::Write,
     os::unix::{ffi::OsStrExt, fs::chown, fs::PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
@@ -145,6 +146,10 @@ fn the_executor_is_believed_only_when_it_says_so() {
         done.status.success() && said.contains("1 passed"),
         "{said}{why}"
     );
+    // Written past the test harness, which hides what a passed test prints.
+    for skipped in why.lines().filter(|line| line.starts_with("SKIPPED")) {
+        writeln!(std::io::stderr(), "{skipped}").unwrap();
+    }
 }
 
 async fn cases(dir: PathBuf) {
@@ -347,7 +352,8 @@ fn settings_name_the_executor(held: &Fixture) {
         ];
         assert_eq!(
             nodes(mobile),
-            rows.map(|row| (row.0.to_owned(), row.1.to_owned()))
+            rows.map(|row| (row.0.to_owned(), row.1.to_owned())),
+            "{mobile}"
         );
     }
 }
@@ -356,54 +362,72 @@ fn http_answers(held: &Fixture) {
     let plain = format!("[os_control]\nexecutor_endpoint = '{}'\n", held.url);
     held.settings(&plain);
     let health = client::TOOLS[0].1;
-    for (status, body, required, believed) in [
-        (200, r#"{"ok":true}"#, None, true),
-        (200, r#"{"ok":true,"verified":true}"#, None, true),
+    // The kind of the refusal; empty for an answer that is believed.
+    for (status, body, required, kind) in [
+        (200, r#"{"ok":true}"#, None, ""),
+        (200, r#"{"ok":true,"verified":true}"#, None, ""),
         (
             200,
             r#"{"fired":true,"launched":true}"#,
             Some("launched"),
-            true,
+            "",
         ),
         (
             200,
             r#"{"ok":true,"implementation":"powershell-win32"}"#,
             Some("ok"),
-            true,
+            "",
         ),
-        (200, r#"{"ok":true,"backend":"portal"}"#, Some("ok"), true),
-        (500, r#"{"ok":true}"#, None, false),
-        (200, "not-json", None, false),
-        (200, r#"{"received":true}"#, None, false),
-        (200, r#"{"status":"ok"}"#, Some("ok"), false),
-        (200, r#"{"status":"ok","windows":[]}"#, None, false),
-        (200, r#"{"fired":true,"launched":false}"#, None, false),
-        (200, r#"{"ok":"false"}"#, None, false),
-        (200, r#"{"ok":1}"#, None, false),
-        (200, r#"{"ok":true,"verified":false}"#, Some("ok"), false),
-        (200, r#"{"ok":true,"success":false}"#, None, false),
-        (200, r#"{"ok":true,"fired":false}"#, None, false),
-        (200, r#"{"ok":true,"error":"failed"}"#, None, false),
+        (200, r#"{"ok":true,"backend":"portal"}"#, Some("ok"), ""),
+        (500, r#"{"ok":true}"#, None, "HTTPError"),
+        (200, "not-json", None, "JSONDecodeError"),
+        (200, r#"{"received":true}"#, None, "ValueError"),
+        (200, r#"{"status":"ok"}"#, Some("ok"), "ValueError"),
+        (200, r#"{"status":"ok","windows":[]}"#, None, "ValueError"),
+        (
+            200,
+            r#"{"fired":true,"launched":false}"#,
+            None,
+            "ValueError",
+        ),
+        (200, r#"{"ok":"false"}"#, None, "ValueError"),
+        (200, r#"{"ok":"false"}"#, Some("ok"), "ValueError"),
+        (200, r#"{"ok":1}"#, None, "ValueError"),
+        (
+            200,
+            r#"{"ok":true,"verified":false}"#,
+            Some("ok"),
+            "ValueError",
+        ),
+        (200, r#"{"ok":true,"success":false}"#, None, "ValueError"),
+        (200, r#"{"ok":true,"fired":false}"#, None, "ValueError"),
+        (200, r#"{"ok":true,"error":"failed"}"#, None, "ValueError"),
         (
             200,
             r#"{"launched":true,"verdict":{"launched":false}}"#,
             None,
-            false,
+            "ValueError",
         ),
-        (200, "[]", None, false),
-        (200, "null", None, false),
+        (200, "[]", None, "ValueError"),
+        (200, "null", None, "ValueError"),
     ] {
         held.answers(status, body);
         let reply = get(&held.url, required);
-        assert_eq!(reply.is_ok(), believed, "{body}");
-        if let Ok(reply) = reply {
-            assert_eq!(reply, serde_json::from_str::<Value>(body).unwrap());
+        match reply {
+            Ok(reply) if kind.is_empty() => {
+                let sent: Value = serde_json::from_str(body).unwrap();
+                assert_eq!(reply, sent, "{body}");
+            }
+            reply => {
+                let refused = reply.map_err(|refused| refused.kind);
+                assert_eq!(refused, Err(kind), "{status} {body}");
+            }
         }
         if required == Some("ok") {
             let code = health(&["health".to_owned()]);
-            assert_eq!(code, i32::from(!believed), "{body}");
+            assert_eq!(code, i32::from(!kind.is_empty()), "{body}");
             let sent = held.executor.sent.lock().unwrap();
-            assert_eq!(sent.last().unwrap().0, "/health");
+            assert_eq!(sent.last().unwrap().0, "/health", "{body}");
         }
         assert_eq!(held.used().0, "", "{body}");
     }
@@ -498,7 +522,13 @@ fn launch_receipts(held: &Fixture) {
             let more = json!({"dispatched": fired, "confirmed": launched, "status": status});
             with(body.clone(), more)
         });
-        assert_eq!(told.ok(), want, "{body}");
+        match want {
+            Some(want) => assert_eq!(told, Ok(want), "{body}"),
+            None => {
+                let refused = told.map_err(|refused| refused.kind);
+                assert_eq!(refused, Err("ValueError"), "{body}");
+            }
+        }
         let sent = std::mem::take(&mut *held.executor.sent.lock().unwrap());
         let sent: Vec<_> = sent
             .iter()
@@ -507,7 +537,8 @@ fn launch_receipts(held: &Fixture) {
         assert_eq!(sent, [("/launch", r#"{"app": "Fixture"}"#)], "{body}");
         // An unconfirmed dispatch is no success to any other call.
         if status == Some("dispatched_unconfirmed") {
-            assert!(get(&held.url, Some("launched")).is_err());
+            let refused = get(&held.url, Some("launched")).unwrap_err();
+            assert_eq!(refused.kind, "ValueError", "{body}");
             held.used();
         }
     }
@@ -552,7 +583,8 @@ async fn windows_program(held: &Fixture) {
         let request: Value = serde_json::from_str(&held.read("stdin")).unwrap();
         assert_eq!(
             (&request["url"], &request["body"]),
-            (&json!(url), &Value::Null)
+            (&json!(url), &Value::Null),
+            "{url}"
         );
         assert_eq!(held.used(), ("pwsh".into(), 0), "{url}");
     }
@@ -647,17 +679,20 @@ async fn windows_program(held: &Fixture) {
         let found = probe_endpoint(app.clone(), endpoint).await.unwrap();
         assert_eq!(
             (&found["ok"], &found["registration_id"]),
-            (&json!(true), &json!(name))
+            (&json!(true), &json!(name)),
+            "{name}"
         );
         assert_eq!(held.used(), (used.0.to_owned(), used.1), "{name}");
     }
 
     // A program that is slow, forbidden or gone is not replaced by a request over HTTP.
     held.write("slow", "");
-    let late = client::request_json(&held.url, "GET", None, Duration::from_millis(200), None);
-    assert_eq!(late.unwrap_err().kind, "TimeoutError");
+    let late = client::request_json(&held.url, "GET", None, Duration::from_secs(2), None);
+    let late = late.unwrap_err();
+    assert_eq!(late.kind, "TimeoutError");
+    assert!(!late.message.contains(&held.program), "{}", late.message);
+    assert_eq!(held.used(), ("pwsh".into(), 0), "a slow program");
     fs::remove_file(held.dir.join("slow")).unwrap();
-    held.used();
     held.mode(0o644);
     let away = held.dir.join("away");
     for gone in [false, true] {
@@ -666,10 +701,10 @@ async fn windows_program(held: &Fixture) {
         }
         let refused = get(&held.url, None).unwrap_err();
         assert_eq!(
-            refused.message,
-            "Windows interop executor transport is unavailable"
+            refused.message, "Windows interop executor transport is unavailable",
+            "gone: {gone}"
         );
-        assert_eq!(held.used(), (String::new(), 0));
+        assert_eq!(held.used(), (String::new(), 0), "gone: {gone}");
     }
     fs::rename(&away, &held.program).unwrap();
 }
@@ -714,7 +749,7 @@ fn accounts(held: &Fixture, theirs: bool) {
         assert_eq!(found.as_ref().ok(), wanted.as_ref(), "{user} {mode:o}");
         if wanted.is_none() {
             let refused = get(&held.url, None).unwrap_err();
-            assert_eq!(refused.kind, "ValueError");
+            assert_eq!(refused.kind, "ValueError", "{user}");
             assert!(!refused.message.contains("secret"), "{user}");
             assert_eq!(held.used(), (String::new(), 0), "{user}");
         }
@@ -726,9 +761,16 @@ fn accounts(held: &Fixture, theirs: bool) {
     let refused = prefix("windows_interop_user = 'auto'", "/etc/passwd").unwrap_err();
     assert_eq!(refused.message, "Windows interop user must not be root");
     if theirs {
+        // Its owner may run it, and nobody else.
         let program = held.dir.join("theirs");
-        let found = prefix("windows_interop_user = 'auto'", program.to_str().unwrap());
-        assert_eq!(found.ok(), sudo("peer"));
+        for user in ["auto", "peer"] {
+            let named = format!("windows_interop_user = '{user}'");
+            let found = prefix(&named, program.to_str().unwrap());
+            assert_eq!(found.ok(), sudo("peer"), "{user}");
+        }
+    } else {
+        // Only root can make a file of another account.
+        eprintln!("SKIPPED: the account that owns the program, which needs a start as root");
     }
 
     // The other account runs the same program with the same input, once, and its failures stay failures.
@@ -754,20 +796,25 @@ fn accounts(held: &Fixture, theirs: bool) {
     ] {
         held.relays(status, body);
         held.write("code", &code.to_string());
-        let reply = ask();
-        assert_eq!(reply.is_ok(), believed, "{code} {status} {body}");
-        if let Err(refused) = reply {
-            assert!(!refused.message.contains("private executor diagnostic"));
+        let label = format!("{code} {status} {body}");
+        if believed {
+            assert_eq!(ask().map(value), Ok(json!({"launched": true})), "{label}");
+        } else {
+            let refused = ask().map(value).expect_err(&label);
+            assert_eq!(refused.kind, "ValueError", "{label}");
+            let secret = "private executor diagnostic";
+            assert!(!refused.message.contains(secret), "{label}");
         }
-        assert_eq!(held.used(), ("sudo".into(), 0), "{code} {status} {body}");
+        assert_eq!(held.used(), ("sudo".into(), 0), "{label}");
         let start = format!("-n\n-u\npeer\n--\n{}\n-NoLogo\n", held.program);
-        assert!(held.read("argv").starts_with(&start));
+        assert!(held.read("argv").starts_with(&start), "{label}");
         let request: Value = serde_json::from_str(&held.read("stdin")).unwrap();
-        assert_eq!(request["timeout_ms"], 17000);
+        assert_eq!(request["timeout_ms"], 17000, "{label}");
         let sent: Value = serde_json::from_str(request["body"].as_str().unwrap()).unwrap();
         assert_eq!(
             sent,
-            json!({"app": "é🪷'; $(Get-Item env:PATH); `\n", "args": "a\\b"})
+            json!({"app": "é🪷'; $(Get-Item env:PATH); `\n", "args": "a\\b"}),
+            "{label}"
         );
     }
 }

@@ -615,15 +615,18 @@ async fn an_action_claims_only_what_was_seen() {
         let reply = respond_os_control(&app, "open_app", &obs, None, turn(true)).await;
         assert_eq!(
             reply.headers()["content-type"],
-            "text/event-stream; charset=utf-8"
+            "text/event-stream; charset=utf-8",
+            "{result}"
         );
         let text = body(reply).await;
         assert!(text.starts_with(&format!("{look}{steps}{said}")), "{text}");
-        assert!(
-            text.ends_with("<tool_done>[stop]data: [DONE]\n\n"),
-            "{text}"
-        );
-        assert!(!text.contains("secret detail") && !text.contains("action completed"));
+        // Only the broken action has no block of evidence to close.
+        let block = if result == broken { "" } else { "</details>" };
+        let end = format!("{block}<tool_done>[stop]data: [DONE]\n\n");
+        assert!(text.ends_with(&end), "{text}");
+        for never in ["secret detail", "action completed"] {
+            assert!(!text.contains(never), "{never}: {text}");
+        }
         if result != broken {
             let verified = json!(said == open);
             assert_eq!(
@@ -927,12 +930,14 @@ async fn windows_launches_and_commands_are_matched_to_their_own() {
         let found = enumerate_windows(&app).await;
         assert_eq!(
             (&found["sources"], &found["count"]),
-            (&sources, &json!(count))
+            (&sources, &json!(count)),
+            "{config} {env:?}"
         );
         let calls = app.part::<Desk>().calls.lock().unwrap().len();
         assert_eq!(
             calls,
-            sources.as_object().unwrap().len() - usize::from(!config.is_empty())
+            sources.as_object().unwrap().len() - usize::from(!config.is_empty()),
+            "{config} {env:?}"
         );
     }
     BESIDE_WINDOWS.set(false);
@@ -958,18 +963,19 @@ async fn windows_launches_and_commands_are_matched_to_their_own() {
         assert_eq!((held(), get_last_launch_attempt(&app, None)), (0, None));
         ctx::set(ConvKey("chat".into()));
         for key in [None, Some("chat")] {
-            assert_eq!(get_last_launch_attempt(&app, key), None);
+            assert_eq!(get_last_launch_attempt(&app, key), None, "{key:?}");
         }
         record(Some("ignored"));
         for key in [None, Some("chat")] {
             let last = get_last_launch_attempt(&app, key).unwrap();
             assert_eq!(
                 (&last["verb"], &last["target_name"]),
-                (&json!("open_app"), &json!("Shell"))
+                (&json!("open_app"), &json!("Shell")),
+                "{key:?}"
             );
         }
         for key in ["other", "ignored"] {
-            assert_eq!(get_last_launch_attempt(&app, Some(key)), None);
+            assert_eq!(get_last_launch_attempt(&app, Some(key)), None, "{key}");
         }
         for chat in ["two", "three"] {
             ctx::set(ConvKey(chat.into()));

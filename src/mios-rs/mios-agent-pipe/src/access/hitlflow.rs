@@ -599,17 +599,24 @@ mod tests {
                 .unwrap();
             let mut reply: Value = serde_json::from_slice(&body).unwrap();
             let content = reply["choices"][0]["message"]["content"].take();
+            if status == "approved" {
+                // What the dispatcher adds is its own.
+                let content = content.as_str().unwrap();
+                assert!(content.starts_with(said), "{label}: {content}");
+            } else {
+                assert_eq!(content, said, "{label}");
+            }
             assert!(
-                !said.is_empty() && content.as_str().unwrap().starts_with(said),
-                "{label}: {content}"
+                reply["created"].take().is_i64() && reply["usage"].take().is_object(),
+                "{label}"
             );
-            assert!(reply["created"].take().is_i64() && reply["usage"].take().is_object());
             assert_eq!(
                 reply,
                 json!({"id": "c1", "object": "chat.completion", "created": null, "model": "m",
                     "choices": [{"index": 0, "message": {"role": "assistant", "content": null},
                         "finish_reason": "stop"}],
-                    "usage": null, "mios_mode": "ask-to-run"})
+                    "usage": null, "mios_mode": "ask-to-run"}),
+                "{label}"
             );
             let asked = format!(
                 r#"PROPOSED ACTION: no_such_verb({{\"cmd\": \"ls\"}})\n\nUSER REPLY: {text}"#

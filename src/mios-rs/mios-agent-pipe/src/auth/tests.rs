@@ -1218,7 +1218,8 @@ async fn an_admitted_account_keeps_its_own_mcp_sessions() {
     let ask = |session: Option<String>| {
         let mut request = axum::http::Request::get("/mcp").extension(scope.clone());
         if session.is_none() {
-            // A second one takes nothing back.
+            // Each counts, and an empty one takes nothing back.
+            request = request.header("mios-without", "x");
             request = request.header("mios-without", "desktop");
             request = request.header("mios-without", "");
         }
@@ -1249,7 +1250,7 @@ async fn an_admitted_account_keeps_its_own_mcp_sessions() {
         return;
     }
     assert_eq!((status, body), (200, format!("Some({me})")));
-    assert_eq!(headers["seen-without"], "desktop,");
+    assert_eq!(headers["seen-without"], "x,desktop,");
     let sealed = latin1(&headers["mcp-session-id"]);
     assert!(sealed.starts_with("s1.") && sealed.len() == 3 + 64);
     let again = ask(Some(sealed.clone())).await;

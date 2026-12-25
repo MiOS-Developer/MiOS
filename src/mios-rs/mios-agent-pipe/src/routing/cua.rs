@@ -843,6 +843,12 @@ mod tests {
         let (one, two) = (png(&dir, 1, 800, 600), png(&dir, 2, 800, 600));
         let shots = json!({"windows_desktop_screenshot": [one, one, two, blank]});
         let app = app(shots, json!([]), json!([]));
+        // Until something measures a picture, a model's thousandths on a full HD screen.
+        let start = Geometry {
+            tensor: (1000.0, 1000.0),
+            original: (1920.0, 1080.0),
+        };
+        assert_eq!(app.part::<Screen>().geometry(), start);
         let mut looks = Vec::new();
         for platform in ["windows", "windows", "windows", "windows", "macos"] {
             looks.push(look(&app, platform, None).await.unwrap());
@@ -865,10 +871,7 @@ mod tests {
             path.display().to_string()
         };
         let sizes = r#"cat >/dev/null; printf small; echo '{"W_tensor": 28, "H_tensor": 56, "W_orig": 80}' >&2"#;
-        app.part::<Screen>().set_geometry(Geometry {
-            tensor: (1000.0, 1000.0),
-            original: (1920.0, 1080.0),
-        });
+        app.part::<Screen>().set_geometry(start);
         for (resizer, given, kept, tensor, original) in [
             (
                 run("none", ""),

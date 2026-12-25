@@ -1627,6 +1627,11 @@ mod tests {
                 tool("mcp.fs.read", "d", &named, Some("fs")),
             ),
             (
+                "registry entry without a description",
+                mcp_tool_to_openai_tool("k", &json!({"server_id": "fs"})),
+                tool("mcp.fs.k", "MCP tool mcp.fs.k", &empty, Some("fs")),
+            ),
+            (
                 "stored projection",
                 mcp_tool_to_openai_tool("k", &cached),
                 json!({"cached": true}),
@@ -1914,18 +1919,23 @@ mod tests {
             "{case}"
         );
         let messages = |body: &Value| body["messages"].as_array().cloned().unwrap_or_default();
-        for (sent, original) in messages(&projection.body).iter_mut().zip(messages(body)) {
-            let calls = sent.get_mut("tool_calls").and_then(Value::as_array_mut);
-            for call in calls.into_iter().flatten() {
+        let mut sent = messages(&projection.body);
+        for message in &mut sent {
+            for call in message["tool_calls"].as_array().into_iter().flatten() {
                 assert_eq!(
                     (&call["type"], call.get("namespace")),
                     (&json!("function"), None),
                     "{case}"
                 );
-                *call = projection.catalog.restore_call(call).await.unwrap();
             }
-            assert_eq!(*sent, original, "{case}");
+            if message.get("tool_calls").is_some() {
+                let reply =
+                    json!({"choices": [{"finish_reason": "tool_calls", "message": message}]});
+                let restored = projection.restore_completion(&reply).await.unwrap();
+                *message = restored["choices"][0]["message"].clone();
+            }
         }
+        assert_eq!(sent, messages(body), "{case}");
 
         // The names are the same the next time, and the catalog is logged once: without a choice, as "auto".
         let again = ClientToolProjection::project(&app, body)
@@ -2070,6 +2080,14 @@ mod tests {
                 .collect();
             assert_eq!(inputs, expected, "{case}");
         }
+        let lines = json!({"type": "grammar", "grammar": {"syntax": "lark", "definition": LINES}});
+        let lines = with(mixed(), "/tools/1/tools/0/format", lines);
+        let input = "/messages/0/tool_calls/0/custom/input";
+        let fitting = with(lines.clone(), input, json!("é\nx"));
+        for (case, body) in [("thirty inputs", &thirty), ("lark lines", &fitting)] {
+            let refused = project("", body).await.err();
+            assert_eq!(refused, None, "{case} that fit");
+        }
 
         let tool = |tool: Value| json!({ "tools": [tool] });
         let mut refused = Vec::new();
@@ -2115,6 +2133,7 @@ mod tests {
         ] {
             let message = "tool names must be valid OpenAI identifiers";
             refuse(&named, "/tools/0/name", json!(name), message);
+            refuse(&twins(), "/tools/0/tools/0/name", json!(name), message);
         }
         for (parameters, message) in [
             (
@@ -2165,6 +2184,7 @@ mod tests {
             (mixed(), "custom", "transform", None, no_space),
             (mixed(), "custom", "transform", Some("alpha"), other_kind),
             (mixed(), "function", "transform", Some("beta"), other_kind),
+            (request(), "function", "mcp__x__edit", None, other_kind),
         ] {
             let mut choice = json!({"type": kind, "name": name});
             if let Some(space) = space {
@@ -2205,13 +2225,10 @@ mod tests {
                 json!({"type": "grammar", "syntax": "lark", "definition": "start: missing"}),
                 BAD_GRAMMAR,
             ),
-            (
-                json!({"type": "grammar", "grammar": {"syntax": "lark", "definition": LINES}}),
-                BAD_HISTORY,
-            ),
         ] {
             refuse(&mixed(), "/tools/1/tools/0/format", value, message);
         }
+        refuse(&lines, input, json!("line one"), BAD_HISTORY);
         refuse(
             &thirty,
             "/messages/0/tool_calls/17/custom/input",
@@ -2477,6 +2494,7 @@ mod tests {
         let more =
             |function: Value| delta(json!([{"index": 0, "function": function}]), Value::Null);
         let end = || delta(json!([]), json!("tool_calls"));
+        let beta = engine_alias(Some("beta"), "transform");
         let edited = |at: usize, input: &str| json!([{"index": at, "id": "e", "type": "custom", "custom": {"name": "mcp__x__edit", "input": input}}]);
         let value = "line\n雪 \"quote\" \\ suffix";
         let wire = json!({ "input": value }).to_string();
@@ -2541,15 +2559,24 @@ mod tests {
                 vec![none(), Ok(twin_calls), none(), over()],
             ),
             (
-                "custom name and input in pieces",
-                request(),
+                "custom name and input in pieces, in a namespace",
+                mixed(),
                 done(events(&[
-                    delta(call(&EDIT[..17], cut_at(5).0), Value::Null),
-                    more(json!({"name": EDIT[17..], "arguments": &wire[5..12]})),
+                    delta(call(&beta[..17], cut_at(5).0), Value::Null),
+                    more(json!({"name": beta[17..], "arguments": &wire[5..12]})),
                     more(json!({"arguments": cut_at(12).1})),
                     end(),
                 ])),
-                vec![none(), none(), none(), Ok(edited(0, value)), over()],
+                vec![
+                    none(),
+                    none(),
+                    none(),
+                    Ok(
+                        json!([{"index": 0, "id": "e", "type": "custom", "namespace": "beta",
+                    "custom": {"name": "transform", "input": value}}]),
+                    ),
+                    over(),
+                ],
             ),
             (
                 "input that fits its grammar",
