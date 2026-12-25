@@ -858,7 +858,8 @@ pub const CASES: &[Case] = &[
                 "tampered" => "SHA256 checksum mismatch",
                 _ => "K3s download failed",
             };
-            ends(what, &done, 0, &[says], &[])?;
+            ends(what, &done, i32::from(what == "tampered"), &[says], &[])?;
+            assert!(!forge.path("tmp/k3s-dl").exists(), "{what}: the download is left behind");
             assert_eq!(forge.read("usr/bin/k3s") == "k3s", what == "good", "{what}");
             assert_eq!(forge.path("usr/bin/k3s").exists(), what == "good", "{what}");
             let row = format!("k3s\t{tag}\t{digest}\n");
