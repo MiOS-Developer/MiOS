@@ -3,10 +3,11 @@
 use crate::support::*;
 use serde_json::Value;
 use std::{
+    collections::BTreeMap,
     error::Error,
     fs,
     os::unix::{
-        fs::{symlink, PermissionsExt},
+        fs::{symlink, MetadataExt, PermissionsExt},
         net::UnixListener,
     },
     path::{Path, PathBuf},
@@ -686,7 +687,17 @@ fn codespace_hooks() -> Check {
         write(&at("calls"), "");
         for name in base {
             let code = i32::from(name == missing && name != "mios-mcp-server");
-            let program = stand_in(&at("base"), name, &format!("#!/bin/sh\nexit {code}\n"));
+            // Python must be asked for the libraries that the MCP server needs.
+            let proof = if name == "python3" {
+                "case \"$*\" in *'from mcp import Client'*) ;; *) exit 1 ;; esac\ncase \"$*\" in *'import uvicorn'*) ;; *) exit 1 ;; esac\n"
+            } else {
+                ""
+            };
+            let program = stand_in(
+                &at("base"),
+                name,
+                &format!("#!/bin/sh\n{proof}exit {code}\n"),
+            );
             if name == missing {
                 fs::set_permissions(program, fs::Permissions::from_mode(0o644))?;
             }
@@ -1703,7 +1714,8 @@ fn repo_overlay() -> Check {
     ] {
         write(&at("root").join(path), content);
     }
-    let before = listing(&at("root/workspaces"))?;
+    let checkout = at("root/workspaces");
+    let before = contents(&checkout)?;
     // A root folder with the host's programs and nothing else of it.
     let enter = r#"
 cd "$1" && mount --bind root root && cd root && mkdir -p bin lib lib64 proc dev run tmp host
@@ -1725,23 +1737,46 @@ exec chroot . /bin/sh /test.sh"#;
         .limit(600)
         .done()?;
     assert!(done.out == "finished\n", "{done:?}");
-    let mut left = listing(&at("root/workspaces"))?;
-    left.retain(|path| !before.contains(path));
+    // Only what the script wrote on purpose may differ: one edit and two new files.
+    let after = contents(&checkout)?;
+    let mut changed: Vec<_> = before.keys().chain(after.keys()).collect();
+    changed.retain(|path| before.get(*path) != after.get(*path));
+    changed.sort();
+    changed.dedup();
+    let [edited, late, new] = [
+        "MiOS/etc/tmux.conf",
+        "MiOS/usr/share/mios/late",
+        "MiOS/usr/share/mios/new",
+    ];
+    assert_eq!(changed, [edited, late, new]);
     assert_eq!(
-        left,
-        ["usr/share/mios/late", "usr/share/mios/new"]
-            .map(|path| at("root/workspaces/MiOS").join(path).display().to_string())
+        after[edited],
+        (before[edited].0, b"repo\nedited\n".to_vec())
     );
+    assert_eq!(
+        (&after[late].1[..], &after[new].1[..]),
+        (&b"late\n"[..], &b"after\n"[..])
+    );
+    assert!(!before.contains_key(late) && !before.contains_key(new));
     Ok(())
 }
 
-/// Every file, link and device below a folder.
-fn listing(dir: &Path) -> Got<Vec<String>> {
-    let all = run("find")
-        .args([dir.to_str().unwrap(), "!", "-type", "d"])
-        .ok()?;
-    let mut all: Vec<_> = all.lines().map(str::to_owned).collect();
-    all.sort();
+/// Every file, link and device below a folder, with its type and mode and what it holds.
+fn contents(dir: &Path) -> Got<BTreeMap<String, (u32, Vec<u8>)>> {
+    let find = run("find").args([dir.to_str().unwrap(), "!", "-type", "d", "-printf", "%P\n"]);
+    let mut all = BTreeMap::new();
+    for name in find.ok()?.lines() {
+        let path = dir.join(name);
+        let about = fs::symlink_metadata(&path)?;
+        let holds = if about.is_symlink() {
+            show(&fs::read_link(&path)?).into_bytes()
+        } else if about.is_file() {
+            fs::read(&path)?
+        } else {
+            about.rdev().to_string().into_bytes()
+        };
+        all.insert(name.to_owned(), (about.mode(), holds));
+    }
     Ok(all)
 }
 
