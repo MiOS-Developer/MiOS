@@ -68,7 +68,7 @@ The services these Quadlets deliver span the whole system:
 
 | Plane | Representative Quadlet units |
 | --- | --- |
-| Inference lanes | `mios-llm-light` (port key `llm_light`, primary — llama.cpp behind the upstream llama-swap proxy image; everyday models + embeddings), `mios-llm-heavy` (port key `vllm`, vLLM), `mios-llm-heavy-alt` (port key `sglang`, SGLang), `mios-llm-worker@` (swarm workers) |
+| Inference lanes | `mios-llm-light` (port key `llm_light`, primary — llama.cpp behind the upstream llama-swap proxy image; everyday models + embeddings), `mios-llm-heavy` (port key `llm_heavy`, `8520`; `[ai].heavy_engine` default `"auto"` / `llama.cpp`, optional `"vllm"` or `"sglang"`), `mios-llm-worker@` (swarm workers) |
 | Agent / front-end | `mios-open-webui` (port key `open_webui`), `mios-searxng` (port key `searxng`) |
 | Memory / storage | `mios-pgvector` (:5432, PostgreSQL + pgvector — the unified agent datastore), `mios-ceph` |
 | Cluster / CI | `mios-k3s`, `mios-forge`, `mios-forgejo-runner` |
@@ -125,7 +125,7 @@ Group=root
 Delegate=yes
 ```
 
-The gated heavy inference lanes (`mios-llm-heavy`, `mios-llm-heavy-alt`) follow
+The gated heavy inference lane (`mios-llm-heavy`) follows
 the same pattern: present in the image, inert until enabled in `mios.toml` and
 reachable (`health_gate`), because they contend for the dGPU's VRAM.
 

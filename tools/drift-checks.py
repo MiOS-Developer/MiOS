@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# AI-hint: The drift checks whose subject is Python itself: resolver parity, served surface, test hermeticity and config history.
-# AI-related: automation/98-drift-checks.sh, tools/mios_tracked.py, tools/test_drift-checks.py, usr/lib/mios/mios_toml.py, usr/lib/mios/agent-pipe/mios_surface.py, usr/libexec/mios/test_config_history.py, tools/native/mios-resolver
-# AI-functions: check_resolver_differential_parity, check_surface_parity, check_test_hermeticity, check_config_history
+# AI-hint: The drift checks whose subject is Python itself: resolver parity, served surface and test hermeticity.
+# AI-related: automation/98-drift-checks.sh, tools/mios_tracked.py, src/mios-rs/mios-tests/src/repo_checks/check_tools.rs, usr/lib/mios/mios_toml.py, usr/lib/mios/agent-pipe/mios_surface.py, tools/native/mios-resolver
+# AI-functions: check_resolver_differential_parity, check_surface_parity, check_test_hermeticity
 """Each subcommand is one check: it prints violations and exits non-zero.
 
 Every other check of the gate is a Rust program (mios-gate, miosd drift-check).
@@ -314,19 +314,8 @@ def check_test_hermeticity() -> int:
     return 0
 
 
-def check_config_history() -> int:
-    """VECTOR-05: config_event time-travel plan restores prior state (two-sided)."""
-    import subprocess
-    root = os.environ.get("MIOS_DRIFT_ROOT") or os.getcwd()
-    t = os.path.join(root, "usr/libexec/mios/test_config_history.py")
-    if not os.path.isfile(t):
-        print("config-history: %s missing" % t, file=sys.stderr)
-        return 1
-    return subprocess.run([sys.executable, t]).returncode
-
-
 _SUBCOMMAND_NAMES = (
-    "resolver-differential-parity", "surface-parity", "test-hermeticity", "config-history",
+    "resolver-differential-parity", "surface-parity", "test-hermeticity",
 )
 SUBCOMMANDS = {k: globals()["check_" + k.replace("-", "_")] for k in _SUBCOMMAND_NAMES}
 

@@ -16,9 +16,11 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from mios_config import PORT, _toml_section
+from mios_config import MCP_SERVER_PORT, PORT, _toml_section
+import mios_callers
 import mios_capreg
 import mios_interop
+import mios_public_web
 import mios_crl
 import mios_a2a_principal as _a2a_pp
 from mios_pipe.federation import a2a_msg as _msg, payload_negotiation as _pn
@@ -361,7 +363,7 @@ def _a2a_principal_metadata(text: str, peer_id: str,
     return _a2a_pp.build_metadata(PASSPORT_AGENT_NAME, principal, peer_id,
                                   context_id, text, _passport_sign)
 
-_CRL_PATH = env_str("MIOS_CRL_PATH", "/usr/share/mios/ai/v1/crl.json")
+_CRL_PATH = env_str("MIOS_CRL_PATH", "/var/lib/mios/agent-pipe/crl.json")
 _CRL_CACHE: dict = {"mtime": -1.0, "crl": None}
 
 def _load_crl() -> "mios_crl.CRL":
@@ -381,10 +383,15 @@ _revoke_ids_from_body = _crl.revoke_ids_from_body
 
 async def caller_key_revoke_logic(request) -> JSONResponse:
     _tok = (request.headers.get("authorization") or "").removeprefix("Bearer ").strip()
-    if _check_inbound_principal is None or _check_inbound_principal(_tok) is None:
+    who = _check_inbound_principal(_tok) if _check_inbound_principal else None
+    if who is None:
         return JSONResponse(
             content={"error": {"message": "unauthorized",
                                "type": "invalid_request_error"}}, status_code=401)
+    if who.get("scope") != "full":          # a narrow key must not lock others out
+        return JSONResponse(
+            content={"error": {"message": "revoking needs a key of scope full",
+                               "type": "invalid_request_error"}}, status_code=403)
     try:
         body = await request.json()
     except Exception:  # noqa: BLE001
@@ -479,6 +486,8 @@ async def _a2a_fire_push_notifications(task: dict) -> None:
         if tok:
             headers["Authorization"] = f"Bearer {tok}"
         try:
+            if await asyncio.to_thread(mios_public_web.on_this_machine, url):
+                raise PermissionError("another machine may not have this one post to its own local services")
             await client.post(url, json=task_redacted, headers=headers, timeout=10.0)
         except Exception as e:  # noqa: BLE001
             log.warning("a2a push notification to %s failed: %s", url, e)
@@ -512,7 +521,7 @@ async def _a2a_dispatch_send(task: dict,
         client = await _get_client()
         r = await client.post(
             f"http://127.0.0.1:{PORT}/v1/chat/completions",
-            json=body,
+            json=body, headers=mios_callers.passed_on(),
             timeout=httpx.Timeout(connect=5.0, read=600.0,
                                   write=10.0, pool=10.0),
         )
@@ -808,6 +817,7 @@ async def a2a_peers_list() -> JSONResponse:
                 "protocolVersion": v.get("protocolVersion"),
                 "agent_name": v.get("agent_name"),
                 "skills_count": len(v.get("skills") or []),
+                "card_signature": v.get("card_signature"),
                 "payload_format": v.get("payload_format") or _pn.FORMAT_TEXT,
                 "payload_fallback": v.get("payload_fallback"),
                 "reasoning_profile": v.get("reasoning_profile"),

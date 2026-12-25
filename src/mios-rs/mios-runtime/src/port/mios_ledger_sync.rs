@@ -646,12 +646,18 @@ mod tests {
             "Block 0 signature verification failed",
             "Block 1 signature verification failed",
         ];
-        for (key, want) in [("k1", vec![]), ("no", wrong_key)] {
-            assert_eq!(
-                verify(&blocks(&src).unwrap(), Some(key)).unwrap(),
-                want,
-                "{key}"
-            );
+        for (key, want) in [
+            (None, vec![]),
+            (Some("k1"), vec![]),
+            (Some("no"), wrong_key),
+        ] {
+            let found = verify(&blocks(&src).unwrap(), key).unwrap();
+            assert_eq!(found, want, "{key:?}");
+        }
+        for (key, code) in [("k1", 0), ("no", 1)] {
+            let line = format!("--secret-key={key} verify --dir={src}");
+            let args: Vec<_> = line.split(' ').map(String::from).collect();
+            assert_eq!(main(&args), code, "{key}");
         }
         let log = dir("r/x.log");
         for copied in [2, 0] {
@@ -661,6 +667,32 @@ mod tests {
         let journal = fs::read_to_string(Path::new(&dst).join("ledger.jsonl")).unwrap();
         assert_eq!(journal, PYTHON_BLOCKS.join("\n") + "\n");
 
+        let long = dir("long");
+        let mut head: Option<Block> = None;
+        blocks(&long).unwrap();
+        for index in 0..150 {
+            let block = Block::next(head.as_ref(), Json::Int(index), Some("k1")).unwrap();
+            assert!(block.signature.is_some());
+            commit(&long, &block).unwrap();
+            head = Some(block);
+        }
+        let copy = dir("long-copy");
+        assert_eq!(replicate(&long, &copy, "", None).unwrap().0, 150);
+        let copied = blocks(&copy).unwrap();
+        assert_eq!(copied.len(), 150);
+        assert!(verify(&copied, Some("k1")).unwrap().is_empty());
+        // A chain starts at block 0, which follows nothing.
+        for (index, parent, why) in [
+            (1, GENESIS.to_owned(), "Genesis block index must be 0"),
+            (0, "1".repeat(64), "Genesis block prev_hash must be"),
+        ] {
+            let mut first = Block::next(None, Json::Int(1), None).unwrap();
+            (first.index, first.prev_hash) = (index, parent);
+            first.block_hash = first.header_hash();
+            let found = verify(&[first], None).unwrap();
+            assert!(found.len() == 1 && found[0].starts_with(why), "{found:?}");
+        }
+
         let refused = |dst: &str, start: &str, held: usize| {
             let error = replicate(&src, dst, "", None).unwrap_err().to_string();
             assert!(error.starts_with(start), "{error}");
@@ -669,6 +701,16 @@ mod tests {
         blocks(&fork).unwrap();
         commit(&fork, &Block::next(None, Json::Int(7), None).unwrap()).unwrap();
         refused(&fork, "Ledger fork/divergence detected at block index 0", 1);
+        let (later, held) = (dir("later"), blocks(&src).unwrap());
+        blocks(&later).unwrap();
+        commit(&later, &held[0]).unwrap();
+        let other = Block::next(Some(&held[0]), Json::Int(7), None).unwrap();
+        commit(&later, &other).unwrap();
+        refused(
+            &later,
+            "Ledger fork/divergence detected at block index 1",
+            2,
+        );
         let path = Path::new(&src).join("blocks/block_00000001.json");
         fs::write(&path, PYTHON_BLOCKS[1].replace("\"s\"", "\"t\"")).unwrap();
         refused(
@@ -682,6 +724,54 @@ mod tests {
             error.ends_with("Corrupted block missing field 'index'"),
             "{error}"
         );
+
+        // Blocks link by hash, and each sync copies only the new ones.
+        let payloads = [
+            r#"{"uid":1000,"action":"create"}"#,
+            r#"{"nested":{"z":10,"y":20}}"#,
+            r#"{"status":"approved"}"#,
+            "3",
+            "4",
+        ];
+        let (grown, copy, log) = (dir("grown"), dir("copy"), dir("grown.log"));
+        let command = |line: String| {
+            let words: Vec<_> = line.split(' ').map(str::to_owned).collect();
+            execute(&arguments(&words).unwrap()).unwrap()
+        };
+        let check = |dir: &str| command(format!("--secret-key k verify --dir {dir}"));
+        for (new, total) in [(&payloads[..3], 3), (&payloads[3..], 5)] {
+            for payload in new {
+                let line = format!("--secret-key k append --dir {grown} --payload {payload}");
+                assert_eq!(command(line), 0, "{payload}");
+            }
+            let (synced, count, report) = replicate(&grown, &copy, &log, Some("k")).unwrap();
+            assert_eq!((synced, count), (new.len(), total));
+            assert_eq!(report.get("status"), Some(&text("synchronized")));
+            assert_eq!((check(&copy), blocks(&copy).unwrap().len()), (0, total));
+        }
+        let counts: Vec<_> = fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|line| parse(line).unwrap().get("synced_blocks").cloned())
+            .collect();
+        assert_eq!(counts, [Some(Json::Int(3)), Some(Json::Int(2))]);
+        let mut chain = blocks(&copy).unwrap();
+        let mut parent = GENESIS;
+        for (index, (block, payload)) in chain.iter().zip(payloads).enumerate() {
+            let seen = (block.index, block.prev_hash.as_str(), &block.payload);
+            assert_eq!(seen, (index as i64, parent, &parse(payload).unwrap()));
+            parent = &block.block_hash;
+        }
+        assert_eq!(
+            chain[1].payload_hash,
+            "43bcbc50e399ade64defadd44a55ce70de7884ba89316476c0b54a0b8f8a1822"
+        );
+        chain[1].prev_hash = "f".repeat(64);
+        chain[1].block_hash = chain[1].header_hash();
+        let faults = verify(&chain[..2], None).unwrap();
+        assert!(faults[0].contains("does not match parent"), "{faults:?}");
+        commit(&copy, &chain[1]).unwrap();
+        assert_eq!(check(&copy), 1);
 
         // `..` is folded in the text, so a missing directory on the way is neither needed nor made.
         let through_missing = format!("{empty}/../gone/../fork");

@@ -1,22 +1,18 @@
 #!/usr/bin/env python3
-# AI-hint: Runs seed-db-config.py (compiled into miosd) against a loopback server that speaks the PostgreSQL protocol, and checks the build phases it commits; also that no credential leaks from mios-credential or the installer.
-# AI-functions: FakePostgres, seed, TestLogicalPhaseCatalog, TestSentinelCredentialNoLeak
+# AI-hint: A loopback server that speaks the PostgreSQL protocol and keeps the rows that seed-db-config.py commits, for test_mios_firstboot_seeders.py. The seeder itself is tested in mios-tests.
+# AI-functions: FakePostgres, seed, seeded
 
 import json
 import os
 import re
-import shutil
 import socketserver
 import struct
 import subprocess
-import sys
 import tempfile
 import threading
-import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-MANIFEST = ROOT / "usr/share/mios/mios.toml"
 # A loopback address that is none of the names by which a MiOS machine reaches its own database.
 HOST = "127.0.0.2"
 
@@ -31,7 +27,7 @@ class FakePostgres(socketserver.ThreadingTCPServer):
 
     def __init__(self):
         super().__init__((HOST, 0), self.Client)
-        self.connections, self.pending, self.committed = 0, [], []
+        self.login, self.connections, self.pending, self.committed = {}, 0, [], []
 
     def __enter__(self):
         threading.Thread(target=self.serve_forever, daemon=True).start()
@@ -44,6 +40,11 @@ class FakePostgres(socketserver.ThreadingTCPServer):
     def rows(self, table):
         """The committed rows of `table`, each {column: value}."""
         return [row for name, row in self.committed if name == table]
+
+    def config_kv(self):
+        """{(scope, key): value} of the committed config_kv rows."""
+        return {(row["scope"], row["key"]): row["value"] for row in self.rows("config_kv")
+                if "scope" in row}      # the row of [verbs._defaults] too
 
     class Client(socketserver.StreamRequestHandler):
         disable_nagle_algorithm, wbufsize = True, -1
@@ -59,7 +60,8 @@ class FakePostgres(socketserver.ThreadingTCPServer):
             head = self.rfile.read(4)
             if len(head) < 4:
                 return
-            self.rfile.read(struct.unpack("!i", head)[0] - 4)
+            words = self.rfile.read(struct.unpack("!i", head)[0] - 4)[4:].split(b"\0")
+            server.login = {k.decode(): v.decode() for k, v in zip(words[::2], words[1::2]) if k}
             self.send(b"R", struct.pack("!i", 0))
             self.send(b"Z", b"I")
             while kind := self.rfile.read(1):
@@ -130,209 +132,19 @@ def seed(case, server, toml, *command, **env):
     return done
 
 
-class TestLogicalPhaseCatalog(unittest.TestCase):
-    def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix="mios-seed-phases-")
-        self.addCleanup(self.temporary.cleanup)
-        self.directory = Path(self.temporary.name)
-
-    def program(self):
-        """The miosd that tools/lib/miosd.sh starts: the seeder starts this one, which names its parent."""
-        stub, found = self.directory / "parent", self.directory / "program"
-        stub.write_text(f'#!/bin/sh\nreadlink "/proc/$PPID/exe" > "{found}"\n')
-        stub.chmod(0o755)
-        with FakePostgres() as server:
-            seed(self, server, MANIFEST, MIOS_MIOSD_BIN=str(stub))
-        return found.read_text().strip()
-
-    def catalog(self):
-        done = subprocess.run([self.program(), "build-phase-catalog", "--toml", str(MANIFEST)],
-                              capture_output=True, text=True, check=True, timeout=30)
-        return json.loads(done.stdout)
-
-    def installed(self):
-        """A system tree with the program where the image has it, and the tree itself."""
-        tree = self.directory / "tree"
-        program = tree / "usr/libexec/mios/miosd"
-        program.parent.mkdir(parents=True)
-        built = self.program()
-        try:
-            os.link(built, program)
-        except OSError:
-            shutil.copy2(built, program)
-        shutil.copytree(ROOT / "automation/firstboot", tree / "automation/firstboot")
-        return str(program), tree
-
-    def test_catalog_error_and_explicit_missing_native_binary_fail_before_connection(self):
-        invalid = self.directory / "invalid.toml"
-        text = MANIFEST.read_text()
-        self.assertIn('native = "chrony"', text)
-        invalid.write_text(text.replace('native = "chrony"', 'native = "unknown"'))
-        for toml, environment in [
-            (invalid, {}),
-            (MANIFEST, {"MIOS_MIOSD_BIN": str(self.directory/"missing")}),
-            (MANIFEST, {"MIOS_MIOSD_BIN": ""}),
-        ]:
-            with self.subTest(environment=environment), FakePostgres() as server:
-                done = seed(self, server, toml, **environment)
-                self.assertEqual(done.returncode, 1)
-                self.assertIn("Build phase catalog unavailable", done.stderr)
-                self.assertEqual(server.connections, 0)
-
-    def test_seed_records_all_logical_phases_with_real_native_provider_and_firstboot(self):
-        program, tree = self.installed()
-        started = self.directory / "started"
-        # A build left in the source folder does not replace the installed program.
-        for profile in ("release", "debug"):
-            old = tree / "src/mios-rs/target" / profile / "miosd"
-            old.parent.mkdir(parents=True)
-            old.write_text(f'#!/bin/sh\ntouch "{started}"\necho \'[{{"ordinal": 1, "script": "old", "deps": []}}]\'\n')
-            old.chmod(0o755)
-        with FakePostgres() as server:
-            done = seed(self, server, MANIFEST, program, "run", "seed-db-config.py")
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertFalse(started.exists())
-        records = server.rows("build_phase")
-        containers = [row for row in records if row["stage"] == "container"]
-        expected = self.catalog()
-        self.assertEqual([row["script"] for row in containers], [row["script"] for row in expected])
-        self.assertIn("42-chrony-render.sh", [row["script"] for row in containers])
-        self.assertIn("43-nut-render.sh", [row["script"] for row in containers])
-        for actual, row in zip(containers, expected):
-            self.assertEqual((actual["ordinal"], actual["deps"]), (row["ordinal"], row["deps"]))
-        firstboot = [row["script"] for row in records if row["stage"] == "firstboot"]
-        expected_firstboot = {"firstboot/"+path.name for path in (ROOT/"automation/firstboot").glob("*.sh")}
-        self.assertEqual(set(firstboot), expected_firstboot)
-        self.assertEqual(len(records), len(containers) + len(firstboot))
-
-class TestSentinelCredentialNoLeak(unittest.TestCase):
-    """task_2493: a deterministic sentinel credential must never reach stdout, stderr,
-    error messages, or generated artifacts across mios-credential and
-    installation/mios-install.sh on both success and failure paths."""
-
-    SENTINEL = "MIOS-SENTINEL-CRED-9f3c7a1e"
-
-    def setUp(self):
-        from pathlib import Path
-        import tempfile
-        self.root = Path(__file__).resolve().parents[3]
-        self.tmp = tempfile.TemporaryDirectory(prefix="mios-sentinel-audit-")
-        self.addCleanup(self.tmp.cleanup)
-        self.dir = Path(self.tmp.name)
-
-    def _assert_no_sentinel(self, *blobs: str) -> None:
-        for idx, blob in enumerate(blobs):
-            self.assertNotIn(self.SENTINEL, blob, f"sentinel leaked in output #{idx}")
-
-    def test_negative_control_detector_catches_planted_leak(self):
-        with self.assertRaises(AssertionError):
-            self._assert_no_sentinel(f"debug: password={self.SENTINEL}")
-
-    def test_mios_credential_cli_never_leaks_sentinel_on_success_or_failure(self):
-        import subprocess
-        cred = ["bash", str(ROOT / "tools/lib/miosd.sh"), "mios-credential"]
-        vendor = self.dir / "vendor.toml"
-        user = self.dir / "user.toml"
-        vendor.write_text(
-            '[identity]\nusername = "operator"\ndefault_password = "vendor-default-pw"\n'
-            '[autounattend.service]\nenable = false\n'
-            '[security.secret_keys]\npaths = ["identity.default_password", "portal.password"]\n'
-            '[security.operator_tier]\nvalues = ["identity.default_password"]\n'
-            '[portal]\npassword = "' + self.SENTINEL + '"\n',
-            encoding="utf-8",
-        )
-        user.write_text(f'[identity]\ndefault_password = "{self.SENTINEL}"\n', encoding="utf-8")
-        os.chmod(user, 0o600)
-        base_env = {
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "MIOS_VENDOR_TOML": str(vendor),
-            "MIOS_HOST_TOML": str(self.dir / "missing-host.toml"),
-            "MIOS_USER_TOML": str(user),
-            "MIOS_TOML": str(vendor),
-            **{name: os.environ[name] for name in ("MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR") if name in os.environ},
-        }
-        # Success paths: check, username, hash (outputs sha512-crypt, never plaintext).
-        for args in (["check"], ["username"], ["hash"]):
-            proc = subprocess.run([*cred, *args],
-                                  capture_output=True, text=True, env=base_env, timeout=15)
-            if proc.returncode == 127:
-                self.skipTest(proc.stderr.strip())
-            self.assertEqual(proc.returncode, 0, (args, proc.stderr))
-            self._assert_no_sentinel(proc.stdout, proc.stderr)
-            if args == ["hash"]:
-                self.assertTrue(proc.stdout.strip().startswith("$6$"))
-
-        # Failure paths: secret-path get refusal, bad env hash carrying sentinel, control-char password.
-        for args, extra_env in (
-            (["get", "identity.default_password"], {}),
-            (["get", "portal.password"], {}),
-            (["hash"], {"MIOS_USER_PASSWORD_HASH": self.SENTINEL}),
-            (["bake-hash"], {"MIOS_USER_PASSWORD_HASH": self.SENTINEL}),
-        ):
-            env = {**base_env, **extra_env}
-            proc = subprocess.run([*cred, *args],
-                                  capture_output=True, text=True, env=env, timeout=15)
-            self.assertNotEqual(proc.returncode, 0, (args, proc.stdout))
-            self._assert_no_sentinel(proc.stdout, proc.stderr)
-
-    def test_install_script_credential_writer_and_install_env_never_leak_sentinel(self):
-        import re
-        import subprocess
-        install_sh = (self.root / "installation/mios-install.sh").read_text(encoding="utf-8")
-        # 1) Verify install.env heredoc carries no secret variables and .git-credentials uses umask 077.
-        m_env = re.search(r'cat > "\$\{PROFILE_FILE\}" <<EOF(.*?)^EOF$', install_sh, re.S | re.M)
-        self.assertIsNotNone(m_env, "install.env heredoc missing in installation/mios-install.sh")
-        env_block = m_env.group(1)
-        for forbidden in ("USER_PASSWORD", "DEFAULT_PASSWORD", "TAILSCALE_KEY", "GH_TOKEN", "MIOS_PASSWORD", "MIOS_GITHUB_TOKEN"):
-            self.assertNotIn(forbidden, env_block, f"{forbidden} must never be written into install.env")
-        self.assertIn('(umask 077; printf \'https://%s:%s@github.com\\n\' "${LINUX_USER}" "${GH_TOKEN}" > "${home}/.git-credentials")', install_sh)
-
-        # 2) Execute the real write_operator_credential Python writer on success + 3 failure paths.
-        m_py = re.search(r"<<'OPERATOR_CREDENTIAL_PY'\n(.*?)\nOPERATOR_CREDENTIAL_PY", install_sh, re.S)
-        self.assertIsNotNone(m_py, "OPERATOR_CREDENTIAL_PY writer missing")
-        writer_code = m_py.group(1)
-
-        home = self.dir / "home"
-        home.mkdir()
-        # Success path: creates 0600 ~/.config/mios/mios.toml, zero sentinel in stdout/stderr.
-        ok = subprocess.run(
-            [sys.executable, "-I", "-c", writer_code, str(home)],
-            input=self.SENTINEL, capture_output=True, text=True, timeout=15,
-        )
-        self.assertEqual(ok.returncode, 0, ok.stderr)
-        self._assert_no_sentinel(ok.stdout, ok.stderr)
-        out_toml = home / ".config/mios/mios.toml"
-        self.assertEqual(os.stat(out_toml).st_mode & 0o777, 0o600)
-
-        # Failure path 1: control character in sentinel password.
-        ctrl = subprocess.run(
-            [sys.executable, "-I", "-c", writer_code, str(home)],
-            input=self.SENTINEL + "\n", capture_output=True, text=True, timeout=15,
-        )
-        self.assertNotEqual(ctrl.returncode, 0)
-        self._assert_no_sentinel(ctrl.stdout, ctrl.stderr)
-
-        # Failure path 2: shadowing fragment refuses without echoing sentinel.
-        drop_d = home / ".config/mios/mios.d"
-        drop_d.mkdir(parents=True)
-        (drop_d / "99-shadow.toml").write_text('[identity]\ndefault_password = "shadowed"\n', encoding="utf-8")
-        shad = subprocess.run(
-            [sys.executable, "-I", "-c", writer_code, str(home)],
-            input=self.SENTINEL + "-v2", capture_output=True, text=True, timeout=15,
-        )
-        self.assertNotEqual(shad.returncode, 0)
-        self._assert_no_sentinel(shad.stdout, shad.stderr)
-
-        # Failure path 3: unparseable existing mios.toml refuses without echoing sentinel.
-        (drop_d / "99-shadow.toml").unlink()
-        out_toml.write_text("[identity\nbroken = true\n", encoding="utf-8")
-        bad = subprocess.run(
-            [sys.executable, "-I", "-c", writer_code, str(home)],
-            input=self.SENTINEL, capture_output=True, text=True, timeout=15,
-        )
-        self.assertNotEqual(bad.returncode, 0)
-        self._assert_no_sentinel(bad.stdout, bad.stderr)
+def catalog_stub(directory):
+    """A miosd that knows one build phase, for a file that has none."""
+    path = Path(directory) / "catalog"
+    path.write_text('#!/bin/sh\necho \'[{"ordinal": 1, "script": "01-a.sh", "deps": []}]\'\n')
+    path.chmod(0o755)
+    return str(path)
 
 
-if __name__ == "__main__":
-    unittest.main()
+def seeded(case, text):
+    """(server, process) of a successful run on a file with this text."""
+    with tempfile.TemporaryDirectory(prefix="mios-seed-") as directory, FakePostgres() as server:
+        toml = Path(directory) / "mios.toml"
+        toml.write_text(text)
+        done = seed(case, server, toml, MIOS_MIOSD_BIN=catalog_stub(directory))
+        case.assertEqual(done.returncode, 0, done.stderr)
+        return server, done

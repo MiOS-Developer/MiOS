@@ -41,7 +41,7 @@ and the resulting image lint-clean.
 | --- | --- | --- |
 | `install_weak_deps` | `False` | dnf5 spelling (underscore, capital F). Passed as `--setopt=install_weak_deps=False` by every package-section install (`DNF_SETOPT` in `automation/lib/common.sh`); a `dnf install` on a running machine keeps Fedora's default, which includes recommended packages. dnf5 reads `/etc/dnf/dnf.conf` and its drop-ins, never `/usr/lib/dnf/dnf.conf`, and option names are case-sensitive. `install_weakdeps` (no underscore) is the dnf4 form and is **silently ignored** by dnf5 — this caused real bugs in an earlier KB. Without it, recommends/supplements bloat the image and bypass the curated package set. |
 | `keepcache` | `0` (with cache mount) | Avoid baking the package cache into the image layers; the BuildKit cache mount holds it instead (see below). |
-| `repo_gpgcheck` / `gpgcheck` | repo-specific | The Fedora 44 repos in `01-repos.sh` ship `repo_gpgcheck=0` with `gpgcheck=1` (per-package signature check on, repo-metadata signature check off). bootc-image-builder ISO depsolve is sensitive to having both `repo_gpgcheck=1` AND `gpgcheck=1` set together — configure carefully. |
+| `repo_gpgcheck` / `gpgcheck` | repo-specific | The Fedora 44 repos in `05-repos.sh` ship `repo_gpgcheck=0` with `gpgcheck=1` (per-package signature check on, repo-metadata signature check off). bootc-image-builder ISO depsolve is sensitive to having both `repo_gpgcheck=1` AND `gpgcheck=1` set together — configure carefully. |
 | `--skip-unavailable` / `--allowerasing` | per helper | The package helpers pass `--skip-unavailable` (external repos like crowdsec/tailscale aren't configured at every phase) and, for the strict foundation set, `--allowerasing` without `--best` (lets conflict resolution proceed by erasure on the F44↔ucore boundary). |
 | `tsflags` | `nodocs` (selective) | Only where MiOS doesn't ship man pages for that package. |
 
@@ -75,8 +75,8 @@ This is the build-side counterpart to the bootc lifecycle: the cache makes
 
 Only `kernel-modules-extra`, `kernel-devel`, `kernel-headers`, and
 `kernel-tools` may be installed (via the `kernel` package section, applied in
-`automation/02-kernel.sh`). **Never** install or upgrade `kernel`,
-`kernel-core`, `kernel-modules`, or `kernel-modules-core` — `02-kernel.sh`
+`automation/07-kernel.sh`). **Never** install or upgrade `kernel`,
+`kernel-core`, `kernel-modules`, or `kernel-modules-core` — `07-kernel.sh`
 explicitly excluded them (CHANGELOG v0.2.0). The base image
 (`ucore-hci:stable-nvidia`) owns the kernel and ships a working initramfs;
 upgrading it inside the container triggers dracut under the tmpfs mount
@@ -116,4 +116,4 @@ helpers honor.
 - `usr/share/doc/mios/reference/PACKAGES.md` — human-readable package rationale.
 - `usr/share/doc/mios/guides/engineering.md` — §Package management, §Containerfile conventions, §Upstream base image constraints (bootc) (the build-pipeline rules this doc supports).
 - `usr/share/mios/mios.toml` — `[packages.<section>].pkgs` (the package SSOT dnf5 is fed from).
-- `automation/01-repos.sh`, `automation/02-kernel.sh`, `automation/lib/{packages,common}.sh` — where these knobs are actually set.
+- `automation/05-repos.sh`, `automation/07-kernel.sh`, `automation/lib/{packages,common}.sh` — where these knobs are actually set.

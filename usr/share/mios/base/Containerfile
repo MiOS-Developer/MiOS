@@ -4,7 +4,7 @@ ARG MIOS_BASE_IMAGE=registry.fedoraproject.org/fedora-minimal:latest
 FROM ${MIOS_BASE_IMAGE}
 ARG MIOS_MCP_PACKAGES
 
-LABEL org.opencontainers.image.source="https://github.com/MiOS-Developer/MiOS"
+LABEL org.opencontainers.image.source="https://github.com/mios-developer/MiOS"
 LABEL org.opencontainers.image.title="mios-base"
 LABEL org.opencontainers.image.description="MiOS shared minimal Fedora base -- every MiOS service container derives FROM this so the bound-image store dedupes the base once."
 LABEL org.mios.consolidation.role="shared-service-base"

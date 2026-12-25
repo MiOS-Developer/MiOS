@@ -764,7 +764,8 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
         put("bin/mios-gen", "#!/bin/sh\necho \"$*\" >>\"$OUT/gen\"\n");
         put(
             "bin/mios-ai-config",
-            "#!/bin/sh\ncase $3 in --probe-inference) echo >\"$OUT/probed\";; *) cat;; esac\n",
+            "#!/bin/sh\ncase $3 in --probe-inference) echo >\"$OUT/probed\";; *) cat; \
+             [ -z \"$TMUX_PANE\" ] || tmux display-message -p -t \"$TMUX_PANE\" \"$TAGS\" >\"$OUT/projected\";; esac\n",
         );
         let own = "exec \"$ENTRY_EXE\" --exact front::entry::tests::a_launch_keeps_to_its_own_pane_and_runs_the_right_program --nocapture";
         put(
@@ -837,20 +838,24 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
         let (plain, tasked) = (wrapper(None), wrapper(Some("task-1")));
         let launch = format!("ENTRY_ARGS='--launch-agent|opencode' {own}");
         let as_head = format!("MIOS_AGENT_ROLE=head {launch}");
+        // Behind `--` a word is an operand, so this launch asks for no help.
+        let operand = launch.replacen("opencode", "opencode|--|--help", 1);
         let (id, other) = ("a".repeat(64), "b".repeat(64));
         let foreign = format!("MIOS_WORKER_LAUNCH_ID={other} {launch}");
-        // case, command, waiter, tags before, marked with the launch id, tags seen by the CLI, tags after
+        // case, command, waiter, tags before, marked with the launch id, tags during the launch, tags after
         for row in "\
             nested-head-pane launch absent claude|head|running no claude|head|running claude|head|running
             nested-inherited-head-role head absent claude|head|running no claude|head|running claude|head|running
             nested-worker-pane launch absent codex|worker|waiting no codex|worker|waiting codex|worker|waiting
             nested-designated-worker launch absent codex|worker|running yes codex|worker|running codex|worker|running
-            nested-foreign-launch-id foreign absent codex|worker|running yes - codex|worker|running
+            nested-foreign-launch-id foreign absent codex|worker|running yes codex|worker|running codex|worker|running
             own-agent launch absent || no opencode|| ||
+            own-foreign-launch-id foreign absent || no opencode|| ||
+            own-agent-operand operand absent || no opencode|| ||
             own-head head absent || no opencode|head| ||
             own-agent-state-set launch absent ||running no opencode||running ||
             own-agent-old-waiter launch old-waiter || no opencode|| ||
-            own-agent-waiter launch waiter || no - opencode||
+            own-agent-waiter launch waiter || no opencode|| opencode||
             wrapper plain absent || no opencode|worker|running ||
             wrapper-with-a-task tasked absent || no opencode|worker|running ||waiting"
             .lines()
@@ -859,10 +864,10 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
             let [case, command, waiter, before, marked, during, after] = row[..] else {
                 panic!("{row:?}")
             };
-            let during = during.trim_start_matches('-');
             let command = match command {
                 "head" => &as_head,
                 "foreign" => &foreign,
+                "operand" => &operand,
                 "plain" => &plain,
                 "tasked" => &tasked,
                 _ => &launch,
@@ -916,10 +921,13 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
                 let why = "mios-mcp-server: worker_binding_changed\n";
                 assert_eq!(seen("err"), why, "{case}");
             }
-            assert_eq!(seen("during").trim_end(), during, "{case}");
             assert_eq!(shown(&pane), after, "{case}");
             let ran = !refused && waiter != "waiter";
             assert_eq!(!seen("argv").is_empty(), ran, "{case}");
+            // The pane names its agent before the clients get their settings, also for a launch that is then refused.
+            let agent = |tags: &str| tags.split('|').next().map(str::to_owned);
+            assert_eq!(agent(&seen("projected")), agent(during), "{case}");
+            assert_eq!(seen("during").trim_end(), if ran { during } else { "" }, "{case}");
             assert!(!seen("env").contains(desk::AGENT_LAUNCH_PANE_ENV), "{case}");
             if waiter == "old-waiter" {
                 assert!(seen("pids").ends_with(&format!(" {}", seen("launcher"))));

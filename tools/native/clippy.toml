@@ -1,0 +1,4 @@
+# AI-hint: Clippy config for the tools/native workspace: tests may unwrap and panic, crates that opt into the workspace lints deny both in production code.
+# AI-related: tools/native/Cargo.toml, src/mios-rs/clippy.toml
+allow-unwrap-in-tests = true
+allow-panic-in-tests = true

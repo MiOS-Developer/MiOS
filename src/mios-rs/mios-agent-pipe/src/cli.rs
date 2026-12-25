@@ -54,7 +54,7 @@ fn on_runtime<F: Future<Output = Result<(), String>>>(work: impl FnOnce(Arc<App>
     }
 }
 
-/// Run the program `args` names, or return None when this is an ordinary relay call.
+/// Run the program `args` names, or return None when it is none of ours.
 /// Call it before the process starts any thread: the server takes systemd's variables out of the environment.
 pub fn dispatch(args: &[String]) -> Option<i32> {
     let find = |name: &str| TOOLS.iter().find(|tool| tool.0 == name);
@@ -65,14 +65,9 @@ pub fn dispatch(args: &[String]) -> Option<i32> {
     if args.get(1).map(String::as_str) != Some("run") {
         return None;
     }
-    match args.get(2).and_then(|name| find(name)) {
-        Some(tool) => Some(tool.1(&args[3..])),
-        None => {
-            let names: Vec<_> = TOOLS.iter().map(|tool| tool.0).collect();
-            eprintln!("usage: {program} run {{{}}} [ARGS]", names.join("|"));
-            Some(2)
-        }
-    }
+    // A name this crate does not know belongs to the relay's other programs, which print the usage.
+    let tool = find(args.get(2)?)?;
+    Some(tool.1(&args[3..]))
 }
 
 #[cfg(test)]
@@ -87,8 +82,8 @@ mod tests {
                 None,
             ),
             (&["mios-agent-relay"], None),
-            (&["mios-agent-relay", "run"], Some(2)),
-            (&["mios-agent-relay", "run", "mios-no-such"], Some(2)),
+            (&["mios-agent-relay", "run"], None),
+            (&["mios-agent-relay", "run", "mios-mcp-server"], None),
         ] {
             let args: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
             assert_eq!(dispatch(&args), want, "{args:?}");

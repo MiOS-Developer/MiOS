@@ -57,7 +57,7 @@ in `usr/lib/sysctl.d/99-mios-hardening.conf`.
 | Network: `rp_filter`, `tcp_syncookies`, `accept_redirects=0`, `accept_source_route=0`, `icmp_echo_ignore_broadcasts` | ✅ | `99-mios-hardening.conf` |
 | fapolicyd deny-by-default | ✅ (root constrained to `trust=1` RPM-signed binaries) | `etc/fapolicyd/fapolicyd.rules` |
 | USBGuard | ✅ (shipped + enabled in preset; admin generates an allow-policy) | `usr/lib/usbguard/usbguard-daemon.conf`, system preset |
-| firewalld default-deny | ✅ (default zone set to `drop`) | `automation/33-firewall.sh` |
+| firewalld default-deny | ✅ (default zone set to `drop`) | `automation/45-firewall.sh` |
 | Kernel module signing | ✅ (via base-image MOK) | inherited from `ucore-hci` |
 
 ## What MiOS diverges on (and why)

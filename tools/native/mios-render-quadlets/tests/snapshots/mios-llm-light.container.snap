@@ -55,6 +55,8 @@ WantedBy=multi-user.target default.target
 Delegate=yes
 EnvironmentFile=/etc/mios/install.env
 ExecStartPre=/usr/bin/podman --storage-opt=additionalimagestore=/usr/lib/bootc/storage image exists ghcr.io/mios-dev/mios-micro:latest
+ExecStopPost=-/usr/bin/miosd security gpu-wipe
+NFTSet=cgroup:inet:mios_isolation:svc_llm_light
 Restart=on-failure
 RestartSec=60s
 TimeoutStartSec=1800s

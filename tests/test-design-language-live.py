@@ -10,7 +10,7 @@
 # Negative control: run with MIOS_QS_DIR / MIOS_DESIGN_TREE pointing at main's tree; the alignment checks must FAIL.
 # Never touches the primary compositor: every hyprctl / grim / quickshell call carries the nested session's env.
 # AI-related: usr/share/mios/quickshell/Glass.qml, usr/share/mios/quickshell/GlassSurface.qml,
-# usr/share/mios/quickshell/AppMenu.qml, usr/share/mios/quickshell/PanelWindow.qml, tests/test-design-language.py,
+# usr/share/mios/quickshell/AppMenu.qml, usr/share/mios/quickshell/PanelWindow.qml, src/mios-rs/mios-tests/src/dock_and_shell_qml/design.rs,
 # tests/test-shell-hud-live.py (harness pattern), tests/fixtures/shell-hud/vptr.c
 # AI-functions: main, check, sh, shells_in, build_vptr, blobs, measure_row
 """Usage:

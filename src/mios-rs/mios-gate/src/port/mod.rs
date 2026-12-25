@@ -25,6 +25,8 @@ mod runtime_exec;
 mod runtime_images;
 mod runtime_provision;
 mod runtime_units;
+mod small_projections;
+mod source_sweeps;
 mod ssot_blades;
 mod ssot_formats;
 mod ssot_keys;
@@ -36,6 +38,7 @@ mod storage_tiers;
 pub mod support;
 mod tasks;
 mod unit_files;
+mod unit_literals;
 mod value_keys;
 mod verb_surface;
 
@@ -72,6 +75,8 @@ const CHECKS: &[&[Named]] = &[
     runtime_images::CHECKS,
     runtime_provision::CHECKS,
     runtime_units::CHECKS,
+    small_projections::CHECKS,
+    source_sweeps::CHECKS,
     ssot_blades::CHECKS,
     ssot_formats::CHECKS,
     ssot_keys::CHECKS,
@@ -82,6 +87,7 @@ const CHECKS: &[&[Named]] = &[
     storage_tiers::CHECKS,
     tasks::CHECKS,
     unit_files::CHECKS,
+    unit_literals::CHECKS,
     value_keys::CHECKS,
     verb_surface::CHECKS,
 ];

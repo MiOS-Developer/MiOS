@@ -1510,6 +1510,7 @@
     "random",
     "re",
     "read_resource",
+    "redact_log_handlers",
     "refine_intent",
     "reflect_on_step_failure",
     "register_inference_throttle_callback",
@@ -1550,6 +1551,6 @@
   ],
   "counts": {
     "routes": 147,
-    "provided": 1398
+    "provided": 1399
   }
 }

@@ -3437,6 +3437,21 @@ name = "mios-mcp-runner"
 version = "0.3.0"
 
 [[package]]
+name = "mios-mon"
+version = "0.3.0"
+dependencies = [
+ "chrono",
+ "crossterm",
+ "mios-resolver",
+ "ratatui",
+ "rustix",
+ "serde_json",
+ "sha2 0.10.9",
+ "toml",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "mios-node"
 version = "0.3.0"
 dependencies = [
@@ -3521,6 +3536,7 @@ dependencies = [
  "bcrypt",
  "chrono",
  "ed25519-dalek",
+ "flate2",
  "hmac 0.12.1",
  "image",
  "libc",
@@ -3531,6 +3547,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tar",
  "tempfile",
  "tiny_http",
  "tokio",
@@ -3547,7 +3564,6 @@ dependencies = [
 name = "mios-service-core"
 version = "0.3.0"
 dependencies = [
- "anyhow",
  "libc",
  "mios-resolver",
  "mios-unit-gen",
@@ -3638,6 +3654,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
+ "zbus",
 ]
 
 [[package]]
@@ -3715,6 +3732,7 @@ dependencies = [
  "mios-flatpak",
  "mios-flatpaks",
  "mios-mcp-runner",
+ "mios-mon",
  "mios-pc-control",
  "mios-pip-gravity",
  "mios-probe",

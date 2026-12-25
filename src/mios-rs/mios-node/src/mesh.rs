@@ -415,6 +415,24 @@ pub mod ble {
 
         #[test]
         fn test_ble_bootstrap_full_encrypted_provisioning_flow() {
+            // Phones in the field look for these ids and state numbers.
+            for (number, uuid) in [
+                BLE_SERVICE_UUID,
+                BLE_CHAR_IDENTITY_UUID,
+                BLE_CHAR_ECDH_UUID,
+                BLE_CHAR_PROVISION_UUID,
+            ]
+            .iter()
+            .enumerate()
+            {
+                let wanted = format!("4D494F53-{:04}-1000-8000-00805F9B34FB", number + 1);
+                assert_eq!(**uuid, wanted);
+            }
+            use BleBootstrapState::{Handshaking, Provisioned, Unprovisioned};
+            assert_eq!(
+                [Unprovisioned as u8, Handshaking as u8, Provisioned as u8],
+                [0, 1, 3]
+            );
             let adapter: Arc<dyn BleAdapter> = Arc::new(MockBleAdapter::new());
             let bootstrap = BleMeshBootstrap::new(42, Arc::clone(&adapter)).unwrap();
 
@@ -450,6 +468,7 @@ pub mod ble {
             assert_eq!(provisioned.ssid, "MiOS-Mesh-WiFi");
             assert_eq!(provisioned.psk, "Sup3rS3cur3P@ss");
             assert_eq!(provisioned.cluster_token, "tok_cluster_9988");
+            assert_eq!(provisioned.coordinator_endpoint, "192.168.1.1:8650");
             assert_eq!(bootstrap.state(), BleBootstrapState::Provisioned);
             assert!(!adapter.is_advertising()); // Advertising stopped upon successful bootstrap
         }
@@ -602,6 +621,37 @@ pub mod overlay {
             map.insert(node_id, PeerRoute::new(node_id, endpoints));
         }
 
+        /// Inserts or updates endpoints for a peer without resetting existing partition or health
+        /// telemetry. If the peer is already LAN-partitioned and had no overlay route, switches
+        /// `active_transport` to the highest-priority overlay transport now available.
+        pub fn upsert_peer_endpoints(
+            &self,
+            node_id: u32,
+            endpoints: HashMap<TransportType, String>,
+        ) {
+            if endpoints.is_empty() {
+                return;
+            }
+            let mut map = self.peers.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(peer) = map.get_mut(&node_id) {
+                for (transport, ep) in endpoints {
+                    peer.endpoints.insert(transport, ep);
+                    peer.transport_health.entry(transport).or_default();
+                }
+                if peer.is_lan_partitioned && peer.active_transport == TransportType::LanBroadcast {
+                    if peer.endpoints.contains_key(&TransportType::WireGuard) {
+                        peer.active_transport = TransportType::WireGuard;
+                    } else if peer.endpoints.contains_key(&TransportType::Tailscale) {
+                        peer.active_transport = TransportType::Tailscale;
+                    } else if peer.endpoints.contains_key(&TransportType::DirectTcp) {
+                        peer.active_transport = TransportType::DirectTcp;
+                    }
+                }
+            } else {
+                map.insert(node_id, PeerRoute::new(node_id, endpoints));
+            }
+        }
+
         /// Records a successful heartbeat received from a peer on a given transport.
         pub fn record_heartbeat(
             &self,
@@ -715,6 +765,50 @@ pub mod overlay {
                 latency_ms: latency,
             })
         }
+
+        pub fn registered_peers(&self) -> Vec<u32> {
+            let map = self.peers.lock().unwrap_or_else(|e| e.into_inner());
+            map.keys().copied().collect()
+        }
+
+        pub fn has_peer(&self, node_id: u32) -> bool {
+            let map = self.peers.lock().unwrap_or_else(|e| e.into_inner());
+            map.contains_key(&node_id)
+        }
+
+        pub fn has_overlay_route(&self, node_id: u32) -> bool {
+            let map = self.peers.lock().unwrap_or_else(|e| e.into_inner());
+            map.get(&node_id).is_some_and(|peer| {
+                peer.endpoints.contains_key(&TransportType::WireGuard)
+                    || peer.endpoints.contains_key(&TransportType::Tailscale)
+                    || peer.endpoints.contains_key(&TransportType::DirectTcp)
+            })
+        }
+
+        pub fn match_transport_for_endpoint(
+            &self,
+            node_id: u32,
+            endpoint: &str,
+        ) -> Option<TransportType> {
+            let map = self.peers.lock().unwrap_or_else(|e| e.into_inner());
+            let peer = map.get(&node_id)?;
+            peer.endpoints
+                .iter()
+                .find(|(_, ep)| ep.as_str() == endpoint)
+                .map(|(&transport, _)| transport)
+        }
+
+        pub fn transport_last_success_ms(
+            &self,
+            node_id: u32,
+            transport: TransportType,
+        ) -> Option<u64> {
+            let map = self.peers.lock().unwrap_or_else(|e| e.into_inner());
+            let peer = map.get(&node_id)?;
+            peer.transport_health
+                .get(&transport)
+                .map(|h| h.last_success_ms)
+        }
     }
 
     #[cfg(test)]
@@ -778,9 +872,10 @@ pub mod overlay {
             router.record_missed_heartbeat(202, TransportType::LanBroadcast, 1000);
             router.record_missed_heartbeat(202, TransportType::LanBroadcast, 2000);
             router.record_missed_heartbeat(202, TransportType::LanBroadcast, 3000);
+            assert!(router.is_peer_partitioned(202));
             assert_eq!(
-                router.select_route(202).unwrap().0,
-                TransportType::Tailscale
+                router.select_route(202).unwrap(),
+                (TransportType::Tailscale, "100.64.0.109:8650".to_string())
             );
 
             // LAN probes resume at t=4000

@@ -1472,6 +1472,25 @@ mod tier_tests {
     }
 
     #[test]
+    fn the_light_map_names_each_model_once_and_renders_tool_calls() {
+        let map = include_str!("../../../../usr/share/mios/llamacpp/mios-llm-light.yaml");
+        let map: Yaml = serde_yaml::from_str(map).unwrap();
+        let mut served = std::collections::BTreeSet::new();
+        for (name, model) in map["models"].as_mapping().unwrap() {
+            let aliases = model.get("aliases").and_then(Yaml::as_sequence);
+            for name in std::iter::once(name).chain(aliases.into_iter().flatten()) {
+                let name = name.as_str().unwrap();
+                assert!(served.insert(name), "{name} is served twice");
+            }
+            // Embedding and image-reading entries take no tool calls.
+            let argv: Vec<&str> = model["cmd"].as_str().unwrap().split_whitespace().collect();
+            let chat = !argv.contains(&"--embedding") && !argv.contains(&"--mmproj");
+            assert!(!chat || argv.contains(&"--jinja"), "{name:?}");
+        }
+        assert!(served.contains("granite4.1:8b") && served.contains("lfm2:700m"));
+    }
+
+    #[test]
     fn floor_rules_by_model_class() {
         let floor = Floor::from_ssot(&vendor()).unwrap();
         let f = |quant: &str, params_b: f64, active_b: f64, reasoning: bool| Facts {

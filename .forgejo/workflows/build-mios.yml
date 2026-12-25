@@ -119,6 +119,18 @@ jobs:
           git clone --depth 1 --branch "$ref" "$url" "${RUNNER_TEMP}/mios-bootstrap"
           echo "MIOS_BOOTSTRAP_ROOT=${RUNNER_TEMP}/mios-bootstrap" >> "$GITHUB_ENV"
 
+      - name: MiOS repo tests
+        # Every tool a row needs comes from [ci.fedora] and the native catalog, so a skipped row
+        # fails here, except the few that need a machine CI is not (NEEDS_MACHINE in
+        # src/mios-rs/mios-tests/src/support.rs).
+        env:
+          MIOS_TESTS_REQUIRE_TOOLS: "1"
+          MIOS_TEST_ONLINE: "1"
+        run: |
+          # Fedora keeps qmllint and qmltestrunner outside PATH.
+          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:/usr/lib64/qt6/bin:$PATH"
+          cargo test --manifest-path ./src/mios-rs/Cargo.toml -p mios-tests --locked -- --nocapture
+
       - name: Static analysis tier
         run: bash ./tests/run-suites.sh lint
 
@@ -131,7 +143,7 @@ jobs:
           cd ./src/mios-rs
           cargo fmt --all --check
           cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
+          cargo test --workspace --exclude mios-tests
           cd ../../tools/native
           cargo fmt --all --check
           cargo clippy --workspace --exclude mios-wallpaperd --all-targets -- -D warnings

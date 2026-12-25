@@ -5,13 +5,13 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 pub mod artifacts;
+pub mod field_hypervisor;
 pub mod masking;
+pub mod monitor;
 pub mod phase_cli;
 pub mod phase_log;
-pub mod version_manifest;
 pub mod root_merge;
-pub mod field_hypervisor;
-pub mod monitor;
+pub mod version_manifest;
 pub mod images {
     use serde::Serialize;
     use std::path::{Component, Path, PathBuf};
@@ -925,7 +925,10 @@ pub mod native_build {
                 }
             }
             for path in &selected.folded_links {
-                links.push(path.rsplit_once('/').ok_or("folded link has no directory")?);
+                links.push(
+                    path.rsplit_once('/')
+                        .ok_or("folded link has no directory")?,
+                );
             }
             for (directory, name) in links {
                 let directory = checked_directory(&prefix, directory)?;
@@ -1449,11 +1452,14 @@ fn native_config_document(doc: &toml::Value) -> Result<NativeConfig, String> {
         ("folded", &config.folded, "linux"),
         ("folded_windows", &config.folded_windows, "windows"),
     ] {
-        let builds = |name: &String| seen.contains(name) && supports_platform(&config, name, platform);
+        let builds =
+            |name: &String| seen.contains(name) && supports_platform(&config, name, platform);
         let mut folded = std::collections::BTreeSet::new();
         for (host, names) in hosts {
             if !builds(host) || folded_host(&config, host, platform).is_some() {
-                return Err(format!("[build.native.{table}] {host} cannot host programs"));
+                return Err(format!(
+                    "[build.native.{table}] {host} cannot host programs"
+                ));
             }
             for name in names {
                 if !builds(name) || name == host || !folded.insert(name) {
@@ -1503,7 +1509,11 @@ fn folded_links(config: &NativeConfig, host: &str, platform: &str) -> Vec<String
     }
     let mut links = std::collections::BTreeSet::new();
     for name in config.folded.get(host).into_iter().flatten() {
-        for group in config.categories.values().filter(|g| g.binaries.contains(name)) {
+        for group in config
+            .categories
+            .values()
+            .filter(|g| g.binaries.contains(name))
+        {
             let exposed = group.expose_bin.then_some("/usr/bin");
             for directory in std::iter::once(group.install_dir.as_str())
                 .chain(group.compat_dirs.iter().map(String::as_str))
@@ -2013,24 +2023,33 @@ compat_dirs = []
         assert!(!windows
             .iter()
             .any(|target| target.binary == "mios-controls"));
+        // The monitor is a name of miosd on both.
+        for (platform, plan) in [("linux", &plan), ("windows", &windows)] {
+            assert!(!plan.iter().any(|target| target.binary == "mios-mon"));
+            assert!(shipped_names(&config, platform).any(|name| name == "mios-mon"));
+            assert_eq!(folded_host(&config, "mios-mon", platform), Some("miosd"));
+        }
         // Windows carries the wallpaper in its own launcher, Linux in miosd.
         assert!(windows.iter().any(|target| target.binary == "mios-launch"));
         assert!(!windows
             .iter()
             .any(|target| target.binary == "mios-wallpaperd"));
         assert!(shipped_names(&config, "windows").any(|name| name == "mios-wallpaperd"));
-        assert_eq!(folded_host(&config, "mios-wallpaperd", "windows"), Some("mios-launch"));
-        assert!(plan
-            .iter()
-            .any(|target| target.binary == "mios-gen"
-                && target.folded_links.contains(&"/usr/bin/mios-render-quadlets".to_string())));
+        assert_eq!(
+            folded_host(&config, "mios-wallpaperd", "windows"),
+            Some("mios-launch")
+        );
+        assert!(plan.iter().any(|target| target.binary == "mios-gen"
+            && target
+                .folded_links
+                .contains(&"/usr/bin/mios-render-quadlets".to_string())));
         assert!(plan
             .iter()
             .any(|target| target.binary == "mios-node" && target.category == "daemons"));
-        assert!(plan
-            .iter()
-            .any(|target| target.binary == "miosd"
-                && target.folded_links.contains(&"/usr/bin/mios-wallpaperd".to_string())));
+        assert!(plan.iter().any(|target| target.binary == "miosd"
+            && target
+                .folded_links
+                .contains(&"/usr/bin/mios-wallpaperd".to_string())));
         assert!(plan.len() >= 10);
 
         // Reproduce the CI failure against real Cargo metadata, including the

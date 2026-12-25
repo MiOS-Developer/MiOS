@@ -11,8 +11,8 @@ Subcommands (root = $MIOS_ROOT or --root, default: two levels above this file):
 
 Byte-identity contract: the output equals the compiled generator's tracked
 projection (port/network placeholders stay for the bake renderer). A
-placeholder only the resolver's export map can resolve is refused (exit 3)
-rather than guessed, so a family that needs it cannot be flipped to python.
+placeholder that names no single SSOT value is refused (exit 3) rather than
+guessed, so a family that needs it cannot be flipped to python.
 """
 import argparse
 import os
@@ -78,7 +78,45 @@ def _lookup(ssot, name):
         if isinstance(u, str) and u.strip() and not any(ord(c) < 32 or ord(c) == 127 for c in u):
             return u
         return None
-    return None  # bake mode: ports/network stay as written
+    if name.startswith(OWNED_PREFIXES) or not name.startswith("MIOS_"):
+        return None  # bake mode: ports/network stay as written
+    found = list(_named(ssot, name[5:].lower()))
+    return found[0] if len(found) == 1 and found[0] and "${" not in found[0] else None
+
+
+def _named(table, name):
+    """Every text or number whose path, joined with _, is `name`."""
+    for key, value in table.items():
+        key = key.lower().replace("-", "_")
+        if isinstance(value, dict):
+            if name.startswith(key + "_"):
+                yield from _named(value, name[len(key) + 1:])
+        elif key == name and isinstance(value, (str, int)) and not isinstance(value, bool):
+            yield str(value)
+
+
+def with_base(sections, bases):
+    """The unit with its [unit_bases] directives: `base` puts them after the
+    description, `extends` fills each "@base" in place and appends the rest."""
+    sections = dict(sections)
+    base, ext = sections.pop("base", None), sections.pop("extends", None)
+    for want in (base, ext):
+        if want is not None and want not in bases:
+            raise Unrenderable(f"unknown unit base {want}")
+    for sec, kv in bases.get(base, {}).items():
+        own = sections.get(sec, {})
+        lead = {k: v for k, v in own.items() if k in ("Description", "Documentation", "comment")}
+        shared = {k: v for k, v in kv.items() if k not in own}
+        sections[sec] = {**lead, **shared, **{k: v for k, v in own.items() if k not in lead}}
+    for sec, kv in bases.get(ext, {}).items():
+        own = {k: kv.get(k, v) if v == "@base" else v for k, v in sections.get(sec, {}).items()}
+        have = {k.split("#")[0] for k in own}
+        sections[sec] = {**own, **{k: v for k, v in kv.items()
+                                   if k.split("#")[0] not in have and not k.startswith("comment")}}
+    for sec, table in sections.items():
+        if isinstance(table, dict) and "@base" in table.values():
+            raise Unrenderable(f"[{sec}] has an @base without a matching base")
+    return sections
 
 
 def resolve(key, value, ssot):
@@ -106,7 +144,7 @@ def resolve(key, value, ssot):
             resolved = _lookup(ssot, name)
             if resolved is None and not name.startswith(OWNED_PREFIXES) \
                     and name not in ("MIOS_REMOTE_RDP_OPERATOR_UID", "MIOS_IDENTITY_USERNAME"):
-                raise Unrenderable(f"{placeholder} needs the resolver export map")
+                raise Unrenderable(f"{placeholder} names no single value in mios.toml")
         out.append(resolved if resolved is not None else placeholder)
         rest = rest[end + 1:]
     out.append(rest)
@@ -175,7 +213,7 @@ def render_all(ssot, families=None):
         if not isinstance(sections, dict) or (families is not None and family_of(name) not in families):
             continue
         try:
-            body = render_unit(sections, ssot)
+            body = render_unit(with_base(sections, ssot.get("unit_bases", {})), ssot)
         except Unrenderable as e:
             refused[name] = str(e)
             continue

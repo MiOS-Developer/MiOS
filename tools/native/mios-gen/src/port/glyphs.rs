@@ -543,35 +543,133 @@ mod tests {
         export_themes(&data, &out, false).unwrap();
         export_themes(&data, &out, true).unwrap();
         let path = out.join("MiOS-Light.toml");
-        std::fs::write(&path, light + "\n").unwrap();
+        let edited = light + "\n";
+        std::fs::write(&path, &edited).unwrap();
         assert_eq!(
             export_themes(&data, &out, true).unwrap_err(),
             format!("{} differs from the current MiOS palette", path.display())
         );
+        // The dark theme is written first, so a broken light one must be found before that.
+        let dark = out.join("MiOS-Dark.toml");
+        std::fs::write(&dark, "existing").unwrap();
+        let mut broken = data;
+        broken["theme"]["palette"]["light"]["bg"] = "broken".into();
+        export_themes(&broken, &out, false).unwrap_err();
+        assert_eq!(std::fs::read(&dark).unwrap(), b"existing");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
+    }
+
+    /// The tables and keys are those of the two themes inside Android's Terminal app.
+    #[test]
+    fn the_shipped_and_a_named_palette_fill_the_import_format() {
+        use super::super::android_themes::tests::shipped_with;
+        const NAMED: &str = r##"
+[theme]
+palette_name = "example"
+[theme.palettes.example]
+bg = "#131357"
+fg = "#F8F8FA"
+ansi_2_green = "#143C5F"
+light = { bg = "colors.fg", fg = "colors.bg", ansi_2_green = "#289446" }
+"##;
+        let read = |data: &toml::Value, mode: &str| -> toml::Table {
+            render_theme(data, mode, mode).unwrap().parse().unwrap()
+        };
+        for changes in ["", NAMED] {
+            let data = shipped_with(changes);
+            let [light, dark] = ["light", "dark"].map(|mode| {
+                let theme = read(&data, mode);
+                assert_eq!(theme.keys().collect::<Vec<_>>(), ["name", "colors"]);
+                let scheme = support::at(&data, "theme.terminal.scheme_name").unwrap();
+                let title = format!("{} {mode}", scheme.as_str().unwrap());
+                assert_eq!(theme["name"].as_str(), Some(&*title));
+                let role = |key: &str| {
+                    let base = |key: &str| support::at(&data, &format!("colors.{key}"));
+                    let own = support::at(&data, &format!("theme.palette.{mode}.{key}"));
+                    let value = own.or_else(|| base(key)).unwrap();
+                    match value.as_str().unwrap().strip_prefix("colors.") {
+                        Some(name) => base(name).unwrap().clone(),
+                        None => value.clone(),
+                    }
+                };
+                let ink = |table: &str| {
+                    let text = theme["colors"][table]["text"].clone();
+                    assert!([role("bg"), role("fg")].contains(&text), "{mode} {table}");
+                    text
+                };
+                let ansi = |first: usize, bright: &str| {
+                    let rows = ANSI.iter().enumerate();
+                    rows.map(|(i, key)| (*key, role(&format!("ansi_{}_{bright}{key}", first + i))))
+                        .collect()
+                };
+                let want: [(&str, Vec<(&str, toml::Value)>); 5] = [
+                    (
+                        "primary",
+                        vec![("background", role("bg")), ("foreground", role("fg"))],
+                    ),
+                    ("normal", ansi(0, "")),
+                    ("bright", ansi(8, "bright_")),
+                    (
+                        "cursor",
+                        vec![("cursor", role("cursor")), ("text", ink("cursor"))],
+                    ),
+                    (
+                        "selection",
+                        vec![("background", role("muted")), ("text", ink("selection"))],
+                    ),
+                ];
+                let colours = theme["colors"].as_table().unwrap();
+                assert_eq!(
+                    colours.keys().collect::<Vec<_>>(),
+                    want.each_ref().map(|t| t.0)
+                );
+                for (table, rows) in want {
+                    let have = colours[table].as_table().unwrap();
+                    let have: Vec<_> = have.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+                    assert_eq!(have, rows, "{mode} {table}");
+                    assert_ne!(rows[0].1, rows[1].1, "{mode} {table}");
+                }
+                theme["colors"].clone()
+            });
+            assert_ne!(light["primary"], dark["primary"]);
+            if changes == NAMED {
+                let green = [&light, &dark].map(|c| c["normal"]["green"].as_str().unwrap());
+                assert_eq!(green, ["#289446", "#143C5F"]);
+                let paper = [&light, &dark].map(|c| c["primary"]["background"].as_str().unwrap());
+                assert_eq!(paper, ["#F8F8FA", "#131357"]);
+            }
+        }
     }
 
     #[test]
     fn a_broken_palette_is_refused() {
-        let refused = |table: &str, key: &str, value: &str| {
+        let refused = |table: &str, key: &str, value: toml::Value| {
             let mut data = palette();
             let section = table.split('.').fold(&mut data, |v, part| &mut v[part]);
             let section = section.as_table_mut().unwrap();
-            section.insert(key.into(), value.into());
+            section.insert(key.into(), value);
             render_theme(&data, "dark", "Dark").unwrap_err()
         };
+        let red = "dark theme needs a valid #RRGGBB value for ansi_9_bright_red";
         for value in ["colors.missing", "#ABC", "#F0F0F0\"\n[other]"] {
-            assert_eq!(
-                refused("theme.palette.dark", "ansi_9_bright_red", value),
-                "dark theme needs a valid #RRGGBB value for ansi_9_bright_red"
-            );
+            let key = "ansi_9_bright_red";
+            assert_eq!(refused("theme.palette.dark", key, value.into()), red);
         }
         assert_eq!(
-            refused("theme.palette.dark", "bg", "#f0f0f0"),
+            refused("theme.palette.dark", "ansi_9_bright_red", false.into()),
+            red
+        );
+        let mut without = palette();
+        let colours = without["colors"].as_table_mut().unwrap();
+        colours.remove("ansi_9_bright_red").unwrap();
+        assert_eq!(render_theme(&without, "dark", "Dark").unwrap_err(), red);
+        assert_eq!(
+            refused("theme.palette.dark", "bg", "#f0f0f0".into()),
             "dark theme has identical foreground and background"
         );
         for name in [" ", "a\tb", "a\u{a0}b", "a\u{200b}b"] {
             assert_eq!(
-                refused("theme.terminal", "scheme_name", name),
+                refused("theme.terminal", "scheme_name", name.into()),
                 "missing or invalid [theme.terminal].scheme_name"
             );
         }
