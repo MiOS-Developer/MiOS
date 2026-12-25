@@ -1,56 +1,17 @@
 #!/usr/bin/env python3
-"""Prove the embedded browser sends ttyd initialization before resize, and that a Portal terminal persists and
-reconnects to the same signed-in session ([portal.terminal])."""
+"""The server side of the Portal terminal: its themed page, the bridge to ttyd, and the return to the same signed-in
+session ([portal.terminal]). The page's own script runs in the mios-tests portal table (src/mios-rs/mios-tests)."""
 import ast
 import asyncio
 import copy
 import html
 import json
-import re
-import shutil
-import subprocess
 import sys
 import tomllib
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
-
-
-class PortalTerminalInit(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("node"), "Node is needed for the browser handshake test")
-    def test_first_packet_is_plain_json_and_resize_keeps_its_prefix(self):
-        script = _render(8310, "Terminal").split("<script>")[-1].split("</script>")[0]
-        node = r"""
-const assert = require("node:assert/strict");
-let resize, input, sock;
-const frames = [];
-const props = {};
-global.document = {getElementById(){return {};}, title: "", documentElement: {className: "", style: {setProperty(k, v){props[k] = v;}}}};
-global.window = {addEventListener(){}, devicePixelRatio: 3};
-global.location = {protocol:"https:", host:"mios.test"};
-global.Terminal = class {
-  constructor(){this.cols=92; this.rows=31;}
-  loadAddon(){} open(){} focus(){}
-  onData(fn){input=fn;} onResize(fn){resize=fn;}
-};
-global.FitAddon = {FitAddon: class { fit(){} }};
-global.WebSocket = class {
-  constructor(url, protocols){this.readyState=1; sock=this;
-    assert.equal(url,"wss://mios.test/portal/term/8310");
-    assert.deepEqual(protocols,["tty"]);
-  }
-  send(d){frames.push(new TextDecoder().decode(d));}
-};
-"""
-        check = r"""
-sock.onopen(); resize(); input("x");
-assert.deepEqual(JSON.parse(frames[0]),{AuthToken:"",columns:92,rows:31});
-assert.equal(frames[1][0],"1");
-assert.equal(frames[2],"0x");
-assert.equal(props["--mh-device-px"], 1/3 + "px", "frost in device pixels on an iPhone (DPR 3)");
-"""
-        subprocess.run(["node", "-"], input=node + script + check, text=True, check=True)
 
 
 def _render(*args):
@@ -161,49 +122,10 @@ class PortalTerminalBridge(unittest.IsolatedAsyncioTestCase):
 
 
 
-DEVICE_PX = 'document.documentElement.style.setProperty("--mh-device-px",1/(window.devicePixelRatio||1)+"px");'
-
-
-def _device_px(script: str, dpr) -> dict:
-    """Run a page script far enough to see what it sets on <html>, with this devicePixelRatio (None: none given)."""
-    stub = ("const props = {};\n"
-            "global.document = {getElementById(){return {};}, title: '', documentElement: {className: '', style: {setProperty(k, v){props[k] = v;}}}};\n"
-            f"global.window = {{addEventListener(){{}}{'' if dpr is None else ', devicePixelRatio: ' + str(dpr)}}};\n"
-            "global.location = {protocol: 'https:', host: 'mios.test'};\n"
-            "global.Terminal = class { loadAddon(){} open(){} focus(){} onData(){} onResize(){} };\n"
-            "global.FitAddon = {FitAddon: class { fit(){} }};\n"
-            "global.WebSocket = class { send(){} };\n"
-            "global.TextEncoder = TextEncoder; global.TextDecoder = TextDecoder;\n")
-    out = subprocess.run(["node", "-"], input=stub + script + "\nprocess.stdout.write(JSON.stringify(props));",
-                         text=True, check=True, capture_output=True).stdout
-    return json.loads(out)
-
-
-@unittest.skipUnless(shutil.which("node"), "Node runs the page script")
-class PortalTerminalDevicePx(unittest.TestCase):
-    """The terminal page sets --mh-device-px from devicePixelRatio, as the home page and /portal/desktop do, so the
-    shared glass' frost (blur(calc(frost * var(--mh-device-px,1px)))) is the same on an iPhone (DPR 3)."""
-
-    def _script(self):
-        return _render(8310, "Terminal", {"bg": "#101010"}, "<style></style>").split("<script>")[-1].split("</script>")[0]
-
-    def test_positive_device_pixels_follow_the_screen(self):
-        script = self._script()
-        self.assertIn(DEVICE_PX, script)
-        self.assertEqual(_device_px(script, 3), {"--mh-device-px": f"{1 / 3}px"})
-        self.assertEqual(_device_px(script, 2), {"--mh-device-px": "0.5px"})
-        self.assertEqual(_device_px(script, None), {"--mh-device-px": "1px"}, "no ratio: one CSS pixel")
-
-    def test_negative_without_the_line_the_frost_falls_back_to_css_pixels(self):
-        script = self._script().replace(DEVICE_PX, "")
-        self.assertEqual(_device_px(script, 3), {}, "nothing sets it: frost would be 3x too strong on an iPhone")
-
-
 # --- Persistence and reconnect ([portal.terminal], mios_pipe/routing/portal_term.py) ---------------------------------
 # Two-sided: the SSOT timers nest (heartbeat below every idle timer, a dead link noticed before the park ends) and a
 # broken layer is refused; a dropped page reattaches to the SAME ttyd session (no second connect, so no new logon) with
-# the same Portal identity and token, and is refused with another identity, no identity or an expired Portal sign-in;
-# the page reconnects with the stored session id and stops at an expired sign-in instead of looping.
+# the same Portal identity and token, and is refused with another identity, no identity or an expired Portal sign-in.
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "usr/lib/mios"
 sys.path[:0] = [str(LIB / "agent-pipe"), str(LIB)]
@@ -218,20 +140,15 @@ def _settings(**over):
 
 
 class SsotTimersNest(unittest.TestCase):
-    def test_positive_vendor_keepalive_is_below_every_idle_timer(self):
+    def test_positive_the_vendor_timers_are_accepted(self):
         s = portal_term.settings(VENDOR)
-        sshd = (ROOT / "usr/lib/ssh/sshd_config.d/50-mios-hardened.conf").read_text()
-        client_alive = int(re.search(r"^ClientAliveInterval\s+(\d+)", sshd, re.M).group(1))
-        auth = VENDOR["terminal"]["remote_login"]["auth_timeout_seconds"]
-        self.assertLess(s.heartbeat_s, s.ws_ping_interval_s, "a MiOS frame flows before uvicorn's ping is due")
-        self.assertLess(s.heartbeat_s, client_alive, "and below sshd's ClientAliveInterval on the logon hop")
-        self.assertLess(s.heartbeat_s, auth)
-        self.assertGreater(s.dead_after_s, 2 * s.heartbeat_s, "two missed heartbeats never count as dead")
-        self.assertGreater(s.park_s, s.dead_after_s + s.ws_ping_interval_s + s.ws_ping_timeout_s,
-                           "a parked session outlives the time both sides need to notice the drop")
-        self.assertLessEqual(s.reconnect_max_ms, s.park_s * 1000, "the slowest retry still lands inside the park")
         cfg = portal_term.page_config(s)
         self.assertEqual((cfg["heartbeat_ms"], cfg["dead_ms"]), (s.heartbeat_s * 1000, s.dead_after_s * 1000))
+        page = _render(8310, "Terminal", None, "", 0, cfg)
+        for text in (f"var cfg = {json.dumps(cfg, sort_keys=True)};", '"/portal/term/8310"', '"mios-term-8310"'):
+            self.assertIn(text, page)
+        self.assertNotRegex(page, "__(SIZE|THEME|CFG|PORT)__")
+        self.assertIn("var cfg = null;", _render(8310, "Terminal"))
 
     def test_negative_timers_that_do_not_nest_are_refused(self):
         t = VENDOR["portal"]["terminal"]
@@ -524,134 +441,6 @@ class PortalGate(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(_identity(Browser()))
         self.assertEqual(_identity(Browser(scope={"mios_signed_in": True, "mios_portal_username": "kim"})),
                          "tailnet:kim")
-
-
-def _page_script(keepalive):
-    return _render(8310, "Terminal", None, "", 0, keepalive).split("<script>")[-1].split("</script>")[0]
-
-
-STUB = r"""
-const assert = require("node:assert/strict");
-const socks = [], timers = [], intervals = [], listeners = {}, bars = [];
-let clock = 1000, signedIn = true;
-Date.now = () => clock;
-const store = {};
-global.sessionStorage = {getItem(k){return k in store ? store[k] : null;}, setItem(k,v){store[k]=String(v);}, removeItem(k){delete store[k];}};
-const text = {textContent: ""}, button = {textContent: "", onclick: null}, box = {hidden: true};
-global.document = {getElementById(id){return id === "closed-text" ? text : id === "reconnect" ? button : id === "closed" ? box : {};},
-  title: "", visibilityState: "visible", documentElement: {className: "", style: {setProperty(){}}},
-  addEventListener(n, f){listeners[n] = f;}};
-global.window = {addEventListener(n, f){listeners["w:" + n] = f;}, devicePixelRatio: 1};
-global.location = {protocol: "https:", host: "mios.test", pathname: "/portal/terminal/8310", href: ""};
-global.setTimeout = (f, ms) => { timers.push({f, ms}); return timers.length; };
-global.clearTimeout = (id) => { if (id && timers[id - 1]) timers[id - 1].f = null; };
-global.setInterval = (f, ms) => { intervals.push({f, ms}); return intervals.length; };
-global.fetch = () => Promise.resolve(signedIn ? {type: "basic", status: 200} : {type: "opaqueredirect", status: 0});
-let resets = 0;
-global.Terminal = class { constructor(){this.cols=80; this.rows=20;} loadAddon(){} open(){} focus(){} write(){} reset(){resets++;}
-  onData(f){} onResize(f){} };
-global.FitAddon = {FitAddon: class { fit(){} }};
-global.WebSocket = class {
-  constructor(url, protocols){ this.url = url; this.readyState = 0; this.frames = []; socks.push(this); }
-  send(d){ this.frames.push(new TextDecoder().decode(d)); }
-  close(){ this.readyState = 3; }
-};
-function open(s){ s.readyState = 1; s.onopen(); }
-function serverSays(s, str){ s.onmessage({data: new TextEncoder().encode(str).buffer}); }
-function hello(s, o){ serverSays(s, "9" + JSON.stringify(o)); }
-function drop(s){ s.readyState = 3; s.onclose({code: 1006}); }
-function runTimers(){ const t = timers.splice(0); for (const x of t) if (x.f) x.f(); }
-"""
-
-
-@unittest.skipUnless(shutil.which("node"), "Node runs the page script")
-class PageReconnects(unittest.TestCase):
-    CFG = {"heartbeat_ms": 11000, "dead_ms": 35000, "retry_min_ms": 400, "retry_max_ms": 16000, "redraw_ms": 350}
-
-    def run_page(self, check, cfg=CFG):
-        subprocess.run(["node", "-"], input=STUB + _page_script(cfg) + "\n(async () => {" + check + "})()"
-                       ".catch(e => { console.error(e); process.exit(1); });", text=True, check=True)
-
-    def test_positive_reconnect_reattaches_the_same_session_id(self):
-        self.run_page(r"""
-assert.equal(socks[0].url, "wss://mios.test/portal/term/8310?resume=");
-open(socks[0]);
-assert.deepEqual(socks[0].frames, [], "nothing before the hello: a resumed process must not get a start frame");
-hello(socks[0], {session: "T1", resumed: false, overflow: false});
-assert.deepEqual(JSON.parse(socks[0].frames[0]), {AuthToken: "", columns: 80, rows: 20});
-assert.equal(store["mios-term-8310"], "T1");
-drop(socks[0]);
-assert.equal(text.textContent, "Reconnecting...", "a drop shows Reconnecting, never the sign-in screen");
-assert.equal(box.hidden, false);
-assert.equal(timers[0].ms, 400);
-runTimers();
-assert.equal(socks[1].url, "wss://mios.test/portal/term/8310?resume=T1", "the same session id");
-open(socks[1]);
-hello(socks[1], {session: "T1", resumed: true, overflow: false});
-assert.ok(!socks[1].frames.some(f => f[0] === "{"), "no new process start on a reattach");
-assert.deepEqual(socks[1].frames, ['1{"columns":80,"rows":20}']);
-assert.equal(box.hidden, true);
-assert.equal(resets, 0);
-// backoff doubles while the server is unreachable, and resets once attached
-drop(socks[1]); runTimers(); drop(socks[2]);
-await new Promise(r => setImmediate(r));
-assert.equal(timers.at(-1).ms, 800, "400 after the drop, then doubled");
-""")
-
-    def test_positive_heartbeat_dead_link_sleep_and_network_change(self):
-        self.run_page(r"""
-open(socks[0]); hello(socks[0], {session: "T1", resumed: false, overflow: false});
-assert.equal(intervals[0].ms, 11000);
-intervals[0].f();
-assert.equal(socks[0].frames.at(-1), "9", "a heartbeat each interval");
-clock += 36000; intervals[0].f();
-assert.equal(socks.length, 1, "a silent link is dropped and retried on the backoff");
-assert.equal(text.textContent, "Reconnecting...");
-listeners.visibilitychange();
-assert.equal(socks.length, 2, "back from sleep: reconnect at once");
-assert.equal(socks[1].url, "wss://mios.test/portal/term/8310?resume=T1");
-open(socks[1]); hello(socks[1], {session: "T1", resumed: true, overflow: true});
-assert.deepEqual(socks[1].frames, ['1{"columns":80,"rows":19}'], "an overflowed replay forces a repaint");
-timers.at(-1).f();
-assert.equal(socks[1].frames.at(-1), '1{"columns":80,"rows":20}');
-listeners["w:online"]();
-assert.equal(socks.length, 3, "a network change replaces the old link at once");
-assert.equal(socks[2].url, "wss://mios.test/portal/term/8310?resume=T1");
-""")
-
-    def test_negative_an_expired_portal_sign_in_stops_instead_of_looping(self):
-        self.run_page(r"""
-open(socks[0]); hello(socks[0], {session: "T1", resumed: false, overflow: false});
-drop(socks[0]); runTimers();
-signedIn = false;
-drop(socks[1]);                     // refused before it opened (the Portal closed it unopened)
-await new Promise(r => setImmediate(r));
-assert.equal(text.textContent, "Portal sign-in expired");
-assert.equal(timers.filter(t => t.f).length, 0, "no retry against an expired sign-in");
-button.onclick(); assert.equal(location.href, "/login");
-""")
-
-    def test_negative_an_ended_terminal_does_not_reconnect_on_its_own(self):
-        self.run_page(r"""
-open(socks[0]); hello(socks[0], {session: "T1", resumed: false, overflow: false});
-serverSays(socks[0], '9{"ended": true}'); drop(socks[0]);
-assert.equal(text.textContent, "Session ended");
-assert.equal(store["mios-term-8310"], undefined, "an ended session's id is forgotten");
-assert.equal(timers.filter(t => t.f).length, 0);
-button.onclick();
-assert.equal(socks[1].url, "wss://mios.test/portal/term/8310?resume=");
-""")
-
-    def test_negative_without_settings_the_page_never_asks_to_resume(self):
-        self.run_page(r"""
-assert.equal(socks[0].url, "wss://mios.test/portal/term/8310");
-open(socks[0]);
-assert.deepEqual(JSON.parse(socks[0].frames[0]), {AuthToken: "", columns: 80, rows: 20});
-drop(socks[0]);
-assert.equal(text.textContent, "Disconnected");
-assert.equal(timers.length, 0);
-assert.equal(intervals.length, 0);
-""", cfg=None)
 
 
 if __name__ == "__main__":

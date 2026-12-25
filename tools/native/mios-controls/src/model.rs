@@ -153,6 +153,493 @@ pub fn field<'a>(b: &'a toml::Table, key: &str) -> &'a str {
     b.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
+// ---- the device columns of a binding row ----------------------------------------------------------------------
+
+/// The devices whose column is a device chord: "none", a chord, or { chord, bypass, passthrough, contexts }.
+pub const CHORD_DEVICES: &[&str] = mios_resolver::keybindings::CHORD_DEVICES;
+/// The only unbind word of every column.
+pub const UNBOUND: &str = mios_resolver::keybindings::UNBOUND;
+/// console { tmux, native, plain }: the MiOS-Tmux root-table key (any terminal or VT), the verb mios-inputd runs on a
+/// VT whose client is tmux, and the one it runs on a plain VT (no compositor, no tmux).
+pub const CONSOLE_KEYS: &[&str] = &["tmux", "native", "plain"];
+
+/// Every column of a [[keybindings.global.bindings]] row beside its keyboard chord, as the references this editor
+/// shows and edits (`set ID --col REF=VALUE`, the Bindings view's `o`).
+pub const COLUMNS: &[&str] = &[
+    "label",
+    "also",
+    "mouse",
+    "mouse.bypass",
+    "mouse.passthrough",
+    "mouse.contexts",
+    "touch",
+    "touch.bypass",
+    "touch.passthrough",
+    "touch.contexts",
+    "touchpad",
+    "touchpad.bypass",
+    "touchpad.passthrough",
+    "touchpad.contexts",
+    "controller",
+    "console.tmux",
+    "console.native",
+    "console.plain",
+    "remote.rdp_touch",
+    "remote.portal_web",
+    "remote.android",
+    "remote.windows",
+];
+
+/// What a column takes, for the prompt.
+pub fn column_hint(col: &str) -> &'static str {
+    match col {
+        "label" => "the action's name",
+        "also" => "more keyboard chords, comma list (empty = none)",
+        "mouse" => "none | MODS+mouse:272..279 | MODS+mouse_up|down|left|right",
+        "touch" => "none | touch:swipe:3-5:DIR | touch:edge:EDGE:DIR | touch:tap|hold:2-5",
+        "touchpad" => {
+            "none | touchpad:swipe:3-5:DIR | touchpad:pinch:2-5:in|out | touchpad:hold:3-5"
+        }
+        "controller" => {
+            "none | guide:tap|double|hold | guide:BTN_x | BTN_x[+BTN_y][:tap|:hold], comma list"
+        }
+        "console.tmux" => "none | one tmux root key with C- or M- (M-Space)",
+        "console.native" => {
+            "none | key:..., tmux:..., a verb that runs on a VT whose client is tmux"
+        }
+        "console.plain" => "none | key:..., a verb that runs on a plain VT",
+        "remote.rdp_touch" => "none | touch (follows the touch column)",
+        c if c.starts_with("remote.") => "none | a chord",
+        c if c.ends_with(".bypass") => "a bypass_mod chord of the same device (empty = none)",
+        c if c.ends_with(".passthrough") => "contexts that keep it for the app, comma list",
+        c if c.ends_with(".contexts") => "contexts, comma list (empty = the row's)",
+        _ => "",
+    }
+}
+
+fn comma_list(v: &str) -> Vec<String> {
+    v.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn strings(v: Vec<String>) -> Value {
+    Value::Array(v.into_iter().map(Value::String).collect())
+}
+
+/// The text of one column of a row ("" when the row does not carry it). A device chord in its table form shows its
+/// chord; lists are comma joined; the short `console = "none"` reads "none" for each of its keys.
+pub fn column_text(b: &toml::Table, col: &str) -> String {
+    let one_or_list = |v: Option<&Value>| match v {
+        Some(Value::String(s)) => s.clone(),
+        other => str_list(other).join(","),
+    };
+    match col.split_once('.') {
+        None if col == "also" || col == "controller" => one_or_list(b.get(col)),
+        None => match b.get(col) {
+            Some(Value::Table(t)) => field(t, "chord").to_owned(),
+            _ => field(b, col).to_owned(),
+        },
+        Some((head, key)) => match b.get(head) {
+            Some(Value::String(s)) if head == "console" && s == UNBOUND => s.clone(),
+            Some(Value::Table(t)) => one_or_list(t.get(key)),
+            _ => String::new(),
+        },
+    }
+}
+
+/// A row's device columns that are bound, as "column value" pairs for the table (label and the per-device
+/// sub-fields are left to the detail pane).
+pub fn bound_columns(b: &toml::Table) -> Vec<(&'static str, String)> {
+    COLUMNS
+        .iter()
+        .filter(|c| {
+            **c != "label"
+                && !c.starts_with("remote.")
+                && !CHORD_DEVICES
+                    .iter()
+                    .any(|d| c.starts_with(&format!("{d}.")))
+        })
+        .map(|c| (*c, column_text(b, c)))
+        .filter(|(_, v)| !v.is_empty() && v != UNBOUND)
+        .collect()
+}
+
+fn known_contexts(v: &str) -> Result<Vec<String>, String> {
+    let list = comma_list(v);
+    match list.iter().find(|c| !CONTEXTS.contains(&c.as_str())) {
+        Some(bad) => Err(format!(
+            "unknown context {bad:?}; one of {}",
+            CONTEXTS.join(",")
+        )),
+        None => Ok(list),
+    }
+}
+
+/// Write one column of a row after checking its value with the resolver's grammar (the same functions the gate
+/// calls); an unknown token, "" where a binding or "none" is due, and an unknown column are refused and the row is
+/// left as it was. Returns the text stored. `sep` is [keybindings.global].chord_sep, `namespaces` its
+/// action_namespaces.
+pub fn set_column(
+    b: &mut toml::Table,
+    col: &str,
+    value: &str,
+    sep: &str,
+    namespaces: &[String],
+) -> Result<String, String> {
+    use mios_resolver::keybindings as kb;
+    let v = value.trim();
+    if !COLUMNS.contains(&col) {
+        return Err(format!(
+            "unknown column {col:?}; one of {}",
+            COLUMNS.join(", ")
+        ));
+    }
+    let not_a_value = || format!("{col}: \"\" is not a value; use \"none\" to unbind");
+    let (head, key) = col.split_once('.').unwrap_or((col, ""));
+    match (head, key) {
+        ("label", _) => {
+            if v.is_empty() {
+                b.remove("label");
+            } else {
+                b.insert("label".into(), Value::String(v.into()));
+            }
+            Ok(v.into())
+        }
+        ("also", _) => {
+            let mut seen = vec![kb::normalize_chord(field(b, "chord"), sep).unwrap_or_default()];
+            for c in comma_list(v) {
+                let n = kb::normalize_chord(&c, sep).map_err(|e| format!("also {c:?}: {e}"))?;
+                if n.split('+').any(|t| t.starts_with("BTN_")) {
+                    return Err(format!(
+                        "also {c:?}: a controller button belongs in the controller column"
+                    ));
+                }
+                if seen.contains(&n) {
+                    return Err(format!("also {c:?} repeats a chord of this row"));
+                }
+                seen.push(n);
+            }
+            let list = comma_list(v);
+            if list.is_empty() {
+                b.remove("also");
+            } else {
+                b.insert("also".into(), strings(list.clone()));
+            }
+            Ok(list.join(","))
+        }
+        (device, "") if CHORD_DEVICES.contains(&device) => {
+            let Some(chord) = kb::normalize_device_chord(device, v)
+                .map_err(|e| format!("{device} {v:?}: {e}"))?
+            else {
+                // "none" drops the device's bypass/passthrough/contexts with it: they describe a chord
+                b.insert(device.into(), Value::String(UNBOUND.into()));
+                return Ok(UNBOUND.into());
+            };
+            match b.get_mut(device).and_then(Value::as_table_mut) {
+                Some(t) => {
+                    t.insert("chord".into(), Value::String(chord.clone()));
+                }
+                None => {
+                    // a newly bound device chord keeps the row's passthrough, as its keyboard chord does
+                    let pass = str_list(b.get("passthrough"));
+                    let value = if pass.is_empty() {
+                        Value::String(chord.clone())
+                    } else {
+                        let mut t = toml::Table::new();
+                        t.insert("chord".into(), Value::String(chord.clone()));
+                        t.insert("passthrough".into(), strings(pass));
+                        Value::Table(t)
+                    };
+                    b.insert(device.into(), value);
+                }
+            }
+            Ok(chord)
+        }
+        (device, sub) if CHORD_DEVICES.contains(&device) => {
+            let stored = match sub {
+                "bypass" if v.is_empty() => None,
+                "bypass" => Some(Value::String(
+                    kb::normalize_device_chord(device, v)
+                        .map_err(|e| format!("{col} {v:?}: {e}"))?
+                        .ok_or_else(|| format!("{col}: \"none\" is not a chord; leave it empty"))?,
+                )),
+                _ => Some(known_contexts(v)?)
+                    .filter(|l| !l.is_empty())
+                    .map(strings),
+            };
+            let chord = column_text(b, device);
+            if chord.is_empty() || chord == UNBOUND {
+                return match stored {
+                    None => Ok(String::new()),
+                    Some(_) => Err(format!(
+                        "{col}: bind the {device} column first (it is unbound)"
+                    )),
+                };
+            }
+            if !b.get(device).is_some_and(Value::is_table) {
+                let mut t = toml::Table::new();
+                t.insert("chord".into(), Value::String(chord.clone()));
+                b.insert(device.into(), Value::Table(t));
+            }
+            let t = b
+                .get_mut(device)
+                .and_then(Value::as_table_mut)
+                .ok_or("device column")?;
+            match stored {
+                Some(s) => t.insert(sub.into(), s),
+                None => t.remove(sub),
+            };
+            if t.len() == 1 {
+                b.insert(device.into(), Value::String(chord));
+            }
+            Ok(column_text(b, col))
+        }
+        ("controller", _) => {
+            if v.is_empty() {
+                return Err(not_a_value());
+            }
+            let mut tokens = Vec::new();
+            for t in comma_list(v) {
+                match kb::normalize_controller_binding(&t)
+                    .map_err(|e| format!("controller {t:?}: {e}"))?
+                {
+                    Some(c) if !tokens.contains(&c) => tokens.push(c),
+                    Some(_) => {}
+                    None if comma_list(v).len() > 1 => {
+                        return Err("controller \"none\" stands alone, not in a list".into())
+                    }
+                    None => tokens.push(UNBOUND.into()),
+                }
+            }
+            if tokens.is_empty() {
+                return Err(not_a_value());
+            }
+            let text = tokens.join(",");
+            b.insert(
+                "controller".into(),
+                if tokens.len() == 1 {
+                    Value::String(tokens.remove(0))
+                } else {
+                    strings(tokens)
+                },
+            );
+            Ok(text)
+        }
+        ("console", k) => {
+            if v.is_empty() {
+                return Err(not_a_value());
+            }
+            if v != UNBOUND {
+                if k == "tmux" {
+                    let (mods, _, _) = crate::layout::tmux_to_key(v)
+                        .filter(|_| !v.contains(char::is_whitespace))
+                        .ok_or_else(|| format!("console.tmux {v:?} is not one tmux key name"))?;
+                    if mods.is_empty() {
+                        return Err(format!("console.tmux {v:?} is a root-table key and needs C- or M- (a bare key is the focused pane's typing)"));
+                    }
+                } else {
+                    let ns = v
+                        .split_once(':')
+                        .filter(|(_, verb)| !verb.is_empty())
+                        .map(|(ns, _)| ns)
+                        .ok_or_else(|| {
+                            format!("{col} {v:?} must be \"none\" or <namespace>:<verb>")
+                        })?;
+                    if !namespaces.iter().any(|n| n == ns) {
+                        return Err(format!(
+                            "{col} {v:?}: unknown namespace {ns:?} (one of {})",
+                            namespaces.join(", ")
+                        ));
+                    }
+                    if k == "plain" && ns == "tmux" {
+                        return Err(format!("{col} {v:?} needs a tmux client; a plain VT takes key:, mios:graphical-vt or \"none\""));
+                    }
+                }
+            }
+            // the short `console = "none"` (or no column) becomes the full record: the gate wants all three keys
+            if !b.get("console").is_some_and(Value::is_table) {
+                let mut t = toml::Table::new();
+                for c in CONSOLE_KEYS {
+                    t.insert((*c).into(), Value::String(UNBOUND.into()));
+                }
+                b.insert("console".into(), Value::Table(t));
+            }
+            let t = b
+                .get_mut("console")
+                .and_then(Value::as_table_mut)
+                .ok_or("console column")?;
+            t.insert(k.into(), Value::String(v.into()));
+            Ok(v.into())
+        }
+        ("remote", k) => {
+            let ok = match (k, v) {
+                (_, "") => return Err(not_a_value()),
+                (_, UNBOUND) => true,
+                ("rdp_touch", s) => s == "touch",
+                (_, s) => kb::normalize_chord(s, "\0").is_ok(),
+            };
+            if !ok {
+                return Err(format!(
+                    "{col} {v:?} must be \"none\"{}",
+                    if k == "rdp_touch" {
+                        " or \"touch\" (follow the touch column)"
+                    } else {
+                        " or a chord"
+                    }
+                ));
+            }
+            if !b.get("remote").is_some_and(Value::is_table) {
+                b.insert("remote".into(), Value::Table(toml::Table::new()));
+            }
+            let t = b
+                .get_mut("remote")
+                .and_then(Value::as_table_mut)
+                .ok_or("remote column")?;
+            t.insert(k.into(), Value::String(v.into()));
+            Ok(v.into())
+        }
+        _ => Err(format!("unknown column {col:?}")),
+    }
+}
+
+/// A new host row's device columns: every device unbound, so the row passes the gate's coverage rule until a
+/// column is bound. Columns the row already carries are kept.
+pub fn fill_unbound_columns(b: &mut toml::Table) {
+    for c in CHORD_DEVICES.iter().chain(&["controller"]) {
+        b.entry(c.to_string())
+            .or_insert_with(|| Value::String(UNBOUND.into()));
+    }
+    b.entry("console").or_insert_with(|| {
+        Value::Table(
+            CONSOLE_KEYS
+                .iter()
+                .map(|k| (k.to_string(), Value::String(UNBOUND.into())))
+                .collect(),
+        )
+    });
+}
+
+/// One input of a controller map at an edge: a plain value is the press (and the tap), a pair is [tap, hold].
+fn map_edge(v: Option<&Value>, hold: bool) -> Option<&str> {
+    match v? {
+        Value::String(s) if !hold => Some(s),
+        Value::Array(a) if a.len() == 2 => a[usize::from(hold)].as_str(),
+        _ => None,
+    }
+}
+
+/// Keep each row's `controller` column true when the Guide layer, the room table or a row's action changes: a
+/// token follows its action to another Guide button or is dropped. Returns one line per change.
+pub fn reconcile_controller(draft: &mut Draft, before: &Draft, merged: &Value) -> Vec<String> {
+    use mios_resolver::keybindings as kb;
+    let old_action = |id: &str| {
+        before
+            .index(id)
+            .map(|i| field(&before.bindings[i], "action").to_owned())
+    };
+    let actions_moved = draft
+        .bindings
+        .iter()
+        .any(|b| old_action(field(b, "id")).is_some_and(|a| a != field(b, "action")));
+    // a column the person just wrote is the gate's to judge: only a table or action change moves tokens
+    if draft.system_layer == before.system_layer && draft.room == before.room && !actions_moved {
+        return Vec::new();
+    }
+    let code = |k: &str| kb::system_layer_code(k).ok();
+    let nav = at(merged, "keybindings.global.controller.nav");
+    let desktop = nav.and_then(|n| {
+        let name = n
+            .get("contexts")
+            .and_then(|c| c.get("desktop-2d"))
+            .and_then(Value::as_str)
+            .unwrap_or("desktop");
+        n.get(name)
+    });
+    let system_layer = draft.system_layer.clone();
+    let room = draft.room.clone();
+    let mut notes = Vec::new();
+    for row in draft.bindings.iter_mut() {
+        let tokens: Vec<String> = match row.get("controller") {
+            Some(Value::String(s)) if s != UNBOUND => vec![s.clone()],
+            Some(Value::Array(_)) => str_list(row.get("controller")),
+            _ => continue,
+        };
+        let (id, action) = (field(row, "id").to_owned(), field(row, "action").to_owned());
+        let was = old_action(&id).unwrap_or_else(|| action.clone());
+        let mut kept: Vec<String> = Vec::new();
+        for t in &tokens {
+            let Some(key) = t.strip_prefix("guide:") else {
+                // a button at an edge: dropped when only the room held it and the edit took it away
+                let (button, hold) = match t.rsplit_once(':') {
+                    Some((b, edge)) => (b, edge == "hold"),
+                    None => (t.as_str(), false),
+                };
+                let lost = !button.contains('+')
+                    && map_edge(before.room.get(button), hold) == Some(was.as_str())
+                    && map_edge(room.get(button), hold) != Some(action.as_str())
+                    && map_edge(desktop.and_then(|d| d.get(button)), hold) != Some(action.as_str());
+                if lost {
+                    notes.push(format!(
+                        "{id}: controller {t} dropped (the room no longer runs {action} there)"
+                    ));
+                } else {
+                    kept.push(t.clone());
+                }
+                continue;
+            };
+            let runs = |k: &str| {
+                system_layer
+                    .iter()
+                    .find(|(b, _)| code(b) == code(k))
+                    .map(|(_, a)| a.as_str())
+            };
+            // guide:tap|double|hold rest on tables this editor does not write
+            if matches!(key, "tap" | "double" | "hold") || runs(key) == Some(action.as_str()) {
+                kept.push(t.clone());
+                continue;
+            }
+            let claimed = |b: &str| {
+                tokens
+                    .iter()
+                    .chain(&kept)
+                    .filter_map(|x| x.strip_prefix("guide:"))
+                    .any(|k| code(k) == code(b))
+            };
+            match system_layer
+                .iter()
+                .find(|(b, a)| **a == action && !claimed(b))
+            {
+                Some((b, _)) => {
+                    notes.push(format!("{id}: controller {t} -> guide:{b}"));
+                    kept.push(format!("guide:{b}"));
+                }
+                None => notes.push(format!(
+                    "{id}: controller {t} dropped (Guide+{key} no longer runs {action})"
+                )),
+            }
+        }
+        if kept != tokens {
+            row.insert(
+                "controller".into(),
+                match kept.len() {
+                    0 => Value::String(UNBOUND.into()),
+                    1 => Value::String(kept.remove(0)),
+                    _ => strings(kept),
+                },
+            );
+        }
+    }
+    notes
+}
+
+/// [keybindings.global].action_namespaces: the namespaces a console verb may name.
+pub fn action_namespaces(merged: &Value) -> Vec<String> {
+    str_list(at(merged, "keybindings.global.action_namespaces"))
+}
+
 pub struct Layers {
     pub root: PathBuf,
     pub user_path: PathBuf,
@@ -388,9 +875,24 @@ fn prune_empty(root: &mut toml_edit::Table, path: &[&str], original: &Value, pre
 
 fn to_edit_table(t: &toml::Table) -> Result<toml_edit::Table, String> {
     let text = toml::to_string(t).map_err(|e| e.to_string())?;
-    let doc: toml_edit::Document = text
+    let mut doc: toml_edit::Document = text
         .parse()
         .map_err(|e: toml_edit::TomlError| e.to_string())?;
+    // A row's records (console, remote, a device chord with its fields) stay inline, as the shipped rows write them:
+    // as [sub.tables] of an array entry they would be emitted by their position in this scratch document, under
+    // the wrong row.
+    let table = doc.as_table_mut();
+    let records: Vec<String> = table
+        .iter()
+        .filter(|(_, item)| item.is_table())
+        .map(|(k, _)| k.to_owned())
+        .collect();
+    for k in records {
+        if let Some(mut item) = table.remove(&k) {
+            item.make_value();
+            table.insert(&k, item);
+        }
+    }
     Ok(doc.as_table().clone())
 }
 
@@ -688,6 +1190,143 @@ editable = ["keybindings.global.bindings", "keybindings.global.controller.system
     }
 
     #[test]
+    fn rows_with_device_records_are_written_whole_and_read_back_equal() {
+        let (_d, mut l) = layers("");
+        let cols: toml::Table = r#"
+mouse = "none"
+touchpad = { chord = "touchpad:swipe:4:up", contexts = ["desktop-2d"] }
+controller = ["guide:tap", "BTN_SELECT:hold"]
+console = { tmux = "M-Space", native = "tmux:menu", plain = "none" }
+remote = { rdp_touch = "touch", portal_web = "none" }
+"#
+        .parse()
+        .unwrap();
+        let rows = l.base["keybindings"]["global"]["bindings"]
+            .as_array_mut()
+            .unwrap();
+        let mut second = rows[0].as_table().unwrap().clone();
+        second.insert("id".into(), Value::String("second".into()));
+        second.insert("chord".into(), Value::String("SUPER+t".into()));
+        rows.push(Value::Table(second));
+        for r in rows.iter_mut() {
+            r.as_table_mut().unwrap().extend(cols.clone());
+        }
+        let mut draft = Draft::from_merged(&l.effective());
+        set_column(
+            &mut draft.bindings[0],
+            "console.native",
+            "tmux:keymap",
+            " ",
+            &["tmux".to_string()],
+        )
+        .unwrap();
+        let text = l.user_doc_for(&draft).unwrap().to_string();
+        assert!(
+            text.contains("console = {") && !text.contains("bindings.console]"),
+            "records stay inline in their own row:\n{text}"
+        );
+        let v = parse_value(&text).unwrap();
+        assert_eq!(
+            Draft::from_merged(&l.merged_with(v)).bindings,
+            draft.bindings
+        );
+        let ed = l.editable();
+        let round = import_fragment(
+            &keybindings_fragment(&draft, &ed).unwrap(),
+            &l.defaults(),
+            &ed,
+        )
+        .unwrap();
+        assert_eq!(
+            round.bindings, draft.bindings,
+            "export and import keep every column"
+        );
+    }
+
+    #[test]
+    fn the_controller_column_follows_the_guide_layer_and_the_room() {
+        let merged: Value = r#"
+[[keybindings.global.bindings]]
+id = "terminal"
+action = "exec:mios-terminal"
+controller = "guide:BTN_WEST"
+[[keybindings.global.bindings]]
+id = "float"
+action = "hypr:togglefloating"
+controller = ["guide:BTN_A", "guide:tap", "BTN_THUMBL+BTN_THUMBR:tap"]
+[[keybindings.global.bindings]]
+id = "keymap"
+action = "quickshell:keymap-toggle"
+controller = "BTN_SELECT:hold"
+[[keybindings.global.bindings]]
+id = "view"
+action = "hypr:hypr3d:view"
+controller = "BTN_SELECT:tap"
+[keybindings.global.controller.system_layer]
+BTN_WEST = "exec:mios-terminal"
+BTN_NORTH = "mios:launch-browser"
+BTN_SOUTH = "hypr:togglefloating"
+[keybindings.global.controller.room]
+BTN_SELECT = ["hypr:hypr3d:view", "quickshell:keymap-toggle"]
+[keybindings.global.controller.nav.desktop]
+BTN_SELECT = ["key:COMPOSE", "quickshell:keymap-toggle"]
+"#
+        .parse()
+        .unwrap();
+        let before = Draft::from_merged(&merged);
+        let col =
+            |d: &Draft, id: &str| column_text(&d.bindings[d.index(id).unwrap()], "controller");
+        // nothing the tables hold changed: an untrue column the person wrote is the gate's to report, not ours to drop
+        let mut d = before.clone();
+        set_column(
+            &mut d.bindings[0],
+            "controller",
+            "guide:BTN_NORTH",
+            " ",
+            &[],
+        )
+        .unwrap();
+        assert!(reconcile_controller(&mut d, &before, &merged).is_empty());
+        assert_eq!(col(&d, "terminal"), "guide:BTN_NORTH");
+        // a Guide-layer swap: the token follows its action to the other button
+        let mut d = before.clone();
+        d.system_layer
+            .insert("BTN_WEST".into(), "mios:launch-browser".into());
+        d.system_layer
+            .insert("BTN_NORTH".into(), "exec:mios-terminal".into());
+        let notes = reconcile_controller(&mut d, &before, &merged);
+        assert_eq!(
+            notes,
+            ["terminal: controller guide:BTN_WEST -> guide:BTN_NORTH"]
+        );
+        assert_eq!(col(&d, "terminal"), "guide:BTN_NORTH");
+        assert_eq!(
+            col(&d, "float"),
+            "guide:BTN_A,guide:tap,BTN_THUMBL+BTN_THUMBR:tap",
+            "BTN_A is BTN_SOUTH; tap and chords are left alone"
+        );
+        // the action leaves the Guide layer: the token goes, and a row left without one is "none"
+        let mut d = before.clone();
+        d.system_layer.insert("BTN_WEST".into(), "exec:foot".into());
+        d.system_layer.remove("BTN_SOUTH");
+        reconcile_controller(&mut d, &before, &merged);
+        assert_eq!(col(&d, "terminal"), "none");
+        assert_eq!(col(&d, "float"), "guide:tap,BTN_THUMBL+BTN_THUMBR:tap");
+        // the room: a tap only the room held is dropped, a hold the desktop profile still holds is kept
+        let mut d = before.clone();
+        d.room
+            .insert("BTN_SELECT".into(), Value::String("none".into()));
+        let notes = reconcile_controller(&mut d, &before, &merged);
+        assert_eq!(col(&d, "view"), "none", "{notes:?}");
+        assert_eq!(col(&d, "keymap"), "BTN_SELECT:hold");
+        // a row whose action changes loses the Guide button of its old action
+        let mut d = before.clone();
+        d.bindings[0].insert("action".into(), Value::String("exec:foot".into()));
+        reconcile_controller(&mut d, &before, &merged);
+        assert_eq!(col(&d, "terminal"), "none");
+    }
+
+    #[test]
     fn a_change_to_a_path_that_is_not_editable_is_refused() {
         let (_d, mut l) = layers("");
         l.base
@@ -760,6 +1399,171 @@ editable = ["keybindings.global.bindings", "keybindings.global.controller.system
             one.system_layer.get("BTN_WEST").map(String::as_str),
             Some("exec:foot")
         );
+    }
+
+    fn row() -> toml::Table {
+        r#"
+id = "app-drawer"
+label = "Dock"
+chord = "SUPER+Space"
+also = ["SUPER+r"]
+action = "quickshell:drawer-toggle"
+passthrough = ["vm-passthrough"]
+mouse = "none"
+touch = "none"
+touchpad = { chord = "touchpad:swipe:4:up", contexts = ["desktop-2d"] }
+controller = ["guide:tap", "BTN_SELECT:hold"]
+console = { tmux = "M-Space", native = "tmux:menu", plain = "none" }
+remote = { rdp_touch = "touch", portal_web = "none" }
+"#
+        .parse()
+        .unwrap()
+    }
+
+    fn set(b: &mut toml::Table, col: &str, v: &str) -> Result<String, String> {
+        let ns: Vec<String> = ["mios", "tmux", "key"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        set_column(b, col, v, " ", &ns)
+    }
+
+    #[test]
+    fn every_column_of_a_row_is_shown() {
+        let b = row();
+        for (col, want) in [
+            ("label", "Dock"),
+            ("also", "SUPER+r"),
+            ("mouse", "none"),
+            ("mouse.bypass", ""),
+            ("touchpad", "touchpad:swipe:4:up"),
+            ("touchpad.contexts", "desktop-2d"),
+            ("controller", "guide:tap,BTN_SELECT:hold"),
+            ("console.tmux", "M-Space"),
+            ("console.native", "tmux:menu"),
+            ("console.plain", "none"),
+            ("remote.rdp_touch", "touch"),
+            ("remote.android", ""),
+        ] {
+            assert_eq!(column_text(&b, col), want, "{col}");
+        }
+        let mut short = row();
+        short.insert("console".into(), Value::String("none".into()));
+        assert_eq!(column_text(&short, "console.native"), "none");
+        let shown: Vec<&str> = bound_columns(&b).iter().map(|(c, _)| *c).collect();
+        assert_eq!(
+            shown,
+            [
+                "also",
+                "touchpad",
+                "controller",
+                "console.tmux",
+                "console.native"
+            ],
+            "unbound columns stay out of the table"
+        );
+        for c in COLUMNS {
+            assert!(!column_hint(c).is_empty(), "{c} has a prompt hint");
+        }
+    }
+
+    #[test]
+    fn a_column_edit_stores_what_the_resolver_grammar_accepts() {
+        let mut b = row();
+        // a newly bound device chord is canonical and keeps the row's passthrough
+        assert_eq!(
+            set(&mut b, "mouse", "ctrl + super + mouse:274").unwrap(),
+            "SUPER+CTRL+mouse:274"
+        );
+        assert_eq!(column_text(&b, "mouse.passthrough"), "vm-passthrough");
+        assert_eq!(
+            set(&mut b, "mouse.bypass", "SUPER+CTRL+mouse_up").unwrap(),
+            "SUPER+CTRL+mouse_up"
+        );
+        set(&mut b, "mouse.passthrough", "").unwrap();
+        set(&mut b, "mouse.bypass", "").unwrap();
+        assert_eq!(
+            b.get("mouse").and_then(Value::as_str),
+            Some("SUPER+CTRL+mouse:274"),
+            "a device table with only its chord is the plain string again"
+        );
+        set(&mut b, "touchpad", "none").unwrap();
+        assert_eq!(b.get("touchpad").and_then(Value::as_str), Some("none"));
+        assert_eq!(
+            set(&mut b, "touch", "touch:edge:bottom:up").unwrap(),
+            "touch:edge:bottom:up"
+        );
+        assert_eq!(
+            set(&mut b, "controller", "guide:BTN_A").unwrap(),
+            "guide:BTN_SOUTH"
+        );
+        assert_eq!(
+            b.get("controller").and_then(Value::as_str),
+            Some("guide:BTN_SOUTH")
+        );
+        set(&mut b, "controller", "none").unwrap();
+        set(&mut b, "also", "SUPER+q, SUPER+t").unwrap();
+        assert_eq!(str_list(b.get("also")), ["SUPER+q", "SUPER+t"]);
+        set(&mut b, "also", "").unwrap();
+        assert!(!b.contains_key("also"));
+        set(&mut b, "console.tmux", "none").unwrap();
+        set(&mut b, "console.plain", "key:ESC").unwrap();
+        set(&mut b, "remote.windows", "SUPER+Space").unwrap();
+        assert_eq!(column_text(&b, "remote.windows"), "SUPER+Space");
+        // the short console form and a row without the columns become full records
+        let mut bare = toml::Table::new();
+        set(&mut bare, "console.native", "tmux:menu").unwrap();
+        assert_eq!(column_text(&bare, "console.tmux"), "none");
+        assert_eq!(column_text(&bare, "console.plain"), "none");
+        fill_unbound_columns(&mut bare);
+        assert_eq!(column_text(&bare, "console.native"), "tmux:menu", "kept");
+        assert_eq!(column_text(&bare, "touchpad"), "none");
+    }
+
+    #[test]
+    fn an_unknown_token_is_refused_and_the_row_is_left_as_it_was() {
+        let before = row();
+        for (col, bad) in [
+            ("mouse", ""),
+            ("mouse", "SUPER+a"),
+            ("mouse", "SUPER+mouse:280"),
+            ("mouse", "touch:tap:3"),
+            ("mouse", "SUPER+mouse:272 SUPER+mouse:273"),
+            ("touch", "touch:swipe:2:up"),
+            ("touch", "touch:edge:bottom:down"),
+            ("touch", "touchpad:swipe:3:up"),
+            ("touchpad", "touchpad:pinch:2:up"),
+            ("touchpad", "BTN_MODE"),
+            ("mouse.bypass", "SUPER+CTRL+mouse:272"),
+            ("touchpad.bypass", "none"),
+            ("touchpad.contexts", "desktop-9"),
+            ("controller", ""),
+            ("controller", "guide:triple"),
+            ("controller", "BTN_NOT_REAL"),
+            ("controller", "guide:tap,none"),
+            ("controller", "SUPER+a"),
+            ("also", "SUPER+Space"),
+            ("also", "SUPER+"),
+            ("also", "BTN_SOUTH"),
+            ("console.tmux", ""),
+            ("console.tmux", "Space"),
+            ("console.tmux", "M-Space x"),
+            ("console.native", "menu"),
+            ("console.native", "nosuch:menu"),
+            ("console.plain", "tmux:menu"),
+            ("remote.rdp_touch", "SUPER+a"),
+            ("remote.android", ""),
+            ("remote.android", "SUPER+"),
+            ("gesture", "none"),
+            ("console.serial", "none"),
+        ] {
+            let mut b = before.clone();
+            assert!(
+                set(&mut b, col, bad).is_err(),
+                "{col} = {bad:?} must be refused"
+            );
+            assert_eq!(b, before, "{col} = {bad:?} left the row changed");
+        }
     }
 
     #[test]

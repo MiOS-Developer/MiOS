@@ -540,6 +540,7 @@ pub mod executor {
                 input_data: Vec::new(),
                 signature: Some(signature.to_bytes().to_vec()),
                 public_key: Some(verifying_key.to_bytes().to_vec()),
+                priority: None,
             };
 
             let result = engine.execute_task(&payload);
@@ -584,6 +585,7 @@ pub mod executor {
                 input_data: Vec::new(),
                 signature: None,
                 public_key: None,
+                priority: None,
             }
         }
 
@@ -655,6 +657,7 @@ pub mod scheduler {
 
     use serde::{Deserialize, Serialize};
     use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
     /// Priority levels for tasks. Lower integer values represent higher priority.
@@ -700,6 +703,8 @@ pub mod scheduler {
         pub signature: Option<Vec<u8>>,
         pub public_key: Option<Vec<u8>>,
         pub submitted_at_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub origin_node_id: Option<u32>,
     }
 
     impl TaskItem {
@@ -724,6 +729,7 @@ pub mod scheduler {
                 signature: None,
                 public_key: None,
                 submitted_at_ms: 0,
+                origin_node_id: None,
             }
         }
 
@@ -892,6 +898,8 @@ pub mod scheduler {
     pub struct WorkStealingScheduler {
         pub local_node_id: u32,
         pub num_workers: usize,
+        max_queued_tasks: Option<usize>,
+        queued_tasks: AtomicUsize,
         workers: Vec<Arc<Mutex<WorkerQueue>>>,
         injector: Arc<Mutex<GlobalInjector>>,
         stats: Arc<Mutex<SchedulerStats>>,
@@ -899,6 +907,18 @@ pub mod scheduler {
 
     impl WorkStealingScheduler {
         pub fn new(local_node_id: u32, num_workers: usize) -> Self {
+            Self::build(local_node_id, num_workers, None)
+        }
+
+        pub fn with_capacity(
+            local_node_id: u32,
+            num_workers: usize,
+            max_queued_tasks: usize,
+        ) -> Self {
+            Self::build(local_node_id, num_workers, Some(max_queued_tasks.max(1)))
+        }
+
+        fn build(local_node_id: u32, num_workers: usize, max_queued_tasks: Option<usize>) -> Self {
             let actual_workers = if num_workers == 0 { 1 } else { num_workers };
             let mut workers = Vec::with_capacity(actual_workers);
             for _ in 0..actual_workers {
@@ -908,14 +928,38 @@ pub mod scheduler {
             Self {
                 local_node_id,
                 num_workers: actual_workers,
+                max_queued_tasks,
+                queued_tasks: AtomicUsize::new(0),
                 workers,
                 injector: Arc::new(Mutex::new(GlobalInjector::new())),
                 stats: Arc::new(Mutex::new(SchedulerStats::default())),
             }
         }
 
+        pub fn max_queued_tasks(&self) -> Option<usize> {
+            self.max_queued_tasks
+        }
+
         /// Submits a task into the scheduler.
         pub fn submit_task(&self, task: TaskItem, worker_hint: Option<usize>) -> ScheduledTarget {
+            if let Some(limit) = self.max_queued_tasks {
+                if self
+                    .queued_tasks
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |c| {
+                        (c < limit).then_some(c + 1)
+                    })
+                    .is_err()
+                {
+                    let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
+                    stats.tasks_rejected += 1;
+                    return ScheduledTarget::Rejected(format!(
+                        "task offload queue full (limit: {limit})"
+                    ));
+                }
+            } else {
+                self.queued_tasks.fetch_add(1, Ordering::AcqRel);
+            }
+
             {
                 let mut stats = self.stats.lock().unwrap();
                 stats.tasks_ingested += 1;
@@ -940,6 +984,7 @@ pub mod scheduler {
 
             // 1. Try local queue
             if let Some(task) = self.workers[w_idx].lock().unwrap().pop_local() {
+                self.queued_tasks.fetch_sub(1, Ordering::AcqRel);
                 let mut stats = self.stats.lock().unwrap();
                 stats.tasks_executed_local += 1;
                 return Some(task);
@@ -947,6 +992,7 @@ pub mod scheduler {
 
             // 2. Try global injector
             if let Some(task) = self.injector.lock().unwrap().pop() {
+                self.queued_tasks.fetch_sub(1, Ordering::AcqRel);
                 let mut stats = self.stats.lock().unwrap();
                 stats.tasks_executed_local += 1;
                 return Some(task);
@@ -960,6 +1006,7 @@ pub mod scheduler {
                     .unwrap()
                     .steal(Some(self.local_node_id))
                 {
+                    self.queued_tasks.fetch_sub(1, Ordering::AcqRel);
                     let mut stats = self.stats.lock().unwrap();
                     stats.tasks_stolen_local += 1;
                     stats.tasks_executed_local += 1;
@@ -1009,6 +1056,8 @@ pub mod scheduler {
             }
 
             if !stolen_tasks.is_empty() {
+                self.queued_tasks
+                    .fetch_sub(stolen_tasks.len(), Ordering::AcqRel);
                 let mut stats = self.stats.lock().unwrap();
                 stats.tasks_stolen_remote += stolen_tasks.len() as u64;
             }
@@ -1153,6 +1202,37 @@ pub mod scheduler {
             let unpinned_task = TaskItem::new(20, TaskPriority::Normal, 1, vec![], vec![]);
             let decision = scheduler.route_task(&unpinned_task, &peer_loads);
             assert_eq!(decision, ScheduledTarget::Offload(201));
+        }
+
+        #[test]
+        fn test_bounded_queue_rejects_when_full_and_recovers_after_pop() {
+            let scheduler = WorkStealingScheduler::with_capacity(101, 2, 2);
+            assert_eq!(scheduler.max_queued_tasks(), Some(2));
+
+            let t1 = TaskItem::new(1, TaskPriority::Normal, 1, vec![], vec![]);
+            let t2 = TaskItem::new(2, TaskPriority::High, 1, vec![], vec![]);
+            let t3 = TaskItem::new(3, TaskPriority::Critical, 1, vec![], vec![]);
+
+            assert_eq!(scheduler.submit_task(t1, None), ScheduledTarget::Local);
+            assert_eq!(scheduler.submit_task(t2, None), ScheduledTarget::Local);
+            assert!(matches!(
+                scheduler.submit_task(t3, None),
+                ScheduledTarget::Rejected(msg) if msg.contains("limit: 2")
+            ));
+            assert_eq!(scheduler.total_queue_depth(), 2);
+            assert_eq!(scheduler.get_stats().tasks_rejected, 1);
+
+            // Pop one item and confirm capacity reopens.
+            assert_eq!(scheduler.pop_task(0).unwrap().task_id, 2);
+            let t4 = TaskItem::new(4, TaskPriority::Normal, 1, vec![], vec![]);
+            assert_eq!(scheduler.submit_task(t4, Some(1)), ScheduledTarget::Local);
+            assert_eq!(scheduler.total_queue_depth(), 2);
+
+            // Remote steal also frees a slot.
+            let stolen = scheduler.handle_remote_steal_request(202, 1);
+            assert_eq!(stolen.len(), 1);
+            let t5 = TaskItem::new(5, TaskPriority::Normal, 1, vec![], vec![]);
+            assert_eq!(scheduler.submit_task(t5, None), ScheduledTarget::Local);
         }
     }
 }

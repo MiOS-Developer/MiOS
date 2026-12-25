@@ -681,40 +681,94 @@ pub fn stop<'a>(app: &'a Arc<App>) -> BoxFuture<'a, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scheduler::vram::over_global_ceiling;
 
     const PSI: &str = "[psi]\nenable = true\nsample_interval_ms = 2000\nwarning_threshold = 40.0\n\
         critical_threshold = 70.0\ncpu_busy_threshold_pct = 90.0\nclear_margin_pct = 10.0\nthrottle_status = 429\n";
 
-    /// Captured from the Python sampler, sample by sample: avg10 of cpu, memory and io, the stat
-    /// file; then the level, the CPU use, the shed reason, and the type and message of the event.
-    const STEPS: &str = r#"[
-        [95.0, 0.0, 0.0, "cpu 0 0 0 0 0 0 0 0 0 0\n", "CRITICAL", null, "Linux PSI critical pressure stall detected on cpu (some.avg10=95.0% > 70.0%)", ["psi_throttling", "PSI CRITICAL pressure detected (throttling active): cpu some.avg10=95.0% > 70.0% (CRITICAL)"]],
-        [95.0, 0.0, 0.0, "cpu 536 0 0 864 0 0 0 0 0 0\n", "WARNING", 38.285714285714285, null, ["psi_warning", "PSI WARNING elevated pressure detected: cpu some.avg10=95.0% > 40.0% (WARNING)"]],
-        [95.0, 0.0, 0.0, "cpu 631 0 0 869 0 0 0 0 0 0\n", "CRITICAL", 95.0, "Linux PSI critical pressure stall detected on cpu (some.avg10=95.0% > 70.0%)", ["psi_throttling", "PSI CRITICAL pressure detected (throttling active): cpu some.avg10=95.0% > 70.0% (CRITICAL)"]],
-        [95.0, 0.0, 0.0, "cpu 716 0 0 884 0 0 0 0 0 0\n", "CRITICAL", 85.0, "Linux PSI critical pressure stall detected on cpu (some.avg10=95.0% > 70.0%)", ["psi_throttling", "PSI CRITICAL pressure detected (throttling active): cpu some.avg10=95.0% > 70.0% (CRITICAL)"]],
-        [95.0, 0.0, 0.0, "cpu 796 0 0 904 0 0 0 0 0 0\n", "WARNING", 80.0, null, ["psi_warning", "PSI WARNING elevated pressure detected: cpu some.avg10=95.0% > 40.0% (WARNING)"]],
-        [95.0, 0.0, 0.0, "cpu 885 0 0 915 0 0 0 0 0 0\n", "WARNING", 89.0, null, null],
-        [95.0, 0.0, 0.0, "cpu 975 0 0 925 0 0 0 0 0 0\n", "CRITICAL", 90.0, "Linux PSI critical pressure stall detected on cpu (some.avg10=95.0% > 70.0%)", ["psi_throttling", "PSI CRITICAL pressure detected (throttling active): cpu some.avg10=95.0% > 70.0% (CRITICAL)"]],
-        [95.0, 75.0, 0.0, "cpu 995 0 0 955 50 0 0 0 20 0\n", "CRITICAL", 20.0, "Linux PSI critical pressure stall detected on memory (some.avg10=75.0% > 70.0%)", ["psi_throttling", "PSI CRITICAL pressure detected (throttling active): cpu some.avg10=95.0% > 40.0% (WARNING), memory some.avg10=75.0% > 70.0% (CRITICAL)"]],
-        [95.0, 65.25, 20.0, "cpu 1005 0 0 1045 50 0 0 0 20 0\n", "CRITICAL", 10.0, "Linux PSI critical pressure state held on memory (some.avg10=65.2%; hysteresis clears at 60.0%)", ["psi_throttling", "PSI CRITICAL pressure detected (throttling active): cpu some.avg10=95.0% > 40.0% (WARNING), memory some.avg10=65.2% > 40.0% (WARNING)"]],
-        [95.0, 60.0, 0.0, "cpu 1015 0 0 1135 50 0 0 0 20 0\n", "WARNING", 10.0, null, ["psi_warning", "PSI WARNING elevated pressure detected: cpu some.avg10=95.0% > 40.0% (WARNING), memory some.avg10=60.0% > 40.0% (WARNING)"]],
-        [95.0, 0.0, 0.0, "bad\n", "CRITICAL", null, "Linux PSI critical pressure stall detected on cpu (some.avg10=95.0% > 70.0%)", ["psi_throttling", "PSI CRITICAL pressure detected (throttling active): cpu some.avg10=95.0% > 70.0% (CRITICAL)"]],
-        [95.0, 0.0, 0.0, "cpu 1 0 0 0 0 0 0 0\n", "CRITICAL", null, "Linux PSI critical pressure stall detected on cpu (some.avg10=95.0% > 70.0%)", ["psi_throttling", "PSI CRITICAL pressure detected (throttling active): cpu some.avg10=95.0% > 70.0% (CRITICAL)"]],
-        [95.0, 0.0, 0.0, "cpu 1 0 0 0 0 0 0 0\n", "CRITICAL", null, "Linux PSI critical pressure stall detected on cpu (some.avg10=95.0% > 70.0%)", ["psi_throttling", "PSI CRITICAL pressure detected (throttling active): cpu some.avg10=95.0% > 70.0% (CRITICAL)"]],
-        [30.0, 30.0, 0.0, "cpu -1 0 0 0 0 0 0 0\n", "CRITICAL", null, "Linux PSI critical pressure state awaiting recovery sample", ["psi_throttling", "PSI CRITICAL pressure detected (throttling active): "]],
-        [30.0, 31.0, 0.0, null, "WARNING", null, null, ["psi_warning", "PSI WARNING elevated pressure detected: "]],
-        [30.0, 30.0, 0.0, null, "WARNING", null, null, null],
-        [30.0, 0.0, 30.0, null, "NORMAL", null, null, null],
-        [40.0, 0.0, 0.0, null, "NORMAL", null, null, null],
-        [40.1, 0.0, 0.0, null, "WARNING", null, null, null],
-        [35.0, 70.0, 0.0, null, "WARNING", null, null, null],
-        [5.0, 0.0, 0.0, null, "WARNING", null, null, null],
-        [5.0, 0.0, 0.0, null, "NORMAL", null, null, null],
-        [-10.0, 0.0, 0.0, null, "NORMAL", null, null, null],
-        [0.0, 0.0, 85.0, null, "CRITICAL", null, "Linux PSI critical pressure stall detected on io (some.avg10=85.0% > 70.0%)", ["psi_throttling", "PSI CRITICAL pressure detected (throttling active): io some.avg10=85.0% > 70.0% (CRITICAL)"]],
-        [65.0, 0.0, 0.0, null, "CRITICAL", null, "Linux PSI critical pressure state held on cpu (some.avg10=65.0%; hysteresis clears at 60.0%)", ["psi_throttling", "PSI CRITICAL pressure detected (throttling active): cpu some.avg10=65.0% > 40.0% (WARNING)"]],
-        [0.0, 0.0, 50.0, null, "WARNING", null, null, ["psi_warning", "PSI WARNING elevated pressure detected: io some.avg10=50.0% > 40.0% (WARNING)"]]
-    ]"#;
+    /// Captured from the Python sampler, one new sampler for each run: avg10 of cpu, memory and io, the
+    /// stat file; then the level, the worst resource and its avg10, the CPU use, whether CPU stalls count
+    /// as critical, the shed reason after SHED, and the message of the event after what its level says.
+    const RUNS: &str = r#"{
+        "hysteresis": [
+            [95.0, 0.0, 0.0, "cpu 0 0 0 0 0 0 0 0 0 0\n", "CRITICAL", "cpu", 95.0, null, true, "stall detected on cpu (some.avg10=95.0% > 70.0%)", "cpu some.avg10=95.0% > 70.0% (CRITICAL)"],
+            [95.0, 0.0, 0.0, "cpu 536 0 0 864 0 0 0 0 0 0\n", "WARNING", "cpu", 95.0, 38.285714285714285, false, null, "cpu some.avg10=95.0% > 40.0% (WARNING)"],
+            [95.0, 0.0, 0.0, "cpu 631 0 0 869 0 0 0 0 0 0\n", "CRITICAL", "cpu", 95.0, 95.0, true, "stall detected on cpu (some.avg10=95.0% > 70.0%)", "cpu some.avg10=95.0% > 70.0% (CRITICAL)"],
+            [95.0, 0.0, 0.0, "cpu 716 0 0 884 0 0 0 0 0 0\n", "CRITICAL", "cpu", 95.0, 85.0, true, "stall detected on cpu (some.avg10=95.0% > 70.0%)", "cpu some.avg10=95.0% > 70.0% (CRITICAL)"],
+            [95.0, 0.0, 0.0, "cpu 796 0 0 904 0 0 0 0 0 0\n", "WARNING", "cpu", 95.0, 80.0, false, null, "cpu some.avg10=95.0% > 40.0% (WARNING)"],
+            [95.0, 0.0, 0.0, "cpu 885 0 0 915 0 0 0 0 0 0\n", "WARNING", "cpu", 95.0, 89.0, false, null, null],
+            [95.0, 0.0, 0.0, "cpu 975 0 0 925 0 0 0 0 0 0\n", "CRITICAL", "cpu", 95.0, 90.0, true, "stall detected on cpu (some.avg10=95.0% > 70.0%)", "cpu some.avg10=95.0% > 70.0% (CRITICAL)"],
+            [95.0, 75.0, 0.0, "cpu 995 0 0 955 50 0 0 0 20 0\n", "CRITICAL", "cpu", 95.0, 20.0, false, "stall detected on memory (some.avg10=75.0% > 70.0%)", "cpu some.avg10=95.0% > 40.0% (WARNING), memory some.avg10=75.0% > 70.0% (CRITICAL)"],
+            [95.0, 65.25, 20.0, "cpu 1005 0 0 1045 50 0 0 0 20 0\n", "CRITICAL", "cpu", 95.0, 10.0, false, "state held on memory (some.avg10=65.2%; hysteresis clears at 60.0%)", "cpu some.avg10=95.0% > 40.0% (WARNING), memory some.avg10=65.2% > 40.0% (WARNING)"],
+            [95.0, 60.0, 0.0, "cpu 1015 0 0 1135 50 0 0 0 20 0\n", "WARNING", "cpu", 95.0, 10.0, false, null, "cpu some.avg10=95.0% > 40.0% (WARNING), memory some.avg10=60.0% > 40.0% (WARNING)"],
+            [95.0, 0.0, 0.0, "bad\n", "CRITICAL", "cpu", 95.0, null, true, "stall detected on cpu (some.avg10=95.0% > 70.0%)", "cpu some.avg10=95.0% > 70.0% (CRITICAL)"],
+            [95.0, 0.0, 0.0, "cpu 1 0 0 0 0 0 0 0\n", "CRITICAL", "cpu", 95.0, null, true, "stall detected on cpu (some.avg10=95.0% > 70.0%)", "cpu some.avg10=95.0% > 70.0% (CRITICAL)"],
+            [95.0, 0.0, 0.0, "cpu 1 0 0 0 0 0 0 0\n", "CRITICAL", "cpu", 95.0, null, true, "stall detected on cpu (some.avg10=95.0% > 70.0%)", "cpu some.avg10=95.0% > 70.0% (CRITICAL)"],
+            [30.0, 30.0, 0.0, "cpu -1 0 0 0 0 0 0 0\n", "CRITICAL", "cpu", 30.0, null, true, "state awaiting recovery sample", ""],
+            [30.0, 31.0, 0.0, null, "WARNING", "memory", 31.0, null, true, null, ""],
+            [30.0, 30.0, 0.0, null, "WARNING", "cpu", 30.0, null, true, null, null],
+            [30.0, 0.0, 30.0, null, "NORMAL", "cpu", 30.0, null, true, null, null],
+            [40.0, 0.0, 0.0, null, "NORMAL", "cpu", 40.0, null, true, null, null],
+            [40.1, 0.0, 0.0, null, "WARNING", "cpu", 40.1, null, true, null, null],
+            [35.0, 70.0, 0.0, null, "WARNING", "memory", 70.0, null, true, null, null],
+            [5.0, 0.0, 0.0, null, "WARNING", "cpu", 5.0, null, true, null, null],
+            [5.0, 0.0, 0.0, null, "NORMAL", "cpu", 5.0, null, true, null, null],
+            [-10.0, 0.0, 0.0, null, "NORMAL", null, 0.0, null, true, null, null],
+            [0.0, 0.0, 85.0, null, "CRITICAL", "io", 85.0, null, true, "stall detected on io (some.avg10=85.0% > 70.0%)", "io some.avg10=85.0% > 70.0% (CRITICAL)"],
+            [65.0, 0.0, 0.0, null, "CRITICAL", "cpu", 65.0, null, true, "state held on cpu (some.avg10=65.0%; hysteresis clears at 60.0%)", "cpu some.avg10=65.0% > 40.0% (WARNING)"],
+            [0.0, 0.0, 50.0, null, "WARNING", "io", 50.0, null, true, null, "io some.avg10=50.0% > 40.0% (WARNING)"]],
+        "low": [[12.5, 25, 5, null, "NORMAL", "memory", 25.0, null, true, null, null]],
+        "at the warning limit": [[40, 20, 10, null, "NORMAL", "cpu", 40.0, null, true, null, null]],
+        "cpu over it": [[40.1, 10, 10, null, "WARNING", "cpu", 40.1, null, true, null, null]],
+        "memory over it": [[10, 55, 10, null, "WARNING", "memory", 55.0, null, true, null, null]],
+        "io over it": [[10, 10, 68, null, "WARNING", "io", 68.0, null, true, null, null]],
+        "at the critical limit": [[70, 0, 0, null, "WARNING", "cpu", 70.0, null, true, null, null]],
+        "cpu over that": [[70.1, 0, 0, null, "CRITICAL", "cpu", 70.1, null, true, "stall detected on cpu (some.avg10=70.1% > 70.0%)", "cpu some.avg10=70.1% > 70.0% (CRITICAL)"]],
+        "memory over that": [[0, 85, 0, null, "CRITICAL", "memory", 85.0, null, true, "stall detected on memory (some.avg10=85.0% > 70.0%)", "memory some.avg10=85.0% > 70.0% (CRITICAL)"]],
+        "io over that": [[0, 0, 92, null, "CRITICAL", "io", 92.0, null, true, "stall detected on io (some.avg10=92.0% > 70.0%)", "io some.avg10=92.0% > 70.0% (CRITICAL)"]],
+        "full does not count": [[0, 20, 0, null, "NORMAL", "memory", 20.0, null, true, null, null]],
+        "below zero": [[-10, 0, 0, null, "NORMAL", null, 0.0, null, true, null, null]],
+        "recovery": [
+            [80, 0, 0, null, "CRITICAL", "cpu", 80.0, null, true, "stall detected on cpu (some.avg10=80.0% > 70.0%)", "cpu some.avg10=80.0% > 70.0% (CRITICAL)"],
+            [10, 0, 0, null, "CRITICAL", "cpu", 10.0, null, true, "state awaiting recovery sample", ""],
+            [10, 0, 0, null, "NORMAL", "cpu", 10.0, null, true, null, ""],
+            [10, 0, 0, null, "NORMAL", "cpu", 10.0, null, true, null, null]],
+        "memory and io shed on an idle host": [
+            [95, 0, 0, "cpu 0 0 0 0 0 0 0 0 0 0\n", "CRITICAL", "cpu", 95.0, null, true, "stall detected on cpu (some.avg10=95.0% > 70.0%)", "cpu some.avg10=95.0% > 70.0% (CRITICAL)"],
+            [95, 75, 0, "cpu 10 0 0 90 0 0 0 0 0 0\n", "CRITICAL", "cpu", 95.0, 10.0, false, "stall detected on memory (some.avg10=75.0% > 70.0%)", "cpu some.avg10=95.0% > 40.0% (WARNING), memory some.avg10=75.0% > 70.0% (CRITICAL)"],
+            [95, 65, 0, "cpu 20 0 0 180 0 0 0 0 0 0\n", "CRITICAL", "cpu", 95.0, 10.0, false, "state held on memory (some.avg10=65.0%; hysteresis clears at 60.0%)", "cpu some.avg10=95.0% > 40.0% (WARNING), memory some.avg10=65.0% > 40.0% (WARNING)"],
+            [95, 60, 0, "cpu 30 0 0 270 0 0 0 0 0 0\n", "WARNING", "cpu", 95.0, 10.0, false, null, "cpu some.avg10=95.0% > 40.0% (WARNING), memory some.avg10=60.0% > 40.0% (WARNING)"],
+            [95, 0, 75, "cpu 40 0 0 360 0 0 0 0 0 0\n", "CRITICAL", "cpu", 95.0, 10.0, false, "stall detected on io (some.avg10=75.0% > 70.0%)", "cpu some.avg10=95.0% > 40.0% (WARNING), io some.avg10=75.0% > 70.0% (CRITICAL)"],
+            [95, 0, 65, "cpu 50 0 0 450 0 0 0 0 0 0\n", "CRITICAL", "cpu", 95.0, 10.0, false, "state held on io (some.avg10=65.0%; hysteresis clears at 60.0%)", "cpu some.avg10=95.0% > 40.0% (WARNING), io some.avg10=65.0% > 40.0% (WARNING)"],
+            [95, 0, 60, "cpu 60 0 0 540 0 0 0 0 0 0\n", "WARNING", "cpu", 95.0, 10.0, false, null, "cpu some.avg10=95.0% > 40.0% (WARNING), io some.avg10=60.0% > 40.0% (WARNING)"]],
+        "counters that tell nothing relax nothing": [
+            [95, 0, 0, "cpu 0 0 0 0 0 0 0 0 0 0\n", "CRITICAL", "cpu", 95.0, null, true, "stall detected on cpu (some.avg10=95.0% > 70.0%)", "cpu some.avg10=95.0% > 70.0% (CRITICAL)"],
+            [95, 0, 0, "cpu 10 0 0 90 0 0 0 0 0 0\n", "WARNING", "cpu", 95.0, 10.0, false, null, "cpu some.avg10=95.0% > 40.0% (WARNING)"],
+            [95, 0, 0, null, "CRITICAL", "cpu", 95.0, null, true, "stall detected on cpu (some.avg10=95.0% > 70.0%)", "cpu some.avg10=95.0% > 70.0% (CRITICAL)"],
+            [95, 0, 0, "cpu 0 0 0 0 0 0 0 0 0 0\n", "CRITICAL", "cpu", 95.0, null, true, "stall detected on cpu (some.avg10=95.0% > 70.0%)", "cpu some.avg10=95.0% > 70.0% (CRITICAL)"],
+            [95, 0, 0, "cpu 10 0 0 90 0 0 0 0 0 0\n", "WARNING", "cpu", 95.0, 10.0, false, null, "cpu some.avg10=95.0% > 40.0% (WARNING)"],
+            [95, 0, 0, "bad\n", "CRITICAL", "cpu", 95.0, null, true, "stall detected on cpu (some.avg10=95.0% > 70.0%)", "cpu some.avg10=95.0% > 70.0% (CRITICAL)"],
+            [95, 0, 0, "cpu 0 0 0 0 0 0 0 0 0 0\n", "CRITICAL", "cpu", 95.0, null, true, "stall detected on cpu (some.avg10=95.0% > 70.0%)", "cpu some.avg10=95.0% > 70.0% (CRITICAL)"],
+            [95, 0, 0, "cpu 10 0 0 90 0 0 0 0 0 0\n", "WARNING", "cpu", 95.0, 10.0, false, null, "cpu some.avg10=95.0% > 40.0% (WARNING)"],
+            [95, 0, 0, "cpu -1 0 0 0 0 0 0 0\n", "CRITICAL", "cpu", 95.0, null, true, "stall detected on cpu (some.avg10=95.0% > 70.0%)", "cpu some.avg10=95.0% > 70.0% (CRITICAL)"],
+            [95, 0, 0, "cpu 0 0 0 0 0 0 0 0 0 0\n", "CRITICAL", "cpu", 95.0, null, true, "stall detected on cpu (some.avg10=95.0% > 70.0%)", "cpu some.avg10=95.0% > 70.0% (CRITICAL)"],
+            [95, 0, 0, "cpu 10 0 0 90 0 0 0 0 0 0\n", "WARNING", "cpu", 95.0, 10.0, false, null, "cpu some.avg10=95.0% > 40.0% (WARNING)"],
+            [95, 0, 0, "cpu 0 0 0 0 0 0 0 0\n", "CRITICAL", "cpu", 95.0, null, true, "stall detected on cpu (some.avg10=95.0% > 70.0%)", "cpu some.avg10=95.0% > 70.0% (CRITICAL)"],
+            [95, 0, 0, "cpu 0 0 0 0 0 0 0 0 0 0\n", "CRITICAL", "cpu", 95.0, null, true, "stall detected on cpu (some.avg10=95.0% > 70.0%)", "cpu some.avg10=95.0% > 70.0% (CRITICAL)"],
+            [95, 0, 0, "cpu 10 0 0 90 0 0 0 0 0 0\n", "WARNING", "cpu", 95.0, 10.0, false, null, "cpu some.avg10=95.0% > 40.0% (WARNING)"],
+            [95, 0, 0, "cpu 10 0 0 90 0 0 0 0 0 0\n", "CRITICAL", "cpu", 95.0, null, true, "stall detected on cpu (some.avg10=95.0% > 70.0%)", "cpu some.avg10=95.0% > 70.0% (CRITICAL)"]],
+        "a busy host alone is fine": [
+            [20, 0, 0, "cpu 0 0 0 0 0 0 0 0 0 0\n", "NORMAL", "cpu", 20.0, null, true, null, null],
+            [20, 0, 0, "cpu 100 0 0 0 0 0 0 0 0 0\n", "NORMAL", "cpu", 20.0, 100.0, true, null, null]]
+    }"#;
+    const SHED: &str = "Linux PSI critical pressure ";
+    /// By level: the name of the signal, the type of its event and the start of its message.
+    #[rustfmt::skip]
+    const SAYS: [(&str, (&str, &str, &str)); 3] = [
+        (CRITICAL, ("throttling", "psi_throttling", "PSI CRITICAL pressure detected (throttling active): ")),
+        (WARNING, ("psi_pressure", "psi_warning", "PSI WARNING elevated pressure detected: ")),
+        (NORMAL, ("psi_pressure", "psi_normal", "PSI pressure normalized (recovered from CRITICAL)")),
+    ];
     const FIRST_EVENT: &str = r#"{"type": "psi_throttling", "level": "CRITICAL", "throttled": true, "timestamp": 1.5, "triggers": [{"resource": "cpu", "metric": "some.avg10", "value": 95.0, "threshold": 70.0, "level": "CRITICAL"}], "resources": {"cpu": {"resource": "cpu", "some": {"avg10": 95.0, "avg60": 1.0, "avg300": 0.5, "total": 7}, "full": {"avg10": 85.0, "avg60": 0.0, "avg300": 0.0, "total": 3}}, "memory": {"resource": "memory", "some": {"avg10": 0.0, "avg60": 1.0, "avg300": 0.5, "total": 7}, "full": {"avg10": 85.0, "avg60": 0.0, "avg300": 0.0, "total": 3}}, "io": {"resource": "io", "some": {"avg10": 0.0, "avg60": 1.0, "avg300": 0.5, "total": 7}, "full": {"avg10": 85.0, "avg60": 0.0, "avg300": 0.0, "total": 3}}}, "cpu_busy_pct": null, "cpu_critical_eligible": true, "previous_level": "NORMAL", "state_changed": true, "throttling_changed": true, "message": "PSI CRITICAL pressure detected (throttling active): cpu some.avg10=95.0% > 70.0% (CRITICAL)"}"#;
     const LAST_METRICS: &str = r#"{"available": true, "timestamp": 1.5, "level": "WARNING", "throttled": false, "highest_resource": "io", "highest_avg10": 50.0, "cpu_busy_pct": null, "cpu_critical_eligible": true, "triggers": [{"resource": "io", "metric": "some.avg10", "value": 50.0, "threshold": 40.0, "level": "WARNING"}], "resources": {"cpu": {"resource": "cpu", "some": {"avg10": 0.0, "avg60": 1.0, "avg300": 0.5, "total": 7}, "full": {"avg10": 85.0, "avg60": 0.0, "avg300": 0.0, "total": 3}}, "memory": {"resource": "memory", "some": {"avg10": 0.0, "avg60": 1.0, "avg300": 0.5, "total": 7}, "full": {"avg10": 85.0, "avg60": 0.0, "avg300": 0.0, "total": 3}}, "io": {"resource": "io", "some": {"avg10": 50.0, "avg60": 1.0, "avg300": 0.5, "total": 7}, "full": {"avg10": 85.0, "avg60": 0.0, "avg300": 0.0, "total": 3}}}, "cpu": {"resource": "cpu", "some": {"avg10": 0.0, "avg60": 1.0, "avg300": 0.5, "total": 7}, "full": {"avg10": 85.0, "avg60": 0.0, "avg300": 0.0, "total": 3}}, "memory": {"resource": "memory", "some": {"avg10": 0.0, "avg60": 1.0, "avg300": 0.5, "total": 7}, "full": {"avg10": 85.0, "avg60": 0.0, "avg300": 0.0, "total": 3}}, "io": {"resource": "io", "some": {"avg10": 50.0, "avg60": 1.0, "avg300": 0.5, "total": 7}, "full": {"avg10": 85.0, "avg60": 0.0, "avg300": 0.0, "total": 3}}, "thresholds": {"warning": 40.0, "critical": 70.0, "cpu_busy_threshold_pct": 90.0, "hysteresis_clear": 30.0, "hysteresis_crit_clear": 60.0, "sample_interval_s": 2.0}}"#;
     const NO_PRESSURE_FILES: &str = r#"{"available": false, "timestamp": 1.5, "level": "NORMAL", "throttled": false, "highest_resource": null, "highest_avg10": 0.0, "cpu_busy_pct": null, "cpu_critical_eligible": true, "triggers": [], "resources": {"cpu": {"resource": "cpu", "some": {"avg10": 0.0, "avg60": 0.0, "avg300": 0.0, "total": 0}, "full": null}, "memory": {"resource": "memory", "some": {"avg10": 0.0, "avg60": 0.0, "avg300": 0.0, "total": 0}, "full": {"avg10": 0.0, "avg60": 0.0, "avg300": 0.0, "total": 0}}, "io": {"resource": "io", "some": {"avg10": 0.0, "avg60": 0.0, "avg300": 0.0, "total": 0}, "full": {"avg10": 0.0, "avg60": 0.0, "avg300": 0.0, "total": 0}}}, "cpu": {"resource": "cpu", "some": {"avg10": 0.0, "avg60": 0.0, "avg300": 0.0, "total": 0}, "full": null}, "memory": {"resource": "memory", "some": {"avg10": 0.0, "avg60": 0.0, "avg300": 0.0, "total": 0}, "full": {"avg10": 0.0, "avg60": 0.0, "avg300": 0.0, "total": 0}}, "io": {"resource": "io", "some": {"avg10": 0.0, "avg60": 0.0, "avg300": 0.0, "total": 0}, "full": {"avg10": 0.0, "avg60": 0.0, "avg300": 0.0, "total": 0}}, "thresholds": {"warning": 40.0, "critical": 70.0, "cpu_busy_threshold_pct": 90.0, "hysteresis_clear": 30.0, "hysteresis_crit_clear": 60.0, "sample_interval_s": 2.0}}"#;
@@ -761,132 +815,205 @@ mod tests {
     }
 
     #[test]
-    fn levels_reasons_and_events_match_the_python() {
-        let host = Host::new(&[]);
-        let sampler = host.app.part::<PsiSampler>();
-        let steps: Vec<Value> = serde_json::from_str(STEPS).unwrap();
-        for (number, step) in steps.iter().enumerate() {
-            host.set([0, 1, 2].map(|n| step[n].as_f64().unwrap()));
-            let stat = host.root.path().join("stat");
-            match step[3].as_str() {
-                Some(text) => fs::write(stat, text).unwrap(),
-                None => drop(fs::remove_file(stat)),
-            }
-            let event = sampler.sample_and_signal();
-            let cpu_busy_pct = lock(&sampler.state).history.back().unwrap().cpu_busy_pct;
-            let seen = json!([
-                sampler.current_level(),
-                cpu_busy_pct,
-                sampler.get_shed_reason(),
-                event
-                    .as_ref()
-                    .map(|(_, data)| [&data["event"]["type"], &data["event"]["message"]]),
-            ]);
-            assert_eq!(
-                seen.as_array().unwrap(),
-                &step.as_array().unwrap()[4..],
-                "step {number}"
-            );
-            assert_eq!(sampler.is_critical(), step[4] == CRITICAL);
-            if let Some((name, data)) = event {
-                let throttled = step[4] == CRITICAL;
-                assert_eq!(
-                    name,
-                    if throttled {
-                        "throttling"
-                    } else {
-                        "psi_pressure"
-                    }
-                );
-                assert_eq!(
-                    (&data["throttled"], &data["level"]),
-                    (&json!(throttled), &step[4])
-                );
-                if number == 0 {
-                    assert_eq!(at_fixed_time(data["event"].clone()), FIRST_EVENT);
-                }
-            }
-        }
-        assert_eq!(metrics(&sampler), (LAST_METRICS.to_owned(), HISTORY));
-    }
-
-    #[test]
-    fn a_host_without_pressure_files_or_with_sampling_off_reports_none() {
-        let host = Host::new(&[]);
-        let sampler = host.app.part::<PsiSampler>();
-        assert_eq!(metrics(&sampler), (NO_PRESSURE_FILES.to_owned(), 1));
-        for env in [
-            ("MIOS_PSI_ENABLE", "Off"),
-            ("MIOS_PSI_CPU_BUSY_THRESHOLD_PCT", "101"),
-        ] {
-            let host = Host::new(&[env]);
-            host.set([95.0; 3]);
-            let sampler = host.app.part::<PsiSampler>();
-            assert!(!sampler.available());
-            assert_eq!(sampler.latest_metrics().highest_resource, None);
-            assert_eq!(sampler.get_shed_reason(), None);
-        }
-    }
-
-    #[test]
-    fn lines_that_do_not_read_are_passed_over() {
-        let text = "some avg60=1\nFULL AVG10=5 total=x avg60\n# c\n\
-            some avg10=2 avg10=z avg300=-1 total=9\nother avg10=9\n";
-        let stall = |avg10, avg300, total| Stall {
+    fn readings_levels_reasons_and_events_match_the_python() {
+        let stall = |avg10, avg60, avg300, total| Stall {
             avg10,
-            avg60: 0.0,
+            avg60,
             avg300,
             total,
         };
-        let want = Pressure {
-            resource: "io",
-            some: stall(2.0, -1.0, 9),
-            full: Some(stall(5.0, 0.0, 0)),
-        };
-        assert_eq!(parse(text, "io"), want);
-    }
+        for (text, some, full) in [
+            (
+                "some avg10=2.50 avg60=1.20 avg300=0.80 total=123456",
+                stall(2.5, 1.2, 0.8, 123_456),
+                None,
+            ),
+            (
+                "some avg10=15.40 avg60=8.20 avg300=2.10 total=987654\n\
+                 full avg10=5.10 avg60=2.00 avg300=0.50 total=12345\n",
+                stall(15.4, 8.2, 2.1, 987_654),
+                Some(stall(5.1, 2.0, 0.5, 12_345)),
+            ),
+            (
+                "some avg60=1\nFULL AVG10=5 total=x avg60\n# c\n\
+                 some avg10=2 avg10=z avg300=-1 total=9\nother avg10=9\n",
+                stall(2.0, 0.0, -1.0, 9),
+                Some(stall(5.0, 0.0, 0.0, 0)),
+            ),
+        ] {
+            let (resource, want) = ("io", (some, full));
+            let read = parse(text, resource);
+            assert_eq!((read.some, read.full), want, "{text:?}");
+            assert_eq!(read.resource, resource);
+        }
+        for line in [
+            "",
+            "   \n",
+            "# comment line",
+            "unknown avg10=10.0 avg60=5.0 avg300=1.0 total=0",
+            "total avg10=10.0",
+            "some avg10=corrupted avg60=12.5 avg300=NaN_val total=notanint",
+            "some avg60=5.0 avg300=2.0 total=1000",
+        ] {
+            assert_eq!(parse_line(line), None, "{line:?}");
+        }
 
-    #[tokio::test]
-    async fn missing_or_wrong_settings_stop_the_start() {
-        let bare = App::for_test("", &[]);
-        assert!(throttle_status(&bare).is_err());
-        let why = start(&bare).await.unwrap_err();
-        assert_eq!(why, "[psi].sample_interval_ms is not set in mios.toml");
-        assert!(!bare.part::<PsiSampler>().available());
-        let wrong = App::for_test(
-            PSI,
-            &[
-                ("MIOS_PSI_CLEAR_MARGIN_PCT", "x"),
-                ("MIOS_PSI_THROTTLE_STATUS", "503"),
-            ],
-        );
-        assert_eq!(throttle_status(&wrong), Ok(503));
-        assert_eq!(
-            start(&wrong).await.unwrap_err(),
-            "[psi].clear_margin_pct is not a number"
-        );
-    }
-
-    #[tokio::test]
-    async fn the_task_samples_until_it_is_stopped() {
-        let host = Host::new(&[("MIOS_PSI_SAMPLE_INTERVAL_MS", "10")]);
-        host.set([15.0, 0.0, 0.0]);
-        let sampler = host.app.part::<PsiSampler>();
-        let count = || lock(&sampler.state).history.len();
-        start(&host.app).await.unwrap();
-        start(&host.app).await.unwrap();
-        assert_eq!(count(), 1);
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while count() < 4 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
+        let runs: Value = serde_json::from_str(RUNS).unwrap();
+        for (run, steps) in runs.as_object().unwrap() {
+            let host = Host::new(&[]);
+            let sampler = host.app.part::<PsiSampler>();
+            for (number, step) in steps.as_array().unwrap().iter().enumerate() {
+                let at = format!("{run}, step {number}");
+                host.set([0, 1, 2].map(|n| step[n].as_f64().unwrap()));
+                let stat = host.root.path().join("stat");
+                match step[3].as_str() {
+                    Some(text) => fs::write(stat, text).unwrap(),
+                    None => drop(fs::remove_file(stat)),
+                }
+                let event = sampler.sample_and_signal();
+                let level = step[4].as_str().unwrap();
+                let (name, kind, says) = SAYS.into_iter().find(|s| s.0 == level).unwrap().1;
+                let critical = level == CRITICAL;
+                let told = event.map(|(called, data)| {
+                    let event = &data["event"];
+                    let seen = json!([called, data["throttled"], data["level"], event["type"]]);
+                    assert_eq!(seen, json!([name, critical, level, kind]), "{at}");
+                    let cpu = [&event["cpu_busy_pct"], &event["cpu_critical_eligible"]];
+                    assert_eq!(cpu, [&step[7], &step[8]], "{at}");
+                    if at == "hysteresis, step 0" {
+                        assert_eq!(at_fixed_time(event.clone()), FIRST_EVENT);
+                    }
+                    let over = event["message"].as_str().unwrap().strip_prefix(says);
+                    over.expect(&at).to_owned()
+                });
+                let why = sampler.get_shed_reason();
+                let why = why.map(|why| why.strip_prefix(SHED).expect(&at).to_owned());
+                let last = lock(&sampler.state).history.back().unwrap().to_json();
+                let PsiSample {
+                    highest_resource,
+                    highest_avg10,
+                } = sampler.latest_metrics();
+                let (busy, eligible) = (&last["cpu_busy_pct"], &last["cpu_critical_eligible"]);
+                let level = sampler.current_level();
+                let seen = json!([
+                    level,
+                    highest_resource,
+                    highest_avg10,
+                    busy,
+                    eligible,
+                    why,
+                    told
+                ]);
+                assert_eq!(
+                    seen.as_array().unwrap(),
+                    &step.as_array().unwrap()[4..],
+                    "{at}"
+                );
+                assert_eq!(sampler.is_critical(), critical, "{at}");
+                assert_eq!(over_global_ceiling(&host.app), critical, "{at}");
             }
-        })
-        .await
-        .unwrap();
+            if run == "hysteresis" {
+                assert_eq!(metrics(&sampler), (LAST_METRICS.to_owned(), HISTORY));
+            }
+            // A limit itself is not over the limit; no event tells of these samples.
+            let last = lock(&sampler.state).history.back().unwrap().triggers_json();
+            match run.as_str() {
+                "at the warning limit" => assert_eq!(last, json!([]), "{run}"),
+                "at the critical limit" => assert_eq!(
+                    last,
+                    json!([{"resource": "cpu", "metric": "some.avg10", "value": 70.0,
+                        "threshold": 40.0, "level": WARNING}]),
+                    "{run}"
+                ),
+                _ => {}
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn settings_decide_whether_it_samples_and_the_task_signals_until_stopped() {
+        let host = Host::new(&[]);
+        let sampler = host.app.part::<PsiSampler>();
+        assert_eq!(metrics(&sampler), (NO_PRESSURE_FILES.to_owned(), 1));
+        let (enable, busy) = ("MIOS_PSI_ENABLE", "MIOS_PSI_CPU_BUSY_THRESHOLD_PCT");
+        for (key, value, samples) in [
+            (enable, "Off", false),
+            (enable, "0", false),
+            (enable, "yes", true),
+            (busy, "0", false),
+            (busy, "-1", false),
+            (busy, "101", false),
+            (busy, "inf", false),
+            (busy, "nan", false),
+            (busy, "100", true),
+        ] {
+            let host = Host::new(&[(key, value)]);
+            host.set([95.0; 3]);
+            let sampler = host.app.part::<PsiSampler>();
+            let row = format!("{key}={value}");
+            assert_eq!(sampler.available(), samples, "{row}");
+            let worst = sampler.latest_metrics().highest_resource;
+            assert_eq!(worst, samples.then_some("cpu"), "{row}");
+            assert_eq!(sampler.get_shed_reason().is_some(), samples, "{row}");
+        }
+
+        let wrong = [
+            ("MIOS_PSI_CLEAR_MARGIN_PCT", "x"),
+            ("MIOS_PSI_THROTTLE_STATUS", "503"),
+        ];
+        for (toml, env, status, why) in [
+            (
+                "",
+                &[][..],
+                None,
+                "[psi].sample_interval_ms is not set in mios.toml",
+            ),
+            (
+                PSI,
+                &wrong,
+                Some(503),
+                "[psi].clear_margin_pct is not a number",
+            ),
+        ] {
+            let app = App::for_test(toml, env);
+            assert_eq!(throttle_status(&app).ok(), status, "{why}");
+            assert_eq!(start(&app).await.unwrap_err(), why);
+            assert!(!app.part::<PsiSampler>().available(), "{why}");
+        }
+
+        let host = Host::new(&[("MIOS_PSI_SAMPLE_INTERVAL_MS", "10")]);
+        host.set([95.0, 0.0, 0.0]);
+        let sampler = host.app.part::<PsiSampler>();
+        let mut client = host.app.part::<AgentEventHub>().register(None);
+        start(&host.app).await.unwrap();
+        start(&host.app).await.unwrap();
+        assert_eq!(lock(&sampler.state).history.len(), 1, "one task");
+        host.set([15.0, 0.0, 0.0]);
+        // Every sample while throttled is told, then the end of it.
+        for (sample, kind, throttled, level) in [
+            ("first", "throttling", true, CRITICAL),
+            ("held", "throttling", true, CRITICAL),
+            ("cleared", "psi_pressure", false, NORMAL),
+        ] {
+            let message = tokio::time::timeout(Duration::from_secs(5), client.messages.recv());
+            let message: Value = serde_json::from_str(&message.await.unwrap().unwrap()).unwrap();
+            let (told, data) = (&message["params"]["type"], &message["params"]["data"]);
+            assert_eq!(
+                json!([
+                    told,
+                    data["throttled"],
+                    data["level"],
+                    data["event"]["level"]
+                ]),
+                json!([kind, throttled, level, level]),
+                "{sample}"
+            );
+        }
         stop(&host.app).await;
-        let ended = count();
+        let last = || lock(&sampler.state).history.back().unwrap().at;
+        let ended = last();
         tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(count(), ended);
+        assert_eq!(last(), ended, "stopped");
         assert_eq!(sampler.latest_metrics().highest_resource, Some("cpu"));
     }
 }

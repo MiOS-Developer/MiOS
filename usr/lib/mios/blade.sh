@@ -181,7 +181,7 @@ _hw_demotion() {
         else
             printf 'wsl'
         fi
-    elif ! compgen -G "/dev/dri/renderD*" >/dev/null && [[ ! -e /sys/class/drm/card0 ]]; then
+    elif ! compgen -G "${HW_ROOT}/dev/dri/renderD*" >/dev/null && [[ ! -e "${HW_ROOT}/sys/class/drm/card0" ]]; then
         printf 'no-drm'
     fi
 }

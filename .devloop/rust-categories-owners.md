@@ -104,7 +104,6 @@ Unowned went from 151 to 5, and `max_unowned` went from 128 to 5. Each mapping i
 | usr/libexec/mios/display/multimonitor_sync.py | displays | monitor geometry |
 | usr/share/mios/windows/Set-MiOSWallpaper.ps1 | wallpaperd | wallpaper URL for the wallpaper service |
 | usr/libexec/mios/ui/libei_input.py | input | emulated input injector |
-| usr/lib/mios/cli/__init__.py, formatter.py, plugin_loader.py | daemon_meta | meta-CLI engine |
 | usr/libexec/mios/plugins/plugin-demo.py | daemon_meta | sample CLI plugin |
 | usr/libexec/mios/mios_window_region.py | pip_gravity (new) | window-snap region geometry, used by mios-window |
 | usr/lib/mios/ai/** (13 files) | ai-plane | inference-engine Python, part of the AI plane |

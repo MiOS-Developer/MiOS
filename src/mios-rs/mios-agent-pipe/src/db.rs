@@ -176,6 +176,7 @@ mod tests {
     use axum::{extract::State, http::HeaderMap, routing::post as on_post, Router};
 
     type Seen = Arc<Mutex<Vec<(String, String)>>>;
+    type Env<'a> = &'a [(&'a str, &'a str)];
 
     async fn endpoint(status: u16, body: &'static str) -> (String, Seen) {
         let seen = Seen::default();
@@ -198,74 +199,120 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_older_endpoint_gets_the_scoped_statement_and_a_failure_rests_it() {
-        let (url, seen) = endpoint(200, r#"[{"result":[1]}]"#).await;
-        let env = [
-            ("MIOS_DB_URL", url.as_str()),
-            ("MIOS_PG_BACKEND", "other"),
-            ("MIOS_DB_PASS", "p"),
-            ("MIOS_DB_NS", "n"),
-        ];
-        let app = App::for_test("", &env);
+    async fn statements_reach_the_endpoint_scoped_unless_postgresql_is_primary() {
         let none = Value::Null;
-        assert_eq!(post(&app, "  ").await, None);
-        let read = read(&app, "SELECT 1", Some("SELECT 2"), &none).await;
-        assert_eq!(read, Some(json!([{ "result": [1] }])));
-        update(&app, "UPDATE a SET b = 1", None, &none).await;
-        let auth = "Basic cm9vdDpw".to_owned(); // root:p
+        // PostgreSQL gives no answer in this test.
+        let app = |url: &str, backend: &str| {
+            let env = [
+                ("MIOS_DB_URL", url),
+                ("MIOS_PG_BACKEND", backend),
+                ("MIOS_DB_PASS", "p"),
+                ("MIOS_DB_NS", "ns1"),
+                ("MIOS_DB_DB", "db1"),
+                ("MIOS_PGVECTOR_HOST", "127.0.0.1"),
+                ("MIOS_PORTS_PGVECTOR", "1"),
+            ];
+            App::for_test("", &env)
+        };
+        let (url, seen) = endpoint(200, r#"[{"result":[1]}]"#).await;
+        let answer = Some(json!([{ "result": [1] }]));
+        let sent = || {
+            let sent = std::mem::take(&mut *seen.lock().unwrap());
+            let sent = sent.into_iter().map(|(auth, sql)| {
+                assert_eq!(auth, "Basic cm9vdDpw"); // root:p
+                sql.strip_prefix("USE NS ns1 DB db1; ").unwrap().to_owned()
+            });
+            sent.collect::<Vec<_>>()
+        };
+
+        let other = app(&url, "other");
+        assert_eq!(post(&other, "").await, None);
+        assert_eq!(post(&other, "  ").await, None);
         assert_eq!(
-            *seen.lock().unwrap(),
-            [
-                (auth.clone(), "USE NS n DB mios; SELECT 1".to_owned()),
-                (auth, "USE NS n DB mios; UPDATE a SET b = 1".to_owned())
-            ]
+            read(&other, "SELECT 1", Some("SELECT 2"), &none).await,
+            answer
         );
+        update(&other, "UPDATE a SET b = 1", None, &none).await;
+        assert_eq!(sent(), ["SELECT 1", "UPDATE a SET b = 1"]);
 
-        for (status, body) in [(500, "[]"), (200, "no json")] {
-            let (url, seen) = endpoint(status, body).await;
-            let app = App::for_test("", &[("MIOS_DB_URL", &url), ("MIOS_PG_BACKEND", "other")]);
-            assert_eq!(post(&app, "SELECT 1").await, None);
-            assert_eq!(post(&app, "SELECT 1").await, None);
-            assert_eq!(seen.lock().unwrap().len(), 1);
+        let primary = app(&url, "postgres");
+        for sql in [
+            "CREATE a",
+            " update a",
+            "Delete a",
+            "INSERT a",
+            "relate a->b->c",
+        ] {
+            assert_eq!(post(&primary, sql).await, None, "{sql}");
+            update(&primary, sql, None, &none).await;
         }
-    }
+        let empty = Some(json!([{ "result": [] }]));
+        assert_eq!(
+            read(&primary, "SELECT 1", Some("SELECT 2"), &none).await,
+            empty
+        );
+        update(&primary, "SELECT 1", Some("UPDATE a SET b = 1"), &none).await;
+        assert_eq!(sent(), [""; 0]);
+        for pg_sql in [None, Some("")] {
+            assert_eq!(read(&primary, "SELECT 1", pg_sql, &none).await, answer);
+            assert_eq!(sent(), ["SELECT 1"], "{pg_sql:?}");
+        }
 
-    #[tokio::test]
-    async fn with_postgresql_primary_no_write_reaches_the_older_endpoint() {
-        let (url, seen) = endpoint(200, "[]").await;
-        let app = App::for_test("", &[("MIOS_DB_URL", &url)]);
-        for sql in ["CREATE a", " update a", "delete a", "INSERT a", "RELATE a"] {
-            assert_eq!(post(&app, sql).await, None);
+        // Without settings PostgreSQL is primary, and the names and the login have their defaults.
+        let plain = App::for_test("", &[("MIOS_DB_URL", &url)]);
+        assert_eq!(post(&plain, "CREATE a").await, None);
+        assert_eq!(post(&plain, "SELECT 1").await, answer);
+        let root = "Basic cm9vdDpyb290".to_owned(); // root:root
+        let asked = [(root, "USE NS mios DB mios; SELECT 1".to_owned())];
+        assert_eq!(*seen.lock().unwrap(), asked, "defaults");
+
+        // A failure rests the endpoint for half a minute.
+        for (status, body) in [(503, "[]"), (500, "[]"), (200, "no json"), (0, "refused")] {
+            let (url, seen) = match status {
+                0 => ("http://127.0.0.1:1".to_owned(), Seen::default()),
+                _ => endpoint(status, body).await,
+            };
+            let app = app(&url, "other");
+            for _ in 0..2 {
+                assert_eq!(post(&app, "SELECT 1").await, None, "{status} {body}");
+            }
+            let asked = usize::from(status != 0);
+            assert_eq!(seen.lock().unwrap().len(), asked, "{status} {body}");
+            let rest = app.part::<Endpoint>().down_until().unwrap() - Instant::now();
+            assert!(
+                rest > BACKOFF - Duration::from_secs(5) && rest <= BACKOFF,
+                "{rest:?}"
+            );
         }
-        assert!(seen.lock().unwrap().is_empty());
-        assert_eq!(post(&app, "SELECT 1").await, Some(json!([])));
     }
 
     #[test]
     fn the_address_is_the_override_else_the_configured_port() {
-        let url = |toml: &str, env: &[(&str, &str)]| resolve_db_url(&App::for_test(toml, env));
-        let toml = "[ports]\npgvector = 5\nstack_id = 1";
-        assert_eq!(url(toml, &[]).unwrap(), "http://localhost:10005");
-        let env = [
-            ("MIOS_DB_URL", "${MIOS_X}"),
-            ("MIOS_PORTS_PGVECTOR", "70000"),
-            ("MIOS_PORT_PGVECTOR", "7"),
+        let (url, port, older) = ("MIOS_DB_URL", "MIOS_PORTS_PGVECTOR", "MIOS_PORT_PGVECTOR");
+        let ports = "[ports]\npgvector = 5\nstack_id = 1";
+        #[rustfmt::skip]
+        let cases: [(&str, Env, Option<&str>); 16] = [
+            ("[ports]\npgvector = 9601", &[], Some("http://localhost:9601")),
+            (ports, &[], Some("http://localhost:10005")),
+            (ports, &[(url, "${MIOS_X}"), (port, "70000"), (older, "7")], Some("http://localhost:7")),
+            (ports, &[(url, "${MIOS_DB_URL}")], Some("http://localhost:10005")),
+            (ports, &[(port, "9617")], Some("http://localhost:9617")),
+            (ports, &[(older, "9610")], Some("http://localhost:9610")),
+            (ports, &[(port, "9620"), (older, "9610")], Some("http://localhost:9620")),
+            (ports, &[(url, " http://h:9630 "), (port, "9620"), (older, "9610")], Some("http://h:9630")),
+            ("", &[(url, "http://h")], Some("http://h")),
+            (ports, &[(port, "")], Some("http://localhost:10005")),
+            (ports, &[(port, "abc"), (older, "7")], Some("http://localhost:7")),
+            // The login reads this variable too, and would stop at each of these.
+            (ports, &[(port, "abc")], None),
+            (ports, &[(port, "${PG}")], None),
+            (ports, &[(port, "  ")], None),
+            ("", &[], None),
+            ("", &[(port, "99999"), (older, "notaport")], None),
         ];
-        assert_eq!(url(toml, &env).unwrap(), "http://localhost:7");
-        assert_eq!(
-            url("", &[("MIOS_DB_URL", " http://h ")]).unwrap(),
-            "http://h"
-        );
-        assert!(url("", &[]).is_err());
-        for text in ["abc", "${PG}", "  "] {
-            assert!(
-                url(toml, &[("MIOS_PORTS_PGVECTOR", text)]).is_err(),
-                "{text:?}"
-            );
+        for (toml, env, expected) in cases {
+            let got = resolve_db_url(&App::for_test(toml, env)).ok();
+            assert_eq!(got.as_deref(), expected, "{toml:?} {env:?}");
         }
-        assert!(url(toml, &[("MIOS_PORTS_PGVECTOR", "")]).is_ok());
-        let text = ("MIOS_PORTS_PGVECTOR", "abc");
-        let other = ("MIOS_PORT_PGVECTOR", "7");
-        assert_eq!(url(toml, &[text, other]).unwrap(), "http://localhost:7");
     }
 }

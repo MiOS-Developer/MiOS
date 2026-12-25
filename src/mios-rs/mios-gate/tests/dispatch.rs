@@ -324,6 +324,13 @@ fn the_command_line_reports_as_text_and_refuses_what_it_does_not_know() {
             "",
             "[powershell-analyze] Git source census failed",
         ),
+        (
+            "the name version-literals-ssot",
+            &["version-literals-ssot", "--root", "ROOT"],
+            2,
+            "",
+            "[version-literals-ssot] not a git checkout",
+        ),
         ("no check", &[], 2, "", "no check named"),
     ];
     let mut bad = Vec::new();

@@ -121,14 +121,15 @@ VM-passthrough path (hand a GPU to a guest) and the container path (let the
 inference lanes offload to the same GPU).
 
 Default GPU passthrough targets are detected at runtime via
-`automation/34-gpu-detect.sh`, which writes `/run/mios/gpu-passthrough.status`
-(earlier revisions of this doc hard-coded PCI IDs such as `10de:2204,10de:1aef`;
-runtime detection replaced that).
+`mios-cdi-detect.service` (`/usr/libexec/mios/mios-cdi-detect`) and build-time
+setup in `automation/23-gpu-passthrough.sh` (earlier revisions of this doc
+hard-coded PCI IDs such as `10de:2204,10de:1aef`; runtime detection replaced
+that).
 
-Virtualization: KVM/QEMU + libvirt (`automation/12-virt.sh`), VFIO-PCI
+Virtualization: KVM/QEMU + libvirt (`automation/21-virt.sh`), VFIO-PCI
 passthrough kargs (`usr/lib/bootc/kargs.d/`), KVMFR shared-memory built in-image
-(`automation/52-bake-kvmfr.sh`), and the Looking Glass B7 client built in-image
-(`automation/53-bake-lookingglass-client.sh`). Hand a discrete GPU to a Windows
+(`automation/68-bake-kvmfr.sh`), and the Looking Glass B7 client built in-image
+(`automation/69-bake-lookingglass-client.sh`). Hand a discrete GPU to a Windows
 VM and game on it with near-native latency; the iGPU/host keeps the desktop.
 
 ## AI surface
@@ -162,14 +163,13 @@ API; the underlying engines are FOSS.
 | Lane (unit) | Port key | Engine | Role / models |
 |---|---|---|---|
 | **`mios-llm-light`** | `llm_light` | llama.cpp via the upstream llama-swap proxy image (`ghcr.io/mostlygeek/llama-swap`) | **Primary** everyday lane. Auto-swaps a `llama-server` per requested model behind one `/v1` endpoint, with per-conversation KV-paging to disk (`--slot-save-path`). Serves the chat/reasoning models, the `mios-opencode` coder model, AND embeddings (`nomic-embed-text`, OpenAI-compat `/v1/embeddings`). Config: `usr/share/mios/llamacpp/mios-llm-light.yaml`. dGPU (CDI). |
-| **`mios-llm-heavy`** | `vllm` | vLLM | Heavy GPU lane, served-name `mios-heavy`. PagedAttention + prefix caching, OpenAI `/v1`. **Gated / off by default** (VRAM). |
-| **`mios-llm-heavy-alt`** | `sglang` | SGLang | Alternate heavy lane (HiCache CPU KV-offload). Mutually exclusive with `mios-llm-heavy` on a shared GPU. **Gated / off by default** (VRAM). |
+| **`mios-llm-heavy`** | `llm_heavy` | `[ai].heavy_engine` (default `"auto"` = `llama.cpp`; options `"llamacpp"`, `"llamacpp-vulkan"`, `"vllm"`, `"sglang"`) | Heavy GPU lane (`8520`, served-name `mios-heavy`). OpenAI `/v1`. **Gated / off by default** (VRAM). |
 | **`mios-llm-worker@`** | (per-instance) | llama.cpp | Single-model swarm workers for fan-out. |
 
 `mios-llm-light` is the linchpin: it restores on-demand multi-model auto-swap for
 one-model-per-process llama.cpp behind a single endpoint, and each `llama-server`
 can checkpoint/restore a conversation's KV cache to disk -- the fleet-wide
-context manager. The heavy lanes are VRAM-gated and join the swarm via
+context manager. The heavy lane is VRAM-gated and joins the swarm via
 health-gated `[nodes.*]` entries only when enabled.
 
 ### Agent orchestration

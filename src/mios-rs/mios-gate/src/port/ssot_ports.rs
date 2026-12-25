@@ -53,7 +53,7 @@ const LITERALS: [&str; 7] = [
 ];
 
 /// Surfaces that only describe ports never prove one is bound.
-const DESCRIBES_PORTS: [&str; 13] = [
+const DESCRIBES_PORTS: [&str; 14] = [
     "usr/share/doc/",
     "usr/share/mios/reference/",
     "usr/share/mios/mios.toml",
@@ -63,6 +63,7 @@ const DESCRIBES_PORTS: [&str; 13] = [
     "automation/lib/globals.ps1",
     "automation/manifest.json",
     "tools/manifest.json",
+    "tests/golden/",
     "docs/",
     "ROADMAP.md",
     "tasks.jsonl",
@@ -245,6 +246,7 @@ struct Lookups {
     rust_table: Regex,
     rust_get: Regex,
     rust_chain: Regex,
+    rust_call: Regex,
     python_chain: Regex,
 }
 
@@ -262,6 +264,10 @@ impl Lookups {
             rust_get: regex(r#"\b(\w+)\s*\.get\(\s*"([a-z0-9_]+)"\s*\)"#)?,
             rust_chain: regex(
                 r#"\.get\(\s*"ports"\s*\)\s*\.and_then\(\s*\|(\w+)\|\s*(\w+)\s*\.get\(\s*"([a-z0-9_]+)"\s*\)"#,
+            )?,
+            // The dotted path of a setting, and the helpers that take a key of the table.
+            rust_call: regex(
+                r#""ports\.([a-z0-9_]+)"|\bport(?:_of)?\(\s*(?:&?\w+\s*,\s*)?"([a-z0-9_]+)"\s*\)"#,
             )?,
             python_chain: regex(
                 r#"\.get\(\s*["']ports["']\s*(?:,\s*\{\}\s*)?\)(?:\s*or\s*\{\}\s*\))?\s*\.get\(\s*["']([a-z0-9_]+)["']|\[\s*["']ports["']\s*\]\s*\[\s*["']([a-z0-9_]+)["']\s*\]"#,
@@ -321,6 +327,9 @@ impl Lookups {
             } else {
                 pos = whole.start() + 1;
             }
+        }
+        for call in self.rust_call.captures_iter(code) {
+            keys.extend(call.iter().skip(1).flatten().map(|k| k.as_str().to_owned()));
         }
         for table in self.rust_table.captures_iter(code) {
             let after = &code[table.get(0).map_or(code.len(), |m| m.end())..];
@@ -568,7 +577,7 @@ mod tests {
             "ports nothing reads and a rotten register",
             bound,
             "[ports]\nstack_id = 0\nt_one = 81\nt_two = 82\nunbound = [\"t_ghost\", \"t_one\", \"t_one\"]\n",
-            &[("usr/bin/a", "$MIOS_PORTS_T_ONE\n"), ("docs/b", "$MIOS_PORTS_T_TWO\n")],
+            &[("usr/bin/a", "$MIOS_PORTS_T_ONE\n"), ("docs/b", "$MIOS_PORTS_T_TWO\n"), ("tests/golden/all.snap", "MIOS_PORTS_T_TWO=82\n")],
             &[
                 "[ports].unbound lists a key twice: t_one",
                 "[ports].unbound names 't_ghost', which is not a [ports] key",
@@ -715,6 +724,11 @@ mod tests {
             (format!(r#"bar"//"; {chain}"#), "t_one"),
             (format!(r#"bar"\"//"; {chain}"#), "t_one"),
             (format!(r#"x.get("ports").and_then(|a| b{}"#, &chain[1..]), "t_one"),
+            (r#"at(&data, "ports.t_one")"#.into(), "t_one"),
+            (r#"let p = port("t_one")?;"#.into(), "t_one"),
+            (r#"port_of(&data, "t_one")?"#.into(), "t_one"),
+            (r#"// port("t_one")"#.into(), ""),
+            (r#"die("ports.t_one is not set"); import("t_one"); at(&data, "paths.t_one")"#.into(), ""),
             (format!("// {chain}"), ""),
             (format!("let x = 1; // {chain}\n"), ""),
             (commented("//"), ""),

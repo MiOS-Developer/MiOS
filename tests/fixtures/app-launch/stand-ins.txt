@@ -1,0 +1,122 @@
+Stand-in programs for src/mios-rs/mios-tests/src/theme_and_apps/apps.rs, in named sets.
+Each `== SET PATH` line starts a sh script. `@/` is the temporary tree and REPO this checkout.
+== broker bin/systemctl
+exec cat @/manager
+== broker alone
+exec "$@"
+== broker with-broker
+# The command beside the real mios-launcher-daemon, whose session manager shows @/manager.
+export MIOS_LAUNCHER_SOCK=@/broker.sock MIOS_LAUNCHER_LOG_DIR=@/log MIOS_LAUNCHER_GROUP="$(id -gn)" XDG_RUNTIME_DIR=@/run
+bash REPO/tools/lib/miosd.sh mios-launcher-daemon &
+while ! [ -S @/broker.sock ]; do kill -0 $! || exit; sleep 0.02; done
+"$@"
+code=$?
+kill $!
+rm @/broker.sock
+exit $code
+== broker capture
+exec @/with-broker python3 -c 'import socket,sys
+s = socket.socket(socket.AF_UNIX)
+s.connect("@/broker.sock")
+s.sendall(("CAPTURE_JSON: " + sys.argv[1] + "\n").encode())
+print(s.makefile().read())' "$1"
+== launch bin/curl
+cat @/windows.json 2>/dev/null
+== launch bin/wslpath
+echo @/absent.exe
+== launch bin/flatpak
+== launch bin/mios-apps
+== launch bin/mios-window
+== launch bin/mios-find
+exit 1
+== launch bin/mios-gen
+exit 1
+== launch bin/mios-portal
+echo native portal
+== launch bin/mios-windows
+echo "$*" >>@/calls
+case $2 in *://*) exit 0 ;; esac
+exit "$(cat @/code)"
+== launch with-executor
+# The command beside a Windows executor on loopback, which logs to @/requests and fails at /$FAILS.
+exec python3 -c 'import http.server as web,os,socketserver,subprocess,sys,threading
+fails = os.environ["FAILS"]
+class Executor(web.BaseHTTPRequestHandler):
+    def do_GET(self):
+        path = self.path[1:]
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
+        open("@/requests", "a").write(f"{path} {body}\n")
+        self.send_response(*((500, "private-reason") if path == fails else (200,)))
+        self.end_headers()
+        self.wfile.write((os.environ["ANSWER"] if path == "launch" else "{\"ok\":true}").encode())
+    do_POST = do_GET
+    def log_message(self, *_): pass
+server = socketserver.TCPServer(("127.0.0.1", 0), Executor)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+url = "ftp://nowhere" if fails == "endpoint" else f"http://127.0.0.1:{server.server_address[1]}"
+sys.exit(subprocess.call(sys.argv[1:], env={**os.environ, "MIOS_OSCONTROL_EXECUTOR": url}))' "$@"
+== desktop bin/hyprctl
+echo '[{"instance":"sig-1","wl_socket":"wayland-1"}]'
+== desktop bin/mios-gen
+case "$*" in
+*--resolve*) cat @/record.json ;;
+*--sessions*) cat @/sessions.json ;;
+*) echo "$*" >>@/preflight; [ ! -e @/preflight-fails ] ;;
+esac
+== desktop usr/libexec/mios/mios-computer-use
+exec bash REPO/tools/lib/miosd.sh mios-computer-use "$@"
+== desktop usr/libexec/mios/mios-desktop-launch
+# Counts its starts, and answers with the receipt @/mode asks for.
+echo start >>@/starts
+printf '%s\0' "$@" >@/argv
+env >@/env
+target=$MIOS_DESKTOP_DISPATCH_TARGET app=org.example.Recorder pid="\"pid\":$$,"
+case $(cat @/mode 2>/dev/null) in
+target) target='{"id":"unrelated"}' ;;
+app) app=org.example.Other ;;
+no-pid) pid= ;;
+esac
+printf '{"dispatched":true,"confirmed":false,"method":"exec",%s"desktop_id":"%s","desktop_file":"%s","execution_target":%s}\n' "$pid" "$app" "$1" "$target"
+== dispatch bin/manager
+echo "$*" >>@/managed
+== dispatch bin/gtk-launch
+printf '%s\n' "$@" >@/activated
+== dispatch bin/app
+echo $$ >@/pid.new; printf '%s\n' "$@" >@/argv; env >@/env
+mv @/pid.new @/pid
+exec sleep 30
+== dispatch bin/scope
+# As systemd-run: runs what follows `--`, and fails as @/mode asks.
+printf '%s\n' "$@" >@/scope
+while [ "$1" != -- ]; do shift; done
+shift
+case $(cat @/mode 2>/dev/null) in
+failed) exit 7 ;;
+corrupt) "$@" >/dev/null; echo malformed ;;
+timeout) "$@"; exec sleep 10 ;;
+*) exec "$@" ;;
+esac
+== startup bin/systemctl
+case $2 in
+show-environment) cat @/manager ;;
+set-environment) shift 2; printf '%s\n' "$@" >>@/manager ;;
+esac
+== startup bin/dbus-update-activation-environment
+shift
+for k; do env | grep "^$k=" >>@/manager; done
+exit 0
+== find bin/mios-apps
+cat @/apps
+== winapp bin/bwrap
+printf '%s\n' "$@"
+== winapp bin/wine
+echo no wrapper
+== winapp winapp
+# As a signed-in user: the program refuses root.
+exec python3 -c "import os,runpy,sys; os.geteuid=lambda:1000; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name='__main__')" REPO/usr/bin/mios-winapp --runtime wine "$@"
+== mime opens
+for kind; do gio mime "$kind" | sed -n '1s/.*: //p'; done
+== icons render
+exec bash REPO/tools/lib/miosd.sh mios-dotfiles-render "$@"
+== flatpak bin/flatpak
+printf 'com.spotify.Client\tSpotify\norg.gnome.Calendar\tCalendar\n'

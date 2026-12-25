@@ -1929,7 +1929,8 @@ mod tests {
         let doc: toml::Value = include_str!("../../../../usr/share/mios/mios.toml")
             .parse()
             .unwrap();
-        let exports = mios_resolver::emit::build_exports_map(&doc, 0);
+        let mut exports = mios_resolver::emit::build_exports_map(&doc, 0);
+        mios_resolver::emit::resolve_cross_references(&mut exports);
         let render = |name| {
             render_nested_quadlet(
                 name,
@@ -2717,8 +2718,7 @@ mod tests {
         );
     }
 
-    // The bound-store contract tools/test_drift-checks.py held over the retired
-    // generate-pod-quadlets.py, carried to the implementation that replaced it.
+    // The bound-store contract, kept from the retired generate-pod-quadlets.py.
     const STORE: &str = "/usr/lib/bootc/storage";
     const BAKE: &str =
         "additional_image_store = \"/usr/lib/bootc/storage\"\nfirstboot_tokens = [\"floating\"]\n";

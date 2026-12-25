@@ -2,7 +2,7 @@
 # AI-doc: usr/share/doc/mios/manual/system.md
 [Unit]
 Description='MiOS' AI first-boot provisioning retry (until the sentinel is written)
-Documentation=https://github.com/mios-dev/mios
+Documentation=https://github.com/mios-developer/mios
 # Re-fire mios-ai-firstboot.service until the venv+GGUFs+vLLM weights are all in
 # place. The .service degrades open (exit 0) on a partial provision and carries
 # ConditionPathExists=!<sentinel>, so once /var/lib/mios/.ai-firstboot-done is

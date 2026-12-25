@@ -18,6 +18,10 @@ resolver = "2"
 version = "0.3.0"
 edition = "2021"
 
+# The settings file is parsed on almost every test run; optimise the crates that do it.
+[profile.dev.package."*"]
+opt-level = 1
+
 [workspace.dependencies]
 anyhow = "1.0"
 chrono = { version = "0.4", features = ["serde"] }

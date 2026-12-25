@@ -148,7 +148,7 @@ class NestedSession:
         session_addr = "unix:path=" + str(session_path)
         # No dbus-launch with the host DISPLAY, no implicit session activation.
         self._spawn(["dbus-daemon", "--session", "--nofork", "--nopidfile",
-                     "--address=" + session_addr])
+                     "--address=" + session_addr], env=self.env)
         self._wait(session_path.is_socket, 4, "private session bus")
         self.env["DBUS_SESSION_BUS_ADDRESS"] = private_bus_address(session_addr, self.runtime)
         before_x = self._x_sockets()

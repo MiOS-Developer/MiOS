@@ -269,4 +269,36 @@ mod tests {
         assert_eq!(conf_value(&t, "root", "transient").as_deref(), Some("false"));
         assert_eq!(conf_value(&t, "root", "enabled"), None);
     }
+
+    #[test]
+    fn a_seal_passes_its_check_and_each_damage_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| dir.path().join(name);
+        fs::write(
+            file("mios.toml"),
+            "[security]\ncomposefs_mode = \"verity\"\nmask_systemd_remount_fs = true\n",
+        )
+        .unwrap();
+        let args = SealComposefsArgs {
+            check: false,
+            conf: Some(file("etc/prepare-root.conf")),
+            etc_systemd: Some(file("systemd")),
+            toml: Some(file("mios.toml")),
+        };
+        let (conf, mask) = (file("etc/prepare-root.conf"), file("systemd").join(REMOUNT_UNIT));
+        assert_eq!(check(&args), [SealError::ConfMissing(conf.clone())]);
+        seal(&args).unwrap();
+        assert_eq!(fs::read_to_string(&conf).unwrap(), render_conf("verity"));
+        assert_eq!(fs::read_link(&mask).unwrap(), Path::new("/dev/null"));
+        assert_eq!(check(&args), []);
+
+        fs::remove_file(&mask).unwrap();
+        assert_eq!(check(&args), [SealError::MaskMissing(mask)]);
+        seal(&args).unwrap();
+        fs::write(&conf, "[composefs]\nenabled = off\n[root]\ntransient = true\n[etc]\ntransient = false\n").unwrap();
+        let mode = SealError::ModeMismatch { expected: "verity".into(), found: Some("off".into()) };
+        assert_eq!(check(&args), [mode, SealError::TransientSet("root".into())]);
+        let failed = run(&SealComposefsArgs { check: true, ..args });
+        assert_eq!(failed.unwrap_err(), "2 composefs posture check(s) failed");
+    }
 }
