@@ -2119,7 +2119,7 @@ mod tests {
             ),
         ] {
             let mut latest = latest.map(|()| frame.clone());
-            for latest in &mut latest {
+            if let Some(latest) = &mut latest {
                 latest["sources"][1]["state"] = "ready".into();
                 latest["errors"] = json!([{"source": "system/a", "error": "x"}, {"source": "local", "error": "x"}]);
             }
