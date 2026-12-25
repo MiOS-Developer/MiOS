@@ -97,6 +97,7 @@ pub mod mios_bench_storage;
 pub mod mios_blade_enroll;
 pub mod mios_bluetooth;
 pub mod mios_boot_chain_verify;
+pub mod mios_build_step;
 pub mod mios_cdi_gen;
 pub mod mios_cdp_fetch;
 pub mod mios_ceph_snap;
@@ -408,6 +409,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_blade_enroll::TOOLS,
     mios_bluetooth::TOOLS,
     mios_boot_chain_verify::TOOLS,
+    mios_build_step::TOOLS,
     mios_cdi_gen::TOOLS,
     mios_cdp_fetch::TOOLS,
     mios_ceph_snap::TOOLS,
