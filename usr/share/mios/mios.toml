@@ -33865,6 +33865,7 @@ tombstone_ttl_s = 86400
 announce_interval_s = 30
 announce_max_age_s = 90
 scheduler_workers = 4
+route_recovery_strikes = 3
 
 [services.node]
 image = "localhost/mios-node:latest"

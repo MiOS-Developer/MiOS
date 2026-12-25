@@ -715,6 +715,41 @@ pub mod overlay {
                 latency_ms: latency,
             })
         }
+
+        pub fn registered_peers(&self) -> Vec<u32> {
+            let map = self.peers.lock().unwrap_or_else(|e| e.into_inner());
+            map.keys().copied().collect()
+        }
+
+        pub fn has_peer(&self, node_id: u32) -> bool {
+            let map = self.peers.lock().unwrap_or_else(|e| e.into_inner());
+            map.contains_key(&node_id)
+        }
+
+        pub fn match_transport_for_endpoint(
+            &self,
+            node_id: u32,
+            endpoint: &str,
+        ) -> Option<TransportType> {
+            let map = self.peers.lock().unwrap_or_else(|e| e.into_inner());
+            let peer = map.get(&node_id)?;
+            peer.endpoints
+                .iter()
+                .find(|(_, ep)| ep.as_str() == endpoint)
+                .map(|(&transport, _)| transport)
+        }
+
+        pub fn transport_last_success_ms(
+            &self,
+            node_id: u32,
+            transport: TransportType,
+        ) -> Option<u64> {
+            let map = self.peers.lock().unwrap_or_else(|e| e.into_inner());
+            let peer = map.get(&node_id)?;
+            peer.transport_health
+                .get(&transport)
+                .map(|h| h.last_success_ms)
+        }
     }
 
     #[cfg(test)]

@@ -5,6 +5,7 @@
 use crate::capabilities::{probe_node_capabilities, CapabilityRegistry, NodeAnnouncePayload};
 use crate::executor::ExecutionEngine;
 use crate::heartbeat::HeartbeatMonitor;
+use crate::overlay::{HysteresisConfig, MultiTransportRouter, TransportType};
 use crate::protocol::{
     Frame, HeartbeatPayload, MessageType, StateAckPayload, StateSyncPayload, TaskOffloadPayload,
     TaskResultPayload,
@@ -68,6 +69,17 @@ fn require_positive_usize(name: &str) -> Result<usize> {
     Ok(value)
 }
 
+fn require_positive_u32(name: &str) -> Result<u32> {
+    let raw = crate::ssot::require(name)?;
+    let value = raw
+        .parse::<u32>()
+        .with_context(|| format!("{name} must be a positive integer, got {raw:?}"))?;
+    if value == 0 {
+        bail!("{name} must be greater than zero");
+    }
+    Ok(value)
+}
+
 /// Runtime configuration for [`MiOSNode`], loaded from layered `mios.toml` / `MIOS_NODE_*` env
 /// via [`NodeConfig::from_ssot`] in production or constructed directly in loopback tests.
 #[derive(Debug, Clone)]
@@ -84,6 +96,9 @@ pub struct NodeConfig {
     pub announce_interval: Duration,
     pub announce_max_age: Duration,
     pub scheduler_workers: usize,
+    pub route_fail_strikes: u32,
+    pub route_recovery_dwell: Duration,
+    pub route_recovery_strikes: u32,
 }
 
 impl NodeConfig {
@@ -101,6 +116,11 @@ impl NodeConfig {
             announce_interval: require_positive_duration_secs("MIOS_NODE_ANNOUNCE_INTERVAL_S")?,
             announce_max_age: require_positive_duration_secs("MIOS_NODE_ANNOUNCE_MAX_AGE_S")?,
             scheduler_workers: require_positive_usize("MIOS_NODE_SCHEDULER_WORKERS")?,
+            route_fail_strikes: require_positive_u32("MIOS_BLADE_COLLAPSE_FAIL_CHECKS")?,
+            route_recovery_dwell: require_positive_duration_secs(
+                "MIOS_BLADE_COLLAPSE_RECOVER_DWELL_S",
+            )?,
+            route_recovery_strikes: require_positive_u32("MIOS_NODE_ROUTE_RECOVERY_STRIKES")?,
         })
     }
 }
@@ -212,6 +232,7 @@ pub struct MiOSNode {
     task_notify: Arc<Notify>,
     pub heartbeat_monitor: Arc<Mutex<HeartbeatMonitor>>,
     pub capability_registry: Arc<CapabilityRegistry>,
+    pub router: Arc<MultiTransportRouter>,
     pub routing_table: Arc<Mutex<HashMap<u32, PeerInfo>>>,
 }
 
@@ -242,6 +263,12 @@ impl MiOSNode {
             config.eviction_threshold.as_secs().max(1),
         )));
         let capability_registry = Arc::new(CapabilityRegistry::new());
+        let router = Arc::new(MultiTransportRouter::new(Some(HysteresisConfig {
+            fail_strikes_threshold: config.route_fail_strikes.max(1),
+            recovery_dwell_ms: u64::try_from(config.route_recovery_dwell.as_millis())
+                .unwrap_or(u64::MAX),
+            recovery_strikes_threshold: config.route_recovery_strikes.max(1),
+        })));
         let routing_table = Arc::new(Mutex::new(HashMap::new()));
 
         Ok(Self {
@@ -257,8 +284,26 @@ impl MiOSNode {
             task_notify,
             heartbeat_monitor,
             capability_registry,
+            router,
             routing_table,
         })
+    }
+
+    /// Sends a framed message to `peer_id` over the transport currently selected by
+    /// [`MultiTransportRouter`].
+    pub async fn send_to_peer(
+        &self,
+        peer_id: u32,
+        socket: &UdpSocket,
+        frame: &Frame,
+    ) -> Result<TransportType> {
+        let (transport, endpoint) = self.router.select_route(peer_id)?;
+        let target: SocketAddr = endpoint.parse().with_context(|| {
+            format!("invalid endpoint {endpoint:?} for peer {peer_id} ({transport:?})")
+        })?;
+        let encoded = frame.encode()?;
+        socket.send_to(&encoded, target).await?;
+        Ok(transport)
     }
 
     pub async fn run(&self) -> Result<()> {
@@ -312,20 +357,43 @@ impl MiOSNode {
             }
         }));
 
-        // 2. Spawn Peer Health & Capability Sweep task
+        // 2. Spawn Peer Health, Capability & Route Failover Sweep task
         let monitor_sweep = self.heartbeat_monitor.clone();
         let routing_sweep = self.routing_table.clone();
         let cap_reg_sweep = self.capability_registry.clone();
+        let router_sweep = self.router.clone();
         let announce_max_age_secs = self.config.announce_max_age.as_secs().max(1);
+        let hb_interval_ms = u64::try_from(heartbeat_interval.as_millis()).unwrap_or(u64::MAX);
         _bg_tasks.0.push(tokio::spawn(async move {
             let mut interval = time::interval(heartbeat_interval);
             loop {
                 interval.tick().await;
                 let now_secs = start_instant.elapsed().as_secs();
+                let now_ms = u64::try_from(start_instant.elapsed().as_millis()).unwrap_or(u64::MAX);
                 let sweep = {
                     let mut monitor = monitor_sweep.lock().unwrap_or_else(|e| e.into_inner());
                     monitor.sweep(now_secs)
                 };
+                for peer_id in router_sweep.registered_peers() {
+                    if let Some(last_success_ms) =
+                        router_sweep.transport_last_success_ms(peer_id, TransportType::LanBroadcast)
+                    {
+                        if now_ms.saturating_sub(last_success_ms) >= hb_interval_ms {
+                            let was_partitioned = router_sweep.is_peer_partitioned(peer_id);
+                            router_sweep.record_missed_heartbeat(
+                                peer_id,
+                                TransportType::LanBroadcast,
+                                now_ms,
+                            );
+                            if !was_partitioned && router_sweep.is_peer_partitioned(peer_id) {
+                                println!(
+                                    "🔀 [MiOS Node {}] Peer {} LAN partitioned; failed over to overlay",
+                                    node_id, peer_id
+                                );
+                            }
+                        }
+                    }
+                }
                 let evicted_caps =
                     cap_reg_sweep.evict_stale(announce_max_age_secs, current_unix_secs());
                 if evicted_caps > 0 {
@@ -532,6 +600,27 @@ impl MiOSNode {
             MessageType::Heartbeat => {
                 if let Ok(payload) = serde_json::from_slice::<HeartbeatPayload>(&frame.payload) {
                     let now_secs = self.start_instant.elapsed().as_secs();
+                    let now_ms =
+                        u64::try_from(self.start_instant.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    let src_str = src_addr.to_string();
+                    if self.router.has_peer(frame.header.node_id) {
+                        let transport = self
+                            .router
+                            .match_transport_for_endpoint(frame.header.node_id, &src_str)
+                            .unwrap_or(TransportType::LanBroadcast);
+                        self.router
+                            .record_heartbeat(frame.header.node_id, transport, 0, now_ms);
+                    } else {
+                        let mut endpoints = HashMap::new();
+                        endpoints.insert(TransportType::LanBroadcast, src_str);
+                        self.router.register_peer(frame.header.node_id, endpoints);
+                        self.router.record_heartbeat(
+                            frame.header.node_id,
+                            TransportType::LanBroadcast,
+                            0,
+                            now_ms,
+                        );
+                    }
                     {
                         let mut monitor = self
                             .heartbeat_monitor

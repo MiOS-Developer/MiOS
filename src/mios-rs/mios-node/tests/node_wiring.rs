@@ -4,12 +4,14 @@
 use chrono::Utc;
 use mios_node::heartbeat::PeerHealth;
 use mios_node::node::{parse_proc_meminfo_available_kb, MiOSNode, NodeConfig};
+use mios_node::overlay::TransportType;
 use mios_node::protocol::{
     Frame, HeartbeatPayload, MessageType, StateAckPayload, StateSyncPayload, TaskOffloadPayload,
     TaskResultPayload,
 };
 use mios_node::scheduler::TaskPriority;
 use mios_node::state_sync::{StateElement, VectorClock};
+use std::collections::HashMap;
 use std::fs;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -39,6 +41,9 @@ fn test_config(
         announce_interval: Duration::from_secs(60),
         announce_max_age: Duration::from_secs(90),
         scheduler_workers: 2,
+        route_fail_strikes: 3,
+        route_recovery_dwell: Duration::from_secs(120),
+        route_recovery_strikes: 3,
     }
 }
 
@@ -774,4 +779,118 @@ fn task_offload_json_without_priority_defaults_to_normal() {
         .and_then(TaskPriority::from_u8)
         .unwrap_or(TaskPriority::Normal);
     assert_eq!(unknown, TaskPriority::Normal);
+}
+
+#[tokio::test]
+async fn multi_transport_router_fails_over_lan_to_tailscale_over_loopback() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let sock_a = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let sock_b = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let dead_lan_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let addr_a = sock_a.local_addr().unwrap();
+    let addr_b = sock_b.local_addr().unwrap();
+    let dead_lan_addr = dead_lan_sock.local_addr().unwrap();
+
+    let mut cfg_a = test_config(
+        addr_a,
+        dead_lan_addr,
+        dir_a
+            .path()
+            .join("state.json")
+            .to_str()
+            .unwrap()
+            .to_string(),
+    );
+    cfg_a.heartbeat_interval = Duration::from_millis(60);
+    cfg_a.route_fail_strikes = 3;
+
+    let node_a = Arc::new(MiOSNode::with_config(101, cfg_a).unwrap());
+    let node_b = Arc::new(
+        MiOSNode::with_config(
+            202,
+            test_config(
+                addr_b,
+                addr_b,
+                dir_b
+                    .path()
+                    .join("state.json")
+                    .to_str()
+                    .unwrap()
+                    .to_string(),
+            ),
+        )
+        .unwrap(),
+    );
+
+    let mut endpoints = HashMap::new();
+    endpoints.insert(TransportType::LanBroadcast, dead_lan_addr.to_string());
+    endpoints.insert(TransportType::Tailscale, addr_b.to_string());
+    node_a.router.register_peer(202, endpoints);
+
+    let (init_transport, init_ep) = node_a.router.select_route(202).unwrap();
+    assert_eq!(init_transport, TransportType::LanBroadcast);
+    assert_eq!(init_ep, dead_lan_addr.to_string());
+
+    let task_a = {
+        let n = node_a.clone();
+        let s = sock_a.clone();
+        tokio::spawn(async move {
+            let _ = n.run_with_socket(s).await;
+        })
+    };
+    let task_b = {
+        let n = node_b.clone();
+        let s = sock_b.clone();
+        tokio::spawn(async move {
+            let _ = n.run_with_socket(s).await;
+        })
+    };
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if node_a.router.is_peer_partitioned(202) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for peer 202 LAN failover to Tailscale"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let (failover_transport, failover_ep) = node_a.router.select_route(202).unwrap();
+    assert_eq!(failover_transport, TransportType::Tailscale);
+    assert_eq!(failover_ep, addr_b.to_string());
+
+    // Send a real StateSync frame through Node A's router-selected route using a reply socket
+    // and verify Node B answers with StateAck over the Tailscale loopback endpoint.
+    let reply_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let sync = StateSyncPayload {
+        vector_clock: VectorClock::new(),
+        mutations: vec![],
+    };
+    let frame = Frame::new(
+        MessageType::StateSync,
+        101,
+        serde_json::to_vec(&sync).unwrap(),
+    );
+    let chosen = node_a
+        .send_to_peer(202, &reply_sock, &frame)
+        .await
+        .expect("send_to_peer over failed-over route");
+    assert_eq!(chosen, TransportType::Tailscale);
+
+    let mut buf = vec![0u8; 4096];
+    let (len, _) = tokio::time::timeout(Duration::from_secs(2), reply_sock.recv_from(&mut buf))
+        .await
+        .expect("timed out waiting for StateAck over failover route")
+        .unwrap();
+    let ack_frame = Frame::decode(&buf[..len]).expect("valid StateAck frame");
+    assert_eq!(ack_frame.header.msg_type, MessageType::StateAck);
+    let ack: StateAckPayload = serde_json::from_slice(&ack_frame.payload).unwrap();
+    assert_eq!(ack.node_id, 202);
+
+    task_a.abort();
+    task_b.abort();
 }
