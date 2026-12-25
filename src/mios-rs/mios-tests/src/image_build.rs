@@ -2,8 +2,10 @@
 // AI-related: src/mios-rs/mios-tests/src/support.rs, usr/share/mios/mios.toml
 use crate::support::*;
 
-const CASES: &[Case] = &[];
+mod ported_tools;
+mod versions;
+
 #[test]
 fn image_build() {
-    table(CASES);
+    table(&[ported_tools::CASES, versions::CASES].concat());
 }
