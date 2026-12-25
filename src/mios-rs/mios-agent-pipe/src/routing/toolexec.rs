@@ -2,7 +2,7 @@
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/toolexec.py, src/mios-rs/mios-agent-pipe/src/routing/toolexec_results.rs, src/mios-rs/mios-agent-pipe/src/routing/codemode.rs, src/mios-rs/mios-agent-pipe/src/routing/native_loop.rs
 //! `tools` is always the request's `tools` list; pass an empty slice when it has none, which allows every known verb name.
 use crate::{
-    access::firewall,
+    access::{firewall, policy::asks_arbiter},
     app::App,
     ctx,
     dbwrite::{db_create, db_fire_post, tool_call_sql, Create},
@@ -399,19 +399,22 @@ impl Round<'_> {
         })
     }
 
-    /// `unsendable` for `verb`, whose arguments `call` makes: half a character that the command line does not show, in a
-    /// parameter the verb does not have for one, stops nothing.
+    /// `unsendable` for `verb`, whose arguments `call` makes. Half a character stops nothing when neither the command
+    /// line nor the policy arbiter gets it: in a key given twice, or a parameter the verb does not have.
     fn unsendable_verb(
         &self,
         verb: &str,
         args: &Value,
         call: impl Fn(&Value) -> Value,
     ) -> Option<Value> {
-        let command = |args: &Value| build_dispatch_cmd(self.app, verb, &mut call(args));
-        match (command(args), command(self.garbled.as_ref()?)) {
-            (Ok(Some(one)), Ok(Some(other))) if one == other => None,
-            _ => self.unsendable(),
-        }
+        let (one, other) = (call(args), call(self.garbled.as_ref()?));
+        let command = |args: &Value| build_dispatch_cmd(self.app, verb, &mut args.clone());
+        let same = match (command(&one), command(&other)) {
+            (Ok(Some(one)), Ok(Some(other))) => one == other,
+            _ => false,
+        };
+        let unseen = same && (one == other || !asks_arbiter(self.app, verb, &one));
+        self.unsendable().filter(|_| !unseen)
     }
 
     /// READ_TOOL_ENRICH_CHARS of a result.
@@ -1181,6 +1184,7 @@ mod tests {
             fetch_page = {cmd = "fetch {url!}", permission = "read"}
             view = {cmd = "cat {path}", permission = "read"}
             delete_file = {cmd = "delete", permission = "write"}
+            tap = {cmd = "tap", permission = "interactive"}
             os_recipe.permission = "read"
             [recipes]
             disk-space.permission = "read"
@@ -1310,6 +1314,12 @@ mod tests {
             exec(&app, call("view", json!(args)), true).await;
             assert_eq!(*asked.lock().unwrap(), ["cat /b"], "{args}");
         }
+        // The arbiter would get this one.
+        asked.lock().unwrap().clear();
+        let gated = call("tap", json!(r#"{"note": "\ud83d"}"#));
+        let refused = exec(&app, gated, true).await.0;
+        assert!(refused.contains("surrogates not allowed"), "{refused}");
+        assert!(asked.lock().unwrap().is_empty());
         for name in ["view", "mios_recipe__x", "mios_skill__x", "mcp.a.b"] {
             for (args, stopped) in halves {
                 asked.lock().unwrap().clear();
