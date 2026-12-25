@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* AI-hint: Test harness: one PAM sign-in against a throwaway PAM folder (pam_start_confdir), unprivileged. It answers the
  * prompts from its arguments in order and prints every prompt and message, then the result. Never a live /etc/pam.d.
- * AI-related: tests/test-sign-in-pam.py, tests/fixtures/pam/pam_mios_test_unix.c
+ * AI-related: src/mios-rs/mios-tests/src/security_accounts/sign_in.rs, tests/fixtures/pam/pam_mios_test_unix.c
  * usage: pam-converse <confdir> <service> <user> [--rhost H] [--] answer...
  */
 #define _GNU_SOURCE
