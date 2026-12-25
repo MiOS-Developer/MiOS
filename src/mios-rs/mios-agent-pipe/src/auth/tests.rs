@@ -502,13 +502,13 @@ async fn the_gates_let_in_only_whom_they_should() {
         401 GET /v1 | Authorization: Bearer forged | Cookie: mios_portal=forged.0 | Tailscale-User-Login: owner@example.com | X-Forwarded-For: 127.0.0.1 | Host: localhost
         403 GET /terminal | {WEBSOCKET}
         401 GET /portal/terminal/1
-        401 GET /portal/home.js
-        401 GET /portal/home.json
+        401 GET /portal/home.js => {refused}
+        401 GET /portal/home.json => {refused}
         401 GET /portal/home/stats => @access-control-allow-origin: | {refused}
-        401 GET /portal/desktop
-        401 GET /portal/config
-        401 GET /portal/osk.json
-        401 GET /portal/osk.js/x
+        401 GET /portal/desktop => {refused}
+        401 GET /portal/config => {refused}
+        401 GET /portal/osk.json => {refused}
+        401 GET /portal/osk.js/x => {refused}
         200 GET /portal/offline => ~No connection to MiOS
         200 GET /portal/icon-maskable.svg => ~<svg
         200 GET /portal/icon-monochrome.svg => ~<svg
@@ -1555,8 +1555,9 @@ async fn one_login_database_decides_on_every_machine() {
     assert_eq!(service(&here, &tools, &token).await, 401);
 
     // On the machine's own address only an administrator's password from that database counts besides its own.
+    // A login was applied, so without a shared database only that lack refuses the right password.
     let on_the_machine = |shared: bool| {
-        let app = App::for_test("", &[]);
+        let app = App::for_test("[accounts]\napply = [\"portal\"]", &[]);
         let servers = Mutex::new(vec!["one".to_owned(); usize::from(shared)]);
         app.preset(SharedLogin { servers });
         app.preset(Portal {
