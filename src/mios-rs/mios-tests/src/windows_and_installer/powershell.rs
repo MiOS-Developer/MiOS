@@ -39,9 +39,12 @@ fn pwsh_file(file: &Path) -> Fallible<Run> {
     let args = ["-NoProfile", "-NonInteractive", "-File"];
     Ok(run("pwsh").args(args).args([file]).limit(120))
 }
-/// The JSON list such a script prints.
+/// The JSON list such a script prints; anything on stderr, such as a leaked secret, fails.
 fn answers(run: Run) -> Fallible<Vec<Value>> {
-    let out = run.ok()?;
+    let Done { code, out, err } = run.done()?;
+    if code != 0 || !err.is_empty() {
+        return Err(format!("exit {code}\n{out}{err}").into());
+    }
     serde_json::from_str(&out).map_err(|e| format!("{e}: {out}").into())
 }
 fn sha256(path: &Path) -> Fallible<String> {
@@ -121,7 +124,7 @@ fn broker_runs() -> Check {
     has(&done.err, &[".ps1:3"])?;
     lacks(&done.err, &["\x1b["])?;
 
-    let script = "Get-ChildItem item.txt -Name
+    let script = "(Get-ChildItem item.txt -Name) + '  '
 Get-Item /no/such/path
 [pscustomobject]@{A='x';B='yyyyyyyy'}
 [pscustomobject]@{A='zzzzzzzzzz';B='q'}";
@@ -225,8 +228,8 @@ guest1|--evil|2"
         assert!(if code == "0" { whole } else { argv.is_empty() }, "{argv}");
         assert!(!mark.exists(), "{call} ran a command");
     }
-    let script = text("usr/libexec/mios/mios-v2v-import");
-    lacks(script, &["os.system", "os.popen", "shell=True"])
+    let script = text("usr/libexec/mios/mios-v2v-import").replace(' ', "");
+    lacks(&script, &["os.system(", "os.popen(", "shell=True"])
 }
 
 fn one_toml_reader() -> Check {
@@ -395,7 +398,7 @@ fn oscontrol_policy() -> Check {
             ["notepad", "Visual Studio Code", "steam://open/bigpicture", "ms-settings:network"],
             ["powershell", "pwsh.exe", "CMD", r"C:\Windows\System32\cmd.exe", r"..\..\evil.exe", "../../etc/passwd",
              r"\\attacker\share\x.exe", "shell:startup", "file:///c:/x.exe", "javascript:alert(1)", "notepad; calc",
-             "calc|whoami", "a*b", "x".repeat(300), "bad\nname", ""]],
+             "calc|whoami", "a*b", "a..b", "x".repeat(300), "bad\nname", ""]],
         "args": [["--new-window"], ["a".repeat(2000)]],
         "type": [["a".repeat(4096)], ["a".repeat(4097)]],
         "combo": [
@@ -670,8 +673,10 @@ $answers = foreach ($case in $in) {
     if ($null -eq $out) { Remove-Item "$PSScriptRoot/mios-resolver.exe" }
     [IO.File]::WriteAllText("$PSScriptRoot/out", $out)
     $global:sent = $null
-    $said = try { & "$PSScriptRoot/mios-ask.ps1" 'fixture question' *>&1 | Out-String } catch { 'FAILED: ' + $_.Exception.Message }
-    @{ sent = $sent; said = $said.Trim() }
+    $said = ''
+    try { & "$PSScriptRoot/mios-ask.ps1" 'fixture question' *>&1 | ForEach-Object { $said += "$_" } }
+    catch { $said += 'FAILED: ' + $_.Exception.Message }
+    @{ sent = $sent; said = $said }
 }
 ConvertTo-Json @($answers) -Depth 4"#;
     let got = answers(pwsh(dir.path(), &cases, script)?)?;
@@ -722,6 +727,7 @@ foreach ($text in 'fixture-first-value', 'fixture-revised-value') {
         let done = ps(json!(seal), render)?.done()?;
         let (now, kept) = (fs::metadata(&target)?, before == after);
         assert_eq!(done.code != 0, kept, "{done:?}");
+        assert_eq!(done.err.contains("template seal"), kept, "{done:?}");
         assert_eq!(fs::read_to_string(&target)?, after);
         assert_eq!(now.mode() & 0o777, if kept { 0o644 } else { 0o600 });
         assert!(!kept || now.ino() == inode, "the refused file was replaced");
@@ -806,12 +812,8 @@ ConvertTo-Json @($answers) -Depth 4"#;
         [want("fixture-base-brand"), want("fixture-edition-brand")]
     );
     let bare = "Read-MiosToml -Path $env:MIOS_VENDOR_TOML | Out-Null";
-    let bare = ps(json!(null), bare)?.done()?;
-    assert_ne!(bare.code, 0, "multi-line credentials need the projection");
-    lacks(
-        &(bare.out + &bare.err),
-        &["fixture-multiline", "fixture-fork-value"],
-    )?;
+    let bare = ps(json!(null), bare)?.refused("use private -ResolvedJson")?;
+    lacks(&bare, &["fixture-multiline", "fixture-fork-value"])?;
     // Rendering the branding commands runs none of them.
     let branding = "[branding.windows]
 enable=true
@@ -828,6 +830,7 @@ foreach ($name in 'New-Item', 'Invoke-WebRequest', 'Expand-Archive', 'Copy-Item'
 ConvertTo-Json @(New-MiOSBrandingCommands -Toml $t)"#;
     let commands = answers(ps(json!(null), render)?)?;
     assert!(!commands.is_empty() && commands.iter().all(Value::is_string));
+    lacks(&json!(commands).to_string(), &["forbidden host operation"])?;
     Ok(())
 }
 
