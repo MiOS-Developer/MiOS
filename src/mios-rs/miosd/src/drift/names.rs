@@ -12,14 +12,10 @@ impl Check for NamesRegistryCheck {
         "Assert generated names registry matches SSOT referenced names"
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
-        if !ctx.git_ok && ctx.incomplete_tree {
-            return Verdict::Skip("Incomplete git work tree".to_string());
-        }
-
         // The gate is read-only: the generator's --check renders both
         // projections in memory and compares, so a workspace test run (with or
         // without MIOS_NATIVE_BIN_DIR) never rewrites a tracked file, not even
-        // transiently under a concurrent reader (task_3592).
+        // transiently under a concurrent reader.
         let Some(bin) = super::regen::resolve_native_generator(ctx, "generate-names-registry")
         else {
             return Verdict::Fail(
@@ -49,49 +45,88 @@ impl Check for NamesRegistryCheck {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+    use super::super::modules::table::*;
     use super::super::regen::{regen_and_compare_native, resolve_native_generator};
-    use super::super::{DriftCtx, Verdict};
-    use std::fs;
-    #[test]
-    fn resolution_uses_current_platform_and_prefers_release() {
-        let root = tempfile::tempdir().unwrap();
-        let ctx = DriftCtx {
-            root: root.path().into(),
-            soft: false,
-            in_image: false,
-            git_ok: true,
-            incomplete_tree: false,
-            tool_dir: None,
-        };
-        let dir = root.path().join("tools/native/target/release");
-        fs::create_dir_all(&dir).unwrap();
-        // Even with both formats present, the current platform determines selection.
-        fs::write(dir.join("fixture-native"), b"ELF").unwrap();
-        fs::write(dir.join("fixture-native.exe"), b"PE").unwrap();
-        assert_eq!(
-            resolve_native_generator(&ctx, "fixture-native"),
-            Some(dir.join(format!("fixture-native{}", std::env::consts::EXE_SUFFIX)))
-        );
+    use super::*;
+
+    const RELEASE: &str = "tools/native/target/release";
+
+    /// Runs a check and turns any verdict into a failure if it touched `artifact`.
+    struct ReadOnly(&'static str, fn(&DriftCtx) -> Verdict);
+    impl Check for ReadOnly {
+        fn id(&self) -> &'static str {
+            self.0
+        }
+        fn describe(&self) -> &'static str {
+            self.0
+        }
+        fn run(&self, ctx: &DriftCtx) -> Verdict {
+            let artifact = ctx.root.join("artifact");
+            let before = std::fs::read(&artifact).unwrap();
+            let verdict = (self.1)(ctx);
+            if std::fs::read(&artifact).unwrap() == before {
+                verdict
+            } else {
+                Verdict::Fail(format!("the check rewrote artifact ({verdict})"))
+            }
+        }
     }
+
     #[test]
-    fn absent_generator_is_a_failure_without_mutation() {
-        let root = tempfile::tempdir().unwrap();
-        let ctx = DriftCtx {
-            root: root.path().into(),
-            soft: false,
-            in_image: false,
-            git_ok: true,
-            incomplete_tree: false,
-            tool_dir: None,
+    fn names_check_is_read_only_and_needs_its_generator() {
+        // Without --check it writes, as the real generator does.
+        let generator = "#!/bin/sh\n\
+             if [ \"$*\" != --check ]; then echo rewritten > \"$MIOS_ROOT/artifact\"; exit 0; fi\n\
+             cmp -s \"$MIOS_ROOT/artifact\" \"$MIOS_DRIFT_ROOT/expected\" || { echo 'artifact is stale' >&2; exit 1; }\n";
+        let program = format!("{RELEASE}/generate-names-registry");
+        let base = || vec![file("artifact", "before"), file("expected", "before")];
+        let absent = ReadOnly("a generator that is not built", |ctx| {
+            regen_and_compare_native(ctx, "mios-fixture-deliberately-absent", &["artifact"])
+        });
+        // Even with both formats present, the current platform determines selection.
+        let selected = ReadOnly("generator selection", |ctx| match resolve_native_generator(
+            ctx,
+            "fixture-native",
+        ) {
+            Some(path) => Verdict::Pass(path.display().to_string()),
+            None => Verdict::Fail("none".into()),
+        });
+        let suffix = std::env::consts::EXE_SUFFIX;
+        let formats = |dir: &str| {
+            [
+                file(format!("{dir}/fixture-native"), "ELF"),
+                file(format!("{dir}/fixture-native.exe"), "PE"),
+            ]
         };
-        fs::write(root.path().join("artifact"), b"before").unwrap();
-        let verdict =
-            regen_and_compare_native(&ctx, "mios-fixture-deliberately-absent-0710", &["artifact"]);
-        assert!(
-            matches!(verdict, Verdict::Fail(ref text) if text.contains("native generator not built"))
-        );
-        assert_eq!(fs::read(root.path().join("artifact")).unwrap(), b"before");
+        let debug = "tools/native/target/debug";
+        assert_rows(vec![
+            (
+                &ReadOnly("check_names_registry", |ctx| NamesRegistryCheck.run(ctx)),
+                base().into_iter().chain([file(&program, generator)]).collect(),
+                vec![
+                    row("projections match", vec![], "[PASS] names registry projections match (read-only --check)"),
+                    row("projections are stale", vec![file("expected", "after")], "[FAIL] names registry drifted: artifact is stale; run tools/sync-generated.sh"),
+                    row("a generator that is not built", vec![gone(&program)], "[FAIL] native generator not built: generate-names-registry -- build it: *"),
+                    row("a generator that cannot run", vec![file(&program, "#!/nonexistent/interpreter\n")], "[FAIL] execute */generate-names-registry: *"),
+                ],
+            ),
+            (
+                &absent,
+                base(),
+                vec![row("nothing is rewritten", vec![], "[FAIL] native generator not built: mios-fixture-deliberately-absent -- build it: *")],
+            ),
+            (
+                &selected,
+                base(),
+                vec![
+                    row("release before debug", formats(RELEASE).into_iter().chain(formats(debug)).collect(), format!("[PASS] */{RELEASE}/fixture-native{suffix}")),
+                    row("debug alone", formats(debug).into(), format!("[PASS] */{debug}/fixture-native{suffix}")),
+                    row("neither", vec![], "[FAIL] none"),
+                ],
+            ),
+        ]);
     }
 }

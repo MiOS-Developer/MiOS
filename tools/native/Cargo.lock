@@ -2882,7 +2882,6 @@ dependencies = [
 name = "mios-hardcode-lint"
 version = "0.3.0"
 dependencies = [
- "proptest",
  "regex",
  "tempfile",
  "toml",

@@ -888,11 +888,12 @@ echo "$@" >> "$0.calls"
 case "$*" in
 show*whisper*) printf 'LoadState=loaded\nActiveState=active\nSubState=running\n' ;;
 show*cpu*) printf 'LoadState=loaded\nActiveState=activating\nSubState=auto-restart\n' ;;
+show*guacd*) printf 'LoadState=loaded\nActiveState=failed\nSubState=failed\n' ;;
 show*) printf 'LoadState=not-found\nActiveState=inactive\nSubState=dead\n' ;;
 esac
 "#;
     const CONFIG: &str = r#"[gaming.offload]
-quiesce_system_units = ["mios-whisper.service", "mios-cpu-node.service", "k3s.service", "a b.service"]"#;
+quiesce_system_units = ["mios-whisper.service", "mios-cpu-node.service", "mios-guacd.service", "k3s.service", "a b.service"]"#;
     /// As the Python wrote it, after the start time.
     const PAUSED: &str = r#""units": [
     {
@@ -918,7 +919,7 @@ quiesce_system_units = ["mios-whisper.service", "mios-cpu-node.service", "k3s.se
 }
 "#;
 
-    /// A host in a directory: one game, one background process, two peers and a stub systemctl.
+    /// A host in a directory: one game, one background process, three peers and a stub systemctl.
     #[test]
     fn a_gamemode_session_is_undone_at_its_end() {
         let dir = tempfile::tempdir().unwrap();
@@ -969,8 +970,11 @@ quiesce_system_units = ["mios-whisper.service", "mios-cpu-node.service", "k3s.se
             });
             (address, lane)
         });
+        // Nothing listens on the discard port.
+        mesh += "[nodes.gone]\nendpoint = \"http://127.0.0.1:9/v1\"\nrole = \"r\"\n";
         put("mesh.toml", &mesh);
         assert_eq!(helper("start"), 0);
+        assert!(at("state/gamemode.active").is_file());
         let [up, _] = peers.map(|(address, lane)| {
             lane.join().unwrap();
             address
@@ -995,13 +999,24 @@ quiesce_system_units = ["mios-whisper.service", "mios-cpu-node.service", "k3s.se
             assert!(!at(gone).exists(), "{gone}");
         }
         let calls = read("systemctl.calls");
-        assert!(calls.contains("stop mios-cpu-node.service\n") && !calls.contains("k3s"));
-        assert!(calls.ends_with("\nstart mios-whisper.service\n"));
+        assert!(!calls.contains("k3s"));
+        let mut acted: Vec<_> = calls.lines().filter(|l| !l.starts_with("show ")).collect();
+        // Units are stopped at the same time, in no fixed order.
+        acted[..2].sort_unstable();
+        let want = [
+            "stop mios-cpu-node.service",
+            "stop mios-whisper.service",
+            "start mios-whisper.service",
+        ];
+        assert_eq!(acted, want);
         let status = Json::parse(&read("state/gamemode-status.json")).unwrap();
-        assert_eq!(
-            status.get("skipped_unhealthy_units"),
-            Some(&texts(&["mios-cpu-node.service"]))
-        );
+        for (key, want) in [
+            ("active", Json::Bool(false)),
+            ("restored_units", texts(&["mios-whisper.service"])),
+            ("skipped_unhealthy_units", texts(&["mios-cpu-node.service"])),
+        ] {
+            assert_eq!(status.get(key), Some(&want), "{key}");
+        }
 
         // The units to restore stay on record when systemctl is missing at the end.
         fs::remove_file(at("mesh.toml")).unwrap();

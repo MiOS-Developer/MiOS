@@ -1,12 +1,15 @@
-// AI-hint: Documentation-plane checks: ratchet ceilings against their recorded floor, manual links, AI header comment syntax, prose in the generated resolvers, and persist-redaction coverage.
+// AI-hint: Documentation-plane checks: ratchet ceilings against their recorded floor, manual links, AI header comment syntax, prose in the generated resolvers, near-copies of shipped documents, and persist-redaction coverage.
 // AI-related: usr/share/mios/reference/doc-ratchet-floor.tsv, usr/share/doc/mios/manual.md, usr/share/mios/postgres/schema-init.sql, src/mios-rs/mios-gate/src/port/support.rs
 use super::support::{self, Check, Ctx};
 use regex::Regex;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
 use toml::Value;
 
 pub const CHECKS: &[super::Named] = &[
+    ("doc-near-duplicates", |c| {
+        or_cannot_run(near_duplicates(&c.root))
+    }),
     ("header-syntax", |c| or_cannot_run(header_syntax(c))),
     ("manual-links", |c| or_cannot_run(manual_links(c))),
     ("no-generated-prose", |c| {
@@ -132,23 +135,18 @@ fn ratchet_monotone(ctx: &Ctx) -> Result<Check, String> {
             .or_else(|| ceiling(hints)),
     )]);
 
-    let floor_path = ctx.root.join(FLOOR);
-    let mut notes = Vec::new();
-    let floors = if support::present(&ctx.root, &floor_path)? {
-        read_floors(&floor_path)?
-    } else {
-        notes.push(format!(
-            "SKIPPED: this tree has no {FLOOR}, so no ceiling was compared"
-        ));
-        BTreeMap::new()
-    };
+    let floors = read_floors(&ctx.root.join(FLOOR))?;
     let mut findings = Vec::new();
     for (key, value) in ceilings {
         let current = value.map_or(Ok(0), |v| int(v, key))?;
-        if let Some(floor) = floors.get(key).filter(|floor| current > **floor) {
-            findings.push(format!(
+        match floors.get(key) {
+            None => findings.push(format!(
+                "doc-ratchet-floor.tsv records no floor for '{key}', so nothing bounds its ceiling"
+            )),
+            Some(floor) if current > *floor => findings.push(format!(
                 "ceiling for '{key}' in mios.toml ({current}) exceeds recorded monotone floor in doc-ratchet-floor.tsv ({floor})"
-            ));
+            )),
+            Some(_) => {}
         }
     }
 
@@ -189,10 +187,10 @@ fn ratchet_monotone(ctx: &Ctx) -> Result<Check, String> {
                 .into(),
         );
     }
-    Ok(Check {
-        notes,
-        ..Check::of(findings, "all ceilings <= monotone floor baseline")
-    })
+    Ok(Check::of(
+        findings,
+        "all ceilings <= monotone floor baseline",
+    ))
 }
 
 /// The entries of a directory, sorted.
@@ -296,6 +294,11 @@ fn manual_links(ctx: &Ctx) -> Result<Check, String> {
         .map(|p| support::under(p, &docs))
         .filter(|p| p.starts_with("manual/ch"))
         .collect();
+    if chapters.is_empty() {
+        return Err(format!(
+            "{DOCS}/manual holds no chapter, so no link to one was checked"
+        ));
+    }
     let number = regex(r"^manual/ch([0-9]+)-")?;
     let mut numbered: BTreeMap<u64, Vec<&str>> = BTreeMap::new();
     for chapter in &chapters {
@@ -328,7 +331,7 @@ fn header_syntax(ctx: &Ctx) -> Result<Check, String> {
     let header = regex(r"(?:^|[\r\n])/\*[\s\x1c-\x1f]*AI-(?:doc|hint|related):")?;
     let mut paths = support::tracked(&ctx.root, &[])?;
     paths.sort();
-    let mut findings = Vec::new();
+    let (mut findings, mut inspected) = (Vec::new(), 0);
     for rel in paths {
         let path = ctx.root.join(&rel);
         let extension = path.extension().and_then(|e| e.to_str());
@@ -336,6 +339,7 @@ fn header_syntax(ctx: &Ctx) -> Result<Check, String> {
         if !extension.is_some_and(|e| HASH_COMMENT.contains(&e)) || !path.is_file() {
             continue;
         }
+        inspected += 1;
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         // Undecodable bytes are dropped, so one before the comment does not hide the header.
         let body: String = bytes.utf8_chunks().map(|c| c.valid()).collect();
@@ -344,6 +348,9 @@ fn header_syntax(ctx: &Ctx) -> Result<Check, String> {
                 "{rel} carries a C-style AI header, but this format comments with #"
             ));
         }
+    }
+    if inspected == 0 {
+        return Err("no tracked file of a format that comments with # is in the worktree, so no header was inspected".into());
     }
     let shown = 20;
     if findings.len() > shown {
@@ -360,13 +367,8 @@ fn header_syntax(ctx: &Ctx) -> Result<Check, String> {
 fn no_generated_prose(ctx: &Ctx) -> Result<Check, String> {
     let comment = regex(r"MIOS_UNITS_[A-Z0-9_]*_COMMENT=")?;
     let mut findings = Vec::new();
-    let mut scanned = 0;
     for rel in RESOLVERS {
         let path = ctx.root.join(rel);
-        if !support::present(&ctx.root, &path)? {
-            continue;
-        }
-        scanned += 1;
         let body = support::text_lossy(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         for (i, line) in body.replace("\r\n", "\n").split(['\n', '\r']).enumerate() {
             let n = i + 1;
@@ -379,9 +381,6 @@ fn no_generated_prose(ctx: &Ctx) -> Result<Check, String> {
                 ));
             }
         }
-    }
-    if scanned == 0 {
-        return Err(format!("no resolver to scan: {}", RESOLVERS.join(", ")));
     }
     Ok(Check::of(
         findings,
@@ -427,224 +426,394 @@ fn redact_coverage(ctx: &Ctx) -> Result<Check, String> {
     for t in MUST_REDACT.iter().filter(|t| !tables.contains(*t)) {
         findings.push(format!("free-text agent table must stay redacted: {t}"));
     }
-    let persist = ctx.root.join(PERSIST);
-    let mut notes = Vec::new();
-    if support::present(&ctx.root, &persist)? {
-        let source = support::text(&persist)?;
-        // Only the redaction loop: another ("knowledge", "agent_memory") tuple is not this defect.
-        if regex(r#"for t in \([\s\x1c-\x1f]*"knowledge""#)?.is_match(&source) {
-            findings.push("memory/pg.py still hardcodes its redaction table tuple".into());
-        }
-        if !source.contains("_redact_cfg") {
-            findings.push("memory/pg.py does not read [security.redact] from the SSOT".into());
-        }
-    } else {
-        notes.push(format!("SKIPPED: this tree has no {PERSIST}"));
+    let source = support::text(&ctx.root.join(PERSIST))?;
+    // Only the redaction loop: another ("knowledge", "agent_memory") tuple is not this defect.
+    if regex(r#"for t in \([\s\x1c-\x1f]*"knowledge""#)?.is_match(&source) {
+        findings.push("memory/pg.py still hardcodes its redaction table tuple".into());
     }
-    Ok(Check {
-        notes,
-        ..Check::of(
-            findings,
-            format!(
-                "persist redaction covers the schema ({} redacted, {} exempt, {} tables)",
-                tables.len(),
-                exempt.len(),
-                schema.len()
-            ),
-        )
-    })
+    if !source.contains("_redact_cfg") {
+        findings.push("memory/pg.py does not read [security.redact] from the SSOT".into());
+    }
+    Ok(Check::of(
+        findings,
+        format!(
+            "persist redaction covers the schema ({} redacted, {} exempt, {} tables)",
+            tables.len(),
+            exempt.len(),
+            schema.len()
+        ),
+    ))
+}
+
+type Lines = HashSet<String>;
+
+/// The distinct lines of every file the globs match, without layout and product name.
+fn documents(root: &Path, globs: &[String]) -> Result<BTreeMap<String, Lines>, String> {
+    let name = regex("(?i)MiOS-(?:Metal|MINI)")?;
+    let mut found = BTreeMap::new();
+    for pattern in globs {
+        let whole = format!(
+            "{}/{pattern}",
+            glob::Pattern::escape(&root.to_string_lossy())
+        );
+        for path in glob::glob(&whole).map_err(|e| format!("glob {pattern:?}: {e}"))? {
+            let path = path.map_err(|e| e.to_string())?;
+            if !path.is_file() {
+                continue;
+            }
+            let text =
+                support::text_lossy(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let lines = text
+                .lines()
+                .map(|line| name.replace_all(line, "MiOS-X"))
+                .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|line| line.chars().count() > 3);
+            found.insert(support::under(&path, root), lines.collect());
+        }
+    }
+    Ok(found)
+}
+
+/// One canonical document per subject: no `sources` file repeats most lines of a `canonical` one.
+fn near_duplicates(root: &Path) -> Result<Check, String> {
+    const KEY: &str = "docs.near_duplicates";
+    let ssot = support::ssot(root)?;
+    let bad = |key: &str, want: &str| format!("[{KEY}].{key} must be {want}");
+    let number = |key: &str, max: usize| {
+        support::at(&ssot, &format!("{KEY}.{key}"))
+            .and_then(Value::as_integer)
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| (1..=max).contains(n))
+            .ok_or_else(|| bad(key, "a whole number in range"))
+    };
+    let list = |key: &str| {
+        support::at(&ssot, &format!("{KEY}.{key}"))
+            .and_then(Value::as_array)
+            .and_then(|a| a.iter().map(|v| v.as_str().map(str::to_owned)).collect())
+            .ok_or_else(|| bad(key, "a list of strings"))
+    };
+    let (limit, min_lines) = (
+        number("threshold_percent", 100)?,
+        number("min_lines", usize::MAX)?,
+    );
+    let mut allowed: Vec<String> = list("allow")?;
+    let side = |key: &str| match documents(root, &list(key)?)? {
+        files if files.is_empty() => Err(bad(key, "globs that match a file")),
+        files => Ok(files),
+    };
+    let (sources, canonical) = (side("sources")?, side("canonical")?);
+
+    let mut findings = Vec::new();
+    for (source, a) in &sources {
+        for (shipped, b) in &canonical {
+            let smaller = a.len().min(b.len());
+            if source == shipped || smaller < min_lines {
+                continue;
+            }
+            let shared = a.intersection(b).count() * 100;
+            if shared < limit * smaller {
+                continue;
+            }
+            let pair = format!("{source}|{shipped}");
+            if let Some(at) = allowed.iter().position(|entry| *entry == pair) {
+                allowed.remove(at);
+                continue;
+            }
+            findings.push(format!(
+                "near-duplicate docs ({}% of the smaller file's lines are shared, limit {limit}%): {source} and {shipped} -- keep one canonical copy and reduce the other to a pointer",
+                shared / smaller
+            ));
+        }
+    }
+    findings.extend(allowed.iter().map(|entry| {
+        format!("[{KEY}].allow entry {entry} is no longer a near-duplicate; remove it")
+    }));
+    let summary = format!(
+        "{} source and {} canonical documents are distinct",
+        sources.len(),
+        canonical.len()
+    );
+    Ok(Check::of(findings, summary))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::doc_refs::fixture::{every, row, Pairs};
 
-    fn run(name: &str, files: &[(&str, &str)]) -> Check {
-        let tmp = tempfile::tempdir().unwrap();
-        for (rel, body) in files {
-            let path = tmp.path().join(rel);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, body).unwrap();
-        }
-        if name == "header-syntax" {
-            for args in [&["init", "-q"][..], &["add", "-A"]] {
-                let git = std::process::Command::new("git")
-                    .arg("-C")
-                    .arg(tmp.path())
-                    .args(args)
-                    .status();
-                assert!(git.unwrap().success());
-            }
-        }
+    const PAGES: &str = "usr/share/doc/mios/manual/_harvest";
+    const TOC: &str = "usr/share/doc/mios/manual.md";
+    const CHAPTER: &str = "usr/share/doc/mios/manual/ch01-intro.md";
+    const NOTE: &str = "usr/share/doc/mios/target/a.md";
+
+    /// The clean tree of each check.
+    const BASES: &[(&str, Pairs)] = &[
+        (
+            "ratchet-monotone",
+            &[
+                (support::SSOT, "[docs]\nmax_stale_refs = 1\n[docs.harvest]\nmax_files = 2\nmax_words = 6\n[ai_tag]\nmax_overlong_hints = 0\n"),
+                (FLOOR, "# key\tfloor\nmax_unmigrated_narrative\t0\nmax_stale_refs\t1\nmax_overlong_hints\t0\nmax_undocumented_components\t16\nmax_stub_verb_pages\t1\n"),
+                ("usr/share/doc/mios/manual/_harvest/a.md", "one two\u{1c}three"),
+                ("usr/share/doc/mios/manual/_harvest/b.md", "four"),
+                ("usr/share/doc/mios/manual/_harvest/c.txt", "not a page"),
+            ],
+        ),
+        (
+            "manual-links",
+            &[
+                (TOC, "[Ch01](manual/ch01-intro.md#01_intro)\n"),
+                (CHAPTER, "<a name=\"01_intro\"></a>\n# Chapter 01\n"),
+            ],
+        ),
+        ("header-syntax", &[("a.conf", "# AI-doc: x\n")]),
+        (
+            "no-generated-prose",
+            &[(RESOLVERS[0], "export MIOS_PORT_X=1\n"), (RESOLVERS[1], "# clean\n")],
+        ),
+        (
+            "redact-coverage",
+            &[
+                (support::SSOT, "[security.redact]\ntables = [\"knowledge\", \"agent_memory\", \"event\", \"tool_call\", \"scratch\"]\nexempt = [\"agent_keypair\"]\n"),
+                (SCHEMA, "CREATE TABLE IF NOT EXISTS knowledge (id int);\nCREATE TABLE agent_memory (id int);\nCREATE TABLE event (id int);\nCREATE TABLE tool_call (id int);\nCREATE TABLE scratch (id int);\nCREATE TABLE agent_keypair (id int);\n"),
+                (PERSIST, "def _redact_cfg(): ...\n"),
+            ],
+        ),
+    ];
+
+    fn run(name: &str, root: &Path) -> crate::Report {
         let check = CHECKS.iter().find(|c| c.0 == name).unwrap().1;
-        check(&Ctx {
-            root: tmp.path().to_owned(),
+        let ctx = Ctx {
+            root: root.to_owned(),
             args: Vec::new(),
-        })
+        };
+        check(&ctx).report(name)
     }
-
-    #[track_caller]
-    fn finds(check: Check, want: &[&str]) {
-        assert_eq!(check.cannot_run, None);
-        assert_eq!(check.findings, want);
-    }
-
-    const RATCHET: &str = "[docs]\nmax_stale_refs = 1\n[docs.harvest]\nmax_files = 1\nmax_words = 3\n[ai_tag]\nmax_overlong_hints = 0\n";
 
     #[test]
-    fn ceilings_stay_at_or_below_their_floor() {
-        let page = "usr/share/doc/mios/manual/_harvest/a.md";
-        let clean = [
-            (support::SSOT, RATCHET),
-            (
-                FLOOR,
-                "# key\tfloor\nmax_stale_refs\t1\nmax_overlong_hints\t0\n",
-            ),
-            (page, "one two three"),
+    fn ratchets_and_links() {
+        let ratchet = |name: &str, edit: Pairs, files: Pairs, want: &str| {
+            row(name, "ratchet-monotone", edit, files, want)
+        };
+        let raised = |key: &str, at: i64, floor: i64| {
+            format!("ceiling for '{key}' in mios.toml ({at}) exceeds recorded monotone floor in doc-ratchet-floor.tsv ({floor})")
+        };
+        let links = |name: &str, edit: Pairs, files: Pairs, want: &str| {
+            row(name, "manual-links", edit, files, want)
+        };
+        let held = "clean: all ceilings <= monotone floor baseline";
+        let resolve = "clean: manual links resolve (1 ToC links, 1 chapters); every explicitly-relative doc link resolves";
+        let harvested = |count: usize, what: &str, max: i64| {
+            format!("_harvest holds {count} {what}, ceiling [docs.harvest].max_{what} is {max}: distill into a chapter, do not raise it")
+        };
+        let extra = format!("{PAGES}/z.md");
+        let several = [
+            raised("max_unmigrated_narrative", 1, 0),
+            raised("max_undocumented_components", 17, 16),
+            raised("max_stub_verb_pages", 2, 1),
         ];
-        finds(run("ratchet-monotone", &clean), &[]);
-        let broken = [
-            (support::SSOT, RATCHET),
-            (FLOOR, "max_stale_refs\t0\nmax_overlong_hints\t-1\n"),
-            (page, "one two"),
-            ("usr/share/doc/mios/manual/_harvest/b.md", "three four"),
-        ];
-        finds(
-            run("ratchet-monotone", &broken),
+        every(
+            BASES,
             &[
-                "ceiling for 'max_stale_refs' in mios.toml (1) exceeds recorded monotone floor in doc-ratchet-floor.tsv (0)",
-                "ceiling for 'max_overlong_hints' in mios.toml (0) exceeds recorded monotone floor in doc-ratchet-floor.tsv (-1)",
-                "_harvest holds 2 files, ceiling [docs.harvest].max_files is 1: distill into a chapter, do not raise it",
-                "_harvest holds 4 words, ceiling [docs.harvest].max_words is 3: distill into a chapter, do not raise it",
+                ratchet("within every ceiling", &[], &[], held),
+                ratchet("a raised ceiling", &[("refs = 1", "refs = 2")], &[], &raised("max_stale_refs", 2, 1)),
+                ratchet("three raised ceilings", &[("[docs]\n", "[docs]\nmax_unmigrated_narrative = 1\nmax_undocumented_components = 17\nmax_stub_verb_pages = 2\n")], &[], &several.join("\n")),
+                ratchet("a lowered floor", &[("max_overlong_hints\t0", "max_overlong_hints\t-1")], &[], &raised("max_overlong_hints", 0, -1)),
+                ratchet("hints limited under [docs]", &[("[ai_tag]\nmax_overlong_hints = 0\n", ""), ("[docs]\n", "[docs]\nmax_overlong_hints = 3\n")], &[], &raised("max_overlong_hints", 3, 0)),
+                ratchet("a key without a floor", &[("max_stub_verb_pages\t1", "max_stub_verb_pages\tone")], &[], "doc-ratchet-floor.tsv records no floor for 'max_stub_verb_pages', so nothing bounds its ceiling"),
+                ratchet("no floor at all", &[], &[(FLOOR, "# key\tfloor\n")], "cannot run: ROOT/usr/share/mios/reference/doc-ratchet-floor.tsv records no floor, so no ceiling was compared"),
+                ratchet("no floor file", &[], &[(FLOOR, "gone:")], "cannot run: ROOT/usr/share/mios/reference/doc-ratchet-floor.tsv: No such file..."),
+                ratchet("too many files", &[], &[(&extra, "x")], &harvested(3, "files", 2)),
+                ratchet("too many words", &[], &[(&extra, "gone:"), (&format!("{PAGES}/b.md"), "a b c d")], &harvested(7, "words", 6)),
+                ratchet("too many of both", &[("max_words = 6", "max_words = 3")], &[(&extra, "x")], &[harvested(3, "files", 2), harvested(5, "words", 3)].join("\n")),
+                ratchet("another area", &[("[docs.harvest]\n", "[docs.harvest]\ndir = \"/kept\"\n")], &[("kept/a.md", "a b c d e f g")], &harvested(7, "words", 6)),
+                ratchet("an area that was emptied", &[("[docs.harvest]\n", "[docs.harvest]\ndir = \"none\"\n")], &[], held),
+                ratchet("an area without a ceiling", &[("max_words = 6\n", "")], &[], "[docs.harvest] max_files/max_words are absent: the _harvest area has no ceiling"),
+                ratchet("[docs] is not a table", &[], &[(support::SSOT, "docs = \"x\"\n")], "cannot run: usr/share/mios/mios.toml: [docs] is not a table"),
+                ratchet("a ceiling that is no number", &[("refs = 1", "refs = \"many\"")], &[], "cannot run: usr/share/mios/mios.toml: max_stale_refs is not an integer: \"many\""),
+                ratchet("no SSOT", &[], &[(support::SSOT, "gone:")], "cannot run: ROOT/usr/share/mios/mios.toml: No such file..."),
+                links("the contents name a chapter and its anchor", &[], &[], resolve),
+                links("a link without an anchor", &[("#01_intro)", ")")], &[], resolve),
+                links("an anchor in capitals", &[("<a name", "<A NAME")], &[], resolve),
+                links("a chapter that is not there", &[("(manual/ch01-intro.md", "(manual/ch01-missing.md")], &[], "manual.md -> missing chapter file: manual/ch01-missing.md#01_intro\nchapter unreachable from the ToC: manual/ch01-intro.md"),
+                links("an anchor that is not there", &[("#01_intro", "#not_there")], &[], "manual.md -> missing anchor: manual/ch01-intro.md#not_there"),
+                links("a chapter outside the contents", &[], &[("usr/share/doc/mios/manual/ch02-orphan.md", "# Chapter 02\n")], "chapter unreachable from the ToC: manual/ch02-orphan.md"),
+                links("two chapters of one number", &[(")\n", ") [b](manual/ch1-b.md)\n")], &[("usr/share/doc/mios/manual/ch1-b.md", "")], "duplicate chapter number 01: manual/ch01-intro.md, manual/ch1-b.md"),
+                links("a sibling that is not there", &[], &[(NOTE, "see [b](./b.md#x)\n")], "usr/share/doc/mios/target/a.md links to ./b.md, which does not exist"),
+                links("a sibling that is there", &[], &[(NOTE, "see [b](./b.md)\n"), ("usr/share/doc/mios/target/b.md", "# B\n")], resolve),
+                links("a parent that is not there", &[], &[(NOTE, "see [x](../concepts/x.md)\n")], "usr/share/doc/mios/target/a.md links to ../concepts/x.md, which does not exist"),
+                links("a parent reached by name alone", &[], &[(NOTE, "[up](../no-such-dir/../manual.md#y)")], resolve),
+                links("a path from the root of the tree", &[], &[(NOTE, "see [x](usr/share/mios/gone.toml)\n")], resolve),
+                links("no manual", &[], &[(TOC, "gone:")], "cannot run: manual entry point missing: ROOT/usr/share/doc/mios/manual.md"),
+                links("no chapter", &[], &[(TOC, "Nothing.\n"), (CHAPTER, "gone:"), ("usr/share/doc/mios/manual/a.md", "")], "cannot run: usr/share/doc/mios/manual holds no chapter, so no link to one was checked"),
+                links("no chapter directory", &[], &[(TOC, "Nothing.\n"), (CHAPTER, "gone:")], "cannot run: ROOT/usr/share/doc/mios/manual: No such file..."),
             ],
-        );
-        finds(
-            run("ratchet-monotone", &[(support::SSOT, "")]),
-            &["[docs.harvest] max_files/max_words are absent: the _harvest area has no ceiling"],
+            run,
         );
     }
 
     #[test]
-    fn a_ratchet_that_compared_nothing_is_not_clean() {
-        let no_floor = [(support::SSOT, RATCHET), (FLOOR, "# key\tfloor\n")];
-        assert!(run("ratchet-monotone", &no_floor).cannot_run.is_some());
-        let not_a_table = [(support::SSOT, "docs = \"x\"\n")];
-        assert!(run("ratchet-monotone", &not_a_table).cannot_run.is_some());
-    }
-
-    #[test]
-    fn manual_links_resolve() {
-        let one = (
-            "usr/share/doc/mios/manual/ch01-a.md",
-            "<A name=\"x\"></a> [up](../no-such-dir/../manual.md#y)",
-        );
-        let clean = [
-            ("usr/share/doc/mios/manual.md", "[1](manual/ch01-a.md#x)"),
-            one,
-        ];
-        finds(run("manual-links", &clean), &[]);
-        let broken = [
-            (
-                "usr/share/doc/mios/manual.md",
-                "[1](manual/ch01-a.md#z) [2](manual/ch02-gone.md)",
-            ),
-            one,
-            ("usr/share/doc/mios/manual/ch1-b.md", ""),
-            (
-                "usr/share/doc/mios/target/n.md",
-                "[g](./gone.md) [bare](usr/share/gone)",
-            ),
-        ];
-        finds(
-            run("manual-links", &broken),
-            &[
-                "manual.md -> missing anchor: manual/ch01-a.md#z",
-                "manual.md -> missing chapter file: manual/ch02-gone.md",
-                "duplicate chapter number 01: manual/ch01-a.md, manual/ch1-b.md",
-                "chapter unreachable from the ToC: manual/ch1-b.md",
-                "usr/share/doc/mios/target/n.md links to ./gone.md, which does not exist",
-            ],
-        );
-        assert!(run("manual-links", &[]).cannot_run.is_some());
-    }
-
-    #[test]
-    fn ai_headers_use_the_comment_character_of_their_format() {
-        let clean = [
-            ("a.rs", "/* AI-hint: x */\n"),
-            ("a.conf", "x /* AI-hint: trailing */\n"),
-        ];
-        finds(run("header-syntax", &clean), &[]);
-        finds(
-            run(
-                "header-syntax",
-                &[("a.service", "[Unit]\n/* AI-doc: x */\n")],
-            ),
-            &["a.service carries a C-style AI header, but this format comments with #"],
-        );
+    fn headers_resolvers_and_redaction() {
+        let syntax =
+            |name: &str, files: Pairs, want: &str| row(name, "header-syntax", &[], files, want);
+        let prose = |name: &str, files: Pairs, want: &str| {
+            row(name, "no-generated-prose", &[], files, want)
+        };
+        let redact = |name: &str, edit: Pairs, files: Pairs, want: &str| {
+            row(name, "redact-coverage", edit, files, want)
+        };
+        let wrong = |files: &[&str]| {
+            let lines = files.iter().map(|f| {
+                format!("{f} carries a C-style AI header, but this format comments with #")
+            });
+            lines.collect::<Vec<_>>().join("\n")
+        };
+        let own = "clean: every AI header uses its format's comment character";
+        let bare = "clean: zero AI-hint prose or unit comment values in resolvers";
+        let covered = "clean: persist redaction covers the schema (5 redacted, 1 exempt, 6 tables)";
+        let bad = "/* AI-hint: x */\n";
         let many: Vec<_> = (10..32).map(|n| format!("{n}.sh")).collect();
-        let many: Vec<_> = many
-            .iter()
-            .map(|n| (n.as_str(), "/* AI-hint: x */"))
-            .collect();
-        let capped = run("header-syntax", &many).findings;
-        assert_eq!((capped.len(), capped[20].as_str()), (21, "... and 2 more"));
-        assert!(run("header-syntax", &[]).cannot_run.is_some());
+        let many: Vec<_> = many.iter().map(String::as_str).collect();
+        let planted: Vec<_> = many.iter().map(|n| (*n, bad)).collect();
+        let formats = HASH_COMMENT.map(|e| format!("x.{e}"));
+        let (first, rest) = formats.split_at(11);
+        let of = |names: &[String]| {
+            let mut names: Vec<_> = names.iter().map(String::as_str).collect();
+            names.sort_unstable();
+            row(
+                names[0],
+                "header-syntax",
+                &[],
+                &names.iter().map(|n| (*n, bad)).collect::<Vec<_>>(),
+                &wrong(&names),
+            )
+        };
+        every(
+            BASES,
+            &[
+                syntax("a header in its own format", &[], own),
+                syntax("formats with C-style comments", &[("a.rs", bad), ("a.css", bad)], own),
+                syntax("a comment after code", &[("a.sh", "code(); /* AI-doc: trailing */\n")], own),
+                of(first),
+                of(rest),
+                syntax("every header word, on a later line", &[("a.service", "[Unit]\n/* AI-doc: x */\n"), ("b.toml", "x = 1\r/*AI-related: x */"), ("c.py", "\r\n/*\n AI-hint: x */")], &wrong(&["a.service", "b.toml", "c.py"])),
+                syntax("units that are no service", &[("a.target", bad), ("b.timer", bad)], &wrong(&["a.target", "b.timer"])),
+                syntax("a byte that is no text", &[("a.sh", "raw:\u{ff}/* AI-hint: x */\n")], &wrong(&["a.sh"])),
+                syntax("22 findings", &planted, &(wrong(&many[..20]) + "\n... and 2 more")),
+                syntax("a deleted file", &[("b.sh", "gone:/* AI-hint: x */\n")], own),
+                syntax("every file deleted", &[("a.conf", "gone:")], "cannot run: no tracked file of a format that comments with # is in the worktree, so no header was inspected"),
+                syntax("nothing tracked", &[(".git/index", "gone:")], "cannot run: git ls-files listed no tracked file in ROOT..."),
+                syntax("not a checkout", &[(".git", "gone:")], "cannot run: git ls-files failed in ROOT (exit 128)..."),
+                prose("generated values", &[], bare),
+                prose("a header line", &[(RESOLVERS[0], "X=1\n# AI-hint: prose\nexport Y=1\n")], "automation/lib/globals.sh:2 contains prose header 'AI-hint:'"),
+                prose("a unit comment in each", &[(RESOLVERS[0], "MIOS_UNITS_FOO_COMMENT=\"body\"\n"), (RESOLVERS[1], "\r\n$MIOS_UNITS_FOO_COMMENT='body'\r\n")], "automation/lib/globals.sh:1 contains unit comment assignment 'MIOS_UNITS_*_COMMENT='\nautomation/lib/globals.ps1:2 contains unit comment assignment 'MIOS_UNITS_*_COMMENT='"),
+                prose("one resolver gone", &[(RESOLVERS[1], "gone:")], "cannot run: ROOT/automation/lib/globals.ps1: No such file..."),
+                redact("every table classified", &[], &[], covered),
+                redact("a new table", &[("CREATE TABLE event", "CREATE TABLE new_sink (id int);\nCREATE TABLE event")], &[], "schema table classified in NEITHER redact nor exempt: new_sink"),
+                redact("a table in both lists", &[("[\"agent_keypair\"", "[\"agent_keypair\", \"scratch\"")], &[], "table classified in BOTH redact and exempt: scratch"),
+                redact("a table the schema lacks", &[("[\"agent_keypair\"", "[\"agent_keypair\", \"ghost\"")], &[], "classified table absent from the schema: ghost"),
+                redact("free text made exempt", &[(", \"scratch\"", ""), ("[\"agent_keypair\"", "[\"agent_keypair\", \"scratch\"")], &[], "free-text agent table must stay redacted: scratch"),
+                redact("a hardcoded loop", &[("def", "any(t in sql for t in (\n    \"knowledge\", \"agent_memory\"))\ndef")], &[], "memory/pg.py still hardcodes its redaction table tuple"),
+                redact("a writer that ignores the SSOT", &[("_redact_cfg", "other")], &[], "memory/pg.py does not read [security.redact] from the SSOT"),
+                redact("both writer defects", &[], &[(PERSIST, "for t in (\"knowledge\", \"event\"): ...\n")], "memory/pg.py still hardcodes its redaction table tuple\nmemory/pg.py does not read [security.redact] from the SSOT"),
+                redact("another tuple of the same tables", &[("...\n", "...\nif v and table in (\"knowledge\", \"agent_memory\"): ...\n")], &[], covered),
+                redact("a list that is no list", &[("[\"agent_keypair\"]", "\"agent_keypair\"")], &[], "cannot run: usr/share/mios/mios.toml: security.redact.exempt is not a list of strings"),
+                redact("no schema", &[], &[(SCHEMA, "gone:")], "cannot run: ROOT/usr/share/mios/postgres/schema-init.sql: No such file..."),
+                redact("no writer", &[], &[(PERSIST, "gone:")], "cannot run: ROOT/usr/lib/mios/agent-pipe/mios_pipe/memory/pg.py: No such file..."),
+            ],
+            run,
+        );
     }
 
     #[test]
-    fn resolvers_carry_no_prose() {
-        finds(run("no-generated-prose", &[(RESOLVERS[0], "X=1\n")]), &[]);
-        finds(
-            run(
-                "no-generated-prose",
-                &[
-                    (RESOLVERS[0], "X=1\n# AI-hint: prose\n"),
-                    (RESOLVERS[1], "$MIOS_UNITS_FOO_COMMENT='body'\r\n"),
-                ],
-            ),
-            &[
-                "automation/lib/globals.sh:2 contains prose header 'AI-hint:'",
-                "automation/lib/globals.ps1:1 contains unit comment assignment 'MIOS_UNITS_*_COMMENT='",
-            ],
-        );
-        assert!(run("no-generated-prose", &[]).cannot_run.is_some());
-    }
+    fn a_near_copy_of_a_shipped_document_is_named() {
+        let run = |files: &[(&str, &str)]| {
+            let tmp = tempfile::tempdir().unwrap();
+            for (path, text) in files {
+                let path = tmp.path().join(path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            }
+            or_cannot_run(near_duplicates(tmp.path()))
+        };
+        let finds = |check: Check, want: &[&str]| {
+            assert_eq!(check.cannot_run, None);
+            assert_eq!(check.findings, want);
+        };
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        assert_eq!(near_duplicates(&repo).unwrap().findings, [""; 0]);
 
-    #[test]
-    fn every_schema_table_is_classified_once() {
-        let sql = "CREATE TABLE IF NOT EXISTS knowledge (id int);\nCREATE TABLE agent_memory (id int);\nCREATE TABLE event (id int);\nCREATE TABLE tool_call (id int);\nCREATE TABLE scratch (id int);\nCREATE TABLE keypair (id int);\n";
-        let clean = [
-            (
-                support::SSOT,
-                "[security.redact]\ntables = [\"knowledge\", \"agent_memory\", \"event\", \"tool_call\", \"scratch\"]\nexempt = [\"keypair\"]\n",
-            ),
-            (SCHEMA, sql),
-            (
-                PERSIST,
-                "def _redact_cfg(): ...\nif t in (\"knowledge\", \"agent_memory\"): ...\n",
-            ),
-        ];
-        finds(run("redact-coverage", &clean), &[]);
-        let broken = [
-            (
-                support::SSOT,
-                "[security.redact]\ntables = [\"knowledge\", \"agent_memory\", \"event\", \"tool_call\"]\nexempt = [\"event\", \"ghost\", \"scratch\"]\n",
-            ),
-            (SCHEMA, sql),
-            (PERSIST, "for t in (\n    \"knowledge\", \"event\"): ...\n"),
-        ];
-        finds(
-            run("redact-coverage", &broken),
-            &[
-                "schema table classified in NEITHER redact nor exempt: keypair",
-                "table classified in BOTH redact and exempt: event",
-                "classified table absent from the schema: ghost",
-                "free-text agent table must stay redacted: scratch",
-                "memory/pg.py still hardcodes its redaction table tuple",
-                "memory/pg.py does not read [security.redact] from the SSOT",
-            ],
+        const POLICY: &str = "[docs.near_duplicates]\nthreshold_percent = 60\nmin_lines = 8\nsources = [\"docs/design/*.md\"]\ncanonical = [\"usr/share/doc/mios/**/*.md\"]\nallow = []\n";
+        let (copy, shipped, deep) = (
+            "docs/design/a.md",
+            "usr/share/doc/mios/a.md",
+            "usr/share/doc/mios/x/y/b.md",
         );
-        assert!(run("redact-coverage", &clean[..1]).cannot_run.is_some());
+        // `same` lines of ten are shared; the rest differ.
+        let lines = |same: usize, other: &str| -> String {
+            let line = |n| {
+                format!(
+                    "{} {n} of MiOS-Metal\n",
+                    if n < same { "line" } else { other }
+                )
+            };
+            (0..10).map(line).collect()
+        };
+        let judge = |policy: &str, source: &str, twin: &str| {
+            let files = [
+                (support::SSOT, policy),
+                (copy, source),
+                (shipped, twin),
+                (deep, &lines(0, "unrelated")),
+            ];
+            run(&files)
+        };
+        let (own, six, five) = (lines(10, ""), lines(6, "other"), lines(5, "other"));
+        let found = |percent: u8| {
+            format!("near-duplicate docs ({percent}% of the smaller file's lines are shared, limit 60%): {copy} and {shipped} -- keep one canonical copy and reduce the other to a pointer")
+        };
+        finds(judge(POLICY, &own, &five), &[]);
+        finds(judge(POLICY, &own, &six), &[&found(60)]);
+        // The product's old name, indentation and blank lines make no document its own.
+        let restyled = own
+            .replace("MiOS-Metal", "mios-mini")
+            .replace('\n', "\n\n  ");
+        finds(judge(POLICY, &own, &restyled), &[&found(100)]);
+        // Copies below the shipped folder count too, and a pointer is too short to compare.
+        let nested = [(support::SSOT, POLICY), (copy, &own), (deep, &own)];
+        finds(run(&nested), &[&found(100).replace(shipped, deep)]);
+        let pointer: String = own.split_inclusive('\n').take(7).collect();
+        finds(judge(POLICY, &pointer, &own), &[]);
+
+        // A known pair is allowed until it is fixed.
+        let allow = format!("allow = [\"{copy}|{shipped}\"]");
+        let allow = POLICY.replace("allow = []", &allow);
+        finds(judge(&allow, &own, &own), &[]);
+        let stale = format!("[docs.near_duplicates].allow entry {copy}|{shipped} is no longer a near-duplicate; remove it");
+        finds(judge(&allow, &own, &five), &[&stale]);
+
+        // One line is enough where the SSOT says so, and an empty file still matches nothing.
+        let one = POLICY.replace("= 8", "= 1").replace("= 60", "= 1");
+        assert_eq!(judge(&one, "shared line", "shared line").findings.len(), 1);
+        finds(judge(&one, "", "shared line"), &[]);
+
+        for (from, to, key) in [
+            ("min_lines = 8", "min_lines = 0", "min_lines"),
+            ("min_lines = 8", "min_lines = -1", "min_lines"),
+            ("min_lines = 8", "min_lines = true", "min_lines"),
+            ("min_lines = 8", "", "min_lines"),
+            ("percent = 60", "percent = 0", "threshold_percent"),
+            ("percent = 60", "percent = 101", "threshold_percent"),
+            ("percent = 60", "percent = false", "threshold_percent"),
+            ("allow = []", "", "allow"),
+            ("[\"docs/design/*.md\"]", "[]", "sources"),
+            ("docs/design/*.md", "docs/gone/*.md", "sources"),
+            ("usr/share/doc", "usr/share/gone", "canonical"),
+        ] {
+            let broken = POLICY.replace(from, to);
+            assert_ne!(broken, POLICY, "{from}");
+            let why = judge(&broken, &own, &five).cannot_run.unwrap_or_default();
+            assert!(why.contains(&format!("].{key} must be")), "{to}: {why}");
+        }
+        assert!(run(&[(support::SSOT, "")]).cannot_run.is_some());
     }
 }

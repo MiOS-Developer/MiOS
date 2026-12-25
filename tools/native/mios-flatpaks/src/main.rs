@@ -35,7 +35,15 @@ fn with(prefix: &[&str], rest: &[String]) -> Vec<String> {
 }
 
 pub fn list_argv(rest: &[String]) -> Vec<String> {
-    with(&["list", "--system", "--app", "--columns=application,version,branch,origin"], rest)
+    with(
+        &[
+            "list",
+            "--system",
+            "--app",
+            "--columns=application,version,branch,origin",
+        ],
+        rest,
+    )
 }
 
 pub fn install_argv(remote: &str, refs: &[String]) -> Vec<String> {
@@ -49,7 +57,10 @@ pub fn install_argv(remote: &str, refs: &[String]) -> Vec<String> {
 pub fn remove_argv(refs: &[String]) -> Vec<String> {
     let mut a = s(&["uninstall"]);
     a.extend(s(&SYS_NI));
-    a.extend(refs.iter().map(|r| r.split_once(':').map_or(r.as_str(), |(_, p)| p).to_string()));
+    a.extend(
+        refs.iter()
+            .map(|r| r.split_once(':').map_or(r.as_str(), |(_, p)| p).to_string()),
+    );
     a
 }
 
@@ -79,7 +90,11 @@ fn remote_exists(name: &str) -> bool {
         .args(["remotes", "--columns=name"])
         .stderr(Stdio::null())
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| l == name))
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .any(|l| l == name)
+        })
         .unwrap_or(false)
 }
 
@@ -88,7 +103,9 @@ fn is_root() -> bool {
     std::fs::read_to_string("/proc/self/status")
         .ok()
         .and_then(|t| {
-            t.lines().find(|l| l.starts_with("Uid:")).and_then(|l| l.split_whitespace().nth(2).map(|u| u == "0"))
+            t.lines()
+                .find(|l| l.starts_with("Uid:"))
+                .and_then(|l| l.split_whitespace().nth(2).map(|u| u == "0"))
         })
         .unwrap_or(false)
 }
@@ -136,9 +153,16 @@ fn run_plan(plan: Vec<Step>) -> u8 {
 }
 
 fn sudo_reexec(verb: &str, rest: &[String]) -> ExitCode {
-    let me = mios_resolver::folded::own_path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "mios-flatpaks".into());
+    let me = mios_resolver::folded::own_path()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "mios-flatpaks".into());
     let sudo = env::var("MIOS_FLATPAKS_SUDO").unwrap_or_else(|_| "sudo".into());
-    let e = Command::new(sudo).arg("-E").arg(me).arg(verb).args(rest).exec();
+    let e = Command::new(sudo)
+        .arg("-E")
+        .arg(me)
+        .arg(verb)
+        .args(rest)
+        .exec();
     eprintln!("mios-flatpaks: sudo: {e}");
     ExitCode::from(127)
 }
@@ -158,7 +182,11 @@ pub fn main() -> ExitCode {
             if !is_root() {
                 return sudo_reexec("add", rest);
             }
-            run_plan(add_plan(rest, &remote_exists, Path::new(INSTALL_HELPER).is_file() && is_exec(INSTALL_HELPER)))
+            run_plan(add_plan(
+                rest,
+                &remote_exists,
+                Path::new(INSTALL_HELPER).is_file() && is_exec(INSTALL_HELPER),
+            ))
         }
         "remove" | "uninstall" | "rm" => {
             if rest.is_empty() {
@@ -204,7 +232,9 @@ pub fn main() -> ExitCode {
 
 fn is_exec(p: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p).map(|m| m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+    std::fs::metadata(p)
+        .map(|m| m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -214,11 +244,43 @@ mod tests {
     fn remote_prefix_batches() {
         let a: Vec<String> = s(&["flathub", "a.b", "c.d"]);
         let p = add_plan(&a, &|r| r == "flathub", true);
-        assert_eq!(p, vec![Step::Flatpak(s(&["install", "--system", "--noninteractive", "--assumeyes", "flathub", "a.b", "c.d"]))]);
+        assert_eq!(
+            p,
+            vec![Step::Flatpak(s(&[
+                "install",
+                "--system",
+                "--noninteractive",
+                "--assumeyes",
+                "flathub",
+                "a.b",
+                "c.d"
+            ]))]
+        );
     }
     #[test]
     fn colon_refs_split() {
         let p = add_plan(&s(&["r:x"]), &|_| false, true);
         assert_eq!(p, vec![Step::Flatpak(install_argv("r", &s(&["x"])))]);
+    }
+    #[test]
+    fn plain_refs_and_the_other_verbs() {
+        let flathub = |r: &str| Step::Flatpak(install_argv("flathub", &s(&[r])));
+        assert_eq!(
+            add_plan(&s(&["a.b", "c.d"]), &|_| false, false),
+            [flathub("a.b"), flathub("c.d")]
+        );
+        assert_eq!(
+            add_plan(&s(&["a.b"]), &|_| false, true),
+            [Step::Helper("a.b".into())]
+        );
+        let ni = "--system --noninteractive --assumeyes";
+        assert_eq!(
+            remove_argv(&s(&["flathub:a.b", "c.d"])).join(" "),
+            format!("uninstall {ni} a.b c.d")
+        );
+        assert_eq!(
+            update_argv(&s(&["--appstream"])).join(" "),
+            format!("update {ni} --appstream")
+        );
     }
 }

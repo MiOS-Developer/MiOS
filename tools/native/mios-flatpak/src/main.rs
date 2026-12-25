@@ -102,12 +102,20 @@ struct Ctx {
 fn ssot_flatpak() -> Option<toml::Table> {
     let paths: Vec<String> = match env::var("MIOS_FLATPAK_SSOT") {
         Ok(v) if !v.is_empty() => v.split(':').map(String::from).collect(),
-        _ => vec!["/etc/mios/mios.toml".into(), "/usr/share/mios/mios.toml".into()],
+        _ => vec![
+            "/etc/mios/mios.toml".into(),
+            "/usr/share/mios/mios.toml".into(),
+        ],
     };
     for p in paths {
         if let Ok(text) = std::fs::read_to_string(&p) {
             if let Ok(t) = text.parse::<toml::Table>() {
-                return Some(t.get("flatpak").and_then(|v| v.as_table()).cloned().unwrap_or_default());
+                return Some(
+                    t.get("flatpak")
+                        .and_then(|v| v.as_table())
+                        .cloned()
+                        .unwrap_or_default(),
+                );
             }
         }
     }
@@ -129,19 +137,31 @@ fn truncate(mut b: Vec<u8>, cap: usize) -> String {
 }
 
 fn run_capture(ctx: &Ctx, prog: &str, args: &[String]) -> Run {
-    match Command::new(prog).args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).output() {
+    match Command::new(prog)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+    {
         Ok(o) => Run {
             rc: o.status.code().unwrap_or(128),
             out: truncate(o.stdout, ctx.max_bytes),
             err: truncate(o.stderr, ctx.max_bytes),
         },
-        Err(e) => Run { rc: 127, out: String::new(), err: format!("{}: {}", prog, e) },
+        Err(e) => Run {
+            rc: 127,
+            out: String::new(),
+            err: format!("{}: {}", prog, e),
+        },
     }
 }
 
 fn run_flatpak(ctx: &Ctx, args: &[String]) -> Run {
     if args.first().map(String::as_str) == Some("run") {
-        let bin = env::var("MIOS_FLATPAK_RUN_BIN").unwrap_or_else(|_| "/usr/libexec/mios/mios-flatpak-run".into());
+        let bin = env::var("MIOS_FLATPAK_RUN_BIN")
+            .unwrap_or_else(|_| "/usr/libexec/mios/mios-flatpak-run".into());
+        // This program reads both pipes to the end, so the adapter must not close them.
+        env::set_var("MIOS_KEEP_STDIO", "1");
         run_capture(ctx, &bin, &args[1..])
     } else {
         run_capture(ctx, "flatpak", args)
@@ -161,7 +181,15 @@ fn emit_envelope(verb: &str, id: &str, r: &Run) {
 }
 
 fn emit_json_error(verb: &str, msg: &str) {
-    println!("{}", Json::Obj(vec![("ok", Json::Bool(false)), ("verb", s(verb)), ("error", s(msg))]).line());
+    println!(
+        "{}",
+        Json::Obj(vec![
+            ("ok", Json::Bool(false)),
+            ("verb", s(verb)),
+            ("error", s(msg))
+        ])
+        .line()
+    );
 }
 
 fn resolve_scope(ctx: &Ctx, a: Option<&String>) -> &'static str {
@@ -179,11 +207,14 @@ fn resolve_scope(ctx: &Ctx, a: Option<&String>) -> &'static str {
 }
 
 fn is_root() -> bool {
-    std::fs::metadata("/proc/self").map(|m| m.uid() == 0).unwrap_or(false)
+    std::fs::metadata("/proc/self")
+        .map(|m| m.uid() == 0)
+        .unwrap_or(false)
 }
 
 fn sudo_reexec(args: &[String]) -> ! {
-    let me: PathBuf = mios_resolver::folded::own_path().unwrap_or_else(|_| PathBuf::from("mios-flatpak"));
+    let me: PathBuf =
+        mios_resolver::folded::own_path().unwrap_or_else(|_| PathBuf::from("mios-flatpak"));
     let e = Command::new("sudo").arg("-E").arg(me).args(args).exec();
     emit_json_error("sudo", &format!("exec failed: {}", e));
     std::process::exit(1)
@@ -209,7 +240,10 @@ fn word_chars(asked: &str) -> Vec<String> {
 
 /// Ok(id) to install, or Err(error envelope line) when the ID is unknown and not uniquely guessable.
 fn resolve_install_id(id: &str) -> Result<String, String> {
-    let remote = env::var("FLATPAK_REMOTE").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "flathub".into());
+    let remote = env::var("FLATPAK_REMOTE")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "flathub".into());
     let known = Command::new("flatpak")
         .args(["remote-info", &remote, id])
         .stdin(Stdio::null())
@@ -240,12 +274,17 @@ fn resolve_install_id(id: &str) -> Result<String, String> {
             for line in String::from_utf8_lossy(&o.stdout).lines() {
                 if line.contains('\t') {
                     let mut f = line.split('\t');
-                    rows.push((f.next().unwrap_or("").to_string(), f.next().unwrap_or("").to_string()));
+                    rows.push((
+                        f.next().unwrap_or("").to_string(),
+                        f.next().unwrap_or("").to_string(),
+                    ));
                 }
             }
         }
     }
-    let wanted: HashSet<String> = std::iter::once(asked.clone()).chain(parts.iter().cloned()).collect();
+    let wanted: HashSet<String> = std::iter::once(asked.clone())
+        .chain(parts.iter().cloned())
+        .collect();
     let mut exact: Vec<&String> = Vec::new();
     for (i, n) in &rows {
         if wanted.contains(&n.to_lowercase()) && !exact.contains(&i) {
@@ -284,7 +323,10 @@ fn resolve_install_id(id: &str) -> Result<String, String> {
 
 fn install_remote(ctx: &Ctx, id: &str) -> String {
     let fp = ctx.ssot.clone().unwrap_or_default();
-    let prefer_beta = fp.get("prefer_beta").and_then(|v| v.as_bool()).unwrap_or(false);
+    let prefer_beta = fp
+        .get("prefer_beta")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let default_remote = fp
         .get("default_remote")
         .and_then(|v| v.as_str())
@@ -311,7 +353,9 @@ fn flatpak_on_path() -> bool {
     env::var_os("PATH")
         .map(|p| {
             env::split_paths(&p).any(|d| {
-                std::fs::metadata(d.join("flatpak")).map(|m| m.is_file() && m.mode() & 0o111 != 0).unwrap_or(false)
+                std::fs::metadata(d.join("flatpak"))
+                    .map(|m| m.is_file() && m.mode() & 0o111 != 0)
+                    .unwrap_or(false)
             })
         })
         .unwrap_or(false)
@@ -336,16 +380,27 @@ pub fn main() -> ExitCode {
     let ssot = ssot_flatpak();
     let default_scope = env::var("MIOS_FLATPAK_DEFAULT_SCOPE")
         .ok()
-        .or_else(|| ssot.as_ref().and_then(|t| t.get("default_scope")).and_then(|v| v.as_str()).map(String::from))
+        .or_else(|| {
+            ssot.as_ref()
+                .and_then(|t| t.get("default_scope"))
+                .and_then(|v| v.as_str())
+                .map(String::from)
+        })
         .unwrap_or_else(|| "system".into());
     let ctx = Ctx {
-        max_bytes: env::var("MIOS_FLATPAK_MAX_OUTPUT_BYTES").ok().and_then(|x| x.parse().ok()).unwrap_or(262144),
+        max_bytes: env::var("MIOS_FLATPAK_MAX_OUTPUT_BYTES")
+            .ok()
+            .and_then(|x| x.parse().ok())
+            .unwrap_or(262144),
         default_scope,
         ssot,
     };
     if !flatpak_on_path() {
         let verb = argv.first().map(String::as_str).unwrap_or("help");
-        println!("{{\"ok\":false,\"verb\":\"{}\",\"error\":\"flatpak not on PATH\"}}", verb);
+        println!(
+            "{{\"ok\":false,\"verb\":\"{}\",\"error\":\"flatpak not on PATH\"}}",
+            verb
+        );
         return ExitCode::from(1);
     }
     let sub = match argv.first().map(String::as_str) {
@@ -379,7 +434,14 @@ pub fn main() -> ExitCode {
                     _ => i += 1,
                 }
             }
-            let r = run_flatpak(&ctx, &v(&["search", "--columns=application,name,description,version,branch,remotes", first]));
+            let r = run_flatpak(
+                &ctx,
+                &v(&[
+                    "search",
+                    "--columns=application,name,description,version,branch,remotes",
+                    first,
+                ]),
+            );
             if plain {
                 println!("{}", r.out);
                 if !r.err.is_empty() {
@@ -449,7 +511,14 @@ pub fn main() -> ExitCode {
                 sudo_reexec(&v(&["install", &id, scope]));
             }
             let remote = install_remote(&ctx, &id);
-            let a = v(&["install", scope, "--noninteractive", "--assumeyes", &remote, &id]);
+            let a = v(&[
+                "install",
+                scope,
+                "--noninteractive",
+                "--assumeyes",
+                &remote,
+                &id,
+            ]);
             emit_envelope("install", &id, &run_flatpak(&ctx, &a));
         }
         "upgrade" | "update" => {
@@ -464,7 +533,10 @@ pub fn main() -> ExitCode {
                 if scope == "--system" && !is_root() {
                     sudo_reexec(&v(&["upgrade", first, scope]));
                 }
-                let r = run_flatpak(&ctx, &v(&["update", scope, "--noninteractive", "--assumeyes", first]));
+                let r = run_flatpak(
+                    &ctx,
+                    &v(&["update", scope, "--noninteractive", "--assumeyes", first]),
+                );
                 emit_envelope("upgrade", first, &r);
             }
         }
@@ -477,11 +549,18 @@ pub fn main() -> ExitCode {
             if scope == "--system" && !is_root() {
                 sudo_reexec(&v(&["uninstall", first, scope]));
             }
-            let r = run_flatpak(&ctx, &v(&["uninstall", scope, "--noninteractive", "--assumeyes", first]));
+            let r = run_flatpak(
+                &ctx,
+                &v(&["uninstall", scope, "--noninteractive", "--assumeyes", first]),
+            );
             emit_envelope("uninstall", first, &r);
         }
         "remotes" | "remote" => {
-            emit_envelope("remotes", "", &run_flatpak(&ctx, &v(&["remotes", "--columns=name,url,filter"])));
+            emit_envelope(
+                "remotes",
+                "",
+                &run_flatpak(&ctx, &v(&["remotes", "--columns=name,url,filter"])),
+            );
         }
         "run" | "launch" => {
             if first.is_empty() {
