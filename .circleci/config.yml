@@ -8,6 +8,9 @@ parameters:
   run_preflight:
     type: boolean
     default: false
+  run_machine_pilot:
+    type: boolean
+    default: false
 
 jobs:
   source-preflight:
@@ -68,6 +71,77 @@ jobs:
             git diff --exit-code
             test -z "$(git status --porcelain)"
 
+  machine-capability:
+    machine:
+      image: ubuntu-2604:current
+      docker_layer_caching: false
+    resource_class: large
+    working_directory: /tmp/mios-circleci-machine
+    steps:
+      - run:
+          name: Check VM resources and rootless builder prerequisites
+          command: |
+            set -euo pipefail
+            test "$(id -u)" -ne 0
+            [[ "$CIRCLE_SHA1" =~ ^[0-9a-f]{40}$ ]]
+            cat /etc/os-release
+            nproc
+            df -h . /tmp
+            grep -E '^(MemTotal|MemAvailable):' /proc/meminfo
+            if test -r /sys/fs/cgroup/memory.max; then cat /sys/fs/cgroup/memory.max; fi
+            for tool in git python3 timeout podman buildah fuse-overlayfs; do
+              command -v "$tool" >/dev/null || { echo "Prerequisite unavailable: $tool (no privileged package install)"; exit 1; }
+            done
+            timeout 10 podman --version
+            timeout 10 buildah --version
+            timeout 10 fuse-overlayfs --version
+            test -c /dev/fuse || { echo "FUSE character device unavailable"; exit 1; }
+            python3 -c 'import os; fd=os.open("/dev/fuse",os.O_RDWR|os.O_CLOEXEC); os.close(fd); print("FUSE device opened by unprivileged user")'
+            git init -q .
+            GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 timeout --kill-after=5s 75 git -c credential.helper= fetch --no-tags --depth=1 https://github.com/MiOS-Developer/MiOS.git "$CIRCLE_SHA1"
+            timeout --kill-after=5s 20 git checkout --detach FETCH_HEAD
+            test "$(git rev-parse HEAD)" = "$CIRCLE_SHA1"
+            export PYTHONDONTWRITEBYTECODE=1
+            timeout 30 python3 tools/ci-suites.py --require-host-cpus
+            python3 -c 'import shutil,tomllib; c=tomllib.load(open("usr/share/mios/mios.toml","rb")); floor=c["preflight"]["build"]["min_disk_free_gb"]; free=shutil.disk_usage(".").free; print(f"available bytes={free}; source working floor={floor} GB (not full-image admission)"); raise SystemExit(0 if free >= floor*1024**3 else "insufficient pilot disk headroom")'
+            test -z "$(git status --porcelain)"
+      - run:
+          name: Rootless FUSE-backed public Fedora build and negative check
+          command: |
+            set -euo pipefail
+            # Private storage, configs and auth for this disposable VM only; no
+            # sudo, service changes, privileged containers, caches or exports.
+            pilot="$(mktemp -d /tmp/mios-machine-pilot.XXXXXXXX)"
+            install -d -m 0700 "$pilot/home" "$pilot/config" "$pilot/data" "$pilot/runtime" "$pilot/context" "$pilot/storage" "$pilot/run"
+            export HOME="$pilot/home" XDG_CONFIG_HOME="$pilot/config" XDG_DATA_HOME="$pilot/data" XDG_RUNTIME_DIR="$pilot/runtime"
+            unset CONTAINER_HOST CONTAINER_CONNECTION DOCKER_HOST
+            export REGISTRY_AUTH_FILE="$pilot/auth.json"
+            printf '{"auths":{}}\n' > "$REGISTRY_AUTH_FILE"
+            chmod 0600 "$REGISTRY_AUTH_FILE"
+            p=(podman --remote=false --root "$pilot/storage" --runroot "$pilot/run" --storage-driver overlay --storage-opt "overlay.mount_program=$(command -v fuse-overlayfs)")
+            test "$(timeout --kill-after=5s 20 "${p[@]}" info --format '{{.Host.Security.Rootless}}')" = true
+            test "$(timeout --kill-after=5s 20 "${p[@]}" info --format '{{.Store.GraphDriverName}}')" = overlay
+            timeout --kill-after=5s 20 "${p[@]}" unshare cat /proc/self/uid_map | awk '{print; if ($3 > 1) mapped=1} END {exit !mapped}'
+            base=registry.fedoraproject.org/fedora@sha256:4de6843a213aa8533d273f1de00ab7e71bec7d33c6481b810d63fc07efd3ca83
+            expected="$(python3 -c 'import tomllib; print(tomllib.load(open("usr/share/mios/mios.toml","rb"))["versions"]["fedora"])')"
+            [[ "$expected" =~ ^[0-9]+$ ]]
+            timeout --kill-after=5s 80 "${p[@]}" pull --authfile "$REGISTRY_AUTH_FILE" "$base"
+            printf 'FROM %s\nARG EXPECTED_FEDORA\nRUN set -eu; . /etc/os-release; test "$ID" = fedora; test "$VERSION_ID" = "$EXPECTED_FEDORA"; printf mios-pilot-verified > /mios-pilot-marker\n' "$base" > "$pilot/context/Containerfile"
+            tag=localhost/mios-machine-pilot:local
+            timeout --kill-after=5s 70 "${p[@]}" build --pull=never --network=none --no-cache --build-arg "EXPECTED_FEDORA=$expected" -t "$tag" "$pilot/context"
+            result="$(timeout --kill-after=5s 20 "${p[@]}" run --rm --pull=never --network=none --cap-drop=all "$tag" cat /mios-pilot-marker)"
+            test "$result" = mios-pilot-verified
+            if timeout --kill-after=5s 20 "${p[@]}" run --rm --pull=never --network=none --cap-drop=all "$tag" test -f /absent-mios-pilot-marker; then
+              echo "Negative test unexpectedly succeeded"; exit 1
+            else
+              test "$?" -eq 1
+            fi
+            image_id="$(timeout 10 "${p[@]}" image inspect --format '{{.Id}}' "$tag")"
+            [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$|^[0-9a-f]{64}$ ]]
+            printf 'synthetic image ID=%s\n' "$image_id"
+            test -z "$(git status --porcelain)"
+            echo "Rootless synthetic container build and negative control passed; NOT a MiOS image, release, or full-build admission."
+
 workflows:
   manual-source-preflight:
     when: << pipeline.parameters.run_preflight >>
@@ -77,3 +151,12 @@ workflows:
       - source-preflight:
           requires:
             - approve-preflight
+
+  manual-machine-capability:
+    when: << pipeline.parameters.run_machine_pilot >>
+    jobs:
+      - approve-machine-capability:
+          type: approval
+      - machine-capability:
+          requires:
+            - approve-machine-capability
