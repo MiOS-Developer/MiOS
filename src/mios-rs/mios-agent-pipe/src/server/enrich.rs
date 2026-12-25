@@ -1172,6 +1172,29 @@ echo '{"hits":[{"source":"a.md","text":"  one "},{"text":"two"},{"source":null,"
         }
     }
 
+    #[tokio::test]
+    async fn an_embedding_request_is_worded_like_the_other_requests() {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let keep = |State(seen): State<Arc<Mutex<Vec<String>>>>, body: String| async move {
+            seen.lock().unwrap().push(body);
+            Json(json!({"data": [{"embedding": [1]}]}))
+        };
+        let routes = Router::new().fallback(post(keep)).with_state(seen.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, routes).await });
+        let env = [
+            ("MIOS_VERB_EMBED_URL", url.as_str()),
+            ("MIOS_AI_EMBED_MODEL", "m"),
+        ];
+        let app = App::for_test("", &env);
+        assert!(embed_one(&app, "é", None, "t", false).await.is_some());
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [r#"{"model": "m", "input": "\u00e9"}"#]
+        );
+    }
+
     #[test]
     fn repeated_embedding_failures_are_logged_once_an_interval() {
         let failures = EmbedFailures::default();
