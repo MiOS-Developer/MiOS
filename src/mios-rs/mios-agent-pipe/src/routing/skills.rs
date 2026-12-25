@@ -4,6 +4,7 @@ use crate::{
     app::App,
     ctx, db,
     dbwrite::{db_write, pg_mirror, Create},
+    dispatch::{has_inexact_number, INEXACT},
     federation::a2a_msg::a2a_now,
     identity::principal::passport_sign,
     info,
@@ -152,6 +153,10 @@ async fn run<'a>(
     }
     if py::strip(name).is_empty() {
         return refusal(name, "not_found", &[]);
+    }
+    // A step takes them as text, where `dispatch_mios_verb` could not tell a rounded number any more.
+    if has_inexact_number(params) {
+        return refusal(name, "inexact_number", &[INEXACT]);
     }
     let empty = Map::new();
     let params = params.as_object().unwrap_or(&empty);
@@ -1169,6 +1174,7 @@ mod tests {
                 "steps": [{"step": 0, "verb": verb, "success": false, "error": "malformed_step"}]})
         };
         let no_verb = "step 0: missing or invalid verb";
+        let long_number = json!({"topic": [1e20]});
         for (name, expected) in [
             (
                 "missing",
@@ -1184,6 +1190,11 @@ mod tests {
             ("unknown", refused("unknown", "not_found", json!([]))),
             ("   ", refused("   ", "not_found", json!([]))),
             ("empty", refused("empty", "empty_body", json!([]))),
+            // With the whole number that this float once was.
+            (
+                "pipeline",
+                refused("pipeline", "inexact_number", json!([INEXACT])),
+            ),
             (
                 "bad-body",
                 refused(
@@ -1219,8 +1230,13 @@ mod tests {
                 malformed("bad-args", "noop", "step 0 (noop): args must be a mapping"),
             ),
         ] {
+            let given = if name == "pipeline" {
+                &long_number
+            } else {
+                &none
+            };
             assert_eq!(
-                run(&app, name, &none, None, &tool).await,
+                run(&app, name, given, None, &tool).await,
                 expected,
                 "{name}"
             );
