@@ -257,6 +257,16 @@ _is_legal_cap "service-plane" || die "service-plane must be legal"
 ! _is_legal_cap "k3s"         || die "'k3s' must be refused as a capability"
 ok "unknown capability names are refused"
 
+(
+    eval "$(MIOS_USR_DIR="${ROOT}/usr/lib/mios" MIOS_TOML_ROOT="$ROOT" MIOS_VENDOR_TOML="${ROOT}/usr/share/mios/mios.toml" \
+        MIOS_HOST_TOML="${FIXTURE}/none.toml" MIOS_HOST_TOML_D="${FIXTURE}/none.d" MIOS_USER_TOML="${FIXTURE}/none.toml" \
+        MIOS_USER_TOML_D="${FIXTURE}/none.d" XDG_CONFIG_HOME="${FIXTURE}/xdg" _ssot_query)"
+    _is_legal_cap "seat-floor"            || die "the shipped opt-in capability must be legal"
+    _is_legal_cap "service-plane"         || die "a shipped archetype capability must be legal"
+    ! _is_legal_cap "no-such-capability"  || die "a capability the SSOT does not name must be refused"
+)
+ok "the shipped SSOT makes archetype and opt-in capabilities legal, and no other"
+
 # --- [blade.hardware_caps]: a hosted guest never holds a hardware-facing role --
 # A fixture sysfs holding one DRM render node of the given PCI vendor (or none).
 export SSOT_HW_CAPS="stream-host=gpu-encoder"
@@ -585,4 +595,4 @@ usermod() { printf '%s\n' "$*"; }
 unset -f usermod
 ok "only the uid 1000 login is put in wheel and the device groups"
 
-log "PASS: ${PASS}/43 assertions"
+log "PASS: ${PASS}/44 assertions"

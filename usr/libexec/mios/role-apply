@@ -98,7 +98,9 @@ MACH_ID=$(cat /etc/machine-id 2>/dev/null || echo "")
 if [[ -n "$MACH_ID" ]]; then
     TAG="$(_hostname_tag "$MACH_ID" "$MAC" "$VIRT")"
     CURRENT=$(hostname -s 2>/dev/null || echo "")
-    if [[ "$CURRENT" == "mios" || "$CURRENT" == "localhost" || "$CURRENT" == "linux" ]]; then
+    if [[ "$CURRENT" == "mios" || "$CURRENT" == "localhost" || "$CURRENT" == "linux" ]] ||
+        # The shipped name. A machine that already joined a cluster under it keeps it: nodes are known by name.
+        [[ "$CURRENT" == "user" && ! -d /var/lib/rancher/k3s/server && ! -d /var/lib/rancher/k3s/agent ]]; then
         hostnamectl set-hostname "mios-${TAG}" 2>/dev/null || true
         log "Hostname set to mios-${TAG}"
     fi

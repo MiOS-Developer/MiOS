@@ -1525,11 +1525,15 @@ mod tests {
         for part in ["virsh cannot read", "Permission denied", "initrc_t"] {
             assert!(error.contains(part), "{error}");
         }
-        host.memory = 3.0;
-        assert_eq!(
-            preflight(&cfg, &host).unwrap_err().0,
-            "MemAvailable 3.0 GiB < worker 8 GiB + headroom 6 GiB"
-        );
+        host.memory = 14.0;
+        preflight(&cfg, &host).unwrap();
+        for (memory, shown) in [(13.9, "13.9"), (3.0, "3.0")] {
+            host.memory = memory;
+            assert_eq!(
+                preflight(&cfg, &host).unwrap_err().0,
+                format!("MemAvailable {shown} GiB < worker 8 GiB + headroom 6 GiB")
+            );
+        }
         host.state = RefCell::new(Some("paused"));
         assert_eq!(
             preflight(&cfg, &host).unwrap_err().0,
@@ -1672,6 +1676,7 @@ mod tests {
                 panic!("{argv:?}")
             }
         }
+        assert!(Strict.mem_available_gib().unwrap() > 0.1);
         let mut cfg = config(dir.path());
         cfg.work_dir = format!("{}-escape/worker", cfg.work_root.display()).into();
         if euid() != 0 {

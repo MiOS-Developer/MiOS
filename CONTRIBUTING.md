@@ -73,7 +73,7 @@ store just to pass the gate.
 For an explicitly configured remote block-backed build filesystem, also set
 `MIOS_RELEASE_REMOTE_BUILD_MOUNT` and `MIOS_RELEASE_REMOTE_BUILD_FS_UUID`
 (or use `--remote-build-mount` and `--remote-build-fs-uuid` on
-`tools/check-release-readiness.py`). Both values are required together. The
+`mios-gate check-release-readiness.py`). Both values are required together. The
 gate verifies the actual mounted writable ext4/XFS filesystem and UUID, not
 merely the existence of a directory; Podman graph root and any writable
 image store must resolve to that same mount. Local checkout, temporary

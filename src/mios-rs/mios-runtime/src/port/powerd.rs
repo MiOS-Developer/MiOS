@@ -1,5 +1,5 @@
 // AI-hint: Watches mains and battery power and, on battery, lowers the CPU preference and pauses background training containers until mains returns.
-// AI-related: usr/libexec/mios/hw/powerd.py, usr/lib/systemd/system/mios-powerd.service, tests/test-hw.py
+// AI-related: usr/libexec/mios/hw/powerd.py, usr/lib/systemd/system/mios-powerd.service, src/mios-rs/mios-tests/src/audio_video_gpu/hardware.rs
 use crate::support::quiet_pipe;
 use serde::{Deserialize, Serialize};
 use std::{

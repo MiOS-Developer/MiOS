@@ -214,6 +214,7 @@ pub fn check(root: &Path) -> Report {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used)]
     use super::*;
 
     fn dead(files: &[(&str, &str)]) -> Vec<String> {

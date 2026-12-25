@@ -1,10 +1,6 @@
-"""Bounded PNG proofs and actual Qt capsule pixel checks."""
-import hashlib
-import io
-import json
+"""Actual Qt capsule pixel checks."""
 import os
 import pathlib
-import runpy
 import shutil
 import subprocess
 import tempfile
@@ -13,37 +9,7 @@ import unittest
 from PIL import Image
 
 ROOT=pathlib.Path(__file__).resolve().parents[4]
-M=runpy.run_path(str(ROOT/"usr/libexec/mios/mios-dock-icon-assets"))
 SHELL=ROOT/"usr/share/mios/quickshell"
-
-class IconTest(unittest.TestCase):
-    def test_verified_agent_asset_and_corrupt_file_rejected(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root=pathlib.Path(tmp);directory=root/"mios-agent-apps-icons";directory.mkdir(mode=0o700)
-            out=io.BytesIO();Image.new("RGBA",(16,16),(255,0,0,255)).save(out,format="PNG")
-            data=out.getvalue();sha=hashlib.sha256(data).hexdigest();asset=directory/("test-"+sha+".png");asset.write_bytes(data)
-            receipt={"schema_version":1,"image_id":"sha256:"+"a"*64,"image_digest":"sha256:"+"b"*64,"apps":[
-                {"id":"test","desktop_id":"mios-agent-apps.test.desktop","payload_present":True,
-                 "icon_asset":{"file":asset.name,"sha256":sha,"width":16,"height":16}}]}
-            (root/"mios-agent-apps-catalog.json").write_text(json.dumps(receipt))
-            self.assertEqual(M["verify_agent_assets"](root)["test"]["sha256"],sha)
-            asset.write_bytes(data+b"corrupt")
-            self.assertEqual(M["verify_agent_assets"](root),{})
-            asset.unlink();asset.symlink_to("/etc/passwd")
-            self.assertEqual(M["verify_agent_assets"](root),{})
-
-    def test_cross_origin_and_oversized_raster_rejected(self):
-        with self.assertRaises(ValueError):
-            M["bounded_get"]("https://other.tail.ts.net/favicon.ico",("https","correct.tail.ts.net",None),32,"image/png")
-        stream=io.BytesIO();Image.new("RGBA",(2048,1)).save(stream,format="PNG")
-        with self.assertRaises(ValueError):M["raster"](stream.getvalue())
-
-    def test_shared_front_door_cannot_borrow_other_app_icon(self):
-        cfg={"tailscale":{"services":{"alpha":{"routes":["portal"]},"beta":{"routes":["portal"]}},
-             "serve":{"routes":{"portal":{"upstream":"portal_port","front_door":True,"proto":"https"}}}},
-             "ports":{"portal_port":8700},"desktop":{"launchers":{}}}
-        _,_,allow,_=M["service_meta"](cfg,"alpha",{"icon":"applications-internet","local_port":8700})
-        self.assertFalse(allow)
 
 @unittest.skipUnless(shutil.which("quickshell"),"Quickshell required")
 class CapsuleTest(unittest.TestCase):

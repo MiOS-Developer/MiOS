@@ -1,5 +1,5 @@
 // AI-hint: Generates CDI specs for GPUs whose host driver is bound now, and replaces or removes only the spec files it recorded as its own.
-// AI-related: usr/libexec/mios/mios-cdi-gen, tests/test-cdi-gen.py, automation/22-akmod-guards.sh, usr/libexec/mios/mios-egpu-hotplug, usr/share/mios/mios.toml [gpu.cdi.scope]
+// AI-related: usr/libexec/mios/mios-cdi-gen, src/mios-rs/mios-tests/src/audio_video_gpu/cdi.rs, automation/22-akmod-guards.sh, usr/libexec/mios/mios-egpu-hotplug, usr/share/mios/mios.toml [gpu.cdi.scope]
 use crate::support::{at, quiet_pipe, run, Json, Outcome};
 use sha2::{Digest, Sha256};
 use std::{
@@ -823,6 +823,7 @@ mod tests {
         fn write(&self, path: &str, body: &str) {
             let path = self.host.at(path);
             fs::create_dir_all(Path::new(&path).parent().unwrap()).unwrap();
+            remove(Path::new(&path)).unwrap();
             fs::write(path, body).unwrap();
         }
         fn link(&self, path: &str, to: &str) {
@@ -832,13 +833,17 @@ mod tests {
             symlink(to, path).unwrap();
         }
         fn amd(&self) {
-            let device = "/sys/class/drm/renderD128/device";
-            self.write(&format!("{device}/vendor"), "0x1002\n");
-            self.write(&format!("{device}/drm/card0/x"), "");
-            self.link(&format!("{device}/driver"), "/x/amdgpu");
-            for node in ["/dev/dri/renderD128", "/dev/dri/card0", "/dev/kfd"] {
-                self.link(node, "/dev/null");
-            }
+            self.link("/dev/kfd", "/dev/null");
+            self.render(0, "0x1002\n", "amdgpu");
+        }
+        fn render(&self, index: u32, vendor: &str, driver: &str) {
+            let render = format!("renderD{}", 128 + index);
+            let device = format!("/sys/class/drm/{render}/device");
+            self.write(&format!("{device}/vendor"), vendor);
+            self.write(&format!("{device}/drm/card{index}/x"), "");
+            self.link(&format!("{device}/driver"), &format!("/x/{driver}"));
+            self.link(&format!("/dev/dri/{render}"), "/dev/null");
+            self.link(&format!("/dev/dri/card{index}"), "/dev/null");
         }
         /// An NVIDIA GPU at `address` with the driver bound.
         fn bind(&self, address: &str, class: &str, information: &str) {
@@ -856,17 +861,27 @@ mod tests {
             for node in ["/dev/nvidia0", "/dev/nvidiactl"] {
                 self.link(node, "/dev/null");
             }
+            self.answer(&self.official(extra));
+        }
+        fn official(&self, extra: &str) -> String {
             let hook = &self.host.toolkit;
             let nodes =
                 format!(r#"[{{"path":"/dev/nvidia0"}},{{"path":"/dev/nvidiactl"}}{extra}]"#);
             let edits = format!(
                 r#"{{"deviceNodes":{nodes},"mounts":[{{"hostPath":"{hook}"}}],"hooks":[{{"path":"{hook}"}}]}}"#
             );
-            let spec = format!(
+            format!(
                 r#"{{"cdiVersion":"0.8.0","kind":"nvidia.com/gpu","x":1,"devices":[{{"name":"0"}}],"containerEdits":{edits}}}"#
-            );
+            )
+        }
+        fn answer(&self, spec: &str) {
+            self.tool(&format!("cat <<'E'\n{spec}\nE"));
+        }
+        /// The toolkit: notes its arguments, then runs `body`.
+        fn tool(&self, body: &str) {
+            let hook = &self.host.toolkit;
             // Written by a child: a descriptor held here could leak into a parallel fork and block the exec.
-            let script = format!("#!/bin/sh\ncat <<'E'\n{spec}\nE\n");
+            let script = format!("#!/bin/sh\necho \"$*\" >\"$0.args\"\n{body}\n");
             let save = ["sh", "-c", "cat >\"$0\" && chmod 755 \"$0\"", hook];
             assert_eq!(run(&save, Some(script.as_bytes()), None).unwrap().code, 0);
         }
@@ -908,6 +923,8 @@ mod tests {
         fs::write(f.out("operator.json"), "keep").unwrap();
         f.link(driver, "/x/vfio-pci");
         assert!(!f.host.nvidia_owned());
+        assert_eq!(f.refresh("nvidia", true).0, 1);
+        assert!(f.out("nvidia.yaml").exists(), "a dry run removed");
         let (code, summary) = f.refresh("nvidia", false);
         assert_eq!(
             (code, summary.get("status")),
@@ -1009,6 +1026,400 @@ mod tests {
         f.bind("0000:02:00.0", "0x030200", "Device Minor: 1");
         f.link("/dev/nvidia1", "/dev/null");
         assert!(f.error("nvidia", "nvidia").contains("every probed"));
+    }
+
+    fn paths(spec: &Json) -> Vec<(String, Vec<String>)> {
+        let owned = |value: Option<&str>| value.unwrap().to_owned();
+        let nodes = |device: &Json| {
+            let nodes = rows(device.get("containerEdits").unwrap(), "deviceNodes").iter();
+            nodes.map(|node| owned(node_path(node))).collect()
+        };
+        let devices = rows(spec, "devices").iter();
+        devices
+            .map(|device| {
+                let name = device.get("name").and_then(Json::as_str);
+                (owned(name), nodes(device))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_gpu_counts_only_while_its_driver_and_nodes_prove_it() {
+        type Change = fn(&Fixture);
+        // What changes, whether the host owns the GPU, and the toolkit mode when a spec is offered.
+        let cases: [(&str, Change, bool, Option<&str>); 10] = [
+            ("bound", |_| (), true, Some("nvml")),
+            (
+                "given to a guest",
+                |f| f.link("/sys/bus/pci/devices/0000:01:00.0/driver", "/x/vfio-pci"),
+                false,
+                None,
+            ),
+            (
+                "its sound function",
+                |f| f.write("/sys/bus/pci/devices/0000:01:00.0/class", "0x040300"),
+                false,
+                None,
+            ),
+            (
+                "another vendor",
+                |f| f.write("/sys/bus/pci/devices/0000:01:00.0/vendor", "0x1002"),
+                false,
+                None,
+            ),
+            (
+                "bound before its nodes exist",
+                |f| fs::remove_dir_all(f.host.at("/dev")).unwrap(),
+                true,
+                None,
+            ),
+            (
+                "a file as node",
+                |f| f.write("/dev/nvidia0", ""),
+                true,
+                None,
+            ),
+            (
+                "no control node",
+                |f| f.write("/dev/nvidiactl", ""),
+                true,
+                None,
+            ),
+            (
+                "no minor",
+                |f| {
+                    let info = "/proc/driver/nvidia/gpus/0000:01:00.0/information";
+                    f.write(info, "Device Minor: ?");
+                },
+                true,
+                None,
+            ),
+            (
+                "WSL",
+                |f| {
+                    f.write("/sys/bus/pci/devices/0000:01:00.0/vendor", "");
+                    f.link("/dev/dxg", "/dev/null");
+                    f.answer(
+                        &f.official(r#",{"path":"/dev/dxg"}"#)
+                            .replace("nvidia0", "dxg"),
+                    );
+                },
+                true,
+                Some("wsl"),
+            ),
+            (
+                "a file as WSL node",
+                |f| {
+                    f.write("/sys/bus/pci/devices/0000:01:00.0/vendor", "");
+                    f.write("/dev/dxg", "");
+                },
+                false,
+                None,
+            ),
+        ];
+        for (name, change, owned, mode) in cases {
+            let f = Fixture::new();
+            f.nvidia("");
+            change(&f);
+            assert_eq!(f.host.nvidia_owned(), owned, "{name}");
+            let (code, summary) = f.refresh("nvidia", true);
+            let args = fs::read_to_string(f.host.at("/ctk.args")).ok();
+            let expected = mode.map(|mode| {
+                format!("cdi generate --format=json --output= --mode={mode} --device-id=all\n")
+            });
+            assert_eq!(args, expected, "{name}");
+            let status = if mode.is_some() {
+                "success"
+            } else {
+                "unavailable"
+            };
+            assert_eq!(
+                (code, summary.get("status")),
+                (i32::from(mode.is_none()), Some(&text(status))),
+                "{name}"
+            );
+        }
+
+        // The toolkit's own spec is passed on unchanged, here with sparse minors and an ordinary extra node.
+        let f = Fixture::new();
+        f.nvidia("");
+        f.bind("0000:02:00.0", "0x030200", "Device Minor: 3");
+        f.link("/dev/nvidia3", "/dev/null");
+        f.link("/dev/dri/renderD128", "/dev/null");
+        let official = f.official(r#",{"path":"/dev/dri/renderD128"}"#).replace(
+            r#"[{"name":"0"}]"#,
+            r#"[{"name":"0"},{"name":"3","containerEdits":{"deviceNodes":[{"path":"/dev/nvidia3"}]}}]"#,
+        );
+        f.answer(&official);
+        let (_, summary) = f.refresh("nvidia", true);
+        let offered = summary
+            .get("specs")
+            .and_then(|s| s.get("nvidia")?.get("spec"));
+        assert_eq!(offered, Json::parse(&official).ok().as_ref());
+
+        // Each render node goes to its own vendor's spec, one device each.
+        let mut f = Fixture::new();
+        f.amd();
+        f.render(1, "0x8086", "i915");
+        f.render(2, "0x8086", "xe");
+        f.render(3, "", "amdgpu");
+        f.render(4, "0x1002", "vfio-pci");
+        f.render(5, "0x1002", "amdgpu");
+        f.render(6, "0x1002", "amdgpu");
+        f.write("/dev/dri/renderD134", "");
+        let own = |f: &Fixture, vendor| paths(&f.host.render_spec(vendor).unwrap());
+        let device = |name: &str, nodes: &[&str]| {
+            let nodes = nodes.iter().map(|node| format!("/dev/{node}"));
+            (name.to_owned(), nodes.collect::<Vec<_>>())
+        };
+        let (amd0, amd1) = (
+            ["dri/renderD128", "dri/card0"],
+            ["dri/renderD133", "dri/card5"],
+        );
+        assert_eq!(
+            own(&f, "amd"),
+            [
+                device("0", &[amd0[0], amd0[1], "kfd"]),
+                device("1", &[amd1[0], amd1[1], "kfd"]),
+                device("all", &[amd0[0], amd0[1], "kfd", amd1[0], amd1[1]]),
+            ]
+        );
+        let (intel0, intel1) = (
+            ["dri/renderD129", "dri/card1"],
+            ["dri/renderD130", "dri/card2"],
+        );
+        assert_eq!(
+            own(&f, "intel"),
+            [
+                device("0", &intel0),
+                device("1", &intel1),
+                device("all", &[intel0, intel1].concat()),
+            ]
+        );
+        f.host.scope = scope(&[]);
+        let node = f.host.scoped_node("/dev/kfd").unwrap();
+        let info = fs::metadata("/dev/null").unwrap();
+        let numbers = [info.uid(), info.gid()].map(|id| Some(Json::Int(id.into())));
+        assert_eq!(["uid", "gid"].map(|key| node.get(key).cloned()), numbers);
+        assert_eq!(node.get("permissions"), Some(&text("rw")));
+
+        // Without a render node the compute node alone is no GPU, and a host without any gets no folder.
+        fs::remove_dir_all(f.host.at("/dev/dri")).unwrap();
+        let (code, summary) = f.refresh("all", false);
+        assert_eq!((code, rows(&summary, "generated").len()), (0, 0));
+        assert_eq!(summary.get("errors"), Some(&Json::Dict(vec![])));
+        let Some(Json::Dict(unavailable)) = summary.get("unavailable") else {
+            panic!("no list of unavailable vendors")
+        };
+        assert!(unavailable.iter().map(|row| row.0.as_str()).eq(VENDORS));
+        assert!(!f.out("").exists());
+        for vendor in ["amd", "intel"] {
+            assert_eq!(f.refresh(vendor, false).0, 1, "{vendor}");
+        }
+
+        // One Intel GPU: its file and nobody else's.
+        let f = Fixture::new();
+        f.render(0, "0x8086", "xe");
+        let (code, summary) = f.refresh("all", false);
+        assert_eq!(
+            (code, rows(&summary, "generated")),
+            (0, &[text("intel")][..])
+        );
+        let names = fs::read_dir(f.out(""))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name());
+        let names: Vec<_> = names
+            .filter(|name| !name.to_string_lossy().starts_with('.'))
+            .collect();
+        assert_eq!(names, ["intel.json"]);
+
+        // The driver changes between the two probes: the second read gets its own pipe.
+        let f = Fixture::new();
+        f.amd();
+        let device = f.host.at("/sys/class/drm/renderD128/device");
+        let (first, second) = (format!("{device}/vendor"), format!("{device}/second"));
+        fs::remove_file(&first).unwrap();
+        assert_eq!(
+            run(&["mkfifo", &first, &second], None, None).unwrap().code,
+            0
+        );
+        std::thread::spawn(move || {
+            let mut pipe = fs::OpenOptions::new().write(true).open(&first).unwrap();
+            pipe.write_all(b"0x1002").unwrap();
+            fs::rename(&second, &first).unwrap();
+            drop(pipe);
+            let mut pipe = fs::OpenOptions::new().write(true).open(&first).unwrap();
+            fs::remove_file(format!("{device}/driver")).unwrap();
+            pipe.write_all(b"0x1002").unwrap();
+        });
+        assert!(f.error("amd", "amd").contains("DRM ownership changed"));
+    }
+
+    #[test]
+    fn a_bad_toolkit_answer_withdraws_the_published_spec() {
+        let f = Fixture::new();
+        for node in [
+            "dev/mem",
+            "dev/kmem",
+            "dev/port",
+            "sys/x/resource0",
+            "proc/kcore",
+        ] {
+            f.link(&format!("/{node}"), "/dev/null");
+        }
+        let hook = format!(r#""{}""#, f.host.toolkit);
+        let mounts = format!(r#""mounts":[{{"hostPath":{hook}}}]"#);
+        let hooks = format!(r#""hooks":[{{"path":{hook}}}]"#);
+        let nodes = r#""deviceNodes":[{"path":"/dev/nvidia0"},{"path":"/dev/nvidiactl"}]"#;
+        let kind = r#""kind":"nvidia.com/gpu""#;
+        let device = r#"{"name":"0"}"#;
+        let edited = |old: &str, new: &str| {
+            let official = f.official("");
+            assert!(official.contains(old), "{old}");
+            format!("cat <<'E'\n{}\nE", official.replace(old, new))
+        };
+        let node = |path: &str| {
+            edited(
+                r#"{"path":"/dev/nvidiactl"}"#,
+                &format!(r#"{{"path":"/dev/nvidiactl"}},{{"path":"{path}"}}"#),
+            )
+        };
+        let mut cases = vec![
+            (
+                "echo 'library mismatch' >&2; exit 42".into(),
+                "failed: library mismatch",
+            ),
+            ("echo bad JSON".into(), "invalid CDI JSON"),
+            ("echo '[]'".into(), "unexpected CDI kind"),
+            (
+                edited(kind, r#""kind":"intel.com/gpu""#),
+                "unexpected CDI kind",
+            ),
+            (
+                edited(r#""cdiVersion":"0.8.0","#, ""),
+                "unexpected CDI kind",
+            ),
+            (edited(device, ""), "no NVIDIA CDI devices"),
+            (edited("containerEdits", "other"), "mounts or runtime hooks"),
+            (
+                edited(&mounts, r#""mounts":[{"hostPath":"/nonexistent"}]"#),
+                "missing driver mount",
+            ),
+            (
+                edited(&hooks, r#""hooks":[{"path":"/nonexistent"}]"#),
+                "unavailable runtime hook",
+            ),
+            (edited(&mounts, r#""mounts":null"#), "invalid mounts"),
+            (edited(&hooks, r#""hooks":null"#), "invalid hooks"),
+            (
+                edited(nodes, r#""deviceNodes":null"#),
+                "invalid deviceNodes",
+            ),
+            (
+                edited(r#",{"path":"/dev/nvidiactl"}"#, ""),
+                "control device",
+            ),
+            (
+                edited(
+                    &mounts,
+                    &format!(r#""mounts":[{{"hostPath":{hook}}},{{"hostPath":"/proc/version"}}]"#),
+                ),
+                "scope violation",
+            ),
+        ];
+        for path in [
+            "/dev/mem",
+            "/dev/kmem",
+            "/dev/port",
+            "/dev/../dev/mem",
+            "/sys/x/resource0",
+            "/proc/kcore",
+        ] {
+            cases.push((node(path), "scope violation"));
+        }
+        for (body, reason) in cases {
+            f.nvidia("");
+            assert_eq!(f.refresh("nvidia", false).0, 0);
+            assert!(f.out("nvidia.yaml").exists());
+            f.tool(&body);
+            let (_, summary) = f.refresh("nvidia", true);
+            assert_eq!(summary.get("specs"), Some(&Json::Dict(vec![])), "{body}");
+            assert!(f.out("nvidia.yaml").exists(), "a dry run removed: {body}");
+            let error = f.error("nvidia", "nvidia");
+            assert!(error.contains(reason), "{body}: {error}");
+            assert!(!f.out("nvidia.yaml").exists(), "{body}");
+        }
+    }
+
+    #[test]
+    fn files_of_others_are_kept() {
+        let driver = "/sys/bus/pci/devices/0000:01:00.0/driver";
+        let read = |path: PathBuf| fs::read_to_string(path).unwrap();
+        // The file, whether a GPU is bound, whether the ledger names it, and the outcome.
+        for (name, bound, recorded, reason) in [
+            ("nvidia.json", true, false, "refusing unmanaged"),
+            ("nvidia.json", true, true, ""),
+            ("nvidia.yaml", false, false, "refusing unmanaged"),
+            ("nvidia.yaml", true, false, "refusing unmanaged"),
+        ] {
+            let f = Fixture::new();
+            f.nvidia("");
+            if !bound {
+                f.link(driver, "/x/vfio-pci");
+            }
+            f.write(&format!("/out/{name}"), "old");
+            f.write("/out/operator.yaml", "keep");
+            if recorded {
+                let sum = digest(&f.out(name), f.host.uid).unwrap();
+                let ledger =
+                    format!(r#"{{"owner":"{OWNER}","version":1,"files":{{"{name}":"{sum}"}}}}"#);
+                f.write("/out/.mios-cdi-state", &ledger);
+            }
+            f.refresh("nvidia", true);
+            assert_eq!(read(f.out(name)), "old", "a dry run changed {name}");
+            if reason.is_empty() {
+                assert_eq!(f.refresh("nvidia", false).0, 0);
+                let published = Json::parse(&read(f.out("nvidia.yaml"))).unwrap();
+                assert_eq!(Json::parse(&f.official("")).unwrap(), published);
+                assert!(!f.out(name).exists());
+            } else {
+                let error = f.error("nvidia", "output");
+                assert!(error.starts_with(reason), "{name}: {error}");
+                assert_eq!(read(f.out(name)), "old");
+                let other = ["nvidia.json", "nvidia.yaml"]
+                    .into_iter()
+                    .find(|o| *o != name);
+                assert!(!f.out(other.unwrap()).exists());
+            }
+            assert_eq!(read(f.out("operator.yaml")), "keep");
+        }
+
+        // An edited spec outlives its GPU.
+        let f = Fixture::new();
+        f.nvidia("");
+        assert_eq!(f.refresh("nvidia", false).0, 0);
+        f.write("/out/nvidia.yaml", "edited");
+        f.link(driver, "/x/vfio-pci");
+        assert!(f
+            .error("nvidia", "output")
+            .starts_with("preserving modified"));
+        assert_eq!(read(f.out("nvidia.yaml")), "edited");
+
+        // Somebody else's ledger, and a link in place of the spec.
+        let f = Fixture::new();
+        f.amd();
+        let ledger = r#"{"owner":"administrator","version":1,"files":{}}"#;
+        f.write("/out/.mios-cdi-state", ledger);
+        assert!(f
+            .error("amd", "output")
+            .starts_with("unrecognized CDI ownership"));
+        assert!(!f.out("amd.json").exists());
+        fs::remove_file(f.out(".mios-cdi-state")).unwrap();
+        f.write("/operator", "keep");
+        f.link("/out/amd.json", &f.host.at("/operator"));
+        assert!(f.error("amd", "output").starts_with("refusing unmanaged"));
+        assert_eq!(read(f.host.at("/operator").into()), "keep");
+        assert!(f.out("amd.json").is_symlink());
     }
 
     #[test]

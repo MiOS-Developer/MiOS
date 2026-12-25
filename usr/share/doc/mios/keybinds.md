@@ -707,7 +707,6 @@ and [uinput interface](https://docs.kernel.org/input/uinput.html).
 Run the real executable tests with explicit candidate paths:
 
 ```sh
-MIOS_GATE=/path/to/mios-gate python3 /tests/test-keybind-collisions.py
 MIOS_CONTROLS=/path/to/mios-controls MIOS_GEN=/path/to/mios-gen python3 /tests/test-mios-controls.py
 MIOS_GEN=/path/to/mios-gen python3 /tests/test-keymap-overlay.py          # Super+Escape overlay
 MIOS_UNIT_GEN=/path/to/mios-unit-gen python3 /tests/test-tmux-menu-alias.py  # mios-menu, VT mouse

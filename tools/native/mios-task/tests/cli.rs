@@ -1945,55 +1945,56 @@ fn a_record_added_in_the_old_shape_after_the_migration_is_migrated_by_a_second_r
 #[test]
 fn render_and_check_refuse_title_status_contradiction() {
     let d = sandbox("render-contradiction");
-    let first_id = records(&d)[0]["id"].as_str().unwrap().to_string();
+    let id = records(&d)[0]["id"].as_str().unwrap().to_string();
+    // Each clean title is taken again after the refused ones.
+    for (status, title, refused) in [
+        ("pending", "Task claiming completion in title [DONE]", true),
+        ("completed", "Task completed with marker [DONE]", false),
+        ("pending", "Task with markdown badge **[P1] ✅ DONE**", true),
+        ("pending", "Task on an ABANDONED legacy subsystem", false),
+        (
+            "pending",
+            "Task annotated with **✅ DONE this session",
+            true,
+        ),
+        ("in_progress", "Task prematurely claiming DONE", true),
+        (
+            "pending",
+            "Give every task marked done-by-code a command",
+            false,
+        ),
+        ("incomplete", "Incomplete task claiming DONE", true),
+        ("completed", "Legitimate finished task", false),
+    ] {
+        plant_line(&d, &id, |v| {
+            v["status"] = json!(status);
+            v["title"] = json!(title);
+            v["verification_evidence"] = json!("verified by test");
+        });
+        for verb in ["render", "check"] {
+            let o = run(&d, &[verb]);
+            assert_eq!(o.code, i32::from(refused), "{verb} {title}: {}", o.text);
+            let why = format!(
+                "{id}: title/status contradiction: status is '{status}' but title claims 'DONE'"
+            );
+            assert_eq!(o.text.contains(&why), refused, "{verb} {title}: {}", o.text);
+            let count = o.text.contains("1 title/status contradiction(s)");
+            assert_eq!(
+                count,
+                refused && verb == "render",
+                "{verb} {title}: {}",
+                o.text
+            );
+        }
+    }
+}
 
-    // Plant a contradiction: status is pending but title claims DONE
-    plant_line(&d, &first_id, |v| {
-        v["status"] = json!("pending");
-        v["title"] = json!("Planted contradiction task **[P1] ✅ DONE**");
-    });
-
-    // Negative control 1: render must fail with exit code 1
+#[test]
+fn the_shipped_list_has_no_title_status_contradiction() {
+    let d = bare("shipped-list");
+    for file in ["tasks.jsonl", "TASKS.md", "usr/share/mios/mios.toml"] {
+        fs::copy(manifest().join("../../..").join(file), d.join(file)).unwrap();
+    }
     let o = run(&d, &["render"]);
-    assert_eq!(
-        o.code, 1,
-        "render must exit 1 on title/status contradiction: {}",
-        o.text
-    );
-    assert!(o.text.contains("title/status contradiction"), "{}", o.text);
-    assert!(
-        o.text
-            .contains("status is 'pending' but title claims 'DONE'"),
-        "{}",
-        o.text
-    );
-
-    // Negative control 2: check must fail with exit code 1
-    let c = run(&d, &["check"]);
-    assert_eq!(
-        c.code, 1,
-        "check must exit 1 on title/status contradiction: {}",
-        c.text
-    );
-    assert!(c.text.contains("title/status contradiction"), "{}", c.text);
-
-    // Positive control: mark completed with verification_evidence
-    plant_line(&d, &first_id, |v| {
-        v["status"] = json!("completed");
-        v["title"] = json!("Reconciled clean task title");
-        v["verification_evidence"] = json!("verified by test");
-    });
-
-    let o2 = run(&d, &["render"]);
-    assert_eq!(
-        o2.code, 0,
-        "render must succeed once reconciled: {}",
-        o2.text
-    );
-    let c2 = run(&d, &["check"]);
-    assert_eq!(
-        c2.code, 0,
-        "check must succeed once reconciled: {}",
-        c2.text
-    );
+    assert_eq!(o.code, 0, "{}", o.text);
 }
