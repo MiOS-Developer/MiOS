@@ -1096,7 +1096,10 @@ fn app(merged: &Value, a: &Args) -> Result<String, String> {
         // Keep the desktop visible when the app's scoped popup cannot start.
         mode = if desktop { Mode::Float } else { Mode::Window };
     }
-    if mode == Mode::Float && tmux(&["list-commands", "new-pane"]).is_err() {
+    // A tmux with floats but without their title option (3.7) refuses the whole command.
+    if mode == Mode::Float
+        && !tmux(&["list-commands", "new-pane"]).is_ok_and(|usage| usage.contains("[-T "))
+    {
         mode = Mode::Window;
     }
     let session = tmux(&["display-message", "-p", "-t", &pane, "#{session_id}"])?;
