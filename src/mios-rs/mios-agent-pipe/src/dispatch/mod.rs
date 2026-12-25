@@ -997,6 +997,12 @@ mod tests {
             ("a(b)\n", "a"),
             ("f(x)y", "f(x)y"),
             ("\"x(1)\"", "x(1)"),
+            ("", ""),
+            ("'tool'", "tool"),
+            ("tool(a(b))", "tool"),
+            ("tool(a\nb)", "tool(a\nb)"),
+            ("tool(a)\nsecond(b)", "tool(a)\nsecond"),
+            ("tool(()\r\n", "tool"),
         ] {
             assert_eq!(normalize_tool_name(given), wanted, "{given:?}");
         }
