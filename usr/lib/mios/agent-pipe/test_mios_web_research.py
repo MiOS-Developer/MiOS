@@ -793,7 +793,9 @@ def test_web_readers_open_public_pages_only():
             return str(exc)
     try:
         # a browser reads each of these as 127.0.0.1
-        for odd in ("http:///127.0.0.1/", "http://%3127.0.0.1/", "http://127.0.0.1\\@1.1.1.1/", "http://127.0.0.1./", "http://2130706433/"):
+        for odd in ("http:///127.0.0.1/", "http://%3127.0.0.1/", "http://127.0.0.1\\@1.1.1.1/", "http://127.0.0.1./", "http://2130706433/",
+                    "http://foo.localhost:8700/", "http:/\t/127.0.0.1\\@1.1.1.1/", "h\nttp:/\t/017700000001\\x",
+                    "chrome-error://chromewebdata/"):
             try:
                 P.check(odd)
             except PermissionError:

@@ -37,8 +37,11 @@ def _excepted(host: str) -> bool:
 
 def addresses(host: str, port: int) -> list:
     """What `host` resolves to, for connecting to exactly that. PermissionError when any of it is not public."""
-    found = socket.getaddrinfo(host.rstrip("."), port, type=socket.SOCK_STREAM)
-    if not all(_public(row[4][0]) for row in found) and not _excepted(host):
+    own = _excepted(host)
+    # a browser opens any *.localhost on this machine without asking for the name
+    found = [] if host.lower().rstrip(".").endswith(".localhost") and not own else socket.getaddrinfo(
+        host.rstrip("."), port, type=socket.SOCK_STREAM)
+    if not own and not (found and all(_public(row[4][0]) for row in found)):
         raise PermissionError(f"{host} is an address inside this machine or its networks; the web reader opens only "
                               "public pages ([security].web_fetch_private_hosts names exceptions)")
     return found
@@ -48,8 +51,9 @@ def check(url: str) -> None:
     """For a page that another program opens. A name only that program can resolve is left to it. An address that a browser
     reads in another way than Python is refused."""
     parts = urllib.parse.urlsplit(url)
-    if not parts.hostname or re.search(r"[\\%\s\x00-\x1f]", re.split(r"[/?#]", url.partition("//")[2])[0]):
-        raise PermissionError(f"{url[:200]!r} names no plain host")
+    if parts.scheme not in ("http", "https") or not parts.hostname or re.search(r"[\t\r\n]", url.strip()) \
+            or re.search(r"[\\%\s\x00-\x1f]", re.split(r"[/?#]", url.partition("//")[2])[0]):
+        raise PermissionError(f"{url[:200]!r} is no plain web address")
     try:
         addresses(parts.hostname or "", parts.port or 443)
     except socket.gaierror:
