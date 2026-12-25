@@ -1,75 +1,13 @@
 #!/usr/bin/env python3
-# AI-hint: Wallpaper host contract: one mios-wallpaper layer per output, including outputs added later
-# (headless RDP). Static checks always run; MIOS_LIVE_WALLPAPER_TEST=1 also adds a temporary headless
-# output to the running Hyprland session, counts layers per monitor, and removes it.
-# AI-related: usr/share/mios/wallpaper/Host.qml, usr/lib/systemd/user/mios-wallpaper.service
-"""Per-output wallpaper layer tests (positive and negative controls)."""
-
+# AI-hint: Opt-in check (MIOS_LIVE_WALLPAPER_TEST=1) in a running Hyprland session: a headless output added later gets exactly one mios-wallpaper layer. The host files are checked in mios-tests.
+# AI-related: usr/share/mios/wallpaper/Host.qml, usr/lib/systemd/user/mios-wallpaper.service, src/mios-rs/mios-tests/src/hyprland_and_3d/bindings.rs
 from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import time
 import unittest
-
-_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-HOST = os.path.join(_ROOT, "usr", "share", "mios", "wallpaper", "Host.qml")
-
-
-def contract_errors(qml: str) -> list[str]:
-    """Why a Host.qml would stack its copies on one output (empty = per-output)."""
-    errors = []
-    if "Qt.application.screens" not in qml or "Instantiator" not in qml:
-        errors.append("one delegate per Qt screen (Instantiator over Qt.application.screens)")
-    # Qt re-derives a shown window's screen from its position: (0,0) is always the first output.
-    if not re.search(r"^\s*x:\s*modelData\.virtualX\s*$", qml, re.M):
-        errors.append("window x must be its output's virtualX")
-    if not re.search(r"^\s*y:\s*modelData\.virtualY\s*$", qml, re.M):
-        errors.append("window y must be its output's virtualY")
-    if re.search(r"^\s*LayerShell\.Window\.screen\s*:", qml, re.M):
-        errors.append("LayerShell.Window.screen takes a QScreen; QML only has QQuickScreenInfo (stays null)")
-    if re.search(r"^\s*LayerShell\.Window\.screenConfiguration\s*:", qml, re.M):
-        errors.append("deprecated screenConfiguration")
-    if not re.search(r"LayerShell\.Window\.wantsToBeOnActiveScreen:\s*false", qml):
-        errors.append("wantsToBeOnActiveScreen must be false (else the focused output gets every copy)")
-    if not re.search(r"^\s*visible:\s*false\s*$", qml, re.M):
-        errors.append("windows must be shown only after the screen is assigned")
-    return errors
-
-
-# The pre-fix hosts: the original (screenConfiguration, shown at once) and the untested coordinator
-# edit (LayerShell.Window.screen bound to a QQuickScreenInfo, no position).
-OLD_HOST = """Instantiator { model: Qt.application.screens
- delegate: Window {
-            visible: true
-            screen: modelData
-            LayerShell.Window.screenConfiguration: LayerShell.Window.ScreenFromQWindow
- } }"""
-EDIT_HOST = """Instantiator { model: Qt.application.screens
- delegate: Window {
-            visible: false
-            screen: modelData
-            LayerShell.Window.wantsToBeOnActiveScreen: false
-            LayerShell.Window.screen: win.modelData
- } }"""
-
-
-class StaticContract(unittest.TestCase):
-    def test_positive_shipped_host_is_per_output(self):
-        with open(HOST, encoding="utf-8") as f:
-            self.assertEqual(contract_errors(f.read()), [])
-
-    def test_negative_original_host_is_rejected(self):
-        errs = contract_errors(OLD_HOST)
-        self.assertTrue(any("virtualX" in e for e in errs), errs)
-        self.assertTrue(any("screenConfiguration" in e for e in errs), errs)
-
-    def test_negative_unpositioned_screen_binding_is_rejected(self):
-        errs = contract_errors(EDIT_HOST)
-        self.assertTrue(any("QQuickScreenInfo" in e for e in errs), errs)
-        self.assertTrue(any("virtualY" in e for e in errs), errs)
 
 
 def _hc(*args: str) -> str:
