@@ -46,7 +46,15 @@ use axum::{
 use ed25519_dalek::pkcs8::{spki::der::pem::LineEnding, EncodePublicKey};
 use futures_util::{future::BoxFuture, StreamExt};
 use serde_json::{json, Map, Value};
-use std::{collections::HashMap, convert::Infallible, future::Future, sync::Arc};
+use std::{
+    collections::HashMap,
+    convert::Infallible,
+    future::Future,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 use tokio::sync::Mutex;
 
 /// What to do with an incoming message whose signed principal is missing or wrong.
@@ -741,21 +749,21 @@ async fn agntcy_manifest(State(app): State<Arc<App>>) -> Result<Json<Value>, Sta
     .map_err(|why| failed(&why))
 }
 
-async fn peers(State(app): State<Arc<App>>) -> Json<Value> {
-    let peers: Vec<Value> = app
-        .part::<A2aPeers>()
-        .lock()
+async fn peers(State(app): State<Arc<App>>) -> Response {
+    let table = app.part::<A2aPeers>();
+    let table = table.lock();
+    let peers: Vec<Value> = table
         .peers
-        .values()
-        .map(|peer| {
-            let format = &peer["payload_format"];
+        .iter()
+        .map(|(id, peer)| {
+            let (format, shown) = (&peer["payload_format"], table.shown(id));
             json!({
                 "id": peer["id"],
                 "url": peer["url"],
                 "label": peer["label"],
                 "status": peer["status"],
-                "protocolVersion": peer["protocolVersion"],
-                "agent_name": peer["agent_name"],
+                "protocolVersion": shown["protocolVersion"],
+                "agent_name": shown["agent_name"],
                 "skills_count": peer["skills"].as_array().map_or(0, Vec::len),
                 "payload_format": if py::truthy(format) { format.clone() } else { FORMAT_TEXT.into() },
                 "payload_fallback": peer["payload_fallback"],
@@ -764,14 +772,14 @@ async fn peers(State(app): State<Arc<App>>) -> Json<Value> {
             })
         })
         .collect();
-    Json(json!({
+    json_response(table.json(&json!({
         "object": "mios.a2a.peers",
         "peers": peers,
         "reputation": app.part::<PeerReputation>().snapshot(),
-    }))
+    })))
 }
 
-async fn peer_skills(State(app): State<Arc<App>>) -> Json<Value> {
+async fn peer_skills(State(app): State<Arc<App>>) -> Response {
     let table = app.part::<A2aPeers>();
     let table = table.lock();
     let skills: Vec<Value> = table
@@ -782,10 +790,10 @@ async fn peer_skills(State(app): State<Arc<App>>) -> Json<Value> {
                 .iter()
                 .map(|peer| {
                     let declared = table.peers.get(peer).map(|peer| &peer["skills"]);
-                    let skill = declared
-                        .and_then(Value::as_array)
-                        .and_then(|skills| skills.iter().find(|skill| skill["id"] == id.as_str()))
-                        .unwrap_or(&Value::Null);
+                    let at = declared.and_then(Value::as_array).and_then(|skills| {
+                        skills.iter().position(|skill| skill["id"] == id.as_str())
+                    });
+                    let skill = at.map_or(&Value::Null, |at| &table.shown(peer)["skills"][at]);
                     let tags = &skill["tags"];
                     json!({
                         "peer_id": peer,
@@ -798,7 +806,7 @@ async fn peer_skills(State(app): State<Arc<App>>) -> Json<Value> {
             json!({"id": id, "peers": entries})
         })
         .collect();
-    Json(json!({"object": "mios.a2a.skills", "skills": skills}))
+    json_response(table.json(&json!({"object": "mios.a2a.skills", "skills": skills})))
 }
 
 /// The ready peers that declare this skill.
@@ -820,13 +828,21 @@ fn ready_peers(app: &App, skill: &str) -> Vec<String> {
 /// `{peer_id?, skill?, text|message, contextId?}`: without a peer, the most reliable ready one with that skill.
 async fn peer_dispatch(State(app): State<Arc<App>>, body: Body) -> Response {
     let raw = axum::body::to_bytes(body, usize::MAX).await.ok();
-    let Some(kept) = raw.and_then(|raw| py::Kept::numbers(&raw).ok()) else {
+    let Some(kept) = raw.and_then(|raw| py::Kept::whole(&raw).ok()) else {
         return error(StatusCode::BAD_REQUEST, "invalid json");
     };
     let body = &kept.value;
+    // A lone surrogate has no text here, and the peer must not get another text than was sent.
+    let altered = AtomicBool::new(false);
     let text_of = |value: &Value| {
-        let text = py::truthy(value).then(|| kept.str(value));
-        text.unwrap_or_default()
+        if !py::truthy(value) {
+            return String::new();
+        }
+        let text = kept.str(value);
+        if !kept.has_str(value) || kept.odd_key && text.contains('\u{fffd}') {
+            altered.store(true, Ordering::Relaxed);
+        }
+        text
     };
     let param = |names: &[&str]| {
         let found = names.iter().map(|name| text_of(&body[*name]));
@@ -843,6 +859,10 @@ async fn peer_dispatch(State(app): State<Arc<App>>, body: Body) -> Response {
         return error(StatusCode::BAD_REQUEST, "missing 'text' or 'message'");
     }
     let (mut peer, skill) = (param(&["peer_id"]), param(&["skill"]));
+    let context = Some(param(&["contextId", "context_id"])).filter(|id| !id.is_empty());
+    if altered.into_inner() {
+        return error(StatusCode::BAD_REQUEST, "half a surrogate pair is no text");
+    }
     if peer.is_empty() && !skill.is_empty() {
         let ranked = app
             .part::<PeerReputation>()
@@ -853,7 +873,6 @@ async fn peer_dispatch(State(app): State<Arc<App>>, body: Body) -> Response {
         let why = "no peer matched (provide peer_id or skill)";
         return error(StatusCode::NOT_FOUND, why);
     }
-    let context = Some(param(&["contextId", "context_id"])).filter(|id| !id.is_empty());
     let reply =
         to_the_end(async move { send_to_peer(&app, &peer, &text, context.as_deref()).await });
     match reply.await {

@@ -557,12 +557,22 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
         other["agent"] = json!("a");
         let other = json!({"claims": other, "passport": passport_sign(&app, TABLE, &other)});
         let unsigned = json!({"claims": claims, "passport": null});
+        let mut bad_signature = block.clone();
+        bad_signature["passport"]["sig"] = json!("deadbeef");
+        let mut nobody = block.clone();
+        nobody["passport"]["agent"] = json!("");
+        let empty = build_metadata(&app, "", "peer1", None, "");
         let no_claims = json!({"claims": ["bad"], "passport": {"sig": "z"}});
         for (label, block, text, reason) in [
             ("as signed", &block, "dö it", "ok"),
             ("text", &block, "do more", "text_digest_mismatch"),
             ("claim", &forged, "dö it", "op_hash_mismatch"),
             ("no passport", &unsigned, "dö it", "unsigned"),
+            ("no passport, text", &unsigned, "x", "text_digest_mismatch"),
+            ("signature", &bad_signature, "dö it", "invalid_signature"),
+            ("no agent", &nobody, "dö it", "envelope_missing_field"),
+            ("no text", &empty, "", "ok"),
+            ("text for none", &empty, "x", "text_digest_mismatch"),
             ("other agent", &other, "dö it", "agent_mismatch"),
         ] {
             let got = verify(&app, Some(&json!({METADATA_KEY: block})), text);
