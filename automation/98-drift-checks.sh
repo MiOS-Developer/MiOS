@@ -4034,7 +4034,7 @@ check_ps_env_parity() {
         return 0
     fi
     local tmp; tmp="$(mktemp)"
-    if ! env -i PATH=/usr/bin:/bin HOME="${TMPDIR:-/tmp}" pwsh -NoProfile -File "$ps" -Globals "$globals" > "$tmp" 2>/dev/null; then
+    if ! env -i PATH=/usr/bin:/bin HOME="${TMPDIR:-/tmp}" "$(command -v pwsh)" -NoProfile -File "$ps" -Globals "$globals" > "$tmp" 2>/dev/null; then
         rm -f "$tmp"; _violation "check_ps_env_parity: mios-env-snapshot.ps1 failed"; return 0
     fi
     local out

@@ -2,7 +2,7 @@
 // AI-related: tools/test_sync-dotfiles.py, src/mios-rs/mios-tests/src/theme_and_apps/session.rs, .devcontainer/boot-mios-systems.sh, usr/share/mios/mios.toml, mios.toml [dotfiles.vscode] [dotfiles.devcontainer] [workspace] [theme.edge], automation/98-drift-checks.sh (check_dotfiles_projection), tools/native/mios-gen/src/pyfmt.rs, tests/golden/README.md (sync-dotfiles)
 // AI-functions: run, Outcome, devcontainer_projection, project_edge_settings, load_policy, project_json_merges, write_atomic
 //
-// tools/test_sync-dotfiles.py runs the hermetic fixture suite against this stage.
+// The fixtures and rows are in src/mios-rs/mios-tests/src/ssot_and_config/sync.rs.
 // Messages quote values the way Python's repr() does (pyfmt), and comparisons
 // are Python's == (1 == 1.0 == True, dicts unordered), because the
 // tree was written under those rules and a rewrite decision taken on a different
