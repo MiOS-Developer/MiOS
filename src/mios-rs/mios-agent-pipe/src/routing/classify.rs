@@ -434,6 +434,17 @@ fn chosen(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::routing::web_research::anchor_tokens;
+    use axum::{extract::Request, http::StatusCode, Json, Router};
+    use std::{collections::HashSet, os::unix::fs::MetadataExt, path::Path, sync::Mutex};
+
+    /// These tables of the shipped configuration.
+    fn shipped<const N: usize>(names: [&str; N]) -> [toml::Value; N] {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let text = std::fs::read_to_string(root.join("usr/share/mios/mios.toml")).unwrap();
+        let mut table: toml::Table = text.parse().unwrap();
+        names.map(|name| table.remove(name).unwrap())
+    }
 
     fn index() -> Index {
         let domains = json!({
@@ -461,8 +472,8 @@ mod tests {
         Index::new(&domains, &catalog, vec!["disk-usage".into()])
     }
 
-    fn app(enabled: bool) -> Arc<App> {
-        let app = App::for_test("", &[]);
+    fn app(enabled: bool, toml: &str, env: &[(&str, &str)]) -> Arc<App> {
+        let app = App::for_test(toml, env);
         app.preset(RoutingDomains {
             domains: json!({"web": {"desc": "web research", "verbs": ["web_search"]}}),
             enabled,
@@ -476,32 +487,24 @@ mod tests {
     }
 
     #[test]
-    fn the_catalog_corrects_a_drifting_model() {
-        let index = index();
-        for (text, model, domain) in [
+    fn words_correct_the_answer_of_the_model() {
+        let [verbs, routing, recipes, mut locale, search] =
+            shipped(["verbs", "routing", "recipes", "locale", "search"]);
+        let real = Index::new(
+            &py::from_toml(&routing["domains"]),
+            &py::from_toml(&verbs),
+            recipes.as_table().unwrap().keys().cloned().collect(),
+        );
+        let blind = Index::new(&json!({"web": {}}), &json!({}), Vec::new());
+        #[rustfmt::skip]
+        let small = [
             ("list my open windows", Some("files"), Some("apps_windows")),
-            (
-                "run the disk-usage os recipe",
-                Some("files"),
-                Some("code_shell"),
-            ),
+            ("run the disk-usage os recipe", Some("files"), Some("code_shell")),
             ("run disk usage", Some("files"), Some("code_shell")),
-            (
-                "Open your dark\u{2011}theme editor for a coding session.",
-                Some("web"),
-                Some("apps_windows"),
-            ),
-            (
-                "Open your dark\u{2011}theme editor for a coding session.",
-                None,
-                Some("apps_windows"),
-            ),
+            ("Open your dark\u{2011}theme editor for a coding session.", Some("web"), Some("apps_windows")),
+            ("Open your dark\u{2011}theme editor for a coding session.", None, Some("apps_windows")),
             ("Open source software history", None, None),
-            (
-                "check status of mios-agent-pipe.service",
-                Some("files"),
-                Some("system"),
-            ),
+            ("check status of mios-agent-pipe.service", Some("files"), Some("system")),
             ("read notes.md", None, Some("files")),
             ("notes.md please", None, None),
             ("find the file notes.md", None, Some("files")),
@@ -509,18 +512,33 @@ mod tests {
             ("hello", None, None),
             ("hello", Some("web"), Some("web")),
             ("?!", Some("web"), Some("web")),
+        ];
+        // Shipped verbs have examples that type "hello" somewhere; saying it must not start a desktop task.
+        let shipped = [
+            ("hello", None, None),
+            ("Hello!", None, None),
+            ("thanks", None, None),
+            ("ok", None, None),
+            ("good morning", None, None),
+            (
+                "take a screenshot",
+                Some("computer_use"),
+                Some("computer_use"),
+            ),
+            ("screenshot", Some("computer_use"), Some("computer_use")),
+        ];
+        let without_catalog = [("open an editor", Some("x"), Some("x"))];
+        for (name, index, cases) in [
+            ("small", &index(), &small[..]),
+            ("shipped", &real, &shipped),
+            ("no catalog", &blind, &without_catalog),
         ] {
-            assert_eq!(index.correct(text, model).as_deref(), domain, "{text}");
+            for (text, model, domain) in cases {
+                let got = index.correct(text, *model);
+                assert_eq!(got.as_deref(), *domain, "{name}: {text} ({model:?})");
+            }
         }
-        let blind = Index::new(&json!({"web": {}}), &json!({}), Vec::new());
-        assert_eq!(
-            blind.correct("open an editor", Some("x")).as_deref(),
-            Some("x")
-        );
-    }
 
-    #[test]
-    fn the_question_offers_every_domain_and_none() {
         let domains = json!({"web": {"desc": "web research"}, "files": {"desc": "local files"}});
         let body = question(domains.as_object().unwrap(), "hi", "small");
         let system = body["messages"][0]["content"].as_str().unwrap();
@@ -529,47 +547,195 @@ mod tests {
         assert_eq!(schema["enum"], json!(["web", "files", null]));
         assert_eq!(schema["type"], json!(["string", "null"]));
         assert_eq!(body["model"], "small");
-    }
 
-    #[test]
-    fn only_a_domain_on_offer_is_accepted() {
-        let app = app(true);
+        // Only a well-formed reply may be corrected from the text.
+        let app = app(true, "", &[]);
         let routing = app.part::<RoutingDomains>();
         let domains = routing.domains.as_object().unwrap();
         let reply = |content: Value| json!({"choices": [{"message": {"content": content}}]});
-        for (answer, domain) in [
-            (
-                reply(json!("```json\n{\"domain\": \"web\",}\n```")),
-                Some("web"),
-            ),
-            (reply(json!("{\"domain\": \"bogus\"}")), None),
-            (reply(json!("{\"domain\": [1]}")), None),
-            (reply(json!("{\"domain\": null}")), None),
-            (reply(Value::Null), None),
-            (json!({"choices": []}), None),
-        ] {
-            let got = chosen(&app, domains, "A conversational turn.", &answer);
-            assert_eq!(got.as_deref(), domain, "{answer}");
+        let (talk, search_text) = ("A conversational turn.", "web search");
+        #[rustfmt::skip]
+        let replies = [
+            (talk, reply(json!("```json\n{\"domain\": \"web\",}\n```")), Some("web")),
+            (talk, reply(json!("{\"domain\": \"bogus\"}")), None),
+            (talk, reply(json!("{\"domain\": [1]}")), None),
+            (talk, reply(json!("{\"domain\": null}")), None),
+            (talk, reply(Value::Null), None),
+            (talk, json!({"choices": []}), None),
+            (search_text, json!({}), Some("web")),
+            (search_text, reply(json!("")), Some("web")),
+            (search_text, reply(json!([{"type": "text"}])), None),
+            (search_text, json!({"choices": [{"message": null}]}), None),
+            (search_text, json!([]), None),
+        ];
+        for (text, answer, domain) in replies {
+            let got = chosen(&app, domains, text, &answer);
+            assert_eq!(got.as_deref(), domain, "{text}: {answer}");
         }
-        // The text alone names the domain, but only a well-formed reply may be corrected from it.
-        for (answer, domain) in [
-            (json!({}), Some("web")),
-            (reply(json!("")), Some("web")),
-            (reply(json!([{"type": "text"}])), None),
-            (json!({"choices": [{"message": null}]}), None),
-            (json!([]), None),
-        ] {
-            let got = chosen(&app, domains, "web search", &answer);
-            assert_eq!(got.as_deref(), domain, "{answer}");
+
+        // The web search screens common words too, by the shipped list of the configured language.
+        #[rustfmt::skip]
+        let topics = [
+            (None, "What is the best weather in Toronto", &["weather", "toronto"][..]),
+            (Some("en"), "the weather", &["weather"]),
+            (Some("de"), "die Wetter von Berlin und sie", &["wetter", "berlin"]),
+            (Some("de"), "best Wetter", &["best", "wetter"]),
+            (Some("de_DE.UTF-8"), "die Wetter", &["wetter"]),
+            (Some("de_DE.UTF-8"), "the weather", &["the", "weather"]),
+            (Some("ru"), "погода в Москве и что", &["погода", "москве"]),
+            (Some("xx"), "the weather", &["the", "weather"]),
+        ];
+        for (language, text, words) in topics {
+            if let Some(language) = language {
+                locale["language"] = language.into();
+            }
+            let toml = toml::Table::from_iter([
+                ("search".to_owned(), search.clone()),
+                ("locale".to_owned(), locale.clone()),
+            ]);
+            let got = anchor_tokens(&App::for_test(&toml.to_string(), &[]), text);
+            let words: HashSet<String> = words.iter().map(|word| word.to_string()).collect();
+            assert_eq!(got, words, "{language:?}: {text}");
         }
     }
 
+    type Asked = Arc<Mutex<Vec<Value>>>;
+
+    /// A server of the model "big" that keeps each question and gives this answer; its port is in its URL.
+    async fn server(status: u16, content: &str) -> (String, String, Asked) {
+        let asked = Asked::default();
+        let kept = asked.clone();
+        let answer = json!({"choices": [{"message": {"content": content}}]});
+        let routes = Router::new().fallback(async move |request: Request| {
+            if request.uri().path() == "/v1/models" {
+                return (
+                    StatusCode::OK,
+                    Json(json!({"data": [{"id": "big", "meta": {"n_ctx": 24576}}]})),
+                );
+            }
+            let body = axum::body::to_bytes(request.into_body(), usize::MAX).await;
+            let question = serde_json::from_slice(&body.unwrap()).unwrap();
+            kept.lock().unwrap().push(question);
+            (StatusCode::from_u16(status).unwrap(), Json(answer))
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port().to_string();
+        tokio::spawn(async move { axum::serve(listener, routes).await });
+        (format!("http://localhost:{port}/v1"), port, asked)
+    }
+
+    /// The models that were asked for since the last look.
+    fn models(asked: &Asked) -> Vec<String> {
+        let asked = std::mem::take(&mut *asked.lock().unwrap());
+        asked.iter().map(|body| py::str(&body["model"])).collect()
+    }
+
     #[tokio::test]
-    async fn nothing_is_asked_when_routing_is_off_or_the_text_is_blank() {
-        assert_eq!(
-            route_domain(&app(false), "do some web research").await,
-            None
-        );
-        assert_eq!(route_domain(&app(true), " \n").await, None);
+    async fn the_right_model_is_asked_and_its_failure_offers_every_tool() {
+        let (web, none) = (r#"{"domain":"web"}"#, r#"{"domain":null}"#);
+        let research = "research X on the web";
+        #[rustfmt::skip]
+        let cases = [
+            ("a domain on offer", true, 200, web, research, Some("web"), 1),
+            ("conversation", true, 200, none, "A conversational turn.", None, 1),
+            ("no such domain", true, 200, r#"{"domain":"bogus"}"#, research, None, 1),
+            ("a server error", true, 500, web, research, None, 1),
+            ("routing is off", false, 200, web, "do some web research", None, 0),
+            ("a blank text", true, 200, web, " \n", None, 0),
+        ];
+        for (label, enabled, status, answer, text, domain, questions) in cases {
+            let (url, _, asked) = server(status, answer).await;
+            let env = [("MIOS_AGENT_PIPE_PLANNER_ENDPOINT", url.as_str())];
+            let app = app(enabled, "[ai]\nmicro_model = 'small'", &env);
+            let got = route_domain(&app, text).await;
+            assert_eq!(got.as_deref(), domain, "{label}");
+            let asked = asked.lock().unwrap();
+            assert_eq!(asked.len(), questions, "{label}");
+            for body in asked.iter() {
+                let offered = &body["response_format"]["json_schema"]["schema"]["properties"];
+                let expected = json!({"type": ["string", "null"], "enum": ["web", null]});
+                assert_eq!(offered["domain"], expected, "{label}");
+                assert_eq!(body["model"], "small", "{label}");
+            }
+        }
+
+        // The shipped small model is the one asked; in its former place, a table of thresholds, it is not found.
+        let [ai, consumers] = shipped(["ai", "ssot_consumers"]);
+        let small = ai["micro_model"].as_str().unwrap().to_owned();
+        assert!(!small.is_empty() && ai["host_thresholds"].get("micro_model").is_none());
+        let unresolved = consumers["unresolved"].as_array().unwrap();
+        assert!(!unresolved.contains(&"ai.micro_model".into()));
+        let most = consumers["max_unresolved"].as_integer().unwrap();
+        assert_eq!(most, unresolved.len() as i64);
+        let mut misplaced = ai.clone();
+        let table = misplaced.as_table_mut().unwrap();
+        let moved = table.remove("micro_model").unwrap();
+        let thresholds = table["host_thresholds"].as_table_mut().unwrap();
+        thresholds.insert("micro_model".into(), moved);
+        for (label, ai, small_is_asked) in [("shipped", ai, true), ("misplaced", misplaced, false)]
+        {
+            let (url, _, asked) = server(200, web).await;
+            let env = [("MIOS_AGENT_PIPE_PLANNER_ENDPOINT", url.as_str())];
+            let toml = toml::Table::from_iter([("ai".to_owned(), ai)]).to_string();
+            let app = app(true, &toml, &env);
+            let config = app.part::<Config>();
+            assert_eq!(config.planner_model, config.stack_model, "{label}");
+            assert_eq!(config.router_model == small, small_is_asked, "{label}");
+            let got = route_domain(&app, "research today's news").await;
+            assert_eq!(got.as_deref(), Some("web"), "{label}");
+            assert_eq!(models(&asked), [config.router_model.as_str()], "{label}");
+        }
+
+        // A graphics card that proves itself chooses, unless the router is pinned. The proof counts only in a folder
+        // that nobody else can write.
+        let folder = tempfile::tempdir_in(std::env::var("HOME").unwrap()).unwrap();
+        let closed =
+            |at: &Path| std::fs::metadata(at).is_ok_and(|i| i.uid() == 0 && i.mode() & 0o022 == 0);
+        let provable = folder.path().ancestors().all(closed);
+        let (card_url, _, card) = server(200, none).await;
+        let (_, light_port, light) = server(200, none).await;
+        let proof = folder.path().join("primary.json");
+        let receipt = json!({
+            "schema": 1, "engine": "llamacpp", "backend": "cuda", "endpoint": card_url,
+            "endpoint_aliases": [], "model": "big", "captured_unix_s": py::now() - 1.0,
+            "expires_unix_s": py::now() + 60.0, "container_id": "c", "image_id": "i",
+            "process_id": 42, "executable_sha256": "a".repeat(64), "source_commit": "b".repeat(40),
+            "actual_native_device": "card", "native_gpu_layers": 12, "native_gpu_buffer_bytes": 4096
+        });
+        std::fs::write(&proof, receipt.to_string()).unwrap();
+        let toml = |proof: &Path| {
+            format!(
+                "[ai]\nmicro_model = 'small'\nheavy_engine = 'auto'\n[ai.engine_policy]\nprimary_receipt_file = '{}'\n",
+                proof.display()
+            )
+        };
+        let pin = Some(("MIOS_AGENT_PIPE_ROUTER_MODEL", "small"));
+        for (label, proof, pin, by_card) in [
+            ("a card", &*proof, None, provable),
+            ("no card", Path::new("/nonexistent"), None, false),
+            ("a pinned router", &*proof, pin, false),
+        ] {
+            let mut env = vec![
+                ("MIOS_PORTS_LLM_LIGHT", light_port.as_str()),
+                ("MIOS_AGENT_PIPE_TOOL_BACKEND_MODEL", "brain"),
+                ("MIOS_AGENT_PIPE_TOOL_BACKEND_HEAVY", card_url.as_str()),
+                ("MIOS_AGENT_PIPE_TOOL_BACKEND_HEAVY_MODEL", "big"),
+                ("MIOS_IDENTITY_HOSTNAME", "here"),
+                ("MIOS_GPU_STATE_FILE", "/nonexistent"),
+            ];
+            env.extend(pin);
+            let app = app(true, &toml(proof), &env);
+            assert_eq!(
+                route_domain(&app, "Tell me a story.").await,
+                None,
+                "{label}"
+            );
+            let expected = if by_card {
+                (vec!["big".to_owned()], vec![])
+            } else {
+                (vec![], vec!["small".to_owned()])
+            };
+            assert_eq!((models(&card), models(&light)), expected, "{label}");
+        }
     }
 }
