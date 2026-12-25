@@ -23,7 +23,7 @@ pub enum RootCommand {
     /// Activate the image Git seed on / and add the loopback Forge remote
     #[command(name = "git-init")]
     GitInit,
-    /// Apply the git-visible workspace onto a MUTABLE MiOS root (never an immutable one)
+    /// Apply the tracked workspace onto a MUTABLE MiOS root (never an immutable one)
     Sync {
         #[arg(value_enum, default_value = "apply")]
         mode: SyncMode,
