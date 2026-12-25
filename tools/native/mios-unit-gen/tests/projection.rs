@@ -1119,6 +1119,37 @@ fn bootc_install_config_projects_install_and_rejects_unknown_filesystems() {
     .is_err());
 }
 
+#[test]
+fn the_check_names_up_to_ten_undeclared_units_and_counts_the_rest() {
+    for (user, table, folder) in [(false, "units", "system"), (true, "user_units", "user")] {
+        for (extra, named, rest) in [(0, 0, None), (3, 3, None), (14, 10, Some("and 4 more"))] {
+            let temp = tempfile::tempdir().unwrap();
+            let ssot = format!(
+                "[{table}.\"a.service\".Service]\nExecStart = \"/bin/true\"\n[unit_projection]\nmax_undeclared = 0\nmax_undeclared_user = 0\n"
+            );
+            write_fixture(temp.path(), "usr/share/mios/mios.toml", &ssot);
+            let unit = "[Service]\nExecStart=/bin/true\n";
+            let names = (0..extra).map(|i| format!("zz-{i:02}")).chain(["a".into()]);
+            for name in names {
+                let path = format!("usr/lib/systemd/{folder}/{name}.service");
+                write_fixture(temp.path(), &path, unit);
+            }
+            let done = std::process::Command::new(env!("CARGO_BIN_EXE_mios-unit-gen"))
+                .args(["--check", "--root"])
+                .arg(temp.path())
+                .args(user.then_some("--user"))
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&done.stderr);
+            assert_eq!(done.status.success(), extra == 0, "{folder}: {said}");
+            assert_eq!(said.matches("UNDECLARED zz-").count(), named, "{said}");
+            let more = said.lines().find(|l| l.contains("more not named"));
+            assert_eq!(more.is_some(), rest.is_some(), "{said}");
+            assert!(more.unwrap_or_default().contains(rest.unwrap_or_default()));
+        }
+    }
+}
+
 /// User services must never be projected into the system manager's directory.
 #[test]
 fn user_scope_isolated_and_detects_missing_and_drift() {
