@@ -457,7 +457,7 @@ portal-build *ARGS:
     ./usr/libexec/mios/mios-portal-build build {{ARGS}}
 
 # Install a MiOS-Portal artifact on THIS host exactly as the image does: phase 67 proves the run's
-# stage equals the current src/mios-portal (verify-stage), lays the tarball and the run's own
+# stage equals the current src/mios-portal (verify-run), lays the tarball and the run's own
 # install-overlay into [desktop.portal.gecko].install_dir root-owned, and proves the result equals
 # the artifact (verify-install --root-owned). `just portal-install <artifact_root>/<ts>`; no argument
 # = the newest run (which must still pass every check).

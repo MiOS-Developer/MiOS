@@ -8,21 +8,16 @@ for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mi
 
 mios_log "Render kernel cmdline from bootc kargs.d/*.toml for the UKI"
 
+_toml_get=("$(dirname "${BASH_SOURCE[0]}")/../tools/lib/native.sh" mios-toml-get)
+[[ -f "${_toml_get[0]}" ]] || _toml_get=(/usr/bin/mios-toml-get)
 
 # task_2136: assert the SSOT-required security kargs are in the rendered
 # cmdline. Entry "key=" matches any value of key; any other entry is an exact
-# token. Set [security.kargs].required in mios.toml; fallback below.
+# token. Set [security.kargs].required in mios.toml; unset or empty, the fallback below.
 mios_uki_assert_required_kargs() {
     local cmdline_file="$1" ssot="$2" req
-    req="$(python3 -I - "$ssot" <<'PY' 2>/dev/null || true
-import sys, tomllib
-try:
-    d = tomllib.load(open(sys.argv[1], "rb"))
-    print(" ".join(d["security"]["kargs"]["required"]))
-except Exception:
-    pass
-PY
-)"
+    req="$("${_toml_get[@]}" --from "$ssot" --lines 'security.kargs.required?' | paste -sd' ')" \
+        || { mios_err "cannot read [security.kargs].required from ${ssot}"; return 1; }
     req="${req:-${MIOS_SECURITY_KARGS_REQUIRED:-enforcing=1 lockdown=integrity}}"
     local tok miss="" line
     line=" $(tr '\n' ' ' < "$cmdline_file") "

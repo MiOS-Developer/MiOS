@@ -2175,13 +2175,12 @@ class wcg_TestWmConfigGen(unittest.TestCase):
         The step once exported [keybindings] alone; the renderer also reads [theme.tmux.console], so the bake failed
         with 'GoldenMaster([theme.tmux.console] is missing from SSOT)'."""
         import glob
-        import shlex
         import subprocess
         with open(os.path.join(wcg__ROOT, "automation", "65-bake-hyprland.sh"), encoding="utf-8") as fh:
-            lines = fh.read().splitlines()
-        dump = [l for l in lines if "mios-keybindings-build.json" in l and l.startswith("python3 -c ")]
-        self.assertEqual(len(dump), 1, dump)
-        code = shlex.split(dump[0])[2].replace('"/usr/lib/mios"', repr(os.path.join(wcg__ROOT, "usr/lib/mios")))
+            bake = fh.read()
+        start = bake.index('"${MIOS_TOML_GET:-')
+        step = bake[start:bake.index(" |\n    \"${MIOS_MIOSD_BIN", start)]
+        self.assertIn("mios-unit-gen keybindings --from-json /dev/stdin --emit-json", step)
         cands = [os.environ.get("MIOS_UNIT_GEN", ""), "/usr/libexec/mios/mios-unit-gen",
                  *glob.glob(os.path.join(wcg__ROOT, "tools/native/target/*/release/mios-unit-gen")),
                  os.path.join(wcg__ROOT, "tools/native/target/release/mios-unit-gen")]
@@ -2189,12 +2188,14 @@ class wcg_TestWmConfigGen(unittest.TestCase):
         if gen is None:
             return
         with tempfile.TemporaryDirectory(prefix="mios-test-keybind-") as tmp:
-            export = os.path.join(tmp, "kb.json")
-            env = {**os.environ, "MIOS_VENDOR_TOML": wcg__VENDOR, "MIOS_TOML_ROOT": wcg__ROOT}
-            subprocess.run([sys.executable, "-c", code.replace("/tmp/mios-keybindings-build.json", export)],
-                           check=True, env=env)
-            out = subprocess.run([gen, "keybindings", "--from-json", export, "--emit-json"],
-                                 capture_output=True, text=True)
+            getter = os.path.join(tmp, "mios-toml-get")
+            with open(getter, "w", encoding="utf-8") as fh:
+                fh.write(f'#!/bin/sh\nexec "{wcg__ROOT}/tools/lib/native.sh" mios-toml-get "$@"\n')
+            os.chmod(getter, 0o755)
+            env = {**os.environ, "MIOS_VENDOR_TOML": wcg__VENDOR, "MIOS_TOML_ROOT": wcg__ROOT, "MIOS_TOML_GET": getter}
+            out = subprocess.run(["bash", "-euo", "pipefail", "-c",
+                                  step.replace("/usr/libexec/mios/mios-unit-gen", gen)],
+                                 capture_output=True, text=True, env=env)
             self.assertEqual(out.returncode, 0, out.stderr)
             rendered = json.loads(out.stdout)
         self.assertTrue(rendered)
