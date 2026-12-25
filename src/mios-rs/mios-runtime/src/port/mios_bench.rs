@@ -735,6 +735,11 @@ fn eval(args: &Args) -> Outcome<i32> {
         eprintln!("mios-bench eval: [eval] not read: {why}");
         toml::Value::Boolean(false)
     });
+    gate(args, &config)
+}
+
+/// `eval` with the settings of `config` for what the command line leaves out.
+fn gate(args: &Args, config: &toml::Value) -> Outcome<i32> {
     let setting = |key: &str| config.get("eval").and_then(|table| table.get(key));
     let path = |option: &str, key: &str| {
         let chosen = args.text(option).or_else(|| setting(key)?.as_str());
@@ -1137,11 +1142,94 @@ mod tests {
             ("worse", &format!("--results {bad}"), 1),
             ("tolerated", &format!("--results {bad} --tol 0.5"), 0),
             ("too few trials", "--k 5", 1),
+            ("recorded for another k", "--k 1 --tol 1", 1),
         ] {
             assert_eq!(score(more), want, "{label}");
         }
+        // The gate of the CI tier, on a named baseline and on the files that ship.
+        put("more.json", &[("a", 4, 4), ("b", 4, 2), ("c", 4, 4)]);
+        put("split.json", &[("a", 2, 2), ("b", 4, 2), ("c", 2, 2)]);
+        let eval = |suite: &str, trials: &str, base: &str, more: &str| {
+            call(&format!(
+                "eval --suite {suite} --trials {trials} --baseline {base} {more}"
+            ))
+        };
+        for (label, suite, trials, more, want) in [
+            ("recording", "suite", "frozen-trials", "--k 2 --record", 0),
+            ("as recorded", "suite", "frozen-trials", "", 0),
+            ("worse", "suite", "bad", "", 1),
+            ("tolerated", "suite", "bad", "--tolerance 0.5", 0),
+            ("a task the suite lacks", "suite", "more", "", 1),
+            (
+                "the same, trials and scores as good",
+                "suite",
+                "split",
+                "",
+                1,
+            ),
+            ("a task only the suite has", "more", "frozen-trials", "", 1),
+            ("no such trials", "suite", "nope", "", 2),
+        ] {
+            let [suite, trials, base] = [suite, trials, "base"].map(|f| path(&format!("{f}.json")));
+            assert_eq!(eval(&suite, &trials, &base, more), want, "eval {label}");
+        }
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../");
+        let ssot = fs::read_to_string(format!("{root}usr/share/mios/mios.toml")).unwrap();
+        let mut ssot = toml::Value::Table(ssot.parse().unwrap());
+        assert!(ssot["eval"].get("tolerance").is_some());
+        // The command runs at the root, which the paths in [eval] start from.
+        for key in ["suite", "trials", "baseline"] {
+            let file = format!("{root}{}", ssot["eval"][key].as_str().unwrap());
+            ssot["eval"][key] = file.into();
+        }
+        let shipped = |ssot: &toml::Value, more: &[String]| {
+            gate(&Args::parse(EVAL, false, more).unwrap(), ssot).unwrap()
+        };
+        assert_eq!(shipped(&ssot, &[]), 0, "as shipped");
+        let prompts = load(ssot["eval"]["suite"].as_str().unwrap()).unwrap();
+        let prompts = list(&prompts);
+        let whole = |row: &Json| truthy(row.get("prompt")) && truthy(row.get("expect"));
+        assert!(prompts.len() >= 5 && prompts.iter().all(whole));
+        let mut records = load_records(ssot["eval"]["trials"].as_str().unwrap()).unwrap();
+        let first = text(records[0].get("task"));
+        for record in &mut records {
+            let hit = text(record.get("task")) == first;
+            if let (true, Json::Dict(row)) = (hit, record) {
+                row.retain(|(key, _)| key != "ok");
+                row.push(("ok".into(), Json::Bool(false)));
+            }
+        }
+        fs::write(
+            path("regressed.json"),
+            Json::List(records).dumps(false, true),
+        )
+        .unwrap();
+        let worse = ["--trials".to_owned(), path("regressed.json")];
+        assert_eq!(shipped(&ssot, &worse), 1, "one shipped task fails");
+        ssot["eval"]["tolerance"] = 1.0.into();
+        assert_eq!(shipped(&ssot, &worse), 0, "[eval] tolerates it");
+
         put("suite.json", &[("a", 1, 0), ("b", 1, 1)]);
         assert_eq!(score(""), 1, "the suite drifted");
+        put("suite.json", &[("a", 1, 1), ("b", 1, 1), ("c", 1, 1)]);
+        assert_eq!(score("--record-baseline"), 1, "a suite task without trials");
+
+        // The shipped suite holds its recorded baseline, and loses it with one task.
+        let shipped = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/eval/agent"
+        );
+        let shipped_score = format!("score --suite {shipped} --k 4");
+        assert_eq!(call(&shipped_score), 0);
+        let mut worse = load_records(&format!("{shipped}/frozen-trials.json")).unwrap();
+        for record in &mut worse {
+            let failed = text(record.get("task")) == "capital_france";
+            if let (true, Json::Dict(rows)) = (failed, record) {
+                rows.retain(|row| row.0 != "ok");
+            }
+        }
+        fs::write(&bad, Json::List(worse).dumps(false, true)).unwrap();
+        assert_eq!(call(&format!("{shipped_score} --results {bad}")), 1);
 
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}/v1/", server.server_addr());

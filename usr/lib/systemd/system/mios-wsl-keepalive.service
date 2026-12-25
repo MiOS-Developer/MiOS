@@ -17,7 +17,7 @@ Group=user
 TimeoutStartSec=120
 Restart=on-failure
 RestartSec=30
-ExecStart=/bin/bash -c 'action=-Install; [[ $(mios-toml-get wsl2 keep_alive true) == false ]] && action=-Uninstall; "$(mios-toml-get paths powershell_exe)" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(wslpath -w /usr/share/mios/windows/mios-wsl-keepalive.ps1)" $action -FromConfig -Distro "$(wslpath -m / | cut -d/ -f4)" </dev/null'
+ExecStart=/bin/bash -c 'action=-Install; [[ $(/usr/libexec/mios/mios-toml-get wsl2 keep_alive true) == false ]] && action=-Uninstall; "$(/usr/libexec/mios/mios-toml-get paths powershell_exe)" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(wslpath -w /usr/share/mios/windows/mios-wsl-keepalive.ps1)" $action -FromConfig -Distro "$(wslpath -m / | cut -d/ -f4)" </dev/null'
 
 [Install]
 WantedBy=multi-user.target

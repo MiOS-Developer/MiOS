@@ -489,6 +489,7 @@ mod tests {
         for (monitors, x, y, display, want) in [
             (two, 500.0, 500.0, 0, Some((1024, 576))),
             (two, 333.3, 1.0, 1, Some((2688, -99))),
+            (two, 1000.0, 1000.0, 0, Some((2048, 1152))),
             (two, 10.0, 10.0, 9, Some((2067, -89))),
             (right, 500.0, 500.0, 1, Some((2944, 576))),
             ("[]", 500.0, 500.0, 0, Some((960, 540))),
@@ -527,6 +528,18 @@ mod tests {
             (
                 Ok(click(-5.0, f64::NAN, "BTN_RIGHT", false)),
                 r#"{"status": "success", "action": "click", "button": "BTN_RIGHT", "coordinates": {"x": 0, "y": 1079}}"#,
+            ),
+            (
+                Ok(click(500.0, 300.0, "BTN_LEFT", false)),
+                r#"{"status": "success", "action": "click", "button": "BTN_LEFT", "coordinates": {"x": 500, "y": 300}}"#,
+            ),
+            (
+                Ok(click(2500.0, -100.0, "BTN_LEFT", false)),
+                r#"{"status": "success", "action": "click", "button": "BTN_LEFT", "coordinates": {"x": 1919, "y": 0}}"#,
+            ),
+            (
+                Ok(click(0.25, 0.75, "BTN_RIGHT", true)),
+                r#"{"status": "dry_run", "action": "click", "button": "BTN_RIGHT", "coordinates": {"x": 480, "y": 810}, "display": {"width": 1920, "height": 1080}, "ripple_animated": true}"#,
             ),
             (
                 Ok(click(0.5, 0.5, "BTN_LEFT", true)),

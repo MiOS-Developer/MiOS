@@ -376,6 +376,12 @@ pub mod render_desktop {
         {
             lines.push(format!("NoDisplay={nd}"));
         }
+        if let Some(desktops) = cfg
+            .and_then(|t| t.get("only_show_in"))
+            .and_then(|v| v.as_str())
+        {
+            lines.push(format!("OnlyShowIn={desktops}"));
+        }
         if let Some(mt) = cfg
             .and_then(|t| t.get("mime_type"))
             .and_then(|v| v.as_str())
@@ -756,6 +762,7 @@ pub mod render_desktop {
                 title = "Browser"
                 exec_cmd = "browser %u"
                 flatpak_app_id = "org.example.Browser"
+                only_show_in = "Hyprland;GNOME;"
                 mime_type = "text/html;x-scheme-handler/https;"
                 actions = [
                   { id = "new-window", name = "New Window", exec = "browser --new-window" },
@@ -766,6 +773,7 @@ pub mod render_desktop {
             .unwrap_or_else(|e| unreachable!("fixture parses: {e}"));
             let out = render_launcher("browser", &cfg, &BTreeMap::new());
             assert!(out.contains("\nX-Flatpak=org.example.Browser\n"), "{out}");
+            assert!(out.contains("\nOnlyShowIn=Hyprland;GNOME;\n"), "{out}");
             assert!(
                 out.contains("\nMimeType=text/html;x-scheme-handler/https;\n"),
                 "{out}"
@@ -782,6 +790,7 @@ pub mod render_desktop {
             let out = render_launcher("x", &plain, &BTreeMap::new());
             assert!(
                 !out.contains("MimeType=")
+                    && !out.contains("OnlyShowIn=")
                     && !out.contains("Actions=")
                     && !out.contains("[Desktop Action"),
                 "{out}"
@@ -930,7 +939,7 @@ $script:MIOS_WIN_REPO_DIR    = if ($env:MIOS_WIN_REPO_DIR) { $env:MIOS_WIN_REPO_
 
     fn template_re() -> &'static Regex {
         static RE: OnceLock<Regex> = OnceLock::new();
-        RE.get_or_init(|| Regex::new(r"\$\{(MIOS_[A-Z0-9_]+)\}").unwrap())
+        RE.get_or_init(|| Regex::new(r#"\$\{(MIOS_[A-Z0-9_]+)(?::-([^{}$"`\\]*))?\}"#).unwrap())
     }
 
     fn sh_unsafe_re() -> &'static Regex {
@@ -1011,7 +1020,8 @@ $script:MIOS_WIN_REPO_DIR    = if ($env:MIOS_WIN_REPO_DIR) { $env:MIOS_WIN_REPO_
 
     enum Part<'a> {
         Lit(&'a str),
-        Placeholder(&'a str),
+        /// A name, and the default of `${NAME:-default}`.
+        Placeholder(&'a str, Option<&'a str>),
     }
 
     fn split_template<'a>(re: &Regex, text: &'a str) -> Vec<Part<'a>> {
@@ -1023,7 +1033,7 @@ $script:MIOS_WIN_REPO_DIR    = if ($env:MIOS_WIN_REPO_DIR) { $env:MIOS_WIN_REPO_
                 parts.push(Part::Lit(&text[last_end..m.start()]));
             }
             let var_name = cap.get(1).unwrap().as_str();
-            parts.push(Part::Placeholder(var_name));
+            parts.push(Part::Placeholder(var_name, cap.get(2).map(|m| m.as_str())));
             last_end = m.end();
         }
         if last_end < text.len() {
@@ -1038,7 +1048,7 @@ $script:MIOS_WIN_REPO_DIR    = if ($env:MIOS_WIN_REPO_DIR) { $env:MIOS_WIN_REPO_
     pub fn sh_assign(name: &str, value: &str) -> String {
         let re = template_re();
         let parts = split_template(re, value);
-        let has_placeholders = parts.iter().any(|p| matches!(p, Part::Placeholder(_)));
+        let has_placeholders = parts.iter().any(|p| matches!(p, Part::Placeholder(..)));
 
         if !has_placeholders && !sh_unsafe_re().is_match(value) {
             return format!(": \"${{{name}:={value}}}\"");
@@ -1050,7 +1060,9 @@ $script:MIOS_WIN_REPO_DIR    = if ($env:MIOS_WIN_REPO_DIR) { $env:MIOS_WIN_REPO_
             let mut chunks = Vec::new();
             for part in parts {
                 match part {
-                    Part::Placeholder(var) => chunks.push(format!("\"${{{var}:-}}\"")),
+                    Part::Placeholder(var, default) => {
+                        chunks.push(format!("\"${{{var}:-{}}}\"", default.unwrap_or("")))
+                    }
                     Part::Lit(lit) => {
                         if !lit.is_empty() {
                             chunks.push(sh_squote(lit));
@@ -1084,18 +1096,19 @@ $script:MIOS_WIN_REPO_DIR    = if ($env:MIOS_WIN_REPO_DIR) { $env:MIOS_WIN_REPO_
     ) -> String {
         let re = template_re();
         let parts = split_template(re, value);
-        let has_placeholders = parts.iter().any(|p| matches!(p, Part::Placeholder(_)));
+        let has_placeholders = parts.iter().any(|p| matches!(p, Part::Placeholder(..)));
 
         let rendered = if !has_placeholders {
-            if !value.is_empty() && value.chars().all(|c| c.is_ascii_digit()) {
+            // A bare 0077 would lose its zeros.
+            if value.parse::<u64>().is_ok_and(|n| n.to_string() == value) {
                 value.to_string()
             } else {
                 format!("'{}'", value.replace('\'', "''"))
             }
         } else {
             let has_live_parts = parts.iter().any(|p| match p {
-                Part::Placeholder(p_name) => {
-                    exports.map(|e| e.contains_key(*p_name)).unwrap_or(true)
+                Part::Placeholder(p_name, default) => {
+                    default.is_some() || exports.is_none_or(|e| e.contains_key(*p_name))
                 }
                 _ => false,
             });
@@ -1105,9 +1118,11 @@ $script:MIOS_WIN_REPO_DIR    = if ($env:MIOS_WIN_REPO_DIR) { $env:MIOS_WIN_REPO_
                 let mut chunks = Vec::new();
                 for part in parts {
                     match part {
-                        Part::Placeholder(p_name) => {
-                            if exports.map(|e| e.contains_key(p_name)).unwrap_or(true) {
+                        Part::Placeholder(p_name, default) => {
+                            if exports.is_none_or(|e| e.contains_key(p_name)) {
                                 chunks.push(format!("$($script:{p_name})"));
+                            } else if let Some(default) = default {
+                                chunks.push(default.to_string());
                             } else {
                                 chunks.push(format!("${{{p_name}}}"));
                             }
@@ -1152,6 +1167,17 @@ $script:MIOS_WIN_REPO_DIR    = if ($env:MIOS_WIN_REPO_DIR) { $env:MIOS_WIN_REPO_
         SUFFIXES.iter().any(|s| name.ends_with(s))
     }
 
+    /// Whether this export's value stays out of the files: a credential's name, unless it, or the one name it
+    /// refers to, is only a switch such as [pgvector].offbox_require_password.
+    fn is_credential(name: &str, exports: &BTreeMap<String, String>) -> bool {
+        let value = exports.get(name).map_or("", String::as_str);
+        let target = value.strip_prefix("${").and_then(|v| v.strip_suffix('}'));
+        let value = target
+            .and_then(|n| exports.get(n))
+            .map_or(value, String::as_str);
+        is_credential_name(name) && !matches!(value, "true" | "false")
+    }
+
     const CREDENTIAL_NOTE_SH: &str = "# credential -- NOT baked from the SSOT (env passthrough only); resolve at use: usr/libexec/mios/mios-credential";
     const CREDENTIAL_NOTE_PS: &str = "# credential -- NOT baked from the SSOT (env passthrough only); resolve at use: Resolve-MiOSCredentials (MiOS-Provision.lib.ps1) or MIOS_RESOLVED_JSON";
 
@@ -1169,7 +1195,7 @@ $script:MIOS_WIN_REPO_DIR    = if ($env:MIOS_WIN_REPO_DIR) { $env:MIOS_WIN_REPO_
                 continue;
             }
             if let Some(val) = exports.get(name) {
-                let credential = is_credential_name(name);
+                let credential = is_credential(name, exports);
                 if credential {
                     lines.push(CREDENTIAL_NOTE_SH.to_string());
                 }
@@ -1200,7 +1226,7 @@ $script:MIOS_WIN_REPO_DIR    = if ($env:MIOS_WIN_REPO_DIR) { $env:MIOS_WIN_REPO_
                 continue;
             }
             if let Some(val) = exports.get(name) {
-                let credential = is_credential_name(name);
+                let credential = is_credential(name, exports);
                 if credential {
                     lines.push(CREDENTIAL_NOTE_PS.to_string());
                 }
@@ -1479,6 +1505,8 @@ image_key = "llm_light_vulkan"
                 "http://localhost:${MIOS_PORTS_FORGE_HTTP}",
             );
             assert!(out.contains("\"${MIOS_PORTS_FORGE_HTTP:-}\""));
+            let out = sh_assign("MIOS_X", "${MIOS_A:-10.0.0.1}/x");
+            assert!(out.ends_with("MIOS_X=\"${MIOS_A:-10.0.0.1}\"'/x'"), "{out}");
         }
 
         #[test]
@@ -1493,6 +1521,10 @@ image_key = "llm_light_vulkan"
         fn test_ps_assign_numeric_is_bare() {
             let out = ps_assign("MIOS_PORTS_SSH", "8100", None);
             assert!(out.contains("else { 8100 }"));
+            for text in ["0077", "0000000", "99999999999999999999"] {
+                let out = ps_assign("MIOS_X", text, None);
+                assert!(out.contains(&format!("else {{ '{text}' }}")), "{out}");
+            }
         }
 
         #[test]
@@ -1517,6 +1549,10 @@ image_key = "llm_light_vulkan"
                 Some(&exports),
             );
             assert!(out.contains("$($script:MIOS_PORTS_FORGE_HTTP)"));
+            let value = "${MIOS_PORTS_FORGE_HTTP:-8400}:${MIOS_ABSENT:-2}:${MIOS_ABSENT}";
+            let out = ps_assign("MIOS_X", value, Some(&exports));
+            let want = "else { \"$($script:MIOS_PORTS_FORGE_HTTP):2:${MIOS_ABSENT}\" }";
+            assert!(out.contains(want), "{out}");
         }
 
         #[test]
@@ -1571,6 +1607,15 @@ image_key = "llm_light_vulkan"
                 "MIOS_AUTH_PASSWORD_POLICY".to_string(),
                 "interactive".to_string(),
             );
+            for (name, value) in [
+                ("MIOS_PGVECTOR_OFFBOX_REQUIRE_PASSWORD", "true"),
+                (
+                    "MIOS_PG_OFFBOX_REQUIRE_PASSWORD",
+                    "${MIOS_PGVECTOR_OFFBOX_REQUIRE_PASSWORD}",
+                ),
+            ] {
+                exports.insert(name.into(), value.into());
+            }
             let mut inputs = BTreeMap::new();
             inputs.insert(
                 "MIOS_IDENTITY_DEFAULT_PASSWORD".to_string(),
@@ -1587,7 +1632,9 @@ image_key = "llm_light_vulkan"
             assert!(sh.contains("_mios_input MIOS_IDENTITY_DEFAULT_PASSWORD MIOS_DEFAULT_PASSWORD"));
             assert!(ps.contains("$script:MIOS_FIELD_SYSRESCUE_WIPE_PASSPHRASE = if ($env:MIOS_FIELD_SYSRESCUE_WIPE_PASSPHRASE) { $env:MIOS_FIELD_SYSRESCUE_WIPE_PASSPHRASE } else { '' }"));
             assert!(sh.contains("mios-credential"));
-            // non-credential values are still baked
+            // non-credential values are still baked, a switch about passwords among them
+            assert!(sh.contains("MIOS_PGVECTOR_OFFBOX_REQUIRE_PASSWORD:=true"));
+            assert!(ps.contains("\"$($script:MIOS_PGVECTOR_OFFBOX_REQUIRE_PASSWORD)\""));
             assert!(sh.contains("MIOS_IDENTITY_USERNAME:=fixture-user"));
             assert!(sh.contains("MIOS_AUTH_PASSWORD_POLICY:=interactive"));
             // parity: every credential name is declared in BOTH projections
@@ -4412,7 +4459,9 @@ pub mod render_hyprland {
             // (vrr = 0 for a capture output) still needs mode/position/scale: take them from the
             // catch-all [desktop.hyprland.monitor] rule.
             if let Some(base) = h.get("monitor").and_then(Value::as_table) {
-                for key in ["mode", "position", "scale"] {
+                for key in ["mode", "position", "scale", "transform", "vrr", "bitdepth", "cm",
+                            "sdrbrightness", "sdrsaturation", "sdr_eotf",
+                            "sdr_min_luminance", "sdr_max_luminance"] {
                     if !spec.contains_key(key) {
                         if let Some(v) = base.get(key) {
                             spec.insert(key.into(), v.clone());
@@ -4427,6 +4476,33 @@ pub mod render_hyprland {
         }
         Ok((rules, primary))
     }
+
+    const MONITOR_PROFILE_HELPERS: &str = r#"-- All runtime monitor rule changes pass through the same cached, resolved profile.
+-- Geometry callers cannot add new color overrides. Full-rule callers are the validated
+-- native display apply/revert path; cache changes only after compositor acceptance.
+local function mios_copy_monitor_spec(t)
+ local copy = {}
+ for k,v in pairs(t or {}) do copy[k] = v end
+ return copy
+end
+function MIOS_APPLY_MONITOR_RULE(change)
+ if type(change) ~= "table" or type(change.output) ~= "string" or change.output == "" then
+  error("MiOS monitor rule requires a named output")
+ end
+ local merged = mios_copy_monitor_spec(mios_monitor_profiles[change.output] or mios_monitor_base)
+ for k,v in pairs(change) do merged[k] = v end
+ merged.output = change.output
+ local result = hl.monitor(merged)
+ mios_monitor_profiles[change.output] = mios_copy_monitor_spec(merged)
+ return result
+end
+function MIOS_APPLY_MONITOR_GEOMETRY(change)
+ if type(change) ~= "table" then error("MiOS monitor geometry requires a table") end
+ local allowed = {output=true, mode=true, position=true, scale=true, transform=true}
+ for k,_ in pairs(change) do if not allowed[k] then error("not a monitor geometry key: "..k) end end
+ return MIOS_APPLY_MONITOR_RULE(change)
+end
+"#;
 
     /// Chunk preamble. `mios_section` runs one optional section (a compositor plugin) under pcall:
     /// a plugin that fails to load or rejects its config is logged to stderr and recorded in
@@ -4623,6 +4699,15 @@ end
         for rule in &monitor_rules {
             out += &format!("hl.monitor({})\n", lua(rule)?);
         }
+        // Preserve named-output color and pacing profiles when automatic scale,
+        // refresh-rate or explicit displays edits rebuild a monitor rule.
+        out += &format!("local mios_monitor_base = {}\nlocal mios_monitor_profiles = {{}}\n",
+            lua(at(h, "monitor")?)?);
+        for rule in &monitor_rules {
+            let name = rule.get("output").and_then(Value::as_str).ok_or("monitor rule has no output")?;
+            out += &format!("mios_monitor_profiles[{}] = {}\n", lua(&Value::String(name.into()))?, lua(rule)?);
+        }
+        out += MONITOR_PROFILE_HELPERS;
         // [desktop.framerate] (miosd framerate): the tier's rates for the sections below (hyprglass) and the
         // compositor cap; after the monitor rules, so a mode miosd switched an output to survives a reload.
         if let Some(policy) = &rate_policy {
@@ -5487,7 +5572,7 @@ do
     position = string.format("%dx%d", tonumber(m.x) or 0, tonumber(m.y) or 0)}
    timers[name] = hl.timer(function()
     timers[name] = nil
-    local oka, e = pcall(hl.monitor, spec)
+    local oka, e = pcall(MIOS_APPLY_MONITOR_GEOMETRY, spec)
     if not oka and io and io.stderr then io.stderr:write("MiOS: scale policy: " .. tostring(e) .. "\n") end
    end, {timeout = 1, type = "oneshot"})
   end
@@ -5666,6 +5751,7 @@ end
             }
         };
         let fx = remote_effects(data, t)?;
+        status_area(t)?;
         int("notch_gap_px", 0, 256)?;
         int("shoulder_dot_px", 2, 128)?;
         flag("app_menu")?;
@@ -5754,6 +5840,41 @@ end
             .replace("@@EXPLICIT@@", &lua(&Value::Table(explicit))?)
             .replace("@@POLICY_FN@@\n", &policy_fn);
         Ok(format!("{MOBILE_BEGIN}\n{body}{MOBILE_END}\n"))
+    }
+
+    /// [desktop.mobile.status_area]: read by the shell only (Mobile.qml), validated here like the rest of the table.
+    fn status_area(mobile: &toml::map::Map<String, Value>) -> Result<(), String> {
+        let Some(a) = mobile.get("status_area") else {
+            return Ok(());
+        };
+        const CTX: &str = "desktop.mobile.status_area";
+        let a = a.as_table().ok_or(format!("{CTX} must be a table"))?;
+        a.get("enabled")
+            .and_then(Value::as_bool)
+            .ok_or(format!("{CTX}.enabled must be a boolean"))?;
+        let number = |k: &str, lo: f64, hi: f64| {
+            a.get(k)
+                .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
+                .filter(|v| (lo..=hi).contains(v))
+                .ok_or(format!("{CTX}.{k} must be a number in {lo}..={hi}"))
+        };
+        let min = number("min_aspect", 1.0, 4.0)?;
+        if number("keyboard_max_aspect", 1.0, 4.0)? > min {
+            return Err(format!("{CTX}.keyboard_max_aspect must not exceed min_aspect"));
+        }
+        number("height_per_width", 0.0, 0.5)?;
+        for (k, allowed) in [("applies_to", Some(["local", "remote"])), ("hide", None)] {
+            let ok = a.get(k).and_then(Value::as_array).is_some_and(|l| {
+                l.iter().all(|v| {
+                    v.as_str()
+                        .is_some_and(|s| !s.is_empty() && allowed.is_none_or(|x| x.contains(&s)))
+                })
+            });
+            if !ok {
+                return Err(format!("{CTX}.{k} has an unknown entry"));
+            }
+        }
+        Ok(())
     }
 
     /// Preset keys of [desktop.mobile.remote_effects].overrides: only knobs that make the remote glass
@@ -6535,6 +6656,29 @@ report("again")
         }
 
         #[test]
+        fn the_phones_status_area_is_validated() {
+            let base = "enabled = true\napplies_to = [\"remote\"]\nmin_aspect = 2.0\nkeyboard_max_aspect = 1.6\nheight_per_width = 0.127\nhide = [\"clock\"]\n";
+            let check = |body: &str| {
+                let t: toml::map::Map<String, Value> =
+                    toml::from_str(&format!("[status_area]\n{body}")).unwrap();
+                status_area(&t)
+            };
+            assert_eq!(status_area(&toml::map::Map::new()), Ok(()));
+            assert_eq!(check(base), Ok(()));
+            for (good, bad, names) in [
+                ("[\"remote\"]", "[\"phone\"]", "applies_to"),
+                ("keyboard_max_aspect = 1.6", "keyboard_max_aspect = 2.5", "keyboard_max_aspect"),
+                ("0.127", "0.9", "height_per_width"),
+                ("min_aspect = 2.0\n", "", "min_aspect"),
+                ("[\"clock\"]", "[1]", "hide"),
+                ("enabled = true", "enabled = 1", "enabled"),
+            ] {
+                let e = check(&base.replacen(good, bad, 1)).unwrap_err();
+                assert!(e.contains(names), "{bad}: {e}");
+            }
+        }
+
+        #[test]
         fn mobile_windows_inherit_the_global_decoration() {
             let chunk = mobile_profile(&vendor()).unwrap();
             // Negative (regression guard): no mobile rule may square windows off or strip their border/glass.
@@ -7298,7 +7442,7 @@ report("again")
         seed.insert("wallpaper_paced".into(), Value::Boolean(false));
         seed.insert("source".into(), Value::String("login".into()));
         let mut out = format!(
-            "local mios_rate = {seed}\nmios_section(\"framerate\", function()\n local excluded = {prefixes}\n local function local_output(name)\n  for _, p in ipairs(excluded) do if name:sub(1, #p) == p then return false end end\n  return true\n end\n local runtime = os.getenv(\"XDG_RUNTIME_DIR\")\n local f = runtime and io.open(runtime .. {state}, \"r\")\n local s = \"\"\n if f then s = f:read(\"*a\") or \"\" f:close() end\n local pid = s:match('\"pid\"%s*:%s*(%d+)')\n local c = pid and io.open(\"/proc/\" .. pid .. \"/comm\", \"r\")\n local comm = \"\"\n if c then comm = c:read(\"*l\") or \"\" c:close() end\n local function n(k) return tonumber(s:match('\"' .. k .. '\"%s*:%s*(%d+)')) end\n local tier = s:match('\"tier\"%s*:%s*\"([%w%-]+)\"')\n if comm == \"miosd\" and tier and n(\"desktop_hz\") and n(\"cap_hz\") and n(\"glass_fps\") and n(\"wallpaper_fps\") then\n  mios_rate = {{tier = tier, desktop_hz = n(\"desktop_hz\"), cap_hz = n(\"cap_hz\"), glass_fps = n(\"glass_fps\"), wallpaper_fps = n(\"wallpaper_fps\"), wallpaper_paced = s:match('\"wallpaper_paced\"%s*:%s*true') ~= nil, source = \"state\"}}\n  for name, mode in s:gmatch('\"mode%.([%w%-_%.]+)\"%s*:%s*\"([^\"]+)\"') do\n   local ok = mode:match('^%d+x%d+@[%d%.]+$') or mode:match('^modeline [%d%. ]+ [%+%-]hsync [%+%-]vsync$')\n   local m = ok and local_output(name) and hl.get_monitor(name)\n   if m then hl.monitor({{output = name, mode = mode, position = m.x .. \"x\" .. m.y, scale = m.scale, transform = m.transform}}) end\n  end\n elseif mios_rate.cap_hz == 0 then\n  local max = 0\n  for _, m in ipairs(hl.get_monitors() or {{}}) do\n   if local_output(m.name) then\n    for _, mode in ipairs(m.available_modes or {{}}) do max = math.max(max, math.floor(mode.refresh_rate + 0.5)) end\n   end\n  end\n  mios_rate.desktop_hz = max\n  mios_rate.glass_fps = math.floor(max / {gdiv})\n  mios_rate.wallpaper_fps = math.floor(max / {wdiv})\n end\n mios_state.framerate = mios_rate\nend)\n",
+            "local mios_rate = {seed}\nmios_section(\"framerate\", function()\n local excluded = {prefixes}\n local function local_output(name)\n  for _, p in ipairs(excluded) do if name:sub(1, #p) == p then return false end end\n  return true\n end\n local runtime = os.getenv(\"XDG_RUNTIME_DIR\")\n local f = runtime and io.open(runtime .. {state}, \"r\")\n local s = \"\"\n if f then s = f:read(\"*a\") or \"\" f:close() end\n local pid = s:match('\"pid\"%s*:%s*(%d+)')\n local c = pid and io.open(\"/proc/\" .. pid .. \"/comm\", \"r\")\n local comm = \"\"\n if c then comm = c:read(\"*l\") or \"\" c:close() end\n local function n(k) return tonumber(s:match('\"' .. k .. '\"%s*:%s*(%d+)')) end\n local tier = s:match('\"tier\"%s*:%s*\"([%w%-]+)\"')\n if comm == \"miosd\" and tier and n(\"desktop_hz\") and n(\"cap_hz\") and n(\"glass_fps\") and n(\"wallpaper_fps\") then\n  mios_rate = {{tier = tier, desktop_hz = n(\"desktop_hz\"), cap_hz = n(\"cap_hz\"), glass_fps = n(\"glass_fps\"), wallpaper_fps = n(\"wallpaper_fps\"), wallpaper_paced = s:match('\"wallpaper_paced\"%s*:%s*true') ~= nil, source = \"state\"}}\n  for name, mode in s:gmatch('\"mode%.([%w%-_%.]+)\"%s*:%s*\"([^\"]+)\"') do\n   local ok = mode:match('^%d+x%d+@[%d%.]+$') or mode:match('^modeline [%d%. ]+ [%+%-]hsync [%+%-]vsync$')\n   local m = ok and local_output(name) and hl.get_monitor(name)\n   if m then MIOS_APPLY_MONITOR_GEOMETRY({{output = name, mode = mode, position = m.x .. \"x\" .. m.y, scale = m.scale, transform = m.transform}}) end\n  end\n elseif mios_rate.cap_hz == 0 then\n  local max = 0\n  for _, m in ipairs(hl.get_monitors() or {{}}) do\n   if local_output(m.name) then\n    for _, mode in ipairs(m.available_modes or {{}}) do max = math.max(max, math.floor(mode.refresh_rate + 0.5)) end\n   end\n  end\n  mios_rate.desktop_hz = max\n  mios_rate.glass_fps = math.floor(max / {gdiv})\n  mios_rate.wallpaper_fps = math.floor(max / {wdiv})\n end\n mios_state.framerate = mios_rate\nend)\n",
             seed = lua(&Value::Table(seed))?,
             prefixes = lua(&prefixes)?,
             state = lua(&Value::String(format!("/{}", policy.state_file)))?,
@@ -9741,6 +9885,27 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
                 data["desktop"]["hyprland"]["monitors"] = layer["monitors"].clone();
                 assert!(project(&data).is_err(), "{bad}");
             }
+        }
+        #[test]
+        fn named_monitor_inherits_color_policy_and_runtime_geometry_uses_shared_helper() {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../usr/share/mios/mios.toml");
+            let mut data: Value = fs::read_to_string(path).unwrap().parse().unwrap();
+            let hypr = data["desktop"]["hyprland"].as_table_mut().unwrap();
+            let monitor = hypr.get_mut("monitor").and_then(Value::as_table_mut).unwrap();
+            monitor.insert("cm".into(), Value::String("hdr".into()));
+            monitor.insert("bitdepth".into(), Value::Integer(10));
+            monitor.insert("sdrbrightness".into(), Value::Float(2.0));
+            monitor.insert("vrr".into(), Value::Integer(0));
+            let layer: Value = toml::from_str("[monitors.HDMI-A-1]\nscale = 1.25\n").unwrap();
+            hypr.insert("monitors".into(), layer["monitors"].clone());
+            let rendered = project(&data).unwrap();
+            let rule = rendered.lines().find(|l| l.starts_with("hl.monitor(") && l.contains("[\"output\"] = \"HDMI-A-1\"")).unwrap();
+            for field in ["[\"cm\"] = \"hdr\"", "[\"bitdepth\"] = 10", "[\"sdrbrightness\"] = 2", "[\"vrr\"] = 0"] {
+                assert!(rule.contains(field), "{rule}");
+            }
+            assert!(rendered.contains("function MIOS_APPLY_MONITOR_GEOMETRY"));
+            assert!(rendered.contains("if m then MIOS_APPLY_MONITOR_GEOMETRY"));
+            assert!(rendered.contains("pcall(MIOS_APPLY_MONITOR_GEOMETRY, spec)"));
         }
         #[test]
         fn animation_leaves_project_and_reject_bad_leaves() {

@@ -1,13 +1,13 @@
 // AI-hint: Native QML Services view for the MiOS shell (UISHELL-01 / task_211),
 // replacing the web-Portal Services iframe/WebView fallback. Binds directly to
 // PortalData (portal.services / portal.stats.services) and renders service
-// health, unit state, and restart dispatch using the ONE shared GlassSurface
+// health and unit state, and unfolds a clicked service, using the ONE shared GlassSurface
 // and SSOT Theme color/typography tokens -- zero hardcoded URLs, ports, hex
 // colors, or embedded web views.
 // AI-related: usr/share/mios/quickshell/PortalData.qml,
 // usr/share/mios/quickshell/SwarmView.qml, usr/share/mios/quickshell/Theme.qml,
 // usr/share/mios/quickshell/Glass.qml, usr/share/mios/quickshell/GlassSurface.qml,
-// tests/test-task-211-uishell-services-swarm.py
+// src/mios-rs/mios-tests/src/dock_and_shell_qml/hud.rs
 import QtQuick
 
 GlassSurface {
@@ -18,8 +18,6 @@ GlassSurface {
     property bool live: true
     property string filterState: ""
 
-    signal restartRequested(string serviceId)
-
     color: Glass.fill
     implicitHeight: contentColumn.implicitHeight + 2 * Glass.panelPad
 
@@ -28,10 +26,10 @@ GlassSurface {
         const id = String(src.id !== undefined ? src.id : (src.unit || src.name || idx))
         const name = String(src.name || src.label || src.unit || id)
         const unit = String(src.unit || src.systemd_unit || name)
-        const state = String(src.state || src.active || (src.running === true ? "active" : "inactive")).toLowerCase()
-        const health = String(src.health || (state === "active" || state === "running" ? "healthy" : (state === "failed" ? "unhealthy" : "degraded"))).toLowerCase()
+        const state = String(src.state || src.active || (src.running === true || src.ok === true ? "active" : "inactive")).toLowerCase()
+        const health = String(src.health || (src.ok === true || state === "active" || state === "running" ? "healthy" : (state === "failed" ? "unhealthy" : "degraded"))).toLowerCase()
         const summary = String(src.summary || src.description || src.substate || state)
-        return ({ id: id, name: name, unit: unit, state: state, health: health, summary: summary })
+        return ({ id: id, name: name, unit: unit, state: state, health: health, summary: summary, port: Number(src.port) || 0 })
     }
 
     function buildRows() {
@@ -57,6 +55,14 @@ GlassSurface {
             if (!wanted || row.state === wanted || row.health === wanted) out.push(row)
         }
         return out
+    }
+
+    // What an unfolded service shows: whether it answers, its container, and the end of its log.
+    function describe(detail) {
+        const log = String(detail.logs || "").trim().split("\n").slice(-5).join("\n")
+        return [(detail.ok ? "Answers" : "Does not answer") + " on port " + detail.port,
+            detail.container ? detail.container + " · " + (detail.state || "unknown") + " · " + (detail.image || "") : "",
+            log].filter(line => line).join("\n")
     }
 
     function statusColor(state, health) {
@@ -119,15 +125,23 @@ GlassSurface {
                 readonly property var modelData: servicesView.serviceRows[index]
                     || ({ id: "", name: "", unit: "", state: "inactive", health: "degraded", summary: "" })
 
+                readonly property var detail: {
+                    const shown = servicesView.portal ? servicesView.portal.serviceDetail : null
+                    return shown && !modelData.meshService && shown.port === modelData.port ? shown : null
+                }
+
                 width: contentColumn.width
-                height: Glass.bar
+                height: Glass.bar + (detail ? detailText.implicitHeight + Glass.inset : 0)
                 radius: Glass.inner(servicesView.radius, Glass.inset)
                 color: rowHover.containsMouse
                     ? servicesView.theme.withAlpha(servicesView.theme.accent, servicesView.theme.hoverOpacity)
                     : servicesView.theme.withAlpha(servicesView.theme.subtle, servicesView.theme.outlineOpacity)
 
                 Row {
-                    anchors.fill: parent
+                    anchors.top: parent.top
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    height: Glass.bar
                     anchors.leftMargin: Glass.inset
                     anchors.rightMargin: Glass.inset
                     spacing: Glass.inset
@@ -183,17 +197,27 @@ GlassSurface {
                     }
                 }
 
+                Text {
+                    id: detailText
+                    visible: !!rowCard.detail
+                    x: Glass.inset
+                    y: Glass.bar
+                    width: parent.width - 2 * Glass.inset
+                    text: rowCard.detail ? servicesView.describe(rowCard.detail) : ""
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WrapAnywhere
+                    color: servicesView.theme.subtle
+                    font.family: servicesView.theme.fontFamily
+                    font.pixelSize: servicesView.theme.smallFontSize
+                }
+
                 MouseArea {
                     id: rowHover
                     anchors.fill: parent
                     hoverEnabled: true
                     onClicked: {
-                        if (!rowCard.modelData.id) return
                         if (rowCard.modelData.meshService) { DockLamp.openService(rowCard.modelData.entry); return }
-                        servicesView.restartRequested(rowCard.modelData.id)
-                        if (servicesView.portal && servicesView.portal.restartService) {
-                            servicesView.portal.restartService(rowCard.modelData.id)
-                        }
+                        if (servicesView.portal) servicesView.portal.toggleService(rowCard.modelData.port)
                     }
                 }
             }

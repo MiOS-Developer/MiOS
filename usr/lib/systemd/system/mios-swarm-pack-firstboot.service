@@ -8,6 +8,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+EnvironmentFile=-/etc/mios/install.env
 ExecStart=/usr/libexec/mios/mios-swarm-pack-firstboot
 TimeoutStartSec=infinity
 SuccessExitStatus=0

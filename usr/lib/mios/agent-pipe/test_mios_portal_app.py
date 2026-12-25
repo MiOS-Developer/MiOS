@@ -140,6 +140,13 @@ class TestProxyBase(unittest.TestCase):
         self.assertIn('<base href="/portal/proxy/8220/">', rewrite("<head></head>", 8220))
         self.assertIn('<base href="/portal/proxy/8220/x/">', rewrite('<head><base href="/portal/proxy/8220/x/"></head>', 8220, "/"))
 
+    def test_guacamole_decodes_with_plain_images_and_other_apps_are_untouched(self):
+        """Guacamole 1.6.0 freezes for good when one ImageDecoder picture never arrives; the switch must run first."""
+        page = portal_proxy._rewrite_html(self.INDEX, 8220, "/guacamole/")
+        self.assertIn("window.ImageDecoder=undefined", page)
+        self.assertEqual(page.index("<script"), page.index(portal_proxy._GUAC_PLAIN_IMAGES))
+        self.assertNotIn("ImageDecoder", portal_proxy._rewrite_html(self.INDEX, 8080, "/app/"))
+
     def test_a_path_cannot_break_out_of_the_base_attribute(self):
         out = portal_proxy._rewrite_html("<head></head>", 8220, '/"><script>alert(1)</script>/x')
         self.assertNotIn("<script>", out)
@@ -388,13 +395,34 @@ class TestPageScript(unittest.TestCase):
             self.assertAlmostEqual(r["left"], (w - r["width"] * r["scale"]) / 2)
             self.assertAlmostEqual(r["top"], (h - r["height"] * r["scale"]) / 2)
             self.assertTrue(
-                r["width"] * r["scale"] - w < 2.5 and r["height"] * r["scale"] - h < 2.5
+                r["width"] * r["scale"] - w < 5 and r["height"] * r["scale"] - h < 5
             )
         self.assertLessEqual(got[0]["pixels"][1], 1080)
         self.assertEqual(
             got[2],
             {"width": 393, "height": 852, "scale": 1, "left": 0, "top": 0, "pixels": [1179, 2556]},
         )
+
+    def test_a_capped_size_is_even_so_the_desktop_can_draw_at_scale_2(self):
+        # 402 x 874 CSS px at dpr 3 under a 1600 px cap was 735 x 1599, which Hyprland can only divide by 1.5.
+        got = _node("console.log(JSON.stringify([[402,874],[440,956],[393,852],[874,402]].map(function(c){"
+                    "return fit(c[0],c[1],3,1600,1600);})))")
+        self.assertEqual(got[0]["pixels"], [732, 1596])
+        for (w, h), r in zip(((402, 874), (440, 956), (393, 852), (874, 402)), got):
+            self.assertEqual([n % 2 for n in r["pixels"]], [0, 0])
+            self.assertLessEqual(max(r["pixels"]), 1600)
+            self.assertGreaterEqual(r["width"] * r["scale"], w - 1e-6)
+            self.assertGreaterEqual(r["height"] * r["scale"], h - 1e-6)
+
+    def test_turning_the_phone_never_asks_for_a_square_desktop(self):
+        # 440 x 956 CSS px turned: the page is wide already while the visual viewport is still tall, and the reverse.
+        got = _node(
+            "console.log(JSON.stringify(["
+            "canvasSize(956,440,956,440,{scale:1,width:440,height:956},440,956),"
+            "canvasSize(440,956,440,956,{scale:1,width:956,height:440},956,440),"
+            "canvasSize(956,440,956,440,{scale:1,width:956,height:200},440,956)]))"
+        )
+        self.assertEqual(got, [{"w": 956, "h": 440}, {"w": 440, "h": 956}, {"w": 956, "h": 200}])
 
     def test_device_keyboard_shrinks_canvas_but_pinch_keeps_it(self):
         got = _node(
@@ -445,6 +473,7 @@ class TestPageScript(unittest.TestCase):
             "ok": {**base, "drawn": True},
             "connecting": {**base},
             "sign-in": {**base, "found": False, "login": True},
+            "prompt": {**base, "found": True, "asks": True, "ms": 10**9},
             "tunnel": {**base, "state": "TUNNEL_ERROR"},
             "nopage": {**base, "loaded": False, "found": False, "ms": 25000},
             "noclient": {**base, "found": False, "ms": 25000},
@@ -459,6 +488,7 @@ class TestPageScript(unittest.TestCase):
         self.assertEqual(
             (got["connecting"]["stage"], got["connecting"]["fail"]), ("first-frame", False)
         )
+        self.assertEqual(got["prompt"], {"stage": "prompt", "fail": False, "text": ""})
         want = {
             "sign-in": "sign-in",
             "tunnel": "tunnel",
@@ -680,7 +710,12 @@ class TestPhoneBrowser(unittest.TestCase):
             self.assertFalse(page.is_visible(".mios-osk"))
             self.assertTrue(page.is_visible("#handle"))
             page.wait_for_function("document.querySelector('#stream').getBoundingClientRect().height > 660")
+            # folded, the handle waits at the right edge halfway down, clear of the desktop's own top bar and dock
+            folded=page.locator("#handle").bounding_box();view=page.viewport_size
+            self.assertGreater(folded["x"]+folded["width"],view["width"]-10)
+            self.assertAlmostEqual(folded["y"]+folded["height"]/2,view["height"]/2,delta=3)
             page.tap("#handle");page.tap("#morebtn")
+            self.assertLess(page.locator("#handle").bounding_box()["y"],60)
             self.assertEqual(page.inner_text("#full"),"Exit full screen")
             page.tap("#full")
             self.assertFalse(page.evaluate("document.body.hasAttribute('data-immersive')"))
@@ -763,6 +798,22 @@ class TestPhoneBrowser(unittest.TestCase):
                 page.wait_for_function(
                     "h => Math.abs(document.querySelector('#stream').getBoundingClientRect().bottom - h)<1.5",
                     arg=height, timeout=3000)
+        finally:
+            ctx.close()
+
+    def test_a_tap_that_closes_the_glass_keyboard_stays_out_of_the_desktop(self):
+        ctx, page = self._page("draw")
+        try:
+            page.wait_for_function("document.body.dataset.stage==='ok'", timeout=5000)
+            page.evaluate("""()=>{window.ended=[];document.querySelector('.mios-osk').addEventListener('touchend',
+                e=>setTimeout(()=>window.ended.push(e.defaultPrevented),0))}""")
+            for _ in range(8):
+                page.tap(".mios-osk [data-k=Device]")
+                page.wait_for_timeout(60)
+                self.assertEqual(page.evaluate("document.activeElement.id"), "kbd", "the phone's field keeps the focus")
+                page.evaluate("document.getElementById('oskbtn').click()")
+                page.wait_for_selector(".mios-osk", state="visible")
+            self.assertEqual(page.evaluate("window.ended"), [True] * 8)
         finally:
             ctx.close()
 

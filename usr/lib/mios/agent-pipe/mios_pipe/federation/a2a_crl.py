@@ -7,24 +7,39 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 
 import mios_crl
 
+log = logging.getLogger("mios-agent-pipe")
+
 def load_crl(path: str, cache: dict) -> "mios_crl.CRL":
-    """WS-A10 principal/cert revocation list, loaded from MIOSpath (a JSON
-    list or {"revoked":[...]}) + cached by mtime. INERT BY DEFAULT: no CRL file
-    -> an empty CRL (nothing revoked), so the revocation check is a no-op until an
-    operator publishes a CRL. Degrade-open."""
+    """The revoked ids of `path` (a JSON list or {"revoked": [...]}), cached by mtime. No file: nothing is revoked.
+    A damaged one keeps the last good list and logs an error once per change."""
     try:
-        st = os.stat(path)
-        if cache["crl"] is None or st.st_mtime != cache["mtime"]:
-            with open(path, encoding="utf-8") as fh:
-                cache["crl"] = mios_crl.CRL.load(json.load(fh))
-            cache["mtime"] = st.st_mtime
-        return cache["crl"]
-    except Exception:  # noqa: BLE001 -- missing/unreadable -> empty CRL (inert)
-        return cache["crl"] if cache["crl"] is not None else mios_crl.CRL()
+        mtime = os.stat(path).st_mtime
+        if cache["crl"] is None or mtime != cache["mtime"]:
+            cache["mtime"] = mtime
+            cache["crl"] = mios_crl.CRL(_read_ids(path))
+    except FileNotFoundError:
+        pass
+    except Exception as e:  # noqa: BLE001 -- a broken CRL must not block every caller
+        log.error("revocation list %s is damaged or unreadable (%s): %s", path, e,
+                  "revocations made since the last good copy do NOT apply" if cache["crl"]
+                  is not None else "NO revocation applies until it is repaired")
+        if cache["crl"] is None:
+            cache["crl"] = mios_crl.CRL()
+    return cache["crl"] if cache["crl"] is not None else mios_crl.CRL()
+
+def _read_ids(path: str) -> list:
+    """The ids in the CRL file; raises ValueError when it is not a list of ids."""
+    with open(path, encoding="utf-8") as fh:
+        cur = json.load(fh)
+    ids = cur.get("revoked", []) if isinstance(cur, dict) else cur
+    if not isinstance(ids, list):
+        raise ValueError(f"expected a list of ids, found {type(ids).__name__}")
+    return [str(x) for x in ids]
 
 def crl_fingerprint(token: str) -> str:
     """Stable, NON-SECRET id for a caller key: sha256 of the bearer token. The CRL
@@ -41,24 +56,19 @@ def crl_reload(path: str, cache: dict) -> "mios_crl.CRL":
     return load_crl(path, cache)
 
 def crl_persist_revoke(path: str, cache: dict, ids) -> int:
-    """Append revocation ids to the CRL file (path) in the {"revoked":[...]} shape
-    mios_crl.CRL.load reads, atomically, then HOT-RELOAD. Idempotent (set union);
-    returns how many ids were newly added. Creates the parent dir if absent. Raises
-    OSError when the store is unwritable (the caller maps that to an error response)."""
+    """Add ids to the list, atomically, and load it again; how many were new. A damaged file is kept as
+    ``.damaged`` and the ids in memory are written back. OSError when the place cannot be written."""
     want = [str(x).strip() for x in (ids or []) if str(x).strip()]
     if not want:
         return 0
-    existing: list = []
     try:
-        with open(path, encoding="utf-8") as fh:
-            cur = json.load(fh)
-        if isinstance(cur, dict):
-            existing = list(cur.get("revoked") or [])
-        elif isinstance(cur, (list, tuple)):
-            existing = list(cur)
-    except (OSError, ValueError):
-        existing = []                     # missing/empty/corrupt -> start a fresh set
-    existing = [str(x) for x in existing]
+        existing = _read_ids(path)
+    except FileNotFoundError:
+        existing = []
+    except ValueError as e:
+        existing = cache["crl"].ids() if cache["crl"] is not None else []
+        log.error("revocation list %s is damaged (%s): kept as %s.damaged", path, e, path)
+        os.replace(path, path + ".damaged")
     merged = list(dict.fromkeys(existing + want))      # order-stable union
     added = len(merged) - len(dict.fromkeys(existing))
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)

@@ -426,6 +426,10 @@ pub mod dispatcher {
             assert!(CliDispatcher::find_verb("check").is_some());
             assert!(CliDispatcher::find_verb("status").is_some());
             assert!(CliDispatcher::find_verb("logs").is_some());
+            for verb in ["env", "summary"] {
+                let command = ["/usr/libexec/mios/miosd", verb];
+                assert_eq!(CliDispatcher::find_verb(verb), Some(&command[..]));
+            }
         }
 
         #[test]

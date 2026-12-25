@@ -1,0 +1,183 @@
+# AI-hint: Data of the island tests: rules for the settings, texts of the shell files with edits that must be caught, and a made-up machine for the system monitor.
+# AI-related: src/mios-rs/mios-tests/src/dock_and_shell_qml/islands.rs, usr/share/mios/quickshell/Sysmon.qml
+
+# Per settings table: the rule of each key (islands.rs `holds`) and [key, TOML value] pairs that must break it; an empty value removes the key.
+[settings."desktop.topbar.sysmon"]
+rules = { enabled = "bool", interval_ms = "int 1000", items = "items cpu ram gpu temp net", mobile_items = "items cpu ram gpu temp net", cpu_temp_chips = "list", gpu_temp_chips = "list", net_interfaces = "list", passthrough_drivers = "list vfio-pci", gpu_smoothing = "share", warn_pct = "positive", warn_temp_c = "positive", rediscover_s = "positive" }
+bad = [
+    ["interval_ms", "100"], ["items", "['cpu', 'disk']"], ["mobile_items", "['cpu', 'cpu']"], ["passthrough_drivers", "[]"],
+    ["gpu_smoothing", "0"], ["enabled", "'yes'"], ["warn_pct", "0"], ["cpu_temp_chips", "['']"], ["rediscover_s", ""],
+]
+[settings."desktop.mobile"]
+rules = { island_motion = "animation", island_hold = "animations" }
+bad = [["island_motion", "'slideIn'"], ["island_hold", "['fadeOut', 'nope']"], ["island_hold", "[]"], ["island_hold", "'fadeOut'"], ["island_motion", "['fadeIn']"]]
+[settings."desktop.notifications"]
+no_other_keys = true
+rules = { position = "is island", timeout_ms = "int 1000", max_visible = "int 1", history_max_height_px = "int 1", body_max_lines = "int 1", width_px = "int 0", morph_ms = "int 0", image_max_height_px = "int 0", actions_max = "int 0", do_not_disturb = "bool", no_anim = "true" }
+bad = [
+    ["position", "'top-right'"], ["position", "'top-center'"], ["max_visible", "0"], ["timeout_ms", "-1"], ["width_px", "-5"],
+    ["morph_ms", "'fast'"], ["do_not_disturb", "'no'"], ["body_max_lines", "0"], ["no_anim", "false"], ["history_max_height_px", "0"],
+    ["history_max_height_px", "'tall'"], ["history_max_height_px", "true"], ["history_max_height_px", ""], ["anchor", "'right'"],
+]
+# The compositor's glass covers the notification layer.
+[settings."desktop.hyprland.hyprglass.config.layers"]
+rules = { enabled = "true", exclude_namespaces = "without mios-notifications" }
+bad = [["exclude_namespaces", "'x, mios-notifications'"], ["enabled", "false"]]
+[settings."desktop.hyprland.hyprglass"]
+rules = { layers = "any-or mios-notifications" }
+bad = [["layers", "['mios-dock']"]]
+[settings."desktop.dock.model_provision"]
+rules = { label_progress = "text {pct}", label_complete = "text", label_failed = "text", icon_progress = "text", icon_complete = "text", icon_failed = "text", linger_ms = "int 1" }
+bad = [["label_progress", "'Models'"], ["icon_failed", "''"], ["linger_ms", "0"]]
+
+# Per file, comments left out: texts it has, patterns that match nowhere, and [text, replacement] edits that must be caught.
+[sources."usr/share/mios/quickshell/Notifications.qml"]
+has = [
+    "WlrLayershell.namespace: NotifModel.layerNamespace", "anchors { top: true; left: true }", "exclusionMode: QS.ExclusionMode.Ignore",
+    "margins.left: root.morphBox.x", "implicitWidth: root.morphBox.width", "margins.left: root.restBox.x", "implicitWidth: root.restBox.width",
+    "morphBox = boxOf([islandRect, finalRect])", "restBox = boxOf([finalRect])", "ShellGeometry.drawnIslands", "Emerge {",
+    "fromRect: root.islandRect", " fill: Glass.fill", "fromFill: Glass.fill", "color: Glass.fill", "specular: true",
+    "mask: RoundedRegion {\n            rx: blob.glass.x", "rw: blob.shown ? blob.glass.width : 0", "mask: RoundedRegion { rx: restGlass.x",
+    "shape: QS.RegionShape.Ellipse", "cardX: Math.round((outputWidth - cardWidth) / 2)", "cardY: topbarTopMargin + topbarHeight + gap",
+    "cardRadius: Glass.radius * ui",
+]
+lacks = [
+    'anchors\s*\{[^}]*\bright: true', 'cardX: Math\.max', '#[0-9a-fA-F]{6,8}\b',
+    '\b(color|fill|fromFill|outline|[a-zA-Z]*[rR]adius)\s*:\s*(-?\d|"([^t]|t[^r]))',
+]
+edits = [
+    ["anchors { top: true; left: true }", "anchors { top: true; right: true }"], ["margins.left: root.restBox.x", "margins.left: 0"],
+    ["restBox = boxOf([finalRect])", "restBox = boxOf([islandRect, finalRect])"], [" fill: Glass.fill", ' fill: "#282262"'],
+    ["rw: blob.shown ? blob.glass.width : 0", "rw: root.outputWidth"], ["toRadius: root.cardRadius", "toRadius: 12"],
+    ["toRadius: root.cardRadius", 'color: "teal"'], ["ShellGeometry.drawnIslands", "ShellGeometry.islands"],
+]
+[sources."usr/share/mios/quickshell/PanelWindow.qml"]
+has = ["ShellGeometry.setDrawnIsland", "reveal.islandShown"]
+edits = [["reveal.islandShown", "reveal.topShown"]]
+[sources."usr/share/mios/quickshell/EdgeReveal.qml"]
+has = ["property bool notifyPopup", "property bool islandShown"]
+[sources."usr/share/mios/quickshell/ShellGeometry.qml"]
+has = ["drawnIslands"]
+[sources."usr/share/mios/quickshell/Config.qml"]
+has = [
+    "NotificationServer", "MiOS.Notifications { screen: modelData; bus: notifBus; reveal: edgeReveal }", "QS.Quickshell.inhibitReloadPopup()",
+    "target: QS.Quickshell", "function onReloadCompleted() {\n            notifBus.post(",
+    "function onReloadFailed(errorString) {\n            notifBus.post(", "MiOS.NotifModel.recordHistory(t)",
+]
+lacks = ['console\.error\(errorString\)']
+[sources."usr/share/mios/quickshell/NotifModel.qml"]
+has = [
+    "hl.layer_rule(", "no_anim = true", 'layerNamespace: "mios-notifications"', "configreloaded", "property var historyList: []",
+    "function recordHistory(entry)", "function clearHistory()", "function removeHistory(id)", '(theme.notificationPosition || "island")',
+]
+lacks = ["top-center"]
+edits = [["no_anim = true", "no_anim = false"]]
+[sources."usr/share/mios/quickshell/NotificationCenter.qml"]
+has = ["MiOS.NotifModel.historyList", "MiOS.NotifModel.clearHistory()", "MiOS.NotifModel.removeHistory", "specular: true", "GlassSurface"]
+[sources."usr/share/mios/quickshell/GlassSurface.qml"]
+has = ["property bool specular: false", "radius: Math.max(0, surface.r - Glass.hairline)", "clip: surface.specular", "GradientStop"]
+lacks = ['anchors\.left:\s*parent\.left;\s*anchors\.right:\s*parent\.right;\s*height:\s*1\b']
+[sources."usr/share/mios/quickshell/Keymap.qml"]
+has = [
+    "import Quickshell.Hyprland", "HyprlandFocusGrab {", "active: keymap.open",
+    "WlrLayershell.keyboardFocus: open ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None",
+]
+lacks = ['HyprlandFocusGrab\s*\{[^}]*visible:', "Exclusive"]
+edits = [["active: keymap.open", "active: keymap.open; visible: true"]]
+[sources."usr/share/mios/quickshell/Theme.qml"]
+has = ['property string notificationPosition: "island"']
+[sources."usr/share/mios/theme/templates/quickshell-Theme.qml.tmpl"]
+has = ['property string notificationPosition: "@MIOS:desktop.notifications.position@"']
+[sources."usr/share/mios/quickshell/Sidebar.qml"]
+has = ["ModelProvision {"]
+[sources."usr/share/mios/quickshell/ModelProvision.qml"]
+has = ['"--section", "desktop.dock.model_provision"]']
+lacks = ['"[^"\n]*\bModels?\b[^"\n]*"', '[\x{E000}-\x{F8FF}\x{F0000}-\x{FFFFF}]']
+edits = [
+    ['cs("label_failed")', '"Models: retrying"'], ['cs("icon_failed")', "'\U000F0026'"],
+    ['"desktop.dock.model_provision"', '"desktop.dock.other"'],
+]
+[sources."usr/share/mios/hyprland/hyprland.conf"]
+has = [
+    "layerrule = blur, mios-notifications", "layerrule = ignorealpha 0.5, mios-notifications", "layerrule = xray 0, mios-notifications",
+    "opacity 0.0 override 0.0 override, class:^(steam|Steam)$, title:^(notificationtoasts_.*)$",
+    "move -99999 -99999, class:^(steam|Steam)$, title:^(notificationtoasts_.*)$",
+]
+[sources."usr/lib/systemd/user/mios-steam-bridge.service"]
+has = ["\nExecStart=/usr/libexec/mios/mios-steam-notify-bridge\n", "\nPartOf=mios-desktop.target\n"]
+# The tab rule that PanelWindow.qml's tabsOf mirrors.
+[sources."usr/share/mios/hyprland/patches/hyprbars-overlay.patch"]
+has = [
+    "\n+    const double FILLET = std::min(ROUND / 2.0, H / 2.0);", "\n+    const double INSET  = ROUND + FILLET;",
+    "\n+    const double W      = mobileButtonSize() + 2.0 * PAD;",
+    "\n+    return {SMobileTab{INSET, W}, SMobileTab{windowWidth - INSET - W, W}};",
+    "\n+        return PM && W->position(Desktop::View::IGeometric::GEOMETRIC_GOAL).y - tabHeight() < PM->m_position.y;",
+]
+edits = [["INSET  = ROUND + FILLET", "INSET  = ROUND"]]
+
+# What the monitor shows of the machine below, as [JSON pointer, value]; the files it opens and the VM's, which it never may.
+[shown]
+values = [
+    ["/interval_ms", 500], ["/cores", 2], ["/ram", 75], ["/ram_used_kib", 12000000], ["/swap_used_kib", 1000000], ["/gpu", 40],
+    ["/gpu_watts", 120], ["/gpus/0", { card = "card1", driver = "amdgpu", busy = 40, watts = 120, primary = true }], ["/gpus/1/card", "card2"],
+    ["/temp", 70.5], ["/temps/0/label", "Tctl"], ["/temps/1/label", "Tccd1"], ["/temps/2/label", "edge"], ["/nets/0/name", "eth0"],
+    ["/sources/gpus", ["card1:amdgpu", "card2:i915"]], ["/sources/nets", ["eth0"]],
+    ["/text/cpu", " 25%"], ["/text/temp", " 71°"], ["/text/gpu_watts", "120W"],
+]
+opened = [
+    "sys/devices/card1/gpu_busy_percent", "sys/devices/card1/hwmon/hwmon1/power1_input", "sys/class/hwmon/hwmon0/temp1_input",
+    "sys/class/hwmon/hwmon1/temp1_input",
+]
+never = ["sys/devices/card0/gpu_busy_percent", "sys/devices/card0/hwmon/hwmon2/power1_input", "sys/class/hwmon/hwmon2/temp1_input"]
+
+# A file's content, "-> TARGET" for a link inside the machine, or "/" for a folder.
+# card0 belongs to a VM, card1 drives the screen, card2 is a second card of the host.
+[machine]
+"proc/stat" = "cpu  100 0 100 800 0 0 0 0 0 0\ncpu0 50 0 50 400 0 0 0 0 0 0\ncpu1 50 0 50 400 0 0 0 0 0 0\nintr 1 2 3\n"
+"proc/meminfo" = "MemTotal: 16000000 kB\nMemFree: 1000000 kB\nMemAvailable: 4000000 kB\nSwapTotal: 2000000 kB\nSwapFree: 1000000 kB\n"
+"proc/net/dev" = "Inter-| Receive | Transmit\n face |bytes packets|bytes packets\n"
+"sys/bus/pci/drivers/amdgpu" = "/"
+"sys/bus/pci/drivers/i915" = "/"
+"sys/bus/pci/drivers/k10temp" = "/"
+"sys/bus/pci/drivers/vfio-pci" = "/"
+"sys/class/powercap/intel-rapl:0/name" = "package-0"
+"sys/class/powercap/intel-rapl:0/energy_uj" = "10000000"
+"sys/class/powercap/intel-rapl:0/max_energy_range_uj" = "65532610987"
+"sys/devices/card0/driver" = "-> sys/bus/pci/drivers/vfio-pci"
+"sys/devices/card0/gpu_busy_percent" = "99"
+"sys/devices/card0/boot_vga" = "0"
+"sys/devices/card0/hwmon/hwmon2/power1_input" = "350000000"
+"sys/devices/card1/driver" = "-> sys/bus/pci/drivers/amdgpu"
+"sys/devices/card1/gpu_busy_percent" = "40"
+"sys/devices/card1/boot_vga" = "1"
+"sys/devices/card1/hwmon/hwmon1/power1_input" = "120000000"
+"sys/devices/card2/driver" = "-> sys/bus/pci/drivers/i915"
+"sys/devices/card2/gpu_busy_percent" = "10"
+"sys/devices/card2/boot_vga" = "0"
+"sys/devices/cpu/driver" = "-> sys/bus/pci/drivers/k10temp"
+"sys/class/drm/card0/device" = "-> sys/devices/card0"
+"sys/class/drm/card1/device" = "-> sys/devices/card1"
+"sys/class/drm/card2/device" = "-> sys/devices/card2"
+"sys/class/drm/card0-HDMI-A-1/status" = "disconnected"
+"sys/class/drm/card1-HDMI-A-1/status" = "connected"
+"sys/class/drm/card2-HDMI-A-1/status" = "disconnected"
+"sys/class/hwmon/hwmon0/name" = "k10temp"
+"sys/class/hwmon/hwmon0/device" = "-> sys/devices/cpu"
+"sys/class/hwmon/hwmon0/temp1_label" = "Tctl"
+"sys/class/hwmon/hwmon0/temp1_input" = "61000"
+"sys/class/hwmon/hwmon0/temp3_label" = "Tccd1"
+"sys/class/hwmon/hwmon0/temp3_input" = "70500"
+"sys/class/hwmon/hwmon1/name" = "amdgpu"
+"sys/class/hwmon/hwmon1/device" = "-> sys/devices/card1"
+"sys/class/hwmon/hwmon1/temp1_label" = "edge"
+"sys/class/hwmon/hwmon1/temp1_input" = "50000"
+"sys/class/hwmon/hwmon2/name" = "amdgpu"
+"sys/class/hwmon/hwmon2/device" = "-> sys/devices/card0"
+"sys/class/hwmon/hwmon2/temp1_label" = "edge"
+"sys/class/hwmon/hwmon2/temp1_input" = "95000"
+"sys/class/hwmon/hwmon3/name" = "nvme"
+"sys/class/hwmon/hwmon3/temp1_label" = "Composite"
+"sys/class/hwmon/hwmon3/temp1_input" = "80000"
+"sys/class/net/eth0/device" = "/"
+"sys/class/net/veth12" = "/"
+"sys/class/net/lo" = "/"

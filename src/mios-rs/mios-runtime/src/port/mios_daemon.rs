@@ -3317,4 +3317,127 @@ mod tests {
         names.sort();
         assert_eq!(names, ["a.md", "x.pyc"], "no excludes");
     }
+
+    /// Set for the child process that is the daemon of [`started`].
+    const ALONE: &str = "MIOS_DAEMON_TEST_ALONE";
+
+    /// Starts and stops a whole daemon on these settings: the commands it ran, and whether it gave the
+    /// hint about the heavy lane.
+    fn started(settings: &str, vram: u32, enabled: bool) -> (Vec<String>, bool) {
+        let made = tempfile::tempdir().unwrap();
+        let dir = made.path();
+        for (name, action) in [
+            ("journalctl", "exit 0".to_owned()),
+            (
+                "nvidia-smi",
+                format!("echo \"nvidia-smi $*\" >> ../calls; echo {vram}"),
+            ),
+            (
+                "systemctl",
+                format!(
+                    "echo \"systemctl $*\" >> ../calls; exit {}",
+                    i32::from(!enabled)
+                ),
+            ),
+        ] {
+            let command = dir.join("bin").join(name);
+            fs::create_dir_all(dir.join("bin")).unwrap();
+            fs::write(&command, format!("#!/bin/sh\ncd \"${{0%/*}}\"\n{action}\n")).unwrap();
+            fs::set_permissions(&command, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::write(dir.join("mios.toml"), settings).unwrap();
+        let name = std::thread::current().name().unwrap().to_owned();
+        let mut daemon = Command::new(std::env::current_exe().unwrap())
+            .args([&name, "--exact", "--nocapture"])
+            .env_clear()
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", dir.join("bin").display()),
+            )
+            .env("HOME", dir)
+            .env("MIOS_TOML", dir.join("mios.toml"))
+            .env("MIOS_HOST_TOML", dir.join("none"))
+            .env("MIOS_USER_TOML", dir.join("none"))
+            .env("MIOS_DAEMON_STATE_DIR", dir.join("state"))
+            .env("MIOS_DAEMON_CRON_TOML", dir.join("none"))
+            .env("MIOS_DAEMON_AGENT_PORT", "0")
+            .env(ALONE, "1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = std::io::BufReader::new(daemon.stderr.take().unwrap()).lines();
+        let mut log = Vec::new();
+        while !log
+            .last()
+            .is_some_and(|line: &String| line.contains("starting:"))
+        {
+            let line = said
+                .next()
+                .unwrap_or_else(|| panic!("it did not start: {log:?}"));
+            log.push(line.unwrap());
+        }
+        let calls = fs::read_to_string(dir.join("calls")).unwrap_or_default();
+        // SAFETY: the child is not reaped yet, so its id is still its own.
+        unsafe { libc::kill(daemon.id() as libc::pid_t, libc::SIGTERM) };
+        said.for_each(drop);
+        assert!(daemon.wait().unwrap().success());
+        let mut left = vec![];
+        for part in ["", "state"] {
+            let names = fs::read_dir(dir.join(part)).unwrap();
+            left.extend(names.map(|name| name.unwrap().file_name().into_string().unwrap()));
+        }
+        left.retain(|name| !["bin", "calls", "mios.toml"].contains(&name.as_str()));
+        assert_eq!(left, ["state", "state.json"], "it wrote something else");
+        let hinted = log
+            .iter()
+            .any(|line| line.contains("mios-llm-heavy.service is not enabled"));
+        (calls.lines().map(str::to_owned).collect(), hinted)
+    }
+
+    #[test]
+    fn a_heavy_engine_that_is_off_gets_a_hint_and_nothing_else() {
+        if std::env::var_os(ALONE).is_some() {
+            return serve_until_stopped().unwrap();
+        }
+        let engines = ["auto", "llamacpp", "llamacpp-vulkan", "vllm", "sglang"];
+        let tables =
+            engines.map(|name| format!("[containers.mios-llm-heavy.engine.{name}.Container]\n"));
+        let select = "[containers.mios-llm-heavy.engine]\nselect = 'ai.heavy_engine'\n";
+        let declared = format!("{select}{}", tables.concat());
+        let chosen = |engine: &str| format!("[ai]\nheavy_engine = '{engine}'\n{declared}");
+        for settings in [
+            chosen(""),
+            declared.clone(),
+            chosen("tensorrt"),
+            "[ai]\nheavy_engine = 'vllm'\n".into(),
+            format!("[ai\nheavy_engine = 'auto'\n{declared}"),
+            // An engine's own enable is no choice.
+            format!("[ai.vllm]\nenable = true\n[ai.sglang]\nenable = true\n{declared}"),
+        ] {
+            assert_eq!(
+                started(&settings, 24576, false),
+                (vec![], false),
+                "{settings}"
+            );
+        }
+        let probe = "nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits".to_owned();
+        let ask = "systemctl is-enabled --quiet mios-llm-heavy.service".to_owned();
+        for engine in engines {
+            for enabled in [false, true] {
+                let expected = (vec![probe.clone(), ask.clone()], !enabled);
+                assert_eq!(
+                    started(&chosen(engine), 24576, enabled),
+                    expected,
+                    "{engine}"
+                );
+            }
+        }
+        let small = started(&chosen("auto"), 4096, false);
+        assert_eq!(
+            small,
+            (vec![probe], false),
+            "a small GPU is no reason to ask"
+        );
+    }
 }

@@ -9,6 +9,14 @@ fn tree_lock() -> MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The settings of this checkout: the machine running the tests may have none, or others.
+fn checkout_settings() {
+    std::env::set_var(
+        "MIOS_TOML_ROOT",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+    );
+}
+
 mod dashboard {
     use mios_service_core::dashboard::{catalog, probe, render};
     use serde_json::{json, Value};
@@ -533,6 +541,7 @@ mod test_service_core {
     #[test]
     fn test_require_port_ssot_reading() {
         let _tree = super::tree_lock();
+        super::checkout_settings();
         // Read headscale port from SSOT
         let headscale_port = require_port("headscale").unwrap();
         assert_eq!(headscale_port, 8085);
@@ -633,6 +642,7 @@ mod test_service_core {
     #[test]
     fn test_require_str_reading() {
         let _tree = super::tree_lock();
+        super::checkout_settings();
         let version = require_str("meta.mios_version").unwrap();
         assert_eq!(version, "0.3.0");
     }

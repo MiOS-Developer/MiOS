@@ -92,7 +92,7 @@ $ mios-gen ai-manifest --check
 
 ### ai-metadata
 
-Port of `usr/libexec/mios/mios-ai-metadata.py` (the `ai.metadata` sync stage); the committed catalog is the Python leg's output, so the positive control is byte parity with it. `tests/test-ai-metadata-native-parity.py` diffs both legs over the tree and planted edge cases.
+The `ai.metadata` sync stage. Its reading rules are tested in `tools/native/mios-gen/src/ai_metadata.rs`.
 
 ```console
 $ mios-gen ai-metadata --root [CWD]/nonexistent --check-fresh
@@ -316,7 +316,7 @@ $ mios-gen standardize-docs --check
 
 ### sync-dotfiles
 
-The `dotfiles.projection` stage. `tools/test_sync-dotfiles.py` runs its hermetic fixture suite, and a row in `src/mios-rs/mios-tests/src/theme_and_apps/session.rs` breaks and repairs a copy of this tree's own sources. The positive control is the drift gate's own scope (`check_dotfiles_projection`: the client-portable surfaces; the byte copies are untracked) and names a nonexistent bootstrap sibling, so it never reads one that happens to sit next to the checkout.
+The `dotfiles.projection` stage. `src/mios-rs/mios-tests/src/ssot_and_config/sync.rs` runs it on fixtures, and a row in `src/mios-rs/mios-tests/src/theme_and_apps/session.rs` breaks and repairs a copy of this tree's own sources. The positive control is the drift gate's own scope (`check_dotfiles_projection`: the client-portable surfaces; the byte copies are untracked) and names a nonexistent bootstrap sibling, so it never reads one that happens to sit next to the checkout.
 
 ```console
 $ mios-gen sync-dotfiles --root [CWD]/nonexistent --check

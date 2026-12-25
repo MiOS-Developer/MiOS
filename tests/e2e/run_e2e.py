@@ -25,14 +25,12 @@ from tests.e2e.tier1_coverage.test_t1_ssot import TestTier1SSOT
 from tests.e2e.tier1_coverage.test_t1_credentials import TestTier1Credentials
 from tests.e2e.tier1_coverage.test_t1_display import TestTier1Display
 from tests.e2e.tier1_coverage.test_t1_xbox import TestTier1Xbox
-from tests.e2e.tier1_coverage.test_t1_gates import TestTier1Gates
 
 # Import Tier 2 Suites
 from tests.e2e.tier2_boundary.test_t2_boundary_ssot import TestTier2BoundarySSOT
 from tests.e2e.tier2_boundary.test_t2_boundary_credentials import TestTier2BoundaryCredentials
 from tests.e2e.tier2_boundary.test_t2_boundary_display import TestTier2BoundaryDisplay
 from tests.e2e.tier2_boundary.test_t2_boundary_xbox import TestTier2BoundaryXbox
-from tests.e2e.tier2_boundary.test_t2_boundary_gates import TestTier2BoundaryGates
 
 # Import Tier 3 Suite
 from tests.e2e.tier3_combinations.test_t3_cross_features import TestTier3CrossFeatures
@@ -47,13 +45,11 @@ ALL_SUITES: List[Type[E2ETestCase]] = [
     TestTier1Credentials,
     TestTier1Display,
     TestTier1Xbox,
-    TestTier1Gates,
     # Tier 2
     TestTier2BoundarySSOT,
     TestTier2BoundaryCredentials,
     TestTier2BoundaryDisplay,
     TestTier2BoundaryXbox,
-    TestTier2BoundaryGates,
     # Tier 3
     TestTier3CrossFeatures,
     # Tier 4

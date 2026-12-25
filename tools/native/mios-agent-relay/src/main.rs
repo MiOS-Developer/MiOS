@@ -5334,6 +5334,8 @@ fn workspace_menu(request: &Value) -> Result<Value, Box<dyn std::error::Error>> 
 fn main() {
     let lossy = |word: std::ffi::OsString| word.to_string_lossy().into_owned();
     let args: Vec<String> = std::env::args_os().map(lossy).collect();
+    #[cfg(target_os = "linux")]
+    if let Some(status) = mios_agent_pipe::cli::dispatch(&args) { std::process::exit(status); }
     if let Some(code) = mios_agent_relay::front::dispatch(&args) {
         std::process::exit(code);
     }

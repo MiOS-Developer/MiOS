@@ -68,11 +68,7 @@ QS.PanelWindow {
         id: modalMask
         item: popup.open ? scrim : null
     }
-    QS.Region {
-        id: closedMask
-        item: popup.open ? null : reopenButton
-    }
-    mask: popup.open ? modalMask : closedMask
+    mask: modalMask
 
     Rectangle {
         id: scrim
@@ -231,24 +227,5 @@ QS.PanelWindow {
                 }
             }
         }
-    }
-
-    GlassSurface {
-        id: reopenButton
-        visible: !popup.open
-        width: 156
-        height: Glass.bar
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        anchors.margins: Glass.gap
-        color: popup.portalData.authed ? popup.theme.success : popup.theme.accent
-        Text {
-            anchors.centerIn: parent
-            text: popup.portalData.authed ? "Portal connected" : "Portal sign in"
-            color: popup.theme.fg
-            font.family: popup.theme.fontFamily
-            font.pixelSize: popup.theme.fontSize
-        }
-        TapHandler { onTapped: PortalLogin.request() }
     }
 }

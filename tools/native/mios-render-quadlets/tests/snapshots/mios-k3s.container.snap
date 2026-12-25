@@ -34,7 +34,10 @@ Volume=/etc/rancher/k3s:/etc/rancher/k3s:z
 WantedBy=multi-user.target
 
 [Service]
+CPUWeight=1000
 Delegate=yes
+ExecCondition=/bin/sh -c 'case "$$(systemctl show -P ActiveState k3s.service)" in inactive|failed) exit 0;; *) exit 1;; esac'
 ExecStartPre=/usr/libexec/mios/mios-k3s-cluster-config
+IOWeight=1000
 Restart=always
 RestartSec=10s
