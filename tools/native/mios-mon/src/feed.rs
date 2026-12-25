@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering::Relaxed},
         mpsc::{sync_channel, Receiver, SyncSender},
         Arc, Mutex, PoisonError,
     },
@@ -30,10 +30,30 @@ pub struct Feed {
     pub frames: Receiver<Value>,
     /// How the pages' logs are collected.
     pub logs: logs::Settings,
-    /// Set it to collect everything now instead of at the next turn.
-    pub hurry: Arc<AtomicBool>,
+    /// The colours of its frames.
+    pub colors: Value,
+    pub wish: Arc<Wish>,
     // Apart from the fields a caller moves out, so its Drop still runs then.
     _guard: Guard,
+}
+/// What a view asks of its collectors while they run.
+#[derive(Debug)]
+pub struct Wish {
+    /// Collect everything now instead of at the next turn.
+    pub now: AtomicBool,
+    /// Milliseconds between two frames.
+    pub every: AtomicU64,
+    /// The number of the page on screen. What changes slowly is collected for that one only, for 0 all of it.
+    pub page: AtomicU8,
+}
+impl Default for Wish {
+    fn default() -> Self {
+        Wish {
+            now: AtomicBool::new(false),
+            every: AtomicU64::new(1000),
+            page: AtomicU8::new(0),
+        }
+    }
 }
 /// Stops THREADS and waits for them when dropped.
 pub(crate) struct Guard {
@@ -58,8 +78,8 @@ impl Drop for Guard {
 }
 
 /// REQUEST is the --monitor-request document of mios-mcp-server. Without its observation part only the agent rows
-/// are missing: they stay stale, and the local rows need no relay.
-pub fn start(request: &Value, system: bool) -> io::Result<Feed> {
+/// are missing: they stay stale, and the local rows need no relay. PAGE is the first one, see `Wish`.
+pub fn start(request: &Value, page: u8) -> io::Result<Feed> {
     let relay = &request["observation_request"];
     let command: Option<Vec<String>> = request["observation_command"]
         .as_array()
@@ -71,19 +91,21 @@ pub fn start(request: &Value, system: bool) -> io::Result<Feed> {
         state: observer.is_some().then_some("pending"),
         ..Default::default()
     }));
-    let hurry = Arc::new(AtomicBool::new(false));
-    let collector = Collector::new(halt.try_clone()?, shared.clone(), request, system);
+    let wish = Arc::new(Wish {
+        page: page.into(),
+        ..Wish::default()
+    });
+    let collector = Collector::new(
+        halt.try_clone()?,
+        shared.clone(),
+        request,
+        matches!(page, 0 | 3),
+    );
     interval(&collector.config, "git_poll_s", 30.0)
         .ok_or_else(|| io::Error::other("terminal.monitor.git_poll_s must be positive"))?;
     let logs = logs::Settings::of(&collector.config);
     let (tx, frames) = sync_channel(1);
-    let mut colors = request["colors"].clone();
-    if !colors.is_object() {
-        colors = Theme::resolve(&collector.config, false).colors();
-    }
-    if colors["primary_surface"].is_null() {
-        colors["primary_surface"] = colors["success"].clone();
-    }
+    let colors = colors(request, &collector.config);
     let clients = rows(&request["agents"])
         .map(|a| {
             json!({"id": clean(&text(&a["name"]), 100), "name": clean(&text(&a["name"]), 100), "kind": "Client",
@@ -99,20 +121,32 @@ pub fn start(request: &Value, system: bool) -> io::Result<Feed> {
                 .spawn(move || observe_stream(&halt, &command, max as usize, &shared))?,
         );
     }
-    let asked = hurry.clone();
+    let (asked, inks) = (wish.clone(), colors.clone());
     guard.threads.push(
         Builder::new()
             .name("collector".into())
-            .spawn(move || collector.run(&tx, &asked, &colors, clients))?,
+            .spawn(move || collector.run(&tx, &asked, &inks, clients))?,
     );
     Ok(Feed {
         frames,
         logs,
-        hurry,
+        colors,
+        wish,
         _guard: guard,
     })
 }
 
+/// The colours REQUEST names, else those of the settings.
+pub fn colors(request: &Value, config: &toml::Value) -> Value {
+    let mut colors = request["colors"].clone();
+    if !colors.is_object() {
+        colors = Theme::resolve(config, false).colors();
+    }
+    if colors["primary_surface"].is_null() {
+        colors["primary_surface"] = colors["success"].clone();
+    }
+    colors
+}
 /// Seconds between two relay observations; a fraction counts, less than one second does not.
 fn refresh(relay: &Value) -> Duration {
     let seconds = relay["observation"]["refresh_s"].as_f64().unwrap_or(2.0);
@@ -747,12 +781,14 @@ impl Collector {
         collector.reload();
         collector
     }
-    fn run(mut self, tx: &SyncSender<Value>, hurry: &AtomicBool, colors: &Value, clients: Value) {
+    fn run(mut self, tx: &SyncSender<Value>, wish: &Wish, colors: &Value, clients: Value) {
         let mut latest = json!({"rows": [], "stale": true});
         let mut sampled = json!({});
         let start = Instant::now();
         let (mut observe_at, mut sample_at) = (start, start);
         let (mut cpu, mut history) = (sys::cpu_times(), Vec::new());
+        let mut cores = sys::cores();
+        let mut shown = wish.page.load(Relaxed);
         loop {
             if Instant::now() >= observe_at {
                 match self.observe() {
@@ -761,10 +797,14 @@ impl Collector {
                 }
                 observe_at = Instant::now() + self.refresh;
                 // A wish made while observing is met by this answer.
-                hurry.store(false, Ordering::Relaxed);
+                wish.now.store(false, Relaxed);
             }
-            if Instant::now() >= sample_at {
-                sampled = self.sample();
+            let page = wish.page.load(Relaxed);
+            if Instant::now() >= sample_at || page != shown {
+                shown = page;
+                for (key, value) in self.sample(page).as_object_mut().into_iter().flatten() {
+                    sampled[key] = value.take();
+                }
                 sample_at = Instant::now() + Duration::from_secs(10);
             }
             let now = sys::cpu_times();
@@ -786,25 +826,63 @@ impl Collector {
             frame["at"] = epoch().into();
             frame["psi"] = sys::cpu_pressure().into();
             frame["net"] = sys::network_up().into();
+            frame["load"] = load().into();
+            if matches!(page, 0 | 3) {
+                let now = sys::cores();
+                let spent = now.iter().zip(&cores);
+                let spent: Vec<u64> = spent
+                    .map(|(now, old)| percent((now.0 - old.0, now.1 - old.1)))
+                    .collect();
+                cores = now;
+                frame["cores"] = spent.into();
+                frame["memory"] = json!([sys::memory(), sys::swap()]);
+                frame["traffic"] = json!(sys::network());
+            }
             if tx.send(frame).is_err() {
                 return;
             }
-            for _ in 0..5 {
-                if self.halt.wait(Duration::from_millis(200)) {
+            let sent = Instant::now();
+            loop {
+                let every = Duration::from_millis(wish.every.load(Relaxed));
+                let left = every.saturating_sub(sent.elapsed());
+                if self.halt.wait(left.min(Duration::from_millis(100))) {
                     return;
                 }
-                if hurry.swap(false, Ordering::Relaxed) {
+                if wish.now.swap(false, Relaxed) {
                     let now = Instant::now();
                     (observe_at, sample_at) = (now, now);
+                    break;
+                }
+                if left.is_zero() || wish.page.load(Relaxed) != shown {
                     break;
                 }
             }
         }
     }
-    /// What changes slowly: services, build and flash activity, identity, repository, listeners and disk.
-    fn sample(&mut self) -> Value {
+    /// What changes slowly on PAGE: services and disk on each, build and flash activity on theirs, the rest on the
+    /// system page.
+    fn sample(&mut self, page: u8) -> Value {
         self.reload();
-        let (build, flash) = self.jobs();
+        let units = self.units();
+        let services: Map<_, _> = units
+            .iter()
+            .map(
+                |(label, state)| match (*state == "disabled by preset", self.system) {
+                    (true, true) => (format!("{label} (preset)"), "disabled".into()),
+                    (true, false) => (label.clone(), "disabled".into()),
+                    _ => (label.clone(), state.clone()),
+                },
+            )
+            .collect();
+        let mut sampled =
+            json!({"units": units, "services": services, "disk": sys::disk("/").map(percent)});
+        if matches!(page, 0 | 4 | 5) {
+            let (build, flash) = self.jobs();
+            (sampled["build"], sampled["flash"]) = (build.into(), flash.into());
+        }
+        if !matches!(page, 0 | 3) {
+            return sampled;
+        }
         let user = ["USER", "USERNAME"]
             .iter()
             .find_map(|k| std::env::var(k).ok());
@@ -833,20 +911,13 @@ impl Collector {
         ] {
             git = git.replace(tag, "");
         }
-        let units = self.units();
-        let services: Map<_, _> = units
-            .iter()
-            .map(
-                |(label, state)| match (*state == "disabled by preset", self.system) {
-                    (true, true) => (format!("{label} (preset)"), "disabled".into()),
-                    (true, false) => (label.clone(), "disabled".into()),
-                    _ => (label.clone(), state.clone()),
-                },
-            )
-            .collect();
-        json!({"units": units, "services": services, "build": build, "flash": flash, "listeners": self.listeners(),
-            "identity": clean(&identity, 100), "git": clean(&git, 180),
-            "disk": sys::disk("/").map(percent)})
+        sampled["listeners"] = self.listeners().into();
+        sampled["identity"] = clean(&identity, 100).into();
+        sampled["git"] = clean(&git, 180).into();
+        sampled["kernel"] = sys::kernel_release().into();
+        sampled["model"] = sys::cpu_model().into();
+        sampled["second_disk"] = sys::disk("/mnt/m").map(percent).into();
+        sampled
     }
     pub fn call(&self, args: &[&str], seconds: u64) -> Option<(i32, String)> {
         self.halt.output(
@@ -1265,7 +1336,7 @@ impl Collector {
 }
 /// The [terminal.monitor] cadence KEY; None when it is not a positive number of seconds.
 pub fn interval(config: &toml::Value, key: &str, default: f64) -> Option<Duration> {
-    let value = at(config, "terminal.monitor").and_then(|m| m.get(key));
+    let value = at(config, &format!("terminal.monitor.{key}"));
     let seconds = value.map_or(Some(default), |v| {
         v.as_float().or(v.as_integer().map(|i| i as f64))
     });
@@ -1558,6 +1629,10 @@ pub fn percent((part, whole): (f64, f64)) -> u64 {
         .round_ties_even()
         .clamp(0.0, 100.0) as u64
 }
+/// The load average of the last minute, "-" where the system keeps none.
+pub fn load() -> String {
+    sys::load_average().map_or("-".into(), |l| format!("{:.2}", l[0]))
+}
 pub fn local_time(at: SystemTime, format: &str) -> String {
     DateTime::<Local>::from(at).format(format).to_string()
 }
@@ -1669,11 +1744,11 @@ fn wild(pattern: &[char], name: &[char]) -> bool {
     (*glyph == '?' || glyph == c) && wild(rest, after)
 }
 
+pub fn items(list: &Value) -> impl Iterator<Item = &Value> {
+    list.as_array().into_iter().flatten()
+}
 pub fn rows(list: &Value) -> impl Iterator<Item = &Value> {
-    list.as_array()
-        .into_iter()
-        .flatten()
-        .filter(|r| r.is_object())
+    items(list).filter(|r| r.is_object())
 }
 pub fn truthy(value: &Value) -> bool {
     match value {
@@ -1747,7 +1822,7 @@ mod tests {
             return;
         };
         let request = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
-        let feed = start(&request, true).unwrap();
+        let feed = start(&request, 0).unwrap();
         println!();
         let take = || feed.frames.recv_timeout(Duration::from_secs(20)).unwrap();
         for _ in 0..3 {
@@ -1846,7 +1921,12 @@ mod tests {
         };
         let log = at("logs/mios-a-build/build-1.log").display().to_string();
         let mut frame: Value = serde_json::from_str(line("frame ")).unwrap();
-        for sampled in ["cpu", "ram", "disk", "identity"] {
+        for name in ["model", "second_disk"] {
+            frame.as_object_mut().unwrap().remove(name).unwrap();
+        }
+        for sampled in [
+            "cpu", "ram", "disk", "identity", "kernel", "load", "cores", "memory", "traffic",
+        ] {
             assert!(!frame
                 .as_object_mut()
                 .unwrap()
@@ -1963,7 +2043,7 @@ mod tests {
             json!({"observation_command": [], "colors": {"success": "#010203", "accent": "#040506"}}),
             json!({"observation_command": ["true"]}),
         ] {
-            let feed = start(&request, false).unwrap();
+            let feed = start(&request, 0).unwrap();
             let frame = feed.frames.recv_timeout(Duration::from_secs(60)).unwrap();
             assert_eq!(frame["stale"], true, "{request}");
             assert!(frame["listeners"].is_array(), "{request}");
@@ -2196,14 +2276,15 @@ mod tests {
         );
         put(relay.clone(), &script, 0o755);
         let relay = json!({"observation_request": {"observation": {"refresh_s": 600}, "config": {"binary": relay}}});
-        let feed = start(&relay, false).unwrap();
+        let feed = start(&relay, 3).unwrap();
         for (asked, stale) in [(1, false), (2, true)] {
             let next = || feed.frames.recv_timeout(Duration::from_secs(60)).unwrap();
             let [_, _, frame] = [next(), next(), next()];
             assert_eq!(fs::read_to_string(&calls).unwrap().len(), asked);
             assert_eq!(frame["stale"], stale);
             assert_eq!(frame["inventory"]["agents"], json!(agents));
-            feed.hurry.store(true, Ordering::Relaxed);
+            assert!(frame["listeners"].is_array());
+            feed.wish.now.store(true, Relaxed);
         }
 
         // Dashboards share one probe per interval.

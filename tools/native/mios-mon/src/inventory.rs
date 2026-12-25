@@ -24,7 +24,7 @@ pub enum Act {
     /// Not for this view.
     Ignored,
     Done,
-    /// F7: collect again now, see `Feed::hurry`.
+    /// F7: collect again now, see `Wish::now`.
     Refresh,
     /// A tap on a line of text; in a compact layout it leads to the next view.
     Tap,
@@ -161,11 +161,111 @@ fn collect(frame: &Value) -> Vec<Row> {
     found
 }
 
-struct Details {
+/// A window over the whole screen with one text; it takes every key and mouse event while it is open.
+#[derive(Default)]
+pub struct Details {
     text: String,
     top: usize,
     page: usize,
     close: Rect,
+}
+impl Details {
+    /// PARTS joined by " · ", each on a line of its own.
+    pub fn new(parts: &str) -> Self {
+        Details {
+            text: clean(parts, 4000).replace(" · ", "\n"),
+            page: 1,
+            ..Default::default()
+        }
+    }
+    /// False when the key closes the window.
+    pub fn key(&mut self, code: K) -> bool {
+        match code {
+            K::Esc => return false,
+            K::Up => self.top = self.top.saturating_sub(1),
+            K::Down => self.top = self.top.saturating_add(1),
+            K::PageUp => self.top = self.top.saturating_sub(self.page),
+            K::PageDown => self.top = self.top.saturating_add(self.page),
+            K::Home => self.top = 0,
+            K::End => self.top = usize::MAX,
+            _ => (),
+        }
+        true
+    }
+    /// False when the click closes the window.
+    pub fn mouse(&mut self, mouse: MouseEvent) -> bool {
+        self.top = self.top.saturating_add_signed(wheel(mouse.kind));
+        let at = Position::new(mouse.column, mouse.row);
+        !(mouse.kind == M::Down(MouseButton::Left) && self.close.contains(at))
+    }
+    /// In the colours of FRAME.
+    pub fn draw(&mut self, f: &mut Frame, frame: &Value) {
+        let color = |role| ink(frame, role);
+        let (accent, colors) = (
+            color("accent"),
+            Style::new().bg(color("bg")).fg(color("fg")),
+        );
+        let screen = f.area();
+        let window = screen.centered(Constraint::Percentage(90), Constraint::Percentage(80));
+        let frame = Block::bordered().border_style(accent).style(colors);
+        let inner = frame.inner(window);
+        f.render_widget(Clear, window);
+        f.render_widget(frame, window);
+        let [body, bottom] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
+        let body = body.inner(Margin::new(1, 1));
+        let mut lines: Vec<String> = Vec::new();
+        for text in self.text.lines() {
+            let mut line = String::new();
+            for c in text.chars() {
+                line.push(c);
+                if width(&line) > usize::from(body.width) && line.chars().count() > 1 {
+                    line.pop();
+                    lines.push(std::mem::replace(&mut line, c.into()));
+                }
+            }
+            lines.push(line);
+        }
+        self.page = usize::from(body.height).max(1);
+        self.top = self.top.min(lines.len().saturating_sub(self.page));
+        let lines = lines.into_iter().skip(self.top).take(self.page);
+        f.render_widget(
+            Paragraph::new(lines.map(Line::from).collect::<Vec<_>>()),
+            body,
+        );
+        self.close = Rect {
+            width: bottom.width.min(16),
+            ..bottom
+        };
+        let button = Line::from("Close (Esc)").centered();
+        f.render_widget(button.style(colors.bg(accent)), self.close);
+    }
+}
+/// The rows a turn of the mouse wheel scrolls.
+pub fn wheel(kind: M) -> isize {
+    match kind {
+        M::ScrollUp => -3,
+        M::ScrollDown => 3,
+        _ => 0,
+    }
+}
+/// The place among the new rows of the row that was at AT of the OLD ones; one that is gone hands over to the next
+/// old one that is left, else to the one before.
+pub fn heir(old: &[String], places: &HashMap<&str, usize>, at: usize) -> usize {
+    let (before, after) = old.split_at(at.min(old.len()));
+    let mut keys = after.iter().chain(before.iter().rev());
+    let found = keys.find_map(|key| places.get(&**key));
+    found.copied().unwrap_or(0)
+}
+/// The scrollbar in the last column of TABLE, which shows the rows from TOP on of ROWS.
+pub fn scrollbar(f: &mut Frame, table: Rect, rows: usize, top: usize, color: Color) {
+    let height = usize::from(table.height);
+    if rows > height && !table.is_empty() {
+        let thumb = ((height * height / rows) as u16).max(1);
+        let y = usize::from(table.height - thumb) * top / (rows - height);
+        let bar = Rect::new(table.right() - 1, table.y + y as u16, 1, thumb);
+        f.render_widget(Block::new().bg(color), bar);
+    }
 }
 /// The view of the agents. It keeps the selected and the first visible row by their keys while rows come and go.
 pub struct Inventory {
@@ -221,6 +321,11 @@ impl Inventory {
         self.all = collect(&self.data);
         self.show(&keys);
     }
+    /// No frame came yet, at most the colours to wait in.
+    fn waiting(&self) -> bool {
+        let mut parts = self.data.as_object().into_iter().flatten();
+        !parts.any(|(key, value)| key != "colors" && !value.is_null())
+    }
     /// The search field takes letters and digits.
     pub fn typing(&self) -> bool {
         self.searching && self.details.is_none()
@@ -233,7 +338,7 @@ impl Inventory {
         let key = |i: &usize| self.all[*i].key.clone();
         self.shown.iter().map(key).collect()
     }
-    /// Apply scope and search. A row that is gone hands over to the next one of OLD that is left, else to the one before.
+    /// Apply scope and search to the rows and keep the place among the OLD ones.
     fn show(&mut self, old: &[String]) {
         let query = self.query.trim().to_lowercase();
         let wanted = |row: &Row| {
@@ -247,13 +352,8 @@ impl Inventory {
             .collect();
         let places = self.shown.iter().enumerate();
         let places: HashMap<&str, usize> = places.map(|(at, i)| (&*self.all[*i].key, at)).collect();
-        let heir = |at: usize| {
-            let (before, after) = old.split_at(at.min(old.len()));
-            let mut keys = after.iter().chain(before.iter().rev());
-            keys.find_map(|key| places.get(&**key)).copied()
-        };
-        self.selected = heir(self.selected).unwrap_or(0);
-        self.top = heir(self.top).unwrap_or(0);
+        self.selected = heir(old, &places, self.selected);
+        self.top = heir(old, &places, self.top);
     }
     fn set_scope(&mut self, scope: usize) {
         let keys = self.keys();
@@ -282,13 +382,13 @@ impl Inventory {
         if let Some(i) = self.shown.get(self.selected) {
             let row = &self.all[*i];
             let text = [&*row.name, &row.state, row.kind, &row.detail].join(" · ");
-            self.details = Some(Details {
-                text: clean(&text, 4000).replace(" · ", "\n"),
-                top: 0,
-                page: 1,
-                close: Rect::ZERO,
-            });
+            self.details = Some(Details::new(&text));
         }
+    }
+    /// Closes the details window and leaves the search field, as another view would.
+    pub fn rest(&mut self) {
+        self.details = None;
+        self.searching = false;
     }
 
     pub fn key(&mut self, key: KeyEvent) -> Act {
@@ -296,15 +396,8 @@ impl Inventory {
             return Act::Ignored;
         }
         if let Some(details) = &mut self.details {
-            match key.code {
-                K::Esc => self.details = None,
-                K::Up => details.top = details.top.saturating_sub(1),
-                K::Down => details.top += 1,
-                K::PageUp => details.top = details.top.saturating_sub(details.page),
-                K::PageDown => details.top += details.page,
-                K::Home => details.top = 0,
-                K::End => details.top = usize::MAX,
-                _ => (),
+            if !details.key(key.code) {
+                self.details = None;
             }
             return Act::Done;
         }
@@ -347,15 +440,9 @@ impl Inventory {
     }
     pub fn mouse(&mut self, mouse: MouseEvent) -> Act {
         let at = Position::new(mouse.column, mouse.row);
-        let wheel = match mouse.kind {
-            M::ScrollUp => -3,
-            M::ScrollDown => 3,
-            _ => 0,
-        };
         let press = mouse.kind == M::Down(MouseButton::Left);
         if let Some(details) = &mut self.details {
-            details.top = details.top.saturating_add_signed(wheel);
-            if press && details.close.contains(at) {
+            if !details.mouse(mouse) {
                 self.details = None;
             }
             return Act::Done;
@@ -363,7 +450,7 @@ impl Inventory {
         if !self.area.contains(at) {
             return Act::Ignored;
         }
-        self.scroll(wheel);
+        self.scroll(wheel(mouse.kind));
         self.searching &= !press;
         let bar = self.table.width > 0 && at.x + 1 == self.table.right();
         let (row, height) = (at.y.saturating_sub(self.table.y), self.table.height);
@@ -440,7 +527,8 @@ impl Inventory {
             "Receipts: read does not mean done".to_owned(),
             String::new(),
         );
-        if !self.data.is_null() {
+        let waiting = self.waiting();
+        if !waiting {
             top_bar = topbar::line(&self.data, columns, epoch(), self.glyphs);
             let [a, b, c] = ["sessions", "subagents", "panes"].map(count);
             sums = format!("Sessions: {a} · Subagents: {b} · Panes: {c}");
@@ -597,18 +685,11 @@ impl Inventory {
                 f.buffer_mut().set_style(area, cursor);
             }
         }
-        if self.shown.len() > height && !table.is_empty() {
-            let part = |n: usize| (n * height / self.shown.len()) as u16;
-            let thumb = part(height).max(1);
-            let end = self.shown.len() - height;
-            let y = usize::from(table.height - thumb) * self.top / end;
-            let bar = Rect::new(table.right() - 1, table.y + y as u16, 1, thumb);
-            f.render_widget(Block::new().bg(color("accent")), bar);
-        }
+        scrollbar(f, table, self.shown.len(), self.top, color("accent"));
 
         let selected = self.shown.get(self.selected).map(|i| &self.all[*i].detail);
         let text = match selected {
-            _ if self.data.is_null() => "Arrows / PgUp / PgDn / Home / End · F6 scope".into(),
+            _ if waiting => "Arrows / PgUp / PgDn / Home / End · F6 scope".into(),
             Some(text) => clean(text, 1000),
             None => "No matching rows · F6 scope · Ctrl+F search".into(),
         };
@@ -617,50 +698,11 @@ impl Inventory {
         (self.scopes, self.search) = (scopes, search);
         self.lines = vec![relay, counts, receipt, coverage];
     }
-    /// The window over the whole screen with everything about one row, as it was when it opened.
+    /// The window with everything about one row, as it was when it opened.
     pub fn draw_details(&mut self, f: &mut Frame) {
-        let color = |role| ink(&self.data, role);
-        let (accent, colors) = (
-            color("accent"),
-            Style::new().bg(color("bg")).fg(color("fg")),
-        );
-        let Some(details) = &mut self.details else {
-            return;
-        };
-        let screen = f.area();
-        let window = screen.centered(Constraint::Percentage(90), Constraint::Percentage(80));
-        let frame = Block::bordered().border_style(accent).style(colors);
-        let inner = frame.inner(window);
-        f.render_widget(Clear, window);
-        f.render_widget(frame, window);
-        let [body, bottom] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
-        let body = body.inner(Margin::new(1, 1));
-        let mut lines: Vec<String> = Vec::new();
-        for text in details.text.lines() {
-            let mut line = String::new();
-            for c in text.chars() {
-                line.push(c);
-                if width(&line) > usize::from(body.width) && line.chars().count() > 1 {
-                    line.pop();
-                    lines.push(std::mem::replace(&mut line, c.into()));
-                }
-            }
-            lines.push(line);
+        if let Some(details) = &mut self.details {
+            details.draw(f, &self.data);
         }
-        details.page = usize::from(body.height).max(1);
-        details.top = details.top.min(lines.len().saturating_sub(details.page));
-        let lines = lines.into_iter().skip(details.top).take(details.page);
-        f.render_widget(
-            Paragraph::new(lines.map(Line::from).collect::<Vec<_>>()),
-            body,
-        );
-        details.close = Rect {
-            width: bottom.width.min(16),
-            ..bottom
-        };
-        let button = Line::from("Close (Esc)").centered();
-        f.render_widget(button.style(colors.bg(accent)), details.close);
     }
 }
 

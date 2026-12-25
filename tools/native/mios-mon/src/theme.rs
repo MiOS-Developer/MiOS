@@ -2,8 +2,9 @@
 // AI-related: usr/share/mios/mios.toml, tools/native/mios-resolver/src/palette.rs, tools/native/mios-mon/src/feed.rs
 //! What a view may draw with: which glyphs the font has, which colours the settings name and how many the terminal shows.
 use mios_resolver::palette;
-use ratatui::{style::Color, text::Span};
+use ratatui::{buffer::Buffer, style::Color, text::Span};
 use serde_json::Value;
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlyphMode {
@@ -84,6 +85,33 @@ impl GlyphMode {
                 focus: "|",
                 ellipsis: "~",
             },
+        }
+    }
+}
+
+/// Signs of the views and what stands for each on a terminal that has ASCII only.
+const PLAIN: [(&str, &str); 6] = [
+    ("╭╮╰╯│┃▏─━┄–—", "++++||'-=---"),
+    ("●○◐◌◇◆◈◉◎×✓", "*o~.o+#@@x+"),
+    ("▶Ⅱ▸★⌕⚠⊘↻↯", ">=>*?!!r!"),
+    ("↑↓←→↳▣▤·›…", "^v<>`##.>~"),
+    ("▁▂▃▄▅▆▇█", "_.:-=+*#"),
+    ("⇅", "%"),
+];
+impl GlyphMode {
+    /// Takes the signs back out of a drawn screen where the terminal cannot show them.
+    pub fn plain(self, drawn: &mut Buffer) {
+        if self != Self::Ascii {
+            return;
+        }
+        let pairs = PLAIN.iter();
+        let pairs = pairs.flat_map(|(from, to)| from.chars().zip(to.chars()));
+        let pairs: HashMap<char, char> = pairs.collect();
+        for cell in &mut drawn.content {
+            let sign = cell.symbol().chars().next();
+            if let Some(ascii) = sign.and_then(|sign| pairs.get(&sign)) {
+                cell.set_char(*ascii);
+            }
         }
     }
 }
@@ -284,6 +312,31 @@ impl Theme {
         colors.into()
     }
 }
+/// The colours of a view's frames, and the light ones once key d asked for them.
+pub struct Inks {
+    given: Value,
+    light: Option<Value>,
+    on: bool,
+}
+impl Inks {
+    pub fn new(given: Value) -> Self {
+        Inks {
+            given,
+            light: None,
+            on: false,
+        }
+    }
+    pub fn toggle(&mut self) {
+        self.on = !self.on;
+        if self.light.is_none() {
+            self.light = Some(Theme::resolve(&crate::config(), true).colors());
+        }
+    }
+    pub fn now(&self) -> &Value {
+        let light = self.light.as_ref().filter(|_| self.on);
+        light.unwrap_or(&self.given)
+    }
+}
 /// The nearest of the 240 fixed colours: the gray ramp for a colour with little saturation, else the cube.
 fn indexed((r, g, b): (u8, u8, u8)) -> u8 {
     let [r, g, b] = [r, g, b].map(f64::from);
@@ -320,6 +373,21 @@ mod tests {
         move |name| {
             let mut set = line.split(' ').filter_map(|v| v.split_once('='));
             set.find(|(k, _)| *k == name).map(|(_, v)| v.to_owned())
+        }
+    }
+
+    #[test]
+    fn a_plain_terminal_gets_ascii() {
+        for (signs, ascii) in PLAIN {
+            assert_eq!(signs.chars().count(), ascii.len(), "{signs}");
+        }
+        for (mode, text) in [
+            (GlyphMode::Unicode, "╭ ● é ▂ ⇅ …"),
+            (GlyphMode::Ascii, "+ * é . % ~"),
+        ] {
+            let mut drawn = Buffer::with_lines(["╭ ● é ▂ ⇅ …"]);
+            mode.plain(&mut drawn);
+            assert_eq!(drawn, Buffer::with_lines([text]));
         }
     }
 
