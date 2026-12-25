@@ -2018,7 +2018,9 @@ outline_opacity_pct = 10
             })
         };
         let field = Regex::new(r"(?m)^ +(?:public static let )?(\w+)(?:: (?:Double|Int|Bool) =|:) (MiOSColorRGBA\(argb: 0x)?([\w.]+)").unwrap();
-        for changes in ["", android::NAMED_PALETTE] {
+        // As shipped the drawer margin equals another size, which would hide a swap.
+        let margin = "theme.shell.drawer_pane_margin_px = 47";
+        for changes in ["", android::NAMED_PALETTE, margin] {
             let data = android::shipped_with(changes);
             let files = render(&data, None).unwrap();
             let theirs = render_all(&data, &android::repo(), false).unwrap();
