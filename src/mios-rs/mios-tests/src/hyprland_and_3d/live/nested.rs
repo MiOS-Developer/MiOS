@@ -1,9 +1,8 @@
 // AI-hint: Live tests of nested sessions: launch targets, private devices and files, scaling, and the global keys over a captured app.
 // AI-related: src/mios-rs/mios-tests/src/hyprland_and_3d/live.rs, tools/native/mios-gen/src/nested_session.rs, tools/native/mios-gen/src/nested_devices.rs, tools/native/mios-gen/src/session_scale.rs, tools/native/mios-gen/src/global_bindings.rs, usr/share/mios/mios.toml
 use super::*;
-use std::{
-    collections::BTreeSet, ffi::c_ulong, io::Write, os::fd::AsRawFd, os::unix::fs::MetadataExt,
-};
+use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+use std::{collections::BTreeSet, ffi::c_ulong, io::Write, os::fd::AsRawFd};
 
 const TRIGGER: u16 = 0x120;
 const CONTROLLER: &str = "keybindings.global.controller";
@@ -14,27 +13,14 @@ const MODS: [(&str, &str, u64); 3] = [
     ("SHIFT", "Shift_L", 1),
 ];
 
-/// Fails the case unless this holds, saying what broke.
-macro_rules! must {
-    ($holds:expr => $($why:tt)+) => {
-        let holds: bool = $holds;
-        if !holds {
-            return Err(format!($($why)+).into());
-        }
-    };
-}
-/// The same, once it holds within this many seconds.
-macro_rules! soon {
-    ($seconds:expr, $holds:expr => $($why:tt)+) => {
-        must!(wait($seconds, || $holds.then_some(())).is_some() => $($why)+)
-    };
-}
-/// Presses a chord, then waits like `soon!`.
-macro_rules! press {
-    ($session:expr, $mods:expr, $key:expr; $($then:tt)+) => {
-        chord(&$session, $mods, $key);
-        soon!($($then)+)
-    };
+/// Repeats a check until it passes, at most this long; then its last failure counts.
+fn within(seconds: f64, check: impl Fn() -> Check) -> Check {
+    let mut last = Ok(());
+    wait(seconds, || {
+        last = check();
+        last.is_ok().then_some(())
+    });
+    last
 }
 /// Fails unless these keys ("a b/c") have these values.
 fn same(whole: &Value, keys: &str, wanted: Value) -> Check {
@@ -42,15 +28,8 @@ fn same(whole: &Value, keys: &str, wanted: Value) -> Check {
     let found = keys
         .split(' ')
         .map(|key| of(key).unwrap_or(json!("missing")));
-    let found = Value::Array(found.collect());
-    must!(found == wanted => "{found}, not {wanted}");
-    Ok(())
-}
-/// The entry of a list whose `key` has this value, or null.
-fn member(list: &Value, key: &str, value: &Value) -> Value {
-    let mut all = list.as_array().into_iter().flatten();
-    let found = all.rfind(|one| one[key] == *value);
-    found.cloned().unwrap_or_default()
+    let found: Value = found.collect();
+    ensure(found == wanted, &format!("{keys} are {wanted}"), &found)
 }
 fn number(value: &Value) -> f64 {
     value.as_f64().unwrap_or(f64::NAN)
@@ -69,11 +48,7 @@ fn names(folder: &Path) -> Vec<String> {
 
 /// The scale that shows the whole nested desktop on an output: the nearest one the compositor accepts.
 fn fit(width: f64, height: f64) -> f64 {
-    let nested = |key| {
-        let value = setting(&["desktop", "nested", key]);
-        let whole = value.as_integer().map(|n| n as f64);
-        value.as_float().or(whole).unwrap()
-    };
+    let nested = |key| number(&json!(setting(&["desktop", "nested", key])));
     let wanted = (width / nested("width")).min(height / nested("height"));
     let near = (wanted * 120.0).round();
     let all = nested("scale_min") * 120.0..=nested("scale_max") * 120.0;
@@ -100,12 +75,13 @@ fn shell_layers(layers: &Value) -> Vec<&Value> {
 /// The shell shrinks with the session: no layer is larger on screen than the output, and wide ones are thin bars.
 fn shell_shrinks(layers: &Value, output: &Value) -> Check {
     let ([width, height, scale], all) = (size(output), shell_layers(layers));
-    must!(all.len() >= 2 => "too few shell layers: {all:?}");
+    ensure(all.len() >= 2, "there are two shell layers", &all)?;
     for one in all {
         let [w, h] = ["w", "h"].map(|key| (number(&one[key]) * scale).round());
         let bar = w < width * 0.5 || h <= height * 0.2;
         let fine = w <= width + 1.0 && h <= height + 1.0 && bar;
-        must!(fine || w * h == 0.0 => "{} is {w}x{h} on {width}x{height}", one["namespace"]);
+        let what = format!("{} fits on {width}x{height}", one["namespace"]);
+        ensure(fine || w * h == 0.0, &what, (w, h))?;
     }
     Ok(())
 }
@@ -120,6 +96,14 @@ fn bound(binds: &Value, mods: &str, key: &str) -> usize {
     let all = binds.as_array().into_iter().flatten();
     all.filter(same).count()
 }
+/// Fails unless each of these keys ("a b") is bound with exactly these modifiers.
+fn all_bound(binds: &Value, mods: &str, keys: &str) -> Check {
+    for key in keys.split(' ') {
+        let times = bound(binds, mods, key);
+        ensure(times > 0, &format!("{mods} {key} is bound"), times)?;
+    }
+    Ok(())
+}
 /// How many colours a picture has when it is shrunk to 64x64; an empty output has one or a few.
 fn colours(picture: &Picture) -> usize {
     let (w, h) = (picture.width / 64, picture.height / 64);
@@ -127,16 +111,18 @@ fn colours(picture: &Picture) -> usize {
     let colours = blocks.map(|b| b.mean().map(|c| c.round() as u8));
     colours.collect::<BTreeSet<_>>().len()
 }
-/// Programs called `name` that belong to the session with this runtime folder.
-fn programs(runtime: &Path, name: &str) -> Vec<u32> {
+/// Whether the session with this runtime folder is taking a screenshot.
+fn shooting(runtime: &Path) -> bool {
     let mine = format!("XDG_RUNTIME_DIR={}\0", runtime.display());
-    let of = |pid: &u32| {
-        let whole = |file| fs::read(format!("/proc/{pid}/{file}")).unwrap_or_default();
-        let has = |file, text: &str| String::from_utf8_lossy(&whole(file)).contains(text);
-        has("cmdline", name) && has("environ", &mine)
+    let has = |pid: &str, file: &str, text: &str| {
+        let whole = fs::read(format!("/proc/{pid}/{file}")).unwrap_or_default();
+        String::from_utf8_lossy(&whole).contains(text)
     };
-    let pids = names(Path::new("/proc")).into_iter();
-    pids.filter_map(|pid| pid.parse().ok()).filter(of).collect()
+    let mut pids = names(Path::new("/proc")).into_iter();
+    pids.any(|pid| {
+        let program = pid.parse::<u32>().is_ok() && has(&pid, "cmdline", "mios-shot");
+        program && has(&pid, "environ", &mine)
+    })
 }
 
 /// A chord as a keyboard makes it: each modifier held as its own key.
@@ -157,14 +143,21 @@ fn chord(session: &Session, mods: &str, key: &str) {
 fn scale(session: &Session) -> f64 {
     number(&session.monitor()["scale"])
 }
-fn focus(session: &Session, address: &str) -> Check {
-    session.dispatch(&format!("focus({{window='address:{address}'}})"))?;
-    soon!(4.0, (session.json("activewindow")["address"] == address) => "{address} got no focus");
-    Ok(())
+/// Fails if the session's own log has this text.
+fn log_lacks(session: &Session, text: &str) -> Check {
+    let log = fs::read(session.runtime.join("desktop.log"))?;
+    lacks(&String::from_utf8_lossy(&log), &[text])
 }
-fn runtime_text(session: &Session, name: &str) -> String {
-    let bytes = fs::read(session.runtime.join(name)).unwrap_or_default();
-    String::from_utf8_lossy(&bytes).into()
+/// The window a session has in the desktop around it, or null.
+fn window_of(session: &Session) -> Value {
+    let address = session.about["parent_window"].as_str().unwrap_or_default();
+    named(&session.parent.json("clients"), "address", address)
+}
+fn fits_soon(session: &Session, seconds: f64) -> Check {
+    within(seconds, || {
+        let output = session.monitor();
+        ensure(fits(&output), "the session's output fits", output)
+    })
 }
 /// Everything a launch inside `parent` leaves there while it runs: its folder, its seat and its window.
 fn launched(parent: &Session) -> Vec<String> {
@@ -179,46 +172,42 @@ fn launched(parent: &Session) -> Vec<String> {
     all.sort();
     all
 }
-/// Opens a session inside another one; `args` start with the target, and `_` in them is a space.
-fn inside(parent: &Session, plan: Plan, args: &str) -> Fallible<Session> {
-    target(plan, args).open_in(parent)
-}
-fn target(plan: Plan, args: &str) -> Plan {
-    let args = format!("--target {args}");
+/// The shipped settings with these launcher arguments; `_` in one is a space.
+fn launch(args: &str) -> Plan {
     let args: Vec<String> = args.split(' ').map(|arg| arg.replace('_', " ")).collect();
-    plan.args(&args.iter().map(String::as_str).collect::<Vec<_>>())
+    Plan::default().args(&args.iter().map(String::as_str).collect::<Vec<_>>())
 }
 /// A launch in `parent` that must be refused for this reason and leave nothing.
-fn refused(parent: &Session, plan: Plan, args: &str, why: &str) -> Check {
-    let before = launched(parent);
-    let (code, told) = target(plan, args).refused_in(parent)?;
-    must!(code == 1 && told.contains(why) => "{args}: exit {code}, not {why}: {told}");
-    soon!(5.0, (launched(parent) == before) => "{args} left {:?}", launched(parent));
-    Ok(())
+fn refused(parent: &Session, plan: Plan, why: &str) -> Check {
+    let now = || launched(parent);
+    let (args, before) = (plan.args.join(" "), now());
+    let (code, told) = plan.refused_in(parent)?;
+    let what = format!("{args} is refused: {why}");
+    ensure(code == 1 && told.contains(why), &what, (code, told))?;
+    let what = format!("{args} leaves nothing");
+    within(5.0, || ensure(now() == before, &what, now()))
 }
 /// Where the desktop around a session finds it.
 fn link(session: &Session) -> PathBuf {
     let around = Path::new(&session.parent.env["XDG_RUNTIME_DIR"]);
     around.join(format!("mios-nested-desktop-{}", session.launcher.id()))
 }
-/// Ends a session; its folder, link and seat entry must go with it.
+/// Ends a session; its link and seat entry must go with it.
 fn finish(session: Session) -> Check {
-    let mut all = vec![session.runtime.clone(), link(&session)];
+    let mut all = vec![link(&session)];
     all.extend(session.about["registry"].as_str().map(PathBuf::from));
     session.close()?;
-    let left = || all.iter().find(|path| path.symlink_metadata().is_ok());
-    soon!(2.0, left().is_none() => "the session left {:?}", left());
-    Ok(())
+    let gone = || all.iter().all(|path| path.symlink_metadata().is_err());
+    until(2.0, &format!("{all:?} are gone"), gone)
 }
 /// A seat's entry in the registry of the desktop around it.
 fn seat(parent: &Session, name: &str) -> Fallible<Value> {
     let file = format!("mios/nested-sessions/{name}.json");
-    Ok(serde_json::from_str(&runtime_text(parent, &file))?)
+    let entry = fs::read(parent.runtime.join(file))?;
+    Ok(serde_json::from_slice(&entry)?)
 }
 /// The parent that other sessions open in. Its seat has a private /tmp, so nothing in it reaches the host's files.
-fn lab(plan: Plan) -> Fallible<Session> {
-    plan.args(&["--layout", "pip", "--seat", "lab"]).open()
-}
+const LAB: &str = "--layout pip --seat lab";
 
 /// Lists the input devices, the seat, what opening another device gave, /tmp, the 3D room's status file and input events.
 const LOOK: &str = r#"export LC_ALL=C; exec > "$1.part" 2>&1
@@ -228,23 +217,27 @@ stat -c '%i %d' /tmp; echo $(stat -c '%i %d' /tmp/hypr3d-status.txt 2>/dev/null)
 [ -z "$3" ] || echo $(timeout 15 dd if="$3" bs=24 count=4 status=none | od -An -v -w24 -tu2)
 mv "$1.part" "$1"
 "#;
-/// Runs that as a child of the session's compositor; it also reads events from `device` while the pads are pressed.
-fn look(s: &Session, other: &str, device: &str, pads: &[Pad]) -> Fallible<[String; 6]> {
+/// Runs that as a child of the session's compositor. With pads, it opens the last and reads the first while they are pressed.
+fn look(s: &Session, pads: &[Pad]) -> Fallible<Value> {
+    let device = pads.first().map_or("", |pad| &pad.node);
+    let other = pads.last().map_or("/dev/input/event0", |pad| &pad.node);
     // The runtime folder, unlike /tmp, is the same inside and outside.
     let (script, seen) = (s.runtime.join("look.sh"), s.runtime.join("look"));
     write(&script, LOOK);
     fs::remove_file(&seen).ok();
     let (at, to) = (script.display(), seen.display());
     let run = format!("hl.exec_cmd(\"sh '{at}' '{to}' '{other}' '{device}'\")");
-    must!(s.eval(&run)? == "ok" => "not started: {run}");
+    let told = s.eval(&run)?;
+    ensure(told == "ok", &format!("{run} starts"), told)?;
     let told = wait(20.0, || {
         pads.iter().for_each(Pad::press);
         pause(0.25);
         fs::read_to_string(&seen).ok()
     });
     let told = told.ok_or("nothing came back from inside the session")?;
-    let mut lines = told.lines().map(String::from);
-    Ok([(); 6].map(|()| lines.next().unwrap_or_default()))
+    let names = ["devices", "seat", "other", "tmp", "status", "events"];
+    let seen = names.map(String::from).into_iter();
+    Ok(seen.zip(told.lines().map(Value::from)).collect())
 }
 /// A file's identity, as `look` reports it.
 fn identity(path: impl AsRef<Path>) -> String {
@@ -295,7 +288,8 @@ impl Pad {
         };
         let node = wait(5.0, || names(all).into_iter().find(named));
         let node = format!("/dev/input/{}", node.ok_or("no joystick appeared")?);
-        soon!(5.0, fs::File::open(&node).is_ok() => "{node} is not readable");
+        let readable = || fs::File::open(&node).is_ok();
+        until(5.0, &format!("{node} is readable"), readable)?;
         Ok(Pad { device, node })
     }
     fn press(&self) {
@@ -313,21 +307,20 @@ fn capturing(escape: &str) -> Plan {
     plan.set("keybindings.global", "bypass_mod", &format!("\"{escape}\""))
 }
 /// Opens a session with a terminal that is fullscreen, and so captured; gives its address.
-fn captured(plan: Plan) -> Fallible<(Session, String)> {
-    let mut session = plan.open()?;
+fn captured(escape: &str) -> Fallible<(Session, String)> {
+    let mut session = capturing(escape).open()?;
     let window = session.terminal("mios-keys-test", "keys", "sleep 300")?;
-    focus(&session, &window)?;
+    session.focus(&window)?;
     fullscreen(&session, &window, "SUPER", 2)?;
     let context = session.ask("MIOS_INPUT_POLICY.context()");
-    must!(context == "app-capture" => "a fullscreen app has the context {context}");
+    ensure(context == "app-capture", "F11 captures the app", context)?;
     Ok((session, window))
 }
 /// F11 with these modifiers gives the window this fullscreen state.
 fn fullscreen(session: &Session, window: &str, mods: &str, state: u64) -> Check {
     chord(session, mods, "F11");
-    let now = || session.window(window).unwrap_or_default()["fullscreen"].clone();
-    soon!(5.0, (now() == state) => "{mods} F11 gave fullscreen {}, not {state}", now());
-    Ok(())
+    let now = || session.window(window).unwrap_or_default();
+    within(5.0, || same(&now(), "fullscreen", json!([state])))
 }
 
 /// The MiOS menu opens on one tmux client and acts, by real keys and by the controller's route.
@@ -352,10 +345,10 @@ fn tmux_menu(session: &mut Session) -> Check {
     let client = || ask(&["list-clients", "-F", "#{client_name}"]).ok();
     let client = wait(10.0, || client().filter(|name| !name.is_empty()));
     let client = client.ok_or("no tmux client")?;
-    focus(session, &window)?;
+    session.focus(&window)?;
     ask(&["split-window", "-t", "u1"])?;
     let route = ask(&["show", "-sv", "@mios-menu-keys"])?;
-    must!(route == "C-b Space" => "the menu's published route is {route}");
+    ensure(route == "C-b Space", "the menu publishes its route", route)?;
     let mouse = ask(&["show", "-s", "terminal-features"])?;
     has(&mouse, &["linux:mouse"])?;
     // The menu is a popup of miosd on that client.
@@ -366,15 +359,16 @@ fn tmux_menu(session: &mut Session) -> Check {
     };
     let send = |keys: &[&str]| ask(&[&["send-keys", "-c", &client, "-K"], keys].concat());
     for way in ["real keys", "the controller's route"] {
-        must!(!zoomed() => "a pane is zoomed before the menu");
-        if way == "real keys" {
+        let real = way == "real keys";
+        ensure(!zoomed(), "no pane is zoomed before the menu", way)?;
+        if real {
             chord(session, "CTRL", "b");
             chord(session, "", "space");
         } else {
             send(&["C-b", "Space"])?;
         }
-        soon!(5.0, open() => "the tmux menu does not open by {way}");
-        if way == "real keys" {
+        until(5.0, &format!("the tmux menu opens by {way}"), open)?;
+        if real {
             chord(session, "SHIFT", "p");
             chord(session, "", "z");
         } else {
@@ -382,104 +376,99 @@ fn tmux_menu(session: &mut Session) -> Check {
             pause(0.4);
             send(&["z"])?;
         }
-        soon!(4.0, zoomed() => "Zoom in the tmux menu does nothing by {way}");
-        soon!(5.0, !open() => "the tmux menu stays open by {way}");
+        until(4.0, &format!("Zoom in the tmux menu acts by {way}"), zoomed)?;
+        until(5.0, &format!("the tmux menu closes by {way}"), || !open())?;
         ask(&["resize-pane", "-Z", "-t", "u1"])?;
     }
     Ok(())
 }
 
-/// The person's own settings file and document portals, which a case must not change.
-fn personal() -> (Option<Vec<u8>>, usize) {
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-    // Nested sessions mount theirs in their own folders.
-    let own = |line: &&str| line.contains("fuse.portal") && !line.contains("mios-nested-desktop-");
-    let settings = fs::read(home.join(".config/mios/mios.toml")).ok();
-    (settings, mounts.lines().filter(own).count())
-}
-
 fn fits_and_zooms() -> Check {
     needs_path("/usr/libexec/mios/mios-inputd")?;
     let launcher = Host::here()?.launcher.display().to_string();
-    let before = personal();
-    let mut plan = plain();
+    let mut plan = Plan::default();
     let verb = |program: &str| format!("[\"{program}\", \"session-scale\", ");
     let (shipped, ours) = (verb("/usr/bin/mios-gen"), verb(&launcher));
     plan.settings = plan.settings.replace(&shipped, &ours);
     let session = plan.open()?;
-    soon!(8.0, fits(&session.monitor()) => "the output does not fit: {}", session.monitor());
+    fits_soon(&session, 8.0)?;
     let output = session.monitor();
-    must!(scale(&session) < 1.0 => "a PiP does not scale the desktop down: {output}");
-    lacks(&runtime_text(&session, "desktop.log"), &["nvalid scale"])?;
+    ensure(
+        scale(&session) < 1.0,
+        "a PiP scales the desktop down",
+        &output,
+    )?;
+    log_lacks(&session, "nvalid scale")?;
     let shell = |one: &&Value| {
         let name = one["namespace"].to_string();
         name.contains("mios") || name.contains("quickshell")
     };
-    let shown = || session.json("layers");
-    let count = || shell_layers(&shown()).into_iter().filter(shell).count();
-    soon!(20.0, (count() >= 2) => "the session's shell did not appear: {}", shown());
+    within(20.0, || {
+        let all = session.json("layers");
+        let shown = shell_layers(&all).into_iter().filter(shell).count();
+        ensure(shown >= 2, "the session's shell appears", all)
+    })?;
     pause(1.0);
-    shell_shrinks(&shown(), &output)?;
-    let binds = session.json("binds");
-    for key in ["equal", "minus", "0", "mouse_up", "mouse_down"] {
-        must!(bound(&binds, "SUPER CTRL", key) > 0 => "SUPER+CTRL+{key} is not bound");
-    }
+    shell_shrinks(&session.json("layers"), &output)?;
+    let keys = "equal minus 0 mouse_up mouse_down";
+    all_bound(&session.json("binds"), "SUPER CTRL", keys)?;
 
     let base = scale(&session);
     let larger = || scale(&session) > base + 1e-6;
+    let smaller = || scale(&session) < base - 1e-6;
     let is_base = || (scale(&session) - base).abs() < 1e-6;
-    press!(session, "SUPER CTRL", "equal"; 8.0, larger() => "SUPER+CTRL+= does not zoom in");
+    chord(&session, "SUPER CTRL", "equal");
+    until(8.0, "SUPER+CTRL+= zooms in", larger)?;
     chord(&session, "SUPER CTRL", "minus");
-    press!(session, "SUPER CTRL", "minus"; 8.0, (scale(&session) < base - 1e-6) => "SUPER+CTRL+- twice does not zoom out");
-    press!(session, "SUPER CTRL", "0"; 8.0, is_base() => "SUPER+CTRL+0 does not reset the zoom");
-    must!(personal() == before => "zooming a nested session wrote the user's settings");
+    chord(&session, "SUPER CTRL", "minus");
+    until(8.0, "SUPER+CTRL+- twice zooms out", smaller)?;
+    chord(&session, "SUPER CTRL", "0");
+    until(8.0, "SUPER+CTRL+0 resets the zoom", is_base)?;
 
     // From here the session stands in for a desktop around another session, then for one with none.
     let desktop = tempfile::tempdir()?;
     let at = |name: &str| desktop.path().join(name);
-    let (sockets, settings) = (at("hypr"), at("mine.toml"));
-    std::os::unix::fs::symlink(session.runtime.join("hypr"), sockets)?;
+    let settings = at("mine.toml");
+    symlink(session.runtime.join("hypr"), at("hypr"))?;
     let verb = |way: &str| {
         let run = session.run(&launcher).args(["session-scale", way]);
         let run = run.env("XDG_RUNTIME_DIR", desktop.path());
         run.env("MIOS_USER_TOML", &settings).ok()
     };
     let window = || session.json("activewindow")["address"].clone();
-    soon!(20.0, window().is_string() => "the session has no focused window");
+    until(20.0, "a window has the focus", || window().is_string())?;
     let inner = at("mios-nested-desktop-route/session.json");
     let mut about = session.about.clone();
     about["parent_window"] = window();
     write(&inner, &about.to_string());
     has(&verb("up")?, &["nested session zoom"])?;
-    soon!(8.0, larger() => "the focused nested session does not zoom");
+    until(8.0, "the focused nested session zooms", larger)?;
     verb("reset")?;
-    soon!(8.0, is_base() => "the focused nested session does not reset");
+    until(8.0, "the focused nested session resets", is_base)?;
 
     fs::remove_file(&inner)?;
     let kept = "[identity]\nkeep = \"this\"\n";
     write(&settings, kept);
-    let private = std::os::unix::fs::PermissionsExt::from_mode(0o600);
-    fs::set_permissions(&settings, private)?;
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o600))?;
     verb("up")?;
-    soon!(8.0, larger() => "the output's scale does not step");
+    until(8.0, "the output's scale steps", larger)?;
     let (output, saved) = (session.monitor(), fs::read_to_string(&settings)?);
     let name = output["name"].as_str().ok_or("the output has no name")?;
     let table: toml::Table = saved.parse()?;
     let step = &table["desktop"]["hyprland"]["monitors"][name]["scale"];
     let off = step.as_float().unwrap_or_default() - scale(&session);
-    must!(off.abs() < 1e-6 => "the saved scale {step} is not the live one: {output}");
-    must!(saved.starts_with(kept) => "other settings changed: {saved}");
-    let mode = fs::metadata(&settings)?.mode() & 0o777;
-    must!(mode == 0o600 => "the settings are no longer private: {mode:o}");
+    ensure(off.abs() < 1e-6, "the saved scale is live", (step, &output))?;
+    ensure(saved.starts_with(kept), "other settings are kept", &saved)?;
+    let mode = format!("{:o}", fs::metadata(&settings)?.mode() & 0o777);
+    ensure(mode == "600", "the settings stay private", mode)?;
     let mark = session.ask(&format!("type((MIOS_SCALE_EXPLICIT or {{}})['{name}'])"));
-    must!(mark == "number" => "the scale is not marked as chosen: {mark}");
+    ensure(mark == "number", "the scale is marked as chosen", mark)?;
     verb("reset")?;
     let left = fs::read_to_string(&settings)?;
-    must!(left.starts_with("[identity]") && !left.contains("monitors") => "reset left {left}");
-    finish(session)?;
-    must!(personal() == before => "the case changed the user's settings or portals");
-    Ok(())
+    let reset = left.starts_with("[identity]") && !left.contains("monitors");
+    ensure(reset, "reset removes only the scale", left)?;
+    // This also finds that a zoom wrote the person's own settings.
+    finish(session)
 }
 
 fn keys_over_an_app() -> Check {
@@ -487,134 +476,148 @@ fn keys_over_an_app() -> Check {
     needs_path("/usr/bin/mios-shot")?;
     needs_path("/usr/bin/miosd")?;
     // Control: a key that is no escape does nothing over the app, and works again beside it.
-    let (session, window) = captured(capturing("SUPER+ALT"))?;
+    let (session, window) = captured("SUPER+ALT")?;
     let base = scale(&session);
-    let larger = || (scale(&session) > base + 1e-6).then_some(());
+    let larger = || scale(&session) > base + 1e-6;
     chord(&session, "SUPER CTRL", "equal");
-    must!(wait(5.0, larger).is_none() => "a key that is no escape acts over a captured app");
+    let still = until(5.0, "it zooms", larger).is_err();
+    ensure(
+        still,
+        "a key that is no escape does nothing over the app",
+        (),
+    )?;
     fullscreen(&session, &window, "SUPER CTRL", 0)?;
     chord(&session, "SUPER CTRL", "equal");
-    must!(wait(5.0, larger).is_some() => "SUPER+CTRL+= does not zoom beside the app");
+    until(5.0, "SUPER+CTRL+= zooms beside the app", larger)?;
     finish(session)?;
 
-    let (mut session, window) = captured(capturing("SUPER+CTRL"))?;
+    let (mut session, window) = captured("SUPER+CTRL")?;
     let errors = session.ctl(&["configerrors"]).to_lowercase();
-    must!(errors.is_empty() || errors.contains("no errors") => "configuration: {errors}");
-    lacks(&runtime_text(&session, "desktop.log"), &["section failed"])?;
+    let none = errors.is_empty() || errors.contains("no errors");
+    ensure(none, "the configuration has no errors", errors)?;
+    log_lacks(&session, "section failed")?;
     let binds = session.json("binds");
-    must!(bound(&binds, "", "Print") == 1 => "Print is not bound exactly once");
-    let mut keys = vec![("SUPER", "F11".into())];
-    keys.extend(["Print", "F11", "Escape"].map(|key| ("SUPER CTRL", key.into())));
-    keys.extend((0..10).map(|n| ("SUPER", n.to_string())));
-    keys.extend((0..10).map(|n| ("SUPER SHIFT", n.to_string())));
-    for (mods, key) in keys {
-        must!(bound(&binds, mods, &key) > 0 => "{mods} {key} is not bound");
-    }
+    let prints = bound(&binds, "", "Print");
+    ensure(prints == 1, "Print is bound exactly once", prints)?;
+    let digits = "0 1 2 3 4 5 6 7 8 9";
+    all_bound(&binds, "SUPER", &format!("F11 {digits}"))?;
+    all_bound(&binds, "SUPER CTRL", "Print F11 Escape")?;
+    all_bound(&binds, "SUPER SHIFT", digits)?;
     let taken = session.ask("tostring(MIOS_INPUT_POLICY.captured(hl.get_active_window()))");
-    must!(taken == "true" => "captured() of a fullscreen app: {taken}");
+    ensure(taken == "true", "a fullscreen app is captured()", taken)?;
 
     let base = scale(&session);
-    press!(session, "SUPER CTRL", "equal"; 5.0, (scale(&session) > base + 1e-6) => "SUPER+CTRL+= does not zoom over the app");
+    chord(&session, "SUPER CTRL", "equal");
+    let larger = || scale(&session) > base + 1e-6;
+    until(5.0, "SUPER+CTRL+= zooms over the app", larger)?;
     session.eval("mios_nested_zoom('reset')")?;
-    soon!(4.0, ((scale(&session) - base).abs() < 1e-6) => "the zoom does not reset");
+    let is_base = || (scale(&session) - base).abs() < 1e-6;
+    until(4.0, "the zoom resets", is_base)?;
+    let shooting = || shooting(&session.runtime);
     chord(&session, "SUPER", "c");
     pause(1.1);
-    must!(session.window(&window).is_some() => "SUPER+C closed the captured app");
-    let shots = || programs(&session.runtime, "mios-shot");
+    let kept = session.window(&window).is_some();
+    ensure(kept, "SUPER+C leaves the captured app open", ())?;
     chord(&session, "", "Print");
     pause(1.5);
-    must!(shots().is_empty() => "Print took a picture over the captured app");
-    press!(session, "SUPER CTRL", "Print"; 4.0, !shots().is_empty() => "SUPER+CTRL+Print starts no screenshot");
+    ensure(!shooting(), "Print does nothing over the captured app", ())?;
+    chord(&session, "SUPER CTRL", "Print");
+    until(4.0, "SUPER+CTRL+Print starts a screenshot", shooting)?;
     // Escape ends the selection, as for a person, so that it lets go of the keyboard.
-    press!(session, "", "Escape"; 4.0, shots().is_empty() => "Escape does not cancel the screenshot");
+    chord(&session, "", "Escape");
+    until(4.0, "Escape cancels the screenshot", || !shooting())?;
 
-    focus(&session, &window)?;
+    session.focus(&window)?;
     fullscreen(&session, &window, "SUPER CTRL", 0)?;
     let context = session.ask("MIOS_INPUT_POLICY.context()");
-    must!(context != "app-capture" => "the app is still captured beside fullscreen");
+    ensure(context != "app-capture", "F11 frees the app", context)?;
     fullscreen(&session, &window, "SUPER CTRL", 2)?;
     fullscreen(&session, &window, "SUPER CTRL", 0)?;
     for id in [2, 1] {
         chord(&session, "SUPER", &id.to_string());
-        let now = || session.json("activeworkspace")["id"].clone();
-        soon!(4.0, (now() == id) => "SUPER+{id} shows workspace {}", now());
+        let now = || session.json("activeworkspace");
+        within(4.0, || same(&now(), "id", json!([id])))?;
     }
-    focus(&session, &window)?;
-    press!(session, "SUPER", "c"; 5.0, session.window(&window).is_none() => "SUPER+C does not close a free app");
+    session.focus(&window)?;
+    chord(&session, "SUPER", "c");
+    let closed = || session.window(&window).is_none();
+    until(5.0, "SUPER+C closes a free app", closed)?;
     tmux_menu(&mut session)?;
     finish(session)
 }
 
-/// The shipped settings.
-fn plain() -> Plan {
-    Plan::default()
-}
-
 fn launch_targets() -> Check {
     needs(&["grim"])?;
-    let lab = lab(plain())?;
+    let lab = launch(LAB).open()?;
     let (about, tmp) = (&lab.about, lab.runtime.join("tmp"));
     let pad = tmp.join("mios-hypr3d-pad.bin");
     let keys = "target seat devices physical_controllers_assigned tmp pad_state";
     same(about, keys, json!(["pip", "lab", [], false, tmp, pad]))?;
-    let around = || lab.parent.json("clients");
-    let own = || member(&around(), "address", &about["parent_window"]);
-    soon!(3.0, (own()["pinned"] == true) => "the session is no pinned PiP: {}", own());
-    let [devices, _, other, tmp_inside, ..] = look(&lab, "/dev/input/event0", "", &[])?;
-    must!(devices.is_empty() => "devices nobody assigned are listed: {devices}");
-    has(&other, &["No such file"])?;
-    must!(tmp_inside == identity(&tmp) => "/tmp is not the session's own");
+    within(3.0, || same(&window_of(&lab), "pinned", json!([true])))?;
+    // No devices that nobody assigned, and a /tmp of its own.
+    let seen = look(&lab, &[])?;
+    same(&seen, "devices tmp", json!(["", identity(&tmp)]))?;
+    has(&seen["other"].to_string(), &["No such file"])?;
     let masks = names(&lab.runtime.join("private"));
-    must!(masks.is_empty() => "a private /tmp still has masked files: {masks:?}");
+    ensure(masks.is_empty(), "a private /tmp masks no files", masks)?;
 
     // A whole output.
-    refused(&lab, plain(), "output --output NOPE-9", "is not attached")?;
-    let args = "output --output WAYLAND-1 --seat out1 --user Second_User";
-    let session = inside(&lab, plain(), args)?;
-    let output = |name: &str| member(&lab.json("monitors"), "name", &json!(name));
-    let window = |of: &Session| lab.window(of.about["parent_window"].as_str()?);
-    let covers = |of: &Session, name: &str| {
-        let place = |w: Value| number(&w["fullscreen"]) > 0.0 && w["monitor"] == output(name)["id"];
-        window(of).is_some_and(place)
+    let nowhere = launch("--target output --output NOPE-9");
+    refused(&lab, nowhere, "is not attached")?;
+    let args = "--target output --output WAYLAND-1 --seat out1 --user Second_User";
+    let session = launch(args).open_in(&lab)?;
+    let covers = |session: &Session, name: &str| {
+        let what = format!("the session is fullscreen on {name}");
+        within(2.0, || {
+            let window = window_of(session);
+            let there = window["monitor"] == lab.output(name)["id"];
+            ensure(there && number(&window["fullscreen"]) > 0.0, &what, window)
+        })
     };
-    soon!(2.0, covers(&session, "WAYLAND-1") => "the session is not fullscreen on the output");
-    must!(window(&session).unwrap()["pinned"] == false => "a session on an output is pinned");
+    covers(&session, "WAYLAND-1")?;
+    same(&window_of(&session), "pinned", json!([false]))?;
     let wanted = json!(["output", "WAYLAND-1", "out1", "Second User", "native"]);
     same(&session.about, "target output seat user scale_mode", wanted)?;
     let tmux = session.about["tmux_socket"].as_str().unwrap_or_default();
-    must!(tmux.ends_with("/mios-nested-out1") => "the seat has no tmux of its own: {tmux}");
+    let own = tmux.ends_with("/mios-nested-out1");
+    ensure(own, "the seat has a tmux of its own", tmux)?;
     let (width, height) = lab.size();
-    let whole = |[w, h, scale]: [f64; 3]| {
+    within(2.0, || {
+        let output = session.monitor();
+        let [w, h, scale] = size(&output);
         let off = (w - width.round()).abs() + (h - height.round()).abs();
-        scale == 1.0 && off <= 4.0
-    };
-    soon!(2.0, whole(size(&session.monitor())) => "the session does not cover the output pixel by pixel");
+        let whole = scale == 1.0 && off <= 4.0;
+        ensure(whole, "it covers the output pixel by pixel", output)
+    })?;
     let wanted = json!(["running", "Second User", "output", "WAYLAND-1", session.pid]);
     let entry = seat(&lab, "out1")?;
     same(&entry, "state user target output compositor_pid", wanted)?;
-    refused(&lab, plain(), "window --seat out1", "already in use")?;
+    let taken = launch("--target window --seat out1");
+    refused(&lab, taken, "already in use")?;
     finish(session)?;
 
     // The remote display, which may attach late.
-    let late = || {
+    let late = |args: &str| {
         let table = "desktop.nested.targets.remote";
-        let plan = plain().set(table, "outputs", "[\"WAYLAND-2\"]");
+        let plan = launch(args).set(table, "outputs", "[\"WAYLAND-2\"]");
         plan.set(table, "wait_ms", "8000")
     };
     let none = "no remote display output is attached";
-    refused(&lab, late(), "remote", none)?;
+    refused(&lab, late("--target remote"), none)?;
     let display = setting(&["remote", "rdp", "virtual_output"]);
     let display = display.as_str().unwrap();
     lab.ctl(&["output", "create", "headless", display]);
-    let headless = || member(&lab.json("monitors all"), "name", &json!(display));
-    let drawable = || number(&headless()["width"]) > 0.0;
-    let usable = wait(2.0, || drawable().then_some(())).is_some();
+    let width = || named(&lab.json("monitors all"), "name", display)["width"].clone();
+    let usable = wait(2.0, || (number(&width()) > 0.0).then_some(())).is_some();
     // Some graphics drivers cannot draw a headless output in a nested compositor: it stays empty and unused.
-    if headless()["width"] == 0 {
-        refused(&lab, late(), "remote", none)?;
+    if width() == 0 {
+        refused(&lab, late("--target remote"), none)?;
     }
     lab.ctl(&["output", "remove", display]);
-    let (kind, name) = [("wayland", "WAYLAND-2"), ("headless", display)][usize::from(usable)];
+    let (kind, name) = match usable {
+        true => ("headless", display),
+        false => ("wayland", "WAYLAND-2"),
+    };
     let before = launched(&lab);
     let (session, waited) = thread::scope(|scope| {
         let attach = scope.spawn(|| {
@@ -623,128 +626,127 @@ fn launch_targets() -> Check {
             lab.ctl(&["output", "create", kind, name]);
             waited
         });
-        let session = inside(&lab, late(), "remote --seat rem1");
+        let session = late("--target remote --seat rem1").open_in(&lab);
         (session, attach.join().unwrap())
     });
     let mut session = session?;
-    must!(waited => "the session started before its display attached");
+    ensure(waited, "the session waits for its display", ())?;
     let (own, about) = (session.monitor(), &session.about);
     let instance = &about["instance"];
     let wanted = json!({"mode": "mirror", "runtime": session.runtime, "output": own["name"],
             "hypr_instance": instance["instance"], "wayland_display": instance["wl_socket"]});
     let wanted = json!(["remote", name, name, wanted]);
     same(about, "target remote/output output serve", wanted)?;
-    soon!(2.0, covers(&session, name) => "the session is not fullscreen on {name}");
-    must!(own["scale"] == 1.0 => "the remote session is scaled: {own}");
-    let [w, h, _] = size(&output(name));
-    let drawn = || {
+    covers(&session, name)?;
+    let unscaled = own["scale"] == 1.0;
+    ensure(unscaled, "the remote session is not scaled", &own)?;
+    let [w, h, _] = size(&lab.output(name));
+    until(2.5, "the remote output shows the session", || {
         let mut grim = lab.command("grim");
-        let shot = grim.args(["-t", "ppm", "-o", name, "-"]).output().ok()?;
-        let shot = Picture::read(&shot.stdout).ok()?;
-        let shape = shot.width as f64 / shot.height as f64;
-        ((shape - w / h).abs() < 0.005 && colours(&shot) > 8).then_some(())
-    };
-    wait(2.5, drawn).ok_or("the remote output does not show the session")?;
+        let shot = grim.args(["-t", "ppm", "-o", name, "-"]).output();
+        shot.is_ok_and(|shot| {
+            Picture::read(&shot.stdout).is_ok_and(|shot| {
+                let shape = shot.width as f64 / shot.height as f64;
+                (shape - w / h).abs() < 0.005 && colours(&shot) > 8
+            })
+        })
+    })?;
     // Its display came after the launch.
     session.before = session.parent.as_it_is()?;
     finish(session)?;
     lab.ctl(&["output", "remove", name]);
 
     // Without a seat: the host's /tmp, with the plugins' files masked.
-    let session = inside(&lab, plain(), "window")?;
+    let session = launch("--target window").open_in(&lab)?;
     let wanted = json!(["", "shared", null]);
     same(&session.about, "seat tmp pad_state", wanted)?;
-    let [.., tmp_inside, status, _] = look(&session, "/dev/input/event0", "", &[])?;
-    must!(tmp_inside == identity("/tmp") => "a session without a seat does not share /tmp");
+    let status = identity(session.room_status()?);
+    let wanted = json!([identity("/tmp"), status]);
+    same(&look(&session, &[])?, "tmp status", wanted)?;
     let files = setting(&["desktop", "nested", "private_files"]);
-    let folder = session.runtime.join("private");
-    let masks = names(&folder);
-    must!(masks.len() == files.as_array().unwrap().len() => "masked files: {masks:?}");
-    let mask = |name: &String| {
-        name.ends_with("hypr3d-status.txt") && status == identity(folder.join(name))
-    };
-    must!(masks.iter().any(mask) => "the 3D room's status file is not masked");
+    let masks = names(&session.runtime.join("private"));
+    let all = masks.len() == files.as_array().unwrap().len();
+    ensure(all, "each private file is masked", masks)?;
     finish(session)?;
     finish(lab)
 }
 
 fn assigned_devices() -> Check {
     uinput()?;
-    let lab = lab(plain())?;
+    let lab = launch(LAB).open()?;
     let name = |which: &str| format!("MiOS Nested Live Pad {which} {}", std::process::id());
     let pads = [Pad::new(&name("A"))?, Pad::new(&name("B"))?];
     let [a, b] = pads.each_ref().map(|pad| pad.node.as_str());
-    let args = format!(
-        "window --seat dev1 --device name:{}",
-        name("A").replace(' ', "_")
-    );
-    let session = inside(&lab, plain(), &args)?;
+    let with = |seat: &str, device: &str| {
+        launch(&format!("--target window --seat {seat} --device {device}"))
+    };
+    let by_name = format!("name:{}", name("A").replace(' ', "_"));
+    let session = with("dev1", &by_name).open_in(&lab)?;
     let link = link(&session).canonicalize()?;
-    must!(link == session.runtime.canonicalize()? => "the parent's link leads to {link:?}");
-    must!(!link.starts_with(&lab.runtime) => "the session lives inside its parent's folder");
+    let right = link == session.runtime.canonicalize()? && !link.starts_with(&lab.runtime);
+    let what = "the parent's link leads to the session, outside the parent's folder";
+    ensure(right, what, link)?;
     let socket = &session.host.env["HYPRLAND_INSTANCE_SIGNATURE"];
     let socket = session.runtime.join(format!("hypr/{socket}/.socket2.sock"));
-    must!(socket.exists() && socket.as_os_str().len() <= 107 => "event socket: {socket:?}");
+    let usable = socket.exists() && socket.as_os_str().len() <= 107;
+    ensure(usable, "the event socket has a short path", socket)?;
     let about = &session.about;
     same(about, "physical_controllers_assigned", json!([true]))?;
-    let devices = about["devices"].as_array().ok_or("no devices")?;
     let known = seat(&lab, "dev1")?["devices"].clone();
-    must!(devices.len() == 1 && known == json!(devices) => "devices {devices:?}, registered {known}");
+    let devices = &about["devices"];
+    let one = devices.as_array().is_some_and(|all| all.len() == 1);
+    let what = format!("one device is assigned, and registered: {known}");
+    ensure(one && known == *devices, &what, devices)?;
     let wanted = json!([a, "controller", true]);
     same(&devices[0], "path kind virtual", wanted)?;
-    let args = |seat: &str, node: &str| format!("window --seat {seat} --device {node}");
-    refused(&lab, plain(), &args("dev2", a), "exclusive refuses")?;
-    refused(&lab, plain(), &args("dev1", b), "already in use")?;
+    refused(&lab, with("dev2", a), "exclusive refuses")?;
+    refused(&lab, with("dev1", b), "already in use")?;
 
-    let [listed, seat, other, .., events] = look(&session, b, a, &pads)?;
+    let look = look(&session, &pads)?;
     let siblings = devices[0]["siblings"].as_array().into_iter().flatten();
     let nodes = siblings.filter_map(Value::as_str).chain([a]);
     let nodes: BTreeSet<_> = nodes.map(|node| &node["/dev/input/".len()..]).collect();
-    let seen: BTreeSet<_> = listed.split(' ').collect();
-    must!(seen == nodes => "the session lists {listed}, not {nodes:?}");
+    let seen: BTreeSet<_> = look["devices"].as_str().unwrap().split(' ').collect();
+    ensure(seen == nodes, &format!("only {nodes:?} are listed"), seen)?;
     // Type 1 (a key), its code, and 1 for pressed.
-    let pressed = format!(" 1 {TRIGGER} 1 0");
-    must!(events.contains(&pressed) => "no button press reached the session: {events}");
-    has(&other, &["No such file"])?;
-    must!(seat == "dev1" => "the session does not know its seat: {seat}");
+    has(&look["events"].to_string(), &[&format!(" 1 {TRIGGER} 1 0")])?;
+    has(&look["other"].to_string(), &["No such file"])?;
+    same(&look, "seat", json!(["dev1"]))?;
     finish(session)?;
     // The device is free again.
-    finish(inside(&lab, plain(), &args("dev2", a))?)?;
+    finish(with("dev2", a).open_in(&lab)?)?;
     finish(lab)
 }
 
 fn room_window() -> Check {
-    let shipped = setting(&["desktop", "hyprland", "hypr3d", "path"]).as_str();
-    let plugin = std::env::var("MIOS_HYPR3D_SO").unwrap_or(shipped.unwrap().into());
-    needs_path(&plugin)?;
+    let plugin = plugin("hypr3d")?;
     let path = format!("{plugin:?}");
-    let plan = || plain().set("desktop.hyprland.hypr3d", "path", &path);
-    let lab = lab(plan())?;
-    let closed = plan().set("desktop.nested.targets.hypr3d", "open_room", "false");
-    refused(&lab, closed, "hypr3d", "room is not open")?;
+    let plan = |args: &str| launch(args).set("desktop.hyprland.hypr3d", "path", &path);
+    let lab = plan(LAB).open()?;
+    let closed = plan("--target hypr3d").set("desktop.nested.targets.hypr3d", "open_room", "false");
+    refused(&lab, closed, "room is not open")?;
     let status = lab.runtime.join("tmp/hypr3d-status.txt");
     let written = || fs::metadata(&status).map_or(0, |file| file.len());
     let before = written();
     // The launcher loads the plugin into the parent and opens the room, as the desktop's own key does.
-    let session = inside(&lab, plan(), "hypr3d --seat room1")?;
-    let active = || lab.ask("tostring(hl.plugin.hypr3d.active())") == "true";
-    must!(active() => "the room did not open");
+    let session = plan("--target hypr3d --seat room1").open_in(&lab)?;
+    ensure(lab.in_room(), "the room opened", ())?;
     same(&session.about, "room_window", json!([true]))?;
-    let own = &session.about["parent_window"];
+    let own = session.about["parent_window"].as_str().unwrap_or_default();
     let room = lab.room().ok_or("the room does not describe itself")?;
-    let entity = member(&room["windows"], "id", own);
-    must!(number(&entity["scale"]) > 0.0 => "the session is no window of the room: {room}");
-    let window = member(&lab.json("clients"), "address", own);
-    must!(window["pinned"] == false => "a session in the room is pinned: {window}");
-    soon!(3.0, fits(&session.monitor()) => "the session does not fit: {}", session.monitor());
+    let shown = number(&named(&room["windows"], "id", own)["scale"]) > 0.0;
+    ensure(shown, "the session is a window of the room", room)?;
+    same(&window_of(&session), "pinned", json!([false]))?;
+    fits_soon(&session, 3.0)?;
     finish(session)?;
     lab.eval("hl.plugin.hypr3d.close()")?;
     // The room's closing animation must be over before its plugin goes.
     pause(1.5);
     lab.ctl(&["plugin", "unload", &plugin]);
-    must!(written() > before => "the room wrote no status file in the session's own /tmp");
-    let [.., inside, _] = look(&lab, "/dev/input/event0", "", &[])?;
-    must!(inside == identity(&status) => "the room's status file is not the session's own");
+    let what = "the room wrote its status file in the session's own /tmp";
+    ensure(written() > before, what, (before, written()))?;
+    // The room's status file is the session's own.
+    same(&look(&lab, &[])?, "status", json!([identity(&status)]))?;
     finish(lab)
 }
 
@@ -770,7 +772,7 @@ pub const CASES: &[Case] = &[
         for (bad, scale, why) in [
             (layers(200, 500), 0.5, "mios-topbar"),
             (layers(40, 1400), 0.5, "mios-dock"),
-            (json!({}), 0.5, "too few"),
+            (json!({}), 0.5, "two shell layers"),
             (layers(40, 500), 1.0, "mios-topbar"),
         ] {
             let told = shell_shrinks(&bad, &output(640, 400, scale)).unwrap_err();
@@ -806,8 +808,8 @@ pub const CASES: &[Case] = &[
             (r#"(?m)^hl\.bind\("SUPER \+ (?:SHIFT \+ )?\d""#, 20),
             (r"\.\. key, hl\.dsp\.(?:focus|window\.move)", 0),
         ] {
-            let found = regex::Regex::new(pattern)?.find_iter(&lua).count();
-            must!(found == count => "{pattern}: {found} times, not {count}");
+            let found = Regex::new(pattern)?.find_iter(&lua).count();
+            ensure(found == count, &format!("{pattern}: {count} times"), found)?;
         }
         let layout = "hl.device({name = \"mios-vctl-keyboard\", kb_layout = \"us\"})";
         let zoom = "key=\"SUPER+CTRL+equal\",dispatcher=d,escape=";
