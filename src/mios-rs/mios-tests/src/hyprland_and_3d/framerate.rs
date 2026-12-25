@@ -2,8 +2,8 @@
 // AI-related: src/mios-rs/mios-tests/src/support.rs, usr/share/mios/hyprland/plugins/mios-pacing, usr/share/mios/wallpaper/Host.qml, src/mios-rs/miosd/src/framerate.rs, tests/fixtures/framerate/qml-part.mjs
 use super::{
     live::{needs, Fallible},
+    part,
     room::lines,
-    shaderglass::part,
 };
 use crate::support::*;
 use serde_json::{json, Value};

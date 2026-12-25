@@ -1,6 +1,6 @@
 // AI-hint: Tests of MiOS-Mons (settings, configurator fields, save rules, terminal rendering) and of the Windows wallpaper program's build and install.
 // AI-related: src/mios-rs/mios-tests/src/support.rs, tools/native/mios-mons, tools/native/mios-wallpaperd, build-mios.ps1, usr/share/mios/mios.toml
-use super::{session::needs, ux::between};
+use super::{needs, ux::between};
 use crate::support::*;
 use std::{collections::HashMap, error::Error};
 use toml::Value;

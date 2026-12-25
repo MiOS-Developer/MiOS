@@ -1,6 +1,10 @@
 // AI-hint: Tests of the ShaderGlass overlay: its settings, key glue, WineCap patch, image step, and the built `miosd shaderglass` in private directories.
 // AI-related: src/mios-rs/mios-tests/src/support.rs, src/mios-rs/miosd/src/shaderglass.rs, usr/bin/mios-shaderglass, usr/share/mios/shaderglass
-use super::live::{needs, Fallible};
+use super::{
+    found,
+    live::{needs, Fallible},
+    part,
+};
 use crate::support::*;
 use regex::Regex;
 use serde_json::{json, Value};
@@ -34,11 +38,6 @@ fn mode(path: &Path) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
-/// The part of `whole` from `start` up to the next `end`.
-pub fn part<'a>(whole: &'a str, start: &str, end: &str) -> &'a str {
-    let from = whole.split_once(start).expect(start).1;
-    from.split_once(end).expect(end).0
-}
 /// Fails unless `whole` has every text, each first found after the one before it.
 fn ordered(whole: &str, wanted: &[&str]) -> Check {
     has(whole, wanted)?;
@@ -47,12 +46,6 @@ fn ordered(whole: &str, wanted: &[&str]) -> Check {
         Some(two) => Err(format!("{} must come before {}", two[0], two[1]).into()),
         None => Ok(()),
     }
-}
-/// Every text the group of `pattern` matches.
-fn found(pattern: &str, whole: &str) -> BTreeSet<String> {
-    let pattern = Regex::new(pattern).unwrap();
-    let all = pattern.captures_iter(whole);
-    all.map(|c| c[1].to_string()).collect()
 }
 fn words(all: &str) -> BTreeSet<String> {
     all.split(' ').map(String::from).collect()

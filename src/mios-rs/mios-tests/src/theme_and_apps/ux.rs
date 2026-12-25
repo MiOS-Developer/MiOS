@@ -1,6 +1,6 @@
 // AI-hint: Tests of desktop feedback, login and look: the tmux, GTK and Windows colours, the prompt, the diff auditor and the compositor bake.
 // AI-related: src/mios-rs/mios-tests/src/support.rs, automation/65-bake-hyprland.sh, usr/share/mios/windows/mios-native-client-setup.ps1, tools/native/mios-service-core/src/tmux_theme.rs
-use super::session::needs;
+use super::needs;
 use crate::support::*;
 use serde_json::Value;
 use std::{error::Error, fs, path::Path};

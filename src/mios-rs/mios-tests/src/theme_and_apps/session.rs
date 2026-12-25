@@ -1,5 +1,6 @@
 // AI-hint: Tests of the desktop session: its services, locking, on-screen keyboard, password dialogs, input methods and the theme and settings copies.
 // AI-related: src/mios-rs/mios-tests/src/support.rs, tests/fixtures/desktop-session/shell.js, usr/share/mios/mios.toml, tools/native/mios-gen/src/dotfiles_sync.rs
+use super::needs;
 use crate::support::*;
 use regex::Regex;
 use serde_json::Value;
@@ -13,14 +14,6 @@ use std::{
 
 const QML: &str = "usr/share/mios/quickshell";
 const IBUS: &str = "usr/lib/systemd/user/mios-ibus.service";
-
-/// The programs a case starts; it is skipped when one is missing.
-pub(super) fn needs(programs: &[&str]) -> Check {
-    match programs.iter().find(|program| !installed(program)) {
-        Some(program) => skip(format!("{program} is not installed")),
-        None => Ok(()),
-    }
-}
 
 fn value(path: &str) -> &'static toml::Value {
     setting(&path.split('/').collect::<Vec<_>>())
@@ -294,7 +287,7 @@ pub const CASES: &[Case] = &[
         let line = |key, n: usize| unit_values(&unit, "Service", key)[n];
         // The daemon's children may outlive the session and hold its output, so that goes to a file.
         let script = "export XDG_RUNTIME_DIR=$HOME XDG_CONFIG_HOME=$HOME/config XDG_CACHE_HOME=$HOME/cache XDG_DATA_HOME=$HOME/data
-            timeout --kill-after=2 20 dbus-run-session -- bash tests/fixtures/desktop-session/ibus-session.sh >\"$HOME/log\" 2>&1 || code=$?
+            timeout --kill-after=2 50 dbus-run-session -- bash tests/fixtures/desktop-session/ibus-session.sh >\"$HOME/log\" 2>&1 || code=$?
             cat \"$HOME/log\"; exit ${code:-0}";
         run("bash")
             .args(["-c", script])

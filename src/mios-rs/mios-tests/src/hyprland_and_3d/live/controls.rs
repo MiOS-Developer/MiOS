@@ -421,7 +421,7 @@ fn parked(s: &Session, window: &str) -> bool {
 }
 
 fn two_outputs(s: &mut Session) -> Check {
-    let second = second_output(s, SECOND)?;
+    let second = s.add_output(SECOND, "1920x1080", "4000x0", 1.0)?;
     until(6.0, "a second dock", || docks(s).get(SECOND).is_some())?;
     let d = paint(s, "D", [230, 200, 30])?;
     let there = second["activeWorkspace"]["name"].as_str().unwrap_or("2");
@@ -484,13 +484,6 @@ fn two_outputs(s: &mut Session) -> Check {
     let left = list["minimized"].is_array() && !origins(s).contains_key(&e);
     ensure(left, "a closed window leaves the list", list)
 }
-/// Adds an output that nobody sees. Only one that is listed but cannot be drawn is a reason to skip.
-fn second_output(s: &Session, name: &str) -> Fallible<Value> {
-    let added = s.add_output(name, "1920x1080", "4000x0", 1.0);
-    ensure(s.output(name).is_object(), "the output is listed", name)?;
-    added
-}
-
 fn wobbles(s: &mut Session) -> Check {
     s.dispatch("focus({workspace='5'})")?;
     let w = paint(s, "W", [106, 90, 205])?;
@@ -635,7 +628,7 @@ fn added_output() -> Check {
     };
     settled(&[MAIN])?;
     let added = "MIOS-WPTEST";
-    second_output(&s, added)?;
+    s.add_output(added, "1920x1080", "4000x0", 1.0)?;
     settled(&[MAIN, added])?;
     s.ctl(&["output", "remove", added]);
     settled(&[MAIN])?;

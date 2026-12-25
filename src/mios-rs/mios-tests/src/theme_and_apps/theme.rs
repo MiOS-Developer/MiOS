@@ -1,6 +1,6 @@
 // AI-hint: Tests of the theme: palettes, terminal insets, GTK and Qt files, the theme bridge, the Zen browser profile and the app menu.
 // AI-related: src/mios-rs/mios-tests/src/support.rs, src/mios-rs/mios-runtime/src/port/mios_theme_render.rs, src/mios-rs/mios-runtime/src/port/mios_dotfiles_render.rs, usr/libexec/mios/mios-sync-theme, usr/libexec/mios/mios-theme-broadcast, usr/share/mios/mios.toml
-use super::session::needs;
+use super::needs;
 use crate::support::*;
 use regex::Regex;
 use std::os::unix::fs::{symlink, PermissionsExt};

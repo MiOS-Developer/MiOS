@@ -122,10 +122,11 @@ pub fn git(at: &Path, args: &[&str]) -> Run {
     }
     git.args(["-c", "safe.directory=*"]).args(args)
 }
-/// A clone of the checkout this variable of the caller names, or with MIOS_TEST_ONLINE=1 of its source.
+/// A clone of the whole checkout this variable of the caller names, or with MIOS_TEST_ONLINE=1 of its source.
 pub fn checkout(name: &str, url: &str) -> Fallible<tempfile::TempDir> {
     let dir = tempfile::tempdir()?;
     let own = std::env::var(name).ok().filter(|own| !own.is_empty());
+    let own = own.map(|own| fs::canonicalize(own).unwrap().display().to_string());
     let online = std::env::var("MIOS_TEST_ONLINE").as_deref() == Ok("1");
     if own.is_none() && !online {
         skip(format!("needs a checkout in {name}, or MIOS_TEST_ONLINE=1"))?;
@@ -464,7 +465,13 @@ impl Session {
         ))?;
         let drawn = || Some(self.output(name)).filter(|one| one["width"].as_u64() > Some(0));
         let none = "needs a graphics driver that draws a headless output in a nested session";
-        wait(10.0, drawn).ok_or_else(|| skip(none).unwrap_err())
+        let one = wait(10.0, drawn);
+        ensure(
+            self.output(name).is_object(),
+            "the new output is listed",
+            name,
+        )?;
+        one.ok_or_else(|| skip(none).unwrap_err())
     }
     /// The output's size as windows see it.
     pub fn size(&self) -> (f64, f64) {
