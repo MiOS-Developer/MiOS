@@ -1,0 +1,64 @@
+# AI-hint: Optional, manually admitted CircleCI source-only preflight. No
+# image bake, signing, publication, deployment, caches, or credentials.
+# Canonical inputs: usr/share/mios/mios.toml [ci.fedora] and [bootstrap.dev_vm];
+# the existing GitHub/Forgejo workflows remain the release authority.
+version: 2.1
+
+parameters:
+  run_preflight:
+    type: boolean
+    default: false
+
+jobs:
+  source-preflight:
+    docker:
+      # CircleCI resolves the executor before source is available; below
+      # compare this literal with the canonical SSOT rather than silently drift.
+      - image: ghcr.io/mios-developer/machine-os:6.2
+        user: root
+    resource_class: large
+    working_directory: /tmp/mios-circleci-source
+    steps:
+      - run:
+          name: Bootstrap the Fedora source-only tools
+          command: |
+            set -euo pipefail
+            systemd-tmpfiles --create --prefix=/var/home --prefix=/var/roothome --prefix=/var/opt --prefix=/var/srv --prefix=/var/mnt --prefix=/var/usrlocal
+            timeout 600 dnf install -y --setopt=install_weak_deps=False git-core python3
+            command -v timeout
+      - run:
+          name: Fetch the exact public commit without checkout credentials
+          command: |
+            set -euo pipefail
+            [[ "$CIRCLE_SHA1" =~ ^[0-9a-f]{40}$ ]]
+            git init -q .
+            GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 timeout 600 git -c credential.helper= fetch --no-tags --depth=1 https://github.com/MiOS-Developer/MiOS.git "$CIRCLE_SHA1"
+            git checkout --detach FETCH_HEAD
+            test "$(git rev-parse HEAD)" = "$CIRCLE_SHA1"
+            git rev-parse HEAD
+      - run:
+          name: Validate source and observe resources (not image-build admission)
+          command: |
+            set -euo pipefail
+            export PYTHONDONTWRITEBYTECODE=1
+            cat /etc/os-release
+            df -h . /tmp
+            grep -E '^(MemTotal|MemAvailable):' /proc/meminfo
+            if test -r /sys/fs/cgroup/memory.max; then cat /sys/fs/cgroup/memory.max; fi
+            timeout 180 python3 tools/ci-suites.py --require-host-cpus
+            test "$(python3 tools/ci-suites.py --fedora-image)" = ghcr.io/mios-developer/machine-os:6.2
+            timeout 180 python3 tools/ci-suites.py --check
+            bash -n usr/libexec/mios/mios-build-driver
+            timeout 120 python3 tests/test-build-driver-source.py
+            git diff --exit-code
+            test -z "$(git status --porcelain)"
+
+workflows:
+  manual-source-preflight:
+    when: << pipeline.parameters.run_preflight >>
+    jobs:
+      - approve-preflight:
+          type: approval
+      - source-preflight:
+          requires:
+            - approve-preflight
