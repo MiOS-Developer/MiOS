@@ -691,7 +691,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_have_the_same_fallbacks_and_refusals() {
+    fn settings_prompts_and_answers_are_the_pythons() {
         let read = |env: &[(&str, &str)]| setup(env).map(|s| (s.host, s.port, s.timeout_s));
         assert_eq!(read(&[]), Ok(("127.0.0.1".into(), 8780, 90)));
         let old = ("MIOS_OPENCODE_TIMEOUT", "7");
@@ -699,27 +699,24 @@ mod tests {
         assert_eq!(read(&[old, ("MIOS_OPENCODE_TIMEOUT_S", "8")]).unwrap().2, 8);
         assert!(read(&[("MIOS_OPENCODE_TIMEOUT_S", "soon")]).is_err());
         for port in ["", "x", "-1", "65536", "${P:-8780}"] {
-            assert!(read(&[("MIOS_PORTS_OPENCODE_GATEWAY", port)]).is_err());
+            assert!(
+                read(&[("MIOS_PORTS_OPENCODE_GATEWAY", port)]).is_err(),
+                "{port}"
+            );
         }
-    }
 
-    #[test]
-    fn an_emptied_variable_is_a_value_here() {
         let app = App::for_test("", &[("MIOS_A", "a")]);
-        let read = |key, process: Option<&str>| given(&app, key, process.map(OsString::from));
-        assert_eq!(read("MIOS_B", Some("")).as_deref(), Some(""));
-        assert_eq!(read("MIOS_B", None), None);
-        assert_eq!(read("MIOS_A", Some("")).as_deref(), Some("a"));
+        let get = |key, process: Option<&str>| given(&app, key, process.map(OsString::from));
+        assert_eq!(get("MIOS_B", Some("")).as_deref(), Some(""));
+        assert_eq!(get("MIOS_B", None), None);
+        assert_eq!(get("MIOS_A", Some("")).as_deref(), Some("a"));
         let host = |value| setup(&[("MIOS_OPENCODE_HOST", value)]).unwrap().host;
         assert_eq!(
             (host("").as_str(), host("::").as_str()),
             ("127.0.0.1", "::")
         );
         assert_eq!(setup(&[("MIOS_OPENCODE_MODEL", "")]).unwrap().model, "");
-    }
 
-    #[test]
-    fn folders_of_a_path_are_the_pythons() {
         for (path, folder, above) in [
             (
                 "/etc/mios/opencode/opencode.json",
@@ -732,15 +729,12 @@ mod tests {
             ("a/b", "a", ""),
             ("b", "", ""),
         ] {
-            assert_eq!((dirname(path), dirname(folder)), (folder, above));
+            assert_eq!((dirname(path), dirname(folder)), (folder, above), "{path}");
         }
-    }
 
-    #[test]
-    fn only_the_configured_selector_passes() {
         let s = setup(&[("MIOS_OPENCODE_MODEL", "model")]).unwrap();
         for good in ["model", "local/model"] {
-            assert_eq!(s.selector(good).unwrap(), "local/model");
+            assert_eq!(s.selector(good).unwrap(), "local/model", "{good}");
         }
         for (model, why) in [
             ("-flag/model", "invalid"),
@@ -757,10 +751,7 @@ mod tests {
             .unwrap()
             .selector("mios-opencode:latest")
             .is_err());
-    }
 
-    #[test]
-    fn conversations_flatten_as_the_python_did() {
         let mut messages = json!([
             {"role": "system", "content": "be brief"},
             {"role": "SYSTEM", "content": [{"type": "text", "text": "a"}, "x", {"type": "image"}, {"text": "b"}]},
@@ -788,10 +779,7 @@ mod tests {
         ] {
             assert!(flatten_messages(&bad).is_err(), "{bad}");
         }
-    }
 
-    #[test]
-    fn answers_come_from_the_events() {
         let event = |part: Value| json!({ "part": part }).to_string();
         let lines = [
             event(json!({"type": "step-start"})),
@@ -817,7 +805,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_run_gets_the_prompt_on_stdin_and_a_helper_only_reads() {
+    async fn requests_are_answered_and_faults_reported() {
         let script = r#"cat >"$D/in"; printf '%s\n' "$@" >"$D/argv"
 printf '%s\n' "$OPENCODE_CONFIG" "$XDG_CONFIG_HOME" "$OPENCODE_PERMISSION" >"$D/env"
 echo '{"part":{"type":"text","text":"answer \u00e9"}}'"#;
@@ -846,30 +834,28 @@ echo '{"part":{"type":"text","text":"answer \u00e9"}}'"#;
         assert_eq!(bench.post("", false).await.0, 200);
         assert_eq!(bench.seen("env"), format!("{file}\n{cfg}\n\n"));
         assert_eq!(bench.seen("in"), "");
-    }
 
-    #[tokio::test]
-    async fn refused_requests_never_start_opencode() {
         let bench = Bench::new("touch \"$D/ran\"; echo x", &[]).await;
         for model in ["remote/model", "local/not-configured", "-x/y"] {
             let body = json!({"model": model, "messages": [{"content": "t"}]}).to_string();
             let (status, text) = bench.post(&body, false).await;
-            assert_eq!(status, 400);
-            assert!(text.contains(r#""code": "model_not_configured""#), "{text}");
+            let refused = text.contains(r#""code": "model_not_configured""#);
+            assert!(status == 400 && refused, "{model}: {status} {text}");
         }
         for body in ["{", "[]", r#"{"messages": ["x"]}"#] {
             let (status, text) = bench.post(body, false).await;
-            assert!(status == 400 && text.contains("bad request: "), "{text}");
+            let refused = text.contains("bad request: ");
+            assert!(status == 400 && refused, "{body}: {status} {text}");
         }
-        assert!(!bench.dir.path().join("ran").exists());
+        assert!(
+            !bench.dir.path().join("ran").exists(),
+            "opencode was started"
+        );
         assert_eq!(bench.post("\u{feff}{}", false).await.0, 200);
         let half = r#"{"user":"cut \ud83d","messages":[{"content":"t"}]}"#;
         assert_eq!(bench.post(half, false).await.0, 200);
         assert!(bench.dir.path().join("ran").exists());
-    }
 
-    #[tokio::test]
-    async fn a_stream_is_whole_and_ends_with_done() {
         let script = r#"[ -s "$D/cfg/fail" ] && exit 2
 printf '{"part":{"type":"text","text":"'; printf 'é%.0s' $(seq 600); echo '"}}'"#;
         let bench = Bench::new(script, &[]).await;
@@ -909,10 +895,7 @@ printf '{"part":{"type":"text","text":"'; printf 'é%.0s' $(seq 600); echo '"}}'
                 end,
             ]
         );
-    }
 
-    #[tokio::test]
-    async fn failed_runs_are_reported_and_partial_answers_kept() {
         for (script, want) in [
             ("kill -9 $$", Err("exited -9 with no output")),
             ("printf '\\377'", Err("not UTF-8")),
@@ -928,68 +911,35 @@ printf '{"part":{"type":"text","text":"'; printf 'é%.0s' $(seq 600); echo '"}}'
             let body = json!({"messages": [{"content": "x".repeat(200_000)}]}).to_string();
             let (status, text) = bench.post(&body, false).await;
             let reply: Value = serde_json::from_str(&text).unwrap();
-            match want {
-                Ok(said) => {
-                    assert_eq!(reply["choices"][0]["message"]["content"], said);
-                    assert_eq!(status, 200);
-                }
+            let said = [
+                &reply["choices"][0]["message"]["content"],
+                &reply["error"]["message"],
+            ];
+            let said = said.map(|text| text.as_str().unwrap_or_default());
+            let right = match want {
+                Ok(whole) => status == 200 && said == [whole, ""],
                 Err(why) => {
-                    let said = reply["error"]["message"].as_str().unwrap();
-                    assert!(
-                        said.starts_with("opencode failed: ") && said.contains(why),
-                        "{said}"
-                    );
-                    assert_eq!(status, 500);
+                    let failed = said[1].starts_with("opencode failed: ");
+                    status == 500 && failed && said[1].contains(why)
                 }
-            }
+            };
+            assert!(right, "{script}: {status} {text}");
         }
         let bench = Bench::new("", &[("MIOS_OPENCODE_BIN", "/nonexistent/oc")]).await;
         assert_eq!(bench.post("{}", false).await.0, 500);
-    }
 
-    #[tokio::test]
-    async fn a_run_dies_with_all_it_started_at_its_limit_and_with_its_caller() {
-        // None once it is gone, else its state letter.
-        let state = |pid: &str| {
-            let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).ok()?;
-            stat.rsplit(") ").next()?.chars().next()
-        };
-        for script in [
-            "sleep 60 & echo $! >\"$D/child\"; echo $$ >\"$D/pid\"; wait",
-            // Ends at once and leaves a child that holds its output open.
-            "sleep 60 & echo $! >\"$D/child\"; echo $$ >\"$D/pid\"",
-            // A grandchild in a session, and so a group, of its own.
-            "(setsid sh -c 'echo $$ >\"$D/child\"; exec sleep 60'; :) & echo $$ >\"$D/pid\"; wait",
-        ] {
-            let bench = Bench::new(script, &[("MIOS_OPENCODE_TIMEOUT_S", "1")]).await;
-            let (status, text) = bench.post("{}", false).await;
-            assert_eq!(status, 500);
-            assert!(
-                text.contains("opencode timed out after 1 seconds"),
-                "{text}"
-            );
-            assert_eq!(state(&bench.seen("pid")), None, "the CLI is waited for");
-            let start = Instant::now();
-            while !matches!(state(&bench.seen("child")), None | Some('Z')) {
-                assert!(start.elapsed().as_secs() < 10, "the child is still there");
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-
-            let bench = Bench::new(script, &[]).await;
-            let call = tokio::time::timeout(Duration::from_millis(1500), bench.post("{}", false));
-            assert!(call.await.is_err());
-            let start = Instant::now();
-            while state(&bench.seen("pid")).is_some()
-                || !matches!(state(&bench.seen("child")), None | Some('Z'))
-            {
-                assert!(start.elapsed().as_secs() < 10, "a process is still there");
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+        let bench = Bench::new("", &[]).await;
+        for path in ["/", "/healthz?x=1", "/v1/chat/completions"] {
+            let missing = json!({"error": {"message": "not found"}});
+            assert_eq!(bench.get(path).await, (404, missing), "{path}");
         }
-    }
+        assert_eq!(bench.get("//healthz").await.0, 200);
+        for (method, path, status) in [("POST", "/healthz", 404), ("PUT", "/healthz", 501)] {
+            let request = http::Request::new(method, format!("{}{path}", bench.at));
+            let got = request.send().await.unwrap().status;
+            assert_eq!(got, status, "{method} {path}");
+        }
 
-    #[tokio::test]
-    async fn readiness_is_the_local_catalogue_listing_the_model() {
         type Lane = Arc<Mutex<(Vec<(String, bool)>, u16, Value)>>;
         let listed = json!({"data": [7, {"id": "mios-opencode:latest"}]});
         let lane: Lane = Arc::new(Mutex::new((vec![], 200, listed.clone())));
@@ -1041,7 +991,8 @@ printf '{"part":{"type":"text","text":"'; printf 'é%.0s' $(seq 600); echo '"}}'
             ),
         ] {
             *lane.lock().unwrap() = (vec![], status, body);
-            assert_eq!(bench.get("/v1/models").await.0, 503);
+            let got = bench.get("/v1/models").await.0;
+            assert_eq!(got, 503, "{}", lane.lock().unwrap().2);
         }
         assert_eq!(lane.lock().unwrap().0.len(), 1);
 
@@ -1061,27 +1012,10 @@ printf '{"part":{"type":"text","text":"'; printf 'é%.0s' $(seq 600); echo '"}}'
             bench.endpoint(url.clone());
             let (status, reply) = bench.get("/v1/models").await;
             assert_eq!(status, 503, "{url}");
-            assert!(!reply.to_string().contains("private"));
+            assert!(!reply.to_string().contains("private"), "{reply}");
         }
         assert!(lane.lock().unwrap().0.is_empty());
-    }
 
-    #[tokio::test]
-    async fn other_paths_and_methods_are_refused() {
-        let bench = Bench::new("", &[]).await;
-        for path in ["/", "/healthz?x=1", "/v1/chat/completions"] {
-            let missing = json!({"error": {"message": "not found"}});
-            assert_eq!(bench.get(path).await, (404, missing));
-        }
-        assert_eq!(bench.get("//healthz").await.0, 200);
-        for (method, path, status) in [("POST", "/healthz", 404), ("PUT", "/healthz", 501)] {
-            let request = http::Request::new(method, format!("{}{path}", bench.at));
-            assert_eq!(request.send().await.unwrap().status, status);
-        }
-    }
-
-    #[tokio::test]
-    async fn main_serves_and_reports_a_taken_address() {
         // An address of its own, so no other test takes the port once it is free.
         let host = "127.7.7.7";
         let held = std::net::TcpListener::bind((host, 0)).unwrap();
@@ -1112,5 +1046,46 @@ printf '{"part":{"type":"text","text":"'; printf 'é%.0s' $(seq 600); echo '"}}'
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_run_dies_with_all_it_started_at_its_limit_and_with_its_caller() {
+        // None once it is gone, else its state letter.
+        let state = |pid: &str| {
+            let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).ok()?;
+            stat.rsplit(") ").next()?.chars().next()
+        };
+        for script in [
+            "sleep 60 & echo $! >\"$D/child\"; echo $$ >\"$D/pid\"; wait",
+            // Ends at once and leaves a child that holds its output open.
+            "sleep 60 & echo $! >\"$D/child\"; echo $$ >\"$D/pid\"",
+            // A grandchild in a session, and so a group, of its own.
+            "(setsid sh -c 'echo $$ >\"$D/child\"; exec sleep 60'; :) & echo $$ >\"$D/pid\"; wait",
+        ] {
+            let bench = Bench::new(script, &[("MIOS_OPENCODE_TIMEOUT_S", "1")]).await;
+            let (status, text) = bench.post("{}", false).await;
+            assert_eq!(status, 500);
+            assert!(
+                text.contains("opencode timed out after 1 seconds"),
+                "{text}"
+            );
+            assert_eq!(state(&bench.seen("pid")), None, "the CLI is waited for");
+            let start = Instant::now();
+            while !matches!(state(&bench.seen("child")), None | Some('Z')) {
+                assert!(start.elapsed().as_secs() < 10, "the child is still there");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+
+            let bench = Bench::new(script, &[]).await;
+            let call = tokio::time::timeout(Duration::from_millis(1500), bench.post("{}", false));
+            assert!(call.await.is_err());
+            let start = Instant::now();
+            while state(&bench.seen("pid")).is_some()
+                || !matches!(state(&bench.seen("child")), None | Some('Z'))
+            {
+                assert!(start.elapsed().as_secs() < 10, "a process is still there");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
     }
 }

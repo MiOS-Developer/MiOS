@@ -25,9 +25,11 @@ use axum::{
     Json, Router,
 };
 use regex::Regex;
+use std::sync::Mutex;
 
-/// An embedding lane that counts words, so texts with the same words are the same.
-async fn embedder() -> String {
+/// An embedding lane that counts words, so texts with the same words are the same. It also ranks: only documents that
+/// say Neovim match, by 0.8. The questions of the rankings are kept.
+async fn embedder() -> (String, Arc<Mutex<Vec<Value>>>) {
     let embed = |Json(body): Json<Value>| async move {
         let text = body["input"].as_str().unwrap().to_lowercase();
         let text = text.split_once(':').map_or(text.as_str(), |(_, text)| text);
@@ -39,13 +41,23 @@ async fn embedder() -> String {
         }
         Json(json!({"data": [{"embedding": vector}]}))
     };
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let rank = move |Json(body): Json<Value>| async move {
+        log.lock().unwrap().push(body["query"].clone());
+        let documents = body["documents"].as_array().unwrap().iter().enumerate();
+        let hits = documents.filter(|(_, text)| text.as_str().unwrap().contains("Neovim"));
+        let hits = hits.map(|(at, _)| json!({"index": at, "relevance_score": 0.8}));
+        Json(json!({"results": hits.collect::<Vec<_>>()}))
+    };
     let routes = Router::new()
         .route("/v1/embeddings", post(embed))
+        .route("/v1/rerank", post(rank))
         .route("/v1/models", get(|| async { "{}" }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1/embeddings", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
-    url
+    (url, asked)
 }
 
 fn without_ts(mut rows: Vec<Value>) -> Value {
@@ -101,7 +113,7 @@ async fn stored(database: &Database) -> Value {
 #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
 async fn a_conversation_is_stored_and_recalled_as_by_python() {
     let database = Database::with_schema("conversation").await;
-    let lane = embedder().await;
+    let (lane, ranked) = embedder().await;
     let toml = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../../usr/share/mios/mios.toml"
@@ -254,6 +266,32 @@ async fn a_conversation_is_stored_and_recalled_as_by_python() {
         evict_knowledge(&app).await.unwrap();
         out["backfill"] = run_backfill(&app).await.unwrap().into();
         out["rows"] = stored(&database).await;
+
+        // A row without an embedding is found by its words alone, and only when both kinds of search are on.
+        let words_only = "INSERT INTO knowledge (q, answer) VALUES ('what is your favorite editor', 'Neovim')";
+        database.client.batch_execute(words_only).await.unwrap();
+        let question = "what is your favorite editor";
+        let rank_url = lane.replace("embeddings", "rerank");
+        for (hybrid, rerank, found, asked) in [
+            ("0", "0", false, 0),
+            ("1", "0", true, 0),
+            ("0", "1", false, 1),
+            ("1", "1", true, 1),
+        ] {
+            let env = [
+                ("MIOS_VERB_EMBED_URL", lane.as_str()),
+                ("MIOS_RERANK_URL", &rank_url),
+                ("MIOS_KNOWLEDGE_RECALL_K", "9"),
+                ("MIOS_RAG_HYBRID", hybrid),
+                ("MIOS_RAG_RERANK", rerank),
+            ];
+            let block = recall_knowledge(&database.app(&toml, &env), question).await;
+            let case = format!("hybrid {hybrid}, rerank {rerank}: {block}");
+            assert_eq!(block.contains("A: Neovim"), found, "{case}");
+            assert_eq!(block.contains("[match 0.8 "), found && asked == 1, "{case}");
+            let questions = std::mem::take(&mut *ranked.lock().unwrap());
+            assert_eq!(questions, vec![json!(question); asked], "{case}");
+        }
     })
     .await;
     // The Python never found a preference: PostgreSQL refused its statement.
