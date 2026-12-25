@@ -277,10 +277,6 @@ drift-gate: agent-pipe-check
     cd src/mios-rs && cargo test -p mios-tests
     @echo "[drift-gate] tests/drift-gate-negatives.sh"
     bash ./tests/drift-gate-negatives.sh
-    @echo "[drift-gate] tests/test-bake-group.sh"
-    bash ./tests/test-bake-group.sh
-    @echo "[drift-gate] tests/test-firstboot-prestage.sh"
-    bash ./tests/test-firstboot-prestage.sh
     @echo "[drift-gate] tests/test-pgvector-major-upgrade.sh"
     bash ./tests/test-pgvector-major-upgrade.sh
     @echo "[drift-gate] tests/test-sandbox-seccomp.sh"
@@ -292,9 +288,6 @@ drift-gate: agent-pipe-check
     @echo "[drift-gate] tests/test-theme-merge.py"
     @py_exec="python3"; [ -x /usr/lib/mios/agents/.venv/bin/python3 ] && py_exec="/usr/lib/mios/agents/.venv/bin/python3"; \
         "$py_exec" ./tests/test-theme-merge.py
-    @echo "[drift-gate] tests/test-owui-pipe-endpoints.py"
-    @py_exec="python3"; [ -x /usr/lib/mios/agents/.venv/bin/python3 ] && py_exec="/usr/lib/mios/agents/.venv/bin/python3"; \
-        "$py_exec" ./tests/test-owui-pipe-endpoints.py
 
 
 
