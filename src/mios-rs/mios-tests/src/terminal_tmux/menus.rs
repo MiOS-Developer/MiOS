@@ -166,15 +166,11 @@ fn the_menu_opens_on_the_client_that_asked() -> Check {
     })?;
     until("it closes after the action", || Ok(!shows(&b, launcher)?))?;
 
-    let aimed = tmux.call("inner", &["mios-menu", "-c", &b.name]).limit(2);
-    aimed.done().ok();
-    lacks(&tmux.screen(&b)?, &[menu])?;
+    let aimed = tmux.call("inner", &["mios-menu", "-c", &b.name]);
+    aimed.refused("too many arguments")?;
     for client in [&a, &b] {
-        send(client, &["Escape"])?;
+        lacks(&tmux.screen(client)?, &[menu])?;
     }
-    until("no menu is left", || {
-        Ok(!shows(&a, menu)? && !shows(&b, menu)?)
-    })?;
     // The command only returns once the menu is closed.
     let bare = "tmux -S \"$1\" mios-menu >/dev/null 2>&1 &";
     let socket = tmux.dir.path().join("inner");
@@ -210,7 +206,9 @@ fn listed_terminals_get_mouse_reports() -> Check {
     let on = "\x1b[?1000h";
     let shipped = drawn(text(KEYS), "linux")?;
     has(&shipped, &[on])?;
-    for term in list(setting(&["keybindings", "tmux", "mouse_terms"])) {
+    let terms = list(setting(&["keybindings", "tmux", "mouse_terms"]));
+    assert!(terms.contains(&"linux"), "the text console has no mouse");
+    for term in terms {
         has(&shipped, &[&format!("] {term}:mouse")])?;
     }
     for terms in [vec!["vt220"], vec![]] {
@@ -270,15 +268,16 @@ fn clicks_land_on_the_cell_that_was_painted() -> Check {
                 "stty raw -echo; printf '\\033[?1003h\\033[?1006h\\033[2J\\033[4;5H{MARK}'; exec cat >{}",
                 log.display()
             );
-            let pane = tmux.ask("u1", "#{pane_id}")?;
+            let mut pane = tmux.ask("u1", "#{pane_id}")?;
             tmux.inner(&["kill-pane", "-a", "-t", &pane])?;
             tmux.inner(&["respawn-pane", "-k", "-t", &pane, "sleep 60"])?;
             until("the last mark is gone", || {
                 Ok(!tmux.screen(&client)?.contains(MARK))
             })?;
             if !split.is_empty() {
-                // The new pane becomes the active one, as when a person splits.
-                tmux.inner(&["split-window", split, "-t", &pane, "sleep 60"])?;
+                // The new pane, the one away from the corner, holds the program.
+                let new = ["-P", "-F", "#{pane_id}", "-t", &pane, "sleep 60"];
+                pane = tmux.inner(&[&["split-window", split], &new[..]].concat())?;
             }
             tmux.inner(&["respawn-pane", "-k", "-t", &pane, &probe])?;
             until(&format!("{label}: the mark is painted"), || {
@@ -287,6 +286,11 @@ fn clicks_land_on_the_cell_that_was_painted() -> Check {
             let place = tmux.ask(&pane, "#{pane_left} #{pane_top}")?;
             let (left, top) = place.split_once(' ').ok_or("no place")?;
             let (left, top): (usize, usize) = (left.parse()?, top.parse()?);
+            assert_eq!(
+                (left > 0, top > 0),
+                (split == "-h", split == "-v"),
+                "{label}"
+            );
             let above = if position == "top" { lines } else { 0 };
             let screen = tmux.screen(&client)?;
             let painted: Vec<(usize, usize)> = screen
@@ -314,6 +318,7 @@ fn clicks_land_on_the_cell_that_was_painted() -> Check {
             click(x, y)?;
             reads(HIT)?;
             if above > 0 {
+                // Without the status lines the click is that many rows too high, or outside the program.
                 click(x, y - above)?;
                 if above < 4 {
                     let row = 4 - above;
@@ -365,6 +370,7 @@ fn the_terminal_theme_is_rendered_by_one_program() -> Check {
             .args(["render-tmux-theme", "--root"])
             .args([root, Path::new("--runtime"), out])
             .path_first(&dir.path().join("bin"))
+            .env("MIOS_UNIT_GEN", dir.path().join("bin/mios-unit-gen"))
             .env("MIOS_TOML_ROOT", root)
             .env("MIOS_HOST_TOML", dir.path().join("no-host.toml"))
             .env("MIOS_USER_TOML", &user)
@@ -378,7 +384,9 @@ fn the_terminal_theme_is_rendered_by_one_program() -> Check {
     let prompt = read(&out, "mios.omp.json")?;
     assert!(prompt.ends_with("}\n") && prompt.is_ascii());
     lacks(&prompt, &["@MIOS:"])?;
-    has(&prompt, &["\"blocks\"", "\"powerline\""])?;
+    let data: serde_json::Value = serde_json::from_str(&prompt)?;
+    assert!(data["blocks"][0]["segments"][0]["style"].is_string());
+    has(&prompt, &["\"powerline\"", "powerline_symbol"])?;
 
     let out = dir.path().join("ascii");
     render(repo(), &out, "[theme.prompt]\nglyph_mode = \"ascii\"\n").ok()?;
@@ -387,18 +395,21 @@ fn the_terminal_theme_is_rendered_by_one_program() -> Check {
     assert!(data["blocks"][0]["segments"][0]["style"].is_string());
     lacks(&prompt, &["\"powerline\"", "powerline_symbol"])?;
 
-    let bad = dir.path().join("bad");
+    let refuse = |root: &Path, setting: &str, why: &str| -> Check {
+        let out = dir.path().join("refused");
+        render(root, &out, setting).refused(why)?;
+        for file in ["tmux.conf", "mios.omp.json"] {
+            assert!(!out.join(file).exists(), "{file} written, though {why}");
+        }
+        Ok(())
+    };
     let emoji = "[theme.prompt]\nglyph_mode = \"emoji\"\n";
-    render(repo(), &bad, emoji).refused("glyph modes")?;
+    refuse(repo(), emoji, "glyph modes")?;
     let root = tree(&[TOML, TEMPLATE]);
+    render(root.path(), &dir.path().join("copy"), "").ok()?;
     let token = text(TEMPLATE).replacen("@MIOS:accent@", "@MIOS:no_such_token@", 1);
-    render(root.path(), &bad, "").ok()?;
-    fs::remove_dir_all(&bad)?;
     write(&root.path().join(TEMPLATE), &token);
-    render(root.path(), &bad, "").refused("no_such_token")?;
-    for file in ["tmux.conf", "mios.omp.json"] {
-        assert!(!bad.join(file).exists(), "{file} written after a refusal");
-    }
+    refuse(root.path(), "", "no_such_token")?;
     assert!(!called.exists(), "called {}", fs::read_to_string(&called)?);
     Ok(())
 }
@@ -542,8 +553,10 @@ fn keymap_problems(data: &Value) -> Vec<String> {
         }
     }
     for mode in ["vim", "emacs"] {
-        let moves = map["mode"].get(mode).and_then(|m| m.get("move"));
-        if !list(&map["modes"]).contains(&mode) || moves.is_none() {
+        let moves = map["mode"]
+            .get(mode)
+            .and_then(|m| m.get("move")?.as_table());
+        if !list(&map["modes"]).contains(&mode) || moves.is_none_or(|m| m.is_empty()) {
             wrong.push(format!("mode {mode} is incomplete"));
         }
     }
@@ -697,12 +710,16 @@ fn an_at_prompt_reaches_the_right_agent() -> Check {
     for name in &others {
         let sent = at(&[&format!("--agent={name}"), "explain this file"], "")?;
         assert_eq!(sent, format!("agent|{name}|explain this file|"));
-        let question = format!("{name} Shannon invented what?");
-        assert_eq!(at(&[&question], "")?, format!("--no-tools|{question}|"));
+        let upper = name.to_uppercase();
+        let sent = at(&[&format!("--agent={upper}"), "hi"], "")?;
+        assert_eq!(sent, format!("agent|{name}|hi|"));
+        // After a space the same name is only the first word of a question.
+        for word in [name.to_string(), name[..1].to_uppercase() + &name[1..]] {
+            let question = format!("{word} Shannon invented what?");
+            assert_eq!(at(&[&question], "")?, format!("--no-tools|{question}|"));
+        }
     }
-    let flag = format!("--agent={}", first.to_uppercase());
-    assert_eq!(at(&[&flag, "hi"], "")?, format!("agent|{first}|hi|"));
-    assert_eq!(at(&[&flag], "")?, format!("agent|{first}|"));
+    assert_eq!(at(&[&format!("--agent={first}")], "")?, format!("agent|{first}|"));
     for name in agents(true).into_iter().chain(["hello"]) {
         let sent = at(&[&format!("--agent={name}"), "there"], "")?;
         assert_eq!(sent, format!("--no-tools|{name} there|"));
