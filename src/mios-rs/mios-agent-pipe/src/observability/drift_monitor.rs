@@ -143,9 +143,10 @@ mod tests {
                         "c": skipped, "d": skipped, "e": same, "f": same,
                     },
                     "max_divergence": 1.0, "max_axis": "b", "alerting": true, "threshold": threshold,
-                })
+                }),
+                "threshold {threshold}"
             );
-            assert!(is_alerting(&report));
+            assert!(is_alerting(&report), "threshold {threshold}");
         }
         for quiet in [Value::Null, json!({}), json!({"alerting": false})] {
             assert!(!is_alerting(&quiet), "{quiet}");
