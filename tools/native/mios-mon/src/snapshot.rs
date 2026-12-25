@@ -603,7 +603,9 @@ fn fetched(out: &str, shell: &str) -> Vec<String> {
 }
 /// `[agents, messages, panes]` as the native observer sees them; null when it does not answer.
 fn observe(halt: &Halt) -> Value {
-    let mut observer = Command::new(sys::AGENTS);
+    let Ok(mut observer) = sys::agents(halt) else {
+        return Value::Null;
+    };
     observer.args(["agents", "--observe"]);
     let answer = halt.output(&mut observer, "", Duration::from_secs(12));
     let answer = answer.filter(|a| a.0 == 0);
@@ -722,7 +724,7 @@ pub fn show(whole: bool) {
     let _ = io::stdout().write_all(pen.print(&rows).as_bytes());
 }
 fn page(halt: &Halt, config: &toml::Value, mut collector: Collector) -> Page {
-    let vendor = mios_resolver::layers::resolve_tier_dirs(None).0;
+    let vendor = mios_resolver::layers::resolve_tier_dirs(sys::root().as_deref()).0;
     let share = vendor.parent().unwrap_or(Path::new("")).to_owned();
     let fetch = || {
         let mut fetch = Command::new("fastfetch");
