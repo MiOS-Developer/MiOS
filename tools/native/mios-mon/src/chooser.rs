@@ -157,7 +157,6 @@ fn parse(args: &[String], env: impl Fn(&str) -> bool) -> Result<(View, bool), (u
         ("MIOS_DASH_SERVICES=1", !lean && env("MIOS_DASH_SERVICES")),
         ("--ai", !lean && (has("--ai") || word("ai"))),
         ("--tab ai", !lean && is("--tab", "ai")),
-        ("--tab flash", !lean && is("--tab", "flash")),
     ];
     if let Some((option, _)) = refused.iter().find(|(_, on)| *on) {
         return Err((64, format!("mios-mon: {option} is not supported here")));
@@ -170,6 +169,7 @@ fn parse(args: &[String], env: impl Fn(&str) -> bool) -> Result<(View, bool), (u
         match set.get("--ui-mode") {
             Some(&"clients") => View::Clients(false),
             Some(_) => View::Monitor("agents"),
+            None if is("--tab", "flash") => View::Monitor("flash"),
             None => View::Monitor("system"),
         }
     };
@@ -266,7 +266,7 @@ fn probe() -> io::Result<Value> {
 fn monitor(request: &Value, start: &'static str, screen: Option<Screen>) -> io::Result<()> {
     let feed = feed::start(request, start == "system")?;
     drop(screen);
-    match workspace::show(feed.frames, start, feed.journal)? {
+    match workspace::show(feed.frames, start, &feed.logs)? {
         0 => Ok(()),
         code => Err(io::Error::other(format!("the monitor exited ({code})"))),
     }
@@ -395,8 +395,8 @@ impl Chooser {
             K::Right if ctrl => return self.view("agents"),
             K::F(3) => return self.view("system"),
             K::F(4) => return self.view("build"),
-            K::F(5) => return self.flash(),
-            K::Left if ctrl => return self.flash(),
+            K::F(5) => return self.view("flash"),
+            K::Left if ctrl => return self.view("flash"),
             K::Tab | K::BackTab => self.table = !self.table,
             code if self.table => return self.table_key(code, ctrl),
             K::Up | K::Down => self.table = true,
@@ -414,20 +414,13 @@ impl Chooser {
         }
         Step::Stay
     }
-    fn flash(&mut self) -> Step {
-        self.table = self.table && !self.lean;
-        if !self.lean {
-            self.status = "Flash view: F2, then F5";
-        }
-        Step::Stay
-    }
     fn table_key(&mut self, code: K, ctrl: bool) -> Step {
         let page = usize::from(self.rows.height).max(1);
         match code {
             K::Char('q') => return Step::Quit,
             K::Char('1') => return self.view("system"),
             K::Char('2') => return self.view("build"),
-            K::Char('3') => return self.flash(),
+            K::Char('3') => return self.view("flash"),
             K::Char('4') => return self.view("agents"),
             K::Up => self.move_to(self.cursor.saturating_sub(1)),
             K::Down => self.move_to(self.cursor + 1),
@@ -814,6 +807,8 @@ mod tests {
             ("--tab global --monitor --root /x", mon("system"), false),
             ("--tab=build", mon("build"), false),
             ("--pipe extra", mon("build"), false),
+            ("--tab flash", mon("flash"), false),
+            ("--tab flash --ui-mode agents", mon("agents"), false),
             ("--ui-mode agents --ui-request-stdin", mon("agents"), true),
             ("--ui-mode clients", View::Clients(false), false),
             (
@@ -835,7 +830,6 @@ mod tests {
             ("--desktop-panel --root /", 64, "--desktop-panel is not supported here"),
             ("--tab ai", 64, "--tab ai is not supported here"),
             ("AI", 64, "--ai is not supported here"),
-            ("--tab flash", 64, "--tab flash is not supported here"),
             ("-- --metal", 64, "--metal is not supported here"),
             ("--tab", 2, "error: argument --tab: expected one argument"),
             (
@@ -1058,6 +1052,8 @@ mod tests {
             (false, K::F(3), Step::Monitor("system")),
             (false, K::Char('4'), Step::Stay),
             (true, K::Char('2'), Step::Monitor("build")),
+            (true, K::Char('3'), Step::Monitor("flash")),
+            (true, K::F(5), Step::Monitor("flash")),
             (true, K::Char('q'), Step::Quit),
         ] {
             full.table |= table;

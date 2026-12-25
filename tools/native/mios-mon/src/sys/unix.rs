@@ -128,6 +128,10 @@ pub fn create_private_dir(path: &Path) -> io::Result<()> {
     fs::DirBuilder::new().mode(0o700).create(path)
 }
 
+/// The names this PC's MiOS installation was bound to; only Windows has them.
+pub fn binding() -> serde_json::Value {
+    serde_json::Value::Null
+}
 /// Makes the terminal standard input again after a request was read from it: the keyboard, and every client
 /// started from here, must not read the spent pipe.
 pub fn terminal_stdin() -> io::Result<()> {

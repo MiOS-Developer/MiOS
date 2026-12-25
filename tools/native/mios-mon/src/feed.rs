@@ -1,7 +1,7 @@
 // AI-hint: Collects the agents, system, build and flash rows the workspace monitor draws, in the same process.
 // AI-related: usr/libexec/mios/mios-mon.py, usr/lib/mios/mios_agent_tui.py, usr/lib/mios/mios_build_activity.py, tools/native/mios-mon/src/workspace.rs, tools/native/mios-mon/src/sys/mod.rs
 use crate::{
-    at,
+    at, logs,
     sys::{self, stop_signal, Halt, Stop},
     theme::Theme,
 };
@@ -27,13 +27,23 @@ use std::{
 /// Collectors behind one monitor view. Dropping it stops them and reaps the observation process.
 pub struct Feed {
     pub frames: Receiver<Value>,
-    pub journal: Option<PathBuf>,
+    /// How the pages' logs are collected.
+    pub logs: logs::Settings,
     // Apart from the fields a caller moves out, so its Drop still runs then.
     _guard: Guard,
 }
-struct Guard {
+/// Stops THREADS and waits for them when dropped.
+pub(crate) struct Guard {
     stop: Option<Stop>,
-    threads: Vec<JoinHandle<()>>,
+    pub(crate) threads: Vec<JoinHandle<()>>,
+}
+impl Guard {
+    pub(crate) fn new(stop: Stop) -> Self {
+        Guard {
+            stop: Some(stop),
+            threads: Vec::new(),
+        }
+    }
 }
 impl Drop for Guard {
     fn drop(&mut self) {
@@ -57,7 +67,7 @@ pub fn start(request: &Value, system: bool) -> io::Result<Feed> {
     let shared = Arc::new(Mutex::new(Observed::default()));
     let collector = Collector::new(halt.try_clone()?, shared.clone(), request, system);
     collector.git_ttl()?;
-    let journal = collector.build_journal();
+    let logs = logs::Settings::of(&collector.config);
     let (tx, frames) = sync_channel(1);
     let mut colors = request["colors"].clone();
     if !colors.is_object() {
@@ -73,10 +83,7 @@ pub fn start(request: &Value, system: bool) -> io::Result<Feed> {
                 "task": if truthy(&a["mcp"]) { "MCP" } else { "" }})
         })
         .collect();
-    let mut guard = Guard {
-        stop: Some(stop),
-        threads: Vec::new(),
-    };
+    let mut guard = Guard::new(stop);
     if let Some((command, max)) = observer {
         guard.threads.push(
             Builder::new()
@@ -91,7 +98,7 @@ pub fn start(request: &Value, system: bool) -> io::Result<Feed> {
     );
     Ok(Feed {
         frames,
-        journal,
+        logs,
         _guard: guard,
     })
 }
@@ -394,6 +401,13 @@ fn workspace_frame(
         "queued": rows(&snapshot["messages"]).filter(|m| m["status"] == "queued").count(), "rows": items})
 }
 
+/// The steps of a running build, for a view that finds no log of it.
+pub struct Milestones {
+    pub name: String,
+    /// When the last step was.
+    pub at: Option<SystemTime>,
+    pub lines: Vec<String>,
+}
 struct Build {
     unit: String,
     node: String,
@@ -413,6 +427,34 @@ fn build_stamp(unit: &str) -> Option<u64> {
         && (9..=12).contains(&stamp.len())
         && stamp.bytes().all(|b| b.is_ascii_digit()))
     .then(|| stamp.parse().ok())?
+}
+impl Build {
+    fn journal(self) -> Milestones {
+        let revision = self.unit.split('-').nth(2).unwrap_or("");
+        let stage = self.events.iter().find(|(_, message)| {
+            ["RUN ", "PASS ", "FAIL "]
+                .iter()
+                .any(|s| message.starts_with(s))
+        });
+        let last = self.events.len().saturating_sub(1);
+        let line = |(i, (at, message)): (usize, &(i64, String))| {
+            // The stage stays in sight after noisier steps.
+            let stage = stage.filter(|(_, stage)| i == last && !message.ends_with(stage));
+            let stage = stage.map_or(String::new(), |(_, stage)| format!("{stage} / "));
+            format!("{}  step: {stage}{message}", clock(*at))
+        };
+        Milestones {
+            name: format!("PS5-{}-{revision}.journal", self.node),
+            at: self.events.last().map(|e| moment(e.0)),
+            lines: self.events.iter().enumerate().map(line).collect(),
+        }
+    }
+}
+fn moment(seconds: i64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(seconds as u64)
+}
+fn clock(at: i64) -> String {
+    local_time(moment(at), "%H:%M:%S")
 }
 /// Milestone lines and what the monitor shows for them. In a pattern `~` skips to the last following literal, a final
 /// `$` is the end of the line, and {..} captures: N digits, F a fraction, F4 one of at most four digits a side,
@@ -521,6 +563,15 @@ fn scan<'a>(mut pattern: &str, mut line: &'a str) -> Option<Vec<&'a str>> {
     }
     Some(found)
 }
+fn peer_builds() -> Vec<Build> {
+    let now = epoch();
+    let peers = state_home().join("mios/agent-relay");
+    let peers = listed(&peers, "peer-", "-members.json");
+    peers
+        .iter()
+        .filter_map(|p| peer_build(&private_json(p)?, now))
+        .collect()
+}
 /// A peer's build sample, accepted only when it can carry nothing but milestones.
 fn peer_build(peer: &Value, now: f64) -> Option<Build> {
     let item = &peer["build"];
@@ -597,9 +648,9 @@ impl Collector {
     }
     fn run(mut self, tx: &SyncSender<Value>, colors: &Value, clients: Value) {
         let mut latest = json!({"rows": [], "stale": true});
-        let (mut sampled, mut stream) = (json!({}), json!([]));
+        let mut sampled = json!({});
         let start = Instant::now();
-        let (mut observe_at, mut sample_at, mut stream_at) = (start, start, start);
+        let (mut observe_at, mut sample_at) = (start, start);
         let (mut cpu, mut history) = (sys::cpu_times(), Vec::new());
         loop {
             if Instant::now() >= observe_at {
@@ -613,10 +664,6 @@ impl Collector {
                 sampled = self.sample();
                 sample_at = Instant::now() + Duration::from_secs(10);
             }
-            if Instant::now() >= stream_at {
-                stream = json!(self.stream());
-                stream_at = Instant::now() + Duration::from_secs(3);
-            }
             let now = sys::cpu_times();
             let spent = now
                 .zip(cpu)
@@ -628,7 +675,6 @@ impl Collector {
             for (key, value) in sampled.as_object().into_iter().flatten() {
                 frame[key] = value.clone();
             }
-            frame["stream"] = stream.clone();
             frame["colors"] = colors.clone();
             frame["clients"] = clients.clone();
             frame["cpu"] = spent.into();
@@ -687,7 +733,7 @@ impl Collector {
         self.call(args, seconds).filter(|r| r.0 == 0).map(|r| r.1)
     }
     /// Re-read the layered SSOT only after one of its files changed.
-    fn reload(&mut self) {
+    pub fn reload(&mut self) {
         let paths = layers::resolve_layer_paths(None);
         let stamp = |p: &PathBuf| {
             Some(fs::metadata(p).ok()?).and_then(|m| Some((m.modified().ok()?, m.len())))
@@ -817,35 +863,6 @@ impl Collector {
         }
         result
     }
-    fn stream(&self) -> Vec<String> {
-        let args = [
-            "journalctl",
-            "-q",
-            "--no-pager",
-            "-n",
-            "24",
-            "-o",
-            "short-iso",
-        ];
-        let Some(out) = self.stdout(&args, 1) else {
-            return vec!["Journal unavailable".into()];
-        };
-        let entry = |line: &str| {
-            let time: String = line.chars().skip(11).take(8).collect();
-            let rest = line.splitn(3, ' ').last().unwrap_or("");
-            clean(&format!("{time} {rest}"), 300)
-        };
-        let lines: Vec<_> = out
-            .lines()
-            .rev()
-            .filter(|l| !l.trim().is_empty())
-            .map(entry)
-            .collect();
-        if lines.is_empty() {
-            return vec!["No recent journal entries".into()];
-        }
-        lines
-    }
     fn log_rows(paths: &[PathBuf]) -> Vec<Value> {
         let found: Vec<_> = paths
             .iter()
@@ -853,7 +870,7 @@ impl Collector {
             .collect();
         let row = |(path, meta): &(&PathBuf, fs::Metadata)| {
             let changed = meta.modified().map(|t| local_time(t, "%b %d %H:%M"));
-            json!({"id": clean(&path.to_string_lossy(), 240), "kind": "Log",
+            json!({"id": logs::row_id(path), "kind": "Log",
                 "name": clean(&path.file_name().unwrap_or_default().to_string_lossy(), 100),
                 "task": format!("{} KiB", meta.len() / 1024), "state": changed.unwrap_or_default()})
         };
@@ -861,74 +878,80 @@ impl Collector {
     }
     /// Build logs of [monitor.build] and the explicit overrides, oldest first.
     pub fn build_logs(&self) -> Vec<PathBuf> {
-        let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-        let list = |key: &str| {
-            at(&self.config, key)
-                .and_then(toml::Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect::<Vec<_>>()
-        };
-        let mut paths: BTreeSet<PathBuf> = ["MIOS_UNIFIED_LOG", "MIOS_BUILD_LOG"]
-            .iter()
-            .filter_map(|k| var(k).map(PathBuf::from))
-            .collect();
-        let patterns = list("monitor.build.patterns");
-        for directory in var("MIOS_LOG_DIR")
+        let own = ["MIOS_UNIFIED_LOG", "MIOS_BUILD_LOG"]
             .into_iter()
-            .chain(list("monitor.build.log_dirs"))
-        {
-            for pattern in &patterns {
-                paths.extend(glob(&format!("{directory}/{pattern}")));
-            }
-        }
-        let mut found: Vec<_> = paths
+            .filter_map(variable);
+        let directories = variable("MIOS_LOG_DIR")
             .into_iter()
-            .filter_map(|p| {
-                Some((
-                    fs::metadata(&p)
-                        .ok()
-                        .filter(|m| m.is_file())?
-                        .modified()
-                        .ok()?,
-                    p,
-                ))
-            })
-            .collect();
-        found.sort();
-        found.into_iter().map(|f| f.1).collect()
+            .chain(self.strings("monitor.build.log_dirs"));
+        let patterns = self.strings("monitor.build.patterns");
+        let logs =
+            directories.flat_map(|d| patterns.iter().flat_map(move |p| glob(&format!("{d}/{p}"))));
+        by_age(own.map(PathBuf::from).chain(logs))
     }
-    /// The operator's explicit selection, then the newest private local mirror, then the newest build log.
-    pub fn build_journal(&self) -> Option<PathBuf> {
-        ["MIOS_BUILD_LOG", "MIOS_UNIFIED_LOG"]
-            .iter()
-            .find_map(|k| {
-                std::env::var_os(k)
-                    .filter(|v| !v.is_empty())
-                    .map(PathBuf::from)
-            })
-            .or_else(|| {
-                listed(
-                    &state_home().join("mios/build-journals"),
-                    "",
-                    ".service.log",
-                )
-                .into_iter()
-                .filter_map(|p| {
-                    let meta = fs::symlink_metadata(&p).ok()?;
-                    (meta.is_file() && sys::owned(&meta)).then_some((meta.modified().ok()?, p))
-                })
-                .max()
-                .map(|f| f.1)
-            })
-            .or_else(|| self.build_logs().pop())
+    /// Installer and flash logs the launchers leave in the temporary and log directories, newest first.
+    pub fn flash_logs(&self) -> Vec<PathBuf> {
+        let temp = ["TMPDIR", "TEMP", "TMP"]
+            .into_iter()
+            .filter_map(variable)
+            .find(|d| Path::new(d).is_dir());
+        // The Windows installer also runs as an administrator, whose own directory is the system's.
+        let system = variable("SystemRoot").map(|root| format!("{root}/Temp"));
+        let temp = [
+            variable("TEMP"),
+            Some(temp.unwrap_or("/tmp".into())),
+            system,
+        ];
+        let fixed = temp.into_iter().flatten().flat_map(|directory| {
+            ["field-install", "field-flash", "cat-install", "cat-flash"]
+                .map(|name| format!("{directory}/mios-{name}.log"))
+        });
+        let kept = self
+            .strings("monitor.build.log_dirs")
+            .into_iter()
+            .flat_map(|directory| {
+                [
+                    "mios-install-live.log",
+                    "mios-field-*.log",
+                    "MiOS-Field*.log",
+                    "mios-cat-*.log",
+                    "flash-*.log",
+                ]
+                .map(|name| format!("{directory}/{name}"))
+            });
+        let kept = kept.flat_map(|pattern| glob(&pattern));
+        let mut found = by_age(fixed.map(PathBuf::from).chain(kept));
+        found.reverse();
+        found
+    }
+    fn strings(&self, key: &str) -> Vec<String> {
+        let list = at(&self.config, key).and_then(toml::Value::as_array);
+        let texts = list.into_iter().flatten().filter_map(toml::Value::as_str);
+        texts.map(str::to_owned).collect()
+    }
+    /// The first running build: the mirror of its log here, else its steps.
+    pub fn active_build(&self) -> Option<Result<PathBuf, Milestones>> {
+        let active = |status: &str| status == "active";
+        let local = self.local_unit().filter(|unit| active(&unit.1));
+        let build = match local {
+            Some((unit, _)) => Err(unit),
+            None => Ok(peer_builds().into_iter().find(|b| active(&b.status))?),
+        };
+        let unit = build.as_ref().map_or_else(|unit| unit, |build| &build.unit);
+        let mirror = state_home()
+            .join("mios/build-journals")
+            .join(format!("{unit}.log"));
+        if fs::symlink_metadata(&mirror).is_ok_and(|m| m.is_file() && sys::owned(&m)) {
+            return Some(Ok(mirror));
+        }
+        let build = build.or_else(|unit| self.steps(unit, "active".into()).ok_or(()));
+        Some(Err(build.ok()?.journal()))
     }
     /// Build and flash activity as metadata, never log bodies or command lines.
     fn jobs(&self) -> (Vec<Value>, Vec<Value>) {
         let mut logs = self.build_logs();
         logs.reverse();
-        let (mut builds, mut flash) = (Self::log_rows(&logs), Self::log_rows(&flash_logs()));
+        let (mut builds, mut flash) = (Self::log_rows(&logs), Self::log_rows(&self.flash_logs()));
         let args = [
             "systemctl",
             "list-units",
@@ -958,20 +981,12 @@ impl Collector {
                 );
             }
         }
-        let now = epoch();
-        let peers = listed(
-            &state_home().join("mios/agent-relay"),
-            "peer-",
-            "-members.json",
-        );
-        let peers = peers
-            .iter()
-            .filter_map(|p| peer_build(&private_json(p)?, now));
-        for item in self.local_build().into_iter().chain(peers) {
-            let events = item.events.iter().rev().map(|(at, message)| {
-                let at = UNIX_EPOCH + Duration::from_secs(*at as u64);
-                format!("{}  {message}", local_time(at, "%H:%M:%S"))
-            });
+        let local = self
+            .local_unit()
+            .and_then(|(unit, status)| self.steps(unit, status));
+        for item in local.into_iter().chain(peer_builds()) {
+            let events = item.events.iter().rev();
+            let events = events.map(|(at, message)| format!("{}  {message}", clock(*at)));
             let events: Vec<String> = events.collect();
             builds.retain(|row| row["id"] != item.unit);
             let mut rows = vec![
@@ -990,8 +1005,8 @@ impl Collector {
         }
         (builds, flash)
     }
-    /// Structured milestones of the newest build unit here.
-    fn local_build(&self) -> Option<Build> {
+    /// The newest build unit here and its state.
+    fn local_unit(&self) -> Option<(String, String)> {
         let units = self.stdout(
             &[
                 "systemctl",
@@ -1015,16 +1030,20 @@ impl Collector {
             &["systemctl", "show", unit, "-p", "ActiveState", "--value"],
             4,
         )?;
+        Some((unit.into(), status.trim().into()))
+    }
+    /// Structured milestones of the build UNIT here.
+    fn steps(&self, unit: String, status: String) -> Option<Build> {
         // Stage and retry context is kept apart from noisy package logs.
-        let mut events = self.milestones(unit, r"^\[(RUN|PASS|FAIL)\] +\d+/\d+ ", "1")?;
-        events.extend(self.milestones(unit, r"^(\[57-mios-sys-build\] (Attempt |WARNING: Build |ERROR: Persistent)|RuntimeError: Agent installer)", "6")?);
-        events.extend(self.milestones(unit, r"^(\[zcode\]|\[\d+/\d+\] STEP |STEP |npm warn deprecated|Successfully installed uv-|Progress: resolved )", "24")?);
+        let mut events = self.milestones(&unit, r"^\[(RUN|PASS|FAIL)\] +\d+/\d+ ", "1")?;
+        events.extend(self.milestones(&unit, r"^(\[57-mios-sys-build\] (Attempt |WARNING: Build |ERROR: Persistent)|RuntimeError: Agent installer)", "6")?);
+        events.extend(self.milestones(&unit, r"^(\[zcode\]|\[\d+/\d+\] STEP |STEP |npm warn deprecated|Successfully installed uv-|Progress: resolved )", "24")?);
         events.sort_by_key(|e| e.0);
         events.drain(..events.len().saturating_sub(32));
         Some(Build {
-            unit: unit.into(),
+            unit,
             node: self.node.clone(),
-            status: status.trim().into(),
+            status,
             events,
         })
     }
@@ -1384,40 +1403,20 @@ fn registry_responding(port: u16) -> bool {
     };
     port > 0 && ask().unwrap_or(false)
 }
-/// Installer and flash logs the launchers leave in the temporary directories, newest first.
-pub fn flash_logs() -> Vec<PathBuf> {
-    let var = |k: &&str| {
-        std::env::var_os(k)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
-    let temp = ["TMPDIR", "TEMP", "TMP"]
-        .iter()
-        .filter_map(var)
-        .find(|p| p.is_dir())
-        .unwrap_or("/tmp".into());
-    let mut paths = Vec::new();
-    for name in [
-        "mios-field-install.log",
-        "mios-field-flash.log",
-        "mios-cat-install.log",
-        "mios-cat-flash.log",
-    ] {
-        paths.extend(var(&"TEMP").map(|t| t.join(name)));
-    }
-    paths.extend(["mios-field-install.log", "mios-cat-install.log"].map(|n| temp.join(n)));
-    let mut found: Vec<(SystemTime, PathBuf)> = Vec::new();
-    for path in paths {
-        if let Some(time) = fs::metadata(&path).ok().and_then(|m| m.modified().ok()) {
-            if !found.iter().any(|f| f.1 == path) {
-                found.push((time, path));
-            }
-        }
-    }
-    found.sort_by_key(|f| std::cmp::Reverse(f.0));
+fn variable(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+/// The regular files among PATHS, oldest first.
+fn by_age(paths: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let paths: BTreeSet<PathBuf> = paths.collect();
+    let aged = paths.into_iter().filter_map(|path| {
+        let meta = fs::metadata(&path).ok().filter(fs::Metadata::is_file)?;
+        Some((meta.modified().ok()?, path))
+    });
+    let mut found: Vec<_> = aged.collect();
+    found.sort();
     found.into_iter().map(|f| f.1).collect()
 }
-
 pub fn percent((part, whole): (f64, f64)) -> u64 {
     if whole <= 0.0 {
         return 0;
@@ -1465,13 +1464,21 @@ pub fn private_json(path: &Path) -> Option<Value> {
     }
     serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
 }
+/// The root PATTERN starts at, "" for a relative one, and the rest. A Windows path may use either slash.
+fn rooted(pattern: &str, windows: bool) -> (PathBuf, String) {
+    let pattern = if windows {
+        pattern.replace('\\', "/")
+    } else {
+        pattern.into()
+    };
+    let drive = usize::from(windows && pattern.get(1..3) == Some(":/")) * 2;
+    let root = drive + usize::from(pattern[drive..].starts_with('/'));
+    (pattern[..root].into(), pattern[root..].into())
+}
 /// Shell-style paths matching PATTERN; `*` never crosses a slash or matches a leading dot.
 pub fn glob(pattern: &str) -> Vec<PathBuf> {
-    let mut found = vec![PathBuf::from(if pattern.starts_with('/') {
-        "/"
-    } else {
-        ""
-    })];
+    let (root, pattern) = rooted(pattern, cfg!(windows));
+    let mut found = vec![root];
     for part in pattern.split('/').filter(|p| !p.is_empty()) {
         if !part.contains(['*', '?', '[']) {
             found.iter_mut().for_each(|p| p.push(part));
@@ -1608,7 +1615,7 @@ mod tests {
         };
         let request = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
         let feed = start(&request, true).unwrap();
-        println!("\njournal {}", feed.journal.unwrap_or_default().display());
+        println!();
         let take = || feed.frames.recv_timeout(Duration::from_secs(20)).unwrap();
         for _ in 0..3 {
             take();
@@ -1662,8 +1669,7 @@ mod tests {
             *mios-ps5-*) echo 'mios-ps5-abcdef1234-1797456833.service loaded'; echo 'mios-ps5-bad.service x';;
             *list-units*) echo 'mios-flash.service l'; echo 'mios-web.service l';;
             *) printf 'Id=miosd.service\\nActiveState=inactive\\nUnitFileState=disabled\\nUnitFilePreset=disabled\\n\\nId=mios-daemon.service\\nActiveState=active\\n';; esac"),
-            ("journalctl", "case \"$*\" in *short-iso*) echo '2026-12-21T10:11:12+0000 host a[1]: hello';;
-            *'-n 1 '*) echo '100.5 host bash[1]: [RUN]   44/84  52%';;
+            ("journalctl", "case \"$*\" in *'-n 1 '*) echo '100.5 host bash[1]: [RUN]   44/84  52%';;
             *'-n 6 '*) echo '300.1 host b[1]: RuntimeError: Agent installer did not produce executable /a/b/tool.x';;
             *) exit 1;; esac"),
         ] {
@@ -1706,7 +1712,6 @@ mod tests {
                 .unwrap_or_else(|| panic!("{out}"))
         };
         let log = at("logs/mios-a-build/build-1.log").display().to_string();
-        assert_eq!(line("journal "), log);
         let mut frame: Value = serde_json::from_str(line("frame ")).unwrap();
         for sampled in ["cpu", "ram", "disk", "identity"] {
             assert!(!frame
@@ -1728,7 +1733,6 @@ mod tests {
                 "online": 6, "heads": 2, "workers": 3, "running": 1, "queued": 1, "partial": false, "stale": false,
                 "history": [], "colors": {"success": "#00ff00", "primary_surface": "#00ff00"},
                 "clients": [{"id": "cli", "name": "cli", "kind": "Client", "state": "installed", "task": "MCP"}],
-                "stream": ["10:11:12 a[1]: hello"],
                 "git": "Branch: main...origin/main [ahead 1] | 2 staged | 2 mod | 1 untracked",
                 "services": {"Daemon": "active", "miosd (preset)": "disabled", "AI": "unknown", "Pipe": "unknown", "Dispatch": "unknown"},
                 "listeners": ["○ podman-machine  engine  offline", "○ wsl-engine  engine  offline",
