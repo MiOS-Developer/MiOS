@@ -1553,7 +1553,6 @@ MemoryLow = "10G"
 
 [units."init.scope.d/10-oom-protect.conf".Scope]
 comment = "# AI-hint: Protect init.scope services from OOM killing via systemd-oomd (task_764).\n# AI-related: etc/systemd/oomd.conf, usr/libexec/mios/kernel/oomd_psi.py, tests/test-systemd-oomd-psi.sh\n\n"
-OOMScoreAdjust = "-1000"
 ManagedOOMPreference = "omit"
 
 [units."session-.scope.d/10-mios-memory.conf".Scope]
@@ -5745,6 +5744,8 @@ elevated = [
   "mios-llm-worker@.container",             # GPU CDI device for worker lane
   "mios-login-db.container",                # host network + watchdog device
   "mios-login-vote.container",              # host network
+  "mios-agent-bridge.container",            # host network: serves on the host's loopback
+  "mios-llm-igpu.container",                # host network + the iGPU render node
 ]
 # Units legitimately without Group=/Delegate=yes (Law 6 exempt from those two keys only).
 no_group_delegate = [
@@ -25403,6 +25404,7 @@ seat_side = [
   "mios-selkies",               # a-la-carte NVENC desktop stream of the seat's own session ([remote.selkies])
   "mios-llm-igpu",              # in-VM iGPU lane on the guest's own render node ([llamacpp.igpu])
   "mios-keys",                  # trusted USB keys: screens lock, the 48-hour rule; preset off until a key is enrolled ([security.keys])
+  "mios-compositor",            # priority, cores and graphics memory of the compositors on this machine ([desktop.compositor])
 ]
 
 # ---- Workload mobility. Rationale: ADR-0017.
@@ -34005,7 +34007,7 @@ comment_3 = "\n# Enable the /chat tab (xterm.js + /api/pty WebSocket). Upstream\
 "Environment#3" = ['HERMES_DASHBOARD_TUI=1', 'HERMES_PTY_SHELL=/bin/bash']
 comment_4 = "\n"
 EnvironmentFile = '-/etc/mios/install.env'
-ExecStart = "/usr/lib/mios/agents/.venv/bin/hermes dashboard \\\n    --skip-build \\\n    --no-open \\\n    --host 127.0.0.1 \\\n    --port ${MIOS_PORTS_HERMES_DASHBOARD} \\\n    --tui"
+ExecStart = "/usr/lib/mios/agents/.venv/bin/hermes dashboard \\\n    --skip-build \\\n    --no-open \\\n    --host ${MIOS_NETWORK_LOOPBACK:-127.0.0.1} \\\n    --port ${MIOS_PORTS_HERMES_DASHBOARD} \\\n    --tui"
 comment_5 = "\n# Localhost bind by default. The operator's browser (Windows side) hits\n# this via WSL2 portproxy; LAN exposure would require --insecure +\n# firewall opening, not enabled here.\n\n"
 Restart = 'on-failure'
 RestartSec = '10'
@@ -34414,7 +34416,7 @@ Environment = ['"MIOS_FRONTIER_CLAUDE_EFFORT_FLAG=--effort {e}"', '"MIOS_A2O_AGY
 EnvironmentFile = ['-/etc/mios/install.env', '-/run/mios-agents-frontier.env']
 TimeoutStartSec = '1200s'
 comment_3 = "# Build the local war-room image on first deploy (idempotent no-op after). The IDE and\n# its login are mios-ide's ([ide]): this container serves no editor and no port."
-ExecStartPre = ["/bin/sh -c 'printf \"MIOS_FRONTIER_LANE_B_MODEL=\\\"%s\\\"\\n\" \"$(mios-toml-get frontier lane_b_model)\" > /run/mios-agents-frontier.env'", '/usr/libexec/mios/mios-agents-firstboot.sh']
+ExecStartPre = ["/bin/sh -c 'printf \"MIOS_FRONTIER_LANE_B_MODEL=\\\"%%s\\\"\\n\" \"$(mios-toml-get frontier lane_b_model)\" > /run/mios-agents-frontier.env'", '/usr/libexec/mios/mios-agents-firstboot.sh']
 comment_4 = "# Run it in the foreground under systemd (auto-restart + auto-start every boot). Its main\n# process is the war room's tmux server (tmux -D); --init reaps what `podman exec` leaves.\n# --network=host keeps the agents on the host's loopback lanes; /var/lib/mios/agents\n# persists /home/coder (agent CLI credentials + war-room state) across restarts."
 ExecStart = "/usr/sbin/podman run --replace --init --name mios-agents \\\n  --network=host \\\n  --env MIOS_A2O_ENGINE=agy \\\n  --env MIOS_A2O_WORK=/mnt/mios-root \\\n  --env MIOS_FRONTIER_ORCH_ENGINE=${MIOS_FRONTIER_ORCH_ENGINE} \\\n  --env MIOS_FRONTIER_ORCH_MODEL=${MIOS_FRONTIER_ORCH_MODEL} \\\n  --env MIOS_FRONTIER_ORCH_EFFORT=${MIOS_FRONTIER_ORCH_EFFORT} \\\n  --env MIOS_FRONTIER_LANE_A_ENGINE=${MIOS_FRONTIER_LANE_A_ENGINE} \\\n  --env MIOS_FRONTIER_LANE_A_MODEL=${MIOS_FRONTIER_LANE_A_MODEL} \\\n  --env MIOS_FRONTIER_LANE_A_EFFORT=${MIOS_FRONTIER_LANE_A_EFFORT} \\\n  --env MIOS_FRONTIER_LANE_B_ENGINE=${MIOS_FRONTIER_LANE_B_ENGINE} \\\n  --env MIOS_FRONTIER_LANE_B_MODEL=${MIOS_FRONTIER_LANE_B_MODEL} \\\n  --env MIOS_FRONTIER_LANE_B_EFFORT=${MIOS_FRONTIER_LANE_B_EFFORT} \\\n  --env MIOS_FRONTIER_CLAUDE_EFFORT_FLAG=${MIOS_FRONTIER_CLAUDE_EFFORT_FLAG} \\\n  --env MIOS_A2O_AGY_EFFORT_FLAG=${MIOS_A2O_AGY_EFFORT_FLAG} \\\n  --env MIOS_A2O_GEMINI_EFFORT_FLAG=${MIOS_A2O_GEMINI_EFFORT_FLAG} \\\n  --volume /var/lib/mios/agents:/home/coder:rw \\\n  localhost/mios-agents:latest"
 ExecStop = '/usr/sbin/podman stop -t 10 mios-agents'
@@ -37287,7 +37289,6 @@ ManagedOOMPreference = 'none'
 
 [units."system.slice.d/10-oom-protect.conf".Slice]
 comment = "# AI-hint: Protect core system.slice services from OOM killing via systemd-oomd (task_764).\n# AI-related: etc/systemd/oomd.conf, usr/libexec/mios/kernel/oomd_psi.py, tests/test-systemd-oomd-psi.sh\n\n"
-OOMScoreAdjust = '-1000'
 ManagedOOMPreference = 'omit'
 
 [units."system.slice.d/20-cpu-affinity.conf".Slice]
@@ -40436,7 +40437,7 @@ exclude_dirs = ["tests", "test", "fixtures", "__pycache__", "agent-pipe"]
 extensions = [".sh", ".ps1", ".psm1", ".py"]
 shebang_roots = ["usr/bin", "usr/libexec"]
 classes = ["thin-shim", "ai-plane-binding"]
-register_ceiling = 855
+register_ceiling = 820
 
 [[scripts.register]]
 module = "automation"
@@ -40496,13 +40497,11 @@ files = [
   "automation/44-firewall-ports.sh",
   "automation/45-firewall.sh",
   "automation/46-sshd-port.sh",
-  "automation/47-init-service.sh",
   "automation/48-mios-dropin-fanout.sh",
   "automation/49-cosign-policy.sh",
   "automation/50-uupd-installer.sh",
   "automation/51-hardening.sh",
   "automation/52-apply-boot-fixes.sh",
-  "automation/53-enable-log-copy-service.sh",
   "automation/54-bake-coderun-sandbox.sh",
   "automation/55-native-build.sh",
   "automation/56-fonts.sh",
@@ -40535,7 +40534,6 @@ files = [
   "automation/90-generate-sbom.sh",
   "automation/91-strip-build-toolchain.sh",
   "automation/92-export-sbom.sh",
-  "automation/93-composefs-seal.sh",
   "automation/94-cleanup.sh",
   "automation/97-ssot-lint.sh",
   "automation/98-drift-checks.sh",
@@ -40611,12 +40609,10 @@ files = [
 module = "etc"
 class = "thin-shim"
 files = [
-  "etc/greenboot/check/required.d/10-uki-promote.sh",
   "etc/greenboot/check/required.d/50-mios-core.sh",
   "etc/greenboot/check/wanted.d/55-mios-cephfs.sh",
   "etc/greenboot/check/wanted.d/56-mios-desktop.sh",
   "etc/profile.d/50-mios.sh",
-  "etc/profile.d/99-mios-aliases.sh",
 ]
 
 [[scripts.register]]
@@ -41010,7 +41006,6 @@ files = [
   "usr/libexec/mios/mios-mesh-lanes",
   "usr/libexec/mios/mios-metal-mesh-gen",
   "usr/libexec/mios/mios-metal-vfio-gen",
-  "usr/libexec/mios/mios-microvm",
   "usr/libexec/mios/mios-model-router",
   "usr/libexec/mios/mios-models",
   "usr/libexec/mios/mios-models-firstboot",
@@ -41101,7 +41096,6 @@ files = [
   "usr/libexec/mios/mios-tool-search",
   "usr/libexec/mios/mios-tpm-seal",
   "usr/libexec/mios/mios-ttyd-launch",
-  "usr/libexec/mios/mios-ukify-stage",
   "usr/libexec/mios/mios-unit-presets",
   "usr/libexec/mios/mios-usbguard",
   "usr/libexec/mios/mios-user-cephfs",
@@ -41215,16 +41209,13 @@ files = [
   "usr/libexec/mios/test_mios_cli_sqlsafety.py",
   "usr/libexec/mios/test_mios_daemon_heavy_gate.py",
   "usr/libexec/mios/test_mios_find_ranker.py",
-  "usr/libexec/mios/test_mios_firstboot_seeders.py",
   "usr/libexec/mios/test_mios_manual.py",
   "usr/libexec/mios/test_mios_new.py",
   "usr/libexec/mios/test_mios_os_recipe_safety.py",
   "usr/libexec/mios/test_mios_pgwire.py",
-  "usr/libexec/mios/test_mios_rechunk.py",
   "usr/libexec/mios/test_mios_speech_storage.py",
   "usr/libexec/mios/test_mios_subprocess_safety.py",
   "usr/libexec/mios/test_mios_tailscale_sync.py",
-  "usr/libexec/mios/test_mios_unit_hardening.py",
   "usr/libexec/mios/test_mios_window_region.py",
   "usr/libexec/mios/test_reconcile-blade.py",
   "usr/libexec/mios/test_seed_db_config.py",
@@ -41261,7 +41252,6 @@ files = [
   "usr/libexec/mios/virt/iommu_parser.py",
   "usr/libexec/mios/virt/microvm_bridge.py",
   "usr/libexec/mios/virt/microvm_migrate.py",
-  "usr/libexec/mios/virt/microvm_sandbox.py",
   "usr/libexec/mios/virt/mios_microvm.py",
   "usr/libexec/mios/virt/pipewire_bridge.py",
   "usr/libexec/mios/virt/vfio_bind.py",
