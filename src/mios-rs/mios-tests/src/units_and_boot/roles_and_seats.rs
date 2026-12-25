@@ -646,6 +646,7 @@ fn seat() -> Check {
         "mios-selkies",         // a stream of the seat's own desktop
         "mios-llm-igpu",        // the model on the seat's own built-in GPU
         "mios-keys",            // the trusted USB keys that lock the screen
+        "mios-compositor",      // priority for the desktop on the screen
     ];
     assert_eq!(blade("seat_side"), set(&person));
     settings_are("blade/archetypes/endpoint = []\nblade/ungated = []")?;

@@ -94,6 +94,9 @@ root = [
   "mios-sign-in-helper@.service",
   "mios-stateful-backup-pgvector.service",
   "mios-stateful-backup-forge.service",
+  "mios-edge-vm-tuning.service",
+  "mios-gamemode-start.service",
+  "mios-gamemode-end.service",
 ]
 
 # Shrink-only baseline: root .service units that predate the roster and still need a justification
@@ -254,6 +257,9 @@ legacy_root = [
 "mios-hermes-worker.service" = "Agent worker that execs operator-requested system commands under the broker; legacy, pending migration to a confined unit."
 "mios-keys.service" = "Locks sessions through logind LockSessions and powers the machine off, and signs presence records with the SSH host key; all three are root-only. USBGuard is asked as the mios-keys group, which may only list and listen."
 "mios-gdm-remote.service" = "GDM authenticates through PAM and starts the greeter and each user session as root, as the stock gdm.service does."
+"mios-edge-vm-tuning.service" = "Writes the vm.* kernel settings under /proc/sys with sysctl; only root can write them."
+"mios-gamemode-start.service" = "Stops system services, drops the kernel's file caches and writes the root-owned offload overlay under /etc/mios; a player starts exactly this unit through polkit, never the helper as root."
+"mios-gamemode-end.service" = "Removes the root-owned offload overlay under /etc/mios and starts the system services that were paused; reached through the same polkit rule as its start unit."
 
 # [security.sandbox_baseline] -- deny-by-default Service directives baked into every long-running
 # generated .service (not Type=oneshot, not a roster unconfined unit). A unit opts out of or
@@ -1194,6 +1200,7 @@ Requires = "cockpit.socket mios-cockpit-link.socket mios-selinux-init.service"
 ConditionVirtualization = ["|!container", "|wsl"]
 
 [units."mios-cockpit-link.service".Service]
+EnvironmentFile = '-/etc/mios/userenv.sh'
 ExecStart = "/usr/lib/systemd/systemd-socket-proxyd ${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_COCKPIT_INTERNAL:-9090}"
 DynamicUser = true
 NoNewPrivileges = true
@@ -1213,6 +1220,7 @@ After = "mios-selinux-init.service"
 Requires = "mios-selinux-init.service"
 
 [units."mios-cockpit-link.socket".Socket]
+EnvironmentFile = '-/etc/mios/userenv.sh'
 ListenStream = ["${MIOS_NETWORK_BIND_ALL:-0.0.0.0}:${MIOS_PORTS_COCKPIT:-8110}", "${MIOS_NETWORK_BIND_ALL:-0.0.0.0}:${MIOS_PORTS_COCKPIT_LINK:-8120}"]
 BindIPv6Only = "both"
 
@@ -1394,7 +1402,7 @@ Group = "${MIOS_IDENTITY_USERNAME}"
 TimeoutStartSec = "120"
 Restart = "on-failure"
 RestartSec = "30"
-ExecStart = "/bin/bash -c 'action=-Install; [[ $(mios-toml-get wsl2 keep_alive true) == false ]] && action=-Uninstall; \"$(mios-toml-get paths powershell_exe)\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"$(wslpath -w /usr/share/mios/windows/mios-wsl-keepalive.ps1)\" $action -FromConfig -Distro \"$(wslpath -m / | cut -d/ -f4)\" </dev/null'"
+ExecStart = "/bin/bash -c 'action=-Install; [[ $(/usr/libexec/mios/mios-toml-get wsl2 keep_alive true) == false ]] && action=-Uninstall; \"$(/usr/libexec/mios/mios-toml-get paths powershell_exe)\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"$(wslpath -w /usr/share/mios/windows/mios-wsl-keepalive.ps1)\" $action -FromConfig -Distro \"$(wslpath -m / | cut -d/ -f4)\" </dev/null'"
 [units."mios-wsl-keepalive.service".Install]
 WantedBy = "multi-user.target"
 
@@ -1553,7 +1561,6 @@ MemoryLow = "10G"
 
 [units."init.scope.d/10-oom-protect.conf".Scope]
 comment = "# AI-hint: Protect init.scope services from OOM killing via systemd-oomd (task_764).\n# AI-related: etc/systemd/oomd.conf, usr/libexec/mios/kernel/oomd_psi.py, tests/test-systemd-oomd-psi.sh\n\n"
-OOMScoreAdjust = "-1000"
 ManagedOOMPreference = "omit"
 
 [units."session-.scope.d/10-mios-memory.conf".Scope]
@@ -1835,6 +1842,7 @@ Wants = "network-online.target"
 Conflicts = "mios-node-container.service"
 
 [units."mios-node.service".Service]
+EnvironmentFile = '-/etc/mios/userenv.sh'
 Type = "simple"
 ExecStart = "/usr/bin/mios-node run"
 Restart = "always"
@@ -5745,6 +5753,8 @@ elevated = [
   "mios-llm-worker@.container",             # GPU CDI device for worker lane
   "mios-login-db.container",                # host network + watchdog device
   "mios-login-vote.container",              # host network
+  "mios-agent-bridge.container",            # host network: serves on the host's loopback
+  "mios-llm-igpu.container",                # host network + the iGPU render node
 ]
 # Units legitimately without Group=/Delegate=yes (Law 6 exempt from those two keys only).
 no_group_delegate = [
@@ -25403,6 +25413,7 @@ seat_side = [
   "mios-selkies",               # a-la-carte NVENC desktop stream of the seat's own session ([remote.selkies])
   "mios-llm-igpu",              # in-VM iGPU lane on the guest's own render node ([llamacpp.igpu])
   "mios-keys",                  # trusted USB keys: screens lock, the 48-hour rule; preset off until a key is enrolled ([security.keys])
+  "mios-compositor",            # priority, cores and graphics memory of the compositors on this machine ([desktop.compositor])
 ]
 
 # ---- Workload mobility. Rationale: ADR-0017.
@@ -31495,6 +31506,7 @@ calls = [{ tool = "mios-gen", args = ["cargo-manifests", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "deployment.projection"
 calls = [
+  { tool = "mios-unit-gen", args = ["--write", "--root", "{root}"] },
   { tool = "mios-unit-gen", args = ["blade-dropins", "--root", "{root}"] },
   { tool = "mios-unit-gen", args = ["blade-karg", "--root", "{root}"] },
   { tool = "mios-unit-gen", args = ["uki-cmdline", "--root", "{root}"] },
@@ -31685,59 +31697,6 @@ palette_fresnel = "subtle"
 fresnel_alpha = 1.0
 palette_bevel = "fg"
 bevel_alpha = 1.0
-
-[user_preset]
-# Presets for the per-user systemd instance (user@UID.service), projected by
-# `mios-unit-gen user-preset` to usr/lib/systemd/user-preset/90-mios.preset. Every unit named
-# here must ship under usr/lib/systemd/user ([user_units.*] or a hand-kept file); the install
-# target of a user unit is default.target or graphical-session.target, never multi-user.target.
-header = "# AI-hint: Defines the user-session startup sequence for MiOS, enabling WSLg compatibility, environment injection, and the critical launcher broker/computer-use server for agent-to-host command execution.\n# AI-related: mios-wsl-theme-bridge, mios-wsl-graphical-session, mios-wsl-env-import, mios-computer-use-server, mios-launcher, mios-remember, UID.service, mios-wsl-theme-bridge.service, gnome-session.service, mios-wsl-graphical-session.service\n"
-
-[[user_preset.entry]]
-join = true
-comment = "# /usr/lib/systemd/user-preset/90-mios.preset\n#\n# Preset evaluated when systemd's per-user instance (user@$UID.service)\n# starts up for the first time. ConditionVirtualization=wsl on the unit\n# itself keeps it inert on non-WSL deployments, so enabling it here is\n# safe across every MiOS shape."
-enable = ["mios-wsl-theme-bridge.service"]
-
-[[user_preset.entry]]
-comment = "# Controller ownership follows logind and explicit session routes on graphical and text logins."
-enable = ["mios-inputd.service"]
-
-[[user_preset.entry]]
-comment = "# WSLg-only graphical-session.target activator. Without this, the\n# user-systemd graphical-session.target stays INACTIVE because no\n# gnome-session.service exists to pull it in -- which then fails\n# every BindsTo=graphical-session.target unit (xdg-desktop-portal-\n# gnome and friends), which then cascades dependency failures to\n# xdg-desktop-portal frontend, which then takes down every flatpak\n# that touches a portal (nautilus / epiphany / gnome-software).\n# ConditionPathIsDirectory=/mnt/wslg on the unit gates it to WSLg\n# only; bare-metal MiOS keeps the canonical gnome-session activation\n# path."
-enable = ["mios-wsl-graphical-session.service"]
-
-[[user_preset.entry]]
-comment = "# WSLg-only env-import precondition. graphical-session.service\n# Requires= this unit so the systemd-user environment carries\n# XDG_CURRENT_DESKTOP / WAYLAND_DISPLAY / DISPLAY / XDG_SESSION_TYPE\n# before xdg-desktop-portal-gnome activates -- otherwise the portal\n# frontend starts but rejects every dbus call from nautilus /\n# epiphany / gnome-software with NameHasNoOwner."
-enable = ["mios-wsl-env-import.service"]
-
-[[user_preset.entry]]
-comment = "# [wsl2.kernel]: the MiOS desktop headless on the WSL guest's vkms card, for the desktop operator\n# only. ConditionVirtualization=wsl keeps it inert elsewhere; its ExecCondition skips it (naming the\n# missing step) until mios-wsl-kms.service loaded the device. Its session brings the VNC transport."
-enable = ["mios-wsl-desktop.service"]
-
-[[user_preset.entry]]
-comment = "# Remote desktops: they listen without anybody at the screen ([remote.vnc], [remote.rdp])."
-enable = ["mios-vnc.service", "mios-rdp-native.service", "mios-rdp-vnc.service"]
-
-[[user_preset.entry]]
-comment = "# Computer-use node server (dual MCP + A2A + executor for this desktop). Gated\n# on the unit by graphical-session.target membership, so it activates only with\n# a real Wayland desktop (bare-metal GNOME or WSLg) and stays inert on headless\n# nodes. Binds loopback by default; the central agent-pipe consumes it over\n# loopback/tailnet (full MCP + A2A federation). Off-switch: disable here or set\n# [computer_use].bind_address = \"\" in mios.toml."
-enable = ["mios-computer-use-server.service"]
-
-[[user_preset.entry]]
-comment = "# Launcher broker (operator-side; /run/mios-launcher/launcher.sock). The agent\n# plane dispatches EVERY host-execution verb (app launch, OS/window control,\n# winget, mios-remember, system_status, ...) THROUGH this broker. Without it the\n# agent's tool_calls fail with \"missing broker socket\" and the pipeline cannot\n# truly act -- only in-process tools (web_search) work. It runs in the operator's\n# session so GUI launches land on their WSLg desktop (never Session 0). Gap found\n# on the fresh MiOS-DEV VM 2026-06-05: WantedBy=default.target but never\n# preset-enabled, so it never autostarted -> every broker verb failed."
-enable = ["mios-launcher.service"]
-
-[[user_preset.entry]]
-comment = "# Portal status view: publishes the relay owner's agent observation frame to\n# /run/mios/status. ConditionGroup=mios-ai on the unit keeps it inert for every\n# login that is not in the Portal's reader group."
-enable = ["mios-status-agents.service", "mios-workspace-dispatch.service"]
-
-[[user_preset.entry]]
-join = true
-comment = "# Starts only on a configured connector with a private workspace-peer.env."
-enable = ["mios-workspace-peer.service"]
-
-[[user_preset.entry]]
-comment = "# Portal home: the timer publishes the login's global session inventory (miosd\n# sessions --list) to /run/mios/status for the Terminals and Desktops sections.\n# ConditionGroup=mios-ai on both units keeps it inert for every other login."
-enable = ["mios-portal-sessions.timer"]
 
 # Wants= starts the desktop's services. Nothing enables them one by one, so a unit with WantedBy = "mios-desktop.target"
 # runs only when it is listed here too (tests/test-desktop-session-features.py). Each unit's own conditions still gate it.
@@ -32613,6 +32572,7 @@ Description = 'MiOS Agent-Pipe Zero-Downtime Socket Activation'
 Documentation = 'man:agent-pipe(1) file:///usr/share/doc/mios/manual/ch87-socket-activation-handoff.md'
 
 [units."mios-agent-pipe.socket".Socket]
+EnvironmentFile = '-/etc/mios/userenv.sh'
 SocketUser = 'mios-ai'
 SocketGroup = 'mios-ai'
 DirectoryMode = '0750'
@@ -33499,6 +33459,7 @@ Before = 'sysinit.target basic.target shutdown.target'
 Conflicts = 'shutdown.target'
 
 [units."mios-wsl-early.service".Service]
+comment_native = "# Native first; the bash stays as a degrade-open fallback until byte-parity is proven."
 ExecStart = "/bin/sh -c '/usr/bin/miosd wsl early || exec /usr/libexec/mios/wsl-early'"
 comment_1 = "# Intentionally no sandboxing: this unit is what makes sandboxing possible\n# for everything else. Setting any of {PrivateTmp, ProtectSystem,\n# ReadWritePaths, ...} here would deadlock on the very issue we're fixing."
 
@@ -33728,7 +33689,7 @@ comment_3 = "\n# Enable the /chat tab (xterm.js + /api/pty WebSocket). Upstream\
 "Environment#3" = ['HERMES_DASHBOARD_TUI=1', 'HERMES_PTY_SHELL=/bin/bash']
 comment_4 = "\n"
 EnvironmentFile = '-/etc/mios/install.env'
-ExecStart = "/usr/lib/mios/agents/.venv/bin/hermes dashboard \\\n    --skip-build \\\n    --no-open \\\n    --host 127.0.0.1 \\\n    --port ${MIOS_PORTS_HERMES_DASHBOARD} \\\n    --tui"
+ExecStart = "/usr/lib/mios/agents/.venv/bin/hermes dashboard \\\n    --skip-build \\\n    --no-open \\\n    --host ${MIOS_NETWORK_LOOPBACK:-127.0.0.1} \\\n    --port ${MIOS_PORTS_HERMES_DASHBOARD} \\\n    --tui"
 comment_5 = "\n# Localhost bind by default. The operator's browser (Windows side) hits\n# this via WSL2 portproxy; LAN exposure would require --insecure +\n# firewall opening, not enabled here.\n\n"
 Restart = 'on-failure'
 RestartSec = '10'
@@ -34137,7 +34098,7 @@ Environment = ['"MIOS_FRONTIER_CLAUDE_EFFORT_FLAG=--effort {e}"', '"MIOS_A2O_AGY
 EnvironmentFile = ['-/etc/mios/install.env', '-/run/mios-agents-frontier.env']
 TimeoutStartSec = '1200s'
 comment_3 = "# Build the local war-room image on first deploy (idempotent no-op after). The IDE and\n# its login are mios-ide's ([ide]): this container serves no editor and no port."
-ExecStartPre = ["/bin/sh -c 'printf \"MIOS_FRONTIER_LANE_B_MODEL=\\\"%s\\\"\\n\" \"$(mios-toml-get frontier lane_b_model)\" > /run/mios-agents-frontier.env'", '/usr/libexec/mios/mios-agents-firstboot.sh']
+ExecStartPre = ["/bin/sh -c 'printf \"MIOS_FRONTIER_LANE_B_MODEL=\\\"%%s\\\"\\n\" \"$(/usr/libexec/mios/mios-toml-get frontier lane_b_model)\" > /run/mios-agents-frontier.env'", '/usr/libexec/mios/mios-agents-firstboot.sh']
 comment_4 = "# Run it in the foreground under systemd (auto-restart + auto-start every boot). Its main\n# process is the war room's tmux server (tmux -D); --init reaps what `podman exec` leaves.\n# --network=host keeps the agents on the host's loopback lanes; /var/lib/mios/agents\n# persists /home/coder (agent CLI credentials + war-room state) across restarts."
 ExecStart = "/usr/sbin/podman run --replace --init --name mios-agents \\\n  --network=host \\\n  --env MIOS_A2O_ENGINE=agy \\\n  --env MIOS_A2O_WORK=/mnt/mios-root \\\n  --env MIOS_FRONTIER_ORCH_ENGINE=${MIOS_FRONTIER_ORCH_ENGINE} \\\n  --env MIOS_FRONTIER_ORCH_MODEL=${MIOS_FRONTIER_ORCH_MODEL} \\\n  --env MIOS_FRONTIER_ORCH_EFFORT=${MIOS_FRONTIER_ORCH_EFFORT} \\\n  --env MIOS_FRONTIER_LANE_A_ENGINE=${MIOS_FRONTIER_LANE_A_ENGINE} \\\n  --env MIOS_FRONTIER_LANE_A_MODEL=${MIOS_FRONTIER_LANE_A_MODEL} \\\n  --env MIOS_FRONTIER_LANE_A_EFFORT=${MIOS_FRONTIER_LANE_A_EFFORT} \\\n  --env MIOS_FRONTIER_LANE_B_ENGINE=${MIOS_FRONTIER_LANE_B_ENGINE} \\\n  --env MIOS_FRONTIER_LANE_B_MODEL=${MIOS_FRONTIER_LANE_B_MODEL} \\\n  --env MIOS_FRONTIER_LANE_B_EFFORT=${MIOS_FRONTIER_LANE_B_EFFORT} \\\n  --env MIOS_FRONTIER_CLAUDE_EFFORT_FLAG=${MIOS_FRONTIER_CLAUDE_EFFORT_FLAG} \\\n  --env MIOS_A2O_AGY_EFFORT_FLAG=${MIOS_A2O_AGY_EFFORT_FLAG} \\\n  --env MIOS_A2O_GEMINI_EFFORT_FLAG=${MIOS_A2O_GEMINI_EFFORT_FLAG} \\\n  --volume /var/lib/mios/agents:/home/coder:rw \\\n  localhost/mios-agents:latest"
 ExecStop = '/usr/sbin/podman stop -t 10 mios-agents'
@@ -34740,6 +34701,22 @@ AccuracySec = '5m'
 [units."mios-doc-distill.timer".Install]
 WantedBy = 'timers.target'
 
+[units."mios-edge-vm-tuning.service".Unit]
+comment = "# AI-hint: Applies low-memory and zstd-zram VM sysctl tuning only on guests with <= 6.5 GiB RAM (desktop/server hosts >= 8 GiB stay on 99-mios.conf defaults).\n# AI-related: usr/lib/sysctl.d/99-mios.conf, usr/lib/systemd/zram-generator.conf.d/10-mios.conf"
+Description = 'MiOS low-memory and zram VM tuning for <= 6.5 GiB guests'
+DefaultDependencies = 'no'
+After = 'systemd-sysctl.service'
+Before = 'basic.target'
+ConditionMemory = '<=6656M'
+
+[units."mios-edge-vm-tuning.service".Service]
+Type = 'oneshot'
+RemainAfterExit = 'yes'
+ExecStart = '/usr/sbin/sysctl -w vm.min_free_kbytes=65536 vm.watermark_scale_factor=50 vm.watermark_boost_factor=0 vm.swappiness=60 vm.page-cluster=0'
+
+[units."mios-edge-vm-tuning.service".Install]
+WantedBy = 'multi-user.target'
+
 [units."mios-embed-backfill.service".Unit]
 comment = "# AI-hint: Systemd unit that runs the mios_pipe.memory.embed_backfill worker to periodically re-embed database rows with stale or missing vector versions.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' Embedding Backfill Worker"
@@ -34983,7 +34960,7 @@ After = 'mios-forge.service network-online.target'
 Wants = 'mios-forge.service network-online.target'
 comment_1 = "# The admin identity and password come from the SSOT tier mios.html saves,\n# through mios-credential -- never install.env, a literal or a generated value.\n# Keep the unit gated only by the firstboot sentinel."
 ConditionPathExists = '!/var/lib/mios/forge/.firstboot-done'
-comment_2 = "# Forgejo bootstrap MUST run on WSL too (the localhost:3000 git origin\n# is the heart of the MiOS self-replication loop on every shape). A\n# plain `!container` would skip WSL because systemd reports virtualization\n# as `wsl` -- a container variant. Use OR: \"not a container OR is WSL\"."
+comment_2 = "# Forgejo bootstrap MUST run on WSL too (the loopback git origin on ${MIOS_PORT_FORGE_INTERNAL:-3000}\n# is the heart of the MiOS self-replication loop on every shape). A\n# plain `!container` would skip WSL because systemd reports virtualization\n# as `wsl` -- a container variant. Use OR: \"not a container OR is WSL\"."
 ConditionVirtualization = ['|!container', '|wsl']
 StartLimitIntervalSec = '1200'
 StartLimitBurst = '6'
@@ -35064,6 +35041,23 @@ comment_1 = "# Refresh the unified docs index at every hermes start so\n# /var/l
 [units."mios-gateway-agent.service.d/60-workdir-root.conf".Service]
 comment = '# AI-hint: Sets the WorkingDirectory to / for the mios-gateway-agent service to ensure it can access root-level MiOS identity files (MiOS.md, AGENTS.md) while maintaining state in HERMES_HOME.'
 WorkingDirectory = '/'
+
+[units."mios-gamemode-end.service".Unit]
+Description = 'MiOS GameMode end (remove offload overlay and restore previously healthy paused services)'
+
+[units."mios-gamemode-end.service".Service]
+Type = 'oneshot'
+ExecStart = '/usr/libexec/mios/mios-gamemode-helper end'
+TimeoutStartSec = '60s'
+
+[units."mios-gamemode-start.service".Unit]
+Description = 'MiOS GameMode start (quiesce heavy services, drop caches, write verified mesh offload overlay)'
+After = 'network-online.target'
+
+[units."mios-gamemode-start.service".Service]
+Type = 'oneshot'
+ExecStart = '/usr/libexec/mios/mios-gamemode-helper start'
+TimeoutStartSec = '60s'
 
 [units."mios-git-root-init.service".Unit]
 comment = "# AI-hint: Activate the verified local image Git seed and preserve root worktrees while wiring the configured local Forge remote.\n# AI-doc: usr/share/doc/mios/manual/system.md"
@@ -35347,6 +35341,7 @@ Wants = 'hermes-worker.service'
 ConditionPathExists = ['|/var/lib/flatpak/app/com.google.ChromeDev', '|%h/.local/share/flatpak/app/com.google.ChromeDev']
 
 [units."mios-hermes-browser-worker.service".Service]
+EnvironmentFile = '-/etc/mios/userenv.sh'
 Type = 'simple'
 User = 'mios-ai'
 Group = 'mios-ai'
@@ -35380,6 +35375,7 @@ comment_2 = "# ChromeDev flatpak must be installed (system or user scope). If\n#
 ConditionPathExists = ['|/var/lib/flatpak/app/com.google.ChromeDev', '|%h/.local/share/flatpak/app/com.google.ChromeDev']
 
 [units."mios-hermes-browser.service".Service]
+EnvironmentFile = '-/etc/mios/userenv.sh'
 Type = 'simple'
 comment_1 = "# Run as the same user as Hermes itself so the CDP profile, cache,\n# and downloads land in a directory tree the gateway can also poke at\n# (e.g. for clearing on `mios-cache-clear`). uid 820."
 User = 'mios-ai'
@@ -35391,7 +35387,7 @@ RuntimeDirectory = 'mios-hermes-browser'
 RuntimeDirectoryMode = '0700'
 "Environment#2" = 'XDG_RUNTIME_DIR=/run/mios-hermes-browser'
 comment_4 = "\n# HEADLESS (operator 2026-05-31 \"fix the browser/CDP crash\"): this SERVICE runs\n# ChromeDev headless so the CDP backend (:9222) comes up RELIABLY. History: the\n# unit used to set DISPLAY=:0 / WAYLAND_DISPLAY=wayland-0 to open ChromeDev\n# VISIBLY (operator 2026-05-16), with a comment claiming the launcher would\n# \"auto-fall-back to headless on a host with no display.\" That assumption was\n# WRONG -- setting DISPLAY makes the launcher's auto-detect pick VISIBLE mode\n# (HEADLESS=0), and the WSLg display lives in the operator's INTERACTIVE session,\n# unreachable from this background (mios-ai, non-interactive) service -> Chrome\n# could not open a window and crash-looped (ran ~30s then died; CDP never bound,\n# so browser_navigate always failed \"no CDP browser\"). Forcing headless sidesteps\n# the display entirely; CDP is identical. To WATCH the agent browse in a visible\n# window, run `mios-hermes-browser ensure` from an INTERACTIVE session (real\n# DISPLAY) -- the launcher auto-detects it and opens headed there."
-"Environment#3" = 'HERMES_BROWSER_HEADLESS=1'
+"Environment#3" = ['HERMES_BROWSER_HEADLESS=1', 'HERMES_BROWSER_CDP_PORT=${MIOS_PORTS_CHROME_CDP:-9222}']
 comment_5 = "\n# Make the persistent profile dir on first start (idempotent). chmod\n# 0700 so only mios-hermes can read sensitive cookies / session state."
 StateDirectory = 'mios/hermes-browser/profile'
 StateDirectoryMode = '0700'
@@ -35895,6 +35891,7 @@ comment_degrade_open = '# Degrade open: a profile without python3 (core) skips m
 ConditionFileIsExecutable = '/usr/lib/mios/agents/.venv/bin/python3'
 
 [units."mios-opencode-gateway.service".Service]
+EnvironmentFile = '-/etc/mios/userenv.sh'
 Type = 'simple'
 comment_1 = "# Agent-plane user consolidation: runs as the shared mios-ai user (matches\n# hermes-agent.service + mios-agent-pipe.service), NOT root. mios-ai owns the\n# /var/lib/mios state tree + reads /etc/mios config."
 User = 'mios-ai'
@@ -35903,7 +35900,7 @@ comment_2 = "# Gateway run cwd + HOME (state, owned by mios-ai; created by the\n
 WorkingDirectory = '/var/lib/mios/opencode-gateway/work'
 Environment = 'HOME=/var/lib/mios/opencode-gateway/work'
 comment_3 = "# SSOT mirrors: [ports].opencode_gateway, [ai].opencode_bin/opencode_model/\n# opencode_provider/opencode_config, [ai].opencode_gateway_timeout_s."
-"Environment#2" = ['MIOS_PORTS_OPENCODE_GATEWAY=${MIOS_PORTS_OPENCODE_GATEWAY:-8780}', 'MIOS_OPENCODE_HOST=127.0.0.1', 'MIOS_OPENCODE_BIN=/usr/lib/mios/agents/opencode/bin/opencode', 'MIOS_OPENCODE_MODEL=mios-opencode:latest', 'MIOS_OPENCODE_PROVIDER=local', 'MIOS_OPENCODE_CONFIG=/etc/mios/opencode/opencode.json', 'MIOS_OPENCODE_TIMEOUT_S=90']
+"Environment#2" = ['MIOS_PORTS_OPENCODE_GATEWAY=${MIOS_PORTS_OPENCODE_GATEWAY:-8780}', 'MIOS_OPENCODE_HOST=${MIOS_NETWORK_LOOPBACK:-127.0.0.1}', 'MIOS_OPENCODE_BIN=/usr/lib/mios/agents/opencode/bin/opencode', 'MIOS_OPENCODE_MODEL=mios-opencode:latest', 'MIOS_OPENCODE_PROVIDER=local', 'MIOS_OPENCODE_CONFIG=/etc/mios/opencode/opencode.json', 'MIOS_OPENCODE_TIMEOUT_S=90']
 comment_4 = "# Reuse the SHARED agent-plane venv interpreter (the shim is stdlib-only, but\n# this matches the agent-pipe pattern + keeps ONE interpreter). This venv is the\n# de-facto shared interpreter for hermes-agent, agent-pipe, and this gateway\n# (mios.toml [ai].agent_venv = /usr/lib/mios/agents/.venv)."
 ExecStart = '/usr/lib/mios/agents/.venv/bin/python3 -u /usr/lib/mios/agents/opencode-gateway/server.py'
 Restart = 'on-failure'
@@ -36430,8 +36427,9 @@ Before = 'mios-agent-pipe.service hermes-dashboard.service'
 [units."mios-sync-theme.service".Service]
 Type = 'oneshot'
 RemainAfterExit = 'yes'
-ExecStart = '/usr/libexec/mios/mios-sync-theme --bridge-only'
-comment_1 = "# Best-effort: a missing python3/tomllib must never block boot. Consumers\n# (Theme.qml, mios-app-shell.css include sites) all degrade-open to the\n# vendor-default palette when /etc/mios/theme/* is absent."
+comment_1 = "# miosd first; the Python script is the degrade-open last resort when miosd is\n# absent or exits non-zero (e.g. a build without the dotfiles subcommand)."
+ExecStart = "/bin/sh -c 'if command -v miosd >/dev/null 2>&1 && miosd dotfiles sync --bridge-only; then exit 0; fi; exec /usr/libexec/mios/mios-sync-theme --bridge-only'"
+comment_2 = "# Best-effort: a missing python3/tomllib must never block boot. Consumers\n# (Theme.qml, mios-app-shell.css include sites) all degrade-open to the\n# vendor-default palette when /etc/mios/theme/* is absent."
 SuccessExitStatus = '0 1'
 
 [units."mios-sync-theme.service".Install]
@@ -36563,7 +36561,7 @@ ReadWritePaths = '/var/home /home /tmp /var/tmp'
 WantedBy = 'multi-user.target'
 
 [units."mios-ttyd-powershell.service".Unit]
-comment = "# AI-hint: Systemd unit that launches a ttyd-wrapped PowerShell session via WSL interop, providing a browser-accessible interactive pwsh.exe terminal on port 7682 for the operator.\n# AI-doc: usr/share/doc/mios/manual/system.md"
+comment = "# AI-hint: Systemd unit that launches a ttyd-wrapped PowerShell session via WSL interop, providing a browser-accessible interactive pwsh.exe terminal for the operator, on the SSOT ttyd_powershell socket.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' ttyd -- browser pty bridge (Windows PowerShell session)"
 Documentation = 'file:///usr/libexec/mios/mios-ttyd-launch'
 After = 'network-online.target mios-credential-apply.service'
@@ -36840,6 +36838,7 @@ After = 'local-fs.target'
 Before = 'mios-role.service'
 
 [units."mios-wsl-init.service".Service]
+comment_native = "# Native first; the bash stays as a degrade-open fallback until byte-parity is proven."
 ExecStart = "/bin/sh -c '/usr/bin/miosd wsl init || exec /usr/libexec/mios/wsl-init'"
 
 [units."mios-wsl-init.service".Install]
@@ -37010,7 +37009,6 @@ ManagedOOMPreference = 'none'
 
 [units."system.slice.d/10-oom-protect.conf".Slice]
 comment = "# AI-hint: Protect core system.slice services from OOM killing via systemd-oomd (task_764).\n# AI-related: etc/systemd/oomd.conf, usr/libexec/mios/kernel/oomd_psi.py, tests/test-systemd-oomd-psi.sh\n\n"
-OOMScoreAdjust = '-1000'
 ManagedOOMPreference = 'omit'
 
 [units."system.slice.d/20-cpu-affinity.conf".Slice]
@@ -37648,6 +37646,7 @@ StartLimitIntervalSec = 300
 StartLimitBurst = 2
 
 [units."mios-open-terminal.service".Service]
+EnvironmentFile = '-/etc/mios/userenv.sh'
 Type = "exec"
 User = "${MIOS_IDENTITY_USERNAME}"
 WorkingDirectory = "~"
@@ -39847,6 +39846,8 @@ order = [
   "mios-edge-vm-tuning.service",
   "mios-secret-init.service",
   "mios-self-heal.service",
+  "mios-sign-in.socket",
+  "mios-sign-in-helper.socket",
   "mios-ssh-ca.service",
   "mios-ssh-host-cert.service",
   "mios-ssh-mesh-identity.service",
@@ -40159,7 +40160,7 @@ exclude_dirs = ["tests", "test", "fixtures", "__pycache__", "agent-pipe"]
 extensions = [".sh", ".ps1", ".psm1", ".py"]
 shebang_roots = ["usr/bin", "usr/libexec"]
 classes = ["thin-shim", "ai-plane-binding"]
-register_ceiling = 855
+register_ceiling = 820
 
 [[scripts.register]]
 module = "automation"
@@ -40727,7 +40728,6 @@ files = [
   "usr/libexec/mios/mios-mesh-lanes",
   "usr/libexec/mios/mios-metal-mesh-gen",
   "usr/libexec/mios/mios-metal-vfio-gen",
-  "usr/libexec/mios/mios-microvm",
   "usr/libexec/mios/mios-model-router",
   "usr/libexec/mios/mios-models",
   "usr/libexec/mios/mios-models-firstboot",
@@ -40818,7 +40818,6 @@ files = [
   "usr/libexec/mios/mios-tool-search",
   "usr/libexec/mios/mios-tpm-seal",
   "usr/libexec/mios/mios-ttyd-launch",
-  "usr/libexec/mios/mios-ukify-stage",
   "usr/libexec/mios/mios-unit-presets",
   "usr/libexec/mios/mios-usbguard",
   "usr/libexec/mios/mios-user-cephfs",
@@ -40929,6 +40928,7 @@ files = [
   "usr/libexec/mios/test_gpu_arbiter.py",
   "usr/libexec/mios/test_mios_cli_sqlsafety.py",
   "usr/libexec/mios/test_mios_daemon_heavy_gate.py",
+  "usr/libexec/mios/test_mios_find_ranker.py",
   "usr/libexec/mios/test_mios_manual.py",
   "usr/libexec/mios/test_mios_new.py",
   "usr/libexec/mios/test_mios_os_recipe_safety.py",

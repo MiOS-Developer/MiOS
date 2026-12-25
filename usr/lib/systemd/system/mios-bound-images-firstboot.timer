@@ -1,0 +1,13 @@
+# AI-hint: Retry incomplete bound-image provisioning without blocking boot; mirrors mios-ai-firstboot.timer.
+# AI-related: mios-bound-images-firstboot.service, /var/lib/mios/.bound-images-firstboot-done
+[Unit]
+Description=Retry first-boot bound-image provisioning
+ConditionPathExists=!/var/lib/mios/.bound-images-firstboot-done
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=10min
+Unit=mios-bound-images-firstboot.service
+
+[Install]
+WantedBy=timers.target

@@ -6,7 +6,7 @@
 # Needs network (pip + model pull); GGUF blobs come from Hugging Face.
 [Unit]
 Description='MiOS' AI first-boot provisioning (agent venv + llama.cpp GGUFs)
-Documentation=https://github.com/mios-dev/mios
+Documentation=https://github.com/mios-developer/mios
 After=network-online.target mios-pgvector.service
 Wants=network-online.target mios-pgvector.service
 # The script writes the sentinel ONLY when both the venv and the GGUFs are

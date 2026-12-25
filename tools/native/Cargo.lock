@@ -146,12 +146,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "anyhow"
-version = "1.0.104"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
-
-[[package]]
 name = "approx"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3477,7 +3471,6 @@ dependencies = [
 name = "mios-service-core"
 version = "0.3.0"
 dependencies = [
- "anyhow",
  "libc",
  "mios-resolver",
  "mios-unit-gen",

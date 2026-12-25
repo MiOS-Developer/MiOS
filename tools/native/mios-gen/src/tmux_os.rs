@@ -1540,9 +1540,12 @@ mod tests {
                 .collect(),
         );
         for page in 0..5 {
-            let menu = menu_page_argv(&data, true, 6, 20, Some("system"), page, |_| true)
-                .unwrap()
-                .expect("every tiny page must fit");
+            // Only the five rows above: terminal apps installed on the test machine join the section.
+            let menu = menu_page_argv(&data, true, 6, 20, Some("system"), page, |bin| {
+                bin == template["argv"][0].as_str().unwrap()
+            })
+            .unwrap()
+            .expect("every tiny page must fit");
             let rows = menu_rows(&menu);
             assert!(rows.len() + 2 <= 6);
             assert!(rows.iter().any(|row| row[0] == format!("Proof {page}")));

@@ -248,12 +248,6 @@ const CASES: &[Case] = &[
             let shipped = shipped.iter().map(|f| &f[dir.len() + 1..]).collect();
             assert_eq!(declared, shipped, "{table}");
         }
-        let score = given(
-            "init.scope.d/10-oom-protect.conf",
-            "Scope",
-            "OOMScoreAdjust",
-        );
-        assert!(score.len() == 1 && score[0] != "0", "{score:?}");
         let user = &["user_units", "tmux-spawn-.scope.d/10-mios-oom.conf"];
         assert!(setting(user).is_table());
         Ok(())

@@ -666,10 +666,6 @@ pub mod tmux_theme {
         mod tests {
             use super::*;
 
-            fn parse(s: &str) -> toml::Value {
-                s.parse().unwrap()
-            }
-
             #[test]
             #[cfg(unix)]
             #[ignore = "requires tmux; run explicitly on the native build host"]

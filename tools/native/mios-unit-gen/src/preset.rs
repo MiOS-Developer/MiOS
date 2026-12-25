@@ -25,6 +25,44 @@ fn fail<T>(msg: String) -> Result<T, UnitGenError> {
     Err(UnitGenError::GoldenMaster(msg))
 }
 
+/// Targets only the system manager reaches; a user unit installed there never starts.
+const SYSTEM_ONLY_TARGETS: [&str; 4] = [
+    "multi-user.target",
+    "sysinit.target",
+    "basic.target",
+    "network-online.target",
+];
+
+/// Why the user manager could not start what the settings give it: a unit installed into a target
+/// only the system reaches, or an enabled one that `root` neither ships nor declares.
+fn user_scope_faults(doc: &toml::Value, root: &Path) -> Vec<String> {
+    let table = |key: &str| doc.get(key).and_then(toml::Value::as_table);
+    let declared = table("user_units");
+    let mut bad = Vec::new();
+    for (name, unit) in declared.into_iter().flatten() {
+        let wanted = unit.get("Install").and_then(|i| i.get("WantedBy"));
+        let targets: Vec<&str> = match wanted {
+            Some(toml::Value::Array(a)) => a.iter().filter_map(toml::Value::as_str).collect(),
+            other => other.and_then(toml::Value::as_str).into_iter().collect(),
+        };
+        for target in targets.iter().flat_map(|t| t.split_whitespace()) {
+            if SYSTEM_ONLY_TARGETS.contains(&target) {
+                bad.push(format!("[user_units.\"{name}\"] installs into {target}; use default.target or graphical-session.target"));
+            }
+        }
+    }
+    for (name, unit) in table("units").into_iter().flatten() {
+        let on = |key: &str| unit.get(key).and_then(toml::Value::as_bool) == Some(true);
+        let user = unit.get("scope").and_then(toml::Value::as_str) == Some("user");
+        let known = declared.is_some_and(|d| d.contains_key(name))
+            || root.join("usr/lib/systemd/user").join(name).is_file();
+        if user && on("enable") && !on("external") && !known {
+            bad.push(format!("[units.\"{name}\"] is enabled for users, but ships no file under usr/lib/systemd/user"));
+        }
+    }
+    bad
+}
+
 /// Render `[(scope, bytes)]` for every preset scope from the SSOT text.
 pub fn render_presets(ssot: &str) -> Result<Vec<(&'static str, String)>, UnitGenError> {
     let doc: toml::Value = toml::from_str(ssot)?;
@@ -32,7 +70,10 @@ pub fn render_presets(ssot: &str) -> Result<Vec<(&'static str, String)>, UnitGen
     for (name, unit) in units.into_iter().flatten() {
         let s = unit.get("scope").and_then(toml::Value::as_str);
         if unit.get("scope").is_some() && !s.is_some_and(|s| SCOPES.iter().any(|(k, _)| *k == s)) {
-            return fail(format!("[units.\"{name}\"].scope must be system or user, not {:?}", unit.get("scope")));
+            return fail(format!(
+                "[units.\"{name}\"].scope must be system or user, not {:?}",
+                unit.get("scope")
+            ));
         }
     }
     let mut out = Vec::new();
@@ -64,7 +105,10 @@ pub fn render_presets(ssot: &str) -> Result<Vec<(&'static str, String)>, UnitGen
                     "[presets.{scope}].order names {item:?} with no [units.\"{item}\"]"
                 ))
             })?;
-            let unit_scope = unit.get("scope").and_then(toml::Value::as_str).unwrap_or("system");
+            let unit_scope = unit
+                .get("scope")
+                .and_then(toml::Value::as_str)
+                .unwrap_or("system");
             if !SCOPES.iter().any(|(s, _)| *s == unit_scope) {
                 return fail(format!(
                     "[units.\"{item}\"].scope must be system or user, not {unit_scope:?}"
@@ -104,7 +148,11 @@ pub fn render_presets(ssot: &str) -> Result<Vec<(&'static str, String)>, UnitGen
         if let Some(units) = units {
             for (name, unit) in units {
                 if unit.get("enable").is_some()
-                    && unit.get("scope").and_then(toml::Value::as_str).unwrap_or("system") == scope
+                    && unit
+                        .get("scope")
+                        .and_then(toml::Value::as_str)
+                        .unwrap_or("system")
+                        == scope
                     && !order.iter().any(|o| o.as_str() == Some(name))
                 {
                     return fail(format!(
@@ -145,7 +193,10 @@ pub fn run(args: &[String], root: &Path) -> i32 {
     let ssot = match fs::read_to_string(root.join("usr/share/mios/mios.toml")) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("mios-unit-gen: cannot read SSOT under {}: {e}", root.display());
+            eprintln!(
+                "mios-unit-gen: cannot read SSOT under {}: {e}",
+                root.display()
+            );
             return 1;
         }
     };
@@ -156,6 +207,14 @@ pub fn run(args: &[String], root: &Path) -> i32 {
             return 1;
         }
     };
+    let faults = toml::from_str(&ssot).map_or_else(
+        |e: toml::de::Error| vec![e.to_string()],
+        |doc| user_scope_faults(&doc, root),
+    );
+    if !faults.is_empty() {
+        eprintln!("mios-unit-gen --emit-preset: {}", faults.join("\n"));
+        return 1;
+    }
     if args.iter().any(|a| a == "--check") {
         let mut bad = 0;
         for ((scope, text), (_, rel)) in rendered.iter().zip(SCOPES) {

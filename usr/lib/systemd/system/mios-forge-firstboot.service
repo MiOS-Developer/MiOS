@@ -2,7 +2,7 @@
 # AI-doc: usr/share/doc/mios/manual/system.md
 [Unit]
 Description='MiOS' Forge first-boot admin-bootstrap (Forgejo)
-Documentation=https://github.com/mios-dev/MiOS/blob/main/etc/containers/systemd/mios-forge.container
+Documentation=https://github.com/mios-developer/MiOS/blob/main/etc/containers/systemd/mios-forge.container
 After=mios-forge.service network-online.target
 Wants=mios-forge.service network-online.target
 # The admin identity and password come from the SSOT tier mios.html saves,

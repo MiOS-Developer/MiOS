@@ -1,5 +1,6 @@
 // AI-hint: Tests of what mios-unit-gen adds to a declared unit: the [security.sandbox_baseline] directives and the shared [unit_bases] ones.
 // AI-related: usr/share/mios/mios.toml, tools/native/mios-unit-gen/src/lib.rs, tools/native/mios-unit-gen/src/unit_bases.rs
+#![allow(clippy::panic, clippy::type_complexity)]
 fn shipped(path: &str) -> String {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     std::fs::read_to_string(root.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
