@@ -936,9 +936,12 @@ done
         for (line, text) in [
             ("enabled = [1]", "must be true or false"),
             ("tailnet_discover = 1", "must be true or false"),
+            ("catalog_cache = 'yes'", "must be true or false"),
             ("startup_timeout_s = true", "must be a number"),
             ("startup_timeout_s = 0", "must be within 1..600"),
             ("max_restarts = 2.5", "must be a number"),
+            ("max_restarts = 0", "must be within 1..100"),
+            ("max_tools_per_server = 1.5", "must be a number"),
             ("idle_stop_s = -1", "must be within 0..86400"),
             ("log_directory = 'a/../b'", relative),
             ("log_directory = '/abs'", relative),
@@ -1052,11 +1055,12 @@ e = { enabled = "yes" }
 
     #[test]
     fn live_servers_are_started_called_and_ended() {
-        let scenarios: [fn(); 5] = [
+        let scenarios: [fn(); 6] = [
             tools_are_namespaced_called_and_listed_again_without_a_start,
             failed_calls_end_the_server_until_it_gives_up,
             failed_starts_are_bounded_and_back_off,
             an_idle_server_stops_once_and_the_next_call_starts_another,
+            a_call_while_an_idle_server_closes_gets_a_fresh_one,
             close_ends_a_server_that_is_still_starting,
         ];
         thread::scope(|scope| {
@@ -1228,6 +1232,32 @@ e = { enabled = "yes" }
         assert_ne!(say(&door, "fx_pid"), pid.to_string());
         assert_eq!(starts(dir.path()), 3);
         door.close();
+    }
+
+    fn a_call_while_an_idle_server_closes_gets_a_fresh_one() {
+        let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        // It ignores the first signal, so its close takes a while.
+        let idle = obj! { "idle_stop_s" => 1, "call_timeout_s" => 20 };
+        let door = federation(dir.path(), idle, "STUBBORN = 1");
+        let kept = federation(other.path(), obj! { "idle_stop_s" => 0 }, "");
+        let [old, stays] = [&door, &kept].map(|door| {
+            list(door, false);
+            say(door, "fx_pid").parse::<i64>().unwrap()
+        });
+        let end = Instant::now() + Duration::from_secs(20);
+        while first(&door).s("status") != "idle-stopped" && Instant::now() < end {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(proc_stat(old).is_ok(), "it had closed before the call");
+        let new: i64 = say(&door, "fx_pid").parse().unwrap();
+        assert_ne!(new, old);
+        let row = first(&door);
+        assert_eq!((row.int("spawns"), row.int("failures")), (Some(2), Some(0)));
+        // Without an idle limit a server stays.
+        assert!(proc_stat(stays).is_ok());
+        assert_eq!(first(&kept).s("status"), "ready");
+        door.close();
+        kept.close();
     }
 
     fn close_ends_a_server_that_is_still_starting() {
