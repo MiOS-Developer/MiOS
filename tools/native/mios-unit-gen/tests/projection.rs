@@ -31,7 +31,7 @@ static SHIPPED: LazyLock<[Projection; 2]> = LazyLock::new(|| {
 });
 
 fn shipped(relative: &str) -> String {
-    fs::read_to_string(ROOT.join(relative)).unwrap_or_else(|e| panic!("{relative}: {e}"))
+    fs::read_to_string(ROOT.join(relative)).expect(relative)
 }
 
 fn has_line(body: &str, wanted: &str) -> bool {
@@ -69,7 +69,7 @@ impl Tree {
     }
 
     fn read(&self, relative: &str) -> String {
-        fs::read_to_string(self.path().join(relative)).unwrap_or_else(|e| panic!("{relative}: {e}"))
+        fs::read_to_string(self.path().join(relative)).expect(relative)
     }
 
     fn exists(&self, relative: &str) -> bool {
