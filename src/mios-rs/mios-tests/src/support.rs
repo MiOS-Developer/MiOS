@@ -48,10 +48,10 @@ pub fn skip(reason: impl Into<String>) -> Check {
 }
 
 /// Runs every case, several at once, and names every one that failed. `MIOS_CASE=text` runs only the matching ones.
-pub fn table(cases: &[Case]) {
+pub fn table<F: Fn() -> Check + Sync>(cases: &[(&'static str, F)]) {
     let wanted = std::env::var("MIOS_CASE").unwrap_or_default();
     let strict = std::env::var("MIOS_TESTS_REQUIRE_TOOLS").is_ok_and(|v| v == "1");
-    let cases: Vec<&Case> = cases.iter().filter(|c| c.0.contains(&wanted)).collect();
+    let cases: Vec<&(&str, F)> = cases.iter().filter(|c| c.0.contains(&wanted)).collect();
     let mut names: Vec<&str> = cases.iter().map(|c| c.0).collect();
     names.sort_unstable();
     names.dedup();
@@ -416,7 +416,7 @@ const SUPPORT: &[Case] = &[
 #[test]
 fn support() {
     table(SUPPORT);
-    let one = |run| std::panic::catch_unwind(move || table(&[("x", run)])).is_err();
+    let one = |run: fn() -> Check| std::panic::catch_unwind(move || table(&[("x", run)])).is_err();
     assert!(
         one(|| Err("broken".into())),
         "a failing case fails the table"

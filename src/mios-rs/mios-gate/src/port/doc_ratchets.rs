@@ -2,7 +2,7 @@
 // AI-related: tools/native/mios-resolver/src/comments.rs, usr/share/mios/mios.toml, usr/share/mios/reference/manual-corpus.tsv, automation/98-drift-checks.sh
 use super::support::{self, Check, WALK_SKIP_DIRS};
 use mios_resolver::comments::{self, Policy, RefIndex};
-use regex::Regex;
+use regex::{Captures, Regex};
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::ErrorKind;
@@ -332,6 +332,23 @@ fn doc_port_scheme(root: &Path) -> Result<Vec<String>, String> {
         ));
     }
 
+    // A file rendered from the SSOT may carry the table itself: `"key":number`, as [ports] has it now.
+    let rendered = support::at(&ssot, "dotfiles.registry").and_then(Value::as_table);
+    let rendered: BTreeSet<&str> = rendered
+        .into_iter()
+        .flat_map(toml::Table::values)
+        .filter_map(|file| file.get("target")?.as_str())
+        .collect();
+    let pair = regex(r#""[a-z0-9_]+":[0-9]+"#)?;
+    let mut live = BTreeSet::new();
+    if let Some(ports) = ssot.get("ports") {
+        numbers_below(ports, &mut live);
+    }
+    let other = |found: &Captures| match live.contains(&found[0]) {
+        true => String::new(),
+        false => found[0].to_owned(),
+    };
+
     let mut used = BTreeSet::new();
     for dir in CODE_DIRS {
         let start = root.join(dir);
@@ -356,7 +373,10 @@ fn doc_port_scheme(root: &Path) -> Result<Vec<String>, String> {
                 if rel.ends_with(".rs") && line.starts_with("#[cfg(test)]") {
                     break;
                 }
-                let scanned = uuid.replace_all(line, "");
+                let mut scanned = uuid.replace_all(line, "").into_owned();
+                if rendered.contains(&*rel) {
+                    scanned = pair.replace_all(&scanned, other).into_owned();
+                }
                 let Some(hit) = port_in.captures(&scanned) else {
                     continue;
                 };
@@ -383,6 +403,16 @@ fn doc_port_scheme(root: &Path) -> Result<Vec<String>, String> {
 
 fn regex(pattern: &str) -> Result<Regex, String> {
     Regex::new(pattern).map_err(|e| e.to_string())
+}
+
+/// Every number in the table and the tables below it, as JSON writes it: `"key":number`.
+fn numbers_below(table: &Value, out: &mut BTreeSet<String>) {
+    for (key, value) in table.as_table().into_iter().flatten() {
+        if let Some(number) = value.as_integer() {
+            out.insert(format!("\"{key}\":{number}"));
+        }
+        numbers_below(value, out);
+    }
 }
 
 /// Whether `row` is the generated table row of a port the category still pins to that number.
@@ -563,6 +593,11 @@ mod tests {
         every(BASES, &rows, run);
     }
 
+    const RENDERED: (&str, &str) = (
+        "[docs]\n",
+        "[dotfiles.registry.page]\ntarget = \"usr/lib/mios/page.js\"\n[docs]\n",
+    );
+
     #[test]
     fn retired_ports() {
         let row = |name: &str, edit: Pairs, files: Pairs, want: &str| {
@@ -669,6 +704,17 @@ mod tests {
                         code("src/mios-rs/mios-runtime/src/port/a.rs", 1, 8640, "const PORT: u16 = 8640;"),
                     ]),
                 ),
+                row("the port table in a file rendered from the SSOT", &[RENDERED], &[("usr/lib/mios/page.js", "const p = {\"lane\":11450,\"categories\":{\"tools\":{\"pinned\":{\"web\":8888}}}}[key];\n")], clean),
+                row(
+                    "a rendered file with another port than the table, or one of its own",
+                    &[RENDERED],
+                    &[("usr/lib/mios/page.js", "x = {\"lane\":8640,\"web\":8888}\ny = {\"lane\":11450}[8888]\n")],
+                    &trimmed(&[
+                        code("usr/lib/mios/page.js", 1, 8640, "x = {\"lane\":8640,\"web\":8888}"),
+                        code("usr/lib/mios/page.js", 2, 8888, "y = {\"lane\":11450}[8888]"),
+                    ]),
+                ),
+                row("the port table in a file nobody renders", &[], &[("usr/lib/mios/page.js", "{\"lane\":11450}\n")], &trimmed(&[code("usr/lib/mios/page.js", 1, 11450, "{\"lane\":11450}")])),
                 row(
                     "digits of a UUID, and a port beside one",
                     &[],

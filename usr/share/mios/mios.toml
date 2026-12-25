@@ -6737,7 +6737,7 @@ unconsumed = [
 max_lines = 800
 submodule_roots = ["mios_pipe/"]
 oversize = [
-    { path = "mios_pipe/federation/a2a.py",       lines =  1375 },
+    { path = "mios_pipe/federation/a2a.py",       lines =   859 },
     { path = "mios_pipe/memory/knowledge.py",     lines =   835 },
     { path = "mios_pipe/routing/agent_call.py",   lines =  1093 },
     { path = "mios_pipe/routing/chat.py",         lines =  1611 },
@@ -6761,26 +6761,14 @@ oversize = [
 "usr/lib/mios/mios_agent_tui.py" = 807
 "usr/lib/mios/mios_credentials.py" = 2360
 "usr/lib/mios/mios_mcp_federation.py" = 994
-"usr/lib/mios/mios_toml.py" = 1814
-"usr/libexec/mios/audio/wakeword.py" = 862
-"usr/libexec/mios/mios-blade-enroll" = 821
-"usr/libexec/mios/mios-daemon" = 2991
-"usr/libexec/mios/mios-dotfiles-render" = 1412
+"usr/lib/mios/mios_toml.py" = 1696
 "usr/libexec/mios/mios-gamepad-hypr3d" = 1743
 "usr/libexec/mios/mios-ipkvm-manager" = 923
-"usr/libexec/mios/mios-manual" = 1807
 "usr/libexec/mios/mios-mon.py" = 3050
 "usr/libexec/mios/mios-portal-probe" = 922
-"usr/libexec/mios/mios-portal-winpack" = 1203
-"usr/libexec/mios/mios-rdp-rfb-bridge" = 2173
-"usr/libexec/mios/mios-shadow-test" = 1062
-"usr/libexec/mios/mios-skills" = 916
+"usr/libexec/mios/mios-shadow-test" = 1055
 "usr/libexec/mios/mios-socket-swap" = 964
-"usr/libexec/mios/mios-tailscale-sync" = 2142
-"usr/libexec/mios/mios-user-cephfs" = 1040
-"usr/libexec/mios/mios-workspace-dispatch" = 1050
-"usr/libexec/mios/test_mios_tailscale_sync.py" = 2305
-"usr/libexec/mios/vfio/setup-looking-glass.py" = 1140
+"usr/libexec/mios/test_mios_tailscale_sync.py" = 1746
 
 
 # ----------------------------------------------------------------------------
@@ -14371,7 +14359,7 @@ build_catalog_authoritative = false
 # the port; set a full URL only to point at an arbiter elsewhere.
 # hitl_arbiter_fail = open (a down/erroring arbiter proceeds) or closed
 # (default; fail-safe-deny).
-hitl_arbiter_url    = "http://127.0.0.1:8760"   # = [ports].arbiter; a down arbiter is a logged DEGRADED state and refuses dangerous verbs
+hitl_arbiter_url    = "http://127.0.0.1:${MIOS_PORTS_ARBITER}"   # a down arbiter is a logged DEGRADED state and refuses dangerous verbs
 hitl_arbiter_fail   = "closed"
 pdp_audit_allow     = false
 tokenizer_backend   = "tiktoken"
@@ -17936,7 +17924,8 @@ micro_repo         = "https://github.com/mios-developer/mios-micro.git"       # 
 # The stream band ([ports.categories.stream]) is Moonlight's and Steam Remote
 # Play's own protocols, addressed by the [streaming.hosts.*] launch hints; the one
 # page in it, sunshine_web (Sunshine's pairing UI), stays local_only on the Blade.
-# vnc is wayvnc's RFB listener ([remote.vnc]), opened by VNC clients and guacd, not a page.
+# vnc and vnc_live are wayvnc's RFB listeners ([remote.vnc]), opened by VNC clients and guacd, not pages.
+# agent_bridge is an MCP server behind the MCP gateway, finetune_serve a /v1 lane: APIs, not pages.
 non_addressable = [
   "adguard_dns", "adguard_ui", "agent_pipe", "agent_share", "arbiter", "ceph_dashboard", "mcp_gateway",
   "cockpit_internal", "crawl4ai", "crawl4ai_internal", "field_live_chat", "firecrawl_internal", "forge_internal",
@@ -17952,7 +17941,7 @@ non_addressable = [
   "ssh", "ssh_ca", "ide_ssh", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper", "open_terminal",
   "sunshine_https", "sunshine", "sunshine_web", "sunshine_video", "sunshine_control", "sunshine_audio",
   "sunshine_rtsp", "steam_stream_udp", "steam_remote_play", "steam_stream_tcp",
-  "vnc",
+  "vnc", "vnc_live", "agent_bridge", "finetune_serve",
 ]
 
 # ----------------------------------------------------------------------------
@@ -27671,7 +27660,7 @@ window_chars = 90
 external_units = [
   "virtnodedevd.service", "virtstoraged.service", "virtnetworkd.service", "virtqemud.service", "pacemaker.service", "libvirtd.service", "libvirtd.socket", "cockpit.socket", "corosync.service",
   # systemd's own targets and services
-  "audit-rules.service", "basic.target", "cryptsetup.target", "getty-pre.target", "getty@tty1.service", "graphical-session.target", "graphical.target", "local-fs.target", "modprobe@cdc_acm.service", "multi-user.target", "network-online.target", "network-pre.target", "network.target", "shutdown.target", "slices.target", "swap.target", "sysinit.target", "system-update.target",
+  "audit-rules.service", "basic.target", "cryptsetup.target", "getty-pre.target", "getty@tty1.service", "graphical-session.target", "graphical.target", "halt.target", "kexec.target", "local-fs.target", "modprobe@cdc_acm.service", "multi-user.target", "network-online.target", "network-pre.target", "network.target", "poweroff.target", "reboot.target", "shutdown.target", "slices.target", "swap.target", "sysinit.target", "system-update.target",
   # distribution packages
   "akmods.service", "ceph.target", "console-login-helper-messages.service", "dbus.service", "display-manager.service", "dnf5-offline-transaction.service", "greetd.service", "hermes-agent.service", "ostree-prepare-root.service", "ostree-remount.service", "pcsd.service", "podman-restart.service", "podman.service", "sshd-keygen.target", "wslg-wayland.service", "wslg-x11.service",
 ]
@@ -31273,9 +31262,9 @@ scope = ["tests/**", "tools/test_*.py", "usr/lib/mios/test_*.py", "usr/libexec/m
 # tree they project, so the resolver twins (Law 13) share one copy of the rules.
 [generation.walk]
 # Sections a renderer or a direct TOML reader owns; never exported as variables.
-# ci/tests: the suite registry reader parses the TOML itself. units: mios-unit-gen
-# renders unit files from mios.toml and never reads globals.
-excluded_sections = ["containers", "verbs", "recipes", "packages", "dotfiles", "btop", "theme", "install_phases", "messages", "ci", "tests", "units", "generation", "mons", "env", "settings_page"]
+# ci/tests: the suite registry reader parses the TOML itself. units, user_preset, windows_quadlets:
+# mios-unit-gen renders the files from mios.toml and never reads globals. presets: file headers.
+excluded_sections = ["containers", "verbs", "recipes", "packages", "dotfiles", "btop", "theme", "install_phases", "messages", "ci", "tests", "units", "generation", "mons", "env", "settings_page", "presets", "user_preset", "windows_quadlets"]
 # Sections whose canonical names are suppressed, except the emit_keep names below.
 # Their legacy aliases still emit.
 mostly_dead_sections = ["ai", "image", "bootstrap", "profile", "sandbox", "security"]
@@ -39543,6 +39532,18 @@ preset_comment = '''
 [units."mios-rdp-usb@.service"]
 enable = false
 
+[units."mios-sign-in-helper@.service"]
+enable = false
+preset_comment = '''
+# Started by its socket, or by the GameMode hook, never at boot.
+'''
+
+[units."mios-gamemode-start.service"]
+enable = false
+
+[units."mios-gamemode-end.service"]
+enable = false
+
 [units."mios-compositor.service"]
 enable = true
 preset_comment = '''
@@ -39901,6 +39902,9 @@ order = [
   "mios-offline-upgrade.service",
   "mios-rdp-priv@.service",
   "mios-rdp-usb@.service",
+  "mios-sign-in-helper@.service",
+  "mios-gamemode-start.service",
+  "mios-gamemode-end.service",
   "mios-compositor.service",
 ]
 

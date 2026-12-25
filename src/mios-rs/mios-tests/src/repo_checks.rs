@@ -4,6 +4,7 @@ use crate::support::table;
 
 mod ceilings;
 mod check_tools;
+mod faults;
 mod gate_shell;
 mod generators;
 mod hardcode;

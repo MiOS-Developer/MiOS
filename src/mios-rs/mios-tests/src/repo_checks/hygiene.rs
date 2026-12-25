@@ -274,6 +274,7 @@ fn version_lint() -> Check {
         ("a.sh", "echo clean\n", "", "", "", 0, ""),
         ("a.sh", pin, "", "", "", 1, "a.sh:1: URL version literal"),
         ("a.sh", pin, "*.sh", "", "", 0, ""),
+        ("a/tests/fixtures/a.sh", pin, "", "", "", 0, ""),
         ("a.sh", pin, "", "a.sh", "", 2, unread),
         ("in/a.sh", pin, "", "in", "", 2, unread),
         ("a.sh", pin, "", "", "absent", 2, unread),
