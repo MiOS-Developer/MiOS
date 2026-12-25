@@ -76,42 +76,73 @@ jobs:
       image: ubuntu-2604:current
       docker_layer_caching: false
     resource_class: large
-    working_directory: /tmp/mios-circleci-machine
+    working_directory: ~/mios-circleci-machine
     steps:
       - run:
-          name: Check VM resources and rootless builder prerequisites
+          name: Check VM resources and persistent local build disk
           command: |
             set -euo pipefail
             test "$(id -u)" -ne 0
             [[ "$CIRCLE_SHA1" =~ ^[0-9a-f]{40}$ ]]
             cat /etc/os-release
             nproc
-            df -h . /tmp
+            df -h "$HOME" "$PWD" /tmp
+            for path in "$HOME" "$PWD"; do
+              findmnt --noheadings --output TARGET,SOURCE,FSTYPE --target "$path"
+              fs="$(findmnt --noheadings --output FSTYPE --target "$path")"
+              case "$fs" in ext4|xfs|btrfs) ;; *) echo "Unsupported local build filesystem: $fs"; exit 1;; esac
+            done
+            test "$(stat -c %d "$HOME")" = "$(stat -c %d "$PWD")"
             grep -E '^(MemTotal|MemAvailable):' /proc/meminfo
             if test -r /sys/fs/cgroup/memory.max; then cat /sys/fs/cgroup/memory.max; fi
-            for tool in git python3 timeout podman buildah fuse-overlayfs; do
-              command -v "$tool" >/dev/null || { echo "Prerequisite unavailable: $tool (no privileged package install)"; exit 1; }
+            for tool in git python3 timeout findmnt sudo apt-get apt-cache dpkg-query; do command -v "$tool"; done
+            git init -q .
+            GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 timeout --kill-after=5s 60 git -c credential.helper= fetch --no-tags --depth=1 https://github.com/MiOS-Developer/MiOS.git "$CIRCLE_SHA1"
+            timeout --kill-after=5s 20 git checkout --detach FETCH_HEAD
+            test "$(git rev-parse HEAD)" = "$CIRCLE_SHA1"
+            export PYTHONDONTWRITEBYTECODE=1
+            timeout 30 python3 tools/ci-suites.py --require-host-cpus
+            python3 -c 'import shutil,tomllib; c=tomllib.load(open("usr/share/mios/mios.toml","rb")); floor=c["preflight"]["build"]["min_disk_free_gb"]; free=min(shutil.disk_usage(".").free,shutil.disk_usage(__import__("os").environ["HOME"]).free); print(f"available bytes={free}; source working floor={floor} GB (not full-image admission)"); raise SystemExit(0 if free >= floor*1024**3 else "insufficient pilot disk headroom")'
+            test -z "$(git status --porcelain)"
+      - run:
+          name: Install signed Ubuntu builder packages in the disposable VM
+          command: |
+            set -euo pipefail
+            # CircleCI machine executor only: standard package install, no
+            # repository/key import, security policy, service or kernel changes.
+            . /etc/os-release
+            test "$ID" = ubuntu
+            test "$VERSION_ID" = 26.04
+            test "$VERSION_CODENAME" = resolute
+            test "$(dpkg --print-architecture)" = amd64
+            keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+            test -r "$keyring"
+            source_list="$(mktemp "$HOME/.mios-pilot-sources.XXXXXXXX.list")"
+            trap 'rm -f -- "$source_list"' EXIT
+            printf 'deb [signed-by=%s] https://archive.ubuntu.com/ubuntu %s main universe\ndeb [signed-by=%s] https://archive.ubuntu.com/ubuntu %s-updates main universe\ndeb [signed-by=%s] https://security.ubuntu.com/ubuntu %s-security main universe\n' "$keyring" "$VERSION_CODENAME" "$keyring" "$VERSION_CODENAME" "$keyring" "$VERSION_CODENAME" > "$source_list"
+            apt_args=(-o "Dir::Etc::sourcelist=$source_list" -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=false -o APT::Update::Error-Mode=any -o Acquire::Retries=0 -o Acquire::AllowInsecureRepositories=false -o Acquire::AllowDowngradeToInsecureRepositories=false -o Acquire::Check-Valid-Until=true -o APT::Get::AllowUnauthenticated=false)
+            sudo -n timeout --kill-after=5s 90 apt-get "${apt_args[@]}" update
+            for pkg in podman buildah fuse-overlayfs uidmap slirp4netns; do
+              timeout 5 apt-cache "${apt_args[@]}" policy "$pkg"
             done
+            sudo -n env DEBIAN_FRONTEND=noninteractive timeout --kill-after=5s 135 apt-get "${apt_args[@]}" install -y --no-install-recommends --no-remove podman buildah fuse-overlayfs uidmap slirp4netns
+            dpkg-query -W podman buildah fuse-overlayfs uidmap slirp4netns
+            for tool in podman buildah fuse-overlayfs; do command -v "$tool"; done
             timeout 10 podman --version
             timeout 10 buildah --version
             timeout 10 fuse-overlayfs --version
             test -c /dev/fuse || { echo "FUSE character device unavailable"; exit 1; }
             python3 -c 'import os; fd=os.open("/dev/fuse",os.O_RDWR|os.O_CLOEXEC); os.close(fd); print("FUSE device opened by unprivileged user")'
-            git init -q .
-            GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 timeout --kill-after=5s 75 git -c credential.helper= fetch --no-tags --depth=1 https://github.com/MiOS-Developer/MiOS.git "$CIRCLE_SHA1"
-            timeout --kill-after=5s 20 git checkout --detach FETCH_HEAD
-            test "$(git rev-parse HEAD)" = "$CIRCLE_SHA1"
-            export PYTHONDONTWRITEBYTECODE=1
-            timeout 30 python3 tools/ci-suites.py --require-host-cpus
-            python3 -c 'import shutil,tomllib; c=tomllib.load(open("usr/share/mios/mios.toml","rb")); floor=c["preflight"]["build"]["min_disk_free_gb"]; free=shutil.disk_usage(".").free; print(f"available bytes={free}; source working floor={floor} GB (not full-image admission)"); raise SystemExit(0 if free >= floor*1024**3 else "insufficient pilot disk headroom")'
-            test -z "$(git status --porcelain)"
+            python3 -c 'import os,shutil,tomllib; c=tomllib.load(open("usr/share/mios/mios.toml","rb")); floor=c["preflight"]["build"]["min_disk_free_gb"]; free=min(shutil.disk_usage(".").free,shutil.disk_usage(os.environ["HOME"]).free); print(f"after package installation available bytes={free}; source working floor={floor} GB"); raise SystemExit(0 if free >= floor*1024**3 else "insufficient pilot disk headroom")'
       - run:
           name: Rootless FUSE-backed public Fedora build and negative check
           command: |
             set -euo pipefail
             # Private storage, configs and auth for this disposable VM only; no
             # sudo, service changes, privileged containers, caches or exports.
-            pilot="$(mktemp -d /tmp/mios-machine-pilot.XXXXXXXX)"
+            pilot="$(mktemp -d "$HOME/mios-machine-pilot.XXXXXXXX")"
+            findmnt --noheadings --output TARGET,SOURCE,FSTYPE --target "$pilot"
+            test "$(stat -c %d "$pilot")" = "$(stat -c %d "$PWD")"
             install -d -m 0700 "$pilot/home" "$pilot/config" "$pilot/data" "$pilot/runtime" "$pilot/context" "$pilot/storage" "$pilot/run"
             export HOME="$pilot/home" XDG_CONFIG_HOME="$pilot/config" XDG_DATA_HOME="$pilot/data" XDG_RUNTIME_DIR="$pilot/runtime"
             unset CONTAINER_HOST CONTAINER_CONNECTION DOCKER_HOST
@@ -119,16 +150,16 @@ jobs:
             printf '{"auths":{}}\n' > "$REGISTRY_AUTH_FILE"
             chmod 0600 "$REGISTRY_AUTH_FILE"
             p=(podman --remote=false --root "$pilot/storage" --runroot "$pilot/run" --storage-driver overlay --storage-opt "overlay.mount_program=$(command -v fuse-overlayfs)")
-            test "$(timeout --kill-after=5s 20 "${p[@]}" info --format '{{.Host.Security.Rootless}}')" = true
-            test "$(timeout --kill-after=5s 20 "${p[@]}" info --format '{{.Store.GraphDriverName}}')" = overlay
+            test "$(timeout --kill-after=5s 15 "${p[@]}" info --format '{{.Host.Security.Rootless}}')" = true
+            test "$(timeout --kill-after=5s 15 "${p[@]}" info --format '{{.Store.GraphDriverName}}')" = overlay
             timeout --kill-after=5s 20 "${p[@]}" unshare cat /proc/self/uid_map | awk '{print; if ($3 > 1) mapped=1} END {exit !mapped}'
             base=registry.fedoraproject.org/fedora@sha256:4de6843a213aa8533d273f1de00ab7e71bec7d33c6481b810d63fc07efd3ca83
             expected="$(python3 -c 'import tomllib; print(tomllib.load(open("usr/share/mios/mios.toml","rb"))["versions"]["fedora"])')"
             [[ "$expected" =~ ^[0-9]+$ ]]
-            timeout --kill-after=5s 80 "${p[@]}" pull --authfile "$REGISTRY_AUTH_FILE" "$base"
+            timeout --kill-after=5s 70 "${p[@]}" pull --authfile "$REGISTRY_AUTH_FILE" "$base"
             printf 'FROM %s\nARG EXPECTED_FEDORA\nRUN set -eu; . /etc/os-release; test "$ID" = fedora; test "$VERSION_ID" = "$EXPECTED_FEDORA"; printf mios-pilot-verified > /mios-pilot-marker\n' "$base" > "$pilot/context/Containerfile"
             tag=localhost/mios-machine-pilot:local
-            timeout --kill-after=5s 70 "${p[@]}" build --pull=never --network=none --no-cache --build-arg "EXPECTED_FEDORA=$expected" -t "$tag" "$pilot/context"
+            timeout --kill-after=5s 60 "${p[@]}" build --pull=never --network=none --no-cache --build-arg "EXPECTED_FEDORA=$expected" -t "$tag" "$pilot/context"
             result="$(timeout --kill-after=5s 20 "${p[@]}" run --rm --pull=never --network=none --cap-drop=all "$tag" cat /mios-pilot-marker)"
             test "$result" = mios-pilot-verified
             if timeout --kill-after=5s 20 "${p[@]}" run --rm --pull=never --network=none --cap-drop=all "$tag" test -f /absent-mios-pilot-marker; then
