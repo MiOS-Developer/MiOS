@@ -23,9 +23,16 @@ pub(super) struct Codes {
     folder: PathBuf,
     /// Two sign-ins with the same code at once: only one gets in.
     lock: Mutex<()>,
-    /// New secrets by person and the address they asked from ("" in front of this machine), and until when. Stored only
-    /// after a right code, and shown nowhere else: someone with just the password must not read the app being set up.
-    pub(super) new: Mutex<HashMap<(String, String), (String, f64)>>,
+    /// Code apps being set up, by a random value only the page that began it carries. A secret is shown on that page
+    /// alone, not to the person's other sessions, and stored only after a right code.
+    new: Mutex<HashMap<String, NewApp>>,
+}
+
+struct NewApp {
+    user: String,
+    secret: String,
+    /// When its set-up ends, in seconds.
+    until: f64,
 }
 
 impl Default for Codes {
@@ -202,7 +209,7 @@ pub(super) async fn sync(
 // ---- RFC 6238 ----------------------------------------------------------------------------------
 
 /// `base64.b32decode`, for a secret without padding: a multiple of 8 characters.
-fn base32(text: &str) -> Option<Vec<u8>> {
+pub(super) fn base32(text: &str) -> Option<Vec<u8>> {
     if text.is_empty() || !text.len().is_multiple_of(8) {
         return None;
     }
@@ -296,17 +303,22 @@ pub(super) async fn page(State(app): State<Arc<App>>, request: Request) -> Respo
         true => auth::counted_address(&conn).await,
         false => String::new(),
     };
-    let asker = (user.clone(), address.clone());
-    let waiting = {
-        let mut new = held(&codes.new);
-        new.retain(|_, (_, until)| *until >= now);
-        new.get(&asker).map(|(secret, _)| secret.clone())
-    };
+    held(&codes.new).retain(|_, app| app.until >= now);
     if shared_login::enabled(&app) {
         sync_codes(&app).await; // the app set up on another machine counts here too
     }
     let read = |user: String| stored(&app, move |codes| codes.read(&user));
-    if let (Some(code), Some(secret)) = (form.get("code"), waiting) {
+    let mut setup = field(&form, "setup").to_owned();
+    // The secret of the page this one came from, while its set-up lasts.
+    let secret_of = |setup: &str| {
+        let new = held(&codes.new);
+        let app = new.get(setup).filter(|app| app.user == user);
+        app.map(|app| app.secret.clone())
+    };
+    let waiting = secret_of(&setup);
+    if let (Some(_), None) = (form.get("code"), &waiting) {
+        told = "This set-up ended. Start it again.";
+    } else if let (Some(code), Some(secret)) = (form.get("code"), waiting) {
         match step_of_code(&secret, code, &settings, now) {
             None => told = "That code is not right. Type the code the app shows now.",
             Some(_) if !save_shared(&app, &user, &secret, now).await => {
@@ -326,7 +338,7 @@ pub(super) async fn page(State(app): State<Arc<App>>, request: Request) -> Respo
                     crate::error!("sign-in: a new code app cannot be stored on this machine");
                     return auth::page("<p>This machine cannot store your code app.</p>", 500);
                 }
-                held(&codes.new).remove(&asker);
+                held(&codes.new).remove(&setup);
                 told = "Your code app is set up, for all your MiOS machines. Their sign-ins take its codes once they \
                         copied it (`mios-credential apply second_factor`, every few minutes) and `mios-credential sign-in \
                         render` ran there.";
@@ -365,16 +377,21 @@ pub(super) async fn page(State(app): State<Arc<App>>, request: Request) -> Respo
                 let Ok(secret) = mios_sign_in::new_secret() else {
                     return auth::page("<p>This machine cannot make a new secret.</p>", 500);
                 };
-                held(&codes.new).insert(asker.clone(), (secret, now + NEW_SECRET_S));
+                setup = random_text::<24>();
+                let app = NewApp {
+                    user: user.clone(),
+                    secret,
+                    until: now + NEW_SECRET_S,
+                };
+                let mut new = held(&codes.new);
+                new.retain(|_, app| app.user != user); // starting again ends the earlier ones
+                new.insert(setup.clone(), app);
             }
         }
     }
     let stored = read(user.clone()).await.flatten();
-    let new = held(&codes.new)
-        .get(&asker)
-        .map(|(secret, _)| secret.clone());
-    let shown = match (new, stored) {
-        (Some(secret), _) => new_app(&user, &secret, &settings),
+    let shown = match (secret_of(&setup), stored) {
+        (Some(secret), _) => new_app(&user, &secret, &setup, &settings),
         (None, Some(stored)) => app_since(stored["since"].as_f64().unwrap_or(0.0), remote),
         (None, None) => no_app(remote),
     };
@@ -389,7 +406,7 @@ pub(super) async fn page(State(app): State<Arc<App>>, request: Request) -> Respo
     auth::page(&html, 200)
 }
 
-fn new_app(user: &str, secret: &str, settings: &Settings) -> String {
+fn new_app(user: &str, secret: &str, setup: &str, settings: &Settings) -> String {
     let uri = format!(
         "otpauth://totp/MiOS:{user}?secret={secret}&issuer=MiOS&digits={CODE_DIGITS}&period={}&algorithm=SHA1",
         settings.period_s
@@ -403,7 +420,8 @@ fn new_app(user: &str, secret: &str, settings: &Settings) -> String {
         "<p>Scan this with your code app (any app for TOTP codes), or type the text below it. It is shown \
          this once: MiOS keeps it only where your password hashes are kept.</p>{}\
          <p><code style=\"font-size:1.2em;letter-spacing:.1em\">{}</code></p>\
-         <form method=\"post\"><label>The code the app shows now: <input name=\"code\" inputmode=\"numeric\"\
+         <form method=\"post\"><input type=\"hidden\" name=\"setup\" value=\"{setup}\">\
+         <label>The code the app shows now: <input name=\"code\" inputmode=\"numeric\"\
          \x20autocomplete=\"one-time-code\" required></label> <button>Set up</button></form>",
         qr_svg(&uri),
         groups.join(" ")

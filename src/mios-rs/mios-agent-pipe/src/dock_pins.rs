@@ -266,7 +266,11 @@ pub fn router() -> axum::Router<Arc<App>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shared_login::fake::{self, Does};
+    use crate::{
+        devices::testing::login_database,
+        memory::pg,
+        shared_login::fake::{self, Does},
+    };
     use axum::http::Method;
     use tower::ServiceExt;
 
@@ -274,102 +278,179 @@ mod tests {
         (1000, "owner".into())
     }
 
+    /// The account every machine has that is a person's by its number.
+    fn nobody() -> auth::Scope {
+        auth::Scope {
+            peercred: Some((1, 65534, 65534)),
+            ..Default::default()
+        }
+    }
+
+    /// Through the gate for this machine's accounts, which leaves the answer to these pages.
+    async fn send(
+        app: &Arc<App>,
+        scope: &auth::Scope,
+        method: &Method,
+        path: &str,
+        body: &str,
+    ) -> (u16, Value) {
+        let all = router()
+            .merge(account_identity::router())
+            .merge(dock_catalog::router())
+            .merge(agent_apps_launch::router());
+        let all = auth::local_callers(all.with_state(app.clone()));
+        let request = Request::builder().uri(path).method(method);
+        let request = request.extension(scope.clone()).header("x-uid", "2000");
+        let request = request.body(Body::from(body.to_owned())).unwrap();
+        let answer = all.oneshot(request).await.unwrap();
+        assert_eq!(answer.headers()[CACHE_CONTROL], "no-store");
+        let status = answer.status().as_u16();
+        let body = axum::body::to_bytes(answer.into_body(), 9999)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
     #[test]
-    fn what_is_no_pin_list() {
+    fn lists_accounts_and_stored_rows_are_checked() {
+        const LIST: &str = "invalid dock pin list";
+        const ID: &str = "invalid dock app ID";
         let many: Vec<_> = (0..65).map(|n| n.to_string()).collect();
-        for value in [
-            json!("firefox"),
-            json!(["../bad"]),
-            json!([".hidden"]),
-            json!(["A", "a"]),
-            json!(["x.desktop"]),
-            json!([2]),
-            json!([""]),
-            json!([" x"]),
-            json!(["a\nb"]),
-            json!(["a\u{a0}b"]),
-            json!(["a\u{200b}b"]),
-            json!(["z".repeat(129)]),
-            json!(many),
+        for (value, want) in [
+            (
+                json!([
+                    "org.example.Z",
+                    "Some App",
+                    "it's",
+                    "Příklad",
+                    "é".repeat(128)
+                ]),
+                Ok(()),
+            ),
+            (json!(many[..64]), Ok(())),
+            (json!(many), Err(LIST)),
+            (json!("firefox"), Err(LIST)),
+            (json!(["../bad"]), Err(ID)),
+            (json!([".hidden"]), Err(ID)),
+            (json!(["A", "a"]), Err("duplicate dock app ID")),
+            (json!(["x.desktop"]), Err(ID)),
+            (json!([2]), Err(ID)),
+            (json!([""]), Err(ID)),
+            (json!([" x"]), Err(ID)),
+            (json!(["a\nb"]), Err(ID)),
+            (json!(["a\u{a0}b"]), Err(ID)),
+            (json!(["a\u{200b}b"]), Err(ID)),
+            (json!(["z".repeat(129)]), Err(ID)),
         ] {
-            assert!(check_pins(&value).is_err(), "{value}");
+            assert_eq!(check_pins(&value), want.map_err(String::from), "{value}");
         }
-        let good = json!([
-            "org.example.Z",
-            "Some App",
-            "it's",
-            "Příklad",
-            "é".repeat(128)
-        ]);
-        assert_eq!(check_pins(&good), Ok(()));
-        assert!(user_key(&(999, "owner".into())).is_err());
-        assert!(
-            user_key(&(1000, "Owner".into())).is_err() && user_key(&(1000, "a\n".into())).is_err()
-        );
-    }
-
-    #[test]
-    fn what_the_authority_says_is_checked() {
-        let row =
-            |revision: Value, pins: Value| snapshot(&json!({"revision": revision, "pins": pins}));
-        assert_eq!(
-            row(0.into(), Value::Null),
-            Ok(json!({"revision": 0, "pins": null}))
-        );
-        assert_eq!(
-            row(3.into(), r#"["a"]"#.into()),
-            Ok(json!({"revision": 3, "pins": ["a"]}))
-        );
-        for (revision, pins) in [
-            (json!(0), json!("[]")),
-            (json!(1), Value::Null),
-            (json!(-1), json!("[]")),
-            (json!(true), json!("[]")),
-            (json!(1i64 << 53), json!("[]")),
-            (json!(1), json!("[2]")),
+        let refused = Err("unproved native account".to_owned());
+        for (uid, name, want) in [
+            (1000, "owner", Ok(json!({"uid": 1000, "name": "owner"}))),
+            (999, "owner", refused.clone()),
+            (1000, "Owner", refused.clone()),
+            (1000, "a\n", refused),
         ] {
-            assert!(row(revision, pins).is_err());
+            assert_eq!(user_key(&(uid, name.into())), want, "{uid} {name:?}");
+        }
+        assert_eq!(account(&nobody()), Some((65534, "nobody".into())));
+        let (revision, row) = (
+            Err("invalid revision from authority"),
+            Err("invalid dock snapshot"),
+        );
+        for (number, pins, want) in [
+            (
+                json!(0),
+                Value::Null,
+                Ok(json!({"revision": 0, "pins": null})),
+            ),
+            (
+                json!(3),
+                json!(r#"["a"]"#),
+                Ok(json!({"revision": 3, "pins": ["a"]})),
+            ),
+            (json!(0), json!("[]"), row.clone()),
+            (json!(1), Value::Null, row),
+            (json!(-1), json!("[]"), revision.clone()),
+            (json!(true), json!("[]"), revision.clone()),
+            (json!(1i64 << 53), json!("[]"), revision),
+            (json!(1), json!("[2]"), Err(ID)),
+        ] {
+            let got = snapshot(&json!({"revision": number, "pins": pins}));
+            assert_eq!(got, want.map_err(String::from), "{number} {pins}");
         }
     }
 
     #[tokio::test]
-    async fn an_older_version_gets_the_newer_one_back() {
-        let newer = || json!({"revision": 2, "pins": "[\"new\"]"});
-        let rows = move |sql: &str| {
-            let reads = sql.starts_with("SELECT");
-            if reads {
-                vec![newer()]
-            } else {
-                Vec::new()
+    async fn requests_get_the_answer_of_the_database_or_reach_none() {
+        // (what the server does, the row it has, the change, its statement and how often it was saved, the answer)
+        let newer = json!({"revision": 2, "pins": "[\"new\"]"});
+        for (what, does, row, change, verb, saved, want) in [
+            (
+                "an older version gets the newer one back",
+                Does::SayYes,
+                Some(newer),
+                json!({"revision": 1, "pins": ["é"]}),
+                "UPDATE",
+                2,
+                (409, Some(json!({"revision": 2, "pins": ["new"]}))),
+            ),
+            // Nobody knows whether it was saved: it is said, and not tried again.
+            (
+                "an outage",
+                Does::LoseTheAnswer,
+                None,
+                json!({"revision": 0, "pins": []}),
+                "INSERT",
+                1,
+                (503, None),
+            ),
+            (
+                "an outage later",
+                Does::LoseTheAnswer,
+                None,
+                json!({"revision": 1, "pins": ["x"]}),
+                "UPDATE",
+                1,
+                (503, None),
+            ),
+            (
+                "an unknown person",
+                Does::SayYes,
+                None,
+                json!({"revision": 0, "pins": []}),
+                "INSERT",
+                2,
+                (403, None),
+            ),
+        ] {
+            let rows = move |sql: &str| {
+                row.clone()
+                    .filter(|_| sql.starts_with("SELECT"))
+                    .into_iter()
+                    .collect()
+            };
+            let server = fake::server(&[does], rows).await;
+            let app = fake::app(&[&server]);
+            assert_eq!(write(&app, &owner(), &change).await, Ok(want), "{what}");
+            let asked = server.asked.lock().unwrap().clone();
+            let asked: Vec<_> = asked
+                .iter()
+                .map(|sql| sql.split(' ').next().unwrap())
+                .collect();
+            let mut expected = vec!["BEGIN", verb, "SELECT", "COMMIT"];
+            if saved == 2 {
+                expected.extend(["BEGIN", "SELECT", "SELECT", "COMMIT"]);
             }
-        };
-        let server = fake::server(&[Does::SayYes], rows).await;
-        let app = fake::app(&[&server]);
-        let got = write(&app, &owner(), &json!({"revision": 1, "pins": ["é"]})).await;
-        assert_eq!(
-            got,
-            Ok((409, Some(json!({"revision": 2, "pins": ["new"]}))))
-        );
-        let asked = server.asked.lock().unwrap().clone();
-        assert!(asked[1].starts_with("UPDATE") && asked[5].starts_with("SELECT"));
+            assert_eq!(asked, expected, "{what}");
+            assert_eq!(server.saved.lock().unwrap().len(), saved, "{what}");
+        }
 
-        // Nobody knows whether it was saved: it is said, and not tried again.
-        let server = fake::server(&[Does::LoseTheAnswer], |_| Vec::new()).await;
-        let app = fake::app(&[&server]);
-        let got = write(&app, &owner(), &json!({"revision": 0, "pins": []})).await;
-        assert_eq!(got, Ok((503, None)));
-        assert_eq!(server.saved.lock().unwrap().len(), 1);
-
-        let server = fake::server(&[Does::SayYes], |_| Vec::new()).await;
-        let app = fake::app(&[&server]);
-        let got = write(&app, &owner(), &json!({"revision": 0, "pins": []})).await;
-        assert_eq!(got, Ok((403, None)));
-    }
-
-    #[tokio::test]
-    async fn a_broken_change_reaches_no_database() {
-        let server = fake::server(&[Does::SayYes], |_| Vec::new()).await;
-        let app = fake::app(&[&server]);
+        let server = fake::server(&[Does::SayYes], |_| {
+            vec![json!({"revision": 3, "pins": "[\"a\"]"})]
+        })
+        .await;
+        let (shared, alone) = (fake::app(&[&server]), App::for_test("", &[]));
         let long = " ".repeat(MAX_BODY + 1);
         for (body, why) in [
             ("", "Expecting value: line 1 column 1 (char 0)"),
@@ -398,81 +479,234 @@ mod tests {
             ),
             (&long, "too long"),
         ] {
-            let refused = match object_in(Body::from(body.to_owned())).await {
-                Ok(asked) => write(&app, &owner(), &asked).await,
-                Err(why) => Err(why),
-            };
-            assert_eq!(refused, Err(why.into()), "{}", py::head(body, 40));
+            let got = send(&shared, &nobody(), &Method::PUT, PATH, body).await;
+            assert_eq!(
+                got,
+                (400, json!({ "error": why })),
+                "{}",
+                py::head(body, 40)
+            );
         }
-        assert!(server.asked.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn who_gets_nothing() {
-        let server = fake::server(&[Does::SayYes], |_| Vec::new()).await;
-        let (shared, alone) = (fake::app(&[&server]), App::for_test("", &[]));
-        let local = auth::Scope::default;
+        let nothing = auth::Scope::default();
         let tailnet = auth::Scope {
             tailnet: true,
-            ..local()
+            ..nobody()
         };
         let service = auth::Scope {
             peercred: Some((1, 815, 815)),
-            ..local()
+            ..nobody()
         };
-        for (app, scope, method, status, why) in [
-            (&shared, tailnet, Method::GET, 404, "this machine only"),
+        let unshared = "the machines do not share a login database";
+        for (app, scope, method, paths, status, why) in [
+            (
+                &shared,
+                &tailnet,
+                Method::GET,
+                &DESKTOP_PATHS[..],
+                404,
+                "this machine only",
+            ),
+            (&alone, &nothing, Method::GET, &DESKTOP_PATHS, 503, unshared),
             (
                 &alone,
-                local(),
+                &nobody(),
                 Method::GET,
+                &DESKTOP_PATHS,
                 503,
-                "the machines do not share a login database",
+                unshared,
             ),
             (
                 &shared,
-                service,
+                &service,
                 Method::PUT,
+                &[PATH],
                 403,
                 "no person of this machine",
             ),
             (
                 &shared,
-                local(),
+                &service,
                 Method::GET,
+                &DESKTOP_PATHS,
+                403,
+                "no person of this machine",
+            ),
+            (
+                &shared,
+                &nothing,
+                Method::GET,
+                &DESKTOP_PATHS,
                 403,
                 "no person of this machine",
             ),
         ] {
-            let all = router()
-                .merge(account_identity::router())
-                .merge(dock_catalog::router())
-                .merge(agent_apps_launch::router());
-            // The gate for this machine's accounts leaves the answer to these pages.
-            let all = auth::local_callers(all.with_state(app.clone()));
-            let paths = if method == Method::GET {
-                &DESKTOP_PATHS[..]
-            } else {
-                &[PATH]
-            };
             for path in paths {
-                let request = Request::builder()
-                    .uri(*path)
-                    .method(&method)
-                    .extension(scope.clone());
-                let request = request.header("x-uid", "2000").body(Body::empty()).unwrap();
-                let answer = all.clone().oneshot(request).await.unwrap();
-                assert_eq!(answer.status(), status);
-                assert_eq!(answer.headers()[CACHE_CONTROL], "no-store");
-                let body = axum::body::to_bytes(answer.into_body(), 9999)
-                    .await
-                    .unwrap();
+                let got = send(app, scope, &method, path, "").await;
                 assert_eq!(
-                    serde_json::from_slice::<Value>(&body).unwrap(),
-                    json!({ "error": why })
+                    got,
+                    (status, json!({ "error": why })),
+                    "{method} {path} {scope:?}"
                 );
             }
         }
         assert!(server.asked.lock().unwrap().is_empty());
+        let got = send(&shared, &nobody(), &Method::GET, PATH, "").await;
+        assert_eq!(got, (200, json!({"revision": 3, "pins": ["a"]})));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
+    async fn each_person_has_one_list_on_all_machines_and_no_version_is_lost() {
+        let database = login_database("dock_pins").await;
+        let run = |sql: &'static str| database.client.batch_execute(sql);
+        run("DROP ROLE IF EXISTS mios_test_blade; CREATE ROLE mios_test_blade LOGIN IN ROLE portal;
+             INSERT INTO account (name, uid, is_admin, password_hash) VALUES ('owner', 1000, true, '$y$j9T$x'),
+             ('member', 2000, false, NULL), ('nobody', 65534, false, NULL)").await.unwrap();
+        // As one of the machines, with no more rights than it has.
+        let app = database.app("", &[("MIOS_PGVECTOR_USER", "mios_test_blade")]);
+        let servers = vec![pg::dsn(&app).unwrap()].into();
+        app.preset(shared_login::SharedLogin { servers });
+        let list =
+            |revision: i64, pins: Value| (200, Some(json!({"revision": revision, "pins": pins})));
+        let wanted = json!(["org.example.Z", "Some App", "it's", "org.example.A"]);
+        let longest: Vec<_> = (0..MAX_PINS)
+            .map(|n| format!("{n:02}{}", "a".repeat(MAX_ID - 2)))
+            .collect();
+        let (none, longest) = ((403, None), json!(longest));
+        let newer = |revision, pins| (409, list(revision, pins).1);
+        const FRESH: &str = "DELETE FROM desktop_dock_pins";
+        // (first, who, the version and the pins of a change, or None to read, the answer)
+        for (what, first, uid, name, change, want) in [
+            ("nothing yet", "", 1000, "owner", None, list(0, Value::Null)),
+            (
+                "the first list",
+                "",
+                1000,
+                "owner",
+                Some((0, wanted.clone())),
+                list(1, wanted.clone()),
+            ),
+            (
+                "in its order",
+                "",
+                1000,
+                "owner",
+                None,
+                list(1, wanted.clone()),
+            ),
+            (
+                "another person's own",
+                "",
+                2000,
+                "member",
+                Some((0, json!([]))),
+                list(1, json!([])),
+            ),
+            (
+                "another number",
+                "",
+                2000,
+                "owner",
+                Some((1, json!(["wrong"]))),
+                none.clone(),
+            ),
+            ("another name", "", 1000, "member", None, none.clone()),
+            ("unchanged", "", 1000, "owner", None, list(1, wanted)),
+            (
+                "first",
+                FRESH,
+                1000,
+                "owner",
+                Some((0, json!(["first"]))),
+                list(1, json!(["first"])),
+            ),
+            (
+                "also first",
+                "",
+                1000,
+                "owner",
+                Some((0, json!(["also-first"]))),
+                newer(1, json!(["first"])),
+            ),
+            (
+                "the next version",
+                "",
+                1000,
+                "owner",
+                Some((1, json!(["new"]))),
+                list(2, json!(["new"])),
+            ),
+            (
+                "a stale one",
+                "",
+                1000,
+                "owner",
+                Some((1, json!(["stale"]))),
+                newer(2, json!(["new"])),
+            ),
+            (
+                "switched on",
+                FRESH,
+                2000,
+                "member",
+                Some((0, json!(["x"]))),
+                list(1, json!(["x"])),
+            ),
+            (
+                "switched off",
+                "UPDATE account SET enabled = false WHERE uid = 2000",
+                2000,
+                "member",
+                None,
+                none.clone(),
+            ),
+            (
+                "and changing",
+                "",
+                2000,
+                "member",
+                Some((1, json!(["y"]))),
+                none,
+            ),
+            (
+                "the longest",
+                FRESH,
+                1000,
+                "owner",
+                Some((0, longest.clone())),
+                list(1, longest),
+            ),
+        ] {
+            run(first).await.unwrap();
+            let who = (uid, name.to_owned());
+            let got = match change {
+                None => read(&app, &who).await,
+                Some((revision, pins)) => {
+                    write(&app, &who, &json!({"revision": revision, "pins": pins})).await
+                }
+            };
+            assert_eq!(got, Ok(want), "{what}");
+        }
+
+        // The account comes from the connection, whatever the request says.
+        run("DELETE FROM desktop_dock_pins; UPDATE account SET enabled = true")
+            .await
+            .unwrap();
+        let body = json!({"revision": 0, "pins": ["a"], "uid": 2000, "name": "member"}).to_string();
+        for (method, body) in [(Method::PUT, &*body), (Method::GET, "")] {
+            let got = send(&app, &nobody(), &method, PATH, body).await;
+            assert_eq!(
+                got,
+                (200, json!({"revision": 1, "pins": ["a"]})),
+                "{method}"
+            );
+        }
+        let rows = database
+            .rows("SELECT account_name, revision, pins FROM desktop_dock_pins")
+            .await;
+        assert_eq!(
+            rows,
+            [json!({"account_name": "nobody", "revision": 1, "pins": "[\"a\"]"})]
+        );
     }
 }

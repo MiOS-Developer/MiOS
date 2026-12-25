@@ -15,6 +15,7 @@ use mios_runtime::shared::mios_db_login::{self, Login};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::{
+    borrow::Cow,
     collections::{hash_map::Entry, HashMap, HashSet},
     error::Error,
     ops::Deref,
@@ -107,6 +108,18 @@ fn without_nul(value: &mut Value) {
         }
         _ => {}
     }
+}
+
+/// The same for JSON text, where a NUL is escaped: `\u0000`, but not behind a backslash that is itself escaped.
+fn json_without_nul(text: &str) -> Cow<'_, str> {
+    static ESCAPE: LazyLock<Regex> = LazyLock::new(|| regex(r"(?s)\\(?:u0000|.)"));
+    if !text.contains(r"\u0000") {
+        return text.into();
+    }
+    ESCAPE.replace_all(text, |found: &regex::Captures| match &found[0] {
+        r"\u0000" => r"\ufffd".to_owned(),
+        other => other.to_owned(),
+    })
 }
 
 impl Postgres {
@@ -229,11 +242,19 @@ struct Param {
 }
 
 impl ToSql for Param {
-    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+    fn to_sql(
+        &self,
+        kind: &Type,
+        out: &mut BytesMut,
+    ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
         let Some(text) = &self.text else {
             return Ok(IsNull::Yes);
         };
-        out.extend_from_slice(text.as_bytes());
+        if *kind == Type::JSONB {
+            out.extend_from_slice(json_without_nul(text).as_bytes());
+        } else {
+            out.extend_from_slice(text.as_bytes());
+        }
         Ok(IsNull::No)
     }
     fn accepts(_: &Type) -> bool {
@@ -1393,6 +1414,24 @@ mod tests {
             .contains("emb_version"));
         options.table = "a b";
         assert!(build_recall(&options, 5, &[]).is_err());
+    }
+
+    #[test]
+    fn json_text_loses_its_nuls() {
+        for (text, stored) in [
+            (
+                r#"{"a\u0000": "\u0000b\u0000"}"#,
+                r#"{"a\ufffd": "\ufffdb\ufffd"}"#,
+            ),
+            // An escaped backslash and plain characters.
+            (
+                r#"["\\u0000", "\\\u0000", "\n\u00001"]"#,
+                r#"["\\u0000", "\\\ufffd", "\n\ufffd1"]"#,
+            ),
+            (r#"["\u0001"]"#, r#"["\u0001"]"#),
+        ] {
+            assert_eq!(json_without_nul(text), stored);
+        }
     }
 
     #[test]

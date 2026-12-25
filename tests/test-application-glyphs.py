@@ -21,7 +21,7 @@ class TestGlyphProjection(unittest.TestCase):
     def test_checked_in_outputs_match(self):
         subprocess.run([sys.executable, TOOL, "--check"], check=True)
         data = GEN.load(ROOT)
-        self.assertEqual(len(GEN.outputs(ROOT)), len(data["glyphs"]) + 2)
+        self.assertEqual(len(GEN.outputs(ROOT)), len(data["glyphs"]) + 3)
 
     def test_vectors_are_identical_on_web_and_desktop(self):
         data = GEN.load(ROOT)

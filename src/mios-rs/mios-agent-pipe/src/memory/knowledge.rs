@@ -920,7 +920,8 @@ mod tests {
                 .unwrap();
         }
         let cutoff = py::now() - 30.0 * 86400.0;
-        assert_eq!(delete_old_files(dir.path(), cutoff), 1);
+        let deleted = delete_old_files(dir.path(), cutoff);
+        assert_eq!(deleted, 1, "old files of evicted rows");
         for (path, _, stays) in &files {
             assert_eq!(path.exists(), *stays, "{path:?}");
         }
@@ -1014,11 +1015,11 @@ mod tests {
             ("recall: no question", recall_knowledge(&app, " \n").await),
             (
                 "facts: off by default",
-                recall_agent_memory(&off, "anything").await,
+                recall_agent_memory(&off, "facts while off").await,
             ),
             (
                 "facts: no PostgreSQL",
-                recall_agent_memory(&app, "anything").await,
+                recall_agent_memory(&app, "facts without PostgreSQL").await,
             ),
             (
                 "app: no phrase",
@@ -1027,7 +1028,8 @@ mod tests {
         ] {
             assert_eq!(got, "", "{case}");
         }
-        assert!(asked.lock().unwrap().is_empty(), "nothing was to be asked");
+        let nothing: [&str; 0] = [];
+        assert_eq!(*asked.lock().unwrap(), nothing, "nothing was to be asked");
 
         let shown = "\n  - [match 0.7 · as of 0s ago] Q: HOT question\n    A: a1\
                      \n  - [match 0.7 · as of 0s ago] Q: COLD question\n    A: a2";
