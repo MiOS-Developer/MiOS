@@ -96,6 +96,18 @@ done > "$ROOT/etc/fapolicyd/trust.d/mios-native"
 const PROGRAMS: &str = "usr/libexec/mios";
 const CHECKER: &str = "usr/lib/fapolicyd/mios-native-trust-check.sh";
 
+/// One folder or file name against one part of a glob pattern.
+fn part_matches(want: &[u8], name: &[u8]) -> bool {
+    match want {
+        [] => name.is_empty(),
+        [b'[', ..] => panic!("teach part_matches about [...] patterns"),
+        [b'*', rest @ ..] => (0..=name.len()).any(|skip| part_matches(rest, &name[skip..])),
+        [one, rest @ ..] => {
+            name.first().is_some_and(|c| *one == b'?' || one == c) && part_matches(rest, &name[1..])
+        }
+    }
+}
+
 /// What fapolicyd.rules(5) says about a program that fapolicyd does not know.
 fn runs(program: &str, uid: u32) -> bool {
     // In a pattern, * stays in one folder and skips a name that starts with a dot.
@@ -104,17 +116,16 @@ fn runs(program: &str, uid: u32) -> bool {
             && pattern
                 .split('/')
                 .zip(program.split('/'))
-                .all(|(want, name)| match want {
-                    "*" => !name.starts_with('.'),
-                    ".*" => name.starts_with('.'),
-                    _ => want == name,
+                .all(|(want, name)| {
+                    (want.starts_with('.') || !name.starts_with('.'))
+                        && part_matches(want.as_bytes(), name.as_bytes())
                 })
     };
     for rule in text("etc/fapolicyd/fapolicyd.rules").lines() {
         let Some((subject, target)) = rule.split_once(" : ") else {
             continue;
         };
-        let mut words = subject.split(' ');
+        let mut words = subject.splitn(3, ' ');
         let (verdict, what) = (words.next().unwrap(), words.next().unwrap());
         let who = words.next().unwrap_or_default();
         let mine = who == "all" || who == format!("uid={uid}");
@@ -203,6 +214,80 @@ const CASES: &[Case] = &[
             let none = Path::new("/no/miosd");
             stage(true, none, "0").refused("[compliance].enabled=true but 'miosd' not found")?;
             has(&stage(false, none, "0").ok()?, &["gate disabled"])
+        },
+    ),
+    (
+        "miosd compliance-gate prints its verdict and exits with it",
+        || {
+            let dir = tempfile::tempdir()?;
+            let here = dir.path().display().to_string();
+            let at = |name: &str| format!("{here}/{name}");
+            let put = |name: &str, body: &str| write(&dir.path().join(name), body);
+            let gate = |settings: &str, args: &[&str]| {
+                put("mios.toml", settings);
+                native("miosd")
+                    .args(["compliance-gate", "--toml", &at("mios.toml")])
+                    .args(args)
+                    .done()
+                    .map(|done| (done.code, done.out))
+            };
+            let printed = |code, line: &str| (code, format!("{line}\n"));
+            let nothing = |code| (code, String::new());
+
+            let result = |id, result| {
+                format!("<rule-result idref='{id}'><result>{result}</result></rule-result>")
+            };
+            let report = |high| {
+                let results = result("h", high) + &result("l", "fail") + &result("ok", "pass");
+                format!(
+                    "<r><Rule id='h' severity='high'/><Rule id='l' severity='low'/>{results}</r>"
+                )
+            };
+            put("failing", &report("fail"));
+            put("clean", &report("pass"));
+            put("broken", "<a><b></a>");
+            for (name, severity, want) in [
+                ("failing", "high", printed(1, "1")),
+                ("failing", "any", printed(1, "2")),
+                ("clean", "medium", printed(0, "0")),
+                ("broken", "high", nothing(2)),
+                ("missing", "high", nothing(2)),
+            ] {
+                let seen = gate("", &["--arf", &at(name), "--severity", severity])?;
+                assert_eq!(seen, want, "{name} {severity}");
+            }
+            // Without --severity the setting decides, and it is "high" unless set.
+            for (settings, want) in [("", "1"), ("[compliance]\nseverity_gate = 'low'", "2")] {
+                let seen = gate(settings, &["--arf", &at("failing")])?;
+                assert_eq!(seen, printed(1, want), "{settings}");
+            }
+
+            let on = format!("[compliance]\nenabled = true\nreport_path = '{here}/report'\n");
+            let no_scanner = ["--oscap", "/no/oscap"];
+            assert_eq!(gate("", &no_scanner)?, nothing(0), "switched off");
+            let missing = format!("{on}datastream = '{here}/missing.xml'");
+            assert_eq!(gate(&missing, &[])?, nothing(2), "no datastream");
+
+            put("os-release", "ID=\"fedora\"\n");
+            put("ssg-fedora-ds.xml", "<x/>");
+            let found = at("ssg-fedora-ds.xml");
+            let rpm = format!("#!/bin/sh\necho /other/ssg-rhel-ds.xml\necho {found}\n");
+            stand_in(dir.path(), "rpm", &rpm);
+            let oscap = "#!/bin/sh\ncd \"${0%/*}\" && cp scanned report/oscap-results-arf.xml\n";
+            stand_in(dir.path(), "oscap", oscap);
+            let (rpm, os, oscap) = (at("rpm"), at("os-release"), at("oscap"));
+            let system = ["--rpm", &rpm, "--os-release", &os, "--oscap", &oscap];
+            let resolve = [&system[..], &["--resolve-only"]].concat();
+            assert_eq!(gate(&on, &resolve)?, printed(0, &found));
+            for (name, want) in [
+                ("failing", printed(1, "1")),
+                ("clean", printed(0, "0")),
+                ("broken", nothing(2)),
+            ] {
+                fs::copy(at(name), at("scanned"))?;
+                assert_eq!(gate(&on, &system)?, want, "scan: {name}");
+            }
+            Ok(())
         },
     ),
     (
@@ -386,6 +471,12 @@ const CASES: &[Case] = &[
         "the owner alone runs programs from the build and agent folders",
         || {
             let folder = setting(&["paths", "build_dir"]).as_str().unwrap();
+            let rules = text("etc/fapolicyd/fapolicyd.rules").lines();
+            let about: Vec<_> = rules
+                .filter(|rule| !rule.starts_with('#') && rule.contains(folder))
+                .collect();
+            let only = format!("allow perm=execute uid=1000 : dir={folder}/");
+            assert_eq!(about, [only]);
             for program in [
                 format!("{folder}/target/debug/x"),
                 "/var/lib/mios/agent-cli/npm/bin/codex".into(),
