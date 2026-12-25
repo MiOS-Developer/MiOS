@@ -58,7 +58,7 @@ def validate(bundle):
         for f in man.get("files", []):
             b = (bundle / f["name"]).read_bytes()
             if len(b) != f["bytes"] or hashlib.sha256(b).hexdigest() != f["sha256"]:
-                errs.append(f"manifest: {f['path']} bytes/sha256 mismatch")
+                errs.append(f"manifest: {f['name']} bytes/sha256 mismatch")
     except (OSError, ValueError, KeyError, TypeError) as x:
         errs.append(f"manifest.json: unusable ({type(x).__name__})")
     return errs

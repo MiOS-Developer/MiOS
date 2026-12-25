@@ -404,11 +404,7 @@ fn check_manifest(bundle: &Path, errs: &mut Vec<String>) -> Result<(), &'static 
         let intact = equal(field("bytes")?, &bytes.len().into())
             && *field("sha256")? == format!("{:x}", Sha256::digest(&bytes));
         if !intact {
-            let path = field("path")?;
-            let path = path
-                .as_str()
-                .map_or_else(|| path.to_string(), str::to_owned);
-            errs.push(format!("manifest: {path} bytes/sha256 mismatch"));
+            errs.push(format!("manifest: {name} bytes/sha256 mismatch"));
         }
     }
     Ok(())
@@ -503,7 +499,7 @@ mod tests {
         r#"{"messages":[{"role":"user","content":"q"},{"role":"assistant","content":"a"}]}"#;
     const DPO: &str = r#"{"input":{"messages":[{"role":"user","content":"q"}]},"preferred_output":[{"role":"assistant","content":"a","weight":1}],"non_preferred_output":[{"role":"assistant","content":"b","weight":1.0}]}"#;
     // sha256 of "x".
-    const MANIFEST: &str = r#"{"files":[{"name":"d","path":"out/d","bytes":1,"sha256":"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"}]}"#;
+    const MANIFEST: &str = r#"{"files":[{"name":"d","bytes":1,"sha256":"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"}]}"#;
 
     fn ingest(files: &[(&str, &str)]) -> Vec<String> {
         let tmp = tempfile::tempdir().unwrap();
@@ -561,7 +557,7 @@ mod tests {
                 "dpo.jsonl:2: dpo input.messages must end with a user turn",
                 "dpo.jsonl:3: each dpo output must be one non-empty assistant message",
                 "dpo.jsonl:4: dpo preferred and non-preferred are identical",
-                "manifest: out/d bytes/sha256 mismatch",
+                "manifest: d bytes/sha256 mismatch",
             ]
         );
     }
