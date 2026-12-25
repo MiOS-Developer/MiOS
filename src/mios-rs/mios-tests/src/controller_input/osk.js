@@ -38,16 +38,26 @@ for (const want of [true, false]) {
 
 // OskBridge: only a plain true or false says whether a keyboard is attached.
 const sent = [], pressed = []
-const bridge = { available: false, active: false, activationGeneration: 0, purpose: "", sensitive: false, physicalKeyboard: false,
-                 local: false, routed: false, keyboardVisible: true, targetAddress: "0x1", send: x => sent.push(x),
+const bridge = { available: false, active: false, activationGeneration: 0, purpose: "", sensitive: false, hostKeyboard: false,
+                 hostLocal: false, onPhone: false, routed: false, keyboardVisible: true, targetAddress: "0x1", send: x => sent.push(x),
                  bridge: { control: (...x) => pressed.push(x) } }
+for (const [, name, rule] of qml.OskBridge.matchAll(/readonly property (?:bool|var) (physicalKeyboard|local): (.*)/g))
+    Object.defineProperty(bridge, name, { get: new Function(`with (this) { return ${rule} }`) })
 const { handle, commit } = functions("OskBridge", ["handle", "commit"], bridge)
 for (const [said, want] of [["true", true], ["false", false], ["null", null], ["1", null], ["\"no\"", null]]) {
     handle(`{"type":"state","active":true,"local":true,"physical_keyboard":${said}}`)
     assert.equal(bridge.physicalKeyboard, want, said)
 }
 handle('{"type":"state","active":true,"local":true}')
-assert.equal(bridge.physicalKeyboard, null)
+assert.deepEqual([bridge.physicalKeyboard, bridge.local], [null, true])
+// From a phone, neither this machine's keyboards nor its seat keep the glass keyboard away.
+handle('{"type":"state","active":true,"local":false,"physical_keyboard":true}')
+assert.deepEqual([bridge.physicalKeyboard, bridge.local], [true, false])
+bridge.onPhone = bridge.available = true
+assert.deepEqual([bridge.physicalKeyboard, bridge.local], [false, true])
+bridge.available = false
+assert.equal(bridge.local, false)
+bridge.onPhone = false
 handle('{"type":"control","control":"up","pressed":true}')
 assert.deepEqual(pressed, [["up", true]])
 
