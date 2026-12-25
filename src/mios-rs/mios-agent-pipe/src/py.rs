@@ -683,14 +683,36 @@ impl Kept {
 
     /// Whether this part has a held value of the kind `is` tells.
     fn has(&self, value: &Value, is: fn(&Held) -> bool) -> bool {
-        let text = value.to_string();
-        let mut held = self.held.iter().enumerate();
-        held.any(|(at, held)| is(held) && text.contains(&format!("\"{}{at}\"", self.mark)))
+        match value {
+            Value::Array(rows) => rows.iter().any(|row| self.has(row, is)),
+            Value::Object(rows) => rows.values().any(|row| self.has(row, is)),
+            value => self.held(value).is_some_and(is),
+        }
     }
 
-    /// Whether a `Value` holds this part, and every key of the whole text, without a change.
-    pub fn exact(&self, value: &Value) -> bool {
-        !self.odd_key && !self.has(value, |_| true)
+    /// Whether `read`, which `loads` made of the text of this part, says what the Python reads there.
+    pub fn exact(&self, value: &Value, read: &Value) -> bool {
+        match (self.held(value), value, read) {
+            (Some(Held::Whole(digits)), ..) => {
+                read.as_u64().is_some_and(|n| n.to_string() == *digits)
+            }
+            (Some(_), ..) => false,
+            (None, Value::Array(rows), Value::Array(read)) => {
+                rows.len() == read.len()
+                    && rows
+                        .iter()
+                        .zip(read)
+                        .all(|(row, read)| self.exact(row, read))
+            }
+            // A lone surrogate in a key left U+FFFD there.
+            (None, Value::Object(rows), Value::Object(read)) => {
+                rows.len() == read.len()
+                    && rows.iter().zip(read).all(|((key, row), (_, read))| {
+                        !(self.odd_key && key.contains('\u{fffd}')) && self.exact(row, read)
+                    })
+            }
+            (None, value, read) => value == read,
+        }
     }
 
     /// Whether `str` of this part is that of the Python: a lone surrogate has no text here.
@@ -931,6 +953,38 @@ mod tests {
             assert!(Kept::whole(bad).is_err(), "{bad:x?}");
         }
         assert!(Kept::whole(br#"{"\ud800":1}"#).unwrap().odd_key);
+    }
+
+    #[test]
+    fn a_part_is_exact_when_nothing_in_it_changed() {
+        for (part, exact) in [
+            (r#"[-0, 0.1, null, "\ufffd\ud83d\ude00", {"a": 1}]"#, true),
+            ("[18446744073709551615]", true),
+            ("[18446744073709551616]", false),
+            ("[-9223372036854775809]", false),
+            ("[[NaN]]", false),
+            ("[1e999]", false),
+            (r#"{"a": "\ud800"}"#, false),
+            (r#"{"a": {"\ud800": 1}}"#, false),
+        ] {
+            let (kept, read) = (Kept::whole(part.as_bytes()).unwrap(), loads(part).unwrap());
+            assert_eq!(kept.exact(&kept.value, &read), exact, "{part}");
+        }
+    }
+
+    #[test]
+    fn a_long_text_beside_many_odd_values_is_looked_through_once() {
+        let sent = format!(
+            r#"{{"odd":[{}0],"\ud800":0,"a":{{"\ufffd":1}},"text":"{}"}}"#,
+            "NaN,".repeat(100_000),
+            "a".repeat(1_000_000)
+        );
+        let (kept, read) = (Kept::whole(sent.as_bytes()).unwrap(), loads(&sent).unwrap());
+        let start = std::time::Instant::now();
+        let exact = |key: &str| kept.exact(&kept.value[key], &read[key]);
+        assert_eq!(["text", "a", "odd"].map(exact), [true, false, false]);
+        assert!(kept.has_str(&kept.value["text"]));
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     }
 
     #[test]

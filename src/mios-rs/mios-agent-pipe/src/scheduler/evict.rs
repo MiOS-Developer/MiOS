@@ -71,45 +71,85 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_statements_are_the_python_ones() {
-        assert_eq!(
-            select_ids_sql("knowledge", &evict_where(true), &order_by(false)),
-            "SELECT id FROM knowledge WHERE COALESCE(tier, 'warm') <> 'hot' AND COALESCE(satisfied, false) <> TRUE AND COALESCE(pinned, false) <> TRUE AND COALESCE(access_count, 0) < %(min_access)s AND COALESCE(last_access, ts) < now() - make_interval(days => %(ttl_days)s) ORDER BY COALESCE(last_access, ts) ASC LIMIT %(limit)s"
-        );
-        assert_eq!(
-            count_sql("knowledge", &evict_where(false)),
-            "SELECT count(*) AS c FROM knowledge WHERE COALESCE(tier, 'warm') <> 'hot' AND COALESCE(satisfied, false) <> TRUE AND COALESCE(pinned, false) <> TRUE AND COALESCE(access_count, 0) < %(min_access)s"
-        );
-    }
+    fn statements_rows_and_sweeps_are_the_python_ones() {
+        let base = "COALESCE(tier, 'warm') <> 'hot' AND COALESCE(satisfied, false) <> TRUE AND COALESCE(pinned, false) <> TRUE AND COALESCE(access_count, 0) < %(min_access)s";
+        let old = "COALESCE(last_access, ts) < now() - make_interval(days => %(ttl_days)s)";
+        let select = |cap: bool| select_ids_sql("knowledge", &evict_where(!cap), &order_by(cap));
+        for (label, sql, expected) in [
+            (
+                "expired rows, longest unused first",
+                select(false),
+                format!("SELECT id FROM knowledge WHERE {base} AND {old} ORDER BY COALESCE(last_access, ts) ASC LIMIT %(limit)s"),
+            ),
+            (
+                "rows over the cap, least recalled first",
+                select(true),
+                format!("SELECT id FROM knowledge WHERE {base} ORDER BY COALESCE(access_count, 0) ASC, COALESCE(last_access, ts) ASC LIMIT %(limit)s"),
+            ),
+            (
+                "count",
+                count_sql("knowledge", &evict_where(false)),
+                format!("SELECT count(*) AS c FROM knowledge WHERE {base}"),
+            ),
+            (
+                "count of expired rows",
+                count_sql("knowledge", &evict_where(true)),
+                format!("SELECT count(*) AS c FROM knowledge WHERE {base} AND {old}"),
+            ),
+            (
+                "delete",
+                delete_ids_sql("knowledge"),
+                "DELETE FROM knowledge WHERE id = ANY(%(ids)s)".to_owned(),
+            ),
+        ] {
+            assert_eq!(sql, expected, "{label}");
+        }
 
-    #[test]
-    fn rows_that_do_not_read_count_as_nothing() {
-        assert_eq!(
-            parse_count(&[json!([1]), json!({"c": 42}), json!({"c": 7})]),
-            42
-        );
-        assert_eq!(parse_count(&[json!({"x": 1}), json!({"c": 7})]), 0);
-        assert_eq!(parse_count(&[]), 0);
-        let rows = [
-            json!({"id": 5}),
-            json!({"id": null}),
-            json!({"nope": 1}),
-            json!(3),
-            json!({"id": "7"}),
-        ];
-        assert_eq!(parse_ids(&rows), [5, 7]);
-        assert_eq!(
-            evict_params(2, 90, -5),
-            json!({"min_access": 2, "ttl_days": 90, "limit": 0})
-        );
-    }
+        for (given, limit) in [((2, 90, 50), 50), ((2, 90, -5), 0), ((0, 0, -5), 0)] {
+            let (min_access, ttl_days, asked) = given;
+            assert_eq!(
+                evict_params(min_access, ttl_days, asked),
+                json!({"min_access": min_access, "ttl_days": ttl_days, "limit": limit}),
+                "{given:?}"
+            );
+        }
 
-    #[test]
-    fn a_sweep_removes_expired_rows_first_within_the_batch() {
-        let plan = |overflow, ttl, cap| json!({"overflow": overflow, "ttl_delete": ttl, "cap_delete": cap});
-        assert_eq!(plan_sweep(1000, 30, 900, 50), plan(100, 30, 20));
-        assert_eq!(plan_sweep(1000, 80, 900, 50), plan(100, 50, 0));
-        assert_eq!(plan_sweep(100, 0, 900, 50), plan(0, 0, 0));
-        assert_eq!(plan_sweep(10, -3, -1, -5), plan(10, 0, 0));
+        // Rows that do not read count as nothing.
+        for (rows, count) in [
+            (json!([{"c": 42}]), 42),
+            (json!([[1], {"c": 42}, {"c": 7}]), 42),
+            (json!([{"x": 1}]), 0),
+            (json!([{"x": 1}, {"c": 7}]), 0),
+            (json!([]), 0),
+        ] {
+            assert_eq!(parse_count(rows.as_array().unwrap()), count, "{rows}");
+        }
+        for (rows, ids) in [
+            (json!([{"id": 1}, {"id": 2}, {"id": 3}]), &[1, 2, 3][..]),
+            (
+                json!([{"id": 5}, {"id": null}, {"nope": 1}, 3, {"id": "7"}]),
+                &[5, 7],
+            ),
+            (json!([]), &[]),
+        ] {
+            assert_eq!(parse_ids(rows.as_array().unwrap()), ids, "{rows}");
+        }
+
+        for (label, (total, expired, max_rows, batch), (overflow, ttl, cap)) in [
+            ("the cap gets the rest", (1000, 30, 900, 50), (100, 30, 20)),
+            (
+                "expired rows fill the batch",
+                (1000, 80, 900, 50),
+                (100, 50, 0),
+            ),
+            ("nothing over the cap", (100, 0, 900, 50), (0, 0, 0)),
+            ("negative numbers count as 0", (10, -3, -1, -5), (10, 0, 0)),
+        ] {
+            assert_eq!(
+                plan_sweep(total, expired, max_rows, batch),
+                json!({"overflow": overflow, "ttl_delete": ttl, "cap_delete": cap}),
+                "{label}"
+            );
+        }
     }
 }

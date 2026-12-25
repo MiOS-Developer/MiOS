@@ -168,66 +168,83 @@ mod tests {
     use crate::federation::payload_negotiation::{frame_configuration, request_frame};
 
     #[test]
-    fn text_comes_from_every_shape_of_text_part() {
-        let msg = json!({"parts": [{"kind": "text", "text": "a"}, {"type": "text", "text": "b"},
-            {"text": "c", "mediaType": "text/plain"}, {"kind": "data", "text": "no"}, "junk",
-            {"text": "no", "type": ""}, {"kind": "", "text": "d"}, {"kind": "text", "text": 7},
-            {"text": 7}, {"text": ""}]});
-        assert_eq!(a2a_text_from_message(&msg, true), "a\nb\nc\nd\n7");
-        assert_eq!(a2a_text_from_message(&json!("x"), true), "");
-    }
-
-    #[test]
-    fn frames_count_only_while_they_are_on() {
-        let frame = request_frame("go", None);
-        let msg = json!({"parts": [frame_part(&result_frame("r", true)), frame_part(&frame)]});
-        assert_eq!(a2a_text_from_message(&msg, true), "r\ngo");
-        assert_eq!(a2a_request_frame(&msg, true), Some(&frame));
-        assert_eq!(a2a_text_from_message(&msg, false), "");
-        assert_eq!(a2a_request_frame(&msg, false), None);
-        let params = json!({"configuration": frame_configuration()});
-        assert_eq!(a2a_reply_format(&params, true), FORMAT_SEMANTIC_FRAME);
-        assert_eq!(a2a_reply_format(&params, false), FORMAT_TEXT);
-        assert_eq!(a2a_reply_format(&json!({}), true), FORMAT_TEXT);
-        assert_eq!(a2a_reply_part("x", FORMAT_TEXT, false), a2a_text_part("x"));
-        assert_eq!(
-            a2a_reply_part("x", FORMAT_SEMANTIC_FRAME, false)["data"],
-            json!({"v": 1, "k": "res", "s": "err", "r": "x"})
-        );
-    }
-
-    #[test]
-    fn a_new_task_holds_the_message_under_fresh_ids() {
-        let task =
-            a2a_make_task(&json!({"role": "Agent", "contextId": "\u{1f} c ", "messageId": "m"}));
-        assert_eq!(task["contextId"], "c");
-        assert_eq!(task["status"]["state"], TS_SUBMITTED);
-        assert_eq!(
-            task["history"],
-            json!([{"role": ROLE_AGENT, "contextId": "c", "messageId": "m", "taskId": task["id"]}])
-        );
-        let fresh = a2a_make_task(&json!({"parts": []}));
-        let id = fresh["history"][0]["messageId"].as_str().unwrap();
-        assert_eq!((id.len(), &id[8..9], &id[14..15]), (36, "-", "4"));
-        for (given, role) in [
-            (json!(" ROLE_X "), "ROLE_X"),
-            (json!("bot"), ROLE_USER),
-            (json!(null), ROLE_USER),
-        ] {
-            assert_eq!(role_v1(&given), role);
+    fn messages_tasks_and_errors_are_those_of_the_python() {
+        let go = request_frame("go", None);
+        let mixed = json!([frame_part(&result_frame("r", true)), frame_part(&go)]);
+        // The parts, whether frames are on, the text, the request frame.
+        let rows = json!([
+            [[{"kind": "text", "text": "a"}, {"type": "text", "text": "b"}, {"text": "c", "mediaType": "text/plain"},
+                {"kind": "data", "text": "no"}, {"kind": "data", "data": {"x": 1}}, "junk", {"text": "no", "type": ""},
+                {"kind": "", "text": "d"}, {"kind": "text", "text": 7}, {"text": 7}, {"text": ""}], true, "a\nb\nc\nd\n7", null],
+            [[{"kind": "file", "text": "no"}], true, "", null],
+            ["x", true, "", null],
+            [mixed, true, "r\ngo", go],
+            [mixed, false, "", null],
+        ]);
+        for row in rows.as_array().unwrap() {
+            let (msg, frames) = (json!({"parts": row[0]}), row[1] == true);
+            assert_eq!(a2a_text_from_message(&msg, frames), row[2], "{row}");
+            let asked = a2a_request_frame(&msg, frames);
+            assert_eq!(asked.unwrap_or(&Value::Null), &row[3], "{row}");
         }
-    }
+        assert_eq!(a2a_text_from_message(&json!("x"), true), "");
 
-    #[test]
-    fn errors_carry_a_typed_detail_only_with_a_reason() {
+        let takes = json!({"configuration": frame_configuration()});
+        let failed = json!({"v": 1, "k": "res", "s": "err", "r": "x"});
+        for (params, frames, format, part) in [
+            (&takes, true, FORMAT_SEMANTIC_FRAME, frame_part(&failed)),
+            (&takes, false, FORMAT_TEXT, a2a_text_part("x")),
+            (&json!({}), true, FORMAT_TEXT, a2a_text_part("x")),
+        ] {
+            let got = a2a_reply_format(params, frames);
+            let got = (got, a2a_reply_part("x", got, false));
+            assert_eq!(got, (format, part), "{params} {frames}");
+        }
+
+        let mut task =
+            a2a_make_task(&json!({"role": "Agent", "contextId": "\u{1f} c ", "messageId": "m"}));
+        let id = task["id"].take();
+        assert!(task["status"]["timestamp"].take().is_string());
         assert_eq!(
-            a2a_rpc_err(&json!(3), -32601, "unknown method: x", None, &[]).to_string(),
-            r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32601,"message":"unknown method: x"}}"#
+            task,
+            json!({"id": null, "contextId": "c", "status": {"state": TS_SUBMITTED, "timestamp": null}, "artifacts": [],
+                "history": [{"role": ROLE_AGENT, "contextId": "c", "messageId": "m", "taskId": id}]})
         );
-        assert_eq!(
-            a2a_rpc_err(&Value::Null, -32002, "m", Some("R"), &[("taskId", "t")])["error"]["data"],
-            json!([{"@type": A2A_ERRINFO_TYPE, "reason": "R", "domain": A2A_ERROR_DOMAIN,
-                "metadata": {"taskId": "t"}}])
-        );
+        for (given, role) in [
+            ("user", ROLE_USER),
+            ("\u{1e}ROLE_X ", "ROLE_X"),
+            ("bot", ROLE_USER),
+            ("", ROLE_USER),
+        ] {
+            let task = a2a_make_task(&json!({"role": given, "parts": []}));
+            let message = &task["history"][0];
+            assert_eq!(message["role"], role, "{given}");
+            for id in [&task["id"], &task["contextId"], &message["messageId"]] {
+                let id = id.as_str().unwrap();
+                assert_eq!(
+                    (id.len(), &id[8..9], &id[14..15]),
+                    (36, "-", "4"),
+                    "{given}"
+                );
+            }
+        }
+        assert_eq!(a2a_make_task(&json!({}))["history"][0]["role"], ROLE_USER);
+
+        let detail = r#","data":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"R","domain":"a2a-protocol.org""#;
+        for (reason, metadata, data) in [
+            (None, &[][..], String::new()),
+            (Some("R"), &[], format!("{detail}}}]")),
+            (
+                Some("R"),
+                &[("taskId", "t")],
+                format!(r#"{detail},"metadata":{{"taskId":"t"}}}}]"#),
+            ),
+        ] {
+            let got = a2a_rpc_err(&json!(3), -32001, "x", reason, metadata).to_string();
+            let want = format!(
+                r#"{{"jsonrpc":"2.0","id":3,"error":{{"code":-32001,"message":"x"{data}}}}}"#
+            );
+            assert_eq!(got, want, "{reason:?} {metadata:?}");
+        }
     }
 }

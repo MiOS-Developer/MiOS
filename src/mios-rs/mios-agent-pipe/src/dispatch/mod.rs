@@ -35,6 +35,7 @@ use crate::{
     },
     ctx,
     dbwrite::{db_create, db_fire_post, Create},
+    http,
     memory::memory::letta_dispatch_handler,
     py,
     routing::{
@@ -77,6 +78,17 @@ pub struct RecencyCtx {
 /// The layer that admits this machine's own callers sets it for the whole request; it only ever takes away.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Without(pub String);
+
+/// `mios_callers.passed_on`: a request made for the caller, with its `Without`. It comes from the server's own account,
+/// so what the caller may not do would be allowed again by whoever answers it, here or on another machine.
+pub fn on_behalf(request: http::Request) -> http::Request {
+    match ctx::get::<Without>() {
+        Some(Without(without)) if !without.is_empty() => {
+            request.header(mios_runtime::shared::mios_callers::WITHOUT, without)
+        }
+        _ => request,
+    }
+}
 
 /// The calls in flight, and how many web searches may run at once.
 struct Dispatching {
@@ -152,6 +164,8 @@ pub(crate) fn approved_now(hash: &str) -> bool {
 
 /// Holds a call for a person's approval: stored, and proposed for this turn when it is the first.
 fn held(app: &Arc<App>, tool: &str, args: &Value, session: Option<&str>, reason: &str) -> Value {
+    let none = json!({});
+    let args = if args.is_null() { &none } else { args };
     let hash = pending_hash(tool, args);
     let chat = conv_key();
     let scope = Some(chat.as_str()).filter(|chat| !chat.is_empty());
@@ -355,9 +369,10 @@ async fn live(
 ) -> Result<Value, String> {
     // Resolved as the command is built from it, or a gate would look for another name.
     let tool = &resolve_verb_key(app, normalize_tool_name(tool));
-    let mut args = object(args)?;
-    args.retain(|_, value| !value.is_null());
-    let mut args = Value::Object(args);
+    let mut args = readable(args)?;
+    if let Value::Object(args) = &mut args {
+        args.retain(|_, value| !value.is_null());
+    }
 
     let without = ctx::get::<Without>().map_or_else(String::new, |without| without.0);
     if without.contains("desktop") && operates_desktop(app, tool, &args) {
@@ -426,10 +441,10 @@ async fn live(
     result
 }
 
-fn object(args: &Value) -> Result<Map<String, Value>, String> {
+/// Null stands for arguments that could not be read. It stays null, so that no tool that uses arguments runs without.
+fn readable(args: &Value) -> Result<Value, String> {
     match args {
-        Value::Object(args) => Ok(args.clone()),
-        Value::Null => Ok(Map::new()),
+        Value::Object(_) | Value::Null => Ok(args.clone()),
         _ => Err("the arguments of a tool must be an object".into()),
     }
 }
@@ -472,7 +487,7 @@ pub fn dispatch_mios_verb_inner<'a>(
     session_id: Option<&'a str>,
 ) -> BoxFuture<'a, Result<Value, String>> {
     Box::pin(async move {
-        let mut args = Value::Object(object(args)?);
+        let mut args = readable(args)?;
         let result = checked(app, normalize_tool_name(tool), &mut args, session_id).await?;
         let stderr = py::str_or_empty(&result["stderr"]);
         let says = |marks: &[&str]| marks.iter().any(|mark| stderr.contains(mark));
@@ -1065,6 +1080,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn arguments_that_could_not_be_read_reach_only_a_tool_without_any() {
+        let host = Host::new(&[], fine).await;
+        let ask = |tool| dispatch_mios_verb(&host.app, tool, &Value::Null, Some("s1"));
+        let why = ask("look").await.unwrap_err();
+        assert_eq!(why, "the arguments of the call are not a JSON object");
+        assert_eq!(host.asked(), [""; 0]);
+        assert_eq!(ask("peek").await.unwrap()["output"], "peek");
+        let unknown = ask("nope").await.unwrap();
+        assert!(py::str(&unknown["stderr"]).starts_with("unknown verb 'nope'"));
+        ctx::scope(async {
+            assert_eq!(ask("pc_type").await.unwrap()["hitl_blocked"], true);
+            assert_eq!(ctx::get::<Proposal>().unwrap().args, json!({}));
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn an_exit_code_is_never_capped() {
         let host = Host::new(&[], |cmd| {
             let code = cmd.strip_prefix("look ").unwrap_or_default();
@@ -1103,7 +1135,8 @@ mod tests {
         let socket = folder.path().join("gone");
         let path = socket.to_str().unwrap();
         let app = app_with_every_field(TOML, &[("MIOS_LAUNCHER_SOCK", path)]);
-        let ask = || dispatch_mios_verb_inner(&app, "look", &Value::Null, None);
+        let none = json!({});
+        let ask = || dispatch_mios_verb_inner(&app, "look", &none, None);
         let missing = ask().await.unwrap();
         assert_eq!(
             missing["stderr"],
@@ -1432,7 +1465,7 @@ mod tests {
         })
         .await;
         assert!(answer.contains("but not operate the desktop"), "{answer}");
-        // The last header counts, as in the gate.
+        // Only the gate reads the header.
         let headers = [person[0], headers[1], ("mios-without", "")];
         let (_, answer) = send(&host.app, desktop, &headers, Some(Scope::default())).await;
         assert!(!answer.contains("but not operate the desktop"), "{answer}");

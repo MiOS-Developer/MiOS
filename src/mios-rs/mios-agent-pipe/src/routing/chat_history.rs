@@ -207,56 +207,61 @@ mod tests {
     }
 
     #[test]
-    fn tool_results_go_after_so_many_assistant_turns() {
-        let left = |ttl| {
-            let kept = drop_stale_tool_results(chat("uauatfaua"), ttl);
-            kept.iter()
-                .map(|m| m["content"].as_str().unwrap().to_owned())
-                .collect::<String>()
-        };
-        assert_eq!(left(1), "0123678");
-        assert_eq!(left(2), "012345678");
-    }
+    fn a_history_is_shortened_and_read_as_in_python() {
+        // How many assistant turns a tool result outlives, and which messages stay.
+        for (turns, left) in [(1, "0123678"), (2, "012345678")] {
+            let kept = drop_stale_tool_results(chat("uauatfaua"), turns);
+            let kept: String = kept
+                .iter()
+                .map(|m| m["content"].as_str().unwrap())
+                .collect();
+            assert_eq!(kept, left, "{turns}");
+        }
 
-    #[test]
-    fn long_tool_output_keeps_its_ends() {
-        let text = "\u{e9}".repeat(700) + &"b".repeat(500);
         let row = |role: &str, text: &str| json!({"role": role, "content": text, "id": 1});
-        let rows = vec![
-            row("tool", &text),
-            row("user", &text),
-            json!({"role": "tool", "content": [1]}),
-        ];
-        let cut = cap_tool_outputs(rows.clone(), 1000);
-        let expected = "\u{e9}".repeat(700)
-            + &"b".repeat(50)
-            + "\n[... truncated 200 chars to preserve context window ...]\n"
-            + &"b".repeat(250);
-        assert_eq!(cut[0], row("tool", &expected));
-        assert_eq!(cut[1..], rows[1..]);
-        assert_eq!(cap_tool_outputs(rows.clone(), 0), rows);
-        let small = cap_tool_outputs(vec![row("function", &"x".repeat(150))], 100);
-        assert!(small[0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("truncated -125 chars"));
-    }
+        let text = "\u{e9}".repeat(700) + &"b".repeat(500);
+        let cut = |start: &str, dropped: i64, end: &str| {
+            format!(
+                "{start}\n[... truncated {dropped} chars to preserve context window ...]\n{end}"
+            )
+        };
+        let long = cut(
+            &("\u{e9}".repeat(700) + &"b".repeat(50)),
+            200,
+            &"b".repeat(250),
+        );
+        let small = cut(&"x".repeat(75), -125, &"x".repeat(150));
+        let list = json!({"role": "tool", "content": [1]});
+        for (label, before, most, after) in [
+            ("ends", row("tool", &text), 1000, row("tool", &long)),
+            (
+                "overlap",
+                row("function", &"x".repeat(150)),
+                100,
+                row("function", &small),
+            ),
+            ("a user's", row("user", &text), 1000, row("user", &text)),
+            ("not text", list.clone(), 1000, list),
+            ("no limit", row("tool", &text), 0, row("tool", &text)),
+        ] {
+            assert_eq!(cap_tool_outputs(vec![before], most), [after], "{label}");
+        }
 
-    #[test]
-    fn compaction_keeps_the_last_question_and_what_followed() {
-        assert_eq!(safe_keep_recent(&chat("suauatatsat"), 4), 7);
-        assert_eq!(safe_keep_recent(&chat("suau"), 4), 4);
-        assert_eq!(safe_keep_recent(&chat("sdaaaaaaa"), 4), 4);
-    }
+        // The last question and all that followed it is kept.
+        for (roles, keep) in [("suauatatsat", 7), ("suau", 4), ("sdaaaaaaa", 4)] {
+            assert_eq!(safe_keep_recent(&chat(roles), 4), keep, "{roles}");
+        }
 
-    #[test]
-    fn sessions_are_read_from_json_and_from_its_text() {
         let turn = json!([{"role": "user", "content": "hi"}]);
         let rows = turn.as_array().unwrap().clone();
-        assert_eq!(stored_messages(&turn), Ok(rows.clone()));
-        assert_eq!(stored_messages(&json!(turn.to_string())), Ok(rows));
-        assert_eq!(stored_messages(&Value::Null), Ok(vec![]));
-        assert!(stored_messages(&json!("[{")).is_err());
+        for (column, messages) in [
+            (json!(turn.to_string()), Some(rows.clone())),
+            (turn, Some(rows)),
+            (Value::Null, Some(vec![])),
+            (json!("[{"), None),
+        ] {
+            assert_eq!(stored_messages(&column).ok(), messages, "{column}");
+        }
     }
 
     #[tokio::test]
@@ -306,14 +311,18 @@ mod tests {
             async { summary_in(request.send().await).await.map_err(|_| ()) }
         };
         let with = |message: Value| json!({"choices": [{"message": message}]}).to_string();
-        assert_eq!(
-            ask(&with(json!({"content": " facts\n"}))).await,
-            Ok(Some("facts".into()))
-        );
-        assert_eq!(ask(&with(json!({}))).await, Ok(Some(String::new())));
-        assert_eq!(ask(r#"{"choices": []}"#).await, Ok(Some(String::new())));
-        assert_eq!(ask("busy").await, Ok(None));
-        assert_eq!(ask(&with(Value::Null)).await, Err(()));
-        assert_eq!(ask("<html>").await, Err(()));
+        for (reply, summary) in [
+            (
+                with(json!({"content": " facts\n"})),
+                Ok(Some("facts".into())),
+            ),
+            (with(json!({})), Ok(Some(String::new()))),
+            (r#"{"choices": []}"#.into(), Ok(Some(String::new()))),
+            ("busy".into(), Ok(None)),
+            (with(Value::Null), Err(())),
+            ("<html>".into(), Err(())),
+        ] {
+            assert_eq!(ask(&reply).await, summary, "{reply}");
+        }
     }
 }

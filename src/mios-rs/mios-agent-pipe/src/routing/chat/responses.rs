@@ -4,7 +4,9 @@ use super::{event_stream, header_text, input_error, plain::json_reply};
 use crate::{
     app::App,
     context::tokenize::normalize_usage,
-    ctx, http,
+    ctx,
+    dispatch::on_behalf,
+    http,
     kernel::config::{agent_pipe_port, toml_section, Config},
     py,
     routing::jsonsalvage::loads_lenient,
@@ -1101,10 +1103,10 @@ pub async fn respond(app: &Arc<App>, headers: &HeaderMap, body: &[u8]) -> Result
         chat["stream"] = true.into();
         chat["stream_options"] = json!({"include_usage": true});
     }
-    let mut request = http::post(
+    let mut request = on_behalf(http::post(
         format!("http://127.0.0.1:{port}/v1/chat/completions"),
         &chat,
-    );
+    ));
     if let Some(caller) = header_text(headers, "authorization") {
         request = request.header("Authorization", caller);
     }
@@ -1147,6 +1149,7 @@ pub async fn respond(app: &Arc<App>, headers: &HeaderMap, body: &[u8]) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dispatch::Without;
     use axum::{body::Body, http::StatusCode, routing::post, Router};
     use std::{convert::Infallible, sync::Mutex};
     use tokio::sync::{mpsc, oneshot};
@@ -1333,6 +1336,29 @@ mod tests {
         let response = &events.last().unwrap()["response"];
         assert_eq!(response["status"], "completed");
         assert_eq!(response["output"][0]["name"], "f");
+    }
+
+    #[tokio::test]
+    async fn the_chat_route_hears_what_the_caller_may_not_do() {
+        for stream in [false, true] {
+            for without in [None, Some("desktop")] {
+                let (tell, mut told) = mpsc::unbounded_channel();
+                let chat = move |headers: HeaderMap| async move {
+                    tell.send(header_text(&headers, "mios-without")).unwrap();
+                    "{}"
+                };
+                let app = beside(post(chat)).await;
+                let body = json!({"input": "hi", "stream": stream}).to_string();
+                ctx::scope(async {
+                    without.map(|without| ctx::set(Without(without.into())));
+                    let reply = respond(&app, &HeaderMap::new(), body.as_bytes()).await;
+                    let _ = axum::body::to_bytes(reply.unwrap().into_body(), usize::MAX).await;
+                })
+                .await;
+                let got = told.recv().await.unwrap();
+                assert_eq!(got.as_deref(), without, "stream {stream}");
+            }
+        }
     }
 
     #[tokio::test]

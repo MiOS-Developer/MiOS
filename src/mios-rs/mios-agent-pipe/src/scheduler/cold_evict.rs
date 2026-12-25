@@ -145,11 +145,12 @@ mod tests {
     use std::sync::Mutex;
 
     /// Runs a sweep against rows 1 and 2 with this shell script as zstd. Returns the result, the statements it ran
-    /// and the files it left.
+    /// and the files it left. `real` is the zstd that unpacks the archive; without one it holds plain text.
     async fn swept(
         script: Option<&str>,
         plan: Value,
         level: i64,
+        real: Option<&Path>,
     ) -> (Result<Value, String>, Vec<(String, Value)>, Vec<PathBuf>) {
         let home = tempfile::tempdir().unwrap();
         let (bin, dest) = (home.path().join("bin"), home.path().join("cold"));
@@ -201,8 +202,18 @@ mod tests {
                     folders.push(path);
                 } else {
                     if path.extension().unwrap() == "zst" {
+                        let text = match real {
+                            Some(zstd) => {
+                                let unpack = std::process::Command::new(zstd)
+                                    .arg("-dc")
+                                    .arg(&path)
+                                    .output();
+                                unpack.unwrap().stdout
+                            }
+                            None => std::fs::read(&path).unwrap(),
+                        };
                         assert_eq!(
-                            std::fs::read_to_string(&path).unwrap(),
+                            String::from_utf8(text).unwrap(),
                             "{\"id\": 1, \"q\": \"\\u00e9\"}\n{\"id\": 2}\n"
                         );
                     }
@@ -214,55 +225,79 @@ mod tests {
         (result, ran, left)
     }
 
-    fn plan(ttl: i64, cap: i64) -> Value {
-        json!({"overflow": 0, "ttl_delete": ttl, "cap_delete": cap})
-    }
-
     #[tokio::test]
-    async fn rows_are_deleted_once_their_archive_exists() {
-        // $1 level, $2 -o, $3 archive, $4 rows
-        let copy = r#"[ "$1 $2" = "-3 -o" ] && while IFS= read -r l; do printf '%s\n' "$l"; done <"$4" >"$3""#;
-        let (result, ran, left) = swept(Some(copy), plan(2, 0), 3).await;
-        assert_eq!(left.len(), 1);
-        assert_eq!(
-            result,
-            Ok(json!({"exported": 2, "dest": left[0].to_str().unwrap()}))
-        );
-        assert_eq!(ran.len(), 3);
-        assert_eq!(
-            ran[0].1,
-            json!({"min_access": 3, "ttl_days": 90, "limit": 2})
-        );
-        assert_eq!(
-            ran[2],
-            (
-                "DELETE FROM knowledge WHERE id = ANY(%(ids)s)".into(),
-                json!({"ids": [1, 2]})
+    async fn rows_are_deleted_only_once_their_archive_exists() {
+        let plan =
+            |ttl: i64, cap: i64| json!({"overflow": 0, "ttl_delete": ttl, "cap_delete": cap});
+        // The arguments are the level, -o, the archive and the rows.
+        let copy = |flags: &str, rows: u8, archive: u8| {
+            format!(
+                r#"[ "$1 $2" = "{flags}" ] && while IFS= read -r l; do printf '%s\n' "$l"; done <"${rows}" >"${archive}""#
             )
-        );
-    }
-
-    #[tokio::test]
-    async fn a_failed_archive_keeps_the_rows_and_leaves_no_file() {
-        for (script, level) in [
-            (Some(r#"echo part >"$3"; exit 1"#), 3),
-            (None, 3),
-            (Some("exit 0"), 0),
-            (Some("exit 0"), 23),
-        ] {
-            let (result, ran, left) = swept(script, plan(0, 2), level).await;
-            assert!(result.is_err(), "{result:?}");
-            assert!(ran.iter().all(|(sql, _)| sql.starts_with("SELECT")));
-            assert!(left.is_empty(), "{left:?}");
+        };
+        let (low, ultra) = (copy("-3 -o", 4, 3), copy("--ultra -20", 5, 4));
+        let real = std::env::var_os("PATH")
+            .and_then(|path| std::env::split_paths(&path).find(|dir| dir.join("zstd").is_file()))
+            .map(|dir| dir.join("zstd"));
+        let run = real
+            .as_ref()
+            .map(|zstd| format!(r#"exec "{}" "$@""#, zstd.display()));
+        let mut done = vec![
+            ("expired rows", &low, plan(2, 0), 3, None, &[2][..]),
+            ("rows over the cap", &low, plan(0, 2), 3, None, &[2]),
+            ("the highest levels", &ultra, plan(1, 1), 20, None, &[1, 1]),
+        ];
+        // Where zstd is installed, its own archive must hold the same rows.
+        for level in [3, 20] {
+            let run = run.as_ref().map(|run| {
+                (
+                    "zstd itself",
+                    run,
+                    plan(2, 0),
+                    level,
+                    real.as_deref(),
+                    &[2][..],
+                )
+            });
+            done.extend(run);
         }
-        let (result, ran, _) = swept(None, plan(0, 0), 3).await;
-        assert_eq!(result, Ok(json!({"exported": 0, "dest": ""})));
-        assert!(ran.is_empty());
-    }
+        for (label, script, plan, level, real, limits) in done {
+            let (result, ran, left) = swept(Some(script), plan, level, real).await;
+            assert_eq!(left.len(), 1, "{label}: {result:?}");
+            let dest = left[0].to_str().unwrap();
+            assert!(dest.ends_with(".jsonl.zst"), "{label}: {dest}");
+            // Each of the plan's two parts finds rows 1 and 2.
+            let ids = [1, 2].repeat(limits.len());
+            let expected = json!({"exported": ids.len(), "dest": dest});
+            assert_eq!(result, Ok(expected), "{label}");
+            assert_eq!(ran.len(), limits.len() + 2, "{label}");
+            for ((sql, params), limit) in ran.iter().zip(limits) {
+                assert!(
+                    sql.starts_with("SELECT id FROM knowledge"),
+                    "{label}: {sql}"
+                );
+                let expected = json!({"min_access": 3, "ttl_days": 90, "limit": limit});
+                assert_eq!(*params, expected, "{label}");
+            }
+            let delete = "DELETE FROM knowledge WHERE id = ANY(%(ids)s)".to_owned();
+            assert_eq!(ran[ran.len() - 1], (delete, json!({"ids": ids})), "{label}");
+        }
 
-    #[tokio::test]
-    async fn the_highest_levels_need_ultra() {
-        let ultra = r#"[ "$1 $2" = "--ultra -20" ] && while IFS= read -r l; do printf '%s\n' "$l"; done <"$5" >"$4""#;
-        assert!(swept(Some(ultra), plan(1, 1), 20).await.0.is_ok());
+        for (label, script, level) in [
+            ("zstd fails half-way", Some(r#"echo part >"$3"; exit 1"#), 3),
+            ("no zstd", None, 3),
+            ("level too low", Some("exit 0"), 0),
+            ("level too high", Some("exit 0"), 23),
+        ] {
+            let (result, ran, left) = swept(script, plan(0, 2), level, None).await;
+            assert!(result.is_err(), "{label}: {result:?}");
+            let read_only = ran.iter().all(|(sql, _)| sql.starts_with("SELECT"));
+            assert!(read_only, "{label}: {ran:?}");
+            assert!(left.is_empty(), "{label}: {left:?}");
+        }
+
+        let (result, ran, _) = swept(None, plan(0, 0), 3, None).await;
+        let nothing = json!({"exported": 0, "dest": ""});
+        assert_eq!((result, ran), (Ok(nothing), vec![]), "nothing to remove");
     }
 }

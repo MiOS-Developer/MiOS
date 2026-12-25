@@ -3,6 +3,7 @@
 use std::{cell::Cell, sync::LazyLock};
 
 use regex::Regex;
+use unicode_normalization::UnicodeNormalization;
 
 use super::{Row, MAX_DEPTH, TOO_DEEP};
 use mios_runtime::support::float_repr;
@@ -1323,7 +1324,8 @@ impl Parser {
             return self.fail(GENERIC);
         };
         self.skip(1);
-        Ok(name)
+        // Python folds a name, but only after it has looked for keywords.
+        Ok(name.nfkc().collect())
     }
     fn newline(&mut self) -> Out<()> {
         if self.now() != &T::Newline {
@@ -3050,8 +3052,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn trees_match_the_python_ast_module() {
+    fn valid_source_gives_the_tree_of_the_python_ast_module() {
         for (code, want) in [
+            (
+                "e\u{301}t\u{e9} = \u{aa}\n\u{ff49}\u{ff46} = 1\ndef \u{ff4d}(\u{aa}): pass\n",
+                "1Module 2Assign 3Name:\u{e9}t\u{e9} 4Store 3Name:a 4Load 2Assign 3Name:if 4Store 3Constant:1 2FunctionDef:m 3arguments 4arg:a 3Pass",
+            ),
             (
                 "@d[0]\nasync def f(a, /, b: int = 1, *c: *d, e=2, **g) -> h:\n    async with x as (y, *z): await q ** -1\n    return *a, b\n",
                 "1Module 2AsyncFunctionDef 3arguments 4arg:a 4arg:b 5Name:int 6Load 4arg:c 5Starred 6Name:d 7Load 6Load 4arg:e 4Constant:2 4arg:g 4Constant:1 3AsyncWith 4withitem 5Name:x 6Load 5Tuple 6Name:y 7Store 6Starred 7Name:z 8Store 7Store 6Store 4Expr 5BinOp 6Await 7Name:q 8Load 6Pow 6UnaryOp 7USub 7Constant:1 3Return 4Tuple 5Starred 6Name:a 7Load 6Load 5Name:b 6Load 5Load 3Subscript 4Name:d 5Load 4Constant:0 4Load 3Name:h 4Load",
@@ -3076,6 +3082,26 @@ mod tests {
                 "[a for b, in c if d if e async for f in g]; {a: b for c in d}; {**a, 'b': c}; {*a, b}; f(x for x in y)(z := 1)\nlambda *, a=1, **k: (yield)\nfor x in a, b:\n  while y: break\n  else: continue\n",
                 "1Module 2Expr 3ListComp 4Name:a 5Load 4comprehension 5Tuple 6Name:b 7Store 6Store 5Name:c 6Load 5Name:d 6Load 5Name:e 6Load 4comprehension 5Name:f 6Store 5Name:g 6Load 2Expr 3DictComp 4Name:a 5Load 4Name:b 5Load 4comprehension 5Name:c 6Store 5Name:d 6Load 2Expr 3Dict 4Constant:'b' 4Name:a 5Load 4Name:c 5Load 2Expr 3Set 4Starred 5Name:a 6Load 5Load 4Name:b 5Load 2Expr 3Call 4Call 5Name:f 6Load 5GeneratorExp 6Name:x 7Load 6comprehension 7Name:x 8Store 7Name:y 8Load 4NamedExpr 5Name:z 6Store 5Constant:1 2Expr 3Lambda 4arguments 5arg:a 5Constant:1 5arg:k 4Yield 2For 3Name:x 4Store 3Tuple 4Name:a 5Load 4Name:b 5Load 4Load 3While 4Name:y 5Load 4Break 4Continue",
             ),
+            (
+                "a\u{b7}b = 1",
+                "1Module 2Assign 3Name:a\u{b7}b 4Store 3Constant:1",
+            ),
+            (
+                "if a:\n\\\n    b\nc",
+                "1Module 2If 3Name:a 4Load 3Expr 4Name:b 5Load 2Expr 3Name:c 4Load",
+            ),
+            (
+                "if a:\n  \\\n      b\n  c",
+                "1Module 2If 3Name:a 4Load 3Expr 4Name:b 5Load 3Expr 4Name:c 5Load",
+            ),
+            (
+                "{(a := b): c}",
+                "1Module 2Expr 3Dict 4NamedExpr 5Name:a 6Store 5Name:b 6Load 4Name:c 5Load",
+            ),
+            (
+                "a[(b := 1):2]",
+                "1Module 2Expr 3Subscript 4Name:a 5Load 4Slice 5NamedExpr 6Name:b 7Store 6Constant:1 5Constant:2 4Load",
+            ),
         ] {
             let mut rows = Vec::new();
             match parse(code) {
@@ -3089,22 +3115,7 @@ mod tests {
     }
 
     #[test]
-    fn unusual_but_valid_source_is_read() {
-        for code in [
-            "a\u{b7}b = 1",
-            "e\u{301}t\u{e9} = 1",
-            "if a:\n\\\n    b\nc",
-            "if a:\n  \\\n      b\n  c",
-            "{(a := b): c}",
-            "a[(b := 1):2]",
-        ] {
-            assert!(parse(code).is_ok(), "{code}");
-        }
-        assert!(parse("\u{301}a = 1").is_err());
-    }
-
-    #[test]
-    fn what_python_rejects_is_a_syntax_error() {
+    fn invalid_source_is_a_fault_told_apart_as_python_tells_it() {
         // The parser runs on a thread of its own for the room this takes.
         for (open, close, most) in [("(", ")", 200), ("f'{", "}'", 149)] {
             let rows = |n| {
@@ -3114,6 +3125,7 @@ mod tests {
             assert_eq!((rows(most) > 1, rows(most + 1)), (true, 1), "{open}");
         }
         for code in [
+            "\u{301}a = 1",
             "[a, b for c]",
             "{a, b for c}",
             "{**a for b}",
@@ -3160,21 +3172,48 @@ mod tests {
         ] {
             assert!(matches!(parse(code), Err(Fault::Syntax(..))), "{code}");
         }
-        let line = |code| match parse(code) {
-            Err(Fault::Syntax(_, line)) => line,
-            _ => 0,
-        };
-        assert_eq!(line("a\nb\nc = = d"), 3);
-    }
 
-    /// Two broken versions compare equal when Python gives both the same report, so what the reports tell
-    /// apart must match, not their words.
-    #[test]
-    fn faults_are_told_apart_as_python_tells_them() {
+        // The outcome at each limit and just past it: a tree, a syntax fault or a refusal.
+        let indents = |n: usize| {
+            let ifs: String = (0..n)
+                .map(|i| format!("{}if a:\n", " ".repeat(i)))
+                .collect();
+            format!("{ifs}{}b", " ".repeat(n))
+        };
+        let specs = |n: usize| format!("f'{}{}'", "{a:".repeat(n), "}".repeat(n));
+        for (label, code, want) in [
+            ("99 indents", indents(99), "tree"),
+            ("100 indents", indents(100), "syntax"),
+            ("3 specs", specs(3), "tree"),
+            ("4 specs", specs(4), "syntax"),
+            ("4300 digits", "1".repeat(4300), "tree"),
+            ("4301 digits", "1".repeat(4301), "syntax"),
+            (
+                "4300 digits from hex",
+                format!("0x{}", "f".repeat(3571)),
+                "tree",
+            ),
+            (
+                "4301 digits from hex",
+                format!("0x1{}", "f".repeat(3571)),
+                "refused",
+            ),
+        ] {
+            let got = match parse(&code) {
+                Ok(_) => "tree",
+                Err(Fault::Syntax(..)) => "syntax",
+                Err(Fault::Refused(_)) => "refused",
+            };
+            assert_eq!(got, want, "{label}");
+        }
+
+        // Two broken versions compare equal when Python gives both the same report, so what the reports tell
+        // apart must match, not their words.
         let fault = |code: &str| match parse(code) {
             Err(Fault::Syntax(why, line)) => (why, line),
             _ => panic!("{code} is valid"),
         };
+        assert_eq!(fault("a\nb\nc = = d").1, 3);
         for (one, other) in [
             ("x y", "print = = 2"),
             ("a $ b", "a ? b"),

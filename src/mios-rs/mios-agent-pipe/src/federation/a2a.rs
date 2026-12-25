@@ -5,6 +5,7 @@ use crate::{
     app::{App, Part},
     context::grounding::get_client_env,
     ctx,
+    dispatch::on_behalf,
     federation::{
         a2a_client::{send_to_peer, A2aPeers},
         a2a_crl::{crl_persist_revoke, load_crl, revoke_ids_from_body},
@@ -45,7 +46,15 @@ use axum::{
 use ed25519_dalek::pkcs8::{spki::der::pem::LineEnding, EncodePublicKey};
 use futures_util::{future::BoxFuture, StreamExt};
 use serde_json::{json, Map, Value};
-use std::{collections::HashMap, convert::Infallible, future::Future, sync::Arc};
+use std::{
+    collections::HashMap,
+    convert::Infallible,
+    future::Future,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 use tokio::sync::Mutex;
 
 /// What to do with an incoming message whose signed principal is missing or wrong.
@@ -352,7 +361,7 @@ fn push(task: &mut Value, list: &str, item: Value) {
 async fn ask_backend(app: &Arc<App>, body: &Value) -> Result<String, String> {
     let port = app.part::<Config>().port;
     let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
-    let request = http::post(url, body).timeout(http::Timeout {
+    let request = on_behalf(http::post(url, body)).timeout(http::Timeout {
         connect: Some(5.0),
         read: Some(600.0),
     });
@@ -555,16 +564,21 @@ fn calls_in(body: &Value) -> &[Value] {
 }
 
 fn changed_blocks(body: &Value, raw: &[u8]) -> Vec<ChangedBlock> {
-    let block =
-        |call: &Value| !call["params"]["message"]["metadata"][principal::METADATA_KEY].is_null();
+    fn message(call: &Value) -> &Value {
+        &call["params"]["message"]
+    }
+    let block = |call: &Value| !message(call)["metadata"][principal::METADATA_KEY].is_null();
     let calls = calls_in(body);
     // Reading twice is only worth it for a block.
     let kept = calls.iter().any(block).then(|| py::Kept::whole(raw).ok());
     let changed = |(at, call): (usize, &Value)| {
         let same = kept.iter().flatten().any(|kept| {
-            let message = &calls_in(&kept.value)[at]["params"]["message"];
-            kept.exact(&message["parts"])
-                && kept.exact(&message["metadata"][principal::METADATA_KEY])
+            let (held, read) = (message(&calls_in(&kept.value)[at]), message(call));
+            kept.exact(&held["parts"], &read["parts"])
+                && kept.exact(
+                    &held["metadata"][principal::METADATA_KEY],
+                    &read["metadata"][principal::METADATA_KEY],
+                )
         });
         ChangedBlock(block(call) && !same)
     };
@@ -735,21 +749,21 @@ async fn agntcy_manifest(State(app): State<Arc<App>>) -> Result<Json<Value>, Sta
     .map_err(|why| failed(&why))
 }
 
-async fn peers(State(app): State<Arc<App>>) -> Json<Value> {
-    let peers: Vec<Value> = app
-        .part::<A2aPeers>()
-        .lock()
+async fn peers(State(app): State<Arc<App>>) -> Response {
+    let table = app.part::<A2aPeers>();
+    let table = table.lock();
+    let peers: Vec<Value> = table
         .peers
-        .values()
-        .map(|peer| {
-            let format = &peer["payload_format"];
+        .iter()
+        .map(|(id, peer)| {
+            let (format, shown) = (&peer["payload_format"], table.shown(id));
             json!({
                 "id": peer["id"],
                 "url": peer["url"],
                 "label": peer["label"],
                 "status": peer["status"],
-                "protocolVersion": peer["protocolVersion"],
-                "agent_name": peer["agent_name"],
+                "protocolVersion": shown["protocolVersion"],
+                "agent_name": shown["agent_name"],
                 "skills_count": peer["skills"].as_array().map_or(0, Vec::len),
                 "payload_format": if py::truthy(format) { format.clone() } else { FORMAT_TEXT.into() },
                 "payload_fallback": peer["payload_fallback"],
@@ -758,14 +772,14 @@ async fn peers(State(app): State<Arc<App>>) -> Json<Value> {
             })
         })
         .collect();
-    Json(json!({
+    json_response(table.json(&json!({
         "object": "mios.a2a.peers",
         "peers": peers,
         "reputation": app.part::<PeerReputation>().snapshot(),
-    }))
+    })))
 }
 
-async fn peer_skills(State(app): State<Arc<App>>) -> Json<Value> {
+async fn peer_skills(State(app): State<Arc<App>>) -> Response {
     let table = app.part::<A2aPeers>();
     let table = table.lock();
     let skills: Vec<Value> = table
@@ -776,10 +790,10 @@ async fn peer_skills(State(app): State<Arc<App>>) -> Json<Value> {
                 .iter()
                 .map(|peer| {
                     let declared = table.peers.get(peer).map(|peer| &peer["skills"]);
-                    let skill = declared
-                        .and_then(Value::as_array)
-                        .and_then(|skills| skills.iter().find(|skill| skill["id"] == id.as_str()))
-                        .unwrap_or(&Value::Null);
+                    let at = declared.and_then(Value::as_array).and_then(|skills| {
+                        skills.iter().position(|skill| skill["id"] == id.as_str())
+                    });
+                    let skill = at.map_or(&Value::Null, |at| &table.shown(peer)["skills"][at]);
                     let tags = &skill["tags"];
                     json!({
                         "peer_id": peer,
@@ -792,7 +806,7 @@ async fn peer_skills(State(app): State<Arc<App>>) -> Json<Value> {
             json!({"id": id, "peers": entries})
         })
         .collect();
-    Json(json!({"object": "mios.a2a.skills", "skills": skills}))
+    json_response(table.json(&json!({"object": "mios.a2a.skills", "skills": skills})))
 }
 
 /// The ready peers that declare this skill.
@@ -814,13 +828,21 @@ fn ready_peers(app: &App, skill: &str) -> Vec<String> {
 /// `{peer_id?, skill?, text|message, contextId?}`: without a peer, the most reliable ready one with that skill.
 async fn peer_dispatch(State(app): State<Arc<App>>, body: Body) -> Response {
     let raw = axum::body::to_bytes(body, usize::MAX).await.ok();
-    let Some(kept) = raw.and_then(|raw| py::Kept::numbers(&raw).ok()) else {
+    let Some(kept) = raw.and_then(|raw| py::Kept::whole(&raw).ok()) else {
         return error(StatusCode::BAD_REQUEST, "invalid json");
     };
     let body = &kept.value;
+    // A lone surrogate has no text here, and the peer must not get another text than was sent.
+    let altered = AtomicBool::new(false);
     let text_of = |value: &Value| {
-        let text = py::truthy(value).then(|| kept.str(value));
-        text.unwrap_or_default()
+        if !py::truthy(value) {
+            return String::new();
+        }
+        let text = kept.str(value);
+        if !kept.has_str(value) || kept.odd_key && text.contains('\u{fffd}') {
+            altered.store(true, Ordering::Relaxed);
+        }
+        text
     };
     let param = |names: &[&str]| {
         let found = names.iter().map(|name| text_of(&body[*name]));
@@ -837,6 +859,10 @@ async fn peer_dispatch(State(app): State<Arc<App>>, body: Body) -> Response {
         return error(StatusCode::BAD_REQUEST, "missing 'text' or 'message'");
     }
     let (mut peer, skill) = (param(&["peer_id"]), param(&["skill"]));
+    let context = Some(param(&["contextId", "context_id"])).filter(|id| !id.is_empty());
+    if altered.into_inner() {
+        return error(StatusCode::BAD_REQUEST, "half a surrogate pair is no text");
+    }
     if peer.is_empty() && !skill.is_empty() {
         let ranked = app
             .part::<PeerReputation>()
@@ -847,7 +873,6 @@ async fn peer_dispatch(State(app): State<Arc<App>>, body: Body) -> Response {
         let why = "no peer matched (provide peer_id or skill)";
         return error(StatusCode::NOT_FOUND, why);
     }
-    let context = Some(param(&["contextId", "context_id"])).filter(|id| !id.is_empty());
     let reply =
         to_the_end(async move { send_to_peer(&app, &peer, &text, context.as_deref()).await });
     match reply.await {
@@ -922,315 +947,142 @@ async fn passport_public_key(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::federation::payload_negotiation::{
-        frame_configuration, frame_part, FORMAT_SEMANTIC_FRAME,
+    use crate::{
+        dispatch::Without,
+        federation::{
+            agentcard_sign::verify_agent_card_signature,
+            payload_negotiation::{frame_configuration, frame_part},
+        },
+        identity::principal::tests::{keyed_app, PUBLIC},
     };
     use axum::{extract::Request, http::Request as Call};
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     use tower::ServiceExt;
 
-    /// Status, content type and body of one request.
-    async fn call(
-        app: &Arc<App>,
-        call: axum::http::request::Builder,
-        body: &str,
-    ) -> (u16, String, String) {
-        let call = call.body(Body::from(body.to_owned())).unwrap();
-        let reply = router()
-            .with_state(app.clone())
-            .oneshot(call)
-            .await
-            .unwrap();
+    /// Status, content type and body for a request such as `GET /path token`.
+    async fn call(app: &Arc<App>, line: &str, body: impl Into<Body>) -> (u16, String, String) {
+        let words: Vec<_> = line.split(' ').collect();
+        let token = format!("Bearer {}", words.get(2).unwrap_or(&""));
+        let request = Call::builder().method(words[0]).uri(words[1]);
+        let request = request.header("Authorization", token).body(body.into());
+        let service = router().with_state(app.clone());
+        let reply = service.oneshot(request.unwrap()).await.unwrap();
         let kind = reply.headers().get(header::CONTENT_TYPE);
         let kind = kind.map_or("", |kind| kind.to_str().unwrap()).to_owned();
         let status = reply.status().as_u16();
-        let bytes = axum::body::to_bytes(reply.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        (status, kind, String::from_utf8(bytes.to_vec()).unwrap())
+        let bytes = axum::body::to_bytes(reply.into_body(), usize::MAX).await;
+        let text = String::from_utf8(bytes.unwrap().to_vec()).unwrap();
+        (status, kind, text)
     }
 
-    async fn post(app: &Arc<App>, path: &str, body: &str) -> (u16, String) {
-        let (status, _, text) = call(app, Call::post(path), body).await;
-        (status, text)
+    /// The replies to these parameters as `message/send` and as `message/stream`.
+    async fn ask(app: &Arc<App>, params: &Value) -> (Value, Vec<Value>) {
+        let mut rpc = json!({"id": 4, "method": "message/send", "params": params});
+        let sent = jsonrpc_dispatch(app, &rpc).await;
+        rpc["method"] = "message/stream".into();
+        let (status, kind, text) = call(app, "POST /a2a", rpc.to_string()).await;
+        assert_eq!((status, &*kind), (200, "text/event-stream; charset=utf-8"));
+        let event = |event: &str| serde_json::from_str(event.strip_prefix("data: ").unwrap());
+        let events = text
+            .split_terminator("\n\n")
+            .map(|text| event(text).unwrap());
+        (sent, events.collect())
     }
 
-    async fn get(app: &Arc<App>, path: &str) -> (u16, String) {
-        let (status, _, text) = call(app, Call::get(path), "").await;
-        (status, text)
-    }
-
-    /// A loopback server that keeps (path, authorization, body) of what it gets and gives one answer.
+    /// A loopback server that keeps (path, authorization and limits, body) of what it gets and gives one answer.
     type Seen = Arc<std::sync::Mutex<Vec<(String, String, Value)>>>;
-    async fn server(status: u16, answer: Value) -> (u16, Seen) {
+    async fn server(status: u16, answer: Value) -> (String, Seen) {
         let seen = Seen::default();
         let kept = seen.clone();
         let answers = Router::new().fallback(move |request: Request| async move {
             let (parts, body) = request.into_parts();
             let auth = parts.headers.get(header::AUTHORIZATION);
-            let auth = auth.map_or("", |auth| auth.to_str().unwrap()).to_owned();
+            let mut auth = auth.map_or("", |auth| auth.to_str().unwrap()).to_owned();
+            if let Some(without) = parts.headers.get("mios-without") {
+                auth += &format!(" without {}", without.to_str().unwrap());
+            }
             let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
-            let body = parse_json(&body).unwrap();
-            kept.lock()
-                .unwrap()
-                .push((parts.uri.path().to_owned(), auth, body));
+            let (path, body) = (parts.uri.path().to_owned(), parse_json(&body).unwrap());
+            kept.lock().unwrap().push((path, auth, body));
             (StatusCode::from_u16(status).unwrap(), Json(answer))
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let port = listener.local_addr().unwrap().port().to_string();
         tokio::spawn(async move { axum::serve(listener, answers).await });
         (port, seen)
     }
 
-    fn chat_reply() -> Value {
+    /// The reply to a message whose signer is not accepted.
+    fn refusal(why: &str) -> Value {
+        let error = json!({"code": -32600, "message": format!("signed principal required: {why}")});
+        json!({"jsonrpc": "2.0", "id": 4, "error": error})
+    }
+
+    fn chat() -> Value {
         json!({"choices": [{"message": {"content": "the answer"}}]})
     }
 
-    fn on_port(port: u16, more: &[(&str, &str)]) -> Arc<App> {
-        let port = port.to_string();
-        let mut env = vec![("MIOS_PORTS_AGENT_PIPE", port.as_str())];
+    /// An App with its own passport key and revocation list, in a directory that must outlive it.
+    fn node(toml: &str, more: &[(&str, &str)]) -> (Arc<App>, tempfile::TempDir) {
+        let (dir, _) = keyed_app();
+        let crl = dir.path().join("crl.json").display().to_string();
+        let mut env = vec![
+            ("MIOS_PASSPORT_KEY_DIR", dir.path().to_str().unwrap()),
+            ("MIOS_CRL_PATH", &crl),
+            ("MIOS_AGENT_PIPE_BACKEND_KEY", "admin"),
+        ];
         env.extend(more);
-        App::for_test("", &env)
+        (App::for_test(toml, &env), dir)
     }
 
-    fn send(message: Value, configuration: Value) -> Value {
-        json!({"id": 4, "method": "message/send",
-            "params": {"message": message, "configuration": configuration}})
-    }
-
-    #[test]
-    fn settings_come_from_the_environment_then_the_configuration() {
-        let toml = "[a2a]\nreasoning_effort = 'high'\nreasoning_context_window = 8\n[agent_passport]\nprincipal_mode = 'verify'";
-        let app = App::for_test(
-            toml,
-            &[
-                ("MIOS_A2A_REASONING_EFFORT", "low"),
-                ("MIOS_A2A_REASONING_MAX_OUTPUT_TOKENS", "900"),
-                ("MIOS_A2A_REASONING_STYLE", "bogus"),
-            ],
-        );
-        assert_eq!(
-            reasoning_profile(&app),
-            json!({"effort": "low", "style": "balanced", "maxOutputTokens": 900, "contextWindow": 8})
-        );
-        assert_eq!(app.part::<A2a>().principal_mode, PrincipalMode::Verify);
-        let off = App::for_test(toml, &[("MIOS_PASSPORT_ENABLE", "No")]);
-        assert_eq!(a2a_principal_metadata(&off, "text", "peer", None), None);
-        for (mode, want) in [
-            ("off", PrincipalMode::Off),
-            ("Verify", PrincipalMode::Verify),
-            ("enforce", PrincipalMode::Enforce),
-            ("require", PrincipalMode::Enforce),
-            ("true", PrincipalMode::Enforce),
-            ("", PrincipalMode::Off),
-            ("bogus", PrincipalMode::Off),
-        ] {
-            let app = App::for_test(toml, &[("MIOS_A2A_PRINCIPAL_MODE", mode)]);
-            assert_eq!(app.part::<A2a>().principal_mode, want, "{mode}");
-        }
+    /// `p1` is ready and `p2` failed; both declare the skill `sk1`.
+    fn with_peers(app: &App, url: Value) {
+        let table = app.part::<A2aPeers>();
+        let mut table = table.lock();
+        let skills = json!([{"id": "sk1", "name": "S1", "description": "d", "tags": ["t"]}]);
+        let ready = json!({"id": "p1", "url": url, "status": "ready", "skills": skills});
+        table.peers.insert("p1".into(), ready);
+        let failed = json!({"id": "p2", "status": "error"});
+        table.peers.insert("p2".into(), failed);
+        let both = vec!["p2".into(), "p1".into()];
+        table.skills.push(("sk1".into(), both));
     }
 
     #[tokio::test]
-    async fn the_task_store_drops_the_least_recently_stored() {
+    async fn requests_are_answered_as_by_the_python() {
+        let toml = "[a2a]\nreasoning_effort = 'high'\nreasoning_context_window = 8\n[agent_passport]\nprincipal_mode = 'verify'";
+        let env = [
+            ("MIOS_A2A_REASONING_EFFORT", "low"),
+            ("MIOS_A2A_REASONING_MAX_OUTPUT_TOKENS", "900"),
+            ("MIOS_A2A_REASONING_STYLE", "bogus"),
+        ];
+        let app = App::for_test(toml, &env);
+        let want = json!({"effort": "low", "style": "balanced", "maxOutputTokens": 900, "contextWindow": 8});
+        assert_eq!(reasoning_profile(&app), want, "environment, then file");
+        let mode = app.part::<A2a>().principal_mode;
+        assert_eq!(mode, PrincipalMode::Verify, "of the file");
+        for (modes, want) in [
+            (&["off", "", "bogus"][..], PrincipalMode::Off),
+            (&["Verify"], PrincipalMode::Verify),
+            (&["enforce", "require", "true"], PrincipalMode::Enforce),
+        ] {
+            for mode in modes {
+                let app = App::for_test(toml, &[("MIOS_A2A_PRINCIPAL_MODE", mode)]);
+                assert_eq!(app.part::<A2a>().principal_mode, want, "{mode:?}");
+            }
+        }
+
         let app = App::for_test("", &[("MIOS_A2A_TASKS_MAX", "2")]);
-        for id in ["a", "b", "a", "c"] {
+        for id in ["a", "b", "a", "c", ""] {
             a2a_task_record(&app, &json!({"id": id})).await;
         }
         a2a_task_record(&app, &json!({"no": "id"})).await;
         let state = app.part::<A2a>();
-        assert_eq!(
-            state.tasks.lock().await.keys().collect::<Vec<_>>(),
-            ["a", "c"]
-        );
-    }
+        let held = state.tasks.lock().await;
+        assert!(held.keys().eq(["a", "c"]), "the oldest goes: {held:?}");
 
-    #[tokio::test]
-    async fn routes_answer_as_the_python_does() {
-        let app = App::for_test("", &[]);
-        for (path, body, status, reply) in [
-            (
-                "/a2a",
-                "{",
-                400,
-                r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}"#,
-            ),
-            (
-                "/a2a",
-                "3",
-                400,
-                r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"invalid request"}}"#,
-            ),
-            (
-                "/a2a/jsonrpc",
-                r#"[1,{"id":3,"method":"x"}]"#,
-                200,
-                r#"[{"jsonrpc":"2.0","id":3,"error":{"code":-32601,"message":"unknown method: x"}}]"#,
-            ),
-            ("/v1/a2a/dispatch", "x", 400, r#"{"error":"invalid json"}"#),
-            (
-                "/v1/a2a/dispatch",
-                r#"{"message":{"parts":[{},{"text":"\u001c"}]}}"#,
-                400,
-                r#"{"error":"missing 'text' or 'message'"}"#,
-            ),
-            (
-                "/v1/a2a/dispatch",
-                r#"{"message":{"parts":[{"text":"x"}]}}"#,
-                404,
-                r#"{"error":"no peer matched (provide peer_id or skill)"}"#,
-            ),
-            (
-                "/passport/verify",
-                "x",
-                400,
-                r#"{"error":"invalid JSON body"}"#,
-            ),
-            (
-                "/passport/verify",
-                "{}",
-                400,
-                r#"{"error":"envelope object required"}"#,
-            ),
-        ] {
-            assert_eq!(post(&app, path, body).await, (status, reply.to_owned()));
-        }
-        let shared = r#"{"contextId":"a b","protocolVersion":"1.0","messages":[]}"#;
-        for path in ["/a2a/contexts/a%20b", "/v1/contexts/a%20b"] {
-            assert_eq!(get(&app, path).await, (200, shared.to_owned()));
-        }
-    }
-
-    #[tokio::test]
-    async fn a_signature_covers_the_values_as_they_were_sent() {
-        let (_dir, app) = principal::tests::keyed_app();
-        for (signed, sent, ok) in [
-            (json!(1.8446744073709552e19), "1.8446744073709552e19", true),
-            (json!(1.8446744073709552e19), "18446744073709551615", false),
-            (json!(1.8446744073709552e19), "18446744073709551616", false),
-            (json!(u64::MAX), "18446744073709551615", true),
-            (json!(-9.223372036854776e18), "-9223372036854775809", false),
-            (json!(-0.0), "-0.0", true),
-            (json!(-0.0), "-0", false),
-            (json!(0), "-0", true),
-            (json!([u64::MAX, -0.0]), "[18446744073709551615, -0]", false),
-            (json!([u64::MAX, 0]), "[18446744073709551615, -0]", true),
-            (json!("\"-0"), r#""\"-0""#, true),
-            (json!([-0.0, 1]), "[-0.0, 1]", true),
-            (json!(null), "NaN", false),
-            (json!(null), "-Infinity", false),
-            (json!(null), "1e400", false),
-            (json!("\u{fffd}"), r#""\ud800""#, false),
-            (json!("\u{fffd}"), r#""\ufffd""#, true),
-            (json!("NaN \u{1f600}"), r#""NaN \ud83d\ude00""#, true),
-        ] {
-            let envelope = principal::passport_sign(&app, "t", &json!({"a": signed})).unwrap();
-            let body = format!(r#"{{"envelope":{envelope},"table":"t","fields":{{"a":{sent}}}}}"#);
-            let (status, reply) = post(&app, "/passport/verify", &body).await;
-            let reply: Value = serde_json::from_str(&reply).unwrap();
-            assert_eq!((status, &reply["ok"]), (200, &json!(ok)), "{signed} {sent}");
-        }
-    }
-
-    #[tokio::test]
-    async fn a_signature_over_what_a_value_cannot_hold_is_checked() {
-        use ed25519_dalek::{Signer, SigningKey};
-        let (_dir, app) = principal::tests::keyed_app();
-        let key = SigningKey::from_bytes(&std::array::from_fn(|at| at as u8));
-        // As the Python hashes the fields.
-        let (large, odd, face) = (
-            "sha256:88ec3ffb935aaee8775df787aceb520b29aaae986af80edcefe7b3c978bda10b",
-            "sha256:3ef19eb5dba2e249928c81f4705d42d567b24cdc3ad10e225488dcb9b72d14f4",
-            "sha256:c30786ae1c2b06455b76142e5c497525a155e4c1a64357a00ace1a6f03e8f104",
-        );
-        let deep = |number: &str| format!("{}{number}{}", "[".repeat(200), "]".repeat(200));
-        let odd_fields = br#"{"z":[NaN,-Infinity,1e400,"x\ud800\u00e9\n"],"a":{"n":-123456789012345678901234567890}}"#;
-        for (hash, ts, fields, reason) in [
-            (large, "\"1\"", &br#"{"a":18446744073709551616}"#[..], "ok"),
-            (
-                large,
-                "18446744073709551616",
-                br#"{"a":18446744073709551616}"#,
-                "ok",
-            ),
-            (
-                large,
-                "[18446744073709551616]",
-                br#"{"a":18446744073709551616}"#,
-                "ok",
-            ),
-            (
-                large,
-                "\"1\"",
-                br#"{"a":18446744073709551617}"#,
-                "op_hash_mismatch",
-            ),
-            (
-                large,
-                "\"1\"",
-                br#"{"a":18446744073709551616.0}"#,
-                "op_hash_mismatch",
-            ),
-            (
-                large,
-                "\"1\"",
-                br#"{"a":"18446744073709551616"}"#,
-                "op_hash_mismatch",
-            ),
-            (odd, "\"1\"", odd_fields, "ok"),
-            (face, "\"1\"", b"{\"a\":\"\xed\xa0\xbd\xed\xb8\x80\"}", "ok"),
-            (face, "\"1\"", b"{\"a\":\"\xf0\x9f\x98\x80\"}", "ok"),
-            (
-                face,
-                "\"1\"",
-                b"{\"a\":\"\xed\xa0\xbd\"}",
-                "op_hash_mismatch",
-            ),
-        ] {
-            let text = ts.trim_matches('"');
-            let text = if ts.starts_with('[') {
-                "[18446744073709551616]"
-            } else {
-                text
-            };
-            let sig = key.sign(format!("agent-pipe\n{text}\nn\n{hash}").as_bytes());
-            let sig =
-                base64::Engine::encode(&base64::engine::general_purpose::STANDARD, sig.to_bytes());
-            let mut body = format!(r#"{{"envelope":{{"agent":"agent-pipe","ts":{ts},"nonce":"n","op_hash":"{hash}","sig":"{sig}","kid":18446744073709551616,"x":NaN}},"table":"t","fields":"#).into_bytes();
-            body.extend_from_slice(fields);
-            body.push(b'}');
-            let request = Request::post("/passport/verify")
-                .body(Body::from(body))
-                .unwrap();
-            let reply = router()
-                .with_state(app.clone())
-                .oneshot(request)
-                .await
-                .unwrap();
-            let reply = axum::body::to_bytes(reply.into_body(), usize::MAX)
-                .await
-                .unwrap();
-            assert_eq!(
-                String::from_utf8(reply.to_vec()).unwrap(),
-                format!(
-                    r#"{{"ok":{},"reason":"{reason}","agent":"agent-pipe","kid":18446744073709551616,"alg":null}}"#,
-                    reason == "ok"
-                ),
-                "{}",
-                String::from_utf8_lossy(fields)
-            );
-        }
-        // Also below the depth that serde_json reads by itself.
-        let kept = py::Kept::whole(deep("18446744073709551615").as_bytes()).unwrap();
-        assert_eq!(
-            kept.dumped(&py::json(&kept.value).compact(true, true)),
-            deep("18446744073709551615")
-        );
-    }
-
-    #[test]
-    fn json_is_read_in_every_unicode_encoding() {
         let text = r#"{"é":"😀"}"#;
-        for mark in ["", "\u{feff}"] {
-            let marked = format!("{mark}{text}");
+        for marked in [text.to_owned(), format!("\u{feff}{text}")] {
             let two = || marked.encode_utf16();
             let four = || marked.chars().map(u32::from);
             for sent in [
@@ -1250,435 +1102,471 @@ mod tests {
         ] {
             assert_eq!(parse_json(damaged), None, "{damaged:x?}");
         }
-    }
 
-    #[tokio::test]
-    async fn a_stream_without_text_is_one_error_event() {
-        let app = App::for_test("", &[]);
-        let body = r#"{"id":"é","method":"message/stream","params":{"message":{"parts":[]}}}"#;
-        let event = r#"data: {"jsonrpc": "2.0", "id": "\u00e9", "error": {"code": -32602, "message": "params.message has no text Parts", "data": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "INVALID_ARGUMENT", "domain": "a2a-protocol.org"}]}}"#;
-        assert_eq!(
-            call(&app, Call::post("/a2a"), body).await,
-            (
-                200,
-                "text/event-stream; charset=utf-8".to_owned(),
-                format!("{event}\n\n")
-            )
-        );
-        let off = App::for_test("", &[("MIOS_A2A_STREAM", "0")]);
-        let (_, text) = post(&off, "/a2a", body).await;
-        assert!(text.contains("-32004"), "{text}");
-    }
-
-    fn with_peers(app: &App) {
-        let table = app.part::<A2aPeers>();
-        let mut table = table.lock();
-        let skills = json!([{"id": "sk1", "name": "S1", "description": "d", "tags": ["t"]}]);
-        table.peers.insert(
-            "p1".into(),
-            json!({"id": "p1", "status": "ready", "skills": skills}),
-        );
-        table
-            .peers
-            .insert("p2".into(), json!({"id": "p2", "status": "error"}));
-        table
-            .skills
-            .push(("sk1".into(), vec!["p2".into(), "p1".into()]));
-    }
-
-    #[tokio::test]
-    async fn peer_skills_name_every_peer_and_only_ready_ones_are_picked() {
-        let app = App::for_test("", &[]);
-        with_peers(&app);
-        assert_eq!(
-            get(&app, "/v1/a2a/skills").await.1,
-            r#"{"object":"mios.a2a.skills","skills":[{"id":"sk1","peers":[{"peer_id":"p2","name":null,"description":null,"tags":[]},{"peer_id":"p1","name":"S1","description":"d","tags":["t"]}]}]}"#
-        );
-        assert_eq!(ready_peers(&app, "sk1"), ["p1"]);
-        assert!(ready_peers(&app, "nope").is_empty());
-    }
-
-    #[tokio::test]
-    async fn the_peer_list_has_the_served_shape() {
-        let app = App::for_test("", &[]);
-        with_peers(&app);
-        let (_, text) = get(&app, "/v1/a2a/peers").await;
-        let first = r#"{"object":"mios.a2a.peers","peers":[{"id":"p1","url":null,"label":null,"status":"ready","protocolVersion":null,"agent_name":null,"skills_count":1,"payload_format":"text","payload_fallback":null,"reasoning_profile":null,"error":null},"#;
-        assert!(
-            text.starts_with(first) && text.ends_with(r#""reputation":{}}"#),
-            "{text}"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_message_is_answered_in_the_form_its_sender_asked_for() {
-        let (port, seen) = server(200, chat_reply()).await;
-        let app = on_port(port, &[("MIOS_A2A_REASONING_MAX_OUTPUT_TOKENS", "300")]);
-        let text =
-            json!({"role": "user", "contextId": "c", "parts": [{"kind": "text", "text": "hello"}]});
-        let task = jsonrpc_dispatch(&app, &send(text, json!(null))).await["result"]["task"].take();
-        assert_eq!(task["status"]["state"], TS_COMPLETED);
-        let part = json!({"text": "the answer", "mediaType": "text/plain"});
-        assert_eq!(task["artifacts"][0]["parts"], json!([part]));
-        assert_eq!(task["history"][1]["role"], ROLE_AGENT);
-        assert_eq!(task["history"][1]["taskId"], task["id"]);
-        assert_eq!(
-            app.part::<A2a>().tasks.lock().await[task["id"].as_str().unwrap()],
-            task
-        );
-
-        let frame =
-            json!({"v": 1, "k": "req", "g": "go", "c": ["be brief"], "o": {"max_tokens": 5000}});
-        let framed = json!({"parts": [frame_part(&frame)]});
-        let task = jsonrpc_dispatch(&app, &send(framed, frame_configuration())).await["result"]
-            ["task"]
-            .take();
-        let reply = json!({"v": 1, "k": "res", "s": "ok", "r": "the answer"});
-        assert_eq!(task["artifacts"][0]["parts"][0]["data"], reply);
-
-        let seen = seen.lock().unwrap();
-        assert_eq!(seen[0].0, "/v1/chat/completions");
-        assert_eq!(
-            seen[0].2.to_string(),
-            r#"{"model":"MiOS AI","messages":[{"role":"user","content":"hello"}],"stream":false,"metadata":{"chat_id":"c"}}"#
-        );
-        assert_eq!(
-            seen[1].2["messages"][0]["content"],
-            "go\nConstraints:\n- be brief"
-        );
-        assert_eq!(seen[1].2["max_tokens"], 300);
-    }
-
-    #[tokio::test]
-    async fn a_failed_backend_fails_the_task_and_tells_the_webhook() {
-        let (hook, told) = server(200, json!({})).await;
-        for (status, reply, why) in [
-            (503, json!({}), "chat backend 503"),
-            (200, json!([]), "a2a dispatch error: "),
-            (
-                200,
-                json!({"choices": [{"message": "text"}]}),
-                "a2a dispatch error: ",
-            ),
-        ] {
-            let (port, _) = server(status, reply).await;
-            let app = on_port(port, &[]);
-            let task = a2a_make_task(&json!({"parts": [{"text": "password=hunter2"}]}));
-            let config = json!({"url": format!("http://127.0.0.1:{hook}/hook"), "token": " tok "});
-            let dead = json!({"url": "http://127.0.0.1:1/x"});
-            let configs = Map::from_iter([("d".to_owned(), dead), ("h".to_owned(), config)]);
-            let id = task["id"].as_str().unwrap().to_owned();
-            app.part::<A2a>()
-                .push_configs
-                .lock()
-                .await
-                .insert(id, configs);
-            let task = a2a_dispatch_send(&app, task, FORMAT_SEMANTIC_FRAME).await;
-            assert_eq!(task["status"]["state"], TS_FAILED);
-            let frame = &task["status"]["message"]["parts"][0]["data"];
-            assert_eq!(frame["s"], "err");
-            assert!(frame["r"].as_str().unwrap().starts_with(why), "{frame}");
-        }
-        let told = told.lock().unwrap();
-        let states: Vec<_> = told
-            .iter()
-            .map(|(_, _, task)| &task["status"]["state"])
-            .collect();
-        assert_eq!(states, [TS_WORKING, TS_FAILED].repeat(3));
-        assert_eq!(
-            (told[0].0.as_str(), told[0].1.as_str()),
-            ("/hook", "Bearer tok")
-        );
-        let shown = &told[0].2["history"][0]["parts"][0]["text"];
-        assert!(!shown.as_str().unwrap().contains("hunter2"), "{shown}");
-    }
-
-    #[tokio::test]
-    async fn a_stream_shows_the_working_task_then_the_finished_one() {
-        let (port, _) = server(200, chat_reply()).await;
-        let body = json!({"id": 1, "method": "message/stream", "params": {"message": {"parts": [{"text": "hi"}]}}});
-        let (_, text) = post(&on_port(port, &[]), "/a2a", &body.to_string()).await;
-        let states: Vec<Value> = text
-            .split_terminator("\n\n")
-            .map(|event| serde_json::from_str::<Value>(&event["data: ".len()..]).unwrap())
-            .map(|event| event["result"]["task"]["status"]["state"].clone())
-            .collect();
-        assert_eq!(states, [TS_WORKING, TS_COMPLETED]);
-    }
-
-    /// The JSON-RPC replies of one `message/stream` call.
-    async fn streamed(app: &Arc<App>, message: &Value) -> Vec<Value> {
-        let body = json!({"id": 4, "method": "message/stream", "params": {"message": message}});
-        let (status, kind, text) = call(app, Call::post("/a2a"), &body.to_string()).await;
-        assert_eq!(
-            (status, kind.as_str()),
-            (200, "text/event-stream; charset=utf-8")
-        );
-        text.split_terminator("\n\n")
-            .map(|event| serde_json::from_str(event.strip_prefix("data: ").unwrap()).unwrap())
-            .collect()
-    }
-
-    #[tokio::test]
-    async fn only_enforcing_refuses_an_unsigned_or_forged_message() {
-        let (port, seen) = server(200, chat_reply()).await;
-        let forged = json!({"mios_principal": {"claims": {"agent": "rogue", "text_sha256": "00"}}});
-        for (mode, metadata, refused) in [
-            ("off", json!(null), None),
-            ("verify", json!(null), None),
-            ("verify", forged.clone(), None),
-            (
-                "enforce",
-                json!(null),
-                Some("signed principal required: absent"),
-            ),
-            (
-                "enforce",
-                forged,
-                Some("signed principal required: text_digest_mismatch"),
-            ),
-        ] {
-            let app = on_port(port, &[("MIOS_A2A_PRINCIPAL_MODE", mode)]);
-            let message = json!({"parts": [{"text": "hi"}], "metadata": metadata});
-            let events = streamed(&app, &message).await;
-            let reply = jsonrpc_dispatch(&app, &send(message, json!(null))).await;
-            match refused {
-                None => {
-                    assert_eq!(reply["result"]["task"]["status"]["state"], TS_COMPLETED);
-                    assert_eq!(events.len(), 2, "{mode}");
-                    let done = &events[1]["result"]["task"]["status"]["state"];
-                    assert_eq!(done, TS_COMPLETED);
-                }
-                Some(why) => {
-                    assert_eq!(reply["error"], json!({"code": -32600, "message": why}));
-                    assert_eq!(events, [reply], "{mode}");
-                    assert!(app.part::<A2a>().tasks.lock().await.is_empty());
-                }
-            }
-        }
-        assert_eq!(seen.lock().unwrap().len(), 6, "a refused message ran");
-    }
-
-    #[tokio::test]
-    async fn a_signed_block_that_reading_changes_is_refused() {
-        let (port, seen) = server(200, chat_reply()).await;
-        let port = port.to_string();
-        let (app, _dir) = with_key(&[
-            ("MIOS_PORTS_AGENT_PIPE", &port),
-            ("MIOS_A2A_PRINCIPAL_MODE", "enforce"),
+        // Request, setting, body, status, whole reply.
+        let silent = r#"{"id":"é","method":"message/stream","params":{"message":{"parts":[]}}}"#;
+        let shared = r#"{"contextId":"a b","protocolVersion":"1.0","messages":[]}"#;
+        let key =
+            json!({"agent": "agent-pipe", "alg": "ed25519", "public_key_pem": PUBLIC}).to_string();
+        let denied = r#"{"error":{"message":"unauthorized","type":"invalid_request_error"}}"#;
+        let rows = json!([
+            ["POST /a2a", {}, "{", 400, r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}"#],
+            ["POST /a2a", {}, "3", 400, r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"invalid request"}}"#],
+            ["POST /a2a", {}, r#"{"id":2,"method":"no/such"}"#, 200,
+                r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"unknown method: no/such"}}"#],
+            ["POST /a2a/jsonrpc", {}, r#"[1,{"id":3,"method":"x"}]"#, 200,
+                r#"[{"jsonrpc":"2.0","id":3,"error":{"code":-32601,"message":"unknown method: x"}}]"#],
+            ["POST /a2a", {}, silent, 200, concat!(r#"data: {"jsonrpc": "2.0", "id": "\u00e9", "error": {"code": -32602, "message": "params.message has no text Parts", "#,
+                r#""data": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "INVALID_ARGUMENT", "domain": "a2a-protocol.org"}]}}"#, "\n\n")],
+            ["POST /a2a", {"MIOS_A2A_STREAM": "0"}, silent, 200, concat!(r#"{"jsonrpc":"2.0","id":"é","error":{"code":-32004,"message":"message/stream not supported (no resubscribe token bus)","#,
+                r#""data":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"UNSUPPORTED_OPERATION","domain":"a2a-protocol.org"}]}}"#)],
+            ["POST /v1/a2a/dispatch", {}, "x", 400, r#"{"error":"invalid json"}"#],
+            ["POST /v1/a2a/dispatch", {}, r#"{"peer_id":"p1"}"#, 400, r#"{"error":"missing 'text' or 'message'"}"#],
+            ["POST /v1/a2a/dispatch", {}, r#"{"message":{"parts":[{},{"text":"\u001c"}]}}"#, 400, r#"{"error":"missing 'text' or 'message'"}"#],
+            ["POST /v1/a2a/dispatch", {}, r#"{"message":{"parts":[{"text":"x"}]}}"#, 404, r#"{"error":"no peer matched (provide peer_id or skill)"}"#],
+            ["POST /v1/a2a/dispatch", {}, r#"{"skill":"nope","text":"hi"}"#, 404, r#"{"error":"no peer matched (provide peer_id or skill)"}"#],
+            ["GET /v1/a2a/skills", {}, "", 200, concat!(r#"{"object":"mios.a2a.skills","skills":[{"id":"sk1","peers":[{"peer_id":"p2","name":null,"description":null,"tags":[]},"#,
+                r#"{"peer_id":"p1","name":"S1","description":"d","tags":["t"]}]}]}"#)],
+            ["GET /v1/a2a/peers", {}, "", 200, concat!(r#"{"object":"mios.a2a.peers","peers":["#,
+                r#"{"id":"p1","url":null,"label":null,"status":"ready","protocolVersion":null,"agent_name":null,"skills_count":1,"payload_format":"text","payload_fallback":null,"reasoning_profile":null,"error":null},"#,
+                r#"{"id":"p2","url":null,"label":null,"status":"error","protocolVersion":null,"agent_name":null,"skills_count":0,"payload_format":"text","payload_fallback":null,"reasoning_profile":null,"error":null}],"reputation":{}}"#)],
+            ["POST /a2a/peers/reload", {}, "", 401, denied],
+            ["GET /a2a/contexts/a%20b", {}, "", 200, shared],
+            ["GET /v1/contexts/a%20b", {}, "", 200, shared],
+            ["POST /passport/verify", {}, "x", 400, r#"{"error":"invalid JSON body"}"#],
+            ["POST /passport/verify", {}, "{}", 400, r#"{"error":"envelope object required"}"#],
+            ["GET /passport/public-key", {}, "", 200, key],
+            ["GET /passport/public-key?agent=%1Cagent-pipe+", {}, "", 200, key],
+            ["GET /passport/public-key?agent=nobody", {}, "", 404, r#"{"error":"no public key for nobody"}"#],
+            ["POST /v1/admin/keys/revoke wrong", {}, r#"{"principal":"ann"}"#, 401, denied],
+            ["POST /v1/admin/keys/revoke admin", {}, "{}", 400, r#"{"error":"missing key identifier (token|id|fingerprint|kid|principal)"}"#],
+            ["POST /v1/admin/keys/revoke admin", {}, r#"{"principal":"ann","note":NaN}"#, 200, // Python's reader takes it
+                r#"{"object":"mios.crl.revoke","revoked":["ann"],"added":1,"crl_size":1}"#],
         ]);
-        let mut block = a2a_principal_metadata(&app, "hi", "peer", None).unwrap();
-        block["claims"]["n"] = json!([null, 1e30, "\u{fffd}"]);
-        let signed = principal::passport_sign(&app, "a2a_delegation", &block["claims"]);
-        block["passport"] = signed.unwrap();
-        let message = json!({"parts": [{"text": "hi"}], "metadata": {"mios_principal": block}});
-        let mut call = json!({"id": 1, "method": "SendMessage", "params": {"message": message}});
-        let sent = call.to_string();
-        let list = "[null,1e+30,\"\u{fffd}\"]";
-        assert!(sent.contains(list), "{sent}");
-        let why = "signed principal required: verify_error:a value cannot be read exactly";
-        for other in [
-            "[NaN,1e+30,\"\u{fffd}\"]",
-            "[null,1000000000000000000000000000000,\"\u{fffd}\"]",
-            "[null,1e+30,\"\\ud800\"]",
+        for row in rows.as_array().unwrap() {
+            let [line, body, want] = [0, 2, 4].map(|at| row[at].as_str().unwrap());
+            let setting = row[1].as_object().unwrap().iter();
+            let setting: Vec<_> = setting
+                .map(|(key, value)| (&**key, value.as_str().unwrap()))
+                .collect();
+            let (app, dir) = node("", &setting);
+            with_peers(&app, json!(null));
+            let (status, kind, reply) = call(&app, line, body.to_owned()).await;
+            assert_eq!(
+                json!([status, reply]),
+                json!([row[3], want]),
+                "{line} {body}"
+            );
+            let kinds = ["application/json", "text/event-stream; charset=utf-8"];
+            assert_eq!(
+                kind,
+                kinds[usize::from(want.starts_with("data: "))],
+                "{line}"
+            );
+            let revoked = dir.path().join("crl.json").exists();
+            assert_eq!(revoked, want.contains("mios.crl.revoke"), "{line} {body}");
+        }
+
+        let (port, seen) = server(200, json!({"result": {"id": "t-1"}})).await;
+        let (app, _dir) = node("", &[]);
+        with_peers(&app, json!(format!("http://127.0.0.1:{port}")));
+        let body = r#"{"skill":"sk1","text":"hi","contextId":"c"}"#;
+        let (status, _, reply) = call(&app, "POST /v1/a2a/dispatch", body).await;
+        assert_eq!((status, &*reply), (200, r#"{"id":"t-1"}"#), "by skill");
+        let got = seen.lock().unwrap().remove(0);
+        let message = &got.2["params"]["message"];
+        assert_eq!(
+            json!([got.0, message["parts"][0]["text"], message["contextId"]]),
+            json!(["/a2a", "hi", "c"])
+        );
+        // What a caller may not do goes along to the peer, and to the chat route that answers a message.
+        let (chats, asked) = server(200, chat()).await;
+        for (without, want) in [(None, ""), (Some("desktop"), " without desktop")] {
+            let (app, _dir) = node("", &[("MIOS_PORTS_AGENT_PIPE", &chats)]);
+            with_peers(&app, json!(format!("http://127.0.0.1:{port}")));
+            let params = json!({"message": {"parts": [{"text": "hi"}]}});
+            ctx::scope(async {
+                without.map(|without| ctx::set(Without(without.into())));
+                call(&app, "POST /v1/a2a/dispatch", body).await;
+                ask(&app, &params).await;
+            })
+            .await;
+            let limits = |seen: &Seen| {
+                let seen = std::mem::take(&mut *seen.lock().unwrap());
+                seen.into_iter().map(|(_, limits, _)| limits)
+            };
+            assert_eq!(limits(&seen).collect::<Vec<_>>(), [want], "{without:?}");
+            assert_eq!(limits(&asked).collect::<Vec<_>>(), [want; 2], "{without:?}");
+        }
+
+        let env = [
+            ("MIOS_PORTS_AGENT_PIPE", "8700"),
+            ("MIOS_PORTS_MCP", "8765"),
+            ("MIOS_API_REQUIRE_AUTH", "1"),
+        ];
+        let (app, _dir) = node("[recipes.disk]\ndescription = 'df'", &env);
+        let read = |path: &'static str| {
+            let app = app.clone();
+            async move {
+                let (status, _, text) = call(&app, path, "").await;
+                assert_eq!(status, 200, "{path}: {text}");
+                serde_json::from_str::<Value>(&text).unwrap()
+            }
+        };
+        let card = build_agent_card(&app);
+        assert_eq!(read("GET /.well-known/agent.json").await, card);
+        let public = principal::passport_load_public(&app, "agent-pipe").unwrap();
+        let mut flipped = card.clone();
+        let signature = card["signatures"][0]["signature"].as_str().unwrap();
+        let mut signature = URL_SAFE_NO_PAD.decode(signature).unwrap();
+        signature[0] ^= 0xff;
+        flipped["signatures"][0]["signature"] = URL_SAFE_NO_PAD.encode(signature).into();
+        let unsigned = build_agent_card(&App::for_test("", &[("MIOS_PASSPORT_ENABLE", "No")]));
+        for (card, verdict, reason) in [
+            (&card, Some(true), "ok"),
+            (&flipped, Some(false), "invalid_signature"),
+            (&unsigned, None, "unsigned"),
         ] {
-            let altered = sent.replace(list, other);
-            // A batch checks each message for itself.
-            let (_, reply) = post(&app, "/a2a", &format!("[{altered},7,{sent}]")).await;
+            let checked = verify_agent_card_signature(card, &public);
+            assert_eq!(checked, (verdict, reason.to_owned()));
+        }
+        assert_eq!(unsigned.get("signatures"), None);
+        let manifest = read("GET /v1/agntcy/manifest").await;
+        let skills = read("GET /a2a/skills").await;
+        let listed = skills["skills"].as_array().unwrap();
+        let protocols = manifest["protocols"].as_array().unwrap().iter();
+        let protocols: Vec<_> = protocols.map(|protocol| &protocol["name"]).collect();
+        let recipe = listed
+            .iter()
+            .any(|skill| skill["id"] == "mios_recipe__disk");
+        let members: Vec<_> = card["signatures"][0].as_object().unwrap().keys().collect();
+        let settings = app.part::<Settings>();
+        let got = json!({"name": card["name"], "version": card["version"], "description": card["description"], "security": card["security"],
+            "url": card["supportedInterfaces"][0]["url"], "scheme": card["securitySchemes"]["bearer"]["httpAuthSecurityScheme"]["scheme"],
+            "signature": members, "protocols": protocols, "object": skills["object"], "ceiling": skills["ceiling"], "count": skills["count"], "recipe": recipe});
+        let want = json!({"name": "MiOS AI", "version": settings.app_version, "description": settings.app_description, "security": [{"bearer": []}],
+            "url": "http://localhost:8700/a2a", "scheme": "bearer", "signature": ["protected", "signature"], "protocols": ["A2A", "MCP", "OpenAI"],
+            "object": "mios.a2a.skill_directory", "ceiling": "interactive", "count": listed.len(), "recipe": true});
+        assert_eq!(got, want);
+
+        // How a message runs: parameters, the backend's answer, the end state, the reply, what the backend was asked.
+        let text = |text: &str| json!({"message": {"role": "user", "contextId": "c", "parts": [{"kind": "text", "text": text}]}});
+        let order =
+            json!({"v": 1, "k": "req", "g": "go", "c": ["be brief"], "o": {"max_tokens": 5000}});
+        let framed = |part: Value| json!({"message": {"contextId": "c", "parts": [part]}, "configuration": frame_configuration()});
+        let secret = framed(json!({"text": "password=hunter2"}));
+        let said = |status: &str, text: &str| {
+            frame_part(&json!({"v": 1, "k": "res", "s": status, "r": text}))
+        };
+        let unread = "a2a dispatch error: the reply is not a chat completion";
+        let rows = json!([
+            [text("hello"), 200, chat(), TS_COMPLETED, {"text": "the answer", "mediaType": "text/plain"}, "hello", null],
+            [framed(frame_part(&order)), 200, chat(), TS_COMPLETED, said("ok", "the answer"), "go\nConstraints:\n- be brief", 300],
+            [secret, 503, {}, TS_FAILED, said("err", "chat backend 503"), "password=hunter2", null],
+            [secret, 200, [], TS_FAILED, said("err", unread), "password=hunter2", null],
+            [secret, 200, {"choices": [{"message": "text"}]}, TS_FAILED, said("err", unread), "password=hunter2", null],
+        ]);
+        for row in rows.as_array().unwrap() {
+            let (params, state) = (&row[0], &row[3]);
+            let (port, asked) = server(row[1].as_u64().unwrap() as u16, row[2].clone()).await;
+            let (hook, told) = server(200, json!({})).await;
+            let env = [
+                ("MIOS_PORTS_AGENT_PIPE", &*port),
+                ("MIOS_A2A_REASONING_MAX_OUTPUT_TOKENS", "300"),
+            ];
+            let (app, _dir) = node("", &env);
+            let (sent, events) = ask(&app, params).await;
+            let task = a2a_make_task(&params["message"]);
+            let hooks = json!({"dead": {"url": "http://127.0.0.1:1/x"},
+                "hook": {"url": format!("http://127.0.0.1:{hook}/hook"), "token": " tok "}});
+            let id = task["id"].as_str().unwrap().to_owned();
+            let hooks = hooks.as_object().cloned().unwrap();
+            let held = app.part::<A2a>();
+            held.push_configs.lock().await.insert(id, hooks);
+            let hooked = a2a_dispatch_send(&app, task, a2a_reply_format(params, true)).await;
+            let states: Vec<_> = events
+                .iter()
+                .map(|event| &event["result"]["task"]["status"]["state"])
+                .collect();
+            assert_eq!(states, [&json!(TS_WORKING), state], "{row}");
+            let streamed = &events[1]["result"]["task"];
+            for task in [&sent["result"]["task"], streamed, &hooked] {
+                let members: Vec<_> = task.as_object().unwrap().keys().collect();
+                let whole = ["id", "contextId", "status", "history", "artifacts"];
+                assert_eq!(members, whole, "{row}");
+                let id = task["id"].as_str().unwrap();
+                let done = [&json!([row[4]]), &task["history"][1]];
+                let failed = [&Value::Null, &task["status"]["message"]];
+                let [artifact, message] = if *state == TS_FAILED { failed } else { done };
+                let got = json!({"state": task["status"]["state"], "artifact": task["artifacts"][0]["parts"], "parts": message["parts"],
+                    "role": message["role"], "task": message["taskId"], "context": message["contextId"]});
+                let want = json!({"state": state, "artifact": artifact, "parts": [row[4]], "role": ROLE_AGENT, "task": id, "context": "c"});
+                assert_eq!(got, want, "{row}");
+                assert_eq!(app.part::<A2a>().tasks.lock().await[id], *task, "{row}");
+            }
+            let mut body = json!({"model": "MiOS AI", "messages": [{"role": "user", "content": row[5]}],
+                "stream": false, "metadata": {"chat_id": "c"}});
+            if row[6].is_u64() {
+                body["max_tokens"] = row[6].clone();
+            }
+            let asked: Vec<_> = asked
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(path, _, body)| format!("{path} {body}"))
+                .collect();
+            assert_eq!(
+                asked,
+                vec![format!("/v1/chat/completions {body}"); 3],
+                "{row}"
+            );
+            let told = std::mem::take(&mut *told.lock().unwrap());
+            for ((path, auth, task), state) in told.iter().zip([&json!(TS_WORKING), state]) {
+                let got = (&**path, &**auth, &task["status"]["state"]);
+                assert_eq!(got, ("/hook", "Bearer tok", state), "{row}");
+            }
+            assert_eq!(told.len(), 2, "{row}");
+            assert!(!format!("{told:?}").contains("hunter2"), "{told:?}");
+        }
+    }
+
+    /// Runs itself again in a second process, whose standard output shows what is logged.
+    #[tokio::test]
+    async fn only_what_was_signed_and_not_revoked_is_accepted() {
+        let mark = "MIOS_TEST_A2A_MODES";
+        if std::env::var_os(mark).is_some() {
+            return modes().await;
+        }
+        let done = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "federation::a2a::tests::only_what_was_signed_and_not_revoked_is_accepted",
+            ])
+            .env(mark, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&done.stdout);
+        assert!(done.status.success() && said.contains("1 passed"), "{said}");
+        let audits = said
+            .lines()
+            .filter_map(|line| line.split_once(" WARNING a2a-principal-audit "));
+        let audits: Vec<_> = audits.map(|(_, record)| record).collect();
+        let absent = r#"{"agent": null, "event": "a2a.principal.verify", "mode": "verify", "outcome": "absent", "principal": null, "reason": "absent"}"#;
+        let failed = r#"{"agent": "rogue", "event": "a2a.principal.verify", "mode": "verify", "outcome": "verify_failed", "principal": "p", "reason": "text_digest_mismatch"}"#;
+        // Only the verify mode audits: a message sent and streamed.
+        assert_eq!(audits, [absent, absent, failed, failed]);
+
+        let (app, dir) = node("", &[]);
+        // Signed, sent, accepted.
+        let rows = json!([
+            [1.8446744073709552e19, "1.8446744073709552e19", true],
+            [1.8446744073709552e19, "18446744073709551615", false],
+            [1.8446744073709552e19, "18446744073709551616", false],
+            [u64::MAX, "18446744073709551615", true],
+            [-9.223372036854776e18, "-9223372036854775809", false],
+            [-0.0, "-0.0", true],
+            [-0.0, "-0", false],
+            [0, "-0", true],
+            [[u64::MAX, -0.0], "[18446744073709551615, -0]", false],
+            [[u64::MAX, 0], "[18446744073709551615, -0]", true],
+            ["\"-0", r#""\"-0""#, true],
+            [[-0.0, 1], "[-0.0, 1]", true],
+            [null, "NaN", false],
+            [null, "-Infinity", false],
+            [null, "1e400", false],
+            ["\u{fffd}", r#""\ud800""#, false],
+            ["\u{fffd}", r#""\ufffd""#, true],
+            ["NaN \u{1f600}", r#""NaN \ud83d\ude00""#, true],
+        ]);
+        for row in rows.as_array().unwrap() {
+            let (signed, sent) = (&row[0], row[1].as_str().unwrap());
+            let envelope = principal::passport_sign(&app, "t", &json!({"a": signed})).unwrap();
+            let body = format!(r#"{{"envelope":{envelope},"table":"t","fields":{{"a":{sent}}}}}"#);
+            let (status, _, reply) = call(&app, "POST /passport/verify", body).await;
+            let reply: Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!((status, &reply["ok"]), (200, &row[2]), "{row}");
+        }
+
+        use ed25519_dalek::{Signer, SigningKey};
+        let key = SigningKey::from_bytes(&std::array::from_fn(|at| at as u8));
+        // As the Python hashes the fields.
+        let whole = "sha256:88ec3ffb935aaee8775df787aceb520b29aaae986af80edcefe7b3c978bda10b";
+        let odd = "sha256:3ef19eb5dba2e249928c81f4705d42d567b24cdc3ad10e225488dcb9b72d14f4";
+        let face = "sha256:c30786ae1c2b06455b76142e5c497525a155e4c1a64357a00ace1a6f03e8f104";
+        // The signed hash and time, the fields with one character for each byte, the reason.
+        let rows = json!([
+            {"hash": whole, "ts": "\"1\"", "fields": r#"{"a":18446744073709551616}"#, "reason": "ok"},
+            {"hash": whole, "ts": "18446744073709551616", "fields": r#"{"a":18446744073709551616}"#, "reason": "ok"},
+            {"hash": whole, "ts": "[18446744073709551616]", "fields": r#"{"a":18446744073709551616}"#, "reason": "ok"},
+            {"hash": whole, "ts": "\"1\"", "fields": r#"{"a":18446744073709551617}"#, "reason": "op_hash_mismatch"},
+            {"hash": whole, "ts": "\"1\"", "fields": r#"{"a":18446744073709551616.0}"#, "reason": "op_hash_mismatch"},
+            {"hash": whole, "ts": "\"1\"", "fields": r#"{"a":"18446744073709551616"}"#, "reason": "op_hash_mismatch"},
+            {"hash": odd, "ts": "\"1\"", "fields": r#"{"z":[NaN,-Infinity,1e400,"x\ud800\u00e9\n"],"a":{"n":-123456789012345678901234567890}}"#, "reason": "ok"},
+            {"hash": face, "ts": "\"1\"", "fields": "{\"a\":\"\u{ed}\u{a0}\u{bd}\u{ed}\u{b8}\u{80}\"}", "reason": "ok"},
+            {"hash": face, "ts": "\"1\"", "fields": "{\"a\":\"\u{f0}\u{9f}\u{98}\u{80}\"}", "reason": "ok"},
+            {"hash": face, "ts": "\"1\"", "fields": "{\"a\":\"\u{ed}\u{a0}\u{bd}\"}", "reason": "op_hash_mismatch"},
+        ]);
+        for row in rows.as_array().unwrap() {
+            let [hash, ts, fields, reason] =
+                ["hash", "ts", "fields", "reason"].map(|key| row[key].as_str().unwrap());
+            let signed = format!("agent-pipe\n{}\nn\n{hash}", ts.trim_matches('"'));
+            let sig = key.sign(signed.as_bytes()).to_bytes();
+            let sig = base64::engine::general_purpose::STANDARD.encode(sig);
+            let body = format!(
+                r#"{{"envelope":{{"agent":"agent-pipe","ts":{ts},"nonce":"n","op_hash":"{hash}","sig":"{sig}","kid":18446744073709551616,"x":NaN}},"table":"t","fields":{fields}}}"#
+            );
+            let body: Vec<u8> = body
+                .chars()
+                .map(|byte| u8::try_from(byte).unwrap())
+                .collect();
+            let (_, _, reply) = call(&app, "POST /passport/verify", body).await;
+            let ok = reason == "ok";
+            let want = format!(
+                r#"{{"ok":{ok},"reason":"{reason}","agent":"agent-pipe","kid":18446744073709551616,"alg":null}}"#
+            );
+            assert_eq!(reply, want, "{row}");
+        }
+        // Also below the depth that serde_json reads by itself.
+        let deep = format!("{}18446744073709551615{}", "[".repeat(200), "]".repeat(200));
+        let kept = py::Kept::whole(deep.as_bytes()).unwrap();
+        assert_eq!(
+            kept.dumped(&py::json(&kept.value).compact(true, true)),
+            deep
+        );
+
+        // A signed block that reading changes; a batch checks each message for itself.
+        let (port, seen) = server(200, chat()).await;
+        let env = [
+            ("MIOS_PORTS_AGENT_PIPE", &*port),
+            ("MIOS_A2A_PRINCIPAL_MODE", "enforce"),
+        ];
+        let (strict, _dir) = node("", &env);
+        let text = "hi \u{fffd}";
+        let mut block = a2a_principal_metadata(&strict, text, "peer", None).unwrap();
+        block["claims"]["n"] = json!([null, 1e30, "\u{fffd}"]);
+        block["passport"] =
+            principal::passport_sign(&strict, "a2a_delegation", &block["claims"]).unwrap();
+        let message = json!({"parts": [{"text": text}], "metadata": {"mios_principal": block}});
+        let mut rpc = json!({"id": 1, "method": "SendMessage", "params": {"message": message}});
+        // What nothing signs may hold anything.
+        let sent = rpc
+            .to_string()
+            .replacen('{', "{\"\\ud800\":1,\"x\":\"\\ud800\",", 1);
+        let why = "signed principal required: verify_error:a value cannot be read exactly";
+        for (part, other) in [
+            ("[null,", "[NaN,"),
+            ("1e+30", "1000000000000000000000000000000"),
+            (",\"\u{fffd}\"", ",\"\\ud800\""),
+            ("hi \u{fffd}", "hi \\ud800"),
+        ] {
+            assert!(sent.contains(part), "{part} in {sent}");
+            let body = format!("[{},7,{sent}]", sent.replace(part, other));
+            let (_, _, reply) = call(&strict, "POST /a2a", body).await;
             let reply: Value = serde_json::from_str(&reply).unwrap();
             assert_eq!(reply[0]["error"]["message"], why, "{other}");
-            assert!(reply[1]["result"].is_object(), "{reply}");
+            assert_eq!(
+                reply[1]["result"]["task"]["status"]["state"], TS_COMPLETED,
+                "{other}"
+            );
         }
-        call["method"] = "message/stream".into();
-        let altered = call.to_string().replace("[null,", "[NaN,");
-        let (_, events) = post(&app, "/a2a", &altered).await;
+        rpc["method"] = "message/stream".into();
+        let altered = rpc.to_string().replace("[null,", "[NaN,");
+        let (_, _, events) = call(&strict, "POST /a2a", altered).await;
         assert!(events.contains(why), "{events}");
-        assert_eq!(seen.lock().unwrap().len(), 3);
-    }
+        assert_eq!(seen.lock().unwrap().len(), 4, "an altered one ran");
 
-    #[tokio::test]
-    async fn an_enforced_stream_serves_a_signed_principal_until_it_is_revoked() {
-        let (port, seen) = server(200, chat_reply()).await;
-        let port = port.to_string();
-        let (app, _dir) = with_key(&[
-            ("MIOS_PORTS_AGENT_PIPE", &port),
-            ("MIOS_A2A_PRINCIPAL_MODE", "enforce"),
-        ]);
-        let signed = a2a_principal_metadata(&app, "hi", "peer", None).unwrap();
-        let message = json!({"parts": [{"text": "hi"}], "metadata": {"mios_principal": signed}});
-        assert_eq!(streamed(&app, &message).await.len(), 2);
-        let mut altered = message.clone();
-        altered["parts"][0]["text"] = json!("do more");
-        let events = streamed(&app, &altered).await;
-        let why = "signed principal required: text_digest_mismatch";
-        assert_eq!(events[0]["error"], json!({"code": -32600, "message": why}));
-        crl_persist_revoke(&app, &["agent-pipe".to_owned()]).unwrap();
-        let events = streamed(&app, &message).await;
-        let why = "signed principal required: revoked principal: agent-pipe";
-        assert_eq!(
-            events,
-            [json!({"jsonrpc": "2.0", "id": 4, "error": {"code": -32600, "message": why}})]
-        );
-        assert_eq!(seen.lock().unwrap().len(), 1);
-    }
-
-    /// An App whose own passport key exists, in a directory that must outlive it.
-    fn with_key(more: &[(&str, &str)]) -> (Arc<App>, tempfile::TempDir) {
-        use ed25519_dalek::pkcs8::EncodePrivateKey;
-        let dir = tempfile::tempdir().unwrap();
-        let own = dir.path().join("agent-pipe");
-        std::fs::create_dir(&own).unwrap();
-        let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
-        std::fs::write(
-            own.join("private.key"),
-            key.to_pkcs8_pem(LineEnding::LF).unwrap(),
-        )
-        .unwrap();
-        let public = key
-            .verifying_key()
-            .to_public_key_pem(LineEnding::LF)
-            .unwrap();
-        std::fs::write(own.join("public.key"), public).unwrap();
-        let crl = dir.path().join("crl.json");
-        let mut env = vec![
-            ("MIOS_PASSPORT_KEY_DIR", dir.path().to_str().unwrap()),
-            ("MIOS_CRL_PATH", crl.to_str().unwrap()),
-        ];
-        env.extend(more);
-        (App::for_test("", &env), dir)
-    }
-
-    #[tokio::test]
-    async fn a_revoked_id_stops_the_key_it_names_however_it_is_written() {
-        let dir = tempfile::tempdir().unwrap();
-        let (keys, crl) = (dir.path().join("keys.json"), dir.path().join("crl.json"));
-        std::fs::write(
-            &keys,
-            r#"{"text": {"id": "123456789012345678901234567890"}, "bare": {"id": 18446744073709551616}, "k1": {"id": "k1"}}"#,
-        )
-        .unwrap();
-        let app = App::for_test(
-            "",
-            &[
-                ("MIOS_AGENT_PIPE_BACKEND_KEY", "admin"),
-                ("MIOS_CALLER_KEYS_PATH", keys.to_str().unwrap()),
-                ("MIOS_CRL_PATH", crl.to_str().unwrap()),
-            ],
-        );
-        for (key, body, id) in [
-            (
-                "text",
-                r#"{"id": 123456789012345678901234567890}"#,
-                "123456789012345678901234567890",
-            ),
-            (
-                "bare",
-                r#"{"kid": "18446744073709551616"}"#,
-                "18446744073709551616",
-            ),
-            ("k1", r#"{"id": "\u001fk1"}"#, "k1"),
+        // A good signature serves until its agent is revoked.
+        let signed = a2a_principal_metadata(&strict, "hi", "peer", None).unwrap();
+        for (text, revoked, refused) in [
+            ("hi", "", None),
+            ("do more", "", Some("text_digest_mismatch")),
+            ("hi", "agent-pipe", Some("revoked principal: agent-pipe")),
         ] {
-            assert!(check_inbound_principal(&app, key).is_some(), "{key}");
-            let revoke =
-                Call::post("/v1/admin/keys/revoke").header("Authorization", "Bearer admin");
-            let (status, _, text) = call(&app, revoke, body).await;
-            assert_eq!(status, 200);
-            assert!(text.contains(&format!(r#""revoked":["{id}"]"#)), "{text}");
-            assert_eq!(check_inbound_principal(&app, key), None, "{key}");
+            crl_persist_revoke(&strict, &[revoked.to_owned()]).unwrap();
+            let message =
+                json!({"parts": [{"text": text}], "metadata": {"mios_principal": signed}});
+            let (reply, events) = ask(&strict, &json!({"message": message})).await;
+            let Some(why) = refused else {
+                assert_eq!(events[1]["result"]["task"]["status"]["state"], TS_COMPLETED);
+                continue;
+            };
+            assert_eq!(reply, refusal(why), "{why}");
+            assert_eq!(events, [reply], "{why}");
+        }
+        assert_eq!(seen.lock().unwrap().len(), 6, "a refused message ran");
+
+        // A revoked id stops the key it names, however it is written, and no other.
+        let keys = dir.path().join("keys.json");
+        let held = r#"{"text": {"id": "123456789012345678901234567890"}, "bare": {"id": 18446744073709551616}, "k1": {"id": "k1"}, "secret": {"id": "s"}}"#;
+        std::fs::write(&keys, held).unwrap();
+        let (caller, crl) = node("", &[("MIOS_CALLER_KEYS_PATH", keys.to_str().unwrap())]);
+        let by_token = "sha256:2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b";
+        let rows = json!([
+            {"key": "text", "body": r#"{"id": 123456789012345678901234567890}"#, "id": "123456789012345678901234567890"},
+            {"key": "bare", "body": r#"{"kid": "18446744073709551616"}"#, "id": "18446744073709551616"},
+            {"key": "k1", "body": r#"{"id": "\u001fk1"}"#, "id": "k1"},
+            {"key": "secret", "body": r#"{"token": "secret"}"#, "id": by_token},
+        ]);
+        for row in rows.as_array().unwrap() {
+            let [key, body, id] = ["key", "body", "id"].map(|name| row[name].as_str().unwrap());
+            assert!(check_inbound_principal(&caller, key).is_some(), "{key}");
+            let (status, _, reply) =
+                call(&caller, "POST /v1/admin/keys/revoke admin", body.to_owned()).await;
+            assert!(
+                status == 200 && reply.contains(&format!(r#""revoked":["{id}"]"#)),
+                "{reply}"
+            );
+            assert_eq!(check_inbound_principal(&caller, key), None, "{key}");
         }
         // The same list written by hand with bare numbers.
-        std::fs::write(&crl, r#"{"revoked": [123456789012345678901234567890]}"#).unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&crl)
-            .and_then(|file| file.set_modified(std::time::SystemTime::UNIX_EPOCH))
+        let list = crl.path().join("crl.json");
+        std::fs::write(&list, r#"{"revoked": [123456789012345678901234567890]}"#).unwrap();
+        let list = std::fs::File::options().write(true).open(&list).unwrap();
+        list.set_modified(std::time::SystemTime::UNIX_EPOCH)
             .unwrap();
-        assert_eq!(check_inbound_principal(&app, "text"), None);
-        assert!(check_inbound_principal(&app, "bare").is_some());
-    }
+        assert_eq!(check_inbound_principal(&caller, "text"), None);
+        assert!(check_inbound_principal(&caller, "bare").is_some());
 
-    #[tokio::test]
-    async fn a_revoked_principal_is_refused_although_its_signature_is_good() {
-        let (app, _dir) = with_key(&[("MIOS_AGENT_PIPE_BACKEND_KEY", "admin")]);
-        let signed = ctx::scope(async {
-            ctx::set(crate::context::grounding::ClientEnv(
-                json!({"user_name": " ann "}),
-            ));
-            a2a_principal_metadata(&app, "hi", "peer", Some("c")).unwrap()
-        })
-        .await;
-        assert_eq!(signed["claims"]["principal"], "ann");
-        let message = json!({"parts": [{"text": "hi"}], "metadata": {"mios_principal": signed}});
-        assert_eq!(a2a_verify_principal(&app, &message).0, Some(true));
-
-        let revoke = |key: &str| Call::post("/v1/admin/keys/revoke").header("Authorization", key);
-        let (status, _, text) = call(&app, revoke("Bearer wrong"), r#"{"principal":"ann"}"#).await;
-        assert_eq!(
-            (status, text.as_str()),
-            (
-                401,
-                r#"{"error":{"message":"unauthorized","type":"invalid_request_error"}}"#
-            )
-        );
-        assert_eq!(a2a_verify_principal(&app, &message).0, Some(true));
-        let (status, _, text) = call(&app, revoke("Bearer admin"), "{}").await;
-        assert_eq!(
-            (status, text.as_str()),
-            (
-                400,
-                r#"{"error":"missing key identifier (token|id|fingerprint|kid|principal)"}"#
-            )
-        );
-        let body = r#"{"principal":"ann","note":NaN}"#; // Python's reader takes it
-        let (_, _, text) = call(&app, revoke("Bearer admin"), body).await;
-        assert_eq!(
-            text,
-            r#"{"object":"mios.crl.revoke","revoked":["ann"],"added":1,"crl_size":1}"#
-        );
-        let (verdict, reason, _) = a2a_verify_principal(&app, &message);
-        assert_eq!(
-            (verdict, reason.as_str()),
-            (Some(false), "revoked principal: ann")
-        );
-        assert_eq!(post(&app, "/a2a/peers/reload", "").await.0, 401);
-    }
-
-    #[test]
-    fn revocation_follows_the_key_that_signed() {
-        let (app, dir) = with_key(&[]);
-        let (own, peer) = (dir.path().join("agent-pipe"), dir.path().join("peer"));
-        let key_dir = dir.path().to_str().unwrap();
+        // Revocation follows the key that signed: the id on file for the agent, whatever the envelope says.
+        let own = dir.path().join("agent-pipe");
         let [sender, five] = ["peer", "5"].map(|name| {
             let theirs = dir.path().join(name);
             std::fs::create_dir(&theirs).unwrap();
             for file in ["private.key", "public.key"] {
                 std::fs::copy(own.join(file), theirs.join(file)).unwrap();
             }
-            let env = [
-                ("MIOS_PASSPORT_KEY_DIR", key_dir),
-                ("MIOS_PASSPORT_AGENT_NAME", name),
-            ];
-            App::for_test("", &env)
+            let keys = dir.path().to_str().unwrap();
+            App::for_test(
+                "",
+                &[
+                    ("MIOS_PASSPORT_KEY_DIR", keys),
+                    ("MIOS_PASSPORT_AGENT_NAME", name),
+                ],
+            )
         });
-        let check = |signed: &Value| {
-            let message =
-                json!({"parts": [{"text": "hi"}], "metadata": {"mios_principal": signed}});
-            let (verdict, reason, _) = a2a_verify_principal(&app, &message);
-            (verdict, reason)
+        let off = App::for_test("", &[("MIOS_PASSPORT_ENABLE", "No")]);
+        assert_eq!(
+            a2a_principal_metadata(&off, "hi", "p", None),
+            None,
+            "passports are off"
+        );
+        let from_us = ctx::scope(async {
+            ctx::set(crate::context::grounding::ClientEnv(
+                json!({"user_name": " ann "}),
+            ));
+            a2a_principal_metadata(&app, "hi", "p", Some("c")).unwrap()
+        })
+        .await;
+        assert_eq!(from_us["claims"]["principal"], "ann");
+        let from_peer = principal::build_metadata(&sender, "bob", "p", None, "hi");
+        let kid = |block: &Value, kid: &str| {
+            let mut block = block.clone();
+            block["passport"]["kid"] = json!(kid);
+            block
         };
-        let ok = (Some(true), "ok".to_owned());
-        let refused = |why: &str| (Some(false), why.to_owned());
-        let revoke = |id: &str| crl_persist_revoke(&app, &[id.to_owned()]).unwrap();
-
-        let from_peer = principal::build_metadata(&sender, "ann", "p", None, "hi");
-        let from_us = principal::build_metadata(&app, "ann", "p", None, "hi");
-        let mut false_kid = from_peer.clone();
-        false_kid["passport"]["kid"] = json!("agent-pipe-v1");
-        for signed in [&from_peer, &from_us, &false_kid] {
-            assert_eq!(check(signed), ok);
-        }
-
-        // Properly signed by the peer, but naming another agent, or none.
+        let false_kid = kid(&from_peer, "agent-pipe-v3");
+        let framed = kid(&from_us, "peer-v1");
+        // Properly signed, but naming another agent, none, or a number, which compares as text.
         let claiming = |signer, agent: Value| {
             let mut claims = from_peer["claims"].clone();
             claims["agent"] = agent;
@@ -1687,106 +1575,76 @@ mod tests {
         };
         let other = claiming(&sender, json!("agent-pipe"));
         let nobody = claiming(&sender, json!(null));
-        assert_eq!(check(&other), refused("agent_mismatch"));
-        assert_eq!(check(&nobody), refused("agent_mismatch"));
-        assert_eq!(
-            check(&claiming(&five, json!(5))),
-            ok,
-            "names compare as text"
-        );
-
-        // The key id on file decides, whatever the envelope says.
-        revoke("peer-v1");
-        for signed in [&from_peer, &false_kid] {
-            assert_eq!(check(signed), refused("revoked principal: peer-v1"));
-        }
-        std::fs::write(peer.join("kid"), "peer-v2\n").unwrap();
-        assert_eq!(check(&from_peer), ok);
-        revoke("peer-v2");
-        assert_eq!(check(&from_peer), refused("revoked principal: peer-v2"));
-        revoke("peer");
-        assert_eq!(check(&from_peer), refused("revoked principal: peer"));
-        assert_eq!(check(&other), refused("agent_mismatch"));
-
-        // A revoked id in the envelope alone does not lock out another sender.
-        let mut framed = from_us.clone();
-        framed["passport"]["kid"] = json!("peer-v1");
-        assert_eq!(check(&framed), ok);
-    }
-
-    #[tokio::test]
-    async fn the_public_key_is_served_as_pem() {
-        let (app, _dir) = with_key(&[]);
-        assert_eq!(
-            get(&app, "/passport/public-key").await.1,
-            r#"{"agent":"agent-pipe","alg":"ed25519","public_key_pem":"-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=\n-----END PUBLIC KEY-----\n"}"#
-        );
-        assert_eq!(
-            get(&app, "/passport/public-key?agent=nobody").await,
-            (404, r#"{"error":"no public key for nobody"}"#.to_owned())
-        );
-        assert_eq!(
-            get(&app, "/passport/public-key?agent=%1Cagent-pipe+")
-                .await
-                .0,
-            200
-        );
-    }
-
-    #[tokio::test]
-    async fn the_card_is_signed_and_feeds_the_manifest() {
-        let (app, _dir) = with_key(&[
-            ("MIOS_PORTS_AGENT_PIPE", "8700"),
-            ("MIOS_PORTS_MCP", "8765"),
-            ("MIOS_API_REQUIRE_AUTH", "1"),
+        let number = claiming(&five, json!(5));
+        // Revoked just before, the peer's key id on file from then on, the block, why it is refused.
+        let rows = json!([
+            ["", "", from_peer, "ok"],
+            ["", "", from_us, "ok"],
+            ["", "", false_kid, "ok"],
+            ["", "", other, "agent_mismatch"],
+            ["", "", nobody, "agent_mismatch"],
+            ["", "", number, "ok"],
+            ["peer-v1", "", from_peer, "revoked principal: peer-v1"],
+            ["", "", false_kid, "revoked principal: peer-v1"],
+            ["", "peer-v2\n", from_peer, "ok"],
+            ["peer-v2", "", from_peer, "revoked principal: peer-v2"],
+            ["peer", "", from_peer, "revoked principal: peer"],
+            ["", "", other, "agent_mismatch"],
+            ["", "", framed, "ok"],
+            ["ann", "", from_us, "revoked principal: ann"],
         ]);
-        let card = build_agent_card(&app);
-        assert_eq!(card["name"], "MiOS AI");
-        assert_eq!(
-            card["supportedInterfaces"][0]["url"],
-            "http://localhost:8700/a2a"
-        );
-        assert_eq!(card["security"], json!([{"bearer": []}]));
-        assert_eq!(
-            card["securitySchemes"]["bearer"]["httpAuthSecurityScheme"]["scheme"],
-            "bearer"
-        );
-        let signature = card["signatures"][0].as_object().unwrap();
-        assert_eq!(
-            signature.keys().collect::<Vec<_>>(),
-            ["protected", "signature"]
-        );
-        let served: Value =
-            serde_json::from_str(&get(&app, "/.well-known/agent.json").await.1).unwrap();
-        assert_eq!(served, card);
-        let (status, text) = get(&app, "/v1/agntcy/manifest").await;
-        assert_eq!(status, 200, "{text}");
-        let manifest: Value = serde_json::from_str(&text).unwrap();
-        let protocols: Vec<_> = manifest["protocols"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| &p["name"])
-            .collect();
-        assert_eq!(protocols, ["A2A", "MCP", "OpenAI"]);
+        for row in rows.as_array().unwrap() {
+            let [revoked, on_file, why] = [0, 1, 3].map(|at| row[at].as_str().unwrap());
+            crl_persist_revoke(&app, &[revoked.to_owned()]).unwrap();
+            if !on_file.is_empty() {
+                std::fs::write(dir.path().join("peer/kid"), on_file).unwrap();
+            }
+            let message =
+                json!({"parts": [{"text": "hi"}], "metadata": {"mios_principal": row[2]}});
+            let (verdict, reason, _) = a2a_verify_principal(&app, &message);
+            assert_eq!((verdict, &*reason), (Some(why == "ok"), why), "{row}");
+        }
     }
 
-    #[tokio::test]
-    async fn the_skill_directory_lists_what_the_person_may_use() {
-        let app = App::for_test("[recipes.disk]\ndescription = 'df'", &[]);
-        let (_, text) = get(&app, "/a2a/skills").await;
-        let reply: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(
-            (&reply["object"], &reply["ceiling"]),
-            (&json!("mios.a2a.skill_directory"), &json!("interactive"))
-        );
-        let skills = reply["skills"].as_array().unwrap();
-        assert_eq!(reply["count"], skills.len());
-        assert!(
-            skills
-                .iter()
-                .any(|skill| skill["id"] == "mios_recipe__disk"),
-            "{text}"
-        );
+    /// Whether a message without a good principal runs, for each mode.
+    async fn modes() {
+        let (port, seen) = server(200, chat()).await;
+        let forged = json!({"mios_principal": {"claims": {"agent": "rogue", "principal": "p", "text_sha256": "00"}}});
+        for (mode, metadata, refused) in [
+            ("off", &Value::Null, None),
+            ("verify", &Value::Null, None),
+            ("verify", &forged, None),
+            ("enforce", &Value::Null, Some("absent")),
+            ("enforce", &forged, Some("text_digest_mismatch")),
+        ] {
+            let (app, _dir) = node(
+                "",
+                &[
+                    ("MIOS_PORTS_AGENT_PIPE", &*port),
+                    ("MIOS_A2A_PRINCIPAL_MODE", mode),
+                ],
+            );
+            let params = json!({"message": {"parts": [{"text": "hi"}], "metadata": metadata}});
+            let (reply, events) = ask(&app, &params).await;
+            let Some(why) = refused else {
+                assert_eq!(
+                    reply["result"]["task"]["status"]["state"], TS_COMPLETED,
+                    "{mode}"
+                );
+                assert_eq!(events.len(), 2, "{mode}");
+                assert_eq!(
+                    events[1]["result"]["task"]["status"]["state"], TS_COMPLETED,
+                    "{mode}"
+                );
+                continue;
+            };
+            assert_eq!(reply, refusal(why), "{mode}");
+            assert_eq!(events, [reply], "{mode}");
+            assert!(
+                app.part::<A2a>().tasks.lock().await.is_empty(),
+                "{mode} {why}"
+            );
+        }
+        assert_eq!(seen.lock().unwrap().len(), 6, "a refused message ran");
     }
 }

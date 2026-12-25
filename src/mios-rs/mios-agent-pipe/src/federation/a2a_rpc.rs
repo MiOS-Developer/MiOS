@@ -284,190 +284,92 @@ mod tests {
     use super::*;
     use crate::federation::a2a_msg::A2A_ERRINFO_TYPE;
 
-    async fn rpc(app: &Arc<App>, method: &str, params: Value) -> Value {
-        let msg = json!({"id": 1, "method": method, "params": params});
-        jsonrpc_dispatch(app, &msg).await
-    }
-
-    fn detail(reason: &str) -> Value {
-        json!({"@type": A2A_ERRINFO_TYPE, "reason": reason, "domain": "a2a-protocol.org"})
-    }
-
-    async fn with_tasks() -> Arc<App> {
-        let app = App::for_test("", &[]);
-        for (id, state) in [("a", "TASK_STATE_WORKING"), ("b", "TASK_STATE_COMPLETED")] {
-            let task = json!({"id": id, "contextId": "c", "status": {"state": state}, "history": [1, 2, 3]});
-            a2a_task_record(&app, &task).await;
-        }
-        app
-    }
-
     #[tokio::test]
-    async fn bad_calls_get_the_errors_peers_expect() {
-        let app = App::for_test("", &[]);
-        let task_id = Some(detail("INVALID_ARGUMENT"));
-        for (method, params, code, message, data) in [
-            (
-                "message/send",
-                json!({}),
-                -32602,
-                "params.message has no text Parts",
-                task_id.clone(),
-            ),
-            (
-                "SendMessage",
-                json!({"message": 3}),
-                -32602,
-                "params.message must be an object",
-                task_id.clone(),
-            ),
-            (
-                "tasks/get",
-                json!(7),
-                -32602,
-                "missing task id",
-                task_id.clone(),
-            ),
-            ("CancelTask", json!({}), -32602, "missing task id", task_id),
-            (
-                "tasks/pushNotificationConfig/set",
-                json!({}),
-                -32602,
-                "missing taskId",
-                None,
-            ),
-            (
-                "tasks.pushNotificationConfig.get",
-                json!({"id": "a"}),
-                -32602,
-                "taskId + pushNotificationConfigId required",
-                None,
-            ),
-            (
-                "ListTaskPushNotificationConfig",
-                json!({}),
-                -32602,
-                "taskId required",
-                None,
-            ),
-            (
-                "SubscribeToTask",
-                json!({}),
-                -32004,
-                "SubscribeToTask not supported (no resubscribe token bus)",
-                Some(detail("UNSUPPORTED_OPERATION")),
-            ),
-            (
-                "no/such",
-                json!({}),
-                -32601,
-                "unknown method: no/such",
-                None,
-            ),
-        ] {
-            let mut error = json!({"code": code, "message": message});
-            if let Some(data) = data {
-                error["data"] = json!([data]);
+    async fn calls_are_answered_as_by_the_python() {
+        let bare = |code: i64, message: &str| json!({"code": code, "message": message});
+        let error = |code: i64, message: &str, reason: &str, metadata: Value| {
+            let mut detail =
+                json!({"@type": A2A_ERRINFO_TYPE, "reason": reason, "domain": "a2a-protocol.org"});
+            if metadata.is_object() {
+                detail["metadata"] = metadata;
             }
-            assert_eq!(
-                rpc(&app, method, params).await,
-                json!({"jsonrpc": "2.0", "id": 1, "error": error})
-            );
-        }
-        let missing = &rpc(&app, "GetTask", json!({"id": "nope"})).await["error"];
-        assert_eq!(missing["code"], -32001);
-        assert_eq!(missing["data"][0]["metadata"], json!({"taskId": "nope"}));
-    }
-
-    #[tokio::test]
-    async fn tasks_are_read_listed_and_cancelled() {
-        let app = with_tasks().await;
-        let page = rpc(
-            &app,
-            "ListTasks",
-            json!({"contextId": "c", "pageSize": "1"}),
-        )
-        .await;
-        assert_eq!(page["result"]["tasks"][0]["id"], "b");
-        assert_eq!(
-            (&page["result"]["totalSize"], &page["result"]["pageSize"]),
-            (&json!(2), &json!(1))
+            json!({"code": code, "message": message, "data": [detail]})
+        };
+        let argument = |message: &str| error(-32602, message, "INVALID_ARGUMENT", json!(null));
+        let no_task = error(
+            -32001,
+            "task not found",
+            "TASK_NOT_FOUND",
+            json!({"taskId": "nope"}),
         );
-        let none = rpc(
-            &app,
-            "tasks/list",
-            json!({"contextId": "x", "pageSize": 900}),
-        )
-        .await;
-        assert_eq!(
-            none["result"].to_string(),
-            r#"{"tasks":[],"nextPageToken":"","pageSize":200,"totalSize":0}"#
+        let finished = error(
+            -32002,
+            "task already TASK_STATE_COMPLETED",
+            "TASK_NOT_CANCELABLE",
+            json!({"taskId": "b", "state": "TASK_STATE_COMPLETED"}),
         );
-
-        let short = rpc(&app, "tasks/get", json!({"id": "a", "historyLength": "2"})).await;
-        assert_eq!(short["result"]["history"], json!([2, 3]));
-        let whole = rpc(&app, "tasks/get", json!({"id": "a", "historyLength": []})).await;
-        assert_eq!(whole["result"]["history"], json!([1, 2, 3]));
-        // Reading a task makes it the newest.
-        let page = rpc(&app, "tasks/list", json!({})).await;
-        assert_eq!(page["result"]["tasks"][0]["id"], "a");
-
-        for _ in 0..2 {
-            let cancelled = rpc(&app, "tasks/cancel", json!({"id": "a"})).await;
-            assert_eq!(cancelled["result"]["status"]["state"], TS_CANCELED);
-        }
-        assert_eq!(
-            rpc(&app, "tasks/cancel", json!({"id": "b"})).await["error"].to_string(),
-            r#"{"code":-32002,"message":"task already TASK_STATE_COMPLETED","data":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"TASK_NOT_CANCELABLE","domain":"a2a-protocol.org","metadata":{"taskId":"b","state":"TASK_STATE_COMPLETED"}}]}"#
-        );
-    }
-
-    #[tokio::test]
-    async fn push_settings_are_kept_per_task() {
-        let app = with_tasks().await;
-        let set = "tasks/pushNotificationConfig/set";
-        for (params, message) in [
-            (
-                json!({"taskId": "a", "config": {"id": "x"}}),
-                "pushNotificationConfig.url required",
-            ),
-            (
-                json!({"taskId": "q", "config": {"url": "x"}}),
-                "task not found",
-            ),
-        ] {
-            assert_eq!(rpc(&app, set, params).await["error"]["message"], message);
-        }
-        let entry = json!({"id": "x", "url": "http://h", "token": "s", "authentication": null});
+        let resubscribe = "SubscribeToTask not supported (no resubscribe token bus)";
         let config = json!({"id": "x", "url": "http://h", "token": "s"});
-        let saved = rpc(
-            &app,
-            set,
-            json!({"id": "a", "pushNotificationConfig": config}),
-        )
-        .await;
-        assert_eq!(
-            saved["result"],
-            json!({"taskId": "a", "pushNotificationConfig": entry})
-        );
+        let entry = json!({"id": "x", "url": "http://h", "token": "s", "authentication": null});
+        let saved = json!({"taskId": "a", "pushNotificationConfig": entry});
         let named = json!({"taskId": "a", "configId": "x"});
-        let read = rpc(&app, "tasks/pushNotificationConfig/get", named.clone()).await;
-        assert_eq!(read["result"], saved["result"]);
-        let all = rpc(
-            &app,
-            "tasks/pushNotificationConfig/list",
-            json!({"id": "a"}),
-        )
-        .await;
-        assert_eq!(all["result"]["pushNotificationConfigs"], json!([entry]));
-        for deleted in [true, false] {
-            let gone = rpc(&app, "tasks/pushNotificationConfig/delete", named.clone()).await;
-            assert_eq!(gone["result"], json!({"taskId": "a", "deleted": deleted}));
+        let no_ids = "taskId + pushNotificationConfigId required";
+        // Each group has its own App with the tasks a (working) and b (completed): method, parameters, place, value.
+        let groups = json!([
+            [["message/send", {}, "/error", argument("params.message has no text Parts")]],
+            [["SendMessage", {"message": 3}, "/error", argument("params.message must be an object")]],
+            [["tasks/get", 7, "/error", argument("missing task id")]],
+            [["CancelTask", {}, "/error", argument("missing task id")]],
+            [["GetTask", {"id": "\u{1c}nope\u{1f}"}, "/error", no_task]],
+            [["tasks/get", {"id": "nope"}, "/error", no_task]],
+            [["tasks/cancel", {"id": "nope"}, "/error", no_task]],
+            [["SubscribeToTask", {}, "/error", error(-32004, resubscribe, "UNSUPPORTED_OPERATION", json!(null))]],
+            [["no/such", {}, "/error", bare(-32601, "unknown method: no/such")]],
+            [["tasks/pushNotificationConfig/set", {}, "/error", bare(-32602, "missing taskId")]],
+            [["tasks/pushNotificationConfig/set", {"taskId": "a", "config": {"id": "x"}}, "/error", bare(-32602, "pushNotificationConfig.url required")]],
+            [["tasks/pushNotificationConfig/set", {"taskId": "q", "config": {"url": "x"}}, "/error", bare(-32001, "task not found")]],
+            [["tasks.pushNotificationConfig.get", {"id": "a"}, "/error", bare(-32602, no_ids)]],
+            [["ListTaskPushNotificationConfig", {}, "/error", bare(-32602, "taskId required")]],
+            [["ListTasks", {"contextId": "c", "pageSize": "1"}, "/result/tasks/0/id", "b"],
+                ["ListTasks", {"contextId": "c", "pageSize": "1"}, "/result/pageSize", 1],
+                ["ListTasks", {"contextId": "c", "pageSize": "1"}, "/result/totalSize", 2],
+                ["tasks/list", {"contextId": "x", "pageSize": 900}, "/result", {"tasks": [], "nextPageToken": "", "pageSize": 200, "totalSize": 0}],
+                ["tasks/get", {"id": "a", "historyLength": "2"}, "/result/history", [2, 3]],
+                ["tasks/get", {"id": "a", "historyLength": []}, "/result/history", [1, 2, 3]],
+                // Reading a task makes it the newest.
+                ["tasks/list", {}, "/result/tasks/0/id", "a"]],
+            [["tasks/cancel", {"id": "a"}, "/result/status/state", TS_CANCELED],
+                ["tasks/cancel", {"id": "a"}, "/result/status/state", TS_CANCELED],
+                ["tasks/get", {"id": "a"}, "/result/status/state", TS_CANCELED],
+                ["tasks/cancel", {"id": "b"}, "/error", finished]],
+            [["tasks/pushNotificationConfig/set", {"id": "a", "pushNotificationConfig": config}, "/result", saved],
+                ["tasks/pushNotificationConfig/get", named, "/result", saved],
+                ["tasks/pushNotificationConfig/list", {"id": "a"}, "/result", {"taskId": "a", "pushNotificationConfigs": [entry]}],
+                ["tasks/pushNotificationConfig/delete", named, "/result", {"taskId": "a", "deleted": true}],
+                ["tasks/pushNotificationConfig/delete", named, "/result", {"taskId": "a", "deleted": false}],
+                ["tasks/pushNotificationConfig/get", named, "/error", bare(-32001, "push config not found")]],
+        ]);
+        for group in groups.as_array().unwrap() {
+            let app = App::for_test("", &[]);
+            for (id, state) in [("a", "TASK_STATE_WORKING"), ("b", "TASK_STATE_COMPLETED")] {
+                let task = json!({"id": id, "contextId": "c", "status": {"state": state}, "history": [1, 2, 3]});
+                a2a_task_record(&app, &task).await;
+            }
+            for (at, call) in group.as_array().unwrap().iter().enumerate() {
+                let msg = json!({"id": 1, "method": call[0], "params": call[1]});
+                let reply = jsonrpc_dispatch(&app, &msg).await;
+                let place = call[2].as_str().unwrap();
+                let got = reply.pointer(place).map(Value::to_string);
+                assert_eq!(got, Some(call[3].to_string()), "step {at} {call}: {reply}");
+                let member = place.split('/').nth(1).unwrap();
+                let members: Vec<_> = reply.as_object().unwrap().keys().collect();
+                assert_eq!(members, ["jsonrpc", "id", member], "{call}");
+                assert_eq!(
+                    (&reply["jsonrpc"], &reply["id"]),
+                    (&json!("2.0"), &json!(1)),
+                    "{call}"
+                );
+            }
         }
-        let gone = rpc(&app, "tasks/pushNotificationConfig/get", named).await;
-        assert_eq!(
-            gone["error"],
-            json!({"code": -32001, "message": "push config not found"})
-        );
     }
 }
