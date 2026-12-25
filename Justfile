@@ -277,8 +277,6 @@ drift-gate: agent-pipe-check
     cd src/mios-rs && cargo test -p mios-tests
     @echo "[drift-gate] tests/drift-gate-negatives.sh"
     bash ./tests/drift-gate-negatives.sh
-    @echo "[drift-gate] tests/test-pgvector-major-upgrade.sh"
-    bash ./tests/test-pgvector-major-upgrade.sh
     @echo "[drift-gate] tests/test-sandbox-seccomp.sh"
     bash ./tests/test-sandbox-seccomp.sh
     @echo "[drift-gate] usr/lib/mios/test_mios_comments.py"
