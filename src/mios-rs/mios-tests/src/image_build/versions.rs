@@ -55,7 +55,7 @@ echo '{}' >"$root$TMUX_BINARY.build.json"
 "#;
 
 /// Writes a program through a child: a file this process holds open for writing cannot be started.
-fn program(path: &Path, script: &str) {
+pub fn program(path: &Path, script: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let save = run("sh").args(["-c", "cat >\"$0\" && chmod 755 \"$0\""]);
     save.args([path]).input(script).ok().unwrap();
@@ -373,10 +373,11 @@ impl Wayvnc {
     }
     fn phase(&self) -> Run {
         let root = self.root.path();
-        run("bash")
+        let phase = run("bash")
             .args([root.join(WAYVNC)])
             .env("WAYVNC_DESTDIR", root.join("out"))
-            .env("WAYVNC_BUILD_DIR", root.join("work"))
+            .env("WAYVNC_BUILD_DIR", root.join("work"));
+        super::steps::bakes::with_programs(phase, &root.join("programs"))
     }
     /// The receipt with one value replaced.
     fn with(&self, key: &str, value: Value) -> String {
@@ -901,6 +902,9 @@ pub const CASES: &[Case] = &[
         let mut stale = vec!["malformed".to_string(), old.to_string()];
         stale.extend(["patch", "arch", "sha256"].map(|key| wayvnc.with(key, "stale".into())));
         stale.extend(["wayvnc", "neatvnc", "aml"].map(|key| wayvnc.with(key, other.clone())));
+        let mut lines = ["arch", "patch", "sha256"].map(|key| receipt[key].as_str().unwrap()).to_vec();
+        lines.extend(["wayvnc", "neatvnc", "aml"].map(|key| receipt[key]["commit"].as_str().unwrap()));
+        stale.push(json!({"arch": lines.join("\n")}).to_string());
         for receipt in stale {
             assert_eq!(wayvnc.run(native, &receipt)?, Wayvnc::BUILDS, "{receipt}");
         }
@@ -909,7 +913,7 @@ pub const CASES: &[Case] = &[
     ("without a compiler a wayvnc of another machine is refused, not kept", || {
         let wayvnc = Wayvnc::new()?;
         let bin = wayvnc.root.path().join("bin");
-        let link = "for p in bash dirname sha256sum cut awk python3; do ln -s \"$(command -v $p)\" \"$0/$p\" || exit 1; done";
+        let link = "for p in bash dirname sha256sum cut awk uname; do ln -s \"$(command -v $p)\" \"$0/$p\" || exit 1; done";
         run("sh").args(["-c", link]).args([&bin]).ok()?;
         write(&wayvnc.root.path().join("automation/lib/packages.sh"), "install_packages(){ :; }\n");
         wayvnc.run(&wayvnc.native, &wayvnc.with("arch", "foreign".into()))?;

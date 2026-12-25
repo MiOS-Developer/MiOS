@@ -102,6 +102,11 @@ class Fixture:
                    MIOS_DESKTOP_PORTAL_GECKO_INSTALL_DIR=self.dest,
                    MIOS_DESKTOP_PORTAL_BUILDER_ARTIFACT_ROOT=os.path.dirname(self.run_dir),
                    MIOS_PORTAL_ARTIFACT_DIR=self.run_dir)
+        getter = os.path.join(self.path, "mios-toml-get")
+        with open(getter, "w", encoding="utf-8") as fh:
+            fh.write(f'#!/bin/sh\nexec "{REPO}/tools/lib/native.sh" mios-toml-get "$@"\n')
+        os.chmod(getter, 0o755)
+        env.update(MIOS_TOML_GET=getter)
         env.update(extra)
         return env
 
@@ -508,7 +513,7 @@ class TestBakePortal(unittest.TestCase):
     # ------------------------------------------------------------- negative controls: stage
     def test_negative_no_stage_json_fails(self):
         os.remove(os.path.join(self.f.run_dir, "stage.json"))
-        self.fails(self.f.phase(), "stage.json is missing")
+        self.fails(self.f.phase(), "stage.json must be a regular artifact file")
 
     def test_negative_no_gzip_fails(self):
         shim = os.path.join(self.f.path, "shim")
@@ -523,7 +528,7 @@ class TestBakePortal(unittest.TestCase):
         with open(p, "a", encoding="utf-8") as fh:
             fh.write("// edited on the host after the build\n")
         r = self.f.phase()
-        self.fails(r, "Stage hash check failed")
+        self.fails(r, "Artifact check failed")
         self.assertIn("install/mios-autoconfig.cfg", r.stderr)
 
     def test_negative_file_added_to_the_tree_fails(self):
@@ -539,7 +544,7 @@ class TestBakePortal(unittest.TestCase):
         with open(p, "w", encoding="utf-8") as fh:
             json.dump(st, fh)
         r = self.f.phase()
-        self.fails(r, "Stage hash check failed")
+        self.fails(r, "Artifact check failed")
         self.assertIn("configs/branding/mios/firefox.ico", r.stderr)
 
     def test_negative_overlay_tampered_fails(self):
@@ -549,29 +554,29 @@ class TestBakePortal(unittest.TestCase):
 
     def test_negative_overlay_missing_fails(self):
         shutil.rmtree(os.path.join(self.f.run_dir, "install-overlay"))
-        self.fails(self.f.phase(), "install-overlay/ is missing")
+        self.fails(self.f.phase(), "install-overlay must be an artifact directory")
 
     def test_negative_tree_absent_fails(self):
         shutil.rmtree(os.path.join(self.f.root, TREE))
-        self.fails(self.f.phase(), "Stage hash check failed")
+        self.fails(self.f.phase(), "Artifact check failed")
 
     # ------------------------------------------------------------- negative controls: provenance
     def test_negative_metrics_missing_fails(self):
         self.f.metrics(None)
-        self.fails(self.f.phase(), "metrics.json is missing")
+        self.fails(self.f.phase(), "metrics.json: ")
 
     def test_negative_override_product_fails(self):
         self.f.metrics({"exit": 0, "product": "override:/tmp/x", "smoke": "0"})
-        self.fails(self.f.phase(), "only a staged")
+        self.fails(self.f.phase(), "a staged product")
 
     def test_negative_failed_or_skipped_smoke_fails(self):
         for smoke in ("1", "skipped"):
             self.f.metrics({"exit": 0, "product": f"staged:/{TREE}", "smoke": smoke})
-            self.fails(self.f.phase(), "never passed its smoke test")
+            self.fails(self.f.phase(), "smoke 0")
 
     def test_negative_failed_build_fails(self):
         self.f.metrics({"exit": 2, "product": f"staged:/{TREE}", "smoke": "0"})
-        self.fails(self.f.phase(), "not 0")
+        self.fails(self.f.phase(), "require exit 0")
 
     def test_negative_tampered_tarball_fails(self):
         with open(os.path.join(self.f.run_dir, f"firefox-{VERSION}.en-US.linux-x86_64.tar.xz"), "ab") as fh:

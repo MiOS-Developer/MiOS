@@ -61,10 +61,9 @@ mios-unit-gen() {{ printf '%s\\n' '[Unit]' 'Description=fixture'; }}
 install() {{ :; }}
 uname() {{ printf '%s\\n' x86_64; }}
 record() {{ printf '%s\\t' "$@" >>{shlex.quote(str(log))}; printf '\\n' >>{shlex.quote(str(log))}; }}
-mock_python() {{
-    if [[ "$1" == - ]]; then {shlex.quote(sys.executable)} "$@";
-    else record BASE "$@"; fi
-}}
+mock_python() {{ record BASE "$@"; }}
+native_getter() {{ {shlex.quote(str(ROOT / "tools/lib/native.sh"))} mios-toml-get "$@"; }}
+MIOS_TOML_GET=native_getter
 function {stub_venv}/bin/python() {{
     record VENV "$@"
     if [[ {str(fail_runtime).lower()} == true && " $* " == *" --no-build-isolation "* ]]; then return 17; fi

@@ -278,10 +278,9 @@ def _section_task_274():
             (root / "models/a.gguf").write_bytes(b"x")
             b = root / "bin"
             b.mkdir()
-            log = root / "py.log"
-            for n in ("python3", "curl"):
-                (b / n).write_text(f"#!/bin/bash\necho {n} >> {log}\nexit 0\n")
-                (b / n).chmod(0o755)
+            log = root / "curl.log"
+            (b / "curl").write_text(f"#!/bin/bash\necho \"$*\" >> {log}\n")
+            (b / "curl").chmod(0o755)
             env = {**os.environ, "PATH": f"{b}:{os.environ['PATH']}", "MIOS_LLAMACPP_BAKE_MODELS": "a.gguf=o/r:a",
                    "MIOS_LLAMACPP_MODELS_DIR": str(root / "models"),
                    "MIOS_SGLANG_BAKE_MODEL": model}
@@ -303,6 +302,7 @@ def _section_task_274():
                 self.assertIn("opt-in", out)
                 self.assertIn("egress", out)
                 self.assertNotIn("Baked " + self.M, out)
+                self.assertNotIn(self.M, calls)
 
         def test_engine_without_model_not_baked(self):
             out, _ = run("vllm", "")
@@ -311,7 +311,7 @@ def _section_task_274():
         def test_opt_in_runs_the_download(self):
             out, calls = run("vllm", self.M)
             self.assertNotIn("opt-in", out)
-            self.assertIn("python3", calls)
+            self.assertIn(f"/api/models/{self.M}/", calls)
 
         def test_ssot_and_adr_record_decision(self):
             toml = (ROOT / "usr/share/mios/mios.toml").read_text()
