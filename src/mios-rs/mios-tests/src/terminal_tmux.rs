@@ -4,3 +4,4 @@ mod agent_tui;
 mod menus;
 mod monitors;
 mod tmux_os;
+mod web_terminal;

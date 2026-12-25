@@ -825,6 +825,33 @@ mod shared_wallpaper_tests {
         for slot in 0..16 {
             assert!(linux.contains(&format!("a{slot}={slot:06X}")));
         }
+        assert!(linux.contains("&bg=123456&fg=ABCDEF"), "{linux}");
+        // The shipped settings fill every slot, each from its own key.
+        let shipped = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let shipped: toml::Value =
+            toml::from_str(&std::fs::read_to_string(shipped).unwrap()).unwrap();
+        let names = [
+            "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+        ];
+        let mut slots = Vec::new();
+        for slot in 0..16 {
+            let kind = if slot < 8 { "" } else { "bright_" };
+            let key = format!("ansi_{slot}_{kind}{}", names[slot % 8]);
+            slots.push((format!("a{slot}"), key));
+        }
+        slots.extend(["bg", "fg"].map(|role| (role.to_string(), role.to_string())));
+        for windows in [true, false] {
+            let url = wallpaper_url(&shipped, windows).unwrap();
+            let query: Vec<&str> = url.split_once('?').unwrap().1.split('&').collect();
+            for (slot, key) in &slots {
+                let color = shipped["colors"][key].as_str().unwrap();
+                let pair = format!("{slot}={}", color.trim_start_matches('#'));
+                assert!(query.contains(&pair.as_str()), "{pair} not in {url}");
+            }
+        }
     }
     #[test]
     fn motion_contract_is_shared_and_validated() {

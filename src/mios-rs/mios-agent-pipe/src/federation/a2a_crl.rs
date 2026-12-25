@@ -32,7 +32,7 @@ pub struct CrlStore {
 impl Part for CrlStore {
     fn build(app: &App) -> Self {
         CrlStore {
-            path: config::env_str(app, "MIOS_CRL_PATH", "/usr/share/mios/ai/v1/crl.json").into(),
+            path: config::env_str(app, "MIOS_CRL_PATH", "/var/lib/mios/agent-pipe/crl.json").into(),
             cache: Mutex::default(),
         }
     }
@@ -43,28 +43,76 @@ impl CrlStore {
         self.cache.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// None when the file is missing or unreadable; an unchanged one is not read again.
-    fn refresh(&self, cache: &mut Cache) -> Option<()> {
-        let changed = std::fs::metadata(&self.path).ok()?.modified().ok()?;
-        if cache.1.is_none() || cache.0 != Some(changed) {
-            let document = read_document(&self.path)?;
-            listed(&document)?;
-            *cache = (Some(changed), Some(Arc::new(Crl::load(&document))));
+    /// Reads the file again when it changed. A missing one leaves the last list; so does a damaged one, which is logged
+    /// once a change. Without any list nothing is revoked: a broken file must not block every caller.
+    fn refresh(&self, cache: &mut Cache) -> Arc<Crl> {
+        match self.read_changed(cache) {
+            Ok(Some(ids)) => cache.1 = Some(Arc::new(Crl::new(&ids))),
+            Ok(None) | Err(Damage::Missing) => {}
+            Err(Damage::Text(why) | Damage::Place(_, why)) => {
+                let effect = if cache.1.is_some() {
+                    "revocations made since the last good copy do NOT apply"
+                } else {
+                    "NO revocation applies until it is repaired"
+                };
+                let path = self.path.display();
+                crate::error!("revocation list {path} is damaged or unreadable ({why}): {effect}");
+                cache.1.get_or_insert_default();
+            }
         }
-        Some(())
+        cache.1.clone().unwrap_or_default()
+    }
+
+    /// The ids of a file that is not the one in the cache.
+    fn read_changed(&self, cache: &mut Cache) -> Result<Option<Vec<String>>, Damage> {
+        let changed = std::fs::metadata(&self.path).and_then(|file| file.modified());
+        let changed = changed.map_err(|why| Damage::place(why, &self.path))?;
+        if cache.1.is_some() && cache.0 == Some(changed) {
+            return Ok(None);
+        }
+        cache.0 = Some(changed);
+        self.ids().map(Some)
+    }
+
+    fn ids(&self) -> Result<Vec<String>, Damage> {
+        let bytes = std::fs::read(&self.path).map_err(|why| Damage::place(why, &self.path))?;
+        let document = py::utf8(&bytes).and_then(py::loads_ids);
+        document
+            .and_then(|document| listed(&document))
+            .map_err(Damage::Text)
     }
 }
 
-fn read_document(path: &Path) -> Option<Value> {
-    py::loads_ids(&std::fs::read_to_string(path).ok()?).ok()
+/// Why the file gives no ids.
+enum Damage {
+    Missing,
+    /// Not a list of ids.
+    Text(String),
+    /// It cannot be read.
+    Place(io::ErrorKind, String),
 }
 
-/// The current list, read again when the file changed; without a readable file, the last one or an empty one.
+impl Damage {
+    fn place(why: io::Error, path: &Path) -> Damage {
+        match why.kind() {
+            io::ErrorKind::NotFound => Damage::Missing,
+            kind => Damage::Place(kind, named(&why, &[path]).to_string()),
+        }
+    }
+}
+
+/// Python's error texts name the files.
+fn named(why: &io::Error, places: &[&Path]) -> io::Error {
+    let places = places.iter().map(|at| py::repr_str(&at.to_string_lossy()));
+    let places = places.collect::<Vec<_>>().join(" -> ");
+    io::Error::new(why.kind(), format!("{}: {places}", os_error(why)))
+}
+
+/// The list that applies now.
 pub fn load_crl(app: &Arc<App>) -> Arc<Crl> {
     let store = app.part::<CrlStore>();
     let mut cache = store.cache();
-    let _unreadable_keeps_the_last = store.refresh(&mut cache);
-    cache.1.clone().unwrap_or_default()
+    store.refresh(&mut cache)
 }
 
 /// The id a caller key is revoked under, so that the list never holds the key itself.
@@ -72,7 +120,8 @@ fn crl_fingerprint(token: &str) -> String {
     format!("sha256:{}", text_digest(token))
 }
 
-/// Adds ids to the file and reloads it; returns how many were new, or why the file could not be written.
+/// Adds ids to the file and reloads it; returns how many were new, or why the file could not be written. A damaged file is
+/// kept as `.damaged`, and the ids in memory are written back.
 pub fn crl_persist_revoke(app: &Arc<App>, ids: &[String]) -> io::Result<usize> {
     let wanted = ids
         .iter()
@@ -83,36 +132,39 @@ pub fn crl_persist_revoke(app: &Arc<App>, ids: &[String]) -> io::Result<usize> {
     }
     let store = app.part::<CrlStore>();
     let mut cache = store.cache();
-    // A missing or damaged file starts a new list.
-    let existing = match read_document(&store.path) {
-        Some(document) => listed(&document).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "its `revoked` is not a list")
-        })?,
-        None => Vec::new(),
+    let existing = match store.ids() {
+        Ok(ids) => ids,
+        Err(Damage::Missing) => Vec::new(),
+        Err(Damage::Place(kind, why)) => return Err(io::Error::new(kind, why)),
+        Err(Damage::Text(why)) => {
+            let mut aside = store.path.clone().into_os_string();
+            aside.push(".damaged");
+            let aside = Path::new(&aside);
+            let path = store.path.display();
+            crate::error!("revocation list {path} is damaged ({why}): kept as {path}.damaged");
+            std::fs::rename(&store.path, aside)
+                .map_err(|why| named(&why, &[&store.path, aside]))?;
+            cache.1.as_ref().map_or_else(Vec::new, |crl| crl.ids())
+        }
     };
     let mut merged = unique(existing);
     let before = merged.len();
     merged.extend(wanted.map(str::to_owned));
     let merged = unique(merged);
 
-    // Python's error texts name the files.
-    let named = |why: io::Error, places: &[&Path]| {
-        let places = places.iter().map(|at| py::repr_str(&at.to_string_lossy()));
-        let places = places.collect::<Vec<_>>().join(" -> ");
-        io::Error::new(why.kind(), format!("{}: {places}", os_error(&why)))
-    };
     if let Some(parent) = store.path.parent() {
-        std::fs::create_dir_all(parent).map_err(|why| named(why, &[parent]))?;
+        std::fs::create_dir_all(parent).map_err(|why| named(&why, &[parent]))?;
     }
     let mut temporary = store.path.clone().into_os_string();
     temporary.push(".tmp");
     let temporary = Path::new(&temporary);
     std::fs::write(temporary, py::dumps(&json!({"revoked": merged})))
-        .map_err(|why| named(why, &[temporary]))?;
-    std::fs::rename(temporary, &store.path).map_err(|why| named(why, &[temporary, &store.path]))?;
+        .map_err(|why| named(&why, &[temporary]))?;
+    std::fs::rename(temporary, &store.path)
+        .map_err(|why| named(&why, &[temporary, &store.path]))?;
     // The file time can be too coarse to show this change.
     cache.0 = None;
-    let _unreadable_keeps_the_last = store.refresh(&mut cache);
+    store.refresh(&mut cache);
     Ok(merged.len() - before)
 }
 
@@ -220,36 +272,72 @@ mod tests {
     }
 
     #[test]
-    fn an_unusable_file_keeps_the_last_list_and_an_unwritable_one_is_an_error() {
+    fn a_damaged_list_keeps_the_last_ids_and_an_unwritable_one_is_an_error() {
+        let vendor = App::for_test("", &[]);
+        let place = &vendor.part::<CrlStore>().path;
+        assert_eq!(place, Path::new("/var/lib/mios/agent-pipe/crl.json"));
+
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("crl.json");
-        std::fs::write(&path, r#"["a"]"#).unwrap();
-        let app = app_at(&path);
-        let holds = |id| load_crl(&app).is_revoked(id);
-        assert!(holds("a"));
-        for damaged in ["{", r#"{"revoked": 5}"#] {
-            std::fs::write(&path, damaged).unwrap();
+        // Each write has a file time of its own.
+        let mut second = 0;
+        let mut write = |text: &str| {
+            std::fs::write(&path, text).unwrap();
             let file = std::fs::File::options().write(true).open(&path).unwrap();
-            file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
-            assert!(holds("a"), "{damaged}");
-            assert!(load_crl(&app_at(&path)).is_empty(), "{damaged}: restarted");
+            second += 1;
+            let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(second);
+            file.set_modified(at).unwrap();
+        };
+        let aside = dir.path().join("crl.json.damaged");
+        for damaged in [
+            r#"{"revoked": ["go"#,
+            r#"{"revoked": "gone"}"#,
+            r#""gone""#,
+            r#"{"revoked": null}"#,
+        ] {
+            write(r#"["gone", 7]"#);
+            let app = app_at(&path);
+            assert!(load_crl(&app).is_revoked("gone"));
+            write(damaged);
+            assert!(load_crl(&app).is_revoked("gone"), "{damaged}");
+            let seen = app.part::<CrlStore>().cache().0;
+            let now = std::fs::metadata(&path).unwrap().modified().unwrap();
+            assert_eq!(seen, Some(now), "{damaged}: told once");
+            let restarted = app_at(&path);
+            assert!(load_crl(&restarted).is_empty(), "{damaged}: blocks nobody");
+            assert!(!caller_key_revoked(&restarted, "gone", None));
+
+            assert_eq!(revoke(&app, &["new"]), Ok(1), "{damaged}");
+            let kept = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(kept, r#"{"revoked": ["7", "gone", "new"]}"#, "{damaged}");
+            assert_eq!(std::fs::read_to_string(&aside).unwrap(), damaged);
+            assert_eq!(load_crl(&app).ids(), ["7", "gone", "new"], "{damaged}");
         }
-        let why = "its `revoked` is not a list";
-        assert_eq!(revoke(&app, &["b"]), Err(why.into()));
+        let app = app_at(&path);
+        assert_eq!(load_crl(&app).len(), 3);
         std::fs::remove_file(&path).unwrap();
-        assert!(holds("a"), "removed");
+        assert_eq!(load_crl(&app).len(), 3, "removed");
         assert_eq!(revoke(&app, &["b"]), Ok(1));
-        assert_eq!((holds("a"), holds("b")), (false, true), "a new list");
+        assert_eq!(load_crl(&app).ids(), ["b"], "a new list");
         std::fs::write(&path, r#"{"revoked": ["c"], "made": NaN}"#).unwrap();
         assert!(load_crl(&app_at(&path)).is_revoked("c"), "NaN beside it");
 
         std::fs::write(dir.path().join("file"), "").unwrap();
         std::fs::create_dir(dir.path().join("taken.tmp")).unwrap();
         std::fs::create_dir(dir.path().join("dir")).unwrap();
+        std::fs::write(dir.path().join("stuck"), "{").unwrap();
+        std::fs::create_dir(dir.path().join("stuck.damaged")).unwrap();
         for (name, error) in [
             ("taken", "[Errno 21] Is a directory: 'AT/taken.tmp'"),
-            ("file/crl.json", "[Errno 17] File exists: 'AT/file'"),
-            ("dir", "[Errno 21] Is a directory: 'AT/dir.tmp' -> 'AT/dir'"),
+            (
+                "file/crl.json",
+                "[Errno 20] Not a directory: 'AT/file/crl.json'",
+            ),
+            ("dir", "[Errno 21] Is a directory: 'AT/dir'"),
+            (
+                "stuck",
+                "[Errno 21] Is a directory: 'AT/stuck' -> 'AT/stuck.damaged'",
+            ),
         ] {
             let error = error.replace("AT", dir.path().to_str().unwrap());
             let app = app_at(&dir.path().join(name));

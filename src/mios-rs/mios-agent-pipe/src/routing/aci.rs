@@ -129,6 +129,15 @@ mod tests {
                 format!("één{}vier", cut("10", "characters")),
             ),
             (
+                "a blank that starts the kept end goes",
+                "ab cd e",
+                4,
+                0,
+                0.5,
+                "",
+                format!("ab{}e", cut("3", "characters")),
+            ),
+            (
                 "one character each way at least",
                 "abc",
                 1,

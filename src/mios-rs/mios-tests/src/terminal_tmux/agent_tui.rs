@@ -862,7 +862,7 @@ const CASES: &[Case] = &[
             t.wheel(true, 10, 100, 30)?;
             let held = top(
                 &t.until("the wheel moves the log", |s| {
-                    top(s, "Line") > "Line 210".to_owned()
+                    *top(s, "Line") > *"Line 210"
                 })?,
                 "Line",
             );
