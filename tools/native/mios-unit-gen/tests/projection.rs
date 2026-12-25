@@ -694,7 +694,7 @@ fn custom_dropin_with_contradictory_mitigation_fails_closed() {
 }
 
 #[test]
-fn renamed_dropin_missing_mitigations_fails_check_mode() {
+fn renamed_dropin_missing_mitigations_fails_check_and_render() {
     let temp = tempfile::tempdir().unwrap();
     write_fixture(
         temp.path(),
@@ -705,6 +705,8 @@ fn renamed_dropin_missing_mitigations_fails_check_mode() {
     let err = project_deployment(temp.path(), DeploymentKind::UkiCmdline, true, None)
         .unwrap_err()
         .to_string();
+    assert!(err.contains("missing required CPU mitigation"), "{err}");
+    let err = render_uki_cmdline(temp.path()).unwrap_err().to_string();
     assert!(err.contains("missing required CPU mitigation"), "{err}");
 }
 
@@ -798,7 +800,9 @@ fn deployment_cli_writes_then_checks_the_requested_root() {
     write_fixture(temp.path(), BLADE_KARG, "corrupt\n");
     let result = invoke(true);
     assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains(BLADE_KARG));
+    // The error is wrapped to 80 columns with a border, also inside a path.
+    let said = String::from_utf8_lossy(&result.stderr).replace(['│', '\n', ' '], "");
+    assert!(said.contains(BLADE_KARG), "{said}");
 }
 
 #[test]
