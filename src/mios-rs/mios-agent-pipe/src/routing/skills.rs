@@ -4,6 +4,7 @@ use crate::{
     app::App,
     ctx, db,
     dbwrite::{db_write, pg_mirror, Create},
+    dispatch::{has_inexact_number, INEXACT},
     federation::a2a_msg::a2a_now,
     identity::principal::passport_sign,
     info,
@@ -152,6 +153,10 @@ async fn run<'a>(
     }
     if py::strip(name).is_empty() {
         return refusal(name, "not_found", &[]);
+    }
+    // A step takes them as text, where `dispatch_mios_verb` could not tell a rounded number any more.
+    if has_inexact_number(params) {
+        return refusal(name, "inexact_number", &[INEXACT]);
     }
     let empty = Map::new();
     let params = params.as_object().unwrap_or(&empty);
@@ -834,10 +839,11 @@ mod tests {
         ] {
             let signed = signed_fields(&app(&[]), &json!(7), nul.as_object().unwrap(), session);
             assert_eq!(signed.get("session"), stored.as_ref(), "{session:?}");
-            assert_eq!(signed["params"], json!({"p": "a\u{fffd}b"}));
+            assert_eq!(signed["params"], json!({"p": "a\u{fffd}b"}), "{session:?}");
             assert_eq!(
                 (&signed["skill"], &signed["started_at"]),
-                (&json!(7), &json!("time::now()"))
+                (&json!(7), &json!("time::now()")),
+                "{session:?}"
             );
         }
 
@@ -853,7 +859,7 @@ mod tests {
             (&"q".repeat(200), &"q".repeat(60)),
             ("İx", "i-x"),
         ] {
-            assert_eq!(slug(query), expected);
+            assert_eq!(slug(query), expected, "{query}");
         }
         let history = [
             json!({"tool": "b", "args": {"k": "é", "n": [1, 2.0, null]}}),
@@ -988,6 +994,8 @@ mod tests {
                 "list-from" => json!([skill(json!({"steps": [
                     {"verb": "noop", "expand_from": ["l"]}, {"verb": "second"}]}))]),
                 "bad-args" => json!([skill(json!({"steps": [{"verb": "noop", "args": "text"}]}))]),
+                // A blank name is refused even when the database holds it.
+                "   " => json!([skill(json!({"steps": [{"verb": "second"}]}))]),
                 _ => json!([]),
             }
         } else if sql.starts_with("CREATE skill_invocation") && !sql.contains("unrecorded") {
@@ -1169,6 +1177,7 @@ mod tests {
                 "steps": [{"step": 0, "verb": verb, "success": false, "error": "malformed_step"}]})
         };
         let no_verb = "step 0: missing or invalid verb";
+        let long_number = json!({"topic": [1e20]});
         for (name, expected) in [
             (
                 "missing",
@@ -1184,6 +1193,11 @@ mod tests {
             ("unknown", refused("unknown", "not_found", json!([]))),
             ("   ", refused("   ", "not_found", json!([]))),
             ("empty", refused("empty", "empty_body", json!([]))),
+            // With the whole number that this float once was.
+            (
+                "pipeline",
+                refused("pipeline", "inexact_number", json!([INEXACT])),
+            ),
             (
                 "bad-body",
                 refused(
@@ -1219,8 +1233,13 @@ mod tests {
                 malformed("bad-args", "noop", "step 0 (noop): args must be a mapping"),
             ),
         ] {
+            let given = if name == "pipeline" {
+                &long_number
+            } else {
+                &none
+            };
             assert_eq!(
-                run(&app, name, &none, None, &tool).await,
+                run(&app, name, given, None, &tool).await,
                 expected,
                 "{name}"
             );

@@ -211,7 +211,7 @@ mod tests {
             ),
         ] {
             let verdict = decide_proposal(&proposal(kind), 0.75, 0.5, &may, &never, 0.0, false);
-            assert_eq!(py::dumps(&verdict), expected);
+            assert_eq!(py::dumps(&verdict), expected, "{kind}");
         }
     }
 }

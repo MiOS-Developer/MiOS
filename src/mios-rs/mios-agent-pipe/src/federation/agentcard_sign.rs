@@ -18,11 +18,15 @@ pub fn jcs_canonicalize(value: &Value) -> Vec<u8> {
     py::json(value).compact(true, false).into_bytes()
 }
 
-/// The RFC 7515 signing input: the protected header and the card without its signatures.
-fn signing_input(protected: &str, card: &Value) -> String {
+/// The card without these members.
+fn without(card: &Value, members: &[&str]) -> Value {
     let mut payload = card.as_object().cloned().unwrap_or_default();
-    payload.shift_remove(SIGNATURES);
-    let payload = jcs_canonicalize(&Value::Object(payload));
+    payload.retain(|name, _| !members.contains(&name.as_str()));
+    Value::Object(payload)
+}
+
+/// The RFC 7515 signing input: the protected header and the canonical card without its signatures.
+fn signing_input(protected: &str, payload: &[u8]) -> String {
     format!("{protected}.{}", URL_SAFE_NO_PAD.encode(payload))
 }
 
@@ -35,26 +39,38 @@ pub fn agent_card_signature(app: &Arc<App>, card: &Value) -> Option<Value> {
 pub fn sign_agent_card(card: &Value, key: &SigningKey, kid: &str) -> Value {
     let header = jcs_canonicalize(&json!({"alg": ALGORITHM, "kid": kid}));
     let protected = URL_SAFE_NO_PAD.encode(header);
-    let signature = key.sign(signing_input(&protected, card).as_bytes());
+    let payload = jcs_canonicalize(&without(card, &[SIGNATURES]));
+    let signature = key.sign(signing_input(&protected, &payload).as_bytes());
     json!({
         "protected": protected,
         "signature": URL_SAFE_NO_PAD.encode(signature.to_bytes()),
     })
 }
 
-/// (verdict, reason) for the card's first signature under a key the caller trusts; the verdict is
-/// None for an unsigned card.
-pub fn verify_agent_card_signature(card: &Value, key: &VerifyingKey) -> (Option<bool>, String) {
-    match card[SIGNATURES].as_array().and_then(|rows| rows.first()) {
-        None => (None, "unsigned".into()),
-        Some(entry) => match check_entry(card, entry, key) {
-            Ok(()) => (Some(true), "ok".into()),
-            Err(reason) => (Some(false), reason),
-        },
+/// (verdict, reason) for the first signature of a card as its sender wrote it, under the key on file for that sender;
+/// the verdict is None for an unsigned card.
+pub fn verify_sent_card(card: &py::Kept, key: Option<&VerifyingKey>) -> (Option<bool>, String) {
+    let rows = card.value[SIGNATURES].as_array();
+    let Some(entry) = rows.and_then(|rows| rows.first()) else {
+        return (None, "unsigned".into());
+    };
+    // The last is our own note of where the card came from.
+    let payload = without(&card.value, &[SIGNATURES, "_fetched_from"]);
+    // What Python cannot write as UTF-8, it cannot check either.
+    let readable = card.has_str(&payload) && !card.odd_key;
+    let text = String::from_utf8_lossy(&jcs_canonicalize(&payload)).into_owned();
+    let payload = readable.then(|| card.dumped(&text));
+    match check_entry(&card.plain(entry.clone()), payload, key) {
+        Ok(()) => (Some(true), "ok".into()),
+        Err(reason) => (Some(false), reason),
     }
 }
 
-fn check_entry(card: &Value, entry: &Value, key: &VerifyingKey) -> Result<(), String> {
+fn check_entry(
+    entry: &Value,
+    payload: Option<String>,
+    key: Option<&VerifyingKey>,
+) -> Result<(), String> {
     let field = |name: &str| {
         Some(&entry[name])
             .filter(|value| py::truthy(value))
@@ -64,13 +80,16 @@ fn check_entry(card: &Value, entry: &Value, key: &VerifyingKey) -> Result<(), St
     let (protected, signature) = (field("protected")?, field("signature")?);
     let header: Value = b64url_decode(&protected)
         .ok()
-        .and_then(|header| serde_json::from_slice(&header).ok())
+        .and_then(|header| py::loads_bytes(&header).ok())
         .ok_or("bad_protected_header")?;
     if header["alg"] != ALGORITHM {
         return Err(format!("unsupported_alg:{}", py::str(&header["alg"])));
     }
+    let key = key.ok_or("no_public_key")?;
     let signature = b64url_decode(&signature).map_err(|e| format!("verify_error:{e}"))?;
-    check_signature(key, signing_input(&protected, card).as_bytes(), &signature)
+    let payload = payload.ok_or("verify_error:a value cannot be read exactly")?;
+    let input = signing_input(&protected, payload.as_bytes());
+    check_signature(key, input.as_bytes(), &signature)
 }
 
 /// `base64.urlsafe_b64decode` after its padding is put back.
@@ -118,8 +137,61 @@ mod tests {
             let mut card = card.clone();
             card["name"] = row[0].clone();
             card["signatures"] = row[1].clone();
-            let (verdict, reason) = verify_agent_card_signature(&card, &key);
+            let sent = py::Kept::whole(card.to_string().as_bytes()).unwrap();
+            let (verdict, reason) = verify_sent_card(&sent, Some(&key));
             assert_eq!(json!([verdict, reason]), json!([row[2], row[3]]), "{row}");
+        }
+
+        // Cards as they arrive. The signature is the Python's over {"at":[123456789012345678901,1e+16,-1.5,"é"],"name":"X"}.
+        let signed = r#"{"protected":"eyJhbGciOiJFZERTQSIsImtpZCI6InYxIn0","signature":"LP9Q36je21KB2WJLYQiHVI_5IKHhFGCYwa1p2rR1ddLGS8reYYqJXsXhct__61UYqkMI0vzuyVjrqSDw1I6oAw"}"#;
+        for (label, card, key, reason) in [
+            (
+                "signed",
+                r#"{"name":"X", "at":[123456789012345678901,1e16,-1.5,"\u00e9"],"#,
+                Some(&key),
+                "ok",
+            ),
+            (
+                "our own note",
+                r#"{"_fetched_from":"y","name":"X","at":[123456789012345678901,1e16,-1.5,"é"],"#,
+                Some(&key),
+                "ok",
+            ),
+            (
+                "no key",
+                r#"{"name":"X","at":[123456789012345678901,1e16,-1.5,"é"],"#,
+                None,
+                "no_public_key",
+            ),
+            (
+                "another number",
+                r#"{"name":"X","at":[123456789012345678902,1e16,-1.5,"é"],"#,
+                Some(&key),
+                "invalid_signature",
+            ),
+            (
+                "a word more",
+                r#"{"name":"X","at":[123456789012345678901,1e16,-1.5,"é"],"b":1,"#,
+                Some(&key),
+                "invalid_signature",
+            ),
+            (
+                "half a character",
+                r#"{"name":"\ud800","#,
+                Some(&key),
+                "verify_error:a value cannot be read exactly",
+            ),
+            (
+                "half a character in a name",
+                r#"{"\ud800":1,"#,
+                Some(&key),
+                "verify_error:a value cannot be read exactly",
+            ),
+        ] {
+            let text = format!(r#"{card}"signatures":[{signed}]}}"#);
+            let sent = py::Kept::whole(text.as_bytes()).unwrap();
+            let (verdict, said) = verify_sent_card(&sent, key);
+            assert_eq!((verdict, &*said), (Some(reason == "ok"), reason), "{label}");
         }
     }
 }

@@ -411,8 +411,10 @@ async fn ownership() {
 
 /// What the caller chose and what the model is sent; null means nothing under that name.
 async fn requests() {
-    let harness: Vec<String> = (0..25).map(|n| format!("harness_tool_{n}")).collect();
+    let harness =
+        |n: usize| -> Vec<String> { (0..n).map(|n| format!("harness_tool_{n}")).collect() };
     let all = json!(["f1", ADDED[0], ADDED[1]]);
+    let below = [harness(23), ADDED.map(String::from).to_vec()].concat();
     for row in rows(&json!([
         ["nothing", ["f1"], {}, all,
             {"model": "small", "stream": false, "temperature": 0.15, "tool_choice": null, "parallel_tool_calls": false,
@@ -429,7 +431,12 @@ async fn requests() {
         ["no tools", ["f1"], {"tool_choice": "none"}, [], {"tools": null, "tool_choice": null}],
         ["any tool", ["f1"], {"tool_choice": "auto"}, all, {"tool_choice": "auto"}],
         ["a verb of the host", ["system_status", "client_extra"], {}, ["system_status", "client_extra"], {}],
-        ["as many tools as the cap", harness, {}, harness, {}],
+        ["one tool below the cap", harness(23), {}, below, {}],
+        ["as many tools as the cap", harness(24), {}, harness(24), {}],
+        ["more tools than the cap", harness(25), {}, harness(25), {}],
+        ["the tools of many servers", harness(169), {"tool_choice": "auto"}, harness(169), {"tool_choice": "auto"}],
+        ["no tool of the caller's", [], {}, ADDED, {}],
+        ["a tool without a name", [""], {}, ["", ADDED[0], ADDED[1]], {}],
         ["a tool twice", ["dup_fn", "dup_fn", "other_fn"], {}, ["dup_fn", "other_fn", ADDED[0], ADDED[1]], {}]
     ])) {
         let [label, own, chosen, tools, sent] = rows(row) else {
@@ -1409,7 +1416,23 @@ fn text_and_requests_are_read_as_python_reads_them() {
         }
         assert_eq!(has_client_tools(&body), wanted, "{choice}");
     }
-    assert!(!has_client_tools(&json!({"tools": []})));
+    let act = json!([{"name": "act"}]);
+    for (body, wanted) in [
+        (json!(null), false),
+        (json!([]), false),
+        (json!("invalid"), false),
+        (json!({"tools": []}), false),
+        (json!({"tools": "all"}), false),
+        (json!({"tools": 123}), false),
+        (json!({"messages": []}), false),
+        (json!({"tools": act, "tool_choice": "required"}), true),
+        (
+            json!({"tools": act, "tool_choice": {"type": "function", "function": {"name": "act"}}}),
+            true,
+        ),
+    ] {
+        assert_eq!(has_client_tools(&body), wanted, "{body}");
+    }
 
     for (status, text, failed) in [
         (503, "", true),

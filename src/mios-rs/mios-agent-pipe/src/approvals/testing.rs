@@ -658,6 +658,33 @@ async fn second_step() {
     database.client.batch_execute(elsewhere).await.unwrap();
     assert_eq!(portals.step(&cookie, "").await.0, 403);
 
+    // A step holds only while the password it began with is the person's.
+    let back = format!("password_hash = '{PASSWORD_HASH}', enabled = true");
+    for (case, now) in [
+        ("another password", "password_hash = '$6$other'"),
+        ("switched off", "enabled = false"),
+    ] {
+        for (mode, portals, form) in [("on", &on, "right"), ("dry-run", &dry_run, "skip=1")] {
+            auth::forgive_attempts(&portals.app, COUNTED);
+            let cookie = portals.password().await;
+            let set = |to: &str| format!("UPDATE account SET {to} WHERE name = '{PERSON}'");
+            database.client.batch_execute(&set(now)).await.unwrap();
+            let code = format!("code={}", portals.code());
+            let form = if form == "right" { &code } else { form };
+            let (status, cookies, page) = portals.step(&cookie, form).await;
+            assert!(
+                status == 403 && cookies.is_empty() && page.contains("Your password changed."),
+                "{case}, {mode}: {status} {cookies:?} {page}"
+            );
+            database.client.batch_execute(&set(&back)).await.unwrap();
+            let again = portals.step(&cookie, form).await;
+            assert!(
+                again.0 == 403 && again.2.contains("This sign-in ended."),
+                "{case}, {mode}"
+            );
+        }
+    }
+
     // Another screen says yes, or no.
     for (said, want) in [("allow", 303), ("deny", 403)] {
         portals.list().await;

@@ -903,14 +903,30 @@ pub fn uuid_hex() -> String {
     id.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// `type(value).__name__`
+pub fn type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "NoneType",
+        Value::Bool(_) => "bool",
+        Value::Number(n) if n.is_f64() => "float",
+        Value::Number(_) => "int",
+        Value::String(_) => "str",
+        Value::Array(_) => "list",
+        Value::Object(_) => "dict",
+    }
+}
+
 /// One log line, as the Python service printed it.
 pub fn log(level: &str, text: impl std::fmt::Display) {
     use std::io::Write;
+    let _ = writeln!(std::io::stdout(), "{}", log_line(level, &text.to_string()));
+}
+
+/// Every line of the service is made here, without the keys, passwords and e-mail addresses in it.
+fn log_line(level: &str, text: &str) -> String {
     let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S,%3f");
-    let _ = writeln!(
-        std::io::stdout(),
-        "[mios-agent-pipe] {stamp} {level} {text}"
-    );
+    let text = crate::redact::redact(text).0;
+    format!("[mios-agent-pipe] {stamp} {level} {text}")
 }
 
 #[macro_export]
@@ -924,6 +940,22 @@ macro_rules! error { ($($t:tt)*) => { $crate::py::log("ERROR", format_args!($($t
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_log_line_holds_no_key() {
+        let key = format!("sk-{}", "a".repeat(40));
+        let line = log_line("INFO", &format!("token={key} for dock"));
+        assert!(line.starts_with("[mios-agent-pipe] 2"), "{line}");
+        assert!(
+            line.ends_with(" INFO token=[REDACTED_API_KEY] for dock"),
+            "{line}"
+        );
+        let line = log_line("ERROR", &format!("call with {key}\nmail a@b.org"));
+        assert!(
+            line.ends_with("call with [REDACTED_API_KEY]\nmail [REDACTED_EMAIL]"),
+            "{line}"
+        );
+    }
 
     #[test]
     #[rustfmt::skip]
