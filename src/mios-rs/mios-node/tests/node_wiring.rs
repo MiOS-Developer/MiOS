@@ -13,6 +13,7 @@ use mios_node::scheduler::TaskPriority;
 use mios_node::state_sync::{StateElement, VectorClock};
 use std::collections::HashMap;
 use std::fs;
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -44,21 +45,27 @@ fn test_config(
         route_fail_strikes: 3,
         route_recovery_dwell: Duration::from_secs(120),
         route_recovery_strikes: 3,
+        proc_stat_path: PathBuf::from("/proc/stat"),
+        proc_meminfo_path: PathBuf::from("/proc/meminfo"),
     }
 }
 
 #[tokio::test]
 async fn heartbeat_reports_measured_metrics_over_loopback() {
     let dir_a = tempfile::tempdir().unwrap();
-    let dir_b = tempfile::tempdir().unwrap();
     let sock_a = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
-    let sock_b = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let rx_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let addr_a = sock_a.local_addr().unwrap();
-    let addr_b = sock_b.local_addr().unwrap();
+    let addr_rx = rx_sock.local_addr().unwrap();
+
+    // Seed deterministic /proc/stat snapshot 0 (idle=900, total=1000).
+    let proc_stat_path = dir_a.path().join("proc_stat");
+    let proc_stat_tmp = dir_a.path().join("proc_stat.tmp");
+    fs::write(&proc_stat_path, "cpu  100 0 0 900 0 0 0 0 0 0\n").unwrap();
 
     let mut cfg_a = test_config(
         addr_a,
-        addr_b,
+        addr_rx,
         dir_a
             .path()
             .join("state.json")
@@ -66,26 +73,10 @@ async fn heartbeat_reports_measured_metrics_over_loopback() {
             .unwrap()
             .to_string(),
     );
-    cfg_a.heartbeat_interval = Duration::from_millis(50);
+    cfg_a.heartbeat_interval = Duration::from_millis(100);
+    cfg_a.proc_stat_path = proc_stat_path.clone();
 
     let node_a = Arc::new(MiOSNode::with_config(101, cfg_a).unwrap());
-    let node_b = Arc::new(
-        MiOSNode::with_config(
-            202,
-            test_config(
-                addr_b,
-                addr_a,
-                dir_b
-                    .path()
-                    .join("state.json")
-                    .to_str()
-                    .unwrap()
-                    .to_string(),
-            ),
-        )
-        .unwrap(),
-    );
-
     let task_a = {
         let n = node_a.clone();
         let s = sock_a.clone();
@@ -93,47 +84,68 @@ async fn heartbeat_reports_measured_metrics_over_loopback() {
             let _ = n.run_with_socket(s).await;
         })
     };
-    let task_b = {
-        let n = node_b.clone();
-        let s = sock_b.clone();
-        tokio::spawn(async move {
-            let _ = n.run_with_socket(s).await;
-        })
-    };
 
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let peer = loop {
-        if let Some(p) = node_b.routing_table.lock().unwrap().get(&101).cloned() {
-            break p;
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(750);
+    let mut buf = vec![0u8; 4096];
+    let mut heartbeats: Vec<HeartbeatPayload> = Vec::new();
+    let mut advanced_stat = false;
+
+    while tokio::time::Instant::now() < deadline && heartbeats.len() < 3 {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(remaining, rx_sock.recv_from(&mut buf)).await {
+            Ok(Ok((len, _))) => {
+                if let Ok(frame) = Frame::decode(&buf[..len]) {
+                    if frame.header.msg_type == MessageType::Heartbeat
+                        && frame.header.node_id == 101
+                    {
+                        let payload: HeartbeatPayload =
+                            serde_json::from_slice(&frame.payload).expect("valid heartbeat JSON");
+                        heartbeats.push(payload);
+                        if !advanced_stat {
+                            // Advance /proc/stat delta: busy +80, idle +20, total +100 -> 80% CPU.
+                            fs::write(&proc_stat_tmp, "cpu  180 0 0 920 0 0 0 0 0 0\n").unwrap();
+                            fs::rename(&proc_stat_tmp, &proc_stat_path).unwrap();
+                            advanced_stat = true;
+                        }
+                    }
+                }
+            }
+            Ok(Err(e)) => panic!("udp recv error: {e}"),
+            Err(_) => break,
         }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for heartbeat from node 101"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    }
 
     task_a.abort();
-    task_b.abort();
+
+    assert!(
+        heartbeats.len() >= 3,
+        "expected at least 3 heartbeat frames within 750ms at 100ms interval, got {}",
+        heartbeats.len()
+    );
 
     let live_mem_kb = read_live_mem_available_kb();
+    let sample_hb = &heartbeats[1];
     assert!(
-        peer.mem_available_kb > 0,
+        sample_hb.mem_available_kb > 0,
         "expected measured MemAvailable > 0 KB"
     );
     let tolerance = (live_mem_kb as i64 / 4).max(256_000);
-    let diff = (peer.mem_available_kb as i64 - live_mem_kb as i64).abs();
+    let diff = (sample_hb.mem_available_kb as i64 - live_mem_kb as i64).abs();
     assert!(
         diff <= tolerance,
         "heartbeat mem_available_kb ({}) did not match live /proc/meminfo ({}) within {} KB",
-        peer.mem_available_kb,
+        sample_hb.mem_available_kb,
         live_mem_kb,
         tolerance
     );
+
+    let observed_cpu: Vec<u8> = heartbeats.iter().map(|h| h.cpu_load_pct).collect();
     assert!(
-        peer.cpu_load_pct <= 100,
-        "cpu_load_pct out of range: {}",
-        peer.cpu_load_pct
+        heartbeats
+            .iter()
+            .any(|h| (79..=81).contains(&h.cpu_load_pct) && h.cpu_load_pct != 15),
+        "expected computed cpu_load_pct near 80% (not hardcoded 15%), got {:?}",
+        observed_cpu
     );
 }
 

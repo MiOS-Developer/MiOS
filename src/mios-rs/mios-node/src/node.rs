@@ -17,6 +17,7 @@ use chrono::Utc;
 use std::collections::HashMap;
 use std::fs;
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -99,6 +100,8 @@ pub struct NodeConfig {
     pub route_fail_strikes: u32,
     pub route_recovery_dwell: Duration,
     pub route_recovery_strikes: u32,
+    pub proc_stat_path: PathBuf,
+    pub proc_meminfo_path: PathBuf,
 }
 
 impl NodeConfig {
@@ -121,6 +124,8 @@ impl NodeConfig {
                 "MIOS_BLADE_COLLAPSE_RECOVER_DWELL_S",
             )?,
             route_recovery_strikes: require_positive_u32("MIOS_NODE_ROUTE_RECOVERY_STRIKES")?,
+            proc_stat_path: PathBuf::from("/proc/stat"),
+            proc_meminfo_path: PathBuf::from("/proc/meminfo"),
         })
     }
 }
@@ -171,28 +176,34 @@ pub fn parse_proc_meminfo_available_kb(content: &str) -> Option<u32> {
     Some(val.min(u32::MAX as u64) as u32)
 }
 
-/// Reads available memory in KiB from `/proc/meminfo`; returns `0` if unavailable.
-pub fn sample_mem_available_kb() -> u32 {
-    fs::read_to_string("/proc/meminfo")
+/// Reads available memory in KiB from `path`; returns `0` if unavailable.
+pub fn sample_mem_available_kb_from(path: &Path) -> u32 {
+    fs::read_to_string(path)
         .ok()
         .and_then(|content| parse_proc_meminfo_available_kb(&content))
         .unwrap_or(0)
 }
 
+/// Reads available memory in KiB from `/proc/meminfo`; returns `0` if unavailable.
+pub fn sample_mem_available_kb() -> u32 {
+    sample_mem_available_kb_from(Path::new("/proc/meminfo"))
+}
+
 struct CpuSampler {
+    path: PathBuf,
     prev: Option<(u64, u64)>,
 }
 
 impl CpuSampler {
-    fn new() -> Self {
-        let prev = fs::read_to_string("/proc/stat")
+    fn new(path: PathBuf) -> Self {
+        let prev = fs::read_to_string(&path)
             .ok()
             .and_then(|content| parse_proc_stat_cpu(&content));
-        Self { prev }
+        Self { path, prev }
     }
 
     fn sample(&mut self) -> u8 {
-        let curr = match fs::read_to_string("/proc/stat")
+        let curr = match fs::read_to_string(&self.path)
             .ok()
             .and_then(|content| parse_proc_stat_cpu(&content))
         {
@@ -335,17 +346,19 @@ impl MiOSNode {
         let node_id = self.node_id;
         let broadcast_hb = self.config.broadcast_addr;
         let heartbeat_interval = self.config.heartbeat_interval;
+        let proc_stat_path = self.config.proc_stat_path.clone();
+        let proc_meminfo_path = self.config.proc_meminfo_path.clone();
         let active_tasks_hb = self.active_tasks.clone();
         let socket_hb = socket.clone();
         _bg_tasks.0.push(tokio::spawn(async move {
             let mut interval = time::interval(heartbeat_interval);
-            let mut cpu_sampler = CpuSampler::new();
+            let mut cpu_sampler = CpuSampler::new(proc_stat_path);
             loop {
                 interval.tick().await;
                 let payload = HeartbeatPayload {
                     uptime_secs: start_instant.elapsed().as_secs(),
                     cpu_load_pct: cpu_sampler.sample(),
-                    mem_available_kb: sample_mem_available_kb(),
+                    mem_available_kb: sample_mem_available_kb_from(&proc_meminfo_path),
                     active_tasks: active_tasks_hb.load(Ordering::Relaxed),
                 };
                 if let Ok(payload_bytes) = serde_json::to_vec(&payload) {
