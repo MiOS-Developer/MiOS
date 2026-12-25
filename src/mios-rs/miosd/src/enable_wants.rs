@@ -44,7 +44,9 @@ pub fn plan(toml_text: &str, script: &str) -> Result<Plan, String> {
     }
     for name in units.iter().chain(std::iter::once(&target)) {
         if name.is_empty() || name.contains('/') || name.starts_with('.') {
-            return Err(format!("{script}: unit name {name:?} is not a bare unit name"));
+            return Err(format!(
+                "{script}: unit name {name:?} is not a bare unit name"
+            ));
         }
     }
     Ok(Plan { target, units })

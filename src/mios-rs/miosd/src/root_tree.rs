@@ -93,7 +93,11 @@ pub struct VerifyInputs {
 impl VerifyInputs {
     fn gather() -> Self {
         let ok = |c: &mut Command| {
-            c.stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+            c.stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
         };
         let have = |b: &str| {
             std::env::var_os("PATH")
@@ -107,8 +111,9 @@ impl VerifyInputs {
             usr_mount_opts: usr_mount_opts(&mounts),
             fsverity: (have("fsverity") && Path::new("/sys/fs/fsverity").exists())
                 .then(|| ok(Command::new("fsverity").args(["measure", "/usr/lib/os-release"]))),
-            ostree_status: have("ostree")
-                .then(|| ok(Command::new("ostree").args(["admin", "status", "--print-current-dir"]))),
+            ostree_status: have("ostree").then(|| {
+                ok(Command::new("ostree").args(["admin", "status", "--print-current-dir"]))
+            }),
         }
     }
 }
@@ -128,10 +133,15 @@ pub fn usr_mount_opts(mounts: &str) -> Option<String> {
 pub fn root_verify(i: &VerifyInputs) -> Result<Vec<String>, String> {
     let mut ok = Vec::new();
     if !i.ostree_booted {
-        return Err(format!("{OSTREE_MARKER} missing -- not an ostree/bootc rootfs"));
+        return Err(format!(
+            "{OSTREE_MARKER} missing -- not an ostree/bootc rootfs"
+        ));
     }
     ok.push("ostree-booted: ok".into());
-    let osr = i.os_release.as_deref().ok_or("/usr/lib/os-release not readable")?;
+    let osr = i
+        .os_release
+        .as_deref()
+        .ok_or("/usr/lib/os-release not readable")?;
     if !osr.lines().any(|l| l.starts_with("ID=")) {
         return Err("/usr/lib/os-release missing ID=".into());
     }
@@ -187,7 +197,12 @@ fn read_env_file(path: &str) -> Vec<(String, String)> {
         .filter_map(|l| {
             let l = l.trim();
             let (k, v) = l.split_once('=')?;
-            (!l.starts_with('#')).then(|| (k.trim().to_string(), v.trim().trim_matches(['"', '\'']).to_string()))
+            (!l.starts_with('#')).then(|| {
+                (
+                    k.trim().to_string(),
+                    v.trim().trim_matches(['"', '\'']).to_string(),
+                )
+            })
         })
         .collect()
 }
@@ -217,9 +232,17 @@ fn tracked_files(src: &Path) -> Result<Vec<Vec<u8>>, String> {
     if !out.status.success() {
         return Err(format!("Git ls-files failed in {}", src.display()));
     }
-    let files: Vec<Vec<u8>> = out.stdout.split(|b| *b == 0).filter(|s| !s.is_empty()).map(|s| s.to_vec()).collect();
+    let files: Vec<Vec<u8>> = out
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_vec())
+        .collect();
     if files.is_empty() {
-        return Err(format!("Git ls-files produced no tracked files in {}", src.display()));
+        return Err(format!(
+            "Git ls-files produced no tracked files in {}",
+            src.display()
+        ));
     }
     Ok(files)
 }
@@ -243,14 +266,19 @@ fn sync(mode: SyncMode) -> Result<i32, Refused> {
         .filter(|p| is_repo(p));
     if src.is_none() {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/root".into());
-        src = ["/mnt/mios-root".to_string(), format!("{home}/MiOS"), "/var/lib/mios/agents/MiOS".to_string()]
-            .iter()
-            .map(PathBuf::from)
-            .find(|p| is_repo(p));
+        src = [
+            "/mnt/mios-root".to_string(),
+            format!("{home}/MiOS"),
+            "/var/lib/mios/agents/MiOS".to_string(),
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .find(|p| is_repo(p));
     }
     let src = src.ok_or_else(|| r("No code-server workspace repo found"))?;
     let src = fs::canonicalize(&src).map_err(|_| r("No code-server workspace repo found"))?;
-    let dest_abs = fs::canonicalize(&dest).map_err(|_| Refused(format!("Target root '{dest}' does not exist")))?;
+    let dest_abs = fs::canonicalize(&dest)
+        .map_err(|_| Refused(format!("Target root '{dest}' does not exist")))?;
     if src == dest_abs {
         return Err(r("SRC and DEST are the same path"));
     }
@@ -259,16 +287,31 @@ fn sync(mode: SyncMode) -> Result<i32, Refused> {
         .map(|p| dest_abs.join(p))
         .find_map(|p| fs::read_to_string(p).ok());
     let is_mios = osr
-        .map(|t| t.lines().any(|l| l.to_ascii_lowercase().starts_with("variant_id=mios") || l.to_ascii_lowercase().starts_with("name=\"mios") || l.to_ascii_lowercase().starts_with("name=mios")))
+        .map(|t| {
+            t.lines().any(|l| {
+                l.to_ascii_lowercase().starts_with("variant_id=mios")
+                    || l.to_ascii_lowercase().starts_with("name=\"mios")
+                    || l.to_ascii_lowercase().starts_with("name=mios")
+            })
+        })
         .unwrap_or(false);
     if !is_mios {
-        return Err(Refused(format!("Target root '{}' is not a MiOS deploy", dest_abs.display())));
+        return Err(Refused(format!(
+            "Target root '{}' is not a MiOS deploy",
+            dest_abs.display()
+        )));
     }
-    sync_gate(Path::new(OSTREE_MARKER).exists(), writable(&dest_abs.join("usr"))).map_err(Refused)?;
+    sync_gate(
+        Path::new(OSTREE_MARKER).exists(),
+        writable(&dest_abs.join("usr")),
+    )
+    .map_err(Refused)?;
 
     let files = tracked_files(&src).map_err(Refused)?;
     let euid = unsafe { libc::geteuid() };
-    let mut rsync: Vec<String> = ["-a", "--no-implied-dirs", "--from0", "--files-from=-"].map(String::from).to_vec();
+    let mut rsync: Vec<String> = ["-a", "--no-implied-dirs", "--from0", "--files-from=-"]
+        .map(String::from)
+        .to_vec();
     if euid == 0 {
         rsync.push("--chown=0:0".into());
     } else if dest_abs == Path::new("/") && mode == SyncMode::Apply {
@@ -279,7 +322,10 @@ fn sync(mode: SyncMode) -> Result<i32, Refused> {
     }
     if prune {
         rsync.push("--delete-missing-args".into());
-        log("sync-to-root", "PRUNE=1: files absent from SRC's tracked set will be removed from DEST");
+        log(
+            "sync-to-root",
+            "PRUNE=1: files absent from SRC's tracked set will be removed from DEST",
+        );
     }
 
     // Native overlay paths are protected; files with ${MIOS_ placeholders are rendered on a private stage.
@@ -295,8 +341,13 @@ fn sync(mode: SyncMode) -> Result<i32, Refused> {
             .ok()
             .filter(|o| o.status.success())
             .ok_or_else(|| r("Native catalog verification failed before sync"))?;
-        for l in String::from_utf8_lossy(&o.stdout).lines().filter(|l| !l.is_empty()) {
-            let e = l.strip_prefix("./").ok_or_else(|| r("Invalid native overlay path"))?;
+        for l in String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter(|l| !l.is_empty())
+        {
+            let e = l
+                .strip_prefix("./")
+                .ok_or_else(|| r("Invalid native overlay path"))?;
             protected.insert(format!("usr/{e}"));
         }
     }
@@ -306,18 +357,32 @@ fn sync(mode: SyncMode) -> Result<i32, Refused> {
         if protected.contains(&rel) {
             continue;
         }
-        if matches!(rel.as_str(), "etc/usbguard/rules.conf" | "etc/usbguard/usbguard-daemon.conf" | "usr/lib/usbguard/usbguard-daemon.conf") {
+        if matches!(
+            rel.as_str(),
+            "etc/usbguard/rules.conf"
+                | "etc/usbguard/usbguard-daemon.conf"
+                | "usr/lib/usbguard/usbguard-daemon.conf"
+        ) {
             private.push(f.clone());
             continue;
         }
-        let unit_dir = ["usr/share/containers/systemd/", "etc/containers/systemd/", "usr/lib/systemd/system/", "usr/lib/systemd/user/", "etc/systemd/system/", "etc/systemd/user/"]
-            .iter()
-            .any(|p| rel.starts_with(p));
+        let unit_dir = [
+            "usr/share/containers/systemd/",
+            "etc/containers/systemd/",
+            "usr/lib/systemd/system/",
+            "usr/lib/systemd/user/",
+            "etc/systemd/system/",
+            "etc/systemd/user/",
+        ]
+        .iter()
+        .any(|p| rel.starts_with(p));
         if unit_dir {
             let p = src.join(&rel);
             let md = fs::symlink_metadata(&p);
             if md.map(|m| m.is_file()).unwrap_or(false)
-                && fs::read(&p).map(|b| b.windows(6).any(|w| w == b"${MIOS_")).unwrap_or(false)
+                && fs::read(&p)
+                    .map(|b| b.windows(6).any(|w| w == b"${MIOS_"))
+                    .unwrap_or(false)
             {
                 units.push(f.clone());
                 continue;
@@ -339,7 +404,20 @@ fn sync(mode: SyncMode) -> Result<i32, Refused> {
         fs::create_dir_all(&st).map_err(|_| r("Cannot stage unit rendering"))?;
         let mut list = vec![vendor.as_bytes().to_vec()];
         list.extend(units.iter().cloned());
-        let staged = run_rsync(&["-a", "--no-implied-dirs", "--no-owner", "--no-group", "--from0", "--files-from=-"].map(String::from), &list, &src, &st);
+        let staged = run_rsync(
+            &[
+                "-a",
+                "--no-implied-dirs",
+                "--no-owner",
+                "--no-group",
+                "--from0",
+                "--files-from=-",
+            ]
+            .map(String::from),
+            &list,
+            &src,
+            &st,
+        );
         let rendered = staged == 0
             && Command::new(renderer)
                 .arg("--root")
@@ -355,7 +433,16 @@ fn sync(mode: SyncMode) -> Result<i32, Refused> {
         }
         stage = Some(st);
     }
-    log("sync-to-root", &format!("Mode={mode:?}  src={}  dest={}  files={}  prune={}", src.display(), dest_abs.display(), files.len(), prune as u8));
+    log(
+        "sync-to-root",
+        &format!(
+            "Mode={mode:?}  src={}  dest={}  files={}  prune={}",
+            src.display(),
+            dest_abs.display(),
+            files.len(),
+            prune as u8
+        ),
+    );
     let mut rc = run_rsync(&rsync, &plain, &src, &dest_abs);
     if rc == 0 {
         if let Some(st) = &stage {
@@ -374,7 +461,10 @@ fn sync(mode: SyncMode) -> Result<i32, Refused> {
         if mode == SyncMode::Apply {
             log("sync-to-root", &format!("OK: applied {} tracked file(s) to {}. Restart affected services / mios-sync-env if config changed", files.len(), dest_abs.display()));
         } else {
-            log("sync-to-root", "OK: dry-run complete. Re-run 'miosd root sync apply' to make it live");
+            log(
+                "sync-to-root",
+                "OK: dry-run complete. Re-run 'miosd root sync apply' to make it live",
+            );
         }
     } else {
         log("sync-to-root", &format!("Rsync exited rc={rc}"));
@@ -425,7 +515,11 @@ pub fn forge_endpoint(url: &str) -> Result<(String, u16), String> {
         return Err(bad());
     }
     let host = host.trim_matches(['[', ']']).to_string();
-    let addrs: Vec<IpAddr> = (host.as_str(), port).to_socket_addrs().map_err(|_| "Forge address [urls].forge does not resolve".to_string())?.map(|a| a.ip()).collect();
+    let addrs: Vec<IpAddr> = (host.as_str(), port)
+        .to_socket_addrs()
+        .map_err(|_| "Forge address [urls].forge does not resolve".to_string())?
+        .map(|a| a.ip())
+        .collect();
     if addrs.is_empty() || !addrs.iter().all(|a| a.is_loopback()) {
         return Err("invalid Forge loopback endpoint".into());
     }
@@ -433,11 +527,22 @@ pub fn forge_endpoint(url: &str) -> Result<(String, u16), String> {
 }
 
 fn pct(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
 }
 
 fn cred(args: &[&str]) -> Result<String, String> {
-    let o = Command::new("/usr/libexec/mios/mios-credential").args(args).output().map_err(|e| format!("mios-credential: {e}"))?;
+    let o = Command::new("/usr/libexec/mios/mios-credential")
+        .args(args)
+        .output()
+        .map_err(|e| format!("mios-credential: {e}"))?;
     if !o.status.success() {
         return Err(format!("mios-credential {} failed", args.join(" ")));
     }
@@ -463,25 +568,46 @@ fn trusted_ancestors(p: &Path) -> Result<(), String> {
 
 fn read_protected(p: &Path, max: usize) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let f = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(p).map_err(|e| e.to_string())?;
+    let f = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(p)
+        .map_err(|e| e.to_string())?;
     let m = f.metadata().map_err(|e| e.to_string())?;
-    if !m.is_file() || m.nlink() != 1 || m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o022 != 0 {
+    if !m.is_file()
+        || m.nlink() != 1
+        || m.uid() != unsafe { libc::geteuid() }
+        || m.mode() & 0o022 != 0
+    {
         return Err("image source file is not protected and regular".into());
     }
     if m.len() as usize > max {
         return Err("image source metadata exceeds its limit".into());
     }
     let mut v = Vec::new();
-    f.take(max as u64 + 1).read_to_end(&mut v).map_err(|e| e.to_string())?;
+    f.take(max as u64 + 1)
+        .read_to_end(&mut v)
+        .map_err(|e| e.to_string())?;
     Ok(v)
 }
 
-fn git_out(root: &Path, gitdir: Option<&Path>, args: &[&str]) -> Result<std::process::Output, String> {
+fn git_out(
+    root: &Path,
+    gitdir: Option<&Path>,
+    args: &[&str],
+) -> Result<std::process::Output, String> {
     let mut c = Command::new("git");
-    c.env_clear().envs(std::env::vars().filter(|(k, _)| !k.starts_with("GIT_"))).env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_TERMINAL_PROMPT", "0");
-    c.arg("-c").arg(format!("safe.directory={}", root.display()));
+    c.env_clear()
+        .envs(std::env::vars().filter(|(k, _)| !k.starts_with("GIT_")))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    c.arg("-c")
+        .arg(format!("safe.directory={}", root.display()));
     match gitdir {
-        Some(g) => c.arg(format!("--git-dir={}", g.display())).arg(format!("--work-tree={}", root.display())),
+        Some(g) => c
+            .arg(format!("--git-dir={}", g.display()))
+            .arg(format!("--work-tree={}", root.display())),
         None => c.arg("-C").arg(root),
     };
     c.args(args).output().map_err(|e| e.to_string())
@@ -528,9 +654,23 @@ fn git_init() -> Result<(), String> {
     let envf = read_env_file("/etc/mios/install.env");
     let forge_url = resolve_forge_url(&envf, cred)?;
     let mut staging: Option<PathBuf> = None;
-    let res = git_init_inner(&root, &store, &source, &remote, &user, &repo, &forge_url, &mut staging);
+    let res = git_init_inner(
+        &root,
+        &store,
+        &source,
+        &remote,
+        &user,
+        &repo,
+        &forge_url,
+        &mut staging,
+    );
     if let Some(s) = staging {
-        if s.parent() == store.parent() && s.file_name().map(|n| n.as_bytes().starts_with(b".mios-root-git-")).unwrap_or(false) && !s.is_symlink() {
+        if s.parent() == store.parent()
+            && s.file_name()
+                .map(|n| n.as_bytes().starts_with(b".mios-root-git-"))
+                .unwrap_or(false)
+            && !s.is_symlink()
+        {
             let _ = fs::remove_dir_all(s);
         }
     }
@@ -538,15 +678,37 @@ fn git_init() -> Result<(), String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn git_init_inner(root: &Path, store: &Path, source: &Path, remote: &str, user: &str, repo: &str, forge_url: &str, staging: &mut Option<PathBuf>) -> Result<(), String> {
-    if [root, store, source].iter().any(|p| !p.is_absolute()) || fs::symlink_metadata(root).map(|m| !m.is_dir()).unwrap_or(true) {
+fn git_init_inner(
+    root: &Path,
+    store: &Path,
+    source: &Path,
+    remote: &str,
+    user: &str,
+    repo: &str,
+    forge_url: &str,
+    staging: &mut Option<PathBuf>,
+) -> Result<(), String> {
+    if [root, store, source].iter().any(|p| !p.is_absolute())
+        || fs::symlink_metadata(root)
+            .map(|m| !m.is_dir())
+            .unwrap_or(true)
+    {
         return Err("root/source/store paths must be absolute directories".into());
     }
-    if remote.is_empty() || !remote.as_bytes()[0].is_ascii_alphabetic() || !remote.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+    if remote.is_empty()
+        || !remote.as_bytes()[0].is_ascii_alphabetic()
+        || !remote
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
         return Err("invalid Forge remote name".into());
     }
     let (netloc, _) = forge_endpoint(forge_url)?;
-    if user.is_empty() || repo.is_empty() || repo.contains(['/', '\\']) || (user.to_string() + repo).chars().any(|c| (c as u32) < 32) {
+    if user.is_empty()
+        || repo.is_empty()
+        || repo.contains(['/', '\\'])
+        || (user.to_string() + repo).chars().any(|c| (c as u32) < 32)
+    {
         return Err("invalid Forge repository identity".into());
     }
     let url = format!("http://{netloc}/{}/{}.git", pct(user), pct(repo));
@@ -556,13 +718,25 @@ fn git_init_inner(root: &Path, store: &Path, source: &Path, remote: &str, user: 
     let marker = format!("gitdir: {}\n", store.display());
     let mut owned = false;
     let mut receipt = serde_json::Value::Null;
-    let own_ptr = fs::symlink_metadata(&entry).map(|m| m.is_file() && m.len() == marker.len() as u64).unwrap_or(false) && fs::read(&entry).map(|b| b == marker.as_bytes()).unwrap_or(false);
+    let own_ptr = fs::symlink_metadata(&entry)
+        .map(|m| m.is_file() && m.len() == marker.len() as u64)
+        .unwrap_or(false)
+        && fs::read(&entry)
+            .map(|b| b == marker.as_bytes())
+            .unwrap_or(false);
     if !exists || own_ptr {
         trusted_ancestors(source)?;
-        receipt = serde_json::from_slice(&read_protected(&source.join("revision.json"), 16 << 20)?).map_err(|e| e.to_string())?;
+        receipt = serde_json::from_slice(&read_protected(&source.join("revision.json"), 16 << 20)?)
+            .map_err(|e| e.to_string())?;
         let prov = &receipt["root_git"];
-        let digest: String = Sha256::digest(marker.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
-        owned = receipt["schema"] == 1 && prov["gitfile_installed"] == true && prov["metadata_path"] == store.to_str().unwrap_or("") && prov["gitfile_sha256"] == digest.as_str();
+        let digest: String = Sha256::digest(marker.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        owned = receipt["schema"] == 1
+            && prov["gitfile_installed"] == true
+            && prov["metadata_path"] == store.to_str().unwrap_or("")
+            && prov["gitfile_sha256"] == digest.as_str();
         if !owned {
             return Err("root Git pointer lacks matching image provenance".into());
         }
@@ -575,7 +749,13 @@ fn git_init_inner(root: &Path, store: &Path, source: &Path, remote: &str, user: 
         activate_seed(root, store, source, &receipt, staging)?;
     }
     if !exists {
-        let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o644).custom_flags(libc::O_NOFOLLOW).open(&entry).map_err(|e| e.to_string())?;
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o644)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&entry)
+            .map_err(|e| e.to_string())?;
         f.write_all(marker.as_bytes()).map_err(|e| e.to_string())?;
     }
     let top = git_req(root, None, &["rev-parse", "--show-toplevel"])?;
@@ -589,13 +769,26 @@ fn git_init_inner(root: &Path, store: &Path, source: &Path, remote: &str, user: 
     if code > 1 {
         return Err("existing remote could not be inspected".into());
     }
-    if code == 0 && String::from_utf8_lossy(&cur.stdout).lines().collect::<Vec<_>>() != [url.as_str()] {
-        return Err("configured Forge remote conflicts with existing configuration; preserved".into());
+    if code == 0
+        && String::from_utf8_lossy(&cur.stdout)
+            .lines()
+            .collect::<Vec<_>>()
+            != [url.as_str()]
+    {
+        return Err(
+            "configured Forge remote conflicts with existing configuration; preserved".into(),
+        );
     }
     let pk = format!("remote.{remote}.pushurl");
     let push = git_out(root, None, &["config", "--get-all", &pk])?;
     let pc = push.status.code().unwrap_or(2);
-    if pc > 1 || (pc == 0 && String::from_utf8_lossy(&push.stdout).lines().collect::<Vec<_>>() != [url.as_str()]) {
+    if pc > 1
+        || (pc == 0
+            && String::from_utf8_lossy(&push.stdout)
+                .lines()
+                .collect::<Vec<_>>()
+                != [url.as_str()])
+    {
         return Err("configured Forge push destination conflicts; preserved".into());
     }
     if code == 1 {
@@ -607,20 +800,35 @@ fn git_init_inner(root: &Path, store: &Path, source: &Path, remote: &str, user: 
 
 fn sha256_file(p: &Path) -> Result<String, String> {
     let m = fs::symlink_metadata(p).map_err(|e| e.to_string())?;
-    if !m.is_file() || m.nlink() != 1 || m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o022 != 0 {
+    if !m.is_file()
+        || m.nlink() != 1
+        || m.uid() != unsafe { libc::geteuid() }
+        || m.mode() & 0o022 != 0
+    {
         return Err("unsafe Git pack".into());
     }
     let mut h = Sha256::new();
-    std::io::copy(&mut fs::File::open(p).map_err(|e| e.to_string())?, &mut h).map_err(|e| e.to_string())?;
+    std::io::copy(&mut fs::File::open(p).map_err(|e| e.to_string())?, &mut h)
+        .map_err(|e| e.to_string())?;
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn walk(dir: &Path, base: &Path, files: &mut BTreeSet<String>, dirs: &mut BTreeSet<String>) -> Result<(), String> {
+fn walk(
+    dir: &Path,
+    base: &Path,
+    files: &mut BTreeSet<String>,
+    dirs: &mut BTreeSet<String>,
+) -> Result<(), String> {
     trusted_dir(dir, false)?;
     for e in fs::read_dir(dir).map_err(|e| e.to_string())? {
         let e = e.map_err(|e| e.to_string())?;
         let ft = e.file_type().map_err(|e| e.to_string())?;
-        let rel = e.path().strip_prefix(base).map_err(|e| e.to_string())?.to_string_lossy().to_string();
+        let rel = e
+            .path()
+            .strip_prefix(base)
+            .map_err(|e| e.to_string())?
+            .to_string_lossy()
+            .to_string();
         if ft.is_dir() {
             dirs.insert(rel);
             walk(&e.path(), base, files, dirs)?;
@@ -631,7 +839,13 @@ fn walk(dir: &Path, base: &Path, files: &mut BTreeSet<String>, dirs: &mut BTreeS
     Ok(())
 }
 
-fn activate_seed(root: &Path, store: &Path, source: &Path, receipt: &serde_json::Value, staging: &mut Option<PathBuf>) -> Result<(), String> {
+fn activate_seed(
+    root: &Path,
+    store: &Path,
+    source: &Path,
+    receipt: &serde_json::Value,
+    staging: &mut Option<PathBuf>,
+) -> Result<(), String> {
     let seed = source.join("git-seed");
     trusted_dir(&seed, false)?;
     let commit = receipt["commit"].as_str().unwrap_or("");
@@ -639,18 +853,39 @@ fn activate_seed(root: &Path, store: &Path, source: &Path, receipt: &serde_json:
     if !is_hex(commit, 40) || !is_hex(tree, 40) {
         return Err("invalid source revision receipt".into());
     }
-    let packs = receipt["pack_sha256"].as_object().filter(|m| m.len() == 2).ok_or("invalid source pack receipt")?;
-    let stems: BTreeSet<&str> = packs.keys().filter_map(|n| n.rsplit_once('.').map(|x| x.0)).collect();
-    let exts: BTreeSet<&str> = packs.keys().filter_map(|n| n.rsplit_once('.').map(|x| x.1)).collect();
-    let name_ok = |n: &str| n.strip_prefix("pack-").and_then(|r| r.split_once('.')).map(|(h, e)| is_hex(h, 40) && (e == "pack" || e == "idx")).unwrap_or(false);
-    if stems.len() != 1 || exts != BTreeSet::from(["idx", "pack"]) || !packs.keys().all(|n| name_ok(n)) {
+    let packs = receipt["pack_sha256"]
+        .as_object()
+        .filter(|m| m.len() == 2)
+        .ok_or("invalid source pack receipt")?;
+    let stems: BTreeSet<&str> = packs
+        .keys()
+        .filter_map(|n| n.rsplit_once('.').map(|x| x.0))
+        .collect();
+    let exts: BTreeSet<&str> = packs
+        .keys()
+        .filter_map(|n| n.rsplit_once('.').map(|x| x.1))
+        .collect();
+    let name_ok = |n: &str| {
+        n.strip_prefix("pack-")
+            .and_then(|r| r.split_once('.'))
+            .map(|(h, e)| is_hex(h, 40) && (e == "pack" || e == "idx"))
+            .unwrap_or(false)
+    };
+    if stems.len() != 1
+        || exts != BTreeSet::from(["idx", "pack"])
+        || !packs.keys().all(|n| name_ok(n))
+    {
         return Err("invalid source pack names".into());
     }
-    let mut expected: BTreeSet<String> = ["HEAD", "refs/heads/main", "shallow"].map(String::from).into();
+    let mut expected: BTreeSet<String> = ["HEAD", "refs/heads/main", "shallow"]
+        .map(String::from)
+        .into();
     expected.extend(packs.keys().map(|n| format!("objects/pack/{n}")));
     let (mut found, mut dirs) = (BTreeSet::new(), BTreeSet::new());
     walk(&seed, &seed, &mut found, &mut dirs)?;
-    let want_dirs: BTreeSet<String> = ["refs", "refs/heads", "objects", "objects/pack"].map(String::from).into();
+    let want_dirs: BTreeSet<String> = ["refs", "refs/heads", "objects", "objects/pack"]
+        .map(String::from)
+        .into();
     if !dirs.is_subset(&want_dirs) {
         return Err("source seed contains an unexpected or linked directory".into());
     }
@@ -658,7 +893,10 @@ fn activate_seed(root: &Path, store: &Path, source: &Path, receipt: &serde_json:
         return Err("source seed contains unexpected metadata".into());
     }
     let cl = format!("{commit}\n");
-    if read_protected(&seed.join("HEAD"), 128)? != b"ref: refs/heads/main\n" || read_protected(&seed.join("refs/heads/main"), 128)? != cl.as_bytes() || read_protected(&seed.join("shallow"), 128)? != cl.as_bytes() {
+    if read_protected(&seed.join("HEAD"), 128)? != b"ref: refs/heads/main\n"
+        || read_protected(&seed.join("refs/heads/main"), 128)? != cl.as_bytes()
+        || read_protected(&seed.join("shallow"), 128)? != cl.as_bytes()
+    {
         return Err("source seed references do not match its receipt".into());
     }
     for (n, w) in packs {
@@ -669,14 +907,19 @@ fn activate_seed(root: &Path, store: &Path, source: &Path, receipt: &serde_json:
     if git_req(root, Some(&seed), &["rev-parse", "HEAD^{tree}"])? != tree {
         return Err("source tree differs from receipt".into());
     }
-    git_req(root, Some(&seed), &["fsck", "--full", "--strict", "--no-reflogs"])?;
+    git_req(
+        root,
+        Some(&seed),
+        &["fsck", "--full", "--strict", "--no-reflogs"],
+    )?;
     let parent = store.parent().ok_or("store has no parent")?;
     let mut cur = PathBuf::from("/");
     for part in parent.components().skip(1) {
         cur.push(part);
         if !cur.exists() {
             fs::create_dir(&cur).map_err(|e| e.to_string())?;
-            fs::set_permissions(&cur, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+            fs::set_permissions(&cur, fs::Permissions::from_mode(0o755))
+                .map_err(|e| e.to_string())?;
         }
         trusted_dir(&cur, true)?;
     }
@@ -689,15 +932,29 @@ fn activate_seed(root: &Path, store: &Path, source: &Path, receipt: &serde_json:
         fs::copy(seed.join(rel), &t).map_err(|e| e.to_string())?;
         fs::set_permissions(&t, fs::Permissions::from_mode(0o644)).map_err(|e| e.to_string())?;
     }
-    for (k, v) in [("core.repositoryformatversion", "0"), ("core.bare", "false"), ("core.worktree", root.to_str().unwrap_or(""))] {
+    for (k, v) in [
+        ("core.repositoryformatversion", "0"),
+        ("core.bare", "false"),
+        ("core.worktree", root.to_str().unwrap_or("")),
+    ] {
         git_req(root, Some(&st), &["config", k, v])?;
     }
     git_req(root, Some(&st), &["read-tree", "HEAD"])?; // index only; never checkout/reset
     fs::set_permissions(&st, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-    let c_path = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|e| e.to_string());
+    let c_path =
+        |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|e| e.to_string());
     let (a, b) = (c_path(&st)?, c_path(store)?);
     // renameat2(RENAME_NOREPLACE): atomic, never replaces an existing store.
-    let rc = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, a.as_ptr(), libc::AT_FDCWD, b.as_ptr(), 1u32) };
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            1u32,
+        )
+    };
     if rc != 0 {
         return Err("root Git metadata appeared concurrently; existing store preserved".into());
     }
@@ -712,31 +969,49 @@ mod tests {
 
     #[test]
     fn gate_refuses_immutable() {
-        assert_eq!(sync_gate(true, false).unwrap_err(), "Immutable bootc/ostree root");
+        assert_eq!(
+            sync_gate(true, false).unwrap_err(),
+            "Immutable bootc/ostree root"
+        );
         assert!(sync_gate(false, false).is_err());
         assert!(sync_gate(true, true).is_ok());
         assert!(sync_gate(false, true).is_ok());
     }
 
     fn good() -> VerifyInputs {
-        VerifyInputs { ostree_booted: true, os_release: Some("ID=mios\n".into()), usr_mount_opts: Some("ro,relatime".into()), fsverity: Some(true), ostree_status: Some(true) }
+        VerifyInputs {
+            ostree_booted: true,
+            os_release: Some("ID=mios\n".into()),
+            usr_mount_opts: Some("ro,relatime".into()),
+            fsverity: Some(true),
+            ostree_status: Some(true),
+        }
     }
 
     #[test]
     fn only_tracked_files_are_synced() {
         let dir = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| {
-            let done = Command::new("git").arg("-C").arg(dir.path()).args(args).output().unwrap();
+            let done = Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .output()
+                .unwrap();
             assert!(done.status.success(), "{args:?}");
         };
         git(&["init", "-q"]);
         fs::write(dir.path().join("host-made"), "").unwrap();
-        assert!(tracked_files(dir.path()).unwrap_err().contains("no tracked files"));
+        assert!(tracked_files(dir.path())
+            .unwrap_err()
+            .contains("no tracked files"));
         fs::write(dir.path().join("mine"), "").unwrap();
         git(&["add", "mine"]);
         assert_eq!(tracked_files(dir.path()).unwrap(), [b"mine"]);
         fs::write(dir.path().join(".git/index"), "not an index").unwrap();
-        assert!(tracked_files(dir.path()).unwrap_err().contains("ls-files failed"));
+        assert!(tracked_files(dir.path())
+            .unwrap_err()
+            .contains("ls-files failed"));
     }
 
     #[test]

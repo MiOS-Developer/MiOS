@@ -33,18 +33,11 @@ mios_sign_modules() {
                 *.ko.zst) raw="${ko%.zst}"; zstd -qdc -- "$ko" > "$raw" || { bad=$((bad+1)); continue; } ;;
                 *)        raw="$ko" ;;
             esac
-            python3 - "$raw" <<'PY' || { bad=$((bad+1)); continue; }
-import struct, sys
-p = sys.argv[1]
-magic = b"~Module signature appended~\n"
-d = open(p, "rb").read()
-if d.endswith(magic):
-    # struct module_signature: algo, hash, id_type, signer_len, key_id_len, pad[3], sig_len (be32)
-    info = d[-len(magic) - 12:-len(magic)]
-    _, _, _, signer_len, key_id_len, _, _, _, sig_len = struct.unpack(">BBBBBBBBI", info)
-    d = d[:len(d) - len(magic) - 12 - sig_len - signer_len - key_id_len]
-    open(p, "wb").write(d)
-PY
+            if ! "${MIOS_MIOSD_BIN:-/usr/bin/miosd}" run mios-build-step module-unsign "$raw"; then
+                bad=$((bad+1))
+                [[ "$raw" == "$ko" ]] || rm -f -- "$raw"
+                continue
+            fi
             if "$sign_file" sha256 "$key" "$cert" "$raw"; then
                 case "$ko" in
                     *.ko.xz)  xz -f --check=crc32 --lzma2=dict=1MiB -- "$raw" ;;

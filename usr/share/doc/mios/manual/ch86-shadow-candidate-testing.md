@@ -23,7 +23,7 @@ flowchart TD
     end
 
     subgraph DaemonPlane ["Execution Planes"]
-        LiveDaemon["Live Production Daemon\n- URL: http://127.0.0.1:8642/v1\n- Real Traffic Serving"]
+        LiveDaemon["Live Production Daemon\n- URL: http://127.0.0.1:8500/v1 (llm_light; or agent_pipe :8700)\n- Real Traffic Serving"]
         CandidateDaemon["Isolated Candidate Daemon\n- Shadow Container or unshare netns\n- Port: Ephemeral / Isolated"]
     end
 
@@ -106,7 +106,7 @@ The query mirroring harness intercepts or replays traffic to evaluate functional
 sequenceDiagram
     autonumber
     participant Caller as Mirror Harness (mios-shadow-test)
-    participant Live as Production Live Daemon (:8642)
+    participant Live as Production Live Daemon (:8500)
     participant Shadow as Shadow Candidate Daemon (:8649)
 
     Caller->>Caller: Inspect Query (Mutation Guard Filter)
@@ -202,7 +202,7 @@ The `validate` subcommand executes an end-to-end shadow loop that enforces stric
 
 ```bash
 # 1. Run live query mirroring comparison between production and candidate daemons
-mios-shadow-test mirror --live http://127.0.0.1:8642/v1 --candidate http://127.0.0.1:8649/v1 --requests /tmp/trace.jsonl
+mios-shadow-test mirror --live http://127.0.0.1:8500/v1 --candidate http://127.0.0.1:8649/v1 --requests /tmp/trace.jsonl
 
 # 2. Automated end-to-end shadow container validation loop
 mios-shadow-test validate --candidate localhost/mios-llm-candidate:latest

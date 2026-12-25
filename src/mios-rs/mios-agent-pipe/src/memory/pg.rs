@@ -1342,15 +1342,254 @@ pub(crate) mod testing {
 mod tests {
     use super::{testing::Database, *};
 
-    fn app(address: &str, more: &[(&str, &str)]) -> Arc<App> {
-        let (host, port) = address.rsplit_once(':').unwrap();
-        let mut env = vec![("MIOS_PGVECTOR_HOST", host), ("MIOS_PORTS_PGVECTOR", port)];
-        env.extend(more);
-        App::for_test("", &env)
-    }
-
     #[test]
-    fn dates_and_ages_read_as_in_python() {
+    fn statements_parameters_and_ages_are_the_python_ones() {
+        let insert = |table: &str, fields: Value| {
+            json!(build_insert(table, fields.as_object().unwrap()).ok())
+        };
+        let base = |table| Recall {
+            table,
+            ..Recall::default()
+        };
+        let versioned = |table| Recall {
+            emb_version: Some("v2"),
+            ..base(table)
+        };
+        let evil = "x'); DROP TABLE knowledge;--";
+        let near = |options, k| json!(build_recall(&options, k, &[0.1]).ok());
+        let words = |options, k| json!(build_fts(&options, k, "t").ok());
+        let knowledge = "id, q, answer, tier, satisfied, access_count, ts, last_access";
+        let documents = "id, source, content";
+        let memory = "mem_key AS id, fact, scope, source, ts";
+        let near_sql = |columns: &str, table: &str, filters: &str| {
+            format!(
+                "SELECT {columns}, 1 - (emb <=> %(qvec)s::vector) AS score FROM {table} WHERE emb IS NOT NULL{filters} \
+                 ORDER BY emb <=> %(qvec)s::vector LIMIT %(k)s;"
+            )
+        };
+        let words_sql = |columns: &str, words: &str, table: &str, filters: &str| {
+            format!(
+                "SELECT {columns}, ts_rank({words}, plainto_tsquery('simple', %(query_text)s)) AS score FROM {table} \
+                 WHERE {words} @@ plainto_tsquery('simple', %(query_text)s){filters} ORDER BY score DESC LIMIT %(k)s;"
+            )
+        };
+        let own = " AND (owner_user = %(owner)s OR owner_user IS NULL)";
+        let version = " AND (emb_version = %(emb_version)s OR emb_version IS NULL)";
+        let both = [own, version].concat();
+        let memory_words =
+            "to_tsvector('simple', coalesce(fact, '') || ' ' || coalesce(scope, ''))";
+        let rag_words = "to_tsvector('simple', coalesce(content, ''))";
+        let clean = |toml: &str, sql: &str, params: Value| {
+            let state = App::for_test(toml, &[]).part::<Postgres>();
+            state.clean(sql, &params)
+        };
+        let secret = |toml: &str, sql: &str| clean(toml, sql, json!({"a": "pass=x", "n": 1}));
+        let kept = json!({"a": "pass=x", "n": 1});
+        let marked = json!({"a": "pass=[REDACTED_SECRET]", "n": 1});
+        let listed = "[security.redact]\ntables = ['verb']";
+        let off = "[security.redact]\nenable = false\ntables = ['verb']";
+        let row = |table: &str| {
+            let app = App::for_test("", &[]);
+            redacted(&app, table, &json!({ "a": ["pass=x\0"] }))
+        };
+        let score = |id: i64, score: Value| json!({"id": id, "score": score});
+        let jsonb = |text: &str| {
+            let raw = [b"\x01", text.as_bytes()].concat();
+            Cell::from_sql(&Type::JSONB, &raw).unwrap().0
+        };
+        let deep = format!("{}1{}", "[".repeat(200), "]".repeat(200));
+        let deeper = "[".repeat(400) + &"]".repeat(400);
+        let digits = format!("1{}", "0".repeat(400));
+
+        #[rustfmt::skip]
+        let cases = [
+            ("insert: lists and objects are JSON, emb is a vector",
+                insert("knowledge", json!({"q": "hi", "emb": [1, 0.5], "payload": {"a": [2, "é"]}, "sources": ["u"]})),
+                json!(["INSERT INTO knowledge (q, emb, payload, sources) VALUES (%(q)s, %(emb)s::vector, \
+                        %(payload)s::jsonb, %(sources)s::jsonb) RETURNING id;",
+                       {"q": "hi", "emb": "[1.0,0.5]", "payload": r#"{"a": [2, "\u00e9"]}"#, "sources": "[\"u\"]"}])),
+            ("insert: plain values stay what they are",
+                insert("knowledge", json!({"q": "hi", "emb": [0.1, 0.2], "meta": {"a": 1, "b": [2, 3]}, "tier": 2})),
+                json!(["INSERT INTO knowledge (q, emb, meta, tier) VALUES (%(q)s, %(emb)s::vector, %(meta)s::jsonb, \
+                        %(tier)s) RETURNING id;",
+                       {"q": "hi", "emb": "[0.1,0.2]", "meta": r#"{"a": 1, "b": [2, 3]}"#, "tier": 2}])),
+            ("insert: a table with its schema, an empty vector",
+                insert("public.knowledge", json!({"owner_user": evil, "emb": []})),
+                json!(["INSERT INTO public.knowledge (owner_user, emb) VALUES (%(owner_user)s, %(emb)s::vector) RETURNING id;",
+                       {"owner_user": evil, "emb": "[]"}])),
+            ("recall: by embedding", near(base("knowledge"), 5),
+                json!([near_sql(knowledge, "knowledge", ""), {"qvec": "[0.1]", "k": 5}])),
+            ("recall: owner and embedding version", near(Recall { owner: Some(evil), ..versioned("knowledge") }, 3),
+                json!([near_sql(knowledge, "knowledge", &both),
+                       {"qvec": "[0.1]", "k": 3, "owner": evil, "emb_version": "v2"}])),
+            ("recall: an empty version is none", near(Recall { emb_version: Some(""), ..base("knowledge") }, 3),
+                json!([near_sql(knowledge, "knowledge", ""), {"qvec": "[0.1]", "k": 3}])),
+            ("recall: facts", near(base("agent_memory"), 3),
+                json!([near_sql(memory, "agent_memory", ""), {"qvec": "[0.1]", "k": 3}])),
+            ("recall: facts have an embedding version", near(versioned("agent_memory"), 3),
+                json!([near_sql(memory, "agent_memory", version), {"qvec": "[0.1]", "k": 3, "emb_version": "v2"}])),
+            ("recall: documents have no embedding version", near(versioned("mios_rag"), 2),
+                json!([near_sql(documents, "mios_rag", ""), {"qvec": "[0.1]", "k": 2}])),
+            ("words: by the kept index text", words(Recall { owner: Some(evil), ..base("knowledge") }, 3),
+                json!([words_sql(knowledge, "fts", "knowledge", own), {"query_text": "t", "k": 3, "owner": evil}])),
+            ("words: facts", words(versioned("agent_memory"), 3),
+                json!([words_sql(memory, memory_words, "agent_memory", version),
+                       {"query_text": "t", "k": 3, "emb_version": "v2"}])),
+            ("words: documents have no embedding version", words(versioned("mios_rag"), 5),
+                json!([words_sql(documents, rag_words, "mios_rag", ""), {"query_text": "t", "k": 5}])),
+            ("secrets: a table named in any case", secret("", "INSERT INTO Event"), marked.clone()),
+            ("secrets: a table that is not covered", secret("", "INSERT INTO verb"), kept.clone()),
+            ("secrets: a listed table", secret(listed, "INSERT INTO verb"), marked.clone()),
+            ("secrets: a table left out of the list", secret(listed, "INSERT INTO event"), kept.clone()),
+            ("secrets: switched off", secret(off, "INSERT INTO verb"), kept),
+            // Switched off without a list counts as unreadable.
+            ("secrets: off without a list", secret("[security.redact]\nenable = false", "event"), marked),
+            ("secrets: JSON text is JSON afterwards", clean("", "event", json!([r#"{"a": "é pass=x"}"#])),
+                json!([r#"{"a": "\u00e9 pass=[REDACTED_SECRET]"}"#])),
+            // The row a caller signs is the one of exactly that table, without anything the write would still change.
+            ("row: its table is covered", row("Event"), json!({"a": ["pass=[REDACTED_SECRET]"]})),
+            ("row: a longer name is not", row("event_kind"), json!({"a": ["pass=x\u{fffd}"]})),
+            ("two rankings become one",
+                fuse(vec![score(1, 0.9.into()), score(2, 0.2.into())], vec![score(2, 0.01.into()), score(3, Value::Null)]).into(),
+                json!([score(2, 0.65.into()), score(1, 0.9.into()), score(3, 0.65.into())])),
+            // JSON beyond serde is read all the same.
+            ("deep JSON", py::dumps(&jsonb(&deep)).into(), json!(deep)),
+            ("deeper JSON", jsonb(&deeper), json!(deeper)),
+            ("a huge number", jsonb(&format!(r#"{{"a": {digits}, "b": 2}}"#)), json!({"a": digits, "b": 2})),
+        ];
+        for (case, got, want) in cases {
+            assert_eq!(got, want, "{case}");
+        }
+        for name in [
+            "knowledge; DROP TABLE x",
+            "k--",
+            "a b",
+            "",
+            "1abc",
+            "q\"",
+            "a.b.c",
+            "q) --",
+        ] {
+            for refused in [
+                insert(name, json!({"q": 1})),
+                insert("knowledge", json!({ name: 1 })),
+                near(base(name), 1),
+                words(base(name), 1),
+            ] {
+                assert_eq!(refused, json!(null), "{name:?} is no name");
+            }
+        }
+        // Every number of a vector comes back as it was.
+        let numbers: Vec<f64> = (1..=300)
+            .map(|n| (f64::from(n) * 12.9898).sin() * [1e6, 1e-3, 1e3][n as usize % 3])
+            .collect();
+        let text = vector_literal(numbers.clone());
+        assert_eq!(serde_json::from_str::<Vec<f64>>(&text).unwrap(), numbers);
+
+        #[rustfmt::skip]
+        let cases = [
+            ("%(b)s 5 %% 3 %(a)s %(b)s", json!({"a": 1, "b": "x", "c": {}}), Some(("$1 5 % 3 $2 $1", 2))),
+            ("%(a)s", json!({}), None),
+            ("%s", json!({"a": 1}), None),
+            ("%s", json!([]), None),
+            ("5 % 3", json!(null), None),
+            ("1", json!([1]), None),
+            ("%s %(a)s", json!([1]), None),
+            ("%(a)s", json!({"a": {"b": 1}}), None),
+            ("%(a)s", json!({"a": [1, "x"]}), None),
+        ];
+        for (sql, params, bound) in cases {
+            let got = bind(sql, &params).ok();
+            let got = got
+                .as_ref()
+                .map(|(sql, values)| (sql.as_str(), values.len()));
+            assert_eq!(got, bound, "{sql} {params}");
+        }
+
+        #[rustfmt::skip]
+        let cases = [
+            (json!({"a\0": ["x\0y", {"b\0": "\0"}, 1, null], "c": "plain"}),
+                json!({"a\u{fffd}": ["x\u{fffd}y", {"b\u{fffd}": "\u{fffd}"}, 1, null], "c": "plain"})),
+            (json!("v\0{}"), json!("v\u{fffd}{}")),
+            // Inside a text that holds JSON; a whole pair stays.
+            (json!(r#"{"n": "a\u0000b", "e": "\ud83d\ude00"}"#), json!(r#"{"n": "a\ufffdb", "e": "\ud83d\ude00"}"#)),
+            (json!(r#" ["\uD800x"]"#), json!(r#"["\ufffdx"]"#)),
+            (json!(r#"{"k": "[\"\\u0000\"]"}"#), json!(r#"{"k": "[\"\\ufffd\"]"}"#)),
+            // Nothing to change, so not written anew; and no JSON.
+            (json!(r#"{"e":"\ud83d\ude00"}"#), json!(r#"{"e":"\ud83d\ude00"}"#)),
+            (json!(r#"["\\u0000"]"#), json!(r#"["\\u0000"]"#)),
+            (json!(r"{\u0000"), json!(r"{\u0000")),
+            (json!(r"say \u0000"), json!(r"say \u0000")),
+        ];
+        for (sent, stored) in cases {
+            let got = clean("", "SELECT %s", json!([sent]));
+            assert_eq!(got, json!([stored]), "{sent}");
+        }
+        #[rustfmt::skip]
+        let cases = [
+            (r#"{"a\u0000": "\u0000b\u0000"}"#, r#"{"a\ufffd": "\ufffdb\ufffd"}"#),
+            // An escaped backslash and plain characters.
+            (r#"["\\u0000", "\\\u0000", "\n\u00001"]"#, r#"["\\u0000", "\\\ufffd", "\n\ufffd1"]"#),
+            (r#"["\u0001"]"#, r#"["\u0001"]"#),
+        ];
+        for (text, stored) in cases {
+            assert_eq!(json_without_nul(text), stored);
+        }
+        // What is hashed is what is stored: the write finds nothing left to remove.
+        for sent in [
+            json!({"kind": "k", "summary": "password=hunter2 set", "payload": {"cmd": "psql password=hunter2"}}),
+            json!({"kind": "k", "summary": "s", "payload": {"n": [1, "a@example.com", {"x": "say \"token: hunter2\""}]}}),
+            json!({"kind": "k", "summary": "s", "payload": r#"{"cmd": "MIOS_DB_PASS=hunter2"}"#}),
+            json!({"kind": "k", "summary": "s", "payload": {"url": "postgresql://u:hunter2@h/db"}}),
+        ] {
+            let row = redacted(&App::for_test("", &[]), "event", &sent);
+            let (sql, params) = build_insert("event", row.as_object().unwrap()).unwrap();
+            assert_eq!(clean("", &sql, params.clone()), params, "{sent}");
+            let payload = py::loads(params["payload"].as_str().unwrap()).unwrap();
+            assert!(payload.is_object(), "{payload}");
+            let text = params.to_string();
+            assert!(
+                !text.contains("hunter2") && !text.contains("a@example.com"),
+                "{text}"
+            );
+            assert!(text.contains("[REDACTED_"), "{text}");
+        }
+
+        // The principal the row policies see, and whether the log says that they do not apply.
+        let closed = Some("yes");
+        #[rustfmt::skip]
+        let cases = [
+            ("enforce", None, None, Some("alice"), None, false),
+            ("enforce", None, Some("1"), Some(" "), None, false),
+            ("enforce", Some("0"), closed, Some("alice"), None, false),
+            ("enforce", Some("false"), None, Some("alice"), None, false),
+            ("enforce", Some(""), None, Some("alice"), None, false),
+            ("enforce", Some("1"), None, Some("alice"), Some("alice"), false),
+            ("enforce", Some("true"), closed, Some(" alice "), Some("alice"), false),
+            ("enforce", Some("ON"), None, Some("alice"), Some("alice"), false),
+            ("off", Some("1"), None, Some("victim"), None, true),
+            ("verify", Some("1"), None, Some("victim"), None, true),
+            ("verify", Some("1"), Some("true"), Some("victim"), Some(NOBODY), false),
+            ("enforce", Some("1"), None, None, None, false),
+            ("enforce", Some("1"), None, Some(""), None, false),
+            ("enforce", Some("on"), None, Some("   "), None, false),
+            ("enforce", Some("1"), Some("1"), None, Some(NOBODY), false),
+            ("off", Some(" TRUE "), closed, Some(" "), Some(NOBODY), false),
+        ];
+        for (mode, enable, fail_closed, owner, scope, warned) in cases {
+            let env = [
+                ("MIOS_PRINCIPAL_BIND_MODE", Some(mode)),
+                ("MIOS_PGVECTOR_RLS_ENABLE", enable),
+                ("MIOS_PGVECTOR_RLS_FAIL_CLOSED", fail_closed),
+            ];
+            let env: Vec<_> = env.into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
+            let app = App::for_test("", &env);
+            let case = format!("{env:?} {owner:?}");
+            assert_eq!(owner_scope(&app, owner).as_deref(), scope, "{case}");
+            let said = &app.part::<Postgres>().warned_unverified;
+            assert_eq!(said.load(Ordering::Relaxed), warned, "{case}");
+        }
+
         for (text, second) in [
             ("2026-01-02 03:04:05.678901+00", Some(1767323045.678901)),
             ("2026-01-02 03:04:05+05:30", Some(1767303245.0)),
@@ -1366,10 +1605,16 @@ mod tests {
         ] {
             assert_eq!(iso_epoch(text), second, "{text}");
         }
-        for none in [json!(null), json!(true), json!(1e18), json!(""), json!([1])] {
-            assert_eq!(row_age_seconds(&none), None);
+        for (at, age) in [
+            (json!(null), None),
+            (json!(true), None),
+            (json!(1e18), None),
+            (json!(""), None),
+            (json!([1]), None),
+            (json!("9999-12-31 00:00:00"), Some(0.0)),
+        ] {
+            assert_eq!(row_age_seconds(&at), age, "{at}");
         }
-        assert_eq!(row_age_seconds(&json!("9999-12-31 00:00:00")), Some(0.0));
         let age = row_age_seconds(&json!(py::now() - 100.0)).unwrap();
         assert!((100.0..101.0).contains(&age));
         for (seconds, text) in [
@@ -1384,281 +1629,101 @@ mod tests {
         }
         for (id, number) in [
             (json!("knowledge:12"), Some(12)),
+            (json!("pending_action:42"), Some(42)),
+            (json!("knowledge:0"), Some(0)),
+            (json!("knowledge:1000000000"), Some(1_000_000_000)),
+            (json!("456"), Some(456)),
             (json!(789), Some(789)),
             (json!("knowledge:abc"), None),
+            (json!("knowledge:"), None),
+            (json!("a:b"), None),
+            (json!(""), None),
+            (json!({}), None),
             (json!(null), None),
         ] {
-            assert_eq!(rid_to_pg_id(&id), number);
+            assert_eq!(rid_to_pg_id(&id), number, "{id}");
         }
-    }
-
-    #[test]
-    fn values_never_enter_the_statement() {
-        let fields =
-            json!({"q": "hi", "emb": [1, 0.5], "payload": {"a": [2, "é"]}, "sources": ["u"]});
-        let (sql, params) = build_insert("knowledge", fields.as_object().unwrap()).unwrap();
-        assert_eq!(
-            sql,
-            "INSERT INTO knowledge (q, emb, payload, sources) VALUES (%(q)s, %(emb)s::vector, \
-             %(payload)s::jsonb, %(sources)s::jsonb) RETURNING id;"
-        );
-        assert_eq!(
-            params,
-            json!({"q": "hi", "emb": "[1.0,0.5]", "payload": r#"{"a": [2, "\u00e9"]}"#, "sources": "[\"u\"]"})
-        );
-        let bad = json!({"q) --": 1});
-        assert!(build_insert("knowledge", bad.as_object().unwrap()).is_err());
-        assert!(build_insert("a; DROP TABLE b", fields.as_object().unwrap()).is_err());
-
-        let mut options = Recall {
-            owner: Some("o'"),
-            emb_version: Some("v2"),
-            ..Recall::default()
-        };
-        let (sql, params) = build_recall(&options, 5, &[0.1]).unwrap();
-        assert_eq!(
-            sql,
-            "SELECT id, q, answer, tier, satisfied, access_count, ts, last_access, \
-             1 - (emb <=> %(qvec)s::vector) AS score FROM knowledge WHERE emb IS NOT NULL \
-             AND (owner_user = %(owner)s OR owner_user IS NULL) \
-             AND (emb_version = %(emb_version)s OR emb_version IS NULL) \
-             ORDER BY emb <=> %(qvec)s::vector LIMIT %(k)s;"
-        );
-        assert_eq!(
-            params,
-            json!({"qvec": "[0.1]", "k": 5, "owner": "o'", "emb_version": "v2"})
-        );
-        options.table = "mios_rag"; // it has no emb_version column
-        assert!(!build_fts(&options, 5, "x")
-            .unwrap()
-            .0
-            .contains("emb_version"));
-        options.table = "a b";
-        assert!(build_recall(&options, 5, &[]).is_err());
-    }
-
-    #[test]
-    fn json_text_loses_its_nuls() {
-        for (text, stored) in [
-            (
-                r#"{"a\u0000": "\u0000b\u0000"}"#,
-                r#"{"a\ufffd": "\ufffdb\ufffd"}"#,
-            ),
-            // An escaped backslash and plain characters.
-            (
-                r#"["\\u0000", "\\\u0000", "\n\u00001"]"#,
-                r#"["\\u0000", "\\\ufffd", "\n\ufffd1"]"#,
-            ),
-            (r#"["\u0001"]"#, r#"["\u0001"]"#),
-        ] {
-            assert_eq!(json_without_nul(text), stored);
-        }
-    }
-
-    #[test]
-    fn placeholders_and_values_must_fit() {
-        let (sql, values) = bind(
-            "%(b)s 5 %% 3 %(a)s %(b)s",
-            &json!({"a": 1, "b": "x", "c": {}}),
-        )
-        .unwrap();
-        assert_eq!((sql.as_str(), values.len()), ("$1 5 % 3 $2 $1", 2));
-        for (sql, params) in [
-            ("%(a)s", json!({})),
-            ("%s", json!({"a": 1})),
-            ("%s", json!([])),
-            ("5 % 3", json!(null)),
-            ("1", json!([1])),
-            ("%s %(a)s", json!([1])),
-            ("%(a)s", json!({"a": {"b": 1}})),
-            ("%(a)s", json!({"a": [1, "x"]})),
-        ] {
-            assert!(bind(sql, &params).is_err(), "{sql} {params}");
-        }
-    }
-
-    #[test]
-    fn a_character_postgresql_refuses_never_reaches_it() {
-        for (sent, stored) in [
-            (
-                json!({"a\0": ["x\0y", {"b\0": "\0"}, 1, null], "c": "plain"}),
-                json!({"a\u{fffd}": ["x\u{fffd}y", {"b\u{fffd}": "\u{fffd}"}, 1, null], "c": "plain"}),
-            ),
-            (json!("v\0{}"), json!("v\u{fffd}{}")),
-            // Inside a text that holds JSON; a whole pair stays.
-            (
-                json!(r#"{"n": "a\u0000b", "e": "\ud83d\ude00"}"#),
-                json!(r#"{"n": "a\ufffdb", "e": "\ud83d\ude00"}"#),
-            ),
-            (json!(r#" ["\uD800x"]"#), json!(r#"["\ufffdx"]"#)),
-            (
-                json!(r#"{"k": "[\"\\u0000\"]"}"#),
-                json!(r#"{"k": "[\"\\ufffd\"]"}"#),
-            ),
-            // Nothing to change, so not written anew; and no JSON.
-            (
-                json!(r#"{"e":"\ud83d\ude00"}"#),
-                json!(r#"{"e":"\ud83d\ude00"}"#),
-            ),
-            (json!(r#"["\\u0000"]"#), json!(r#"["\\u0000"]"#)),
-            (json!(r"{\u0000"), json!(r"{\u0000")),
-            (json!(r"say \u0000"), json!(r"say \u0000")),
-        ] {
-            let state = App::for_test("", &[]).part::<Postgres>();
-            assert_eq!(
-                state.clean("SELECT %s", &json!([sent])),
-                json!([stored]),
-                "{sent}"
-            );
-        }
-    }
-
-    #[test]
-    fn secrets_are_removed_for_the_covered_tables() {
-        let clean = |toml: &str, sql: &str| {
-            let state = App::for_test(toml, &[]).part::<Postgres>();
-            state.clean(sql, &json!({"a": "pass=x", "n": 1}))["a"].clone()
-        };
-        let marked = json!("pass=[REDACTED_SECRET]");
-        assert_eq!(clean("", "INSERT INTO Event"), marked);
-        assert_eq!(clean("", "INSERT INTO verb"), json!("pass=x"));
-        let on = "[security.redact]\ntables = ['verb']";
-        assert_eq!(clean(on, "INSERT INTO verb"), marked);
-        assert_eq!(clean(on, "INSERT INTO event"), json!("pass=x"));
-        let off = "[security.redact]\nenable = false\ntables = ['verb']";
-        assert_eq!(clean(off, "INSERT INTO verb"), json!("pass=x"));
-        // A statement gets JSON as text, and it is JSON afterwards.
-        let state = App::for_test("", &[]).part::<Postgres>();
-        assert_eq!(
-            state.clean("event", &json!([r#"{"a": "é pass=x"}"#])),
-            json!([r#"{"a": "\u00e9 pass=[REDACTED_SECRET]"}"#])
-        );
-        // The row a caller signs is the one of exactly that table, without anything the write would still change.
-        let row = |table: &str, text: &str| {
-            let app = App::for_test("", &[]);
-            redacted(&app, table, &json!({ "a": [text] }))["a"][0].clone()
-        };
-        assert_eq!(row("Event", "pass=x\0"), "pass=[REDACTED_SECRET]");
-        assert_eq!(row("event_kind", "pass=x\0"), "pass=x\u{fffd}");
-        // Switched off without a list counts as unreadable.
-        assert_eq!(clean("[security.redact]\nenable = false", "event"), marked);
-    }
-
-    #[test]
-    fn an_owner_applies_only_with_row_policies_on() {
-        let scope = |env: &[(&str, &str)]| owner_scope(&App::for_test("", env), Some(" "));
-        assert_eq!(scope(&[("MIOS_PGVECTOR_RLS_FAIL_CLOSED", "1")]), None);
-        assert_eq!(scope(&[("MIOS_PGVECTOR_RLS_ENABLE", "on")]), None);
-        let closed = [
-            ("MIOS_PGVECTOR_RLS_ENABLE", " TRUE "),
-            ("MIOS_PGVECTOR_RLS_FAIL_CLOSED", "yes"),
-        ];
-        assert_eq!(scope(&closed).as_deref(), Some(NOBODY));
-    }
-
-    #[test]
-    fn two_rankings_become_one() {
-        let row = |id: i64, score: Value| json!({"id": id, "score": score});
-        let dense = vec![row(1, json!(0.9)), row(2, json!(0.2))];
-        let sparse = vec![row(2, json!(0.01)), row(3, json!(null))];
-        assert_eq!(
-            fuse(dense, sparse),
-            [row(2, json!(0.65)), row(1, json!(0.9)), row(3, json!(0.65))]
-        );
     }
 
     #[tokio::test]
-    async fn a_reranker_orders_the_rows_or_leaves_them() {
+    async fn a_reranker_orders_the_rows_and_a_dead_server_rests() {
         use axum::{routing::post, Json, Router};
         let seen = Arc::new(Mutex::new(Value::Null));
         let kept = seen.clone();
-        let server = Router::new()
-            .route(
-                "/none",
-                post(|| async { axum::http::StatusCode::NOT_FOUND }),
+        let none = || async { axum::http::StatusCode::NOT_FOUND };
+        let order = move |Json(body): Json<Value>| async move {
+            *held(&kept) = body;
+            Json(
+                json!({"results": [{"index": 1, "relevance_score": 0.7}, {"index": 9}, {"index": null}]}),
             )
-            .route(
-                "/rerank",
-                post(move |Json(body): Json<Value>| async move {
-                    *held(&kept) = body;
-                    Json(json!({"results": [
-                        {"index": 1, "relevance_score": 0.7}, {"index": 9}, {"index": null}
-                    ]}))
-                }),
-            );
+        };
+        let server = Router::new()
+            .route("/none", post(none))
+            .route("/rerank", post(order));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port().to_string();
         tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
         let first = format!("http://127.0.0.1:{port}/none");
-        let app = App::for_test(
-            "",
-            &[("MIOS_PORTS_LLM_LIGHT", &port), ("MIOS_RERANK_URL", &first)],
-        );
         let rows = [
             json!({"id": 1, "q": "a", "answer": null}),
             json!({"id": 2, "q": "b", "answer": "c"}),
         ];
-        let ranked = rerank(&app, "t", &rows, "knowledge").await.unwrap();
-        assert_eq!(
-            ranked,
-            Some(vec![
-                json!({"id": 2, "q": "b", "answer": "c", "score": 0.7})
-            ])
-        );
+        let best = json!([{"id": 2, "q": "b", "answer": "c", "score": 0.7}]);
+        for (url, ranked) in [(first.as_str(), Some(best)), ("http://127.0.0.1:1/", None)] {
+            let env = [
+                ("MIOS_PORTS_LLM_LIGHT", port.as_str()),
+                ("MIOS_RERANK_URL", url),
+            ];
+            let got = rerank(&App::for_test("", &env), "t", &rows, "knowledge").await;
+            assert_eq!(got.ok().map(|rows| json!(rows)), ranked, "{url}");
+        }
         assert_eq!(
             *held(&seen),
             json!({"model": "bge-reranker-v2-m3", "query": "t", "top_n": 2,
                    "documents": ["Q: a A: None", "Q: b A: c"]})
         );
-        let gone = App::for_test("", &[("MIOS_RERANK_URL", "http://127.0.0.1:1/")]);
-        assert!(rerank(&gone, "t", &rows, "knowledge").await.is_err());
-    }
 
-    #[tokio::test]
-    async fn a_dead_server_is_left_alone_for_a_while() {
         // It accepts connections and says nothing.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap().to_string();
-        let silent = format!("postgresql://u:hush@{address}/d");
-        let why = connect(&silent, 0.1).await.err().unwrap();
-        assert!(why.contains("0.1 s") && !why.contains("hush"), "{why}");
-        let why = connect("postgresql://u:hush@h:x/d", 1.0)
-            .await
-            .err()
-            .unwrap();
-        assert!(!why.contains("hush"), "{why}");
-
+        let port = listener.local_addr().unwrap().port().to_string();
+        let silent = format!("postgresql://u:hush@127.0.0.1:{port}/d");
+        for (url, limit, says) in [
+            (silent.as_str(), 0.1, "0.1 s"),
+            ("postgresql://u:hush@h:x/d", 1.0, "cannot be read"),
+        ] {
+            let why = connect(url, limit).await.err().unwrap();
+            assert!(why.contains(says) && !why.contains("hush"), "{why}");
+        }
         drop(listener);
-        let app = app(&address, &[]);
-        assert_eq!(execute(&app, "SELECT 1", &Value::Null).await, None);
-        assert!(app.part::<Postgres>().is_down());
-        assert!(conn(&app).await.is_err());
-        assert!(query_blocking(&app, "SELECT 1").is_err());
-        assert!(recall(&app, &[0.1], Recall::default()).await.is_empty());
-        assert!(!insert(&app, "event", &json!({"kind": "x"}), None).await);
+        for pool in ["0", "1"] {
+            let env = [
+                ("MIOS_PGVECTOR_HOST", "127.0.0.1"),
+                ("MIOS_PORTS_PGVECTOR", port.as_str()),
+                ("MIOS_PGVECTOR_POOL_ENABLE", pool),
+            ];
+            let app = App::for_test("", &env);
+            assert_eq!(execute(&app, "SELECT 1", &Value::Null).await, None);
+            assert!(app.part::<Postgres>().is_down());
+            assert!(conn(&app).await.is_err());
+            assert!(query_blocking(&app, "SELECT 1").is_err());
+            assert!(recall(&app, &[0.1], Recall::default()).await.is_empty());
+            assert!(!insert(&app, "event", &json!({"kind": "x"}), None).await);
+        }
     }
 
-    #[test]
-    fn json_beyond_serde_is_read_all_the_same() {
-        let jsonb = |text: &str| {
-            let raw = [b"\x01", text.as_bytes()].concat();
-            Cell::from_sql(&Type::JSONB, &raw).unwrap().0
-        };
-        let deep = format!("{}1{}", "[".repeat(200), "]".repeat(200));
-        assert_eq!(py::dumps(&jsonb(&deep)), deep);
-        let huge = format!(r#"{{"a": 1{}, "b": 2}}"#, "0".repeat(400));
-        let digits = format!("1{}", "0".repeat(400));
-        assert_eq!(jsonb(&huge), json!({"a": digits, "b": 2}));
-        let deeper = "[".repeat(400) + &"]".repeat(400);
-        assert_eq!(jsonb(&deeper), json!(deeper));
+    async fn pid(conn: &Conn) -> Value {
+        query(conn, "SELECT pg_backend_pid() pid", &Value::Null)
+            .await
+            .unwrap()[0]["pid"]
+            .take()
     }
 
+    /// Apart from the others because it needs a real PostgreSQL.
     #[tokio::test]
     #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
-    async fn values_come_back_as_the_python_driver_gave_them() {
-        let database = Database::empty("values").await;
+    async fn a_real_server_gives_the_python_values_and_keeps_owners_apart() {
+        let database = Database::with_schema("pg").await;
         let app = database.app("", &[]);
-        execute(&app, "CREATE EXTENSION IF NOT EXISTS vector", &Value::Null).await;
         for (sql, params, row) in [
             (
                 "SELECT 1::int2 a, 3::int8 c, 0.1::float4 d, 1e20::float8 e, true f, null h, 'n'::name i, '\"'::\"char\" j",
@@ -1724,30 +1789,20 @@ mod tests {
                 .map(|rows| rows.len()),
             Some(1)
         );
-    }
-
-    #[tokio::test]
-    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
-    async fn rows_are_written_without_unknown_fields_and_recalled() {
-        let database = Database::empty("recall").await;
-        let app = database.app("", &[]);
-        for sql in [
-            "CREATE EXTENSION IF NOT EXISTS vector",
-            "CREATE TABLE knowledge (id bigserial PRIMARY KEY, q text, answer text, tier text, satisfied boolean, \
-             access_count int, ts timestamptz DEFAULT now(), last_access timestamptz, owner_user text, \
-             emb_version text, emb vector(2), \
-             fts tsvector GENERATED ALWAYS AS (to_tsvector('simple', q || ' ' || answer)) STORED)",
-        ] {
-            assert!(execute(&app, sql, &Value::Null).await.is_some());
-        }
+        // Rows are written without the fields their table lacks, and recalled.
+        let near = |x: f64, y: f64| {
+            let mut vector = vec![0.0; 768];
+            (vector[0], vector[1]) = (x, y);
+            vector
+        };
         for (q, answer, emb, owner) in [
-            ("near", "pass=x", [1.0, 0.0], None),
-            ("other", "word", [0.0, 1.0], Some("a")),
-            ("hers", "word word", [0.9, 0.1], Some("b")),
+            ("near", "pass=x", near(1.0, 0.0), None),
+            ("other", "word", near(0.0, 1.0), Some("a")),
+            ("hers", "word word", near(0.9, 0.1), Some("b")),
         ] {
             let row =
                 json!({"q": q, "answer": answer, "emb": emb, "owner_user": owner, "no_column": 1});
-            assert!(insert(&app, "knowledge", &row, None).await);
+            assert!(insert(&app, "knowledge", &row, None).await, "{q}");
         }
         let names =
             |rows: &[Value]| -> Vec<String> { rows.iter().map(|row| py::str(&row["q"])).collect() };
@@ -1755,14 +1810,6 @@ mod tests {
             query_text: Some("word"),
             ..Recall::default()
         };
-        let rows = recall(&app, &[1.0, 0.0], all).await;
-        assert_eq!(names(&rows), ["near", "hers", "other"]);
-        assert_eq!(rows[0]["answer"], "pass=[REDACTED_SECRET]");
-        assert_eq!(
-            (&rows[0]["id"], &rows[0]["score"]),
-            (&json!(1), &json!(1.0))
-        );
-        assert!(row_age_seconds(&rows[0]["ts"]).unwrap() < 60.0);
         let hers = Recall {
             owner: Some("b"),
             k: 9,
@@ -1772,88 +1819,128 @@ mod tests {
             hybrid: true,
             ..hers
         };
-        assert_eq!(
-            names(&recall(&app, &[1.0, 0.0], hers).await),
-            ["near", "hers"]
-        );
-        assert_eq!(
-            names(&recall(&app, &[1.0, 0.0], hybrid).await),
-            ["hers", "near"]
-        );
-        assert!(recall(&app, &[1.0], all).await.is_empty()); // the wrong length is an error
+        let vector = near(1.0, 0.0);
+        for (case, vector, options, found) in [
+            (
+                "nearest first",
+                &vector[..],
+                all,
+                &["near", "hers", "other"][..],
+            ),
+            ("of one owner", &vector, hers, &["near", "hers"]),
+            ("with the words", &vector, hybrid, &["hers", "near"]),
+            ("the wrong length is an error", &[1.0], all, &[]),
+        ] {
+            assert_eq!(names(&recall(&app, vector, options).await), found, "{case}");
+        }
         assert!(!app.part::<Postgres>().is_down());
-    }
+        let first = &recall(&app, &vector, all).await[0];
+        assert_eq!(
+            json!([first["id"], first["score"], first["answer"]]),
+            json!([1, 1.0, "pass=[REDACTED_SECRET]"])
+        );
+        assert!(row_age_seconds(&first["ts"]).unwrap() < 60.0);
 
-    #[tokio::test]
-    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
-    async fn the_database_itself_hides_the_rows_of_others() {
-        let database = Database::with_schema("owners").await;
-        // Row policies do not bind a superuser.
-        let role = "DROP ROLE IF EXISTS mios_test_owners; CREATE ROLE mios_test_owners LOGIN;
-            GRANT SELECT, INSERT ON knowledge TO mios_test_owners;
-            INSERT INTO knowledge (q, answer, emb, owner_user) SELECT q, '', array_fill(1, ARRAY[768])::vector, o
-            FROM (VALUES ('hers', 'a'), ('his', 'b'), ('ours', NULL)) v (q, o)";
+        // While PostgreSQL is primary, `db` reads and writes here.
+        let older = "not asked";
+        crate::db::update(
+            &app,
+            older,
+            Some("DELETE FROM knowledge WHERE id > %(id)s"),
+            &json!({"id": 1}),
+        )
+        .await;
+        let left = "SELECT id FROM knowledge WHERE id >= %(id)s";
+        let left = crate::db::read(&app, older, Some(left), &json!({"id": 1})).await;
+        assert_eq!(left, Some(json!([{"result": [{"id": 1}]}])));
+
+        // The database itself hides the rows of others. Row policies do not bind a superuser.
+        let role =
+            "TRUNCATE knowledge; DROP ROLE IF EXISTS mios_test_pg; CREATE ROLE mios_test_pg LOGIN;
+            GRANT SELECT, INSERT ON knowledge, agent_memory TO mios_test_pg;
+            CREATE TEMP TABLE v AS SELECT q, array_fill(1, ARRAY[768])::vector emb, o
+            FROM (VALUES ('hers', 'a'), ('his', 'b'), ('ours', NULL)) v (q, o);
+            INSERT INTO knowledge (q, answer, emb, owner_user) SELECT q, '', emb, o FROM v;
+            INSERT INTO agent_memory (mem_key, fact, emb, owner_user) SELECT q, q, emb, o FROM v";
         database.client.batch_execute(role).await.unwrap();
         let vector = [1.0; 768];
-        let sees = async |mode: &str, closed: &str, owner: Option<&str>| {
+        let limited = |mode: &str, closed: &str, pool: &str| {
             let env = [
-                ("MIOS_PGVECTOR_USER", "mios_test_owners"),
+                ("MIOS_PGVECTOR_USER", "mios_test_pg"),
                 ("MIOS_PGVECTOR_RLS_ENABLE", "1"),
                 ("MIOS_PGVECTOR_RLS_FAIL_CLOSED", closed),
+                ("MIOS_PGVECTOR_POOL_ENABLE", pool),
             ];
-            let app = database.app(&format!("[security]\nprincipal_bind_mode = '{mode}'"), &env);
+            database.app(&format!("[security]\nprincipal_bind_mode = '{mode}'"), &env)
+        };
+        let sees = async |app: &Arc<App>, table: &str, owner: Option<&str>| {
             let options = Recall {
+                table,
                 rls_owner: owner,
                 k: 9,
                 ..Recall::default()
             };
-            let rows = recall(&app, &vector, options).await;
-            let mut names: Vec<_> = rows.iter().map(|row| py::str(&row["q"])).collect();
+            let rows = recall(app, &vector, options).await;
+            let name = |row: &Value| py::str(row.get("q").unwrap_or(&row["id"]));
+            let mut names: Vec<_> = rows.iter().map(name).collect();
             names.sort();
-            let row = json!({"q": "new", "answer": "", "owner_user": "b"});
-            (
-                names.join(" "),
-                insert(&app, "knowledge", &row, owner).await,
-            )
+            names.join(" ")
         };
-        let seen = |names: &str, written: bool| (names.to_owned(), written);
-        assert_eq!(
-            sees("enforce", "", Some("a")).await,
-            seen("hers ours", false)
-        );
-        assert_eq!(sees("enforce", "1", None).await, seen("ours", false));
-        assert_eq!(sees("verify", "1", Some("a")).await, seen("ours", false));
-        // Without a principal that was checked, nothing is hidden.
-        assert_eq!(
-            sees("verify", "", Some("a")).await,
-            seen("hers his ours", true)
-        );
-        let all = seen("hers his ours", true);
-        assert_eq!(
-            sees("enforce", "", None).await,
-            all,
-            "the new rows have no embedding"
-        );
-        assert_eq!(sees("enforce", "", Some("b")).await, seen("his ours", true));
-    }
+        for (mode, closed, owner, names, written) in [
+            ("enforce", "", Some("a"), "hers ours", false),
+            ("enforce", "1", None, "ours", false),
+            ("verify", "1", Some("a"), "ours", false),
+            // Without a principal that was checked, nothing is hidden.
+            ("verify", "", Some("a"), "hers his ours", true),
+            // The new rows have no embedding.
+            ("enforce", "", None, "hers his ours", true),
+            ("enforce", "", Some("b"), "his ours", true),
+        ] {
+            let case = format!("{mode} {closed:?} {owner:?}");
+            let app = limited(mode, closed, "");
+            for table in ["knowledge", "agent_memory"] {
+                assert_eq!(sees(&app, table, owner).await, names, "{case} {table}");
+            }
+            let row = json!({"q": "new", "answer": "", "owner_user": "b"});
+            let done = insert(&app, "knowledge", &row, owner).await;
+            assert_eq!(done, written, "{case}");
+        }
+        // The owner of one call does not stay on the connection the next one gets.
+        let app = limited("enforce", "", "1");
+        let mut pids = Vec::new();
+        for (owner, names) in [(Some("a"), "hers ours"), (None, "hers his ours")] {
+            assert_eq!(
+                sees(&app, "knowledge", owner).await,
+                names,
+                "{owner:?}, pooled"
+            );
+            let tuned = "SELECT pg_backend_pid() pid, current_setting('hnsw.ef_search') ef";
+            let row = execute(&app, tuned, &Value::Null).await.unwrap().remove(0);
+            assert_eq!(row["ef"], "100");
+            pids.push(row["pid"].clone());
+        }
+        assert_eq!(pids[0], pids[1]);
 
-    async fn pid(conn: &Conn) -> Value {
-        query(conn, "SELECT pg_backend_pid() pid", &Value::Null)
-            .await
-            .unwrap()[0]["pid"]
-            .take()
-    }
-
-    #[tokio::test]
-    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
-    async fn the_pool_reuses_only_clean_connections() {
         let on = ("MIOS_PGVECTOR_POOL_ENABLE", "1");
         let limits = [
             on,
             ("MIOS_PGVECTOR_POOL_MIN", "2"),
             ("MIOS_PGVECTOR_POOL_MAX", "2"),
         ];
-        let database = Database::empty("pool").await;
+        // Without the pool every call has a connection of its own, and closes it.
+        let app = database.app("", &[]);
+        assert!(app.part::<Postgres>().pool.is_none());
+        let own = [conn(&app).await.unwrap(), conn(&app).await.unwrap()];
+        let pids = json!([pid(&own[0]).await, pid(&own[1]).await]);
+        assert_ne!(pids[0], pids[1]);
+        drop(own);
+        let open = format!(
+            "SELECT count(*) FROM pg_stat_activity WHERE pid IN ({}, {})",
+            pids[0], pids[1]
+        );
+        database.until(&open, 0).await;
+
+        // The pool reuses only clean connections.
         let app = database.app("", &limits);
         let idle = || held(&app.part::<Postgres>().pool.as_ref().unwrap().free).len();
         let wait = |count: usize| async move {
@@ -1912,5 +1999,14 @@ mod tests {
         {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+
+        // A pool that gives out nothing more costs a call its reuse, not its answer.
+        let state = app.part::<Postgres>();
+        let pool = state.pool.as_ref().unwrap();
+        held(&pool.free).clear();
+        pool.size.close();
+        let one = conn(&app).await.unwrap();
+        assert!(one.home.is_none());
+        assert!(pid(&one).await.is_number());
     }
 }

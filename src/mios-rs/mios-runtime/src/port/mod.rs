@@ -4,7 +4,6 @@ pub mod a2a_mdns;
 pub mod ai_tag;
 pub mod check_template_conformance;
 pub mod check_template_registry;
-pub mod cli_init;
 pub mod config;
 pub mod config_history;
 pub mod container_gc;
@@ -38,6 +37,7 @@ pub mod mios_bench_storage;
 pub mod mios_blade_enroll;
 pub mod mios_bluetooth;
 pub mod mios_boot_chain_verify;
+pub mod mios_build_step;
 pub mod mios_cdi_gen;
 pub mod mios_cdp_fetch;
 pub mod mios_ceph_snap;
@@ -157,6 +157,7 @@ pub mod mios_vscode_custom_css;
 pub mod mios_web_extract;
 pub mod mios_web_search;
 pub mod mios_win_scan;
+pub mod mios_winapp;
 pub mod mios_window_region;
 pub mod mios_wol_proxy;
 pub mod mios_workspace_peer;
@@ -190,7 +191,6 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     ai_tag::TOOLS,
     check_template_conformance::TOOLS,
     check_template_registry::TOOLS,
-    cli_init::TOOLS,
     config::TOOLS,
     config_history::TOOLS,
     container_gc::TOOLS,
@@ -224,6 +224,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_blade_enroll::TOOLS,
     mios_bluetooth::TOOLS,
     mios_boot_chain_verify::TOOLS,
+    mios_build_step::TOOLS,
     mios_cdi_gen::TOOLS,
     mios_cdp_fetch::TOOLS,
     mios_ceph_snap::TOOLS,
@@ -344,6 +345,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_web_search::TOOLS,
     mios_win_scan::TOOLS,
     mios_window_region::TOOLS,
+    mios_winapp::TOOLS,
     mios_wol_proxy::TOOLS,
     mios_workspace_peer::TOOLS,
     mios_wsl_export::TOOLS,

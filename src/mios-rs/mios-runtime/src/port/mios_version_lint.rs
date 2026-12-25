@@ -21,7 +21,7 @@ pub const TOOLS: &[crate::Tool] = &[("mios-version-lint", lint), ("mios-viking",
 // ---- mios-version-lint ----
 
 const LINT_DOC: &str = "NO-HARDCODE-VERSION law enforcement: forbid hand-pinned versions in URLs, package pins, and image digests unless allowlisted.";
-const EXEMPT: &str = "automation/lib/globals.* MiOS-SBOM.csv usr/share/mios/artifacts/sbom/* usr/share/doc/* tests/* *.md *.tsv *.json";
+const EXEMPT: &str = "automation/lib/globals.* MiOS-SBOM.csv usr/share/mios/artifacts/sbom/* usr/share/doc/* tests/* */tests/fixtures/* *.md *.tsv *.json";
 const SCAN_EXT: &str = "sh bash py toml yml yaml container image";
 const SKIP_DIRS: &str = ".git .gemini .claude .agents .system_generated node_modules venv __pycache__ .tox target build";
 

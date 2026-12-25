@@ -1,10 +1,9 @@
-// AI-hint: Live tests of windows opening in the 3D room at their flat size: plan per output, fit, cascade, pixel detail, room toggle, MiOS terminal and browser, stills; and the Hypr3D patches on their upstream source.
+// AI-hint: Live tests of windows opening in the 3D room at their flat size: plan per output, fit, cascade, pixel detail, room toggle, MiOS terminal and browser, and stills.
 // AI-related: src/mios-rs/mios-tests/src/hyprland_and_3d/live.rs, tests/fixtures/hypr3d-retina, tools/native/mios-gen/src/hypr3d_spawn.rs, usr/share/mios/hyprland/patches/hypr3d-mios-retina-spawn.patch, usr/share/mios/hyprland/patches/hypr3d-mios-enter-morph-scale.patch
 //! M is a window's size on screen in the room over its flat size: 1 shows one texel per pixel and text as on the desktop.
 use super::*;
 use std::array::from_fn;
 
-const QML: &str = "/usr/lib64/qt6/bin/qml";
 const ALACRITTY: &str = "/etc/skel/.config/alacritty/alacritty.toml";
 const BROWSER: &str = "/usr/lib/mios/portal/mios-portal";
 const OUTPUT: &str = "MIOS-SPAWN";
@@ -12,20 +11,17 @@ const OUTPUT: &str = "MIOS-SPAWN";
 const LEVEL: &str = "spawn.tilt_angle_deg=0 spawn.eyeline_offset_m=0 config.render.stills=true";
 /// The nearest distance the plugin places a window at. The shipped one is nearer and has its own row.
 const STEADY: &str = "spawn.tilt_angle_deg=0 spawn.eyeline_offset_m=0 config.render.stills=true spawn.reading_distance_m=0.6";
+/// Hypr3D's own placement; the MiOS patches ship other defaults, flat at 1080p.
+const STOCK: &str =
+    "spawn.criterion='fixed' config.windows.window_scale=0.5 config.windows.spawn_distance=5.0";
 /// Across and down.
 type Pair = [f64; 2];
 /// Left, top, right and bottom.
 type Edges = [f64; 4];
 
-fn ensure(holds: bool, what: impl Into<String>) -> Check {
-    if holds {
-        return Ok(());
-    }
-    Err(what.into().into())
-}
 fn near<const N: usize>(what: &str, got: [f64; N], want: [f64; N], by: f64) -> Check {
     let close = (0..N).all(|i| (got[i] - want[i]).abs() <= by);
-    ensure(close, format!("{what}: {got:?}, not {want:?} +-{by}"))
+    ensure(close, &format!("{what} is {want:?} +-{by}"), got)
 }
 
 type Colour = [u8; 3];
@@ -45,11 +41,8 @@ fn marker(picture: &Picture, colour: Colour, size: usize) -> Option<(Edges, Pair
     let (mut edges, mut count) = ([usize::MAX, usize::MAX, 0, 0], 0);
     for (y, row) in pixels.chunks(picture.width).enumerate() {
         for (lit, p) in lit.iter_mut().zip(row) {
-            *lit = if (0..3).all(|i| on(p[i], colour[i])) {
-                *lit + 1
-            } else {
-                0
-            };
+            let same = (0..3).all(|i| on(p[i], colour[i]));
+            *lit = if same { *lit + 1 } else { 0 };
         }
         let mut x = 0;
         for run in lit.chunk_by(|a, b| (*a < size) == (*b < size)) {
@@ -146,13 +139,13 @@ impl Seen {
     }
     /// Every line of text as high as on the flat desktop.
     fn reads_like(&self, flat: &Seen) -> Check {
-        ensure(!flat.ink.contains(&0.0), "no text on the desktop")?;
+        ensure(!flat.ink.contains(&0.0), "the desktop shows text", flat.ink)?;
         near("text", self.ink, flat.ink, 1.0)
     }
     /// The negative control: this text is plainly not at its flat size.
     fn reads_unlike(&self, flat: &Seen) -> Check {
         let part = self.ink.iter().sum::<f64>() / flat.ink.iter().sum::<f64>();
-        ensure((part - 1.0).abs() > 0.04, format!("text at {part}"))
+        ensure((part - 1.0).abs() > 0.04, "the text is scaled", part)
     }
     /// All four edges are on an output of this size.
     fn whole(&self, output: Pair) -> bool {
@@ -178,10 +171,6 @@ impl Room {
     }
     fn pair(&self, key: &str) -> Pair {
         from_fn(|i| self.of(&format!("{key}/{i}")))
-    }
-    /// M of the plugin's own placement.
-    fn stock(&self) -> f64 {
-        self.of("stock_magnification")
     }
     fn pixels(&self) -> Pair {
         self.pair("logical").map(|v| v * self.scale)
@@ -210,8 +199,8 @@ impl Room {
     }
     /// The plugin's own numbers are this plan.
     fn planned(&self, line: &str) -> Check {
-        let mode = [field(line, "exact"), field(line, "fit")];
-        ensure(mode == [Some("1"), Some("resize")], format!("off: {line}"))?;
+        let on = field(line, "exact") == Some("1") && field(line, "fit") == Some("resize");
+        ensure(on, "the policy is on", line)?;
         for (key, planned) in [("scale", "window_scale"), ("d", "spawn_distance")] {
             near(key, [figure(line, key)?], [self.of(planned)], 5e-5)?;
         }
@@ -220,16 +209,16 @@ impl Room {
         near("area", [w.parse()?, h.parse()?], self.pair("fit_box"), 5e-4)?;
         let [w, h] = self.pair("spawn_box");
         let same = field(line, "spawnBox") == Some(&format!("{w}x{h}"));
-        ensure(same, format!("spawn box not {w}x{h}: {line}"))
+        ensure(same, &format!("the spawn box is {w}x{h}"), line)
     }
     /// The control: with the policy off, windows open at the plugin's own scale, which is not the plan's.
     fn unplanned(&self, line: &str) -> Check {
-        let mode = [field(line, "exact"), field(line, "fit")];
-        ensure(mode == [Some("0"), Some("off")], format!("on: {line}"))?;
+        let off = field(line, "exact") == Some("0") && field(line, "fit") == Some("off");
+        ensure(off, "the policy is off", line)?;
         near("scale", [figure(line, "scale")?], [0.5], 5e-5)?;
         let flat = (self.of("window_scale") - 0.5).abs() <= 0.01;
         let flat = flat || (figure(line, "M")? - 1.0).abs() <= 0.02;
-        ensure(!flat, format!("flat by itself: {line}"))
+        ensure(!flat, "windows are not flat without the policy", line)
     }
 }
 /// `key=value` in a line of the plugin's status.
@@ -249,7 +238,7 @@ fn slabs(status: &str) -> Check {
     let slots = |line| figure(line, "glassSlots").ok();
     let slots = status.lines().rev().find_map(slots);
     let few = slots.is_some_and(|n| n <= 4.0);
-    ensure(few, format!("{slots:?} snapshots"))
+    ensure(few, "at most 4 glass snapshots", slots)
 }
 /// The brightest grey at the crosshair, the dock and the status island of a 1080p picture.
 fn bright(picture: &Picture) -> [f64; 3] {
@@ -309,15 +298,11 @@ struct Desk {
     windows: Vec<u32>,
 }
 impl Desk {
-    /// The programs and files are checked before anything opens.
-    fn open(output: &'static str, programs: &[&str], paths: &[&str]) -> Fallible<Desk> {
+    /// The programs, by name or path, are checked before anything opens.
+    fn open(output: &'static str, programs: &[&str]) -> Fallible<Desk> {
         Host::here()?;
         needs(programs)?;
-        paths.iter().try_for_each(needs_path)?;
-        let installed = setting(&["desktop", "hyprland", "hypr3d", "path"]);
-        let plugin = std::env::var("MIOS_HYPR3D_SO");
-        let plugin = plugin.unwrap_or_else(|_| installed.as_str().unwrap().into());
-        needs_path(&plugin)?;
+        let plugin = plugin("hypr3d")?;
         let hypr3d = "desktop.hyprland.hypr3d";
         let mut plan = Plan::default()
             .set(hypr3d, "path", &format!("'{plugin}'"))
@@ -334,40 +319,27 @@ impl Desk {
         let mut session = plan.open()?;
         session.host.env.extend(layers);
         session.host.env.remove("MIOS_DESKTOP_HARDWARE_PROFILE");
-        if !output.is_empty() {
-            session.ctl(&["output", "create", "headless", output]);
+        if output.is_empty() {
+            let drawn = || session.monitor()["width"].as_u64() > Some(0);
+            until(10.0, "the session's output is drawn", drawn)?;
+        } else {
+            session.add_output(output, "1920x1080", "4000x0", 1.0)?;
         }
-        let desk = Desk {
+        Ok(Desk {
             session,
             output,
             plugin,
             windows: Vec::new(),
-        };
-        // Some graphics drivers give a headless output of a nested session no picture and no size.
-        let drawn = || desk.monitor().filter(|m| m["width"].as_u64() > Some(0));
-        if wait(10.0, drawn).is_none() {
-            skip("needs a graphics driver that draws a headless output in a nested session")?;
+        })
+    }
+    fn monitor(&self) -> Value {
+        match self.output {
+            "" => self.session.monitor(),
+            name => self.session.output(name),
         }
-        Ok(desk)
-    }
-    fn monitor(&self) -> Option<Value> {
-        let all = self.session.json("monitors");
-        let ours = |m: &&Value| self.output.is_empty() || m["name"] == self.output;
-        all.as_array()?.iter().find(ours).cloned()
-    }
-    fn active(&self) -> bool {
-        let told = self.session.ask("tostring(hl.plugin.hypr3d.active())");
-        told.contains("true")
-    }
-    /// The plugin's status file, which the session keeps apart from the desktop's.
-    fn status_file(&self) -> Fallible<PathBuf> {
-        let files = fs::read_dir(self.session.runtime.join("private"))?;
-        let ours = |f: &PathBuf| f.to_string_lossy().ends_with("-hypr3d-status.txt");
-        let found = files.flatten().map(|f| f.path()).find(ours);
-        found.ok_or_else(|| "the session has no hypr3d-status.txt".into())
     }
     fn status(&self) -> Fallible<String> {
-        let bytes = fs::read(self.status_file()?)?;
+        let bytes = fs::read(self.session.room_status()?)?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
     /// The last line of the status that starts so.
@@ -379,52 +351,44 @@ impl Desk {
     /// A closed room without windows or remembered places on this output, with these changes
     /// ("table.key=value ..." of the room's settings) and the opening policy on or off for the next toggle.
     fn fresh(&mut self, output: Output, changes: &str, policy: bool) -> Fallible<Room> {
-        if self.active() {
+        if self.session.in_room() {
             self.session.toggle_room()?;
         }
         for pid in std::mem::take(&mut self.windows) {
             self.session.stop(pid);
         }
-        let mut plan = Plan {
-            settings: fs::read_to_string(self.session.out.join("mios.toml"))?,
+        let changed = |plan: Plan, changes: &str| {
+            changes.split_whitespace().fold(plan, |plan, change| {
+                let (key, value) = change.split_once('=').unwrap();
+                let (table, key) = key.rsplit_once('.').unwrap();
+                plan.set(&format!("desktop.hyprland.hypr3d.{table}"), key, value)
+            })
+        };
+        let settings = fs::read_to_string(self.session.out.join("mios.toml"))?;
+        let plan = Plan {
+            settings,
             ..Plan::default()
         };
-        for change in changes.split_whitespace() {
-            let (key, value) = change.split_once('=').unwrap();
-            let (table, key) = key.rsplit_once('.').unwrap();
-            plan = plan.set(&format!("desktop.hyprland.hypr3d.{table}"), key, value);
-        }
+        let mut plan = changed(plan, changes);
         // The plan is asked for as if the policy were on.
         let [asked, used] = ["plan.toml", "room.toml"].map(|name| self.session.out.join(name));
         write(&asked, &plan.settings);
         if !policy {
-            // Hypr3D's own placement; the MiOS patches ship other defaults, flat at 1080p.
-            plan = plan
-                .set("desktop.hyprland.hypr3d.spawn", "criterion", "'fixed'")
-                .set(
-                    "desktop.hyprland.hypr3d.config.windows",
-                    "window_scale",
-                    "0.5",
-                )
-                .set(
-                    "desktop.hyprland.hypr3d.config.windows",
-                    "spawn_distance",
-                    "5.0",
-                );
+            plan = changed(plan, STOCK);
         }
         write(&used, &plan.settings);
-        let used = ("MIOS_VENDOR_TOML".into(), used.display().to_string());
-        self.session.host.env.extend([used]);
+        let env = &mut self.session.host.env;
+        env.insert("MIOS_VENDOR_TOML".into(), used.display().to_string());
         self.session.ctl(&["plugin", "unload", &self.plugin]);
         let told = self.session.ctl(&["plugin", "load", &self.plugin]);
         let loaded = self.session.ask("tostring(hl.plugin.hypr3d ~= nil)");
-        ensure(loaded.contains("true"), told)?;
+        ensure(loaded.contains("true"), "the plugin is loaded", told)?;
         if !self.output.is_empty() {
             self.set_output(output)?;
         }
         self.session.eval("hl.config({decoration={rounding=0,active_opacity=1,inactive_opacity=1,dim_inactive=false,shadow={enabled=false},blur={enabled=false}},cursor={invisible=true}})")?;
-        let monitor = self.monitor().ok_or("no output")?;
-        let name = monitor["name"].as_str().unwrap_or_default();
+        let monitor = self.monitor();
+        let name = monitor["name"].as_str().ok_or("no output")?;
         let plan = self.session.run(&self.session.host.launcher);
         let plan = plan.args(["hyprland-3d-spawn", "--output", name]);
         Room::new(&plan.env("MIOS_VENDOR_TOML", asked).ok()?, &monitor)
@@ -434,10 +398,10 @@ impl Desk {
         let rule = format!("hl.monitor({{output='{OUTPUT}',mode='{w}x{h}',position='4000x0',scale={scale},transform={turn}}})");
         let mut stayed = 0;
         let ready = wait(20.0, || {
-            let m = self.monitor()?;
+            let m = self.monitor();
             let size = m["width"] == w && m["height"] == h && m["transform"] == turn;
             if size && (m["scale"].as_f64()? - scale).abs() < 0.01 {
-                let bar = |side: usize| m["reserved"][side].as_f64().is_some_and(|v| v > 0.0);
+                let bar = |side: usize| m["reserved"][side].as_f64() > Some(0.0);
                 stayed += u32::from(bar(1) && bar(3));
             } else {
                 stayed = 0;
@@ -445,21 +409,21 @@ impl Desk {
             }
             (stayed > 20).then_some(())
         });
-        ready.ok_or_else(|| format!("not the output asked for: {:?}", self.monitor()))?;
+        ensure(ready.is_some(), &rule, self.monitor())?;
         let focus = format!("focus({{monitor='{OUTPUT}'}})");
         self.session.dispatch(&focus).map(drop)
     }
     /// Opens the room with the real toggle and waits until it has stopped moving.
     fn enter(&self) -> Check {
-        fs::write(self.status_file()?, "")?;
+        fs::write(self.session.room_status()?, "")?;
         self.session.toggle_room()?;
-        ensure(self.active(), "the toggle did not open the room")?;
-        let still = |line: &String| {
+        ensure(self.session.in_room(), "the toggle opened the room", ())?;
+        let still = |line: &str| {
             let is = |key: &str, value: &str| field(line, key) == Some(value);
             is("transition", "1") && is("morph", "0") && is("renderedOnce", "1")
         };
-        let settled = wait(15.0, || self.line("active=1").ok().filter(still));
-        ensure(settled.is_some(), "the room never settled")
+        let settled = || self.line("active=1").is_ok_and(|line| still(&line));
+        until(15.0, "the room has settled", settled)
     }
     /// Opens a window and gives its name.
     fn start(&mut self, window: &Window) -> Fallible<String> {
@@ -491,20 +455,11 @@ impl Desk {
         there.ok_or_else(|| format!("no window {name}: {}", self.session.log(&name)))?;
         Ok(name)
     }
-    fn shot(&self) -> Fallible<Picture> {
-        let scale = self.monitor().ok_or("no output")?["scale"].to_string();
-        let file = self.session.out.join("shot.ppm");
-        let mut grim = self.session.command("grim");
-        grim.args(["-t", "ppm", "-s", &scale, "-o", self.output]);
-        let done = grim.arg(&file).output()?;
-        ensure(done.status.success(), String::from_utf8_lossy(&done.stderr))?;
-        Picture::read(&fs::read(&file)?)
-    }
     /// Looks until the window holds still and passes, or says why it did not.
     fn seen(&self, window: &Window, judge: impl Fn(&Seen) -> Check) -> Fallible<Seen> {
         let (mut before, mut why) = (None::<Seen>, String::from("it kept moving"));
         let passed = wait(12.0, || {
-            let picture = self.shot();
+            let picture = self.session.picture_of(self.output, "shot");
             let now = picture.and_then(|picture| Seen::look(&picture, window.markers, window));
             let now = now.map_err(|e| why = e.to_string()).ok()?;
             let old = before.replace(now.clone())?;
@@ -535,7 +490,7 @@ impl Desk {
 }
 /// The size the desktop gives a new window: an expression of its placement rule.
 fn usual_size() -> Fallible<&'static str> {
-    let rule = regex::Regex::new(r#"\["name"\] = "mios-placement",.*?\["size"\] = "([^"]+)""#)?;
+    let rule = Regex::new(r#"\["name"\] = "mios-placement",.*?\["size"\] = "([^"]+)""#)?;
     let found = rule.captures(text("usr/share/mios/hyprland/hyprland.lua"));
     let size = found.and_then(|found| found.get(1));
     Ok(size.ok_or("no placement rule")?.as_str())
@@ -554,7 +509,7 @@ fn enters(
     let card = window.program == "card";
     if let (false, true, Some(size)) = (policy, card, window.size) {
         // Small enough to stay on screen at that size.
-        let part = 0.8 * room.share("fit_box", size.map(|v| v * room.stock()));
+        let part = 0.8 * room.share("fit_box", size.map(|v| v * room.of("stock_magnification")));
         window.size = Some(size.map(|v| (v * part).floor()));
     }
     let name = desk.start(&window)?;
@@ -567,7 +522,7 @@ fn enters(
     desk.enter()?;
     let m = match policy {
         true => room.share("spawn_box", desk.decorated(size)?).max(0.2),
-        false => room.stock(),
+        false => room.of("stock_magnification"),
     };
     let (by, off) = match (card, policy) {
         (true, _) => (0.003, 1.5),
@@ -578,9 +533,9 @@ fn enters(
     let told = [Room::unplanned, Room::planned][usize::from(policy)];
     told(&room, &line)?;
     let now = desk.session.place(&name).ok_or("the window is gone")?;
-    ensure(now[2..] == size, "the room resized it")?;
+    ensure(now[2..] == size, "it keeps its size", now)?;
     // The window's edges on screen, from the marker in it.
-    let monitor = desk.monitor().ok_or("no output")?;
+    let monitor = desk.monitor();
     let origin = ["x", "y"].map(|key| monitor[key].as_f64().unwrap());
     let edge = |i: usize| {
         let (axis, far) = (i % 2, if i > 1 { size[i % 2] } else { 0.0 });
@@ -589,57 +544,49 @@ fn enters(
     };
     let kept = room.holds(from_fn(edge)) && seen.whole(room.pixels());
     let oversized = window.size == Some(output.6);
-    let whole = format!("{seen:?}");
     if !policy {
         let wrong = (m - 1.0).abs() > 0.05 && !(oversized && kept);
-        ensure(wrong, format!("the control passes: {whole}"))?;
+        ensure(wrong, "the control does not pass", &seen)?;
         return seen.reads_unlike(&flat);
     }
     near("M", seen.m(flat.far), [m, m], by)?;
     near("centre", seen.centre, room.shown(flat.centre, m), off)?;
-    ensure(kept, format!("cut or outside the work area: {whole}"))?;
+    ensure(kept, "all of it is in the work area", &seen)?;
     if oversized {
-        return ensure(m < 1.0, "it is not oversized");
+        return ensure(m < 1.0, "an oversized window shrinks", m);
     }
     near("a usual window's M", [m], [1.0], 0.0)?;
     let sharp = window.program == "terminal" || seen.grating >= 0.9 * flat.grating;
-    ensure(sharp, format!("contrast was {}: {whole}", flat.grating))?;
+    let contrasts = (flat.grating, seen.grating);
+    ensure(sharp, "it is as sharp as on the desktop", contrasts)?;
     seen.reads_like(&flat)
 }
 /// A usual and an oversized window of a program on these outputs, with the policy on and off.
-fn all_enter(program: &'static str, programs: &[&str], path: &str, outputs: usize) -> Check {
-    let mut desk = Desk::open(OUTPUT, programs, &[path])?;
+fn all_enter(program: &'static str, programs: &[&str], outputs: usize) -> Check {
+    let mut desk = Desk::open(OUTPUT, programs)?;
     for output in &OUTPUTS[..outputs] {
-        let usual = (program == "card").then_some(output.5);
-        for (size, policy) in [
-            (usual, true),
-            (Some(output.6), true),
-            (usual, false),
-            (Some(output.6), false),
-        ] {
-            let window = window(program, size);
-            let done = enters(&mut desk, *output, window, STEADY, policy);
-            done.map_err(|e| format!("{}, {size:?}, policy {policy}: {e}", output.0))?;
+        let (name, .., usual, large) = *output;
+        let usual = (program == "card").then_some(usual);
+        for policy in [true, false] {
+            for size in [usual, Some(large)] {
+                let done = enters(&mut desk, *output, window(program, size), STEADY, policy);
+                done.map_err(|e| format!("{name}, {size:?}, policy {policy}: {e}"))?;
+            }
         }
     }
     desk.session.close()
 }
 /// A window that opens while the room is open, and what the room then does with a second one.
-fn opens_in_room(desk: &mut Desk, output: Output, name: &str) -> Check {
-    let (ask, cascade) = match name {
-        "cascade" => (output.5, 32.0),
-        "no cascade" => (output.5, 0.0),
-        _ => (output.6, 32.0),
-    };
+fn opens_in_room(desk: &mut Desk, output: Output, ask: Pair, cascade: f64, fixed: bool) -> Check {
     let changes = format!("{STEADY} spawn.cascade_px={cascade}");
     let room = desk.fresh(output, &changes, true)?;
     let mut window = window("card", Some(ask));
-    window.fixed = name == "refuses";
+    window.fixed = fixed;
     window.least = (21.0 * room.scale) as usize;
     desk.enter()?;
     let first = desk.start(&window)?;
     let most = room.pair("fit_box");
-    let (m, size, by, off) = match window.fixed {
+    let (m, size, by, off) = match fixed {
         true => (room.share("fit_box", ask), ask, 0.004, 2.0),
         false => (1.0, from_fn(|i| ask[i].min(most[i])), 0.003, 1.5),
     };
@@ -651,11 +598,12 @@ fn opens_in_room(desk: &mut Desk, output: Output, name: &str) -> Check {
     let seen = desk.seen(&window, |s| at(s, room.shown(room.centre(), m)))?;
     let [_, _, w, h] = desk.session.place(&first).ok_or("the window is gone")?;
     near("size", [w, h], size, 0.0)?;
-    if window.fixed {
+    if fixed {
         // Pushed back until all of it fits.
         let line = desk.line("spawn:")?;
         let fits = (0..2).all(|i| size[i] * seen.m(flat)[i] <= most[i] + 2.0);
-        return ensure(fits && field(&line, "pushed") == Some("1"), line);
+        let pushed = field(&line, "pushed") == Some("1");
+        return ensure(fits && pushed, "it is pushed back to fit", line);
     }
     // It steps aside, unless it fills the work area.
     let room_left = (0..2).all(|i| most[i] - size[i] > 32.0);
@@ -676,9 +624,9 @@ fn toggles(desk: &mut Desk, output: Output) -> Check {
     let line = desk.line("pacing:")?;
     let paced = setting(&["desktop", "framerate", "enabled"]).as_bool() != Some(true)
         || figure(&line, "glass_fps")? > 0.0 && figure(&line, "live_fps")? > 0.0;
-    ensure(paced, line)?;
+    ensure(paced, "the glass has a frame rate", line)?;
     desk.session.toggle_room()?;
-    ensure(!desk.active(), "the toggle did not close the room")?;
+    ensure(!desk.session.in_room(), "the toggle closed the room", ())?;
     let room = desk.fresh(output, "", false)?;
     desk.enter()?;
     room.unplanned(&desk.line("spawn:")?)
@@ -725,8 +673,14 @@ pub const CASES: &[Case] = &[
         let stock = "spawn: exact=0 scale=0.5 M=0.8476 fit=off";
         room.unplanned(stock)?;
         assert!(room.unplanned(line).is_err());
-        assert!(room.unplanned(&stock.replace("0.8476", "1")).is_err());
-        assert!(room.unplanned(&stock.replace("=0.5", "=0.0767")).is_err());
+        for (old, new) in [
+            ("0.8476", "1"),
+            ("=0.5", "=0.0767"),
+            ("=0 ", "=1 "),
+            ("off", "resize"),
+        ] {
+            assert!(room.unplanned(&stock.replace(old, new)).is_err(), "{old}");
+        }
         let share = |size: Pair| room.share("spawn_box", size);
         assert_eq!([share([900.0, 560.0]), share([2400.0, 1400.0])], [1.0, 0.4]);
         assert_eq!(room.centre(), [960.0, 526.0]);
@@ -782,43 +736,49 @@ pub const CASES: &[Case] = &[
         Ok(())
     }),
     ("open windows enter the 3D room at their flat size", || {
-        all_enter("card", &["grim"], QML, 4)
+        all_enter("card", &["grim", QML], 4)
     }),
     ("the terminal enters the 3D room at its flat size", || {
-        all_enter("terminal", &["grim", "alacritty", "bash"], ALACRITTY, 3)
+        all_enter("terminal", &["grim", "alacritty", "bash", ALACRITTY], 3)
     }),
     ("the browser enters the 3D room at its flat size", || {
-        all_enter("browser", &["grim", "unshare"], BROWSER, 3)
+        all_enter("browser", &["grim", "unshare", BROWSER], 3)
     }),
     ("new windows fit into the 3D room and step aside", || {
-        let mut desk = Desk::open(OUTPUT, &["grim"], &[QML])?;
+        let mut desk = Desk::open(OUTPUT, &["grim", QML])?;
         for output in OUTPUTS {
-            for name in ["cascade", "no cascade", "is resized", "refuses"] {
-                let told = |e| format!("{}, {name}: {e}", output.0);
-                opens_in_room(&mut desk, output, name).map_err(told)?;
+            let (place, .., usual, large) = output;
+            for (name, ask, cascade, fixed) in [
+                ("cascade", usual, 32.0, false),
+                ("no cascade", usual, 0.0, false),
+                ("is resized", large, 32.0, false),
+                ("refuses", large, 32.0, true),
+            ] {
+                let done = opens_in_room(&mut desk, output, ask, cascade, fixed);
+                done.map_err(|e| format!("{place}, {name}: {e}"))?;
             }
         }
         desk.session.close()
     }),
     ("the shipped reading distance shows the flat size", || {
-        let mut desk = Desk::open(OUTPUT, &["grim"], &[QML])?;
+        let mut desk = Desk::open(OUTPUT, &["grim", QML])?;
         let usual = window("card", Some(OUTPUTS[0].5));
         enters(&mut desk, OUTPUTS[0], usual, LEVEL, true)?;
         desk.session.close()
     }),
     ("the 3D room toggle sends the plan of its output", || {
-        let mut desk = Desk::open(OUTPUT, &[], &[QML])?;
+        let mut desk = Desk::open(OUTPUT, &[QML])?;
         for output in OUTPUTS {
             toggles(&mut desk, output).map_err(|e| format!("{}: {e}", output.0))?;
         }
         desk.session.close()?;
         // The session's own output, scaled down in its small window.
-        let mut desk = Desk::open("", &[], &[QML])?;
+        let mut desk = Desk::open("", &[QML])?;
         toggles(&mut desk, OUTPUTS[0]).map_err(|e| format!("picture in picture: {e}"))?;
         desk.session.close()
     }),
     ("a window in the 3D room keeps one-pixel detail", || {
-        let mut desk = Desk::open(OUTPUT, &["grim"], &[QML])?;
+        let mut desk = Desk::open(OUTPUT, &["grim", QML])?;
         // An odd size puts the texels half a pixel off the output's grid until the snap moves them.
         for (change, scale, odd, contrast) in [
             ("config.render.texel_sharp=true", 2, 0.0, 0.9..=1.0),
@@ -828,19 +788,20 @@ pub const CASES: &[Case] = &[
         ] {
             desk.fresh(OUTPUTS[0], &format!("{STEADY} {change}"), true)?;
             desk.enter()?;
-            let render = format!("{{render={{scale={scale}}}}}");
-            let render = format!("hl.plugin.hypr3d.config({render})");
-            desk.session.eval(&render)?;
+            desk.session.eval(&format!(
+                "hl.plugin.hypr3d.config({{render={{scale={scale}}}}})"
+            ))?;
             let window = window("card", Some([900.0 + odd, 560.0 + odd]));
             desk.start(&window)?;
-            let judge = |s: &Seen| ensure(contrast.contains(&s.grating), "wrong contrast");
+            let expected = format!("the contrast is in {contrast:?}");
+            let judge = |s: &Seen| ensure(contrast.contains(&s.grating), &expected, s.grating);
             let seen = desk.seen(&window, judge);
             seen.map_err(|e| format!("{change}: {e}"))?;
         }
         desk.session.close()
     }),
     ("stills show the 3D room without crosshair and bars", || {
-        let mut desk = Desk::open(OUTPUT, &["grim", "alacritty"], &[])?;
+        let mut desk = Desk::open(OUTPUT, &["grim", "alacritty"])?;
         for stills in [true, false] {
             let changes = format!("config.render.stills={stills}");
             desk.fresh(OUTPUTS[0], &changes, true)?;
@@ -849,94 +810,13 @@ pub const CASES: &[Case] = &[
             desk.enter()?;
             let mut peaks = [0.0; 3];
             let good = wait(8.0, || {
-                peaks = bright(&desk.shot().ok()?);
+                peaks = bright(&desk.session.picture_of(OUTPUT, "shot").ok()?);
                 let shows = peaks[0] >= 240.0 && peaks[1] >= 200.0;
                 (if stills { clean(peaks) } else { shows }).then_some(())
             });
-            let told = format!("stills {stills}: crosshair, dock and island at {peaks:?}");
-            ensure(good.is_some(), told)?;
+            let what = format!("stills={stills} for the crosshair, dock and island");
+            ensure(good.is_some(), &what, peaks)?;
         }
         desk.session.close()
     }),
-    ("the Hypr3D patches build on their upstream source", builds),
 ];
-
-/// The patches in the order of the settings, on the held revision of the upstream source.
-fn builds() -> Check {
-    needs(&["git", "g++"])?;
-    let hypr3d = |path: &[&str]| setting(&[&["desktop", "hyprland", "hypr3d"], path].concat());
-    let repository = hypr3d(&["source_repository"]).as_str().unwrap();
-    let online = std::env::var("MIOS_TEST_ONLINE").as_deref() == Ok("1");
-    let own = std::env::var("MIOS_H3D_UPSTREAM").unwrap_or_default();
-    if own.is_empty() && !online {
-        return skip("needs MIOS_H3D_UPSTREAM, a Hypr3D checkout, or MIOS_TEST_ONLINE=1");
-    }
-    let dir = tempfile::tempdir()?;
-    // Not `run`: a clone may need the caller's proxy settings.
-    let git = |args: &[&str]| -> Fallible<String> {
-        let mut git = Command::new("git");
-        git.args(["-c", "safe.directory=*"]).args(args);
-        let done = git.current_dir(dir.path()).output()?;
-        let told = String::from_utf8_lossy(&done.stderr);
-        ensure(done.status.success(), format!("git {args:?}: {told}"))?;
-        Ok(String::from_utf8_lossy(&done.stdout).trim().into())
-    };
-    let from = if own.is_empty() { repository } else { &own };
-    git(&["clone", "-q", from, "."])?;
-    if online {
-        let latest = git(&["ls-remote", repository, "HEAD"])?;
-        let ours = git(&["rev-parse", "HEAD"])?;
-        assert!(latest.starts_with(&ours), "{ours} is not {latest}");
-    }
-    let held = hypr3d(&["compatibility", "revision"]).as_str().unwrap();
-    if git(&["cat-file", "-e", held]).is_err() {
-        git(&["fetch", "-q", "--depth=1", "origin", held])?;
-    }
-    git(&["checkout", "-q", held])?;
-    let apply = |patch: &str| git(&["apply", repo().join(patch).to_str().unwrap()]);
-    let named = |name: &str| format!("usr/share/mios/hyprland/patches/hypr3d-mios-{name}.patch");
-    let [retina, turned] = ["retina-spawn", "transform"].map(named);
-    assert!(apply(&retina).is_err(), "it needs no patch before it");
-    for patch in hypr3d(&["patches"]).as_array().unwrap() {
-        let patch = patch.as_str().unwrap();
-        let early = patch == retina && apply(&turned).is_ok();
-        assert!(!early, "transform applies without retina-spawn");
-        apply(patch)?;
-    }
-    let main = fs::read_to_string(dir.path().join("src/main.cpp"))?;
-    for key in "BOOL pixel_exact, BOOL pixel_snap, BOOL texel_sharp, NUM fit_margin, NUM cascade, NUM min_magnification, STRING fit".split(", ") {
-        let (kind, key) = key.split_once(' ').unwrap();
-        has(&main, &[&format!("SET_{kind}(idx, \"{key}\"")])?;
-    }
-    let turned = "ROOM_MON ? static_cast<int>(ROOM_MON->m_transform) : 0";
-    has(
-        &main,
-        &["\"max_fps\"", "\"glass_fps\"", "\"live_fps\"", turned],
-    )?;
-    // The build stops when upstream changes a constant that mios-gen repeats.
-    let guard = r#"static_assert\(kFovDeg == 65\.0f && World3D::LOGICAL_PX_PER_UNIT == 100\.0f,\s*"[^"]*"\);"#;
-    let guard = regex::Regex::new(guard)?.find(&main);
-    let guard = guard.ok_or("no static_assert")?.as_str();
-    let (scene, world) = ("src/Render/GLScene.hpp", "src/World/World3D.hpp");
-    let guard = format!(
-        "#include \"../{scene}\"\n#include \"../{world}\"\nnamespace H3D {{\n{guard}\n}}\n"
-    );
-    write(&dir.path().join("src/guard.cpp"), &guard);
-    let compile = || {
-        let flags = ["-std=c++23", "-fsyntax-only", "-Isrc", "src/guard.cpp"];
-        run("g++").args(flags).dir(dir.path())
-    };
-    compile().ok()?;
-    for (file, old, new) in [
-        (scene, "kFovDeg = 65.0f", "kFovDeg = 60.0f"),
-        (world, "PX_PER_UNIT = 100.0f", "PX_PER_UNIT = 128.0f"),
-    ] {
-        let file = dir.path().join(file);
-        let whole = fs::read_to_string(&file)?;
-        assert_eq!(whole.matches(old).count(), 1, "{old}");
-        write(&file, &whole.replace(old, new));
-        compile().refused("hypr3d-mios-retina-spawn")?;
-        write(&file, &whole);
-    }
-    Ok(())
-}

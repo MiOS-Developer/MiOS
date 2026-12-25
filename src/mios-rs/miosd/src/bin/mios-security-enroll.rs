@@ -141,7 +141,11 @@ fn enroll_secure_boot() -> i32 {
         _ => DEFAULT_CERTS.iter().map(|s| s.to_string()).collect(),
     };
     let Some(cert) = certs.iter().find(|c| fs::File::open(c).is_ok()) else {
-        return fail(T, 1, &format!("no akmods MOK cert found in: {}", certs.join(" ")));
+        return fail(
+            T,
+            1,
+            &format!("no akmods MOK cert found in: {}", certs.join(" ")),
+        );
     };
     if !have("mokutil") {
         return fail(T, 1, "mokutil not installed");
@@ -176,14 +180,20 @@ fn enroll_secure_boot() -> i32 {
     let status = if privileged || !have("sudo") {
         Command::new("mokutil").args(["--import", cert]).status()
     } else {
-        Command::new("sudo").args(["mokutil", "--import", cert]).status()
+        Command::new("sudo")
+            .args(["mokutil", "--import", cert])
+            .status()
     };
     match status {
         Ok(s) if s.success() => {
             println!("\nImported. Reboot to complete enrollment via the MOK Manager screen");
             ok(T, "import queued; reboot required")
         }
-        Ok(s) => fail(T, 2, &format!("mokutil --import exited {}", s.code().unwrap_or(-1))),
+        Ok(s) => fail(
+            T,
+            2,
+            &format!("mokutil --import exited {}", s.code().unwrap_or(-1)),
+        ),
         Err(e) => fail(T, 2, &format!("mokutil --import: {e}")),
     }
 }
@@ -199,22 +209,33 @@ fn parse_pcrs(raw: &str) -> Result<Vec<String>, String> {
     if raw == "true" || raw == "false" {
         return Err("[security.luks].pcrs must be a PCR list, got a boolean".into());
     }
-    let parts: Vec<String> = if let Some(inner) = raw.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
-        inner.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()
-    } else if let Some(s) = unquote(raw) {
-        s.split(',').map(|p| p.trim().to_string()).collect()
-    } else {
-        vec![raw.to_string()]
-    };
+    let parts: Vec<String> =
+        if let Some(inner) = raw.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+            inner
+                .split(',')
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty())
+                .collect()
+        } else if let Some(s) = unquote(raw) {
+            s.split(',').map(|p| p.trim().to_string()).collect()
+        } else {
+            vec![raw.to_string()]
+        };
     let mut pcrs = Vec::new();
     for p in parts {
         let t = p.trim().trim_matches('"').trim();
         if t.is_empty() || !t.chars().all(|c| c.is_ascii_digit()) {
-            return Err(format!("[security.luks].pcrs entry is not a PCR index: {t:?}"));
+            return Err(format!(
+                "[security.luks].pcrs entry is not a PCR index: {t:?}"
+            ));
         }
-        let n: u32 = t.parse().map_err(|_| format!("PCR index out of range: {t}"))?;
+        let n: u32 = t
+            .parse()
+            .map_err(|_| format!("PCR index out of range: {t}"))?;
         if n > 23 {
-            return Err(format!("[security.luks].pcrs entry {n} is outside the TPM2 range 0-23"));
+            return Err(format!(
+                "[security.luks].pcrs entry {n} is outside the TPM2 range 0-23"
+            ));
         }
         pcrs.push(n.to_string());
     }
@@ -228,18 +249,28 @@ fn render_clevis(text: &str, path: &str) -> Result<String, String> {
     let luks = section_values(text, "security.luks")
         .ok_or_else(|| format!("[security.luks] table missing from {path}"))?;
     let get = |k: &str| luks.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
-    let missing: Vec<&str> = ["enabled", "pin", "pcrs"].into_iter().filter(|k| get(k).is_none()).collect();
+    let missing: Vec<&str> = ["enabled", "pin", "pcrs"]
+        .into_iter()
+        .filter(|k| get(k).is_none())
+        .collect();
     if !missing.is_empty() {
-        return Err(format!("[security.luks] is missing required key(s): {}", missing.join(", ")));
+        return Err(format!(
+            "[security.luks] is missing required key(s): {}",
+            missing.join(", ")
+        ));
     }
     let enabled = get("enabled").unwrap_or_default();
     if enabled != "true" && enabled != "false" {
-        return Err(format!("[security.luks].enabled must be a TOML boolean, got {enabled}"));
+        return Err(format!(
+            "[security.luks].enabled must be a TOML boolean, got {enabled}"
+        ));
     }
     let pin_raw = get("pin").unwrap_or_default();
     let pin = unquote(&pin_raw).unwrap_or_default();
     if !["tpm2", "tang", "sss"].contains(&pin.as_str()) {
-        return Err(format!("[security.luks].pin must be one of tpm2, tang, sss, got {pin_raw}"));
+        return Err(format!(
+            "[security.luks].pin must be one of tpm2, tang, sss, got {pin_raw}"
+        ));
     }
     let pcrs = parse_pcrs(&get("pcrs").unwrap_or_default())?;
     Ok(format!(
@@ -253,7 +284,10 @@ CLEVIS_LUKS_ENABLED=\"{enabled}\"\nCLEVIS_PIN=\"{pin}\"\nCLEVIS_PCRS=\"{}\"\n",
 
 fn clevis_luks_gen(args: &[String]) -> i32 {
     const T: &str = "clevis-luks-gen";
-    let path = args.first().map(String::as_str).unwrap_or("/usr/share/mios/mios.toml");
+    let path = args
+        .first()
+        .map(String::as_str)
+        .unwrap_or("/usr/share/mios/mios.toml");
     let text = match fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) => return fail(T, 1, &format!("cannot read SSOT {path}: {e}")),
@@ -293,7 +327,14 @@ fn keyring_password() -> String {
 
 fn spawn_keyring(bin: &str, pw: &str, foreground: bool) -> Result<i32, String> {
     let mut args = vec!["--replace", "--unlock", "--components=secrets,pkcs11,ssh"];
-    args.insert(1, if foreground { "--foreground" } else { "--daemonize" });
+    args.insert(
+        1,
+        if foreground {
+            "--foreground"
+        } else {
+            "--daemonize"
+        },
+    );
     let mut child = Command::new(bin)
         .args(&args)
         .stdin(Stdio::piped())
@@ -301,14 +342,19 @@ fn spawn_keyring(bin: &str, pw: &str, foreground: bool) -> Result<i32, String> {
         .map_err(|e| format!("{bin}: {e}"))?;
     if let Some(mut si) = child.stdin.take() {
         // No trailing newline: a keyring made with one has a password nobody can type.
-        si.write_all(pw.as_bytes()).map_err(|e| format!("password hand-off: {e}"))?;
+        si.write_all(pw.as_bytes())
+            .map_err(|e| format!("password hand-off: {e}"))?;
     }
-    child.wait().map(|s| s.code().unwrap_or(-1)).map_err(|e| e.to_string())
+    child
+        .wait()
+        .map(|s| s.code().unwrap_or(-1))
+        .map_err(|e| e.to_string())
 }
 
 fn keyring_autounlock(args: &[String]) -> i32 {
     const T: &str = "keyring-autounlock";
-    let bin = env::var("MIOS_GNOME_KEYRING").unwrap_or_else(|_| "/usr/bin/gnome-keyring-daemon".into());
+    let bin =
+        env::var("MIOS_GNOME_KEYRING").unwrap_or_else(|_| "/usr/bin/gnome-keyring-daemon".into());
     let pw = keyring_password();
     let foreground = args.first().map(String::as_str) == Some("--foreground");
     if foreground {
@@ -322,14 +368,23 @@ fn keyring_autounlock(args: &[String]) -> i32 {
         .unwrap_or_else(|_| format!("/run/user/{}", unsafe { libc_geteuid() }));
     let svc_dir = PathBuf::from(&runtime).join("dbus-1/services");
     if fs::create_dir_all(&svc_dir).is_ok() {
-        let me = mios_resolver::folded::own_path().map(|p| p.display().to_string()).unwrap_or_default();
+        let me = mios_resolver::folded::own_path()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
         let _ = fs::write(
             svc_dir.join("org.freedesktop.secrets.service"),
             format!("[D-BUS Service]\nName=org.freedesktop.secrets\nExec={me} keyring-autounlock --foreground\n"),
         );
         let _ = run_capture(
             "busctl",
-            &["--user", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ReloadConfig"],
+            &[
+                "--user",
+                "call",
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "ReloadConfig",
+            ],
         );
     }
     match spawn_keyring(&bin, &pw, false) {
@@ -340,8 +395,16 @@ fn keyring_autounlock(args: &[String]) -> i32 {
     let prop = |p: &str| {
         run_capture(
             "timeout",
-            &["5", "busctl", "--user", "get-property", "org.freedesktop.secrets",
-              "/org/freedesktop/secrets/collection/login", "org.freedesktop.Secret.Collection", p],
+            &[
+                "5",
+                "busctl",
+                "--user",
+                "get-property",
+                "org.freedesktop.secrets",
+                "/org/freedesktop/secrets/collection/login",
+                "org.freedesktop.Secret.Collection",
+                p,
+            ],
         )
         .map(|(_, o)| o.trim().to_string())
         .unwrap_or_default()
@@ -351,9 +414,18 @@ fn keyring_autounlock(args: &[String]) -> i32 {
             .unwrap_or_else(|_| format!("{}/.local/share", env::var("HOME").unwrap_or_default()));
         let dir = PathBuf::from(data).join("keyrings");
         let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        if let Err(e) = fs::rename(dir.join("login.keyring"), dir.join(format!("login.keyring.old-{stamp}"))) {
-            return fail(T, 2, &format!("empty locked keyring could not be set aside: {e}"));
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        if let Err(e) = fs::rename(
+            dir.join("login.keyring"),
+            dir.join(format!("login.keyring.old-{stamp}")),
+        ) {
+            return fail(
+                T,
+                2,
+                &format!("empty locked keyring could not be set aside: {e}"),
+            );
         }
         match spawn_keyring(&bin, &pw, false) {
             Ok(0) => {}
@@ -375,23 +447,38 @@ fn sha256_of(path: &Path) -> Result<String, String> {
     if code != 0 {
         return Err(format!("sha256sum {} exited {code}", path.display()));
     }
-    Ok(out.split_whitespace().next().unwrap_or_default().to_string())
+    Ok(out
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_string())
 }
 
 fn selinux_init() -> i32 {
     const T: &str = "selinux-init";
-    let mod_dir = PathBuf::from(env::var("MIOS_SELINUX_PKG_DIR").unwrap_or_else(|_| "/usr/share/selinux/packages/mios".into()));
-    let state = PathBuf::from(env::var("MIOS_SELINUX_STATE").unwrap_or_else(|_| "/var/lib/mios/selinux".into()));
+    let mod_dir = PathBuf::from(
+        env::var("MIOS_SELINUX_PKG_DIR")
+            .unwrap_or_else(|_| "/usr/share/selinux/packages/mios".into()),
+    );
+    let state = PathBuf::from(
+        env::var("MIOS_SELINUX_STATE").unwrap_or_else(|_| "/var/lib/mios/selinux".into()),
+    );
     if have("getenforce") {
         match run_capture("getenforce", &[]) {
-            Ok((0, o)) if o.trim() == "Disabled" => return ok(T, "SELinux disabled; nothing to load"),
+            Ok((0, o)) if o.trim() == "Disabled" => {
+                return ok(T, "SELinux disabled; nothing to load")
+            }
             Ok((0, _)) => {}
             _ => return fail(T, 2, "getenforce failed"),
         }
     }
     // The bash exited 0 here; a missing policy tool on a SELinux host is an unprotected host.
     if !have("semodule") {
-        return fail(T, 1, "semodule not found; staged SELinux policy cannot be loaded");
+        return fail(
+            T,
+            1,
+            "semodule not found; staged SELinux policy cannot be loaded",
+        );
     }
     let (code, listing) = match run_capture("semodule", &["-l"]) {
         Ok(r) => r,
@@ -400,29 +487,50 @@ fn selinux_init() -> i32 {
     if code != 0 {
         return fail(T, 2, &format!("semodule -l exited {code}"));
     }
-    let loaded: Vec<&str> = listing.lines().filter_map(|l| l.split_whitespace().next()).collect();
+    let loaded: Vec<&str> = listing
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
     let receipt_path = state.join("modules");
     let receipt = fs::read_to_string(&receipt_path).unwrap_or_default();
     let mut todo: Vec<(String, PathBuf, String)> = Vec::new();
     let mut lines: Vec<String> = Vec::new();
     let mut pps: Vec<PathBuf> = fs::read_dir(&mod_dir)
-        .map(|d| d.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "pp")).collect())
+        .map(|d| {
+            d.filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "pp"))
+                .collect()
+        })
         .unwrap_or_default();
     pps.sort();
     for pp in pps {
-        let name = pp.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = pp
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
         if name == "mios_cockpit_proxy" {
             continue; // reconciled with its port labels by usr/libexec/mios/selinux-init
         }
-        let key = format!("{name} {}", match sha256_of(&pp) { Ok(h) => h, Err(e) => return fail(T, 2, &e) });
-        if loaded.contains(&name.as_str()) && receipt.lines().any(|l| l == format!("{key} loaded")) {
+        let key = format!(
+            "{name} {}",
+            match sha256_of(&pp) {
+                Ok(h) => h,
+                Err(e) => return fail(T, 2, &e),
+            }
+        );
+        if loaded.contains(&name.as_str()) && receipt.lines().any(|l| l == format!("{key} loaded"))
+        {
             lines.push(format!("{key} loaded"));
         } else {
             todo.push((name, pp, key));
         }
     }
     if !todo.is_empty() {
-        let paths: Vec<String> = todo.iter().map(|(_, p, _)| p.display().to_string()).collect();
+        let paths: Vec<String> = todo
+            .iter()
+            .map(|(_, p, _)| p.display().to_string())
+            .collect();
         let mut args = vec!["-i"];
         args.extend(paths.iter().map(String::as_str));
         match run_capture("semodule", &args) {
@@ -432,7 +540,19 @@ fn selinux_init() -> i32 {
                 }
             }
             // A staged policy module that will not load leaves the host without its confinement.
-            Ok((c, _)) => return fail(T, 2, &format!("semodule -i exited {c}; modules not loaded: {}", todo.iter().map(|t| t.0.as_str()).collect::<Vec<_>>().join(" "))),
+            Ok((c, _)) => {
+                return fail(
+                    T,
+                    2,
+                    &format!(
+                        "semodule -i exited {c}; modules not loaded: {}",
+                        todo.iter()
+                            .map(|t| t.0.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    ),
+                )
+            }
             Err(e) => return fail(T, 2, &e),
         }
         let _ = fs::create_dir_all(&state);
@@ -447,12 +567,16 @@ fn selinux_init() -> i32 {
                 if l.is_empty() || l.starts_with('#') {
                     continue;
                 }
-                let Some((b, v)) = l.split_once('=') else { continue };
+                let Some((b, v)) = l.split_once('=') else {
+                    continue;
+                };
                 let (b, v) = (b.trim(), v.trim());
                 if b.is_empty() || v.is_empty() {
                     continue;
                 }
-                let current = run_capture("getsebool", &[b]).map(|(_, o)| o.trim().to_string()).unwrap_or_default();
+                let current = run_capture("getsebool", &[b])
+                    .map(|(_, o)| o.trim().to_string())
+                    .unwrap_or_default();
                 if current == format!("{b} --> {v}") {
                     continue;
                 }
@@ -469,7 +593,11 @@ fn selinux_init() -> i32 {
 pub fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let tool = args.first().map(String::as_str).unwrap_or("");
-    let rest = if args.is_empty() { &args[..] } else { &args[1..] };
+    let rest = if args.is_empty() {
+        &args[..]
+    } else {
+        &args[1..]
+    };
     let code = match tool {
         "enroll-secure-boot" => enroll_secure_boot(),
         "clevis-luks-gen" => clevis_luks_gen(rest),

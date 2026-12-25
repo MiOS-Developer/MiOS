@@ -1072,15 +1072,18 @@ pub fn game_step(
 
 // ---------------------------------------------------------------- XWayland properties
 
+/// The connection, its root window and the [`X11_ATOMS`].
+type X11Conn = (
+    x11rb::rust_connection::RustConnection,
+    u32,
+    HashMap<&'static str, u32>,
+);
+
 /// Reads the X11 properties behind [`X11Props`] from XWayland (DISPLAY, incl. the `unix:<socket>` form nested
 /// sessions publish). A Hyprland client is matched to its X11 window through _NET_CLIENT_LIST by WM_CLASS, then
 /// _NET_WM_PID, title and geometry; the window id is cached per address. Every failure reconnects next time.
 pub struct X11 {
-    conn: Option<(
-        x11rb::rust_connection::RustConnection,
-        u32,
-        HashMap<&'static str, u32>,
-    )>,
+    conn: Option<X11Conn>,
     ids: HashMap<String, u32>,
 }
 
@@ -1105,15 +1108,19 @@ impl X11 {
     }
 
     fn connect(&mut self) -> Option<()> {
+        if self.conn.is_none() {
+            let display = std::env::var("DISPLAY").ok().filter(|d| !d.is_empty())?;
+            self.conn = Some(Self::open(&display)?);
+        }
+        Some(())
+    }
+
+    fn open(display: &str) -> Option<X11Conn> {
         use x11rb::connection::Connection as _;
         use x11rb::protocol::xproto::ConnectionExt as _;
-        if self.conn.is_some() {
-            return Some(());
-        }
-        let display = std::env::var("DISPLAY").ok().filter(|d| !d.is_empty())?;
         // x11rb 0.14 parses `unix:/path` but then connects to /tmp/.X11-unix/X0 (another XWayland, or none): a socket
         // path is connected directly (no auth, as XWayland under Hyprland serves its own clients).
-        let (c, screen) = match x11_socket_path(&display) {
+        let (c, screen) = match x11_socket_path(display) {
             Some((path, screen)) => {
                 let s = std::os::unix::net::UnixStream::connect(&path).ok()?;
                 let (stream, _) =
@@ -1124,7 +1131,7 @@ impl X11 {
                     screen,
                 )
             }
-            None => x11rb::connect(Some(&display)).ok()?,
+            None => x11rb::connect(Some(display)).ok()?,
         };
         let root = c.setup().roots.get(screen)?.root;
         let mut atoms = HashMap::new();
@@ -1138,8 +1145,7 @@ impl X11 {
                     .atom,
             );
         }
-        self.conn = Some((c, root, atoms));
-        Some(())
+        Some((c, root, atoms))
     }
 
     fn prop32(&self, win: u32, atom: u32) -> Option<Vec<u32>> {
@@ -3943,6 +3949,108 @@ candidate_tag = "mios-place-game-candidate"
         let mut windowed = windows.clone();
         windowed[0]["fullscreen"] = serde_json::json!(1);
         assert!(forza_pair(&windowed).is_none(), "a maximized game");
+    }
+
+    /// Reads two real windows from a throwaway X server, whole and then broken one property at a time.
+    #[test]
+    fn forza_windows_are_lowered_only_when_x11_agrees() {
+        use std::io::{BufRead as _, BufReader};
+        use x11rb::protocol::xproto::{
+            AtomEnum, ConnectionExt as _, CreateWindowAux, PropMode, WindowClass,
+        };
+        use x11rb::wrapper::ConnectionExt as _;
+        let server = std::process::Command::new("Xvfb")
+            .args(["-displayfd", "1", "-nolisten", "tcp"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        let Ok(mut server) = server else {
+            eprintln!("skipped: Xvfb is not installed");
+            return;
+        };
+        let mut display = String::new();
+        let mut shown = BufReader::new(server.stdout.take().unwrap());
+        shown.read_line(&mut display).unwrap();
+        let mut x11 = X11::new();
+        x11.conn = X11::open(&format!(":{}", display.trim()));
+        let pair = ForzaPair {
+            main: "0x1".into(),
+            companion: "0x2".into(),
+            pid: 7,
+        };
+        let class = format!("{FORZA_CLASS}\0{FORZA_CLASS}\0");
+        // What is wrong with the companion; nothing in the first round.
+        let accepted = [
+            "",
+            "class",
+            "title",
+            "pid",
+            "type",
+            "modal",
+            "transient",
+            "unmapped",
+        ]
+        .map(|wrong| {
+            let (c, root, a) = x11.conn.as_ref().unwrap();
+            let is = |name: &str| wrong == name;
+            let windows = [true, false].map(|main| {
+                use x11rb::connection::Connection as _;
+                let win = c.generate_id().unwrap();
+                let look = CreateWindowAux::new();
+                let kind = WindowClass::INPUT_OUTPUT;
+                c.create_window(0, win, *root, 0, 0, 9, 9, 0, kind, 0, &look)
+                    .unwrap();
+                let bytes = |name: u32, kind: u32, value: &str| {
+                    c.change_property8(PropMode::REPLACE, win, name, kind, value.as_bytes())
+                        .unwrap();
+                };
+                let words = |name: u32, kind: AtomEnum, value: &[u32]| {
+                    c.change_property32(PropMode::REPLACE, win, name, kind, value)
+                        .unwrap();
+                };
+                let title = match main {
+                    true => FORZA_TITLE,
+                    false if is("title") => "Sign in",
+                    false => "",
+                };
+                let class = match !main && is("class") {
+                    true => format!("{FORZA_CLASS}\0other\0"),
+                    false => class.clone(),
+                };
+                bytes(AtomEnum::WM_CLASS.into(), AtomEnum::STRING.into(), &class);
+                bytes(AtomEnum::WM_NAME.into(), AtomEnum::STRING.into(), title);
+                bytes(a["_NET_WM_NAME"], a["UTF8_STRING"], title);
+                let pid = if !main && is("pid") { 8 } else { 7 };
+                words(a["_NET_WM_PID"], AtomEnum::CARDINAL, &[pid]);
+                if main || !is("type") {
+                    let normal = a["_NET_WM_WINDOW_TYPE_NORMAL"];
+                    words(a["_NET_WM_WINDOW_TYPE"], AtomEnum::ATOM, &[normal]);
+                }
+                let state: &[u32] = match main {
+                    true => &[a["_NET_WM_STATE_FULLSCREEN"]],
+                    false if is("modal") => &[a["_NET_WM_STATE_MODAL"]],
+                    false => &[],
+                };
+                words(a["_NET_WM_STATE"], AtomEnum::ATOM, state);
+                if !main && is("transient") {
+                    let parent = AtomEnum::WM_TRANSIENT_FOR.into();
+                    words(parent, AtomEnum::WINDOW, &[*root]);
+                }
+                if main || !is("unmapped") {
+                    c.map_window(win).unwrap();
+                }
+                win
+            });
+            let (list, kind) = (a["_NET_CLIENT_LIST"], AtomEnum::WINDOW);
+            c.change_property32(PropMode::REPLACE, *root, list, kind, &windows)
+                .unwrap()
+                .check()
+                .unwrap();
+            (x11.forza_windows(&pair) == Some(windows.into())).then_some(wrong)
+        });
+        server.kill().unwrap();
+        server.wait().unwrap();
+        assert_eq!(Vec::from_iter(accepted.iter().flatten()), [&""]);
     }
 
     #[test]

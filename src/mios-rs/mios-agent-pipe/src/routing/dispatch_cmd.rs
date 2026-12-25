@@ -466,6 +466,25 @@ pub(crate) mod tests {
         std::fs::read_to_string(root.join(path)).unwrap()
     }
 
+    /// Prints what `open_url` of the tool file answers to each address. The file needs of pydantic only its defaults.
+    const OPEN_URL_TOOL: &str = r#"
+import asyncio, importlib.util, json, sys, types
+try:
+    import pydantic
+except ImportError:
+    fake = types.ModuleType("pydantic")
+    fake.BaseModel, fake.Field = object, lambda default=None, **_: default
+    sys.modules["pydantic"] = fake
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("mios_verbs", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+person = {"id": "u1", "name": "Pat", "email": "pat@example.test"}
+print(json.dumps([[url, json.loads(asyncio.run(module.Tools().open_url(url, __user__=person)))] for url in (
+    "", "   ", "javascript:alert(1)", "  java\tscript:alert(1)", "vbscript:msgbox(1)", "data:text/html,hi",
+    "https://x.test")]))
+"#;
+
     #[test]
     fn commands_are_those_of_the_python_builder() {
         let app = app_with_every_field(
@@ -715,6 +734,28 @@ pub(crate) mod tests {
                 .output();
             assert_eq!(ended.unwrap().status.code(), Some(64), "{url:?}");
         }
+        // So does the web front end's tool of that name, before it asks agent-pipe.
+        let ended = std::process::Command::new("python3")
+            .args(["-c", OPEN_URL_TOOL])
+            .arg(program.with_file_name("../../share/mios/owui/tools/mios_verbs.py"))
+            .env("MIOS_AGENT_PIPE_URL", "http://127.0.0.1:1")
+            .output()
+            .unwrap();
+        let told = String::from_utf8_lossy(&ended.stderr);
+        let answers: Value =
+            serde_json::from_slice(&ended.stdout).unwrap_or_else(|why| panic!("{why}: {told}"));
+        let answers = answers.as_array().unwrap();
+        assert_eq!(answers.len(), 7);
+        for answer in answers {
+            let (url, answer) = (&answer[0], &answer[1]);
+            let refused = answer["stderr"]
+                .as_str()
+                .unwrap()
+                .contains("unsafe URL scheme");
+            assert_eq!(refused, url != "https://x.test", "{url}: {answer}");
+            // Nobody answers at the address of agent-pipe.
+            assert_eq!(answer["success"], false, "{url}: {answer}");
+        }
     }
 
     #[tokio::test]
@@ -740,17 +781,25 @@ pub(crate) mod tests {
             (&off, "own", "echo hi", false),
         ] {
             let profile = sandbox_profile(app, tool);
-            assert!(profile.confined(), "an unknown tier is strict");
+            assert!(profile.confined(), "{tool}: an unknown tier is strict");
             let got = sandbox_wrap_cmd(app, tool, cmd.into(), &profile, None).await;
+            let case = format!("{tool}: {cmd} became {got}");
             if confined {
-                assert!(got.starts_with("mios-sandbox-exec --level enforce "));
-                assert!(got.contains(" --workspace /var/lib/mios/ai/dispatch/"));
-                assert!(got.ends_with(&format!(" -- bash -c '{cmd}'")));
+                assert!(
+                    got.starts_with("mios-sandbox-exec --level enforce "),
+                    "{case}"
+                );
+                assert!(
+                    got.contains(" --workspace /var/lib/mios/ai/dispatch/"),
+                    "{case}"
+                );
+                assert!(got.ends_with(&format!(" -- bash -c '{cmd}'")), "{case}");
             } else {
-                assert_eq!(got, cmd);
+                assert_eq!(got, cmd, "{case}");
             }
         }
-        assert!(sandbox_profile(&on, "no such verb").tier == "read");
+        let unknown = sandbox_profile(&on, "no such verb").tier;
+        assert_eq!(unknown, "read", "a verb the catalog lacks");
 
         // In the image every verb that runs code or changes files asks for it, and none that only reads.
         let image = App::for_test(&shipped("usr/share/mios/mios.toml"), &[]);
@@ -812,11 +861,13 @@ pub(crate) mod tests {
         let uid = unsafe { libc::getuid() };
         assert_eq!(
             cmd,
-            format!("XDG_RUNTIME_DIR=/run/user/{uid}/{name} echo hi")
+            format!("XDG_RUNTIME_DIR=/run/user/{uid}/{name} echo hi"),
+            "the command of a session"
         );
         assert_eq!(
             std::fs::read_to_string(calls).unwrap(),
-            format!("--user --scope -p RuntimeDirectory={name} true none\n")
+            format!("--user --scope -p RuntimeDirectory={name} true none\n"),
+            "how its directory is made"
         );
     }
 }

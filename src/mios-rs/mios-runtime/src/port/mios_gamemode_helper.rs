@@ -672,7 +672,8 @@ fn reclaim_memory(cfg: &Config, args: &Args) -> Outcome<Json> {
 fn placement_stamps(cfg: &Config, user_runtime: &Path) -> Vec<PathBuf> {
     let text = |key: &str| cfg.0.get(key).and_then(toml::Value::as_str).unwrap_or("");
     let configured = Some(text("placed_stamp")).filter(|path| !path.is_empty());
-    let users = (text("state_dir") == "/run/mios-power").then(|| fs::read_dir(user_runtime));
+    let live = Path::new(text("state_dir")) == Path::new("/run/mios-power");
+    let users = live.then(|| fs::read_dir(user_runtime));
     let users = users.into_iter().flatten().flatten().flatten();
     configured
         .map(PathBuf::from)
@@ -722,7 +723,7 @@ fn refresh(cfg: &Config, args: &Args, session: &Session) -> Outcome<()> {
         write_marker(&session.marker, started)?;
     }
     let mut status = read_state(&session.status);
-    status.retain(|row| row.0 != "pending_exit");
+    status.retain(|row| !row.0.starts_with("pending_"));
     set(&mut status, "active", Json::Bool(true));
     set(&mut status, "refreshed_at", text(now_iso()));
     let known = items(&status, "oom_adjusted_game_pids").iter();
@@ -904,7 +905,7 @@ fn end(cfg: &Config, args: &Args) -> Outcome<()> {
 
     let [mem, swap] = meminfo(&args.proc_root, ["MemAvailable", "SwapFree"]);
     let mut status = read_state(&session.status);
-    status.retain(|row| row.0 != "pending_exit");
+    status.retain(|row| !row.0.starts_with("pending_"));
     for (key, value) in rows([
         ("active", Json::Bool(false)),
         ("ended_at", text(now_iso())),
@@ -1154,7 +1155,11 @@ quiesce_system_units = ["mios-whisper.service", "mios-cpu-node.service", "mios-g
     fn only_the_live_state_directory_reads_the_users_stamps() {
         let users = tempfile::tempdir().unwrap();
         fs::create_dir(users.path().join("1000")).unwrap();
-        for (options, theirs) in [(&[][..], 1), (&["--state-dir=/run/mios-power/x"], 0)] {
+        for (options, theirs) in [
+            (&[][..], 1),
+            (&["--state-dir=/run/mios-power/"], 1),
+            (&["--state-dir=/run/mios-power/x"], 0),
+        ] {
             let mut argv = vec!["start".to_owned(), "--root=/nonexistent".into()];
             argv.extend(options.iter().map(|option| option.to_string()));
             let cfg = Config::load(&parse_args(&argv).unwrap()).unwrap();

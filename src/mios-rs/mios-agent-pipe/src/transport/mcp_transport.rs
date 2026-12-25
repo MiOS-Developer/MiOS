@@ -340,13 +340,13 @@ impl Message {
     }
 
     /// `parse` for a stream that many requests share. A reply that cannot be read still fails its request, which would
-    /// wait until its time is over.
+    /// wait until its time is over. Bytes that are no text are read as U+FFFD.
     fn parse_shared(text: &[u8]) -> Option<Message> {
         static ESCAPE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\\.").ok());
-        if let Some(message) = Message::parse(text) {
+        let text = String::from_utf8_lossy(text);
+        if let Some(message) = Message::parse(text.as_bytes()) {
             return Some(message);
         }
-        let text = String::from_utf8_lossy(text);
         if !text.trim().is_empty() {
             crate::warning!("mcp: a server sent something that is not a JSON-RPC message");
         }

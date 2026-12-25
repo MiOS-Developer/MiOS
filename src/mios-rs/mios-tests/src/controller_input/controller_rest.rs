@@ -236,13 +236,14 @@ const CASES: &[Case] = &[
                     "{key}={want}"
                 );
             }
-            let entry = text("usr/share/applications/mios-bluetooth.desktop");
             let settings = "/usr/libexec/mios/mios-bluetooth settings";
-            assert_eq!(unit_values(entry, "Desktop Entry", "Exec"), [settings]);
-            assert_eq!(
-                unit_values(entry, "Desktop Entry", "OnlyShowIn"),
-                ["Hyprland;GNOME;Phosh;Unity;"]
-            );
+            for (key, want) in [
+                ("exec_cmd", settings),
+                ("only_show_in", "Hyprland;GNOME;Phosh;Unity;"),
+            ] {
+                let entry = setting(&["desktop", "launchers", "mios-bluetooth", key]);
+                assert_eq!(entry.as_str(), Some(want), "{key}");
+            }
             assert_eq!(
                 setting(&["desktop", "topbar", "commands", "bluetooth"]).as_str(),
                 Some(settings)

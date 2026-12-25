@@ -2002,6 +2002,21 @@ mod tests {
                 read_chat_request(&locked, &unsigned, b"").await,
                 Err(no_messages),
             ),
+            (
+                "broken JSON",
+                read_chat_request(&locked, &unsigned, b"{bad_json").await,
+                Err(no_object),
+            ),
+            (
+                "a body cut short",
+                read_chat_request(&locked, &unsigned, br#"{"messages": [{"role": "user""#).await,
+                Err(no_messages),
+            ),
+            (
+                "an empty list of messages",
+                read_chat_request(&locked, &unsigned, br#"{"model":"m","messages":[]}"#).await,
+                Err(no_messages),
+            ),
             ("no JSON", check(None), Err(no_object)),
             ("no object", check(Some(json!([1]))), Err(no_object)),
             (

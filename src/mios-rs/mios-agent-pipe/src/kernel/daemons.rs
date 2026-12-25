@@ -32,8 +32,12 @@ use std::{
 const PROPOSAL_EVENT_KIND: &str = "self_improve_proposal";
 const PROPOSALS_LIST_LIMIT: i64 = 100;
 
+/// The tests run the loops a thousand times faster.
+const SECOND: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 1000 });
+
 async fn sleep_s(seconds: i64) {
-    tokio::time::sleep(Duration::from_secs(seconds.unsigned_abs())).await;
+    let seconds = u32::try_from(seconds.unsigned_abs()).unwrap_or(u32::MAX);
+    tokio::time::sleep(SECOND.saturating_mul(seconds)).await;
 }
 
 /// `int(value or default)`
@@ -345,14 +349,15 @@ pub fn kv_gc_loop<'a>(app: &'a Arc<App>) -> BoxFuture<'a, ()> {
         let interval = app.part::<Settings>().kv_gc_interval_s as i64;
         loop {
             sleep_s(interval.max(60)).await;
-            let app = app.clone();
+            let (app, held) = (app.clone(), app.part::<KvResident>().conversations());
             // It only deletes files; one that fails is tried again in the next sweep.
-            let _ = tokio::task::spawn_blocking(move || kv_gc_sweep_once(&app)).await;
+            let _ = tokio::task::spawn_blocking(move || kv_gc_sweep_once(&app, &held)).await;
         }
     })
 }
 
-fn kv_gc_sweep_once(app: &App) {
+/// `held` are the conversations now in a slot.
+fn kv_gc_sweep_once(app: &App, held: &[String]) {
     let settings = app.part::<Settings>();
     let folder = Path::new(&settings.kv_slots_dir);
     // An empty name does not open.
@@ -373,9 +378,7 @@ fn kv_gc_sweep_once(app: &App) {
             Some(json!({"path": path_of(&name), "mtime": mtime, "size": found.len()}))
         })
         .collect();
-    let protect = app
-        .part::<KvResident>()
-        .conversations()
+    let protect = held
         .iter()
         .map(|conversation| path_of(&kvfork::kv_filename(conversation)))
         .collect();
@@ -516,6 +519,7 @@ pub fn router() -> axum::Router<Arc<App>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ctx, routing::agent_call::call_agent_complete, server::registries::ConvKey};
     use std::fs::{self, File};
 
     async fn serve(answers: Vec<(&'static str, &'static str)>) -> String {
@@ -527,131 +531,6 @@ mod tests {
         let at = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, routes).await });
         at
-    }
-
-    #[tokio::test]
-    async fn a_gossip_round_adds_the_peers_of_peers() {
-        let at = serve(vec![
-            (
-                "/good/v1/peers",
-                r#"{"peers": [{"id": "fresh", "endpoint": "http://fresh", "heartbeat": 2},
-                    {"id": 7, "endpoint": "http://seven", "heartbeat": null}, {"id": ""},
-                    {"id": "nowhere"}, {"id": "known", "endpoint": "http://moved", "heartbeat": 9}]}"#,
-            ),
-            ("/list/v1/peers", "[]"),
-            (
-                "/half/v1/peers",
-                r#"{"peers": [{"id": "lost", "endpoint": "http://lost"}, {"id": "x", "heartbeat": "y"}]}"#,
-            ),
-        ])
-        .await;
-        let app = App::for_test("", &[]);
-        let table = app.part::<A2aPeers>();
-        for (id, path) in [
-            ("known", "/good/"),
-            ("list", "/list"),
-            ("half", "/half"),
-            ("gone", "/gone"),
-        ] {
-            let state = json!({"url": format!("{at}{path}"), "status": "ready"});
-            table.lock().peers.insert(id.into(), state);
-        }
-        table.lock().peers.insert("no-url".into(), json!({}));
-        let before = table.lock().peers.clone();
-        gossip_round(&app, 1, 10, 0.6).await;
-        assert_eq!(
-            table.lock().peers,
-            before,
-            "nobody new is trusted that much"
-        );
-        gossip_round(&app, 2, 10, 0.0).await;
-        let mut after = before;
-        let new = |url: &str, heartbeat: i64| json!({"url": url, "status": "discovered", "heartbeat": heartbeat});
-        after.insert("fresh".into(), new("http://fresh", 2));
-        after.insert("7".into(), new("http://seven", 1));
-        assert_eq!(table.lock().peers, after);
-    }
-
-    #[tokio::test]
-    async fn a_changed_added_or_removed_file_is_noticed_once() {
-        let home = tempfile::tempdir().unwrap();
-        let app = App::for_test("", &[("HOME", home.path().to_str().unwrap())]);
-        let folder = home.path().join(".config/mios");
-        fs::create_dir_all(folder.join("ai/v1")).unwrap();
-        fs::write(folder.join("mios.toml"), "").unwrap();
-        let mut watched = Watched::of(&app).await;
-        assert!(watched.changed().await.is_empty());
-        File::open(folder.join("mios.toml"))
-            .unwrap()
-            .set_modified(UNIX_EPOCH)
-            .unwrap();
-        fs::write(folder.join("ai/v1/a2a-peers.json"), "{}").unwrap();
-        assert_eq!(
-            Vec::from_iter(watched.changed().await),
-            ["a2a-peers.json", "mios.toml"]
-        );
-        assert!(watched.changed().await.is_empty());
-        fs::remove_file(folder.join("mios.toml")).unwrap();
-        assert_eq!(Vec::from_iter(watched.changed().await), ["mios.toml"]);
-    }
-
-    #[test]
-    fn only_old_cache_files_of_no_live_conversation_are_deleted() {
-        let folder = tempfile::tempdir().unwrap();
-        let app = App::for_test(
-            "[dispatch]\nkv_gc_ttl_s = 1000.0\nkv_gc_max_bytes = 0",
-            &[("MIOS_KV_SLOTS_DIR", folder.path().to_str().unwrap())],
-        );
-        let make = |name: &str, old: bool| {
-            let path = folder.path().join(name);
-            let file = File::create(&path).unwrap();
-            if old {
-                file.set_modified(UNIX_EPOCH + Duration::from_secs(1))
-                    .unwrap();
-            }
-            path
-        };
-        let stale = make(&kvfork::kv_filename("a"), true);
-        let kept = [
-            make(&kvfork::kv_filename("b"), false),
-            make("other.tmp", true),
-            make("mios-kv-c.txt", true),
-        ];
-        kv_gc_sweep_once(&app);
-        assert!(!stale.exists());
-        assert!(kept.iter().all(|path| path.exists()));
-        // Neither a folder that is missing nor none at all is an error.
-        kv_gc_sweep_once(&App::for_test("", &[("MIOS_KV_SLOTS_DIR", "/none/such")]));
-        kv_gc_sweep_once(&App::for_test("", &[]));
-    }
-
-    #[test]
-    fn a_finding_is_surfaced_once_and_only_when_important() {
-        let finding = |severity: &str, subject: &str| json!({"severity": severity, "kind": "k", "subject": subject, "detail": "d", "suggestion": "fix"});
-        let report = json!({"findings": [finding("high", "a"), finding("low", "b"), finding("medium", "c")]});
-        let mut seen = HashSet::new();
-        assert_eq!(surface(&report, &mut seen), 2);
-        assert_eq!(surface(&report, &mut seen), 0);
-        assert!(seen.contains(&("k".into(), "a".into())));
-        assert_eq!(surface(&json!({"error": "unavailable"}), &mut seen), 0);
-    }
-
-    #[tokio::test]
-    async fn loops_that_are_not_configured_end_at_once() {
-        for toml in [
-            "",
-            "[gossip]\ninterval_min = 0\n[selfimprove]\ninterval_min = \"x\"",
-        ] {
-            let app = App::for_test(toml, &[]);
-            gossip_loop(&app).await;
-            selfimprove_loop(&app).await;
-        }
-        // Unreadable limits stop it as well, before the first round.
-        gossip_loop(&App::for_test(
-            "[gossip]\ninterval_min = 1\nfanout = \"x\"",
-            &[],
-        ))
-        .await;
     }
 
     async fn fetch(app: &Arc<App>, path: &str) -> String {
@@ -671,13 +550,261 @@ mod tests {
         String::from_utf8(body.to_vec()).unwrap()
     }
 
+    fn touch(path: &Path, seconds: u64) {
+        let time = UNIX_EPOCH + Duration::from_secs(seconds);
+        let file = File::options().append(true).open(path).unwrap();
+        file.set_modified(time).unwrap();
+    }
+
     #[tokio::test]
-    async fn a_report_that_cannot_be_made_says_so() {
-        let app = App::for_test("[selfimprove]\nsample_size = \"many\"", &[]);
-        assert_eq!(
-            fetch(&app, "/v1/self-improve/report").await,
-            r#"{"object":"mios.self_improve.report","findings":[],"tools_analyzed":0,"samples":0,"error":"unavailable"}"#
+    async fn one_turn_of_each_loop() {
+        // Gossip: the peers of peers are added.
+        let at = serve(vec![
+            (
+                "/good/v1/peers",
+                r#"{"peers": [{"id": "fresh", "endpoint": "http://fresh", "heartbeat": 2},
+                    {"id": 7, "endpoint": "http://seven", "heartbeat": null}, {"id": ""},
+                    {"id": "nowhere"}, {"id": "known", "endpoint": "http://moved", "heartbeat": 9}]}"#,
+            ),
+            ("/list/v1/peers", "[]"),
+            (
+                "/half/v1/peers",
+                r#"{"peers": [{"id": "lost", "endpoint": "http://lost"}, {"id": "x", "heartbeat": "y"}]}"#,
+            ),
+        ])
+        .await;
+        let app = App::for_test("", &[]);
+        let table = app.part::<A2aPeers>();
+        let known = [
+            ("known", "/good/"),
+            ("list", "/list"),
+            ("half", "/half"),
+            ("gone", "/gone"),
+        ];
+        for (id, path) in known {
+            let state = json!({"url": format!("{at}{path}"), "status": "ready"});
+            table.lock().peers.insert(id.into(), state);
+        }
+        table.lock().peers.insert("no-url".into(), json!({}));
+        let mut peers = table.lock().peers.clone();
+        let found = vec![("fresh", "http://fresh", 2), ("7", "http://seven", 1)];
+        for (round, min_trust, new) in [(1, 0.6, vec![]), (2, 0.0, found)] {
+            gossip_round(&app, round, 10, min_trust).await;
+            for (id, url, heartbeat) in new {
+                let state = json!({"url": url, "status": "discovered", "heartbeat": heartbeat});
+                peers.insert(id.into(), state);
+            }
+            assert_eq!(table.lock().peers, peers, "trust of at least {min_trust}");
+        }
+
+        // Membership: a changed, new or removed file is noticed once.
+        let home = tempfile::tempdir().unwrap();
+        let app = App::for_test("", &[("HOME", home.path().to_str().unwrap())]);
+        let folder = home.path().join(".config/mios");
+        let config = folder.join("mios.toml");
+        let edit = || {
+            touch(&config, 0);
+            fs::write(folder.join("ai/v1/a2a-peers.json"), "{}").unwrap();
+        };
+        fs::create_dir_all(folder.join("ai/v1")).unwrap();
+        fs::write(&config, "").unwrap();
+        let mut watched = Watched::of(&app).await;
+        #[rustfmt::skip]
+        let changes: [(&str, &dyn Fn(), &str); 5] = [
+            ("nothing", &|| (), ""),
+            ("one changed, one new", &edit, "a2a-peers.json mios.toml"),
+            ("nothing more", &|| (), ""),
+            ("one removed", &|| fs::remove_file(&config).unwrap(), "mios.toml"),
+            ("nothing after that", &|| (), ""),
+        ];
+        for (label, change, names) in changes {
+            change();
+            let seen = Vec::from_iter(watched.changed().await).join(" ");
+            assert_eq!(seen, names, "{label}");
+        }
+
+        // Cache files: only old ones of no conversation that is in a slot go.
+        let folder = tempfile::tempdir().unwrap();
+        let app = App::for_test(
+            "[dispatch]\nkv_gc_ttl_s = 1000.0\nkv_gc_max_bytes = 0",
+            &[("MIOS_KV_SLOTS_DIR", folder.path().to_str().unwrap())],
         );
+        let files = [
+            ("old", kvfork::kv_filename("a"), true, false),
+            ("old, in a slot", kvfork::kv_filename("held"), true, true),
+            ("new", kvfork::kv_filename("b"), false, true),
+            ("no cache file", "other.tmp".into(), true, true),
+            ("another ending", "mios-kv-c.txt".into(), true, true),
+        ];
+        for (_, name, old, _) in &files {
+            let path = folder.path().join(name);
+            fs::write(&path, [0, 0]).unwrap();
+            if *old {
+                touch(&path, 1);
+            }
+        }
+        kv_gc_sweep_once(&app, &["held".into()]);
+        for (label, name, _, stays) in &files {
+            assert_eq!(folder.path().join(name).exists(), *stays, "{label}");
+        }
+        // Neither a folder that is missing nor none at all is an error.
+        for env in [&[("MIOS_KV_SLOTS_DIR", "/none/such")][..], &[]] {
+            kv_gc_sweep_once(&App::for_test("", env), &[]);
+        }
+
+        // Self-improvement: a finding is surfaced once, and only when important.
+        let finding = |severity: &str, subject: &str| json!({"severity": severity, "kind": "k", "subject": subject, "detail": "d", "suggestion": "fix"});
+        let report = json!({"findings": [finding("high", "a"), finding("low", "b"), finding("medium", "c")]});
+        let mut seen = HashSet::new();
+        for (label, report, new) in [
+            ("first", &report, 2),
+            ("again", &report, 0),
+            ("no findings", &json!({"error": "unavailable"}), 0),
+        ] {
+            assert_eq!(surface(report, &mut seen), new, "{label}");
+        }
+        assert_eq!(seen, ["a", "c"].map(|s| ("k".into(), s.into())).into());
+
+        // Without a database the peers are still judged, and a report that cannot be made says so.
+        let bad_peer = r#"{"kind":"unreliable_peer","subject":"p","severity":"medium","detail":"reputation 0.00 over 3 delegations","suggestion":"deprioritize or investigate peer p"}"#;
+        #[rustfmt::skip]
+        let answers = [
+            ("a setting that is no number", "[selfimprove]\nsample_size = \"many\"", 0, "report", "", r#","tools_analyzed":0,"samples":0,"error":"unavailable""#),
+            ("nothing known", "", 0, "report", "", r#","tools_analyzed":0,"samples":0"#),
+            ("a bad peer", "", 3, "report", bad_peer, r#","tools_analyzed":0,"samples":0"#),
+            ("no proposals", "", 0, "proposals", "", r#","count":0"#),
+        ];
+        for (label, toml, failures, name, rows, rest) in answers {
+            let list = if name == "report" { "findings" } else { name };
+            let answer =
+                format!(r#"{{"object":"mios.self_improve.{name}","{list}":[{rows}]{rest}}}"#);
+            let app = App::for_test(toml, &[("MIOS_PGVECTOR_ENABLE", "false")]);
+            for _ in 0..failures {
+                app.part::<PeerReputation>().record("p", false);
+            }
+            let got = fetch(&app, &format!("/v1/self-improve/{name}")).await;
+            assert_eq!(got, answer, "{label}");
+        }
+    }
+
+    /// Runs a loop, which must not end by itself, until `done`; a second lasts a millisecond.
+    async fn run_until(label: &str, turns: BoxFuture<'_, ()>, done: impl Fn() -> bool) {
+        let wait = async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            () = turns => panic!("{label}: ended"),
+            () = wait => {}
+            () = tokio::time::sleep(Duration::from_secs(20)) => panic!("{label}: did nothing"),
+        }
+    }
+
+    #[tokio::test]
+    async fn loops_end_when_off_and_go_on_when_on() {
+        #[rustfmt::skip]
+        let off = [
+            ("not configured", ""),
+            ("zero or no number", "[gossip]\ninterval_min = 0\n[selfimprove]\ninterval_min = \"x\""),
+            ("the other way round", "[gossip]\ninterval_min = \"x\"\n[selfimprove]\ninterval_min = 0"),
+            ("a limit that is no number", "[gossip]\ninterval_min = 1\nfanout = \"x\""),
+            ("a trust that is no number", "[gossip]\ninterval_min = 1\nmin_trust = \"x\""),
+        ];
+        for (label, toml) in off {
+            let app = App::for_test(toml, &[]);
+            let both = async { tokio::join!(gossip_loop(&app), selfimprove_loop(&app)) };
+            let ended = tokio::time::timeout(Duration::from_secs(20), both).await;
+            assert!(ended.is_ok(), "{label}");
+        }
+
+        let at = serve(vec![(
+            "/v1/peers",
+            r#"{"peers": [{"id": "fresh", "endpoint": "http://fresh", "heartbeat": 2}]}"#,
+        )])
+        .await;
+        let app = App::for_test(
+            "[gossip]\ninterval_min = 1\nfanout = 3\nmin_trust = 0.0",
+            &[],
+        );
+        let table = app.part::<A2aPeers>();
+        let known = json!({"url": at, "status": "active", "heartbeat": 1});
+        table.lock().peers.insert("known".into(), known);
+        run_until("gossip", gossip_loop(&app), || {
+            table.lock().peers.contains_key("fresh")
+        })
+        .await;
+        let fresh = json!({"url": "http://fresh", "status": "discovered", "heartbeat": 2});
+        assert_eq!(table.lock().peers["fresh"], fresh);
+
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".config/mios/mios.toml");
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::write(&config, "").unwrap();
+        let app = App::for_test(
+            "",
+            &[
+                ("HOME", home.path().to_str().unwrap()),
+                ("MIOS_A2A_CLIENT_DISABLED", "1"),
+                ("MIOS_MEMBERSHIP_WATCH_INTERVAL", "30"),
+            ],
+        );
+        let table = app.part::<A2aPeers>();
+        table.lock().peers.insert("gone".into(), json!({}));
+        let started = std::time::Instant::now();
+        run_until("nothing changed", membership_watch_loop(&app), || {
+            started.elapsed() > Duration::from_millis(200)
+        })
+        .await;
+        assert_eq!(table.lock().peers.len(), 1, "reloaded without a change");
+        let time = std::cell::Cell::new(0);
+        run_until("a changed file", membership_watch_loop(&app), || {
+            // Again and again, because the loop may not have had its first look yet.
+            time.set(time.get() + 1);
+            touch(&config, time.get());
+            table.lock().peers.is_empty()
+        })
+        .await;
+
+        let folder = tempfile::tempdir().unwrap();
+        let app = App::for_test(
+            "[dispatch]\nkv_gc_interval_s = 0",
+            &[("MIOS_KV_SLOTS_DIR", folder.path().to_str().unwrap())],
+        );
+        // A call puts its conversation into a slot, also when the server does not answer.
+        let held = folder.path().join(kvfork::kv_filename("held"));
+        fs::write(&held, "").unwrap();
+        touch(&held, 1);
+        ctx::scope(async {
+            ctx::set(ConvKey("held".into()));
+            let dead = json!({"endpoint": "http://127.0.0.1:1", "model": "m", "api": "llamacpp"});
+            let _ = call_agent_complete(&app, "a", &dead, &json!({}), &[], true).await;
+        })
+        .await;
+        let path = folder.path().join(kvfork::kv_filename("a"));
+        let sweeps = std::cell::Cell::new(0);
+        run_until("cache files, twice", kv_gc_loop(&app), || {
+            if !path.exists() {
+                sweeps.set(sweeps.get() + 1);
+                fs::write(&path, "").unwrap();
+                touch(&path, 1);
+            }
+            // The first time it is only made.
+            sweeps.get() == 3
+        })
+        .await;
+        assert!(held.exists(), "a file of a conversation in a slot");
+
+        // A report that cannot be made does not end the loop.
+        let app = App::for_test(
+            "[selfimprove]\ninterval_min = 1\nsample_size = \"many\"",
+            &[],
+        );
+        let started = std::time::Instant::now();
+        run_until("self-improvement", selfimprove_loop(&app), || {
+            started.elapsed() > Duration::from_millis(200)
+        })
+        .await;
     }
 
     #[tokio::test]
@@ -717,6 +844,12 @@ mod tests {
         let ids: Vec<i64> = rows.iter().filter_map(|row| row["id"].as_i64()).collect();
         assert_eq!(ids, [2, 3, 4, 5, 6, 7, 8]);
 
+        let off = database.app("[pgvector]\nenable = false", &[]);
+        let unsaved = off.part::<PeerReputation>();
+        unsaved.record("unsaved", false);
+        reputation_flush(&off).await;
+        let rows = run("SELECT peer_id FROM peer_reputation").await;
+        assert!(rows.is_empty(), "written without the database: {rows:?}");
         let reputation = app.part::<PeerReputation>();
         reputation.record("peer", false);
         reputation_flush(&app).await;
@@ -727,11 +860,42 @@ mod tests {
         reputation_restore(&app).await;
         assert_eq!(reputation.rows(), saved);
         assert_eq!(saved[0]["streak_bad"], 2);
+        let before = unsaved.rows();
+        reputation_restore(&off).await;
+        assert_eq!(unsaved.rows(), before, "read without the database");
 
-        let report: Value =
-            serde_json::from_str(&fetch(&app, "/v1/self-improve/report").await).unwrap();
-        assert_eq!(report["samples"], 5);
-        assert_eq!(report["findings"][0]["subject"], "broken");
+        let failed = "high broken: 5/5 calls failed (100%)";
+        let peer = "medium peer: reputation 0.00 over 3 delegations";
+        for (settings, samples, findings) in [
+            ("", 5, vec![failed, peer]),
+            (
+                "sample_size = 3\nmin_samples = 3\nslow_ms = 5",
+                3,
+                vec![
+                    "high broken: 3/3 calls failed (100%)",
+                    peer,
+                    "low broken: avg latency 5ms over 3 calls",
+                ],
+            ),
+            ("min_samples = 6", 5, vec![peer]),
+            ("fail_threshold = 1.25", 5, vec![peer]),
+        ] {
+            let app = database.app(&format!("[selfimprove]\n{settings}"), &[]);
+            for _ in 0..3 {
+                app.part::<PeerReputation>().record("peer", false);
+            }
+            let report: Value =
+                serde_json::from_str(&fetch(&app, "/v1/self-improve/report").await).unwrap();
+            assert_eq!(report["samples"], samples, "{settings}");
+            let found: Vec<String> = report["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| ["severity", "subject", "detail"].map(|key| py::str(&f[key])))
+                .map(|[severity, subject, detail]| format!("{severity} {subject}: {detail}"))
+                .collect();
+            assert_eq!(found, findings, "{settings}");
+        }
         let proposals: Value =
             serde_json::from_str(&fetch(&app, "/v1/self-improve/proposals").await).unwrap();
         assert_eq!(proposals["count"], 1);

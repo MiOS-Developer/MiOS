@@ -1,6 +1,7 @@
 // AI-hint: Quadlet and address gates: every container named after its unit, a justified and capped privileged roster, and one canonical [urls] answer per port.
 // AI-related: src/mios-rs/mios-gate/src/port/support.rs, usr/share/mios/mios.toml, usr/share/containers/systemd
 use super::support::{at, port_keys, repr, repr_str, ssot, text, text_lossy, Check, Ctx, SSOT};
+use mios_resolver::emit::resolve_sole_reference;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -350,7 +351,9 @@ fn service_urls(ctx: &Ctx) -> Result<Check, String> {
         }
     }
     for (key, url) in &urls {
-        match url.split_once("://") {
+        // An entry may name the key that declares the address.
+        let address = resolve_sole_reference(&data, url).unwrap_or_default();
+        match address.split_once("://") {
             None => found.push(format!("[urls].{key} is not a URL: {}", repr_str(url))),
             Some(("http" | "https", _)) => {}
             Some((scheme, _)) => found.push(format!("[urls].{key} uses the {scheme} scheme -- [urls] is the browser-openable surface, so an inter-service address belongs on the key its consumers already resolve")),
@@ -610,6 +613,8 @@ pub(super) mod tests {
             ("a register entry twice", "[ports]\na = 1\n[urls]\nnon_addressable = [\"a\", \"a\"]\n", &[], "check_service_urls: [urls].non_addressable lists a key twice: a"),
             ("a database address", "[ports]\na = 1\n[urls]\nd = \"postgresql://u@h/d\"\nnon_addressable = [\"a\"]\n", &[], "check_service_urls: [urls].d uses the postgresql scheme -- [urls] is the browser-openable surface, so an inter-service address belongs on the key its consumers already resolve"),
             ("an entry that is no URL", "[ports]\na = 1\n[urls]\nd = \"localhost:9\"\nnon_addressable = [\"a\"]\n", &[], "check_service_urls: [urls].d is not a URL: 'localhost:9'"),
+            ("an entry that names the key of its address", "[ports]\na = 1\n[bootstrap]\nbootstrap_repo = \"https://h/r.git\"\n[urls]\nd = \"${MIOS_BOOTSTRAP_REPO_URL}\"\nnon_addressable = [\"a\"]\n", &[], clean_one_registered),
+            ("an entry that names a key which is not set", "[ports]\na = 1\n[urls]\nd = \"${MIOS_BOOTSTRAP_REPO_URL}\"\nnon_addressable = [\"a\"]\n", &[], "check_service_urls: [urls].d is not a URL: '${MIOS_BOOTSTRAP_REPO_URL}'"),
             ("a baked port", "[ports]\na = 7\n[urls]\nnon_addressable = [\"a\"]\n[x]\ny = \"http://localhost:7/v1\"\n", &[], baked),
             ("a baked port on the loopback address", "[ports]\na = 7\n[urls]\nnon_addressable = [\"a\"]\n[x]\ny = \"http://127.0.0.1:7/crawl\"\n", &[], baked),
             ("a movable port", "[ports]\na = 7\n[urls]\nnon_addressable = [\"a\"]\n[x]\ny = \"http://localhost:${MIOS_PORTS_A}/v1\"\n", &[], clean_one_registered),

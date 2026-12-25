@@ -5,7 +5,7 @@ use crate::{access::sandbox, dispatch::os_error, kernel::config};
 use std::{path::Path, process::Stdio};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-const GATEKEEPER: &str = "/usr/libexec/mios/mcp-server-runner";
+pub(super) const GATEKEEPER: &str = "/usr/libexec/mios/mcp-server-runner";
 /// How long a server may take to read what was sent, to exit by itself, and to exit when told to.
 const FLUSH_TIMEOUT: Duration = Duration::from_millis(500);
 const EXIT_TIMEOUT: Duration = Duration::from_secs(2);

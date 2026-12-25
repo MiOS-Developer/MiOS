@@ -12,8 +12,8 @@
 > capability ships in the OS rather than being assembled at runtime.
 >
 > Source of truth: `usr/share/doc/mios/concepts/architecture.md`
-> §Hardware-delegation, `automation/52-bake-kvmfr.sh`,
-> `automation/53-bake-lookingglass-client.sh`, and the runtime units listed below.
+> §Hardware-delegation, `automation/68-bake-kvmfr.sh`,
+> `automation/69-bake-lookingglass-client.sh`, and the runtime units listed below.
 
 ## What it solves
 
@@ -41,7 +41,7 @@ second monitor or a KVM switch.
 
 Per MiOS dependency policy, every dependency tracks the latest release from its
 source. Looking Glass ships letter-numbered release branches (B6, B7, …);
-`53-bake-lookingglass-client.sh` resolves the highest `B*` branch at build time
+`69-bake-lookingglass-client.sh` resolves the highest `B*` branch at build time
 rather than pinning a literal version, so "B7" here is the current branch, not a
 hard-coded one.
 
@@ -50,7 +50,7 @@ hard-coded one.
 Both pieces are produced during the Containerfile build (no runtime compile);
 this is the "bake it into the image" half of Law 3.
 
-- **`automation/52-bake-kvmfr.sh`** installs `akmod-kvmfr` (from the
+- **`automation/68-bake-kvmfr.sh`** installs `akmod-kvmfr` (from the
   `hikariknight/looking-glass-kvmfr` COPR), builds the kvmfr kmod against the
   `ucore-hci` kernel shipped in the base image (`akmods --force --kernels $KVER`),
   and bakes the result into `/usr/lib/modules/$KVER/extra/kvmfr/kvmfr.ko`. When
@@ -61,10 +61,10 @@ this is the "bake it into the image" half of Law 3.
   `kernel-devel-$KVER` is available it **skips** the kvmfr bake (and logs the
   on-host enable steps) rather than failing the build — Looking Glass still runs
   in IVSHMEM-only mode without kvmfr.
-- **`automation/53-bake-lookingglass-client.sh`** builds the B7 client
+- **`automation/69-bake-lookingglass-client.sh`** builds the B7 client
   (`cmake`/`make`, PipeWire + libdecor enabled) and installs
   `/usr/bin/looking-glass-client` plus a `looking-glass.desktop` entry. In
-  practice `automation/12-virt.sh` already builds the client as part of the
+  practice `automation/21-virt.sh` already builds the client as part of the
   virtualization stack (and then strips the toolchain to shrink the image), so
   `53-*` short-circuits with success when the binary is already present; it only
   rebuilds if the binary is missing and the toolchain is still available.
@@ -108,7 +108,7 @@ least-privilege posture.
 ## Cross-refs
 
 - `usr/share/doc/mios/concepts/architecture.md` §Hardware-delegation — VFIO/CDI
-  plumbing, runtime GPU-passthrough target detection (`34-gpu-detect.sh`), and
+  plumbing, runtime GPU-passthrough target detection (`mios-cdi-detect.service` / `/usr/libexec/mios/mios-cdi-detect`), and
   where Looking Glass sits in the whole system.
 - `usr/lib/bootc/kargs.d/` — the VFIO-PCI passthrough + IOMMU kernel arguments
   (the kargs the architecture/security docs describe; processed lexicographically).

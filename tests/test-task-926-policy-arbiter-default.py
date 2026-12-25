@@ -53,7 +53,8 @@ class ArbiterDefault(unittest.TestCase):
     def test_ssot_default_points_at_local_arbiter(self):
         url = TOML["ai"]["hitl_arbiter_url"]
         port = TOML["ports"]["arbiter"]
-        self.assertEqual(url, f"http://127.0.0.1:{port}")
+        self.assertEqual(url, "http://127.0.0.1:${MIOS_PORTS_ARBITER}")
+        self.assertEqual(P._HITL_ARBITER_URL, f"http://127.0.0.1:{port}")
         self.assertEqual(TOML["ai"]["hitl_arbiter_fail"], "closed")
 
     def test_arbiter_consulted_by_default(self):
