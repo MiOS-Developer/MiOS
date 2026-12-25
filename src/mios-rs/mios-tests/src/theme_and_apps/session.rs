@@ -490,14 +490,12 @@ pub const CASES: &[Case] = &[
             let seen = (done.code, log(dir.path()));
             assert_eq!(seen, (code, ran), "{there}: {}", done.err);
         }
-        // The real miosd knows the unit's command and passes the exit code on.
+        // The real miosd knows the unit's command and passes the renderer's exit code on.
         let dir = tempfile::tempdir()?;
-        logger(dir.path(), "bridge", 7);
         let real = native("miosd").args(["dotfiles", "sync", "--bridge-only"]);
-        let real = real.env("MIOS_SYNC_THEME", dir.path().join("bridge"));
-        assert_eq!(real.done()?.code, 7);
-        assert_eq!(log(dir.path()), "bridge --bridge-only\n");
-        Ok(())
+        let real = real.env("MIOS_TOML_ROOT", dir.path()).done()?;
+        assert_eq!(real.code, 3, "{}", real.err);
+        has(&real.err, &["mios-dotfiles-render"])
     }),
     ("a Windows theme switch reaches the WSL desktop", || {
         let key = |name: &str| value(&format!("theme/wsl_bridge/{name}"));

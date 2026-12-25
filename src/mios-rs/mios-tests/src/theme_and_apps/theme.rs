@@ -577,7 +577,8 @@ for (const key of process.argv.slice(1)) if (!pages.includes(`data-field="${key}
         let (js, chrome) = (zen.profile("user.js"), folder.join("userChrome.css"));
         let files = [js, chrome, folder.join("userContent.css")];
         let told = json(&zen.web(NO_AI).args(["--json"]).ok()?);
-        assert_eq!(told["surfaces"]["web"][2], files[0].to_str().unwrap());
+        let written = told["surfaces"]["web"].as_array().unwrap();
+        assert_eq!(*written.last().unwrap(), files[0].to_str().unwrap());
         assert_eq!(zen.misplaced(), [""; 0]);
         let first = files.each_ref().map(read);
         assert!(first[0].starts_with(USER_JS));
