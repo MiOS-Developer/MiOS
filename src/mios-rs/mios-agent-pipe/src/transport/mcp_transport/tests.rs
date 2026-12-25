@@ -82,6 +82,7 @@ fn app() -> Arc<App> {
     let env = [
         ("PATH", &*path),
         ("TOK", "sek"),
+        ("TOKEN_2", "secret"),
         ("ODD", "sécret"),
         ("PLAIN", "p"),
         ("OTHER_API_KEY", "hidden"),
@@ -178,6 +179,12 @@ async fn play(label: &str, client: &McpClient, web: &Web, script: &str) {
             "UNKNOWN" => unknown_effect(),
             "BOTH UNKNOWN" => json!([unknown_effect(), unknown_effect()]),
             "CLOSED" => json!({"error": {"code": -32000, "message": "Connection closed"}}),
+            "LISTING" => {
+                json!({"result": {"ttlMs": 60000, "cacheScope": "private", "resultType": "complete", "tools": [
+                    {"name": "typed", "inputSchema": {"type": "object"},
+                     "outputSchema": {"type": "object", "required": ["n"], "properties": {"n": {"type": "integer"}}}},
+                    {"name": "echo", "inputSchema": {"type": "object"}}]}})
+            }
             text => data(text),
         };
         let found = reply.pointer(at).unwrap_or(&Value::Null);
@@ -265,10 +272,10 @@ async fn a_child_process_is_started_asked_and_ended() {
         (
             "a dead child fails every call until closed",
             "modern",
-            r#"list | /result/tools/1/name | "echo"
+            r#"list |  | LISTING
             both silent die |  | BOTH UNKNOWN
             init | /protocolVersion | "2026-07-28"
-            list | /result/tools/1/name | "echo"
+            list |  | LISTING
             list {} |  | CLOSED
             close |  | true
             list | /result/tools/1/name | "echo""#,
@@ -295,7 +302,8 @@ async fn a_child_process_is_started_asked_and_ended() {
     ) {
         let client = McpClient::stdio("sh", &data(args), &data(env), None);
         let error = json!({"error": {"code": -32000, "message": said}});
-        assert_eq!(client.initialize(&app).await, error, "{args} {env}");
+        let started = timeout(Duration::from_secs(30), client.initialize(&app)).await;
+        assert_eq!(started.ok(), Some(error), "{args} {env}");
     }
     for [args, read] in rows(
         r#""a é" | ["a", " ", "é"]
@@ -392,7 +400,8 @@ async fn a_child_process_is_started_asked_and_ended() {
         } else {
             session.end().await;
         }
-        let gone = timeout(Duration::from_secs(5), ended(pid)).await;
+        let limit = Duration::from_secs(if dropped { 5 } else { 2 });
+        let gone = timeout(limit, ended(pid)).await;
         assert!(gone.is_ok(), "its processes stay; dropped: {dropped}");
     }
 
@@ -458,9 +467,12 @@ async fn serve(
     if web.mode == "moved" && uri.path() == "/mcp" {
         return (StatusCode::TEMPORARY_REDIRECT, [("location", "/mcp/")]).into_response();
     }
-    if web.mode == "away" {
-        let to = [("location", "http://u:pw@127.0.0.2:1/mcp?key=k")];
-        return (StatusCode::TEMPORARY_REDIRECT, to).into_response();
+    if let Some(to) = match web.mode {
+        "away" => Some("http://u:pw@127.0.0.2:1/mcp?key=k"),
+        "elsewhere" => Some("http://127.0.0.2:1/mcp"),
+        _ => None,
+    } {
+        return (StatusCode::TEMPORARY_REDIRECT, [("location", to)]).into_response();
     }
     if web.mode == "broken" {
         return (StatusCode::INTERNAL_SERVER_ERROR, "<h1>").into_response();
@@ -684,6 +696,14 @@ async fn a_web_server_is_asked_as_by_the_python_client() {
             sent 2 | /lines | ["POST /mcp server/discover", "POST /mcp initialize"]"#,
         ),
         (
+            "nor is one that names no user",
+            "elsewhere",
+            "http://AT/mcp",
+            r#"{"Authorization": "Bearer ${TOK}"}"#,
+            r#"init |  | {"error": {"code": -32000, "message": "Redirect to http://127.0.0.2:1/mcp not followed; use that URL as the endpoint if it is the intended server"}}
+            sent 2 | /lines | ["POST /mcp server/discover", "POST /mcp initialize"]"#,
+        ),
+        (
             "a broken server",
             "broken",
             "http://AT",
@@ -774,12 +794,13 @@ async fn a_web_server_is_asked_as_by_the_python_client() {
     }
 
     let source = data(
-        r#"{"Authorization": "Bearer ${TOK}", "B": "${GONE}-${lower}", "C": "${GONE}", "X-Plain": "v", "N": 3, "T": true}"#,
+        r#"{"Authorization": "Bearer ${TOK}", "B": "${GONE}-${lower}", "C": "${GONE}", "D": "Bearer ${TOKEN_2}", "X-Plain": "v", "N": 3, "T": true}"#,
     );
     let sent = json!([
         ["Authorization", "Bearer sek"],
         ["B", "-${lower}"],
         ["C", ""],
+        ["D", "Bearer secret"],
         ["X-Plain", "v"],
         ["N", "3"],
         ["T", "True"]
