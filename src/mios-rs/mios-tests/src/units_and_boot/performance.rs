@@ -77,12 +77,14 @@ fn power_rows() -> Vec<[&'static str; 3]> {
         .collect()
 }
 
-/// Runs a unit's command, which must write the panel's settings to `out`.
+/// Runs a unit's command where miosd fails: its fallback must write the panel's settings to `out`.
 fn panel_settings(command: &str, out: &Path) -> Check {
     let engine = "#!/bin/sh\nexec tools/lib/miosd.sh mios-dotfiles-render \"$@\"\n";
+    stand_in(out, "miosd", "#!/bin/sh\nexit 1\n");
     // systemd gives a system service no HOME.
-    vendor(run("env").args(["-u", "HOME", "bash"]))
-        .args(command.trim_start_matches('/').split(' '))
+    vendor(run("env").args(["-u", "HOME", "sh", "-c"]))
+        .args([command.replace("/usr/libexec/", "usr/libexec/")])
+        .path_first(out)
         .env("MIOS_THEME_OUT_DIR", out)
         .env("MIOS_DOTFILES_RENDER", stand_in(out, "engine", engine))
         .ok()?;

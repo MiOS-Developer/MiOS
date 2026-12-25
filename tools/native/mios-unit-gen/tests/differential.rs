@@ -2,6 +2,7 @@
 // AI-related: tools/mios-unit-oracle.py, tools/mios-unit-ref.py
 //! Set `PROPTEST_CASES` to raise N (default 256). `MIOS_UNIT_ORACLE` points at
 //! an alternative oracle, used to prove a divergence is caught and shrunk.
+#![allow(clippy::panic, clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
 use std::io::Write;

@@ -3103,7 +3103,6 @@ dependencies = [
 name = "mios-service-core"
 version = "0.3.0"
 dependencies = [
- "anyhow",
  "libc",
  "mios-resolver",
  "mios-unit-gen",

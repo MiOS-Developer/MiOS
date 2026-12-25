@@ -2,6 +2,7 @@
 
 //! The projection contract: `[units.*]` in the SSOT must RENDER the units the
 //! tree ships, and every deployment projection writes only what it validated.
+#![allow(clippy::panic, clippy::unwrap_used)]
 
 use mios_unit_gen::{
     drift_register, project, project_deployment, project_operator_identity, render_blade_dropins,
