@@ -109,7 +109,7 @@ stage_scaffold() {
     while read -r t; do
         [ -n "$t" ] || continue
         count=$((count + 1))
-        if ! MIOS_DRIFT_CHECK_ROOT="$scratch" MIOS_TEMPLATES_DIR="$ROOT/usr/share/mios/templates" MIOS_MIOSD= \
+        if ! MIOS_DRIFT_CHECK_ROOT="$scratch" MIOS_TEMPLATES_DIR="$ROOT/usr/share/mios/templates" MIOS_MIOSD="" \
             "$ROOT/tools/lib/miosd.sh" mios-new "$t" "$probe" -o "$scratch/$t/$probe" >/dev/null 2>&1; then
             echo "[template-gate] FAIL: scaffold of registered type '$t' failed" >&2
             fails=$((fails + 1))
