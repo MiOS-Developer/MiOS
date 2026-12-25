@@ -982,7 +982,7 @@ mod tests {
 
     #[tokio::test]
     async fn each_kind_of_frame_gets_its_own_answer() {
-        let node = MiOSNode::new(10, 0);
+        let node = MiOSNode::new(10, 0).unwrap();
         let mut peer = StateStore::new(20);
         peer.set("mesh.domain".to_string(), b"mios.local".to_vec());
         let heartbeat = HeartbeatPayload {
@@ -997,6 +997,7 @@ mod tests {
         };
         let task = TaskOffloadPayload {
             task_id: 7,
+            priority: None,
             tier: 1,
             target_arch: 0,
             memory_limit_bytes: 1024 * 1024,
