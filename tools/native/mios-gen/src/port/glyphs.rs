@@ -644,7 +644,10 @@ light = { bg = "colors.fg", fg = "colors.bg", ansi_2_green = "#289446" }
             let key = "ansi_9_bright_red";
             assert_eq!(refused("theme.palette.dark", key, value.into()), red);
         }
-        assert_eq!(refused("colors", "ansi_9_bright_red", false.into()), red);
+        assert_eq!(
+            refused("theme.palette.dark", "ansi_9_bright_red", false.into()),
+            red
+        );
         let mut without = palette();
         let colours = without["colors"].as_table_mut().unwrap();
         colours.remove("ansi_9_bright_red").unwrap();

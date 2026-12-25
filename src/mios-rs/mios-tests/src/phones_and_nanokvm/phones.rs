@@ -2,7 +2,7 @@
 // AI-related: tools/mios-portal-app/, tools/mios-portal-ios/, usr/share/mios/arm-blade/, usr/libexec/mios/mios-tether-android, usr/share/mios/mios.toml
 use crate::support::*;
 use regex::Regex;
-use std::{collections::HashMap, fs, os::unix::fs::symlink, path::Path};
+use std::{collections::HashMap, fs, os::unix::fs::symlink};
 
 const ANDROID: &str = "tools/mios-portal-app/app/";
 const IOS: &str = "tools/mios-portal-ios/";
@@ -529,7 +529,7 @@ const CASES: &[Case] = &[
             assert_eq!(ids, wanted);
             assert_eq!(ids, ["18d1:4eeb", "18d1:4eec"]);
             lacks(text(UDEV), &["4ee3"])?;
-            assert!(!Path::new(&repo().join("etc/udev/rules.d/99-mios-ncm.rules")).exists());
+            assert!(!repo().join("etc/udev/rules.d/99-mios-ncm.rules").exists());
             let fixed = Regex::new(r"192\.168\.|usb0|4ee[0-9a-f]|\b\d+\.\d+\.\d+\.\d+\b")?;
             assert!(!fixed.is_match(text("usr/libexec/mios/mios-tether-android")));
             Ok(())
