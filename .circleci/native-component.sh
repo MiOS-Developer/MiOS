@@ -9,7 +9,7 @@ export PYTHONDONTWRITEBYTECODE=1
 cd "$root"
 test "$(uname -m)" = x86_64
 component="${MIOS_COMPONENT:-mios-toml-get}"
-case "$component" in mios-toml-get|mios-resolver) ;; *) echo "Unsupported component" >&2; exit 2;; esac
+case "$component" in mios-toml-get|mios-resolver|mios-displays) ;; *) echo "Unsupported component" >&2; exit 2;; esac
 export MIOS_COMPONENT="$component"
 python3 tools/ci-suites.py --require-host-cpus
 python3 tools/ci-suites.py --check
@@ -135,12 +135,17 @@ export CARGO_TARGET_DIR="$scratch/target"
 cd "$root/tools/native"
 # Scope by explicit allowlist; resolver also exercises the existing differential feature.
 test_features=()
+test_args=()
 if [[ "$component" == mios-resolver ]]; then
   command -v bash
   command -v python3
   test_features=(--features difftest)
+elif [[ "$component" == mios-displays ]]; then
+  # Preserve the output of the existing optional installed-projector check.
+  # This hosted component is not a live Hyprland acceptance environment.
+  test_args=(-- --show-output)
 fi
-timeout --kill-after=15s 1200s cargo test --release --locked --target "$target" --jobs "$jobs" -p "$component" "${test_features[@]}"
+timeout --kill-after=15s 1200s cargo test --release --locked --target "$target" --jobs "$jobs" -p "$component" "${test_features[@]}" "${test_args[@]}"
 timeout --kill-after=15s 300s cargo auditable build --release --locked --target "$target" --jobs "$jobs" -p "$component"
 bin="$CARGO_TARGET_DIR/$target/release/$component"
 test -x "$bin"
@@ -162,6 +167,21 @@ rc=$?
 set -e
 test "$rc" -eq 2
   grep -Fq 'usage: mios-toml-get' "$scratch/help"
+elif [[ "$component" == mios-displays ]]; then
+  "$bin" --help > "$scratch/help"
+  grep -Fq -- 'mios-displays -- MiOS monitor settings backend' "$scratch/help"
+  grep -Fq -- '--color-mode hdr|sdr' "$scratch/help"
+  set +e
+  "$bin" invalid-fixture > "$scratch/displays-invalid.json" 2> "$scratch/displays-invalid.stderr"
+  rc=$?
+  set -e
+  test "$rc" -eq 1
+  python3 - "$scratch/displays-invalid.json" <<'PYJSON'
+import json, sys
+from pathlib import Path
+d = json.loads(Path(sys.argv[1]).read_text())
+assert d.get("ok") is False and "unknown command" in d.get("error", "")
+PYJSON
 else
   "$bin" --root "$root" --check-parse
   "$bin" --root "$root" --emit=json > "$scratch/resolver-json"
