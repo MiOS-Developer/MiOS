@@ -23,7 +23,10 @@
 
 use clap::Subcommand;
 use sha2::{Digest, Sha256};
+use std::ffi::{CStr, CString};
 use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use toml::Value;
 
@@ -328,6 +331,16 @@ impl Config {
     /// The rsync argv that delivers a staged snapshot directory to the peer. Built here, run
     /// only by `backup`; the manifest sorts after its archive, so rsync sends it last.
     pub fn rsync_argv(&self, service: &Service, peer: &Peer, staged: &Path) -> Vec<String> {
+        self.rsync_argv_with_identity(service, peer, staged, &self.identity_file)
+    }
+
+    fn rsync_argv_with_identity(
+        &self,
+        service: &Service,
+        peer: &Peer,
+        staged: &Path,
+        identity_file: &str,
+    ) -> Vec<String> {
         vec![
             "rsync".into(),
             "--archive".into(),
@@ -335,8 +348,8 @@ impl Config {
             "--mkpath".into(),
             "--rsh".into(),
             format!(
-                "ssh -p {} -i {} -o BatchMode=yes",
-                peer.port, self.identity_file
+                "ssh -p {} -i {} -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o ConnectTimeout=15",
+                peer.port, identity_file
             ),
             format!("{}/", staged.display()),
             format!(
@@ -347,6 +360,198 @@ impl Config {
             ),
         ]
     }
+}
+
+#[derive(Debug, Clone)]
+struct DeliveryAccount {
+    login: String,
+    uid: libc::uid_t,
+    gid: libc::gid_t,
+    home: PathBuf,
+}
+
+fn has_unsafe_shell_chars(value: &str) -> bool {
+    value.chars().any(|c| {
+        c.is_control()
+            || c.is_whitespace()
+            || matches!(
+                c,
+                '\'' | '"' | '\\' | '$' | '`' | ';' | '|' | '&' | '<' | '>' | '(' | ')'
+            )
+    })
+}
+
+fn validate_login(login: &str) -> Result<(), String> {
+    if login.is_empty()
+        || login.starts_with('-')
+        || !login
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return Err(format!("invalid mesh SSH login {login:?}"));
+    }
+    if login == "root" {
+        return Err("mesh SSH login must not be \"root\"; refusing privileged transport".into());
+    }
+    Ok(())
+}
+
+fn validate_peer_host(host: &str) -> Result<(), String> {
+    if host.is_empty()
+        || host.starts_with('-')
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+    {
+        return Err(format!("invalid mesh SSH peer host {host:?}"));
+    }
+    Ok(())
+}
+
+fn resolve_login_account(login: &str) -> Result<DeliveryAccount, String> {
+    validate_login(login)?;
+    let c_login = CString::new(login).map_err(|_| format!("invalid mesh SSH login {login:?}"))?;
+    let mut pwd = std::mem::MaybeUninit::<libc::passwd>::uninit();
+    let mut buf = vec![0u8; 4096];
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: c_login is NUL-terminated; pwd, buf, and result are valid writable buffers.
+    let rc = unsafe {
+        libc::getpwnam_r(
+            c_login.as_ptr(),
+            pwd.as_mut_ptr(),
+            buf.as_mut_ptr().cast::<libc::c_char>(),
+            buf.len(),
+            &mut result,
+        )
+    };
+    if rc != 0 {
+        return Err(format!(
+            "failed to look up mesh SSH login {login:?}: {}",
+            std::io::Error::from_raw_os_error(rc)
+        ));
+    }
+    if result.is_null() {
+        return Err(format!(
+            "mesh SSH login {login:?} does not exist on this host"
+        ));
+    }
+    // SAFETY: getpwnam_r succeeded with non-null result pointing to initialized pwd.
+    let pwd = unsafe { pwd.assume_init() };
+    if pwd.pw_uid == 0 {
+        return Err(format!(
+            "mesh SSH login {login:?} resolves to uid 0; refusing privileged transport"
+        ));
+    }
+    if pwd.pw_dir.is_null() {
+        return Err(format!("mesh SSH login {login:?} has no home directory"));
+    }
+    // SAFETY: pw_dir is a non-null NUL-terminated C string inside buf.
+    let home_str = unsafe { CStr::from_ptr(pwd.pw_dir) }
+        .to_str()
+        .map_err(|_| format!("mesh SSH login {login:?} home directory is not valid UTF-8"))?;
+    let home = PathBuf::from(home_str);
+    if !home.is_absolute() {
+        return Err(format!(
+            "mesh SSH login {login:?} home directory {home_str:?} is not absolute"
+        ));
+    }
+    Ok(DeliveryAccount {
+        login: login.to_owned(),
+        uid: pwd.pw_uid,
+        gid: pwd.pw_gid,
+        home,
+    })
+}
+
+fn resolve_identity_file(identity_file: &str, home: &Path) -> Result<String, String> {
+    if identity_file.is_empty() || has_unsafe_shell_chars(identity_file) {
+        return Err(format!("invalid mesh SSH identity_file {identity_file:?}"));
+    }
+    let path = if let Some(rest) = identity_file.strip_prefix("~/") {
+        home.join(rest)
+    } else if identity_file.starts_with('~') {
+        return Err(format!(
+            "mesh SSH identity_file {identity_file:?} must use \"~/\" or an absolute path"
+        ));
+    } else {
+        PathBuf::from(identity_file)
+    };
+    if !path.is_absolute() {
+        return Err(format!(
+            "mesh SSH identity_file {} is not absolute",
+            path.display()
+        ));
+    }
+    let text = path.to_str().ok_or_else(|| {
+        format!(
+            "mesh SSH identity_file {} is not valid UTF-8",
+            path.display()
+        )
+    })?;
+    if has_unsafe_shell_chars(text) {
+        return Err(format!(
+            "resolved mesh SSH identity_file {text:?} contains unsafe characters"
+        ));
+    }
+    let meta = std::fs::metadata(&path).map_err(|e| {
+        format!(
+            "mesh SSH identity {} is missing or inaccessible ({e}); provision mesh trust first",
+            path.display()
+        )
+    })?;
+    if !meta.is_file() {
+        return Err(format!(
+            "mesh SSH identity {} is not a regular file",
+            path.display()
+        ));
+    }
+    Ok(text.to_owned())
+}
+
+fn verify_host_trust(home: &Path) -> Result<(), String> {
+    let candidates = [
+        PathBuf::from("/etc/ssh/ssh_known_hosts"),
+        home.join(".ssh/known_hosts"),
+    ];
+    let present = candidates.iter().any(|path| {
+        std::fs::metadata(path)
+            .map(|meta| meta.is_file() && meta.len() > 0)
+            .unwrap_or(false)
+    });
+    if !present {
+        return Err(format!(
+            "no non-empty SSH host trust file (/etc/ssh/ssh_known_hosts or {}) is present; refusing unverified delivery",
+            home.join(".ssh/known_hosts").display()
+        ));
+    }
+    Ok(())
+}
+
+fn chown_path(path: &Path, uid: libc::uid_t, gid: libc::gid_t) -> Result<(), String> {
+    let c_path = CString::new(path.to_string_lossy().as_bytes())
+        .map_err(|_| format!("{}: path contains NUL byte", path.display()))?;
+    // SAFETY: c_path is a valid NUL-terminated path.
+    if unsafe { libc::chown(c_path.as_ptr(), uid, gid) } != 0 {
+        return Err(format!(
+            "{}: chown to {uid}:{gid} failed: {}",
+            path.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+fn prepare_staged_for_account(staged: &Path, account: &DeliveryAccount) -> Result<(), String> {
+    std::fs::set_permissions(staged, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| format!("{}: {e}", staged.display()))?;
+    chown_path(staged, account.uid, account.gid)?;
+    for entry in std::fs::read_dir(staged).map_err(|e| format!("{}: {e}", staged.display()))? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        chown_path(&path, account.uid, account.gid)?;
+    }
+    Ok(())
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug)]
@@ -650,21 +855,60 @@ pub fn run(command: &StatefulBackupCommand) -> Result<(), String> {
                 );
                 return Ok(());
             }
+            validate_peer_host(&peer.host).map_err(|e| format!("{name}: {e}"))?;
+            let account =
+                resolve_login_account(&config.login).map_err(|e| format!("{name}: {e}"))?;
+            // SAFETY: geteuid has no preconditions and cannot fail.
+            let euid = unsafe { libc::geteuid() };
+            if euid != 0 && euid != account.uid {
+                return Err(format!(
+                    "{name}: running as uid {euid}, cannot deliver as mesh login {:?} (uid {})",
+                    account.login, account.uid
+                ));
+            }
+            let identity_file = resolve_identity_file(&config.identity_file, &account.home)
+                .map_err(|e| format!("{name}: {e}"))?;
+            verify_host_trust(&account.home).map_err(|e| format!("{name}: {e}"))?;
             let staged = config.store_dir.join(".outgoing").join(&service.name);
             let _ = std::fs::remove_dir_all(&staged);
             let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
             let archive = snapshot(service, &service.backup_source, &staged, &stamp)?;
-            let argv = config.rsync_argv(service, &peer, &staged);
-            let status = std::process::Command::new(&argv[0])
-                .args(&argv[1..])
+            if euid == 0 {
+                if let Err(error) = prepare_staged_for_account(&staged, &account) {
+                    let _ = std::fs::remove_dir_all(&staged);
+                    return Err(format!("{name}: {error}"));
+                }
+            }
+            let argv = config.rsync_argv_with_identity(service, &peer, &staged, &identity_file);
+            let mut cmd = std::process::Command::new(&argv[0]);
+            cmd.args(&argv[1..])
+                .env("HOME", &account.home)
+                .env("USER", &account.login)
+                .env("LOGNAME", &account.login);
+            if euid == 0 {
+                cmd.uid(account.uid).gid(account.gid);
+                // SAFETY: setgroups(0, NULL) is async-signal-safe and drops root's supplementary groups.
+                unsafe {
+                    cmd.pre_exec(|| {
+                        if libc::setgroups(0, std::ptr::null()) != 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
+            }
+            let status = cmd
                 .status()
                 .map_err(|e| format!("{name}: {}: {e}", argv[0]));
             // The staged copy is removed either way: it is on the holding Blade.
             let _ = std::fs::remove_dir_all(&staged);
             if !status?.success() {
                 return Err(format!(
-                    "{name}: delivery to {} failed; no backup was written",
-                    peer.node
+                    "{name}: delivery to {} ({}:{}) failed (receiver store {} unavailable or SSH trust rejected); no backup was written",
+                    peer.node,
+                    peer.host,
+                    peer.port,
+                    config.store(service).display()
                 ));
             }
             println!(
