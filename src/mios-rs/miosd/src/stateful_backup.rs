@@ -25,7 +25,7 @@ use clap::Subcommand;
 use sha2::{Digest, Sha256};
 use std::ffi::{CStr, CString};
 use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use toml::Value;
@@ -530,10 +530,10 @@ fn verify_host_trust(home: &Path) -> Result<(), String> {
 fn chown_path(path: &Path, uid: libc::uid_t, gid: libc::gid_t) -> Result<(), String> {
     let c_path = CString::new(path.to_string_lossy().as_bytes())
         .map_err(|_| format!("{}: path contains NUL byte", path.display()))?;
-    // SAFETY: c_path is a valid NUL-terminated path.
-    if unsafe { libc::chown(c_path.as_ptr(), uid, gid) } != 0 {
+    // SAFETY: c_path is a valid NUL-terminated path; lchown never follows symlinks.
+    if unsafe { libc::lchown(c_path.as_ptr(), uid, gid) } != 0 {
         return Err(format!(
-            "{}: chown to {uid}:{gid} failed: {}",
+            "{}: lchown to {uid}:{gid} failed: {}",
             path.display(),
             std::io::Error::last_os_error()
         ));
@@ -542,9 +542,9 @@ fn chown_path(path: &Path, uid: libc::uid_t, gid: libc::gid_t) -> Result<(), Str
 }
 
 fn is_traversable_by(path: &Path, account: &DeliveryAccount) -> Result<bool, String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if !meta.is_dir() {
-        return Err(format!("{}: not a directory", path.display()));
+    let meta = std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.file_type().is_dir() {
+        return Err(format!("{}: not a real directory", path.display()));
     }
     let mode = meta.mode();
     let ok = (meta.uid() == account.uid && (mode & 0o100) != 0)
@@ -571,24 +571,46 @@ fn verify_ancestors_traversable(dir: &Path, account: &DeliveryAccount) -> Result
     Ok(())
 }
 
-fn prepare_staged_for_account(staged: &Path, account: &DeliveryAccount) -> Result<(), String> {
-    if let Some(outgoing) = staged.parent() {
-        if let Some(store_dir) = outgoing.parent() {
-            verify_ancestors_traversable(store_dir, account)?;
-        }
-        std::fs::set_permissions(outgoing, std::fs::Permissions::from_mode(0o700))
+fn verify_trusted_outgoing_parent(
+    outgoing: &Path,
+    account: &DeliveryAccount,
+    euid: libc::uid_t,
+) -> Result<(), String> {
+    verify_ancestors_traversable(outgoing, account)?;
+    if euid == 0 {
+        let meta = std::fs::symlink_metadata(outgoing)
             .map_err(|e| format!("{}: {e}", outgoing.display()))?;
-        chown_path(outgoing, account.uid, account.gid)?;
+        if !meta.file_type().is_dir() || meta.uid() != 0 {
+            return Err(format!(
+                "{} must be a root-owned directory (mode 0711) before staging",
+                outgoing.display()
+            ));
+        }
     }
-    std::fs::set_permissions(staged, std::fs::Permissions::from_mode(0o700))
-        .map_err(|e| format!("{}: {e}", staged.display()))?;
-    chown_path(staged, account.uid, account.gid)?;
+    Ok(())
+}
+
+/// Hand off minimum read-only access to the finalized unique staging directory
+/// (`root:<account.gid>` 0550 dir, 0440 files) without ever chowning shared parents
+/// or granting write access to the unprivileged transport account.
+fn handoff_staged_readonly(staged: &Path, account: &DeliveryAccount) -> Result<(), String> {
     for entry in std::fs::read_dir(staged).map_err(|e| format!("{}: {e}", staged.display()))? {
         let path = entry.map_err(|e| e.to_string())?.path();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+        let meta =
+            std::fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if !meta.file_type().is_file() {
+            return Err(format!(
+                "{}: refusing to hand off non-regular file",
+                path.display()
+            ));
+        }
+        chown_path(&path, 0, account.gid)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o440))
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        chown_path(&path, account.uid, account.gid)?;
     }
+    chown_path(staged, 0, account.gid)?;
+    std::fs::set_permissions(staged, std::fs::Permissions::from_mode(0o550))
+        .map_err(|e| format!("{}: {e}", staged.display()))?;
     Ok(())
 }
 
@@ -907,12 +929,27 @@ pub fn run(command: &StatefulBackupCommand) -> Result<(), String> {
             let identity_file = resolve_identity_file(&config.identity_file, &account.home)
                 .map_err(|e| format!("{name}: {e}"))?;
             verify_host_trust(&account.home).map_err(|e| format!("{name}: {e}"))?;
-            let staged = config.store_dir.join(".outgoing").join(&service.name);
-            let _ = std::fs::remove_dir_all(&staged);
+            let outgoing = config.store_dir.join(".outgoing");
+            verify_trusted_outgoing_parent(&outgoing, &account, euid)
+                .map_err(|e| format!("{name}: {e}"))?;
             let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
-            let archive = snapshot(service, &service.backup_source, &staged, &stamp)?;
+            let staged =
+                outgoing.join(format!("{}-{}-{}", service.name, std::process::id(), stamp));
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&staged)
+                .map_err(|e| {
+                    format!("{name}: creating private staging {}: {e}", staged.display())
+                })?;
+            let archive = match snapshot(service, &service.backup_source, &staged, &stamp) {
+                Ok(archive) => archive,
+                Err(error) => {
+                    let _ = std::fs::remove_dir_all(&staged);
+                    return Err(error);
+                }
+            };
             if euid == 0 {
-                if let Err(error) = prepare_staged_for_account(&staged, &account) {
+                if let Err(error) = handoff_staged_readonly(&staged, &account) {
                     let _ = std::fs::remove_dir_all(&staged);
                     return Err(format!("{name}: {error}"));
                 }
@@ -925,15 +962,6 @@ pub fn run(command: &StatefulBackupCommand) -> Result<(), String> {
                 .env("LOGNAME", &account.login);
             if euid == 0 {
                 cmd.uid(account.uid).gid(account.gid);
-                // SAFETY: setgroups(0, NULL) is async-signal-safe and drops root's supplementary groups.
-                unsafe {
-                    cmd.pre_exec(|| {
-                        if libc::setgroups(0, std::ptr::null()) != 0 {
-                            return Err(std::io::Error::last_os_error());
-                        }
-                        Ok(())
-                    });
-                }
             }
             let status = cmd
                 .status()
