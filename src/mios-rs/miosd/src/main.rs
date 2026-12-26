@@ -3276,9 +3276,13 @@ async fn main() {
             output,
             vendored_dir,
         } => {
-            if let Err(e) =
-                run_render_repos(*online, fedora_version, output.as_deref(), vendored_dir)
-            {
+            if let Err(e) = run_render_repos(
+                *online,
+                fedora_version,
+                output.as_deref(),
+                vendored_dir,
+                &mios_resolver::layers::resolve_layer_paths(None),
+            ) {
                 eprintln!("[miosd] Render repos error: {}", e);
                 std::process::exit(1);
             }
@@ -3685,6 +3689,7 @@ fn run_render_repos(
     fedora_version: &str,
     output_path: Option<&str>,
     vendored_dir: &str,
+    layers: &[std::path::PathBuf],
 ) -> Result<(), Box<dyn std::error::Error>> {
     // An empty version used to fall back to the literal "44", which would have
     // written /etc/yum.repos.d/fedora-44.repo on a tree whose SSOT had moved on
@@ -3695,7 +3700,6 @@ fn run_render_repos(
             "render-repos: --fedora-version is empty; pass mios.toml [versions].fedora".into(),
         );
     }
-    use mios_resolver::layers::{merge_layer_files, resolve_layer_paths};
     use std::fmt::Write as _;
 
     let ver = fedora_version;
@@ -3704,7 +3708,7 @@ fn run_render_repos(
     }
     let vendored = !online && std::path::Path::new(vendored_dir).exists();
     // Only local files, even if the runtime database is authoritative.
-    let doc = merge_layer_files(&resolve_layer_paths(None))?;
+    let doc = mios_resolver::layers::merge_layer_files(layers)?;
     let repos = doc.get("repos").ok_or("render-repos: missing [repos]")?;
     let mut content = String::new();
     for (section, suffix, mirror) in [
@@ -6297,6 +6301,8 @@ mod render_repos_tests {
             "45",
             Some(out.to_str().unwrap()),
             missing.to_str().unwrap(),
+            &[std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../usr/share/mios/mios.toml")],
         )
         .unwrap();
         let text = std::fs::read_to_string(&out).unwrap();
@@ -6314,7 +6320,9 @@ mod render_repos_tests {
     fn an_empty_release_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("x.repo");
-        assert!(run_render_repos(true, " ", Some(out.to_str().unwrap()), "/nonexistent").is_err());
+        assert!(
+            run_render_repos(true, " ", Some(out.to_str().unwrap()), "/nonexistent", &[]).is_err()
+        );
         assert!(!out.exists());
     }
 }
