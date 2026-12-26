@@ -3,7 +3,7 @@
 # AI-related: usr/share/mios/mios.toml, usr/lib/udev/rules.d/99-mios-ncm.rules, tests/test-task-3153-usb-cdc-ncm-gadget.py
 # AI-functions: cfg_load, find_link, cmd_status, cmd_setup_host, cmd_probe_adb
 # Usage: mios-tether-android {status|setup_host|probe_adb <serial>} [--dry-run]
-# Exit: 0 ok, 1 no handset / adb_only, 2 degraded (RNDIS-only), 64 usage, 65 SSOT missing.
+# Exit: 0 ok, 1 no handset / adb_only / unknown, 2 degraded (RNDIS-only), 64 usage, 65 SSOT missing.
 # Env: MIOS_TOML (SSOT path), MIOS_SYSFS (default /sys), MIOS_IP (default ip), MIOS_ADB (default adb).
 # Gadget-side switching (rndis.gs4 -> ncm, UDC unbind by writing "none") is the
 # handset's business and is never assumed here: an RNDIS-only handset is reported.
@@ -92,7 +92,7 @@ cmd_setup_host() {
 
 cmd_probe_adb() {
     local serial="${1:-}"
-    if [ -z "$serial" ]; then
+    if [[ -z "$serial" || "$serial" == -* || "$serial" == *[[:space:]]* ]]; then
         echo "usage: mios-tether-android probe_adb <serial>" >&2
         exit 64
     fi
@@ -106,8 +106,12 @@ cmd_probe_adb() {
     model="$(printf '%s\n' "$out" | sed -n '1p')"
     usb_cfg="$(printf '%s\n' "$out" | sed -n '2p')"
     usb_state="$(printf '%s\n' "$out" | sed -n '3p')"
-    local active="${usb_state:-$usb_cfg}"
-    case ",$active," in
+    # sys.usb.config is requested state. Only sys.usb.state confirms activation.
+    if [ -z "$usb_state" ]; then
+        echo "state=unknown protocol=none serial=$serial model=$model usb_config=$usb_cfg usb_state="
+        return 1
+    fi
+    case ",$usb_state," in
         *,ncm,*)
             echo "state=ok protocol=ncm serial=$serial model=$model usb_config=$usb_cfg usb_state=$usb_state"
             return 0
