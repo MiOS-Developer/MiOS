@@ -28,6 +28,10 @@ Usage: ${0##*/} [--dry-run] COMMAND ...
                              [field.image.files.*], the memory test and MiOS. The content
                              of each DIR is copied to the drive.
   verify DIR                 Check a mounted data partition holds every required path.
+  publish IMAGE@DIGEST ARCHIVE OUTPUT MIOS BOOTSTRAP
+                             Sign and verify a new Field release directory from two
+                             reviewed local checkouts and the matching OCI archive.
+                             Uses the configured Cosign publisher and transparency log.
   mios TARGET [MIOS [BOOTSTRAP]]
                              Replace only MiOS. TARGET is an image, or the mounted
                              $(mios_ssot_value field.repo_partition label) volume of a drive. MIOS and BOOTSTRAP are a Git
@@ -297,8 +301,8 @@ bare() { # SOURCE DIRECTORY -- DIRECTORY becomes a bare repository with one comm
 cmd_mios() { # TARGET [MIOS [BOOTSTRAP]]
     (( $# >= 1 )) || { usage >&2; exit 2; }
     need git mcopy mdel sfdisk jq
-    local target="$1" mios="${2:-$ROOT}" boot="${3:-$(setting bootstrap bootstrap_repo)}" label branch work off part r urls
-    label="$(setting field.repo_partition label)"; branch="$(setting image branch)"
+    local target="$1" mios="${2:-$ROOT}" boot="${3:-$(setting bootstrap bootstrap_repo)}" label work off part
+    label="$(setting field.repo_partition label)"
     if [[ -d "$target" ]]; then
         [[ "$(findmnt -no LABEL --target "$target")" == "$label" || -f "$target/RELEASE.txt" ]] \
             || die "$target is not the $label volume of a field drive"
@@ -309,7 +313,23 @@ cmd_mios() { # TARGET [MIOS [BOOTSTRAP]]
         part="$target@@$(( off * 512 ))"
     fi
 
-    work="$CACHE/drive"; mkdir -p "$work/repos"
+    work="$CACHE/drive"
+    prepare_release_repo "$work" "$mios" "$boot"
+    if [[ -d "$target" ]]; then
+        rm -f "$target"/repos/*/objects/pack/pack-*
+        cp -rT "$work" "$target"
+        sync -f "$target"
+    else
+        mdel -i "$part" '::/repos/MiOS.git/objects/pack/*' '::/repos/mios-bootstrap.git/objects/pack/*' 2>/dev/null || true
+        mcopy -s -o -i "$part" "$work"/* ::/
+    fi
+    log_ok "$target now installs MiOS $(head -c 12 "$work/RELEASE.txt")"
+}
+
+prepare_release_repo() {
+    local work="$1" mios="$2" boot="$3" branch r urls
+    branch="$(setting image branch)"
+    mkdir -p "$work/repos"
     bare "$mios" "$work/repos/MiOS.git" > "$work/RELEASE.txt"
     bare "$boot" "$work/repos/mios-bootstrap.git" >> "$work/RELEASE.txt"
     git -C "$work/repos/MiOS.git" show "$branch:usr/share/mios/mios.toml" > "$work/mios.toml"
@@ -326,16 +346,19 @@ cmd_mios() { # TARGET [MIOS [BOOTSTRAP]]
         printf '\tinsteadOf = %s\n' $urls
     done >> "$work/gitconfig"
 
-    if [[ -d "$target" ]]; then
-        rm -f "$target"/repos/*/objects/pack/pack-*
-        cp -rT "$work" "$target"
-        sync -f "$target"
-    else
-        mdel -i "$part" '::/repos/MiOS.git/objects/pack/*' '::/repos/mios-bootstrap.git/objects/pack/*' 2>/dev/null || true
-        mcopy -s -o -i "$part" "$work"/* ::/
-    fi
-    log_ok "$target now installs MiOS $(head -c 12 "$work/RELEASE.txt")"
 }
+
+cmd_publish() (
+    (( $# == 5 && DRY_RUN == 0 )) || die "publish needs a real image, archive, fresh output and both local repositories"
+    [[ -f "$2" && ! -e "$3" && ! -L "$3" && -d "$4" && -d "$5" ]] || die "invalid Field release inputs"
+    need git python3 cosign
+    work="$(mktemp -d "${TMPDIR:-/tmp}/mios-publish.XXXXXXXX")" || exit 1
+    [[ -d "$work" && "$work" == */mios-publish.???????? ]] || die "invalid release scratch"
+    readonly work
+    trap 'rm -rf -- "$work"' EXIT
+    prepare_release_repo "$work" "$4" "$5"
+    python3 -I "$ROOT/usr/libexec/mios/mios-cosign-publish" --image "$1" --field-release "$work" "$2" "$3"
+)
 
 installer() { # what a person runs on a fresh Fedora Server
     sed "s|@@COPY@@|$TARGET_COPY|g; s|@@LABEL@@|$(setting field.repo_partition label)|g" <<'INSTALLER'
@@ -362,6 +385,7 @@ case "${1:-}" in
     memtest) shift; cmd_memtest "$@" ;;
     build)   shift; cmd_build "$@" ;;
     mios)    shift; cmd_mios "$@" ;;
+    publish) shift; cmd_publish "$@" ;;
     verify)  shift; cmd_verify "$@" ;;
     _fill)   shift; cmd_fill "$@" ;;
     _menu)   shift; menu_json "$@" ;;

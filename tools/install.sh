@@ -206,12 +206,60 @@ if [[ ! -f "$OCI_ARCHIVE" ]]; then
     exit 1
 fi
 
-echo "WARNING: All data on $TARGET_DISK will be destroyed"
-read -rp "Type 'YES' to proceed: " CONFIRM
-if [[ "$CONFIRM" != "YES" ]]; then
-    echo "Installation cancelled"
-    exit 0
-fi
+# Keep the public installer CLI unchanged. Its native disk planner accepts
+# a kernel device name, so pin the operator's persistent link around the prompt.
+[[ -t 0 && -t 2 ]] || { echo "Interactive disk confirmation required" >&2; exit 1; }
+[[ "$TARGET_DISK" =~ ^/dev/disk/by-id/[^/]+$ && -L "$TARGET_DISK" ]] ||
+    { echo "Use an explicit whole disk under /dev/disk/by-id/" >&2; exit 1; }
 
+disk_identity() {
+    local dev sequence plan inventory archive_dev repo_dev
+    dev="$(readlink -e -- "$TARGET_DISK")" || return 1
+    [[ -b "$dev" ]] || return 1
+    sequence="$(cat "/sys/class/block/${dev##*/}/diskseq")" || return 1
+    [[ "$sequence" =~ ^[1-9][0-9]*$ ]] || return 1
+    plan="$("$installer" disk --target-disk "$dev" --source "oci-archive:$OCI_ARCHIVE" --dry-run --json)" || return 1
+    inventory="$(lsblk -bJ --tree -o PATH,TYPE,RM,RO,SIZE,SERIAL,WWN,MAJ:MIN,MOUNTPOINTS,LABEL,PARTLABEL)" || return 1
+    archive_dev="$(findmnt -nro MAJ:MIN --target "$OCI_ARCHIVE")" || return 1
+    repo_dev="$(findmnt -nro MAJ:MIN --target "${BASH_SOURCE[0]}")" || return 1
+    python3 -I - "$dev" "$sequence" "$plan" "$inventory" "$archive_dev" "$repo_dev" <<'PY'
+import json, sys
+dev, seq, plan, inventory, archive, repo = sys.argv[1:]
+p = json.loads(plan)
+t = p["target"]
+rows = json.loads(inventory)["blockdevices"]
+def require(ok):
+    if not ok:
+        sys.exit("Unsafe, ambiguous or unavailable installer target")
+require(archive and repo and seq.isdigit() and int(seq) > 0)
+matches = [r for r in rows if r["path"] == dev and r["type"] == "disk"]
+require(len(matches) == 1)
+disk = matches[0]
+require(p["status"] == "success" and p["dry_run"] is True and p["executed"] is False)
+require(t["device_path"] == dev and t["status"] == "eligible" and
+        t["is_current_boot"] is False and t["is_removable"] is False)
+require(disk["rm"] is False and disk["size"] == t["size_bytes"] > 0)
+require(isinstance(t["serial"], str) and t["serial"].strip() and t["serial"].isprintable())
+identities = [key for key in ("serial", "wwn") if (disk[key] or "").strip()]
+require(identities)
+for key in identities:
+    require(sum(r["type"] == "disk" and r[key] == disk[key] for r in rows) == 1)
+for part in [disk, *disk.get("children", [])]:
+    require(part["maj:min"] not in (archive, repo))
+    require(part is disk or (part["type"] == "part" and not part.get("children")))
+    require(part["ro"] is False and isinstance(part["mountpoints"], list) and not any(part["mountpoints"]))
+    for key in ("label", "partlabel"):
+        require((part[key] or "").casefold() not in {"mios-repo", "mios-data", "mios-field", "ventoy", "vtoyefi"})
+print(json.dumps([dev, seq, disk["maj:min"], t["model"], t["serial"], disk["serial"], disk["wwn"], disk["size"]]))
+PY
+}
+
+approved="$(disk_identity)" || exit 1
+printf 'WARNING: All data on %s will be destroyed.\nDisk, sequence, device, model, native ID, serial, WWN and bytes: %s\n' "$TARGET_DISK" "$approved" >&2
+IFS= read -rp "Type 'YES' to proceed: " CONFIRM
+[[ "$CONFIRM" == YES ]] || { echo "Installation cancelled" >&2; exit 1; }
+current="$(disk_identity)" || exit 1
+[[ "$current" == "$approved" ]] || { echo "Target changed after confirmation" >&2; exit 1; }
+args[2]="$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1])[0])' "$approved")"
 "$installer" "${args[@]}" --yes
 echo "[install.sh] Offline installation complete"

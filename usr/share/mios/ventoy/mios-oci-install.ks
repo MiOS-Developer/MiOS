@@ -1,7 +1,7 @@
 # AI-hint: Path-B OFFLINE immutable-bootc Anaconda kickstart -- its %post mounts the MiOS-Repo brain partition and finally calls the real tools/install.sh (role bootc-baremetal-disk-installer), which runs `bootc install to-disk --transport oci-archive` from the archive staged on MiOS-Data at [field.data_partition].image_archive, falling back to the legacy /mnt/mios-repo/mios-latest.tar (zero-network). This deploys the REAL immutable ghcr.io/mios-dev/mios image, unlike the sibling mutable-Fedora mios-kickstart.cfg (that stays a separate deploy MODE). No clearpart/%packages here on purpose: the OS is laid down by bootc, not by an Anaconda package transaction.
 # AI-related: tools/install.sh, usr/libexec/mios/mios-stage-oci-archive, cat/loopback.cfg, usr/share/mios/ventoy/mios-kickstart.cfg, usr/share/mios/ventoy/ventoy.json, usr/share/mios/mios.toml [field.repo_partition] [field.data_partition], automation/98-drift-checks.sh (checks 81/85/88)
 
-# Non-interactive text install. Booted by cat/loopback.cfg's "Install MiOS from OCI
+# Anaconda text mode. The disk handoff needs a local operator. Booted by cat/loopback.cfg's "Install MiOS from OCI
 # archive" entry via `rd.live.image inst.ks=hd:LABEL=MiOS-Repo:/ventoy/mios-oci-install.ks`,
 # so this %post runs in the live/installer environment as root; the actual disk
 # deployment is performed by tools/install.sh (bootc), not by Anaconda.
@@ -178,23 +178,15 @@ if [ -z "${MIOS_USB_MP:-}" ] && [ -z "${MIOS_DATA_MP:-}" ]; then
     fi
 fi
 
-# 4. Auto-select the first FIXED (non-removable, RM=0) disk as the install target;
-#    the boot USB is removable (RM=1) and loop devices are TYPE=loop, so both are
-#    skipped. Operators can override by editing this menu entry's target.
-target="$(lsblk -dnro NAME,TYPE,RM | awk '$2=="disk" && $3==0 {print "/dev/"$1; exit}')"
-if [ -z "$target" ]; then
-    echo "[mios-oci-install] FATAL: no fixed target disk found." >&2
-    exit 1
-fi
+# 4. Anaconda runs %post with redirected streams. Require a human at the
+# installer console to name a persistent whole-disk link. No default disk.
+exec 3<>/dev/console
+[[ -t 3 ]] || { echo "No interactive installer console" >&2; exit 1; }
+printf 'Enter the complete /dev/disk/by-id/ path of the disk to erase (blank cancels): ' >&3
+IFS= read -r target <&3
+[[ "$target" =~ ^/dev/disk/by-id/[^/]+$ ]] || { echo "Installation cancelled" >&3; exit 1; }
 
-echo "[mios-oci-install] installer=$installer target=$target"
-
-# 5. Hand off to the genuine offline installer. tools/install.sh runs:
-#      bootc install to-disk --target-no-signature-verification \
-#        --source-imgref "oci-archive:<resolved archive>" "$target"
-#    i.e. the immutable --transport oci-archive path, fully offline. Its interactive
-#    'Type YES to proceed' confirm gate is satisfied by the piped 'YES'.
-echo "YES" | bash "$installer" --target-disk "$target"
-
+# 5. install.sh validates the identity and asks for confirmation on the same console.
+bash "$installer" --target-disk "$target" <&3 >&3 2>&3
 echo "[mios-oci-install] Immutable bootc install complete; rebooting into MiOS."
 %end

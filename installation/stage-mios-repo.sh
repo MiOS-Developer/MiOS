@@ -194,6 +194,14 @@ fi
 DATA_STAGE_ROOT="$DATA_MP"
 (( DATA_IS_VENTOY_ROOT )) && DATA_STAGE_ROOT="$DATA_MP/$DATA_LABEL"
 
+# Initial staging must not overwrite a published pair and keep its old manifest.
+if (( ! DRY_RUN )) && [[ -f "$BUILD/oci-archive/mios-${VERSION}.tar" || -f "$BUILD/oci-archive/mios-latest.tar" ]] &&
+    [[ -e "$DATA_STAGE_ROOT/manifest.json" || -L "$DATA_STAGE_ROOT/manifest.json" ||
+       -e "$DATA_STAGE_ROOT/manifest.json.bundle" || -e "$REPO_MP/RELEASE.txt" ||
+       -e "$DATA_STAGE_ROOT/$IMAGE_ARCHIVE_REL" || -L "$DATA_STAGE_ROOT/$IMAGE_ARCHIVE_REL" ]]; then
+    die "Existing Field release: use mios-stage-oci-archive for an authenticated same-release repair"
+fi
+
 log_info "ROOT=$ROOT  VERSION=$VERSION  BUILD=$BUILD"
 log_info "$REPO_LABEL -> $REPO_MP"
 log_info "$DATA_LABEL -> $DATA_MP (ventoy_root=$DATA_IS_VENTOY_ROOT)"

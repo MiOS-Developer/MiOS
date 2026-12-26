@@ -4,6 +4,11 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+from pathlib import Path
+import tarfile
+import tempfile
+import tomllib
 import json
 import os
 import re
@@ -138,9 +143,161 @@ class CosignPublisher:
         return result
 
 
+# Same installed public keys as security.sigstore.scopes and the offline stager.
+_FIELD_KEYS = ("/usr/share/pki/containers/mios-cosign.pub",
+               "/usr/share/pki/containers/mios-cosign-backup.pub")
+
+
+def _field_archive(archive, digest, commit):
+    """Verify the saved single-image OCI archive against the signed manifest."""
+    with tarfile.open(archive, "r:*") as tar:
+        files = {}
+        for item in tar:
+            name = item.name.removeprefix("./")
+            if item.isdir():
+                continue
+            if not item.isfile() or name in files or name.startswith("/") or ".." in name.split("/"):
+                raise ValueError("unsafe OCI entry")
+            files[name] = item
+
+        def document(name):
+            item = files[name]
+            if item.size > 16 * 1024 * 1024:
+                raise ValueError("oversize OCI metadata")
+            with tar.extractfile(item) as stream:
+                return json.load(stream)
+
+        def checked(desc):
+            ident = desc["digest"]
+            if not re.fullmatch(r"sha256:[a-f0-9]{64}", ident):
+                raise ValueError("invalid OCI digest")
+            name = "blobs/sha256/" + ident[7:]
+            with tar.extractfile(files[name]) as stream:
+                actual = hashlib.file_digest(stream, "sha256").hexdigest()
+            if actual != ident[7:] or files[name].size != desc["size"]:
+                raise ValueError("OCI descriptor mismatch")
+            return name
+
+        if document("oci-layout")["imageLayoutVersion"] != "1.0.0":
+            raise ValueError("unexpected OCI layout")
+        image, = document("index.json")["manifests"]
+        if image["digest"] != digest:
+            raise ValueError("archive differs from the signed image")
+        manifest = document(checked(image))
+        config = document(checked(manifest["config"]))
+        if (config["os"] != "linux" or config["architecture"] != "amd64" or
+                config["config"]["Labels"]["org.opencontainers.image.revision"] != commit):
+            raise ValueError("wrong Field image platform or source")
+        if not manifest["layers"]:
+            raise ValueError("empty Field image")
+        for layer in manifest["layers"]:
+            checked(layer)
+
+
+def publish_field(publisher, repo, archive, output):
+    """Publish one immutable directory. Never sign in, or patch, the mounted media."""
+    if publisher.mock or publisher.dry_run:
+        raise ValueError("simulations cannot publish")
+    if not re.fullmatch(r"ghcr\.io/mios-(?:dev|developer)/mios@sha256:[0-9a-f]{64}", publisher.image_ref):
+        raise ValueError("a pinned MiOS image is required")
+    repo, archive, output = Path(repo), Path(archive), Path(output)
+    if output.exists() or output.is_symlink() or output.resolve().is_relative_to(repo.resolve()):
+        raise ValueError("use a fresh release directory")
+    if not archive.is_file() or archive.is_symlink() or repo.is_symlink() or not repo.is_dir():
+        raise ValueError("invalid release inputs")
+    digest = publisher.image_ref.split("@")[1]
+    for anchor in _FIELD_KEYS:
+        check = CosignPublisher(image_ref=publisher.image_ref, pubkey_path=anchor).verify_signature()
+        if check["verified"] and check["digest"] == digest:
+            break
+    else:
+        raise ValueError("no trusted image signature")
+
+    with tempfile.TemporaryDirectory(prefix=".field-", dir=output.parent) as tmp:
+        tree = Path(tmp) / "release"
+        target = tree / "MiOS-Repo"
+        # Accept the self-contained output of field-image.sh mios. Do not
+        # follow symlinks or copy a mutable checkout with unrelated files.
+        target.mkdir(parents=True)
+        for name in ("RELEASE.txt", "mios.toml", "install-mios.sh", "gitconfig"):
+            if (repo / name).is_symlink() or not (repo / name).is_file():
+                raise ValueError("incomplete Field repository")
+            shutil.copy2(repo / name, target / name)
+        for name in ("MiOS.git", "mios-bootstrap.git"):
+            source = repo / "repos" / name
+            if source.is_symlink() or (source / "objects/info/alternates").exists():
+                raise ValueError("external repository objects")
+            shutil.copytree(source, target / "repos" / name, symlinks=True)
+        if any(p.is_symlink() for p in target.rglob("*")):
+            raise ValueError("indirect repository path")
+        release = (target / "RELEASE.txt").read_bytes()
+        lines = release.decode().splitlines()
+        if len(lines) != 2:
+            raise ValueError("expected MiOS and bootstrap release entries")
+        commits = []
+        for name, line in zip(("MiOS", "mios-bootstrap"), lines):
+            commit, location = line.split(maxsplit=1)
+            if not location or not re.fullmatch("[0-9a-f]{40}", commit):
+                raise ValueError("invalid release revision")
+            git = ["git", "--no-replace-objects", "--git-dir", str(target / "repos" / (name + ".git"))]
+            actual = subprocess.check_output(git + ["rev-parse", "--verify", "HEAD^{commit}"],
+                                             stderr=subprocess.DEVNULL, timeout=30).decode().strip()
+            if actual != commit:
+                raise ValueError("release and staged repository differ")
+            subprocess.run(git + ["fsck", "--no-dangling"], check=True, capture_output=True, timeout=300)
+            if name == "MiOS":
+                vendor = subprocess.check_output(git + ["show", "HEAD:usr/share/mios/mios.toml"],
+                                                 stderr=subprocess.DEVNULL, timeout=30)
+                if vendor != (target / "mios.toml").read_bytes():
+                    raise ValueError("release settings differ from the staged commit")
+            commits.append(commit)
+        data = tomllib.loads(vendor.decode())["field"]["data_partition"]
+        rel = Path(data["image_archive"])
+        if data["label"] != "MiOS-Data" or rel.is_absolute() or ".." in rel.parts or not rel.parts:
+            raise ValueError("invalid Field archive policy")
+        root = tree / data["label"]
+        payload = root / rel
+        payload.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(archive, payload)
+        _field_archive(payload, digest, commits[0])
+        with payload.open("rb") as stream:
+            checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+        record = {"release_commit": commits[0], "bootstrap_commit": commits[1],
+                  "release_sha256": hashlib.sha256(release).hexdigest(),
+                  "image_digest": digest, "gate_passed": True,
+                  "oci_archive": {"path": payload.relative_to(tree).as_posix(),
+                                  "size_bytes": payload.stat().st_size, "sha256": checksum}}
+        manifest = root / "manifest.json"
+        bundle = root / "manifest.json.bundle"
+        with manifest.open("x", encoding="utf-8", newline="\n") as stream:
+            json.dump(record, stream, sort_keys=True)
+            stream.write("\n")
+        cosign = shutil.which("cosign")
+        if not cosign or bundle.exists():
+            raise ValueError("missing signer or invalid output")
+        # Only Cosign opens the existing signing key. Require a transparency
+        # proof in the bundle for verification without a network on Field.
+        for args in (["sign-blob", "--key", publisher.key_path, "--yes", "--tlog-upload=true",
+                      "--bundle", str(bundle), str(manifest)],
+                     ["verify-blob", "--offline", "--key", anchor, "--bundle", str(bundle), str(manifest)]):
+            subprocess.run([cosign, *args], stdin=subprocess.DEVNULL, capture_output=True,
+                           check=True, timeout=180)
+            if not bundle.is_file() or bundle.is_symlink() or not bundle.stat().st_size:
+                raise ValueError("missing release bundle")
+        if json.loads(manifest.read_bytes()) != record or (target / "RELEASE.txt").read_bytes() != release:
+            raise ValueError("release changed while signing")
+        with payload.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != checksum:
+                raise ValueError("archive changed while signing")
+        tree.rename(output)
+    return record
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="MiOS Cosign Image Sign and Publish Tool (task_454)")
     parser.add_argument("--image", default=_IMAGE, help="OCI image reference")
+    parser.add_argument("--field-release", nargs=3, metavar=("REPO", "ARCHIVE", "OUTPUT"),
+                        help="verify the pinned image and sign a fresh offline Field release directory")
     parser.add_argument("--key", default="/etc/pki/containers/cosign.key", help="Path to signing key")
     parser.add_argument("--pubkey", default="/etc/pki/containers/cosign.pub", help="Path to public verification key")
     parser.add_argument("--registry", default=_REGISTRY, help="Registry host/port ([ports].registry)")
@@ -158,6 +315,16 @@ def main() -> int:
         mock=args.mock,
         dry_run=args.dry_run,
     )
+    if args.field_release:
+        if args.verify_only or args.mock or args.dry_run:
+            parser.error("--field-release requires explicit publication")
+        try:
+            record = publish_field(publisher, *args.field_release)
+        except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, subprocess.SubprocessError):
+            print("Field release rejected. Check source, signed image and publisher setup.", file=sys.stderr)
+            return 1
+        print(json.dumps(record, sort_keys=True))
+        return 0
     if args.verify_only:
         result = publisher.verify_signature()
         ready = result["permitted_for_switch"] is True

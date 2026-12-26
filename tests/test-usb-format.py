@@ -426,6 +426,60 @@ class TestFieldDataImage(unittest.TestCase):
         self.tool("podman", "exit 1\n")
         self.assert_staged_and_found(self.stage("--archive", self.archive))
 
+        # A restage may repair only the bytes authorized by the published pair.
+        from pathlib import Path
+        data = Path(self.stick, "MiOS-Data")
+        repo = Path(self.stick, "MiOS-Repo")
+        dest = data / self.rel
+        manifest = data / "manifest.json"
+        record = json.loads(manifest.read_bytes())
+        record["release_commit"] = "a" * 40
+        release = repo / "RELEASE.txt"
+        record["bootstrap_commit"] = "c" * 40
+        release_text = record["release_commit"] + " fixture\n" + record["bootstrap_commit"] + " bootstrap\n"
+        release.write_text(release_text, encoding="ascii")
+        record["release_sha256"] = hashlib.sha256(release.read_bytes()).hexdigest()
+        manifest.write_text(json.dumps(record), encoding="utf-8")
+        bundle = data / "manifest.json.bundle"
+        bundle.write_bytes(b"fixture")
+        helper = Path(_ROOT, "usr/libexec/mios/mios-stage-oci-archive").read_text(encoding="utf-8")
+        code = helper.split("<<'PY'\n", 1)[1].split("\nsource, data, target, label, repo =", 1)[0]
+        ns = {}
+        exec(compile(code, "stage-archive", "exec"), ns)
+        original = (manifest.read_bytes(), bundle.read_bytes())
+        dest.write_bytes(b"old")
+        def stage():
+            ns["stage"](Path(self.archive), data, dest, "MiOS-Data", repo)
+        def preserved():
+            self.assertEqual(dest.read_bytes(), b"old")
+            self.assertEqual((manifest.read_bytes(), bundle.read_bytes()), original)
+            self.assertFalse(list(dest.parent.glob(".mios-*")))
+        with patch.object(Path, "is_file", autospec=True, side_effect=lambda path: path in (manifest, bundle)):
+            with self.assertRaises(SystemExit):
+                stage()
+        preserved()
+        # Stub only signature acceptance, never the hash, release or copy logic.
+        ns["verify"] = lambda doc, sig: self.assertEqual((doc, sig), original)
+        source = Path(self.archive)
+        valid = source.read_bytes()
+        source.write_bytes(b"wrong")
+        with self.assertRaises(SystemExit):
+            stage()
+        preserved()
+        source.write_bytes(valid)
+        release.write_text("b" * 40 + " fixture\n", encoding="ascii")
+        with self.assertRaises(SystemExit):
+            stage()
+        preserved()
+        release.write_text(release_text, encoding="ascii")
+        with patch.object(shutil, "copyfileobj", side_effect=OSError("copy failed")):
+            with self.assertRaises(OSError):
+                stage()
+        preserved()
+        stage()
+        self.assertEqual(dest.read_bytes(), valid)
+        self.assertEqual((manifest.read_bytes(), bundle.read_bytes()), original)
+
     def test_local_image_is_saved_with_podman_when_no_archive_exists(self):
         log = os.path.join(self.tmp, "podman.log")
         self.tool("podman", f'''echo "$*" >> "{log}"
@@ -964,6 +1018,19 @@ exit 1
         self.assertFalse(os.path.exists(os.path.join(repo, "mios-latest.tar")))
         self.assertTrue(os.path.isfile(os.path.join(field, "Live_Operating_Systems", "MiOS.iso")))
 
+        # A repeat through the initial staging path must not split the existing pair.
+        with open(manifest_path, "rb") as fh:
+            original_manifest = fh.read()
+        with open(os.path.join(build, "oci-archive", f"mios-{version}.tar"), "wb") as fh:
+            fh.write(b"different image")
+        again = subprocess.run(["bash", STAGE_SH], capture_output=True, text=True, env=env)
+        self.assertNotEqual(again.returncode, 0)
+        self.assertIn("Existing Field release", again.stdout + again.stderr)
+        with open(staged_tar, "rb") as fh:
+            self.assertEqual(hashlib.sha256(fh.read()).hexdigest(), expected_sha)
+        with open(manifest_path, "rb") as fh:
+            self.assertEqual(fh.read(), original_manifest)
+
     def test_stage_mios_repo_dry_run_is_side_effect_free(self):
         version = self._version()
         build = os.path.join(self.tmp, "build-dry")
@@ -1032,7 +1099,8 @@ exit 1
             capture_output=True, text=True, env=env, check=False,
         )
         self.assertEqual(r_direct.returncode, 0, r_direct.stdout + r_direct.stderr)
-        direct_lines = open(install_args_log, encoding="utf-8").read().splitlines()
+        with open(install_args_log, encoding="utf-8") as fh:
+            direct_lines = fh.read().splitlines()
         self.assertEqual(direct_lines[direct_lines.index("--source") + 1], "oci-archive:" + staged_tar)
 
         # Verify mios-oci-install.ks %post syntax and end-to-end execution into tools/install.sh
@@ -1046,13 +1114,51 @@ exit 1
         self.assertEqual(syntax.returncode, 0, syntax.stderr)
 
         os.remove(install_args_log)
-        r_ks = subprocess.run(["bash", post_script], capture_output=True, text=True, env=env, check=False)
-        self.assertEqual(r_ks.returncode, 0, r_ks.stdout + r_ks.stderr)
-        self.assertIn(f"via {field}", r_ks.stdout)
+        # Never open the real console. A non-TTY cannot authorize a write.
+        self.assertNotIn('echo "YES"', post_body)
+        self.assertNotIn("TYPE,RM | awk", post_body)
+        isolated = post_body.replace("exec 3<>/dev/console", "exec 3<>/dev/null")
+        r_ks = subprocess.run(["bash", "-c", isolated], capture_output=True, text=True, env=env, check=False)
+        self.assertNotEqual(r_ks.returncode, 0)
+        self.assertIn("No interactive installer console", r_ks.stderr)
+        self.assertFalse(os.path.exists(install_args_log))
+        # Preserve the small-drive resolution check with only the console simulated
+        # and the existing native stub restricted to a dry run.
+        isolated = isolated.replace('[[ -t 3 ]]', 'true').replace('IFS= read -r target <&3',
+                                                                 'target=/dev/disk/by-id/test-drive')
+        isolated = 'bash() { command bash "$@" --dry-run; }\n' + isolated
+        result = subprocess.run(["bash", "-c", isolated], capture_output=True, text=True, env=env, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         with open(install_args_log, encoding="utf-8") as fh:
             ks_lines = fh.read().splitlines()
-        self.assertEqual(ks_lines[ks_lines.index("--target-disk") + 1], "/dev/sda")
+        self.assertEqual(ks_lines[ks_lines.index("--target-disk") + 1], "/dev/disk/by-id/test-drive")
         self.assertEqual(ks_lines[ks_lines.index("--source") + 1], "oci-archive:" + staged_tar)
+        self.assertNotIn("--yes", ks_lines)
+
+        # Exercise the actual identity predicate with synthetic lsblk/planner JSON.
+        with open(staged_install_sh, encoding="utf-8") as fh:
+            source = fh.read()
+        validator = source.split("disk_identity() {", 1)[1].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        disk = {"path": "/dev/example", "type": "disk", "rm": False, "ro": False, "size": 1024,
+                "serial": "test-ID", "wwn": None, "maj:min": "8:0", "mountpoints": [None],
+                "label": None, "partlabel": None}
+        target = {"device_path": disk["path"], "status": "eligible", "model": "example",
+                  "size_bytes": disk["size"], "serial": disk["serial"], "is_current_boot": False,
+                  "is_removable": False}
+        def sample(rows, seq="1", **changes):
+            plan = {"target": dict(target, **changes), "status": "success", "executed": False, "dry_run": True}
+            return subprocess.run([sys.executable, "-I", "-B", "-c", validator, disk["path"], seq,
+                                   json.dumps(plan), json.dumps({"blockdevices": rows}), "8:1", "8:2"],
+                                  capture_output=True, text=True, timeout=5)
+        approved = sample([disk])
+        self.assertEqual(approved.returncode, 0, approved.stderr)
+        self.assertNotEqual(approved.stdout, sample([disk], seq="2").stdout)
+        for refused in (sample([]), sample([disk, dict(disk, path="/dev/other")]),
+                        sample([disk], is_current_boot=True), sample([disk], serial=""),
+                        sample([dict(disk, mountpoints=["/boot"])]),
+                        sample([dict(disk, label="MiOS-Field")]),
+                        sample([dict(disk, children=[dict(disk, type="part", **{"maj:min": "8:1"})])])):
+            self.assertNotEqual(refused.returncode, 0)
 
 
 class TestFieldImageMenuAutorunAndDryRun(unittest.TestCase):
