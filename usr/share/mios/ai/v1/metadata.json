@@ -1,6 +1,6 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5958,
+  "total_files_scanned": 5963,
   "total_metadata_entries": 4479,
   "total_hints": 4473,
   "total_functions_indexed": 3644,
@@ -9341,7 +9341,7 @@
     },
     {
       "path": "tests/test-android-tv-parity-contract.py",
-      "hint": "Two-sided Android/TV parity contract test (#920 Slice 2): verifies mobile (io.mios.portal) and TV (io.mios.portal.tv) version parity in build.gradle, TV manifest non-HOME guarantee, and negative controls for version/manifest drift.",
+      "hint": "Two-sided Android/TV parity contract test (PR 920, slice 2): verifies mobile (io.mios.portal) and TV (io.mios.portal.tv) version parity in build.gradle, TV manifest non-HOME guarantee, and negative controls for version/manifest drift.",
       "related": [
         "tools/mios-portal-app/app/build.gradle",
         "tools/mios-portal-app/app/src/tv/AndroidManifest.xml",
@@ -18446,7 +18446,7 @@
     },
     {
       "path": "tools/mios-portal-app/mios-apk-sign-verify.sh",
-      "hint": "Non-key-exposing, fail-closed per-device Android/TV APK signing hook and signer-verification wrapper (#920). Never reads, prints, or exports private keys or passwords; invokes an operator-supplied external signer hook and verifies the resulting APK certificate SHA-256 against --expected-sha256 via apksigner before allowing any scoped `adb -s <serial> install -r`.",
+      "hint": "Non-key-exposing, fail-closed per-device Android/TV APK signing hook and signer-verification wrapper (PR 920). Never reads, prints, or exports private keys or passwords; invokes an operator-supplied external signer hook and verifies the resulting APK certificate SHA-256 against --expected-sha256 via apksigner before allowing any scoped `adb -s <serial> install -r`.",
       "related": [
         "tools/mios-portal-app/app/build.gradle",
         "tests/test-android-signer-hook.py"

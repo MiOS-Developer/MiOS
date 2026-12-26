@@ -20862,6 +20862,7 @@ notification_width_px    = 310
 notification_opacity_pct = 92   # notification card fill (bg at this alpha) for legibility over any window
 hover_opacity_pct        = 50   # dock/drawer hover highlight: accent at this alpha
 selection_opacity_pct    = 65   # search/list selection: accent at this alpha
+scrim_color              = "#000000"  # modal backdrop tint, independent of opacity
 scrim_opacity_pct        = 60   # modal backdrop (secret prompt): black at this alpha
 title_font_step_px       = 4    # titles and the search field: [theme.font].size + this
 dock_autohide            = false # HUD stays visible; borderless fullscreen uses edge reveal without reserving space

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Two-sided Android/TV parity contract test (#920 Slice 2): verifies mobile (io.mios.portal) and TV (io.mios.portal.tv) version parity in build.gradle, TV manifest non-HOME guarantee, and negative controls for version/manifest drift.
+# AI-hint: Two-sided Android/TV parity contract test (PR 920, slice 2): verifies mobile (io.mios.portal) and TV (io.mios.portal.tv) version parity in build.gradle, TV manifest non-HOME guarantee, and negative controls for version/manifest drift.
 # AI-related: tools/mios-portal-app/app/build.gradle, tools/mios-portal-app/app/src/tv/AndroidManifest.xml, tests/test-android-tv-browser.py
 
 import re

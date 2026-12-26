@@ -78,7 +78,7 @@ QS.PanelWindow {
         id: scrim
         anchors.fill: parent
         visible: popup.open
-        color: Qt.rgba(0, 0, 0, popup.theme.scrimOpacity)
+        color: popup.theme.withAlpha(popup.theme.scrimColor, popup.theme.scrimOpacity)
         Keys.onEscapePressed: PortalLogin.close() // Esc always closes, with or without the password box.
 
         MouseArea {

@@ -12452,6 +12452,7 @@ theme.shell.notification_width_px  MIOS_THEME_SHELL_NOTIFICATION_WIDTH_PX
 theme.shell.notification_opacity_pct  MIOS_THEME_SHELL_NOTIFICATION_OPACITY_PCT
 theme.shell.hover_opacity_pct  MIOS_THEME_SHELL_HOVER_OPACITY_PCT
 theme.shell.selection_opacity_pct  MIOS_THEME_SHELL_SELECTION_OPACITY_PCT
+theme.shell.scrim_color  MIOS_THEME_SHELL_SCRIM_COLOR
 theme.shell.scrim_opacity_pct  MIOS_THEME_SHELL_SCRIM_OPACITY_PCT
 theme.shell.title_font_step_px  MIOS_THEME_SHELL_TITLE_FONT_STEP_PX
 theme.shell.dock_autohide  MIOS_THEME_SHELL_DOCK_AUTOHIDE
