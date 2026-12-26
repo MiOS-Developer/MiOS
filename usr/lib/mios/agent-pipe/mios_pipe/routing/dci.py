@@ -418,10 +418,10 @@ DCI_FLOW_TRIGGER_CONF = float(env_str(
 
 async def deliberate_consequential(
     user_text: str,
-    envelope: dict,
+    envelope: dict[str, Any],
     *,
     session_id: Optional[str] = None,
-) -> Optional[dict]:
+) -> Optional[dict[str, Any]]:
     """task_3219: for a consequential prompt run the 4-archetype deliberation
     and persist the Decision Packet as a fact_ledger row. Returns the packet
     dict, or None when not applicable / disabled."""

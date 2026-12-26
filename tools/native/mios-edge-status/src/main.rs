@@ -79,7 +79,7 @@ fn deep_merge(dst: &mut Table, src: Table) {
     for (k, v) in src {
         match (dst.get_mut(&k), v) {
             (Some(Value::Table(d)), Value::Table(s)) => deep_merge(d, s),
-            (Some(Value::String(d)), Value::String(s)) if s.is_empty() && !d.is_empty() => {}
+            (Some(d), Value::String(s)) if s.is_empty() && d.as_str() != Some("") => {}
             (_, v) => {
                 dst.insert(k, v);
             }
@@ -1229,5 +1229,28 @@ mod tests {
                 Some(w) => assert!(drift.iter().any(|l| l.ends_with(w)), "{w}: {drift:?}"),
             }
         }
+    }
+
+    #[test]
+    fn empty_string_never_overrides_any_lower_value() {
+        let mut dst: Table = toml::from_str(
+            "name = \"vendor\"\nport = 8080\nenabled = true\n[nested]\nk = 1\n",
+        )
+        .unwrap();
+        let src: Table = toml::from_str(
+            "name = \"\"\nport = \"\"\nenabled = \"\"\nnested = \"\"\n",
+        )
+        .unwrap();
+        deep_merge(&mut dst, src);
+        assert_eq!(dst["name"].as_str(), Some("vendor"));
+        assert_eq!(dst["port"].as_integer(), Some(8080));
+        assert_eq!(dst["enabled"].as_bool(), Some(true));
+        assert_eq!(dst["nested"]["k"].as_integer(), Some(1));
+
+        // Negative control: non-empty values DO override.
+        let non_empty: Table = toml::from_str("name = \"host\"\nport = 9090\n").unwrap();
+        deep_merge(&mut dst, non_empty);
+        assert_eq!(dst["name"].as_str(), Some("host"));
+        assert_eq!(dst["port"].as_integer(), Some(9090));
     }
 }

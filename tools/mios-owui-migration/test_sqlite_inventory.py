@@ -69,3 +69,7 @@ class InventoryTests(unittest.TestCase):
             c.execute("update access_grant set resource_type='other'")
         with self.assertRaisesRegex(ValueError,"unsupported resource grant"):
             read_inventory(self.db,self.ids,b"k"*32)
+
+
+if __name__ == "__main__":
+    unittest.main()

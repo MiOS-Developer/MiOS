@@ -34,7 +34,7 @@ Singleton {
     property var ssot: ({})
     property bool loaded: false
     readonly property var sections: ["desktop.hyprland.hyprbars", "desktop.hyprland.hyprglass",
-        "desktop.hyprland.config.decoration", "colors", "theme", "desktop.mobile"]
+        "desktop.hyprland.config.decoration", "desktop.hyprland.native_hdr", "colors", "theme", "desktop.mobile", "nanokvm.ai_mode.agent_glow"]
 
     function table(name) { return glass.ssot[name] || ({}) }
     readonly property var bars: table("desktop.hyprland.hyprbars")
@@ -42,7 +42,23 @@ Singleton {
     // [desktop.hyprland.hyprbars.mobile]: the plugin's mobile tabs (touch target, menu button, which button closes)
     readonly property var barsMobile: bars.mobile || ({})
     readonly property var hyprglass: table("desktop.hyprland.hyprglass")
+    // Policy permission only, never evidence of a negotiated HDR surface.
+    readonly property bool nativeHdrOptIn: loaded && table("desktop.hyprland.native_hdr").enabled === true
     readonly property var palette: table("colors")
+    // One palette for both AI input ownership and dock-selected windows, from the layered SSOT.
+    readonly property var captureGlowSpec: table("nanokvm.ai_mode.agent_glow")
+    readonly property var captureGlowPalette: capturePalette(captureGlowSpec.palette, palette)
+    function capturePalette(keys, colours) {
+        if (!Array.isArray(keys) || keys.length < 2 || keys.length > 32) return []
+        const stops = []
+        for (const key of keys) {
+            const v = colours[key] || key
+            if (typeof v !== "string" || !/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(v)) return []
+            stops.push(v)
+        }
+        return stops
+    }
+
     readonly property string presetName: barsCfg.glass_preset || ((hyprglass.config || {}).default_preset || "")
     readonly property var preset: (hyprglass.presets || {})[presetName] || ({})
     readonly property var toned: preset[(hyprglass.config || {}).default_theme || "dark"] || ({})
@@ -86,6 +102,8 @@ Singleton {
     function inner(outer, by) { return Math.max(0, outer - by) }
     // A panel (popup, menu, card) of rows: corner(min side) -- with panelPad padding its bar rows are concentric.
     function panelRadius(w, h) { return corner(Math.min(w, h)) }
+    // A true single-row capsule: unlike panel corners, its rounded ends are always half its resolved short axis.
+    function capsule(w, h) { return Math.max(0, Math.min(w, h)) / 2 }
 
     // ---- geometry -----------------------------------------------------------------------------------
     readonly property real rounding: {

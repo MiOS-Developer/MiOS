@@ -504,6 +504,8 @@ def _wire_gates(*, ro2="off", quarantine="off", tainted=True, approved=None):
         quarantine_mode=quarantine,
         hitl_approved_var=hitl_var,
     )
+    import mios_firewall
+    mios_firewall._CHAT_UNTRUSTED.clear()
 
     async def _stub_tainted(session_id):
         return tainted, ["stub-chain"]
@@ -539,8 +541,9 @@ def test_rule_of_two_gate():
     assert asyncio.run(mios_dispatch._rule_of_two_gate(
         "benign", {}, session_id="s1")) is None
 
-    # No session id at all -> A cannot be established -> proceed.
+    # Neither a session nor a conversation -> A cannot be established -> proceed.
     _wire_gates(ro2="enforce", tainted=True)
+    mios_dispatch._conv_key_var = contextvars.ContextVar("conv", default="")
     assert asyncio.run(mios_dispatch._rule_of_two_gate("danger", {})) is None
 
     print("[PASS] rule-of-two gate: off/audit/enforce, all-three vs fewer")

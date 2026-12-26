@@ -1,6 +1,5 @@
 // AI-hint: MiOS shell surfaces share one app drawer and follow compositor output hotplug.
 import QtQuick
-import QtQuick.Shapes
 import Quickshell.Wayland
 import Quickshell as QS
 import Quickshell.Hyprland
@@ -21,6 +20,21 @@ QS.ShellRoot {
         return isFinite(value) && value > 0 ? Math.max(1, Math.min(250, Math.floor(value))) : 0
     }
     readonly property var feedbackSettings: (MiOS.DockConfig.table.capture || {}).border_glow || ({})
+    readonly property var feedbackPalette: MiOS.Glass.captureGlowPalette
+    readonly property real feedbackBloom: {
+        const requested = Number(MiOS.Glass.captureGlowSpec.bloom_px)
+        const width = Number(feedbackSettings.width_px)
+        return isFinite(requested) && requested > 0
+            ? Math.min(96, requested) : Math.min(96, 6 * width)
+    }
+    readonly property real feedbackShadowAlpha: {
+        const requested = Number(MiOS.Glass.captureGlowSpec.shadow_alpha_pct)
+        return isFinite(requested) ? Math.max(0, Math.min(35, requested)) : 28
+    }
+    onFeedbackPaletteChanged: if (workspaceState && captureFeedback) shellRoot.publishInputState(false)
+    onFeedbackBloomChanged: if (workspaceState && captureFeedback) shellRoot.publishInputState(false)
+    onFeedbackShadowAlphaChanged: if (workspaceState && captureFeedback) shellRoot.publishInputState(false)
+
     readonly property int feedbackLeaseMs: {
         const value = Number(feedbackSettings.lease_ms)
         return isFinite(value) && Math.floor(value) === value && value >= 100 && value <= 10000 ? value : 0
@@ -47,8 +61,13 @@ QS.ShellRoot {
             && isFinite(width) && width > 0 && width <= 32
             && isFinite(period) && Math.floor(period) === period && period >= 100 && period <= 20000
             && feedbackLeaseMs > 0
+            && Array.isArray(feedbackPalette) && feedbackPalette.length >= 2 && feedbackPalette.length <= 32
+            && feedbackPalette.every(c => typeof c === "string" && /^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(c))
+            && isFinite(feedbackBloom) && feedbackBloom > 0 && feedbackBloom <= 96
+            && isFinite(feedbackShadowAlpha) && feedbackShadowAlpha >= 0 && feedbackShadowAlpha <= 35
         return snapshot.open === true && cfg.enabled === true && valid
-            ? {active: true, output: output, color: color, width_px: width, period_ms: period, lease_ms: feedbackLeaseMs}
+            ? {active: true, output: output, color: color, width_px: width, period_ms: period, lease_ms: feedbackLeaseMs,
+               palette: feedbackPalette, bloom_px: feedbackBloom, shadow_alpha_pct: feedbackShadowAlpha}
             : {active: false}
     }
     function feedbackLua(spec, sequence) {
@@ -56,6 +75,8 @@ QS.ShellRoot {
         let fields = "{active=" + (cfg.active ? "true" : "false")
         if (cfg.active) fields += ",output=" + JSON.stringify(cfg.output) + ",color=" + JSON.stringify(cfg.color)
             + ",width_px=" + cfg.width_px + ",period_ms=" + cfg.period_ms + ",lease_ms=" + cfg.lease_ms
+            + ",palette={" + cfg.palette.map(c => JSON.stringify(c)).join(",") + "}"
+            + ",bloom_px=" + cfg.bloom_px + ",shadow_alpha_pct=" + cfg.shadow_alpha_pct
         fields += "}"
         // Only a reply produced by this request carries the complete marker. An echoed expression cannot match it.
         return "(function() local p=hl.plugin and hl.plugin.hypr3d;local room=false;"
@@ -399,6 +420,7 @@ QS.ShellRoot {
     MiOS.OskBridge {
         id: oskBridge
         serving: MiOS.DockConfig.loaded && MiOS.DockConfig.oskEnabled
+        onPhone: !!Hyprland.focusedMonitor && MiOS.Mobile.onPhone(Hyprland.focusedMonitor.name)
         keyboardVisible: oskPresentation.routeVisible
         onFieldActiveChanged: shellRoot.oskDismissed = false
         onActivationGenerationChanged: if (active) shellRoot.oskDismissed = false
@@ -586,13 +608,17 @@ QS.ShellRoot {
                 exclusiveZone: 0
                 exclusionMode: QS.ExclusionMode.Ignore
                 WlrLayershell.namespace: "mios-dock-capture-glow"
-                WlrLayershell.layer: WlrLayer.Overlay
+                // The dock, search, topbar and notifications are Overlay. Top is above windows
+                // but deterministically below all those layer-shell controls.
+                WlrLayershell.layer: WlrLayer.Top
                 WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
                 mask: QS.Region { width: 0; height: 0 }
                 readonly property var settings: (MiOS.DockConfig.table.capture || {}).border_glow || ({})
                 readonly property real glowWidth: Number(settings.width_px)
                 readonly property int periodMs: isFinite(Number(settings.period_ms)) ? Math.max(0, Math.floor(Number(settings.period_ms))) : 0
-                readonly property color glowColor: settings.color || "transparent"
+                readonly property var glowPalette: shellRoot.feedbackPalette
+                readonly property real bloomWidth: shellRoot.feedbackBloom
+                readonly property real shadowOpacity: shellRoot.feedbackShadowAlpha / 100
                 // Output identity belongs to the variants model, independent of this window's visibility.
                 readonly property var monitor: Hyprland.monitorFor(outputScope.modelData)
                 readonly property bool localOutput: outputScope.outputName !== ""
@@ -605,6 +631,7 @@ QS.ShellRoot {
                 visible: localOutput && capturedHere && shellRoot.flatFeedbackAllowed(shellRoot.feedbackNow)
                     && settings.enabled === true
                     && isFinite(glowWidth) && glowWidth > 0 && periodMs > 0
+                    && bloomWidth > 0 && glowPalette.length >= 2
                 property real phase: 0
                 NumberAnimation on phase {
                     from: 0
@@ -623,7 +650,7 @@ QS.ShellRoot {
                             || !w.at || w.at.length < 2 || !w.size || w.size.length < 2) continue
                         const cls = String(w.class || "")
                         const workspace = w.workspace ? String(w.workspace.name || "") : ""
-                        if (/^(quickshell|phosh-osk|stevia)/i.test(cls) || workspace.startsWith("special:")) continue
+                        if (/^(?:org\.)?(quickshell|phosh-osk|stevia)/i.test(cls) || workspace.startsWith("special:")) continue
                         const x = Number(w.at[0]) - ox, y = Number(w.at[1]) - oy
                         const width = Number(w.size[0]), height = Number(w.size[1])
                         if (![x, y, width, height].every(isFinite) || width <= 0 || height <= 0
@@ -635,49 +662,18 @@ QS.ShellRoot {
                 readonly property var windowRects: visibleWindowRects(monitor, width, height)
                 Repeater {
                     model: captureGlow.visible ? captureGlow.windowRects : []
-                    Shape {
-                        id: ring
+                    MiOS.CaptureGlow {
                         required property var modelData
-                        x: modelData.x
-                        y: modelData.y
-                        width: modelData.width
-                        height: modelData.height
-                        preferredRendererType: Shape.CurveRenderer
-                        readonly property real line: Math.min(captureGlow.glowWidth, width / 2, height / 2)
-                        readonly property real radius: Math.max(0.01, Math.min(MiOS.Glass.rounding, width / 2, height / 2))
-                        readonly property real innerRadius: Math.max(0.01, radius - line)
-                        ShapePath {
-                            strokeWidth: -1
-                            fillRule: ShapePath.OddEvenFill
-                            fillGradient: ConicalGradient {
-                                centerX: ring.width / 2
-                                centerY: ring.height / 2
-                                angle: captureGlow.phase
-                                GradientStop { position: 0; color: captureGlow.glowColor }
-                                GradientStop { position: 0.12; color: MiOS.Glass.theme.withAlpha(captureGlow.glowColor, MiOS.Glass.theme.scrimOpacity) }
-                                GradientStop { position: 0.4; color: "transparent" }
-                                GradientStop { position: 0.9; color: "transparent" }
-                                GradientStop { position: 1; color: captureGlow.glowColor }
-                            }
-                            startX: ring.radius; startY: 0
-                            PathLine { x: ring.width - ring.radius; y: 0 }
-                            PathArc { x: ring.width; y: ring.radius; radiusX: ring.radius; radiusY: ring.radius }
-                            PathLine { x: ring.width; y: ring.height - ring.radius }
-                            PathArc { x: ring.width - ring.radius; y: ring.height; radiusX: ring.radius; radiusY: ring.radius }
-                            PathLine { x: ring.radius; y: ring.height }
-                            PathArc { x: 0; y: ring.height - ring.radius; radiusX: ring.radius; radiusY: ring.radius }
-                            PathLine { x: 0; y: ring.radius }
-                            PathArc { x: ring.radius; y: 0; radiusX: ring.radius; radiusY: ring.radius }
-                            PathMove { x: ring.line + ring.innerRadius; y: ring.line }
-                            PathLine { x: ring.width - ring.line - ring.innerRadius; y: ring.line }
-                            PathArc { x: ring.width - ring.line; y: ring.line + ring.innerRadius; radiusX: ring.innerRadius; radiusY: ring.innerRadius }
-                            PathLine { x: ring.width - ring.line; y: ring.height - ring.line - ring.innerRadius }
-                            PathArc { x: ring.width - ring.line - ring.innerRadius; y: ring.height - ring.line; radiusX: ring.innerRadius; radiusY: ring.innerRadius }
-                            PathLine { x: ring.line + ring.innerRadius; y: ring.height - ring.line }
-                            PathArc { x: ring.line; y: ring.height - ring.line - ring.innerRadius; radiusX: ring.innerRadius; radiusY: ring.innerRadius }
-                            PathLine { x: ring.line; y: ring.line + ring.innerRadius }
-                            PathArc { x: ring.line + ring.innerRadius; y: ring.line; radiusX: ring.innerRadius; radiusY: ring.innerRadius }
-                        }
+                        x: modelData.x - bloomWidth
+                        y: modelData.y - bloomWidth
+                        windowWidth: modelData.width
+                        windowHeight: modelData.height
+                        rounding: MiOS.Glass.rounding
+                        glowWidth: captureGlow.glowWidth
+                        bloomWidth: captureGlow.bloomWidth
+                        shadowOpacity: captureGlow.shadowOpacity
+                        phase: captureGlow.phase / 360
+                        paletteStops: captureGlow.glowPalette
                     }
                 }
             }

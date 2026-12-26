@@ -662,6 +662,37 @@ class TestCallerKeyRevoke(unittest.TestCase):
         self.assertEqual(res.status_code, 401)
         self.assertEqual(len(mios_a2a._load_crl()), 0)         # CRL untouched
 
+    def test_a_narrow_key_cannot_revoke(self):
+        mios_a2a.configure(check_inbound_principal=lambda tok: {"principal": "guest", "via": "caller-key"})
+        res = asyncio.run(mios_a2a.caller_key_revoke_logic(
+            _FakeAuthReq({"principal": "other"}, auth="Bearer guest-key")))
+        self.assertEqual(res.status_code, 403)
+        self.assertFalse(os.path.exists(self._crl))
+
+    def test_default_list_is_where_the_service_can_write(self):
+        self.assertTrue(self._orig_path.startswith("/var/lib/mios/agent-pipe/"), self._orig_path)
+
+    def test_damaged_list_keeps_revocations_and_says_so(self):
+        self._seed(["gone"])
+        for damage in ('{"revoked": ["go', '{"revoked": "gone"}', '"gone"'):
+            with open(self._crl, "w", encoding="utf-8") as fh:
+                fh.write(damage)
+            with self.assertLogs("mios-agent-pipe", "ERROR"):
+                self.assertTrue(mios_a2a._crl_reload().is_revoked("gone"), damage)
+        with self.assertLogs("mios-agent-pipe", "ERROR"):
+            mios_a2a._crl_persist_revoke(["new"])
+        self.addCleanup(os.remove, self._crl + ".damaged")
+        with open(self._crl, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["revoked"], ["gone", "new"])
+
+    def test_damaged_list_at_start_is_reported_once_and_blocks_nobody(self):
+        with open(self._crl, "w", encoding="utf-8") as fh:
+            fh.write("{")
+        with self.assertLogs("mios-agent-pipe", "ERROR") as cm:
+            self.assertFalse(mios_a2a._caller_key_revoked("tok", {}))
+            self.assertFalse(mios_a2a._caller_key_revoked("tok", {}))
+        self.assertEqual(len(cm.output), 1)
+
     def test_revoke_missing_identifier(self):
         res = asyncio.run(mios_a2a.caller_key_revoke_logic(
             _FakeAuthReq({}, auth="Bearer admin-secret")))
