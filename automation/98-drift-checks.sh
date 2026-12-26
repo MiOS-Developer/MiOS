@@ -5422,6 +5422,7 @@ main() {
     _run_check check_resolver_twin_equivalence
     _run_check check_resolver_differential_proptest
     _run_check check_langx_shim_retirement
+    _run_check check_shim_delegates
     _run_check check_template_conformance
     _run_check check_doc_metric_derivation
     _run_check check_template_registry
@@ -6595,6 +6596,12 @@ _run_py_check() {
     echo "[98-drift-checks]   $out"
 }
 
+check_shim_delegates() {
+    local bin
+    if ! bin="$(_gate_bin)" || ! "$bin" shim-delegates --root "$ROOT"; then
+        _violation "check_shim_delegates failed (requires mios-gate and cargo metadata)"
+    fi
+}
 check_tasks_status_parity() { _run_py_check check_tasks_status_parity "tools/check-tasks.py status-parity"; }
 check_agy_tasks() { _run_py_check check_agy_tasks "tools/check-tasks.py agy"; }
 check_mios_toml_integrity() { _run_py_check check_mios_toml_integrity "tools/check-ssot.py toml-integrity"; }
