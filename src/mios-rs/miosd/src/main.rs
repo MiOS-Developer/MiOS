@@ -401,6 +401,7 @@ mod topbar_runtime {
         "workspaces",
         "network",
         "sound",
+        "brightness",
         "batteries",
         "sysmon",
         "date",

@@ -7,6 +7,8 @@ GlassSurface {
     required property var theme
     property string text: ""
     property string keyHint: ""
+    property string icon: ""
+    property bool iconActive: false
     property bool primary: false
     property bool danger: false
     signal activated()
@@ -33,7 +35,17 @@ GlassSurface {
         anchors.centerIn: parent
         spacing: button.gapPx
         Text {
+            visible: button.icon.length > 0
+            text: button.icon
+            color: button.iconActive ? button.theme.cursor : button.theme.fg
+            font.family: button.theme.fontFamily
+            font.pixelSize: Math.max(1, Math.min(button.height - 2 * Glass.inset, button.theme.appIcon))
+            anchors.verticalCenter: parent.verticalCenter
+        }
+        Text {
+            id: labelText
             text: button.text
+            anchors.verticalCenter: parent.verticalCenter
             color: button.theme.fg
             font.family: button.theme.fontFamily
             font.pixelSize: button.theme.fontSize + 2
@@ -45,7 +57,7 @@ GlassSurface {
             color: button.theme.subtle
             font.family: button.theme.fontFamily
             font.pixelSize: button.theme.fontSize
-            anchors.baseline: parent.children[0].baseline
+            anchors.baseline: labelText.baseline
         }
     }
 
