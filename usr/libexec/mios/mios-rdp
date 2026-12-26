@@ -205,10 +205,12 @@ _tailnet_cli() {
 }
 
 _cert_serves() { # cert key name days: a CA-issued certificate for that name, its own key, that many days left
+    local cert_pub key_pub
     openssl x509 -in "$1" -noout -checkend $(( $4 * 86400 )) >/dev/null 2>&1 &&
-        [[ "$(openssl x509 -in "$1" -noout -checkhost "$3" 2>/dev/null)" == *"does match certificate"* ]] &&
-        [[ "$(openssl x509 -in "$1" -noout -subject_hash)" != "$(openssl x509 -in "$1" -noout -issuer_hash)" ]] &&
-        [[ "$(openssl x509 -in "$1" -noout -pubkey 2>/dev/null)" == "$(openssl pkey -in "$2" -pubout 2>/dev/null)" ]]
+        openssl verify -purpose sslserver -verify_hostname "$3" -untrusted "$1" "$1" >/dev/null 2>&1 &&
+        cert_pub="$(openssl x509 -in "$1" -noout -pubkey 2>/dev/null)" &&
+        key_pub="$(openssl pkey -in "$2" -passin pass: -pubout 2>/dev/null)" &&
+        [[ -n "$cert_pub" && "$cert_pub" == "$key_pub" ]]
 }
 
 # Root, daily (mios-rdp-cert.timer): the publicly trusted certificate for this machine's tailnet name, so clients

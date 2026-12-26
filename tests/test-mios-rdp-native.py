@@ -295,6 +295,7 @@ class TestBackendSelection(unittest.TestCase):
         env = dict(os.environ, MIOS_TOML_GET=self.toml, MIOS_RDP_NATIVE_DIR=self.native, MIOS_RDP_STATE_DIR=self.state,
                    FAKE_SECTION_remote_rdp=json.dumps(rdp), MIOS_PORTS_RDP="8300")
         env["PATH"] = self.tmp + os.pathsep + env.get("PATH", "")
+        env["SSL_CERT_FILE"] = os.path.join(self.tmp, "ca", "ca.pem")
         # Bare metal whatever host runs the suite: a WSL NAT guest binds no device (test-mios-rdp-gnome.py covers it).
         _exe(self.tmp, "systemd-detect-virt", "print('none')\nraise SystemExit(1)\n")
         if systemctl is not None:
@@ -315,8 +316,8 @@ class TestBackendSelection(unittest.TestCase):
     # ---- mios-rdp cert-renew: a private CA stands in for the public one; the tailscale stub hands out its files.
     NAME = "mios-test.tail.test"
 
-    def _issue(self, stem, name, days, key=None):
-        d = os.path.join(self.tmp, "ca")
+    def _issue(self, stem, name, days, key=None, authority="ca"):
+        d = os.path.join(self.tmp, authority)
         os.makedirs(d, exist_ok=True)
         run = lambda *a: subprocess.run(["openssl", *a], check=True, capture_output=True, cwd=d)
         ec = ("-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes")
@@ -372,7 +373,8 @@ class TestBackendSelection(unittest.TestCase):
     def test_negative_cert_renew_keeps_the_current_pair(self):
         good = self._issue("good", self.NAME, 10)
         self._issue("stranger", self.NAME, 90)
-        answers = {"expires too soon": self._issue("soon", self.NAME, 20),
+        answers = {"untrusted issuer": self._issue("unknown", self.NAME, 90, authority="other-ca"),
+                   "expires too soon": self._issue("soon", self.NAME, 20),
                    "another machine": self._issue("other", "other.tail.test", 90),
                    "another key": self._issue("mixed", self.NAME, 90, key="stranger")}
         d = os.path.join(self.tmp, "certs")
