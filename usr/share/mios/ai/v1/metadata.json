@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5947,
-  "total_metadata_entries": 4470,
-  "total_hints": 4464,
-  "total_functions_indexed": 3647,
-  "total_related_links": 9966,
+  "total_files_scanned": 5950,
+  "total_metadata_entries": 4473,
+  "total_hints": 4467,
+  "total_functions_indexed": 3643,
+  "total_related_links": 9973,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -4837,6 +4837,21 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/mios-build/src/postcheck.rs",
+      "hint": "Native fitness-function postcheck suite porting automation/99-postcheck.sh's 19 build-abort invariants to `miosd postcheck`.",
+      "related": [
+        "automation/99-postcheck.sh",
+        "src/mios-rs/mios-build/src/unit_exec.rs",
+        "src/mios-rs/miosd/src/main.rs",
+        "tests/test-postcheck-kargs.sh",
+        "tests/test-postcheck-unit-execs.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/mios-build/src/progress.rs",
       "hint": "One persisted, validated build progress ledger drives native Linux and Windows console events.",
       "related": [
@@ -6123,6 +6138,20 @@
         "paint",
         "settle_resize"
       ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/doctor.rs",
+      "hint": "Local workstation diagnostics for miosd doctor. Only FAIL changes the exit status.",
+      "related": [
+        "usr/libexec/mios/mios-doctor",
+        "healthcheck.rs",
+        "env.rs",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -7966,10 +7995,15 @@
     },
     {
       "path": "tests/bake-smoke.sh",
-      "hint": "Runtime smoke test harness that boots a built MiOS container image to verify load-bearing binaries, units, and Python compilation from SSOT.",
-      "related": [],
+      "hint": "Runtime smoke harness: podman glue that runs the static mios-gate image-equivalence check inside a built MiOS image for its recorded or requested profile, plus the two runtime-only probes the gate cannot make (python entries compile, man pages render) (task_3465).",
+      "related": [
+        "automation/88-finalize.sh",
+        "automation/99-postcheck.sh",
+        "src/mios-rs/mios-gate/src/image_equivalence.rs",
+        "tests/test_image_equivalence_wiring.py"
+      ],
       "functions": [],
-      "doc": null,
+      "doc": "usr/share/doc/mios/manual/tests.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -17607,6 +17641,19 @@
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/adr/0003-sbom-not-hardcode.md, usr/share/doc/mios/manual/tests.md, PROJECT.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test_image_equivalence_wiring.py",
+      "hint": "Two-sided unit tests for Task #3465 image-equivalence wiring across automation/88-finalize.sh, automation/99-postcheck.sh, and tests/bake-smoke.sh with stubbed mios-gate and podman.",
+      "related": [
+        "automation/88-finalize.sh",
+        "automation/99-postcheck.sh",
+        "tests/bake-smoke.sh"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -40589,25 +40636,11 @@
     },
     {
       "path": "usr/libexec/mios/mios-doctor",
-      "hint": "A diagnostic tool for identifying system-level failures in MiOS, checking sudo permissions, hermes-agent status, and mount-namespace escapability to troubleshoot environment issues.",
+      "hint": "Compatibility entry point for workstation diagnostics.",
       "related": [
-        "/usr/libexec/mios/mios-doctor",
-        "/usr/libexec/mios/flatpak-launch",
-        "/usr/libexec/mios/mios-build-driver",
-        "/etc/mios/mios.toml",
-        "/usr/share/mios/mios.toml",
-        "/etc/mios/cron-rules.toml",
-        "/usr/share/mios/hermes/skills",
-        "/usr/share/mios/hermes/skills/",
-        "/usr/share/mios/ai/hermes-soul.md",
-        "mios-build-driver"
+        "src/mios-rs/miosd/src/doctor.rs"
       ],
-      "functions": [
-        "ok",
-        "fail",
-        "warn",
-        "info"
-      ],
+      "functions": [],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true

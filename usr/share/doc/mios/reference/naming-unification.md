@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 15168 keys.
+Registry total: 15171 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -276,7 +276,7 @@ Registry total: 15168 keys.
 | `atlas` | 8 | `MIOS_ATLAS_` |
 | `variants` | 67 | `MIOS_VARIANTS_` |
 | `ps5` | 30 | `MIOS_PS5_` |
-| `spec` | 94 | `MIOS_SPEC_` |
+| `spec` | 97 | `MIOS_SPEC_` |
 | `profiles` | 15 | `MIOS_PROFILES_` |
 | `rust` | 110 | `MIOS_RUST_` |
 | `tools` | 3 | `MIOS_TOOLS_` |
