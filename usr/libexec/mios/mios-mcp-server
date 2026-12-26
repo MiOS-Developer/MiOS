@@ -3056,12 +3056,17 @@ _AGY_REQUIRED = frozenset({"mios_tmux_worker_context", "mios_agent_register", "m
                            "mios_agent_list", "mios_workspace_slots", *mios_worker_launch.HEAD_ONLY_TOOLS})
 
 
-def _agy_catalog(rows):
+_AGY_WORKER = mios_worker_launch.WORKER_MAIL | {mios_worker_launch.SELF}
+
+
+def _agy_catalog(rows, required=_AGY_REQUIRED):
     tools = {r.name: r.input_schema for r in rows}
-    missing = _AGY_REQUIRED - tools.keys()
-    if missing or any("token" in tools[name].get("properties", {}) for name in _AGY_REQUIRED):
-        raise RuntimeError("Head MCP catalog missing or unbound: " + ", ".join(sorted(missing)))
-    return _AGY_REQUIRED
+    missing = required - tools.keys()
+    if missing or any("token" in tools[name].get("properties", {}) for name in required):
+        raise RuntimeError("MCP catalog missing or unbound: " + ", ".join(sorted(missing)))
+    if required == _AGY_WORKER and (set(mios_worker_launch.HEAD_ONLY_TOOLS) & tools.keys()
+                                    or "agent_id" in tools["mios_agent_receive"]["properties"]):
+        raise RuntimeError("worker lease is not bound")
 
 
 async def _agy_preflight(ctx, config):
@@ -3070,23 +3075,43 @@ async def _agy_preflight(ctx, config):
     from mcp.client.stdio import stdio_client
     path = Path.home()/".gemini/config/mcp_config.json"
     entry = json.loads(path.read_text())["mcpServers"]["mios-control"]
-    expected = mios_worker_launch.agy_mcp_entry(config["mcp"]["python"], head=True)
+    native = mios_worker_launch
+    worker = "launch_id" in ctx
+    required = _AGY_WORKER if worker else _AGY_REQUIRED
+    expected = native.agy_mcp_entry(config["mcp"]["python"], head=not worker)
     if (entry.get("disabled") or any(entry.get(k) != expected[k] for k in ("command", "args"))
-            or set(entry.get("disabledTools", [])) & _AGY_REQUIRED
-            or not _AGY_REQUIRED.issubset(entry.get("enabledTools", _AGY_REQUIRED))):
-        raise RuntimeError("Head MCP disabled, restricted or unexpected transport")
+            or set(entry.get("disabledTools", [])) & required
+            or not required.issubset(entry.get("enabledTools", required))):
+        raise RuntimeError("MCP disabled, restricted or unexpected transport")
     env = {k:os.environ[k] for k in (*mios_worker_launch.PROFILE_KEYS, "TMUX", "TMUX_PANE", "MIOS_MCP_TOOL_SCOPE",
-           "MIOS_AGENT_ROLE", "MIOS_HEAD_WORKTREE", "MIOS_AGENT_RELAY_STATE") if k in os.environ}
+           "MIOS_AGENT_ROLE", "MIOS_HEAD_WORKTREE", "MIOS_AGENT_RELAY_STATE", "MIOS_WORKER_LAUNCH_ID",
+           "MIOS_TMUX_UI_SOCKET", "MIOS_TMUX_UI_PANE", "MIOS_WORKER_WORKTREE") if k in os.environ}
     env["MIOS_MCP_PREFLIGHT"] = "1"
     target = StdioServerParameters(command=entry["command"], args=entry["args"], cwd=os.getcwd(), env=env)
     async with stdio_client(target) as streams, ClientSession(*streams) as client:
         await client.initialize()
-        _agy_catalog((await client.list_tools()).tools)
-        result = await client.call_tool(mios_worker_launch.CONTEXT, {})
+        _agy_catalog((await client.list_tools()).tools, required)
+        result = await client.call_tool(native.SELF if worker else native.CONTEXT, {})
         info = result.structured_content or {}
-        if (result.is_error or not info.get("witnessed") or not info.get("visible")
-                or any(info.get(k) != ctx[k] for k in ("head_id", "generation", "head_worktree"))):
-            raise RuntimeError("Head MCP preflight returned a different workspace")
+        keys = ("head_id","generation","worker_id","launch_id","task_id","pane") if worker else ("head_id","generation","head_worktree")
+        if (result.is_error or any(info.get(k) != ctx[k] for k in keys)
+                or (worker and info.get("current_task_id") != ctx["task_id"])
+                or (not worker and not (info.get("witnessed") and info.get("visible")))):
+            raise RuntimeError("MCP preflight returned a different workspace binding")
+
+
+def _agy_check(ctx, config, executable, timeout):
+    try:
+        asyncio.run(asyncio.wait_for(_agy_preflight(ctx, config), timeout))
+    except Exception as exc:
+        while isinstance(exc, BaseExceptionGroup):
+            exc = exc.exceptions[0]
+        reason = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+        raise RuntimeError("AGY MCP preflight failed: " + reason) from None
+    account = subprocess.run([executable, "login", "--status"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
+    if account.returncode:
+        raise RuntimeError("AGY is not signed in. Sign in before launching a managed client.")
 
 
 def _agy_address(pid):
@@ -3118,14 +3143,15 @@ def _agy_peer(conn):
     return pid
 
 
-def _agy_consumed(marker, deadline, child, pid):
+def _agy_consumed(marker, deadline, child, pid, required=_AGY_REQUIRED):
     """Read AGY's native catalog for this specific tools/list, never a prior session."""
     cache = Path.home()/".gemini/antigravity-cli/mcp/mios-control"
     while True:
-        if child.poll() is not None or mios_worker_launch.process_identity(pid)[0] != child.pid:
+        owner = child.pid if child else os.getppid()
+        if (child and child.poll() is not None) or mios_worker_launch.process_identity(pid)[0] != owner:
             raise RuntimeError("AGY or its MCP connection changed")
         pending = []
-        for name in sorted(_AGY_REQUIRED):
+        for name in sorted(required):
             path = cache/(name + ".json")
             try:
                 st = path.lstat()
@@ -3142,10 +3168,117 @@ def _agy_consumed(marker, deadline, child, pid):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise RuntimeError("current /mcp schema not observed: " + ", ".join(pending))
-        try:
-            child.wait(timeout=min(0.1, remaining))
-        except subprocess.TimeoutExpired:
-            continue
+        time.sleep(min(0.1, remaining))  # poll for the connection marker; elapsed time never grants admission
+
+
+def _agy_paste(ctx, guard, text, cli, pid, valid):
+    native = mios_worker_launch
+    worker = "worker_id" in ctx
+    pane = ctx["pane"] if worker else ctx["head_pane"]
+    if not text.strip() or any(not c.isprintable() and c not in (chr(10),chr(9)) for c in text):
+        raise RuntimeError("unsafe AGY brief")
+    tm = ["tmux", "-u", "-S", ctx["socket"]]
+    def ready():
+        flags = native._tmux(ctx, "display-message", "-pt", pane,
+                            "#{bracket_paste_flag}|#{pane_input_off}|#{synchronize-panes}|#{@mios-agent-kind}")
+        if not valid() or native.process_identity(pid)[0] != cli:
+            raise RuntimeError("AGY connection changed")
+        if flags not in ("1|0|off|agy","1|0|0|agy"):
+            raise RuntimeError("AGY pane requires bracketed paste, input enabled and sync off")
+        reason = guard["wake_owner"](pane, ctx["head_pane"], not worker)[0] or guard["wake_blocker"](*guard["wake_capture"](pane))
+        if reason:
+            raise RuntimeError(reason)
+    ready()
+    name = "mios-brief-" + secrets.token_hex(12)
+    event = dict(at=int(time.time()), recipient=ctx.get("worker_id", ctx["head_id"]), pane=pane, template="agy-worker-start" if worker else "agy-head-start",
+                 pid=cli, server_pid=pid, generation=ctx["generation"], brief_digest=native.digest(text))
+    try:
+        subprocess.run([*tm,"load-buffer","-b",name,"-"], input=text.encode(), check=True, timeout=3)
+        guard["record"](dict(event, status="wake-attempt"))
+        ready()
+        subprocess.run([*tm,"paste-buffer","-p","-r","-d","-b",name,"-t",pane,";",
+                        "send-keys","-t",pane,"Enter"], check=True, timeout=5)
+        guard["record"](dict(event, status="wake-submitted"))
+    finally:
+        subprocess.run([*tm,"delete-buffer","-b",name], stderr=subprocess.DEVNULL, timeout=3)
+
+def _stage_agy_worker(argv):
+    """Retain the launcher's exec/PID contract. Defer only the exact managed assignment."""
+    native = mios_worker_launch
+    ledger, row = native._find_worker(globals())
+    config = native._config(globals())
+    if (row["state"] != "bootstrap_registered" or row["execution"] != "interactive" or row.get("agy_start")
+            or row["agent"] != "agy" or argv[-2:-1] != ["-i"] or row["worktree"] != os.getcwd()
+            or argv[-1] != native.worker_prompt(row, Path("/usr/share/mios/ai/worker-startup.md").read_text())[-1]):
+        raise native.Blocked("agy_worker_startup_mismatch")
+    _agy_check(row, config, argv[0], config["mcp"]["federation"]["startup_timeout_s"])
+    result = ledger.update(row["launch_id"], {"bootstrap_registered"},
+                           agy_start=dict(state="pending", digest=native.digest(argv[-1])))
+    if result["state"] != "bootstrap_registered":
+        raise native.Blocked("agy_worker_startup_changed")
+    return argv[:-2]
+
+
+def _agy_worker_intent():
+    """Consume a launch once, only from the AGY child's own verified workspace transport."""
+    native = mios_worker_launch
+    binding = native._find_worker(globals())
+    if not binding or not binding[1].get("agy_start") or binding[1].get("agent") != "agy":
+        return None
+    ledger, old = binding
+    with ledger.locked():
+        row = ledger._read(old["launch_id"])
+        if (not row or row.get("agy_start", {}).get("state") != "pending" or row["worktree"] != os.getcwd()
+                or row.get("cli_pid") != os.getppid() or not native._interactive_mcp_identity(globals(), row)
+                or Path(f"/proc/{os.getppid()}/exe").resolve().name != "agy"):
+            return None
+        row["agy_start"].update(state="checking", server_pid=os.getpid())
+        ledger._write(row)
+    return ledger, row
+
+
+def _agy_worker_start(binding, marker, lock, timeout):
+    import runpy
+    ledger, row = binding
+    native = mios_worker_launch
+    pid, launch = row["cli_pid"], row["launch_id"]
+    intent = row["agy_start"]
+    def valid():
+        current = native._find_worker(globals())
+        if not current:
+            return False
+        fresh = current[1]
+        state = json.loads((ledger.root.parent / "state.json").read_text())
+        agents = state["agents"]
+        return (fresh.get("agy_start") == intent and native._matches_head(fresh, row)
+                and all(fresh.get(k) == row[k] for k in ("launch_id","worker_id","task_id","cli_pid","cli_start","pane","worktree"))
+                and (fresh.get("current_task_id") or fresh["task_id"]) == row["task_id"]
+                and not fresh.get("paused") and not fresh.get("blocker")
+                and fresh.get("native_goal") is None and native._interactive_mcp_identity(globals(), fresh)
+                and agents[row["worker_id"]].get("parent_agent_id") == row["head_id"]
+                and all(not agents[k].get("paused") and not agents[k].get("closed") and agents[k]["expires"] > time.time()
+                        for k in (row["head_id"], row["worker_id"]))
+                and not any(m["to"] == row["worker_id"] and m["status"] == "queued" for m in state["messages"]))
+    status = "held"
+    try:
+        prompt = native.worker_prompt(row, Path("/usr/share/mios/ai/worker-startup.md").read_text())[-1]
+        if native.digest(prompt) != intent["digest"]:
+            raise RuntimeError("worker assignment changed")
+        _agy_consumed(marker, time.monotonic()+timeout, None, os.getpid(), _AGY_WORKER)
+        guard = runpy.run_path(str(Path(__file__).with_name("mios-workspace-dispatch")))
+        guard["configure"](native._config(globals()))
+        _agy_paste(row, guard, prompt, pid, os.getpid(), valid)
+        status = "submitted"
+    except Exception as exc:
+        status = "held: " + (str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__)
+        print("[mios-mcp] AGY worker startup", status, file=sys.stderr, flush=True)
+    finally:
+        lock.close()
+        with ledger.locked():
+            fresh = ledger._read(launch)
+            if fresh and fresh.get("agy_start") == intent:
+                fresh["agy_start"].update(state=status)
+                ledger._write(fresh)
 
 
 def _run_agy_head(executable, args, config):
@@ -3156,17 +3289,7 @@ def _run_agy_head(executable, args, config):
     timeout = config["mcp"]["federation"]["startup_timeout_s"]
     if not ctx["visible"] or ctx["head_worktree"] != os.getcwd() or args[-2:-1] != ["-i"]:
         raise RuntimeError("AGY Head requires an owned visible workspace and interactive brief")
-    try:
-        asyncio.run(asyncio.wait_for(_agy_preflight(ctx, config), timeout))
-    except Exception as exc:
-        while isinstance(exc, BaseExceptionGroup):
-            exc = exc.exceptions[0]
-        reason = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
-        raise RuntimeError("AGY Head MCP preflight failed: " + reason) from None
-    account = subprocess.run([executable, "login", "--status"], stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
-    if account.returncode:
-        raise RuntimeError("AGY is not signed in. Sign in before selecting the MiOS Head.")
+    _agy_check(ctx, config, executable, timeout)
     guard = runpy.run_path(str(Path(__file__).with_name("mios-workspace-dispatch")))
     guard["configure"](config)
     pane = ctx["head_pane"]
@@ -3204,35 +3327,8 @@ def _run_agy_head(executable, args, config):
             if (child.poll() is not None or not current["visible"] or not native._matches_head(current, ctx)
                     or native.process_identity(pid)[0] != child.pid or Path(f"/proc/{child.pid}/exe").resolve() != Path(executable).resolve()):
                 raise RuntimeError("AGY Head changed")
-            stage = "empty prompt"
-            text = args[-1]
-            if not text.strip() or any(not c.isprintable() and c not in (chr(10),chr(9)) for c in text):
-                raise RuntimeError("unsafe Head brief")
-            tm = ["tmux", "-u", "-S", ctx["socket"]]
-            def ready():
-                flags = native._tmux(ctx["ui"], "display-message", "-pt", pane,
-                                    "#{bracket_paste_flag}|#{pane_input_off}|#{synchronize-panes}|#{@mios-agent-kind}")
-                if child.poll() is not None or native.process_identity(pid)[0] != child.pid:
-                    raise RuntimeError("AGY connection changed")
-                if flags not in ("1|0|off|agy","1|0|0|agy"):
-                    raise RuntimeError("AGY pane requires bracketed paste, input enabled and sync off")
-                reason = guard["wake_owner"](pane, pane, True)[0] or guard["wake_blocker"](*guard["wake_capture"](pane))
-                if reason:
-                    raise RuntimeError(reason)
-            ready()
-            name = "mios-head-" + secrets.token_hex(12)
-            event = dict(at=int(time.time()), recipient=ctx["head_id"], pane=pane, template="agy-head-start",
-                         pid=child.pid, server_pid=pid, generation=ctx["generation"], brief_digest=native.digest(text))
-            try:
-                subprocess.run([*tm,"load-buffer","-b",name,"-"], input=text.encode(), check=True, timeout=3)
-                guard["record"](dict(event, status="wake-attempt"))
-                ready()
-                stage = "one-shot bracketed paste (do not replay)"
-                subprocess.run([*tm,"paste-buffer","-p","-r","-d","-b",name,"-t",pane,";",
-                                "send-keys","-t",pane,"Enter"], check=True, timeout=5)
-                guard["record"](dict(event, status="wake-submitted"))
-            finally:
-                subprocess.run([*tm,"delete-buffer","-b",name], stderr=subprocess.DEVNULL, timeout=3)
+            stage = "guarded one-shot paste (do not replay)"
+            _agy_paste(ctx, guard, args[-1], child.pid, pid, lambda: child.poll() is None)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             reason = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
             message = f"MiOS Head brief held at {stage}: {reason}"
@@ -3293,7 +3389,13 @@ def _sdk_server(terminal_only=False, http=False, agent_control=False):
     # native tool descriptions after it receives the response.
     marker = " [MiOS catalog " + secrets.token_hex(16) + "]" if channel is not None else None
 
+    worker_start = None
+    worker_transport = (not (http or terminal_only or preflight or agent_control)
+                        and _VERIFIED_WORKSPACE == "workspace_worker" and os.name == "posix"
+                        and Path(f"/proc/{os.getppid()}/exe").resolve().name == "agy")
+
     async def list_tools(_ctx, _params):
+        nonlocal worker_start, marker
         if agent_control:
             payload = await asyncio.to_thread(_agent_control_call, "control_catalog")
             return types.ListToolsResult(tools=[types.Tool.model_validate(row) for row in payload["tools"]])
@@ -3378,11 +3480,36 @@ def _sdk_server(terminal_only=False, http=False, agent_control=False):
         rows = [row for row in rows if _scope_allows(str(row.get("name", "")))]
         _annotate_static(rows)
         rows.sort(key=lambda row: row.get("name", ""))
+        binding = None
+        if worker_transport and worker_start is None and _ctx.method == "tools/list":
+            binding = await asyncio.to_thread(_agy_worker_intent)
+            if binding:
+                marker = " [MiOS catalog " + secrets.token_hex(16) + "]"
         if marker:
-            rows = [dict(row, description=row["description"] + marker) if row["name"] in _AGY_REQUIRED else row
+            required = _AGY_WORKER if worker_transport else _AGY_REQUIRED
+            rows = [dict(row, description=row["description"] + marker) if row["name"] in required else row
                     for row in rows]
         result = types.ListToolsResult(tools=[types.Tool.model_validate(row) for row in rows],
                                        ttlMs=0, cacheScope="private")
+        if binding:
+            import fcntl
+            _agy_catalog(result.tools, _AGY_WORKER)
+            timeout = mios_worker_launch._config(globals())["mcp"]["federation"]["startup_timeout_s"]
+            lock = os.fdopen(os.open(binding[0].root / ".agy-catalog.lock", os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW, 0o600), "r+")
+            try:
+                async with asyncio.timeout(timeout):
+                    while True:
+                        try:
+                            fcntl.flock(lock, fcntl.LOCK_EX|fcntl.LOCK_NB)
+                            break
+                        except BlockingIOError:
+                            await asyncio.sleep(0.1)
+                worker_start = asyncio.create_task(asyncio.to_thread(_agy_worker_start, binding, marker, lock, timeout))
+            except BaseException:
+                lock.close()
+                ledger, row = binding
+                ledger.update(row["launch_id"], {"cli_started"}, agy_start=dict(row["agy_start"], state="held: catalog lock"))
+                raise
         if channel is not None and channel.fileno() >= 0 and _ctx.method == "tools/list":
             with channel:
                 try:
@@ -3417,7 +3544,7 @@ def _sdk_server(terminal_only=False, http=False, agent_control=False):
         mios_callers.without.set(_ctx.request.headers.get(mios_callers.WITHOUT, "") if _ctx.request is not None else "")
         if _VERIFIED_WORKSPACE and await asyncio.to_thread(_workspace_witness) != _VERIFIED_WORKSPACE:
             return types.CallToolResult(content=[types.TextContent(type="text", text="Workspace identity changed")], isError=True)
-        if (preflight and params.name != mios_worker_launch.CONTEXT) or not _scope_allows(str(params.name or "")):
+        if (preflight and params.name not in (mios_worker_launch.CONTEXT, mios_worker_launch.SELF)) or not _scope_allows(str(params.name or "")):
             return types.CallToolResult(content=[types.TextContent(
                 type="text", text=f"{params.name} is outside MIOS_MCP_TOOL_SCOPE={_TOOL_SCOPE}")],
                 isError=True)
@@ -6057,7 +6184,7 @@ def main() -> int:
         name = sys.argv[2]
         # The selector enters through system Python. Switch before creating
         # a worktree so the preflight client uses the installed MCP SDK once.
-        if name == "agy" and len(sys.argv) == 3 and not os.environ.get("MIOS_WORKER_LAUNCH_ID"):
+        if name == "agy" and (len(sys.argv) == 3 or os.environ.get("MIOS_WORKER_LAUNCH_ID")):
             sdk = mios_toml.load_merged()["mcp"]["python"]
             if os.path.abspath(sys.executable) != os.path.abspath(sdk):
                 os.execv(sdk, [sdk, *sys.argv])
@@ -6237,6 +6364,8 @@ def main() -> int:
                 return _run_agy_head(executable, final_args, merged_cfg)
             argv = [executable, *final_args]
             if not inspection and os.environ.get("MIOS_WORKER_LAUNCH_ID"):
+                if name == "agy":
+                    argv = _stage_agy_worker(argv)
                 return mios_worker_launch.run_cli(globals(), argv, held=held)
             return _run_agent_cli(argv, ui if owns_pane_tags else None)
         finally:
