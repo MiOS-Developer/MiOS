@@ -4330,6 +4330,450 @@ pub mod render_hyprland {
         Ok(result)
     }
 
+    /// Same canonical presets/config for desktop and an explicitly scoped
+    /// pre-auth greeter. Desktop output remains unchanged; the greeter
+    /// preview may only register its two login layer namespaces.
+    #[derive(Clone, Copy)]
+    enum GlassScope<'a> {
+        Desktop,
+        Greeter {
+            card: &'a str,
+            dock: &'a str,
+            background: &'a str,
+        },
+    }
+
+    fn hyprglass_lua(
+        data: &Value,
+        h: &Value,
+        rate_enabled: bool,
+        scope: GlassScope<'_>,
+    ) -> Result<String, String> {
+        let mut out = String::new();
+        if let Some(glass) = h
+            .get("hyprglass")
+            .filter(|v| v.get("enabled").and_then(Value::as_bool) == Some(true))
+        {
+            let path = string(glass, "path")?;
+            if let GlassScope::Greeter { .. } = scope {
+                let raw = at(glass, "path")?
+                    .as_str()
+                    .ok_or("hyprglass path must be a string")?;
+                if raw.strip_prefix("/usr/lib64/mios/").is_none_or(|name| {
+                    !name.ends_with(".so")
+                        || name.len() <= 3
+                        || !name
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+                }) {
+                    return Err(
+                        "native greeter requires a canonical system Hyprglass plugin path".into(),
+                    );
+                }
+                if glass.get("layer_blur_fallback").and_then(Value::as_bool) != Some(false) {
+                    return Err("native greeter preview requires native layer glass, not layer_blur_fallback".into());
+                }
+                let preset = at(glass, "config.default_preset")?
+                    .as_str()
+                    .ok_or("native greeter requires a configured Hyprglass preset")?;
+                if glass.get("presets").and_then(|p| p.get(preset)).is_none() {
+                    return Err(
+                        "native greeter requires the canonical declared Hyprglass preset".into(),
+                    );
+                }
+            }
+            // On builds without layer hooks, apply the compositor blur to visible shell pixels.
+            if glass.get("layer_blur_fallback").and_then(Value::as_bool) == Some(true) {
+                out += r#"hl.layer_rule({match={namespace="^mios-(topbar|dock|notifications|search|appmenu|portal-login|sidebar|dock-popup|dock-preview|control-dot|app-menu|power|popup)(-.*)?$"},blur=true,ignore_alpha=0.10})
+"#;
+            }
+            out += &format!("mios_section(\"hyprglass\", function()\nhl.plugin.load({path})\nif hl.plugin.hyprglass then\n local hg = hl.plugin.hyprglass\n");
+            if let Some(presets) = glass.get("presets").and_then(Value::as_table) {
+                for (name, preset) in presets {
+                    out += &format!(
+                        " hg.preset({}, {})\n",
+                        lua(&Value::String(name.clone()))?,
+                        lua(&glass_palette(preset, data)?)?
+                    );
+                }
+            }
+            // Keys only the MiOS hyprglass patch knows (hyprglass-mios-glass.patch: the edge pass over every
+            // window) go through their own pcall after everything else, so a plugin without the patch keeps
+            // the rest of its config and the failure is reported, not fatal.
+            let mut config = glass_palette(at(glass, "config")?, data)?;
+            if let GlassScope::Greeter {
+                card,
+                dock,
+                background,
+            } = scope
+            {
+                let layers = config
+                    .get_mut("layers")
+                    .and_then(Value::as_table_mut)
+                    .ok_or("native greeter requires Hyprglass config.layers")?;
+                if layers.get("enabled").and_then(Value::as_bool) != Some(true) {
+                    return Err("native greeter requires enabled Hyprglass layers".into());
+                }
+                let existing = layers
+                    .get("exclude_namespaces")
+                    .and_then(Value::as_str)
+                    .ok_or("native greeter requires the canonical layer exclusion list")?;
+                let mut excluded: Vec<String> = existing
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                if excluded
+                    .iter()
+                    .any(|n| n == card || n == dock || n.contains('*'))
+                {
+                    return Err(
+                        "native greeter glass layers conflict with the canonical exclusions".into(),
+                    );
+                }
+                if !excluded.iter().any(|n| n == background) {
+                    excluded.push(background.into());
+                }
+                layers.insert(
+                    "exclude_namespaces".into(),
+                    Value::String(excluded.join(",")),
+                );
+            }
+            let mut mios_keys = toml::map::Map::new();
+            if let Some(t) = config.as_table_mut() {
+                for k in HYPRGLASS_MIOS_KEYS {
+                    if let Some(v) = t.remove(*k) {
+                        mios_keys.insert((*k).into(), v);
+                    }
+                }
+            }
+            if matches!(scope, GlassScope::Greeter { .. })
+                && HYPRGLASS_MIOS_KEYS
+                    .iter()
+                    .any(|k| !mios_keys.contains_key(*k))
+            {
+                return Err("native greeter requires the canonical MiOS glass edge keys".into());
+            }
+            if let Some(gain) = mios_keys.get("edge_pass") {
+                let gain = gain
+                    .as_float()
+                    .or_else(|| gain.as_integer().map(|i| i as f64));
+                if !gain.is_some_and(|g| (0.0..=4.0).contains(&g)) {
+                    return Err("[desktop.hyprland.hyprglass.config] edge_pass must be a gain in 0..=4 (0 = off)".into());
+                }
+            }
+            // live_resample_fps (windows and layers): the only content-driven throttle on the glass behind a pane;
+            // 0 = one re-sample per output frame at each output's own refresh, else a cap in fps. With
+            // [desktop.framerate] enabled the policy's glass rate G is the one source (mios_rate below): a fixed SSOT
+            // value would be silently overridden, so it is an error.
+            for group in ["windows", "layers"] {
+                if let Some(fps) = config.get(group).and_then(|g| g.get("live_resample_fps")) {
+                    if rate_enabled {
+                        return Err(format!(
+                            "[desktop.hyprland.hyprglass.config.{group}] live_resample_fps is superseded by [desktop.framerate] (glass rate = desktop rate / glass_divisor); remove it"
+                        ));
+                    }
+                    if !fps.as_integer().is_some_and(|f| (0..=1000).contains(&f)) {
+                        return Err(format!(
+                            "[desktop.hyprland.hyprglass.config.{group}] live_resample_fps must be 0 (every output frame) or a cap in 1..=1000 fps"
+                        ));
+                    }
+                }
+            }
+            if let Some(width) = mios_keys.get("edge_pass_width") {
+                let width = width
+                    .as_float()
+                    .or_else(|| width.as_integer().map(|i| i as f64));
+                if !width.is_some_and(|w| (0.0..=256.0).contains(&w)) {
+                    return Err("[desktop.hyprland.hyprglass.config] edge_pass_width must be 0..=256 logical px (0 = edge_thickness x the window's short side)".into());
+                }
+            }
+            out += &format!(" hg.config({})\n", lua(&config)?);
+            if rate_enabled {
+                // The glass rate G of the running tier (framerate_lua's mios_rate; miosd re-applies it live).
+                out += " hg.config({[\"layers\"] = {[\"live_resample_fps\"] = mios_rate.glass_fps}, [\"windows\"] = {[\"live_resample_fps\"] = mios_rate.glass_fps}})\n";
+            }
+            if let GlassScope::Greeter { card, dock, .. } = scope {
+                // Explicit whitelist: the pre-auth wallpaper and any other
+                // layer are not glass targets. No desktop wildcard.
+                for namespace in [card, dock] {
+                    out += &format!(" hg.layer({})\n", lua(&Value::String(namespace.into()))?);
+                }
+            } else {
+                let layers = at(glass, "layers")?
+                    .as_array()
+                    .ok_or("hyprglass.layers must be an array")?;
+                let mut topbar_contour = layers.is_empty();
+                if layers.is_empty() {
+                    // Registering a per-layer override creates an allowlist; preserve the default allow-all.
+                    out += " hg.layer(\"*\")\n";
+                }
+                for namespace in layers {
+                    match namespace.as_str() {
+                        Some("mios-topbar") => topbar_contour = true,
+                        other => {
+                            topbar_contour |= other == Some("*");
+                            out += &format!(" hg.layer({})\n", lua(namespace)?);
+                        }
+                    }
+                }
+                if topbar_contour {
+                    // The panel layer is wider than its visible pill. Shade the alpha contour, not the
+                    // layer rectangle. The threshold is below the canonical pill's 0x38/255 alpha.
+                    out += " hg.layer(\"mios-topbar\", {mask_mode = \"contour\", mask_threshold = 0.15})\n";
+                }
+            }
+            if !mios_keys.is_empty() {
+                out += &format!(
+                    " local mios_ok, mios_err = pcall(hg.config, {})\n mios_state.hyprglass_mios = mios_ok\n if not mios_ok then error(\"MiOS hyprglass keys (edge pass): \" .. tostring(mios_err)) end\n",
+                    lua(&Value::Table(mios_keys))?
+                );
+            }
+            if matches!(scope, GlassScope::Greeter { .. }) {
+                out += " mios_state.greeter_glass_config_calls_completed = true\n";
+            }
+            out += "end\nend)\n";
+        } else if matches!(scope, GlassScope::Greeter { .. }) {
+            return Err("native greeter preview requires Hyprglass enabled".into());
+        }
+        Ok(out)
+    }
+
+    fn greeter_namespace(table: &Value, key: &str) -> Result<String, String> {
+        let n = at(table, key)?
+            .as_str()
+            .ok_or("greeter namespace must be a string")?;
+        if !n.starts_with("mios-greeter-")
+            || n.len() > 63
+            || n.ends_with('-')
+            || !n
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        {
+            return Err(format!("invalid native greeter namespace {key}"));
+        }
+        Ok(n.into())
+    }
+
+    /// Review-only, vendor/host projection of native compositor glass.
+    /// This is NOT a complete compositor config or an activation receipt:
+    /// it never starts greeter services, exposes a socket, or changes a seat.
+    /// The eventual launcher must independently admit the signed matched
+    /// compositor/plugin ABI and real layer/test evidence.
+    pub fn project_greeter_native_glass(data: &Value) -> Result<String, String> {
+        let greeter = at(data, "desktop.greeter")?;
+        let native = greeter
+            .get("native_hyprland")
+            .ok_or("native greeter glass review projection is not opted in")?;
+        if native.get("enabled").and_then(Value::as_bool) != Some(true) {
+            return Err("native greeter glass review projection is not opted in".into());
+        }
+        if at(greeter, "kind")?.as_str() != Some("glass")
+            || at(greeter, "compositor")?.as_str() != Some("cage")
+        {
+            return Err(
+                "native greeter preview must preserve the working Cage glass backend".into(),
+            );
+        }
+        let card = greeter_namespace(native, "card_namespace")?;
+        let dock = greeter_namespace(native, "dock_namespace")?;
+        let background = greeter_namespace(native, "background_namespace")?;
+        if card == dock || card == background || dock == background {
+            return Err("native greeter namespaces must be distinct".into());
+        }
+        let h = at(data, "desktop.hyprland")?;
+        let compositor_patch = "usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch";
+        let plugin_patch = "usr/share/mios/hyprland/patches/hyprglass-surface-decorations.patch";
+        let has_patch = |path: &str, expected: &str| {
+            at(h, path)
+                .ok()
+                .and_then(Value::as_array)
+                .is_some_and(|patches| patches.iter().any(|p| p.as_str() == Some(expected)))
+        };
+        if !has_patch("compositor.patches", compositor_patch)
+            || !has_patch("hyprglass.patches", plugin_patch)
+        {
+            return Err("native greeter requires the paired compositor and Hyprglass surface-decoration source patches".into());
+        }
+        let release = at(h, "compositor.release_tag")?
+            .as_str()
+            .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+            .ok_or("native greeter requires the canonical compositor release tag")?;
+        let version = at(h, "hyprglass.hyprland_version")?
+            .as_str()
+            .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit() || c == b'.'))
+            .ok_or("native greeter requires the canonical Hyprland version")?;
+        let rate = framerate_policy(data)?;
+        let mut out = format!("-- AI-hint: Native greeter glass REVIEW ONLY; no launcher or runtime admission.\n-- Required compositor source target {version}-{release}; installed ABI not verified.\n");
+        out += "local mios_state = { greeter_glass_config_calls_completed = false }\nlocal function mios_section(_, fn) fn() end\n";
+        if let Some(policy) = &rate {
+            // Same deterministic login rate, no authenticated miosd runtime
+            // state file, hardware mode changes or user service dependency.
+            let plan = policy.plan(&RateInputs::default(), None);
+            out += &format!("local mios_rate = {{ glass_fps = {} }}\n", plan.glass_fps);
+        }
+        out += &hyprglass_lua(
+            data,
+            h,
+            rate.is_some(),
+            GlassScope::Greeter {
+                card: &card,
+                dock: &dock,
+                background: &background,
+            },
+        )?;
+        out += "return mios_state\n";
+        Ok(out)
+    }
+
+    #[cfg(test)]
+    mod native_greeter_glass_tests {
+        use super::*;
+
+        fn vendor() -> Value {
+            let path =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../usr/share/mios/mios.toml");
+            fs::read_to_string(path).unwrap().parse().unwrap()
+        }
+
+        fn opted_in() -> Value {
+            let mut d = vendor();
+            let native: Value = r#"
+enabled = true
+card_namespace = "mios-greeter-card"
+dock_namespace = "mios-greeter-dock"
+background_namespace = "mios-greeter-backdrop"
+"#
+            .parse()
+            .unwrap();
+            d["desktop"]["greeter"]
+                .as_table_mut()
+                .unwrap()
+                .insert("native_hyprland".into(), native);
+            d
+        }
+
+        #[test]
+        fn default_is_inert_and_opt_in_does_not_change_desktop() {
+            let d = vendor();
+            assert!(project_greeter_native_glass(&d).is_err());
+            assert_eq!(project(&d).unwrap(), project(&opted_in()).unwrap());
+        }
+
+        #[test]
+        fn same_preset_and_exact_native_layers_without_desktop_authority() {
+            let d = opted_in();
+            let desktop = project(&d).unwrap();
+            let greeter = project_greeter_native_glass(&d).unwrap();
+            for line in desktop
+                .lines()
+                .filter(|l| l.trim_start().starts_with("hg.preset("))
+            {
+                assert!(
+                    greeter.lines().any(|l| l == line),
+                    "missing canonical preset: {line}"
+                );
+            }
+            assert_eq!(greeter.matches(" hg.layer(").count(), 2);
+            assert!(greeter.contains("hg.layer(\"mios-greeter-card\")"));
+            assert!(greeter.contains("hg.layer(\"mios-greeter-dock\")"));
+            assert!(greeter.contains("mios-greeter-backdrop"));
+            assert!(greeter.contains("mios_state.greeter_glass_config_calls_completed = true"));
+            for forbidden in [
+                "hg.layer(\"*\")",
+                "hl.exec_cmd",
+                "hl.bind",
+                "systemctl",
+                "io.open",
+                "os.getenv",
+                "mios-desktop.target",
+                "GREETD_SOCK",
+            ] {
+                assert!(
+                    !greeter.contains(forbidden),
+                    "unexpected greeter authority: {forbidden}"
+                );
+            }
+        }
+
+        #[test]
+        fn malformed_or_unpaired_native_scope_is_rejected() {
+            let mut d = opted_in();
+            d["desktop"]["greeter"]["native_hyprland"]["dock_namespace"] =
+                Value::String("mios-greeter-*".into());
+            assert!(project_greeter_native_glass(&d).is_err());
+            d = opted_in();
+            d["desktop"]["greeter"]["native_hyprland"]["dock_namespace"] =
+                Value::String("mios-greeter-card".into());
+            assert!(project_greeter_native_glass(&d).is_err());
+            d = opted_in();
+            d["desktop"]["hyprland"]["compositor"]["patches"] = Value::Array(vec![]);
+            assert!(project_greeter_native_glass(&d).is_err());
+            d = opted_in();
+            d["desktop"]["hyprland"]["hyprglass"]["patches"] = Value::Array(vec![]);
+            assert!(project_greeter_native_glass(&d).is_err());
+            d = opted_in();
+            d["desktop"]["hyprland"]["hyprglass"]["layer_blur_fallback"] = Value::Boolean(true);
+            assert!(project_greeter_native_glass(&d).is_err());
+            d = opted_in();
+            d["desktop"]["hyprland"]["hyprglass"]["path"] =
+                Value::String("/tmp/hyprglass.so".into());
+            assert!(project_greeter_native_glass(&d).is_err());
+            d = opted_in();
+            d["desktop"]["hyprland"]["hyprglass"]["config"]["layers"]["exclude_namespaces"] =
+                Value::String("mios-greeter-card".into());
+            assert!(project_greeter_native_glass(&d).is_err());
+        }
+
+        #[test]
+        fn native_projection_lua_only_marks_configured_after_plugin_calls() {
+            // This is a mocked Lua API validation, not a real compositor
+            // effect or installed ABI proof.
+            let Ok(check) = std::process::Command::new("lua").arg("-v").output() else {
+                eprintln!(
+                    "lua interpreter unavailable; native projection Lua fixture not executed"
+                );
+                return;
+            };
+            assert!(check.status.success());
+            let preview = project_greeter_native_glass(&opted_in()).unwrap();
+            let script = format!(
+                r#"
+local layer_names = {{}}
+local config_calls = 0
+hl = {{plugin = {{
+    load = function(path) assert(path == "/usr/lib64/mios/hyprglass.so") end,
+    hyprglass = {{
+        preset = function(name, v) assert(type(name) == "string" and type(v) == "table") end,
+        config = function(v) assert(type(v) == "table"); config_calls = config_calls + 1 end,
+        layer = function(n) table.insert(layer_names, n) end
+    }}
+}}}}
+local function preview()
+{preview}
+end
+local state = preview()
+assert(state.greeter_glass_config_calls_completed == true)
+assert(config_calls >= 2)
+assert(#layer_names == 2 and layer_names[1] == "mios-greeter-card" and layer_names[2] == "mios-greeter-dock")
+hl.plugin.hyprglass = nil
+assert(preview().greeter_glass_config_calls_completed == false)
+hl.plugin.hyprglass = {{preset = function() end, config = function() error("no API") end}}
+assert(pcall(preview) == false)
+"#
+            );
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("native-greeter.lua");
+            fs::write(&path, script).unwrap();
+            assert!(std::process::Command::new("lua")
+                .arg(path)
+                .status()
+                .unwrap()
+                .success());
+        }
+    }
+
     /// Per-output monitor rules from [desktop.hyprland.monitors.<output>] (the table
     /// mios-displays saves into a mios.d drop-in). Each entry becomes
     /// `hl.monitor({output = "<output>", ...})` after the catch-all
@@ -4859,107 +5303,7 @@ end
         }
         out += "mios_state.binds = true\n";
         out += &hypr3d_profile(data)?;
-        if let Some(glass) = h
-            .get("hyprglass")
-            .filter(|v| v.get("enabled").and_then(Value::as_bool) == Some(true))
-        {
-            let path = string(glass, "path")?;
-            // On builds without layer hooks, apply the compositor blur to visible shell pixels.
-            if glass.get("layer_blur_fallback").and_then(Value::as_bool) == Some(true) {
-                out += r#"hl.layer_rule({match={namespace="^mios-(topbar|dock|notifications|search|appmenu|portal-login|sidebar|dock-popup|dock-preview|control-dot|app-menu|power|popup)(-.*)?$"},blur=true,ignore_alpha=0.10})
-"#;
-            }
-            out += &format!("mios_section(\"hyprglass\", function()\nhl.plugin.load({path})\nif hl.plugin.hyprglass then\n local hg = hl.plugin.hyprglass\n");
-            if let Some(presets) = glass.get("presets").and_then(Value::as_table) {
-                for (name, preset) in presets {
-                    out += &format!(
-                        " hg.preset({}, {})\n",
-                        lua(&Value::String(name.clone()))?,
-                        lua(&glass_palette(preset, data)?)?
-                    );
-                }
-            }
-            // Keys only the MiOS hyprglass patch knows (hyprglass-mios-glass.patch: the edge pass over every
-            // window) go through their own pcall after everything else, so a plugin without the patch keeps
-            // the rest of its config and the failure is reported, not fatal.
-            let mut config = glass_palette(at(glass, "config")?, data)?;
-            let mut mios_keys = toml::map::Map::new();
-            if let Some(t) = config.as_table_mut() {
-                for k in HYPRGLASS_MIOS_KEYS {
-                    if let Some(v) = t.remove(*k) {
-                        mios_keys.insert((*k).into(), v);
-                    }
-                }
-            }
-            if let Some(gain) = mios_keys.get("edge_pass") {
-                let gain = gain
-                    .as_float()
-                    .or_else(|| gain.as_integer().map(|i| i as f64));
-                if !gain.is_some_and(|g| (0.0..=4.0).contains(&g)) {
-                    return Err("[desktop.hyprland.hyprglass.config] edge_pass must be a gain in 0..=4 (0 = off)".into());
-                }
-            }
-            // live_resample_fps (windows and layers): the only content-driven throttle on the glass behind a pane;
-            // 0 = one re-sample per output frame at each output's own refresh, else a cap in fps. With
-            // [desktop.framerate] enabled the policy's glass rate G is the one source (mios_rate below): a fixed SSOT
-            // value would be silently overridden, so it is an error.
-            for group in ["windows", "layers"] {
-                if let Some(fps) = config.get(group).and_then(|g| g.get("live_resample_fps")) {
-                    if rate_policy.is_some() {
-                        return Err(format!(
-                            "[desktop.hyprland.hyprglass.config.{group}] live_resample_fps is superseded by [desktop.framerate] (glass rate = desktop rate / glass_divisor); remove it"
-                        ));
-                    }
-                    if !fps.as_integer().is_some_and(|f| (0..=1000).contains(&f)) {
-                        return Err(format!(
-                            "[desktop.hyprland.hyprglass.config.{group}] live_resample_fps must be 0 (every output frame) or a cap in 1..=1000 fps"
-                        ));
-                    }
-                }
-            }
-            if let Some(width) = mios_keys.get("edge_pass_width") {
-                let width = width
-                    .as_float()
-                    .or_else(|| width.as_integer().map(|i| i as f64));
-                if !width.is_some_and(|w| (0.0..=256.0).contains(&w)) {
-                    return Err("[desktop.hyprland.hyprglass.config] edge_pass_width must be 0..=256 logical px (0 = edge_thickness x the window's short side)".into());
-                }
-            }
-            out += &format!(" hg.config({})\n", lua(&config)?);
-            if rate_policy.is_some() {
-                // The glass rate G of the running tier (framerate_lua's mios_rate; miosd re-applies it live).
-                out += " hg.config({[\"layers\"] = {[\"live_resample_fps\"] = mios_rate.glass_fps}, [\"windows\"] = {[\"live_resample_fps\"] = mios_rate.glass_fps}})\n";
-            }
-            let layers = at(glass, "layers")?
-                .as_array()
-                .ok_or("hyprglass.layers must be an array")?;
-            let mut topbar_contour = layers.is_empty();
-            if layers.is_empty() {
-                // Registering a per-layer override creates an allowlist; preserve the default allow-all.
-                out += " hg.layer(\"*\")\n";
-            }
-            for namespace in layers {
-                match namespace.as_str() {
-                    Some("mios-topbar") => topbar_contour = true,
-                    other => {
-                        topbar_contour |= other == Some("*");
-                        out += &format!(" hg.layer({})\n", lua(namespace)?);
-                    }
-                }
-            }
-            if topbar_contour {
-                // The panel layer is wider than its visible pill. Shade the alpha contour, not the
-                // layer rectangle. The threshold is below the canonical pill's 0x38/255 alpha.
-                out += " hg.layer(\"mios-topbar\", {mask_mode = \"contour\", mask_threshold = 0.15})\n";
-            }
-            if !mios_keys.is_empty() {
-                out += &format!(
-                    " local mios_ok, mios_err = pcall(hg.config, {})\n mios_state.hyprglass_mios = mios_ok\n if not mios_ok then error(\"MiOS hyprglass keys (edge pass): \" .. tostring(mios_err)) end\n",
-                    lua(&Value::Table(mios_keys))?
-                );
-            }
-            out += "end\nend)\n";
-        }
+        out += &hyprglass_lua(data, h, rate_policy.is_some(), GlassScope::Desktop)?;
         if let Some(bars) = h
             .get("hyprbars")
             .filter(|v| v.get("enabled").and_then(Value::as_bool) == Some(true))
