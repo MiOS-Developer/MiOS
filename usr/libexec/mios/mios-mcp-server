@@ -3118,33 +3118,34 @@ def _agy_peer(conn):
     return pid
 
 
-async def _agy_activation(conn, session, tools, since, timeout, brief):
-    """Require fresh client schema consumption and a live round trip on the listing connection."""
-    try:
-        pending = _agy_catalog(tools).copy()
-        cache = Path.home()/".gemini/antigravity-cli/mcp/mios-control"
-        async with asyncio.timeout(timeout):
-            while pending:
-                for name in tuple(pending):
-                    path = cache/(name + ".json")
-                    try:
-                        st = path.lstat()
-                        if st.st_uid == os.getuid() and stat.S_ISREG(st.st_mode) and st.st_mtime_ns >= since:
-                            doc = json.loads(path.read_text())
-                            if doc.get("name") == name and isinstance(doc.get("parameters"), dict):
-                                pending = pending - {name}
-                    except (OSError, ValueError):
+def _agy_consumed(marker, deadline, child, pid):
+    """Read AGY's native catalog for this specific tools/list, never a prior session."""
+    cache = Path.home()/".gemini/antigravity-cli/mcp/mios-control"
+    while True:
+        if child.poll() is not None or mios_worker_launch.process_identity(pid)[0] != child.pid:
+            raise RuntimeError("AGY or its MCP connection changed")
+        pending = []
+        for name in sorted(_AGY_REQUIRED):
+            path = cache/(name + ".json")
+            try:
+                st = path.lstat()
+                if st.st_uid == os.getuid() and stat.S_ISREG(st.st_mode) and st.st_size <= 1048576:
+                    doc = json.loads(path.read_text())
+                    if (isinstance(doc, dict) and doc.get("name") == name and isinstance(doc.get("parameters"), dict)
+                            and str(doc.get("description", "")).endswith(marker)):
                         continue
-                if pending:
-                    await asyncio.sleep(0.1)
-            await session.send_ping()
-            ctx = await asyncio.to_thread(mios_worker_launch._head_context, globals())
-            receipt = mios_worker_launch.digest([ctx["generation"], brief])
-            conn.sendall(receipt.encode() if ctx["visible"] else b"not-visible")
-    except Exception as exc:
-        sys.stderr.write(f"[mios-mcp] Head activation failed: {type(exc).__name__}\n")
-    finally:
-        conn.close()
+            except (OSError, ValueError):
+                pass
+            pending.append(name)
+        if not pending:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("current /mcp schema not observed: " + ", ".join(pending))
+        try:
+            child.wait(timeout=min(0.1, remaining))
+        except subprocess.TimeoutExpired:
+            continue
 
 
 def _run_agy_head(executable, args, config):
@@ -3182,9 +3183,22 @@ def _run_agy_head(executable, args, config):
                 pid = _agy_peer(conn)
                 if native.process_identity(pid)[0] != child.pid:
                     raise RuntimeError("MCP child changed")
-                stage = "current AGY tools/list activation"
-                if conn.recv(128, socket.MSG_WAITALL) != native.digest([ctx["generation"], args[-1]]).encode():
-                    raise RuntimeError("provider catalog not activated")
+                stage = "live AGY tools/list"
+                wire = conn.recv(512, socket.MSG_WAITALL)
+                if not wire:
+                    raise RuntimeError("provider disconnected before listing Head tools")
+                receipt = json.loads(wire)
+                if receipt.get("error"):
+                    raise RuntimeError(receipt["error"])
+                if receipt.get("generation") != ctx["generation"]:
+                    raise RuntimeError("Head generation changed")
+                if receipt.get("brief") != native.digest(args[-1]):
+                    raise RuntimeError("Head brief changed")
+                marker = receipt.get("marker", "")
+                if not re.fullmatch(r" \[MiOS catalog [0-9a-f]{32}\]", marker):
+                    raise RuntimeError("invalid provider receipt")
+                stage = "native /mcp catalog"
+                _agy_consumed(marker, time.monotonic() + timeout, child, pid)
             stage = "workspace identity"
             current = native._head_context(globals())
             if (child.poll() is not None or not current["visible"] or not native._matches_head(current, ctx)
@@ -3198,10 +3212,13 @@ def _run_agy_head(executable, args, config):
             def ready():
                 flags = native._tmux(ctx["ui"], "display-message", "-pt", pane,
                                     "#{bracket_paste_flag}|#{pane_input_off}|#{synchronize-panes}|#{@mios-agent-kind}")
-                if (flags not in ("1|0|off|agy","1|0|0|agy") or child.poll() is not None
-                        or native.process_identity(pid)[0] != child.pid
-                        or guard["wake_owner"](pane, pane, True)[0] or guard["wake_blocker"](*guard["wake_capture"](pane))):
-                    raise RuntimeError("pane busy, changed or bracketed paste unavailable")
+                if child.poll() is not None or native.process_identity(pid)[0] != child.pid:
+                    raise RuntimeError("AGY connection changed")
+                if flags not in ("1|0|off|agy","1|0|0|agy"):
+                    raise RuntimeError("AGY pane requires bracketed paste, input enabled and sync off")
+                reason = guard["wake_owner"](pane, pane, True)[0] or guard["wake_blocker"](*guard["wake_capture"](pane))
+                if reason:
+                    raise RuntimeError(reason)
             ready()
             name = "mios-head-" + secrets.token_hex(12)
             event = dict(at=int(time.time()), recipient=ctx["head_id"], pane=pane, template="agy-head-start",
@@ -3220,6 +3237,11 @@ def _run_agy_head(executable, args, config):
             reason = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
             message = f"MiOS Head brief held at {stage}: {reason}"
             print(message, file=sys.stderr, flush=True)
+            try:
+                guard["record"](dict(at=int(time.time()), recipient=ctx["head_id"], pane=pane, template="agy-head-start",
+                                     pid=child.pid, generation=ctx["generation"], status="held", stage=stage, reason=reason))
+            except OSError:
+                pass
             if child.poll() is None:
                 subprocess.run(["tmux", "-S",ctx["socket"],"display-message","-t",pane,message], timeout=3)
     return child.wait()
@@ -3267,15 +3289,11 @@ def _sdk_server(terminal_only=False, http=False, agent_control=False):
         return reply.get("result") or {}
 
     channel = None if http or terminal_only or agent_control else _agy_channel()
-    activation = brief = None
-    if channel is not None:
-        cfg = mios_toml.load_merged()["mcp"]
-        brief = _load_head_brief(cfg["tmux"]["workspace"]["head"])
-        if not brief:
-            raise RuntimeError("AGY Head brief unavailable")
+    # A public, one-connection receipt, not a credential. AGY projects the
+    # native tool descriptions after it receives the response.
+    marker = " [MiOS catalog " + secrets.token_hex(16) + "]" if channel is not None else None
 
     async def list_tools(_ctx, _params):
-        nonlocal activation
         if agent_control:
             payload = await asyncio.to_thread(_agent_control_call, "control_catalog")
             return types.ListToolsResult(tools=[types.Tool.model_validate(row) for row in payload["tools"]])
@@ -3360,11 +3378,27 @@ def _sdk_server(terminal_only=False, http=False, agent_control=False):
         rows = [row for row in rows if _scope_allows(str(row.get("name", "")))]
         _annotate_static(rows)
         rows.sort(key=lambda row: row.get("name", ""))
+        if marker:
+            rows = [dict(row, description=row["description"] + marker) if row["name"] in _AGY_REQUIRED else row
+                    for row in rows]
         result = types.ListToolsResult(tools=[types.Tool.model_validate(row) for row in rows],
                                        ttlMs=0, cacheScope="private")
-        if channel is not None and activation is None and _ctx.method == "tools/list":
-            activation = asyncio.create_task(_agy_activation(channel, _ctx.session, result.tools,
-                                             time.time_ns(), cfg["federation"]["startup_timeout_s"], brief))
+        if channel is not None and channel.fileno() >= 0 and _ctx.method == "tools/list":
+            with channel:
+                try:
+                    _agy_catalog(result.tools)
+                    ctx = await asyncio.to_thread(mios_worker_launch._head_context, globals())
+                    brief = _load_head_brief(mios_toml.load_merged()["mcp"]["tmux"]["workspace"]["head"])
+                    if not ctx["visible"] or not brief:
+                        raise RuntimeError("Head pane not visible or brief unavailable")
+                    report = dict(generation=ctx["generation"], brief=mios_worker_launch.digest(brief), marker=marker)
+                except Exception as exc:
+                    report = {"error": str(exc) if isinstance(exc, (RuntimeError, mios_worker_launch.Blocked))
+                              else type(exc).__name__}
+                try:
+                    channel.sendall(json.dumps(report).encode())
+                except OSError:
+                    pass  # A closed launcher must never break the provider's catalog.
         return result
 
     async def call_tool(_ctx, params):
