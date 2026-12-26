@@ -1771,7 +1771,7 @@ def _observe_interactive_mcp(api, binding, name, response):
     except (OSError, ValueError, KeyError, TypeError, IndexError):
         # Optional diagnostic. Never replay a send or fail a valid tool call.
         return
-def relay_call(api, name, args):
+def relay_call(api, name, args, *, external_local_stdio=False):
     if name == "mios_agent_next":
         if not _bound_head(api) or args:
             raise Blocked("verified_head_required")
@@ -1788,7 +1788,10 @@ def relay_call(api, name, args):
         if head_list:
             online_only, limit = list_bounds(args)
             args = {k: v for k, v in args.items() if k not in LIST_ARGS}
-        data = api["_agent_relay_call"](name, args)
+        if external_local_stdio and name == "mios_agent_register":
+            data = api["_agent_relay_call"](name, args, external_local_stdio=True)
+        else:
+            data = api["_agent_relay_call"](name, args)
         if head_list:
             return head_list_page(data.get("agents", []), online_only, limit)
         if name == "mios_agent_list" and api.get("_VERIFIED_WORKSPACE") in ("workspace_head", "workspace_worker"):
