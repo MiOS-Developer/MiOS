@@ -24911,7 +24911,7 @@ RestartSec = "10s"
 TimeoutStartSec = "180s"
 
 [containers.mios-login-db.Unit]
-After = "network-online.target"
+After = "network-online.target mios-webtools-firstboot.service"
 ConditionPathExists = "/var/lib/mios/login/crt"
 ConditionVirtualization = [
   "|!container",
