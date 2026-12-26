@@ -291,6 +291,7 @@ QS.PanelWindow {
         const gap = row.spacing, sep = Glass.hairline + gap, has = {
             workspaces: shown("workspaces") ? workspaceGlyph.implicitWidth + gap : 0,
             sound: shown("sound") && sink && sink.audio ? soundGlyph.implicitWidth + gap : 0,
+            brightness: shown("brightness") && brightness !== null ? brightnessGlyph.implicitWidth + gap : 0,
             fps: shown("fps") ? fpsGlyph.implicitWidth + gap : 0,
             date: shown("date") ? dateGlyph.implicitWidth + gap : 0,
             notifications: shown("notifications") ? Glass.bar + gap : 0 }
@@ -555,6 +556,8 @@ QS.PanelWindow {
     function volumeIcon(pct, muted) {
         return muted || pct <= 0 ? "\u{f075f}" : pct < 34 ? "\u{f057f}" : pct < 67 ? "\u{f0580}" : "\u{f057e}"
     }
+    readonly property var brightness: screen && typeof shellState.brightnessFor === "function" ? shellState.brightnessFor(screen.name) : null
+    readonly property string brightnessText: brightness === null ? "" : "\u{f00e0} SDR " + brightness.percent + "%"
     readonly property string volumeText: volumePct < 0 ? "" : volumeIcon(volumePct, volumeMuted) + " " + (volumeMuted ? "muted" : volumePct + "%")
     // One wheel event (angleDelta.y, 120 per notch); returns the new level in percent, -1 when nothing changed.
     function volumeWheel(deltaY) {
@@ -688,6 +691,12 @@ QS.PanelWindow {
                         onWheel: wheel => pill.volumeWheel(wheel.angleDelta.y)
                     }
                 }
+                Glyph {
+                    id: brightnessGlyph
+                    visible: pill.shown("brightness") && pill.brightness !== null && pill.fits("brightness")
+                    text: pill.brightnessText
+                    Accessible.name: pill.brightness === null ? "Brightness unavailable" : "SDR brightness in HDR mode, " + pill.brightness.percent + "%"
+                }
                 Row {
                     id: batteryItems
                     spacing: Glass.gap
@@ -722,7 +731,7 @@ QS.PanelWindow {
                 }
 
                 Rectangle {
-                    visible: (dateGlyph.visible || timeGlyph.visible) && (netGlyph.visible || remoteGlyph.visible || soundGlyph.visible || batteryItems.width > 0 || sysmonItems.visible || fpsGlyph.visible)
+                    visible: (dateGlyph.visible || timeGlyph.visible) && (netGlyph.visible || remoteGlyph.visible || soundGlyph.visible || brightnessGlyph.visible || batteryItems.width > 0 || sysmonItems.visible || fpsGlyph.visible)
                     width: Glass.hairline; height: Glass.control; y: (Glass.bar - height) / 2
                     color: pill.theme.outlineColor
                 }
@@ -741,7 +750,7 @@ QS.PanelWindow {
                     Hit { onClicked: pill.popup = pill.popup === "calendar" ? "" : "calendar" }
                 }
                 Rectangle {
-                    visible: dateGlyph.visible || timeGlyph.visible || batteryItems.width > 0 || netGlyph.visible || soundGlyph.visible || sysmonItems.visible || fpsGlyph.visible
+                    visible: dateGlyph.visible || timeGlyph.visible || batteryItems.width > 0 || netGlyph.visible || soundGlyph.visible || brightnessGlyph.visible || sysmonItems.visible || fpsGlyph.visible
                     width: Glass.hairline; height: Glass.control; y: (Glass.bar - height) / 2
                     color: pill.theme.outlineColor
                 }
@@ -1015,6 +1024,7 @@ QS.PanelWindow {
                                     volume: { percent: pill.volumePct, muted: pill.volumeMuted, osd: pill.volumeOsd, text: pill.volumeText,
                                               chip: volumeChip.visible, sound_item: soundGlyph.visible, scroll: pill.volumeScroll,
                                               step_pct: pill.volumeStepPct, osd_ms: pill.volumeOsdMs, sink: pill.sink ? String(pill.sink.name) : "" },
+                                    brightness: { value: pill.brightness, text: pill.brightnessText, item: brightnessGlyph.visible },
                                     batteries_rect: batteriesPanel.toScreenRect,
                                     hud: { x: pill.hudScreenX, width: pill.width, alignment: pill.hudAlignment, shown: pill.visible,
                                            autohide: !!pill.reveal && pill.reveal.topActive, layer: pill.WlrLayershell.layer,
