@@ -8211,9 +8211,8 @@ enabled = true
 tui_python = "python3"         # shared Fedora Textual/Rich packages
 head_agent = ""                # empty opens the client chooser; NAME bypasses it
 worker_panes = 4
-# Workers one Agents page shows (at most; the viewport may fit fewer). More workers page with PageUp/PageDown
-# (--workspace-view page-up|page-down) instead of shrinking tiles; prefix M (--workspace-view toggle-workers) opens the full Agents grid.
-visible_workers = 12
+# The balanced grid fits the live roster to the viewport up to max_slots.
+# Page only when geometry requires it or an operator sets visible_workers.
 empty_spawn_cell = true
 empty_spawn_cell_label = "Agents"
 # Golden ratio: the head's share (38.2%) of EVERY head/monitor split -- this

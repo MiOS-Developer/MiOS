@@ -2153,7 +2153,6 @@ mcp.tmux.workspace.enabled  MIOS_MCP_TMUX_WORKSPACE_ENABLED
 mcp.tmux.workspace.tui_python  MIOS_MCP_TMUX_WORKSPACE_TUI_PYTHON
 mcp.tmux.workspace.head_agent  MIOS_MCP_TMUX_WORKSPACE_HEAD_AGENT
 mcp.tmux.workspace.worker_panes  MIOS_MCP_TMUX_WORKSPACE_WORKER_PANES
-mcp.tmux.workspace.visible_workers  MIOS_MCP_TMUX_WORKSPACE_VISIBLE_WORKERS
 mcp.tmux.workspace.empty_spawn_cell  MIOS_MCP_TMUX_WORKSPACE_EMPTY_SPAWN_CELL
 mcp.tmux.workspace.empty_spawn_cell_label  MIOS_MCP_TMUX_WORKSPACE_EMPTY_SPAWN_CELL_LABEL
 mcp.tmux.workspace.head_percent  MIOS_MCP_TMUX_WORKSPACE_HEAD_PERCENT
