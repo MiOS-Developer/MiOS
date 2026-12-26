@@ -211,7 +211,7 @@ SW_NEVER = ("/portal/home.json", "/portal/home/", "/portal/status", "/portal/sta
             "/v1/", "/api/")
 
 _PORTAL_SW = (
-    "var C='mios-portal-v21';\n"
+    "var C='mios-portal-v26';\n"
     "var SHELL=" + json.dumps(list(SW_SHELL)) + ";\n"
     "var NEVER=" + json.dumps(list(SW_NEVER)) + ";\n"
     "function never(p){return NEVER.some(function(n){return p.indexOf(n)===0;});}\n"
@@ -222,19 +222,20 @@ _PORTAL_SW = (
     ".catch(function(){});}));}).catch(function(){}));});\n"
     "self.addEventListener('activate',function(e){e.waitUntil("
     "caches.keys().then(function(ks){return Promise.all(ks.map(function(k){"
-    "return k===C?null:caches.delete(k);}));}).then(function(){"
+    "return k!==C&&/^mios-portal-v[0-9]+$/.test(k)?caches.delete(k):null;}));}).then(function(){"
     "return self.clients.claim();}));});\n"
     "// Navigations are ALWAYS network (never cached) so the portal HTML can never go stale in an installed PWA and a\n"
     "// lost phone keeps no copy of a page; without a network the offline page answers. Of the rest only the shell is\n"
     "// answered here (network first, its last copy offline); everything else, NEVER above first, goes straight out.\n"
     "self.addEventListener('fetch',function(e){var req=e.request;if(req.method!=='GET')return;"
     "var u=new URL(req.url);if(u.origin!==location.origin)return;"
+    "if(u.pathname==='/portal/home/wallpaper')return;"
     "if(req.mode==='navigate'){"
-    "e.respondWith(fetch(req).catch(function(){return caches.match('/portal/offline');}));return;}"
+    "e.respondWith(fetch(req).catch(function(){return caches.match('/portal/offline',{cacheName:C});}));return;}"
     "if(never(u.pathname)||SHELL.indexOf(u.pathname)<0)return;"
     "e.respondWith(fetch(req).then(function(r){if(r&&r.status===200&&!r.redirected){var cp=r.clone();"
     "caches.open(C).then(function(c){c.put(req,cp);});}return r;})"
-    ".catch(function(){return caches.match(req);}));});\n")
+    ".catch(function(){return caches.match(req,{cacheName:C});}));});\n")
 
 
 def offline_html(merged=None) -> str:

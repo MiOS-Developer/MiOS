@@ -13,6 +13,8 @@ ConditionVirtualization=|!container
 ConditionVirtualization=|wsl
 Description='MiOS' Git forge (Forgejo)
 Requires=mios-shared-data@forge.service
+StartLimitBurst=5
+StartLimitIntervalSec=900
 Wants=network-online.target
 
 [Container]
@@ -37,7 +39,6 @@ Environment=FORGEJO__log__LEVEL=Info
 Environment=FORGEJO__log__MODE=console
 Environment=FORGEJO__git_0X2E_timeout__MIGRATE=3600
 Environment=FORGEJO__git_0X2E_timeout__MIRROR=3600
-Environment=USER=git
 EnvironmentFile=/etc/mios/install.env
 Exec=forgejo web
 GlobalArgs=--storage-opt=additionalimagestore=/usr/lib/bootc/storage

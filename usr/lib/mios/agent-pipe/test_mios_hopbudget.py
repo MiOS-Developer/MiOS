@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Standalone assert-script unit test for mios_hopbudget (WS-4 hop-budget guard + effort scaling). Pure stdlib, no server.py/...
+# AI-hint: Stdlib unit tests for mios_hopbudget (WS-4 hop-budget guard and effort scaling).
+# AI-related: usr/lib/mios/agent-pipe/mios_hopbudget.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Unit tests for mios_hopbudget (WS-4)."""
 

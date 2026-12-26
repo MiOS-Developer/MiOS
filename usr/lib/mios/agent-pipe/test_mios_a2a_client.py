@@ -22,6 +22,7 @@ def _mkdtemp_cleaned(*a, **kw):
 tempfile.mkdtemp = _mkdtemp_cleaned
 
 import unittest
+from unittest import mock
 
 import mios_a2a_client
 _ORIG_SELF_PEER_URL = mios_a2a_client._a2a_self_peer_url
@@ -141,6 +142,33 @@ class TestProbePeer(_A2AClientBase):
         self.assertEqual(registry["a2a:p1"]["lane"], "remote")
         self.assertGreaterEqual(cache["invalidated"], 1)
 
+    def test_card_signature_is_recorded_and_blocks_nothing(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from mios_pipe.federation.agentcard_sign import _agent_card_signature
+        from mios_pipe.identity import principal
+        key = Ed25519PrivateKey.generate()
+        signed = {"name": "Peer", "skills": []}
+        signed["signatures"] = [_agent_card_signature(
+            signed, load_priv_fn=lambda: key, kid_fn=lambda: "peer-v1")]
+        cases = (("p1", signed, "ok", False),
+                 ("p1", {**signed, "name": "Impostor"}, "invalid_signature", True),
+                 ("p2", signed, "no_public_key", False),
+                 ("p1", {"name": "Peer"}, "unsigned", False))
+        for pid, card, reason, warned in cases:
+            peers = {}
+
+            async def _fetch(url, headers, timeout_s=10.0):
+                return {**card, "_fetched_from": url}
+
+            _base_configure(peers=peers, peer_skills={}, registry={},
+                            reputation=_FakeReputation(), client=_FakeClient({}), fetch_card=_fetch)
+            with mock.patch.object(principal, "_passport_load_public",
+                                   lambda a: key.public_key() if a == "p1" else None), \
+                    mock.patch.object(mios_a2a_client.log, "warning") as warn:
+                _run(mios_a2a_client._a2a_probe_peer({"id": pid, "url": "http://a:8640"}))
+            self.assertEqual((peers[pid]["card_signature"], peers[pid]["status"]), (reason, "ready"))
+            self.assertEqual(any("does not match its key" in c.args[0] for c in warn.call_args_list), warned)
+
     def test_reads_v1_card_protocol_version_from_interfaces(self):
         peers, peer_skills, registry = {}, {}, {}
 
@@ -193,6 +221,12 @@ class TestSendMessageToPeer(_A2AClientBase):
         self.assertEqual(msg["parts"][0]["mediaType"], "text/plain")
         self.assertNotIn("kind", msg["parts"][0])
         self.assertEqual(rep.calls, [("p1", True)])
+        self.assertNotIn("mios-without", client.last["headers"])
+        import mios_callers
+        held = mios_callers.without.set("desktop")
+        self.addCleanup(mios_callers.without.reset, held)
+        _run(mios_a2a_client._a2a_send_message_to_peer("p1", "hello peer"))
+        self.assertEqual(client.last["headers"]["mios-without"], "desktop", "the other machine keeps its desktop too")
 
     def test_send_unwraps_bare_task_result(self):
         peers = {"p1": {"id": "p1", "url": "http://a:8640", "status": "ready",
@@ -252,6 +286,31 @@ class TestDiscoveryHelpers(_A2AClientBase):
             self.assertFalse(f("http://127.0.0.1:8700"))
         finally:
             os.environ.pop("MIOS_PORTS_AGENT_PIPE", None)
+
+    def test_self_peer_url_follows_legacy_alias_ssot_reallocation_and_ignores_unexpanded_placeholder(self):
+        from unittest.mock import patch
+        import mios_pipe.kernel.config as cfg
+
+        f = mios_a2a_client._a2a_self_peer_url
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("MIOS_PORTS_AGENT_PIPE", None)
+            os.environ.pop("MIOS_PORT_AGENT_PIPE", None)
+            # Positive: reallocated [ports].agent_pipe is followed without hardcoded 8700.
+            with patch.object(cfg, "_toml_section", return_value={"agent_pipe": 9701}):
+                self.assertTrue(f("http://127.0.0.1:9701/v1"))
+                self.assertFalse(f("http://127.0.0.1:8700/v1"))
+                # Planted negative: unexpanded systemd placeholder does not match literally or fall back to 8700.
+                os.environ["MIOS_PORTS_AGENT_PIPE"] = "${MIOS_PORTS_AGENT_PIPE}"
+                self.assertTrue(f("http://127.0.0.1:9701/v1"))
+                self.assertFalse(f("http://127.0.0.1:${MIOS_PORTS_AGENT_PIPE}/v1"))
+                # Positive: legacy MIOS_PORT_AGENT_PIPE alias is honoured when canonical is unexpanded.
+                os.environ["MIOS_PORT_AGENT_PIPE"] = "9100"
+                self.assertTrue(f("http://127.0.0.1:9100/v1"))
+                self.assertFalse(f("http://127.0.0.1:9701/v1"))
+                # Positive: canonical MIOS_PORTS_AGENT_PIPE beats legacy alias.
+                os.environ["MIOS_PORTS_AGENT_PIPE"] = "8650"
+                self.assertTrue(f("http://127.0.0.1:8650/v1"))
+                self.assertFalse(f("http://127.0.0.1:9100/v1"))
 
     def test_fetch_card_falls_through_candidates_and_tags_origin(self):
         client = _FetchClient([

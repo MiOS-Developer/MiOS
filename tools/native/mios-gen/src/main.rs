@@ -1454,6 +1454,22 @@ enum DockAction {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Open an installed Flatpak app on this account's desktop for another machine's dock (JSON receipt).
+    Receive {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// The app; with --check it may be left out, which asks only whether a desktop is running here.
+        #[arg(long)]
+        app: Option<String>,
+        /// Only say whether it could open here; start nothing.
+        #[arg(long)]
+        check: bool,
+    },
+    /// Ask the other MiOS machines whether they can take apps, for the next `targets` (JSON).
+    MeshProbe {
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
     /// Run the Phosh on-screen keyboard inside the expanded dock (layer surface rewritten to the dock's rect).
     Osk {
         #[arg(long)]
@@ -2719,6 +2735,14 @@ fn main() -> ExitCode {
                     dry_run,
                 )
                 .map(|v| println!("{v}")),
+                DockAction::Receive { root, app, check } => {
+                    dock::receive(&root.unwrap_or_else(|| PathBuf::from("/")), app.as_deref(), check)
+                        .map(|v| println!("{v}"))
+                }
+                DockAction::MeshProbe { root } => {
+                    dock::mesh_probe(&root.unwrap_or_else(|| PathBuf::from("/")))
+                        .map(|v| println!("{v}"))
+                }
                 DockAction::Osk {
                     root,
                     width,

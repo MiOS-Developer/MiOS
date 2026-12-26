@@ -3,7 +3,7 @@
 # prefilter_classify_timeout_s and prefilter_conversational_bypass_mode reach the
 # agent-pipe layer-1 classify calls through the real layered mios.toml loader,
 # and unusable values are rejected (logged, legacy default restored, no crash).
-# AI-related: usr/share/mios/mios.toml [routing]; agent-pipe mios_pipe/kernel/config.py;
+# AI-related: usr/share/mios/mios.toml, usr/lib/mios/agent-pipe/mios_pipe/kernel/config.py
 #             agent-pipe mios_pipe/routing/classify.py.
 """task_281: three [routing] key families read by the agent-pipe classify plane.
 

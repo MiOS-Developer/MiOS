@@ -456,6 +456,77 @@ version = "untouched"
         assert_eq!(image_tag("localhost:5000/x"), None);
     }
 
+    fn sha256_tar_member(archive: &Path, member: &str) -> Result<String, String> {
+        use std::io::{Read, Seek, SeekFrom};
+
+        let mut file =
+            fs::File::open(archive).map_err(|e| format!("{}: {e}", archive.display()))?;
+        let mut header = [0u8; 512];
+        loop {
+            match file.read_exact(&mut header) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                Err(e) => return Err(format!("{}: {e}", archive.display())),
+            }
+            if header.iter().all(|&b| b == 0) {
+                break;
+            }
+            let trim_nul = |slice: &[u8]| -> String {
+                let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+                String::from_utf8_lossy(&slice[..end]).into_owned()
+            };
+            let name = trim_nul(&header[0..100]);
+            let prefix = trim_nul(&header[345..500]);
+            let full = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let normalized = full.trim_start_matches("./");
+            let size_raw = trim_nul(&header[124..136]);
+            let size = u64::from_str_radix(size_raw.trim(), 8).map_err(|e| {
+                format!("{}: invalid tar size {size_raw:?}: {e}", archive.display())
+            })?;
+            let padded = size.div_ceil(512) * 512;
+            if normalized == member {
+                let mut hasher = Sha256::new();
+                let mut remaining = size;
+                let mut buf = [0u8; 8192];
+                while remaining > 0 {
+                    let want =
+                        usize::try_from(remaining.min(buf.len() as u64)).unwrap_or(buf.len());
+                    file.read_exact(&mut buf[..want])
+                        .map_err(|e| format!("{}:{member}: {e}", archive.display()))?;
+                    hasher.update(&buf[..want]);
+                    remaining -= want as u64;
+                }
+                return Ok(hasher
+                    .finalize()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect());
+            }
+            file.seek(SeekFrom::Current(padded as i64))
+                .map_err(|e| format!("{}: seek past {full}: {e}", archive.display()))?;
+        }
+        Err(format!("{member} not found in {}", archive.display()))
+    }
+
+    fn sha256_vendored(root: &Path, vendored: &str) -> Result<String, String> {
+        let rel = vendored.trim_start_matches('/');
+        let direct = root.join(rel);
+        if direct.is_file() {
+            return sha256_file(&direct);
+        }
+        if let Some(member) = rel.strip_prefix("usr/share/mios/vendored/") {
+            let archive = root.join("usr/share/mios/vendored/assets.tar");
+            if archive.is_file() {
+                return sha256_tar_member(&archive, member);
+            }
+        }
+        sha256_file(&direct)
+    }
+
     #[test]
     fn the_shipped_pins_are_complete() {
         let root = std::env::var_os("MIOS_TEST_ROOT")
@@ -476,7 +547,7 @@ version = "untouched"
                     a.arch
                 );
                 if let Some(v) = &a.vendored {
-                    let got = sha256_file(&root.join(v.trim_start_matches('/'))).unwrap();
+                    let got = sha256_vendored(&root, v).unwrap();
                     assert_eq!(got, a.sha256, "{v} is not the {} pin", p.component);
                 }
             }

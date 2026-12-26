@@ -118,6 +118,37 @@ mios_postcheck_unit_execs() {
     [[ -n "$miosd" ]] || die "Unit exec gate: native miosd is missing"
     "$miosd" unit-exec-check --root "$root" || die "Unit exec gate: an enabled unit names a program the image does not carry"
 }
+
+# Publish-only gate for the artifacts generated during bake. 90-generate-sbom
+# intentionally degrades open so local and non-publish bakes can continue; the
+# image must carry complete, non-empty provenance before it is pushed.
+mios_postcheck_sbom_publish() {
+    local root="${1:-/}" dir f have_cyclonedx=0 have_spdx=0 name
+    if [[ "${PUBLISH:-false}" != "true" ]]; then
+        mios_skip "PUBLISH=${PUBLISH:-unset} -- SBOM publish gate"
+        return 0
+    fi
+
+    dir="${root%/}/usr/share/mios/artifacts/sbom"
+    [[ -d "$dir" ]] || die "SBOM publish gate: artifact directory missing: $dir"
+    for f in "$dir"/*.cyclonedx.json; do
+        [[ -s "$f" ]] && have_cyclonedx=1
+    done
+    [[ "$have_cyclonedx" == "1" ]] \
+        || die "SBOM publish gate: missing or empty CycloneDX JSON in $dir"
+    for f in "$dir"/*.spdx.txt; do
+        [[ -s "$f" ]] && have_spdx=1
+    done
+    [[ "$have_spdx" == "1" ]] \
+        || die "SBOM publish gate: missing or empty SPDX tag-value SBOM in $dir"
+
+    for name in binaries.tsv bound-images.tsv models.tsv; do
+        [[ -s "$dir/$name" ]] \
+            || die "SBOM publish gate: missing or empty $dir/$name"
+    done
+    mios_ok "SBOM publish gate: non-empty CycloneDX, SPDX and three TSVs are present"
+}
+
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 
 mios_step "'MiOS' build-time validation"
@@ -174,6 +205,8 @@ mios_ok "No packit COPR repo; \$releasever pinned to the base release"
 
 mios_log "Validate enabled units can exec their programs"
 mios_postcheck_unit_execs /
+
+mios_postcheck_sbom_publish /
 
 mios_log "Verify critical system binaries"
 CRITICAL_TOOLS=(podman bootc cockpit-bridge rpm-ostree)
@@ -707,6 +740,25 @@ if [[ -d "$_lbi_dir" ]]; then
         mios_ok "Every bound-images.d symlink resolves to a baked image"
     fi
 fi
+fi
+
+if [[ -x /usr/libexec/mios/mios-render-quadlets && -d /usr/share/containers/systemd ]]; then
+    mios_log "Validate QUADLET-RENDERED: image units carry no unbaked placeholders"
+    _rq_out="$(env -i PATH="$PATH" HOME="${HOME:-/root}" /usr/libexec/mios/mios-render-quadlets --root / --check 2>&1)" \
+        || { printf '%s\n' "$_rq_out" >&2; die "QUADLET-RENDERED: mios-render-quadlets --root / --check failed"; }
+    if ! printf '%s\n' "$_rq_out" | grep -q '(0 would change at bake)'; then
+        printf '%s\n' "$_rq_out" >&2
+        die "QUADLET-RENDERED: unrendered placeholders remain on / (34-render-quadlets.sh must target / during image bake)"
+    fi
+    mios_ok "QUADLET-RENDERED: 0 unrendered units on /"
+fi
+
+if [[ -f /usr/lib/systemd/system/mios-secret-init.service ]] && command -v systemctl >/dev/null 2>&1; then
+    if grep -qsE '^[[:space:]]*enable[[:space:]]+mios-secret-init\.service' /usr/lib/systemd/system-preset/90-mios.preset; then
+        _si_state="$(systemctl --root=/ is-enabled mios-secret-init.service 2>/dev/null || true)"
+        [[ "$_si_state" == "enabled" ]] || die "PRESET-ENABLE: mios-secret-init.service is '${_si_state}' despite 90-mios.preset enable"
+        mios_ok "PRESET-ENABLE: mios-secret-init.service is enabled"
+    fi
 fi
 
 mios_ok "Validation successful"

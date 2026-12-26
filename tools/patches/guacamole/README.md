@@ -11,13 +11,13 @@ The browser-facing catalog and other transports stay unchanged.
 1. Check out Apache guacamole-server at
    `1f664e08feae6e7d15d8146b78acab2e6fb470ae`. Apply
    `guacamole-vnc-x509.patch` and copy `mios-libvnc-x509-plain.patch`
-   into its root. The patched Dockerfile checks out LibVNCServer 0.9.15
+   into its root. The patched Dockerfile checks out LibVNCServer
    at `9b54b1ec32731bd23158ca014dc18014db4194c3`.
 2. Build the upstream Dockerfile with Podman. Set build arguments
    `LIBVNCCLIENT_OPTS=-DWITH_GNUTLS=OFF -DWITH_OPENSSL=ON -DWITH_EXAMPLES=OFF -DWITH_TESTS=OFF`,
    `WITH_FREERDP=2.11.7`, and `WITH_LIBWEBSOCKETS=v4.3.5`.
 3. To preserve the stock MiOS guacd dependencies, overlay only
-   `/opt/guacamole/lib/libvncclient.so.0.9.15` and
+   the versioned `/opt/guacamole/lib/libvncclient.so.*` that build produced and
    `/opt/guacamole/lib/libguac-client-vnc.so.0.0.0` from that build onto
    the exact stock image. Check the overlay links correctly against that
    image and run `tests/fixtures/guacamole/x509_smoke.py` against an
@@ -104,6 +104,7 @@ without sending RFB SetDesktopSize.
 For a private software-capture site, the generator now automatically sets
 `encodings = "raw"` and `"disable-display-resize" = true` only when
 `[remote.vnc]` explicitly has `mode = "own"` and `capture_dmabuf = false`.
+A host that sets either key in `[guacamole.sessions.mios.parameters]` keeps its own value.
 Only the local loopback `mios` VNC mapping receives the fallback. Other
 MiOS nodes, shared screens, GNOME, and SSH keep their settings. Nothing
 changes TLS, PAM, or browser compression. On upgrade, remove any earlier
@@ -120,6 +121,11 @@ the actual B550 compositor or browser.
 Add `--duplex` to require a browser pointer event to reach the VNC peer
 and a changed desktop image to come back before disconnecting. The first
 image alone is not evidence that a mobile session stays interactive.
+Use `--browser-fit --raw --sustained` for 20 distinct pointer coordinates
+and 20 changed complete images across at least 40 seconds, with no backend
+resize. Run on an isolated loopback guacd with a disposable test CA. A pass
+covers the guacd-to-RFB protocol and image output, not the Portal WebSocket
+or drawing and touch in an installed iPhone app.
 
 When guacd reports a generic failure after the VNC connection opens, its
 operator log can additionally report an allowlisted RFB receive reason

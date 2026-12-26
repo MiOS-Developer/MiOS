@@ -1,5 +1,5 @@
 # AI-hint: Parse the exact fetched PowerShell bytes without executing installer, resume, elevation, or provisioning code.
-# AI-related: Get-MiOS.ps1, bootstrap.ps1, install.ps1, build-mios.ps1
+# AI-related: Get-MiOS.ps1, build-mios.ps1
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$BootstrapRoot, [string]$EntryPath)
 $ErrorActionPreference = 'Stop'
@@ -81,7 +81,15 @@ foreach ($invalidUrl in @(
 Check ($sources['bootstrap.ps1'].Contains('/Get-MiOS.ps1') -and $sources['bootstrap.ps1'].Contains('[scriptblock]::Create($src)')) 'Bootstrap web forwarding parses the canonical entry payload'
 Check ($sources['install.ps1'].Contains('/field/MiOS-Field.ps1') -and $sources['install.ps1'].Contains('Invoke-RestMethod $url | Invoke-Expression')) 'legacy install forwarding consumes the tested Field launcher'
 Check ($sources['field/autounattend/Invoke-MiOSProvision.ps1'].Contains('/Get-MiOS.ps1') -and $sources['field/autounattend/Invoke-MiOSProvision.ps1'].Contains('[scriptblock]::Create($src)')) 'provisioning consumes the tested canonical entry payload'
-Check ($entryText.Contains('/build-mios.ps1?cb=') -and $entryText.Contains('[scriptblock]::Create(`$src)')) 'the generated build command consumes the tested build payload'
+# The build command lives in the tracked profile that the entry installs. Only the system repository ships that file.
+$profilePath = Join-Path (Split-Path $PSScriptRoot -Parent) 'powershell/profile.ps1'
+Check ($entryText.Contains("'powershell\profile.ps1'")) 'the entry installs the tracked profile'
+if (Test-Path -LiteralPath $profilePath) {
+    $build = (Definition (Parse-Text ([IO.File]::ReadAllText($profilePath))).Ast 'mios-build').Extent.Text
+    Check ($build.Contains('/build-mios.ps1?cb=') -and $build.Contains('[scriptblock]::Create($src)')) 'the build command consumes the tested build payload'
+} else {
+    Write-Host '  SKIP the build command: no powershell/profile.ps1 beside these tests'
+}
 
 # This plant reproduces the published failure even though the on-disk parser accepts BOMs.
 $bom = [Text.Encoding]::UTF8.GetPreamble()
@@ -97,6 +105,8 @@ Check $createRefused 'ScriptBlock.Create also refuses the BOM-planted web entry'
 $workerDefinition = (Definition $entryAst 'Get-MiosMachineWorkerScript').Extent.Text
 $worker = & {
     param($Definition, $Source)
+    # The worker carries the settings reader that the entry loads beside itself.
+    $Script:MiosTomlSource = 'function Get-MiosTomlValue { }'
     . ([scriptblock]::Create($Definition))
     Get-MiosMachineWorkerScript -Source $Source
 } $workerDefinition $entryText

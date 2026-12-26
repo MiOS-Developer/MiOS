@@ -1,6 +1,6 @@
 # AI-hint: The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/stats (this machine's quick stats for the Overview of every Portal of the mesh: counts only, readable cross-origin with the person's session by an https page of this tailnet's MagicDNS suffix or the public host, CORS with credentials), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session` (a [nanokvm].devices host: its AI Mode and NanoKVM viewer https pages instead), its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, /usr/lib/mios/ts/portal/facts.ts, /usr/share/mios/portal/home.js, src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish), /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml, mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions] [nanokvm], /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py (style_tokens), /usr/lib/mios/ts/portal/mesh.ts (the Overview that reads GET /portal/home/stats), /usr/lib/mios/agent-pipe/mios_pipe/auth.py (MESH_READS)
-# AI-functions: home_config, mesh_limits, ssot_facts, nanokvm_devices, nanokvm_desktops, glass_frost, glass_tokens, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, system_facts, parse_volumes, volumes, parse_interfaces, containers, accounts, portal_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, desktop_facts, quick_stats, mesh_suffixes, origin_allowed, cors_headers, home_enabled, plain_list, shell_response, home_page
+# AI-functions: home_config, mesh_limits, ssot_facts, nanokvm_devices, nanokvm_desktops, glass_frost, glass_tokens, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, system_facts, parse_volumes, volumes, parse_interfaces, containers, accounts, portal_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, desktop_facts, quick_stats, mesh_suffixes, origin_allowed, portal_origins, desktop_place, cors_headers, home_enabled, plain_list, shell_response, home_page
 
 from __future__ import annotations
 
@@ -33,6 +33,7 @@ DESKTOPS_OBJECT = "mios.portal.home.desktops"
 _LIB = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
 _TREE = os.path.normpath(os.path.join(_LIB, "..", "..", ".."))
 BUNDLE = os.path.join(_TREE, "usr", "share", "mios", "portal", "home.js")
+WALLPAPER = os.path.join(_TREE, "usr", "share", "mios", "branding", "living-wallpaper.html")
 # Fixed safety bounds on what the server reads back, not display choices.
 _MAX_SNAPSHOT, _MAX_OUT, _MAX_LIST, _MAX_TEXT = 1 << 20, 1 << 20, 64, 200
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@%-]{0,252}")
@@ -164,6 +165,13 @@ def ssot_facts(merged: Json, home: Json) -> Json:
     ai_mode = _table(kvm, "ai_mode")
     port = ai_mode.get("port")
     vport = _table(kvm, "viewer").get("port")
+    hdmi = _table(kvm, "hdmi")
+    k3s = _table(merged, "k3s")
+    workloads = {name: {"tailscale_service": _text(w.get("tailscale_service"), 64),
+                        "port_key": _text(w.get("port_key"), 64),
+                        "class": _text(w.get("class"), 8)}
+                 for name, w in _table(k3s, "workloads").items() if isinstance(w, dict) and _ID.fullmatch(name)}
+    per_blade = {name: _text(reason, 240) for name, reason in _table(k3s, "per_blade").items() if _ID.fullmatch(name)}
     return {"home": {k: home[k] for k in ("title", "refresh_s", "phone_max_px", "nav", "lanes", "hide_apps", "labels",
                                           "category_labels", "app_paths", "hosts_show_offline", "pins",
                                           "probe_timeout_s", "mesh_stats", "live_desktops", "history_samples")},
@@ -171,6 +179,7 @@ def ssot_facts(merged: Json, home: Json) -> Json:
             "ports": ports, "port_categories": cats,
             "serve": {"enabled": serve.get("enabled") is True, "routes": routes},
             "services": {"enabled": svc.get("enabled") is True, "items": items},
+            "cluster": {"workloads": workloads, "per_blade": per_blade},
             "urls": _str_map(_table(merged, "urls")), "units": {k: u for k, u in _str_map(_table(merged, "units")).items() if u not in personal},
             "peers": peers, "host_tags": _strs(svc.get("host_tags")), "node_os": _strs(sessions.get("node_os")),
             "remote_sessions": remote.get("enabled") is True,
@@ -178,7 +187,11 @@ def ssot_facts(merged: Json, home: Json) -> Json:
             "nanokvm": {"title": _text(ai_mode.get("title")), "port": port if type(port) is int and 0 < port < 65536 else None,
                         "embedded": ai_mode.get("embedded") is True,
                         "viewer_port": vport if type(vport) is int and 0 < vport < 65536 else None,
-                        "devices": [d for d in map(_name, _strs(kvm.get("devices"))) if d] if kvm.get("enabled") is True else []}}
+                        "devices": [d for d in map(_name, _strs(kvm.get("devices"))) if d] if kvm.get("enabled") is True else [],
+                        "hdmi": {"capture_modes": _strs(hdmi.get("capture_modes")),
+                                 "preferred": _text(hdmi.get("preferred"), 32),
+                                 "video_modes": _strs(hdmi.get("video_modes")),
+                                 "passthrough_vrr": hdmi.get("passthrough_vrr") if type(hdmi.get("passthrough_vrr")) is int else 0}}}
 
 
 # Hyprglass' own fallbacks (hyprglass src/BuiltInPresets.hpp), the subset the page draws, copied from mios-gen's
@@ -268,6 +281,8 @@ def glass_tokens(merged: Json) -> Json:
     fallback = {
         "radius": (decoration.get("rounding"), pstyle.get("radius_px"), pstyle.get("rad_px")),
         "inset": (shell.get("inset_px"), pstyle.get("inset_px")),
+        "dock_height": (shell.get("dock_height_px"),),
+        "edge_margin": (shell.get("edge_margin_px"),),
         "fill": (states.get("focused_pct"), shell.get("fill_opacity_pct"), pstyle.get("fill_opacity_pct"), pstyle.get("fill_pct")),
         "outline": (shell.get("outline_opacity_pct"), pstyle.get("outline_opacity_pct"), pstyle.get("outline_pct")),
         "page": (_table(merged, "theme", "web").get("page_opacity_pct"),),
@@ -278,6 +293,9 @@ def glass_tokens(merged: Json) -> Json:
             if type(value) is int and value >= 0:
                 out[key] = value
                 break
+    power = _number(shell.get("corner_power"))
+    if power is not None and 2 <= power <= 10:
+        out["corner_power"] = power
     chain, builtin, config = _hyprglass_preset(merged)
     if not chain:
         return out
@@ -293,6 +311,50 @@ def glass_tokens(merged: Json) -> Json:
     return out
 
 
+def wallpaper_params(merged: Json) -> Json:
+    """Project only the wallpaper palette/motion query contract, never paths or user data."""
+    branding = _table(merged, "branding")
+    if branding.get("living_wallpaper") is not True or branding.get("living_wallpaper_mode") != "shader":
+        return {}
+    palette = _table(merged, "colors")
+    theme = _table(merged, "theme", "wallpaper")
+    motion = _table(theme, "motion")
+    native = _table(theme, "native")
+    params: Json = {}
+    for slot in range(16):
+        entries = [v for k, v in palette.items() if k.startswith(f"ansi_{slot}_")]
+        if len(entries) != 1 or not isinstance(entries[0], str) or not re.fullmatch(r"#[\dA-Fa-f]{6}", entries[0], re.ASCII):
+            return {}
+        params[f"a{slot}"] = entries[0][1:]
+    for role in ("bg", "fg"):
+        value = palette.get(role)
+        if not isinstance(value, str) or not re.fullmatch(r"#[\dA-Fa-f]{6}", value, re.ASCII):
+            return {}
+        params[role] = value[1:]
+    for key, value, low, high in (
+        ("fps", theme.get("framerate"), 1, 240),
+        ("mobileFps", theme.get("edge_mobile_fps"), 1, 30),
+        ("speed", motion.get("speed"), 0, 10),
+        ("dpr", motion.get("dpr_cap"), 0.25, 8),
+        ("sim", motion.get("sim_scale"), 0.05, 2),
+        ("nativeSim", native.get("sim_scale"), 0.05, 2),
+        ("n", motion.get("emitters"), 1, 24),
+    ):
+        number = _number(value)
+        if number is None or not low <= number <= high:
+            return {}
+        params[key] = number
+    weights = motion.get("weights")
+    if not isinstance(weights, list) or len(weights) != 16:
+        return {}
+    for slot, value in enumerate(weights):
+        number = _number(value)
+        if number is None or not 0 <= number <= 1:
+            return {}
+        params[f"w{slot}"] = number
+    return params
+
+
 def boot_payload(home: Json, user: str, host: str, merged: Optional[Json] = None) -> Json:
     """What the shell renders before the first facts: title, user, host, navigation, pins, breakpoint, cadence, theme,
     glass and the [theme.portal_style] tokens (portal_glass.style_tokens); style_stale ({file, missing}) when the installed
@@ -301,6 +363,7 @@ def boot_payload(home: Json, user: str, host: str, merged: Optional[Json] = None
             "phone_max_px": home["phone_max_px"], "refresh_s": home["refresh_s"],
             "mode": _text(_table(merged or {}, "theme").get("mode"), 8), "glass": glass_tokens(merged or {}),
             "style": portal_glass.style_tokens(merged or {}),
+            "wallpaper": wallpaper_params(merged or {}),
             **({"style_stale": stale} if (stale := portal_glass.style_health()) else {})}
 
 
@@ -993,6 +1056,40 @@ def origin_allowed(origin: str, host_header: str) -> bool:
     return False
 
 
+def portal_origins(ssot: Json, tailnet: Json) -> list[str]:
+    """The https origins of the mesh's own Portals, which may show this machine's desktop on top of their page: the names
+    of the Tailscale Services that carry the portal route (also one only other machines serve), and each machine with a [tailscale.services].host_tags tag.
+    Never a wildcard: a phone, a guest or an untagged device of the tailnet is not in it. [] when the tailnet is unknown."""
+    suffix = str(tailnet.get("suffix") or "").strip(".").lower()
+    if suffix.count(".") < 2 or not suffix.endswith(".ts.net") or not _LABELS.fullmatch(suffix):
+        return []
+    names = {f"{label}.{suffix}" for label, s in ssot["services"]["items"].items() if "portal" in s["routes"]}
+    tags = set(ssot["host_tags"])
+    for host in [tailnet.get("self") or {}, *(tailnet.get("peers") or [])]:
+        dns = str(host.get("dns_name") or "").rstrip(".").lower()
+        if tags & set(host.get("tags") or []) and dns.endswith("." + suffix):
+            names.add(dns)
+    return sorted("https://" + n for n in names if _LABELS.fullmatch(n))
+
+
+async def desktop_place(merged: Json) -> tuple[set[str], list[str]]:
+    """(this machine's names, portal_origins) for /portal/desktop?own=1, from the cached facts; asked for once when there
+    are none yet. No answer is no origin: the page is then shown by this Portal alone."""
+    import socket
+    hit = _CACHE.get("facts")
+    if not hit or not (hit[2].get("tailnet") or {}).get("suffix"):
+        try:
+            await collect_facts("", "https", "", [], merged)
+        except Exception:  # noqa: BLE001 -- the desktop still opens on its own Portal
+            log.warning("portal desktop: no mesh facts", exc_info=True)
+        hit = _CACHE.get("facts")
+    tailnet = (hit[2].get("tailnet") or {}) if hit else {}
+    me = tailnet.get("self") or {}
+    names = {str(_table(merged, "guacamole").get("self_name") or ""), str(me.get("name") or ""),
+             str(me.get("dns_name") or "").split(".")[0], socket.gethostname().split(".")[0]}
+    return {n.lower() for n in names if n}, portal_origins(hit[1], tailnet) if hit else []
+
+
 def cors_headers(origin: str) -> dict[str, str]:
     """What lets an allowed page read the answer with the person's session (origin_allowed decides; never "*")."""
     return {"Access-Control-Allow-Origin": origin, "Access-Control-Allow-Credentials": "true", "Vary": "Origin"}
@@ -1073,6 +1170,28 @@ async def portal_home_stats(request: Request) -> JSONResponse:
     if facts is None:
         return JSONResponse({"error": "[portal.home] is disabled or invalid"}, status_code=404, headers=headers)
     return JSONResponse(quick_stats(facts), headers=headers)
+
+
+@home_router.get("/portal/home/wallpaper")
+async def portal_home_wallpaper(request: Request) -> Response:
+    """Serve only the baked wallpaper renderer, in a sandbox behind the existing Portal session gate."""
+    from mios_pipe.routing import portal as _portal
+    if not _portal._portal_authed(request):
+        return Response("auth required", status_code=401, media_type="text/plain")
+    try:
+        with open(WALLPAPER, "rb") as fh:
+            body = fh.read(_MAX_OUT + 1)
+    except OSError:
+        return Response(status_code=404)
+    if not body or len(body) > _MAX_OUT:
+        return Response(status_code=404)
+    return Response(body, media_type="text/html", headers={
+        "Cache-Control": "private, no-store",
+        "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                                   "frame-ancestors 'self'; sandbox allow-scripts; base-uri 'none'; form-action 'none'",
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+    })
 
 
 @home_router.get("/portal/home.js")

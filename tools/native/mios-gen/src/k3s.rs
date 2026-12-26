@@ -1,4 +1,4 @@
-// AI-hint: `mios-gen k3s` -- renders [k3s.workloads.<name>] (ADR-0031 decisions 3 and 5) into [k3s.manifests].output_dir, one YAML file per stateless K-class workload: a Deployment (topologySpreadConstraints over kubernetes.io/hostname, short not-ready/unreachable tolerationSeconds), a ClusterIP Service and a PodDisruptionBudget. The Service publishes the [ports] value; the container listens where its [containers.<c>] Quadlet makes it listen (the listen_env entry and Exec args, copied with only MIOS_PORTS_* expanded). Vendor tier only, deterministic, no secrets. --check regenerates and diffs, and also fails on an orphaned file. Supersedes the retired generate-k3s-manifests.{sh,ps1} (podman kube generate).
+// AI-hint: `mios-gen k3s` -- renders [k3s.workloads.<name>] (ADR-0031 decisions 3 and 5) into [k3s.manifests].output_dir, one YAML file per stateless K-class workload: a Deployment (topologySpreadConstraints over kubernetes.io/hostname, short not-ready/unreachable tolerationSeconds), a ClusterIP Service and a PodDisruptionBudget. The Service publishes the [ports] value; the container listens where its [containers.<c>] Quadlet makes it listen (the listen_env entry and Exec args, copied with only MIOS_PORTS_* expanded). Vendor tier only, deterministic, no secrets. It also holds the pods to the projection: every [pods.*] member is a [k3s.workloads] container (same image) or is declared in [k3s.pod_projection.not_projected], and a generated ledger of every member's image and ports makes a pod change without re-projection stale. --check regenerates and diffs, names the pod and member that changed, and also fails on an orphaned file. Supersedes the retired generate-k3s-manifests.{sh,ps1} (podman kube generate).
 // AI-related: usr/share/mios/mios.toml, usr/share/mios/k3s-manifests/README.md, usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md, docs/design/doc-k3s-fleet-conversion.md, usr/share/mios/mios.toml [generation.sync] (k3s.workloads; CI diffs the rendered tree)
 use std::collections::BTreeMap;
 use std::fs;
@@ -39,6 +39,8 @@ pub struct Workload {
     pub env: Vec<(String, String)>,
     /// The Quadlet's Exec, expanded, as container args (empty: the image's CMD).
     pub args: Vec<String>,
+    /// Why a workload with no image is not rendered (empty for a rendered one).
+    pub not_rendered: String,
     pub tailscale_service: String,
 }
 
@@ -269,6 +271,20 @@ pub fn workloads(data: &Value, settings: &Settings) -> Result<Vec<Workload>, Str
         }
         let memory_mib = int(t, &ctx, "memory_mib", 1)?;
         let image_key = string(t, &ctx, "image_key")?;
+        // A record with no image says why: "declared, not rendered" is a state with a reason.
+        let not_rendered = t
+            .get("not_rendered")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if image_key.is_empty() == not_rendered.is_empty() {
+            return Err(if image_key.is_empty() {
+                format!("{ctx}: image_key is empty, so not_rendered must say why the workload cannot render yet")
+            } else {
+                format!("{ctx}: not_rendered is set on a workload that has an image and renders")
+            });
+        }
         let image = if image_key.is_empty() {
             None
         } else {
@@ -326,6 +342,7 @@ pub fn workloads(data: &Value, settings: &Settings) -> Result<Vec<Workload>, Str
             listen_port,
             env,
             args,
+            not_rendered,
             tailscale_service,
         });
     }
@@ -457,6 +474,56 @@ fn namespace_file(s: &Settings) -> Result<String, String> {
     ))
 }
 
+/// Every shared name ([tailscale.services]) is placed exactly once: fronted by a [k3s.workloads]
+/// record, pinned by a [k3s.stateful] record, or declared per-Blade with a reason in
+/// [k3s.per_blade]. A per-Blade name is never a k3s workload.
+fn shared_names(data: &Value, workloads: &[Workload]) -> Result<(), String> {
+    let ctx = "k3s.per_blade";
+    let per_blade = table(data, ctx)?;
+    let services = table(data, "tailscale.services")?;
+    let pinned: Vec<&str> = lookup(data, "k3s.stateful")
+        .and_then(Value::as_table)
+        .into_iter()
+        .flat_map(|t| t.values())
+        .filter_map(|r| r.get("service").and_then(Value::as_str))
+        .collect();
+    let mut problems = Vec::new();
+    for w in workloads {
+        if per_blade.contains_key(&w.tailscale_service) {
+            problems.push(format!(
+                "k3s.workloads.{}: shared name {} is per-Blade ([{ctx}]), and a per-Blade service is never a k3s workload",
+                w.name, w.tailscale_service
+            ));
+        }
+    }
+    for (name, reason) in per_blade {
+        if !services.get(name).is_some_and(Value::is_table) {
+            problems.push(format!("[{ctx}].{name} is not a [tailscale.services] name"));
+        }
+        if !reason.as_str().is_some_and(|r| !r.trim().is_empty()) {
+            problems.push(format!("[{ctx}].{name} must give the reason it stays on each Blade"));
+        }
+        if pinned.contains(&name.as_str()) {
+            problems.push(format!("[{ctx}].{name} is also pinned by a [k3s.stateful] record"));
+        }
+    }
+    for name in services.iter().filter(|(_, v)| v.is_table()).map(|(n, _)| n) {
+        let placed = per_blade.contains_key(name)
+            || pinned.contains(&name.as_str())
+            || workloads.iter().any(|w| w.tailscale_service == *name);
+        if !placed {
+            problems.push(format!(
+                "shared name {name} is placed nowhere: it needs a [k3s.workloads] record, a [k3s.stateful] record, or a reason in [{ctx}]"
+            ));
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("; "))
+    }
+}
+
 /// The namespace file sorts first so it applies before the workloads.
 pub const NAMESPACE_FILE: &str = "00-namespace.yaml";
 
@@ -465,7 +532,9 @@ pub fn plan(data: &Value) -> Result<(Settings, BTreeMap<String, String>, Outcome
     let s = settings(data)?;
     let mut files = BTreeMap::new();
     let mut outcome = Outcome::default();
-    for w in workloads(data, &s)? {
+    let all = workloads(data, &s)?;
+    shared_names(data, &all)?;
+    for w in all {
         if w.image.is_none() {
             outcome.skipped.push(w.name.clone());
             continue;
@@ -476,7 +545,280 @@ pub fn plan(data: &Value) -> Result<(Settings, BTreeMap<String, String>, Outcome
     if !files.is_empty() {
         files.insert(NAMESPACE_FILE.to_string(), namespace_file(&s)?);
     }
+    let (ledger, text) = pod_ledger(data)?;
+    if files.insert(ledger.clone(), text).is_some() {
+        return Err(format!("k3s.pod_projection.ledger {ledger:?} is also a rendered manifest"));
+    }
     Ok((s, files, outcome))
+}
+
+/// `${VAR:-default}` -> default, a literal -> itself, a bare `${VAR}` -> None (set at run time).
+fn literal_image(image: &str) -> Option<&str> {
+    match image.strip_prefix("${") {
+        None => Some(image).filter(|i| !i.is_empty()),
+        Some(rest) => rest
+            .strip_suffix('}')
+            .and_then(|inner| inner.split_once(":-"))
+            .map(|(_, default)| default)
+            .filter(|d| !d.is_empty() && !d.contains("${")),
+    }
+}
+
+/// Every [ports] key a container names as `${MIOS_PORTS_<KEY>...}`, in any string of its table.
+fn port_keys(v: &Value, out: &mut std::collections::BTreeSet<String>) {
+    match v {
+        Value::String(text) => {
+            for piece in text.split("${MIOS_PORTS_").skip(1) {
+                let key: String = piece
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if !key.is_empty() {
+                    out.insert(key.to_ascii_lowercase());
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|i| port_keys(i, out)),
+        Value::Table(t) => t.values().for_each(|i| port_keys(i, out)),
+        _ => {}
+    }
+}
+
+const LEDGER_HEADER: &str = "# AI-hint: GENERATED by `mios-gen k3s` from mios.toml [pods.*], [containers.*], [ports] and [k3s.workloads.*] -- do not edit; edit the SSOT and regenerate. One row per pod member: what the k3s projection holds for it. Not a manifest: nothing applies this file.\n\
+# AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/k3s.rs, automation/98-drift-checks.sh\n\
+# pod\tmember\tattached\tprojection\timage\tports\n";
+
+/// One ledger row: (pod, member) -> (attached, projection, image, ports).
+type Row = ((String, String), (String, String, String, String));
+
+fn ledger_rows(text: &str) -> BTreeMap<(String, String), (String, String, String, String)> {
+    text.lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            (f.len() == 6).then(|| -> Row {
+                ((f[0].into(), f[1].into()), (f[2].into(), f[3].into(), f[4].into(), f[5].into()))
+            })
+        })
+        .collect()
+}
+
+/// What changed between the ledger the SSOT renders and the one on disk, by pod and member.
+fn ledger_changes(want: &str, have: &str) -> Vec<String> {
+    let (want, have) = (ledger_rows(want), ledger_rows(have));
+    let mut out = Vec::new();
+    for ((pod, member), now) in &want {
+        let who = format!("pod {pod} member {member}");
+        let Some(was) = have.get(&(pod.clone(), member.clone())) else {
+            out.push(format!("{who} is in mios.toml but not in the projection"));
+            continue;
+        };
+        if now.0 != was.0 {
+            out.push(format!("{who}: {} in mios.toml, {} projected", now.0, was.0));
+        }
+        if now.1 != was.1 {
+            out.push(format!("{who}: {} in mios.toml, {} projected", now.1, was.1));
+        }
+        if now.2 != was.2 {
+            out.push(format!("{who}: image is {} in mios.toml, {} projected", now.2, was.2));
+        }
+        if now.3 != was.3 {
+            let ports = |s: &str| -> BTreeMap<String, String> {
+                s.split(',')
+                    .filter_map(|p| p.split_once('='))
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect()
+            };
+            let (n, w) = (ports(&now.3), ports(&was.3));
+            for key in n.keys().chain(w.keys()).collect::<std::collections::BTreeSet<_>>() {
+                let (a, b) = (n.get(key), w.get(key));
+                if a != b {
+                    let show = |v: Option<&String>| v.map_or("unused", String::as_str).to_string();
+                    out.push(format!(
+                        "{who}: port {key} is {} in mios.toml, {} projected",
+                        show(a),
+                        show(b)
+                    ));
+                }
+            }
+        }
+    }
+    for (pod, member) in have.keys().filter(|k| !want.contains_key(*k)) {
+        out.push(format!(
+            "pod {pod} member {member} is projected but is no longer a member in mios.toml"
+        ));
+    }
+    out
+}
+
+/// How a container belongs to a pod: listed in [pods.<p>].members, or joining it only through
+/// its own Container.Pod (a unit the pod does not start, such as an explicit alternative).
+const LISTED: &str = "listed-member";
+const POD_ONLY: &str = "pod-only";
+
+/// The pod side of the projection. Every container of a pod must be accounted for:
+///   * a [pods.<p>].members entry has a [containers.<m>] whose Container.Pod names <p>.pod;
+///   * a container that names a pod without being listed joins it all the same, and is held to
+///     the same rule (its row says so, so taking a member off the list is a projected change);
+///   * the member a [k3s.workloads] record names as its `container` runs the image that record
+///     renders, and is not declared not projected;
+///   * every other member is declared in [k3s.pod_projection.not_projected] with a reason.
+///
+/// Returns the ledger's file name and text; any disagreement is an error naming pod and member.
+pub fn pod_ledger(data: &Value) -> Result<(String, String), String> {
+    let ctx = "k3s.pod_projection";
+    let cfg = table(data, ctx)?;
+    let file = string(cfg, ctx, "ledger")?;
+    if file.is_empty()
+        || file.contains(['/', '\\'])
+        || [".yaml", ".yml", ".json"].iter().any(|ext| file.ends_with(ext))
+    {
+        return Err(format!(
+            "{ctx}.ledger {file:?} must be a plain file name that k3s does not apply (not .yaml, .yml or .json)"
+        ));
+    }
+    let declared = cfg
+        .get("not_projected")
+        .and_then(Value::as_table)
+        .ok_or_else(|| format!("[{ctx}.not_projected] must be a table"))?;
+    let pods = table(data, "pods")?;
+    let containers = table(data, "containers")?;
+    let ports = table(data, "ports")?;
+    let offset = ports.get("stack_id").and_then(Value::as_integer).unwrap_or(0) * 10000;
+    // container -> (workload, image_key) for every record that names one.
+    let mut projected: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
+    for (name, w) in table(data, "k3s.workloads")? {
+        if let Some(c) = w.get("container").and_then(Value::as_str) {
+            let key = w.get("image_key").and_then(Value::as_str).unwrap_or("");
+            projected.insert(c, (name.as_str(), key));
+        }
+    }
+    let pod_of = |c: &Value| {
+        c.get("Container")
+            .and_then(|t| t.get("Pod"))
+            .and_then(Value::as_str)
+            .map(|p| p.strip_suffix(".pod").unwrap_or(p).to_string())
+    };
+
+    let mut problems = Vec::new();
+    // (pod, member, how it is attached), listed members first, in SSOT order.
+    let mut attached: Vec<(String, &str, &str)> = Vec::new();
+    let mut seen: BTreeMap<&str, String> = BTreeMap::new();
+    for (pod, entry) in pods {
+        let members = entry
+            .get("members")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("[pods.{pod}].members must be an array"))?;
+        for member in members.iter().filter_map(Value::as_str) {
+            let who = format!("pod {pod} member {member}");
+            if let Some(other) = seen.insert(member, pod.clone()) {
+                problems.push(format!("{who} is also a member of pod {other}"));
+                continue;
+            }
+            match containers.get(member).filter(|c| c.is_table()).map(pod_of) {
+                None => {
+                    problems.push(format!("{who} has no [containers.{member}]"));
+                    continue;
+                }
+                Some(Some(p)) if p == *pod => {}
+                Some(other) => problems.push(format!(
+                    "{who}: [containers.{member}.Container].Pod is {:?}, not {pod}.pod",
+                    other.unwrap_or_default()
+                )),
+            }
+            attached.push((pod.clone(), member, LISTED));
+        }
+    }
+    for (name, container) in containers {
+        let Some(pod) = pod_of(container) else { continue };
+        if seen.contains_key(name.as_str()) {
+            continue;
+        }
+        if !pods.contains_key(&pod) {
+            problems.push(format!(
+                "pod {pod} member {name}: [containers.{name}.Container].Pod names {pod}.pod, which [pods] does not define"
+            ));
+            continue;
+        }
+        seen.insert(name.as_str(), pod.clone());
+        attached.push((pod, name.as_str(), POD_ONLY));
+    }
+
+    let mut rows = String::new();
+    for (pod, member, how) in &attached {
+        let who = format!("pod {pod} member {member}");
+        let container = &containers[*member];
+        let image = container
+            .get("Container")
+            .and_then(|t| t.get("Image"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let projection = match projected.get(member) {
+            Some((workload, image_key)) => {
+                if declared.contains_key(*member) {
+                    problems.push(format!(
+                        "{who} is the container of [k3s.workloads.{workload}] and is also declared in [{ctx}.not_projected]"
+                    ));
+                }
+                if !image_key.is_empty() {
+                    let rendered = lookup(data, image_key).and_then(Value::as_str).unwrap_or("");
+                    if literal_image(image) != Some(rendered) {
+                        problems.push(format!(
+                            "{who}: [containers.{member}.Container].Image is {image:?} but [k3s.workloads.{workload}] renders {rendered:?} ({image_key})"
+                        ));
+                    }
+                }
+                format!("workload:{workload}")
+            }
+            None => {
+                if !declared
+                    .get(*member)
+                    .and_then(Value::as_str)
+                    .is_some_and(|r| !r.trim().is_empty())
+                {
+                    problems.push(format!(
+                        "{who} has no [k3s.workloads] record and is not declared, with a reason, in [{ctx}.not_projected]"
+                    ));
+                }
+                "not-projected".to_string()
+            }
+        };
+        let mut keys = std::collections::BTreeSet::new();
+        port_keys(container, &mut keys);
+        let listed: Vec<String> = keys
+            .iter()
+            .map(|k| match ports.get(k).and_then(Value::as_integer) {
+                Some(n) => format!("{k}={}", n + offset),
+                None => format!("{k}=?"),
+            })
+            .collect();
+        let cell = |s: &str| {
+            if s.is_empty() {
+                "-".to_string()
+            } else {
+                s.replace(['\t', '\n'], " ")
+            }
+        };
+        rows.push_str(&format!(
+            "{pod}\t{member}\t{how}\t{projection}\t{}\t{}\n",
+            cell(image),
+            cell(&listed.join(","))
+        ));
+    }
+    for (container, (workload, _)) in &projected {
+        if !seen.contains_key(container) {
+            problems.push(format!(
+                "[k3s.workloads.{workload}].container {container} belongs to no [pods.*]"
+            ));
+        }
+    }
+    for name in declared.keys().filter(|n| !seen.contains_key(n.as_str())) {
+        problems.push(format!("[{ctx}.not_projected].{name} is not a member of any [pods.*]"));
+    }
+    if !problems.is_empty() {
+        return Err(problems.join("; "));
+    }
+    Ok((file, format!("{LEDGER_HEADER}{rows}")))
 }
 
 fn existing(dir: &Path) -> Result<Vec<String>, String> {
@@ -512,7 +854,16 @@ pub fn run_with(root: &Path, data: &Value, check: bool) -> Result<Outcome, Strin
             continue;
         }
         if check {
-            stale.push(format!("{}/{name} is stale or missing", s.output_dir));
+            // The ledger says which pod and member moved; a manifest is only stale as a whole.
+            let changes = match fs::read_to_string(&path) {
+                Ok(have) if !name.ends_with(".yaml") => ledger_changes(want, &have),
+                _ => Vec::new(),
+            };
+            if changes.is_empty() {
+                stale.push(format!("{}/{name} is stale or missing", s.output_dir));
+            } else {
+                stale.extend(changes.into_iter().map(|c| format!("{c} ({}/{name})", s.output_dir)));
+            }
             continue;
         }
         fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -558,11 +909,24 @@ mod tests {
 [ports]
 stack_id = 0
 web = 8200
+side = 8300
 [image.sidecars]
 web = "example.invalid/web:1.0"
 [tailscale.services.web]
 enabled = true
+[pods.mios-app]
+members = ["mios-web", "mios-side"]
+[containers.mios-side.Container]
+Pod = "mios-app.pod"
+Image = "example.invalid/side:2"
+Exec = "run --port ${MIOS_PORTS_SIDE:-8300}"
+[k3s.pod_projection]
+ledger = "pod-members.tsv"
+[k3s.pod_projection.not_projected]
+mios-side = "bound to the host"
 [containers.mios-web.Container]
+Pod = "mios-app.pod"
+Image = "${MIOS_WEB_IMAGE:-example.invalid/web:1.0}"
 Environment = ["NAME=\"x y\"", "PORT=${MIOS_PORTS_WEB:-8200}"]
 Exec = "serve --bind 0.0.0.0:${MIOS_PORTS_WEB:-8200}"
 [k3s.manifests]
@@ -588,8 +952,17 @@ replicas = 2
 data = "replicate"
 memory_mib = 64
 image_key = ""
+not_rendered = "no image is built for it yet"
 port_key = "web"
 tailscale_service = "web"
+[tailscale.services.console]
+enabled = true
+[tailscale.services.store]
+enabled = true
+[k3s.per_blade]
+console = "the console of the machine it runs on"
+[k3s.stateful.store]
+service = "store"
 "#;
 
     fn parse(text: &str) -> Value {
@@ -618,7 +991,7 @@ tailscale_service = "web"
         );
         assert_eq!(
             files.keys().collect::<Vec<_>>(),
-            [NAMESPACE_FILE, "web.yaml"]
+            [NAMESPACE_FILE, "pod-members.tsv", "web.yaml"]
         );
         let text = &files["web.yaml"];
         assert!(text.starts_with("# AI-hint: GENERATED by `mios-gen k3s`"));
@@ -770,6 +1143,57 @@ tailscale_service = "web"
                 "names no port",
             ),
             (("serve --bind", "serve \\\"--bind\\\""), "unquoted"),
+            (
+                ("not_rendered = \"no image is built for it yet\"\n", ""),
+                "k3s.workloads.later: image_key is empty, so not_rendered must say why",
+            ),
+            (
+                ("listen_env = \"PORT\"", "listen_env = \"PORT\"\nnot_rendered = \"x\""),
+                "k3s.workloads.web: not_rendered is set on a workload that has an image",
+            ),
+        ] {
+            let err = plan(&with(edit)).unwrap_err();
+            assert!(err.contains(want), "{edit:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn every_shared_name_is_placed_once_and_a_per_blade_name_is_never_a_workload() {
+        plan(&parse(SSOT)).unwrap();
+        for (edit, want) in [
+            // A per-Blade name claimed by a workload, rendered or not.
+            (
+                ("port_key = \"web\"\ntailscale_service = \"web\"\n[tailscale", "port_key = \"web\"\ntailscale_service = \"console\"\n[tailscale"),
+                "k3s.workloads.later: shared name console is per-Blade ([k3s.per_blade]), and a per-Blade service is never a k3s workload",
+            ),
+            (
+                ("listen_env = \"PORT\"\ntailscale_service = \"web\"", "listen_env = \"PORT\"\ntailscale_service = \"console\""),
+                "k3s.workloads.web: shared name console is per-Blade",
+            ),
+            // A shared name in none of the three tables.
+            (
+                ("console = \"the console of the machine it runs on\"\n", ""),
+                "shared name console is placed nowhere",
+            ),
+            (("service = \"store\"", "service = \"other\""), "shared name store is placed nowhere"),
+            (
+                ("[k3s.per_blade]", "[tailscale.services.extra]\nenabled = true\n[k3s.per_blade]"),
+                "shared name extra is placed nowhere",
+            ),
+            // An entry that places nothing, has no reason, or is placed twice.
+            (
+                ("[k3s.per_blade]", "[k3s.per_blade]\nghost = \"gone\""),
+                "[k3s.per_blade].ghost is not a [tailscale.services] name",
+            ),
+            (
+                ("console = \"the console of the machine it runs on\"", "console = \" \""),
+                "[k3s.per_blade].console must give the reason",
+            ),
+            (
+                ("[k3s.per_blade]", "[k3s.per_blade]\nstore = \"both\""),
+                "[k3s.per_blade].store is also pinned by a [k3s.stateful] record",
+            ),
+            (("[k3s.per_blade]\nconsole", "[k3s.elsewhere]\nconsole"), "[k3s.per_blade] is missing"),
         ] {
             let err = plan(&with(edit)).unwrap_err();
             assert!(err.contains(want), "{edit:?}: {err}");
@@ -784,7 +1208,7 @@ tailscale_service = "web"
             .unwrap_err()
             .contains("missing"));
         let written = run_with(d.path(), &data, false).unwrap().written;
-        assert_eq!(written.len(), 2);
+        assert_eq!(written.len(), 3);
         run_with(d.path(), &data, true).unwrap();
         assert!(
             run_with(d.path(), &data, false).unwrap().written.is_empty(),
@@ -811,20 +1235,135 @@ tailscale_service = "web"
     }
 
     #[test]
+    fn the_ledger_lists_every_pod_member_with_image_and_ports() {
+        let (file, text) = pod_ledger(&parse(SSOT)).unwrap();
+        assert_eq!(file, "pod-members.tsv");
+        let rows: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(
+            rows,
+            [
+                "mios-app\tmios-web\tlisted-member\tworkload:web\t${MIOS_WEB_IMAGE:-example.invalid/web:1.0}\tweb=8200",
+                "mios-app\tmios-side\tlisted-member\tnot-projected\texample.invalid/side:2\tside=8300",
+            ]
+        );
+        let shifted = pod_ledger(&with(("stack_id = 0", "stack_id = 1"))).unwrap().1;
+        assert!(shifted.contains("side=18300"), "{shifted}");
+    }
+
+    #[test]
+    fn a_pod_that_disagrees_with_the_projection_is_refused_naming_pod_and_member() {
+        for (edit, want) in [
+            (
+                ("members = [\"mios-web\", \"mios-side\"]", "members = [\"mios-web\", \"mios-side\", \"mios-new\"]"),
+                "pod mios-app member mios-new has no [containers.mios-new]",
+            ),
+            (
+                ("Pod = \"mios-app.pod\"\nImage = \"example.invalid/side:2\"", "Pod = \"other.pod\"\nImage = \"example.invalid/side:2\""),
+                "pod mios-app member mios-side: [containers.mios-side.Container].Pod is \"other\", not mios-app.pod",
+            ),
+            (
+                ("members = [\"mios-web\", \"mios-side\"]", "members = [\"mios-web\"]\n[pods.other]\nmembers = [\"mios-side\"]"),
+                "pod other member mios-side: [containers.mios-side.Container].Pod is \"mios-app\", not other.pod",
+            ),
+            (
+                ("${MIOS_WEB_IMAGE:-example.invalid/web:1.0}", "${MIOS_WEB_IMAGE:-example.invalid/web:2.0}"),
+                "pod mios-app member mios-web: [containers.mios-web.Container].Image is \"${MIOS_WEB_IMAGE:-example.invalid/web:2.0}\" but [k3s.workloads.web] renders \"example.invalid/web:1.0\"",
+            ),
+            (
+                ("${MIOS_WEB_IMAGE:-example.invalid/web:1.0}", "${MIOS_WEB_IMAGE}"),
+                "pod mios-app member mios-web: [containers.mios-web.Container].Image",
+            ),
+            (
+                ("mios-side = \"bound to the host\"", ""),
+                "pod mios-app member mios-side has no [k3s.workloads] record and is not declared",
+            ),
+            (
+                ("mios-side = \"bound to the host\"", "mios-side = \" \""),
+                "pod mios-app member mios-side has no [k3s.workloads] record and is not declared",
+            ),
+            (
+                ("mios-side = \"bound to the host\"", "mios-side = \"bound to the host\"\nmios-web = \"x\""),
+                "pod mios-app member mios-web is the container of [k3s.workloads.web] and is also declared",
+            ),
+            (
+                ("mios-side = \"bound to the host\"", "mios-side = \"bound to the host\"\nmios-gone = \"x\""),
+                "[k3s.pod_projection.not_projected].mios-gone is not a member of any [pods.*]",
+            ),
+            (
+                ("ledger = \"pod-members.tsv\"", "ledger = \"pods.yaml\""),
+                "must be a plain file name that k3s does not apply",
+            ),
+        ] {
+            let err = plan(&with(edit)).unwrap_err();
+            assert!(err.contains(want), "{edit:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn check_names_the_pod_and_member_whose_ssot_moved_without_reprojection() {
+        let d = tempfile::tempdir().unwrap();
+        run_with(d.path(), &parse(SSOT), false).unwrap();
+        run_with(d.path(), &parse(SSOT), true).unwrap();
+        // A member with no workload: only the ledger can notice its port moved.
+        let err = run_with(d.path(), &with(("side = 8300", "side = 8301")), true).unwrap_err();
+        assert!(
+            err.contains("pod mios-app member mios-side: port side is 8301 in mios.toml, 8300 projected"),
+            "{err}"
+        );
+        assert!(!err.contains("web.yaml"), "{err}");
+        // A rendered member: its manifest and its ledger row are both stale.
+        let err = run_with(d.path(), &with(("web = 8200", "web = 8201")), true).unwrap_err();
+        assert!(err.contains("out/k3s/web.yaml is stale"), "{err}");
+        assert!(
+            err.contains("pod mios-app member mios-web: port web is 8201 in mios.toml, 8200 projected"),
+            "{err}"
+        );
+        let err = run_with(
+            d.path(),
+            &with(("Image = \"example.invalid/side:2\"", "Image = \"example.invalid/side:3\"")),
+            true,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("pod mios-app member mios-side: image is example.invalid/side:3 in mios.toml, example.invalid/side:2 projected"),
+            "{err}"
+        );
+        // A member taken off the list still joins the pod through its own Pod line: that is a
+        // projected change, and it stays accounted for.
+        let unlisted = with(("members = [\"mios-web\", \"mios-side\"]", "members = [\"mios-side\"]"));
+        let err = run_with(d.path(), &unlisted, true).unwrap_err();
+        assert!(
+            err.contains("pod mios-app member mios-web: pod-only in mios.toml, listed-member projected"),
+            "{err}"
+        );
+        // A member that left the pod together with its container.
+        let gone = SSOT
+            .replace("members = [\"mios-web\", \"mios-side\"]", "members = [\"mios-web\"]")
+            .replace("Pod = \"mios-app.pod\"\nImage = \"example.invalid/side:2\"", "Image = \"example.invalid/side:2\"")
+            .replace("mios-side = \"bound to the host\"", "");
+        let err = run_with(d.path(), &parse(&gone), true).unwrap_err();
+        assert!(
+            err.contains("pod mios-app member mios-side is projected but is no longer a member"),
+            "{err}"
+        );
+        assert!(err.ends_with("run mios-gen k3s"), "{err}");
+    }
+
+    #[test]
     fn the_shipped_manifests_match_the_shipped_ssot() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let outcome = run(&root, true).unwrap_or_else(|e| panic!("{e}"));
-        for name in ["portal", "open-webui", "code-server", "ttyd"] {
-            assert!(
-                outcome
-                    .rendered
-                    .iter()
-                    .chain(&outcome.skipped)
-                    .any(|n| n == name),
-                "[k3s.workloads.{name}] is not seeded"
-            );
-        }
         let data = mios_resolver::resolve_vendor_projection(&root).unwrap();
+        // Every record is accounted for: rendered, or declared with the reason it is not.
+        let mut seen: Vec<&String> = outcome.rendered.iter().chain(&outcome.skipped).collect();
+        seen.sort();
+        let mut records: Vec<&String> = table(&data, "k3s.workloads").unwrap().keys().collect();
+        records.sort();
+        assert_eq!(seen, records);
+        // No per-Blade name has a record left behind.
+        for name in table(&data, "k3s.per_blade").unwrap().keys() {
+            assert!(!records.contains(&name), "[k3s.workloads.{name}] is per-Blade");
+        }
         let s = settings(&data).unwrap();
         let ws = workloads(&data, &s).unwrap();
         let webui = ws.iter().find(|w| w.name == "open-webui").unwrap();

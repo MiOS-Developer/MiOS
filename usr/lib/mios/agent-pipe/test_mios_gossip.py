@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Standalone assert-script unit test for mios_gossip (WS-A18 epidemic-gossip + SWIM anti-entropy discovery core). Pure stdlib, ...
+# AI-hint: Stdlib unit tests for mios_gossip (WS-A18 epidemic-gossip and SWIM discovery).
+# AI-related: usr/lib/mios/agent-pipe/mios_gossip.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Unit tests for mios_gossip (WS-A18 federated discovery)."""
 

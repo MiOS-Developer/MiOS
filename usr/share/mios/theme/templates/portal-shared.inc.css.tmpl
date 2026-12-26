@@ -3,31 +3,56 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 /* AI-hint: MiOS-Portal chrome CSS, baked into omni.ja: Surfer's theme include patch makes
-   browser-shared.css %include this file. The window's colours from [colors]/[theme.shell], a transparent page stack and
-   no toolbar or window controls. The page layout and the two side panels are styled by the startup file
-   (portal-autoconfig.cfg.tmpl) alone. Rendered by mios-dotfiles-render.
+   browser-shared.css %include this file. The window's colours from [colors]/[theme.shell]/[theme.portal_style],
+   a transparent page stack, light/dark + accessibility parity, and no toolbar or window controls.
+   The page layout and the two side panels are styled by the startup file (portal-autoconfig.cfg.tmpl) alone.
+   Rendered by mios-dotfiles-render.
    AI-related: usr/share/mios/mios.toml, usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl,
    src/mios-portal/install/browser/defaults/preferences/mios-portal.js, src/mios-portal/src/browser/themes/shared/ */
 
 :root, #main-window {
   color-scheme: dark !important;
-  --mios-chrome-fill: color-mix(in srgb, @MIOS:bg@ @MIOS:theme.shell.fill_opacity_pct@%, transparent);
-  --mios-chrome-outline: color-mix(in srgb, @MIOS:subtle@ @MIOS:theme.shell.outline_opacity_pct@%, transparent);
+  --mios-chrome-page: @MIOS:bg@;
+  --mios-chrome-text: @MIOS:fg@;
+  --mios-chrome-tint: @MIOS:bg@;
+  --mios-chrome-inset: @MIOS:theme.shell.inset_px@px;
   --mios-chrome-radius: @MIOS:desktop.hyprland.config.decoration.rounding@px;
+  --mios-chrome-inner-radius: max(0px, calc(var(--mios-chrome-radius) - var(--mios-chrome-inset)));
+  --mios-chrome-solid: color-mix(in srgb, var(--mios-chrome-tint) @MIOS:theme.portal_style.solid_mix_pct@%, var(--mios-chrome-page));
+  --mios-chrome-fill: color-mix(in srgb, var(--mios-chrome-tint) @MIOS:theme.shell.glass_states.focused_pct@%, transparent);
+  --mios-chrome-outline: color-mix(in srgb, @MIOS:subtle@ @MIOS:theme.shell.outline_opacity_pct@%, transparent);
+  --mios-chrome-motion: @MIOS:theme.portal_style.motion_ms@ms;
   --lwt-accent-color: transparent !important;
   --lwt-text-color: @MIOS:fg@ !important;
   --toolbox-bgcolor: transparent !important;
   --toolbox-bgcolor-inactive: transparent !important;
   --toolbar-bgcolor: var(--mios-chrome-fill) !important;
-  --toolbar-color: @MIOS:fg@ !important;
+  --toolbar-color: var(--mios-chrome-text) !important;
   --toolbar-field-background-color: var(--mios-chrome-fill) !important;
-  --toolbar-field-color: @MIOS:fg@ !important;
+  --toolbar-field-color: var(--mios-chrome-text) !important;
   --focus-outline-color: @MIOS:cursor@ !important;
   --tab-selected-bgcolor: color-mix(in srgb, @MIOS:cursor@ @MIOS:theme.shell.outline_opacity_pct@%, transparent) !important;
   --sidebar-background-color: transparent !important;
-  --sidebar-text-color: @MIOS:fg@ !important;
+  --sidebar-text-color: var(--mios-chrome-text) !important;
   --sidebar-border-color: transparent !important;
   --sidebar-divider-color: var(--mios-chrome-outline) !important;
+}
+
+@media (prefers-color-scheme: light) {
+  :root, #main-window {
+    color-scheme: light !important;
+    --mios-chrome-page: @MIOS:fg@;
+    --mios-chrome-text: @MIOS:bg@;
+    --mios-chrome-tint: var(--mios-chrome-page);
+    --mios-chrome-outline: color-mix(in srgb, var(--mios-chrome-text) @MIOS:theme.shell.outline_opacity_pct@%, transparent);
+    --lwt-text-color: var(--mios-chrome-text) !important;
+  }
+  @supports (color: oklch(from currentColor l c h)) {
+    :root, #main-window {
+      --mios-chrome-page: oklch(from @MIOS:fg@ @MIOS:theme.portal_style.light_page_pct@% calc(c * @MIOS:theme.portal_style.light_page_chroma@) h);
+      --mios-chrome-tint: oklch(from @MIOS:fg@ @MIOS:theme.portal_style.light_tint_pct@% calc(c * @MIOS:theme.portal_style.light_tint_chroma@) h);
+    }
+  }
 }
 
 /* Glass: the window and the page stack are transparent (browser.tabs.allow_transparent_browser),
@@ -37,7 +62,7 @@
 }
 #navigator-toolbox, #sidebar-container, sidebar-main, #sidebar-box, #sidebar-header {
   background-color: transparent !important;
-  color: @MIOS:fg@ !important;
+  color: var(--mios-chrome-text) !important;
 }
 
 /* The toolbar is there only while it is typed in (the address field's key). */
@@ -60,5 +85,57 @@
 @media -moz-pref("mios.portal.hide-window-controls") {
   .titlebar-buttonbox-container, .titlebar-spacer {
     display: none !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root, #main-window {
+    --mios-chrome-fill: var(--mios-chrome-solid);
+    --lwt-accent-color: var(--mios-chrome-page) !important;
+    --toolbox-bgcolor: var(--mios-chrome-solid) !important;
+    --toolbox-bgcolor-inactive: var(--mios-chrome-solid) !important;
+    --sidebar-background-color: var(--mios-chrome-solid) !important;
+  }
+  #main-window, #browser, #tabbrowser-tabbox, #tabbrowser-tabpanels, .browserContainer, .browserStack, browser {
+    background-color: var(--mios-chrome-page) !important;
+  }
+  #navigator-toolbox, #sidebar-container, sidebar-main, #sidebar-box {
+    background-color: var(--mios-chrome-solid) !important;
+  }
+}
+
+@media (forced-colors: active) {
+  :root, #main-window {
+    --mios-chrome-fill: Canvas;
+    --mios-chrome-solid: Canvas;
+    --mios-chrome-outline: CanvasText;
+    --lwt-accent-color: Canvas !important;
+    --lwt-text-color: CanvasText !important;
+    --toolbox-bgcolor: Canvas !important;
+    --toolbox-bgcolor-inactive: Canvas !important;
+    --toolbar-bgcolor: Canvas !important;
+    --toolbar-color: CanvasText !important;
+    --toolbar-field-background-color: Canvas !important;
+    --toolbar-field-color: CanvasText !important;
+    --focus-outline-color: Highlight !important;
+    --sidebar-background-color: Canvas !important;
+    --sidebar-text-color: CanvasText !important;
+    --sidebar-border-color: CanvasText !important;
+    --sidebar-divider-color: CanvasText !important;
+  }
+  #main-window, #browser, #tabbrowser-tabbox, #tabbrowser-tabpanels, .browserContainer, .browserStack, browser,
+  #navigator-toolbox, #sidebar-container, sidebar-main, #sidebar-box {
+    background-color: Canvas !important;
+    color: CanvasText !important;
+  }
+  :focus-visible {
+    outline-color: Highlight !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root, #main-window, #navigator-toolbox, #sidebar-container, sidebar-main, #sidebar-box {
+    animation: none !important;
+    transition: none !important;
   }
 }

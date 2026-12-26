@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Standalone assert-script unit test for mios_agentreg (R3 agent/node registry builders). Pure stdlib, no server.py/DB/pytest.
+# AI-hint: Stdlib unit tests for mios_agentreg (R3 agent and node registry builders).
+# AI-related: usr/lib/mios/agent-pipe/mios_agentreg.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Unit tests for mios_agentreg (R3 strangler-fig wave)."""
 

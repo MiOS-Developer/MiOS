@@ -120,6 +120,26 @@ class MeshAnswerTests(unittest.IsolatedAsyncioTestCase):
                     [{"role": "user", "content": "capital?"}], "Sydney.", ["Canberra"], client))
 
 
+    async def test_a_processor_checks_the_answer_only_against_what_a_lane_looked_up(self):
+        # All lanes are processors (b550, Dec 19): the answer said 146 moons, a lane's web search
+        # found 293, and both were printed. The check runs on a processor when a lane looked it up.
+        async def floor_lane():
+            return FLOOR, "small"
+        posted = []
+        def reply(request):
+            posted.append(request.url.host)
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(
+                {"gap": True, "addition": "Saturn has 293 confirmed moons."})}}]})
+        with mock.patch.object(mesh_answer, "_fastest", floor_lane):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+                args = ([{"role": "user", "content": "moons?"}], "Saturn, 146.", ["Saturn has 293."], client)
+                self.assertEqual("", await mesh_answer.addition(*args))
+                self.assertEqual([], posted)
+                self.assertEqual("Saturn has 293 confirmed moons.",
+                                 await mesh_answer.addition(*args, evidence="Saturn has 293."))
+                self.assertEqual(["floor.invalid"], posted)
+
+
 class HandoffTests(unittest.IsolatedAsyncioTestCase):
     """A busy machine that writes no word gives the answer to the machine that already thinks along with words."""
     BUSY, IDLE = "http://busy.invalid/v1", "http://idle.invalid/v1"

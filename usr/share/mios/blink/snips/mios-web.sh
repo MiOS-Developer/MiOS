@@ -1,6 +1,6 @@
 #!/bin/bash
 # AI-hint: Blink Shell snip script for launching MiOS visual web environments including Open WebUI, Code-Server, Cockpit, and Guacamole.
-# AI-related: /usr/share/doc/mios/guides/blinkshell-codespaces-cloudshell.md, usr/share/containers/systemd/mios-open-webui.container
+# AI-related: /usr/share/doc/mios/guides/blinkshell-codespaces-cloudshell.md, usr/share/mios/mios.toml
 # AI-functions: main, open_target
 
 set -euo pipefail

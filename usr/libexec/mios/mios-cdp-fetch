@@ -31,6 +31,8 @@ import subprocess
 import urllib.request
 import urllib.parse
 
+sys.path.insert(0, os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib", "mios")))
+import mios_public_web  # noqa: E402
 import websockets  # 16.0, present in the agent venv
 
 CDP = os.environ.get("MIOS_SERVICES_WEBTOOLS_CDP_URL") or (
@@ -115,6 +117,7 @@ async def _read(ws_url, max_chars):
         text = _val(await cmd("Runtime.evaluate",
                               {"expression": _expr,
                                "returnByValue": True})) or ""
+        mios_public_web.check(_val(await cmd("Runtime.evaluate", {"expression": "location.href", "returnByValue": True})) or "")
         return title, text
 
 
@@ -124,6 +127,11 @@ def main():
         sys.exit(2)
     url = sys.argv[1]
     max_chars = int(sys.argv[2]) if len(sys.argv) > 2 else 6000
+    try:
+        mios_public_web.check(url)
+    except (PermissionError, ValueError) as e:
+        sys.stderr.write(f"mios-cdp-fetch: {e}\n")
+        sys.exit(1)
     if not _ensure():
         sys.stderr.write("mios-cdp-fetch: CDP browser not available on :9222\n")
         sys.exit(1)
@@ -136,6 +144,9 @@ def main():
     try:
         title, text = asyncio.run(_read(ws_url, max_chars))
         print(json.dumps({"url": url, "title": title, "text": text}))
+    except PermissionError as e:        # the page sent the browser inside
+        sys.stderr.write(f"mios-cdp-fetch: {e}\n")
+        sys.exit(1)
     finally:
         if tid:
             try:

@@ -157,9 +157,11 @@ fn corpus(root: &Path) -> Option<Vec<String>> {
 /// generated files may use the assignments, and only byte-exact: a hand-changed
 /// value, or the same text in authored glue, continues through the ordinary
 /// literal check.
-fn upstream_projection_lines(root: &Path, pattern: &Regex) -> Result<HashSet<String>, String> {
-    let merged = mios_resolver::resolve_projection(root).map_err(|e| e.to_string())?;
-    let names = mios_resolver::names::registry(&merged)?;
+fn upstream_projection_lines(
+    merged: &toml::Value,
+    pattern: &Regex,
+) -> Result<HashSet<String>, String> {
+    let names = mios_resolver::names::registry(merged)?;
     let version = pattern;
     let mut lines = HashSet::new();
     for entry in names.entries {
@@ -169,7 +171,7 @@ fn upstream_projection_lines(root: &Path, pattern: &Regex) -> Result<HashSet<Str
         let value = entry
             .key
             .split('.')
-            .try_fold(&merged, |value, key| value.get(key));
+            .try_fold(merged, |value, key| value.get(key));
         let Some(value) = value
             .and_then(toml::Value::as_str)
             .filter(|v| version.is_match(v))
@@ -183,6 +185,28 @@ fn upstream_projection_lines(root: &Path, pattern: &Regex) -> Result<HashSet<Str
         ));
     }
     Ok(lines)
+}
+
+/// cargo-vet keeps its store in `supply-chain/` under each workspace it gates
+/// (config.toml, audits.toml, imports.lock). `cargo vet` writes those files and
+/// they record the versions of third-party crates, never this project's
+/// release. The workspaces come from [supply_chain.cargo_vet].workspaces, so a
+/// store is out of scope only where the SSOT says cargo-vet runs; the same
+/// directory name anywhere else is scanned as authored text.
+fn vet_store_prefixes(merged: &toml::Value) -> Vec<String> {
+    merged
+        .get("supply_chain")
+        .and_then(|table| table.get("cargo_vet"))
+        .and_then(|table| table.get("workspaces"))
+        .and_then(toml::Value::as_array)
+        .map(|workspaces| {
+            workspaces
+                .iter()
+                .filter_map(toml::Value::as_str)
+                .map(|workspace| format!("{}/supply-chain/", workspace.trim_end_matches('/')))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// A three-part version match can overlap the tail of an IPv4 address.
@@ -222,7 +246,16 @@ pub fn check(root: &Path) -> Report {
     let Ok(pat) = Regex::new(r"\bv?0\.[0-9]+\.[0-9]+\b") else {
         return cannot_run("the version-literal pattern did not compile");
     };
-    let projected = match upstream_projection_lines(root, &pat) {
+    let merged = match mios_resolver::resolve_projection(root) {
+        Ok(merged) => merged,
+        Err(error) => {
+            return cannot_run(&format!(
+                "cannot verify generated SSOT version pins: {error}"
+            ))
+        }
+    };
+    let vet_stores = vet_store_prefixes(&merged);
+    let projected = match upstream_projection_lines(&merged, &pat) {
         Ok(lines) => lines,
         Err(error) => {
             return cannot_run(&format!(
@@ -234,6 +267,9 @@ pub fn check(root: &Path) -> Report {
     let mut findings: Vec<String> = Vec::new();
     let mut scanned = 0usize;
     for rel in &files {
+        if vet_stores.iter().any(|store| rel.starts_with(store)) {
+            continue;
+        }
         let Ok(body) = std::fs::read(root.join(rel)) else {
             continue;
         };
@@ -455,6 +491,54 @@ mod tests {
         ];
         let s = cfg_test_lines("a.rs", &src);
         assert!(!s.contains(&3), "early close leaves later lines scanned");
+    }
+
+    /// The cargo-vet store lists third-party crate versions. It is out of scope
+    /// only under a workspace the SSOT names; the same text elsewhere is a finding.
+    #[test]
+    fn a_cargo_vet_store_is_skipped_only_where_the_ssot_says_cargo_vet_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ssot = |vet: &str| format!("[meta]\nmios_version='0.3.0'\n{vet}");
+        std::fs::create_dir_all(tmp.path().join("usr/share/mios")).unwrap();
+        std::fs::write(
+            tmp.path().join(SSOT),
+            ssot("[supply_chain.cargo_vet]\nworkspaces=['tools/native']\n"),
+        )
+        .unwrap();
+        let exemption = "[[exemptions.anyhow]]\nversion = \"0.25.1\"\n";
+        let store = tmp.path().join("tools/native/supply-chain/config.toml");
+        std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+        std::fs::write(&store, exemption).unwrap();
+        let add = |root: &Path| {
+            for args in [vec!["init", "-q"], vec!["add", "."]] {
+                assert!(Command::new("git")
+                    .arg("-C")
+                    .arg(root)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success());
+            }
+        };
+        add(tmp.path());
+        assert!(check(tmp.path()).ok, "{:?}", check(tmp.path()).findings);
+
+        // The same directory name under a path cargo-vet does not gate is authored text.
+        let elsewhere = tmp.path().join("tools/other/supply-chain/config.toml");
+        std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+        std::fs::write(&elsewhere, exemption).unwrap();
+        add(tmp.path());
+        let report = check(tmp.path());
+        assert_eq!(report.findings.len(), 1, "{:?}", report.findings);
+        assert!(report.findings[0].starts_with("tools/other/supply-chain/config.toml:2 "));
+        std::fs::remove_file(&elsewhere).unwrap();
+        add(tmp.path());
+
+        // Without the SSOT table nothing is skipped: the scope is the SSOT's, not a literal.
+        std::fs::write(tmp.path().join(SSOT), ssot("")).unwrap();
+        let report = check(tmp.path());
+        assert_eq!(report.findings.len(), 1, "{:?}", report.findings);
+        assert!(report.findings[0].starts_with("tools/native/supply-chain/config.toml:2 "));
     }
 
     #[test]

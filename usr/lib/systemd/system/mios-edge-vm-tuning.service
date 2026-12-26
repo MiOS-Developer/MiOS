@@ -1,0 +1,16 @@
+# AI-hint: Applies low-memory and zstd-zram VM sysctl tuning only on guests with <= 6.5 GiB RAM (desktop/server hosts >= 8 GiB stay on 99-mios.conf defaults).
+# AI-related: usr/lib/sysctl.d/99-mios.conf, usr/lib/systemd/zram-generator.conf.d/10-mios.conf
+[Unit]
+Description=MiOS low-memory and zram VM tuning for <= 6.5 GiB guests
+DefaultDependencies=no
+After=systemd-sysctl.service
+Before=basic.target
+ConditionMemory=<=6656M
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/sysctl -w vm.min_free_kbytes=65536 vm.watermark_scale_factor=50 vm.watermark_boost_factor=0 vm.swappiness=60 vm.page-cluster=0
+
+[Install]
+WantedBy=multi-user.target

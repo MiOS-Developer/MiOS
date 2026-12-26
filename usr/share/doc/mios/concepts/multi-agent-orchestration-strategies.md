@@ -36,11 +36,11 @@ MiOS is already ~70% of this landscape. The agent plane (`CLAUDE.md` "AI stack")
 | Digest strategy | Existing MiOS mechanism |
 |---|---|
 | Triage & Handoff (front-desk router) | agent-pipe **router + refine** (port key `agent_pipe`, `_env_grounding` + route hop) |
-| Orchestrator-Worker / Agents-as-Tools | agent-pipe **council/swarm fan-out**; Hermes tool-loop (`:8642`); `delegation-prefilter` (`:8641`) injects `tool_choice=delegate_task` |
+| Orchestrator-Worker / Agents-as-Tools | agent-pipe **council/swarm fan-out**; Hermes tool-loop (port key `hermes`, `:8720`); `delegation-prefilter` (loopback helper, injects `tool_choice=delegate_task`) |
 | Creator-Verifier / critic loop | agent-pipe **critic/polish** hop |
 | Swarm topology + global tool surface | swarm agents get the **global verb/tool surface** (see `mios_swarm_tooluse_mcp_hybrid_fix`) |
 | Shared memory / "clipboard" / context variables | **pgvector** unified datastore (`agent_memory`, `knowledge`, `session`, `skill`, `scratch`, `sys_env`) |
-| MCP tool interop | **MCP consume** — 127 verbs via `:8765/mcp` + stdio `mios-mcp-server` |
+| MCP tool interop | **MCP consume** — 127 verbs via port key `mcp` (`:8770/mcp`) + stdio `mios-mcp-server` |
 | A2A agent federation + identity | **A2A card** (v0.3.0) + **`agent-passport.json` (Ed25519)** + `max_permission` risk gate (see `mios_ai_rename_opencode_a2a_2026_06_20`) |
 | Model-tier cost routing | **light/heavy inference lanes** + `[ai.host_thresholds]` VRAM tiering |
 | Per-turn native env grounding | `_env_grounding()` system-role `<env>` block (Law: native, not user-injection) |

@@ -284,4 +284,46 @@ _res_safe = _asyncio.run(mios_policy._hitl_arbiter_verdict("web_search", {"query
 assert _res_safe is None, "Safe verb below threshold must proceed"
 print("ok  hitl_arbiter: safe verb below threshold proceeds without arbiter block")
 
+# Case 5: Malformed HTTP 200 arbiter payloads fail closed and mark degraded (task_926)
+class _MalformedArbiterClient:
+    def __init__(self, content, body):
+        self._content = content
+        self._body = body
+
+    async def post(self, url, json=None, timeout=None):
+        content, body = self._content, self._body
+        class _Resp:
+            status_code = 200
+            def __init__(self):
+                self.content = content
+            def json(self):
+                return body
+        return _Resp()
+
+for _label, _content, _body in (
+    ("empty body", b"", {}),
+    ("missing allow", b"{}", {}),
+    ("non-bool allow", b'{"allow":"false"}', {"allow": "false"}),
+    ("non-dict json", b"[]", []),
+):
+    _audit_events.clear()
+    _mal = _MalformedArbiterClient(_content, _body)
+    async def _get_mal(_c=_mal):
+        return _c
+    mios_policy.configure(
+        get_client=_get_mal,
+        db_fire=_audit_db_fire,
+        db_post=_audit_db_post,
+        db_create=_audit_db_create,
+    )
+    _res_mal = _asyncio.run(mios_policy._hitl_arbiter_verdict("powershell_run", {"command": "dir"}))
+    assert _res_mal is not None and "malformed verdict" in _res_mal and "fail-closed" in _res_mal, (_label, _res_mal)
+    assert mios_policy.arbiter_degraded()["degraded"] is True, _label
+    assert any(ev[1].get("kind") == "arbiter_block" for ev in _audit_events), (_label, _audit_events)
+
+mios_policy.configure(get_client=_get_stub_allow)
+assert _asyncio.run(mios_policy._hitl_arbiter_verdict("powershell_run", {"command": "dir"})) is None
+assert mios_policy.arbiter_degraded()["degraded"] is False
+print("ok  hitl_arbiter: malformed HTTP 200 verdicts fail closed and recover on valid allow")
+
 print("\nALL mios_policy tests passed")

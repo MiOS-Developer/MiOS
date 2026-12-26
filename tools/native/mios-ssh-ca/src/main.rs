@@ -1,5 +1,5 @@
 // AI-hint: MiOS user SSH CA signer: init the CA key, print its public key, and serve tailnet-only certificate issuance to verified cloud nodes; `mesh-identity` provisions this node's mesh SSH identity, the Guacamole SSH key and a WSL guest's own host-key trust (mesh.rs).
-// AI-related: tools/native/mios-ssh-ca/src/lib.rs, tools/native/mios-ssh-ca/src/mesh.rs, usr/share/mios/mios.toml [ssh.ca] [ssh.mesh], usr/lib/systemd/system/mios-ssh-ca.service, usr/lib/systemd/system/mios-ssh-mesh-identity.service, usr/lib/mios/mios_credentials.py
+// AI-related: tools/native/mios-ssh-ca/src/lib.rs, tools/native/mios-ssh-ca/src/mesh.rs, usr/share/mios/mios.toml, usr/lib/systemd/system/mios-ssh-ca.service, usr/lib/systemd/system/mios-ssh-mesh-identity.service, usr/lib/mios/mios_credentials.py
 // AI-functions: main, run, init, generate_key, generate_typed_key, pubkey, serve, handle, issue, accepted_key, sign, respond, mesh_identity, mesh_login, DeadlineReader
 
 #![forbid(unsafe_code)]

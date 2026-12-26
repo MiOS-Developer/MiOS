@@ -14,21 +14,22 @@ import stat
 import errno
 
 MODELS_DIR = pathlib.Path("/var/lib/mios/llamacpp/models")
-SENTINEL = pathlib.Path("/var/lib/mios/.models-firstboot-done")
+SENTINEL = pathlib.Path("/var/lib/mios/.models-firstboot-done-v2")
 PROGRESS = pathlib.Path("/var/lib/mios/.models-firstboot-progress")
 
 if os.name == 'nt':
     MODELS_DIR = pathlib.Path("C:/var/lib/mios/llamacpp/models")
-    SENTINEL = pathlib.Path("C:/var/lib/mios/.models-firstboot-done")
+    SENTINEL = pathlib.Path("C:/var/lib/mios/.models-firstboot-done-v2")
     PROGRESS = pathlib.Path("C:/var/lib/mios/.models-firstboot-progress")
 if os.environ.get("MIOS_MODELS_DIR"):
     MODELS_DIR = pathlib.Path(os.environ["MIOS_MODELS_DIR"])
 if os.environ.get("MIOS_MODELS_STATE_DIR"):
     _state = pathlib.Path(os.environ["MIOS_MODELS_STATE_DIR"])
-    SENTINEL = _state / ".models-firstboot-done"
+    SENTINEL = _state / ".models-firstboot-done-v2"
     PROGRESS = _state / ".models-firstboot-progress"
 HF_ENDPOINT = os.environ.get("MIOS_HF_ENDPOINT", "https://huggingface.co").rstrip("/")
 LEDGER_NAME = "models.tsv"
+DRM_DIR = pathlib.Path("/sys/class/drm")
 
 def _sha256_file(path, chunk=1024 * 1024):
     """Stream a file through sha256. Returns the hex digest, or None if the
@@ -110,42 +111,111 @@ def _host_ram_mib():
     return None
 
 
-def _host_vram_mib(policy=None):
-    """Return max discrete GPU VRAM in MiB (nvidia-smi, then DRM sysfs), or 0."""
-    cmds = (policy or {}).get("nvidia_smi") or ["/usr/lib/wsl/lib/nvidia-smi", "/usr/bin/nvidia-smi"]
-    best = 0
-    for exe in cmds:
-        if not isinstance(exe, str) or not os.path.isfile(exe):
-            continue
+# The heavy lane's GPU and budget, as `mios-gen model-tier` measures them (measure() and
+# plan() in tools/native/mios-gen/src/light_tiers.rs). Remaining differences:
+#   - "auto" tries the measurement itself instead of [llamacpp.heavy_auto]'s device nodes, so a
+#     host whose nvidia-smi fails falls through to an amdgpu device instead of having no lane;
+#   - [llamacpp.heavy_vulkan].resource is not followed: the first eligible amdgpu card counts;
+#   - the picker also looks at which GGUFs are on disk, this decides which ones to put there.
+def _nvidia_vram_mib(policy):
+    """The largest NVIDIA card's VRAM from the first nvidia-smi that answers, or None."""
+    for exe in policy.get("nvidia_smi") or ["/usr/lib/wsl/lib/nvidia-smi", "/usr/bin/nvidia-smi"]:
         try:
             res = subprocess.run(
                 [exe, "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
                 capture_output=True, text=True, timeout=10,
             )
-            if res.returncode == 0:
-                for line in res.stdout.splitlines():
-                    val = line.strip()
-                    if val.isdigit():
-                        best = max(best, int(val))
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, TypeError, subprocess.SubprocessError):
             continue
-    if best > 0:
-        return best
-    drm = pathlib.Path("/sys/class/drm")
-    if drm.is_dir():
-        for entry in sorted(drm.glob("card*/device/mem_info_vram_total")):
-            try:
-                raw = int(entry.read_text().strip())
-                best = max(best, raw // (1024 * 1024))
-            except (OSError, ValueError):
-                continue
-    return best
+        sizes = [int(line) for line in res.stdout.split() if line.isdigit()]
+        if res.returncode == 0 and sizes:
+            return max(sizes)
+    return None
+
+
+def _sysfs_mib(path):
+    try:
+        return int(path.read_text().strip()) >> 20
+    except (OSError, ValueError):
+        return None
+
+
+def _amdgpu_mem_mib(drivers):
+    """(VRAM, GTT) of the first DRM card on one of drivers that has a render node, or None."""
+    def link(path):
+        return path.resolve().name if path.is_symlink() else ""
+
+    renders = {link(r / "device") for r in DRM_DIR.glob("renderD*")} - {""}
+    cards = [c for c in DRM_DIR.glob("card*") if c.name[4:].isdigit()]
+    for card in sorted(cards, key=lambda c: int(c.name[4:])):
+        device = card / "device"
+        if link(device) in renders and link(device / "driver") in drivers:
+            vram = _sysfs_mib(device / "mem_info_vram_total")
+            return None if vram is None else (vram, _sysfs_mib(device / "mem_info_gtt_total") or 0)
+    return None
+
+
+def _table(parent, *path):
+    for key in path:
+        parent = parent.get(key) if isinstance(parent, dict) else None
+    return parent if isinstance(parent, dict) else {}
+
+
+def _heavy_gpu(cfg):
+    """(vram_mib, gtt_mib, is_apu) of the GPU [ai].heavy_engine serves on, or None."""
+    lane, policy = _table(cfg, "llamacpp"), _table(cfg, "llamacpp", "tier_policy")
+    engines = _table(lane, "tier_lanes", "heavy", "engines") or {"auto": "detect"}
+    kind = engines.get(_table(cfg, "ai").get("heavy_engine", "auto"))
+    prefer = _table(lane, "heavy_auto").get("prefer") or ["cuda", "vulkan"]
+    for backend in prefer if kind == "detect" else [kind]:
+        if backend == "cuda":
+            vram = _nvidia_vram_mib(policy)
+            if vram is not None:
+                return vram, 0, False
+        elif backend == "vulkan":
+            mem = _amdgpu_mem_mib(_table(lane, "heavy_vulkan").get("drivers") or ["amdgpu"])
+            if mem is not None:
+                return mem[0], mem[1], mem[0] <= int(policy.get("apu_max_vram_mib") or 0)
+    return None
+
+
+def _heavy_budget_mib(gpu, ram_mib, policy):
+    """What the heavy lane may use: an APU's mappable memory within its RAM share, or a dGPU's
+    VRAM less the reserve."""
+    vram, gtt, apu = gpu
+    if apu:
+        share = int((ram_mib or 0) * float(policy.get("apu_gpu_ram_fraction") or 0))
+        return min(vram + gtt, share)
+    return max(vram - int(policy.get("vram_reserve_mib") or 0), 0)
+
+
+def _heavy_files(rows, gpu, ram_mib, policy, pin):
+    """The GGUFs of the heavy rows this host can be given: every row that fits, the pinned one,
+    and the first row when none fits (the picker's floor)."""
+    if gpu is None:
+        return set()
+    budget = _heavy_budget_mib(gpu, ram_mib, policy)
+    rows = [r for r in rows if isinstance(r, dict) and isinstance(r.get("model_file"), str)
+            and r.get("enable", True) is not False] if isinstance(rows, list) else []
+    pinned = [r for r in rows if pin and r.get("name") == pin]
+    rows = [r for r in rows if not (gpu[2] and r.get("discrete_only"))]
+    fits = [r for r in rows if int(r.get("need_mib") or 0) <= budget
+            and int(r.get("min_ram_mib") or 0) <= (ram_mib or 0)]
+    return {_first_shard(r["model_file"]) for r in (fits or rows[:1]) + pinned}
 
 
 def _free_bytes(directory):
     """Return available bytes for unprivileged callers on directory's filesystem."""
     st = os.statvfs(directory)
     return int(st.f_bavail) * int(st.f_frsize)
+
+
+_SHARD = re.compile(r"-[0-9]{5}(-of-[0-9]{5}\.gguf)$")
+
+
+def _first_shard(name):
+    """The name tier rows use for a split GGUF's shard: its set's first; any other name as is."""
+    return _SHARD.sub(r"-00001\1", name)
 
 
 def _tier_index(lane):
@@ -165,27 +235,24 @@ def _tier_index(lane):
                 continue
             mf = row.get("model_file")
             if isinstance(mf, str) and mf:
-                index.setdefault(mf, []).append((tier_lane, row))
+                index.setdefault(_first_shard(mf), []).append((tier_lane, row))
     return index, has_tiers
 
 
-def _model_tier_eligible(name, tier_index, ram_mib, vram_mib, vram_reserve_mib):
+def _model_tier_eligible(name, tier_index, ram_mib, heavy_files):
     """True when at least one enabled [llamacpp.tiers] row for name fits this host,
-    or when name is not gated by any tier row."""
+    or when name is not gated by any tier row. A shard follows its set's first shard."""
+    name = _first_shard(name)
     rows = tier_index.get(name)
-    if not rows:
+    if not rows or name in heavy_files:
         return True
     for tier_lane, row in rows:
-        if row.get("enable", True) is False:
+        if tier_lane == "heavy" or row.get("enable", True) is False:
             continue
         need_mib = int(row.get("need_mib") or 0)
-        if tier_lane == "heavy":
-            if vram_mib >= need_mib + vram_reserve_mib:
-                return True
-        else:
-            min_ram = int(row.get("min_ram_mib") or 0)
-            if ram_mib is None or (ram_mib >= min_ram and ram_mib >= need_mib):
-                return True
+        min_ram = int(row.get("min_ram_mib") or 0)
+        if ram_mib is None or (ram_mib >= min_ram and ram_mib >= need_mib):
+            return True
     return False
 
 
@@ -401,8 +468,9 @@ def _provision():
     tier_policy = lane.get("tier_policy") if isinstance(lane.get("tier_policy"), dict) else {}
     tier_index, has_tiers = _tier_index(lane)
     ram_mib = _host_ram_mib() if has_tiers else None
-    vram_mib = _host_vram_mib(tier_policy) if has_tiers else 0
-    vram_reserve_mib = int(tier_policy.get("vram_reserve_mib") or 0)
+    gpu = _heavy_gpu(cfg) if has_tiers else None
+    heavy_files = _heavy_files(_table(lane, "tiers").get("heavy"), gpu, ram_mib, tier_policy,
+                               _table(lane, "tier_pin").get("heavy"))
     raw_min_free = ai_cfg.get("firstboot_min_free_gib")
     min_free_gib = int(raw_min_free) if isinstance(raw_min_free, int) and raw_min_free >= 0 else (25 if has_tiers else 0)
     min_free_bytes = min_free_gib * (1024 ** 3)
@@ -411,8 +479,8 @@ def _provision():
     verified = set()
     for i, (name, model) in enumerate(models.items()):
         if name not in required and has_tiers and not _model_tier_eligible(
-                name, tier_index, ram_mib, vram_mib, vram_reserve_mib):
-            print(f"INFO: skipping {name}: host hardware (ram={ram_mib} MiB, vram={vram_mib} MiB) does not meet [llamacpp.tiers]")
+                name, tier_index, ram_mib, heavy_files):
+            print(f"INFO: skipping {name}: host hardware (ram={ram_mib} MiB, gpu={gpu and gpu[:2]} MiB VRAM+GTT) does not meet [llamacpp.tiers]")
             expected.discard(name)
             continue
         source = model["source"]

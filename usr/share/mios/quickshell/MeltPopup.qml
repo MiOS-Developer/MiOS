@@ -81,7 +81,17 @@ QS.PanelWindow {
     margins.top: activeBox.y
     implicitWidth: activeBox.width
     implicitHeight: activeBox.height
-    mask: QS.Region { item: emerge.glass }
+    // The glass takes the pointer, except over the trigger it grows out of: covering the trigger took the pointer
+    // from the bar, the trigger lost its hover, the popup closed, the trigger got the pointer back and opened it
+    // again -- the popup showed and hid over and over under a still cursor.
+    mask: QS.Region {
+        item: emerge.glass
+        QS.Region {
+            intersection: QS.Intersection.Subtract
+            x: mp.fromScreenRect.x - mp.activeBox.x; y: mp.fromScreenRect.y - mp.activeBox.y
+            width: mp.fromScreenRect.width; height: mp.fromScreenRect.height
+        }
+    }
 
     Emerge {
         id: emerge

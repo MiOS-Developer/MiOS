@@ -14,7 +14,7 @@ MiOS repository at once. It is configured in `mios.toml [ide]`.
 | code-server | the `[image.sidecars].code_server` pin with both `[theme.edge]` workbench bake patches: kept from the base when it is that release and verifies, else laid in from the pinned upstream release and patched; the build fails if the patches do not verify |
 | Unit | the user Quadlet `mios-ide` (`[containers.mios-ide]`, `[quadlets.scope].user`), in the operator's user manager (the operator lingers, so it starts at boot) |
 | Who and where | `miosd ide allowed` (its ExecCondition): `[ide].enabled`, the operator's own account (`[identity].username`), and the capability `[blade.requires].mios-ide` names (`service-plane`: every Blade and node archetype except a seat, and MiOS-DEV) |
-| Network | `[network].loopback:[ports].code_server` only; the tailnet reaches it through `[tailscale.serve.routes.code_server]` (on MiOS-DEV, the Windows host's forward of `code_server`) |
+| Network | a private socket in `[ide].web_dir` only. The Portal's process serves `[network].loopback:[ports].code_server` (`mios-ide-web.socket`), asks for the MiOS sign-in and passes the request on; the tailnet reaches it through `[tailscale.serve.routes.code_server]` (on MiOS-DEV, the Windows host's forward of `code_server`) |
 | Privilege | rootless, `UserNS=keep-id`: the image's passwordless sudo is root of the operator's user namespace, never of the host |
 | cgroup | `[ide].memory_high`, `memory_max`, `cpu_weight`, `io_weight` and the IDE service's `CPUQuota` keep the AI lanes and cluster services responsive |
 
@@ -44,16 +44,31 @@ naming the ref.
 
 Everything the IDE keeps is under `[paths].var_ide_dir` (tmpfiles.d, the operator's):
 
-- `.config/code-server/config.yaml` -- the login (written by `mios-credential apply code_server`);
 - `.local/share/code-server/` -- settings, keybindings, snippets, global state and extensions;
 - `[ide].workspaces_dir` -- the `[workspace].repos` checkouts, mounted at `[workspace].root`.
 
 Every one of them, `[workspace].primary` included, is the operator's own clone, so files save and git
 works. The deployed root is mounted read-only beside them at `[ide].system_root`. code-server opens
-`[ide].open`, the multi-root workspace of the checkouts. At every start
+`[ide].open`, the canonical multi-root workspace beside the checkouts. Core and devcontainer images carry the generated workspace definition; it does not embed private checkout content or credentials. The runtime preparation seeds the same workspace in the persistent mount (without replacing an existing operator file), and clones missing repos from [workspace].repos. A fresh bare image carries the definition until the normal IDE/devcontainer lifecycle hydrates the checkouts. At every start
 `miosd ide prepare` merges the SSOT code-server settings (`.dotfiles/code-server/settings.json`,
 or its byte copy in the image's skel) into the IDE's settings -- only keys the IDE lacks, never
 replacing the operator's -- and clones any missing checkout; a failed clone only warns.
+
+## Start page and mobile keyboard
+
+The MiOS Workspace extension is seeded in the IDE's actual extension directory.
+The default opens **MiOS Home**, not a maximized terminal. Set `mios.startInTerminal`
+to true if you prefer to start directly in TmuxOS.
+
+With Blink Code on iOS, connect to the MiOS mesh and run `code <IDE HTTPS URL>`
+in Blink's local shell. Use the editor shortcuts projected from `[keybindings]`:
+Ctrl+Alt+H (home), T (terminal), N (new terminal), A (AI), G (agents), M (monitor),
+P (command palette), O (quick open), F (search), E (Explorer), S (source control).
+The desktop's Ctrl+Alt+Shift+T/A/G/M aliases invoke the same system actions.
+Ctrl+B remains the TmuxOS prefix while a terminal has focus. If an iOS/Blink
+shortcut intercepts a combination, reassign that app shortcut in Blink's
+Config > Keyboard > Blink Shortcuts; the server cannot change a local app's settings.
+Existing custom editor bindings are retained when missing global shortcuts are seeded.
 
 ## Sending changes upstream
 In the IDE's terminal, after `gh auth login` once:
@@ -73,17 +88,13 @@ never root's. Whoever can open the IDE can therefore act as the operator on that
 
 ## The login
 
-The `code_server` credential surface writes code-server's argon2 `hashed-password`. It is the
-operator's mios.html login; while that is still the published vendor default, the IDE gets a
-login generated once and kept 0600 root instead. Nothing prints it by default:
+The IDE is behind the MiOS sign-in: the same account as on the Portal, administrators only, because
+whoever opens the IDE acts as the operator. Signing out, or losing the administrator role, closes an
+open IDE within seconds. An address asks once per browser, since the sign-in belongs to one address.
 
-```sh
-sudo mios ide credentials          # the login name and where the secret comes from
-sudo mios ide credentials --show   # also prints a GENERATED login (never the operator's own)
-```
-
-`miosd ide prepare` refuses to start code-server until the login is applied, so code-server never
-writes a plaintext password of its own.
+code-server asks for nothing itself and listens on no port. Its socket is in `[ide].web_dir`, the
+operator's directory with the group `mios-agent-pipe`, which only the Portal's process is in.
+`miosd ide prepare` refuses to start code-server while that directory is open to anyone else.
 
 ## mios-agents
 

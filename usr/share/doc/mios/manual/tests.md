@@ -1692,3 +1692,97 @@ The native-binary shim must never exec the script itself.
     shim re-ran itself without end until the OOM killer stopped it.
 
 <!-- mios-src:5776d5bdb2fe from tests/test_adversarial_hardcode_lint.py:570-575 -->
+
+### A unit with ProtectHome=yes sees no /home: an operator file...
+
+A unit with ProtectHome=yes sees no /home: an operator file there would look absent
+and the vendor default would win. The home itself must be visible, or nothing resolves.
+
+<!-- mios-src:d0722db2dcdb from tests/test-credential-ssot.py:850-851 -->
+
+### `mios-credential apply ssh`: the login's authorized_keys...
+
+`mios-credential apply ssh`: the login's authorized_keys carries exactly the operator tier's
+    [auth].existing_ssh_key in one managed block; the login's own lines are never touched.
+
+<!-- mios-src:1fa59f75a42d from tests/test-credential-ssot.py:965-966 -->
+
+### `mios-credential apply ssh_ca`: [ssh.ca].ca_file (sshd's...
+
+`mios-credential apply ssh_ca`: [ssh.ca].ca_file (sshd's TrustedUserCAKeys) holds exactly
+    the vendor/host [ssh.ca].public_key while [ssh.ca].enabled, and is removed otherwise. The
+    operator tier can never plant or swap the CA: it is a system-wide trust anchor.
+
+<!-- mios-src:244efd223615 from tests/test-credential-ssot.py:1192-1194 -->
+
+### The vendor sshd drop-ins are one policy (operator decision...
+
+The vendor sshd drop-ins are one policy (operator decision 2026-11-19: hardened, TCP
+    forwarding kept) and the build routes Fedora's sshd to them. sshd keeps the FIRST value per
+    keyword, so a keyword in two drop-ins would make file order decide the policy.
+
+<!-- mios-src:db56d0f8d544 from tests/test-credential-ssot.py:1416-1418 -->
+
+### A refused credential VALUE fails closed
+
+A refused credential VALUE fails closed: the operator's credential is present but
+unusable, and resolving the vendor default instead would push a public value to
+every surface (a numeric PIN, a tab, a newline, a boolean).
+
+<!-- mios-src:fbabe0328bf6 from tests/test-credential-ssot.py:1506-1508 -->
+
+### Law 13
+
+Law 13: both executable readers compare the same public vendor/host projection
+    under the same actual caller. System/operator filtering has separate semantic
+    controls; a rootless run does not impersonate kernel root for either executable.
+
+<!-- mios-src:22af6cd9560d from tests/test-credential-ssot.py:1759-1761 -->
+
+### Model only a known owned fixture's root metadata/write...
+
+Model only a known owned fixture's root metadata/write destination.
+
+    The production scrub still checks owner 0 and mode 0600 and requests a root
+    write. No process uid changes, chown capability or production trust override
+    is involved. The inode/metadata checks prevent the adapter covering a link,
+    wrong-mode file, foreign file or a replaced fixture.
+
+<!-- mios-src:e835e95d93c1 from tests/test-credential-ssot.py:1898-1904 -->
+
+### mios-credential apply against fake...
+
+mios-credential apply against fake podman/systemctl/chpasswd (an otherwise empty PATH)
+    and a threaded fake Forgejo. The secret must reach each surface and nowhere else; the
+    credential is the operator tier's (u.toml), the vendor default is never applied.
+
+<!-- mios-src:2d0353f67c0a from tests/test-credential-ssot.py:2131-2133 -->
+
+### An operator tier whose layout an edit cannot keep (an...
+
+An operator tier whose layout an edit cannot keep (an inline table) refuses the
+first save; the second alone would merge -- but never ahead of the first.
+
+<!-- mios-src:a5be5b7dccf2 from tests/test-credential-ssot.py:3013-3014 -->
+
+### Each unit (name -> text) that runs `mios-credential apply`...
+
+Each unit (name -> text) that runs `mios-credential apply` (in an Exec line, or through
+    a libexec script that does) inside a ProtectSystem=strict sandbox without the ledger dir
+    in ReadWritePaths=, or with the operator home hidden, unless the line runs with '+'.
+
+<!-- mios-src:c98608a4b226 from tests/test-credential-ssot.py:3203-3205 -->
+
+### The code_server login is the IDE's now (mios-ide, a user...
+
+The code_server login is the IDE's now (mios-ide, a user unit): the reconciler applies it,
+the war room no longer runs apply in its own ExecStartPre.
+
+<!-- mios-src:49877e0bbde0 from tests/test-credential-ssot.py:3246-3247 -->
+
+### Law 15
+
+Law 15: the installer (mirrored byte for byte in mios-bootstrap) neither prompts for a
+Forgejo admin nor writes a forge-admin key to install.env -- forge-firstboot reads neither.
+
+<!-- mios-src:1fda51747a70 from tests/test-credential-ssot.py:3386-3387 -->

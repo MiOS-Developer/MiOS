@@ -58,12 +58,12 @@ def toml_list(names):
     return "[" + ", ".join(f'"{n}"' for n in names) + "]"
 
 
-def host_toml(me, cluster, machines=ADDRESS, takeover="command", extra=""):
+def host_toml(me, cluster, machines=ADDRESS, takeover="command", extra="", patroni=True):
     pairs = ", ".join(f'{n} = "{a}"' for n, a in machines.items())
     address = machines.get(me, "127.0.0.9")
     return (f'[network]\nloopback = "{address}"\n'          # each test machine has its own address for "loopback"
             f'[k3s]\nmachines = {toml_list(cluster)}\n'
-            f'[shared_login]\nmachine = "{me}"\nmachines = {{ {pairs} }}\ntakeover = "{takeover}"\n'
+            f'[shared_login]\nmachine = "{me}"\nmachines = {{ {pairs} }}\ntakeover = "{takeover}"\nuse_patroni = {str(patroni).lower()}\n'
             f'[shared_login.settings]\nlisten_addresses = "{address}"\nshared_buffers = "16MB"\nmax_connections = "30"\n'
             # Slower than on real machines: the test shares two cores with everything else on its machine.
             f'[shared_login.vote]\nheartbeat_ms = 1000\nelection_ms = 10000\n'
@@ -92,6 +92,9 @@ def files():
     three = view_of(host_toml("a", ["a", "b", "c", "d"]))
     check("two machines in [k3s] have no vote", login_db.voters(two) == [] and login_db.vote_settings(two) is None)
     check("with three, the first three vote", login_db.voters(three) == ["a", "b", "c"])
+    check("three in [k3s] and [shared_login] still mean script mode until [shared_login].use_patroni = true",
+          login_db.voters(view_of(host_toml("a", ["a", "b", "c"], patroni=False))) == []
+          and login_db.vote_settings(view_of(host_toml("a", ["a", "b", "c"], patroni=False))) is None)
     check("a machine of [k3s] that does not hold the login database means no vote",
           login_db.voters(view_of(host_toml("a", ["a", "b", "x"]))) == [])
     check("the fourth machine does not vote", login_db.vote_settings(view_of(host_toml("d", ["a", "b", "c", "d"]))) is None)

@@ -3,6 +3,7 @@
 # AI-related: usr/lib/systemd/user/mios-workspace-peer.service, usr/share/mios/mios.toml
 """Exchange explicitly addressed MiOS workspace notes over one authenticated SSH pipe."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ from pathlib import Path
 import re
 import runpy
 import secrets
+import signal
 import socket
 import subprocess
 import sys
@@ -20,6 +22,24 @@ import time
 HERE = Path(__file__).resolve().parent
 NAME = re.compile(r"[a-zA-Z0-9_.-]{1,128}")
 LIMIT = 1024 * 1024
+TAILSCALE = "/usr/bin/tailscale"
+WSL_TAILSCALE = "/mnt/c/Program Files/Tailscale/tailscale.exe"
+NATIVE_SSH = (TAILSCALE, WSL_TAILSCALE)
+NO_HEAD = 75  # EX_TEMPFAIL: --resolve found no workspace head yet, which is not a failure
+REMOTE = ["/usr/lib/mios/mcp/.venv/bin/python3", "-B", "/usr/libexec/mios/mios-workspace-peer"]
+PEER_STATUS_SCHEMA = "mios.workspace.peer_status.v1"
+PEER_STATUS_STATES = ("waiting_local_head", "waiting_peer_head", "transport_error", "reconnecting", "ready")
+PEER_STATUS_REASONS = (
+    "local_head_missing",
+    "local_head_ambiguous",
+    "local_head_family_mismatch",
+    "peer_head_missing",
+    "ssh_auth_or_connect_failed",
+    "native_ssh_unverified",
+    "peer_identity_mismatch",
+    "workspace_rotated",
+    "connected",
+)
 
 
 _build = {}
@@ -73,22 +93,102 @@ def generation_base(identity):
     return re.sub(r"-[a-z0-9]{8}$", "", identity)
 
 
+class HeadMissing(RuntimeError):
+    """No single live workspace head to exchange mail for; one may open later."""
+
+    def __init__(self, message, reason="local_head_missing"):
+        super().__init__(message)
+        self.reason = reason
+
+
 def current_head(expected, state, now):
     """Follow rotation only within the pinned workspace and with a unique process witness."""
-    choices = [who for who, row in state["agents"].items()
-               if NAME.fullmatch(who) and generation_base(who) == generation_base(expected)
-               and not row.get("parent_agent_id") and alive(row, now) and live_process(row)]
+    base = generation_base(expected)
+    live_roots = [who for who, row in state["agents"].items()
+                  if NAME.fullmatch(who) and not row.get("parent_agent_id")
+                  and alive(row, now) and live_process(row)]
+    choices = [who for who in live_roots if generation_base(who) == base]
     if expected in choices:
         return expected
-    if len(choices) != 1:
-        raise RuntimeError("workspace head missing or ambiguous")
+    if len(choices) > 1:
+        raise HeadMissing("workspace head ambiguous", reason="local_head_ambiguous")
+    if len(choices) == 0:
+        other = sorted({generation_base(who) for who in live_roots if who.startswith("head-")})
+        if other:
+            raise HeadMissing(
+                f"configured head family {base} does not match live local head family {', '.join(other)}",
+                reason="local_head_family_mismatch",
+            )
+        raise HeadMissing("workspace head missing or ambiguous", reason="local_head_missing")
     return choices[0]
 
 
-def resolve(expected):
-    api = runpy.run_path(str(HERE/"mios-mcp-server"))
-    directory = api["_agent_relay_directory"]()
-    return current_head(expected, json.loads((directory/"state.json").read_text()), time.time())
+def resolve(expected, directory=None):
+    if directory is None:
+        directory = runpy.run_path(str(HERE/"mios-mcp-server"))["_agent_relay_directory"]()
+    try:
+        state = json.loads((directory/"state.json").read_text())
+    except FileNotFoundError:
+        raise HeadMissing("no agent has registered on this relay yet", reason="local_head_missing") from None
+    return current_head(expected, state, time.time())
+
+
+def peer_status_path(directory, peer_identity):
+    family = generation_base(peer_identity)
+    gateway = "peer-status-" + hashlib.sha256(family.encode()).hexdigest()[:16]
+    return Path(directory) / (gateway + ".json"), gateway, family
+
+
+def _destination_host(destination):
+    if not isinstance(destination, str) or "@" not in destination:
+        return ""
+    host = destination.split("@", 1)[1].strip()
+    return host if re.fullmatch(r"[a-zA-Z0-9.-]{1,128}", host) else ""
+
+
+def write_peer_status(directory, *, local_head, peer_head, state, reason,
+                      transport="openssh", destination="", port=22, now=None):
+    """Write a private (0600), sanitized peer transport status receipt without secrets."""
+    if state not in PEER_STATUS_STATES or reason not in PEER_STATUS_REASONS:
+        raise ValueError("invalid peer status state or reason")
+    if transport not in ("openssh", "tailscale-ssh"):
+        raise ValueError("invalid peer transport")
+    root = Path(directory)
+    if not root.exists():
+        return None
+    path, gateway, peer_family = peer_status_path(root, peer_head)
+    payload = {
+        "schema": PEER_STATUS_SCHEMA,
+        "gateway": gateway,
+        "local_family": generation_base(local_head),
+        "local_head": local_head,
+        "peer_family": peer_family,
+        "peer_head": peer_head,
+        "state": state,
+        "reason": reason,
+        "transport": transport,
+        "destination_host": _destination_host(destination),
+        "port": int(port) if isinstance(port, int) and 0 <= port <= 65535 else 0,
+        "local_host": socket.gethostname()[:128],
+        "sampled": int(time.time() if now is None else now),
+    }
+    write_private(path, payload)
+    return path
+
+
+def wait_for(find, where, pause, sleep=time.sleep, on_wait=None):
+    """Return find() once a workspace head exists. Its absence is normal and is reported once."""
+    reported = False
+    while True:
+        try:
+            return find()
+        except HeadMissing as missing:
+            if on_wait is not None:
+                on_wait(missing)
+            if not reported:
+                print(f"waiting for a workspace head on {where}: {missing}", file=sys.stderr, flush=True)
+                reported = True
+        sleep(pause)
 
 
 def public_turns(members, launches):
@@ -102,7 +202,7 @@ def public_turns(members, launches):
     return result
 
 
-def outbound(messages, local, head, address, since, sent):
+def outbound(messages, local, head, address, since, sent, targets):
     for m in messages:
         sender = m["from"]
         if sender not in local or m["created"] < since or m["message_id"] in sent:
@@ -111,7 +211,8 @@ def outbound(messages, local, head, address, since, sent):
             continue
         prefix, _, rest = m["message"].partition(" ")
         target, _, body = rest.partition(" ")
-        if prefix == "@peer" and NAME.fullmatch(target) and body.strip() and len(body.encode()) <= 4096:
+        if (prefix == "@peer" and target in targets and NAME.fullmatch(target)
+                and body.strip() and len(body.encode()) <= 4096):
             yield dict(sender=sender, target=target, body=body, mid=m["message_id"])
 
 
@@ -148,6 +249,8 @@ class Endpoint:
         write_private(self.path, self.route)
         self.last = time.monotonic()
         self.confirm = []
+        self.targets = frozenset()
+        self.targets_until = 0
 
     def call(self, action, **args):
         return self.api["_agent_relay_call"]("mios_agent_"+action, dict(
@@ -162,19 +265,26 @@ class Endpoint:
         if current_head(self.head, state, time.time()) != self.head:
             raise RuntimeError("workspace rotated; reconnect")
         self.members = roster(state, self.head, launches, time.time())
+        # Worker envelopes all go to the local head. Each transport sees that
+        # inbox, so select this peer's witnessed recipients before batching.
+        targets = self.targets if time.monotonic() < self.targets_until else ()
         self.notes = list(outbound(state["messages"], self.members, self.head, self.address,
-                                   self.route["since"], self.route["sent"]))[:32]
+                                   self.route["since"], self.route["sent"], targets))[:32]
         self.turns = public_turns(self.members, launches)
         return dict(head=self.head, peer=self.peer, members=self.members, notes=self.notes, accepted=self.confirm,
                     turns=self.turns, node=socket.gethostname(), build=_build)
 
     def ingest(self, packet):
+        self.targets = frozenset()
+        self.targets_until = 0
         if (packet["head"], packet["peer"]) != (self.peer, self.head):
             raise ValueError("unexpected workspace generation")
         remote = packet["members"]
         if not self.members or remote.get(self.peer) != "head":
             self.confirm = []
-            return
+            return False
+        self.targets = frozenset(remote)
+        self.targets_until = time.monotonic() + 20
         now = int(time.time())
         write_private(self.meta, dict(head=self.head, peer=self.peer, gateway=self.address,
                                       sampled=now, members=remote, turns=packet.get("turns", {}), build=packet.get("build", {}),
@@ -195,6 +305,7 @@ class Endpoint:
                 print("transport accepted", mid, file=sys.stderr, flush=True)
         if self.notes:
             write_private(self.path, self.route)
+        return True
 
 
 def send(stream, data):
@@ -212,12 +323,91 @@ def read(stream):
     return json.loads(line)
 
 
+def validate_ssh_target(ssh, port, destination):
+    if not isinstance(ssh, str) or not os.path.isabs(ssh):
+        raise ValueError("workspace peer SSH client must be an absolute path")
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("invalid workspace peer SSH port")
+    if not isinstance(destination, str) or not re.fullmatch(r"[a-z_][a-z0-9_-]*@[a-zA-Z0-9.-]+", destination):
+        raise ValueError("invalid workspace peer destination")
+    if ssh in NATIVE_SSH:
+        user, host = destination.split("@", 1)
+        label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+        if port != 22 or user == "root" or not re.fullmatch(rf"{label}\.{label}\.ts\.net", host):
+            raise ValueError("native Tailscale SSH needs a non-root user, full MagicDNS name and port 22")
+
+
+def ssh_command(ssh, port, destination, *, status=None):
+    validate_ssh_target(ssh, port, destination)
+    options = ["-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=8",
+               "-oServerAliveInterval=15", "-oServerAliveCountMax=3"]
+    if ssh not in NATIVE_SSH:
+        return [ssh, *options, "-p", str(port), destination, *REMOTE]
+    _, host = destination.split("@", 1)
+    if status is None:
+        found = subprocess.run([ssh, "status", "--json"], stdin=subprocess.DEVNULL,
+                               capture_output=True, timeout=8, check=True, text=True)
+        status = json.loads(found.stdout)
+    peers = status.get("Peer") if isinstance(status, dict) else None
+    matches = [p for p in peers.values() if isinstance(p, dict)
+               and p.get("DNSName") in (host, host + ".")] if isinstance(peers, dict) else []
+    host_keys = matches[0].get("sshHostKeys") if len(matches) == 1 else None
+    if (len(matches) != 1 or matches[0].get("Online") is not True
+            or matches[0].get("Expired") or matches[0].get("ShareeNode")
+            or not isinstance(host_keys, list)
+            or not any(isinstance(key, str) and key and "\r" not in key and "\n" not in key
+                       for key in host_keys)):
+        raise ValueError("native Tailscale SSH requires one online peer with advertised SSH host keys")
+    # The wrapper requires user@host first and supplies its coordination-plane
+    # UserKnownHostsFile. Disable alternate trust files and user SSH config.
+    null = "NUL" if ssh == WSL_TAILSCALE else "/dev/null"
+    return [ssh, "ssh", destination, *options, "-F", null,
+            "-oGlobalKnownHostsFile=" + null, "-oIdentitiesOnly=yes",
+            "-oIdentityFile=none", "-oIdentityAgent=none", *REMOTE]
+
+
+@contextmanager
+def native_exchange_deadline(enabled):
+    if not enabled:
+        yield
+        return
+    def timeout(*_):
+        raise TimeoutError("native workspace peer did not respond; verify authorization interactively")
+    prior = signal.signal(signal.SIGALRM, timeout)
+    signal.alarm(20)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, prior)
+
+
+def resolve_remote(cmd, expected, native=False, env=None):
+    try:
+        remote = subprocess.run([*cmd, "--resolve", expected], capture_output=True,
+                                stdin=subprocess.DEVNULL, timeout=20, check=True,
+                                text=True, env=env).stdout.strip()
+    except (subprocess.SubprocessError, OSError) as error:
+        if getattr(error, "returncode", None) == NO_HEAD:
+            raise HeadMissing("the peer has no live workspace head", reason="peer_head_missing") from None
+        if native:
+            raise RuntimeError("native workspace peer authorization or head resolution failed") from None
+        raise
+    if not NAME.fullmatch(remote) or generation_base(remote) != generation_base(expected):
+        raise RuntimeError("unexpected peer identity")
+    return remote
+
+
 def main():
     os.umask(0o077)
     if len(sys.argv) == 3 and sys.argv[1] == "--resolve":
         if not NAME.fullmatch(sys.argv[2]) or not sys.argv[2].startswith("head-"):
             raise ValueError("invalid workspace identity")
-        print(resolve(sys.argv[2]))
+        try:
+            print(resolve(sys.argv[2]))
+        except HeadMissing as missing:
+            print(missing, file=sys.stderr)
+            sys.exit(NO_HEAD)
         return
     threading.Thread(target=sample_builds, daemon=True).start()
     ap = argparse.ArgumentParser()
@@ -229,8 +419,8 @@ def main():
     args = ap.parse_args()
     if not all(NAME.fullmatch(s) and s.startswith("head-") for s in (args.head,args.peer)):
         ap.error("invalid head ID")
-    args.head = resolve(args.head)
     if not args.connect:
+        args.head = resolve(args.head)
         endpoint = Endpoint(args.head, args.peer)
         while True:
             packet = read(sys.stdin)
@@ -238,22 +428,94 @@ def main():
             endpoint.ingest(packet)
             local["accepted"] = endpoint.confirm
             send(sys.stdout, local)
-    if not re.fullmatch(r"[a-z_][a-z0-9_-]*@[a-zA-Z0-9.-]+",args.connect):
-        ap.error("invalid peer")
-    cmd = [args.ssh,"-T","-oBatchMode=yes","-oStrictHostKeyChecking=yes","-oConnectTimeout=8",
-           "-oServerAliveInterval=15","-oServerAliveCountMax=3","-p",str(args.port),args.connect,
-           "/usr/lib/mios/mcp/.venv/bin/python3","-B","/usr/libexec/mios/mios-workspace-peer"]
-    remote = subprocess.run([*cmd, "--resolve", args.peer], capture_output=True,
-                            timeout=20, check=True, text=True).stdout.strip()
-    if not NAME.fullmatch(remote) or generation_base(remote) != generation_base(args.peer):
-        raise RuntimeError("unexpected peer identity")
+    validate_ssh_target(args.ssh, args.port, args.connect)
+    native = args.ssh in NATIVE_SSH
+    transport = "tailscale-ssh" if native else "openssh"
+    env = {**os.environ, "PATH": "/usr/bin:/bin"} if native else None
+    api = runpy.run_path(str(HERE/"mios-mcp-server"))
+    directory = api["_agent_relay_directory"]()
+    cadence = api["mios_toml"].load_merged()["mcp"]["tmux"]["workspace"]["dispatch"]
+    pinned = args.head
+
+    def record(state, reason, *, local_head=None, peer_head=None):
+        write_peer_status(
+            directory,
+            local_head=local_head or pinned,
+            peer_head=peer_head or args.peer,
+            state=state,
+            reason=reason,
+            transport=transport,
+            destination=args.connect,
+            port=args.port,
+        )
+
+    local_head = wait_for(
+        lambda: resolve(pinned, directory),
+        "this machine",
+        cadence["head_interval_s"],
+        on_wait=lambda m: record("waiting_local_head", m.reason),
+    )
+    # Re-verify live Tailscale peer status right before connecting rather than
+    # relying on a startup snapshot that may have waited hours for a local head.
+    try:
+        cmd = ssh_command(args.ssh, args.port, args.connect)
+    except Exception:
+        record("transport_error", "native_ssh_unverified" if native else "ssh_auth_or_connect_failed",
+               local_head=local_head)
+        raise
+
+    def _resolve_peer():
+        try:
+            return resolve_remote(cmd, args.peer, native, env)
+        except HeadMissing:
+            raise
+        except RuntimeError as error:
+            reason = "peer_identity_mismatch" if "unexpected peer identity" in str(error) else (
+                "native_ssh_unverified" if native else "ssh_auth_or_connect_failed")
+            record("transport_error", reason, local_head=local_head)
+            raise
+        except Exception:
+            record("transport_error", "native_ssh_unverified" if native else "ssh_auth_or_connect_failed",
+                   local_head=local_head)
+            raise
+
+    remote = wait_for(
+        _resolve_peer,
+        args.connect,
+        cadence["health_interval_s"],
+        on_wait=lambda m: record("waiting_peer_head", m.reason, local_head=local_head),
+    )
+    # The local head can rotate while the peer is waited for.
+    args.head = wait_for(
+        lambda: resolve(pinned, directory),
+        "this machine",
+        cadence["head_interval_s"],
+        on_wait=lambda m: record("waiting_local_head", m.reason, peer_head=remote),
+    )
     endpoint = Endpoint(args.head, remote)
     cmd.extend([remote, args.head])
-    with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as proc:
-        while True:
-            send(proc.stdin,endpoint.snapshot())
-            endpoint.ingest(read(proc.stdout))
-            time.sleep(5)
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                          stderr=subprocess.DEVNULL if native else None, env=env) as proc:
+        try:
+            while True:
+                packet = endpoint.snapshot()
+                with native_exchange_deadline(native):
+                    send(proc.stdin, packet)
+                    incoming = read(proc.stdout)
+                if endpoint.ingest(incoming):
+                    record("ready", "connected", local_head=args.head, peer_head=remote)
+                else:
+                    record("waiting_peer_head", "peer_head_missing", local_head=args.head, peer_head=remote)
+                time.sleep(5)
+        except Exception as error:
+            reason = "workspace_rotated" if "rotated" in str(error) else (
+                "native_ssh_unverified" if native else "ssh_auth_or_connect_failed")
+            record("reconnecting" if reason == "workspace_rotated" else "transport_error",
+                   reason, local_head=args.head, peer_head=remote)
+            raise
+        finally:
+            if native and proc.poll() is None:
+                proc.kill()
 
 
 if __name__ == "__main__":

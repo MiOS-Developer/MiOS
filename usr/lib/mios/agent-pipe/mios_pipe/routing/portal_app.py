@@ -1,5 +1,5 @@
 # AI-hint: GET /portal/desktop?c=<Guacamole client id>: the Portal's full-screen phone desktop. A signed-in page draws this machine's Guacamole stream (through the Portal proxy, same origin) edge to edge, uniformly fitted and centred at screen x devicePixelRatio (capped), re-fitted on rotation and pixel-ratio changes and kept still under the soft keyboard; the Portal signs the owner in to Guacamole (no second login), for the owner's own sign-in only (every other account is refused, fail closed); a toolbar that folds to its handle (back, keyboard, touchpad/direct touch, More: files, menu, reconnect, full screen; microphone light), top-left or top-centre per [portal.app].toolbar, folding its rarer buttons into a glass menu on a phone or short screen; and a readable status with Retry when sign-in, the tunnel or the first picture fails instead of a blank page. Everything is drawn on the shared Portal glass (portal_glass.glass_head: [theme.portal_style] tokens, the desktop's hyprglass glass, frost scaled to device pixels by --mh-device-px, light or dark per [theme].mode), no literal size, blur or colour; over the stream the glass is laid on the opaque menu tint (--mh-solid) so it reads over a white desktop too. The Keyboard button offers the glass on-screen keyboard or the device's own (hidden field). GET /portal/osk.js serves the keyboard as a framework-free module, window.MiosOsk: mount(container, {send(keysym, pressed), onAction?, onLayout?, dvh?, px?, repeat?, floatAt?, storage?}) -> {el, engine, show, hide, toggle, visible, layout, destroy}; engine(send, opts) is the DOM-less keyboard; KEYSYMS, LAYERS (abc, sym, fn), LABELS, DEFAULTS ([portal.app] osk_dvh, osk_px, repeat_ms, float breakpoint [portal.home].phone_max_px). It has letters, digits, symbols, F1-F12, Esc, Tab, Enter, Backspace, Del, Ins, Home/End/PgUp/PgDn, arrows, PrtSc, Menu, Caps, sticky Ctrl/Alt/Super/Shift (tap: next key, tap again: lock, again: off; pressed around the key, released in reverse), Ctrl+Alt+Del, key repeat on hold, X11 keysyms; docked full width on a phone (the stream is fitted above it), floating on a tablet or computer; resizable by its grip (height) and side (width), kept in localStorage; it never takes the focus. ?embed=1 from a frame of the same origin (Sec-Fetch-Dest iframe, Sec-Fetch-Site same-origin; frame-ancestors 'self'): the view-only tile, only the fitted stream and a small glass pill, the view inert so no pointer or key reaches the desktop, a click posts {type: 'mios-desktop-open', href} to the framing page.
-# AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/agent-pipe/test_mios_portal_app.py, /usr/share/mios/mios.toml [portal.app] [guacamole] [ports] [network] [colors], /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py
+# AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/agent-pipe/test_mios_portal_app.py, usr/share/mios/mios.toml, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py
 # AI-functions: app_config, stream_src, guacamole_token, osk_js, desktop_html, picker_rows, picker_html, message_html, owner_signed_in, embedded, portal_osk_js, portal_desktop
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from mios_pipe.routing import portal_assets
+from mios_pipe.routing.portal_glyphs_generated import MIC_ACTIVE_GLYPH
 
 Json = dict[str, Any]
 
@@ -163,20 +164,52 @@ async def guacamole_token(merged: Json, user: str, password: str, timeout: float
 
 # Pure functions of the page (no DOM), so test_mios_portal_app.py runs them under node.
 # fit: the frame's CSS size for a w x h CSS px canvas at dpr, capped to maxW x maxH device px (0 = no limit), then
-# scaled UNIFORMLY back up and centred: never stretched, whatever the rotation.
+# scaled UNIFORMLY back up and centred: never stretched, whatever the rotation. A capped size is even in both
+# directions: a desktop can only draw at scale 2 when both divide by 2, so 735 px wide would leave its apps at 1.5.
 _FIT_JS = """function fit(w,h,dpr,maxW,maxH){
   var s=1;
   if(maxW>0&&w*dpr>maxW)s=Math.min(s,maxW/(w*dpr));
   if(maxH>0&&h*dpr>maxH)s=Math.min(s,maxH/(h*dpr));
-  var width=Math.max(1,Math.floor(w*s)),height=Math.max(1,Math.floor(h*s)),scale=Math.min(w/width,h/height);
+  var step=s<1?2:1,width=Math.max(1,step*Math.floor(w*s/step)),height=Math.max(1,step*Math.floor(h*s/step)),scale=Math.max(w/width,h/height);
   return {width:width,height:height,scale:scale,left:(w-width*scale)/2,top:(h-height*scale)/2,pixels:[Math.round(width*dpr),Math.round(height*dpr)]};
 }
 function canvasSize(cw,ch,iw,ih,vv,lastW,lastH){
   var w=cw||iw,h=ch||ih;
+  // While the phone turns, page and visual viewport change one after the other. Their widths differ then, and the
+  // smaller of each side would make a square desktop: go by the page until both agree.
+  if(vv&&vv.scale===1&&Math.abs(vv.width-w)>2)return {w:w,h:h};
   if(vv&&vv.scale===1){if(vv.width>0)w=Math.min(w,Math.floor(vv.width));if(vv.height>0)h=Math.min(h,Math.floor(vv.height));}
   else if(vv&&vv.scale>0&&lastW>0&&lastH>0){w=lastW;h=lastH;}
   return {w:w,h:h};
-}"""
+}
+// iOS can pan the layout viewport when the native keyboard opens. Keep the
+// fitted frame inside the actual visible rectangle without chasing pinch zoom.
+function canvasOrigin(cw,ch,c,vv,lastX,lastY){
+  if(!vv)return {x:0,y:0};
+  if(vv.scale!==1)return {x:lastX||0,y:lastY||0};
+  var x=Number.isFinite(vv.offsetLeft)?vv.offsetLeft:0,y=Number.isFinite(vv.offsetTop)?vv.offsetTop:0;
+  return {x:Math.max(0,Math.min(x,Math.max(0,cw-c.w))),y:Math.max(0,Math.min(y,Math.max(0,ch-c.h)))};
+}
+// Display geometry is based on the framebuffer Guacamole actually reports, not the requested viewport.
+function displayLayout(vw,vh,rw,rh){
+  if(![vw,vh,rw,rh].every(function(n){return Number.isFinite(n)&&n>0;}))return null;
+  var fitScale=Math.min(vw/rw,vh/rh),fillScale=Math.max(vw/rw,vh/rh);
+  return {fit:fitScale,fill:fillScale,matched:Math.abs(vw-rw*fitScale)<=2&&Math.abs(vh-rh*fitScale)<=2};
+}
+// Guacamole 1.6's ManagedClient properties own scale and scrolling, including pointer coordinates.
+// Only an explicit Fill choice disables its default auto-fit. Never stretch either dimension.
+function setGuacLayout(props,geometry,fill){
+  if(!props||!geometry)return false;
+  if(!fill){props.autoFit=true;return true;}
+  if(!Number.isFinite(props.minScale)||!Number.isFinite(props.maxScale)||props.minScale<=0||props.maxScale<props.minScale){props.autoFit=true;return false;}
+  props.autoFit=false;props.scale=Math.max(props.minScale,Math.min(geometry.fill,props.maxScale));
+  return true;
+}
+function standaloneMode(w){
+  return !!(w.navigator.standalone||w.matchMedia("(display-mode: fullscreen), (display-mode: standalone)").matches);
+}
+function immersiveDefault(installed,mobile){return !!(installed&&mobile);}
+"""
 
 # keysyms: what Guacamole sends for a typed character: Latin-1 as itself, any other code point as 0x01000000 + it.
 _KEYS_JS = """function keysymOf(ch){
@@ -195,6 +228,7 @@ _STAGE_JS = """function stageOf(s){
   var bad={CLIENT_ERROR:"The desktop refused the connection.",TUNNEL_ERROR:"The connection to the desktop was lost.",DISCONNECTED:"The desktop disconnected."};
   if(s.found&&bad[s.state])return {stage:"tunnel",fail:true,text:bad[s.state]};
   if(s.found&&s.drawn)return {stage:"ok",fail:false,text:""};
+  if(s.asks)return {stage:"prompt",fail:false,text:""};
   if(s.login)return {stage:"sign-in",fail:true,text:"The Portal could not sign you in to the desktop stream."};
   if(s.ms<s.limit)return {stage:!s.loaded?"page":!s.found?"client":"first-frame",fail:false,text:""};
   if(!s.loaded)return {stage:"page",fail:true,text:"The desktop stream did not load."};
@@ -236,10 +270,14 @@ _PAGE_CSS = (
     # The toolbar: glass capsules that wrap inside the safe area; on a phone or a short screen the rarer buttons fold
     # into the More menu (body[data-wide] is set from [portal.home].phone_max_px and [theme.portal_style].short_at_px).
     "#bar{position:fixed;z-index:5;display:flex;flex-wrap:wrap;align-items:flex-start;gap:var(--mh-sp-3);"
-    "max-width:calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right) - 2 * var(--mh-sp-3));"
-    "top:calc(env(safe-area-inset-top) + var(--mh-sp-3));left:calc(env(safe-area-inset-left) + var(--mh-sp-3))}"
-    "body[data-wide] #bar[data-place=top-center]{left:50%;transform:translateX(-50%)}"
+    "max-width:calc(var(--mios-visible-width,100vw) - var(--mios-safe-left,env(safe-area-inset-left)) - var(--mios-safe-right,env(safe-area-inset-right)) - 2 * var(--mh-sp-3));"
+    "top:calc(var(--mios-view-y,0px) + var(--mios-safe-top,env(safe-area-inset-top)) + var(--mh-sp-3));"
+    "left:calc(var(--mios-view-x,0px) + var(--mios-safe-left,env(safe-area-inset-left)) + var(--mh-sp-3))}"
+    "body[data-wide] #bar[data-place=top-center]{left:calc(var(--mios-view-x,0px) + var(--mios-visible-width,100vw) / 2);transform:translateX(-50%)}"
     "#bar.hide>:not(#handle){display:none}#bar.hide #handle{opacity:var(--mh-fold-opacity)}"
+    # On a phone the folded handle leaves the desktop's own top bar free: it waits at the right edge, halfway down.
+    "body:not([data-wide]) #bar.hide{top:calc(var(--mios-view-y,0px) + var(--mios-visible-height,100vh) / 2 - var(--mh-touch) / 2);left:auto;"
+    "right:calc(var(--mios-safe-right,env(safe-area-inset-right)) + var(--mh-sp-1))}"
     "@media (prefers-reduced-motion: no-preference){#bar #handle{transition:opacity var(--mh-motion)}}"
     "#bar a,#bar button{all:unset;cursor:pointer;min-width:var(--mh-row);height:var(--mh-row);padding:0 var(--mh-sp-5);border-radius:var(--mh-pill);box-sizing:border-box;"
     "display:flex;align-items:center;justify-content:center;white-space:nowrap;background:var(--mh-raised);box-shadow:var(--mh-g-edge);"
@@ -249,14 +287,18 @@ _PAGE_CSS = (
     "#bar a:focus-visible,#bar button:focus-visible{outline:var(--mh-focus) solid var(--c-link)}"
     ".grp{position:relative;display:flex}"
     ".menu{position:absolute;z-index:6;top:calc(100% + var(--mh-sp-3));left:0;display:flex;flex-direction:column;gap:var(--mh-sp-2);"
-    "min-width:var(--mh-menu-width);max-height:var(--mh-popover-max);overflow:auto;box-sizing:border-box;padding:var(--mh-sp-3);border-radius:var(--mh-rad);"
+    "min-width:var(--mh-menu-width);max-height:min(var(--mh-popover-max),var(--mios-menu-space,var(--mh-popover-max)));overflow:auto;box-sizing:border-box;padding:var(--mh-sp-3);border-radius:var(--mh-rad);"
     "background:var(--mh-raised);box-shadow:var(--mh-g-edge),var(--mh-elevation);-webkit-backdrop-filter:var(--mh-g-filter);backdrop-filter:var(--mh-g-filter)}"
+    "body:not([data-wide]) #bar .menu[data-menu-overlay]{position:fixed;top:calc(var(--mios-view-y,0px) + var(--mios-safe-top,env(safe-area-inset-top)) + var(--mh-sp-3));"
+    "left:calc(var(--mios-view-x,0px) + var(--mios-safe-left,env(safe-area-inset-left)) + var(--mh-sp-3));"
+    "max-width:calc(var(--mios-visible-width,100vw) - var(--mios-safe-left,env(safe-area-inset-left)) - var(--mios-safe-right,env(safe-area-inset-right)) - 2 * var(--mh-sp-3))}"
     ".menu[hidden]{display:none}#bar .menu button{justify-content:flex-start;background:var(--mh-hover);box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none}"
     "#more{display:none}#more.open{display:flex}body[data-wide] #more{display:contents}body[data-wide] #morebtn{display:none}"
     # Unfolded into the bar on a wide screen, the More buttons are bar buttons again (the same glass capsule).
     "body[data-wide] #bar #more button{background:var(--mh-raised);box-shadow:var(--mh-g-edge);"
     "-webkit-backdrop-filter:var(--mh-g-filter);backdrop-filter:var(--mh-g-filter)}"
     "#mic{color:var(--c-bad);align-self:center;padding:0 var(--mh-sp-4)}"
+    "#mic svg{width:var(--mh-fs-icon);height:var(--mh-fs-icon);vertical-align:middle}"
     "#kbd{position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;border:0;padding:0;font-size:var(--mh-fs-lg)}"
     "#files{display:none}"
     # View-only embed (a live tile on another Portal page of this origin): the stream only, no input reaches it, and a
@@ -270,27 +312,38 @@ _PAGE_CSS = (
 # The page script that every mode runs: fit the stream, say what is happening until the first picture, reconnect.
 _PAGE_JS = """
 var cfg=JSON.parse(document.getElementById("cfg").textContent),$=function(id){return document.getElementById(id);},
-    f=$("stream"),view=$("view"),state=$("state"),kbd=$("kbd"),raf=0,last="",lastW=0,lastH=0,lastO=0,asked=Date.now(),loaded=false,done=false,
-    onReady=function(){};
+    f=$("stream"),view=$("view"),state=$("state"),kbd=$("kbd"),raf=0,last="",lastW=0,lastH=0,lastX=0,lastY=0,lastRemote="",asked=Date.now(),loaded=false,done=false,
+    onReady=function(){},onFit=function(){},onRemote=function(){},onFrame=function(){};
 function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v);}catch(e){return null;}}
 // The glass' frost is in device pixels, as the desktop and the Portal home draw it (--mh-device-px, set on each fit).
 // The canvas is the whole screen (100dvh in a tab, 100lvh as a Home Screen app) less a docked glass keyboard; the frame
-// is out of flow, so its size never feeds back into what is measured. A soft keyboard or a pinch does not resize it.
+// is out of flow, so its size never feeds back into what is measured. A device keyboard reduces the visual viewport. A pinch keeps the last canvas.
+function nudgeFrame(){if(cfg.embed)return;try{var w=f.contentWindow;if(loaded&&w&&w.Event)w.dispatchEvent(new w.Event("resize"));}catch(e){}}
 function size(){raf=0;
-  var c=canvasSize(view.clientWidth,view.clientHeight,window.innerWidth,window.innerHeight,window.visualViewport,lastW,lastH),w=c.w,h=c.h;
+  var cw=view.clientWidth||window.innerWidth,ch=view.clientHeight||window.innerHeight;
+  var c=canvasSize(cw,ch,window.innerWidth,window.innerHeight,window.visualViewport,lastW,lastH),w=c.w,h=c.h;
+  var origin=canvasOrigin(cw,ch,c,window.visualViewport,lastX,lastY);
+  if(document.body.classList.contains("osk-docked")&&(!window.visualViewport||window.visualViewport.scale===1)){
+    var panel=document.querySelector(".mios-osk:not([hidden])");
+    if(panel)h=Math.min(h,Math.max(1,Math.floor(panel.getBoundingClientRect().top-origin.y)));
+  }
   if(w<1||h<1)return;
-  var o=w>h?1:(h>w?-1:lastO);
-  if(kbd&&document.activeElement===kbd&&w===lastW&&h<lastH&&o===lastO)return;
-  lastO=o;lastW=w;lastH=h;
-  var dpr=window.devicePixelRatio||1,r=fit(w,h,dpr,cfg.maxW,cfg.maxH),key=w+"x"+h+"@"+dpr;
+  lastW=w;lastH=h;lastX=origin.x;lastY=origin.y;
+  var dpr=window.devicePixelRatio||1,r=fit(w,h,dpr,cfg.maxW,cfg.maxH),key=w+"x"+h+"@"+dpr+"@"+origin.x+","+origin.y;
   if(key===last)return;last=key;
   document.documentElement.style.setProperty("--mh-device-px",1/dpr+"px");
-  f.style.width=r.width+"px";f.style.height=r.height+"px";f.style.left=r.left+"px";f.style.top=r.top+"px";
+  document.documentElement.style.setProperty("--mios-view-x",origin.x+"px");
+  document.documentElement.style.setProperty("--mios-view-y",origin.y+"px");
+  document.documentElement.style.setProperty("--mios-visible-width",w+"px");
+  document.documentElement.style.setProperty("--mios-visible-height",h+"px");
+  f.style.width=r.width+"px";f.style.height=r.height+"px";f.style.left=(origin.x+r.left)+"px";f.style.top=(origin.y+r.top)+"px";
   f.style.transform=r.scale===1?"":"scale("+r.scale+")";
-  f.setAttribute("data-pixels",r.pixels.join("x"));}
+  f.setAttribute("data-pixels",r.pixels.join("x"));onFit();nudgeFrame();}
 function later(){if(!raf)raf=requestAnimationFrame(size);}
 window.addEventListener("resize",later);
-if(window.visualViewport)window.visualViewport.addEventListener("resize",later);
+if(window.visualViewport){window.visualViewport.addEventListener("resize",later);window.visualViewport.addEventListener("scroll",later);}
+if(typeof ResizeObserver==="function")new ResizeObserver(later).observe(view);
+window.addEventListener("pageshow",later);
 window.addEventListener("orientationchange",function(){later();setTimeout(later,250);setTimeout(later,700);});
 if(screen.orientation&&screen.orientation.addEventListener)screen.orientation.addEventListener("change",later);
 size();
@@ -298,11 +351,13 @@ size();
 function show(text,fail){state.hidden=!text;$("statetext").textContent=text;$("retry").hidden=!fail;state.setAttribute("data-fail",String(!!fail));}
 show(cfg.signedIn?"Connecting to the desktop\\u2026":"",false);
 function guac(){return findGuac(f.contentWindow);}
-function look(){var g=guac(),d=null,login=false;
+function look(){var g=guac(),d=null,login=false,remote="";
   try{login=!!f.contentWindow.document.querySelector(".login-ui input[type=password], .login-ui .login-fields");}catch(e){}
-  try{d=g&&g.managed.client.getDisplay();}catch(e){d=null;}
-  return {loaded:loaded,login:login&&!g,found:!!g,state:g&&g.managed.clientState?g.managed.clientState.connectionState:"",
-          drawn:painted(d),ms:Date.now()-asked,limit:cfg.firstFrameS*1000};}
+  try{d=g&&g.managed.client.getDisplay();if(d)remote=d.getWidth()+"x"+d.getHeight();}catch(e){d=null;}
+  // The machine asks for its own user name or password in Guacamole's form: the wait for the first picture starts after it.
+  var asks=!!(g&&g.managed.requiredParameters);if(asks)asked=Date.now();
+  return {loaded:loaded,login:login&&!g,asks:asks,found:!!g,state:g&&g.managed.clientState?g.managed.clientState.connectionState:"",
+          drawn:painted(d),remote:remote,ms:Date.now()-asked,limit:cfg.firstFrameS*1000};}
 // A size alone is not a picture: Guacamole's layers start transparent, so only a painted pixel counts (a black desktop
 // is opaque black, still a picture). The layer is sampled small, through a canvas of this page (same origin).
 var probe=document.createElement("canvas");probe.width=probe.height=24;
@@ -311,10 +366,21 @@ function painted(d){try{if(!d||!(d.getWidth()>0&&d.getHeight()>0))return false;
   var x=probe.getContext("2d");x.clearRect(0,0,24,24);x.drawImage(c,0,0,24,24);
   var p=x.getImageData(0,0,24,24).data;for(var i=3;i<p.length;i+=4)if(p[i])return true;}catch(e){}
   return false;}
-var watch=setInterval(function(){var st=stageOf(look());document.body.setAttribute("data-stage",st.stage);
-  if(st.stage==="ok"){if(!done){done=true;show("",false);onReady();}return;}
-  if(st.fail){show(st.text,true);if(st.stage!=="tunnel")clearInterval(watch);}},250);
-f.addEventListener("load",function(){loaded=true;});
+setInterval(function(){var sample=look(),st=stageOf(sample);document.body.setAttribute("data-stage",st.stage);
+  if(st.stage==="ok"){
+    if(sample.remote!==lastRemote){lastRemote=sample.remote;later();nudgeFrame();onRemote();}
+    if(!state.hidden)show("",false);
+    if(!done){done=true;onReady();}onFrame();return;}
+  if(st.fail)show(st.text,true);else if(st.stage==="prompt"&&!state.hidden)show("",false);},250);
+f.addEventListener("load",function(){loaded=true;lastRemote="";later();nudgeFrame();});
+// A pinch is the desktop's own (touchpad mode zooms the picture): the phone must not zoom the page around it, which would
+// push the toolbar off the screen. Safari's gesture events do that; other browsers have none.
+function holdPage(d){try{["gesturestart","gesturechange"].forEach(function(n){d.addEventListener(n,function(e){e.preventDefault();},{passive:false});});}catch(e){}}
+// Safari also zooms the page to a focused field smaller than this size, and stays zoomed.
+// Guacamole's tab with other open connections would cover the bottom corner.
+function bigFields(d){try{var s=d.createElement("style");s.textContent="input,textarea,select{font-size:"+
+  getComputedStyle(document.documentElement).getPropertyValue("--mh-fs-lg")+"!important}.client-panel{display:none!important}";d.head.appendChild(s);}catch(e){}}
+if(!cfg.embed){holdPage(document);f.addEventListener("load",function(){holdPage(f.contentDocument);bigFields(f.contentDocument);});}
 f.src=cfg.src;
 // Reconnect: a fresh page asks for a fresh sign-in; it happens by itself when the network returns or the app comes back
 // and the connection has ended.
@@ -336,10 +402,33 @@ document.addEventListener("click",function(){try{if(window.parent!==window)windo
 # The full page's controls: toolbar, the two keyboards, touch mode, files, Guacamole's menu, full screen, microphone light.
 _CONTROLS_JS = """
 var bar=$("bar"),full=$("full");
+var phone=window.MiosOsk&&window.MiosOsk.mobile?window.MiosOsk.mobile(window):
+  window.matchMedia("(pointer:coarse)").matches&&Math.min(window.innerWidth,window.innerHeight)<=cfg.phoneMax,
+    // Shown on top of another machine's Portal (?own=1): that page is the whole screen, so a phone starts as an installed app does.
+    covering=cfg.own&&window.parent!==window,installed=standaloneMode(window)||covering&&phone,
+    immersive=immersiveDefault(installed,phone);
 // Wide: a screen wider than a phone and taller than a short one shows every button; otherwise the rarer ones fold into More.
 function wide(){var on=window.innerWidth>cfg.phoneMax&&window.innerHeight>cfg.shortAt;
   if(on)document.body.setAttribute("data-wide","");else document.body.removeAttribute("data-wide");}
 window.addEventListener("resize",wide);wide();
+// Keep expanded controls scrollable inside the measured visible canvas.
+// If there is not one handle-height below the button in a cramped phone
+// orientation, use an overlay from the safe top rather than an offscreen menu.
+function fitMenus(){
+  var bottom=lastY+lastH,minimum=$("handle").getBoundingClientRect().height;
+  ["kmenu","more"].forEach(function(id){
+    var m=$(id),open=id==="kmenu"?!m.hidden:m.classList.contains("open");
+    if(!open)return;
+    m.removeAttribute("data-menu-overlay");
+    var available=bottom-m.getBoundingClientRect().top;
+    if(available<minimum&&!document.body.hasAttribute("data-wide")){
+      m.setAttribute("data-menu-overlay","");
+      available=bottom-m.getBoundingClientRect().top;
+    }
+    m.style.setProperty("--mios-menu-space",Math.max(0,Math.floor(available))+"px");
+  });
+}
+onFit=fitMenus;
 function menus(except){[["kmenu","keys"],["more","morebtn"]].forEach(function(m){if(m[0]===except)return;
   var el=$(m[0]);if(m[0]==="more")el.classList.remove("open");else el.hidden=true;$(m[1]).setAttribute("aria-expanded","false");});}
 // The toolbar folds to its handle after hideMs without a touch; the handle opens it again. An open menu keeps it up.
@@ -349,12 +438,48 @@ var timer=0;function wake(){bar.classList.remove("hide");$("handle").setAttribut
 bar.addEventListener("pointerdown",wake);$("handle").addEventListener("click",wake);wake();
 document.addEventListener("pointerdown",function(e){if(!bar.contains(e.target))menus("");});
 function apply(g){try{g.scope.$applyAsync();}catch(e){}}
+// Guacamole sends the iframe's current viewport size itself. Observe the actual remote
+// display aspect; the fixed software-capture profile may decline any resize. Do not claim
+// adaptive resolution unless the reported frame really matches the viewport.
+// On a phone the desktop has no bars even while the machine keeps another shape: it fills, and the pointer scrolls it.
+var fillByDefault=installed&&phone,fillDisplay=fillByDefault,layoutChoice=fillByDefault;
+function updateDisplayLayout(){
+  var g=guac(),client=g&&g.managed&&g.managed.client;if(!client)return;
+  try{
+    var d=client.getDisplay(),props=g.managed.clientProperties,geometry=displayLayout(f.clientWidth,f.clientHeight,d.getWidth(),d.getHeight());
+    if(!geometry||!props)return;
+    document.body.setAttribute("data-display-aspect",geometry.matched?"matched":"letterboxed");
+    var expected=(f.getAttribute("data-pixels")||"").split("x").map(Number),
+      resolution=expected.length===2&&Math.abs(d.getWidth()-expected[0])<=2&&Math.abs(d.getHeight()-expected[1])<=2;
+    document.body.setAttribute("data-display-resolution",resolution?"matched":"different");
+    document.body.setAttribute("data-display-adaptive",cfg.adaptiveDisplay&&resolution?"confirmed":cfg.adaptiveDisplay?"pending":"unverified");
+    if(layoutChoice){
+      if(setGuacLayout(props,geometry,fillDisplay)){apply(g);if(!fillDisplay)layoutChoice=false;}
+      else {props.autoFit=true;apply(g);if(!fillByDefault){fillDisplay=false;layoutChoice=false;}}
+    }
+    $("layout").textContent=fillDisplay?"Fit entire desktop":"Fill screen (crop)";
+    $("layout").setAttribute("aria-pressed",String(fillDisplay));
+    $("layout").title="Remote "+d.getWidth()+" x "+d.getHeight()+
+      (cfg.adaptiveDisplay&&resolution?"; adaptive resolution confirmed":geometry.matched?"; viewport aspect matches":"; fixed or not yet resized");
+  }catch(e){}
+}
+onRemote=updateDisplayLayout;
+// Guacamole goes back to fitting by itself when it lays the desktop out again; a chosen fill stays.
+onFrame=function(){if(!fillDisplay)return;var g=guac();if(g&&g.managed.clientProperties&&g.managed.clientProperties.autoFit)updateDisplayLayout();};
+var priorFit=onFit;onFit=function(){priorFit();updateDisplayLayout();if(fillDisplay)setTimeout(updateDisplayLayout,300);};
+$("layout").addEventListener("click",function(){fillDisplay=!fillDisplay;layoutChoice=true;menus("");updateDisplayLayout();});
 // Touchpad: the finger moves the pointer, tap clicks, two fingers scroll, pinch zooms. Direct: the finger is the pointer,
 // press and hold is the right click. Both are Guacamole's own touch handling; the choice is kept on this device.
 var mode=store("mios.desktop.mode")||cfg.mode;
 function showMode(){$("mode").textContent=mode==="direct"?"Direct touch":"Touchpad";
   var g=guac();if(g&&g.managed.clientProperties){g.managed.clientProperties.emulateAbsoluteMouse=(mode==="direct");apply(g);}}
-onReady=showMode;
+// Only the interactive phone session starts with keys. A later rotation, redraw or
+// reconnect must not undo an explicit choice made while the first frame loaded.
+var choseKeys=false;
+onReady=function(){
+  showMode();updateDisplayLayout();
+  if(!immersive&&!choseKeys&&osk&&window.MiosOsk.mobile&&window.MiosOsk.mobile(window))glassKeys(true);
+};
 $("mode").addEventListener("click",function(){mode=nextMode(mode);store("mios.desktop.mode",mode);showMode();});
 // Keys reach the desktop as X11 keysyms through Guacamole's client: press(k) and release(k); send(k) is both.
 function key(k,down){var g=guac();if(!g)return;g.managed.client.sendKeyEvent(down?1:0,k);}
@@ -369,8 +494,9 @@ function glassKeys(on){if(!osk)return;if(on){kbd.blur();osk.show();}else osk.hid
 // The phone's own keyboard: a hidden field takes the typing and every character goes to the desktop as its keysym.
 function deviceKeys(on){if(on){if(osk)osk.hide();kbd.value="";kbd.focus();}else kbd.blur();pressed();}
 $("keys").addEventListener("click",function(){
+  choseKeys=true;
   if((osk&&osk.visible())||document.activeElement===kbd){glassKeys(false);deviceKeys(false);menus("");return;}
-  var m=$("kmenu"),open=m.hidden;menus("kmenu");m.hidden=!open;$("keys").setAttribute("aria-expanded",String(open));});
+  var m=$("kmenu"),open=m.hidden;menus("kmenu");m.hidden=!open;$("keys").setAttribute("aria-expanded",String(open));fitMenus();});
 $("keys").addEventListener("pointerdown",function(e){if(document.activeElement===kbd)e.preventDefault();});
 $("oskbtn").hidden=!osk;
 $("oskbtn").addEventListener("click",function(){menus("");glassKeys(true);});
@@ -382,7 +508,7 @@ kbd.addEventListener("beforeinput",function(e){
 kbd.addEventListener("blur",function(){pressed();later();});
 kbd.addEventListener("focus",pressed);
 $("morebtn").addEventListener("click",function(){var m=$("more"),open=!m.classList.contains("open");menus("more");
-  m.classList.toggle("open",open);$("morebtn").setAttribute("aria-expanded",String(open));});
+  m.classList.toggle("open",open);$("morebtn").setAttribute("aria-expanded",String(open));fitMenus();});
 // Files go to the folder the connection shares; Menu opens Guacamole's menu (downloads, clipboard, input method).
 $("filesbtn").addEventListener("click",function(){menus("");$("files").click();});
 $("files").addEventListener("change",function(){var g=guac(),list=Array.from($("files").files||[]);
@@ -397,13 +523,53 @@ var live=0;function light(){$("mic").hidden=live<=0;}
 function watchMic(w){try{var md=w.navigator.mediaDevices;if(!md||md.__mios)return;var gum=md.getUserMedia.bind(md);md.__mios=1;
   md.getUserMedia=function(c){return gum(c).then(function(st){st.getAudioTracks().forEach(function(tr){live++;light();
     tr.addEventListener("ended",function(){live--;light();});var stop=tr.stop.bind(tr);tr.stop=function(){if(tr.readyState!=="ended"){live--;light();}stop();};});return st;});};}catch(e){}}
-f.addEventListener("load",function(){watchMic(f.contentWindow);try{f.contentWindow.focus();}catch(e){}});
-// A browser tab on Android can still hide its bars; the installed app and the iPhone Home Screen app already have none.
-var installed=window.matchMedia("(display-mode: fullscreen), (display-mode: standalone)").matches||navigator.standalone;
-if(!installed&&document.fullscreenEnabled&&document.documentElement.requestFullscreen){full.hidden=false;
-  full.addEventListener("click",function(){menus("");document.documentElement.requestFullscreen({navigationUI:"hide"}).catch(function(){});});
-  document.addEventListener("fullscreenchange",function(){full.hidden=!!document.fullscreenElement;later();});}
+f.addEventListener("load",function(){watchMic(f.contentWindow);if(!immersive&&document.activeElement!==kbd)try{f.contentWindow.focus();}catch(e){}});
+// A Home Screen app has no browser chrome; Full screen controls the actual
+// immersive desktop (not the unsupported iOS element fullscreen API).
+function setImmersive(on){
+  immersive=!!on;full.textContent=immersive?"Exit full screen":"Full screen";
+  full.setAttribute("aria-pressed",String(immersive));
+  document.body.toggleAttribute("data-immersive",immersive);
+  menus("");
+  if(immersive){glassKeys(false);deviceKeys(false);clearTimeout(timer);
+    bar.classList.add("hide");$("handle").setAttribute("aria-expanded","false");}
+  else wake();
+  later();
+}
+var canFull=!!(document.fullscreenEnabled&&document.documentElement.requestFullscreen);
+if(installed||canFull){
+  full.hidden=false;
+  function nativeFullChanged(){
+    var on=!!document.fullscreenElement;
+    if(on!==immersive){choseKeys=true;setImmersive(on);}
+  }
+  full.addEventListener("click",function(){
+    if(installed){choseKeys=true;setImmersive(!immersive);return;}
+    // Request rejection must not hide keys, change the label, or claim
+    // fullscreen. The actual browser state is authoritative (also on Escape).
+    try{
+      var action=document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen({navigationUI:"hide"});
+      Promise.resolve(action).then(nativeFullChanged,function(){});
+    }catch(e){}
+  });
+  if(!installed&&canFull)document.addEventListener("fullscreenchange",nativeFullChanged);
+
+}
+setImmersive(immersive);
 showMode();
+// The Portal underneath closes its layer on Back, and tells the phone's safe area, which a frame cannot read itself.
+function tellPortal(what){window.parent.postMessage({mios:what},"*");}
+if(covering){
+  $("back").addEventListener("click",function(e){e.preventDefault();tellPortal("desktop-close");});
+  window.addEventListener("message",function(e){var d=e.data;
+    if(e.source!==window.parent||cfg.parents.indexOf(e.origin)<0||!d||d.mios!=="insets")return;
+    var css=document.documentElement.style,most=Math.max(window.innerWidth,window.innerHeight);
+    function px(n){n=Number(n);return (n>=0&&n<=most?n:0)+"px";}
+    css.setProperty("--mios-safe-top",px(d.top));css.setProperty("--mios-safe-right",px(d.right));
+    css.setProperty("--mios-safe-bottom",px(d.bottom));css.setProperty("--mios-safe-left",px(d.left));
+    fitMenus();});
+  tellPortal("desktop-ready");
+}
 """
 
 # The glass on-screen keyboard's CSS, injected once by MiosOsk.mount. Only shared Portal variables (glass_head or
@@ -411,13 +577,15 @@ showMode();
 _OSK_CSS = (
     ".mios-osk{position:fixed;z-index:4;left:0;right:0;bottom:0;box-sizing:border-box;display:flex;flex-direction:column;gap:var(--mh-sp-2);"
     "min-height:min-content;max-height:100vh;max-height:100dvh;"
-    "padding:var(--mh-sp-1) calc(env(safe-area-inset-right) + var(--mh-sp-3)) calc(env(safe-area-inset-bottom) + var(--mh-sp-3)) calc(env(safe-area-inset-left) + var(--mh-sp-3));"
+    "padding:var(--mh-sp-1) calc(var(--mios-safe-right,env(safe-area-inset-right)) + var(--mh-sp-3)) calc(var(--mios-safe-bottom,env(safe-area-inset-bottom)) + var(--mh-sp-3)) calc(var(--mios-safe-left,env(safe-area-inset-left)) + var(--mh-sp-3));"
     "border-radius:var(--mh-rad) var(--mh-rad) 0 0;background:var(--mh-raised);color:var(--c-text);box-shadow:var(--mh-g-edge),var(--mh-elevation);"
     "-webkit-backdrop-filter:var(--mh-g-filter);backdrop-filter:var(--mh-g-filter);font:var(--mh-fs-lg)/var(--mh-line-height-tight) var(--mh-font-sans);"
     "touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}"
     ".mios-osk[hidden]{display:none}"
+    # A short embedded console can be smaller than the keyboard's normal row minimums.
+    ".mios-osk[data-compact],.mios-osk[data-compact] :is(.mios-osk-rows,.mios-osk-row){min-height:0}"
     ".mios-osk[data-float=true]{left:50%;right:auto;transform:translateX(-50%);max-width:calc(100vw - 2 * var(--mh-sp-8));"
-    "bottom:calc(env(safe-area-inset-bottom) + var(--mh-sp-8));border-radius:var(--mh-rad);padding:var(--mh-sp-1) var(--mh-sp-4) var(--mh-sp-4)}"
+    "bottom:calc(var(--mios-safe-bottom,env(safe-area-inset-bottom)) + var(--mh-sp-8));border-radius:var(--mh-rad);padding:var(--mh-sp-1) var(--mh-sp-4) var(--mh-sp-4)}"
     ".mios-osk-head{display:flex;align-items:center;gap:var(--mh-sp-3);min-height:var(--mh-compact)}"
     ".mios-osk-grip{flex:1;align-self:stretch;display:flex;align-items:center;justify-content:center;cursor:ns-resize;touch-action:none}"
     ".mios-osk-grip::before{content:\"\";width:var(--mh-sp-12);height:var(--mh-sp-2);border-radius:var(--mh-pill);background:var(--mh-line)}"
@@ -508,6 +676,12 @@ function engine(send,o){o=o||{};
   e.tap=function(id){e.down(id);e.up();};
   return e;}
 function clamp(x,a,b){return Math.min(b,Math.max(a,x));}
+// Use the same short-side breakpoint for a phone in either orientation. A narrow
+// browser window with a mouse keeps the wide client's manual keyboard controls.
+function mobile(win){
+  return !!(win.matchMedia&&win.matchMedia("(pointer:coarse)").matches&&
+    Math.min(win.innerWidth,win.innerHeight)<=DEFAULTS.floatAt);
+}
 function mount(container,o){o=o||{};
   if(typeof o.send!=="function")throw new TypeError("MiosOsk.mount needs send(keysym, pressed)");
   var doc=container.ownerDocument||document,win=doc.defaultView||window,dvh=o.dvh||DEFAULTS.dvh,px=o.px||DEFAULTS.px,
@@ -539,7 +713,10 @@ function mount(container,o){o=o||{};
   function floating(){return Math.min(win.innerWidth,win.innerHeight)>floatAt;}
   function layout(){var fl=floating();el.setAttribute("data-float",String(fl));
     hPct=clamp(hPct,dvh[1],dvh[2]);wPx=clamp(wPx,px[1],px[2]);
+    el.removeAttribute("data-compact");
     el.style.height=Math.round(hPct*win.innerHeight/100)+"px";el.style.width=fl?Math.round(wPx)+"px":"";
+    var maxDock=Math.floor(dvh[2]*win.innerHeight/100);
+    if(!fl&&el.offsetHeight>maxDock){el.setAttribute("data-compact","");el.style.height=maxDock+"px";}
     if(o.onLayout)o.onLayout({visible:!el.hidden,docked:!fl,height:el.hidden?0:el.offsetHeight});}
   function save(){store("h",String(Math.round(hPct*10)/10));store("w",String(Math.round(wPx)));}
   function resize(ev,axis){var t=ev.currentTarget,y0=ev.clientY,x0=ev.clientX,h0=hPct,w0=el.offsetWidth;
@@ -559,6 +736,8 @@ function mount(container,o){o=o||{};
     active={b:b,p:ev.pointerId};b.classList.add("down");eng.down(b.getAttribute("data-k"));});
   function finish(ev){if(!active||ev.pointerId!==active.p)return;active.b.classList.remove("down");active=null;eng.up();}
   el.addEventListener("pointerup",finish);el.addEventListener("pointercancel",finish);el.addEventListener("lostpointercapture",finish,true);
+  // The rest of a tap must not reach what lies under a keyboard that has just closed: the stream would take the focus.
+  el.addEventListener("touchend",function(ev){if(ev.cancelable)ev.preventDefault();},{passive:false});
   el.addEventListener("contextmenu",function(ev){ev.preventDefault();});
   el.addEventListener("dblclick",function(ev){ev.preventDefault();});
   function onResize(){if(!el.hidden)layout();}
@@ -571,7 +750,7 @@ function mount(container,o){o=o||{};
     destroy:function(){api.hide();win.removeEventListener("resize",onResize);el.remove();}};
   render();
   return api;}
-root.MiosOsk={version:1,KEYSYMS:K,LAYERS:LAYERS,LABELS:LABELS,MODIFIERS:MODS,DEFAULTS:DEFAULTS,keysym:keysym,cell:cell,engine:engine,mount:mount};
+root.MiosOsk={version:1,KEYSYMS:K,LAYERS:LAYERS,LABELS:LABELS,MODIFIERS:MODS,DEFAULTS:DEFAULTS,keysym:keysym,cell:cell,engine:engine,mount:mount,mobile:mobile};
 if(typeof module==="object"&&module&&module.exports)module.exports=root.MiosOsk;
 })(typeof window!=="undefined"?window:globalThis);
 """
@@ -587,13 +766,15 @@ def osk_js(cfg: Json) -> str:
 
 
 def desktop_html(src: str, cfg: Json, palette: Json, title: str, signed_in: bool = False, glass: str = "",
-                 embed: bool = False, open_href: str = "", theme: str = "dark") -> str:
+                 embed: bool = False, open_href: str = "", theme: str = "dark",
+                 parents: Optional[list[str]] = None) -> str:
     """The full-screen page: edge to edge (viewport-fit=cover, black-translucent status bar), the stream in a frame
     fitted to the screen, a status line until the first picture, a toolbar inside the safe area and the glass keyboard
     (/portal/osk.js). glass: the shared Portal head (portal_glass.glass_head: [colors] roles, [theme.portal_style]
     tokens, the desktop's glass), which every surface is drawn with. embed: the view-only tile (no toolbar, no keyboard,
     no input; a click asks the framing page to open open_href). theme: the page's data-theme (portal_glass.theme_attr:
-    [theme].mode), so its glass is the light or dark Portal glass."""
+    [theme].mode), so its glass is the light or dark Portal glass. parents: for ?own=1, the Portals that may show the page on
+    top of theirs (None: no other page may)."""
     bg = palette.get("bg") if _COLOR.fullmatch(str(palette.get("bg") or "")) else ""
     fg = palette.get("fg") if _COLOR.fullmatch(str(palette.get("fg") or "")) else ""
     vars_ = "".join(f"--{k}:{v};" for k, v in (("bg", bg), ("fg", fg)) if v)
@@ -611,6 +792,11 @@ def desktop_html(src: str, cfg: Json, palette: Json, title: str, signed_in: bool
             "shortAt": cfg.get("short_at", 0),
             "signedIn": bool(signed_in),
             "embed": bool(embed),
+            "own": parents is not None,
+            "parents": parents or [],
+            # No generator publishes current provider/private-output runtime proof yet.
+            # Never infer adaptive capability from catalog hints or requested dimensions.
+            "adaptiveDisplay": False,
             "open": open_href if embed and open_href.startswith("/portal/desktop?c=") else "",
         }
     ).replace("<", "\\u003c")
@@ -622,7 +808,7 @@ def desktop_html(src: str, cfg: Json, palette: Json, title: str, signed_in: bool
         controls = (
             f'<nav id="bar" data-place="{place}" aria-label="Desktop toolbar">'
             '<button type="button" id="handle" aria-label="Show the toolbar" aria-expanded="true">&#8943;</button>'
-            '<a href="/#/desktops" aria-label="Back to Remote desktops">&#8249; Back</a>'
+            '<a id="back" href="/#/desktops" aria-label="Back to Remote desktops">&#8249; Back</a>'
             '<div class="grp"><button type="button" id="keys" aria-label="Keyboard" aria-haspopup="menu" aria-expanded="false" aria-pressed="false">Keyboard</button>'
             '<div id="kmenu" class="menu" role="menu" hidden>'
             '<button type="button" role="menuitem" id="oskbtn">Glass keyboard</button>'
@@ -633,8 +819,9 @@ def desktop_html(src: str, cfg: Json, palette: Json, title: str, signed_in: bool
             '<button type="button" id="filesbtn" aria-label="Upload files">Files</button>'
             '<button type="button" id="menu" aria-label="Guacamole menu: clipboard, files to download, input">Menu</button>'
             '<button type="button" id="again" aria-label="Reconnect">Reconnect</button>'
+            '<button type="button" id="layout" aria-pressed="false">Fill screen (crop)</button>'
             '<button type="button" id="full" hidden>Full screen</button></div>'
-            '<span id="mic" hidden role="status">&#9679; Microphone</span></nav>'
+            '<span id="mic" hidden role="status">' + MIC_ACTIVE_GLYPH + ' Microphone</span></nav>'
             '<textarea id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Type into the desktop"></textarea>'
             '<input type="file" id="files" multiple>'
             '<script src="/portal/osk.js"></script>'
@@ -819,10 +1006,11 @@ async def portal_osk_js(request: Request) -> Response:
 
 
 @app_router.get("/portal/desktop")
-async def portal_desktop(request: Request, c: str = "", embed: str = "") -> Response:
+async def portal_desktop(request: Request, c: str = "", embed: str = "", own: str = "") -> Response:
     """One browser stream over the whole screen, for the owner's own Portal sign-in only: the Portal then signs in to
     Guacamole with the owner's login, so no other account (administrator, other person, tailnet identity or caller key)
-    may inherit it; they get a refusal, never the token. ?embed=1 from a frame of this origin: the view-only tile."""
+    may inherit it; they get a refusal, never the token. ?embed=1 from a frame of this origin: the view-only tile. ?own=1: this machine's own MiOS desktop, which the mesh's other
+    Portals open on top of their page; the caller names no connection, and the same owner rule holds."""
     import mios_toml
     from mios_pipe.routing import portal as _portal, portal_glass, portal_home
 
@@ -830,9 +1018,20 @@ async def portal_desktop(request: Request, c: str = "", embed: str = "") -> Resp
         return RedirectResponse("/login", status_code=303)
     # Another site may link here, but not open a connection by itself: one may disconnect the person at the machine,
     # which the Remote desktops page asks about first. Typed, bookmarked or from the Home Screen is "none".
-    if request.headers.get("sec-fetch-site", "none") not in ("none", "same-origin"):
+    # This machine's own private desktop disconnects nobody, so another machine of the tailnet may open that one.
+    mine = own == "1" and not c
+    allowed = ("none", "same-origin", "same-site") if mine else ("none", "same-origin")
+    if request.headers.get("sec-fetch-site", "none") not in allowed:
         return RedirectResponse("/#/desktops", status_code=303)
     merged = portal_home._merged()
+    parents: Optional[list[str]] = None
+    if mine:
+        from mios_pipe.routing.portal_guacamole import guacamole_bindings, guacamole_own_binding
+        names, parents = await portal_home.desktop_place(merged)
+        binding = guacamole_own_binding(guacamole_bindings(merged), names)
+        if binding is None:
+            return _message(merged, NO_STREAM, "No browser stream", "Not here", "off", 404)
+        c = base64.b64encode(f"{binding[0]}\0c\0{binding[1]}".encode()).decode()
     if not c:
         # No connection named: the gateway's own page, a full-screen button per desktop of this machine (owner only,
         # like the stream), and Guacamole's own page through the Portal for other browsers.
@@ -871,10 +1070,12 @@ async def portal_desktop(request: Request, c: str = "", embed: str = "") -> Resp
             embed=embedded(request, embed),
             open_href="/portal/desktop?c=" + quote(c, safe=""),
             theme=_theme(merged),
+            parents=parents,
         ),
         headers={
             "Cache-Control": "no-store",
-            "Content-Security-Policy": "frame-ancestors 'self'",
+            # Only the mesh's own Portals, by name, and only around the machine's own desktop.
+            "Content-Security-Policy": " ".join(["frame-ancestors 'self'", *(parents or [])]),
             "Referrer-Policy": "no-referrer",
         },
     )

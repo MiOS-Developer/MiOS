@@ -1,4 +1,4 @@
-<!-- AI-hint: Defines the OpenAI-compatible API surface that the unified MiOS AI endpoint (MIOS_AI_ENDPOINT, Architectural Law 5) targets, and maps it onto the MiOS inference lanes (mios-llm-light llama.cpp primary, mios-llm-heavy vLLM gated; [ports] keys llm_light/vllm) fronted by the agent-pipe orchestrator and MiOS-Hermes gateway ([ports] keys agent_pipe/hermes). Primary reference for any agent or OpenAI-API client talking to MiOS.
+<!-- AI-hint: Defines the OpenAI-compatible API surface that the unified MiOS AI endpoint (MIOS_AI_ENDPOINT, Architectural Law 5) targets, and maps it onto the MiOS inference lanes (mios-llm-light llama.cpp primary, mios-llm-heavy gated with [ai].heavy_engine auto/llama.cpp default; [ports] keys llm_light/llm_heavy) fronted by the agent-pipe orchestrator and MiOS-Hermes gateway ([ports] keys agent_pipe/hermes). Primary reference for any agent or OpenAI-API client talking to MiOS.
      AI-related: /usr/lib/mios/logs/openai-api-verification.txt, /usr/share/mios/ai/system.md, /usr/share/mios/ai/INDEX.md, /usr/share/mios/llamacpp/mios-llm-light.yaml, /usr/share/mios/postgres/schema-init.sql, /usr/lib/mios/agent-pipe/server.py, mios-llm-light, mios-llm-heavy, mios-pgvector, mios-bootstrap, mios-dev, mios-build-local, mios-ceph, mios-k3s -->
 # usr/share/doc/mios/reference/api.md
 
@@ -69,7 +69,7 @@ answered:
 | Lane / service | `[ports]` key | Role |
 |---|---|---|
 | **mios-llm-light** (`mios-llm-light.container`) | `llm_light` | **Primary** local engine -- llama.cpp behind the `mios-llm-light` proxy image (`ghcr.io/mostlygeek/llama-swap`). On-demand multi-model auto-swap behind one OpenAI `/v1` endpoint, per-conversation KV-cache paging to disk (`--slot-save-path`), **and embeddings** (`nomic-embed-text` via `POST /v1/embeddings`). Also serves the `mios-opencode` coder model. Model map: `usr/share/mios/llamacpp/mios-llm-light.yaml`. |
-| **mios-llm-heavy** (`mios-llm-heavy.container`) | `vllm` | Heavy GPU reasoning lane -- vLLM (PagedAttention + APC). Serves `mios-heavy` with continuous batching and automatic prefix caching. **gated / off by default** (VRAM); enable only on a dGPU with headroom after baking weights. |
+| **mios-llm-heavy** (`mios-llm-heavy.container`) | `llm_heavy` | The one heavy GPU lane (`8520`). `[ai].heavy_engine` selects its engine (`"auto"` default using `llama.cpp` CUDA/Vulkan, or `"llamacpp"`, `"llamacpp-vulkan"`, `"vllm"`, `"sglang"`). Serves `mios-heavy`. **gated / off by default**. |
 | **mios-llm-worker@** (`mios-llm-worker@.container`) | -- | Single-model swarm workers for parallel fan-out. |
 | **MiOS-Hermes gateway** (`mios-gateway-agent.service`) | `hermes` | OpenAI-compatible *agent* gateway -- sessions, tool-calling, skills. Forwards raw inference to the light lane (`llm_light`). |
 | **MiOS agent-pipe** (`mios-agent-pipe.service`) | `agent_pipe` | The orchestrator that fronts every gateway (OWUI, Discord, future Slack/Telegram): refine -> multi-agent dispatch -> tool-loop -> pgvector recall -> polish. |
@@ -879,9 +879,9 @@ export OPENAI_API_KEY="$MIOS_AI_API_KEY"
 ## Cross-references
 
 - Architectural Law 5 (UNIFIED-AI-REDIRECTS): [`CLAUDE.md`](CLAUDE.md), [`usr/share/mios/ai/INDEX.md`](usr/share/mios/ai/INDEX.md), [`usr/share/doc/mios/guides/engineering.md`](usr/share/doc/mios/guides/engineering.md).
-- Primary inference lane / model map: [`usr/share/mios/llamacpp/mios-llm-light.yaml`](usr/share/mios/llamacpp/mios-llm-light.yaml), [`usr/share/containers/systemd/mios-llm-light.container`](usr/share/containers/systemd/mios-llm-light.container).
-- Heavy lane (gated): [`usr/share/containers/systemd/mios-llm-heavy.container`](usr/share/containers/systemd/mios-llm-heavy.container) (vLLM).
-- Agent datastore (pgvector): [`usr/share/containers/systemd/mios-pgvector.container`](usr/share/containers/systemd/mios-pgvector.container), schema [`usr/share/mios/postgres/schema-init.sql`](usr/share/mios/postgres/schema-init.sql).
+- Primary inference lane / model map: [`usr/share/mios/llamacpp/mios-llm-light.yaml`](usr/share/mios/llamacpp/mios-llm-light.yaml), [`usr/share/mios/mios.toml`](usr/share/mios/mios.toml) (`[containers.mios-llm-light]`).
+- Heavy lane (gated): [`usr/share/mios/mios.toml`](usr/share/mios/mios.toml) (`[containers.mios-llm-heavy]`, engine selected by `[ai].heavy_engine`, port key `llm_heavy`).
+- Agent datastore (pgvector): [`usr/share/mios/mios.toml`](usr/share/mios/mios.toml) (`[containers.mios-pgvector]`), schema [`usr/share/mios/postgres/schema-init.sql`](usr/share/mios/postgres/schema-init.sql).
 - Orchestration pipeline: [`usr/lib/mios/agent-pipe/server.py`](usr/lib/mios/agent-pipe/server.py).
 - Batch input format: [`usr/share/mios/api/batch.requests.jsonl`](usr/share/mios/api/batch.requests.jsonl).
 - Embedding output / chunk format: [`var/lib/mios/embeddings/chunks.jsonl`](var/lib/mios/embeddings/chunks.jsonl).
@@ -994,7 +994,7 @@ Single source of truth: `usr/share/mios/mios.toml` under `[packages.<section>].p
 - `install_packages_strict "<category>"` -- fails the script on any miss
 - `install_packages_optional "<category>"` -- pure best-effort, never fails
 
-Kernel rule: only add `kernel-modules-extra`, `kernel-devel`, `kernel-headers`, `kernel-tools`. Never upgrade `kernel`/`kernel-core` in-container -- `automation/01-repos.sh` excludes them. dnf option spelling is `install_weak_deps=False` (underscore); `install_weakdeps` is silently ignored by dnf5.
+Kernel rule: only add `kernel-modules-extra`, `kernel-devel`, `kernel-headers`, `kernel-tools`. Never upgrade `kernel`/`kernel-core` in-container -- `automation/05-repos.sh` excludes them. dnf option spelling is `install_weak_deps=False` (underscore); `install_weakdeps` is silently ignored by dnf5.
 
 ## A.6 Containerfile shape
 

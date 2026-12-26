@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# AI-hint: Stdlib assert-script for mios_agent_call. Stubs every injected dep (no
-# AI-related: ./mios_agent_call.py
-# AI-functions: (test)
+# AI-hint: Offline unit tests for mios_agent_call (request assembly and response normalization).
+# AI-related: usr/lib/mios/agent-pipe/mios_agent_call.py
+# AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Offline regression for mios_agent_call -- body assembly + response normalisation."""
 
 import asyncio
@@ -258,6 +258,34 @@ async def _helpers_only_read():
     ok(allowed == [(False, "1")] * 2, "streamed or not, a helper agent gets no tool that writes")
 
 asyncio.run(_helpers_only_read())
+
+async def _limited_caller_never_reaches_hermes():
+    hermes = {"endpoint": T._HERMES_WORKER_ENDPOINT, "model": "h"}
+    other = {**CFG, "failover_agents": ["hermes"]}
+    T.configure(agent_registry={"hermes": hermes})
+    reached = {}
+    try:
+        for limit in ("", "desktop"):
+            held = T.mios_callers.without.set(limit)
+            try:
+                client = _FakeStreamClient(200, [])
+                urls = reached[limit] = []
+                async def post(url, headers=None, **_kw):
+                    urls.append((url.split("/")[2], headers.get("mios-without", "")))
+                    return type("R", (), {"status_code": 500, "json": lambda self: {}})()
+                client.post = post
+                await T._call_agent_complete_inner("secondary", other, dict(BODY), {}, client)
+                await T._call_agent_stream_inner("hermes", hermes, dict(BODY), {}, client, None)
+                urls += [(call["url"].split("/")[2], call["headers"].get("mios-without", "")) for call in client.calls]
+            finally:
+                T.mios_callers.without.reset(held)
+    finally:
+        _configure()
+    own, theirs = CFG["endpoint"].split("/")[2], hermes["endpoint"].split("/")[2]
+    ok(reached == {"": [(own, ""), (theirs, ""), (theirs, "")], "desktop": [(own, "desktop")]},
+       "a caller without the desktop is never handed to Hermes, and the others hear of the limit")
+
+asyncio.run(_limited_caller_never_reaches_hermes())
 
 print("[streaming error path]")
 

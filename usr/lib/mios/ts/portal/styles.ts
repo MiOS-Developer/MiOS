@@ -109,6 +109,12 @@ export function glassLook(look: GlassTheme, edgePass: number, edgeWidth: number)
   const size = real(look.bevel_size, 0, 64, 0);
   const width = real(edgeWidth, 0, 256, 0) || size;
   const spec = (real(look.specular_angle, 0, 360, 0) + 180) % 360;
+  // Give the rim a radial lobe whose center follows the same lighting angle as the desktop.
+  const lightAngle = spec * Math.PI / 180;
+  const lightX = Math.sin(lightAngle), lightY = Math.cos(lightAngle);
+  const rimX = Math.round(50 - 50 * lightX), rimY = Math.round(50 + 50 * lightY);
+  const rimDepth = Math.round(width * 3 * 1e3) / 1e3;
+  const rimAxes = Math.abs(lightY) >= Math.abs(lightX) ? `66% ${rimDepth}px` : `${rimDepth}px 66%`;
   const turn = (real(look.bevel_angle, 0, 360, 0) * Math.PI) / 180;
   const off = (v: number) => Math.round(v * (size / 4) * 1e3) / 1e3 + 0;
   const dx = off(-Math.sin(turn)), dy = off(Math.cos(turn)), soft = Math.round((size / 2) * 1e3) / 1e3;
@@ -118,7 +124,7 @@ export function glassLook(look: GlassTheme, edgePass: number, edgeWidth: number)
   const streak = pigment({ name: look.bevel && look.bevel.name, alpha: real(look.specular_strength, 0, 4, 0) }, gain, "fg");
   return `--mh-g-filter:blur(calc(${frost} * var(--mh-device-px,1px))) saturate(${real(look.saturation, 0, 4, 1)}) brightness(${real(look.brightness, 0, 4, 1)}) contrast(${real(look.contrast, 0, 4, 1)});` +
     `--mh-g-tint:${pigment(look.tint, 1, "bg")};` +
-    `--mh-g-spec:linear-gradient(${spec}deg,${streak},transparent ${width}px);` +
+    `--mh-g-spec:linear-gradient(${spec}deg,${streak},transparent ${width}px),radial-gradient(ellipse ${rimAxes} at ${rimX}% ${rimY}%,${rim},transparent);` +
     `--mh-g-edge:inset ${dx}px ${dy}px ${soft}px ${lit},inset ${-dx + 0}px ${-dy + 0}px ${soft}px ${shade},inset 0 0 ${width}px ${rim}`;
 }
 
@@ -135,7 +141,7 @@ export function glassSurfaces(css: string): string[] {
  *  and the see-through fill for the solid surface (--mh-solid), forced-colors gives every surface the system colours
  *  and an outline, prefers-reduced-motion stops every transition and animation. Shared by glassCss and agent-pipe's
  *  portal_glass.glass_css_of (ACCESS_CSS there), so the sign-in, desktop, terminal and offline pages honour them too. */
-export const ACCESS_CSS = `@media (prefers-reduced-transparency:reduce){:root{--mh-glass:var(--mh-solid);--mh-fill-tint:var(--mh-solid);--mh-raised:var(--mh-solid);--mh-backdrop:var(--c-page)}
+export const ACCESS_CSS = `@media (prefers-reduced-transparency:reduce){:root{--mh-glass:var(--mh-solid);--mh-fill-tint:var(--mh-solid);--mh-raised:var(--mh-solid);--mh-backdrop:var(--c-page);--mh-g-edge:0 0 transparent}
 *,::before,::after{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}}
 @media (forced-colors:active){:root{--mh-glass:Canvas;--mh-solid:Canvas;--mh-line:CanvasText;--mh-hover:Canvas;--mh-raised:Canvas;--mh-backdrop:Canvas}
 *,::before,::after{-webkit-backdrop-filter:none!important;backdrop-filter:none!important;box-shadow:none!important}
@@ -156,6 +162,9 @@ export function glassCss(glass?: Glass, style?: Style): string {
   const rad = bounded(gRad as number, 0, 4096, 20), inset = bounded(gInset as number, 0, 24, 6);
   const fill = bounded(gFill as number, 0, 100, 22), line = bounded(gLine as number, 0, 100, 14);
   const page = bounded(glass?.page, 0, 100, 62);
+  const dock = bounded(glass?.dock_height, 0, 128, 56), margin = bounded(glass?.edge_margin, 0, 64, 8);
+  // CSS's superellipse parameter is log2(p), not the desktop exponent p itself.
+  const corner = Math.round(Math.log2(real(glass?.corner_power, 2, 10, 2)) * 1e4) / 1e4;
   const dark = glass && glass.dark, light = (glass && glass.light) || dark;
   const desk = dark && light
     ? `:root{${glassLook(dark, glass!.edge_pass as number, glass!.edge_width as number)};
@@ -166,7 +175,7 @@ export function glassCss(glass?: Glass, style?: Style): string {
 ` : "";
   return `
 :root{color-scheme:dark;${styleVars(style)}--mh-rad:${rad}px;--mh-inset:${inset}px;--mh-fill:${fill}%;--mh-outline:${line}%;--mh-page-alpha:${page}%;
---mh-radius:var(--mh-rad);--mh-rad-in:max(0px,calc(var(--mh-rad) - var(--mh-inset)));
+--mh-dock-height:${dock}px;--mh-edge-margin:${margin}px;--mh-corner-k:${corner};--mh-radius:var(--mh-rad);--mh-rad-in:max(0px,calc(var(--mh-rad) - var(--mh-inset)));
 --c-page:var(--bg);--c-text:var(--fg);--c-tint:var(--panel);--c-link:color-mix(in srgb,var(--accent) var(--mh-link-mix),var(--fg));
 --c-ok:var(--ok2,var(--ok));--c-bad:color-mix(in srgb,var(--bad) var(--mh-bad-mix),var(--fg));--c-warn:color-mix(in srgb,var(--warn) var(--mh-warn-mix),var(--fg));
 --c-glow:color-mix(in srgb,var(--accent) var(--mh-glow-mix),transparent);--c-shade:color-mix(in srgb,var(--bg) var(--mh-shade-mix),transparent)}
@@ -180,6 +189,7 @@ export function glassCss(glass?: Glass, style?: Style): string {
 --mh-dim:color-mix(in srgb,var(--c-text) var(--mh-dim-mix),var(--c-page));--mh-shadow:var(--c-shade);
 --mh-elevation:0 var(--mh-shadow-y) var(--mh-shadow-blur) var(--mh-shadow)}
 .mios-glass{background:var(--mh-glass);color:var(--c-text);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}
+@supports (corner-shape:superellipse(1)){:where(.mios-glass,.mh-top,.mh-ask-row,.mh-ask-row .mh-btn,.mh-drop,.mh-side,.mh-card,.mh-wrap,.mh-banner,.mh-frame){corner-shape:superellipse(var(--mh-corner-k))}}
 ${desk}${ACCESS_CSS}`;
 }
 
@@ -204,8 +214,9 @@ function homeSheet(phone: number, style: Style | undefined, glass: string): stri
 html,body{height:100%}
 html{background:var(--c-page);overscroll-behavior:none}
 :root[data-embed]{background:transparent;overscroll-behavior:auto}
+:root[data-mios-native-backdrop="true"],:root[data-mios-native-backdrop="true"] body{background:transparent;background-image:none}
 :where(:root){--mh-g-edge:0 0 transparent}
-:root{--mh-viewport:100vh;--mh-safe-top:env(safe-area-inset-top,0px);--mh-safe-bottom:env(safe-area-inset-bottom,0px);--mh-safe-left:env(safe-area-inset-left,0px);--mh-safe-right:env(safe-area-inset-right,0px)}
+:root{--mios-native-backdrop-contract:1;--mh-viewport:100vh;--mh-safe-top:env(safe-area-inset-top,0px);--mh-safe-bottom:env(safe-area-inset-bottom,0px);--mh-safe-left:env(safe-area-inset-left,0px);--mh-safe-right:env(safe-area-inset-right,0px)}
 @supports(height:100dvh){:root{--mh-viewport:100dvh}}
 @media(display-mode:standalone),(display-mode:fullscreen){
 @supports(height:100lvh){:root:not([data-embed]){--mh-viewport:100lvh}}
@@ -214,7 +225,20 @@ html{background:var(--c-page);overscroll-behavior:none}
 ::placeholder{color:var(--mh-dim);opacity:1}
 body{margin:0;background:var(--mh-backdrop);
 color:var(--c-text);font:var(--mh-fs-base)/var(--mh-line-height) var(--mh-font-sans);-webkit-text-size-adjust:100%}
+/* Wallpaper is a noninteractive scene behind content, not a frosted or opaque page panel. */
+#mh-root{position:relative;z-index:1}
+#mh-living-wallpaper{position:fixed;inset:0;width:100%;height:100%;border:0;z-index:0;pointer-events:none;opacity:0}
+#mh-living-wallpaper[data-ready]{opacity:1}
 :root[data-embed] body{background:none}
+:root[data-mios-native-backdrop="true"] #mh-living-wallpaper,:root[data-embed] #mh-living-wallpaper{display:none}
+@media (prefers-reduced-motion:reduce),(prefers-reduced-transparency:reduce),(forced-colors:active){
+#mh-living-wallpaper{display:none}}
+@media (prefers-reduced-motion:reduce){
+:root[data-mios-native-backdrop="true"],:root[data-mios-native-backdrop="true"] body{background:transparent;background-image:none}}
+@media (prefers-reduced-transparency:reduce){
+:root:not([data-embed]),:root:not([data-embed]) body{background:var(--c-page)}}
+@media (forced-colors:active){
+:root:not([data-embed]),:root:not([data-embed]) body{background:Canvas}}
 h1,h2,h3,p{margin:0}
 a{color:var(--c-link);text-decoration:none}
 a:hover{text-decoration:underline}
@@ -227,19 +251,30 @@ grid-template-areas:"top top" "side main";height:var(--mh-viewport)}
 .mh-shell[data-nav-hidden="true"],.mh-shell[data-embed="true"]{grid-template-columns:minmax(0,1fr);grid-template-areas:"top" "main"}
 .mh-shell[data-nav-hidden="true"] .mh-side,.mh-shell[data-embed="true"] :is(.mh-top,.mh-side,.mh-scrim,.mh-page-head){display:none}
 .mh-shell[data-embed="true"]{--mh-shell-gap:0px;grid-template-rows:0 minmax(0,1fr)}
+.mh-shell[data-portal-dock]{grid-template-rows:auto minmax(0,1fr) auto;grid-template-areas:"top top" "side main" "dock dock"}
+.mh-shell[data-portal-dock][data-nav-hidden="true"]{grid-template-areas:"top" "main" "dock"}
+.mh-shell[data-portal-dock][data-embed="true"]{grid-template-rows:0 minmax(0,1fr);grid-template-areas:"top" "main"}
+.mh-shell[data-embed="true"] .mh-portal-dock,:root[data-mios-native-dock="true"] .mh-portal-dock{display:none}
+[data-native-menu]{display:contents}
+:root[data-mios-native-dock="true"] .mh-shell[data-portal-dock]:not([data-embed="true"]){grid-template-rows:auto minmax(0,1fr);grid-template-areas:"top top" "side main"}
+:root[data-mios-native-dock="true"] .mh-shell[data-portal-dock][data-nav-hidden="true"]:not([data-embed="true"]){grid-template-areas:"top" "main"}
+.mh-portal-dock{grid-area:dock;justify-self:center;display:flex;align-items:center;gap:var(--mh-inset);padding:var(--mh-inset);max-width:calc(100% - 2 * var(--mh-edge-margin));min-height:var(--mh-dock-height);border-radius:var(--mh-rad);background:var(--mh-glass);margin:var(--mh-edge-margin) max(var(--mh-edge-margin),var(--mh-safe-right)) calc(var(--mh-edge-margin) + env(safe-area-inset-bottom)) max(var(--mh-edge-margin),var(--mh-safe-left))}
+.mh-portal-dock :is(a,button){display:inline-flex;align-items:center;justify-content:center;min-height:max(44px,var(--mh-touch));min-width:max(44px,var(--mh-touch));padding:0 var(--mh-sp-5);background:transparent;color:var(--c-text);font:inherit;font-size:var(--mh-fs-sm);border:0;border-radius:var(--mh-rad-in);cursor:pointer}
+.mh-portal-dock svg,[data-native-menu] .mh-burger svg{width:var(--mh-fs-icon);height:var(--mh-fs-icon);pointer-events:none}
+.mh-portal-dock :is(a,button):hover{background:var(--mh-hover);text-decoration:none}
 .mh-skip{position:fixed;left:var(--mh-sp-6);top:0;transform:translateY(-200%);z-index:99;padding:var(--mh-sp-5) var(--mh-sp-7);background:var(--mh-raised);border-radius:var(--mh-rad-in)}
 .mh-skip:focus{transform:translateY(var(--mh-sp-4))}
+.mh-top,.mh-ask-row,.mh-card{background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}
 .mh-top{grid-area:top;display:flex;align-items:center;gap:var(--mh-sp-4);min-height:calc(var(--mh-top-height) + var(--mh-safe-top));padding:env(safe-area-inset-top) calc(var(--mh-sp-6) + var(--mh-safe-right)) 0 calc(var(--mh-sp-4) + var(--mh-safe-left));
-margin:var(--mh-shell-gap) var(--mh-shell-gap) 0;border:1px solid var(--mh-line);border-radius:var(--mh-rad);background:var(--mh-glass);min-width:0;position:relative;z-index:60}
+margin:var(--mh-shell-gap) var(--mh-shell-gap) 0;min-width:0;position:relative;z-index:60}
 .mh-brand{font-weight:700;font-size:var(--mh-fs-brand);color:var(--c-text);white-space:nowrap;padding-right:var(--mh-sp-4)}
 .mh-brand b{color:var(--accent)}
 .mh-spacer{flex:1}
-.mh-burger{display:inline-flex;align-items:center;justify-content:center;min-width:var(--mh-touch);min-height:var(--mh-touch);background:transparent;border:0;border-radius:var(--mh-pill);color:var(--c-text);font-size:var(--mh-fs-icon);cursor:pointer}
-.mh-burger::before{content:"";width:var(--mh-fs-icon);height:var(--mh-sp-7);border-block:var(--mh-focus) solid currentColor;
-background:linear-gradient(currentColor,currentColor) center/100% var(--mh-focus) no-repeat}
+[data-native-menu] .mh-burger{display:inline-flex;align-items:center;justify-content:center;min-width:max(44px,var(--mh-touch));min-height:max(44px,var(--mh-touch));background:transparent;border:0;border-radius:var(--mh-pill);color:var(--c-text);font-size:var(--mh-fs-icon);cursor:pointer}
+
 .mh-caret{flex:none;width:var(--mh-sp-3);height:var(--mh-sp-3);border-right:var(--mh-focus) solid currentColor;border-bottom:var(--mh-focus) solid currentColor;transform:rotate(45deg)}
 .mh-menu[open]>summary .mh-caret{transform:rotate(225deg)}
-.mh-burger:hover,.mh-menu>summary:hover,.mh-menu[open]>summary{background:var(--mh-hover)}
+[data-native-menu] .mh-burger:hover,.mh-menu>summary:hover,.mh-menu[open]>summary{background:var(--mh-hover)}
 .mh-menu{position:relative;min-width:0}
 .mh-menu>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:var(--mh-sp-4);min-height:var(--mh-touch);padding:0 var(--mh-sp-6);border-radius:var(--mh-pill)}
 .mh-menu>summary::-webkit-details-marker,.mh-hostcard>summary::-webkit-details-marker{display:none}
@@ -286,7 +321,7 @@ padding:var(--mh-pad-top) calc(var(--mh-pad-side) + var(--mh-safe-right)) calc(v
 .mh-grid.wide{grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--mh-card-wide-min)),1fr));align-items:stretch}
 .mh-grid+.mh-section,.mh-actions+.mh-grid{margin-top:var(--mh-sp-10)}
 .mh-actions+:is(.mh-grid,.mh-hostcard){margin-top:var(--mh-sp-7);align-items:start}
-.mh-card{background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:var(--mh-sp-8) var(--mh-sp-9);min-width:0;container:card/inline-size}
+.mh-card{padding:var(--mh-sp-8) var(--mh-sp-9);min-width:0;container:card/inline-size}
 .mh-card.full{grid-column:1/-1}
 .mh-card>h2{font-size:var(--mh-fs-xl);font-weight:600;margin:0 0 var(--mh-sp-6)}
 .mh-card.down{border-color:color-mix(in srgb,var(--c-bad) var(--mh-down-mix),var(--mh-line))}
@@ -381,6 +416,9 @@ background:color-mix(in srgb,var(--c-page) var(--mh-solid-mix),transparent);line
 .mh-frame.tall iframe{height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-shell-gap) - var(--mh-frame-chrome));min-height:var(--mh-frame-min)}
 .mh-page[data-framed] [data-peer-frame]{border:0;border-radius:0;background:none;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;margin:0 calc(-1 * var(--mh-pad-x)) calc(-1 * var(--mh-pad-bottom))}
 .mh-page[data-framed] iframe{height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-shell-gap) - var(--mh-framed-chrome))}
+/* A phone session leaves room for the frame controls while typing, even in a standalone PWA. */
+:root[data-visual-fit] .mh-frame.tall iframe{min-height:0}
+:root[data-visual-fit] .mh-frame[data-term] iframe{max-height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-shell-gap) - var(--mh-frame-chrome))}
 .mh-dock{display:grid;gap:var(--mh-gap)}
 .mh-dock-bar{display:flex;align-items:center;gap:var(--mh-sp-5);padding:var(--mh-sp-4) var(--mh-sp-7);font-size:var(--mh-fs-note);border-bottom:1px solid var(--mh-line)}
 .mh-card pre{white-space:pre-wrap;max-height:var(--mh-pane-max);overflow:auto;background:var(--mh-hover);padding:var(--mh-sp-6) var(--mh-sp-7);border-radius:var(--mh-rad-in);margin:var(--mh-sp-6) 0 0}
@@ -390,10 +428,11 @@ background:color-mix(in srgb,var(--c-page) var(--mh-solid-mix),transparent);line
 .mh-home{max-width:var(--mh-home-width);margin:0 auto;padding-top:var(--mh-home-top);display:grid;grid-template-columns:minmax(0,1fr);gap:var(--mh-sp-9)}
 .mh-home h1{font-size:clamp(var(--mh-fs-2xl),calc(var(--mh-fs-xl) + var(--mh-fluid) * 2),var(--mh-fs-hero));font-weight:600;line-height:var(--mh-line-height-tight);text-align:center;text-wrap:balance}
 .mh-ask{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--mh-sp-7);justify-items:center}
-.mh-ask-row{display:flex;gap:var(--mh-sp-4);width:100%;padding:var(--mh-sp-4);border:1px solid var(--mh-line);border-radius:var(--mh-pill);background:var(--mh-raised);box-shadow:var(--mh-g-edge,0 0 transparent),var(--mh-elevation)}
+.mh-ask-row{display:flex;align-items:center;gap:var(--mh-inset);width:100%;padding:var(--mh-inset)}
 .mh-ask-row:focus-within{border-color:var(--c-link)}
-.mh-ask-row input{flex:1;min-width:0;min-height:var(--mh-hero);padding:0 var(--mh-sp-9);border:0;background:transparent;color:var(--c-text);font:inherit;font-size:var(--mh-fs-brand);outline:none}
-.mh-ask-row .mh-btn{min-height:var(--mh-hero);padding:0 var(--mh-sp-10);font-size:var(--mh-fs-lg)}
+.mh-ask-row input{flex:1;min-width:0;min-height:max(var(--mh-hero),var(--mh-touch));padding:0 var(--mh-sp-9);border:0;background:transparent;color:var(--c-text);font:inherit;font-size:var(--mh-fs-brand);outline:none}
+.mh-ask-row input::placeholder{color:var(--mh-dim);opacity:1}
+.mh-ask-row .mh-btn{min-height:max(var(--mh-hero),var(--mh-touch));border-radius:var(--mh-rad-in);padding:0 var(--mh-sp-10);font-size:var(--mh-fs-lg)}
 .mh-chips{display:flex;flex-wrap:wrap;gap:var(--mh-sp-4)}
 .mh-chip{display:inline-flex;align-items:center;min-height:var(--mh-field);padding:0 var(--mh-sp-8);border-radius:var(--mh-pill);border:1px solid var(--mh-line);background:var(--mh-glass);color:var(--c-text);font-size:var(--mh-fs-md)}
 .mh-chip.off{color:var(--mh-dim)}
@@ -408,6 +447,14 @@ background:color-mix(in srgb,var(--c-page) var(--mh-solid-mix),transparent);line
 .mh-toast{position:fixed;left:50%;bottom:calc(var(--mh-sp-9) + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:90;opacity:0;pointer-events:none;
 background:var(--mh-raised);border:1px solid var(--mh-line);border-radius:var(--mh-pill);padding:var(--mh-sp-5) var(--mh-sp-9);font-size:var(--mh-fs-md);box-shadow:var(--mh-g-edge,0 0 transparent),var(--mh-elevation)}
 .mh-toast.open{opacity:1}
+/* Another machine's desktop over the whole page: below its bar until that machine answers, then edge to edge. The
+   padding is the safe area, which app.ts also tells the frame. */
+.mh-over{position:fixed;inset:0 0 auto;height:var(--mh-viewport);box-sizing:border-box;z-index:98;display:flex;flex-direction:column;overflow:hidden;color:var(--c-text);background:var(--c-page);padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.mh-over iframe{flex:1;min-height:0;width:100%;border:0;display:block;background:var(--c-page)}
+.mh-over[data-ready] iframe{position:absolute;inset:0;height:100%}
+.mh-over-bar{display:flex;align-items:center;gap:var(--mh-sp-4);margin:var(--mh-sp-3);padding:var(--mh-sp-4) var(--mh-sp-6);background:var(--mh-raised);border:1px solid var(--mh-line);border-radius:var(--mh-rad-in)}
+.mh-over-bar p{flex:1;min-width:0;margin:0}
+.mh-over[data-ready] .mh-over-bar{display:none}
 .mh-main:has([data-framed]:not([hidden])) .mh-foot{display:none}
 .mh-foot{color:var(--mh-dim);font-size:var(--mh-fs-sm);margin-top:var(--mh-sp-10)}
 .mh-file{flex:1;padding-left:var(--mh-sp-5)}
@@ -542,8 +589,10 @@ ${short === undefined ? "" : `@media (max-height:${short}px) and (orientation:la
 .mh-frame.tall iframe{min-height:0}
 }\n`}@media (max-width:${phone}px){
 .mh-shell{grid-template-columns:minmax(0,1fr);grid-template-areas:"top" "main"}
+.mh-shell[data-portal-dock]:not([data-embed="true"]){grid-template-areas:"top" "main" "dock"}
+:root[data-mios-native-dock="true"] .mh-shell[data-portal-dock]:not([data-embed="true"]){grid-template-areas:"top" "main"}
 .mh-top{padding-left:calc(var(--mh-sp-2) + var(--mh-safe-left));padding-right:calc(var(--mh-sp-3) + var(--mh-safe-right));gap:var(--mh-sp-1)}
-.mh-burger{display:inline-flex}
+[data-native-menu] .mh-burger{display:inline-flex}
 .mh-brand{display:none}
 .mh-hostswitch{flex:1;position:static}
 .mh-hostswitch .mh-drop{max-width:100%}
@@ -559,7 +608,8 @@ transform:translateX(-100%);visibility:hidden;background:var(--mh-raised);box-sh
 .mh-grid{grid-template-columns:minmax(0,1fr)}
 .mh-nav-link,.mh-btn,.mh-drop>a,.mh-drop>button,.mh-pin,.mh-seg :is(button,span){min-height:var(--mh-touch)}
 .mh-home{padding-top:var(--mh-home-top-short);gap:var(--mh-sp-7)}
-.mh-ask-row .mh-btn{padding:0 var(--mh-sp-9)}
+.mh-ask-row input{padding:0 var(--mh-sp-5)}
+.mh-ask-row .mh-btn{padding:0 var(--mh-sp-7)}
 }
 `;
 }

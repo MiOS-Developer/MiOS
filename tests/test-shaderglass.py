@@ -113,6 +113,29 @@ class SsotAndSource(unittest.TestCase):
         self.assertIn(self.sg["channel"], ("newest", "stable"))
         self.assertIsInstance(self.sg["enabled"], bool)
 
+    def test_overlay_budget_has_valid_profile_and_scoped_dxvk_launch(self) -> None:
+        self.assertEqual(self.sg["wine"]["max_fps"], 30)
+        self.assertEqual(self.sg["profile"]["FrameSkip"], "2")
+        self.assertGreaterEqual(self.sg["wine"]["max_fps"], 15)
+        self.assertLessEqual(self.sg["wine"]["max_fps"], 60)
+        wine = read(os.path.join(ROOT, "src/mios-rs/miosd/src/shaderglass/wine.rs"))
+        launch = wine[wine.index("fn env("):wine.index("pub fn dxvk_filter(")]
+        self.assertIn("if cfg.wine.d3d == D3d::Dxvk", launch)
+        self.assertIn('"DXVK_CONFIG".to_owned()', launch)
+        self.assertIn('format!("dxgi.maxFrameRate = {}", cfg.wine.max_fps)', launch)
+        self.assertIn('"DXVK_FRAME_RATE".to_owned()', launch)
+        sanitize = wine[wine.index("fn sanitize_runtime("):wine.index("pub fn command(")]
+        self.assertIn('"DXVK_CONFIG"', sanitize)
+        self.assertIn('"DXVK_FRAME_RATE"', sanitize)
+        self.assertIn("cmd.env_remove(key)", sanitize)
+        sg = read(os.path.join(ROOT, "src/mios-rs/miosd/src/shaderglass.rs"))
+        self.assertIn("w.mapped && !w.hidden && w.rect.w > 0.0 && w.rect.h > 0.0", sg)
+        # A stale/hidden target must not create a new capture request or initialize Wine.
+        attach = sg[sg.index("fn attach(cfg:"):sg.index("fn pane_or_target(")]
+        self.assertLess(attach.index("can_begin_capture"), attach.index("ensure_portal_backend"))
+        queued = sg[sg.index("    fn launch(\n"):sg.index("        let class = self", sg.index("    fn launch(\n"))]
+        self.assertLess(queued.index("can_begin_capture"), queued.index("ensure_portal_backend"))
+
     def test_window_patterns_are_anchored_and_scoped(self) -> None:
         w = self.sg["window"]
         for k in ("class", "title", "tools_title"):
@@ -210,7 +233,9 @@ class SsotAndSource(unittest.TestCase):
         h = self.d["desktop"]["hyprland"]
         taken = {combo(b["key"]) for b in h["bindings"]}
         taken |= {combo(b["key"]) for b in self.d["desktop"].get("screenshot", {}).get("bindings", [])}
-        taken.add(combo(h["hypr3d"]["toggle_key"]))
+        # the 3D-mode chord is the hypr3d-toggle row of the binding registry (toggle_key is its pre-registry spelling)
+        room = next(b for b in self.d["keybindings"]["global"]["bindings"] if b["id"] == "hypr3d-toggle")
+        taken |= {combo(c) for c in [room["chord"], *room.get("also", [])]}
         for b in self.sg["bindings"]:
             self.assertNotIn(combo(b["key"]), taken, b["key"])
             self.assertRegex(b["args"], r"^[a-z][a-z-]*$")
@@ -400,9 +425,15 @@ class Projection(unittest.TestCase):
         # over the pane rule's float + pin); a disabled overlay leaves the rule as it was.
         exclusion = ', class = "negative:^(shaderglass\\\\.exe)$"'
         self.assertIn("match = {workspace = sel, float = false" + exclusion + "}, tile = true", on)
-        # Negative control: the rules are gone again when disabled, everything else is identical.
-        self.assertEqual(off, on.replace(section + "\nend)\n", "").replace(exclusion, ""),
-                         "enabling must add exactly the shaderglass section and the mobile tile exclusion")
+        # The plugin-owned rule is emitted separately, after hyprbars loads.
+        bars = [line for line in on.splitlines() if '"mios-shaderglass-bars"' in line]
+        self.assertEqual(len(bars), 1)
+        self.assertIn('["hyprbars:no_bar"] = true', bars[0])
+        self.assertGreater(on.index(bars[0]), on.index("if mios_state.hyprbars_loaded then"))
+        self.assertNotIn(bars[0], section)
+        without_overlay = on.replace(section + "\nend)\n", "", 1).replace(exclusion, "", 1)
+        self.assertEqual(off, without_overlay.replace(bars[0] + "\n", "", 1),
+                         "only ShaderGlass, the mobile tile exclusion and its hyprbars rule may change")
 
     def test_live_resample_fps_reaches_hg_config(self) -> None:
         with tempfile.TemporaryDirectory() as t:

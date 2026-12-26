@@ -12,7 +12,7 @@ import { isSecret, makeModel } from "./settings.ts";
 import { styleOf } from "./styles.ts";
 
 /** Bundle order: every module imports only from modules before it. */
-export const MODULES = ["facts.ts", "qr.ts", "links.ts", "desktops.ts", "view.ts", "styles.ts", "render.ts", "mesh.ts", "toml.ts", "settings.ts", "setpage.ts", "app.ts"];
+export const MODULES = ["facts.ts", "qr.ts", "links.ts", "desktops.ts", "view.ts", "styles.ts", "application-glyphs-generated.ts", "render.ts", "mesh.ts", "toml.ts", "settings.ts", "setpage.ts", "app.ts"];
 const SRC_DIR = "usr/lib/mios/ts/portal";
 const OUT = "usr/share/mios/portal/home.js";
 const HEADER =
@@ -63,7 +63,7 @@ export function bundleModule(name: string, source: string, earlier: string[]): {
 }
 
 /** The Settings page as a file: the same modules with editor.ts as their entry. */
-export const EDITOR_MODULES = ["facts.ts", "qr.ts", "links.ts", "styles.ts", "render.ts", "toml.ts", "settings.ts", "setpage.ts", "editor.ts"];
+export const EDITOR_MODULES = ["facts.ts", "qr.ts", "links.ts", "styles.ts", "application-glyphs-generated.ts", "render.ts", "toml.ts", "settings.ts", "setpage.ts", "editor.ts"];
 const EDITOR_OUT = "usr/share/mios/configurator/mios.html";
 const SETTINGS = "usr/share/mios/mios.toml";
 

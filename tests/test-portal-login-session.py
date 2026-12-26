@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Positive and negative controls for the Linux MiOS Portal session at sign-in: [desktop.portal].start_on_login, the mios-portal-home.service user unit (one-shot, mios-desktop.target, rendered from [user_units]) and `mios-portal --login`, which asks the compositor to open the Portal home only when the flag is true; the Linux side of MiOS-Xbox's Portal gaming home.
-# AI-related: usr/bin/mios-portal, usr/share/mios/mios.toml [desktop.portal] [user_units."mios-portal-home.service"], usr/lib/systemd/user/mios-portal-home.service
+# AI-related: usr/bin/mios-portal, usr/share/mios/mios.toml, usr/lib/systemd/user/mios-portal-home.service
 # AI-functions: run_login, TestSsot, TestLogin
 """The unit and flag are read from the repository; `mios-portal --login` runs against fake mios-toml-get and hyprctl."""
 

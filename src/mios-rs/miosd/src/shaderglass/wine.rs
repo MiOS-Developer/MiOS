@@ -20,8 +20,44 @@ pub fn prefix_dir(cfg: &Config) -> PathBuf {
     data_home().join(&cfg.wine.prefix)
 }
 
-/// The environment of every Wine process for this prefix: (set, remove).
-pub fn env(cfg: &Config, token_file: Option<&Path>) -> (Vec<(String, String)>, Vec<&'static str>) {
+/// Keep the host-built WineCap and its PipeWire/GLib dependencies on the host
+/// Wine stack, even when the user manager inherited a Steam launch environment.
+/// These removals apply only to ShaderGlass Wine children, never the game.
+fn sanitize_runtime(cmd: &mut Command) {
+    for key in [
+        "LD_LIBRARY_PATH",
+        "LD_PRELOAD",
+        "WINEDLLPATH",
+        "WINELOADER",
+        "WINESERVER",
+        "WINEARCH",
+        "STEAM_COMPAT_DATA_PATH",
+        "STEAM_COMPAT_CLIENT_INSTALL_PATH",
+        // Never inherit a game's unrestricted or unrelated DXVK env override.
+        "DXVK_CONFIG",
+        "DXVK_FRAME_RATE",
+    ] {
+        cmd.env_remove(key);
+    }
+}
+
+/// A ShaderGlass Wine process using the dedicated prefix and host libraries.
+pub fn command(
+    executable: impl AsRef<std::ffi::OsStr>,
+    cfg: &Config,
+    token_file: Option<&Path>,
+) -> Command {
+    let mut cmd = Command::new(executable);
+    sanitize_runtime(&mut cmd);
+    let (set, remove) = env(cfg, token_file);
+    cmd.envs(set);
+    for key in remove {
+        cmd.env_remove(key);
+    }
+    cmd
+}
+
+fn env(cfg: &Config, token_file: Option<&Path>) -> (Vec<(String, String)>, Vec<&'static str>) {
     let mut set = vec![
         (
             "WINEPREFIX".to_owned(),
@@ -36,6 +72,17 @@ pub fn env(cfg: &Config, token_file: Option<&Path>) -> (Vec<(String, String)>, V
         // Keep the Win32 client/swapchain aligned with the compositor-owned pane.
         ("MIOS_WINECAP_FIT_WINDOW".to_owned(), "1".to_owned()),
     ];
+    if cfg.wine.d3d == D3d::Dxvk {
+        // DXVK 2.7.1 (Fedora wine-dxvk) supports both the config and legacy env
+        // limiter. They agree even when an inherited Steam env asks for no cap.
+        // The per-child config override follows dxvk.conf, preserving unrelated
+        // file settings. This limits Present, not the upstream capture stream.
+        set.push((
+            "DXVK_CONFIG".to_owned(),
+            format!("dxgi.maxFrameRate = {}", cfg.wine.max_fps),
+        ));
+        set.push(("DXVK_FRAME_RATE".to_owned(), cfg.wine.max_fps.to_string()));
+    }
     let mut overrides = cfg.wine.dll_overrides.clone();
     if cfg.wine.d3d == D3d::Wined3d {
         // wine-dxvk installs DXVK through alternatives; builtin (wined3d) wins only by override.
@@ -116,10 +163,8 @@ pub fn ensure_prefix(cfg: &Config) -> Result<bool, String> {
         super::ensure_private_dir(parent)?;
     }
     super::ensure_private_dir(&prefix)?;
-    let (set, _) = env(cfg, None);
-    let mut child = Command::new(&cfg.wine.wineboot)
+    let mut child = command(&cfg.wine.wineboot, cfg, None)
         .arg("-i")
-        .envs(set)
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
         .stdin(Stdio::null())
@@ -149,10 +194,8 @@ pub fn ensure_prefix(cfg: &Config) -> Result<bool, String> {
     // wineboot returns while wineserver still holds the registry in memory; it writes system.reg when it
     // exits. Wait for that (wineserver -w, the sibling of the SSOT's wineboot) before checking the prefix.
     let wineserver = Path::new(&cfg.wine.wineboot).with_file_name("wineserver");
-    let (set, _) = env(cfg, None);
-    let mut server = Command::new(&wineserver)
+    let mut server = command(&wineserver, cfg, None)
         .arg("-w")
-        .envs(set)
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
         .stdin(Stdio::null())
@@ -239,6 +282,35 @@ pub fn seed_profile(cfg: &Config) -> Result<Option<PathBuf>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wine_child_does_not_inherit_a_captured_games_runtime() {
+        let mut child = Command::new("/bin/sh");
+        for key in [
+            "LD_LIBRARY_PATH",
+            "LD_PRELOAD",
+            "WINEDLLPATH",
+            "WINELOADER",
+            "WINESERVER",
+            "WINEARCH",
+            "WINEPREFIX",
+            "STEAM_COMPAT_DATA_PATH",
+            "STEAM_COMPAT_CLIENT_INSTALL_PATH",
+        ] {
+            child.env(key, "/fixture/steam-game-runtime");
+        }
+        child
+            .env("DISPLAY", ":0")
+            .env("WAYLAND_DISPLAY", "wayland-1");
+        sanitize_runtime(&mut child);
+        child.env("WINEPREFIX", "/fixture/dedicated-shaderglass-prefix");
+        child.arg("-c").arg(r#"
+            test -z "$LD_LIBRARY_PATH$LD_PRELOAD$WINEDLLPATH$WINELOADER$WINESERVER$WINEARCH$STEAM_COMPAT_DATA_PATH$STEAM_COMPAT_CLIENT_INSTALL_PATH" &&
+            test "$DISPLAY:$WAYLAND_DISPLAY" = :0:wayland-1 &&
+            test "$WINEPREFIX" = /fixture/dedicated-shaderglass-prefix
+        "#);
+        assert!(child.status().unwrap().success());
+    }
 
     #[test]
     fn profile_lines_are_quoted_like_std_quoted() {

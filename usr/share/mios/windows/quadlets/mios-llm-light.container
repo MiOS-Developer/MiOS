@@ -1,5 +1,5 @@
 # AI-hint: Windows/WSL variant of mios-llm-light, projected by `mios-unit-gen windows-quadlets` from [containers.mios-llm-light] + [windows_quadlets.mios-llm-light.overlay.*]. DO NOT EDIT.
-# AI-related: usr/share/containers/systemd/mios-llm-light.container, usr/share/mios/mios.toml
+# AI-related: usr/share/mios/mios.toml
 [Unit]
 Description=MiOS LLM Light Server (Windows AI Node, GPU/CPU lane)
 After=network-online.target

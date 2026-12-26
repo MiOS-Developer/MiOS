@@ -3,7 +3,7 @@
 
 import asyncio
 import os
-from mios_pipe.kernel.config import env_str
+from mios_pipe.kernel.config import agent_pipe_port, env_str
 import time
 import uuid
 import logging
@@ -71,7 +71,7 @@ class DispatchTool(Tool):
                 recipe_args["os"] = kwargs["os"]
             coro = dispatch_mios_verb("os_recipe", recipe_args)
         elif self.kind == "skill":
-            from mios_skills import execute_skill
+            from mios_pipe.routing.skills import execute_skill
             real = self.name[len("mios_skill__"):]
             coro = execute_skill(real, kwargs)
         else:
@@ -295,7 +295,7 @@ class GatewayWorker:
                 res = original_execute(tool_name, arguments)
                 try:
                     output_str = str(res)
-                    _pipe_port = env_str("MIOS_PORTS_AGENT_PIPE", "8700")
+                    _pipe_port = str(agent_pipe_port())
                     endpoint = env_str(
                         "MIOS_AI_ENDPOINT", f"http://localhost:{_pipe_port}")
                     url = f"{endpoint}/v1/embeddings"

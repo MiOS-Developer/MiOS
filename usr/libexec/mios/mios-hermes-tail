@@ -40,19 +40,19 @@ from __future__ import annotations
 import json
 import os
 import re
-import signal
 import subprocess
 import sys
 import time
 from collections import deque
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock, Thread
 
 STATE_DIR = Path("/var/lib/mios/hermes-tail")
 STATE_FILE = STATE_DIR / "latest.json"
 EVENT_BUFFER_SIZE = 20
 EVENT_MAX_AGE_S = 300
 WRITE_DEBOUNCE_S = 0.5    # never write more than 2x/sec
+REFRESH_S = 5.0           # rewrite at least this often, so old events age out
 
 PATTERNS = [
     (re.compile(r"delegate_task.*tasks=\[(.+?)\]", re.I),
@@ -83,8 +83,7 @@ class Tail:
     def __init__(self):
         self.events = deque(maxlen=EVENT_BUFFER_SIZE)
         self.lock = Lock()
-        self.last_write = 0.0
-        self.write_pending = False
+        self.wake = Event()
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         os.chmod(STATE_DIR, 0o755)
 
@@ -95,18 +94,13 @@ class Tail:
                 "kind": kind,
                 "detail": detail,
             })
-        self._schedule_write()
+        self.wake.set()
 
     def _gc(self) -> None:
         cutoff = time.time() - EVENT_MAX_AGE_S
         with self.lock:
             while self.events and self.events[0]["ts"] < cutoff:
                 self.events.popleft()
-
-    def _schedule_write(self) -> None:
-        now = time.time()
-        if now - self.last_write >= WRITE_DEBOUNCE_S:
-            self._write_now()
 
     def _write_now(self) -> None:
         self._gc()
@@ -122,7 +116,6 @@ class Tail:
         tmp.write_text(json.dumps(payload, separators=(",", ":")), newline="\n")
         os.chmod(tmp, 0o644)
         tmp.replace(STATE_FILE)
-        self.last_write = time.time()
 
     def process_line(self, raw: str) -> None:
         for pat, kind, fmt in PATTERNS:
@@ -140,13 +133,23 @@ class Tail:
             text=True,
             bufsize=1,
         )
-        signal.signal(signal.SIGALRM, lambda *_: self._write_now())
-        signal.setitimer(signal.ITIMER_REAL, 5.0, 5.0)
+        # Only this thread writes the state file. A timer signal used to write it too, landed inside
+        # another write, and the second rename found the temporary file gone (or the lock held).
+        reader = Thread(target=self._read, args=(proc.stdout,), daemon=True)
+        reader.start()
         try:
-            for line in proc.stdout:
-                self.process_line(line.rstrip("\n"))
+            while reader.is_alive():
+                self.wake.wait(REFRESH_S)
+                self.wake.clear()
+                self._write_now()
+                time.sleep(WRITE_DEBOUNCE_S)
         finally:
             proc.terminate()
+
+    def _read(self, lines) -> None:
+        for line in lines:
+            self.process_line(line.rstrip("\n"))
+        self.wake.set()
 
 
 def _count_recent(kind: str, events) -> int:

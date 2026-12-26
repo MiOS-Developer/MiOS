@@ -132,6 +132,9 @@ class Disks(unittest.TestCase):
 
     def test_wrong_model_is_refused(self):
         self.refused(self.flash(model="OTHER"), "Nothing written")
+        alias = self.tmp / "stick-alias"
+        alias.symlink_to(self.stick)
+        self.refused(self.flash("--disk", alias), "same disk")
 
     def test_missing_bound_image_is_refused(self):
         (self.tmp / "bound").write_text("quay.io/x/y:1\n")

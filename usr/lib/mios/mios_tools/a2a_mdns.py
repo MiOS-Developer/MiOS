@@ -1,5 +1,5 @@
 # AI-hint: SSOT-driven avahi/mDNS side of A2A discovery. Renders the LAN-announce avahi service file from the /usr/lib template (port + service-type substituted from mios.toml, never hardcoded) when [a2a].mdns_advertise is set, and browses _mios-a2a._tcp with avahi-browse to surface candidate peer URLs for mios-a2a-discover to card-probe. All behaviour is flag-gated + degrade-open: a missing avahi, daemon, or template never raises.
-# AI-related: /usr/lib/mios/avahi/mios-a2a.service.in, /etc/avahi/services/mios-a2a.service, ./mios-a2a-discover, /usr/share/mios/mios.toml, /etc/mios/mios.toml, avahi-daemon.service, mios-aios-refresh.service
+# AI-related: /usr/lib/mios/avahi/mios-a2a.service.in, /etc/avahi/services/mios-a2a.service, usr/libexec/mios/mios-a2a-discover, /usr/share/mios/mios.toml, /etc/mios/mios.toml, avahi-daemon.service, mios-aios-refresh.service
 # AI-functions: _load_toml, _resolve_port, _service_type, advertise, browse, reload_peers, main
 """mios-a2a-mdns -- avahi/mDNS advertise + browse for A2A peer discovery (FED-G5).
 

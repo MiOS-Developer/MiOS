@@ -95,9 +95,11 @@ def glass_surface_errors(name: str, text: str) -> list[str]:
     e = []
     if not b:
         return [f"{name}: main surface not found"]
-    # the design language: the one glass component (GlassSurface: Glass.corner of its size) or the Glass corner rule
+    # the design language: the one glass component (GlassSurface: Glass.corner of its size), the Glass corner rule, or
+    # the search's one-row capsule
     glass_shape = b.startswith("GlassSurface") and not re.search(r"^\s*radius:", b, re.M)
-    if not (glass_shape or "radius: Glass.cornerFor(height)" in b):
+    if not (glass_shape or "radius: Glass.cornerFor(height)" in b
+            or (name == "Search.qml" and "radius: Glass.capsule(" in b)):
         e.append(f"{name}: surface radius must be the design language's (GlassSurface / Glass.cornerFor(height))")
     # GlassSurface's default colour is Glass.fill
     if not re.search(r"color:.*Glass\.(fill|fillHex)", b) and not (b.startswith("GlassSurface") and not re.search(r"^\s*color:", b, re.M)):

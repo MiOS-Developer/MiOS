@@ -185,5 +185,32 @@ class RuntimeEnvironment(unittest.TestCase):
         self.assertNotIn('setsid flatpak run', (ROOT / "usr/libexec/mios/flatpak-launch").read_text())
 
 
+class WslDrawing(unittest.TestCase):
+    """GTK4 apps crash on a WSL guest's software Vulkan; an app started without a login shell must not reach it."""
+
+    def launched(self, guest, **extra):
+        with tempfile.TemporaryDirectory(prefix="mios-flatpak-run-") as name:
+            tmp = Path(name)
+            stub = tmp / "mios-gen"
+            stub.write_text('#!/bin/sh\nexec env\n')
+            stub.chmod(0o755)
+            (tmp / "version").write_text("Linux version 6.18-" + ("microsoft-standard-WSL2" if guest else "300.fc45"))
+            env = {"PATH": f"{tmp}:{os.defpath}", "HOME": name, "MIOS_PROC_VERSION": str(tmp / "version"),
+                   "MIOS_KEEP_STDIO": "1", **extra}
+            result = subprocess.run(["sh", str(ROOT / "usr/libexec/mios/mios-flatpak-run"), "org.example.App"],
+                                    env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+
+    def test_a_guest_draws_in_software(self):
+        seen = self.launched(True)
+        self.assertEqual((seen["GSK_RENDERER"], seen["LIBGL_ALWAYS_SOFTWARE"]), ("cairo", "1"))
+
+    def test_other_machines_and_explicit_choices_are_left_alone(self):
+        self.assertNotIn("GSK_RENDERER", self.launched(False))
+        self.assertNotIn("GSK_RENDERER", self.launched(True, MIOS_GPU_HARDWARE="1"))
+        self.assertEqual(self.launched(True, GSK_RENDERER="gl")["GSK_RENDERER"], "gl")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -163,7 +163,8 @@ applies the same rule from Python.
 | Any lane that serves tools | never IQ1/IQ2/IQ3, Q2_K or Q3_K (not on the ladder) |
 
 The facts each judgement uses (quant, total and active parameters, reasoning,
-kind) are in `[llamacpp.gguf."<file>"]`, one row per GGUF.
+kind) are in `[llamacpp.gguf."<file>"]`, one row per GGUF. The row also names the
+model's `licence`; see [Licences](#model-licences).
 
 ### Where the tier is chosen
 
@@ -263,7 +264,8 @@ use (`mios-heavy`, `mios-agent-cpu` and every `granite4.1:8b` alias) stay the sa
 only the GGUF behind them changes.
 
 When no row fits, the first row (the floor) still serves, so every node keeps tools.
-When no row's GGUF is on disk yet, the lane serves its static `[llamacpp]` keys. A
+When no row's GGUF is on disk yet, the lane serves its static `[llamacpp]` keys; for
+the cpu-node that is the baked LFM2-700M Q8_0, which is not a tier row. A
 failed pick stops the heavy lane, which fails closed, but never the cpu-node.
 
 The light lane's helpers (micro and embeddings) are llama-swap map entries that
@@ -304,10 +306,18 @@ Heavy lane (CUDA `llamacpp` or Vulkan `llamacpp-vulkan` engine):
 
 | Row | GGUF | Context | KV | Need (MiB) |
 |---|---|---|---|---|
+| `gpu-4g` | `Qwen3.5-4B-Q4_K_M.gguf` | 32768 | q8_0 | 4303 |
 | `gpu-6g` | `Qwen3.5-4B-Q4_K_M.gguf` | 65536 | q8_0 | 4847 |
 | `gpu-10g` | `Qwen3.5-4B-Q8_0.gguf` | 131072 | q8_0 | 7318 |
 | `gpu-16g` | `gpt-oss-20b-MXFP4.gguf` | 65536 | q8_0 | 13185 |
 | `gpu-24g` | `gpt-oss-20b-MXFP4.gguf` | 131072 | q8_0 | 14104 |
+| `gpu-24g-dense` | `Muse-Glimmer-1.5-30B-Q4_K_M.gguf` | 131072 | q8_0 | 20110 |
+| `gpu-32g-dense` | `Muse-Glimmer-1.5-30B-Q8_0.gguf` | 131072 | q8_0 | 29997 |
+
+A 6 GB card takes `gpu-4g`, an 8 GB card or the console APU `gpu-6g`, a 12 GB card
+`gpu-10g`, a 16 GB card `gpu-24g`, and 24 GB and 32 GB cards the rows of that name.
+`gpu-24g-dense` and `gpu-32g-dense` are `discrete_only`: an APU skips them even when its memory
+budget would hold them, unless the host pins one.
 
 `mios-cpu-node`:
 
@@ -356,6 +366,8 @@ so the digests here are provenance, not pins.
 | `LFM2.5-8B-A1B-Q8_0.gguf` | `LiquidAI/LFM2.5-8B-A1B-GGUF` @ `49c14831` | 9010195680 | `33ab3b8ce6a964fb8ebac89360c9b3cf72c4fa418d5e4c0a94d46883124d5c02` | LFM Open License v1.0 | `lfm2moe` |
 | `lfm2-700m.gguf` (LFM2-700M-Q8_0) | `LiquidAI/LFM2-700M-GGUF` @ `fd39e80d` | 791565248 | `0967d902ed270d07cb374a1972bb5da4338d2a303b565cf4eb7948b958e751ab` | LFM Open License v1.0 | `lfm2` |
 | `gpt-oss-20b-MXFP4.gguf` | `ggml-org/gpt-oss-20b-GGUF` @ `41e8a94d` | 12109566624 | `27cd6c432c7672cb812a92f611cf3ba7bbc35928262bb1e1253ff4ee6ae35901` | Apache-2.0 | `gpt-oss` |
+| `Muse-Glimmer-1.5-30B-Q4_K_M.gguf` | `ggml-org/Muse-Glimmer-1.5-30B-GGUF` @ `4d7120d7` | 19246235712 | `46f1b94507d91fe7ffe943504e99e6c82dd763ba7cb380de85d9f6cbca16719a` | Apache-2.0 | `muse-glimmer` |
+| `Muse-Glimmer-1.5-30B-Q8_0.gguf` | `ggml-org/Muse-Glimmer-1.5-30B-GGUF` @ `4d7120d7` | 29612982336 | `96a42f913739867535d7d8ee2037ac74f7d2d8d858f08da9afb511af79459af5` | Apache-2.0 | `muse-glimmer` |
 | `Qwen3.6-35B-A3B-Q8_0.gguf` | `ggml-org/Qwen3.6-35B-A3B-GGUF` @ `52f9f9b8` | 36903139616 | `f189cedbe18dc524dd74014b23431081262bc9fcc57c18fec7a7a25149246570` | Apache-2.0 | `qwen35moe` |
 | `embeddinggemma-2-Q8_0.gguf` | `ggml-org/embeddinggemma-2-GGUF` @ `6ea3e3a3` | 309855456 | `2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135` | Apache-2.0 | `gemma-embedding2` |
 | `qwen2.5-coder-1.5b-instruct-q8_0.gguf` | `Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF` @ `f86cb2c1` | 1894532160 | `507de59046601282ba768a9789900e6ccf60ed93ddf346730b7c68eb0715bc47` | Apache-2.0 | `qwen2` |
@@ -364,6 +376,24 @@ Nemotron-3.5-Bolt-E4B (`nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB`, Q4_K_M, 618044
 bytes, OpenMDW-1.1) meets the floor for its class: 8B total, dense, so Q4_K_M. It
 stays disabled because at about 7.1 GiB at 64k (6.8 GiB at 32k) it does not fit the
 14G APU's GPU budget of about 5.4 GiB.
+
+### <a name="model-licences"></a>Licences
+
+`[llamacpp.gguf."<file>"].licence` is the SPDX id, or a `LicenseRef-` name where SPDX
+has none. Most of the fleet is Apache-2.0. The rest:
+
+| Licence | Models | What to know |
+|---|---|---|
+| `LicenseRef-LFM-Open-1.0` | LFM2-700M, LFM3-1.7B, LFM2.5-8B-A1B | no commercial licence for an entity with annual revenue of 10M USD or more; anyone passing the weights on must include the licence |
+| `LicenseRef-Gemma` | EmbeddingGemma-300m | the Gemma terms of use; EmbeddingGemma 2 is Apache-2.0 |
+
+The image carries LFM2-700M, so it carries its licence too:
+`automation/73-model-prep.sh` fetches the `LICENSE` of the same repository and commit
+into `/usr/share/licenses/lfm2-700m/LICENSE`. It does this for every baked model whose
+licence is a `LicenseRef-`, and the build stops when the repository has no such file. An
+offline build puts it beside the vendored GGUF as
+`/usr/share/mios/vendored/models/<file>.LICENSE`. Models fetched at first boot come to
+the host straight from their Hugging Face repository.
 
 ### Acceptance hosts
 
@@ -378,7 +408,7 @@ The arithmetic below is taken from the `light_tiers` tests:
 | PS5 APU: gfx1013, 1 GiB VRAM + 6.8 GiB GTT, 13.6 GiB | min(7989, 0.40 x 13931 = 5572) → `gpu-6g`, Qwen3.5-4B Q4_K_M, 64k on Vulkan | min(9055, 13931 - 3482 - 2560 - 4847) = 3042 → `ram-floor`, LFM3-1.7B Q8_0, 32k |
 | B550: Renoir Vega APU, 30.7 GiB | min(16220, 12566) → `gpu-10g`, Qwen3.5-4B Q8_0, 128k on Vulkan | min(20420, 31416 - 7854 - 2560 - 7318) = 13684 → `ram-32g`, gpt-oss-20b, 64k |
 | 64 GB CPU host | none | min(41795, 45665) → `ram-64g`, Qwen3.6-35B-A3B Q8_0, 64k |
-| 24 GB dGPU host, 32 GB RAM | 24564 - 1792 = 22772 → `gpu-24g`, gpt-oss-20b, 128k | 20865 fits `ram-32g`, but that is gpt-oss like the heavy lane, so `ram-20g`, LFM2.5-8B-A1B |
+| 24 GB dGPU host, 32 GB RAM | 24564 - 1792 = 22772 → `gpu-24g-dense`, Muse-Glimmer-1.5-30B Q4_K_M, 128k | 20865 → `ram-32g`, gpt-oss-20b, 64k, another family than the heavy lane's |
 
 The X570 is a 32 GB host, so MiOS specs its VM at `memory=16GB` (32 minus the larger
 of 8 and 50% of 32). Its live `.wslconfig` says `memory=24GB`, set by hand, which
@@ -394,14 +424,17 @@ GiB available, so audit what holds the rest before relying on the full split.
 
 ### Downloads
 
-Every host fetches every GGUF any tier or map entry can select. That is the
-operator's choice: the vendor `[[ai.firstboot_models]]` list carries all of them,
-about 74 GB on top of the baked set. A 14G console Blade writes all of it to its
-USB-2 root, which is the same disk its freezes started on, so run its first fetch
-(`mios models sync`) while it is idle. Until a lane's tier GGUF is on disk, the lane
-serves its static keys. For the cpu-node those are the tool-safe floor, LFM3-1.7B
-Q8_0 at 32k (about 2.2 GiB), which is baked into the image (`[llamacpp].bake_models`),
-so every host, a fresh 14G Blade included, serves tools from first boot.
+The vendor `[[ai.firstboot_models]]` list carries every GGUF any tier or map entry can
+select, about 128 GB on top of the baked set, 49 GB of it the two Muse-Glimmer files. A
+host fetches only what it can serve: a GGUF that tier rows name is skipped when none of
+those rows fits the host's RAM or GPU, and so is one whose download would leave less
+than `[ai].firstboot_min_free_gib` (25 by default) free. A 14G console Blade writes its
+share to its USB-2 root, which is the same disk its freezes started on, so run its first
+fetch (`mios models sync`) while it is idle. Until a lane's tier GGUF is on disk, the lane
+serves its static keys. For the cpu-node those are LFM2-700M Q8_0 at 32k (about
+1.1 GiB), the one model baked into the image (`[llamacpp].bake_models`), so every host,
+a fresh 14G Blade included, answers from first boot. LFM3-1.7B, the first tier row
+(`ram-floor`), is fetched at first boot like every other tier GGUF.
 
 ### Pinning and overriding a tier
 
@@ -459,5 +492,4 @@ cpu-node` without `--apply` prints the plan and its arithmetic without writing.
   its `role.conf` `FEATURES="gpu-serving"` line is what admits the heavy unit.
 - LFM2.5 and LFM3 tool calls go through llama.cpp's LFM2.5 and Qwen3-Coder parsers.
   Confirm them with a JSON `tool_calls` smoke test: single call, parallel calls,
-  `tool_choice=required` and a turn that needs no tool. The LFM Open License
-  commercial terms have not been reviewed.
+  `tool_choice=required` and a turn that needs no tool.

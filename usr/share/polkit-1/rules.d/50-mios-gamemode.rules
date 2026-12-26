@@ -1,0 +1,30 @@
+/*
+ * MiOS GameMode policy:
+ * - Allow gamemode group members, or active local-seat wheel users, to run
+ *   GameMode privilege helpers without an interactive password prompt.
+ * - Allow them to start/restart strictly mios-gamemode-start.service and
+ *   mios-gamemode-end.service for gameplay RAM reclamation and mesh offload.
+ */
+polkit.addRule(function (action, subject) {
+    var authorized = subject.isInGroup("gamemode") ||
+        (subject.active && subject.local && subject.isInGroup("wheel"));
+    if (!authorized) {
+        return;
+    }
+
+    if (action.id == "com.feralinteractive.GameMode.governor-helper" ||
+        action.id == "com.feralinteractive.GameMode.gpu-helper" ||
+        action.id == "com.feralinteractive.GameMode.cpu-helper" ||
+        action.id == "com.feralinteractive.GameMode.procsys-helper") {
+        return polkit.Result.YES;
+    }
+
+    if (action.id == "org.freedesktop.systemd1.manage-units") {
+        var unit = action.lookup("unit");
+        var verb = action.lookup("verb");
+        if ((unit == "mios-gamemode-start.service" || unit == "mios-gamemode-end.service") &&
+            (verb == "start" || verb == "restart")) {
+            return polkit.Result.YES;
+        }
+    }
+});

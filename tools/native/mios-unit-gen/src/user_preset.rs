@@ -1,5 +1,5 @@
 // AI-hint: Projects [user_preset] from the SSOT onto usr/lib/systemd/user-preset/90-mios.preset, the preset of the per-user systemd instance, and refuses user units that would install into a system-scope target.
-// AI-related: usr/share/mios/mios.toml [user_preset] [user_units.*], usr/lib/systemd/user-preset/90-mios.preset, usr/share/containers/systemd/users/
+// AI-related: usr/share/mios/mios.toml, usr/lib/systemd/user-preset/90-mios.preset, usr/share/containers/systemd/users/
 // AI-functions: render_user_preset, user_scope_violations, USER_PRESET
 //! The user manager is its own scope: its preset file is not the system one, and a user unit is
 //! wanted by `default.target` or `graphical-session.target`, never `multi-user.target`.

@@ -38,6 +38,19 @@ fn panel<'a>(title: &str, c: Color, bg: Color) -> Block<'a> {
 fn inside(r: Rect, x: u16, y: u16) -> bool {
     x >= r.x && x < r.right() && y >= r.y && y < r.bottom()
 }
+/// A pane is focusable only when the inventory binds it to a complete launch
+/// identity. The caller still rechecks that identity in tmux's command queue.
+fn verified_pane(row: &Value, stale: bool) -> Option<&str> {
+    let pane = s(row, "pane");
+    let launch = s(row, "launch");
+    (!stale
+        && pane.starts_with('%')
+        && pane.len() > 1
+        && pane[1..].bytes().all(|x| x.is_ascii_digit())
+        && launch.len() == 64
+        && launch.bytes().all(|x| x.is_ascii_hexdigit()))
+    .then_some(pane)
+}
 // Only read a local log selected by the launcher, never a path from relay frames.
 #[derive(Default)]
 struct Journal {
@@ -176,6 +189,7 @@ struct Ui {
     filter: String,
     editing: bool,
     detail: bool,
+    help: bool,
     scroll: u16,
     system: bool,
     page: u8,
@@ -186,6 +200,7 @@ struct Ui {
     sidebar: Rect,
     buttons: Vec<(Rect, char)>,
     hits: Vec<(Rect, String)>,
+    help_hit: Rect,
 }
 impl Ui {
     fn page(&mut self, page: u8) {
@@ -290,18 +305,11 @@ impl Ui {
         else {
             return;
         };
-        let pane = s(v, "pane");
-        let launch = s(v, "launch");
-        if !pane.starts_with('%')
-            || pane.len() < 2
-            || !pane[1..].bytes().all(|x| x.is_ascii_digit())
-            || launch.len() != 64
-            || !launch.bytes().all(|x| x.is_ascii_hexdigit())
-            || self.data["stale"] == true
-        {
+        let Some(pane) = verified_pane(v, self.data["stale"] == true) else {
             self.notice = "No verified local worker pane".into();
             return;
-        }
+        };
+        let launch = s(v, "launch");
         // The format predicate and selection run in the same tmux command queue.
         let pred = format!(
             "#{lb}==:#{lb}@mios-worker-launch-id{rb},{launch}{rb}",
@@ -372,12 +380,14 @@ impl Ui {
                 self.detail = !self.detail;
                 self.notice.clear()
             }
+            '?' if !self.system => self.help = !self.help,
             _ => (),
         }
     }
     fn draw(&mut self, f: &mut Frame) {
         self.buttons.clear();
         self.hits.clear();
+        self.help_hit = Rect::default();
         let a = f.area();
         if a.width < 4 || a.height < 2 {
             return;
@@ -638,7 +648,8 @@ impl Ui {
                 .map(|v| s(v, "id").to_owned())
                 .unwrap_or_default()
         }
-        let h = r.height as usize;
+        let footer_h = usize::from(r.height >= 3);
+        let h = (r.height as usize).saturating_sub(footer_h);
         self.offset = self
             .offset
             .min(i)
@@ -719,6 +730,13 @@ impl Ui {
                 Rect::new(r.right() - 1, r.y + pos as u16, 1, 1),
             )
         }
+        if footer_h > 0 {
+            self.help_hit = Rect::new(r.x, r.bottom() - 1, r.width, 1);
+            f.render_widget(
+                Line::from("? Help · ↑/↓ Select · Enter Inspect · / Filter · g Focus").fg(soft),
+                self.help_hit,
+            );
+        }
         if self.detail {
             let w = a.width.min(94);
             let h = a.height.min(15);
@@ -794,6 +812,35 @@ impl Ui {
                 }
             }
         }
+        if self.help {
+            let w = a.width.min(72);
+            let h = a.height.min(14);
+            let help = Rect::new((a.width - w) / 2, (a.height - h) / 2, w, h);
+            f.render_widget(Clear, help);
+            let block = panel("Agent monitor · keyboard and mouse", hi, bg);
+            let inner = block.inner(help);
+            f.render_widget(block, help);
+            let lines = [
+                "↑ / ↓      Select previous / next visible row",
+                "Enter      Inspect selected agent snapshot",
+                "/          Filter rows by name, ID, task, state or kind",
+                "g          Focus selected verified local worker pane",
+                "f / Tab    Cycle activity scope",
+                "p          Pin or unpin selected row",
+                "s          Open or close system view",
+                "Wheel      Scroll rows or snapshot details",
+                "Mouse click Select and inspect the named row",
+                "?          Close this shortcut guide     q  Quit",
+                "Monitor view does not pause, resume or reassign agents.",
+                "Operator holds remain; lifecycle changes require head IPC.",
+            ];
+            f.render_widget(
+                Paragraph::new(lines.join("\n"))
+                    .fg(fg)
+                    .wrap(Wrap { trim: false }),
+                inner,
+            );
+        }
     }
 }
 fn blend(a: Color, b: Color) -> Color {
@@ -861,6 +908,14 @@ pub fn run() -> io::Result<u8> {
         dirty = true;
         match event::read()? {
             Event::Key(k) if k.kind != KeyEventKind::Release => {
+                if ui.help {
+                    match k.code {
+                        K::Char('?') | K::Esc => ui.help = false,
+                        K::Char('q') => return Ok(0),
+                        _ => (),
+                    }
+                    continue;
+                }
                 if ui.navigate(k.code, k.modifiers) {
                     continue;
                 }
@@ -913,7 +968,9 @@ pub fn run() -> io::Result<u8> {
                 M::ScrollUp => ui.step(-2),
                 M::Down(MouseButton::Left) => {
                     let (x, y) = (m.column, m.row);
-                    if ui.detail {
+                    if ui.help {
+                        ui.help = false
+                    } else if ui.detail {
                         if let Some((_, c)) = ui.buttons.iter().find(|(r, _)| inside(*r, x, y)) {
                             ui.action(*c)
                         } else {
@@ -924,6 +981,8 @@ pub fn run() -> io::Result<u8> {
                     } else if let Some((_, id)) = ui.hits.iter().find(|(r, _)| inside(*r, x, y)) {
                         ui.selected = id.clone();
                         ui.action('i')
+                    } else if inside(ui.help_hit, x, y) {
+                        ui.action('?')
                     } else {
                         ui.action('f')
                     }
@@ -963,6 +1022,94 @@ mod tests {
         std::fs::write(file.path(), "reset\n").unwrap();
         log.refresh(39).unwrap();
         assert_eq!(log.rows, ["reset"]);
+    }
+    #[test]
+    fn focus_requires_fresh_inventory_and_complete_launch_identity() {
+        let valid = serde_json::json!({"pane":"%52","launch":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"});
+        assert_eq!(verified_pane(&valid, false), Some("%52"));
+        assert_eq!(verified_pane(&valid, true), None);
+        for invalid in [
+            serde_json::json!({"pane":"%52","launch":"short"}),
+            serde_json::json!({"pane":"52","launch":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}),
+            serde_json::json!({"pane":"%x","launch":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}),
+        ] {
+            assert_eq!(verified_pane(&invalid, false), None);
+        }
+    }
+    #[test]
+    fn shortcut_guide_exposes_named_actions_and_read_only_limit() {
+        let mut ui = Ui {
+            data: serde_json::json!({"colors":{"bg":"Black","fg":"White","accent":"Cyan"},"rows":[]}),
+            help: true,
+            ..Default::default()
+        };
+        let mut term = Terminal::new(ratatui::backend::TestBackend::new(72, 16)).unwrap();
+        term.draw(|f| ui.draw(f)).unwrap();
+        let text: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        for label in [
+            "Inspect selected agent",
+            "Filter rows",
+            "Focus selected",
+            "pause, resume or reassign",
+            "Operator holds remain",
+            "head IPC",
+        ] {
+            assert!(
+                text.contains(label),
+                "missing accessible help label: {label}"
+            );
+        }
+    }
+    #[test]
+    fn list_footer_names_mouse_discoverable_shortcuts() {
+        let mut ui = Ui {
+            data: serde_json::json!({"rows":[{"id":"w1","name":"Worker","state":"running","kind":"Worker"}]}),
+            ..Default::default()
+        };
+        ui.page(2);
+        let mut term = Terminal::new(ratatui::backend::TestBackend::new(72, 8)).unwrap();
+        term.draw(|f| ui.draw(f)).unwrap();
+        let text: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(text.contains("? Help"));
+        assert!(text.contains("Enter Inspect"));
+        assert!(ui.help_hit.height == 1);
+    }
+    #[test]
+    fn filter_and_inspect_actions_keep_the_selected_agent_identity() {
+        let mut ui = Ui {
+            data: serde_json::json!({"rows":[
+                {"id":"worker-a","name":"Build worker","state":"running","kind":"Worker"},
+                {"id":"worker-b","name":"Review worker","state":"waiting","kind":"Worker"}
+            ]}),
+            ..Default::default()
+        };
+        ui.page(2);
+        ui.selected = "worker-a".into();
+        ui.action('/');
+        for c in "review".chars() {
+            ui.filter.push(c);
+        }
+        ui.editing = false;
+        assert_eq!(
+            ui.rows().iter().map(|r| s(r, "id")).collect::<Vec<_>>(),
+            ["worker-b"]
+        );
+        ui.selected = "worker-b".into();
+        ui.action('i');
+        assert!(ui.detail);
+        assert_eq!(ui.selected, "worker-b");
     }
     #[test]
     fn build_view_renders_the_journal_and_returns_from_system() {

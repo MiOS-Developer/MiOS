@@ -43,18 +43,15 @@ static void testWobblePaneFadeAdversarial() {
     CHK(approx(wobblePaneFade(-1000.0), 1.0), "dev = -1000.0 must be 1.0");
     CHK(approx(wobblePaneFade(-std::numeric_limits<double>::infinity()), 1.0), "dev = -INF must be 1.0");
 
-    // Boundary at threshold (default thresh = 2.0, minFade = 0.05)
-    CHK(approx(wobblePaneFade(2.0), 0.05), "dev = thresh (2.0) must be minFade (0.05)");
-    CHK(wobblePaneFade(1.999999) > 0.05, "dev just below thresh must be > minFade");
-    CHK(wobblePaneFade(1.999999) < 0.0501, "dev just below thresh must be near minFade");
-
-    // Beyond threshold: should clamp cleanly to minFade
-    CHK(approx(wobblePaneFade(2.000001), 0.05), "dev just above thresh must be 0.05");
-    CHK(approx(wobblePaneFade(5.0), 0.05), "dev = 5.0 must be 0.05");
-    CHK(approx(wobblePaneFade(1e6), 0.05), "dev = 1e6 must be 0.05");
-    // Boundary at max finite double
-    const double maxVal = std::numeric_limits<double>::max();
-    CHK(approx(wobblePaneFade(maxVal), 0.05), "dev = max finite double must clamp to 0.05");
+    // Exercise the default and the explicit lower bound independently.
+    for (const double minFade : {0.4, 0.05}) {
+        const auto fade = [minFade](double dev) { return minFade == 0.4 ? wobblePaneFade(dev) : wobblePaneFade(dev, minFade); };
+        CHK(approx(fade(2.0), minFade), "threshold must reach minFade (%f)", minFade);
+        CHK(fade(1.999999) > minFade, "dev just below threshold must be above minFade (%f)", minFade);
+        CHK(fade(1.999999) < minFade + 0.0001, "dev just below threshold must be near minFade (%f)", minFade);
+        for (const double dev : {2.000001, 5.0, 1e6, std::numeric_limits<double>::max()})
+            CHK(approx(fade(dev), minFade), "dev = %g must clamp to %f", dev, minFade);
+    }
 
     // Non-finite +INF dev: clamp01 maps all non-finite values to 0.0 as NaN/Inf crash-defense,
     // which results in wobblePaneFade(+INF) = 1.0 (safe fallback to rest rather than NaN alpha)

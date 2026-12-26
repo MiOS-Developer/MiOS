@@ -1,6 +1,6 @@
 // AI-hint: MiOS glass greeter: a Quickshell greetd client (Quickshell.Services.Greetd) run fullscreen inside
 // cage by usr/libexec/mios/mios-greeter-session, which falls back to tuigreet whenever this greeter fails to
-// start, crashes, hangs before "ready", or the operator presses F10. Keyboard-only: Tab/Shift+Tab move
+// start, crashes, hangs before "ready", or the operator presses F10. Tab/Shift+Tab move
 // focus, Enter signs in, Up/Down pick a user, Left/Right or F2 pick a session, F11 reboot, F12 power off
 // (each asks for a second press), Esc cancels. Colours/font come from the shared theme bridge
 // (/etc/mios/theme/theme.json via Theme.qml -> ../quickshell/Theme.qml); nothing here is a palette.
@@ -29,7 +29,7 @@ ShellRoot {
     readonly property var rebootCmd: env("MIOS_GREETER_REBOOT_CMD", "systemctl reboot").split(" ").filter(s => s.length)
     readonly property var poweroffCmd: env("MIOS_GREETER_POWEROFF_CMD", "systemctl poweroff").split(" ").filter(s => s.length)
 
-    Theme { id: theme }
+    readonly property var theme: Glass.theme
 
     Users {
         id: users
@@ -149,6 +149,8 @@ ShellRoot {
             pendingSecret = ""
             secretSent = false
             promptText = ""
+            ui.promptField.text = ""
+            ui.passwordField.text = ""
             if (!keepMessage) message = ""
         }
 
@@ -167,6 +169,7 @@ ShellRoot {
             if (!Greetd.available) { say("greetd is not reachable (GREETD_SOCK). Press F10 for text login.", true); return }
             username = user
             pendingSecret = ui.passwordField.text
+            ui.passwordField.text = ""
             secretSent = false
             busy = true
             say("Signing in…", false)
@@ -233,6 +236,7 @@ ShellRoot {
             login.phase = "prompt"
             login.promptText = message
             login.promptEcho = echoResponse
+            ui.promptField.text = ""
             login.say("", false)
             ui.promptField.forceActiveFocus()
         }
@@ -246,6 +250,7 @@ ShellRoot {
             ui.passwordField.forceActiveFocus()
         }
         function onReadyToLaunch() {
+            login.pendingSecret = ""
             login.phase = "launching"
             login.say("Starting " + login.session.name + "…", false)
             Greetd.launch(login.session.argv, login.launchEnv(), false)
@@ -276,6 +281,10 @@ ShellRoot {
         color: theme.bg
         implicitWidth: 1280
         implicitHeight: 800
+
+        // Qt window dimensions already include output scaling. Fit the whole
+        // login UI once, including touch targets, on a logical 720p canvas.
+        readonly property real loginScale: Math.max(1, Math.min(width / 1280, height / 720))
         property alias userField: userField
         property alias passwordField: passwordField
         property alias promptField: promptField
@@ -310,8 +319,19 @@ ShellRoot {
 
         FocusScope {
             id: root
-            anchors.fill: parent
+            width: ui.width / ui.loginScale
+            height: ui.height / ui.loginScale
+            scale: ui.loginScale
+            transformOrigin: Item.TopLeft
             focus: true
+
+            property var lastField: userField
+            readonly property var targetField: login.phase === "prompt" ? promptField
+                : lastField === passwordField ? passwordField : userField
+            function followFocus(item) {
+                lastField = item
+                Qt.callLater(scroll.reveal)
+            }
 
             Keys.onPressed: event => {
                 switch (event.key) {
@@ -326,10 +346,11 @@ ShellRoot {
 
             // Clock
             Column {
+                visible: y + implicitHeight + card.gapPx <= card.y
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.top: parent.top
                 anchors.topMargin: parent.height * 0.08
-                spacing: (theme.design && theme.design.hairline_px ? theme.design.hairline_px : 1) * 2
+                spacing: Glass.hairline * 2
                 Text {
                     id: clockText
                     anchors.horizontalCenter: parent.horizontalCenter
@@ -369,38 +390,46 @@ ShellRoot {
             }
 
             // Glass card (unified SSOT shape/size/padding tokens + concentric specular highlight)
-            Rectangle {
+            GlassSurface {
                 id: card
-                readonly property real hairlinePx: (theme.design && theme.design.hairline_px) ? theme.design.hairline_px : 1
-                readonly property real padPx: (theme.design && theme.design.panel_pad_px) ? theme.design.panel_pad_px : 14
-                readonly property real gapPx: (theme.design && theme.design.gap_px) ? theme.design.gap_px : theme.edgeMargin
-                anchors.centerIn: parent
-                anchors.verticalCenterOffset: parent.height * 0.06
-                width: Math.min(parent.width - padPx * 3, 460)
-                height: form.implicitHeight + padPx * 4
-                radius: Math.min(theme.radius, width / 2, height / 2)
-                color: theme.withAlpha(theme.bg, Math.max(theme.notificationOpacity - 0.25, 0.55))
-                border.width: hairlinePx
-                border.color: theme.outlineColor
-                // Concentric frost highlight along the top edge.
-                Rectangle {
+                readonly property real padPx: Glass.panelPad
+                readonly property real gapPx: Glass.gap
+                readonly property real available: buttons.y - 2 * gapPx
+                readonly property bool compact: available < theme.fontSize * 32 || root.width < 460
+                readonly property real margin: compact ? gapPx : padPx * 2
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: gapPx + (available - height) * (keyboard.expanded ? 0.5 : 0.6)
+                width: Math.min(parent.width - gapPx * 2, 460)
+                height: Math.max(1, Math.min(form.implicitHeight + margin * 2, available))
+                color: theme.withAlpha(theme.bg, theme.scrimOpacity)
+                specular: true
+
+                Flickable {
+                    id: scroll
                     anchors.fill: parent
-                    anchors.margins: card.hairlinePx
-                    radius: Math.max(0, parent.radius - card.hairlinePx)
-                    gradient: Gradient {
-                        GradientStop { position: 0.0; color: theme.withAlpha(theme.fg, 0.10) }
-                        GradientStop { position: 0.35; color: theme.withAlpha(theme.fg, 0.02) }
-                        GradientStop { position: 1.0; color: theme.withAlpha(theme.fg, 0.0) }
+                    anchors.margins: card.margin
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    contentWidth: width
+                    contentHeight: form.implicitHeight
+                    function reveal() {
+                        const item = sessionRow.activeFocus ? sessionRow : loginButton.activeFocus ? loginButton : root.targetField
+                        if (!item || !item.visible) return
+                        const bottom = item.y + item.height
+                        if (bottom > contentY + height) contentY = Math.min(item.y, bottom - height)
+                        if (item.y < contentY) contentY = item.y
+                        contentY = Math.max(0, Math.min(contentY, contentHeight - height))
                     }
-                }
+                    onHeightChanged: Qt.callLater(reveal)
+                    onContentHeightChanged: Qt.callLater(reveal)
 
                 Column {
                     id: form
-                    anchors.fill: parent
-                    anchors.margins: card.padPx * 2
-                    spacing: card.gapPx * 2
+                    width: scroll.width
+                    spacing: card.compact ? card.gapPx : card.gapPx * 2
 
                     Text {
+                        visible: card.available > theme.fontSize * 22
                         text: "Sign in to MiOS"
                         color: theme.fg
                         font.family: theme.fontFamily
@@ -410,7 +439,8 @@ ShellRoot {
 
                     GlassField {
                         id: userField
-                        theme: theme
+                        onActiveFocusChanged: if (activeFocus) root.followFocus(userField)
+                        theme: shell.theme
                         width: parent.width
                         label: "User"
                         placeholder: "user name"
@@ -420,13 +450,20 @@ ShellRoot {
                         KeyNavigation.tab: passwordField
                         KeyNavigation.backtab: poweroffButton
                         Keys.onUpPressed: login.cycleUser(-1)
-                        Keys.onDownPressed: login.cycleUser(1)
-                        onAccepted: passwordField.forceActiveFocus()
+                        Keys.onDownPressed: {
+                            if (users.list.length > 1) login.cycleUser(1)
+                            else passwordField.forceActiveFocus()
+                        }
+                        onAccepted: {
+                            root.followFocus(passwordField)
+                            passwordField.forceActiveFocus()
+                        }
                     }
 
                     GlassField {
                         id: passwordField
-                        theme: theme
+                        onActiveFocusChanged: if (activeFocus) root.followFocus(passwordField)
+                        theme: shell.theme
                         width: parent.width
                         label: "Password"
                         placeholder: "password"
@@ -435,34 +472,51 @@ ShellRoot {
                         enabled: !login.busy
                         KeyNavigation.tab: sessionRow
                         KeyNavigation.backtab: userField
+                        Keys.onUpPressed: userField.forceActiveFocus()
+                        Keys.onDownPressed: {
+                            if (keyboard.expanded) keyboard.enterFocus(false)
+                            else sessionRow.forceActiveFocus()
+                        }
                         onAccepted: login.submit()
                     }
 
                     GlassField {
                         id: promptField
-                        theme: theme
+                        onActiveFocusChanged: if (activeFocus) root.followFocus(promptField)
+                        theme: shell.theme
                         width: parent.width
                         label: login.promptText
                         secret: !login.promptEcho
                         visible: login.phase === "prompt"
                         enabled: !login.busy
                         KeyNavigation.tab: loginButton
+                        Keys.onDownPressed: {
+                            if (keyboard.expanded) keyboard.enterFocus(false)
+                            else loginButton.forceActiveFocus()
+                        }
                         onAccepted: login.submit()
                     }
 
                     // Session chooser: Left/Right (or F2) cycle, Enter signs in.
-                    Rectangle {
+                    GlassSurface {
                         id: sessionRow
+                        onActiveFocusChanged: if (activeFocus) Qt.callLater(scroll.reveal)
+                        MouseArea {
+                            anchors.fill: parent
+                            enabled: !login.busy
+                            onClicked: mouse => login.cycleSession(mouse.x < width / 2 ? -1 : 1)
+                        }
                         width: parent.width
                         height: Math.round(theme.fontSize * 3.4)
-                        radius: Math.min(theme.radius, height / 2)
                         activeFocusOnTab: true
-                        color: theme.withAlpha(theme.bg, activeFocus ? 0.72 : 0.4)
-                        border.width: activeFocus ? card.hairlinePx * 2 : card.hairlinePx
-                        border.color: activeFocus ? theme.cursor : theme.outlineColor
+                        color: theme.withAlpha(theme.bg, activeFocus ? theme.selectionOpacity : theme.panelOpacity)
+                        hairline: true
+                        borderColor: activeFocus ? theme.cursor : theme.outlineColor
                         visible: login.phase !== "prompt"
                         KeyNavigation.tab: loginButton
                         KeyNavigation.backtab: passwordField
+                        Keys.onUpPressed: passwordField.forceActiveFocus()
+                        Keys.onDownPressed: loginButton.forceActiveFocus()
                         Keys.onLeftPressed: login.cycleSession(-1)
                         Keys.onRightPressed: login.cycleSession(1)
                         Keys.onReturnPressed: login.submit()
@@ -503,13 +557,19 @@ ShellRoot {
 
                     GlassButton {
                         id: loginButton
-                        theme: theme
+                        onActiveFocusChanged: if (activeFocus) Qt.callLater(scroll.reveal)
+                        theme: shell.theme
                         width: parent.width
                         primary: true
                         text: login.busy ? "Signing in…" : (login.phase === "prompt" ? "Continue" : "Sign in")
                         keyHint: "Enter"
-                        KeyNavigation.tab: textLoginButton
+                        KeyNavigation.tab: keyboard.expanded ? keyboard : keyboardButton
                         KeyNavigation.backtab: login.phase === "prompt" ? promptField : sessionRow
+                        Keys.onUpPressed: (login.phase === "prompt" ? promptField : sessionRow).forceActiveFocus()
+                        Keys.onDownPressed: {
+                            if (keyboard.expanded) keyboard.enterFocus(false)
+                            else keyboardButton.forceActiveFocus()
+                        }
                         onActivated: login.submit()
                     }
 
@@ -519,21 +579,53 @@ ShellRoot {
                         wrapMode: Text.Wrap
                         visible: text.length > 0
                         text: login.message
+                        textFormat: Text.PlainText
                         color: login.messageIsError ? theme.error : theme.subtle
                         font.family: theme.fontFamily
                         font.pixelSize: theme.fontSize + 1
                         font.bold: login.messageIsError
                     }
                 }
+                }
             }
 
-            // Bottom bar: key hints + text-login/power buttons.
+            LoginKeyboard {
+                id: keyboard
+                theme: shell.theme
+                field: root.targetField
+                onNavigate: key => {
+                    if (login.phase === "prompt") promptField.forceActiveFocus()
+                    else if (field === userField && (key === "Up" || key === "Down")) {
+                        login.cycleUser(key === "Up" ? -1 : 1)
+                        userField.forceActiveFocus()
+                    } else if (field === passwordField) userField.forceActiveFocus()
+                    else passwordField.forceActiveFocus()
+                }
+                devicesPath: shell.dryRun ? shell.env("MIOS_GREETER_TEST_DEVICES", "/proc/bus/input/devices")
+                                          : "/proc/bus/input/devices"
+                enabled: !login.busy
+                width: Math.min(root.width - 2 * card.gapPx, shell.theme.fontSize * 88)
+                height: expanded ? Math.min(root.height * 0.44, shell.theme.fontSize * 26) : 0
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: card.gapPx
+                KeyNavigation.tab: keyboardButton
+                KeyNavigation.backtab: loginButton
+                onExitFocus: dir => {
+                    if (dir < 0) root.targetField.forceActiveFocus()
+                    else keyboardButton.forceActiveFocus()
+                }
+                onCancelRequested: login.cancel()
+            }
+
+            // Hints share the footer only when there is room for all controls.
             Row {
                 anchors.left: parent.left
-                anchors.bottom: parent.bottom
-                anchors.margins: card.padPx
+                anchors.leftMargin: card.padPx
+                anchors.verticalCenter: buttons.verticalCenter
+                visible: width + card.padPx * 2 < buttons.x
                 Text {
-                    color: theme.withAlpha(theme.fg, 0.7)
+                    color: theme.subtle
                     font.family: theme.fontFamily
                     font.pixelSize: theme.fontSize
                     text: "Tab next  ·  Enter sign in  ·  ↑↓ user  ·  ←→/F2 session  ·  Esc cancel"
@@ -541,24 +633,53 @@ ShellRoot {
                 }
             }
             Row {
+                id: buttons
                 anchors.right: parent.right
-                anchors.bottom: parent.bottom
-                anchors.margins: card.padPx
+                anchors.bottom: keyboard.top
+                anchors.margins: card.gapPx
                 spacing: card.gapPx
+                readonly property bool compact: root.width < theme.fontSize * 58
+                readonly property real cell: (root.width - 5 * spacing) / 4
+                GlassButton {
+                    id: keyboardButton
+                    theme: shell.theme
+                    width: buttons.compact ? buttons.cell : implicitWidth
+                    text: keyboard.expanded ? (buttons.compact ? "Hide" : "Hide keys") : (buttons.compact ? "Keys" : "Keyboard")
+                    KeyNavigation.tab: textLoginButton
+                    KeyNavigation.backtab: keyboard.expanded ? keyboard : loginButton
+                    Keys.onUpPressed: {
+                        if (keyboard.expanded) keyboard.enterFocus(true)
+                        else loginButton.forceActiveFocus()
+                    }
+                    Keys.onDownPressed: if (keyboard.expanded) keyboard.enterFocus(false)
+                    onActivated: keyboard.toggle()
+                }
                 GlassButton {
                     id: textLoginButton
-                    theme: theme
-                    text: "Text login"
-                    keyHint: "F10"
+                    Keys.onUpPressed: {
+                        if (keyboard.expanded) keyboard.enterFocus(true)
+                        else loginButton.forceActiveFocus()
+                    }
+                    Keys.onDownPressed: if (keyboard.expanded) keyboard.enterFocus(false)
+                    width: buttons.compact ? buttons.cell : implicitWidth
+                    theme: shell.theme
+                    text: buttons.compact ? "Text" : "Text login"
+                    keyHint: buttons.compact ? "" : "F10"
                     KeyNavigation.tab: rebootButton
-                    KeyNavigation.backtab: loginButton
+                    KeyNavigation.backtab: keyboardButton
                     onActivated: login.textLogin()
                 }
                 GlassButton {
                     id: rebootButton
-                    theme: theme
+                    Keys.onUpPressed: {
+                        if (keyboard.expanded) keyboard.enterFocus(true)
+                        else loginButton.forceActiveFocus()
+                    }
+                    Keys.onDownPressed: if (keyboard.expanded) keyboard.enterFocus(false)
+                    width: buttons.compact ? buttons.cell : implicitWidth
+                    theme: shell.theme
                     text: login.confirm === "reboot" ? "Confirm reboot" : "Reboot"
-                    keyHint: "F11"
+                    keyHint: buttons.compact ? "" : "F11"
                     danger: login.confirm === "reboot"
                     KeyNavigation.tab: poweroffButton
                     KeyNavigation.backtab: textLoginButton
@@ -566,11 +687,17 @@ ShellRoot {
                 }
                 GlassButton {
                     id: poweroffButton
-                    theme: theme
+                    Keys.onUpPressed: {
+                        if (keyboard.expanded) keyboard.enterFocus(true)
+                        else loginButton.forceActiveFocus()
+                    }
+                    Keys.onDownPressed: if (keyboard.expanded) keyboard.enterFocus(false)
+                    width: buttons.compact ? buttons.cell : implicitWidth
+                    theme: shell.theme
                     text: login.confirm === "poweroff" ? "Confirm power off" : "Power off"
-                    keyHint: "F12"
+                    keyHint: buttons.compact ? "" : "F12"
                     danger: login.confirm === "poweroff"
-                    KeyNavigation.tab: userField
+                    KeyNavigation.tab: login.phase === "prompt" ? promptField : userField
                     KeyNavigation.backtab: rebootButton
                     onActivated: login.powerAction("poweroff")
                 }

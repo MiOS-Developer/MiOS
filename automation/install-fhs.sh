@@ -52,6 +52,16 @@ systemd-tmpfiles --create
 echo "[INFO] Reloading systemd"
 systemctl daemon-reload
 
+if [[ -x /usr/libexec/mios/mios-render-quadlets ]]; then
+    echo "[INFO] Rendering Quadlet and unit placeholders on /"
+    env -i PATH="$PATH" HOME="${HOME:-/root}" /usr/libexec/mios/mios-render-quadlets --root /
+fi
+
+if [[ -x /usr/libexec/mios/mios-unit-presets ]]; then
+    echo "[INFO] Applying MiOS unit presets"
+    /usr/libexec/mios/mios-unit-presets --root / || echo "[WARN] Some unit presets could not be applied" >&2
+fi
+
 echo "[INFO] Quadlet .container units laid down under /etc/containers/systemd; systemd generator instantiates them on next daemon-reload/boot"
 
 echo "[ OK ] 'MiOS' system installer complete"

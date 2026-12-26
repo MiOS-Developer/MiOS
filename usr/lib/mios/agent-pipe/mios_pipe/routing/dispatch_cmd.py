@@ -55,6 +55,10 @@ def _sandbox_wrap_cmd(tool: str, cmd: str,
                       profile: "mios_sandbox.SandboxProfile",
                       session_id: Optional[str] = None) -> "tuple":
     import subprocess
+    entry = _VERB_CATALOG.get(tool) or {}
+    # Judge the command itself, never its arguments: an agent chooses those.
+    own_text = entry.get("cmd") or (cmd.split() or [""])[0]
+    self_confined = any(w in own_text for w in _SANDBOX_SELF_CONFINED)
     cephfs_enable = env_str("MIOS_STORAGE_CEPHFS_ENABLE", "false").lower() in ("true", "1", "yes", "on")
     if cephfs_enable:
         # A digest preserves stable isolation for arbitrary external IDs without
@@ -63,7 +67,13 @@ def _sandbox_wrap_cmd(tool: str, cmd: str,
         uid = os.getuid() if hasattr(os, "getuid") else 1000
         runtime_dir = f"/run/user/{uid}/session-{sess_id}"
         try:
-            subprocess.run(["systemd-run", "--user", "--scope", "-p", f"RuntimeDirectory=session-{sess_id}", "true"], capture_output=True, check=False)
+            subprocess.run(
+                ["systemd-run", "--user", "--scope", "-p", f"RuntimeDirectory=session-{sess_id}", "true"],
+                capture_output=True,
+                check=False,
+                close_fds=True,
+                env=mios_sandbox.sanitize_child_env(os.environ),
+            )
         except Exception:
             try:
                 os.makedirs(runtime_dir, exist_ok=True)
@@ -72,16 +82,18 @@ def _sandbox_wrap_cmd(tool: str, cmd: str,
                 pass
         cmd = f"XDG_RUNTIME_DIR={runtime_dir} " + cmd
 
-    opted_in = bool((_VERB_CATALOG.get(tool) or {}).get("sandbox_profile"))
+    opted_in = bool(entry.get("sandbox_profile"))
     if not (SANDBOX_ENFORCE and opted_in and profile.confined):
         return cmd, None
-    if any(w in cmd for w in _SANDBOX_SELF_CONFINED):
+    if self_confined:
         return cmd, None
     ws = mios_sandbox.workspace_path(tool, uuid.uuid4().hex)
     prefix = mios_sandbox.sandbox_exec_prefix(profile, workspace=ws)
     if not prefix:
         return cmd, None
-    return " ".join(shlex.quote(p) for p in prefix) + " " + cmd, ws
+    # One shell inside the sandbox runs the whole line; appended bare, only the
+    # first command of a pipe or list would be confined.
+    return shlex.join([*prefix, "bash", "-c", cmd]), ws
 
 def normalize_container_exec(script: str) -> str:
     script = re.sub(r'\bdocker(\.exe)?\b', 'podman', script, flags=re.IGNORECASE)

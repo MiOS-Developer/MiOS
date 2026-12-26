@@ -1,0 +1,14 @@
+[Unit]
+Description=MiOS GameMode watcher (auto-register Steam/gamescope games and refresh game OOM protection)
+PartOf=mios-desktop.target
+After=graphical-session.target gamemoded.service
+Requisite=graphical-session.target
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/mios/mios-gamemode-watch
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=mios-desktop.target

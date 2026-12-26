@@ -54,9 +54,14 @@ if [ "$SCHED_CORE_ACTIVE" -eq 0 ]; then
     else
         mios_log "Kernel config not directly accessible in build environment; checking runtime capability"
         if [ -x "${TARGET_ROOT}/usr/libexec/mios/mios-core-sched" ]; then
-            if "${TARGET_ROOT}/usr/libexec/mios/mios-core-sched" status 2>/dev/null | grep -q "Core Scheduling (PR_SCHED_CORE): ENABLED"; then
-                SCHED_CORE_ACTIVE=1
-                mios_ok "Runtime check confirms Linux Core Scheduling is supported"
+            _sched_out=""
+            if _sched_out="$("${TARGET_ROOT}/usr/libexec/mios/mios-core-sched" status 2>&1)"; then
+                if printf '%s\n' "$_sched_out" | grep -q "Core Scheduling (PR_SCHED_CORE): ENABLED"; then
+                    SCHED_CORE_ACTIVE=1
+                    mios_ok "Runtime check confirms Linux Core Scheduling is supported"
+                fi
+            else
+                mios_warn "mios-core-sched status failed; treating CONFIG_SCHED_CORE as unconfirmed"
             fi
         fi
         if [ "$SCHED_CORE_ACTIVE" -eq 0 ]; then

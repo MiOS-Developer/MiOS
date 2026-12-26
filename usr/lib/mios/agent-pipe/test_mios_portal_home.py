@@ -4,6 +4,7 @@
 
 import asyncio
 import base64
+import copy
 import json
 import math
 import os
@@ -109,6 +110,11 @@ class TestPortalHome(unittest.TestCase):
         self.assertEqual(ssot["ports"]["tailnet_https"], 443)
         self.assertIn("members", ssot["port_categories"]["webui"])
         self.assertNotIn("user_session", [k for k, v in ssot["units"].items() if "${" not in v])
+        self.assertEqual(ssot["cluster"]["workloads"]["open-webui"]["tailscale_service"], "open-webui")
+        self.assertEqual(ssot["cluster"]["workloads"]["portal"]["port_key"], "portal_tailnet")
+        self.assertIn("cockpit", ssot["cluster"]["per_blade"])
+        self.assertEqual(ssot["services"]["items"]["open-webui"]["routes"], ["open_webui"])
+        self.assertTrue(ssot["serve"]["routes"]["open_webui"]["require_auth"])
 
     def test_browser_ssh_uses_the_native_port_not_the_mesh_session_policy(self):
         merged = _vendor()
@@ -258,7 +264,7 @@ class TestPortalHome(unittest.TestCase):
         return ["--experimental-strip-types"] if subprocess.run(["node", "--experimental-strip-types", "-e", "0"],
                                                                capture_output=True).returncode == 0 else []
 
-    def _ts(self, call, data, styles=None):
+    def _ts(self, call, data, styles=None, imports=""):
         """Call a function of the page's stylesheet module (or a mutant of it) in node: `call` is a JS expression over
         `d`, the JSON `data`."""
         import subprocess
@@ -266,7 +272,7 @@ class TestPortalHome(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             script = os.path.join(tmp, "css.ts")
             with open(script, "w", encoding="utf-8") as fh:
-                fh.write(f"import {{ glassCss, homeCss }} from {json.dumps(styles or self._STYLES)};\n"
+                fh.write(imports + f"import {{ glassCss, homeCss }} from {json.dumps(styles or self._STYLES)};\n"
                          "let raw = ''; process.stdin.on('data', (c) => raw += c);\n"
                          f"process.stdin.on('end', () => {{ const d = JSON.parse(raw); process.stdout.write({call}); }});\n")
             run = subprocess.run(["node", *flags, "--no-warnings", script], input=json.dumps(data), capture_output=True,
@@ -453,6 +459,131 @@ class TestPortalHome(unittest.TestCase):
         self.assertIn("--mh-g-filter:blur(calc(1.4142 * var(--mh-device-px,1px)))", ts[0])
         self.assertIn(".mios-glass{background:var(--mh-glass)", ts[0])
         self.assertIn("--mh-gap:21.5px;", ts[1])
+        self.assertIn("radial-gradient(ellipse 66% 24px at 77% 8%", ts[1])
+
+    def test_wallpaper_projects_only_ssot_palette_and_motion(self):
+        merged = _vendor()
+        merged["theme"]["wallpaper"]["html_path"] = "/fixture/never-exposed"
+        params = portal_home.wallpaper_params(merged)
+        self.assertEqual(params["a0"], merged["colors"]["ansi_0_black"][1:])
+        self.assertEqual(params["speed"], merged["theme"]["wallpaper"]["motion"]["speed"])
+        self.assertEqual(params["nativeSim"], merged["theme"]["wallpaper"]["native"]["sim_scale"])
+        self.assertEqual(len([k for k in params if k.startswith("a")]), 16)
+        self.assertEqual(len([k for k in params if k.startswith("w")]), 16)
+        self.assertNotIn("/fixture/never-exposed", json.dumps(params))
+        for disabled in ({"living_wallpaper": False}, {"living_wallpaper_mode": "static"}, {"living_wallpaper_mode": "video"}):
+            current = copy.deepcopy(merged)
+            current["branding"].update(disabled)
+            self.assertEqual(portal_home.wallpaper_params(current), {})
+        merged["colors"]["ansi_0_black"] = "<script>"
+        self.assertEqual(portal_home.wallpaper_params(merged), {})
+
+    def test_wallpaper_is_canonical_credential_gated_sandbox_and_no_store(self):
+        from mios_pipe.routing import portal
+        request = _Req("/portal/home/wallpaper")
+        with mock.patch.object(portal, "_portal_authed", return_value=False):
+            self.assertEqual(_run(portal_home.portal_home_wallpaper(request)).status_code, 401)
+        with mock.patch.object(portal, "_portal_authed", return_value=True):
+            result = _run(portal_home.portal_home_wallpaper(request))
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.body, Path(portal_home.WALLPAPER).read_bytes())
+        self.assertEqual(result.headers["cache-control"], "private, no-store")
+        csp = result.headers["content-security-policy"]
+        self.assertIn("sandbox allow-scripts", csp)
+        self.assertIn("frame-ancestors 'self'", csp)
+        self.assertNotIn("allow-same-origin", csp)
+        css = self._css(portal_home.glass_tokens(_vendor()))
+        self.assertIn("--mios-native-backdrop-contract:1", css)
+        self.assertIn(':root[data-mios-native-backdrop="true"] body{background:transparent', css)
+        self.assertNotIn('data-mios-native-backdrop="true"] body{background:var(--mh-backdrop)}', css)
+        self.assertIn("prefers-reduced-transparency:reduce", css)
+        self.assertIn("prefers-reduced-motion:reduce", css)
+
+    def test_wallpaper_bundle_keeps_optional_frame_off_the_main_load_barrier(self):
+        js = Path(portal_home.BUNDLE).read_text(encoding="utf-8")
+        self.assertIn("!wallpaperIdleReady || embedded || document.hidden", js)
+        self.assertIn("!mobileWallpaperBrowser() || root.dataset.miosNativeBackdrop", js)
+        self.assertIn('window.addEventListener("load", queue, { once: true })', js)
+        self.assertIn('window.requestIdleCallback(start, { timeout: 500 })', js)
+        self.assertIn('WALLPAPER_FIRST_DRAW_MS = 4000', js)
+        self.assertIn('pending.isConnected && !pending.hasAttribute("data-ready")', js)
+        self.assertIn("if (wallpaperFailures.has(src)) return;", js)
+
+    def test_home_chrome_query_and_dashboard_share_one_material_and_corner(self):
+        from mios_pipe.routing import portal_glass
+        merged = _vendor()
+        merged["theme"]["shell"]["corner_power"] = 4.0
+        merged["desktop"]["hyprland"]["config"]["decoration"]["rounding"] = 32
+        glass = portal_home.glass_tokens(merged)
+        css = self._css(glass)
+        shared = ".mh-top,.mh-ask-row,.mh-card{background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}"
+        self.assertIn(shared, css)
+        self.assertIn("--mh-rad:32px;", css)
+        self.assertIn("--mh-corner-k:2;", css)
+        curve = re.search(r"@supports \(corner-shape:superellipse\(1\)\)\{:where\(([^)]*)\)", css)
+        self.assertIsNotNone(curve)
+        self.assertTrue({".mh-top", ".mh-ask-row", ".mh-ask-row .mh-btn", ".mh-card"}.issubset(curve[1].split(",")))
+        ask = re.search(r"\.mh-ask-row\{([^}]*)\}", css)[1]
+        self.assertIn("padding:var(--mh-inset)", ask)
+        for independent in ("--mh-raised", "--mh-pill", "--mh-page-alpha", "--mh-elevation"):
+            self.assertNotIn(independent, ask)
+        self.assertIn("min-height:max(var(--mh-hero),var(--mh-touch));border-radius:var(--mh-rad-in)", css)
+        self.assertIn(".mh-ask-row:focus-within{border-color:var(--c-link)}", css)
+        self.assertIn("prefers-reduced-transparency:reduce", css)
+        self.assertIn(".mh-drop{position:absolute", css)
+        style = portal_glass.style_tokens(merged, merged)
+        self.assertEqual(portal_glass.glass_css_of(glass, style), self._ts("glassCss(d[0],d[1])", [glass, style]))
+
+    def test_portal_dock_reuses_home_search_and_menu_then_exposes_return_home(self):
+        from mios_pipe.routing import portal_glass
+        merged = _vendor()
+        merged["theme"]["shell"].update(dock_height_px=58, edge_margin_px=9)
+        glass = portal_home.glass_tokens(merged)
+        css = portal_glass.glass_css(merged, merged)
+        self.assertIn("--mh-dock-height:58px;--mh-edge-margin:9px;", css)
+        self.assertEqual(css, self._ts("glassCss(d[0],d[1])", [glass, portal_glass.style_tokens(merged, merged)]))
+        render = json.dumps(str(Path(self._STYLES).with_name("render.ts")))
+        view = json.dumps(str(Path(self._STYLES).with_name("view.ts")))
+        imports = f'import {{ renderShell }} from {render};\nimport {{ stubView }} from {view};\n'
+        home, other = json.loads(self._ts(
+            'JSON.stringify(["home","apps"].map(page => renderShell(stubView(d), {host:"",page})))',
+            {"nav": [{"id": "home", "label": "Home"}, {"id": "apps", "label": "Apps"}], "title": "MiOS", "host": "test", "user": "user"},
+            imports=imports))
+        for body in (home, other):
+            self.assertIn('class="mh-portal-dock mios-glass"', body)
+            self.assertEqual(body.count('data-act="nav-toggle"'), 1)
+            self.assertIn('aria-controls="mh-side"', body)
+        self.assertIn('data-act="dock-find" aria-label="Search"', home)
+        self.assertIn('data-act="dock-find" aria-label="Find"', other)
+        self.assertIn('data-dock-home aria-label="Home"', other)
+        dock = home.split('aria-label="Portal quick actions">', 1)[1].split("</nav>", 1)[0]
+        self.assertEqual(dock.count('stroke="currentColor" aria-hidden="true" focusable="false"'), 3)
+        self.assertNotIn(">Menu<", dock)
+        self.assertRegex(home, r'<a data-dock-home [^>]+ hidden>')
+        self.assertNotRegex(other, r'<a data-dock-home [^>]+ hidden>')
+        css = self._css(glass)
+        self.assertIn('.mh-shell[data-embed="true"] .mh-portal-dock', css)
+        self.assertIn(':root[data-mios-native-dock="true"] .mh-portal-dock{display:none}', css)
+        self.assertIn('<span data-native-menu></span>', home)
+        self.assertEqual(home.count('data-act="nav-toggle"'), 1)
+
+    def test_glass_consumes_desktop_superellipse_and_preserves_round_fallback(self):
+        from mios_pipe.routing import portal_glass
+        merged = _vendor()
+        merged["theme"]["shell"]["corner_power"] = 4.0
+        glass = portal_home.glass_tokens(merged)
+        style = portal_glass.style_tokens(merged, merged)
+        css = portal_glass.glass_css_of(glass, style)
+        self.assertEqual(glass["corner_power"], 4.0)
+        self.assertIn("--mh-corner-k:2;", css)
+        self.assertIn("border-radius:var(--mh-rad)", css)
+        self.assertIn("@supports (corner-shape:superellipse(1))", css)
+        self.assertIn(".mh-card", css)
+        self.assertIn("prefers-reduced-transparency:reduce", css)
+        self.assertEqual(css, self._ts("glassCss(d[0], d[1])", [glass, style]))
+        merged["theme"]["shell"]["corner_power"] = "bogus"
+        self.assertNotIn("corner_power", portal_home.glass_tokens(merged))
+        self.assertIn("--mh-corner-k:1;", portal_glass.glass_css(merged, merged))
 
     def test_negative_the_parity_check_sees_a_drifted_port(self):
         """A port that drifts by one token, one glass term or one rule no longer equals the page's glass."""
@@ -805,8 +936,12 @@ globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map
         merged = _vendor()
         ssot = portal_home.ssot_facts(merged, portal_home.home_config(merged))
         kvm, ai = merged["nanokvm"], merged["nanokvm"]["ai_mode"]
+        hdmi = kvm["hdmi"]
         self.assertEqual(ssot["nanokvm"], {"title": ai["title"], "port": ai["port"], "embedded": ai["embedded"],
-                                           "viewer_port": kvm["viewer"]["port"], "devices": kvm["devices"]})
+                                           "viewer_port": kvm["viewer"]["port"], "devices": kvm["devices"],
+                                           "hdmi": {"capture_modes": hdmi["capture_modes"], "preferred": hdmi["preferred"],
+                                                    "video_modes": hdmi["video_modes"],
+                                                    "passthrough_vrr": hdmi["passthrough_vrr"]}})
         blob = json.dumps(ssot["nanokvm"])
         for needle in (kvm["ssh_user"], kvm["config_path"], "ssh_user", "config_path", "auth"):
             self.assertNotIn(needle, blob, needle)

@@ -1,0 +1,657 @@
+#!/usr/bin/env python3
+# AI-hint: Root helper for GameMode gameplay sessions: probes peer offload endpoints (only writes 2xx endpoints to 98-gamemode-offload.toml), quiesces non-protected heavy system units idempotently, tunes oom_score_adj for games vs background hogs, drops page cache / compacts RAM, and restores previously healthy active units on exit.
+# AI-related: usr/share/mios/mios.toml [gaming.offload], etc/gamemode.ini, usr/libexec/mios/mios-gamemode, usr/libexec/mios/mios-gamemode-watch
+"""MiOS GameMode start/end helper (SSOT: [gaming.offload])."""
+
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tomllib
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
+from urllib.request import Request, urlopen
+
+SAFE_UNIT_RE = re.compile(r"^[A-Za-z0-9@_.:-]+$")
+
+PROTECTED_EXACT = frozenset({
+    # The generated system pod owns the Podman K3s server. Never stop it or
+    # abort cluster-config while the native server or agent is starting.
+    "k3s.service", "k3s-agent.service", "mios-k3s.service",
+    "mios-k3s-cluster-config.service", "mios-system-pod.service",
+    "tailscaled.service", "sshd.service",
+    "NetworkManager.service", "mios-login-db.service", "mios-pgvector.service",
+    "mios-agent-pipe.service", "greetd.service", "mios-inputd.service",
+    "pipewire.service", "wireplumber.service", "mios-shell.service",
+    "mios-framerate.service", "mios-gamemode-start.service",
+    "mios-gamemode-end.service", "systemd-journald.service",
+    "systemd-logind.service", "dbus.service", "dbus-broker.service",
+    "polkit.service", "firewalld.service",
+})
+
+PROTECTED_STEMS = (
+    "k3s", "tailscaled", "sshd", "NetworkManager", "mios-login-db",
+    "mios-pgvector", "mios-agent-pipe", "greetd", "mios-inputd",
+    "pipewire", "wireplumber", "mios-shell", "mios-framerate",
+)
+
+DEFAULTS = {
+    "enabled": True,
+    "overlay_path": "/etc/mios/mios.d/98-gamemode-offload.toml",
+    "mesh_lanes_path": "/etc/mios/mios.d/67-mesh-lanes.toml",
+    "state_dir": "/run/mios-power",
+    "active_marker": "/run/mios-power/gamemode.active",
+    "paused_units_file": "/run/mios-power/gamemode-paused-units.json",
+    "status_file": "/run/mios-power/gamemode-status.json",
+    "placed_stamp": "/run/mios-power/gamemode.placed",
+    "require_placement": True,
+    "zram_pressure_swap_free_frac": 0.15,
+    "probe_timeout_s": 1.5,
+    "drop_caches": True,
+    "compact_memory": True,
+    "game_oom_score_adj": -500,
+    "bg_oom_score_adj": 300,
+    "bg_process_names": ["opencode.exe", "codex", "gnome-software"],
+    "preserved_process_names": [
+        "discord", "Discord", "discordptb", "discordcanary", "vesktop",
+        "chatgpt", "ChatGPT", "chatgpt-desktop", "com.openai.chat",
+    ],
+    "quiesce_system_units": [
+        "mios-cpu-node.service", "mios-llm-igpu.service", "mios-llm-light.service",
+        "mios-searxng.service", "mios-webtools-crawl4ai.service",
+        "mios-webtools-firecrawl-api.service", "mios-webtools-firecrawl-worker.service",
+        "mios-webtools-redis.service", "mios-whisper.service", "mios-piper.service",
+        "mios-guacamole.service", "mios-guacd.service", "mios-forge.service",
+        "mios-agents.service", "hermes-dashboard.service",
+        "mios-hermes-browser.service", "mios-otelcol.service",
+    ],
+    "extra_peer_hosts": [],
+}
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def is_protected_unit(unit: str) -> bool:
+    u = unit.strip()
+    if u in PROTECTED_EXACT:
+        return True
+    stem = u[:-8] if u.endswith(".service") else u
+    return any(stem == p or stem.startswith(p + "-") or stem.startswith(p + "@") for p in PROTECTED_STEMS)
+
+
+def is_valid_unit(unit: str) -> bool:
+    return bool(SAFE_UNIT_RE.fullmatch(unit)) and unit.endswith(".service")
+
+
+def _load_toml(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    try:
+        with path.open("rb") as fh:
+            data = tomllib.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+
+
+def load_config(root: Path, overrides: argparse.Namespace) -> dict:
+    cfg = dict(DEFAULTS)
+    for rel in ("usr/share/mios/mios.toml", "etc/mios/mios.toml"):
+        section = (_load_toml(root / rel).get("gaming") or {}).get("offload")
+        if isinstance(section, dict):
+            cfg.update(section)
+    if overrides.overlay_path:
+        cfg["overlay_path"] = overrides.overlay_path
+    if overrides.mesh_lanes_path:
+        cfg["mesh_lanes_path"] = overrides.mesh_lanes_path
+    if overrides.state_dir:
+        sd = Path(overrides.state_dir)
+        cfg["state_dir"] = str(sd)
+        cfg["active_marker"] = str(sd / "gamemode.active")
+        cfg["paused_units_file"] = str(sd / "gamemode-paused-units.json")
+        cfg["status_file"] = str(sd / "gamemode-status.json")
+        cfg["placed_stamp"] = str(sd / "gamemode.placed")
+    return cfg
+
+
+def atomic_write_text(path: Path, text: str, mode: int = 0o644) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    tmp.write_text(text, encoding="utf-8")
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def read_meminfo(proc_root: Path) -> dict[str, int]:
+    out = {"MemAvailable": 0, "SwapFree": 0, "MemTotal": 0, "SwapTotal": 0}
+    meminfo = proc_root / "meminfo"
+    if not meminfo.is_file():
+        return out
+    try:
+        for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+            parts = line.split()
+            if len(parts) >= 2:
+                key = parts[0].rstrip(":")
+                if key in out:
+                    try:
+                        out[key] = int(parts[1])
+                    except ValueError:
+                        pass
+    except OSError:
+        pass
+    return out
+
+
+def probe_url(url: str, timeout_s: float) -> dict:
+    req = Request(url, headers={"User-Agent": "mios-gamemode-helper/1"})
+    try:
+        with urlopen(req, timeout=timeout_s) as resp:
+            code = int(getattr(resp, "status", resp.getcode()))
+            return {"url": url, "status": code, "ok": 200 <= code < 300, "error": None}
+    except HTTPError as exc:
+        code = int(exc.code)
+        exc.close()
+        return {"url": url, "status": code, "ok": False, "error": f"HTTP {code}"}
+    except (URLError, TimeoutError, OSError, ValueError) as exc:
+        return {"url": url, "status": None, "ok": False, "error": str(exc)}
+
+
+def _health_url_for_endpoint(endpoint: str) -> tuple[str | None, str | None, int | None]:
+    parsed = urlparse(endpoint)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or not parsed.port:
+        return None, None, None
+    return f"{parsed.scheme}://{parsed.hostname}:{parsed.port}/health", parsed.hostname, parsed.port
+
+
+def collect_and_probe_peers(cfg: dict, root: Path) -> tuple[list[dict], list[dict]]:
+    mesh_path = Path(cfg["mesh_lanes_path"])
+    if not mesh_path.is_absolute():
+        mesh_path = root / mesh_path
+    mesh_doc = _load_toml(mesh_path)
+    nodes = mesh_doc.get("nodes") if isinstance(mesh_doc.get("nodes"), dict) else {}
+
+    candidates: list[dict] = []
+    seen_urls: set[str] = set()
+    hosts: list[str] = []
+
+    for name, node in sorted(nodes.items()):
+        if not isinstance(node, dict) or not isinstance(node.get("endpoint"), str):
+            continue
+        health_url, host, port = _health_url_for_endpoint(node["endpoint"])
+        if not health_url or not host or not port:
+            continue
+        if host not in hosts:
+            hosts.append(host)
+        seen_urls.add(health_url)
+        candidates.append({
+            "kind": "node", "name": name, "host": host, "port": port,
+            "probe_url": health_url, "node": dict(node),
+        })
+
+    for host in cfg.get("extra_peer_hosts") or []:
+        if isinstance(host, str) and host and host not in hosts:
+            hosts.append(host)
+
+    for host in hosts:
+        if host in ("127.0.0.1", "::1", "localhost"):
+            continue
+        for kind, port, path in (("ai_pipe", 8700, "/health"), ("searxng", 8800, "/")):
+            url = f"http://{host}:{port}{path}"
+            if url not in seen_urls:
+                seen_urls.add(url)
+                candidates.append({
+                    "kind": kind, "name": f"{kind}-{host}",
+                    "host": host, "port": port, "probe_url": url,
+                })
+
+    timeout_s = float(cfg.get("probe_timeout_s", 1.5))
+    results: list[dict] = []
+    if candidates:
+        with ThreadPoolExecutor(max_workers=min(8, len(candidates))) as pool:
+            futs = [pool.submit(probe_url, c["probe_url"], timeout_s) for c in candidates]
+            for c, fut in zip(candidates, futs):
+                res = fut.result()
+                merged = {k: v for k, v in c.items() if k != "node"}
+                merged.update(res)
+                results.append(merged)
+                c["_probe"] = res
+
+    return results, [c for c in candidates if c.get("_probe", {}).get("ok")]
+
+
+def render_overlay(healthy: list[dict]) -> str | None:
+    ai_pipes = [c for c in healthy if c["kind"] == "ai_pipe"]
+    searx = [c for c in healthy if c["kind"] == "searxng"]
+    nodes = [c for c in healthy if c["kind"] == "node"]
+    if not ai_pipes and not searx and not nodes:
+        return None
+
+    sections = [
+        "# Managed by mios-gamemode-helper (SSOT: [gaming.offload]).\n"
+        "# Contains ONLY peer endpoints verified HTTP 2xx at GameMode start.\n"
+        "# Removed automatically on GameMode end.\n"
+    ]
+    if ai_pipes:
+        host = ai_pipes[0]["host"]
+        sections.append(f"[ai]\nendpoint = {json.dumps(f'http://{host}:8700/v1')}\n")
+    if searx:
+        host = searx[0]["host"]
+        sections.append(
+            f"[search]\nendpoint = {json.dumps(f'http://{host}:8800/')}\n\n"
+            f"[urls]\nsearxng = {json.dumps(f'http://{host}:8800')}\n"
+        )
+    for c in nodes:
+        name = c["name"]
+        node = c["node"]
+        header = f"[nodes.{name}]" if re.fullmatch(r"[A-Za-z0-9_-]+", name) else f"[nodes.{json.dumps(name)}]"
+        lines = [header]
+        for key in ("endpoint", "model", "lane", "api", "blade", "sub_lane", "role"):
+            if isinstance(node.get(key), str):
+                lines.append(f"{key} = {json.dumps(node[key])}")
+        lines.append("health_gate = true")
+        sections.append("\n".join(lines) + "\n")
+    return "\n".join(sections)
+
+
+def _systemctl(systemctl_bin: str, args: list[str], timeout_s: float = 15.0) -> subprocess.CompletedProcess:
+    return subprocess.run([systemctl_bin, *args], capture_output=True, text=True, timeout=timeout_s, check=False)
+
+
+def get_unit_state(systemctl_bin: str, unit: str) -> dict | None:
+    proc = _systemctl(systemctl_bin, ["show", "-p", "LoadState", "-p", "ActiveState", "-p", "SubState", unit])
+    if proc.returncode != 0:
+        return None
+    kv = dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)
+    load_state = kv.get("LoadState", "").strip()
+    if load_state in ("not-found", "masked", ""):
+        return None
+    return {
+        "unit": unit,
+        "load_state": load_state,
+        "active_state": kv.get("ActiveState", "").strip(),
+        "sub_state": kv.get("SubState", "").strip(),
+    }
+
+
+def _read_pid_starttime(proc_dir: Path) -> str | None:
+    try:
+        raw = (proc_dir / "stat").read_text(encoding="utf-8", errors="ignore")
+        rparen = raw.rfind(")")
+        if rparen == -1:
+            return None
+        fields = raw[rparen + 2:].split()
+        return fields[19] if len(fields) > 19 else None
+    except OSError:
+        return None
+
+
+def _read_oom_adj(proc_dir: Path) -> int | None:
+    try:
+        return int((proc_dir / "oom_score_adj").read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _write_oom_adj(proc_dir: Path, value: int, dry_run: bool) -> bool:
+    if dry_run:
+        return True
+    try:
+        (proc_dir / "oom_score_adj").write_text(f"{value}\n", encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+
+PRESERVED_PROCESS_NAMES = frozenset({
+    "discord", "discordptb", "discordcanary", "vesktop",
+    "chatgpt", "chatgpt-desktop", "com.openai.chat",
+})
+
+
+def _preserved_name(comm: str, argv0: str, preserved: set[str]) -> bool:
+    names = {comm.lower(), os.path.basename(argv0).lower()}
+    return any(n in preserved or n.startswith("discord") or n.startswith("chatgpt") for n in names if n)
+
+
+def classify_processes(
+    proc_root: Path,
+    bg_names: list[str],
+    extra_game_pids: set[int],
+    preserved_names: list[str] | None = None,
+) -> tuple[list[int], list[int]]:
+    bg_lower = {n.lower() for n in bg_names}
+    preserved = {n.lower() for n in (preserved_names or [])} | set(PRESERVED_PROCESS_NAMES)
+    game_pids: list[int] = []
+    bg_pids: list[int] = []
+    if not proc_root.is_dir():
+        return game_pids, bg_pids
+    for entry in proc_root.iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        try:
+            comm = (entry / "comm").read_text(encoding="utf-8", errors="ignore").strip()
+            cgroup = (entry / "cgroup").read_text(encoding="utf-8", errors="ignore")
+            cmdline_raw = (entry / "cmdline").read_bytes()
+            cmdline = cmdline_raw.replace(b"\x00", b" ").decode("utf-8", errors="ignore")
+        except OSError:
+            continue
+        is_game = (
+            pid in extra_game_pids
+            or "app-steam-app" in cgroup
+            or comm == "gamescope"
+            or "steam_app_" in cmdline
+            or "steamapps/common/" in cmdline
+            or (comm.lower().endswith(".exe") and ("proton" in cmdline.lower() or "wine" in cmdline.lower() or "forza" in comm.lower()))
+        )
+        argv0 = cmdline_raw.split(b"\x00", 1)[0].decode("utf-8", errors="ignore")
+        if _preserved_name(comm, argv0, preserved):
+            continue
+        if is_game:
+            game_pids.append(pid)
+            continue
+        if comm.lower() in bg_lower or os.path.basename(argv0).lower() in bg_lower:
+            bg_pids.append(pid)
+    return sorted(set(game_pids)), sorted(set(bg_pids))
+
+
+def tune_oom_scores(proc_root: Path, cfg: dict, extra_game_pids: set[int], dry_run: bool) -> tuple[list[int], list[dict]]:
+    game_adj = int(cfg.get("game_oom_score_adj", -500))
+    bg_adj = int(cfg.get("bg_oom_score_adj", 300))
+    game_pids, bg_pids = classify_processes(
+        proc_root,
+        list(cfg.get("bg_process_names") or []),
+        extra_game_pids,
+        list(cfg.get("preserved_process_names") or []),
+    )
+    applied_games = [pid for pid in game_pids if _write_oom_adj(proc_root / str(pid), game_adj, dry_run)]
+    applied_bg: list[dict] = []
+    for pid in bg_pids:
+        pdir = proc_root / str(pid)
+        prev = _read_oom_adj(pdir)
+        start = _read_pid_starttime(pdir)
+        if _write_oom_adj(pdir, bg_adj, dry_run):
+            applied_bg.append({"pid": pid, "starttime": start, "prev_adj": prev if prev is not None else 0})
+    return applied_games, applied_bg
+
+
+def zram_under_pressure(proc_root: Path, cfg: dict) -> bool:
+    mem = read_meminfo(proc_root)
+    swap_total = mem.get("SwapTotal", 0)
+    if swap_total <= 0:
+        return False
+    frac = float(cfg.get("zram_pressure_swap_free_frac", 0.15))
+    return (mem.get("SwapFree", 0) / swap_total) < frac
+
+
+def _placement_stamps(cfg: dict) -> list[Path]:
+    stamps = []
+    configured = cfg.get("placed_stamp")
+    if configured:
+        stamps.append(Path(configured))
+    # Disposable --state-dir runs stay isolated from the live user-session stamp.
+    live_state = str(cfg.get("state_dir") or "") == "/run/mios-power"
+    runtime_root = Path("/run/user")
+    if live_state and runtime_root.is_dir():
+        for entry in runtime_root.iterdir():
+            stamps.append(entry / "mios" / "gamemode.placed")
+    return stamps
+
+
+def placement_verified(cfg: dict, proc_root: Path, extra_game_pids: set[int]) -> bool:
+    """Offload only after the compositor has recorded a mapped game window."""
+    del proc_root, extra_game_pids
+    if not cfg.get("require_placement", True):
+        return True
+    return any(path.is_file() for path in _placement_stamps(cfg))
+
+
+def exit_verified(proc_root: Path, cfg: dict) -> bool:
+    games, _ = classify_processes(
+        proc_root,
+        list(cfg.get("bg_process_names") or []),
+        set(),
+        list(cfg.get("preserved_process_names") or []),
+    )
+    return not games
+
+
+def reclaim_memory(proc_root: Path, cfg: dict, dry_run: bool) -> dict:
+    report = {"drop_caches": False, "compact_memory": False, "skipped_zram_pressure": False}
+    if dry_run:
+        return report
+    if zram_under_pressure(proc_root, cfg):
+        report["skipped_zram_pressure"] = True
+        return report
+    try:
+        os.sync()
+    except OSError:
+        pass
+    for key, rel, val in (("drop_caches", "sys/vm/drop_caches", "3\n"), ("compact_memory", "sys/vm/compact_memory", "1\n")):
+        if cfg.get(key, True):
+            try:
+                (proc_root / rel).write_text(val, encoding="utf-8")
+                report[key] = True
+            except OSError:
+                pass
+    return report
+
+
+def do_start(cfg: dict, args: argparse.Namespace) -> int:
+    if not cfg.get("enabled", True):
+        return 0
+    root, proc_root = Path(args.root), Path(args.proc_root)
+    state_dir = Path(cfg["state_dir"])
+    marker, paused_file = Path(cfg["active_marker"]), Path(cfg["paused_units_file"])
+    status_file, overlay_path = Path(cfg["status_file"]), Path(cfg["overlay_path"])
+    extra_game_pids = set(args.game_pid or [])
+
+    state_dir.mkdir(parents=True, exist_ok=True)
+    with (state_dir / ".lock").open("a+") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+
+        if not placement_verified(cfg, proc_root, extra_game_pids):
+            atomic_write_text(status_file, json.dumps({
+                "active": False, "pending_placement": True, "checked_at": now_iso(),
+            }, indent=2) + "\n")
+            return 0
+
+        if paused_file.is_file():
+            try:
+                existing = json.loads(paused_file.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                existing = {}
+            game_pids, bg_records = tune_oom_scores(proc_root, cfg, extra_game_pids, args.dry_run)
+            if not marker.is_file():
+                atomic_write_text(marker, json.dumps({"active": True, "started_at": existing.get("started_at", now_iso())}) + "\n")
+            try:
+                prev_status = json.loads(status_file.read_text(encoding="utf-8")) if status_file.is_file() else {}
+            except (OSError, json.JSONDecodeError):
+                prev_status = {}
+            prev_status["active"] = True
+            prev_status["refreshed_at"] = now_iso()
+            prev_status["oom_adjusted_game_pids"] = sorted(set(prev_status.get("oom_adjusted_game_pids", [])) | set(game_pids))
+            prev_bg = existing.get("bg_adjusted", [])
+            seen = {(r["pid"], r.get("starttime")) for r in prev_bg if isinstance(r, dict)}
+            prev_bg.extend(r for r in bg_records if (r["pid"], r.get("starttime")) not in seen)
+            existing["bg_adjusted"] = prev_bg
+            atomic_write_text(paused_file, json.dumps(existing, indent=2) + "\n")
+            atomic_write_text(status_file, json.dumps(prev_status, indent=2) + "\n")
+            return 0
+
+        mem_before = read_meminfo(proc_root)
+        started_at = now_iso()
+        atomic_write_text(marker, json.dumps({"active": True, "started_at": started_at}) + "\n")
+
+        probe_results, healthy = collect_and_probe_peers(cfg, root)
+        overlay_text = render_overlay(healthy)
+        overlay_written = False
+        if overlay_text is not None:
+            atomic_write_text(overlay_path, overlay_text, mode=0o644)
+            overlay_written = True
+        elif overlay_path.is_file():
+            overlay_path.unlink()
+
+        paused_units: list[dict] = []
+        skipped_protected: list[str] = []
+        for unit in cfg.get("quiesce_system_units") or []:
+            if not isinstance(unit, str) or not is_valid_unit(unit):
+                continue
+            if is_protected_unit(unit):
+                skipped_protected.append(unit)
+                continue
+            st = get_unit_state(args.systemctl, unit)
+            if st is not None and st["active_state"] in ("active", "activating", "reloading"):
+                paused_units.append(st)
+
+        game_pids, bg_records = tune_oom_scores(proc_root, cfg, extra_game_pids, args.dry_run)
+        atomic_write_text(paused_file, json.dumps({"started_at": started_at, "units": paused_units, "bg_adjusted": bg_records}, indent=2) + "\n")
+
+        stopped_units: list[str] = []
+        if not args.dry_run and paused_units:
+            def _stop_one(unit: str) -> tuple[str, bool]:
+                try:
+                    return unit, _systemctl(args.systemctl, ["stop", unit], timeout_s=15.0).returncode == 0
+                except subprocess.TimeoutExpired:
+                    return unit, False
+            with ThreadPoolExecutor(max_workers=min(8, len(paused_units))) as pool:
+                for unit, ok in pool.map(_stop_one, [st["unit"] for st in paused_units]):
+                    if ok:
+                        stopped_units.append(unit)
+
+        reclaim = reclaim_memory(proc_root, cfg, args.dry_run)
+        mem_after = read_meminfo(proc_root)
+        status = {
+            "active": True, "started_at": started_at, "dry_run": args.dry_run,
+            "mem_before_kib": mem_before["MemAvailable"], "mem_after_kib": mem_after["MemAvailable"],
+            "mem_delta_kib": mem_after["MemAvailable"] - mem_before["MemAvailable"],
+            "swap_before_kib": mem_before["SwapFree"], "swap_after_kib": mem_after["SwapFree"],
+            "swap_delta_kib": mem_after["SwapFree"] - mem_before["SwapFree"],
+            "probed_endpoints": probe_results,
+            "healthy_endpoints": [c["probe_url"] for c in healthy],
+            "overlay_path": str(overlay_path), "overlay_written": overlay_written,
+            "paused_units": paused_units, "stopped_units": stopped_units,
+            "skipped_protected": skipped_protected,
+            "oom_adjusted_game_pids": game_pids,
+            "oom_adjusted_bg_pids": [r["pid"] for r in bg_records],
+            "reclaim": reclaim,
+        }
+        atomic_write_text(status_file, json.dumps(status, indent=2) + "\n")
+    return 0
+
+
+def do_end(cfg: dict, args: argparse.Namespace) -> int:
+    proc_root = Path(args.proc_root)
+    state_dir = Path(cfg["state_dir"])
+    marker, paused_file = Path(cfg["active_marker"]), Path(cfg["paused_units_file"])
+    status_file, overlay_path = Path(cfg["status_file"]), Path(cfg["overlay_path"])
+
+    state_dir.mkdir(parents=True, exist_ok=True)
+    with (state_dir / ".lock").open("a+") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        if not exit_verified(proc_root, cfg):
+            try:
+                prev_status = json.loads(status_file.read_text(encoding="utf-8")) if status_file.is_file() else {}
+            except (OSError, json.JSONDecodeError):
+                prev_status = {}
+            prev_status.update({
+                "active": marker.is_file(), "pending_exit": True, "checked_at": now_iso(),
+            })
+            atomic_write_text(status_file, json.dumps(prev_status, indent=2) + "\n")
+            return 0
+        if overlay_path.is_file():
+            overlay_path.unlink()
+        if marker.is_file():
+            marker.unlink()
+        for placed_stamp in _placement_stamps(cfg):
+            if placed_stamp.is_file():
+                try:
+                    placed_stamp.unlink()
+                except OSError:
+                    pass
+
+        restored_units: list[str] = []
+        skipped_unhealthy: list[str] = []
+        restored_bg_pids: list[int] = []
+        if paused_file.is_file():
+            try:
+                payload = json.loads(paused_file.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                payload = {}
+            to_restore: list[str] = []
+            for st in payload.get("units") or []:
+                if not isinstance(st, dict):
+                    continue
+                unit = st.get("unit", "")
+                if not is_valid_unit(unit) or is_protected_unit(unit):
+                    continue
+                if st.get("active_state") == "active" and st.get("sub_state") != "auto-restart":
+                    to_restore.append(unit)
+                else:
+                    skipped_unhealthy.append(unit)
+            if args.dry_run:
+                restored_units.extend(to_restore)
+            elif to_restore:
+                def _start_one(unit: str) -> tuple[str, bool]:
+                    try:
+                        return unit, _systemctl(args.systemctl, ["start", unit], timeout_s=15.0).returncode == 0
+                    except subprocess.TimeoutExpired:
+                        return unit, False
+                with ThreadPoolExecutor(max_workers=min(8, len(to_restore))) as pool:
+                    for unit, ok in pool.map(_start_one, to_restore):
+                        if ok:
+                            restored_units.append(unit)
+            for rec in payload.get("bg_adjusted") or []:
+                if isinstance(rec, dict) and isinstance(rec.get("pid"), int):
+                    pdir = proc_root / str(rec["pid"])
+                    if pdir.is_dir() and _read_pid_starttime(pdir) == rec.get("starttime"):
+                        if _write_oom_adj(pdir, int(rec.get("prev_adj", 0)), args.dry_run):
+                            restored_bg_pids.append(rec["pid"])
+            paused_file.unlink()
+
+        mem_end = read_meminfo(proc_root)
+        try:
+            prev_status = json.loads(status_file.read_text(encoding="utf-8")) if status_file.is_file() else {}
+        except (OSError, json.JSONDecodeError):
+            prev_status = {}
+        prev_status.update({
+            "active": False, "ended_at": now_iso(), "overlay_written": False,
+            "restored_units": restored_units, "skipped_unhealthy_units": skipped_unhealthy,
+            "restored_bg_pids": restored_bg_pids,
+            "mem_after_end_kib": mem_end["MemAvailable"], "swap_after_end_kib": mem_end["SwapFree"],
+        })
+        atomic_write_text(status_file, json.dumps(prev_status, indent=2) + "\n")
+    return 0
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(description="MiOS GameMode offload & RAM helper")
+    ap.add_argument("action", choices=["start", "end"])
+    ap.add_argument("--root", default="/")
+    ap.add_argument("--proc-root", default="/proc")
+    ap.add_argument("--state-dir", default=None)
+    ap.add_argument("--overlay-path", default=None)
+    ap.add_argument("--mesh-lanes-path", default=None)
+    ap.add_argument("--systemctl", default="/usr/bin/systemctl")
+    ap.add_argument("--game-pid", type=int, action="append")
+    ap.add_argument("--dry-run", action="store_true")
+    return ap.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    cfg = load_config(Path(args.root), args)
+    return do_start(cfg, args) if args.action == "start" else do_end(cfg, args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

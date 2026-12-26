@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+# AI-hint: User-session daemon watching for Steam app scopes (app-steam-app*.scope), gamescope, and Hyprland steam_app_* windows; registers games with GameMode D-Bus and refreshes game OOM protection via mios-gamemode start.
+# AI-related: usr/lib/systemd/user/mios-gamemode-watch.service, usr/libexec/mios/mios-gamemode, usr/libexec/mios/mios-gamemode-helper
+"""Auto-register active Steam/gamescope games with Feral GameMode."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import time
+
+GAME_CLASS_RE = re.compile(r"^steam_app_[0-9]+$")
+STOP = False
+
+
+def _on_signal(_signum, _frame) -> None:
+    global STOP
+    STOP = True
+
+
+def _log(msg: str) -> None:
+    print(f"[mios-gamemode-watch] {msg}", file=sys.stderr, flush=True)
+
+
+def _busctl_gamemode(method: str, pid: int) -> bool:
+    proc = subprocess.run(
+        [
+            "/usr/bin/busctl", "--user", "call",
+            "com.feralinteractive.GameMode", "/com/feralinteractive/GameMode",
+            "com.feralinteractive.GameMode", method, "i", str(pid),
+        ],
+        capture_output=True, text=True, timeout=5, check=False,
+    )
+    return proc.returncode == 0 and proc.stdout.strip().endswith(" 0")
+
+
+def _hypr_clients() -> list[dict]:
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return []
+    try:
+        proc = subprocess.run(["/usr/bin/hyprctl", "-j", "clients"], capture_output=True, text=True, timeout=1.5, check=False)
+        if proc.returncode != 0:
+            return []
+        clients = json.loads(proc.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+    return [c for c in clients if isinstance(c, dict)] if isinstance(clients, list) else []
+
+
+def _hypr_game_pids() -> set[int]:
+    pids: set[int] = set()
+    for c in _hypr_clients():
+        if GAME_CLASS_RE.match(str(c.get("class") or c.get("initialClass") or "")):
+            pid = c.get("pid")
+            if isinstance(pid, int) and pid > 1:
+                pids.add(pid)
+    return pids
+
+
+def mapped_game_window() -> bool:
+    """True when Hyprland reports a mapped, visible Steam/game window."""
+    for c in _hypr_clients():
+        klass = str(c.get("class") or c.get("initialClass") or "")
+        if not GAME_CLASS_RE.match(klass):
+            continue
+        if c.get("mapped") is True and c.get("hidden") is not True:
+            return True
+    return False
+
+
+def placed_stamp_path() -> Path:
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return Path(runtime) / "mios" / "gamemode.placed"
+
+
+def write_placed_stamp() -> None:
+    path = placed_stamp_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"placed": True}) + "\n", encoding="utf-8")
+
+
+def clear_placed_stamp() -> None:
+    path = placed_stamp_path()
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def detect_game_pids(proc_root: Path = Path("/proc")) -> set[int]:
+    uid = os.getuid()
+    pids = _hypr_game_pids()
+    if not proc_root.is_dir():
+        return pids
+    for entry in proc_root.iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        try:
+            if entry.stat().st_uid != uid:
+                continue
+            comm = (entry / "comm").read_text(encoding="utf-8", errors="ignore").strip()
+            cgroup = (entry / "cgroup").read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if "app-steam-app" in cgroup or comm == "gamescope":
+            pids.add(pid)
+    return pids
+
+
+def main() -> int:
+    signal.signal(signal.SIGTERM, _on_signal)
+    signal.signal(signal.SIGINT, _on_signal)
+    poll_s = float(os.environ.get("MIOS_GAMEMODE_WATCH_INTERVAL_S", "2"))
+    registered: set[int] = set()
+    seen_while_active: set[int] = set()
+    offload_started = False
+    _log(f"watching for Steam/gamescope games every {poll_s:g}s")
+    gamemode_cmd = os.environ.get("MIOS_GAMEMODE_CMD", "/usr/libexec/mios/mios-gamemode")
+
+    try:
+        while not STOP:
+            current = detect_game_pids()
+            placed = mapped_game_window()
+            for pid in sorted(registered - current):
+                _busctl_gamemode("UnregisterGame", pid)
+                registered.discard(pid)
+                _log(f"unregistered exited game pid {pid}")
+            if current:
+                new_pids = current - seen_while_active
+                if not registered:
+                    rep = sorted(current)[0]
+                    if _busctl_gamemode("RegisterGame", rep):
+                        registered.add(rep)
+                        _log(f"registered game pid {rep}")
+                if new_pids:
+                    seen_while_active |= new_pids
+                if placed and (new_pids or not offload_started):
+                    write_placed_stamp()
+                    subprocess.run([gamemode_cmd, "start"], capture_output=True, text=True, timeout=30, check=False)
+                    offload_started = True
+            else:
+                stamp = placed_stamp_path()
+                if offload_started or seen_while_active or stamp.is_file():
+                    subprocess.run([gamemode_cmd, "end"], capture_output=True, text=True, timeout=30, check=False)
+                    # Helper clears the stamp only after classified game processes have exited.
+                    if not stamp.is_file():
+                        offload_started = False
+                        seen_while_active.clear()
+                else:
+                    seen_while_active.clear()
+            time.sleep(poll_s)
+    finally:
+        for pid in sorted(registered):
+            _busctl_gamemode("UnregisterGame", pid)
+            _log(f"cleanup unregistered pid {pid}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

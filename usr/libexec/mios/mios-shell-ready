@@ -1,0 +1,13 @@
+#!/bin/sh
+# AI-hint: Non-blocking ExecCondition for mios-shell.service; checks that WAYLAND_DISPLAY socket exists and this user's Hyprland process is alive without calling blocking hyprctl IPC.
+# AI-related: usr/lib/systemd/user/mios-shell.service, usr/share/mios/mios.toml, src/mios-rs/miosd/src/shell_watchdog.rs
+set -eu
+[ -n "${WAYLAND_DISPLAY:-}" ] || exit 1
+uid="$(id -u)"
+case "${WAYLAND_DISPLAY}" in
+    /*) sock="${WAYLAND_DISPLAY}" ;;
+    *)  sock="${XDG_RUNTIME_DIR:-/run/user/${uid}}/${WAYLAND_DISPLAY}" ;;
+esac
+[ -S "$sock" ] || exit 1
+/usr/bin/pgrep -u "$uid" -x Hyprland >/dev/null 2>&1 || exit 1
+exit 0

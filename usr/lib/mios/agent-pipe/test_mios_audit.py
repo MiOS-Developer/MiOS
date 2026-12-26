@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Unit tests for mios_audit, the SEC-03 SHA-256 tamper-evident event-bus hash chain.
+# AI-hint: Unit tests for mios_audit (SEC-03 SHA-256 tamper-evident event-bus hash chain).
+# AI-related: usr/lib/mios/agent-pipe/mios_audit.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Unit tests for the SEC-03 event-bus hash chain (mios_audit)."""
 

@@ -1,3 +1,5 @@
+# AI-hint: Interface card of the mios-workspace skill for OpenAI-format agent clients: display name, invocation policy and the MiOS-MCP tools the skill depends on.
+# AI-related: .agents/skills/mios-workspace/SKILL.md
 interface:
   display_name: "MiOS AI Workspace"
   short_description: "Launch and monitor native MiOS workspace agents"

@@ -13,7 +13,7 @@ import collections
 import json
 import logging
 import os
-from mios_pipe.kernel.config import env_str   # noqa: E402
+from mios_pipe.kernel.config import agent_pipe_port, env_str   # noqa: E402
 import re
 import time
 import uuid
@@ -2205,8 +2205,9 @@ async def responses_api_logic(request: Request) -> Any:
             cc_payload[key] = body[key]
 
     streaming = bool(body.get("stream", False))
-    _port = env_str("MIOS_PORTS_AGENT_PIPE", "8700")
-    headers = {"Content-Type": "application/json"}
+    _port = str(agent_pipe_port())
+    from mios_callers import passed_on
+    headers = {"Content-Type": "application/json", **passed_on()}
     authorization = request.headers.get("authorization")
     if authorization:
         headers["Authorization"] = authorization

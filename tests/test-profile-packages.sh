@@ -502,9 +502,11 @@ main() {
         | sed "s|^SCRIPT_DIR=.*|SCRIPT_DIR=\"$ROOT/automation\"|" \
         | awk -v t="$ROOT/usr/share/mios/mios.toml" '{print} /^source "\$\{SCRIPT_DIR\}\/lib\/packages.sh"/{print "export MIOS_TOML=\"" t "\""}' > "$probe"
     echo 'echo "PHASES=${#ALL_SCRIPTS[@]} SECTIONS=[${BUILD_PROFILE_SECTIONS:-}]"' >> "$probe"
-    out="$(MIOS_MIOSD_BIN="$miosd" MIOS_PROFILES_DEFAULT=core bash "$probe" 2>&1 | grep "^PHASES=" || true)"
-    [[ "$out" == *"SECTIONS=[ai base"* && "$out" != *"SECTIONS=[*"* ]] \
-        && pass "build.sh honours MIOS_PROFILES_DEFAULT=core: $out" || fail "build.sh ignored the requested profile: ${out:-no output}"
+    local probe_out="" probe_rc=0
+    probe_out="$(MIOS_MIOSD_BIN="$miosd" MIOS_PROFILES_DEFAULT=core bash "$probe" 2>&1)" || probe_rc=$?
+    out="$(printf '%s\n' "$probe_out" | grep "^PHASES=" || true)"
+    [[ "$probe_rc" -eq 0 && "$out" == *"SECTIONS=[ai base"* && "$out" != *"SECTIONS=[*"* ]] \
+        && pass "build.sh honours MIOS_PROFILES_DEFAULT=core: $out" || fail "build.sh ignored the requested profile (rc=$probe_rc): ${out:-$probe_out}"
     out="$(MIOS_MIOSD_BIN="$miosd" MIOS_PROFILES_DEFAULT=zz-planted-profile bash "$probe" 2>&1 || true)"
     [[ "$out" == *"FATAL"*"zz-planted-profile"* ]] \
         && pass "build.sh refuses an undeclared profile, naming it" || fail "build.sh accepted an undeclared profile"

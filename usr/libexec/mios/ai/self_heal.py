@@ -526,7 +526,29 @@ class SelfHealer:
         self._log_rca(diagnosis, result)
         return result
 
+    def _is_accept_socket_instance(self, unit_name: str) -> bool:
+        if "@" not in unit_name or unit_name.endswith("@.service") or not unit_name.endswith(".service"):
+            return False
+        prefix = unit_name.split("@", 1)[0]
+        if not prefix:
+            return False
+        try:
+            res = subprocess.run(
+                ["systemctl", "show", "--no-pager", "--property=Accept", "--", f"{prefix}.socket"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        except (subprocess.SubprocessError, OSError):
+            return False
+        return res.returncode == 0 and any(line.strip() == "Accept=yes" for line in res.stdout.splitlines())
+
     def _failed_unit_state(self, unit_name: str, expected: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+        if self._is_accept_socket_instance(unit_name):
+            raise RecoverySkipped(
+                f"Skipping '{unit_name}': per-connection Accept=yes socket instance cannot be started directly."
+            )
         res = subprocess.run(
             ["systemctl", "show", "--no-pager",
              "--property=LoadState,ActiveState,SubState,InvocationID,StateChangeTimestampMonotonic,Job,Transient",

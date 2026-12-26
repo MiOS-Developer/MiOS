@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Task 2346 -- a rewrite that drops a gate registration is refused at commit time, naming the check.
-# AI-related: tools/check-registrations.py, .githooks/pre-commit, automation/98-drift-checks.sh
+# AI-related: tools/check-registrations.py, automation/98-drift-checks.sh
 """Run: python3 tests/test-task-2346-stop-concurrent-writers-silently.py"""
 import os
 import re
@@ -53,14 +53,14 @@ class Registrations(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_dropped_dispatch_is_refused_by_name(self):
-        self.edit(GATE, lambda t: t.replace("    check_negatives_registered\n", "", 1))
+        self.edit(GATE, lambda t: t.replace("    _run_check check_negatives_registered\n", "", 1))
         r = self.hook()
         self.assertEqual(r.returncode, 1)
         self.assertIn("check_negatives_registered", r.stdout)
 
     def test_dropped_function_and_dispatch_still_refused_vs_head(self):
         def drop(t):
-            t = t.replace("    check_negatives_registered\n", "", 1)
+            t = t.replace("    _run_check check_negatives_registered\n", "", 1)
             return re.sub(r"^check_negatives_registered\(\) \{.*?^\}\n", "", t, count=1, flags=re.S | re.M)
         self.edit(GATE, drop)
         r = self.hook()
@@ -68,7 +68,7 @@ class Registrations(unittest.TestCase):
         self.assertIn("was dispatched at HEAD", r.stdout)
 
     def test_deliberate_removal_can_be_named(self):
-        self.edit(GATE, lambda t: t.replace("    check_negatives_registered\n", "", 1))
+        self.edit(GATE, lambda t: t.replace("    _run_check check_negatives_registered\n", "", 1))
         self.assertEqual(self.hook(MIOS_ALLOW_UNREGISTER="check_negatives_registered").returncode, 0)
 
     def test_orphan_tool_file_is_refused(self):
@@ -93,7 +93,7 @@ class Registrations(unittest.TestCase):
     def test_gate_registers_itself(self):
         g = open(os.path.join(ROOT, GATE)).read()
         self.assertIn("\ncheck_registrations() {", g)
-        self.assertIn("\n    check_registrations\n", g)
+        self.assertIn("\n    _run_check check_registrations\n", g)
         self.assertIn("test_registrations", open(os.path.join(ROOT, "tests/drift-gate-negatives.sh")).read())
 
 

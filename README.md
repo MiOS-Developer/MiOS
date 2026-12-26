@@ -1,87 +1,125 @@
-<!-- AI-hint: Repository entry point for the MiOS system FHS overlay, its SSOT, image build pipeline, local AI interface, deployment shapes, and documented scope. AI-related: /usr/share/mios/mios.toml, /usr/libexec/mios/mios-build-driver, /usr/share/mios/ai/system.md, mios-bootstrap, MiOS-DEV. -->
+<!-- AI-hint: Product overview and documentation entry point for the MiOS system FHS overlay, declarative SSOT, local AI runtime, deployment shapes, and supported entrypoints. AI-related: /usr/share/mios/mios.toml, /usr/share/doc/mios/manual/thesis.md, /usr/share/mios/ai/INDEX.md, mios-bootstrap. -->
 # MiOS
 
 [![Packaged with KitOps](https://img.shields.io/badge/Packaged%20with-KitOps-FFAF52?labelColor=363636)](https://kitops.org)
 
-MiOS (pronounced **MyOS**, “My Operating System”) is an Apache-2.0 research project. Its deliverable is a rebuildable Linux operating system blueprint: a Fedora bootc/OCI image, a local agent runtime, and the source and checks needed to regenerate that image. The [architectural thesis](usr/share/doc/mios/manual/thesis.md) defines four linked pillars: an immutable image, one local AI front door, a repository that mirrors the target root filesystem, and configuration projected from one source of truth.
+**Your machines. Your operating system. Your AI.**
 
-This is the **system repository**. Its `usr/`, `etc/`, `var/`, and other FHS paths describe the filesystem baked into the image. [mios-bootstrap](https://github.com/mios-dev/mios-bootstrap) owns the interactive installer and operator-editable layer. MiOS-DEV is the build environment; Windows provisioning hands the build to MiOS-DEV.
+MiOS (pronounced **MyOS**, short for *My Operating System*) is a rebuildable Fedora-based Linux workstation and local agentic AI platform. It brings together a graphical desktop, development tools, virtualization, computer and service management, and a self-hosted AI runtime behind one configurable system.
 
-> MiOS is an active proof of concept. WSL2 and development VM runs are the observed environments described by the [thesis](usr/share/doc/mios/manual/thesis.md). Bare-metal, blade fleet, and edge mesh shapes are design targets under development, not claims of a completed deployment.
+MiOS is an open research project and a proof of concept, not a commercial distribution or certified production platform. Its source is a self-contained blueprint for rebuilding the operating system. See the [architectural thesis](usr/share/doc/mios/manual/thesis.md) for the distinction between observed and designed deployment targets.
 
+## Explore the system
 
-## Install the MiOS skills
+| Component | What it provides |
+| --- | --- |
+| **MiOS desktop** | A graphical workstation with a shared visual theme, application launching, terminal, local system controls, and hardware-aware session selection. |
+| **MiOS Portal** | A browser and web front door for AI chat, settings, local and remote service access, consoles, and desktops. |
+| **MiOS AI** | Local model inference, agent orchestration, tools, and persistent memory through a unified OpenAI-compatible interface. |
+| **MiOS Terminal** | Native tmux sessions and consistent desktop, editor and SSH shortcuts; coordinated workspaces for multiple agent CLIs. |
+| **MiOS-DEV** | The Fedora development environment for source work, image builds and development tools, including the portable devcontainer. |
+| **MiOS-Field** | Live and installation-media staging, owned by [mios-bootstrap](https://github.com/MiOS-Developer/mios-bootstrap). |
+| **Compute and connectivity** | Container workloads, KVM/QEMU virtualization, GPU acceleration, storage and networking capabilities, depending on the chosen profile and machine. |
+| **MiOS-Metal** | A split-plane Blade/guest design for assigning storage, networking and hardware to the operating system image. See its architecture and scope below. |
 
-The skills below are plain `SKILL.md` folders in this repository. Install them into an agent
-that takes `owner/repo`, a folder link, a `SKILL.md` link or an archive (ServerBox: Settings →
-Application → AI → Skills; anywhere the `npx skills add` convention works). Install the
-**folder**, never the whole repository — the repo is large:
+## System architecture
 
-- Agent skills — `https://github.com/MiOS-Developer/MiOS/tree/main/.agents/skills/<name>`
-  with `<name>` one of `dev-loop`, `agents`, `artifacting`, `pipeline`, `mios-workspace`
-  (or point at [`.../tree/main/.agents/skills`](https://github.com/MiOS-Developer/MiOS/tree/main/.agents/skills) and pick).
-- Hermes skills — `https://github.com/MiOS-Developer/MiOS/tree/main/usr/share/mios/hermes/skills/<name>`
-  with `<name>` one of `mios-environment`, `find-and-launch`, `desktop-control`,
-  `mios-skill-catalog`, `opencode-delegation`, `package-management`, `parallel-fanout`,
-  `self-improvement`
-  (folder root: [`.../tree/main/usr/share/mios/hermes/skills`](https://github.com/MiOS-Developer/MiOS/tree/main/usr/share/mios/hermes/skills)).
-
-## System shape
+The system repository mirrors the destination filesystem rather than treating the OS as a collection of independent package installers:
 
 ```text
-mios-bootstrap installer + operator selections
-    -> Total Root Merge with this FHS overlay
-    -> MiOS-DEV build pipeline
-    -> bootc/OCI image
-    -> WSL2, VM, disk, or installer artifact
-    -> bootc upgrade / rollback on a bootc host
+mios-bootstrap + operator configuration
+                │
+                ▼
+MiOS system repository / FHS overlay
+                │
+                ▼
+       MiOS-DEV builder
+  Containerfile + automation stages
+                │
+                ▼
+     Fedora bootc / OCI image
+                │
+    ┌───────────┼───────────┐
+    ▼           ▼           ▼
+ workstation   VM      installation media
+ / bootc host   / WSL2  / disk artifacts
 ```
 
-The image includes a desktop, virtualization and GPU support, and a local AI stack. The build uses [Containerfile](Containerfile) and numbered [automation](automation/) stages. The runtime image owns its static files in `/usr`; `/etc` holds host overrides, and `/var` persists across bootc upgrades. A bootc image is the unit of update and rollback.
+The OCI image is the unit of delivery, upgrade and rollback. On a bootc-managed host, static system files belong in `/usr`, persistent state in `/var`, and host-specific overrides in `/etc`. The [Containerfile](Containerfile), [automation stages](automation/) and [build recipes](Justfile) define how the source becomes a system artifact.
 
-The planned MiOS-Metal architecture separates a bare-metal Blade from the MiOS guest. Each Blade owns its boot chain, TPM, NICs, radios, mesh access point, and hardware routing; the MiOS image runs as a NIC-less guest. Fleet roles distinguish services on every Blade, singleton services across Blades, and guest-plane services. See the [MiOS-Metal architecture](usr/share/doc/mios/concepts/mios-metal-architecture.md) for design details and limits. Whole-device VFIO passthrough is the driver-free host GPU path; mediated GPU sharing requires a host driver and explicit opt-in.
+MiOS uses a common [SSOT](usr/share/mios/mios.toml) and source pipeline across the full, core and development profiles. The profiles differ in what they include: the core is the native system and agent foundation; development adds the development userspace; full selects the enabled system sections, including optional desktop, compute and bound-image capabilities. Resource-constrained cloud environments may select core rather than full. The profiles are not independent products and should not be assumed to provide identical enabled services.
 
-## One configuration source
+### Deployment shapes
 
-[**`usr/share/mios/mios.toml`**](usr/share/mios/mios.toml) is the singular vendor SSOT for packages, repositories, images, ports, services, identity, build resources, and the shared theme. Operator choices are made through the local [HTML configurator](usr/share/mios/configurator/mios.html) and layered above vendor values. Higher nonempty user values win over host and vendor defaults. Generated files must be projections of the resolved TOML rather than independent settings.
+| Shape | Intended use |
+| --- | --- |
+| **Bootc installation / OCI image** | Image-managed Fedora system with atomic upgrades and rollback. |
+| **MiOS-DEV, development VM, WSL2** | Build and development environments on Linux and Windows. |
+| **RAW / ISO / QCOW2 / VHDX / WSL2 artifacts** | Disk, installer and VM forms derived from the system image. |
+| **MiOS-Field** | Staging and validation for installation media and offline delivery. |
+| **Blade / edge deployment** | A research architecture for physical nodes, mesh connectivity, and distributed compute and services. |
 
-The Windows bootstrap reads `[bootstrap.dev_vm.host_reserve]` for MiOS-DEV resources. Its current default reserves half of physical RAM for Windows, with an 8 GB minimum reserve; the generated WSL setting is recalculated during bootstrap. Terminal colors, fonts, geometry, and application launch behavior likewise derive from the theme and terminal sections of the same TOML.
+MiOS's [deployment guide](usr/share/doc/mios/guides/deploy.md) documents the corresponding artifact recipes and activation methods. A declared format or successfully built file is not evidence of a successful boot on every target. The [thesis](usr/share/doc/mios/manual/thesis.md) identifies WSL2 and development VM runs as observed environments; wider bare-metal and fleet automation remain research scope.
 
-GTK defaults are projected into the image's `/etc/skel/.config` at build time. Native Flatpak launch refreshes both the caller's GTK configuration and each application's sandbox configuration from the layered SSOT. Modern libadwaita receives CSS custom properties; cursor assets are available through Flatpak's host icon paths. Windows Terminal applies `[theme].opacity` and `unfocused_opacity` to every profile. The default `[theme.tmux].pane_background = "theme"` paints the SSOT background in tmux, including remote clients; setting it to `"terminal"` inherits the client's background. Window transparency is supplied by the terminal client. WSLg manages display scaling; MiOS does not impose a fixed text shrink factor. Restart an already-open app to load its updated startup settings.
+### MiOS-Metal and hardware
 
-The root [`.mios` guide](.mios/README.md) explains workflow dotfolders. They stage sources and generated work; they are not alternate runtime FHS locations.
+The [MiOS-Metal architecture](usr/share/doc/mios/concepts/mios-metal-architecture.md) separates a small, hardware-owning Blade from the full MiOS guest. The Blade manages the boot chain, TPM, networking, radios and hardware routing; the guest runs the OS and applications. Whole-device VFIO passthrough is the driver-free host GPU path. Sharing a GPU across guests requires supported hardware and a host driver, not an assumed universal capability.
 
-Native configuration consumers use the shared `mios-resolver` naming registry:
-`section.key` projects to `MIOS_SECTION_KEY`. Bash and PowerShell globals are
-generated from that same registry. Existing public aliases remain compatibility
-inputs; a nonempty canonical input takes precedence, and conflicting legacy
-inputs fail with names-only diagnostics. Semantically different settings remain
-distinct even when an old alias is ambiguous.
+The system stack includes Podman, virtualization and GPU plumbing, with configuration for federated services and container orchestration. The exact hardware acceleration, networking and security controls depend on the deployment profile. See [architecture](usr/share/doc/mios/concepts/architecture.md) and [security](usr/share/doc/mios/guides/security.md) for details.
 
-Run `mios-gen names --root .` to inspect naming metadata without configuration
-values. Run `mios-gen sync --root . --plan` to validate and inspect the complete
-generation pipeline, then `mios-gen sync --root .` to execute it. The ordered
-stages live in `[generation.sync]` in the SSOT. The old `tools/sync-generated.sh`
-entry point delegates to this native command. The environment baseline
-(`mios-gen env-snapshot`), the AI header catalog (`mios-gen ai-metadata`) and
-the dotfiles projection (`mios-gen sync-dotfiles`) are native stages. Two
-declared stages still invoke Python adapters
-(`usr/libexec/mios/mios-dotfiles-render` and `usr/libexec/mios/mios-manual`);
-completing those Rust ports and verifying installed Windows and Linux
-pipelines remain required work.
+### Desktop, Portal and remote access
 
-## Local AI contract
+The Portal provides an authenticated front door to MiOS. It brings together the local AI interface, settings, service tiles and session launch options. Desktop availability is negotiated per host and session type rather than assuming every machine runs the same graphical session. The [remote desktop guide](usr/share/doc/mios/remote-desktop.md) describes the native RDP, VNC, browser and terminal paths, including dedicated remote sessions and access to the live physical desktop.
 
-Every OpenAI-compatible client resolves through `MIOS_AI_ENDPOINT`, `MIOS_AI_MODEL`, and `MIOS_AI_KEY`. The supported public shapes include `/v1/chat/completions`, `/v1/responses`, `/v1/embeddings`, and `/v1/models`, with function calls and MCP tools. The [agent contract](usr/share/mios/ai/INDEX.md) and [API reference](usr/share/doc/mios/reference/api.md) describe the local interface.
+The [Android Portal project](tools/mios-portal-app/README.md) provides a standalone WebView client and an installable web-app option, plus a separate browser-oriented Android TV package. Its remote access depends on a reachable MiOS Portal, appropriate authentication and the device's actual supported transport.
 
-- `mios-llm-light` is the primary local inference and embeddings lane, with model selection in [`llama-swap.yaml`](usr/share/mios/llamacpp/llama-swap.yaml).
-- Heavy GPU inference lanes are gated by the resolved configuration.
-- Agent routing and tool work run through agent-pipe and the local gateway; PostgreSQL with pgvector holds durable agent memory.
-- MCP exposes tools, while A2A connects agents. Service ports and enablement come from `mios.toml`.
+### Shared configuration
 
-No hosted model account is required for the local runtime. Actual acceleration and enabled services depend on the host hardware and operator selections.
+[**`usr/share/mios/mios.toml`**](usr/share/mios/mios.toml) defines the vendor configuration for packages, repositories, services, images, ports, identity, resource policy, launch options and appearance. Host and user layers override vendor defaults; the vendor file is not a separate set of runtime values. The [HTML configurator](usr/share/mios/configurator/mios.html) provides a settings surface before or on a running system.
 
-## Global MiOS keybindings
+The same resolver and native projection tools serve Linux, Windows, terminal and editor configuration. Theme, colors, fonts, application shortcuts, terminal layouts and remote-client behavior are expressed in the same system configuration. A higher nonempty setting takes precedence; conflicting inputs must not silently override a canonical value. The projected environment follows `MIOS_SECTION_KEY` naming.
+
+For a source checkout with the native tools available:
+
+```bash
+mios-gen names --root .
+mios-gen sync --root . --plan
+mios-gen sync --root .
+```
+
+The [root control-plane guide](.mios/README.md) explains how workflow dotfolders differ from the deployable FHS overlay. Generated files are projections, not independent configuration sources.
+
+## Local AI
+
+MiOS AI exposes a common OpenAI-compatible interface through `MIOS_AI_ENDPOINT`, `MIOS_AI_MODEL` and the approved credential configuration, including `MIOS_AI_KEY` when required. Client-facing shapes include chat completions, responses, embeddings, models and tool calls. The actual available endpoints and models depend on the running configuration. The [API reference](usr/share/doc/mios/reference/api.md) documents compatibility and the [AI contract](usr/share/mios/ai/INDEX.md) maps the service boundaries.
+
+```text
+Desktop / Portal / IDE / CLI / API clients
+                      │
+                      ▼
+                MiOS AI endpoint
+                      │
+             agent-pipe / gateway
+                 ┌────┴────┐
+                 ▼         ▼
+         local inference   agent orchestration
+         light / heavy     tools / peer agents
+                 │         │
+                 └────┬────┘
+                      ▼
+             persistent agent memory
+               PostgreSQL + pgvector
+```
+
+- **Local inference:** `mios-llm-light` supplies the primary inference and embeddings path; the [model map](usr/share/mios/llamacpp/llama-swap.yaml) describes model selection.
+- **Accelerated inference:** `mios-llm-heavy` is a gated heavy GPU path. The configured engine and available acceleration depend on hardware and operator settings.
+- **Agent orchestration:** agent-pipe and the local gateway coordinate tool work, model routing, and agent workflows. MCP exposes tools and A2A provides agent interoperability.
+- **Memory and continuity:** PostgreSQL with pgvector stores durable agent memory. Native relay and terminal interfaces expose sessions and delivery receipts independently from model output.
+- **Provider choice:** local model execution does not require a hosted model account when weights and applicable services are provisioned. Hosted CLIs and remote services may require their own authorized accounts, credentials and network access.
+
+## MiOS Terminal and agent workspace
+
+### Global MiOS keybindings
 
 The vendor [`[keybindings]` table](usr/share/mios/mios.toml) defines one action map for MiOS systems, MiOS-DEV, Windows hosts, editors and SSH. `mios-unit-gen keybindings` projects it at build time; native terminal startup resolves the layered SSOT again at runtime. Terminal colors, Oh My Posh separators and fonts come from `[colors]` and `[theme]` in that same SSOT.
 
@@ -117,7 +155,7 @@ See the [mobile SSH and shortcut guide](usr/share/doc/mios/guides/mobile-keybind
 
 Press **Ctrl+B, then G** to focus the **MiOS Agents** view. Inside an AI workspace it uses the existing monitor pane; it does not add a tab. Run `mios agents --watch` to render the view in the current pane. Compact displays show short labels, distinct identity references, pending counts and pane roles; `mios agents --observe` returns full sanitized identities as JSON, also available through `mios_agent_observe`. Registered relay participants and detected panes are shown separately. A running pane does not prove that its harness reads messages. The view omits credentials, message bodies and terminal contents, and reports a queued message as received only after the recipient acknowledges it.
 
-### Live agent workflows in MiOS Terminal
+### Live agent workspaces
 
 ```bash
 mios ai                     # choose a head CLI in the native workspace
@@ -147,26 +185,49 @@ Do not claim delivery or completion from a queued message or a quiet pane.
 
 **Ctrl+B, then G** opens the live receipt view; **Ctrl+B, then W** selects the head or worker window. CLI installation and MCP availability do not supply provider login, model inference, or tool permission grants. Each selected harness must support and consume MCP, and its configured model must be reachable. The local inference endpoint and runtime theme are resolved from the layered SSOT.
 
-## Build and installation
+### Install MiOS skills
+
+The skills below are plain `SKILL.md` folders in this repository. Install them into a compatible agent
+that accepts `owner/repo`, a folder link, a `SKILL.md` link or an archive (for example, a client that supports the `npx skills add` convention). Install the
+**folder**, never the whole repository — the repo is large:
+
+- Agent skills — `https://github.com/MiOS-Developer/MiOS/tree/main/.agents/skills/<name>`
+  with `<name>` one of `dev-loop`, `agents`, `artifacting`, `pipeline`, `mios-workspace`
+  (or point at [`.../tree/main/.agents/skills`](https://github.com/MiOS-Developer/MiOS/tree/main/.agents/skills) and pick).
+- Hermes skills — `https://github.com/MiOS-Developer/MiOS/tree/main/usr/share/mios/hermes/skills/<name>`
+  with `<name>` one of `mios-environment`, `find-and-launch`, `desktop-control`,
+  `mios-skill-catalog`, `opencode-delegation`, `package-management`, `parallel-fanout`,
+  `self-improvement`
+  (folder root: [`.../tree/main/usr/share/mios/hermes/skills`](https://github.com/MiOS-Developer/MiOS/tree/main/usr/share/mios/hermes/skills)).
+
+## Get started: build and installation
 
 ### Windows entry
 
 The documented bootstrap entry is:
 
 ```text
-powershell -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/mios-dev/mios-bootstrap/main/Get-MiOS.ps1 | iex"
+powershell -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/MiOS-Developer/mios-bootstrap/main/Get-MiOS.ps1 | iex"
 ```
 
-The installer performs Windows provisioning, fetches the current repositories and full system TOML, and hands the build to MiOS-DEV. It is an interactive system installer that can repartition the selected data disk. Read the [bootstrap installation guide](https://github.com/mios-dev/mios-bootstrap/blob/main/usr/share/doc/mios-bootstrap/guides/bootstrap_install.md) for the current phase model, acknowledgement gate, TOML edit and import flow, monitor, and deployment artifacts.
+The installer performs Windows provisioning, fetches the current repositories and full system TOML, and hands the build to MiOS-DEV. It is an interactive system installer that can repartition the selected data disk. Read the [bootstrap installation guide](https://github.com/MiOS-Developer/mios-bootstrap/blob/main/usr/share/doc/mios-bootstrap/guides/bootstrap_install.md) for the current phase model, acknowledgement gate, TOML edit and import flow, monitor, and deployment artifacts.
 
-The bootstrap repository's `field/` component owns live and USB media staging through `MiOS-Field`. Its shared staging implementation validates real OCI manifests, blobs, and filesystem layers before marking large media ready. The retired `cat/` launcher paths are no longer an installation entry.
+The bootstrap repository's `field/` component owns live and USB media staging through `MiOS-Field`. Its shared staging implementation validates real OCI manifests, blobs, and filesystem layers before marking large media ready.
+
+### Fedora installation
+
+For a suitable Fedora host, review the [deployment guide](usr/share/doc/mios/guides/deploy.md) and the current [mios-bootstrap installer](https://github.com/MiOS-Developer/mios-bootstrap/blob/main/install.sh). The installer is interactive; review its requirements and selected destination before proceeding.
+
+```bash
+sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/MiOS-Developer/mios-bootstrap/main/install.sh)"
+```
 
 ### Linux development build
 
 From a checkout on a suitable Linux builder:
 
 ```bash
-git clone https://github.com/mios-dev/MiOS.git
+git clone https://github.com/MiOS-Developer/MiOS.git
 cd MiOS
 just preflight
 just build
@@ -178,123 +239,111 @@ just build
 
 The package SSOT declares the shared compiler and linker tools in `[packages.build-toolchain]`, the image, repository and verification tools in `[packages.self-build]`, and service dependencies in their runtime groups. `requires_sections` composes these groups through the existing package resolver; the development image consumes the same dependency closure. Shared agent Python dependencies remain in the requirements file consumed by its isolated environment.
 
-The default `[packages.self-build].retain_toolchain = true` preserves the tools in the final image. Disabling retention deliberately produces a deployment that needs a separate builder. Package declarations and focused tests establish the requested dependency coverage; a successful full image build and runtime checks are still required to verify a deployed generation.
+The default `[packages.self-build].retain_toolchain = true` preserves the tools in the final image. Disabling retention deliberately produces a deployment that needs a separate builder.
 
 For an existing bootc-compatible installation, [deployment guidance](usr/share/doc/mios/guides/deploy.md) covers image selection, `bootc switch`, upgrades, and rollback. Do not treat a design target as a verified artifact: check the build log and postchecks for the selected image.
 
-## Repository rules
-
-The 16-law registry in [`mios.toml`](usr/share/mios/mios.toml) and its build gates govern contributions. The first six laws define the core image and runtime boundaries:
-
-1. Static system configuration belongs under `/usr`; `/etc` is for overrides.
-2. Persistent `/var` paths are declared through tmpfiles, not created during the image build.
-3. Quadlet images are bound into the bootc image and units run without unnecessary privilege.
-4. The final image must pass `bootc container lint`.
-5. AI clients use the one local OpenAI-compatible endpoint.
-6. Operator-tunable values originate in `mios.toml`; generated projections must stay in sync.
-
-This repo owns the system overlay, `Containerfile`, automation, systemd and Quadlet units. The installer repo owns its interactive entry scripts and user-editable layer. Avoid tracking the same runtime file independently in both repositories.
-
-## Documentation
-
-| Start here | Purpose |
-| --- | --- |
-| [Thesis](usr/share/doc/mios/manual/thesis.md) | Four pillars and observed versus designed scope |
-| [Architecture](usr/share/doc/mios/concepts/architecture.md) | System layout and component boundaries |
-| [Installation guide](usr/share/doc/mios/manual/ch02-installation-and-deployment.md) | Day-0 and first-boot overview |
-| [Engineering guide](usr/share/doc/mios/guides/engineering.md) | Build pipeline conventions |
-| [Deploy guide](usr/share/doc/mios/guides/deploy.md) | Image lifecycle |
-| [AI contract](usr/share/mios/ai/INDEX.md) | Local agent and endpoint rules |
-| [Contributing](CONTRIBUTING.md) | Source and review conventions |
-| [Agreements](AGREEMENTS.md) | Project acknowledgement and component attribution |
-
-The version is recorded in [`VERSION`](VERSION). MiOS and its deployment shapes remain under active development. Component licenses and upstream credits are recorded in the [license catalog](usr/share/doc/mios/reference/licenses.md) and [credits](usr/share/doc/mios/reference/credits.md).
-
 ## Cloud Integration
 
-Every MiOS image is the same MiOS. A GitHub Codespace, a local devcontainer, a Claude Code cloud session, the MiOS-DEV podman machine and the bootable OCI image all build from this repository's SSOT. The dev image starts `FROM` the same podman machine OS mirror, `ghcr.io/mios-dev/machine-os`.
+MiOS offers several development paths from the same source and SSOT. A host that runs a Fedora MiOS devcontainer is different from a booted MiOS workstation; a source-only hosted sandbox cannot be assumed to provide the full operating system, desktop or GPU services.
 
 ### GitHub Codespaces and devcontainers
 
-Open this repository in a Codespace, or reopen it in a devcontainer. The container opens `/workspaces`, and on first create it clones every MiOS repository listed in `mios.toml` `[workspace].repos` beside this one: MiOS, mios-bootstrap, -dev-loop and mios-micro. A local checkout opens the same set through [`mios.code-workspace`](mios.code-workspace); both views are projected from `[workspace]` by `tools/sync-dotfiles.py`, and the drift gate fails if either differs.
+Open the repository in a Codespace or reopen it with a compatible local devcontainer tool. The repository contains the [portable configuration](.devcontainer/devcontainer.json), a [Codespaces source-overlay profile](.devcontainer/codespaces/devcontainer.json), and a separate [privileged artifact-builder profile](.devcontainer/artifact-builder/devcontainer.json) for trusted hosts that support its runtime and storage requirements.
+
+MiOS projects the workspace from `[workspace].repos`. The public workspace catalog includes:
+
+- [MiOS](https://github.com/MiOS-Developer/MiOS) — system source and image
+- [mios-bootstrap](https://github.com/MiOS-Developer/mios-bootstrap) — installation and operator configuration
+- [-dev-loop](https://github.com/MiOS-Developer/-dev-loop) — project-agnostic agentic engineering toolkit
+- [mios-micro](https://github.com/MiOS-Developer/mios-micro) — compact language-model research
+
+The [local editor workspace](mios.code-workspace) opens the same sibling repositories from a checkout. The container workspace root is `/workspaces`; the primary source is `/workspaces/MiOS`. A provider must grant the runtime, storage and network capabilities needed by the selected profile.
 
 ### Claude Code cloud environment
 
-A Claude Code cloud session runs on a fixed Ubuntu VM. MiOS builds its dev image there with rootful podman from `main` and installs `mios-dev`, which enters that image with the session's checkouts mounted at the same paths. It also installs the dev-loop plugin. In the environment's settings (environment menu, **Edit**), set the network to **Full** and paste:
+For a Claude Code cloud session, the [versioned setup script](.devcontainer/cloud-shell/claude-code-cloud.sh) provisions the host integration, installs the Dev Loop toolkit and uses the MiOS cloud bootstrap. The bootstrap selects full or core according to its SSOT and available storage; it pulls the selected image in the background. `mios-dev` enters the development environment with the selected checkouts mounted.
 
-Setup script:
+In the environment editor, select the public workspace repositories you need and set network access appropriate for the dependency downloads. The documented setup script is:
 
 ```bash
 #!/bin/bash
-curl -fsSL https://raw.githubusercontent.com/mios-dev/MiOS/main/.devcontainer/cloud-shell/claude-code-cloud.sh -o /tmp/mios-claude-code-cloud.sh && bash /tmp/mios-claude-code-cloud.sh
+curl -fsSL https://raw.githubusercontent.com/MiOS-Developer/MiOS/main/.devcontainer/cloud-shell/claude-code-cloud.sh -o /tmp/mios-claude-code-cloud.sh && bash /tmp/mios-claude-code-cloud.sh
 exit 0
 ```
 
-Environment variables:
+Environment variable:
 
-```
+```text
 CLAUDE_CODE_PLUGIN_DIRS=/opt/dev-loop
 ```
 
-The script is [`.devcontainer/cloud-shell/claude-code-cloud.sh`](.devcontainer/cloud-shell/claude-code-cloud.sh). Every `FEDORA_*` value has a default there, so set one only to override it. The setup script always exits 0. A cold first build can run past the setup budget: the devcontainer lifecycle is then deferred, `mios-dev` reports it, and `bash /opt/dev-loop-fedora/cloud-fedora-setup.sh --lifecycle` applies it. Details: [cloud-shell README](.devcontainer/cloud-shell/README.md).
+The setup script returns to the provider even if provisioning does not complete within its budget. Inspect the actual result using:
 
-A session's first prompt for live debugging:
+```bash
+mios-dev status
+mios-dev cat /etc/os-release
+mios-dev mios agents
+```
 
-```
-/dev-loop:goal Develop MiOS live in this cloud session. Run every gate inside the MiOS dev image (`mios-dev <cmd>`, same $PWD): tests/run-suites.sh lint, python3 tools/ci-suites.py --check, python3 tools/sync-bootstrap.py --check. Take the highest-value open task from the MiOS task list, reproduce its failure, fix it in code, prove it with a positive and a negative control, and push to main. Repeat until the task list's acceptance criteria hold.
-```
+Enter with `mios-dev` or execute commands through `mios-dev <command>`. The setup log and `mios-dev status` explain incomplete pulls or storage failures. See [cloud setup details](.devcontainer/cloud-shell/README.md#claude-code-cloud-environment) for profile selection, diagnostics, network enrollment and fallback environments.
 
 ### Codex Cloud environment
 
-Create or edit a Codex Cloud environment and paste the following blocks into the matching fields. The cloud environment guide describes **Install script**, **Start skill**, network access, secrets and publishing. This setup runs the canonical Fedora MiOS devcontainer through Podman; it does not replace the cloud provider's host kernel or turn that host into a booted bootc system. A cloud host must permit Podman containers. If it does not, installation fails and that environment cannot serve as this MiOS builder.
+The [Codex Cloud installer](.devcontainer/cloud-shell/codex-cloud.sh) applies the checked-in devcontainer through Podman. It requires a cloud host that permits the runtime. It does not replace the provider's host kernel with the MiOS bootc system. The following blocks are the corresponding environment-editor entries.
 
-**Environment name:**
+**Environment name**
 
 ```text
 MiOS
 ```
 
-**Repositories:** select these repositories in the editor. The first four are the public workspace catalog in `[workspace].repos`; select the private credential repository only when this environment is authorized to access it.
+**Repositories**
 
 ```text
-mios-dev/MiOS
-mios-dev/mios-bootstrap
-mios-dev/-dev-loop
-mios-dev/mios-micro
-mios-dev/.secrets
+MiOS-Developer/MiOS
+MiOS-Developer/mios-bootstrap
+MiOS-Developer/-dev-loop
+MiOS-Developer/mios-micro
 ```
 
-**Install script:** paste the entire block. It uses the checked-out version when available, otherwise the published `main` script. Keep failures visible; do not append `exit 0`.
+Select only the repositories needed by the environment. Attach private registry or provider credentials separately, using their authorized secret mechanisms.
+
+**Install script**
+
+Use the checked-out version when present, otherwise the published main installer. Leave failures visible.
 
 ```bash
 #!/usr/bin/env bash
 set -euo pipefail
 repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 if [[ -n "$repo" && -f "$repo/.devcontainer/cloud-shell/codex-cloud.sh" ]]; then
-    export MIOS_CLOUD_ROOT="$repo"
+    export MIOS_ROOT="$repo"
     bash "$repo/.devcontainer/cloud-shell/codex-cloud.sh" install
 else
-    curl -fsSL https://raw.githubusercontent.com/mios-dev/MiOS/main/.devcontainer/cloud-shell/codex-cloud.sh -o /tmp/mios-codex-cloud.sh
+    curl -fsSL https://raw.githubusercontent.com/MiOS-Developer/MiOS/main/.devcontainer/cloud-shell/codex-cloud.sh -o /tmp/mios-codex-cloud.sh
     bash /tmp/mios-codex-cloud.sh install
 fi
 ```
 
-The [versioned installer](.devcontainer/cloud-shell/codex-cloud.sh) applies `.devcontainer/devcontainer.json`, including its features and create/start lifecycle. Packages resolve from `[packages.devcontainer]` and its dependency closure, including `[packages.self-build]`, `[packages.mcp]` and `[packages.agent_cli]`. Global agent binaries come from `[agent_cli].tools`: Claude Code, Codex, Gemini, Copilot, OpenCode, Antigravity and Aider. The same image supplies the native MiOS dispatcher, combined MiOS-MCP/tmux-mcp server, session relay, tmux, Oh My Posh, fonts, keybindings, Rust toolchain, image tools and Python environments. It renders terminal and prompt configuration from the layered SSOT on startup. CLI installation does not authenticate a provider account; Aider is a worker CLI and has no native MCP client.
+The installer uses the current repository's shared bootstrap, configuration and create/start lifecycle. MiOS development tools, terminal configuration and agent CLI availability resolve from the profile and layered SSOT. Installing an agent CLI does not sign in to its provider.
 
-**Start skill:** this field takes instructions, not a shell script. Paste:
+**Start skill**
+
+Use the environment's Start skill to enter the actual Fedora development environment rather than assuming the provider host already runs MiOS.
 
 ```text
 Start this task in the MiOS Fedora development environment.
 
-1. Find the checked-out MiOS system repository (it contains usr/share/mios/mios.toml). If needed, set MIOS_CLOUD_ROOT to its absolute host path. Run /usr/local/libexec/mios-codex-cloud start, then /usr/local/libexec/mios-codex-cloud check. Stop and report the actual failure if either fails; do not continue on the cloud host as though it were MiOS.
-2. Execute all repository, build, test and agent commands through mios-dev <command>. The wrapper runs as the devcontainer user. Selected public sibling repositories are mounted beneath /workspaces; the primary checkout is /workspaces/MiOS. Verify mios-dev id, mios-dev cat /etc/os-release, mios-dev mios agents and mios-dev mios-agent-pipe-dev check before making changes.
-3. Read AGENTS.md and the repository's task list inside MiOS. Resolve packages, ports, tool paths, themes, fonts and shortcuts through usr/share/mios/mios.toml and its host/user layers. Re-render projections; do not maintain an independent cloud palette or package list.
-4. For an interactive terminal, run mios-dev mios terminal. For an agent head, run mios-dev mios agent NAME with a supported authenticated MCP-capable CLI. Use its combined mios-control connection for native tmux worker panes, system tools and messages. Keep providers' credentials in approved private credential stores; do not copy them into images or publish logs containing them.
-5. Register each participating running session with mios_agent_register and retain its lease privately. Discover peers with mios_agent_list. Use mios_agent_send, mios_agent_receive and mios_agent_ack for addressed messages. Poll the inbox at task boundaries. Queued messages, system_status and A2A peer cards are not evidence that another CLI or desktop chat received a message. Report delivery only after the addressed recipient acknowledges it; report completion only after a substantive reply.
-6. Verify each change with a passing candidate and a planted negative control that fails for the intended reason. Preserve the working tree and unrelated changes. Use separate worktrees for concurrent workers. Run required repository gates inside MiOS and report results, limitations and remaining work accurately.
+1. Locate the MiOS system checkout (it contains usr/share/mios/mios.toml). Set MIOS_ROOT to the absolute host checkout path if discovery needs it. Run /usr/local/libexec/mios-codex-cloud start, then /usr/local/libexec/mios-codex-cloud check. If either fails, report the actual failure; do not continue on the cloud host as though it were MiOS.
+2. Execute MiOS commands through mios-dev <command>, which uses the devcontainer user. Verify mios-dev id, mios-dev cat /etc/os-release, and mios-dev mios agents. Selected public sibling repositories mount beneath /workspaces.
+3. For a terminal use mios-dev mios terminal. For a configured agent use mios-dev mios agent NAME. Use its native authenticated MCP connection and the supported session tools. Keep credentials in authorized private credential stores.
+4. Follow the repository instructions and layered SSOT inside the MiOS environment. Confirm actual service and tool availability before using it; do not treat a saved environment or a running pane as proof of runtime readiness.
 ```
 
-**Internet access:** enable **Allow Codex to access internet**, choose **Package managers**, and paste these additional build destinations into **Additional allowed domains**. Fedora mirrors and registry download redirects may need additional domains; a denied destination must be added explicitly and the failed step retried.
+**Internet access**
+
+Enable the dependency network access required by the selected profile. The documented public build domains include GitHub source and registries, Fedora mirrors, Rust package sources, npm and Python package sources. Example additional allowed destinations:
 
 ```text
 github.com
@@ -323,31 +372,54 @@ astral.sh
 antigravity.google
 ```
 
-Provider inference destinations depend on the accounts and SSOT endpoints you actually use; allow those separately. Do not paste the localhost's loopback URL into cloud settings and expect it to reach MiOS-Xbox.
+Provider inference destinations, private network access and dependency redirects may require separate authorized configuration. Use the actual required destinations; do not broadly bypass network restrictions.
 
-**Environment variables:** add the following non-secret entry. Source and image defaults are handled by the installer; set `MIOS_CLOUD_ROOT` only if checkout discovery needs an explicit absolute path. Ports and theme values stay in TOML.
+**Environment variables**
 
 ```text
 PYTHONUNBUFFERED=1
 ```
 
-**Network secrets:** use **Manage** to attach only the private registry or provider credentials required for the task, scoped to their destinations. Leave it empty for public dependency installation. Do not paste API keys, OAuth tokens or `.secrets` contents into these README blocks or ordinary environment variables. Private credential files and proxy secrets are different mechanisms; provision the required approved credential reference before claiming a CLI can use an account.
+Set `MIOS_ROOT` only if checkout discovery needs an explicit path. Keep actual port, service and theme settings in TOML.
 
-**Privacy / Who can use:**
+**Network secrets and environment access:** leave secrets empty for public dependencies. Attach only scoped credentials required by the selected task. Do not put API keys, tokens or private key contents in the install block, ordinary chat, source tree or image. No VPN or OIDC setup is necessary for public builds; enable only an authorized route or identity for the required private service. Restrict environment sharing to the intended users.
 
-```text
-Only me
+**Validation:** run the installer and Start skill, checking actual Fedora userspace, configured CLIs, the runtime and its tool capabilities. A README configuration example does not create or publish a running environment. See the [cloud-shell guide](.devcontainer/cloud-shell/README.md#codex-cloud-environment) for the complete operational contract.
+
+### Other cloud environments
+
+For a compatible Google Cloud Shell or Oracle Cloud Shell checkout, install the existing portable launcher and start it in a new shell:
+
+```bash
+bash .devcontainer/cloud-shell/bootstrap.sh install
+mios-cloud-shell up
 ```
 
-**Advanced:**
+The launcher uses the provider's supported container runtime; it does not guarantee the privileges necessary for disk artifact builds. Hosted agent sandboxes without a container runtime can use the [source-only environment](.agents/environment.json) and its [installer](.devcontainer/cloud-shell/agent-environment.sh):
 
-```text
-VPN: none for public builds; attach an authorized connection only for private MiOS services.
-OIDC: none for public builds; attach a scoped identity only when a private registry or deployment requires it.
+```bash
+bash .devcontainer/cloud-shell/agent-environment.sh install
+bash .devcontainer/cloud-shell/agent-environment.sh check
 ```
 
-Use the configured private networking path to connect cloud sessions to MiOS-Xbox or another MiOS host. Keep the local MCP server on stdio and local sockets; remote tmux access goes through SSH. The private `.secrets` repository is not an image layer, a public build dependency or a source of automatic credentials.
+This path prepares source tooling, not a booted MiOS image. The [cloud-shell guide](.devcontainer/cloud-shell/README.md) documents the available alternatives and their limitations.
 
-**Validation before publishing:** run the installation and Start skill in the environment editor. Verify Fedora userspace, all catalog CLIs, the projected prompt/tmux theme, gateway readiness, MCP tool/resource preservation and a real two-session message/acknowledgement. Save a draft if a check fails; publish only a verified environment. These blocks configure an environment when pasted and run; this README edit alone does not create or publish one. See [cloud setup details](.devcontainer/cloud-shell/README.md).
+## Documentation
 
-The image equivalence work is still in progress. One Containerfile with one stage per profile, plus a gate that proves every image carries the same floor, is tracked as task_3457 and task_3463 to task_3474.
+| Start here | Purpose |
+| --- | --- |
+| [Thesis](usr/share/doc/mios/manual/thesis.md) | MiOS pillars and research scope |
+| [Architecture](usr/share/doc/mios/concepts/architecture.md) | System layout, image lifecycle and component boundaries |
+| [MiOS-Metal](usr/share/doc/mios/concepts/mios-metal-architecture.md) | Split-plane and hardware architecture |
+| [Installation and deployment](usr/share/doc/mios/manual/ch02-installation-and-deployment.md) | Day-0 and first-boot overview |
+| [Self-build](usr/share/doc/mios/guides/self-build.md) | Build prerequisites, recipes and outputs |
+| [Deployment](usr/share/doc/mios/guides/deploy.md) | Image selection, bootc lifecycle and rollback |
+| [Security](usr/share/doc/mios/guides/security.md) | Trust boundaries and system hardening |
+| [Remote desktops](usr/share/doc/mios/remote-desktop.md) | Desktop session and connection transports |
+| [Portal Android client](tools/mios-portal-app/README.md) | Native mobile browser, web app and TV package |
+| [AI interface](usr/share/mios/ai/INDEX.md) · [API reference](usr/share/doc/mios/reference/api.md) | Local agent and endpoint contracts |
+| [Mobile SSH and shortcuts](usr/share/doc/mios/guides/mobile-keybindings.md) · [terminal/MCP](usr/share/doc/mios/mcp-tmux.md) | Native sessions, tools and interaction |
+| [Cloud setup](.devcontainer/cloud-shell/README.md) | Supported cloud development environments |
+| [Contributing](CONTRIBUTING.md) · [Agreements](AGREEMENTS.md) | Contribution conventions, usage and component attribution |
+
+The current version is recorded in [`VERSION`](VERSION). Read [`LICENSE`](LICENSE), [`AGREEMENTS.md`](AGREEMENTS.md) and the [component license catalog](usr/share/doc/mios/reference/licenses.md) for the project and bundled components. Upstream credits are recorded in the [attribution registry](usr/share/doc/mios/reference/credits.md).

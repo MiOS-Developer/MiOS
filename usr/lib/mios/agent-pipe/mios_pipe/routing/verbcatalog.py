@@ -51,6 +51,18 @@ def _normalize_verb_catalog_entry(entry: dict) -> dict:
         entry["params"] = norm_params
     return entry
 
+_POLICY_FIELDS = ("sensitive", "sandbox_profile")
+
+
+def _with_policy(cat: dict, toml_cat: dict) -> dict:
+    """Add the protection marks from mios.toml: the verb table has no column for them."""
+    for name, entry in cat.items():
+        for field in _POLICY_FIELDS:
+            if field in (toml_cat.get(name) or {}):
+                entry[field] = toml_cat[name][field]
+    return cat
+
+
 def _load_verb_catalog() -> dict:
     """Parse mios.toml [verbs.*] sections into the canonical verb
     catalog. Each entry: {section, sig, desc, tier, permission, params:
@@ -92,6 +104,7 @@ def _load_verb_catalog() -> dict:
                                        if str(x).strip()],
                     "parallel_limit": int(vcfg.get("parallel_limit", 0) or 0),
                     "conflict_group": str(vcfg.get("conflict_group", "") or "").strip(),
+                    **{field: vcfg[field] for field in _POLICY_FIELDS if vcfg.get(field)},
                 })
     except Exception as e:
         log.warning("verb catalog load failed: %s", e)
@@ -184,7 +197,7 @@ def _load_verb_catalog() -> dict:
             if not _DB_UNREACHABLE:
                 db_cat = _load_verb_catalog_from_db()
                 if db_cat:
-                    return db_cat
+                    return _with_policy(db_cat, pure_toml_cat)
             return cat
         else:
             import threading
@@ -192,7 +205,7 @@ def _load_verb_catalog() -> dict:
                 try:
                     db_cat = _load_verb_catalog_from_db()
                     if db_cat:
-                        divs = _compare_catalogs(pure_toml_cat, db_cat)
+                        divs = _compare_catalogs(pure_toml_cat, _with_policy(db_cat, pure_toml_cat))
                         if divs:
                             import mios_db_config
                             mios_db_config.record_divergence(divs)

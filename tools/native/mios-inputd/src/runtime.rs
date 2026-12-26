@@ -45,6 +45,8 @@ pub struct Options {
     /// the session; there is no virtual pad clone: a captured app in the session reads the assigned node itself (the
     /// grab is released while it owns the pad).
     pub nested: Option<crate::nested::Session>,
+    /// Run inside a greetd greeter session (CLASS=greeter only, cursor mode on by default, no desktop actions).
+    pub greeter: bool,
 }
 struct RunningDevice {
     device: Device,
@@ -63,6 +65,124 @@ struct RunningDevice {
     suspended: bool,
     /// Deflected stick suppression until neutral zero-crossing.
     neutral_rearming: bool,
+    /// The inputs the glass keyboard took (their releases go to it as well).
+    osk: crate::osk::PadRoute,
+    /// The controller's own touchpad and its Guide mirror (touchpad.rs); None: no touchpad, or the mirror is off.
+    touch: Option<TouchLink>,
+}
+/// A controller's touchpad, the virtual touchpad it is replayed on while Guide is held, and the replay's state.
+struct TouchLink {
+    node: linux::TouchpadNode,
+    output: VirtualDevice,
+    mirror: crate::touchpad::Mirror,
+    extra: usize,
+    spacing: i32,
+    /// The grab failed during this Guide hold (another reader holds the touchpad): said once, retried next hold.
+    grab_failed: bool,
+}
+/// The Guide mirror for the pad node `pad`, when [keybindings.global.controller.touchpad].guide_mirror is on and the
+/// controller has a touchpad (a sibling input device under the same parent). Only the host bridge on the desktop seat
+/// makes one: no greeter, nested seat or fixture.
+fn touch_link(pad: &Path, global: &GlobalConfig, opt: &Options) -> Option<TouchLink> {
+    let cfg = &global.controller.touchpad;
+    if !cfg.guide_mirror || !opt.bridge || opt.fixture_only || opt.greeter || opt.nested.is_some() {
+        return None;
+    }
+    let event = pad.file_name()?.to_str()?;
+    let node_path = Path::new("/dev/input").join(crate::touchpad::sibling_touchpad(Path::new("/sys"), event)?);
+    let made = (|| -> std::io::Result<TouchLink> {
+        let node = linux::TouchpadNode::open(&node_path)?;
+        let output = VirtualDevice::touchpad(pad, &node, cfg.width_mm)?;
+        let spacing = node.units_per_mm(cfg.width_mm) * i32::try_from(cfg.finger_spacing_mm).unwrap_or(10);
+        let mirror = crate::touchpad::Mirror::new(cfg.extra_fingers, spacing, node.x_range(), node.slots);
+        Ok(TouchLink { node, output, mirror, extra: cfg.extra_fingers, spacing, grab_failed: false })
+    })();
+    match made {
+        Ok(link) => {
+            eprintln!(
+                "{}",
+                serde_json::json!({"touchpad":"guide-mirror","device":pad,"node":node_path,"virtual":link.output.name,"extra_fingers":link.extra})
+            );
+            Some(link)
+        }
+        Err(e) => {
+            eprintln!(
+                "{}",
+                serde_json::json!({"touchpad":"unavailable","device":pad,"node":node_path,"reason":e.to_string()})
+            );
+            None
+        }
+    }
+}
+/// The controller's touchpad this tick. While Guide is held on the desktop seat it is grabbed and replayed on its
+/// virtual touchpad with the extra fingers; a finger landing marks the Guide press as used (no Guide tap). Releasing
+/// Guide lifts every replayed finger and gives the touchpad back. Otherwise the desktop reads it, and the copies this
+/// descriptor queued are dropped. A read or write error ends the mirror for this controller.
+fn step_touchpad(path: &Path, dev: &mut RunningDevice) {
+    let Some(link) = dev.touch.as_mut() else {
+        return;
+    };
+    let held = dev.router.guide_held() && !dev.suspended && dev.session.is_none();
+    if !held {
+        link.grab_failed = false;
+    }
+    let step = (|| -> std::io::Result<bool> {
+        if held && !link.node.grabbed() && !link.grab_failed {
+            // What queued before the grab went to the desktop too.
+            link.node.read_events()?;
+            if let Err(e) = link.node.grab() {
+                link.grab_failed = true;
+                eprintln!(
+                    "{}",
+                    serde_json::json!({"touchpad":"grab-refused","device":path,"node":link.node.path,"reason":e.to_string()})
+                );
+                return Ok(false);
+            }
+            link.mirror = crate::touchpad::Mirror::new(link.extra, link.spacing, link.node.x_range(), link.node.slots);
+        }
+        let events = link.node.read_events()?;
+        if !link.node.grabbed() {
+            return Ok(false);
+        }
+        let mut frame: Vec<_> = events.into_iter().flat_map(|e| link.mirror.feed(e)).collect();
+        if !held {
+            frame.extend(link.mirror.lift());
+            link.node.release();
+        }
+        if !frame.is_empty() {
+            link.output.write(&frame)?;
+        }
+        Ok(link.mirror.take_began())
+    })();
+    match step {
+        Ok(true) => dev.router.guide_used(),
+        Ok(false) => {}
+        Err(e) => {
+            eprintln!(
+                "{}",
+                serde_json::json!({"touchpad":"mirror-stopped","device":path,"reason":e.to_string()})
+            );
+            dev.touch = None;
+        }
+    }
+}
+/// [keybindings.global.controller.osk] resolved for the pad loop: where the keyboard bridge answers and which
+/// buttons it may take. None: off (SSOT, greeter, nested session, or no runtime dir).
+struct OskRoute {
+    socket: PathBuf,
+    timeout: Duration,
+    controls: BTreeMap<u16, crate::osk::Control>,
+}
+fn osk_route(global: &GlobalConfig, opt: &Options) -> Option<OskRoute> {
+    if opt.greeter || opt.nested.is_some() {
+        return None;
+    }
+    let cfg = &global.controller.osk;
+    Some(OskRoute {
+        socket: crate::osk::socket_path(cfg)?,
+        timeout: Duration::from_millis(cfg.request_timeout_ms),
+        controls: crate::osk::control_map(&cfg.controls),
+    })
 }
 #[derive(Clone)]
 struct CapturedTmux {
@@ -903,6 +1023,18 @@ fn signature() -> Result<String, String> {
     std::env::var("HYPRLAND_INSTANCE_SIGNATURE")
         .map_err(|_| "selected compositor signature missing".into())
 }
+/// C-16: a child (an action, a bounded helper) talks to the compositor this process follows, not the one in the
+/// environment it inherited. After a log out and log in that inherited HYPRLAND_INSTANCE_SIGNATURE names the old,
+/// gone instance: PS5 Dec 22, the Guide double tap ran mios-gen hyprland-3d-toggle against it and nothing happened
+/// until mios-inputd was restarted.
+fn follow_compositor(command: &mut Command) -> &mut Command {
+    if let Ok(sig) = signature().map(|s| s.trim().to_owned()) {
+        if !sig.is_empty() && !sig.contains('/') && !sig.contains("..") {
+            command.env("HYPRLAND_INSTANCE_SIGNATURE", sig);
+        }
+    }
+    command
+}
 fn proc_start(proc_root: &Path, pid: u32) -> Option<(u32, u64)> {
     let stat = std::fs::read_to_string(proc_root.join(pid.to_string()).join("stat")).ok()?;
     let rest = &stat[stat.rfind(')')? + 1..];
@@ -1030,6 +1162,9 @@ fn console_seat(f: &BTreeMap<String, String>) -> Seat {
 }
 /// C-16 / INV-8: the seat view of `uid` from logind's runtime state (users/<uid>, sessions/<id>, seats/<seat>).
 pub fn seat_view(state: &Path, uid: u32) -> SeatView {
+    seat_view_for_class(state, uid, false)
+}
+pub fn seat_view_for_class(state: &Path, uid: u32, greeter: bool) -> SeatView {
     let foreign = |r: &str| SeatView {
         seat: Seat::Foreign(r.into()),
         graphical_vt: None,
@@ -1083,10 +1218,13 @@ pub fn seat_view(state: &Path, uid: u32) -> SeatView {
             graphical_vt,
         };
     };
-    if f.get("UID").and_then(|u| u.parse::<u32>().ok()) != Some(uid)
-        || f.get("CLASS")
-            .is_some_and(|c| !["user", "user-early"].contains(&c.as_str()))
-    {
+    let class_ok = if greeter {
+        f.get("CLASS").map(String::as_str) == Some("greeter")
+    } else {
+        f.get("CLASS")
+            .is_none_or(|c| ["user", "user-early"].contains(&c.as_str()))
+    };
+    if f.get("UID").and_then(|u| u.parse::<u32>().ok()) != Some(uid) || !class_ok {
         return SeatView {
             seat: Seat::Foreign(format!("another session is active on {seat}")),
             graphical_vt,
@@ -2380,6 +2518,8 @@ pub(crate) fn control_command(program: &str) -> Command {
             })
             .collect();
         command.env_clear().envs(minimal);
+    } else {
+        follow_compositor(&mut command);
     }
     command
 }
@@ -3049,7 +3189,8 @@ fn captured_key_lua(
 }
 fn event_socket() -> Option<UnixStream> {
     let rt = std::env::var_os("XDG_RUNTIME_DIR")?;
-    let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
+    // C-16: the followed instance, as compositor_socket uses; the inherited one is gone after a log out and log in.
+    let sig = signature().ok()?;
     if sig.contains('/') || sig.contains("..") {
         return None;
     }
@@ -3672,6 +3813,8 @@ struct Sinks {
     /// I4 `--nested`: the session reads only its parent window's seat, so key: is projected into its compositor (never
     /// the uinput keyboard, which the host would read) and pointer output is not sent to the host's virtual pointer.
     nested: bool,
+    /// Greeter session: allow only local key: strokes and input:cursor on|off.
+    greeter: bool,
 }
 impl Sinks {
     /// tmux verbs run for the physical bridge and for a fixture that projects somewhere (a nested compositor or a VT pty).
@@ -3940,6 +4083,12 @@ fn dispatch_action(
     ownership: &mut Option<bool>,
 ) -> Result<bool, String> {
     let mut submitted = false;
+    if sinks.greeter
+        && !action.starts_with("key:")
+        && !matches!(action, "input:cursor on" | "input:cursor off")
+    {
+        return Ok(false);
+    }
     if let Some(request) = action.strip_prefix("input:app-key ") {
         if let Some((app, key)) = request.split_once(' ') {
             if (sinks.execute_actions || sinks.project)
@@ -4001,6 +4150,7 @@ fn dispatch_action(
     } else if router.captured_navigation()
         && !action.starts_with("input:")
         && action != router.policy().controller.guide_double_press_action
+        && action != router.policy().controller.guide_hold_action
     {
         // Captured terminal navigation never executes host-global commands.
     } else if let Some(mode) = action.strip_prefix("input:window ") {
@@ -4096,7 +4246,7 @@ fn dispatch_action(
         let args = configured_command(action, router.policy())?;
         if !args.is_empty() {
             admit_action_child(&sinks.children)?;
-            let child = Command::new(&args[0])
+            let child = follow_compositor(&mut Command::new(&args[0]))
                 .args(&args[1..])
                 .env("MIOS_INPUT_CONTEXT", &router.context)
                 .env("MIOS_INPUT_WINDOW", focus.address.as_deref().unwrap_or(""))
@@ -4778,6 +4928,7 @@ where
 struct PhysicalAdmission {
     focus: std::sync::Arc<std::sync::Mutex<ContextSnapshot>>,
     logind_state: PathBuf,
+    greeter: bool,
 }
 impl PhysicalAdmission {
     fn unavailable(
@@ -4797,10 +4948,10 @@ impl PhysicalAdmission {
             // probes, so a cached local snapshot cannot admit a greeter pad.
             // SAFETY: getuid only reads the process kernel identity.
             let uid = unsafe { libc::getuid() };
-            if let Seat::Foreign(reason) = seat_view(&self.logind_state, uid).seat {
+            if let Seat::Foreign(reason) = seat_view_for_class(&self.logind_state, uid, self.greeter).seat {
                 Some(reason)
             } else {
-                seat_unavailable()
+                seat_unavailable_for_class(self.greeter)
             }
         })
     }
@@ -5008,6 +5159,9 @@ fn uinput_unavailable() -> Option<String> {
         .map(|e| format!("no /dev/uinput access: {e}"))
 }
 pub fn seat_unavailable() -> Option<String> {
+    seat_unavailable_for_class(false)
+}
+pub fn seat_unavailable_for_class(greeter: bool) -> Option<String> {
     if let Some(reason) = uinput_unavailable() {
         return Some(reason);
     }
@@ -5016,14 +5170,18 @@ pub fn seat_unavailable() -> Option<String> {
     }
     // SAFETY: getuid has no memory/ownership effects.
     let uid = unsafe { libc::getuid() };
-    seat_from_logind_state(Path::new("/run/systemd"), uid)
+    seat_from_logind_state_for_class(Path::new("/run/systemd"), uid, greeter)
 }
 /// logind's own runtime state (users/<uid>, sessions/<id>, seats/<seat>): read as files, so an idle serve never
 /// spawns a process per re-check (no loginctl, no interpreter, no D-Bus round trip). I3: any seated session of this
 /// user permits local discovery, a VT login included; SSH-only local hardware idles. The authenticated remote
 /// route is checked separately. Another session being active on the seat does
 /// not stop serve: the bridge then holds no grab and routes nothing until this user's session returns (INV-8).
+#[cfg(test)]
 pub(crate) fn seat_from_logind_state(state: &Path, uid: u32) -> Option<String> {
+    seat_from_logind_state_for_class(state, uid, false)
+}
+pub(crate) fn seat_from_logind_state_for_class(state: &Path, uid: u32, greeter: bool) -> Option<String> {
     let user = state.join("users").join(uid.to_string());
     if let Err(e) = std::fs::metadata(&user) {
         return Some(format!(
@@ -5031,7 +5189,7 @@ pub(crate) fn seat_from_logind_state(state: &Path, uid: u32) -> Option<String> {
             user.display()
         ));
     }
-    match seat_view(state, uid).seat {
+    match seat_view_for_class(state, uid, greeter).seat {
         Seat::Foreign(r)
             if r.starts_with("no seated session") || r.starts_with("no logind record") =>
         {
@@ -5044,9 +5202,10 @@ pub(crate) fn seat_from_logind_state(state: &Path, uid: u32) -> Option<String> {
 /// device discovery idles until authorized focus and access are available. A bridge error: exit non-zero, so systemd restarts it
 /// within the unit's start limit. There is no fallback process that could drive a game and the room at once.
 pub fn serve(
-    global: GlobalConfig,
+    mut global: GlobalConfig,
     legacy: LegacyConfig,
     root: Option<PathBuf>,
+    greeter: bool,
 ) -> Result<(), String> {
     let disabled =
         |g: &GlobalConfig| !g.enabled || !g.controller.enabled || !g.controller.exclusive_grab;
@@ -5060,6 +5219,10 @@ pub fn serve(
     // SAFETY: geteuid has no memory/ownership effects.
     if unsafe { libc::geteuid() } == 0 {
         return Err("real input bridge must run as the active desktop user".into());
+    }
+    if greeter {
+        // Greeter follows only the local greeter seat, never explicit user tmux routes.
+        global.controller.sessions.clear();
     }
     // The singleton and neutral handoff authority must be reachable even at
     // the greeter or without /dev/input. Physical discovery and admission are
@@ -5077,12 +5240,13 @@ pub fn serve(
             duration: None,
             pad_path,
             live_context: false,
-            write_pad: true,
+            write_pad: !greeter,
             logind_state: Some(PathBuf::from("/run/systemd")),
             console_tty: None,
             console_sink_fd: None,
-            rediscover: true,
+            rediscover: !greeter,
             nested: None,
+            greeter,
         },
     )
 }
@@ -5158,6 +5322,7 @@ pub fn run(
             || opt.logind_state.is_some()
             || opt.nested.is_some());
     let nested = opt.nested.is_some();
+    let mut osk = osk_route(&global, &opt);
     let mut selected: Option<PathBuf> = None;
     let mut seed = PadState::default();
     if opt.bridge && opt.write_pad {
@@ -5189,7 +5354,7 @@ pub fn run(
     let shared_policy = std::sync::Arc::new(std::sync::Mutex::new(global.clone()));
     let login_selection: SharedLogin = Default::default();
     let app_authority = app_authority();
-    let _handoff_service = if follow && opt.bridge && !nested && !opt.fixture_only {
+    let _handoff_service = if follow && opt.bridge && !nested && !opt.fixture_only && !opt.greeter {
         Some(HandoffService::spawn(
             login_selection.clone(),
             shared_focus.clone(),
@@ -5203,7 +5368,7 @@ pub fn run(
         remote_pointer: None,
         ownership_generation: 0,
         children: vec![],
-        ownership: if follow && opt.bridge {
+        ownership: if follow && opt.bridge && !opt.greeter {
             Some(OwnershipWorker::spawn(
                 shared_policy.clone(),
                 login_selection.clone(),
@@ -5212,6 +5377,7 @@ pub fn run(
             None
         },
         actions: if opt.bridge
+            && !opt.greeter
             && (!opt.fixture_only || opt.live_context || nested || console_sink.is_some())
         {
             Some(ActionWorker::spawn(
@@ -5228,6 +5394,7 @@ pub fn run(
         project: opt.bridge && ((opt.fixture_only && opt.live_context) || nested),
         console_sink,
         nested,
+        greeter: opt.greeter,
     };
     let context_stop = std::sync::Arc::new(AtomicBool::new(false));
     let cursor_requested = std::sync::Arc::new(AtomicBool::new(false));
@@ -5238,10 +5405,11 @@ pub fn run(
         let selection = login_selection.clone();
         let policy = shared_policy.clone();
         let stop = context_stop.clone();
-        let (logind, console_tty, rediscover_on) = (
+        let (logind, console_tty, rediscover_on, greeter) = (
             opt.logind_state.clone(),
             opt.console_tty.clone(),
             opt.rediscover,
+            opt.greeter,
         );
         Some(std::thread::spawn(move || {
             let mut events = event_socket();
@@ -5256,8 +5424,49 @@ pub fn run(
             let mut reported: Option<String> = None;
             while !stop.load(Ordering::Relaxed) {
                 let cfg = policy.lock().unwrap().clone();
-                let view = logind.as_deref().map(|state| seat_view(state, uid));
+                let view = logind
+                    .as_deref()
+                    .map(|state| seat_view_for_class(state, uid, greeter));
                 let graphical_vt = view.as_ref().and_then(|v| v.graphical_vt);
+                if greeter {
+                    match view.as_ref().map(|v| &v.seat) {
+                        Some(Seat::Foreign(reason)) => {
+                            let mut snap = ContextSnapshot::new("console");
+                            snap.suspended = Some(reason.clone());
+                            snap.graphical_vt = graphical_vt;
+                            if reported.as_deref() != Some(reason.as_str()) {
+                                eprintln!("{}", serde_json::json!({"seat":"foreign","reason":reason}));
+                                reported = Some(reason.clone());
+                            }
+                            publish_focus(&cache, snap, authority.as_ref(), cfg.controller.context_stale_ms);
+                        }
+                        Some(Seat::Graphical) => {
+                            let mut snap = ContextSnapshot::new("desktop-2d");
+                            snap.graphical_vt = graphical_vt;
+                            if reported.as_deref() != Some("greeter-graphical") {
+                                eprintln!("{}", serde_json::json!({"seat":"greeter-graphical"}));
+                                reported = Some("greeter-graphical".into());
+                            }
+                            publish_focus(&cache, snap, authority.as_ref(), cfg.controller.context_stale_ms);
+                        }
+                        Some(Seat::Console { tty, .. }) => {
+                            let mut snap = ContextSnapshot::new("console");
+                            snap.graphical_vt = graphical_vt;
+                            if reported.as_deref() != Some("greeter-console") {
+                                eprintln!("{}", serde_json::json!({"seat":"greeter-console","tty":tty}));
+                                reported = Some("greeter-console".into());
+                            }
+                            publish_focus(&cache, snap, authority.as_ref(), cfg.controller.context_stale_ms);
+                        }
+                        None => {
+                            let mut snap = ContextSnapshot::new("console");
+                            snap.suspended = Some("greeter seat unavailable".into());
+                            publish_focus(&cache, snap, authority.as_ref(), cfg.controller.context_stale_ms);
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(cfg.controller.context_poll_ms.max(20)));
+                    continue;
+                }
                 let selected = {
                     let mut state = selection.lock().unwrap();
                     let local_active = matches!(
@@ -5519,6 +5728,7 @@ pub fn run(
                 .logind_state
                 .clone()
                 .unwrap_or_else(|| PathBuf::from("/run/systemd")),
+            greeter: opt.greeter,
         })
     } else {
         None
@@ -5889,6 +6099,7 @@ pub fn run(
                                     .map_err(|_| "context policy lock failed")? = next.clone();
                                 global = next;
                                 legacy = next_legacy;
+                                osk = osk_route(&global, &opt);
                                 eprintln!("input policy reloaded from layered SSOT");
                                 if let Some(e) = &global.controller.nav.app_error {
                                     eprintln!(
@@ -5980,6 +6191,11 @@ pub fn run(
                 );
                 router.tmux = session.is_some() || target_focus.tmux_client.is_some();
                 router.set_context(&target_focus.name);
+                if opt.greeter && target_focus.name != "console" {
+                    // Greeter starts with pointer + C-11 D-pad/face nav both ready for Cage + OSK.
+                    router.cursor = true;
+                    cursor_requested.store(true, Ordering::Relaxed);
+                }
                 let neutral_rearming = match device.snapshot() {
                     Ok((keys, axes)) => {
                         let not_neutral = physical_controls_neutral(
@@ -6072,6 +6288,7 @@ pub fn run(
                     }
                     // A nested session sees only its own /dev/input: no clone (it would appear on the host).
                     if nested
+                        || opt.greeter
                         || target_focus.remote
                         || session.is_some()
                         || session_error.is_some()
@@ -6123,6 +6340,8 @@ pub fn run(
                         capture_recovery_at: Instant::now() - Duration::from_secs(10),
                         suspended,
                         neutral_rearming,
+                        osk: Default::default(),
+                        touch: touch_link(&path, &global, &opt),
                     },
                 );
                 if !nested {
@@ -6331,6 +6550,7 @@ pub fn run(
                     _ => {}
                 }
                 if dev.suspended {
+                    step_touchpad(&path, dev);
                     service_force_feedback(&path, dev);
                     if dev.device.read_events().is_err() {
                         eprintln!("input disconnected {}", path.display());
@@ -6403,6 +6623,9 @@ pub fn run(
                         dev.capture_recovery_at = Instant::now();
                     }
                 }
+                // Before the pad's own events: a touch that lands during the Guide hold marks the press as used
+                // before its release can become a Guide tap.
+                step_touchpad(&path, dev);
                 service_force_feedback(&path, dev);
                 match dev.device.read_events() {
                     Ok(events) => {
@@ -6448,6 +6671,32 @@ pub fn run(
                                     }
                                     continue;
                                 }
+                                let mut event = event;
+                                if let Some(route) = &osk {
+                                    // The visible glass keyboard over a focused text field takes the d-pad (and the
+                                    // HAT) and its face buttons; a captured app, the Guide layer and the console keep
+                                    // theirs. The bridge answers per press; no answer leaves the button to the router.
+                                    // bridge_owns_input() is true on the desktop and false only while a raw captured
+                                    // app reads the pad itself (PS5 canary 2026-12-21: the negated form never routed).
+                                    let eligible = dev.session.is_none()
+                                        && !dev.suspended
+                                        && dev.router.bridge_owns_input()
+                                        && !dev.router.system_layer_held()
+                                        && !dev.router.console();
+                                    let mut ask = |c, p| crate::osk::request(&route.socket, c, p, route.timeout);
+                                    match dev.osk.filter(
+                                        event.kind,
+                                        event.code,
+                                        event.value,
+                                        eligible,
+                                        &route.controls,
+                                        &mut ask,
+                                    ) {
+                                        crate::osk::Filtered::Taken => continue,
+                                        crate::osk::Filtered::PassAs(v) => event.value = v,
+                                        crate::osk::Filtered::Pass => {}
+                                    }
+                                }
                                 let out = dev
                                     .router
                                     .event(event, (linux::monotonic_ns() / 1_000_000) as u64);
@@ -6459,6 +6708,11 @@ pub fn run(
                     }
                     Err(e) => {
                         eprintln!("input disconnected {}: {e}", path.display());
+                        if let Some(route) = &osk {
+                            dev.osk.release_all(&route.controls, &mut |c, p| {
+                                crate::osk::request(&route.socket, c, p, route.timeout)
+                            });
+                        }
                         let out = dev.router.reset();
                         emit(out, dev, &mut sinks, focus)?;
                         devices.remove(&path);
@@ -6978,6 +7232,8 @@ mod tests {
             capture_recovery_at: Instant::now(),
             suspended: false,
             neutral_rearming: false,
+            osk: Default::default(),
+            touch: None,
         };
         service_force_feedback(&path, &mut dev);
         assert_eq!(
@@ -7727,6 +7983,93 @@ mod tests {
         std::fs::remove_dir_all(&t).unwrap();
     }
     #[test]
+    fn seat_view_for_greeter_admits_only_greeter_class_sessions() {
+        let t = std::env::temp_dir().join(format!("mios-inputd-greeter-seat-{}", std::process::id()));
+        let g_user = ("users/954", "DISPLAY=c1\nSESSIONS=c1\n");
+        let g_gfx = (
+            "sessions/c1",
+            "UID=954\nTYPE=wayland\nCLASS=greeter\nSEAT=seat0\nTTY=tty1\nVTNR=1\n",
+        );
+        logind(&t, &[g_user, g_gfx, ("seats/seat0", "ACTIVE=c1\n")]);
+        assert_eq!(
+            seat_view_for_class(&t, 954, true),
+            SeatView {
+                seat: Seat::Graphical,
+                graphical_vt: Some(1),
+            }
+        );
+        assert!(matches!(seat_view(&t, 954).seat, Seat::Foreign(_)));
+        // VT fallback (tuigreet)
+        std::fs::write(
+            t.join("sessions/c1"),
+            "UID=954\nTYPE=tty\nCLASS=greeter\nSEAT=seat0\nTTY=tty1\nVTNR=1\n",
+        )
+        .unwrap();
+        assert_eq!(
+            seat_view_for_class(&t, 954, true),
+            SeatView {
+                seat: Seat::Console {
+                    vt: 1,
+                    tty: "/dev/tty1".into(),
+                },
+                graphical_vt: None,
+            }
+        );
+        // Same UID with CLASS=user must be rejected in greeter mode.
+        std::fs::write(
+            t.join("sessions/c1"),
+            "UID=954\nTYPE=wayland\nCLASS=user\nSEAT=seat0\nTTY=tty1\nVTNR=1\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            seat_view_for_class(&t, 954, true).seat,
+            Seat::Foreign(r) if r.contains("another session")
+        ));
+        // Different UID with CLASS=user must be rejected in greeter mode.
+        std::fs::write(
+            t.join("sessions/u1"),
+            "UID=1000\nTYPE=wayland\nCLASS=user\nSEAT=seat0\nTTY=tty2\nVTNR=2\n",
+        )
+        .unwrap();
+        std::fs::write(t.join("seats/seat0"), "ACTIVE=u1\n").unwrap();
+        assert!(matches!(
+            seat_view_for_class(&t, 954, true).seat,
+            Seat::Foreign(r) if r.contains("another session")
+        ));
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+    #[test]
+    fn greeter_dispatch_action_allows_only_keys_and_cursor_toggle() {
+        let router = router_with_actions(&[("exec:mios-terminal", &["/usr/bin/true"])]);
+        let mut capture = None;
+        let mut sinks = host_sinks();
+        sinks.greeter = true;
+        sinks.execute_actions = false;
+        let focus = ContextSnapshot::new("desktop-2d");
+        let mut ownership = None;
+        for blocked in [
+            "exec:mios-terminal",
+            "mios:launch-browser",
+            "hypr:killactive",
+            "input:window on",
+            "tmux:menu",
+        ] {
+            assert_eq!(
+                dispatch_action(blocked, &router, &mut capture, None, &mut sinks, &focus, &mut ownership),
+                Ok(false),
+                "greeter must refuse {blocked}"
+            );
+        }
+        assert_eq!(
+            dispatch_action("input:cursor on", &router, &mut capture, None, &mut sinks, &focus, &mut ownership),
+            Ok(false)
+        );
+        assert_eq!(
+            dispatch_action("key:ENTER", &router, &mut capture, None, &mut sinks, &focus, &mut ownership),
+            Ok(false)
+        );
+    }
+    #[test]
     fn rediscovery_follows_a_restarted_compositor_and_skips_nested_ones() {
         let t = std::env::temp_dir().join(format!("mios-inputd-rediscover-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&t);
@@ -8279,6 +8622,7 @@ mod tests {
             project: false,
             console_sink: None,
             nested: false,
+            greeter: false,
         }
     }
     /// A desktop router whose policy resolves `actions` to these argv.
@@ -8323,6 +8667,46 @@ mod tests {
             "the release after the refused launcher still ran"
         );
         assert!(sinks.children.is_empty(), "nothing was started");
+    }
+    /// PS5 Dec 22 01:11Z: Kabu logged out and back in; mios-inputd rediscovered the new Hyprland, yet the Guide double
+    /// tap (mios-gen hyprland-3d-toggle, an action child) and every bounded helper still inherited the old
+    /// HYPRLAND_INSTANCE_SIGNATURE, and the event socket reconnected to the old instance.
+    #[test]
+    fn children_and_the_event_socket_follow_the_rediscovered_compositor() {
+        let Some(runtime) = private_compositor_runtime(
+            "runtime::tests::children_and_the_event_socket_follow_the_rediscovered_compositor",
+        ) else {
+            return;
+        };
+        assert_eq!(std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap(), "mios-private");
+        let new = runtime.join("hypr/mios-relogged");
+        std::fs::create_dir_all(&new).unwrap();
+        let _events = std::os::unix::net::UnixListener::bind(new.join(".socket2.sock")).unwrap();
+        assert!(event_socket().is_none(), "the old instance has no event socket");
+        *SIGNATURE.lock().unwrap() = Some("mios-relogged".into());
+        assert!(event_socket().is_some(), "the event socket follows the rediscovered instance");
+        let probe = ["/bin/sh".to_owned(), "-c".into(), "printf %s \"$HYPRLAND_INSTANCE_SIGNATURE\"".into()];
+        assert_eq!(run_bounded(&probe, Duration::from_secs(5)).unwrap().trim(), "mios-relogged");
+        let out = runtime.join("action-signature");
+        let script = format!("printf %s \"$HYPRLAND_INSTANCE_SIGNATURE\" > {}", out.display());
+        let router = router_with_actions(&[("mios:hyprland-3d-toggle", &["/bin/sh", "-c", &script])]);
+        let mut sinks = host_sinks();
+        let mut capture = None;
+        let focus = ContextSnapshot::new("desktop-2d");
+        let _ = emit_actions(
+            vec!["mios:hyprland-3d-toggle".into()],
+            Path::new("/dev/input/event18"),
+            &router,
+            &mut capture,
+            None,
+            &mut sinks,
+            &focus,
+        );
+        assert_eq!(sinks.children.len(), 1, "the double tap's action started");
+        for (_, mut child) in sinks.children.drain(..) {
+            child.wait().unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "mios-relogged");
     }
     #[test]
     fn the_action_log_says_the_router_applied_cursor_mode() {
@@ -9371,6 +9755,8 @@ mod app_detection {
                 capture_recovery_at: Instant::now(),
                 suspended: false,
                 neutral_rearming: false,
+                osk: Default::default(),
+                touch: None,
             },
         )]);
         super::update_active_manifest(
@@ -10456,6 +10842,7 @@ mod login_handoff_contract {
             Some(PhysicalAdmission {
                 focus,
                 logind_state: root.path().join("no-logind"),
+                greeter: false,
             }),
         )
         .unwrap();

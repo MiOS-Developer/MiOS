@@ -1,5 +1,5 @@
 // AI-hint: trycmd whole-CLI golden masters: stdout/stderr/exit of each migration target, recorded from the current scripts via tests/run.sh (run.sh is registered as `golden`). Accept a deliberate change with TRYCMD=overwrite and review the git diff.
-// AI-related: tests/run.sh, tests/cmd/*.trycmd
+// AI-related: tests/run.sh
 
 
 #[test]

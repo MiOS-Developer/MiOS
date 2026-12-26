@@ -243,13 +243,73 @@ class TestWhoIsAllowed(unittest.TestCase):
                 pass
         with http.server.HTTPServer(("127.0.0.1", 0), Portal) as portal:
             threading.Thread(target=portal.serve_forever, daemon=True).start()
-            policy = {**POLICY, "shared": True, "portal": f"http://127.0.0.1:{portal.server_port}"}
+            policy = {**POLICY, "shared": True, "portal": f"http://127.0.0.1:{portal.server_port}", "portal_wait_s": 1}
             with mock.patch.object(callers, "_policy", lambda: policy), mock.patch.object(callers, "_pg", side_effect=AssertionError("this machine's own database")):
                 self.assertEqual([callers._administrator(uid) for uid in (2001, 2002, 2003)], [True, False, None])
             portal.shutdown()
         with mock.patch.object(callers, "_policy", lambda: policy):
             self.assertIsNone(callers._administrator(2001), "no answer is not a yes")
             self.assertIs(callers._administrator(1000), True, "the owner's own tools need no other machine")
+
+    def test_a_restarting_portal_gets_portal_wait_s_and_is_named(self):
+        """The Portal restarts: tool callers wait for it instead of hearing that PostgreSQL is down."""
+        class Portal(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({"admin": True}).encode())
+
+            def log_message(self, *_):
+                pass
+        with socket.create_server(("127.0.0.1", 0)) as closed:
+            port = closed.getsockname()[1]
+        policy = {**POLICY, "shared": True, "portal": f"http://127.0.0.1:{port}", "portal_wait_s": 4}
+
+        def start_later():
+            time.sleep(1.2)
+            server = http.server.HTTPServer(("127.0.0.1", port), Portal)
+            started.append(server)
+            server.serve_forever()
+        started = []
+        threading.Thread(target=start_later, daemon=True).start()
+        try:
+            with mock.patch.object(callers, "_policy", lambda: policy):
+                begun = time.monotonic()
+                self.assertIs(callers._administrator(2001), True, "the Portal answered within portal_wait_s")
+                self.assertGreater(time.monotonic() - begun, 1)
+        finally:
+            for server in started:
+                server.shutdown()
+                server.server_close()
+        seen = []
+        callers.unanswered.set(seen)
+        with mock.patch.object(callers, "_policy", lambda: {**policy, "portal_wait_s": 1}):
+            self.assertIsNone(callers._administrator(2001), "a Portal that never answers is no yes")
+        self.assertEqual(seen, ["portal"], "it was the Portal that did not answer, not PostgreSQL")
+
+    def test_without_portal_wait_the_first_silence_is_final(self):
+        with socket.create_server(("127.0.0.1", 0)) as closed:
+            port = closed.getsockname()[1]
+        seen = []
+        callers.unanswered.set(seen)
+        with mock.patch.object(callers, "_policy", lambda: {**POLICY, "shared": True, "portal": f"http://127.0.0.1:{port}", "portal_wait_s": 0}):
+            begun = time.monotonic()
+            self.assertIsNone(callers._administrator(2001))
+            self.assertLess(time.monotonic() - begun, 0.5, "no wait asked, none taken")
+        self.assertEqual(seen, ["portal"])
+
+    def test_the_refusal_names_what_did_not_answer(self):
+        import asyncio
+        for silent, words in ((False, b"PostgreSQL does not answer"), (True, b"the MiOS Portal does not answer")):
+            sent = []
+
+            async def send(message):
+                sent.append(message)
+            asyncio.run(callers.LocalCallers.refuse({"type": "http"}, send, 503, silent))
+            self.assertEqual(sent[0]["status"], 503, "still refused")
+            self.assertIn(words, sent[1]["body"])
+            other = b"PostgreSQL" if silent else b"Portal"
+            self.assertNotIn(other, sent[1]["body"])
 
     def test_the_vendor_list_has_the_services_and_not_mios_editor(self):
         import tomllib
@@ -430,6 +490,48 @@ class TestServers(unittest.TestCase):
             asyncio.run(calls(port, {}))
             self.assertEqual(reached, ["cu_click", "cu_type", "pc_key", "linux_input", "linux_input", "system_status"],
                              "the owner's own programs on this machine")
+
+    def test_every_address_that_asks_the_chat_address_passes_the_refusal_on(self):
+        """/v1/responses and /a2a ask /v1/chat/completions themselves, for a caller here or on another machine."""
+        import asyncio
+
+        import mios_dispatch
+        import test_mios_portal as live
+        from mios_pipe.federation import a2a
+        from mios_pipe.routing import chat, toolcatalogue
+        reached = []
+
+        async def run(tool, args, **_):
+            reached.append(tool)
+            return {"success": True, "output": ""}
+        free = {**toolcatalogue._cfg(), "require_approval": False}
+        with live._LiveAgentPipe() as pipe, mock.patch.object(mios_dispatch, "_dispatch_bounded", run), \
+                mock.patch.object(toolcatalogue, "_cfg", lambda: free):
+            async def turn(_request):
+                done = await mios_dispatch._dispatch_mios_verb_live("cu_click", {"x": 1, "y": 1})
+                return JSONResponse({"choices": [{"message": {"role": "assistant", "content": done.get("stderr") or "clicked"},
+                                                  "finish_reason": "stop"}]})
+            message = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {"message": {
+                "role": "ROLE_USER", "messageId": "m1", "parts": [{"text": "click"}]}}})
+            question = {"model": "mios-ai", "input": "click"}
+            with mock.patch.object(chat, "chat_completions_logic", turn), mock.patch.object(a2a, "PORT", pipe.local), \
+                    mock.patch.object(chat, "agent_pipe_port", lambda: pipe.local):
+                for path, body in (("/v1/chat/completions", json.dumps({"model": "mios-ai", "messages": [{"role": "user", "content": "click"}]})),
+                                   ("/v1/responses", json.dumps(question)),
+                                   ("/v1/responses", json.dumps({**question, "stream": True})), ("/a2a", message)):
+                    for held in ({"Mios_Without": "desktop"}, {}):
+                        reached.clear()
+                        got = pipe.ask(pipe.local, path, "POST", body, Content_Type="application/json", **held)
+                        self.assertEqual((got[0], reached), (200, [] if held else ["cu_click"]), (path, held, got[2][:300]))
+
+        seen = []       # a signed-in request of another machine says it too, and a second header takes nothing back
+
+        async def app(_scope, _receive, _send):
+            seen.append(callers.passed_on())
+        for lines in ([b"desktop"], [b"desktop", b""], []):
+            asyncio.run(callers.LocalCallers(app)({"type": "http", "path": "/a2a", "mios_tailnet": True, "headers": [
+                (b"mios-without", line) for line in lines]}, None, None))
+        self.assertEqual(["desktop" in one.get("mios-without", "") for one in seen], [True, True, False])
 
     def test_the_unix_socket_names_its_caller_too(self):
         served = []

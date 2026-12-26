@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Dynamic GPU Arbiter state machine (R2 Part B). Coordinates vLLM sleep mode, container pause fallback, sysfs driver binding, and QMP device hotplug for the physical RTX dGPU between AI reasoning workloads and Windows gaming guest (mios-xbox) without host reboots.
 # AI-doc: usr/share/doc/mios/manual/gpu-arbiter.md
-# AI-related: usr/libexec/mios/mios-policy-arbiter, usr/share/containers/systemd/mios-llm-heavy.container, usr/lib/mios/agent-pipe/mios_pipe/routing/lanes_resolver.py
+# AI-related: usr/libexec/mios/mios-policy-arbiter, usr/share/mios/mios.toml, usr/lib/mios/agent-pipe/mios_pipe/routing/lanes_resolver.py
 """gpu_arbiter.py -- Dynamic GPU Arbiter State Machine."""
 
 from __future__ import annotations

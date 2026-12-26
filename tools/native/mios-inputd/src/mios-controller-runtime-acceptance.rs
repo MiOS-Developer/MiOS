@@ -146,6 +146,8 @@ impl Harness {
             capture_recovery_at: Instant::now(),
             suspended: false,
             neutral_rearming: false,
+            osk: Default::default(),
+            touch: None,
         };
         let sinks = Sinks {
             pointer: Some(VirtualDevice::acceptance_file(&dir.path().join("pointer")).unwrap()),
@@ -160,6 +162,7 @@ impl Harness {
             project: false,
             console_sink: Some(std::fs::File::create(dir.path().join("console")).unwrap()),
             nested: false,
+            greeter: false,
         };
         Self {
             dir,

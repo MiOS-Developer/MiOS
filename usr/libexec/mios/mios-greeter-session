@@ -74,10 +74,23 @@ if [ $# -eq 0 ]; then
 fi
 
 pid=
+inputd_pid=
 workdir=
 reason=
 
+stop_inputd() {
+    if [ -n "$inputd_pid" ] && kill -0 "$inputd_pid" 2>/dev/null; then
+        kill -TERM "$inputd_pid" 2>/dev/null
+        i=0
+        while kill -0 "$inputd_pid" 2>/dev/null && [ "$i" -lt 15 ]; do sleep 0.1; i=$((i + 1)); done
+        kill -KILL "$inputd_pid" 2>/dev/null
+    fi
+    [ -n "$inputd_pid" ] && wait "$inputd_pid" 2>/dev/null
+    inputd_pid=
+}
+
 stop_greeter() {
+    stop_inputd
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
         # Remember cage's clients first: a hung (even SIGSTOPped) greeter must not outlive cage.
         kids=$(pgrep -P "$pid" 2>/dev/null)
@@ -111,6 +124,7 @@ fallback_now() {
 
 cage=${MIOS_GREETER_CAGE:-/usr/bin/cage}
 qs=${MIOS_GREETER_QS:-/usr/bin/qs}
+inputd=${MIOS_GREETER_INPUTD:-/usr/libexec/mios/mios-inputd}
 
 host_child=${MIOS_GREETER_HOST_CHILD:-/usr/bin/mios-gen}
 
@@ -154,6 +168,8 @@ export MIOS_GREETER_SESSION_DIRS="$sessions"
 export MIOS_GREETER_DEFAULT_SESSION="$default_session"
 [ -n "$wallpaper" ] && export MIOS_GREETER_WALLPAPER="$wallpaper"
 export QT_QPA_PLATFORM=wayland
+export XCURSOR_THEME="${XCURSOR_THEME:-Bibata-Modern-Classic}"
+export XCURSOR_SIZE="${XCURSOR_SIZE:-24}"
 unset DISPLAY
 
 # Scale for the glass (Qt) greeter. An operator override wins ([desktop.greeter].scale,
@@ -175,6 +191,12 @@ if [ -z "$greeter_scale" ]; then
     if [ "$_maxh" -ge 2160 ]; then greeter_scale=2; else greeter_scale=1; fi
 fi
 export QT_SCALE_FACTOR="$greeter_scale"
+
+if { [ "${MIOS_GREETER_DRY_RUN:-0}" != "1" ] || [ -n "${MIOS_GREETER_INPUTD:-}" ]; } && [ -x "$inputd" ]; then
+    "$inputd" serve --greeter >/dev/null 2>&1 &
+    inputd_pid=$!
+    log "started greeter mios-inputd (pid $inputd_pid)"
+fi
 
 cage_mode=
 [ "$outputs" = last ] && cage_mode="-m last"
@@ -220,6 +242,7 @@ pid=
 st=$(state)
 case "$st" in
     launched)
+        stop_inputd
         log "greetd accepted the session; greeter done"
         rm -rf "$workdir"
         exit 0 ;;

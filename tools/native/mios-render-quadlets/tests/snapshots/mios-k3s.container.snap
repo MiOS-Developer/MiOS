@@ -7,11 +7,14 @@ expression: "std::fs::read_to_string(u).unwrap()"
 # /usr/share/containers/systemd/mios-k3s.container
 
 [Unit]
-After=network-online.target mios-webtools-firstboot.service mios-k3s-cluster-config.service
+After=network-online.target mios-k3s-cluster-config.service
+ConditionMemory=>=8G
 ConditionPathExists=!/etc/rancher/k3s/mios-agent-role
 ConditionVirtualization=|!container
 ConditionVirtualization=|wsl
 Description='MiOS' K3s Service (Podman-native)
+StartLimitBurst=5
+StartLimitIntervalSec=900
 Wants=network-online.target mios-k3s-cluster-config.service
 
 [Container]

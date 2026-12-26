@@ -1,5 +1,5 @@
 // AI-hint: `mios-gen render-guacamole` renders mios-guacamole's GUACAMOLE_HOME template from [guacamole]: user-mapping.xml (one connection per mesh host and session type; guacd's credentials are read server-side from secrets.env at render time; root:<file_group> 0640 under /run) and connections.json (the secret-free catalog of stable ids and client URLs the session selector links to). `mios-gen guacamole-url` prints one id and URL from the SSOT alone.
-// AI-related: usr/share/mios/mios.toml, usr/share/containers/systemd/mios-guacamole.container, usr/share/doc/mios/guides/guacamole-connections.md, tools/native/mios-service-core/src/remote_avail.rs, tools/native/mios-service-core/src/tailnet.rs
+// AI-related: usr/share/mios/mios.toml, usr/share/doc/mios/guides/guacamole-connections.md, tools/native/mios-service-core/src/remote_avail.rs, tools/native/mios-service-core/src/tailnet.rs
 // AI-functions: label, connection_id, client_identifier, client_path, settings, hosts, hosts_seen, plan, gate, render, origin, origin_seen, run_render, run_url
 use mios_service_core::tailnet::{self, Source, View};
 use serde_json::{json, Value as Json};
@@ -898,17 +898,20 @@ pub fn render(
     for p in planned {
         let s = &p.session;
         let mut params: BTreeMap<String, String> = s.parameters.clone();
-        // Software capture in the separate local seat uses the tested
-        // fixed framebuffer. Do not alter a peer's encoding, the shared
-        // screen, or any connection/authentication parameters here.
+        // Software capture in the separate local seat uses the tested raw
+        // encoding and a fixed framebuffer, unless the host's own session
+        // parameters say otherwise. Do not alter a peer's encoding, the
+        // shared screen, or any connection/authentication parameters here.
         if st.local_private_vnc_software
             && p.host.address == st.loopback
             && s.key == "mios"
             && s.protocol == "vnc"
             && s.port_key == "vnc"
         {
-            params.insert("encodings".into(), "raw".into());
-            params.insert("disable-display-resize".into(), "true".into());
+            params.entry("encodings".into()).or_insert("raw".into());
+            params
+                .entry("disable-display-resize".into())
+                .or_insert("true".into());
         }
         let hostname = if s.protocol == "vnc"
             && p.host.address == st.loopback
@@ -1770,6 +1773,14 @@ capture_dmabuf = false
                     );
                 }
             }
+            // The host's own parameter wins over the fallback.
+            let sized = ssot.clone()
+                + "[guacamole.sessions.mios.parameters]\ndisable-display-resize = false\n";
+            let st = settings(&toml::from_str::<Value>(&sized).unwrap()).unwrap();
+            let (xml, _, _) = rendered(&st, &peers, &secrets);
+            let own = connection(&xml, "mios@b550");
+            assert!(own.contains("<param name=\"disable-display-resize\">false</param>"));
+            assert!(own.contains("<param name=\"encodings\">raw</param>"));
             let public = cat["data"]
                 .as_array()
                 .unwrap()

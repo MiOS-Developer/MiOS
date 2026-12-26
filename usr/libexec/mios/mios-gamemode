@@ -1,0 +1,18 @@
+#!/bin/sh
+# AI-hint: GameMode [custom] start/end hook; delegates to root helper via systemd units allowed by 50-mios-gamemode.rules.
+# AI-related: etc/gamemode.ini, usr/libexec/mios/mios-gamemode-helper, usr/share/polkit-1/rules.d/50-mios-gamemode.rules, usr/lib/systemd/system/mios-gamemode-start.service, usr/lib/systemd/system/mios-gamemode-end.service
+set -eu
+action="${1:-}"
+case "$action" in
+    start) unit="mios-gamemode-start.service" ;;
+    end)   unit="mios-gamemode-end.service" ;;
+    *)
+        echo "usage: mios-gamemode <start|end>" >&2
+        exit 2
+        ;;
+esac
+
+if [ "$(id -u)" -eq 0 ]; then
+    exec /usr/libexec/mios/mios-gamemode-helper "$action"
+fi
+exec /usr/bin/systemctl start --no-block "$unit"

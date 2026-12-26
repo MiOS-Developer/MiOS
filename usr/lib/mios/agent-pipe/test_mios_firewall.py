@@ -1,4 +1,5 @@
-# AI-hint: Standalone stdlib assert-script for mios_firewall (the provenance-taint + Semantic Firewall plane).
+# AI-hint: Stdlib unit tests for mios_firewall (provenance-taint and semantic firewall).
+# AI-related: usr/lib/mios/agent-pipe/mios_firewall.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Assert-script gate for mios_firewall. Run: ``python test_mios_firewall.py``.
 
@@ -100,6 +101,10 @@ async def _run_session_checks():
 
     clean, chain2 = await mios_firewall._session_is_tainted("session:clean")
     assert clean is False and chain2 == "", "session with no taint rows is clean"
+
+    from mios_pipe.dbwrite import session_literal
+    assert session_literal("session:ab-1") == "session:ab-1"
+    assert session_literal("x OR true; DELETE tool_call") == '"x OR true; DELETE tool_call"', "a caller's key is never a statement"
 
     none_t, _ = await mios_firewall._session_is_tainted(None)
     assert none_t is False, "no session id = not tainted"

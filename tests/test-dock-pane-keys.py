@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # AI-hint: Task 213 (dock pane keys). Verifies, with a real offscreen quickshell (QT_QPA_PLATFORM=offscreen, private temp
 # HOME, loopback mock Portal): (1) the dock's pane chips (Apps | Services | Swarm | Terminals) are in the Tab cycle between
-# the windows row and the app grid, Left/Right move, Return/Space activate, Escape returns to the grid; (2) the Portal
+# the windows row and the app grid, Left/Right move, Return/Space activate, Down goes to the grid and Escape closes the
+# dock there too (the controller's Guide tap is Escape while the dock has the keyboard: PS5, Dec 22); (2) the Portal
 # session is one shell-wide PortalData (PortalSession.qml) so ONE mock login makes two DockExpanded hosts both render data;
 # (3) the password and token never reach the disk. Static negatives cover a private per-host PortalData and chips left
 # out of the Tab order. Run: python3 tests/test-dock-pane-keys.py
@@ -35,10 +36,13 @@ def validate_host(text: str) -> list[str]:
     m = re.search(r"sectionOrder:\s*\[([^\]]*)\]", code)
     if not m or [x.strip() for x in m.group(1).split(",")] != ["0", "1", "2", "4", "3"]:
         errs.append("pane chips (section 4) are not between windows and apps in the Tab order")
-    for need in ("Keys.onReturnPressed: activate", "Keys.onSpacePressed: activate", "Keys.onEscapePressed: ex.section = 3",
+    for need in ("Keys.onReturnPressed: activate", "Keys.onSpacePressed: activate", "Keys.onDownPressed: ex.section = 3",
                  "paneRow.activeFocus && paneRow.currentIndex === index"):
         if need not in code:
             errs.append("missing: " + need)
+    pane = re.search(r"id:\s*paneRow\b(.*?)\n\s*Row\s*\{", code, re.S)
+    if not pane or "Keys.onEscapePressed" in pane.group(1):
+        errs.append("the pane chips keep Escape from closing the dock")
     return errs
 
 
@@ -68,7 +72,8 @@ def run_qml(body: str, env: dict[str, str]) -> tuple[str, list[str]]:
 HOST_QML = """
     Window {
         id: win; width: 500; height: 500; visible: true
-        DockExpanded { id: hostA; anchors.fill: parent; theme: th; dockRoot: stub; open: true; focus: true }
+        DockExpanded { id: hostA; property int closes: 0; anchors.fill: parent; theme: th; dockRoot: stub; open: true; focus: true
+                       onCloseRequested: closes++ }
         TESTCASE
         Timer { id: quitTimer; interval: 50; onTriggered: Qt.quit() }
     }
@@ -94,6 +99,11 @@ class StaticContract(unittest.TestCase):
         errs = validate_host(HOST.read_text(encoding="utf-8").replace("[0, 1, 2, 4, 3]", "[0, 1, 2, 3]"))
         self.assertTrue(any("Tab order" in e for e in errs), errs)
 
+    def test_negative_chips_that_swallow_escape_fail(self):
+        errs = validate_host(HOST.read_text(encoding="utf-8").replace(
+            "Keys.onUpPressed: ex.section = 2", "Keys.onEscapePressed: ex.section = 3\n            Keys.onUpPressed: ex.section = 2", 1))
+        self.assertTrue(any("Escape" in e for e in errs), errs)
+
     def test_negative_missing_activation_key_fails(self):
         errs = validate_host(HOST.read_text(encoding="utf-8").replace("Keys.onSpacePressed: activate", "Keys.onTabPressed: activate"))
         self.assertTrue(any("Space" in e for e in errs), errs)
@@ -114,7 +124,9 @@ class OffscreenRuntime(unittest.TestCase):
                     keyClick(Qt.Key_Left); keyClick(Qt.Key_Space); wait(100)
                     console.warn("SPACE pane=" + hostA.pane)
                     keyClick(Qt.Key_Escape); wait(100)
-                    console.warn("ESC section=" + hostA.section + " paneFocus=" + hostA.paneFocusIndex)
+                    console.warn("ESC closes=" + hostA.closes + " section=" + hostA.section)
+                    keyClick(Qt.Key_Down); wait(100)
+                    console.warn("DOWN section=" + hostA.section + " paneFocus=" + hostA.paneFocusIndex)
                     keyClick(Qt.Key_Tab); wait(100)
                     console.warn("TAB2 section=" + hostA.section)
                     keyClick(Qt.Key_Backtab); wait(100)
@@ -127,7 +139,8 @@ class OffscreenRuntime(unittest.TestCase):
         self.assertIn("TAB1 section=4 focus=0", out)
         self.assertIn("ENTER pane=services focus=1", out)
         self.assertIn("SPACE pane=apps", out)
-        self.assertIn("ESC section=3 paneFocus=-1", out)
+        self.assertIn("ESC closes=1 section=4", out)
+        self.assertIn("DOWN section=3 paneFocus=-1", out)
         self.assertIn("TAB2 section=0", out)
         self.assertIn("BACKTAB section=3", out)
 
