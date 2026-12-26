@@ -4818,7 +4818,7 @@ def _manifest_tuning() -> dict[str, Any]:
 def _manifest_disk_tree(tuning: dict[str, Any], fresh: bool = False):
     import copy
     from mios_manifest_rag import load_manifest_tree
-    root = str(os.environ.get("MIOS_KNOWLEDGE_MANIFEST_ROOT")
+    root = str(env_str("MIOS_KNOWLEDGE_MANIFEST_ROOT")
                or _KN_TOML.get("manifest_root") or "/var/lib/mios/ai/manifest")
     ttl = _cfg_num(_KN_TOML, "MIOS_KNOWLEDGE_MANIFEST_CACHE_S", "manifest_cache_s", 300, float)
     cached = _MANIFEST_TREE
