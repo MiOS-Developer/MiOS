@@ -10,6 +10,7 @@
 import glob
 import json
 import os
+from pathlib import Path
 import shutil
 import signal
 import subprocess
@@ -71,7 +72,14 @@ class Rig:
             tc.assertTrue(wait_for(lambda: os.path.exists(self.sock), 5), "mock greetd did not start")
         e = {k: v for k, v in os.environ.items()
              if k not in ("WAYLAND_DISPLAY", "DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "GREETD_SOCK")}
+        # The ordinary typed-key fixture models an attached physical
+        # keyboard deterministically; controller tests explicitly replace
+        # this public descriptor inventory. Never read actual input devices.
+        keyboard_devices = os.path.join(self.tmp, "keyboard-devices")
+        Path(keyboard_devices).write_text(
+            'I: Bus=0003\nN: Name="Synthetic USB keyboard"\nB: KEY=53ff0000\n')
         e.update(XDG_RUNTIME_DIR=self.rt, WLR_BACKENDS="headless", WLR_LIBINPUT_NO_DEVICES="1",
+                 MIOS_GREETER_TEST_DEVICES=keyboard_devices,
                  MIOS_GREETER_DRY_RUN="1", MIOS_GREETER_STATE=os.path.join(self.tmp, "state.json"),
                  MIOS_GREETER_PASSWD=os.path.join(self.tmp, "passwd"),
                  MIOS_GREETER_TUIGREET_CACHE=os.path.join(self.tmp, "no-tuigreet-cache"))
@@ -155,6 +163,33 @@ class Rig:
 class Lint(unittest.TestCase):
     LINT = shutil.which("qmllint") or shutil.which("qmllint-qt6") or "/usr/lib64/qt6/bin/qmllint"
 
+    def test_login_dock_shares_layout_without_desktop_services(self):
+        shell = (Path(GREETER) / "shell.qml").read_text(encoding="utf-8")
+        keyboard = (Path(GREETER) / "LoginKeyboard.qml").read_text(encoding="utf-8")
+        button = (Path(GREETER) / "GlassButton.qml").read_text(encoding="utf-8")
+        self.assertEqual(os.readlink(os.path.join(GREETER, "KeyboardLayout.qml")),
+                         "../quickshell/KeyboardLayout.qml")
+        self.assertIn("id: loginDock", shell)
+        self.assertIn("color: Glass.fill", shell)
+        self.assertIn("barHeight: shell.theme.dockHeight", shell)
+        self.assertIn("anchors.bottom: buttons.top", shell)
+        self.assertIn("available: loginDock.y", shell)
+        self.assertIn("iconActive: keyboard.expanded", shell)
+        self.assertIn("button.iconActive ? button.theme.cursor", button)
+        self.assertIn("case Qt.Key_F4: keyboard.toggle()", shell)
+        self.assertIn("loginOnly: true", keyboard)
+        self.assertIn("if (expanded) home()", keyboard)
+        self.assertIn("navActive: controllerFocusMode && activeFocus", keyboard)
+        self.assertIn("keyboard.enterFocus(false)", shell)
+        shared = (Path(GREETER) / "KeyboardLayout.qml").read_text(encoding="utf-8")
+        self.assertIn('if (navActive) navigate("left")', shared)
+        self.assertIn("activateFocused()", shared)
+        self.assertIn("field.input", keyboard)
+        self.assertNotIn("VirtualKeyboard {", shell)
+        for forbidden in ("OskBridge", "DockLamp", "Quickshell.Hyprland",
+                          "mios-osk-send"):
+            self.assertNotIn(forbidden, shell + keyboard)
+
     def test_qmllint_greeter(self):
         if not os.access(self.LINT, os.X_OK):
             self.skipTest("qmllint missing")
@@ -163,6 +198,7 @@ class Lint(unittest.TestCase):
         out = subprocess.run([self.LINT, "-I", "/usr/lib64/qt6/qml", *files], cwd=GREETER,
                              capture_output=True, text=True, timeout=120)
         text = out.stdout + out.stderr
+        self.assertEqual(out.returncode, 0, text)
         self.assertNotIn("[syntax]", text)
         self.assertNotIn("Error:", text)
         # The only accepted warning: qmllint cannot follow the Theme.qml symlink to ../quickshell.
@@ -178,7 +214,10 @@ class Lint(unittest.TestCase):
             with open(os.path.join(d, "shell.qml"), "w") as f:
                 f.write(src.replace("function submit() {", "function submit( {", 1))
             out = subprocess.run([self.LINT, "shell.qml"], cwd=d, capture_output=True, text=True, timeout=60)
-            self.assertIn("[syntax]", out.stdout + out.stderr)
+            # Qt 6.8 reports the location and expected token without a category.
+            text = out.stdout + out.stderr
+            self.assertNotEqual(out.returncode, 0, text)
+            self.assertRegex(text, r"\[syntax\]|shell\.qml:\d+:\d+: Expected token")
 
     def test_hyprland_provisions_the_configured_login_stack(self):
         with open(os.path.join(ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
@@ -272,7 +311,31 @@ class Glass(unittest.TestCase):
         self.assertEqual(start[0]["cmd"], ["/usr/libexec/mios/mios-terminal"], start)
         self.assertIsNone(r.stub_result())
 
+    def test_login_dock_reveal_does_not_start_authentication(self):
+        # No physical keyboard is present in this isolated fixture. Capture
+        # the dock before any credentials have been entered.
+        r = self.rig(env={"MIOS_GREETER_TEST_DEVICES": "/nonexistent-greeter-test-devices"})
+        r.wait_ready()
+        preview = os.environ.get("MIOS_GREETER_DOCK_PREVIEW_DIR") or r.tmp
+        r.shot(os.path.join(preview, "dock-open.png"))
+        r.keys("key:F4")
+        r.shot(os.path.join(preview, "dock-closed.png"))
+        r.keys("key:F4")
+        r.shot(os.path.join(preview, "dock-reopened.png"))
+        self.assertEqual(r.status(), "ready")
+        self.assertFalse(any(m.get("type") == "create_session" for m in r.transcript_msgs()))
+        self.assertIsNone(r.stub_result())
+
+    def test_controller_dpad_initial_grid_login(self):
+        self._controller_dpad_login(check_inputd=False)
+
+    def test_controller_dpad_initial_grid_username_and_password(self):
+        self._controller_dpad_login(check_inputd=False, remembered=False)
+
     def test_controller_dpad_osk_login_and_greeter_inputd(self):
+        self._controller_dpad_login(check_inputd=True)
+
+    def _controller_dpad_login(self, check_inputd, remembered=True):
         # Exact wide-mode row geometry from KeyboardLayout.qml
         rows = [
             [("Esc", 1.18), ("Tab", 1.16), ("Left", 0.9), ("Up", 0.9), ("Down", 0.9), ("Right", 0.9)],
@@ -323,20 +386,40 @@ class Glass(unittest.TestCase):
         with open(devices, "w") as f:
             f.write('I: Bus=0006\nN: Name="mios-vctl-keyboard"\nB: KEY=ffffffffffffffff\n\n'
                     'I: Bus=0005\nN: Name="DualSense Wireless Controller Touchpad"\nB: KEY=2420 10000 0 0 0 0\n')
+        # The saved synthetic account is selected on the real mock greeter
+        # startup. With no physical keyboard the shared navActive grid must
+        # already highlight q, so the D-pad works without preparatory Tab
+        # or Down presses.
+        state_path = os.path.join(work, "remembered.json")
+        Path(state_path).write_text(json.dumps({"user": "mios", "session": "hyprland"}))
+        env = {"MIOS_GREETER_TEST_DEVICES": devices}
+        if remembered:
+            env["MIOS_GREETER_STATE"] = state_path
         inputd_log = os.path.join(work, "inputd.log")
-        inputd_stub = os.path.join(work, "inputd-stub")
-        with open(inputd_stub, "w") as f:
-            f.write(f"#!/bin/sh\ntrap 'echo stopped >> {inputd_log}; exit 0' TERM INT\n"
-                    f"echo \"started $*\" >> {inputd_log}\nwhile :; do sleep 0.2; done\n")
-        os.chmod(inputd_stub, 0o755)
+        if check_inputd:
+            inputd_stub = os.path.join(work, "inputd-stub")
+            with open(inputd_stub, "w") as f:
+                f.write(f"#!/bin/sh\ntrap 'echo stopped >> {inputd_log}; exit 0' TERM INT\n"
+                        f"echo \"started $*\" >> {inputd_log}\nwhile :; do sleep 0.2; done\n")
+            os.chmod(inputd_stub, 0o755)
+            env["MIOS_GREETER_INPUTD"] = inputd_stub
 
-        r = self.rig(env={
-            "MIOS_GREETER_TEST_DEVICES": devices,
-            "MIOS_GREETER_INPUTD": inputd_stub,
-        })
+        r = self.rig(env=env)
         r.wait_ready()
-        # Enter user, switch to password, press Down into OSK (lands on Row 2 col 0 = 'q', the first letter).
-        r.keys("key:Down", "key:Tab", "key:Down")
+        if check_inputd:
+            # Also prove reopening preserves the controller-ready state.
+            r.keys("key:F4", "sleep:200", "key:F4")
+        self.assertFalse(any(m.get("type") == "create_session" for m in r.transcript_msgs()))
+        if not remembered:
+            state = (2, 0)
+            seq = []
+            for target in [(4, "m"), (2, "i"), (2, "o"), (3, "s"), (3, "Return")]:
+                state, moves = move_to(state, *target)
+                seq.extend(moves)
+                seq.extend(["key:Enter", "sleep:80"])
+            r.keys(*seq)
+            # Username Return selects password locally, not a PAM attempt.
+            self.assertFalse(any(m.get("type") == "create_session" for m in r.transcript_msgs()))
         # Type "hunter2" and submit using only D-pad arrow keys + Enter on the OSK.
         state = (2, 0)
         seq = []
@@ -353,10 +436,12 @@ class Glass(unittest.TestCase):
         self.assertEqual(len(starts), 1, msgs)
         pw_msgs = [m.get("response") for m in msgs if m.get("type") == "post_auth_message_response"]
         self.assertEqual(pw_msgs, ["hunter2"], msgs)
-        with open(inputd_log) as f:
-            inputd_text = f.read()
-        self.assertIn("started serve --greeter", inputd_text)
-        self.assertIn("stopped", inputd_text)
+        self.assertNotIn("hunter2", r.output(), "mock secret must not appear in launcher log")
+        if check_inputd:
+            with open(inputd_log) as f:
+                inputd_text = f.read()
+            self.assertIn("started serve --greeter", inputd_text)
+            self.assertIn("stopped", inputd_text)
 
     def test_power_actions_need_confirmation(self):
         marks = tempfile.mkdtemp(prefix="mios-greeter-power-")

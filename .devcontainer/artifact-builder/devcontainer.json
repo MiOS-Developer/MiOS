@@ -5,7 +5,8 @@
     "dockerfile": "../Containerfile",
     "context": "..",
     "args": {
-      "MIOS_IDENTITY_USERNAME": "user"
+      "MIOS_IDENTITY_USERNAME": "user",
+      "MIOS_IMAGE_REF": "ghcr.io/mios-developer/mios:core"
     }
   },
   "privileged": true,
@@ -165,7 +166,17 @@
         "terminal.integrated.allowChords": false,
         "terminal.integrated.allowMnemonics": false,
         "terminal.integrated.commandsToSkipShell": [
-          "-workbench.action.toggleSidebarVisibility"
+          "-workbench.action.toggleSidebarVisibility",
+          "mios.home",
+          "mios.terminal",
+          "mios.newTerminal",
+          "runCommands",
+          "workbench.action.terminal.toggleTerminal",
+          "workbench.action.showCommands",
+          "workbench.action.quickOpen",
+          "workbench.action.findInFiles",
+          "workbench.view.explorer",
+          "workbench.view.scm"
         ],
         "npm.autoDetect": "off",
         "task.autoDetect": "off",
@@ -204,7 +215,8 @@
         },
         "dev.containers.dockerPath": "podman",
         "dev.containers.dockerComposePath": "podman-compose",
-        "terminal.integrated.fontFamily": "GeistMono Nerd Font Mono, monospace"
+        "terminal.integrated.fontFamily": "GeistMono Nerd Font Mono, monospace",
+        "mios.startInTerminal": false
       }
     }
   },

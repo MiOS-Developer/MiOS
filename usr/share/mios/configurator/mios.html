@@ -55,10 +55,11 @@ offbox_accept = ["caller_key", "whois"]
 tailnet_allow_users = []
 tailnet_allow_tags = []
 tailscaled_socket = "/run/tailscale/tailscaled.sock"
-firewall_high_privilege_verbs = ["service_restart", "container_restart", "pc_type", "pc_key", "pc_click", "text_create", "text_str_replace", "text_insert", "powershell_run", "minimize_window", "maximize_window", "restore_window", "resize_window", "position_window", "winget_install", "winget_upgrade", "winget_uninstall", "flatpak_install", "flatpak_upgrade", "flatpak_uninstall"]
-taint_verbs = ["cu_screenshot", "cu_verify", "cu_act", "cu_ground", "cu_atspi_query", "cu_window_list", "pc_screenshot"]
+firewall_high_privilege_verbs = ["service_restart", "container_restart", "pc_type", "pc_key", "pc_click", "text_create", "text_str_replace", "text_insert", "powershell_run", "minimize_window", "maximize_window", "restore_window", "resize_window", "position_window", "winget_install", "winget_upgrade", "winget_uninstall", "flatpak_install", "flatpak_upgrade", "flatpak_uninstall", "android_install", "android_shell"]
+taint_verbs = ["cu_screenshot", "cu_verify", "cu_act", "cu_ground", "cu_atspi_query", "cu_window_list", "pc_screenshot", "android_screenshot", "android_ui", "android_logs"]
 text_view_taint_prefixes = ["/etc/", "/usr/", "/boot/", "/sys/", "/proc/", "/dev/", "/mnt/c/Windows/", "/mnt/c/Program Files/", "/mnt/c/Program Files (x86)/"]
 internal_tld_suffixes = [".local", ".lan", ".internal"]
+web_fetch_private_hosts = []
 arbiter_deny = []
 arbiter_allow = ""
 arbiter_block_tier = ""
@@ -353,8 +354,8 @@ max_unresolved = 1
 unresolved = ["a2a.security"]
 [ssot_tables]
 doc = "A top-level table nothing reads is dead SSOT: it looks operator-tunable and is not, and every edit to it is silently ignored. The gate demands ACCESS-SHAPED evidence of consumption -- a direct index of the parsed SSOT, a toml-get lookup, a quoted dotted path naming a real key, the [dotfiles.registry] manifest, or a resolver-projected MIOS_\u003cTABLE>_* variable derived from the table's own keys appearing in a hand-written consumer -- because name-appearance was measured and rejected: any doc sentence or word collision kept a dead table alive (task_940, and the task_941 measurement that closed the text-search direction). Projection surfaces are NOT consumption: the generated globals twins render every table and seed-db-config mirrors nearly every table into config_kv wholesale, so crediting either would make the gate vacuous again. Each entry here is a table whose consumption is currently broken, accepted deliberately while its wiring lands: browser (family/flags reach no browser launcher; MIOS_BROWSER_AI_* belongs to [browser_ai]), hwcaps (ld_so_hwcaps_autoselect and native_rebuild reach no consumer; the rebuild script they describe is absent), preflight (the Windows preflight reads none of its thresholds), repos (its repo definitions feed no dnf/bootc surface). Draining an entry: wire a real consumer or delete the table, then lower max_unconsumed. Gate: check_no_inert_ssot_tables."
-max_unconsumed = 15
-unconsumed = ["boot_trust", "cli_contract", "determinism", "devcontainer", "env_alias_guard", "hwcaps", "keymap", "mons_install", "mons_persistence", "offline", "scripts", "security_enroll", "supply_chain", "typing", "unit_templates"]
+max_unconsumed = 14
+unconsumed = ["boot_trust", "cli_contract", "determinism", "devcontainer", "env_alias_guard", "hwcaps", "mons_install", "mons_persistence", "offline", "scripts", "security_enroll", "supply_chain", "typing", "unit_templates"]
 [unit_templates."user@.service"]
 template = true
 instances = ["1000"]
@@ -864,7 +865,7 @@ patroni_version = "4.1.5"
 interface = "tailscale0"
 connections = ["hostssl  login        +portal   all  cert", "hostssl  replication  +portal   all  cert", "local    all          postgres       trust"]
 tables = "BEGIN;\n\nCREATE TABLE account (\n    name          text PRIMARY KEY CHECK (name ~ '^[a-z_][a-z0-9_-]{0,30}$'),\n    kind          text NOT NULL DEFAULT 'user' CHECK (kind = 'user'),\n    display       text,\n    uid           integer UNIQUE CHECK (uid >= 1000),       -- the user number on every machine\n    gid           integer,\n    groups        text,\n    is_admin      boolean NOT NULL DEFAULT false,\n    os_targets    text NOT NULL DEFAULT 'none',             -- both | linux | windows | none\n    -- A hash, or nothing. Nothing means a locked login; an empty or plain text can never be one.\n    password_hash text CHECK (password_hash ~ '^\\$[0-9a-z]+\\$[A-Za-z0-9./$=,+-]+$'),\n    enabled       boolean NOT NULL DEFAULT true,\n    home_dir      text,\n    shell         text,\n    meta          jsonb,\n    created_at    timestamptz NOT NULL DEFAULT now(),\n    CONSTRAINT the_owner_can_sign_in CHECK (uid IS DISTINCT FROM 1000 OR (enabled AND is_admin AND password_hash IS NOT NULL))\n);\n\n-- As in schema-init.sql.\nCREATE TABLE portal_client (\n    client_id     text PRIMARY KEY,\n    redirect_uris text NOT NULL,\n    created       double precision NOT NULL,\n    allowed       integer NOT NULL\n);\nCREATE TABLE portal_code (\n    code_hash    text PRIMARY KEY,\n    client_id    text NOT NULL,\n    redirect_uri text NOT NULL,\n    resource     text NOT NULL,\n    challenge    text NOT NULL,\n    login        text NOT NULL,\n    expires      double precision NOT NULL\n);\nCREATE TABLE portal_session (\n    id       text PRIMARY KEY,\n    login    text NOT NULL,\n    host     text NOT NULL,\n    username text NOT NULL,\n    password text NOT NULL,\n    expires  double precision NOT NULL,\n    device   text\n);\n\n-- The last [pgvector].copies nightly dumps of each machine's own database (mios-pgvector-copy). A machine adds and\n-- removes only its own; every machine may read them all, so a lost one is restored on another.\nCREATE TABLE machine_copy (\n    machine text NOT NULL,\n    taken   timestamptz NOT NULL,\n    dump    bytea NOT NULL,\n    PRIMARY KEY (machine, taken)\n);\nALTER TABLE machine_copy ENABLE ROW LEVEL SECURITY;\nCREATE POLICY every_machine_reads ON machine_copy FOR SELECT USING (true);\nCREATE POLICY adds_its_own ON machine_copy FOR INSERT WITH CHECK (machine = current_user);\nCREATE POLICY removes_its_own ON machine_copy FOR DELETE USING (machine = current_user);\n\n-- Each machine signs in as itself, with a role that mios-login-db.py makes.\n-- It reads the people and never changes them. People are switched off, not deleted, so nobody gets an old user number.\nCREATE ROLE portal NOLOGIN;\nGRANT SELECT ON account TO portal;\nGRANT SELECT, INSERT, UPDATE, DELETE ON portal_client, portal_code, portal_session TO portal;\nGRANT SELECT, INSERT, DELETE ON machine_copy TO portal;\n\nCOMMIT;\n"
-additions = "-- The dock's pinned apps of each person, in order: the same on every machine (mios_pipe/dock_pins.py).\nCREATE TABLE IF NOT EXISTS desktop_dock_pins (\n    account_name text PRIMARY KEY REFERENCES account (name) ON DELETE CASCADE ON UPDATE CASCADE,\n    revision     bigint NOT NULL CHECK (revision BETWEEN 1 AND 9007199254740991),\n    pins         text NOT NULL CHECK (octet_length(pins) \u003c= 8385)\n);\nGRANT SELECT, INSERT, UPDATE ON desktop_dock_pins TO portal;\n-- ADR-0033 D2: one TOTP secret per person for all machines, kept here with the password hashes and copied to each\n-- machine's Portal store (`mios-credential apply second_factor`) only while [security.sign_in].mode is not \"off\". Every\n-- machine's root can read it, as it can read the hashes; it never goes into mios.toml.\nCREATE TABLE IF NOT EXISTS second_factor (\n    name   text PRIMARY KEY REFERENCES account (name) ON DELETE CASCADE ON UPDATE CASCADE,\n    secret text NOT NULL CHECK (secret ~ '^[A-Z2-7]{16,128}$'),\n    since  double precision NOT NULL\n);\nGRANT SELECT, INSERT, UPDATE, DELETE ON second_factor TO portal;\n"
+additions = "-- The dock's pinned apps of each person, in order: the same on every machine (mios_pipe/dock_pins.py).\nCREATE TABLE IF NOT EXISTS desktop_dock_pins (\n    account_name text PRIMARY KEY REFERENCES account (name) ON DELETE CASCADE ON UPDATE CASCADE,\n    revision     bigint NOT NULL CHECK (revision BETWEEN 1 AND 9007199254740991),\n    pins         text NOT NULL CHECK (octet_length(pins) \u003c= 8385)\n);\nGRANT SELECT, INSERT, UPDATE ON desktop_dock_pins TO portal;\n-- ADR-0033 D2: one TOTP secret per person for all machines, kept here with the password hashes and copied to each\n-- machine's Portal store (`mios-credential apply second_factor`) only while [security.sign_in].mode is not \"off\". Every\n-- machine's root can read it, as it can read the hashes; it never goes into mios.toml.\nCREATE TABLE IF NOT EXISTS second_factor (\n    name   text PRIMARY KEY REFERENCES account (name) ON DELETE CASCADE ON UPDATE CASCADE,\n    secret text NOT NULL CHECK (secret ~ '^[A-Z2-7]{16,128}$'),\n    since  double precision NOT NULL\n);\nGRANT SELECT, INSERT, UPDATE, DELETE ON second_factor TO portal;\n-- Account identity revision: the login database versions who a person is. Desktop caches never mint this.\nALTER TABLE account ADD COLUMN IF NOT EXISTS identity_revision bigint NOT NULL DEFAULT 1;\nDO $mios$ BEGIN\n    ALTER TABLE account ADD CONSTRAINT account_identity_revision_range\n        CHECK (identity_revision BETWEEN 1 AND 9007199254740991);\nEXCEPTION WHEN duplicate_object THEN NULL;\nEND $mios$;\nCREATE OR REPLACE FUNCTION mios_bump_account_identity() RETURNS trigger AS $mios$\nBEGIN\n    IF NEW.uid IS DISTINCT FROM OLD.uid OR NEW.name IS DISTINCT FROM OLD.name\n       OR NEW.display IS DISTINCT FROM OLD.display OR NEW.enabled IS DISTINCT FROM OLD.enabled\n       OR NEW.groups IS DISTINCT FROM OLD.groups OR NEW.gid IS DISTINCT FROM OLD.gid THEN\n        NEW.identity_revision := OLD.identity_revision + 1;\n    END IF;\n    RETURN NEW;\nEND;\n$mios$ LANGUAGE plpgsql;\nDROP TRIGGER IF EXISTS mios_account_identity_bump ON account;\nCREATE TRIGGER mios_account_identity_bump BEFORE UPDATE ON account\n    FOR EACH ROW EXECUTE PROCEDURE mios_bump_account_identity();\n"
 [shared_login.settings]
 listen_addresses = "127.0.0.1"
 ssl = "on"
@@ -943,8 +944,8 @@ nav = [
 { id = "logs", label = "Logs", group = "System", cockpit = "/system/logs", services = ["otelcol_ui"] },
 { id = "accounts", label = "Accounts", group = "System", cockpit = "/users" },
 { id = "updates", label = "Updates", group = "System", cockpit = "/updates" },
-{ id = "terminals", label = "Terminal", group = "Tools", cockpit = "/system/terminal", services = ["ttyd_bash", "ttyd_powershell"] },
-{ id = "files", label = "Files & Forge", group = "Tools", cockpit = "/files", services = ["forge_http", "code_server", "agent_share"] },
+{ id = "terminals", label = "Terminal", group = "Tools", icon = "utilities-terminal", cockpit = "/system/terminal", services = ["ttyd_bash", "ttyd_powershell"] },
+{ id = "files", label = "Files & Forge", group = "Tools", icon = "folder-remote-symbolic", cockpit = "/files", services = ["forge_http", "code_server", "agent_share"] },
 { id = "desktops", label = "Remote desktops", group = "Tools", services = ["guacamole_web"] },
 { id = "apps", label = "Apps", group = "Tools" },
 { id = "models", label = "AI models", group = "Tools", services = ["hermes_dashboard"] },
@@ -1070,7 +1071,7 @@ endpoints = [
 { name = "gateway", transport = "streamable-http", file = "usr/libexec/mios/mios-mcp-gateway", markers = ["mcp-session-id", "notifications/cancelled"], legacy_sse = false, legacy_sse_callers = [] },
 { name = "computer", transport = "streamable-http", file = "usr/libexec/mios/mios-computer-use-server", markers = ["text/event-stream"], legacy_sse = true, legacy_sse_callers = ["usr/lib/mios/agent-pipe/mios_mcp.py"] },
 { name = "mcp", transport = "streamable-http", file = "usr/libexec/mios/mios-mcp-server", markers = ["/mcp/agents"], legacy_sse = false, legacy_sse_callers = [] },
-{ name = "client", transport = "stdio+streamable-http", file = "usr/lib/mios/agent-pipe/mios_mcp_transport.py", markers = ["MCP_PROTOCOL_VERSION"], legacy_sse = false, legacy_sse_callers = [] },
+{ name = "client", transport = "stdio+streamable-http", file = "usr/lib/mios/agent-pipe/mios_pipe/transport/mcp_transport.py", markers = ["MCP_PROTOCOL_VERSION"], legacy_sse = false, legacy_sse_callers = [] },
 ]
 [mcp.tmux]
 helper_prompt = "MiOS> "
@@ -1195,6 +1196,8 @@ relay_id_prefix = "head-"
 [mcp.tmux.workspace.head.launch_args]
 claude = ["--model", "fable", "--effort", "high", "--remote-control"]
 [mcp.tmux.workspace.head.prompt_args]
+grok = ["{prompt}"]
+cursor-agent = ["{prompt}"]
 agy = ["-i", "{prompt}"]
 codex = ["--disable", "daemon_auto_start", "{prompt}"]
 claude = ["--append-system-prompt", "{prompt}", "Begin now as this node's MiOS workspace head: follow the appended head brief, read any operator handoff under ~/.mios-handoff/ (newest first), and reply with your reconciliation."]
@@ -1235,7 +1238,7 @@ groups = [
 { id = "look", label = "Desktop and look", text = "Colors, fonts, glass, windows, bars and the dock.", applies = "after you sign in again", tables = ["theme", "colors", "appearance", "branding", "desktop", "graphics", "legibility", "btop", "dashboard", "rde", "mons", "shell", "dotfiles", "templates", "template_gate", "variants"] },
 { id = "input-devices", label = "Keyboard, mouse and controller", text = "Shortcuts and what each button does.", applies = "after you sign in again", tables = ["keybindings"] },
 { id = "assistant", label = "MiOS AI", text = "Your assistant, its models, memory and web research.", applies = "after the next restart", tables = ["mios", "ai", "browser_ai", "nodes", "lanes", "llamacpp", "gpu", "hwcaps", "owui", "web_research", "search", "knowledge", "memory", "lsfs", "pgvector", "database", "finetune", "artifacts"] },
-{ id = "agents-and-tools", label = "Agents and tools", text = "What agents may do, how they work together and what they may spend.", applies = "after the next restart", tables = ["agents", "agent_pipe", "agent_cli", "gateway", "mcp", "a2a", "gossip", "hermes", "dispatch", "routing", "verbs", "recipes", "skills", "hitl", "computer_use", "os_control", "code_mode", "aci", "dci", "sandbox", "worker_tools", "refine", "planner", "polish", "council", "consensus", "reflect", "daemon", "selfimprove", "cost", "slo", "sched", "scheduler", "admission", "budget", "reliability", "frontier", "drift_monitor", "orchestration", "open_terminal", "run_template", "tasks", "pipeline", "converge"] },
+{ id = "agents-and-tools", label = "Agents and tools", text = "What agents may do, how they work together and what they may spend.", applies = "after the next restart", tables = ["agents", "agent_pipe", "agent_cli", "gateway", "mcp", "a2a", "gossip", "hermes", "dispatch", "routing", "verbs", "recipes", "skills", "hitl", "computer_use", "android", "os_control", "code_mode", "aci", "dci", "sandbox", "worker_tools", "refine", "planner", "polish", "council", "consensus", "reflect", "daemon", "selfimprove", "cost", "slo", "sched", "scheduler", "admission", "budget", "reliability", "frontier", "drift_monitor", "orchestration", "open_terminal", "run_template", "tasks", "pipeline", "converge"] },
 { id = "programs", label = "Apps and services", text = "Programs, the services MiOS runs and where they answer.", applies = "after the next restart", tables = ["apps", "flatpak", "browser", "aliases", "mios-find", "quadlets", "services", "containers", "pods", "images", "cockpit", "guacamole", "streaming", "ide", "workspace", "ttyd", "ports", "urls"] },
 { id = "networking", label = "Network", text = "Tailscale, the firewall, names and addresses.", applies = "after the next restart", tables = ["network", "networks", "tailscale", "headscale", "management_mesh", "firewall", "adguard", "k3s"] },
 { id = "remote-access", label = "Remote access and terminals", text = "Remote desktops, shared sessions and terminals.", applies = "after the next restart", tables = ["remote", "enhanced_session", "terminal", "shell_session", "powershell", "nanokvm"] },
@@ -1916,6 +1919,7 @@ fields = [
 { key = "desktop.scaling.session_min", min = 0.1, max = 8 },
 { key = "desktop.scaling.session_max", min = 0.1, max = 8 },
 { key = "desktop.shaderglass.wine.driver", options = ["x11", "wayland"] },
+{ key = "desktop.shaderglass.wine.max_fps", label = "ShaderGlass overlay FPS cap", min = 15, max = 60 },
 { key = "desktop.shaderglass.launch.cycle_shortcut", label = "Next-shader key" },
 { key = "desktop.shaderglass.state.persist", label = "Keep each app's ShaderGlass profile" },
 { key = "desktop.shaderglass.state.save_timeout_ms", min = 100, max = 60000 },
@@ -2083,6 +2087,9 @@ fields = [
 { key = "desktop.dock.tooltip_delay_ms", label = "Full app name tooltip delay (ms)", min = 0 },
 { key = "desktop.dock.hover_scale", label = "Hovered icon size (x)", min = 1, max = 2 },
 { key = "desktop.dock.hover_ms", label = "Icon hover animation (ms)", min = 0, max = 1000 },
+{ key = "desktop.dock.app_inventory.enabled", label = "Group bundled apps into folders in the dock" },
+{ key = "desktop.dock.app_inventory.preview_columns", label = "App glyphs per row on a folder", min = 2, max = 3 },
+{ key = "desktop.dock.app_inventory.inventory_interval_ms", label = "Read the installed apps again every (ms)", min = 10000 },
 { key = "desktop.dock.previews.include", label = "Window previews show", options = ["all", "minimized"] },
 { key = "desktop.dock.previews.height_px", min = 32 },
 { key = "desktop.dock.previews.live", label = "Live window previews (off: last frame)" },
@@ -2099,6 +2106,7 @@ fields = [
 { key = "desktop.dock.targets.relaunch_timeout_ms", label = "Migrate: wait for the app in the target (ms)", min = 1000 },
 { key = "desktop.dock.targets.mesh", label = "Move apps to other MiOS machines from the dock" },
 { key = "desktop.dock.targets.mesh_timeout_ms", label = "Other machine: wait for its answer (ms)", min = 1000 },
+{ key = "desktop.dock.targets.mesh_probe_s", label = "Other machines: ask again after (seconds)", min = 1 },
 { key = "theme.shell.dock_fullscreen_reveal", label = "Dock reveals over fullscreen windows" },
 { key = "theme.shell.dock_autohide", label = "Auto-hide dock" },
 { key = "theme.shell.dock_reveal_px", min = 1 },
@@ -2183,6 +2191,15 @@ fields = [
 { key = "security.config_watch.enable", label = "Record changes to the settings files", text = "In the audit log. Nothing is blocked." },
 { key = "security.gpu_wipe.enable", label = "Clear AMD graphics memory when a model server stops" },
 { key = "hitl.enable", text = "Human-in-the-loop approval gate" },
+{ key = "android.adb.binary", label = "ADB program", text = "Name or full path of the program that talks to the phone." },
+{ key = "android.adb.serial", label = "Android phone to use", text = "Only needed with several phones: its hardware serial, or its address without the port. Empty: the only one attached." },
+{ key = "android.adb.hosts", label = "Android phone addresses", text = "Empty: every phone that announces wireless debugging on this network and already trusts this computer." },
+{ key = "android.adb.vm_app", label = "Phone app that runs a virtual machine", text = "Android stalls a big virtual machine once its app leaves the screen. MiOS lifts that app's memory limit each time it connects. Empty: leave the limit alone." },
+{ key = "android.adb.timeout_s", label = "Longest wait for the phone (seconds)", min = 1 },
+{ key = "android.adb.operation_timeout_s", label = "Longest wait for a whole phone action (seconds)", text = "Except an app install. Agents stop waiting after 60.", min = 1, max = 59 },
+{ key = "android.adb.install_timeout_s", label = "Longest wait for an app install on the phone (seconds)", min = 1 },
+{ key = "android.adb.log_max_lines", label = "Most phone log lines per call", min = 1 },
+{ key = "android.adb.output_max_chars", label = "Longest screen list or log from the phone (characters)", min = 1, max = 6000 },
 { key = "security.principal_bind_mode", label = "[security].principal_bind_mode — bind the memory owner to the authenticated caller-key", text = "Off = trust the forwarded user · verify = audit a mismatch, still trust · enforce = the token-bound account IS the owner" },
 { key = "security.rule_of_two_mode", label = "[security].rule_of_two_mode — CaMeL \"Rule of Two\": gate a dispatch holding ALL THREE of untrusted-input + sensitive-read + state-change", text = "Off = not consulted · audit = log + proceed · enforce = route to HITL / block" },
 { key = "pgvector.rls_enable", label = "[pgvector].rls_enable — emit the DB-side SET LOCAL owner GUC so Postgres RLS policies enforce per-owner isolation. REQUIRES principal_bind_mode = enforce", text = "Else nothing is emitted — degrade-permissive on a spoofable owner" },
@@ -2390,7 +2407,7 @@ fields = [
 { key = "packages.ha", text = "pacemaker + corosync (HA clustering)" },
 { key = "packages.freeipa", text = "FreeIPA identity domain client" },
 { key = "packages.wintools", text = "Windows interop (clipboard, RDP, smbclient)" },
-{ key = "packages.android", text = "android-tools, scrcpy, waydroid" },
+{ key = "packages.android", text = "android-tools (adb, fastboot), waydroid" },
 { key = "packages.remote-desktop", text = "xrdp + wayvnc: RDP (Windows App on iOS/Android) into the live Hyprland session ([remote.rdp])" },
 { key = "packages.gaming", text = "gamemode, vulkan-tools (base gaming utilities)" },
 { key = "packages.steam", text = "Steam + Proton + Wine + Lutris + gamescope (SteamOS surface)" },
@@ -2402,9 +2419,9 @@ fields = [
 { key = "deployment.target_ova", label = "VSphere OVA (requires ovftool)" },
 { key = "deployment.target_gce", label = "Google Compute Engine" },
 { key = "deployment.target_pxe_tar_xz", label = "PXE network-boot tarball" },
-{ key = "keybindings.global.bindings", label = "Shortcuts", keep = ["app-drawer", "terminal", "close-window", "toggle-placement", "fullscreen", "hypr3d-toggle", "keymap", "vm-passthrough-toggle", "vm-fullscreen", "vm-command-modifier"], entry = { id = "", tier = 1, chord = "", action = "", realized_by = "hyprland", passthrough = ["vm-passthrough"] } },
+{ key = "keybindings.global.bindings", label = "Shortcuts", keep = ["app-drawer", "terminal", "close-window", "toggle-placement", "fullscreen", "hypr3d-toggle", "keymap", "vm-passthrough-toggle", "vm-fullscreen", "vm-command-modifier"], entry = { id = "", label = "", tier = 1, chord = "", action = "", realized_by = "hyprland", passthrough = ["vm-passthrough"], mouse = "none", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } } },
 ]
-fixed = ["portal.status.snapshot_dir", "portal.status.repo_root", "portal.status.index_dir", "portal.status.probe_timeout_s", "portal.status.request_timeout_s", "settings_page", "security.secret_keys", "security.operator_tier", "users", "accounts"]
+fixed = ["portal.status.snapshot_dir", "portal.status.repo_root", "portal.status.index_dir", "portal.status.probe_timeout_s", "portal.status.request_timeout_s", "settings_page", "security.secret_keys", "security.operator_tier", "security.web_fetch_private_hosts", "users", "accounts"]
 rules = [
 { key = "keybindings.global.controller.nav.app_query_timeout_ms", than = "keybindings.global.controller.nav.app_poll_ms", most = true },
 { key = "mons.camera.motion_frame_ms", than = "mons.animation_frame_ms", most = true },
@@ -3612,7 +3629,7 @@ hidpi_scale_factor = 1.0
 restore_token_path = ""
 grounding_model = ""
 require_approval = true
-approval_verbs = ["pc_type", "pc_key", "pc_click", "pc_click_element", "pc_uia_set_value", "cu_type", "cu_key", "cu_key_combo", "cu_click", "cu_act", "windows_input", "linux_input", "virtual_controller"]
+approval_verbs = ["pc_type", "pc_key", "pc_click", "pc_click_element", "pc_uia_set_value", "cu_type", "cu_key", "cu_key_combo", "cu_click", "cu_act", "windows_input", "linux_input", "virtual_controller", "android_tap", "android_swipe", "android_type", "android_key", "android_shell"]
 approval_read_actions = ["find", "list-element", "screenshot", "ground", "atspi", "window-list"]
 enable = true
 server_port = 11438
@@ -3698,10 +3715,354 @@ tools = [
 { name = "copilot", header_glyph = "", header_ascii = "[cp]", package = "@github/copilot", kind = "npm", mcp = true, experimental = false, launch_template = "copilot --exec {task}", required_credentials = ["GITHUB_TOKEN"] },
 { name = "opencode", header_glyph = "", header_ascii = "[oc]", package = "@opencode/cli", kind = "npm", mcp = true, experimental = false, launch_template = "opencode run {task}", required_credentials = [] },
 { name = "zcode", header_glyph = "󰨞", header_ascii = "[zc]", kind = "native", bundle = "cloud", runtime_backend = "cloud", windows_binary = "zcode.cmd", mcp = true, experimental = false, launch_template = "zcode {task}", required_credentials = [] },
+{ name = "grok", header_glyph = "", header_ascii = "[gr]", kind = "native", mcp = true, experimental = false, launch_template = "grok --no-auto-update -p {task} --output-format json", required_credentials = [], env = { GROK_DISABLE_AUTOUPDATER = "1", GROK_AGENT_HOST_RUNTIME_DIR = "/usr/lib/mios/agent-cli/native/grok-2.0.25/runtime" } },
+{ name = "cursor-agent", header_glyph = "", header_ascii = "[cu]", kind = "native", mcp = true, experimental = false, launch_template = "cursor-agent -p {task} --output-format json", required_credentials = [] },
 { name = "agy", header_glyph = "󰒋", header_ascii = "[ag]", kind = "native", mcp = true, experimental = false, launch_template = "agy -p {task} --output-format json", required_credentials = ["ANTIGRAVITY_API_KEY"] },
 { name = "aider", header_glyph = "󰚩", header_ascii = "[ai]", kind = "python", mcp = false, experimental = false, launch_template = "aider --message {task}", required_credentials = ["OPENAI_API_KEY"] },
 { name = "gh-agent-task", header_glyph = "", header_ascii = "[gh]", kind = "cloud", mcp = false, experimental = false, launch_template = "gh agent-task create {task} -b {base} -R {repo}", status_template = "gh agent-task view {id} --json state,pullRequestUrl", result_template = "gh agent-task view {id} --json pullRequestUrl", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["GITHUB_TOKEN"] },
 ]
+[agent_cli.native_assets.grok]
+version = "2.0.25"
+format = "binary"
+[agent_cli.native_assets.grok.x86_64]
+url = "https://x.ai/cli/unified/agent-host-2.0.25-linux-x86_64"
+sha256 = "beab55874d800d0c12946f349f2508e83c64cf4773c03f377611dafcf30e6f6f"
+[agent_cli.native_assets.grok.aarch64]
+url = "https://x.ai/cli/unified/agent-host-2.0.25-linux-aarch64"
+sha256 = "c44083e5302bb9eae96ab6d2a8b6509d26e871dec356832dd3e60c4cbf7f4f0e"
+[agent_cli.native_assets.cursor-agent]
+version = "2026.12.15-99da7c2"
+format = "tar.gz"
+[agent_cli.native_assets.cursor-agent.x86_64]
+url = "https://downloads.cursor.com/lab/2026.12.15-99da7c2/linux/x64/agent-cli-package.tar.gz"
+sha256 = "af67770ce88e20bd9271acf9f72f2b734aa8a1b4d2d3b557691358ced1c46343"
+[agent_cli.native_assets.cursor-agent.aarch64]
+url = "https://downloads.cursor.com/lab/2026.12.15-99da7c2/linux/arm64/agent-cli-package.tar.gz"
+sha256 = "9a0046ecf1269b3f58e2254ac2329f2694e40c6ecc1829434597f0bf8bf37c3c"
+[agent_cli.desktop_apps]
+image = "localhost/mios-agent-apps"
+base_repository = "docker.io/library/debian"
+base_variant = "trixie-slim"
+default_apps = ["chatgpt", "claude", "antigravity-app", "antigravity-ide", "grok-build", "grok-bot", "vibe", "copilot", "opencode", "zcode", "hermes"]
+auto_start = false
+distribution = "local-private-only"
+[agent_cli.desktop_apps.base_digests]
+amd64 = "110eb7328fd5fe79e6ffe98b9049db1d444f645f6978f5b3575aefdf998d4dea"
+arm64 = "ce37a7687975666b0c8a9df65d81d466f03c8bc7296f4e1d36ecc5e4a592e0e7"
+[agent_cli.desktop_apps.compatibility_packages]
+chatgpt = ["qt6-wayland"]
+[agent_cli.desktop_apps.apps.chatgpt]
+vendor_icon_metadata = "/usr/share/applications/chatgpt.desktop"
+vendor_icon_name = "chatgpt"
+vendor_icon_asset = "/usr/share/pixmaps/chatgpt.png"
+dock_icon = "chatgpt"
+native_aliases = ["chatgpt.desktop"]
+label = "ChatGPT (Work and Codex)"
+aliases = ["codex", "codex-cloud"]
+architectures = ["amd64", "arm64"]
+package = "chatgpt"
+format = "deb"
+entrypoint = "/usr/bin/chatgpt"
+launch_flags = ["--ozone-platform=wayland"]
+vendor = "https://learn.chatgpt.com/docs/linux/linux-app"
+status = "vendor-signed-repository-pinned"
+license = "Proprietary: authorized private local install only; redistribution not granted"
+[agent_cli.desktop_apps.apps.chatgpt.assets.amd64]
+filename = "chatgpt_26.1218.51550_amd64.deb"
+url = "https://persistent.oaistatic.com/codex-app-prod/linux/deb/pool/main/c/chatgpt/chatgpt_26.1218.51550_amd64.deb"
+sha256 = "cb236399f84e7c71f5507bf3c5f1bebed5e1d23e69c941ffd336899a00444201"
+version = "26.1218.51550"
+size = 540885846
+signing_fingerprint = "3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4"
+index_sha256 = "1ae17e3b658913ce233d0180ddcc34cf13d5add8350b314b59fa7f354c5cc309"
+signature = "InRelease"
+[agent_cli.desktop_apps.apps.chatgpt.assets.arm64]
+filename = "chatgpt_26.1218.51550_arm64.deb"
+url = "https://persistent.oaistatic.com/codex-app-prod/linux/deb/pool/main/c/chatgpt/chatgpt_26.1218.51550_arm64.deb"
+sha256 = "b5eeb77a556ae83bc573e1a1c756df1e4a126e8d1e34ab9777688a5e2eebec26"
+version = "26.1218.51550"
+size = 526155894
+signing_fingerprint = "3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4"
+index_sha256 = "3639ce86da9ae6b851b4cca3a06928fd32db1c15f5c8b5fbb2b27fc5732a1383"
+signature = "InRelease"
+[agent_cli.desktop_apps.apps.claude]
+vendor_icon_metadata = "/usr/share/applications/com.anthropic.Claude.desktop"
+vendor_icon_name = "claude-desktop"
+vendor_icon_asset = "/usr/share/icons/hicolor/256x256/apps/claude-desktop.png"
+dock_icon = "application-x-executable-symbolic"
+native_aliases = []
+label = "Claude Desktop"
+aliases = ["claude-cloud"]
+architectures = ["amd64", "arm64"]
+package = "claude-desktop"
+format = "deb"
+entrypoint = "/usr/bin/claude-desktop"
+launch_flags = ["--ozone-platform=wayland"]
+vendor = "https://code.claude.com/docs/en/desktop-linux"
+status = "vendor-signed-repository-pinned"
+license = "Proprietary: authorized private local install only; redistribution not granted"
+[agent_cli.desktop_apps.apps.claude.assets.amd64]
+filename = "claude-desktop_19.56994.1_amd64.deb"
+url = "https://downloads.claude.ai/claude-desktop/apt/stable/pool/main/c/claude-desktop/claude-desktop_19.56994.1_amd64.deb"
+sha256 = "6e21df9869669ed53585bf2c6d16e8b8d8f07a5eb26d259f2bd3b2490fe887b0"
+version = "19.56994.1"
+size = 186892376
+signing_fingerprint = "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE"
+index_sha256 = "d9959182f1bbb0f80a49a035b9e029bcca9b30910c0a1a5b1ea8b8a33a10a1ab"
+signature = "detached"
+[agent_cli.desktop_apps.apps.claude.assets.arm64]
+filename = "claude-desktop_19.56994.1_arm64.deb"
+url = "https://downloads.claude.ai/claude-desktop/apt/stable/pool/main/c/claude-desktop/claude-desktop_19.56994.1_arm64.deb"
+sha256 = "1d48503d285e4327775e5caf5b402f8f0fa7137ecf260ba12174ad8628b86427"
+version = "19.56994.1"
+size = 178151816
+signing_fingerprint = "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE"
+index_sha256 = "925b572c85c35379e968dd4d79109e07ac3aab90656a2ad7a0668d26df2a1dd5"
+signature = "detached"
+[agent_cli.desktop_apps.apps.antigravity-app]
+vendor_icon_metadata = "/usr/share/applications/antigravity-app.desktop"
+vendor_icon_name = "antigravity-app"
+vendor_icon_asset = "/usr/share/icons/hicolor/512x512/apps/antigravity-app.png"
+dock_icon = "application-x-executable-symbolic"
+native_aliases = []
+label = "Antigravity App"
+aliases = []
+architectures = ["amd64", "arm64"]
+package = "antigravity-app"
+format = "deb"
+entrypoint = "/opt/Antigravity/antigravity-app"
+launch_flags = ["--ozone-platform=wayland"]
+vendor = "https://antigravity.google/docs/getting-started/"
+status = "vendor-signed-repository-pinned"
+license = "Proprietary: authorized private local install only; redistribution not granted"
+[agent_cli.desktop_apps.apps.antigravity-app.assets.amd64]
+filename = "antigravity-app_2.43.0_amd64.deb"
+url = "https://us-central1-apt.pkg.dev/projects/antigravity-auto-updater-dev/pool/antigravity-app-debian/antigravity-app_2.43.0_amd64_1e0c6771fd14e8c0fbc7f490132b55e8.deb"
+sha256 = "2fff01243fde69e7b6260ca76eef9dc7456cfe0fbe584a65b49d4aa52e3138b0"
+version = "2.43.0"
+size = 204264636
+signing_fingerprint = "35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3"
+index_sha256 = "5310a8a23eba80a13f65f69a6efde7d20d4a22d4c73f7f592bfe9a6fc6450b55"
+signature = "InRelease"
+[agent_cli.desktop_apps.apps.antigravity-app.assets.arm64]
+filename = "antigravity-app_2.43.0_arm64.deb"
+url = "https://us-central1-apt.pkg.dev/projects/antigravity-auto-updater-dev/pool/antigravity-app-debian/antigravity-app_2.43.0_arm64_d391e3decafb0a1f951c9d49bdc82da7.deb"
+sha256 = "fad1868151ce1d1f10011f4d2a09cb9aed98bef5e494ba0704139f518d41f474"
+version = "2.43.0"
+size = 188539128
+signing_fingerprint = "35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3"
+index_sha256 = "87938f04ccefc8e3258e4d0d8fa244f39efb236df8e30644513de79d0d479970"
+signature = "InRelease"
+[agent_cli.desktop_apps.apps.antigravity-ide]
+vendor_icon_metadata = "/opt/mios-agent-apps/antigravity-ide/Antigravity IDE/resources/app/product.json"
+vendor_icon_name = "antigravity-ide"
+vendor_icon_asset = "/opt/mios-agent-apps/antigravity-ide/Antigravity IDE/resources/app/resources/linux/code.png"
+dock_icon = "application-x-executable-symbolic"
+native_aliases = []
+label = "Antigravity IDE"
+aliases = []
+architectures = ["amd64", "arm64"]
+format = "tar"
+vendor = "https://antigravity.google/download/?os=linux"
+status = "vendor-checksum-pinned"
+version = "2.10.0"
+license = "Proprietary: authorized private local install only; redistribution not granted"
+archive_root = "Antigravity IDE"
+debian_dependencies = ["ca-certificates", "libgtk-3-0t64", "libnss3", "libasound2t64", "libgbm1", "libsecret-1-0", "libxss1", "libxtst6", "xdg-utils"]
+entrypoint = "/opt/mios-agent-apps/antigravity-ide/Antigravity IDE/antigravity-ide"
+launch_flags = ["--ozone-platform=wayland"]
+[agent_cli.desktop_apps.apps.antigravity-ide.assets.amd64]
+filename = "Antigravity-IDE-2.10.0-linux-x64.tar.gz"
+url = "https://edgedl.me.gvt1.com/edgedl/release2/j0qc3/antigravity/stable/2.10.0-5643617398816768/linux-x64/Antigravity%20IDE.tar.gz"
+sha256 = "f95d60362a342e7a19186825b4dde57d5031eb9d1c820519a967ed2fc824d09d"
+size = 195536567
+[agent_cli.desktop_apps.apps.antigravity-ide.assets.arm64]
+filename = "Antigravity-IDE-2.10.0-linux-arm.tar.gz"
+url = "https://edgedl.me.gvt1.com/edgedl/release2/j0qc3/antigravity/stable/2.10.0-5643617398816768/linux-arm/Antigravity%20IDE.tar.gz"
+sha256 = "78502e6ee178a341126d0836f0b7a1db8c1dbd61428ab80fdee56f48a06066a3"
+[agent_cli.desktop_apps.apps.grok-build]
+vendor_icon_metadata = "/usr/share/applications/cursor.desktop"
+vendor_icon_name = "co.anysphere.cursor"
+vendor_icon_asset = "/usr/share/pixmaps/co.anysphere.cursor.png"
+dock_icon = "co.anysphere.cursor"
+native_aliases = ["cursor.desktop"]
+label = "Grok Build (Cursor)"
+aliases = ["cursor", "cursor-agent", "grok"]
+architectures = ["amd64", "arm64"]
+package = "cursor"
+format = "deb"
+entrypoint = "/usr/share/cursor/cursor"
+launch_flags = ["--ozone-platform=wayland"]
+vendor = "https://docs.grok.com/build/agents-window/get-started/quickstart"
+status = "vendor-signed-repository-pinned"
+license = "Proprietary: authorized private local install only; redistribution not granted"
+[agent_cli.desktop_apps.apps.grok-build.assets.amd64]
+filename = "cursor_3.36.4-1797985397_amd64.deb"
+url = "https://downloads.cursor.com/aptrepo/pool/stable/c/cu/cursor_3.36.4_amd64.deb"
+sha256 = "d2a02b428b7b0ec73a6b3910dd07a67d884ed2a0837e8b4816ddbce8478e63b3"
+version = "3.36.4-1797985397"
+size = 193001664
+signing_fingerprint = "380FF4BCDC34A4BD92A3565342A1772E62E492D6"
+index_sha256 = "ff87196dc31cb3d305815a68a98ff30e78df1a473136962e1313a224a79b1eaa"
+signature = "InRelease"
+[agent_cli.desktop_apps.apps.grok-build.assets.arm64]
+filename = "cursor_3.36.4-1797985398_arm64.deb"
+url = "https://downloads.cursor.com/aptrepo/pool/stable/c/cu/cursor_3.36.4_arm64.deb"
+sha256 = "183fa63bfa20d6e4bd243a35d4d5d480e15fa88f4b5d461cee34824629c8dbe2"
+version = "3.36.4-1797985398"
+size = 168030604
+signing_fingerprint = "380FF4BCDC34A4BD92A3565342A1772E62E492D6"
+index_sha256 = "0dcaf347b28919ba2cbb696ad79b15ad489952784722af88bf868931ce393a10"
+signature = "InRelease"
+[agent_cli.desktop_apps.apps.grok-bot]
+vendor_icon_metadata = "/usr/share/applications/grok-bot.desktop"
+vendor_icon_name = "grok-bot"
+vendor_icon_asset = "/usr/share/icons/hicolor/256x256/apps/grok-bot.png"
+dock_icon = "application-x-executable-symbolic"
+native_aliases = []
+label = "Grok Bot"
+aliases = []
+architectures = ["amd64", "arm64"]
+package = "grok-bot"
+format = "deb"
+vendor = "https://docs.grok.com/grok-bot/deployment"
+status = "vendor-signed-repository-pinned"
+license = "Proprietary: authorized private local install only; redistribution not granted"
+entrypoint = "/usr/bin/grok-bot"
+launch_flags = ["--ozone-platform=wayland"]
+[agent_cli.desktop_apps.apps.grok-bot.assets.amd64]
+filename = "grok-bot_1.15.0_amd64.deb"
+url = "https://downloads.cursor.com/aptrepo/pool/grok-bot/g/gr/grok-bot_1.15.0_amd64.deb"
+sha256 = "c2f55e23705321f2db01cfd198f8a09fbf454bef8b956aff9274b3fd6468812a"
+version = "1.15.0"
+size = 125775584
+signing_fingerprint = "380FF4BCDC34A4BD92A3565342A1772E62E492D6"
+index_sha256 = "470e5b928b8dfb2fad626daa0305767de3c7add85f78eac8af97322d2609ac4f"
+signature = "InRelease"
+[agent_cli.desktop_apps.apps.grok-bot.assets.arm64]
+filename = "grok-bot_1.15.0_arm64.deb"
+url = "https://downloads.cursor.com/aptrepo/pool/grok-bot/g/gr/grok-bot_1.15.0_arm64.deb"
+sha256 = "4d478acf235226aaa9accf89bd33109063df35dc9c8bfb9df24bccf1ce3b304d"
+version = "1.15.0"
+size = 121528748
+signing_fingerprint = "380FF4BCDC34A4BD92A3565342A1772E62E492D6"
+index_sha256 = "2650b5d88576fab380d9b359790a0e4e9e3ec89736df40a0878f5c6325f632ff"
+signature = "InRelease"
+[agent_cli.desktop_apps.apps.vibe]
+label = "Mistral Vibe Desktop"
+aliases = []
+architectures = ["amd64"]
+package = "vibe"
+format = "deb"
+vendor = "https://docs.mistral.ai/vibe/code/desktop/linux"
+status = "quarantined-publisher-updater-provenance-pending"
+[agent_cli.desktop_apps.apps.vibe.quarantine.amd64]
+version = "1.14.0"
+filename = "vibe-1.14.0-amd64-linux.deb"
+candidate_sha512 = "863c7ddd23d038e650fde5de85f4f8830314299fcdd4ecc0be0f2d57ff75f7d5788545094fcd2e1fdcff0236f1005630e8dc1c3e9ffc7a7175e4265d8a6e7c15"
+size = 280263996
+candidate_url = "https://storage.googleapis.com/mistralai-ci-desktop-app/vibe-1.14.0-amd64-linux.deb"
+candidate_manifest = "https://storage.googleapis.com/mistralai-ci-desktop-app/latest-linux.yml"
+official_updater = "https://chat.mistral.ai/api/desktop/updates"
+reason = "Official embedded updater manifest unavailable; separate no-network quarantine only"
+[agent_cli.desktop_apps.apps.copilot]
+vendor_icon_metadata = "/usr/share/applications/GitHub Copilot.desktop"
+vendor_icon_name = "github"
+vendor_icon_asset = "/usr/share/icons/hicolor/256x256@2/apps/github.png"
+dock_icon = "application-x-executable-symbolic"
+native_aliases = []
+label = "GitHub Copilot App"
+aliases = ["gh-agent-task"]
+architectures = ["amd64", "arm64"]
+format = "deb"
+vendor = "https://docs.github.com/en/copilot/concepts/copilot-surfaces/github-copilot-app"
+status = "vendor-checksum-pinned"
+package = "github"
+license = "Proprietary: authorized private local install only; redistribution not granted"
+license_source = "https://github.com/github/app/blob/main/License.md"
+version = "1.8.0"
+entrypoint = "/usr/bin/github"
+launch_flags = []
+[agent_cli.desktop_apps.apps.copilot.assets.amd64]
+filename = "GitHub-Copilot-linux-x64.deb"
+url = "https://github.com/github/app/releases/download/v1.8.0/GitHub-Copilot-linux-x64.deb"
+sha256 = "0e0730cd7a87a6c65cbc7489225fcfccc1b619b17d5b7fdbefeaa30c9ad50f6e"
+size = 479311194
+[agent_cli.desktop_apps.apps.copilot.assets.arm64]
+filename = "GitHub-Copilot-linux-arm64.deb"
+url = "https://github.com/github/app/releases/download/v1.8.0/GitHub-Copilot-linux-arm64.deb"
+sha256 = "348618d0e508247b65bf2c5b99ee0e30645585ae04ceb15386daa92728ef09a4"
+[agent_cli.desktop_apps.apps.opencode]
+vendor_icon_metadata = "/usr/share/applications/opencode-desktop.desktop"
+vendor_icon_name = "opencode"
+vendor_icon_asset = "/usr/share/icons/hicolor/256x256/apps/opencode.png"
+dock_icon = "application-x-executable-symbolic"
+native_aliases = []
+label = "OpenCode Desktop"
+aliases = []
+architectures = ["amd64", "arm64"]
+package = "opencode"
+format = "deb"
+vendor = "https://opencode.ai/desktop"
+status = "vendor-checksum-pinned"
+version = "2.6.7"
+license = "MIT"
+license_source = "https://github.com/anomalyco/opencode"
+entrypoint = "/usr/bin/opencode"
+launch_flags = []
+[agent_cli.desktop_apps.apps.opencode.assets.amd64]
+filename = "opencode-desktop-linux-amd64.deb"
+url = "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-desktop-linux-amd64.deb"
+sha256 = "f328f3c9c6653a03705f5e2eb962e98198183f3320816abe133cd9c8b94b0d0e"
+[agent_cli.desktop_apps.apps.opencode.assets.arm64]
+filename = "opencode-desktop-linux-arm64.deb"
+url = "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-desktop-linux-arm64.deb"
+sha256 = "cc5722fa87ee6aadd6cab9f82905b7421f2409261ece9bf587d545bb93f4ffc5"
+[agent_cli.desktop_apps.apps.zcode]
+label = "ZCode"
+aliases = []
+architectures = ["amd64", "arm64"]
+format = "deb"
+vendor = "https://zcode.z.ai/en/docs/install"
+status = "quarantined-publisher-checksum-and-updater-pending"
+[agent_cli.desktop_apps.apps.zcode.quarantine.amd64]
+version = "4.2.1-11467"
+filename = "ZCode-4.2.1-linux-x64.deb"
+candidate_sha256 = "0459ab8d321affa6df302b283997637c097a343a17ff8de9bdd8d0081e5fb087"
+size = 212050492
+candidate_url = "https://cdn-zcode.z.ai/zcode/electron/releases/4.2.1/linux-x64/ZCode-4.2.1-linux-x64.deb"
+reason = "Publisher digest unavailable; embedded updater localhost8081; separate no-network quarantine only"
+[agent_cli.desktop_apps.apps.hermes]
+vendor_icon_metadata = "/opt/mios-agent-apps/hermes/squashfs-root/com.nousresearch.hermes-bundled.desktop"
+vendor_icon_name = "Hermes Agent"
+vendor_icon_asset = "/opt/mios-agent-apps/hermes/squashfs-root/usr/share/icons/hicolor/512x512/apps/Hermes Agent.png"
+dock_icon = "application-x-executable-symbolic"
+native_aliases = []
+label = "Hermes Desktop"
+aliases = []
+architectures = ["amd64", "arm64"]
+format = "appimage"
+vendor = "https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.8"
+status = "vendor-checksum-pinned"
+license = "Private local vendor install; bundled third-party redistribution not granted"
+version = "1.0.8"
+entrypoint = "/opt/mios-agent-apps/hermes/squashfs-root/AppRun"
+debian_dependencies = ["git", "ca-certificates", "libgtk-3-0t64", "libnotify4", "libnss3", "libxss1", "libxtst6", "xdg-utils", "libatspi2.0-0t64", "libdrm2", "libgbm1", "libasound2t64"]
+launch_flags = ["--ozone-platform=wayland"]
+[agent_cli.desktop_apps.apps.hermes.assets.amd64]
+filename = "HermesBundled-1.0.8-linux-x86_64.AppImage"
+url = "https://hermes-assets.nousresearch.com/releases/tag/rc.1-v1.0.8/HermesBundled-1.0.8-linux-x86_64.AppImage"
+size = 1015016675
+sha512 = "0f6f8b2299a1310df5f6eecbc5e2c0ed72a6895bd8aed535233bb9b92b209443c07396f0f2148685872ad56297fbf92e704fc66c07ac2d68fa5fe6da73949c54"
+[agent_cli.desktop_apps.apps.hermes.assets.arm64]
+filename = "HermesBundled-1.0.8-linux-arm64.AppImage"
+url = "https://hermes-assets.nousresearch.com/releases/tag/rc.1-v1.0.8/HermesBundled-1.0.8-linux-arm64.AppImage"
+size = 943587290
+sha512 = "54a8a0f8e1cad7480970115e059056ddd1fa68d99bd3a07e92aaaa981e09cefd29f2bb7ca917cc8bdfb0943b2830e9cb9f0d774621d8b94bb0345e35ae3dd09e"
+[agent_cli.desktop_apps.non_native]
+aider = "First-party browser interface; Python 3.12 and unresolved security/dependency admission required"
+gemini = "CLI transition to Antigravity; no independent native Gemini Desktop"
+agy = "Antigravity CLI; use explicit antigravity-app or antigravity-ide"
 [agent_cli.skills]
 enabled = true
 roots = ["${MIOS_WORKSPACE_ROOT}", "~", "~/wt/mios-workspaces"]
@@ -3771,7 +4132,7 @@ unit = "mios-ide.service"
 image = "localhost/mios-ide:latest"
 containerfile = "/usr/share/mios/ide/Containerfile"
 workspaces_dir = "${MIOS_PATHS_VAR_IDE_DIR}/workspaces"
-open = "${MIOS_WORKSPACE_ROOT}/${MIOS_WORKSPACE_PRIMARY}/mios.code-workspace"
+open = "${MIOS_WORKSPACE_ROOT}/${MIOS_WORKSPACE_CODE_WORKSPACE}"
 system_root = "/workspaces/system"
 podman_dir = "/run/mios-ide/podman"
 web_dir = "/run/mios-ide-web"
@@ -3807,6 +4168,10 @@ method = "script"
 url_key = "antigravity_linux_installer"
 [ide.agents.recipes.hermes]
 method = "image"
+[ide.agents.recipes.grok]
+method = "image"
+[ide.agents.recipes.cursor-agent]
+method = "image"
 [ide.agents.recipes.vibe]
 method = "uv-tool"
 package_key = "vibe_package"
@@ -3822,6 +4187,8 @@ copilot = [".copilot/"]
 opencode = [".config/opencode/", ".local/share/opencode/"]
 zcode = [".zcode/"]
 agy = [".gemini/antigravity-cli/"]
+grok = [".grok/"]
+cursor-agent = [".cursor/"]
 gh-agent-task = [".config/gh/"]
 [ide.extensions]
 enabled = true
@@ -3838,6 +4205,8 @@ terminal_only = [
 { agent = "codex-cloud", reason = "the codex row's extension and CLI serve it" },
 { agent = "copilot", reason = "not on Open VSX; the marketplace that carries its extension licenses it to the vendor's own editors only" },
 { agent = "zcode", reason = "no Open VSX extension" },
+{ agent = "grok", reason = "vendor native Terminal UI; available in the IDE terminal" },
+{ agent = "cursor-agent", reason = "vendor native legacy CLI; available in the IDE terminal" },
 { agent = "agy", reason = "no Open VSX extension; the vendor ships it as its own editor" },
 { agent = "aider", reason = "no Open VSX extension" },
 { agent = "gh-agent-task", reason = "a command of the system gh CLI" },
@@ -3851,40 +4220,19 @@ sshd = "/usr/sbin/sshd"
 [monitor.build]
 log_dirs = ["/var/log/mios", "/var/tmp/mios-*-build", "/mnt/c/MiOS/logs", "/mnt/m/MiOS/logs", "M:\\MiOS\\logs", "C:\\MiOS\\logs", "C:\\mios-bootstrap\\installation"]
 patterns = ["mios-install-*.log", "mios-build-*.log", "deploy*.log", "build*.log"]
-[keymap]
-active_mode = "default"
-modes = ["default", "vim", "emacs"]
-surfaces = ["hyprland", "quickshell", "tmux", "terminal"]
-anchors = ["close-window", "browser", "terminal"]
-[keymap.bind.close-window]
-chord = "SUPER+q"
-action = "hypr:killactive"
-[keymap.bind.browser]
-chord = "SUPER+b"
-action = "mios:launch-browser"
-[keymap.bind.terminal]
-chord = "SUPER+space"
-action = "exec:mios-terminal"
-[keymap.mode.vim]
-tmux_mode_keys = "vi"
-readline_editing = "vi"
-[keymap.mode.vim.move]
-left = "h"
-down = "j"
-up = "k"
-right = "l"
-[keymap.mode.emacs]
-tmux_mode_keys = "emacs"
-readline_editing = "emacs"
-[keymap.mode.emacs.move]
-left = "C-b"
-down = "C-n"
-up = "C-p"
-right = "C-f"
 [keybindings]
 enabled = true
 tmux_prefix = "C-b"
 vscode_prefix = "ctrl+b"
+vscode_direct_modifier = "ctrl+alt"
+vscode_direct_commands = [
+{ key = "p", command = "workbench.action.showCommands" },
+{ key = "o", command = "workbench.action.quickOpen" },
+{ key = "f", command = "workbench.action.findInFiles" },
+{ key = "e", command = "workbench.view.explorer" },
+{ key = "s", command = "workbench.view.scm" },
+]
+vscode_capture_commands = ["mios.home", "mios.terminal", "mios.newTerminal", "runCommands", "workbench.action.terminal.toggleTerminal", "workbench.action.showCommands", "workbench.action.quickOpen", "workbench.action.findInFiles", "workbench.view.explorer", "workbench.view.scm"]
 vscode_workspace = [
 { command = "mios.home", key = "ctrl+alt+h" },
 { command = "mios.terminal", key = "ctrl+alt+t" },
@@ -4167,25 +4515,25 @@ action_namespaces = ["hypr", "exec", "quickshell", "mios", "tmux", "readline", "
 reserved_terminal = ["CTRL+c", "CTRL+z", "CTRL+d", "CTRL+\\", "CTRL+a", "CTRL+e", "CTRL+k", "CTRL+u", "CTRL+w", "CTRL+r", "CTRL+l", "CTRL+b", "CTRL+s"]
 planned_actions = []
 bindings = [
-{ id = "app-drawer", tier = 1, chord = "SUPER+Space", bypass = "SUPER+CTRL+Space", action = "quickshell:drawer-toggle", realized_by = "hyprland", passthrough = ["vm-passthrough"], note = "App drawer; the bypass chord reaches the host even in VM passthrough." },
-{ id = "terminal", tier = 1, chord = "SUPER+Return", bypass = "SUPER+CTRL+Return", action = "exec:mios-terminal", realized_by = "hyprland", passthrough = ["vm-passthrough"] },
-{ id = "close-window", tier = 1, chord = "SUPER+c", action = "hypr:killactive", realized_by = "hyprland", passthrough = ["vm-passthrough"], note = "Super+C, not Super+Q (Q opens the terminal in the shipped session)." },
-{ id = "toggle-placement", tier = 1, chord = "SUPER+v", action = "mios:placement-toggle", realized_by = "hyprland", passthrough = ["vm-passthrough"] },
-{ id = "fullscreen", tier = 1, chord = "SUPER+F11", bypass = "SUPER+CTRL+F11", action = "hypr:fullscreen", realized_by = "hyprland", passthrough = ["vm-passthrough"], note = "The bypass un-fullscreens a captured app or a VM client; fullscreen==2 is itself a capture." },
-{ id = "hypr3d-toggle", tier = 1, chord = "SUPER+F12", action = "mios:hyprland-3d-toggle", realized_by = "hyprland", passthrough = ["vm-passthrough"] },
-{ id = "keymap", tier = 1, chord = "SUPER+Escape", bypass = "SUPER+CTRL+Escape", action = "quickshell:keymap-toggle", realized_by = "hyprland", passthrough = ["vm-passthrough"], note = "The bypass shows the bindings over a captured app or a VM." },
-{ id = "tmux-os-launcher", tier = 1, chord = "SUPER+CTRL+Super_L", trigger = "release", action = "mios:tmux-os-launcher", realized_by = "hyprland", note = "Hold CTRL+SUPER and let go: the tmux-os launcher (the focused terminal's client, else a new terminal)." },
-{ id = "session-scale-up", tier = 1, chord = "SUPER+CTRL+equal", action = "mios:session-scale-up", realized_by = "hyprland" },
-{ id = "session-scale-down", tier = 1, chord = "SUPER+CTRL+minus", action = "mios:session-scale-down", realized_by = "hyprland" },
-{ id = "session-scale-reset", tier = 1, chord = "SUPER+CTRL+0", action = "mios:session-scale-reset", realized_by = "hyprland" },
-{ id = "session-scale-wheel-up", tier = 1, chord = "SUPER+CTRL+mouse_up", action = "mios:session-scale-up", realized_by = "hyprland" },
-{ id = "session-scale-wheel-down", tier = 1, chord = "SUPER+CTRL+mouse_down", action = "mios:session-scale-down", realized_by = "hyprland" },
-{ id = "screenshot-region", tier = 1, chord = "Print", bypass = "SUPER+CTRL+Print", action = "mios:screenshot-region", realized_by = "hyprland", passthrough = ["vm-passthrough"], note = "Print stays a literal compositor bind; the bypass reaches the host over captured apps and VMs." },
-{ id = "vm-passthrough-toggle", tier = 2, chord = "SUPER+CTRL+p", action = "mios:toggle_vm_passthrough", realized_by = "hyprland", contexts = ["desktop-2d", "desktop-3d", "vm-passthrough"], note = "Sends the focused Looking Glass or X11 FreeRDP native escape; capture state remains client-owned." },
-{ id = "vm-fullscreen", tier = 2, chord = "SUPER+CTRL+f", action = "mios:vm-fullscreen", realized_by = "hyprland", contexts = ["vm-passthrough"] },
-{ id = "vm-command-modifier", tier = 2, chord = "SUPER+CTRL+m", action = "mios:vm-command-modifier", realized_by = "hyprland", contexts = ["vm-passthrough"], note = "Hold the Looking Glass native command key; release on chord release, focus loss, or configuration reload." },
-{ id = "terminal-editor-handoff", tier = 3, chord = "CTRL+x CTRL+e", action = "readline:edit-and-execute-command", contexts = ["terminal"], scope = "app" },
-{ id = "terminal-draft-stash", tier = 3, chord = "ALT+s", action = "readline:draft-stash", contexts = ["terminal"], scope = "app" },
+{ id = "app-drawer", label = "Dock", tier = 1, chord = "SUPER+Space", also = ["SUPER+r"], bypass = "SUPER+CTRL+Space", action = "quickshell:drawer-toggle", realized_by = "hyprland", passthrough = ["vm-passthrough"], note = "App drawer; the bypass chord reaches the host even in VM passthrough.", mouse = { chord = "SUPER+mouse:274", passthrough = ["vm-passthrough"] }, touch = { chord = "touch:edge:bottom:up", passthrough = ["vm-passthrough"] }, touchpad = { chord = "touchpad:swipe:4:up", passthrough = ["vm-passthrough"] }, controller = "guide:tap", console = { tmux = "M-Space", native = "tmux:menu", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "terminal", label = "Terminal", tier = 1, chord = "SUPER+Return", also = ["SUPER+q"], bypass = "SUPER+CTRL+Return", action = "exec:mios-terminal", realized_by = "hyprland", passthrough = ["vm-passthrough"], mouse = "none", touch = "none", touchpad = "none", controller = "guide:BTN_WEST", console = { tmux = "none", native = "tmux:desktop new", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "close-window", label = "Close window", tier = 1, chord = "SUPER+c", action = "hypr:killactive", realized_by = "hyprland", passthrough = ["vm-passthrough"], note = "Super+C, not Super+Q (Q opens the terminal in the shipped session).", mouse = "none", touch = "none", touchpad = "none", controller = "guide:BTN_EAST", console = { tmux = "none", native = "tmux:desktop close", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "toggle-placement", label = "Toggle floating window", tier = 1, chord = "SUPER+v", action = "mios:placement-toggle", realized_by = "hyprland", passthrough = ["vm-passthrough"], mouse = "none", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "fullscreen", label = "Fullscreen", tier = 1, chord = "SUPER+F11", bypass = "SUPER+CTRL+F11", action = "hypr:fullscreen", realized_by = "hyprland", passthrough = ["vm-passthrough"], note = "The bypass un-fullscreens a captured app or a VM client; fullscreen==2 is itself a capture.", mouse = "none", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "hypr3d-toggle", label = "3D mode", tier = 1, chord = "SUPER+F12", action = "mios:hyprland-3d-toggle", realized_by = "hyprland", passthrough = ["vm-passthrough"], mouse = { chord = "SUPER+SHIFT+mouse:274", passthrough = ["vm-passthrough"] }, touch = "none", touchpad = { chord = "touchpad:swipe:4:down", passthrough = ["vm-passthrough"] }, controller = ["guide:double", "guide:hold"], console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "keymap", label = "Keybind map", tier = 1, chord = "SUPER+Escape", bypass = "SUPER+CTRL+Escape", action = "quickshell:keymap-toggle", realized_by = "hyprland", passthrough = ["vm-passthrough"], note = "The bypass shows the bindings over a captured app or a VM.", mouse = "none", touch = "none", touchpad = "none", controller = "BTN_SELECT:hold", console = { tmux = "none", native = "tmux:keymap", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "workspace-prev", label = "Previous workspace", tier = 1, chord = "SUPER+Prior", action = "hypr:workspace e-1", realized_by = "hyprland", passthrough = ["vm-passthrough"], mouse = "none", touch = "none", touchpad = { chord = "touchpad:swipe:3:left", passthrough = ["vm-passthrough"] }, controller = "guide:BTN_TL", console = { tmux = "none", native = "tmux:session-prev", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "workspace-next", label = "Next workspace", tier = 1, chord = "SUPER+Next", action = "hypr:workspace e+1", realized_by = "hyprland", passthrough = ["vm-passthrough"], mouse = "none", touch = "none", touchpad = { chord = "touchpad:swipe:3:right", passthrough = ["vm-passthrough"] }, controller = "guide:BTN_TR", console = { tmux = "none", native = "tmux:session-next", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "tmux-os-launcher", label = "Tmux OS launcher", tier = 1, chord = "SUPER+CTRL+Super_L", trigger = "release", action = "mios:tmux-os-launcher", realized_by = "hyprland", note = "Hold CTRL+SUPER and let go: the tmux-os launcher (the focused terminal's client, else a new terminal).", mouse = "none", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "session-scale-up", label = "Scale up", tier = 1, chord = "SUPER+CTRL+equal", action = "mios:session-scale-up", realized_by = "hyprland", mouse = "SUPER+CTRL+mouse_up", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "session-scale-down", label = "Scale down", tier = 1, chord = "SUPER+CTRL+minus", action = "mios:session-scale-down", realized_by = "hyprland", mouse = "SUPER+CTRL+mouse_down", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "session-scale-reset", label = "Scale reset", tier = 1, chord = "SUPER+CTRL+0", action = "mios:session-scale-reset", realized_by = "hyprland", mouse = "none", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "screenshot-region", label = "Screenshot region", tier = 1, chord = "Print", bypass = "SUPER+CTRL+Print", action = "mios:screenshot-region", realized_by = "hyprland", passthrough = ["vm-passthrough"], note = "Print stays a literal compositor bind; the bypass reaches the host over captured apps and VMs.", mouse = "none", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "vm-passthrough-toggle", label = "VM passthrough", tier = 2, chord = "SUPER+CTRL+p", action = "mios:toggle_vm_passthrough", realized_by = "hyprland", contexts = ["desktop-2d", "desktop-3d", "vm-passthrough"], note = "Sends the focused Looking Glass or X11 FreeRDP native escape; capture state remains client-owned.", mouse = "none", touch = "none", touchpad = "none", controller = "guide:BTN_THUMBR", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "vm-fullscreen", label = "VM fullscreen", tier = 2, chord = "SUPER+CTRL+f", action = "mios:vm-fullscreen", realized_by = "hyprland", contexts = ["vm-passthrough"], mouse = "none", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "vm-command-modifier", label = "VM command key", tier = 2, chord = "SUPER+CTRL+m", action = "mios:vm-command-modifier", realized_by = "hyprland", contexts = ["vm-passthrough"], note = "Hold the Looking Glass native command key; release on chord release, focus loss, or configuration reload.", mouse = "none", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "terminal-editor-handoff", label = "Edit the command line in the editor", tier = 3, chord = "CTRL+x CTRL+e", action = "readline:edit-and-execute-command", contexts = ["terminal"], scope = "app", mouse = "none", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "terminal-draft-stash", label = "Stash the draft", tier = 3, chord = "ALT+s", action = "readline:draft-stash", contexts = ["terminal"], scope = "app", mouse = "none", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
 ]
 [keybindings.global.native_actions]
 "mios:vm-command-modifier" = "hyprland"
@@ -4242,6 +4590,7 @@ capture_hold_ms = 500
 guide_button = "BTN_MODE"
 guide_double_press_ms = 300
 guide_double_press_action = "mios:hyprland-3d-toggle"
+guide_hold_action = "mios:hyprland-3d-toggle"
 cursor_shape = "crosshair"
 virtual_pointer = "mios-vctl-pointer"
 mode_override_chord = ["BTN_MODE", "BTN_SELECT"]
@@ -4688,6 +5037,9 @@ verbs = ["memory", "knowledge_search", "remember", "recall", "ingest", "summariz
 [routing.domains.computer_use]
 desc = "GUI pixel/element control of the screen via mouse and keyboard"
 verbs = ["windows_input", "linux_input", "pc_uia_tree", "pc_uia_set_value", "cu_screenshot", "cu_ground", "cu_atspi_query", "cu_window_list", "cu_click", "cu_type", "cu_key", "cu_key_combo", "pc_screenshot", "pc_type", "pc_key", "pc_click", "pc_find_element", "pc_click_element", "pc_list_elements", "virtual_controller"]
+[routing.domains.android]
+desc = "see or control the operator's Android PHONE over ADB: its screen, taps, typing, apps, links, logs"
+verbs = ["android_devices", "android_connect", "android_screenshot", "android_ui", "android_tap", "android_swipe", "android_type", "android_key", "android_open", "android_install", "android_logs", "android_shell"]
 [routing.domains.code_shell]
 desc = "run code, shell, PowerShell commands, or named OS recipes (incl. explaining what a script/code does)"
 verbs = ["run_code", "os_recipe", "code_mode", "powershell_run", "shell_session", "coderun"]
@@ -4948,10 +5300,10 @@ tool_backend = "http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1"
 tool_backend_model = "granite4.1:8b"
 ingress_key = ""
 [agent_pipe.planes]
-routing = ["mios_router", "mios_routing", "mios_smartroute", "mios_classify", "mios_route_reload", "mios_lanes", "mios_lanes_resolver", "mios_endpoints", "mios_provider_translate", "mios_arbiter", "mios_planner", "mios_rerank", "mios_registry", "mios_capreg", "mios_persona", "mios_grounding", "mios_refine", "mios_reflect", "mios_promptfmt", "mios_promptver", "mios_grammar", "mios_sample_tune", "mios_tension", "mios_deliberate", "mios_vision", "mios_vision_redact", "mios_ocr_mask"]
+routing = ["mios_router", "mios_routing", "mios_smartroute", "mios_classify", "mios_route_reload", "mios_lanes", "mios_lanes_resolver", "mios_endpoints", "mios_provider_translate", "mios_arbiter", "mios_planner", "mios_rerank", "mios_registry", "mios_capreg", "mios_persona", "mios_grounding", "mios_refine", "mios_reflect", "mios_promptfmt", "mios_promptver", "mios_sample_tune", "mios_tension", "mios_deliberate", "mios_vision", "mios_vision_redact", "mios_ocr_mask"]
 dispatch = ["mios_dispatch", "mios_dispatcher", "mios_fanout", "mios_swarm", "council", "mios_council_diversity", "mios_dag_exec", "mios_batch", "mios_sched", "mios_priority_sched", "mios_preempt", "mios_task_failover", "mios_gateway_queue", "mios_agent_call", "mios_agentreg", "mios_secondary_loop", "mios_native_loop", "mios_turn", "mios_hopbudget", "mios_drain_handler", "mios_worktree", "mios_blades", "mios_mesh_distributor", "mios_gossip", "mios_selfimprove", "mios_selfimprove_act", "reactive_loop", "mios_worker_tools", "mios_subagent_sandbox"]
 memory = ["mios_memory", "mios_pg", "mios_pg_events", "mios_knowledge", "mios_manifest", "mios_manifest_rag", "mios_embed_backfill", "mios_scratchpad", "mios_compact", "context_compactor", "mios_ctxpack", "mios_kv_compact", "mios_kvfork", "mios_kvgc", "mios_shm_kv", "mios_cold_evict", "mios_evict", "mios_temporal_decay", "mios_skills", "mios_tokenize", "mios_jsonsalvage"]
-tools = ["mios_mcp", "mios_mcp_schema", "mios_toolexec", "mios_toolsearch", "mios_tool_batch", "mios_tool_timeout", "mios_toolconflict", "mios_verbcatalog", "mios_argval", "mios_aci", "mios_codemode", "mios_sandbox", "mios_oscontrol", "mios_cua", "mios_web_research", "mios_ast_diff", "mios_template", "mios_native_sharing"]
+tools = ["mios_mcp", "mios_mcp_manifest", "mios_mcp_schema", "mios_toolexec", "mios_toolsearch", "mios_tool_batch", "mios_tool_timeout", "mios_toolconflict", "mios_verbcatalog", "mios_argval", "mios_aci", "mios_codemode", "mios_sandbox", "mios_oscontrol", "mios_cua", "mios_web_research", "mios_ast_diff", "mios_template", "mios_native_sharing"]
 transport = ["server", "sse_streamer", "mios_sse", "mios_httpx", "mios_http_caps", "mios_mcp_transport", "bench_mios_mcp_transport", "mios_a2a", "mios_a2a_client", "mios_a2a_delegation", "mios_a2a_principal", "mios_chat", "mios_owui", "mios_portal", "mios_webhook", "mios_interop", "mios_audio_stream", "mios_audio_tts", "multimodal_ws", "mios_surface", "mios_pipe"]
 runtime = ["mios_audit", "mios_bench", "mios_clusterhealth", "mios_config", "mios_cost", "mios_crl", "mios_daemons", "mios_dci", "mios_events", "mios_firewall", "mios_hitl", "mios_hitlflow", "mios_isolation", "mios_kernel", "mios_memguard", "mios_net_anomaly", "mios_pdp", "mios_policy", "mios_psi", "mios_quarantine", "mios_quota", "mios_reputation", "mios_ruleof2", "mios_secset", "mios_slo", "mios_stress", "mios_trace", "mios_verity", "macaroon_auth", "overlay_workspace", "pss_regulator", "run_tests"]
 [agent_pipe.quality]
@@ -5824,6 +6176,7 @@ screenshot_quality = 60
 enabled = true
 palette = ["cursor", "ansi_12_bright_blue", "accent"]
 bloom_px = 0
+shadow_alpha_pct = 28
 paused_alpha_pct = 45
 [nanokvm.ai_mode.terminal]
 enabled = true
@@ -6304,13 +6657,12 @@ animations = [
 ]
 session_env_keep = ["MIOS_AI_ENDPOINT", "MIOS_AI_MODEL", "MIOS_AI_KEY", "MIOS_BROWSER"]
 launcher = "quickshell ipc --path /usr/share/mios/quickshell/Config.qml --any-display call drawer toggle"
-launcher_keys = ["SPACE", "R"]
 workspace_count = 10
 window_rules = [
 { name = "mios-nested-desktop", match = { class = "^aquamarine$", initial_title = "^aquamarine - WAYLAND-[0-9]+$" }, float = true, pin = true, no_initial_focus = true, no_follow_mouse = true, focus_on_activate = false, tag = "+mios-nested-desktop" },
-{ name = "mios-managed-pip-aspect", match = { tag = "^mios-pip-managed$" }, keep_aspect_ratio = true, no_follow_mouse = true, focus_on_activate = false },
-{ name = "mios-browser-pip", match = { class = "^(app\\.zen_browser\\.zen|zen|firefox|org\\.mozilla\\.firefox|mios-webshell|mios-portal)$", title = "^(Picture-in-Picture)$" }, float = true, pin = true, keep_aspect_ratio = true, size = "monitor_w*0.236 monitor_w*0.13275", move = "monitor_w*0.75 monitor_h*0.68" },
-{ name = "mios-chromium-pip", match = { class = "^(chromium|chromium-browser|Chromium-browser|org\\.chromium\\.Chromium|google-chrome|brave-browser|com\\.brave\\.Browser|microsoft-edge)$", title = "^(Picture in picture)$" }, float = true, pin = true, keep_aspect_ratio = true, size = "monitor_w*0.236 monitor_w*0.13275", move = "monitor_w*0.75 monitor_h*0.68" },
+{ name = "mios-managed-pip-aspect", match = { tag = "^mios-pip-managed$" }, keep_aspect_ratio = true, no_initial_focus = true, no_follow_mouse = true, focus_on_activate = false },
+{ name = "mios-browser-pip", match = { class = "^(app\\.zen_browser\\.zen|zen|firefox|org\\.mozilla\\.firefox|mios-webshell|mios-portal)$", title = "^(Picture-in-Picture)$" }, float = true, pin = true, keep_aspect_ratio = true, no_focus = true, no_initial_focus = true, size = "monitor_w*0.236 monitor_w*0.13275", move = "monitor_w*0.75 monitor_h*0.68" },
+{ name = "mios-chromium-pip", match = { class = "^(chromium|chromium-browser|Chromium-browser|org\\.chromium\\.Chromium|google-chrome|brave-browser|com\\.brave\\.Browser|microsoft-edge)$", title = "^(Picture in picture)$" }, float = true, pin = true, keep_aspect_ratio = true, no_focus = true, no_initial_focus = true, size = "monitor_w*0.236 monitor_w*0.13275", move = "monitor_w*0.75 monitor_h*0.68" },
 { name = "mios-browser-dialogs", match = { class = "^(app\\.zen_browser\\.zen|zen|firefox|org\\.mozilla\\.firefox|mios-webshell|mios-portal|org\\.gnome\\.Epiphany)$", title = "^(Library|About .*|Extension: .*|Page Info.*|Downloads|Print.*|Save As.*|Open File.*|Choose .*|Enter name of file.*)$" }, float = true, center = true },
 { name = "mios-modal-dialogs", match = { modal = true }, float = true, center = true },
 { name = "mios-file-portals", match = { class = "^(xdg-desktop-portal-gtk|xdg-desktop-portal-gnome|org\\.freedesktop\\.impl\\.portal\\..*)$" }, float = true, center = true },
@@ -6479,7 +6831,7 @@ edge_pass = 1.0
 edge_pass_width = 8
 [desktop.hyprland.hyprglass.config.layers]
 enabled = true
-exclude_namespaces = "mios-wallpaper,mios-wallpaper-native-probe,mios-dock-hotzone,mios-shot-freeze,mios-shot,mios-shot-flash,selection"
+exclude_namespaces = "mios-wallpaper,mios-wallpaper-native-probe,mios-dock-hotzone,mios-dock-capture-glow,mios-shot-freeze,mios-shot,mios-shot-flash,selection"
 live_resample = true
 [desktop.hyprland.hyprglass.config.layers.popups]
 enabled = true
@@ -6529,6 +6881,8 @@ enabled = true
 source_path = "usr/share/mios/hyprland/plugins/mios-appmenu"
 build_system = "make"
 path = "/usr/lib64/mios/mios-appmenu.so"
+[desktop.hyprland.native_hdr]
+enabled = false
 [desktop.hyprland.monitor]
 output = ""
 mode = "preferred"
@@ -6539,13 +6893,16 @@ config = "hypr/xdph.conf"
 allow_token_by_default = true
 custom_picker_binary = "/usr/libexec/mios/mios-share-picker"
 stock_picker = "hyprland-share-picker"
+source_repository = "https://github.com/hyprwm/xdg-desktop-portal-hyprland.git"
+version = "1.5.0"
+patch = "usr/share/mios/xdph/patches/pipewire-reconnect.patch"
+binary = "/usr/libexec/xdg-desktop-portal-hyprland"
 [desktop.hyprland.hypr3d]
 enabled = true
 source_repository = "https://github.com/samine825/Hypr3D.git"
 build_system = "cmake"
 path = "/usr/lib64/mios/hypr3d.so"
 patches = ["usr/share/mios/hyprland/patches/hypr3d-mios-glass.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-render-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-ssaa.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-stills.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-edge-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-frame-rate.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-retina-spawn.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-transform.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-crt.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-hud-cursor.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-enter-morph-scale.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-pip-theatre.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-room-input.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-input-transitions.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-dock-capture.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch"]
-toggle_key = "SUPER + F12"
 [desktop.hyprland.hypr3d.compatibility]
 hyprland_version = "0.57.2"
 revision = "1e9559cc039947fa632477dcea11e10f823a5ccc"
@@ -6784,7 +7141,7 @@ confirm_seconds = 15
 scales = [1, 1.25, 1.5, 1.75, 2]
 transforms = ["Normal", "90", "180", "270", "Flipped", "Flipped 90", "Flipped 180", "Flipped 270"]
 window_width_px = 760
-window_height_px = 620
+window_height_px = 700
 canvas_height_px = 220
 snap_px = 64
 fill_opacity_pct = 88
@@ -6891,6 +7248,7 @@ wineboot = "/usr/bin/wineboot"
 prefix = "mios/shaderglass/prefix"
 driver = "x11"
 d3d = "dxvk"
+max_fps = 30
 gpu = "compositor"
 debug = "-all"
 dll_overrides = "mscoree,mshtml=;winedbg.exe=d"
@@ -6906,7 +7264,7 @@ PixelSize = "1"
 DPIScaling = "0"
 AspectRatio = "1"
 OutputScale = "Free"
-FrameSkip = "0"
+FrameSkip = "2"
 Clone = "1"
 Transparent = "0"
 CaptureCursor = "0"
@@ -7062,6 +7420,7 @@ settings = "/usr/libexec/mios/mios-configurator-launch"
 sound = "env XDG_CURRENT_DESKTOP=GNOME gnome-control-center sound"
 network = "nm-connection-editor"
 display = "/usr/bin/mios-displays gui"
+bluetooth = "/usr/libexec/mios/mios-bluetooth settings"
 power_settings = "env XDG_CURRENT_DESKTOP=GNOME gnome-control-center power"
 account = "env XDG_CURRENT_DESKTOP=GNOME gnome-control-center users"
 lock = "hyprlock"
@@ -7133,12 +7492,21 @@ notch_gap_px = 6
 shoulder_dot_px = 14
 app_menu = true
 island_motion = "fadeIn"
+island_date_format = "d MMM"
+island_yield = ["workspaces", "fps", "date", "sound", "notifications"]
 island_hold = ["windowsOut", "fadeOut"]
 window_controls = [
 { label = "Close", icon = "✕", action = "hyprctl dispatch 'hl.dsp.window.close({window = \"address:{address}\"})'" },
 { label = "Minimize", icon = "–", action = "hyprctl dispatch '(hl.plugin.mios_lamp and hl.plugin.mios_lamp.minimize({window = \"address:{address}\"}) or hl.dsp.window.move({workspace = \"special:minimized\", window = \"address:{address}\", follow = false}))'" },
 { label = "Float", icon = "□", action = "hyprctl dispatch 'hl.dsp.window.float({action = \"toggle\", window = \"address:{address}\"})'" },
 ]
+[desktop.mobile.status_area]
+enabled = true
+applies_to = ["remote"]
+min_aspect = 2.0
+keyboard_max_aspect = 1.6
+height_per_width = 0.127
+hide = ["clock", "network"]
 [desktop.mobile.remote_effects]
 enabled = false
 applies_to = ["remote"]
@@ -7630,6 +7998,22 @@ hover_scale = 1.15
 hover_ms = 120
 pins_sync_ms = 30000
 reorder_idle_ms = 8000
+[desktop.dock.app_inventory]
+enabled = true
+folder_icon = "folder-symbolic"
+back_icon = "go-previous-symbolic"
+preview_columns = 2
+inventory_interval_ms = 60000
+groups = [
+{ id = "games", name = "Games & Virtualization", categories = ["Game", "Emulator", "Simulation"], package_roles = ["steam", "gaming", "virt", "xbox"] },
+{ id = "development", name = "Developer Tools", categories = ["Development", "IDE", "TerminalEmulator", "TextEditor", "Debugger", "RevisionControl"], package_roles = ["mcp", "agent_cli", "build-toolchain"] },
+{ id = "graphics", name = "Capture & Graphics", categories = ["Graphics", "Photography", "RasterGraphics", "VectorGraphics", "2DGraphics", "3DGraphics", "ScreenCapture"], package_roles = ["shaderglass"] },
+{ id = "media", name = "Media", categories = ["AudioVideo", "Audio", "Video", "Player", "Music", "AudioVideoEditing"], package_roles = [] },
+{ id = "network", name = "Network & Web", categories = ["Network", "WebBrowser", "Chat", "RemoteAccess", "Email", "Telephony"], package_roles = ["remote-desktop", "network-discovery"] },
+{ id = "office", name = "Office & Documents", categories = ["Office", "DocumentViewer", "WordProcessor", "Spreadsheet", "Presentation"], package_roles = ["docgen"] },
+{ id = "system", name = "System & Administration", categories = ["System", "Settings", "Utility", "FileManager", "PackageManager", "HardwareSettings"], package_roles = ["base", "security", "utils", "gnome-core-apps", "gnome", "phosh", "storage", "cockpit"], fallback = true },
+{ id = "mesh-services", name = "Mesh Services", categories = [], package_roles = [], mesh_services = true },
+]
 [desktop.dock.model_provision]
 label_progress = "Models {pct}%"
 label_complete = "Models ready"
@@ -7673,6 +8057,7 @@ stateless_apps = []
 waypipe_hosts = []
 mesh = true
 mesh_timeout_ms = 10000
+mesh_probe_s = 60
 [desktop.nested]
 resize_poll_ms = 100
 width = 1280
@@ -7707,6 +8092,7 @@ scale_mode = "native"
 seat = "remote"
 output = "HEADLESS-MIOS"
 scale_mode = "native"
+client_scale = true
 shell_entry = "/usr/share/mios/quickshell/Config.qml"
 services = ["mios-wallpaper.service", "mios-appmenu.service", "mios-placement.service"]
 min_available_mb = 2048
@@ -7927,7 +8313,7 @@ pkgs = ["fedora-workstation-repositories", "dnf-plugins-core", "dnf5-plugins"]
 [packages.base]
 enable = true
 requires_sections = ["mcp"]
-pkgs = ["policycoreutils-python-utils", "selinux-policy-targeted", "firewalld", "audit", "fapolicyd", "usbguard", "python3.13", "python3-rich", "python3-textual", "python3-psutil", "man-db"]
+pkgs = ["policycoreutils-python-utils", "selinux-policy-targeted", "firewalld", "audit", "fapolicyd", "usbguard", "python3.13", "python3-rich", "python3-textual", "python3-psutil", "python3-rpm", "python3-pillow", "man-db"]
 [packages.mcp]
 enable = true
 requires_sections = ["agent_cli"]
@@ -8016,7 +8402,7 @@ enable = true
 pkgs = ["firewalld", "fapolicyd", "fapolicyd-selinux", "usbguard", "setroubleshoot-server", "policycoreutils-python-utils", "audit", "tpm2-tools", "libfido2", "fido2-tools", "clevis", "clevis-luks", "aide", "openscap-scanner", "scap-security-guide", "openscap-utils", "libpwquality", "nftables", "policycoreutils", "setools-console", "iptables-legacy"]
 [packages.gaming]
 enable = true
-pkgs = ["gamemode", "gnome-shell-extension-gamemode", "vulkan-tools", "steam-devices"]
+pkgs = ["gamemode", "gnome-shell-extension-gamemode", "retroarch", "vulkan-tools", "steam-devices"]
 [packages.steam]
 enable = true
 pkgs = ["steam", "wine", "winetricks", "lutris", "gamescope", "mangohud", "vkBasalt", "goverlay", "protontricks"]
@@ -8043,7 +8429,10 @@ enable = true
 pkgs = ["pacemaker", "corosync", "pcs", "fence-agents-all", "fence-virt", "resource-agents", "sbd", "booth", "booth-core", "booth-test", "dlm", "corosync-qdevice", "corosync-qnetd", "pcs-web-ui", "cockpit-ha-cluster", "libqb", "libibverbs"]
 [packages.hyprland]
 enable = true
-pkgs = ["hyprland", "hyprland-guiutils", "greetd", "cage", "tuigreet", "hyprlock", "hypridle", "alacritty", "plocate", "rofi", "qt6ct", "layer-shell-qt", "qt5ct", "adw-gtk3-theme", "xorg-x11-server-Xwayland", "wayland-protocols-devel", "grim", "slurp", "wl-clipboard", "swappy", "python3-evdev", "python3-gobject", "playerctl"]
+pkgs = ["hyprland", "hyprland-guiutils", "greetd", "cage", "tuigreet", "hyprlock", "hypridle", "alacritty", "plocate", "rofi", "qt6ct", "layer-shell-qt", "qt5ct", "adw-gtk3-theme", "xorg-x11-server-Xwayland", "wayland-protocols-devel", "grim", "slurp", "wl-clipboard", "swappy", "python3-evdev", "python3-gobject", "playerctl", "alsa-ucm", "pipewire-alsa", "pipewire-pulseaudio", "wireplumber"]
+[packages.xdph-build]
+enable = true
+pkgs = ["cmake", "ninja-build", "gcc", "gcc-c++", "git", "pkgconf-pkg-config", "wayland-devel", "wayland-protocols-devel", "pipewire-devel", "libdrm-devel", "mesa-libgbm-devel", "libuuid-devel", "sdbus-cpp-devel", "hyprlang-devel", "hyprutils-devel", "hyprwayland-scanner-devel"]
 [packages.quickshell-build]
 enable = true
 pkgs = ["qt6-qtbase-devel", "qt6-qtdeclarative-devel", "qt6-qtwayland-devel", "qt6-qtshadertools-devel", "qt6-qtbase-private-devel", "pipewire-devel", "cli11-devel", "libdrm-devel", "cpptrace-devel", "mesa-libgbm-devel", "polkit-devel", "pam-devel", "jemalloc-devel"]
@@ -8055,7 +8444,7 @@ enable = true
 pkgs = ["git", "tmux", "vim-enhanced", "wget2-wget", "curl", "btop", "nvtop", "fastfetch", "lm_sensors", "smartmontools", "rasdaemon", "tuned", "tuned-ppd", "fuse", "fuse3", "fuse-overlayfs", "7zip-standalone", "unzip", "zstd", "rsync", "tree", "plocate", "jq", "yq", "bc", "patch", "openssl", "distrobox", "just", "driverctl", "tmt", "ansible-core", "python3-pip", "python3-requests", "ruby", "ruby-devel", "cloud-init", "libei", "strace", "lsof", "iotop", "socat"]
 [packages.android]
 enable = true
-pkgs = ["waydroid"]
+pkgs = ["android-tools", "waydroid"]
 [packages.looking-glass-build]
 enable = true
 pkgs = ["cmake", "gcc", "gcc-c++", "make", "binutils", "pkgconf-pkg-config", "libglvnd-devel", "fontconfig", "fontconfig-devel", "spice-protocol", "nettle-devel", "gnutls-devel", "libXi-devel", "libXinerama-devel", "libXcursor-devel", "libXpresent-devel", "libXScrnSaver-devel", "libxkbcommon-x11-devel", "wayland-devel", "wayland-protocols-devel", "libdecor-devel", "pipewire-devel", "libsamplerate-devel", "fuse3-devel", "libXrandr-devel", "binutils-devel", "dejavu-sans-mono-fonts"]
@@ -8136,12 +8525,16 @@ state_dir = "/run/mios-power"
 active_marker = "/run/mios-power/gamemode.active"
 paused_units_file = "/run/mios-power/gamemode-paused-units.json"
 status_file = "/run/mios-power/gamemode-status.json"
+placed_stamp = "/run/mios-power/gamemode.placed"
+require_placement = true
+zram_pressure_swap_free_frac = 0.15
 probe_timeout_s = 1.5
 drop_caches = true
 compact_memory = true
 game_oom_score_adj = -500
 bg_oom_score_adj = 300
 bg_process_names = ["opencode.exe", "codex", "gnome-software"]
+preserved_process_names = ["discord", "Discord", "discordptb", "discordcanary", "vesktop", "chatgpt", "ChatGPT", "chatgpt-desktop", "com.openai.chat"]
 quiesce_system_units = ["mios-cpu-node.service", "mios-llm-igpu.service", "mios-llm-light.service", "mios-searxng.service", "mios-webtools-crawl4ai.service", "mios-webtools-firecrawl-api.service", "mios-webtools-firecrawl-worker.service", "mios-webtools-redis.service", "mios-whisper.service", "mios-piper.service", "mios-guacamole.service", "mios-guacd.service", "mios-forge.service", "mios-agents.service", "hermes-dashboard.service", "mios-hermes-browser.service", "mios-otelcol.service"]
 [boot.grub]
 enabled = true
@@ -8491,6 +8884,60 @@ min_chars = 200
 firecrawl_workers = 2
 firecrawl_bull_key = "mios"
 firecrawl_log_level = "INFO"
+[services.families.identity]
+members = ["mios-login-db.container", "mios-account-sync.service", "mios-people.service"]
+isolation = "login-db-quadlet-and-host-account-units"
+auth = "shared-login"
+privilege = "login-db-host-network"
+source = "oci-and-rpm"
+[services.families.dns]
+members = ["mios-adguard.container"]
+isolation = "dedicated-quadlet"
+auth = "local-dns"
+privilege = "cap-net-bind-service"
+source = "oci"
+[services.families.mesh]
+members = ["mios-headscale.container"]
+isolation = "dedicated-quadlet"
+auth = "mesh-membership"
+privilege = "unprivileged"
+source = "oci"
+[services.families.storage]
+members = ["mios-radosgw.container"]
+isolation = "dedicated-quadlet"
+auth = "ceph-credentials"
+privilege = "rostered-root"
+source = "oci"
+[services.families.cluster]
+members = ["mios-k3s.container"]
+isolation = "dedicated-quadlet-or-host-k3s"
+auth = "cluster-token"
+privilege = "rostered-root"
+source = "oci-and-rpm"
+[services.families.remote-desktop]
+members = ["mios-guacamole.container", "mios-guacd.container"]
+isolation = "paired-quadlets"
+auth = "portal-guacamole"
+privilege = "unprivileged"
+source = "oci"
+[services.families.datastore]
+members = ["mios-pgvector.container"]
+isolation = "dedicated-quadlet"
+auth = "database-roles"
+privilege = "unprivileged"
+source = "oci"
+[services.families.inference]
+members = ["mios-llm-light.container"]
+isolation = "dedicated-quadlet"
+auth = "local-endpoint"
+privilege = "unprivileged"
+source = "oci"
+[services.families.forge]
+members = ["mios-forge.container", "mios-forgejo-runner.container"]
+isolation = "forge-and-runner-stay-separate"
+auth = "forgejo"
+privilege = "rostered-root"
+source = "oci"
 [services.adguard]
 user = "mios-adguard"
 uid = 825
@@ -9296,7 +9743,7 @@ bootstrap_url = "https://github.com/mios-developer/mios-bootstrap.git"
 bootstrap_branch = "main"
 clone_root = "C:\\"
 [bootstrap.sync]
-mirror_files = ["Get-MiOS.ps1", "LICENSE", "build-mios.ps1", "installation/UNIFY.md", "installation/mios-common.ps1", "installation/mios-common.sh", "installation/mios-install.sh", "installation/mios-install.ps1", "usr/libexec/mios/user/uid_enforce.py", ".devcontainer/Containerfile", ".claude/settings.json", ".env.mios", "VERSION", "tests/test_getmios_failure_diagnostics.ps1", "tests/test_getmios_web_entry.ps1", "src/mios-portal/install/mios-autoconfig.cfg"]
+mirror_files = ["Get-MiOS.ps1", "LICENSE", "build-mios.ps1", "automation/lib/MiOS.Toml.psm1", "installation/UNIFY.md", "installation/mios-common.ps1", "installation/mios-common.sh", "installation/mios-install.sh", "installation/mios-install.ps1", "usr/libexec/mios/user/uid_enforce.py", ".devcontainer/Containerfile", ".claude/settings.json", ".env.mios", "VERSION", "tests/test_getmios_failure_diagnostics.ps1", "tests/test_getmios_web_entry.ps1", "src/mios-portal/install/mios-autoconfig.cfg"]
 mirror_toml_tables = ["ports", "colors"]
 mirror_toml_keys = ["bootstrap.dev_vm.minimum_cpus", "identity.username", "identity.fullname", "identity.hostname", "identity.default_password", "theme.padding", "theme.scrollbar_state", "bootstrap.windows_install_mode", "network.loopback", "network.bind_all", "network.win_tailscale_ip"]
 not_mirrored = ["bootstrap.sh", "bootstrap.ps1", "README.md", "CLAUDE.md", "AGENTS.md", "GEMINI.md", ".gitignore", ".devcontainer/Dockerfile", ".devcontainer/devcontainer.json", ".editorconfig", ".gitattributes", "installation/README.md", "llms.txt", "system-prompt.md", "usr/share/mios/names.generated.txt", "usr/share/mios/referenced_names.txt"]
@@ -10219,6 +10666,7 @@ emitters = 24
 weights = [1.00, 0.30, 0.60, 0.55, 0.85, 0.35, 0.70, 0.95, 0.55, 0.22, 0.30, 0.28, 0.45, 0.22, 0.55, 0.18]
 [theme.wallpaper.native]
 sim_scale = 0.25
+remote_fps = 0
 [theme.windows]
 opacity_pct = 85
 theme_name = "MiOS"
@@ -10362,6 +10810,11 @@ require_admin = true
 required_tools = ["podman", "git", "just"]
 required_files = []
 min_disk_free_gb = 20
+[preflight.rollout]
+health_max_age_s = 300
+required_voters = 2
+expected_arch = "x86_64"
+unverified_full_revisions = ["a458cabcadec4a934ca60e36bb69ef517ae76f11"]
 [quadlets.scope]
 user = ["mios-sunshine", "mios-ide"]
 [quadlets.enable]
@@ -11666,12 +12119,12 @@ schema = "usr/lib/mios/schemas/task-record.schema.json"
 doc = "TASKS.md"
 retired = ["TASKS.jsonl", ".devloop/tasks.jsonl", "AGY-TASKS.md", "usr/share/mios/agents/TASKS.md", "usr/share/mios/docs/MIOS-GEMINI-TASKS-2026-06-22.md", "usr/share/mios/docs/MIOS-GEMINI-TASKS-R2-2026-06-22.md"]
 migrated = 3484
-migrated_sha256 = "79095e90f04be59d34652719fbf564da8580bc1c259962631c717ff26e860a75"
+migrated_sha256 = "a758abeb31adb1d2d55eec4fd954744ee6da31d10b775484aaddcd97848624b2"
 frozen = [
 { source = "MiOS:.devloop/tasks.jsonl", bytes = 235424, sha256 = "ca0b0d53f73d07856d05d58dd0e22260bd2f8febdf30ef75e0a5a6551ee78bab" },
-{ source = "MiOS:AGY-TASKS.md", bytes = 3035112, sha256 = "e363167bcb1761b219300a2bc60784f13362d260f78a5fec310181de8da07a00" },
+{ source = "MiOS:AGY-TASKS.md", bytes = 3035121, sha256 = "388e07bc32fa370c3e3d0cd4ede38da5770b6938eeb7534397e0d45a2eb06056" },
 { source = "MiOS:ROADMAP.md", bytes = 163127, sha256 = "1101fc7357b17c03ceec30cf703083528a178fc3ef0610344c435760c0bfc6fd" },
-{ source = "MiOS:TASKS.md", bytes = 1690331, sha256 = "4e1d3c5451c2b579d1e3ead2ba04416ac2426598317c2c3be226ee58354d4153" },
+{ source = "MiOS:TASKS.md", bytes = 1690306, sha256 = "0e8d2e2b541ba64efa89235a0f6968ae4ac34f3fb1817b16fbd4ffdc35b1bcc7" },
 { source = "MiOS:usr/share/mios/agents/TASKS.md", bytes = 36434, sha256 = "fe2a952a4558da9315194ddb1c3e95e277bbd966f81ae17c8d2889990a330a2e" },
 { source = "MiOS:usr/share/mios/docs/MIOS-GEMINI-TASKS-2026-06-22.md", bytes = 6836, sha256 = "7736164fa292d72026dfa3321e16144f11c62e9e315e9037563d14e1affaae24" },
 { source = "MiOS:usr/share/mios/docs/MIOS-GEMINI-TASKS-R2-2026-06-22.md", bytes = 5291, sha256 = "ab70c6a65372a739b86b00e81733005e945ca986b6c7f2e20a71fd8565db16c8" },
@@ -11687,7 +12140,7 @@ allow_orphans = []
 [legibility]
 max_tracked_files = 4508
 max_bootstrap_files = 224
-max_tracked_mb = 390
+max_tracked_mb = 392
 tracked_mb_headroom = 1
 ratchet_headroom_files = 5
 ratchet_headroom_lines_pct = 1
@@ -12235,6 +12688,18 @@ instance_ownership = "single-writer-lock"
 state_directory = "mios/mons"
 [node]
 id = "machine"
+heartbeat_interval_s = 5
+gossip_interval_s = 10
+degraded_threshold_s = 10
+eviction_threshold_s = 15
+state_path = "/var/lib/mios/node/state.json"
+compaction_interval_s = 3600
+tombstone_ttl_s = 86400
+announce_interval_s = 30
+announce_max_age_s = 90
+scheduler_workers = 4
+max_queued_tasks = 64
+route_recovery_strikes = 3
 [open_terminal]
 version = "0.17.21"
 [open_terminal.install]
@@ -12301,6 +12766,16 @@ allowed = ["MIOS_MCP_REGISTRY", "MIOS_PGVECTOR_USER", "MIOS_REPO_URL", "MIOS_USE
 [verify_snapshot]
 root = "/var/tmp/mios-verify"
 default_ref = "HEAD"
+[android.adb]
+binary = "adb"
+serial = ""
+hosts = []
+vm_app = "com.android.virtualization.terminal"
+timeout_s = 15
+operation_timeout_s = 50
+install_timeout_s = 600
+log_max_lines = 200
+output_max_chars = 5500
 [security_enroll]
 comment = "# AI-hint: Fail-closed security-enrollment tools (mios-security-enroll: enroll-secure-boot, clevis-luks-gen, keyring-autounlock, selinux-init); each run appends one audit line, a failed security assertion exits non-zero.\n# AI-related: src/mios-rs/miosd/src/bin/mios-security-enroll.rs, tests/test-task-1698-port-security-enrollment-tools.py"
 audit_log = "/var/log/mios/security-audit.jsonl"
@@ -12463,7 +12938,7 @@ register = [
 { module = "usr/bin", class = "ai-plane-binding", files = ["usr/bin/hermes"] },
 { module = "usr/bin", class = "thin-shim", files = ["usr/bin/@", "usr/bin/mios", "usr/bin/mios-backup", "usr/bin/mios-bench-storage", "usr/bin/mios-build", "usr/bin/mios-camera-v4l2", "usr/bin/mios-chrome", "usr/bin/mios-deploy", "usr/bin/mios-portal", "usr/bin/mios-pull", "usr/bin/mios-rebuild", "usr/bin/mios-shaderglass", "usr/bin/mios-update", "usr/bin/mios-winapp"] },
 { module = "usr/lib/mios", class = "ai-plane-binding", files = ["usr/lib/mios/agents/opencode-gateway/server.py", "usr/lib/mios/ai/streaming_llm.py", "usr/lib/mios/gateway-agent/__init__.py", "usr/lib/mios/gateway-agent/mcp_client.py", "usr/lib/mios/gateway-agent/server.py", "usr/lib/mios/gateway-agent/session.py", "usr/lib/mios/gateway-agent/skill_catalog.py", "usr/lib/mios/gateway-agent/tool_registry.py", "usr/lib/mios/mios_agent_tui.py", "usr/lib/mios/mios_mcp_federation.py", "usr/lib/mios/mios_owui_accounts.py", "usr/lib/mios/test_mios_owui_accounts.py"] },
-{ module = "usr/lib/mios", class = "thin-shim", files = ["usr/lib/mios/ai/cuda_graphs.py", "usr/lib/mios/ai/fp8_kv_quant.py", "usr/lib/mios/ai/grammar_decode.py", "usr/lib/mios/ai/intel_paged_attn.py", "usr/lib/mios/ai/kquants_slicer.py", "usr/lib/mios/ai/medusa_tree.py", "usr/lib/mios/ai/mxfp4_kv_quant.py", "usr/lib/mios/ai/pgvector_hnsw.py", "usr/lib/mios/ai/rocm_paged_attn.py", "usr/lib/mios/ai/speculative_prune.py", "usr/lib/mios/ai/tensor_pipeline.py", "usr/lib/mios/ai/train_elastic.py", "usr/lib/mios/blade.sh", "usr/lib/mios/cli/__init__.py", "usr/lib/mios/cli/formatter.py", "usr/lib/mios/cli/plugin_loader.py", "usr/lib/mios/crawl4ai/mios-crawl4ai-service.py", "usr/lib/mios/heavy-lock.sh", "usr/lib/mios/ipc/varlink_activator.py", "usr/lib/mios/log.sh", "usr/lib/mios/mios_access.py", "usr/lib/mios/mios_build_activity.py", "usr/lib/mios/mios_callers.py", "usr/lib/mios/mios_comments.py", "usr/lib/mios/mios_credentials.py", "usr/lib/mios/mios_db_config.py", "usr/lib/mios/mios_db_login.py", "usr/lib/mios/mios_env.py", "usr/lib/mios/mios_fleet_peers.py", "usr/lib/mios/mios_oscontrol_client.py", "usr/lib/mios/mios_people.py", "usr/lib/mios/mios_toml.py", "usr/lib/mios/mios_translate.py", "usr/lib/mios/mios_worker_launch.py", "usr/lib/mios/paths.sh", "usr/lib/mios/selinux-rdp.sh", "usr/lib/mios/test_mios_callers.py", "usr/lib/mios/test_mios_comments.py", "usr/lib/mios/test_mios_owner_password.py", "usr/lib/mios/test_mios_people.py", "usr/lib/mios/userenv.sh"] },
+{ module = "usr/lib/mios", class = "thin-shim", files = ["usr/lib/mios/ai/cuda_graphs.py", "usr/lib/mios/ai/fp8_kv_quant.py", "usr/lib/mios/ai/grammar_decode.py", "usr/lib/mios/ai/intel_paged_attn.py", "usr/lib/mios/ai/kquants_slicer.py", "usr/lib/mios/ai/medusa_tree.py", "usr/lib/mios/ai/mxfp4_kv_quant.py", "usr/lib/mios/ai/pgvector_hnsw.py", "usr/lib/mios/ai/rocm_paged_attn.py", "usr/lib/mios/ai/speculative_prune.py", "usr/lib/mios/ai/tensor_pipeline.py", "usr/lib/mios/ai/train_elastic.py", "usr/lib/mios/blade.sh", "usr/lib/mios/cli/__init__.py", "usr/lib/mios/cli/formatter.py", "usr/lib/mios/cli/plugin_loader.py", "usr/lib/mios/crawl4ai/mios-crawl4ai-service.py", "usr/lib/mios/heavy-lock.sh", "usr/lib/mios/ipc/varlink_activator.py", "usr/lib/mios/log.sh", "usr/lib/mios/mios_access.py", "usr/lib/mios/mios_build_activity.py", "usr/lib/mios/mios_callers.py", "usr/lib/mios/mios_comments.py", "usr/lib/mios/mios_credentials.py", "usr/lib/mios/mios_db_config.py", "usr/lib/mios/mios_db_login.py", "usr/lib/mios/mios_env.py", "usr/lib/mios/mios_fleet_peers.py", "usr/lib/mios/mios_oscontrol_client.py", "usr/lib/mios/mios_people.py", "usr/lib/mios/mios_public_web.py", "usr/lib/mios/mios_toml.py", "usr/lib/mios/mios_translate.py", "usr/lib/mios/mios_worker_launch.py", "usr/lib/mios/paths.sh", "usr/lib/mios/selinux-rdp.sh", "usr/lib/mios/test_mios_callers.py", "usr/lib/mios/test_mios_comments.py", "usr/lib/mios/test_mios_owner_password.py", "usr/lib/mios/test_mios_people.py", "usr/lib/mios/userenv.sh"] },
 { module = "usr/libexec", class = "ai-plane-binding", files = ["usr/libexec/mios/hermes-worker-firstboot", "usr/libexec/mios/mcp-init.sh", "usr/libexec/mios/mcp-server-runner", "usr/libexec/mios/mcp/sandbox.py", "usr/libexec/mios/mios-agents-firstboot.sh", "usr/libexec/mios/mios-ai-capabilities-gen", "usr/libexec/mios/mios-ai-clear", "usr/libexec/mios/mios-ai-firstboot", "usr/libexec/mios/mios-ai-hint-coverage", "usr/libexec/mios/mios-ai-manifest-gen", "usr/libexec/mios/mios-ai-metadata.py", "usr/libexec/mios/mios-ai-reset", "usr/libexec/mios/mios-ai-tag", "usr/libexec/mios/mios-ai-terminal", "usr/libexec/mios/mios-dev-agents", "usr/libexec/mios/mios-hermes-browser", "usr/libexec/mios/mios-hermes-dashboard-auth-stub", "usr/libexec/mios/mios-hermes-discord-reactions-patch", "usr/libexec/mios/mios-hermes-firstboot", "usr/libexec/mios/mios-hermes-init-hook", "usr/libexec/mios/mios-hermes-soul-sync", "usr/libexec/mios/mios-hermes-tail", "usr/libexec/mios/mios-ide-agents", "usr/libexec/mios/mios-k3s-agent-guard", "usr/libexec/mios/mcp/mios-mcp-enable-tier0.sh", "usr/libexec/mios/mios-mcp-gateway", "usr/libexec/mios/mios-mcp-server", "usr/libexec/mios/mios-micro-llm", "usr/libexec/mios/mios-owui-accounts", "usr/libexec/mios/mios-owui-apply-knowledge", "usr/libexec/mios/mios-owui-apply-suggestions", "usr/libexec/mios/mios-owui-apply-system-prompt", "usr/libexec/mios/mios-owui-apply-websearch", "usr/libexec/mios/mios-owui-bootstrap-admin", "usr/libexec/mios/mios-owui-install-computer-use", "usr/libexec/mios/mios-owui-install-pipe", "usr/libexec/mios/mios-owui-install-skills", "usr/libexec/mios/mios-owui-install-tools", "usr/libexec/mios/mios-owui-signin", "usr/libexec/mios/mios-swarm-pack-firstboot", "usr/libexec/mios/test_mios_mcp_gateway.py", "usr/libexec/mios/test_mios_mcp_port.py", "usr/libexec/mios/test_mios_owui_websearch.py"] },
 { module = "usr/libexec", class = "thin-shim", files = ["usr/libexec/mios-boot-diag", "usr/libexec/mios-flatpak-install", "usr/libexec/mios-grd-setup", "usr/libexec/mios-hyperv-enhanced", "usr/libexec/mios-verify", "usr/libexec/mios/57-mios-sys-build.sh", "usr/libexec/mios/Heal-MiOSLocalhostForwarding.ps1", "usr/libexec/mios/MiOS.Export.psm1", "usr/libexec/mios/MiOSShortcutUtils.psm1", "usr/libexec/mios/Setup-MiOSLanPortProxy.ps1", "usr/libexec/mios/Update-MiOSStartMenuShortcuts.ps1", "usr/libexec/mios/a2a/attestation.py", "usr/libexec/mios/ai/accelerator_router.py", "usr/libexec/mios/ai/audit_chain.py", "usr/libexec/mios/ai/compute_devices.py", "usr/libexec/mios/ai/gpu_sched.py", "usr/libexec/mios/ai/heavy-resource-guard", "usr/libexec/mios/ai/mios_asr.py", "usr/libexec/mios/ai/paged_attention.py", "usr/libexec/mios/ai/paged_attn.py", "usr/libexec/mios/ai/prompt_cache.py", "usr/libexec/mios/ai/quant_dispatch.py", "usr/libexec/mios/ai/self_heal.py", "usr/libexec/mios/ai/skill-synthesizer.py", "usr/libexec/mios/ai/speculative.py", "usr/libexec/mios/ai/synthetic_qa.py", "usr/libexec/mios/ai/tensor_kernels.py", "usr/libexec/mios/ai/tts_stream.py", "usr/libexec/mios/ai/visual-rag.py", "usr/libexec/mios/ai/vram_swap.py", "usr/libexec/mios/app/snapshot.py", "usr/libexec/mios/audio/bitperfect_mgr.py", "usr/libexec/mios/audio/wakeword.py", "usr/libexec/mios/audio/wireplumber_manager.py", "usr/libexec/mios/automation/35-xrdp-enhanced-session.sh", "usr/libexec/mios/boot/fastboot_mgr.py", "usr/libexec/mios/bootc-switch-from-build.sh", "usr/libexec/mios/build/liveiso.py", "usr/libexec/mios/capability-audit.sh", "usr/libexec/mios/ceph-bootstrap.sh", "usr/libexec/mios/cfg/drift_reconciler.py", "usr/libexec/mios/check-template-conformance", "usr/libexec/mios/config/nix_project.py", "usr/libexec/mios/containers/native_storage.py", "usr/libexec/mios/copy-build-log.sh", "usr/libexec/mios/cpu-isolate", "usr/libexec/mios/db/mios-backup-pgvector.py", "usr/libexec/mios/db/mios-db-doctor.py", "usr/libexec/mios/db/mios-db-migrate.py", "usr/libexec/mios/db/mios-db-signin.py", "usr/libexec/mios/db/mios-login-db.py", "usr/libexec/mios/db/mios-people-merge.py", "usr/libexec/mios/db/mios-pgvector-copy.py", "usr/libexec/mios/db/mios-pgvector-optimize.py", "usr/libexec/mios/db/pg_vacuum_tuner.py", "usr/libexec/mios/deploy/baremetal_install.py", "usr/libexec/mios/deploy/diff_accrual.py", "usr/libexec/mios/deploy/diff_snapshot.py", "usr/libexec/mios/deploy/image_bake.py", "usr/libexec/mios/deploy/iso_generate.py", "usr/libexec/mios/deploy/oci_extractor.py", "usr/libexec/mios/deploy/partition_dualboot.py", "usr/libexec/mios/deploy/quadlet_prewarm.py", "usr/libexec/mios/deploy/self_replicate.py", "usr/libexec/mios/deploy/storage_verify.py", "usr/libexec/mios/deploy/usb_format.py", "usr/libexec/mios/desktop/gpu_terminal.py", "usr/libexec/mios/diag/coredump_sanitizer.py", "usr/libexec/mios/diag/ebpf_trace.py", "usr/libexec/mios/display/looking_glass.py", "usr/libexec/mios/display/multimonitor_sync.py", "usr/libexec/mios/enumerate-mios-desktops.sh", "usr/libexec/mios/flatpak-launch", "usr/libexec/mios/flatpaks-manage.sh", "usr/libexec/mios/forge-firstboot.sh", "usr/libexec/mios/git-root-init.sh", "usr/libexec/mios/git/ast_merge.py", "usr/libexec/mios/git/lfs_pull.py", "usr/libexec/mios/git/merge_fuzzer.py", "usr/libexec/mios/git/pre_commit.py", "usr/libexec/mios/git/reconcile_dag.py", "usr/libexec/mios/gpu-detect", "usr/libexec/mios/gpu-pv-detect", "usr/libexec/mios/gpu_arbiter.py", "usr/libexec/mios/graph/traversal.py", "usr/libexec/mios/hardware-iommu-groups.sh", "usr/libexec/mios/hardware-iommu.sh", "usr/libexec/mios/hw/battery_passthrough.py", "usr/libexec/mios/hw/cpu_governor.py", "usr/libexec/mios/hw/cpu_topology.py", "usr/libexec/mios/hw/energyd.py", "usr/libexec/mios/hw/fand.py", "usr/libexec/mios/hw/gpu_heatd.py", "usr/libexec/mios/hw/gpu_powerd.py", "usr/libexec/mios/hw/gpu_slice.py", "usr/libexec/mios/hw/inventory_monitor.py", "usr/libexec/mios/hw/iommu_validator.py", "usr/libexec/mios/hw/nccl_tune.py", "usr/libexec/mios/hw/powerd.py", "usr/libexec/mios/hw/thermald.py", "usr/libexec/mios/hw/usb_hotplug.py", "usr/libexec/mios/hw/usb_surge.py", "usr/libexec/mios/install-ai-clis.sh", "usr/libexec/mios/install-nvidia-wsl-userland.sh", "usr/libexec/mios/ipc/shm_ring.py", "usr/libexec/mios/kernel/crash_dedupe.py", "usr/libexec/mios/kernel/crash_triage.py", "usr/libexec/mios/kernel/dkms_engine.py", "usr/libexec/mios/kernel/fuzz_harness.py", "usr/libexec/mios/kernel/kpatch_mgr.py", "usr/libexec/mios/kernel/oomd_psi.py", "usr/libexec/mios/launch-sovereign-hypervisor.sh", "usr/libexec/mios/libvirtd-firstboot", "usr/libexec/mios/log/mios-log-streamer", "usr/libexec/mios/materialize-build-ctx.py", "usr/libexec/mios/materialize-config-toml.py", "usr/libexec/mios/materialize-user-config.py", "usr/libexec/mios/mem/mios-tmpfs-spill", "usr/libexec/mios/mios-a2a-delegate", "usr/libexec/mios/mios-a2a-discover", "usr/libexec/mios/mios-a2a-mdns", "usr/libexec/mios/mios-a2a-test", "usr/libexec/mios/mios-account-sync", "usr/libexec/mios/mios-adguard-firstboot", "usr/libexec/mios/mios-app-default", "usr/libexec/mios/mios-app-search", "usr/libexec/mios/mios-app-type", "usr/libexec/mios/mios-apps", "usr/libexec/mios/mios-as-operator", "usr/libexec/mios/mios-attest-server", "usr/libexec/mios/mios-audio-aec", "usr/libexec/mios/mios-autocenter", "usr/libexec/mios/mios-bake-group", "usr/libexec/mios/mios-bench", "usr/libexec/mios/mios-blade", "usr/libexec/mios/mios-blade-enroll", "usr/libexec/mios/mios-boot-checks", "usr/libexec/mios/mios-bound-images-firstboot", "usr/libexec/mios/mios-build-driver", "usr/libexec/mios/mios-build-journal", "usr/libexec/mios/mios-cache-clear", "usr/libexec/mios/mios-cdi-detect", "usr/libexec/mios/mios-cdi-gen", "usr/libexec/mios/mios-cdp-fetch", "usr/libexec/mios/mios-ceph-configure", "usr/libexec/mios/mios-ceph-snap", "usr/libexec/mios/mios-cephfs-provision", "usr/libexec/mios/mios-chain-verify", "usr/libexec/mios/mios-chrony-ptp-dropin", "usr/libexec/mios/mios-clevis-luks-gen", "usr/libexec/mios/mios-codebase-index", "usr/libexec/mios/mios-codemode-api.py", "usr/libexec/mios/mios-coderun", "usr/libexec/mios/mios-coderun-broker", "usr/libexec/mios/mios-coderun-codemode", "usr/libexec/mios/mios-coderun-session", "usr/libexec/mios/mios-compact", "usr/libexec/mios/mios-composefs-validator", "usr/libexec/mios/mios-computer-use", "usr/libexec/mios/mios-computer-use-server", "usr/libexec/mios/mios-configurator-launch", "usr/libexec/mios/mios-core-sched", "usr/libexec/mios/mios-cosign-publish", "usr/libexec/mios/mios-cpu-gemm", "usr/libexec/mios/mios-crash-parse", "usr/libexec/mios/mios-crawl", "usr/libexec/mios/mios-credential", "usr/libexec/mios/mios-cron-director", "usr/libexec/mios/mios-cron-schedule", "usr/libexec/mios/mios-cu-verify", "usr/libexec/mios/mios-cursor-apply", "usr/libexec/mios/mios-cursor-ensure", "usr/libexec/mios/mios-daemon", "usr/libexec/mios/mios-dashboard", "usr/libexec/mios/mios-dashboard-render-issue.sh", "usr/libexec/mios/mios-day0-reset", "usr/libexec/mios/mios-db", "usr/libexec/mios/mios-desktop-launch", "usr/libexec/mios/mios-directory-lookup", "usr/libexec/mios/mios-discord-send", "usr/libexec/mios/mios-discord-status", "usr/libexec/mios/mios-doc-distill", "usr/libexec/mios/mios-docgen", "usr/libexec/mios/mios-docs-index", "usr/libexec/mios/mios-doctor", "usr/libexec/mios/mios-dotfiles", "usr/libexec/mios/mios-dotfiles-render", "usr/libexec/mios/mios-egpu-hotplug", "usr/libexec/mios/sec/mios-enroll-secure-boot", "usr/libexec/mios/mios-env-probe", "usr/libexec/mios/mios-env-snapshot", "usr/libexec/mios/mios-everything", "usr/libexec/mios/mios-find", "usr/libexec/mios/mios-finetune", "usr/libexec/mios/mios-finetune-dataset", "usr/libexec/mios/mios-finetune-serve", "usr/libexec/mios/mios-firecrawl", "usr/libexec/mios/mios-first-password", "usr/libexec/mios/mios-flatpak", "usr/libexec/mios/app/mios-flatpak-beta-migrate", "usr/libexec/mios/mios-flatpak-icon-sanitize", "usr/libexec/mios/mios-flatpak-init", "usr/libexec/mios/mios-flatpak-install", "usr/libexec/mios/mios-flatpak-lockdown", "usr/libexec/mios/mios-flatpak-overrides-apply", "usr/libexec/mios/mios-flatpak-preflight", "usr/libexec/mios/mios-flatpak-run", "usr/libexec/mios/mios-forgejo-runner-firstboot.sh", "usr/libexec/mios/mios-freeipa-enroll.sh", "usr/libexec/mios/mios-gamepad-hypr3d", "usr/libexec/mios/mios-gen-role-system", "usr/libexec/mios/mios-generate-icons", "usr/libexec/mios/mios-gpu-numa", "usr/libexec/mios/mios-gpu-passthrough", "usr/libexec/mios/mios-gpu-roles", "usr/libexec/mios/mios-greeter-session", "usr/libexec/mios/mios-gui", "usr/libexec/mios/mios-gui-launch", "usr/libexec/mios/mios-handoff", "usr/libexec/mios/mios-hardware-fallback", "usr/libexec/mios/mios-hardware-profile", "usr/libexec/mios/mios-headscale-firstboot", "usr/libexec/mios/mios-host-launch", "usr/libexec/mios/mios-html", "usr/libexec/mios/mios-ingest", "usr/libexec/mios/mios-installer", "usr/libexec/mios/mios-ipkvm-manager", "usr/libexec/mios/mios-k3s-cluster-config", "usr/libexec/mios/mios-k3s-tailscale-frontdoors", "usr/libexec/mios/mios-kdump", "usr/libexec/mios/mios-keyring-autounlock", "usr/libexec/mios/mios-kg", "usr/libexec/mios/mios-knowledge-add", "usr/libexec/mios/mios-knowledge-search", "usr/libexec/mios/mios-lan-status", "usr/libexec/mios/mios-lane-view", "usr/libexec/mios/mios-launch", "usr/libexec/mios/mios-launcher-daemon", "usr/libexec/mios/mios-livepatch", "usr/libexec/mios/mios-locate", "usr/libexec/mios/mios-login-account", "usr/libexec/mios/storage/mios-lsfs", "usr/libexec/mios/mios-luks-enroll", "usr/libexec/mios/mios-manual", "usr/libexec/mios/mios-map", "usr/libexec/mios/mios-md", "usr/libexec/mios/virt/mios-mdev-define-gen", "usr/libexec/mios/mios-mesh-lanes", "usr/libexec/mios/mios-metal-mesh-gen", "usr/libexec/mios/mios-metal-vfio-gen", "usr/libexec/mios/mios-microvm", "usr/libexec/mios/mios-model-router", "usr/libexec/mios/mios-models", "usr/libexec/mios/mios-models-firstboot", "usr/libexec/mios/mios-mon.py", "usr/libexec/mios/mios-nanokvm-render", "usr/libexec/mios/mios-netflowd", "usr/libexec/mios/mios-new", "usr/libexec/mios/mios-numa-alloc", "usr/libexec/mios/mios-oci-delta-apply", "usr/libexec/mios/mios-oci-delta-service.sh", "usr/libexec/mios/mios-open-url", "usr/libexec/mios/mios-os-control", "usr/libexec/mios/mios-os-recipe", "usr/libexec/mios/mios-oscap-gate", "usr/libexec/mios/mios-oscontrol-health", "usr/libexec/mios/mios-owner-password", "usr/libexec/mios/mios-passport", "usr/libexec/mios/mios-pc-control", "usr/libexec/mios/mios-pc-vision", "usr/libexec/mios/mios-people", "usr/libexec/mios/mios-pg-query", "usr/libexec/mios/mios-pgvector-major-upgrade", "usr/libexec/mios/mios-policy-arbiter", "usr/libexec/mios/mios-portal-build", "usr/libexec/mios/mios-portal-probe", "usr/libexec/mios/mios-portal-tree", "usr/libexec/mios/mios-portal-winpack", "usr/libexec/mios/mios-power-sampler", "usr/libexec/mios/mios-powershell", "usr/libexec/mios/mios-ps", "usr/libexec/mios/mios-pstore", "usr/libexec/mios/mios-rag", "usr/libexec/mios/mios-rdp", "usr/libexec/mios/mios-rdp-rfb-bridge", "usr/libexec/mios/build/mios-rechunk", "usr/libexec/mios/mios-registry", "usr/libexec/mios/mios-remember", "usr/libexec/mios/mios-remote", "usr/libexec/mios/mios-resolve-latest", "usr/libexec/mios/mios-restart", "usr/libexec/mios/mios-sandbox-exec", "usr/libexec/mios/mios-scheduled-research", "usr/libexec/mios/mios-screen-stream", "usr/libexec/mios/mios-screenshot", "usr/libexec/mios/mios-seccomp-filter", "usr/libexec/mios/mios-settings-names", "usr/libexec/mios/mios-shaderglass", "usr/libexec/mios/mios-shadow-test", "usr/libexec/mios/mios-share-picker", "usr/libexec/mios/mios-shared-data", "usr/libexec/mios/mios-shell-session", "usr/libexec/mios/mios-show-image", "usr/libexec/mios/boot/mios-shutdown", "usr/libexec/mios/mios-skill-clone", "usr/libexec/mios/mios-skills", "usr/libexec/mios/mios-smart-resize", "usr/libexec/mios/mios-snapshot-restore", "usr/libexec/mios/mios-snapshot-transport", "usr/libexec/mios/mios-socket-swap", "usr/libexec/mios/mios-sriov-init", "usr/libexec/mios/mios-ssh-dev-cmd", "usr/libexec/mios/mios-ssot-regen", "usr/libexec/mios/mios-stage-oci-archive", "usr/libexec/mios/mios-steam-notify-bridge", "usr/libexec/mios/mios-steamcmd", "usr/libexec/mios/mios-storage-segregate", "usr/libexec/mios/mios-stresstest", "usr/libexec/mios/mios-subuid-alloc", "usr/libexec/mios/mios-suggestion-refresh", "usr/libexec/mios/mios-summarize", "usr/libexec/mios/mios-sync-theme", "usr/libexec/mios/mios-sync-to-root", "usr/libexec/mios/mios-sync-toml", "usr/libexec/mios/mios-sys-env", "usr/libexec/mios/mios-sys-sync", "usr/libexec/mios/mios-sysmon-line", "usr/libexec/mios/mios-system-status", "usr/libexec/mios/mios-sysview", "usr/libexec/mios/mios-tailscale-sync", "usr/libexec/mios/mios-terminal", "usr/libexec/mios/mios-text-edit", "usr/libexec/mios/mios-theme-broadcast", "usr/libexec/mios/mios-theme-render", "usr/libexec/mios/mios-thermald", "usr/libexec/mios/mios-thp-tune", "usr/libexec/mios/mios-toml-get", "usr/libexec/mios/mios-tool-clone", "usr/libexec/mios/mios-tool-search", "usr/libexec/mios/mios-tpm-seal", "usr/libexec/mios/mios-ttyd-launch", "usr/libexec/mios/mios-ukify-stage", "usr/libexec/mios/mios-unit-presets", "usr/libexec/mios/mios-usbguard", "usr/libexec/mios/mios-user-cephfs", "usr/libexec/mios/mios-v2v-import", "usr/libexec/mios/mios-vendor-refresh", "usr/libexec/mios/mios-verify-launch", "usr/libexec/mios/mios-version-lint", "usr/libexec/mios/mios-video-encoder-probe", "usr/libexec/mios/mios-viking", "usr/libexec/mios/mios-vscode-custom-css", "usr/libexec/mios/mios-wallpaper", "usr/libexec/mios/mios-web-extract", "usr/libexec/mios/mios-web-search", "usr/libexec/mios/mios-webtools-firstboot.sh", "usr/libexec/mios/mios-win-scan", "usr/libexec/mios/mios-window", "usr/libexec/mios/mios-window-active", "usr/libexec/mios/mios-windows", "usr/libexec/mios/mios-winget", "usr/libexec/mios/mios-wol-proxy", "usr/libexec/mios/mios-workspace-dispatch", "usr/libexec/mios/mios-workspace-guard", "usr/libexec/mios/mios-workspace-peer", "usr/libexec/mios/mios-wsl-flatpak-export-sync.sh", "usr/libexec/mios/mios-wsl-flatpak-heal", "usr/libexec/mios/mios-wslg-env-import", "usr/libexec/mios/mios-xdp", "usr/libexec/mios/mios_window_region.py", "usr/libexec/mios/net/cilium_bgp.py", "usr/libexec/mios/net/mdns_mesh.py", "usr/libexec/mios/net/nat_traversal.py", "usr/libexec/mios/net/nm_preseed.py", "usr/libexec/mios/net/ptp_time_sync.py", "usr/libexec/mios/net/service_mesh.py", "usr/libexec/mios/net/split_dns.py", "usr/libexec/mios/net/vpn_killswitch.py", "usr/libexec/mios/net/wireguard_roam.py", "usr/libexec/mios/node/ble.py", "usr/libexec/mios/node/buffer_pool.py", "usr/libexec/mios/node/capabilities.py", "usr/libexec/mios/node/cgroups.py", "usr/libexec/mios/node/crdt.py", "usr/libexec/mios/node/crypto.py", "usr/libexec/mios/node/discovery.py", "usr/libexec/mios/node/hardware.py", "usr/libexec/mios/node/mesh_logs.py", "usr/libexec/mios/node/mios-node-wire.py", "usr/libexec/mios/node/overlay.py", "usr/libexec/mios/node/scheduler.py", "usr/libexec/mios/node/topology_switch.py", "usr/libexec/mios/node/wasm_sandbox.py", "usr/libexec/mios/node/wire.py", "usr/libexec/mios/plugins/plugin-demo.py", "usr/libexec/mios/prompt/pruning.py", "usr/libexec/mios/ps5/mios-ps5", "usr/libexec/mios/rag/memory-compact.py", "usr/libexec/mios/rasterize-mios-icons.sh", "usr/libexec/mios/reconcile-blade.py", "usr/libexec/mios/role-apply", "usr/libexec/mios/sec/approval.py", "usr/libexec/mios/sec/composefs_verify.py", "usr/libexec/mios/sec/cosign_verify.py", "usr/libexec/mios/sec/cve_scan.py", "usr/libexec/mios/sec/entropy_seed.py", "usr/libexec/mios/sec/fido2_enroll.py", "usr/libexec/mios/sec/fido2_manager.py", "usr/libexec/mios/sec/greenboot_gate.py", "usr/libexec/mios/sec/grype_scan.py", "usr/libexec/mios/sec/journal_fss.py", "usr/libexec/mios/sec/kaslr_mgr.py", "usr/libexec/mios/sec/livepatch_mgr.py", "usr/libexec/mios/sec/lockdown_probe.py", "usr/libexec/mios/sec/mios-luks-rotate", "usr/libexec/mios/sec/panic_rollback.py", "usr/libexec/mios/sec/remote_attestation.py", "usr/libexec/mios/sec/rotate-quadlet-secrets.py", "usr/libexec/mios/sec/sbom_gen.py", "usr/libexec/mios/sec/secret_mem.py", "usr/libexec/mios/sec/selinux_policy.py", "usr/libexec/mios/sec/slsa_provenance.py", "usr/libexec/mios/sec/smartcard_mux.py", "usr/libexec/mios/sec/spiffe_identity.py", "usr/libexec/mios/sec/systemd_harden.py", "usr/libexec/mios/sec/systemd_homed.py", "usr/libexec/mios/sec/uki_enroll.py", "usr/libexec/mios/sec/usbguard.py", "usr/libexec/mios/sec/verify-boot-chain.py", "usr/libexec/mios/seed-db-config.py", "usr/libexec/mios/selinux-init", "usr/libexec/mios/storage/bcachefs_tier.py", "usr/libexec/mios/storage/ceph_heal.py", "usr/libexec/mios/storage/ceph_mds.py", "usr/libexec/mios/storage/cockpit_ceph.py", "usr/libexec/mios/storage/container_gc.py", "usr/libexec/mios/storage/disk_health.py", "usr/libexec/mios/storage/mios-backup-remote", "usr/libexec/mios/storage/mios-bench-storage", "usr/libexec/mios/storage/mios-cephfs-quota", "usr/libexec/mios/storage/mios-ledger-sync", "usr/libexec/mios/storage/opal_luks_partition.py", "usr/libexec/mios/storage/scrubd.py", "usr/libexec/mios/storage/smart_health.py", "usr/libexec/mios/system-env.sh", "usr/libexec/mios/system-profile.sh", "usr/libexec/mios/system-summary.sh", "usr/libexec/mios/system-sync-env.sh", "usr/libexec/mios/telemetry/log_archiver.py", "usr/libexec/mios/test_gpu_arbiter.py", "usr/libexec/mios/test_mios_ai_metadata.py", "usr/libexec/mios/test_mios_buildctx.py", "usr/libexec/mios/test_mios_cli_sqlsafety.py", "usr/libexec/mios/test_mios_daemon_escalation.py", "usr/libexec/mios/test_mios_daemon_heavy_gate.py", "usr/libexec/mios/test_mios_daemon_launchclaim.py", "usr/libexec/mios/test_mios_daemon_postcheck.py", "usr/libexec/mios/test_mios_daemon_refusal.py", "usr/libexec/mios/test_mios_find_ranker.py", "usr/libexec/mios/test_mios_firstboot_seeders.py", "usr/libexec/mios/test_mios_k3s_cluster_config.py", "usr/libexec/mios/test_mios_k3s_tailscale_frontdoors.py", "usr/libexec/mios/test_mios_manual.py", "usr/libexec/mios/test_mios_models.py", "usr/libexec/mios/test_mios_new.py", "usr/libexec/mios/test_mios_office_convert.py", "usr/libexec/mios/test_mios_os_recipe_safety.py", "usr/libexec/mios/test_mios_pgwire.py", "usr/libexec/mios/test_mios_rechunk.py", "usr/libexec/mios/test_mios_skills_passk.py", "usr/libexec/mios/test_mios_speech_storage.py", "usr/libexec/mios/test_mios_subprocess_safety.py", "usr/libexec/mios/test_mios_tailscale_sync.py", "usr/libexec/mios/test_mios_unit_hardening.py", "usr/libexec/mios/test_mios_window_region.py", "usr/libexec/mios/test_reconcile-blade.py", "usr/libexec/mios/test_seed_db_config.py", "usr/libexec/mios/tune-performance.sh", "usr/libexec/mios/ui/libei_input.py", "usr/libexec/mios/ui/webrtc_stream.py", "usr/libexec/mios/usb-release.sh", "usr/libexec/mios/user-setup.sh", "usr/libexec/mios/user/roaming_seat.py", "usr/libexec/mios/user/session_migrate.py", "usr/libexec/mios/user/uid_enforce.py", "usr/libexec/mios/ux/audio_feedback.py", "usr/libexec/mios/ux/biometric_lock.py", "usr/libexec/mios/ux/clipboard_sync.py", "usr/libexec/mios/ux/diff_auditor.py", "usr/libexec/mios/ux/editor_config_gen.py", "usr/libexec/mios/ux/firstboot_wizard.py", "usr/libexec/mios/ux/focus_audio.py", "usr/libexec/mios/ux/font_scaler.py", "usr/libexec/mios/ux/gnome_extension.py", "usr/libexec/mios/ux/living_wallpaper.py", "usr/libexec/mios/ux/notification_daemon.py", "usr/libexec/mios/ux/status_bar.py", "usr/libexec/mios/ux/theme_sync.py", "usr/libexec/mios/ux/wallpaperd.py", "usr/libexec/mios/ux/wm_config_gen.py", "usr/libexec/mios/verify-root.sh", "usr/libexec/mios/vfio-check.sh", "usr/libexec/mios/vfio-config.sh", "usr/libexec/mios/vfio-toggle.sh", "usr/libexec/mios/vfio/setup-looking-glass.py", "usr/libexec/mios/virt-apply.sh", "usr/libexec/mios/virt/hugepages_mgr.py", "usr/libexec/mios/virt/iommu_parser.py", "usr/libexec/mios/virt/microvm_bridge.py", "usr/libexec/mios/virt/microvm_migrate.py", "usr/libexec/mios/virt/microvm_sandbox.py", "usr/libexec/mios/virt/mios_microvm.py", "usr/libexec/mios/virt/pipewire_bridge.py", "usr/libexec/mios/virt/vfio_bind.py", "usr/libexec/mios/virt/virtiofs_mount.py", "usr/libexec/mios/virt/vtpm_provision.py", "usr/libexec/mios/win/driver_slipstream.py", "usr/libexec/mios/win/ps_policy_config.py", "usr/libexec/mios/win/unattend_gen.py", "usr/libexec/mios/win/unattend_validate.py", "usr/libexec/mios/win/wt_profile_inject.py", "usr/libexec/mios/win/xbox/answer.py", "usr/libexec/mios/win/xbox/build.py", "usr/libexec/mios/win/xbox/capture.py", "usr/libexec/mios/win/xbox/conform.py", "usr/libexec/mios/win/xbox/fetch.py", "usr/libexec/mios/win/xbox/owner_password.py", "usr/libexec/mios/win/xbox/owner_password_canary.py", "usr/libexec/mios/win/xbox/probe.py", "usr/libexec/mios/win/xbox/render_spec.py", "usr/libexec/mios/win/xbox/resolve_latest.py", "usr/libexec/mios/win/xbox/spec_coverage.py", "usr/libexec/mios/win/xbox/spec_items.py", "usr/libexec/mios/win/xbox/worker.py", "usr/libexec/mios/wsl-early", "usr/libexec/mios/wsl-firstboot", "usr/libexec/mios/wsl-init", "usr/libexec/mios/wsl-theme-bridge.sh", "usr/libexec/mios/xbox-repair.sh", "usr/libexec/mios/mios-ide-ssh", "usr/libexec/mios/mios-wsl-sshd-ports"] },
 { module = "usr/share/mios", class = "ai-plane-binding", files = ["usr/share/mios/agents/mios-a2o-golive.sh", "usr/share/mios/agents/mios-agents-dev.sh", "usr/share/mios/agents/mios-forge-mirror.sh", "usr/share/mios/windows/mios-agent-cli-setup.ps1", "usr/share/mios/windows/mios-ai-node.ps1", "usr/share/mios/windows/mios-ai.ps1", "usr/share/mios/windows/mios-claude-mcp-setup.ps1"] },
@@ -12876,6 +13351,11 @@ function frameHref(portal        , page        , here                           
   return portal + routeHref("", page);
 }
 
+function peerDesktopHref(link        , here                                        , suffix        )         {
+  const m = /^(https:\/\/[A-Za-z0-9.-]+\/)#\/@[A-Za-z0-9-]+\/desktops$/.exec(link);
+  return m && frameHref(m[1], "desktops", here, suffix) ? m[1] + "portal/desktop?own=1" : "";
+}
+
 function portalJoinHref(ssot      , suffix        , here                                    , live                        )         {
   const tail = bareDns(suffix).toLowerCase();
   const svc = ssot.services;
@@ -13282,6 +13762,14 @@ background:color-mix(in srgb,var(--c-page) var(--mh-solid-mix),transparent);line
 .mh-toast{position:fixed;left:50%;bottom:calc(var(--mh-sp-9) + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:90;opacity:0;pointer-events:none;
 background:var(--mh-raised);border:1px solid var(--mh-line);border-radius:var(--mh-pill);padding:var(--mh-sp-5) var(--mh-sp-9);font-size:var(--mh-fs-md);box-shadow:var(--mh-g-edge,0 0 transparent),var(--mh-elevation)}
 .mh-toast.open{opacity:1}
+/* Another machine's desktop over the whole page: below its bar until that machine answers, then edge to edge. The
+   padding is the safe area, which app.ts also tells the frame. */
+.mh-over{position:fixed;inset:0 0 auto;height:var(--mh-viewport);box-sizing:border-box;z-index:98;display:flex;flex-direction:column;overflow:hidden;color:var(--c-text);background:var(--c-page);padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.mh-over iframe{flex:1;min-height:0;width:100%;border:0;display:block;background:var(--c-page)}
+.mh-over[data-ready] iframe{position:absolute;inset:0;height:100%}
+.mh-over-bar{display:flex;align-items:center;gap:var(--mh-sp-4);margin:var(--mh-sp-3);padding:var(--mh-sp-4) var(--mh-sp-6);background:var(--mh-raised);border:1px solid var(--mh-line);border-radius:var(--mh-rad-in)}
+.mh-over-bar p{flex:1;min-width:0;margin:0}
+.mh-over[data-ready] .mh-over-bar{display:none}
 .mh-main:has([data-framed]:not([hidden])) .mh-foot{display:none}
 .mh-foot{color:var(--mh-dim);font-size:var(--mh-fs-sm);margin-top:var(--mh-sp-10)}
 .mh-file{flex:1;padding-left:var(--mh-sp-5)}
@@ -13915,28 +14403,26 @@ function renderTerminals(view      )         {
     renderSection("Sessions on all machines", nodes, "tmux-os sessions the global selector lists on each machine; attach from that machine's web terminal or SSH.");
 }
 
-function desktopHost(h         , open         )         {
-  return '<details class="mh-card mh-hostcard' + (h.online ? "" : " off") + '" data-desktop-host="' + esc(h.name) + '"' + (open ? " open" : "") + ">" +
-    "<summary><h3>" + dot(h.online ? "ok" : "muted") + '<span class="mh-t">' + esc(h.label) + "</span>" + badge(h.kind === "windows" ? "Windows" : h.kind === "device" ? "NanoKVM" : h.self ? "this machine" : "MiOS") + "</h3>" +
-    '<div class="mh-meta"><span>' + esc(h.dns || h.address || "") + "</span></div></summary>" +
-    '<div data-desktop-slot="' + esc(h.name) + '"><p class="mh-empty" data-state="loading">' + (open ? "Loading sessions..." : "Open to list its sessions.") + "</p></div></details>";
+function desktopHost(h         )         {
+  return '<div class="mh-card mh-hostcard' + (h.online ? "" : " off") + '" data-desktop-host="' + esc(h.name) + '">' +
+    "<h3>" + dot(h.online ? "ok" : "muted") + '<span class="mh-t">' + esc(h.label) + "</span>" + badge(h.kind === "windows" ? "Windows" : h.kind === "device" ? "NanoKVM" : h.self ? "this machine" : "MiOS") + "</h3>" +
+    (h.online ? '<div data-desktop-slot="' + esc(h.name) + '"><p class="mh-empty" data-state="loading">Loading desktop...</p></div>' :
+      '<p class="mh-empty" data-state="off">Offline</p>') + "</div>";
 }
 
-function renderDesktops(view      )         {
+function renderDesktops(view      , selected = "")         {
   if (!view.ready) return renderState("loading", "Loading desktops...");
   const d = view.desktops;
+  const hosts = selected ? d.hosts.filter((h) => h.name === findHost(view, selected)?.name) : d.hosts;
   const sys = d.systems.length || d.nested.length
     ? '<div class="mh-grid">' + d.systems.map((s) => '<div class="mh-card' + (s.ready ? "" : " off") + '"><h3>' + dot(s.ready ? "ok" : "muted") + '<span class="mh-t">' + esc(s.label) + "</span></h3>" +
         '<div class="mh-meta">' + (s.remote ? badge("remote") : badge("local")) + (s.operator ? badge("operator") : "") + "</div>" + (s.error ? '<div class="mh-warning">' + esc(s.error) + "</div>" : "") + "</div>").join("") +
       d.nested.map((n) => '<div class="mh-card"><h3>' + dot("ok") + '<span class="mh-t">' + esc(n.seat) + "</span>" + badge(n.user) + "</h3>" + kv("Target", n.target) + kv("Sessions", n.sessions.map((s) => s.name).join(", ")) + "</div>").join("") + "</div>"
     : renderState("empty", "No desktop session is listed on this machine.");
   const note = d.remote_sessions ? "" : '<div class="mh-banner info">The [remote.sessions] catalogue is not on this host: Windows hosts still offer their live console stream and RDP options.</div>';
-  return note + renderSection("Open a desktop", '<div class="mh-actions" data-delivery></div><div class="mh-grid wide">' + d.hosts.map((h) => desktopHost(h, h.self)).join("") + "</div>",
-    "Each opens in its default app (Remote Desktop, Moonlight, Steam) or in the browser. The other machine asks for the password.") +
-    renderSection("Sessions on this machine", sys) +
-    (view.join ? renderSection("Join from another device", renderJoin(view.join),
-      "Every phone, tablet and computer opens the Portal by this one address, whichever machine serves it.") : "") +
-    placed(view, "desktops", "Desktop gateway");
+  return note + renderSection("Open a desktop", '<div class="mh-grid wide">' + hosts.map(desktopHost).join("") + "</div>",
+    "Open your desktop in the browser. Other machines may ask you to sign in on their own Portal.") +
+    '<details><summary>Session details</summary>' + renderSection("Sessions on this machine", sys) + placed(view, "desktops", "Desktop gateway") + "</details>";
 }
 
 function renderJoin(join        )         {
@@ -13962,6 +14448,32 @@ function renderDesktopOptions(options                 , state        , detail   
       (o.note ? '<div class="mh-kv">' + esc(o.note) + "</div>" : "") + (o.warning ? '<div class="mh-warning">' + esc(o.warning) + "</div>" : "") +
       '<div class="mh-actions">' + acts + "</div>" + renderAddresses(o.addresses) + "</div>";
   }).join("");
+}
+
+function renderDesktopLaunch(options                 , state        , detail        , ide           )         {
+  if (state !== "ok") return '<p class="mh-empty">' + esc(detail || state) + "</p>";
+  if (options.length && options.every((o) => o.id.startsWith("nanokvm:"))) return renderDesktopOptions(options, state, detail);
+  const primary = options.filter((o) => !o.warning && (o.id === "mios:guacamole-browser" || o.id === "windows:guacamole-browser"))
+    .flatMap((o) => o.actions.filter((a) => a.kind === "browser" &&
+      (/^\/portal\/desktop\?c=[A-Za-z0-9%._~-]{1,1600}$/.test(a.href) ||
+       (a.label === "Open on host Portal" && /^https:\/\/[^\s/#]+\/#\/@[A-Za-z0-9-]+\/desktops$/.test(a.href)))));
+  const chosen = primary.length === 1 ? primary[0] : null;
+  const candidates = new Set(primary);
+  const seen = new Set        ();
+  const other = options.map((o) => ({ ...o, isDefault: false, addresses: [],
+    actions: o.actions.filter((a) => {
+      if (candidates.has(a)) return false;
+      const key = JSON.stringify([o.id, a.kind, a.href, a.file, a.filename]);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }) })).filter((o) => o.actions.length > 0);
+  const local = !!chosen && chosen.href.startsWith("/");
+  const launch = chosen ? '<div class="mh-actions"><a class="mh-btn primary" href="' + esc(chosen.href) +
+      (local ? '" data-act="desktop-launch">Open desktop' : '" target="_top" rel="noopener" data-act="desktop-over">Open desktop') + "</a></div>" :
+      '<p class="mh-empty">Fullscreen browser desktop unavailable' + (primary.length > 1 ? ': ambiguous connection inventory' : '') + '.</p>';
+  const extra = renderDesktopOptions(other, state, detail) + renderIdeTiles(ide);
+  return launch + (other.length || ide.length ? '<details data-desktop-other><summary>Other connection options</summary>' + extra + "</details>" : "");
 }
 
 function renderAddresses(addresses                  , codes = true)         {
@@ -14000,12 +14512,13 @@ function renderPeer(view      , place       , frame        )         {
   if (!h.online) return renderState("off", h.label + " is off.", "It is switched off or out of reach. Its pages come back when it does.", back);
   if (h.kind === "device" && frame) return "";
   if (h.kind === "windows" || h.kind === "device") {
-    return place.page === "desktops" ? '<div class="mh-actions" data-delivery></div>' + desktopHost(h, true)
+    return place.page === "desktops" ? desktopHost(h)
       : renderState("off", label + " is not available on " + h.label + ".", h.kind === "device" ? "It is a NanoKVM, without a MiOS Portal of its own."
         : "It runs Windows, without a MiOS Portal of its own.", anchor(routeHref(h.name, "desktops"), "Remote desktops", "mh-btn primary") + back);
   }
   const ways = anchor(h.terminal, "Terminal", "mh-btn") + anchor(h.ssh, "SSH", "mh-btn");
   if (h.portalUp === false) return renderState("off", "The Portal on " + h.label + " does not answer.", "The machine is on. Sign in to it another way, or wait until its Portal is back.", ways + back);
+  if (place.page === "desktops") return desktopHost(h);
   if (frame) return "";
   return renderState("empty", h.label + " opens in its own tab.", "Its pages can be shown here when both Portals are opened by their tailnet name over https.",
     anchor(h.portal ? h.portal + routeHref("", place.page) : "", "Open " + label, "mh-btn primary") + ways);
@@ -14843,9 +15356,13 @@ function withPart(m               , f              , row        , part        , 
   const r = list[row];
   const like = partLike(f, r, part);
   const spare = f.words.more?.includes(part) || (!(part in (f.words.entry || {})) && tables(f.value).some((x) => !(part in x)));
+  const either = typeof (f.words.entry || {})[part] === "string" && tables(f.value).some((x) => isTable(x[part]));
+  const braced = either && typeof raw === "string" && raw.trim().startsWith("{");
   if (typeof raw === "boolean") r[part] = raw;
   else if (raw === "" && isSecret(m, f.path.concat(part), r[part])) return list;
   else if (raw.trim() === "" && (spare || r[part] === undefined)) delete r[part];
+  else if (braced) r[part] = readControl({ ...f, words: { key: part }, kind: "raw" }, raw, like)             ;
+  else if (either) r[part] = raw.trim();
   else if (like === undefined || typeof like === "string") r[part] = raw;
   else if (isNames(like)) r[part] = raw.split(",").map((x) => x.trim()).filter(Boolean);
   else r[part] = readControl({ ...f, words: { key: part }, kind: like instanceof TomlNum ? (/[.eE]/.test(like.raw) ? "number" : "whole") : "raw" }, raw, like)             ;

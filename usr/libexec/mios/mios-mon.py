@@ -797,37 +797,25 @@ def get_agent_and_mcp_data():
 def _collect_agent_and_mcp_data():
     """Use the native sanitized observer; never read another user's private state."""
     try:
-        cmd = ["/usr/bin/mios", "agents", "--observe"]
-        if IS_WINDOWS:
-            cmd = ["wsl.exe", "-d", "podman-MiOS-DEV", "-u", "mios", "--", "/usr/bin/mios", "agents", "--observe"]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=12)
-        if result.returncode:
-            raise RuntimeError(result.stderr.strip() or f"Observer exit {result.returncode}")
-        snapshot = json.loads(result.stdout)
-        agents = [{**a, "id": a["agent_id"]} for a in snapshot.get("agents", [])]
-        panes = []
-        for p in snapshot.get("panes", []):
-            command = p.get("agent_kind") or p.get("command", "")
-            panes.append({"socket": p.get("socket", ""), "pane": f"{p.get('session', '')}:{p.get('window', '')}:{p.get('pane', '')}",
-                          "identity": str(p.get("socket", "")) + ":" + str(p.get("pane", "")), "pid": p.get("pid", 0), "cmd": command,
-                          "active": not p.get("dead", False) and command not in ("bash", "sh", ""),
-                          "raw_cmd": p.get("command", "")})
-        return agents, snapshot.get("messages", []), panes
+        prefix = ["wsl.exe", "-d", "podman-MiOS-DEV", "-u", "mios", "--"] if IS_WINDOWS else []
+        result = subprocess.run([*prefix, "/usr/bin/mios", "agents", "--observe"],
+                                capture_output=True, text=True, timeout=12, check=True)
+        sample = _sample_from_agent_view_snapshot(json.loads(result.stdout))
+        if sample is None:
+            raise ValueError("empty observation")
+        return sample
     except Exception as exc:
         raise RuntimeError("Agent observation unavailable") from exc
 
 def _sample_from_agent_view_snapshot(snapshot):
     if not isinstance(snapshot, dict) or not snapshot:
         return None
-    raw_agents = snapshot.get("agents")
-    agents_list = raw_agents if isinstance(raw_agents, list) else []
-    agents = [{**a, "id": a.get("agent_id", "")} for a in agents_list if isinstance(a, dict)]
-    raw_panes = snapshot.get("panes")
-    panes_list = raw_panes if isinstance(raw_panes, list) else []
+    def records(key):
+        rows = snapshot.get(key)
+        return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+    agents = [{**a, "id": a.get("agent_id", "")} for a in records("agents")]
     panes = []
-    for p in panes_list:
-        if not isinstance(p, dict):
-            continue
+    for p in records("panes"):
         command = p.get("agent_kind") or p.get("command", "")
         panes.append({
             "socket": p.get("socket", ""),
@@ -838,9 +826,7 @@ def _sample_from_agent_view_snapshot(snapshot):
             "active": not p.get("dead", False) and command not in ("bash", "sh", ""),
             "raw_cmd": p.get("command", ""),
         })
-    raw_messages = snapshot.get("messages")
-    messages = [m for m in raw_messages if isinstance(m, dict)] if isinstance(raw_messages, list) else []
-    return agents, messages, panes
+    return agents, records("messages"), panes
 
 
 def create_metal_layout():
@@ -2661,26 +2647,23 @@ def workspace_frame(snapshot, workers, titles):
     online = 0
     for row in snapshot.get("agents", []):
         key = row.get("agent_id", "")
-        live = row.get("online") is True and not row.get("stale") and not snapshot.get("stale")
+        live = row.get("online") is True and row.get("stale", False) is False and snapshot.get("stale", False) is False
         online += int(live)
         label = clean(row.get("label") or row.get("session_name") or key)
         item = dict(id=clean(key), name=label, state="online" if live else "offline", kind="Agent")
-        if live and row.get("workspace_role") == "worker":
-            # Both ends count the same turn sample. Pane receipts only supply local controls.
-            local = row.get("workspace_local") is True
-            if local:
-                item.update(workers.get(key, {}))
-            task = row.get("task_id") or ""
+        shared = row.get("workspace_role") == "worker"
+        local = not shared or row.get("workspace_local") is True
+        if live and (shared or key in workers):
+            meta = workers.get(key, {}) if local else {}
+            task = (row.get("task_id") if shared else meta.get("task")) or ""
             title = titles.get(task, task) or label
-            item.update(kind="Worker", state=clean(row.get("turn") or "unknown"), name=clean(title, 150),
-                        task=clean(task) if task != title else "", remote=not local)
-        elif live and key in workers:
-            meta = workers[key]
-            task = meta["task"]
-            item.update(meta)
-            item["task"] = titles.get(task, task)
-            if item["name"].startswith("task_"):
-                item["name"] = item["task"]
+            name = title if shared or meta.get("name", "").startswith("task_") else meta.get("name") or label
+            state = row.get("turn") if shared else meta.get("state")
+            if meta.get("mcp_status"):
+                name = f"{clean(row.get('kind', 'agent'), 12).upper()} · {name}"
+                state = meta["mcp_status"] if state in (None, "", "unknown") else state
+            item.update(meta, kind="Worker", state=clean(state or "unknown"), name=clean(name, 150),
+                        task=clean(task if shared else title) if task != title or not shared else "", remote=not local)
         if live and (row.get("workspace_role") or item["kind"] == "Worker" or key.startswith("head-")):
             node = clean(row.get("node") or socket.gethostname(), 48)
             item["name"] = f"{node}  ›  {item['name']}"

@@ -1,0 +1,239 @@
+diff --git a/src/helpers/cm/SDRWhiteLevel.hpp b/src/helpers/cm/SDRWhiteLevel.hpp
+new file mode 100644
+index 0000000..0f2c590
+--- /dev/null
++++ b/src/helpers/cm/SDRWhiteLevel.hpp
+@@ -0,0 +1,25 @@
++#pragma once
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <optional>
++
++namespace NColorManagement {
++    // Keep the legacy SDR diffuse white and the preferred client image description
++    // on the same per-output absolute-nit axis. Unknown target peak is not an
++    // invitation to invent HDR headroom; callers retain the original description.
++    inline std::optional<uint32_t> effectiveHDRSDRWhite(float sdrWhite, float brightness, uint32_t encodingMax, uint32_t targetPeak) {
++        if (!std::isfinite(sdrWhite) || sdrWhite <= 0 || encodingMax < 2 || targetPeak < 2)
++            return {};
++        const double gain = std::isfinite(brightness) && brightness > 0 ? brightness : 1.0;
++        const double limit = std::min(encodingMax, targetPeak) - 1.0; // retain at least 1 nit of HDR headroom
++        return static_cast<uint32_t>(std::clamp(std::round(static_cast<double>(sdrWhite) * gain), 1.0, limit));
++    }
++
++    inline float scaledHDRSDRMinimum(float minimum, float originalWhite, uint32_t effectiveWhite) {
++        if (!std::isfinite(minimum) || !std::isfinite(originalWhite) || originalWhite <= 0)
++            return 0.f;
++        return std::clamp(minimum * (static_cast<float>(effectiveWhite) / originalWhite), 0.f, static_cast<float>(effectiveWhite));
++    }
++}
+diff --git a/src/output/Monitor.cpp b/src/output/Monitor.cpp
+index 7775fca..6babc64 100644
+--- a/src/output/Monitor.cpp
++++ b/src/output/Monitor.cpp
+@@ -5,6 +5,7 @@
+ #include "../macros.hpp"
+ #include "SharedDefs.hpp"
+ #include "../helpers/TransferFunction.hpp"
++#include "../helpers/cm/SDRWhiteLevel.hpp"
+ #include "../helpers/math/Math.hpp"
+ #include "../protocols/ColorManagement.hpp"
+ #include "../Compositor.hpp"
+@@ -614,8 +615,15 @@ bool CMonitor::applyMonitorRuleSoft(Config::CMonitorRule&& pMonitorRule) {
+ 
+         m_sdrEotf = m_activeMonitorRule.m_sdrEotf;
+ 
++        const auto oldImage = m_imageDescription;
++        const auto oldMin = m_sdrMinLuminance;
++        const auto oldMax = m_sdrMaxLuminance;
++        const auto oldBrightness = m_sdrBrightness;
++        const auto oldSaturation = m_sdrSaturation;
+         m_sdrMinLuminance = m_activeMonitorRule.m_sdrMinLuminance;
+         m_sdrMaxLuminance = m_activeMonitorRule.m_sdrMaxLuminance;
++        m_sdrSaturation = m_activeMonitorRule.m_sdrSaturation;
++        m_sdrBrightness = m_activeMonitorRule.m_sdrBrightness;
+ 
+         m_minLuminance    = m_activeMonitorRule.m_minLuminance;
+         m_maxLuminance    = m_activeMonitorRule.m_maxLuminance;
+@@ -623,8 +631,16 @@ bool CMonitor::applyMonitorRuleSoft(Config::CMonitorRule&& pMonitorRule) {
+ 
+         applyCMType(m_cmType, m_sdrEotf);
+ 
+-        m_sdrSaturation = m_activeMonitorRule.m_sdrSaturation;
+-        m_sdrBrightness = m_activeMonitorRule.m_sdrBrightness;
++        // Diffuse white changes affect surface preference, not physical HDR
++        // metadata. A descriptor identity change is still sent by applyCMType.
++        if (oldImage == m_imageDescription &&
++            (oldMin != m_sdrMinLuminance || oldMax != m_sdrMaxLuminance ||
++             oldBrightness != m_sdrBrightness || oldSaturation != m_sdrSaturation)) {
++            if (PROTO::colorManagement)
++                PROTO::colorManagement->recheckFeedbacks();
++            m_blurFBDirty = true;
++            g_pHyprRenderer->damageMonitor(m_self.lock());
++        }
+     } else {
+         auto image = NColorManagement::SImageDescription::fromICC(m_activeMonitorRule.m_iccFile);
+         if (!image) {
+@@ -2425,6 +2441,29 @@ NColorManagement::PImageDescription CMonitor::getHDRImageDescription(NCMType::eC
+     });
+ }
+ 
++std::optional<uint32_t> CMonitor::hdrSDRWhiteLevel(PImageDescription description, int sdrWhite) const {
++    if (!description)
++        return {};
++    const auto& value = description->value();
++    if (value.transferFunction != CM_TRANSFER_FUNCTION_ST2084_PQ && value.transferFunction != CM_TRANSFER_FUNCTION_HLG)
++        return {};
++    const auto white = effectiveHDRSDRWhite(sdrWhite, m_sdrBrightness, value.luminances.max, value.masteringLuminances.max);
++    if (!white || !std::isfinite(value.luminances.min) || *white <= value.luminances.min)
++        return {};
++    return white;
++}
++
++PImageDescription CMonitor::preferredHDRDescription(PImageDescription description) const {
++    const auto white = hdrSDRWhiteLevel(description, m_sdrMaxLuminance);
++    if (!white)
++        return description;
++    // The real output's transfer, primaries, mastering luminances and metadata
++    // are untouched. Only this surface preference declares the chosen SDR white.
++    auto luminances = description->value().luminances;
++    luminances.reference = *white;
++    return description->with(luminances);
++}
++
+ uint32_t CMonitor::getPreferredReadFormat() {
+     static const auto PFORCE8BIT = CConfigValue<Config::INTEGER>("misc:screencopy_force_8b");
+ 
+diff --git a/src/output/Monitor.hpp b/src/output/Monitor.hpp
+index c37e48c..36ab539 100644
+--- a/src/output/Monitor.hpp
++++ b/src/output/Monitor.hpp
+@@ -346,6 +346,8 @@ namespace Monitor {
+         NColorManagement::SPCPRimaries                              getMasteringPrimaries();
+         NColorManagement::SImageDescription::SPCMasteringLuminances getMasteringLuminances();
+         NColorManagement::PImageDescription                         getHDRImageDescription(NCMType::eCMType cmType);
++        std::optional<uint32_t>                                    hdrSDRWhiteLevel(NColorManagement::PImageDescription description, int sdrWhite) const;
++        NColorManagement::PImageDescription                         preferredHDRDescription(NColorManagement::PImageDescription description) const;
+ 
+         uint32_t                                                    getPreferredReadFormat();
+ 
+diff --git a/src/protocols/ColorManagement.cpp b/src/protocols/ColorManagement.cpp
+index 3d11d2b..6d51d6c 100644
+--- a/src/protocols/ColorManagement.cpp
++++ b/src/protocols/ColorManagement.cpp
+@@ -418,6 +418,7 @@ CColorManagementFeedbackSurface::CColorManagementFeedbackSurface(SP<CWpColorMana
+ 
+         RESOURCE->m_self     = RESOURCE;
+         RESOURCE->m_settings = m_surface->getPreferredImageDescription();
++        m_currentPreferredId = RESOURCE->m_settings->id();
+ 
+         RESOURCE->sendMaybeReady();
+     });
+@@ -460,7 +461,9 @@ void CColorManagementFeedbackSurface::onPreferredChanged() {
+     if (m_surface.expired())
+         return;
+ 
+-    if (m_surface->m_enteredOutputs.size() == 1) {
++    // A window spanning outputs still has one preferred monitor, chosen by
++    // getPreferredImageDescription. Recheck on either monitor's changes.
++    if (!m_surface->m_enteredOutputs.empty()) {
+         const auto newId = m_surface->getPreferredImageDescription()->id();
+         if (m_currentPreferredId != newId) {
+             const uint32_t lo = sc<uint32_t>(newId & 0xFFFFFFFF);
+diff --git a/src/protocols/core/Compositor.cpp b/src/protocols/core/Compositor.cpp
+index f3fa66e..e354dc1 100644
+--- a/src/protocols/core/Compositor.cpp
++++ b/src/protocols/core/Compositor.cpp
+@@ -729,7 +729,7 @@ PImageDescription CWLSurfaceResource::getPreferredImageDescription() {
+         return g_pCompositor->getPreferredImageDescription();
+ 
+     // auto HDR only switches once a fullscreen client submits HDR content, so offer it the description it would switch to
+-    return monitor->getAutoHDRImageDescription(parent.lock()).value_or(monitor->m_imageDescription);
++    return monitor->preferredHDRDescription(monitor->getAutoHDRImageDescription(parent.lock()).value_or(monitor->m_imageDescription));
+ }
+ 
+ void CWLSurfaceResource::sortSubsurfaces() {
+diff --git a/src/render/Renderer.cpp b/src/render/Renderer.cpp
+index a748a54..4750d28 100644
+--- a/src/render/Renderer.cpp
++++ b/src/render/Renderer.cpp
+@@ -7,6 +7,7 @@
+ #include <cstring>
+ #include <drm_mode.h>
+ #include <filesystem>
++#include "../helpers/cm/SDRWhiteLevel.hpp"
+ #include "../config/ConfigValue.hpp"
+ #include "../config/ConfigManager.hpp"
+ #include "../pointer/cursor/CursorManager.hpp"
+@@ -2188,13 +2189,22 @@ SCMSettings IHyprRenderer::getCMSettings(CRenderContext& ctx, const NColorManage
+         ((ctx.m_data.pMonitor->m_sdrSaturation > 0 && ctx.m_data.pMonitor->m_sdrSaturation != 1.0f) ||
+          (ctx.m_data.pMonitor->m_sdrBrightness > 0 && ctx.m_data.pMonitor->m_sdrBrightness != 1.0f));
+ 
++    // The desktop SDR gain belongs in absolute luminance BEFORE transfer
++    // encoding, not in PQ code values. Use the same white level advertised to
++    // color-managed clients, while never multiplying authored PQ/HLG/scRGB.
++    const auto white = needsSDRmod && sdrMaxLuminance > 0 ?
++        ctx.m_data.pMonitor->hdrSDRWhiteLevel(ctx.m_data.pMonitor->m_imageDescription, sdrMaxLuminance) : std::nullopt;
++    const float sourceMin = imageDescription->value().getTFMinLuminance(needsSDRmod ? sdrMinLuminance : -1);
++    const float sourceMax = imageDescription->value().getTFMaxLuminance(needsSDRmod ? sdrMaxLuminance : -1);
++    const float adjustedMin = white ? NColorManagement::scaledHDRSDRMinimum(sourceMin, sourceMax, *white) : sourceMin;
++    const float adjustedMax = white ? static_cast<float>(*white) : sourceMax;
++
+     const bool needsTonemap = maxLuminance >= dstMaxLuminance * 1.01;
+ 
+     auto       result = SCMSettings{
+         .sourceTF        = srcTF,
+         .targetTF        = targetImageDescription->value().transferFunction,
+-        .srcTFRange      = {.min = imageDescription->value().getTFMinLuminance(needsSDRmod ? sdrMinLuminance : -1),
+-                            .max = imageDescription->value().getTFMaxLuminance(needsSDRmod ? sdrMaxLuminance : -1)},
++        .srcTFRange      = {.min = adjustedMin, .max = adjustedMax},
+         .dstTFRange      = {.min = targetImageDescription->value().getTFMinLuminance(needsSDRmod ? sdrMinLuminance : -1),
+                             .max = targetImageDescription->value().getTFMaxLuminance(needsSDRmod ? sdrMaxLuminance : -1)},
+         .srcRefLuminance = imageDescription->value().luminances.reference,
+@@ -2209,7 +2219,7 @@ SCMSettings IHyprRenderer::getCMSettings(CRenderContext& ctx, const NColorManage
+         .dstPrimaries2XYZ        = toXYZ.mat(),
+         .needsSDRmod             = needsMod,
+         .sdrSaturation           = needsSDRmod && ctx.m_data.pMonitor->m_sdrSaturation > 0 ? ctx.m_data.pMonitor->m_sdrSaturation : 1.0f,
+-        .sdrBrightnessMultiplier = needsSDRmod && ctx.m_data.pMonitor->m_sdrBrightness > 0 ? ctx.m_data.pMonitor->m_sdrBrightness : 1.0f,
++        .sdrBrightnessMultiplier = 1.0f, // folded into the absolute SDR source range above
+     };
+ 
+     ctx.m_cmSettingsCache.push_back({
+@@ -3728,7 +3738,7 @@ SP<ITexture> IHyprRenderer::renderSplash(const std::function<SP<ITexture>(const
+     return tex;
+ }
+ 
+-using ColorConversionKey = std::tuple<float, float, float, float, uint64_t>;
++using ColorConversionKey = std::tuple<float, float, float, float, uint64_t, float, float, float>;
+ 
+ struct SColorConversionKeyHash {
+     size_t operator()(const ColorConversionKey& key) const {
+@@ -3744,6 +3754,9 @@ struct SColorConversionKeyHash {
+         hashCombine(std::get<2>(key));
+         hashCombine(std::get<3>(key));
+         hashCombine(std::get<4>(key));
++        hashCombine(std::get<5>(key));
++        hashCombine(std::get<6>(key));
++        hashCombine(std::get<7>(key));
+ 
+         return hash;
+     }
+@@ -3769,13 +3782,12 @@ CHyprColor IHyprRenderer::getConvertedColor(CRenderContext& ctx, const CHyprColo
+     if (colorConversionCache.size() >= MAX_COLOR_CONVERSION_CACHE_SIZE)
+         colorConversionCache.clear();
+ 
+-    const ColorConversionKey key = {color.r, color.g, color.b, color.a, DESCR->id()};
++    const auto settings = getCMSettings(ctx, DEFAULT_SRGB_IMAGE_DESCRIPTION, DESCR, nullptr, true, ctx.m_data.pMonitor ? ctx.m_data.pMonitor->m_sdrMinLuminance : -1,
++                                        ctx.m_data.pMonitor ? ctx.m_data.pMonitor->m_sdrMaxLuminance : -1);
++    const ColorConversionKey key = {color.r, color.g, color.b, color.a, DESCR->id(), settings.srcTFRange.min, settings.srcTFRange.max, settings.sdrSaturation};
+ 
+     if (const auto IT = colorConversionCache.find(key); IT != colorConversionCache.end())
+         return IT->second;
+-
+-    const auto settings  = getCMSettings(ctx, DEFAULT_SRGB_IMAGE_DESCRIPTION, DESCR, nullptr, true, ctx.m_data.pMonitor ? ctx.m_data.pMonitor->m_sdrMinLuminance : -1,
+-                                         ctx.m_data.pMonitor ? ctx.m_data.pMonitor->m_sdrMaxLuminance : -1);
+     const auto converted = convertColor(color, DEFAULT_SRGB_IMAGE_DESCRIPTION, DESCR, settings);
+     colorConversionCache.emplace(key, converted);
+ 

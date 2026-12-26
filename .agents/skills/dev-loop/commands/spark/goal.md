@@ -1,6 +1,6 @@
 ---
 description: Define, anchor, and autonomously execute engineering goals with strict stopping conditions for Gemini Spark
-argument-hint: [dev] [objective]
+argument-hint: '[dev] [objective]'
 ---
 
 # /goal: Goal-Driven Autonomous Engineering Engine for Gemini Spark

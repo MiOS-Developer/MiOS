@@ -233,7 +233,9 @@ class SsotAndSource(unittest.TestCase):
         h = self.d["desktop"]["hyprland"]
         taken = {combo(b["key"]) for b in h["bindings"]}
         taken |= {combo(b["key"]) for b in self.d["desktop"].get("screenshot", {}).get("bindings", [])}
-        taken.add(combo(h["hypr3d"]["toggle_key"]))
+        # the 3D-mode chord is the hypr3d-toggle row of the binding registry (toggle_key is its pre-registry spelling)
+        room = next(b for b in self.d["keybindings"]["global"]["bindings"] if b["id"] == "hypr3d-toggle")
+        taken |= {combo(c) for c in [room["chord"], *room.get("also", [])]}
         for b in self.sg["bindings"]:
             self.assertNotIn(combo(b["key"]), taken, b["key"])
             self.assertRegex(b["args"], r"^[a-z][a-z-]*$")

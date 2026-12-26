@@ -77,7 +77,7 @@ image, and guest OSes stay fully contained.
 | Format | What goes here | Where it's defined |
 |---|---|---|
 | **Flatpak** | User-facing applications (GUI apps, games, IDEs, file managers, terminal emulators, viewers, editors, gaming clients, virt GUIs). | `mios-bootstrap/mios.toml` `[desktop].flatpaks` → `MIOS_DESKTOP_FLATPAKS` build-arg → `/usr/lib/mios/env.d/flatpaks.env` → `mios-flatpak-install` at first boot. |
-| **Container** (Quadlet / Podman / Distrobox) | Long-lived services and isolated workloads (the local AI plane -- `mios-llm-light`, the gated `mios-llm-heavy`/`mios-llm-heavy-alt` lanes, `mios-pgvector`, `mios-open-webui`, `mios-searxng`; plus Forgejo, Ceph daemons, k3s workloads, NUT). | `etc/containers/systemd/*.container` (Quadlet) or `usr/share/distrobox/`. |
+| **Container** (Quadlet / Podman / Distrobox) | Long-lived services and isolated workloads (the local AI plane -- `mios-llm-light`, the gated `mios-llm-heavy` lane (port key `llm_heavy`, `8520`; engine selected by `[ai].heavy_engine`), `mios-pgvector`, `mios-open-webui`, `mios-searxng`; plus Forgejo, Ceph daemons, k3s workloads, NUT). | `etc/containers/systemd/*.container` (Quadlet) or `usr/share/distrobox/`. |
 | **VM** (libvirt / QEMU) | Heavyweight guest workloads needing a full guest OS (Windows guests, legacy distros, hardware-emulation testbeds). | Driven by libvirt/QEMU from the host substrate. |
 
 **RPM (this file)** is reserved strictly for the **irreducible host
@@ -91,7 +91,7 @@ core CLI admin tools, and image-build toolchain.
 **Before adding any RPM to this file:** ask "is this an app, a service,
 or a guest workload?" If yes to any, it does NOT belong here — route
 it to the appropriate Flatpak / Container / VM channel above. Repos
-in `automation/05-enable-external-repos.sh` follow the same rule:
+in `automation/06-enable-external-repos.sh` follow the same rule:
 no application RPM repos (the VSCodium repo was removed for this
 reason).
 
@@ -127,7 +127,7 @@ build time.)
 - Added aide, openscap-scanner, scap-security-guide, libpwquality, setools-console, nftables (security)
 - Added cloud-init, wslu, python3-pip, libei (Podman-machine + WSL + desktop input)
 - Added freerdp, freerdp-libs, virt-viewer, qemu-device-display-virtio-gpu (remote/display)
-- NEW SECTION: packages-updater (uupd + greenboot) wired into 43-uupd-installer.sh
+- NEW SECTION: packages-updater (uupd + greenboot) wired into 50-uupd-installer.sh
 - Fix: Containerfile removed external akmods FROM stages (ucore-hci bakes NVIDIA in)
 - Fix: scripts/41-47 no longer duplicate dnf installs - PACKAGES.md is now the
        sole source of truth; 40-series scripts handle config+services only
@@ -189,7 +189,7 @@ usbguard
 
 ## Moby -- Docker-compatible engine
 
-Installed by automation/21-moby-engine.sh.
+Installed by automation/39-moby-engine.sh.
 
 ```packages-moby
 moby-engine
@@ -197,7 +197,7 @@ moby-engine
 
 ## UKI -- Unified Kernel Image tooling
 
-Installed by automation/23-uki-render.sh.
+Installed by automation/76-uki-render.sh.
 
 ```packages-uki
 systemd-ukify
@@ -476,7 +476,7 @@ This CDI layer is the bridge between the GPU driver RPMs above and the
 container plane: it is how the inference-lane Quadlets (`mios-llm-light` and
 the gated heavy lanes) and the VFIO-passthrough VMs each get hardware.
 NVIDIA's `nvidia-ctk` is part of `nvidia-container-toolkit` (above);
-the AMD + Intel paths install via `automation/41-gpu-cdi-toolkits.sh`
+the AMD + Intel paths install via `automation/25-gpu-cdi-toolkits.sh`
 because neither ships in Fedora repos as of May 2026:
 
 * `amd-ctk` -- AMD Container Toolkit v1.3+ (RHEL9 RPM works on F44).
@@ -496,8 +496,8 @@ corresponding branch a no-op rather than failing the boot.
 
 ```packages-gpu-cdi-toolkits
 # Intentionally empty -- amd-ctk + intel-cdi-specs-generator are
-# fetched by automation/41-gpu-cdi-toolkits.sh from upstream
-# GitHub releases (same pattern as 37-aichat.sh / 38-oh-my-posh.sh).
+# fetched by automation/25-gpu-cdi-toolkits.sh from upstream
+# GitHub releases (same pattern as 62-oh-my-posh.sh).
 # Versions tracked via record_version (build metadata).
 ```
 
@@ -576,7 +576,7 @@ cosign
 
 These compilers and devel headers are required by image-build phases
 (`37-k3s-selinux.sh` builds the k3s SELinux policy module,
-`53-bake-lookingglass-client.sh` compiles Looking Glass B7 from source)
+`69-bake-lookingglass-client.sh` compiles Looking Glass B7 from source)
 and by a MiOS host developing and rebuilding its next generation.
 
 `[packages.self-build]` composes this block using `requires_sections`.
@@ -982,7 +982,7 @@ feedbackd
 
 uupd is the Universal Blue unified updater. It replaces `bootc-fetch-apply-updates.timer`,
 flatpak update timer, and distrobox update timer with a single Go binary that
-handles all three. Ships via ublue-os/packages COPR (enabled in 05-enable-external-repos.sh).
+handles all three. Ships via ublue-os/packages COPR (enabled in 06-enable-external-repos.sh).
 
 Greenboot provides health-check driven auto-rollback: 3 failed boots triggers
 `bootc rollback` via grub boot_counter. Health checks live in /etc/greenboot/check/{required,wanted}.d/.
@@ -1017,8 +1017,9 @@ containers (the **Container** delivery channel): the primary lane is
 `mios-llm-light` (the `llama.cpp` multi-model server fronted by the upstream
 `mios-llm-light` proxy image) on the **`llm_light`** port, which also serves embeddings
 (`nomic-embed-text`, OpenAI-compatible `/v1/embeddings`) and the `mios-opencode`
-coder model; the gated heavy lanes are `mios-llm-heavy` (vLLM, port key `vllm`) and
-`mios-llm-heavy-alt` (SGLang, port key `sglang`). The unified agent datastore is **PostgreSQL +
+coder model; the one gated heavy lane is `mios-llm-heavy` (port key `llm_heavy`, `8520`;
+`[ai].heavy_engine` defaults to `"auto"` using `llama.cpp`, with `"llamacpp"`, `"llamacpp-vulkan"`,
+`"vllm"`, and `"sglang"` options). The unified agent datastore is **PostgreSQL +
 pgvector** (`mios-pgvector`, :5432). Every agent and tool resolves the one
 endpoint from `MIOS_AI_ENDPOINT` (Architectural Law 5) rather than hard-coding a
 port or vendor URL.

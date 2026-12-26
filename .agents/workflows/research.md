@@ -1,6 +1,6 @@
 ---
 description: Deep upstream repository research, release diffing, and breaking change analysis
-argument-hint: [base_ref] [upstream_ref]
+argument-hint: '[base_ref] [upstream_ref]'
 ---
 
 # /research (alias /rs): Upstream Dependency & Architecture Research

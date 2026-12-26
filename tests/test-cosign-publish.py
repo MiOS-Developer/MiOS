@@ -174,6 +174,110 @@ class TestCosignPublish(unittest.TestCase):
         self.assertEqual(_IMAGE, calls[1][-1])
         self.assertNotIn(_SECRET_MARKER, result.stdout + result.stderr)
 
+        # A Field publication must bind the verified OCI manifest and both repo
+        # heads before its directory becomes visible. Reuse the publisher fixture.
+        import hashlib
+        import io
+        import runpy
+        import tarfile
+        from unittest.mock import patch
+
+        publish = runpy.run_path(str(_PUBLISH_BIN))["publish_field"]
+        env = publish.__globals__
+        repo = self.root / "repo"
+        repo.mkdir()
+        app, boot = "a"*40, "b"*40
+        release = f"{app} app\n{boot} bootstrap\n".encode()
+        (repo / "RELEASE.txt").write_bytes(release)
+        vendor = b'[field.data_partition]\nlabel="MiOS-Data"\nimage_archive="images/mios-latest.tar"\n'
+        (repo / "mios.toml").write_bytes(vendor)
+        for f in ("gitconfig", "install-mios.sh"):
+            (repo / f).write_bytes(b"fixture")
+        for name in ("MiOS.git", "mios-bootstrap.git"):
+            (repo / "repos" / name).mkdir(parents=True)
+        archive = self.root / "image.tar"
+        with tarfile.open(archive, "w") as tar:
+            def put(name, data):
+                item = tarfile.TarInfo(name)
+                item.size = len(data)
+                tar.addfile(item, io.BytesIO(data))
+            def blob(data):
+                digest = hashlib.sha256(data).hexdigest()
+                put("blobs/sha256/" + digest, data)
+                return {"digest": "sha256:" + digest, "size": len(data)}
+            config = blob(json.dumps({"os": "linux", "architecture": "amd64",
+                          "config": {"Labels": {"org.opencontainers.image.revision": app}}}).encode())
+            image = blob(json.dumps({"config": config, "layers": [blob(b"layer")]}).encode())
+            put("index.json", json.dumps({"manifests": [image]}).encode())
+            put("oci-layout", b'{"imageLayoutVersion":"1.0.0"}')
+        signer = env["CosignPublisher"]("ghcr.io/mios-developer/mios@" + image["digest"], str(self.key))
+        dest = self.root / "published"
+        calls = []
+        def command(argv, **kw):
+            self.assertFalse(dest.exists())
+            if argv[0] == "git":
+                if "show" in argv:
+                    return subprocess.CompletedProcess(argv, 0, vendor)
+                head = app if Path(argv[3]).name == "MiOS.git" else boot
+                return subprocess.CompletedProcess(argv, 0, head.encode())
+            action = argv[1]
+            calls.append(action)
+            if action == "verify":
+                return subprocess.CompletedProcess(argv, 0, json.dumps([_payload(image["digest"])]))
+            bundle = Path(argv[argv.index("--bundle")+1])
+            if action == "sign-blob":
+                self.assertIn("--tlog-upload=true", argv)
+                bundle.write_bytes(b"fixture")
+            else:
+                self.assertEqual(action, "verify-blob")
+                self.assertIn("--offline", argv)
+                self.assertEqual(bundle.read_bytes(), b"fixture")
+                if reject:
+                    raise subprocess.CalledProcessError(1, argv)
+            return subprocess.CompletedProcess(argv, 0)
+        with patch.dict(env, _FIELD_KEYS=(str(self.pubkey),)), patch.object(shutil, "which", return_value="fixture"), \
+                patch.object(subprocess, "run", side_effect=command):
+            reject = True
+            with self.assertRaises(subprocess.CalledProcessError):
+                publish(signer, repo, archive, dest)
+            self.assertFalse(dest.exists())
+            self.assertEqual(calls, ["verify", "sign-blob", "verify-blob"])
+            reject = False
+            (repo / "RELEASE.txt").write_bytes(release.replace(app.encode(), b"c"*40))
+            with self.assertRaises(ValueError):
+                publish(signer, repo, archive, dest)
+            (repo / "RELEASE.txt").write_bytes(release)
+            good = archive.read_bytes()
+            archive.write_bytes(good.replace(b"layer\0", b"other\0", 1) if b"layer\0" in good else b"bad")
+            with self.assertRaises((ValueError, tarfile.TarError)):
+                publish(signer, repo, archive, dest)
+            self.assertEqual(calls.count("sign-blob"), 1)
+            archive.write_bytes(good)
+            record = publish(signer, repo, archive, dest)
+            self.assertEqual(record["release_commit"], app)
+            self.assertEqual(record["bootstrap_commit"], boot)
+            self.assertEqual(record["release_sha256"], hashlib.sha256(release).hexdigest())
+            self.assertEqual((dest / record["oci_archive"]["path"]).read_bytes(), good)
+            self.assertEqual(json.loads((dest / "MiOS-Data/manifest.json").read_bytes()), record)
+            self.assertEqual((dest / "MiOS-Data/manifest.json.bundle").read_bytes(), b"fixture")
+            # Exercise the actual restager with this publisher's output.
+            code = (_PUBLISH_BIN.parent / "mios-stage-oci-archive").read_text(encoding="utf-8")
+            code = code.split("<<'PY'\n", 1)[1].split("\nsource, data, target, label, repo =", 1)[0]
+            scope = {}
+            exec(compile(code, "stage-archive", "exec"), scope)
+            scope["verify"] = lambda doc, sig: self.assertEqual((json.loads(doc), sig), (record, b"fixture"))
+            target = dest / record["oci_archive"]["path"]
+            target.write_bytes(b"incomplete")
+            scope["stage"](archive, dest / "MiOS-Data", target, "MiOS-Data", dest / "MiOS-Repo")
+            self.assertEqual(target.read_bytes(), good)
+            (dest / "MiOS-Repo/RELEASE.txt").write_bytes(release.replace(boot.encode(), b"d"*40))
+            with self.assertRaises(SystemExit):
+                scope["stage"](archive, dest / "MiOS-Data", target, "MiOS-Data", dest / "MiOS-Repo")
+            self.assertEqual(target.read_bytes(), good)
+            with self.assertRaises(ValueError):
+                publish(signer, repo, archive, dest)
+            self.assertFalse(list(self.root.glob(".field-*")))
+
     def test_verify_only_does_not_require_private_signer(self):
         self.install_cosign()
         self.key.unlink()

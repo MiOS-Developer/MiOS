@@ -404,6 +404,8 @@ mios_skip() { echo "SKIP $*"; }
     FLATPAK = '''#!/usr/bin/env bash
 echo "$*" >> "$MIOS_TEST_LOG"
 case "$1" in
+  remote-info) [[ "$*" == "remote-info --system --show-runtime fedora org.gnome.Epiphany" ]] || exit 1
+               echo org.fedoraproject.Platform/x86_64/f45 ;;
   remote-list) [[ "$*" == *name,url* ]] && printf 'fedora\\thttps://example.invalid/f\\nflathub\\thttps://example.invalid/h\\n' || printf 'fedora\\nflathub\\n';;
 esac
 exit 0
@@ -411,7 +413,9 @@ exit 0
 
 
     def run_bake(preseed, apps="fedora:org.gnome.Epiphany,org.gnome.Loupe", script=BAKE):
-        with tempfile.TemporaryDirectory(prefix="mios-t3439-") as t:
+        build_dir = os.environ.get("MIOS_BUILD_DIR", "")
+        scratch = build_dir if not os.getenv("TMPDIR") and os.path.isdir(build_dir) and os.access(build_dir, os.W_OK) else None
+        with tempfile.TemporaryDirectory(prefix="mios-t3439-", dir=scratch) as t:
             t = Path(t)
             (t / "automation/lib").mkdir(parents=True)
             (t / "bin").mkdir()
@@ -440,11 +444,13 @@ exit 0
         def test_runtime_installed_once_before_apps(self):
             out, lines = run_bake("fedora:org.fedoraproject.Platform,fedora:org.fedoraproject.Platform")
             inst = installs(lines)
-            rt = [i for i, l in enumerate(inst) if l.endswith("fedora org.fedoraproject.Platform")]
-            self.assertEqual(len(rt), 2, inst)  # listed twice => flatpak handles repeat; order is what matters
+            runtime = "runtime/org.fedoraproject.Platform/x86_64/f45"
+            rt = [i for i, l in enumerate(inst) if "org.fedoraproject.Platform" in l]
+            self.assertEqual(len(rt), 1, inst)
+            self.assertTrue(inst[rt[0]].endswith("fedora " + runtime), inst)
             app = [i for i, l in enumerate(inst) if "org.gnome.Epiphany" in l]
             self.assertTrue(app and max(rt) < min(app), inst)
-            self.assertIn("[runtime] Installing org.fedoraproject.Platform", out)
+            self.assertIn("[runtime] Installing " + runtime, out)
             self.assertIn("[application] Installing org.gnome.Epiphany", out)
 
         def test_no_preseed_means_no_runtime_phase(self):  # negative control: pre-seed removed

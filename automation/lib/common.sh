@@ -195,3 +195,40 @@ SHIM
     done < <(mios_hostshim_tools)
     export MIOS_HOSTSHIM_MODE="$mode" MIOS_HOSTSHIM_FIXTURES="$fixtures"
 }
+
+# Strangler-fig control plane (ADR-0032, task_1641): per-phase MIOS_NATIVE toggle.
+# Resolves ${MIOS_NATIVE_<PHASE>:-${MIOS_NATIVE:-0}} so each ported build phase
+# can switch cleanly between native Rust execution (1) and legacy bash (0).
+mios_native_phase_var() {
+    local phase="${1:-}"
+    [[ -n "$phase" ]] || return 1
+    local norm
+    norm="$(printf '%s' "$phase" | tr '[:lower:]-.' '[:upper:]__' | tr -cd 'A-Z0-9_')"
+    [[ -n "$norm" ]] || return 1
+    printf 'MIOS_NATIVE_%s' "$norm"
+}
+
+mios_native_enabled() {
+    local phase="${1:-}" var val
+    var="$(mios_native_phase_var "$phase")" || return 1
+    if [[ -n "${!var+x}" && -n "${!var}" ]]; then
+        val="${!var}"
+    else
+        val="${MIOS_NATIVE:-0}"
+    fi
+    case "$val" in
+        1|true|TRUE|yes|YES) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+mios_native_exec() {
+    local phase="${1:-}" bin="${2:-}"
+    shift 2 || return 2
+    mios_native_enabled "$phase" || return 1
+    if [[ -z "$bin" || ! -x "$bin" ]]; then
+        warn "[strangler] MIOS_NATIVE enabled for '${phase}' but native binary '${bin}' is not executable"
+        return 127
+    fi
+    "$bin" "$@"
+}

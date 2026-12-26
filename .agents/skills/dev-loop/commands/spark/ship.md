@@ -1,6 +1,6 @@
 ---
 description: Safe trunk-based branch merger, worktree pruner, and changelog updater (alias /sh)
-argument-hint: [source_branch] [target_branch]
+argument-hint: '[source_branch] [target_branch]'
 ---
 
 # /ship (alias /sh): Trunk-Based Shipping Engine for Gemini Spark

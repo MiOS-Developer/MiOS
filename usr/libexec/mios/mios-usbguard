@@ -7,6 +7,7 @@ import argparse
 import glob
 import json
 import os
+import pwd
 import re
 import subprocess
 import sys
@@ -346,7 +347,9 @@ def sync_peers() -> int:
     payload = json.dumps({"time": now, "approved": approved, "removed": removed}, sort_keys=True)
     key = config["ssh"]["host_ca"]["host_key_file"].removesuffix(".pub")
     signature = _run("ssh-keygen", "-Y", "sign", "-f", key, "-n", NAMESPACE, text=payload)
-    mios_toml.write_atomic(APPROVALS, json.dumps({"payload": payload, "signature": signature}), mode=0o640)
+    # The other machines read it as the owner's login (_read_peer), so that login's group must be able to.
+    mios_toml.write_atomic(APPROVALS, json.dumps({"payload": payload, "signature": signature}), mode=0o640,
+                           gid=pwd.getpwnam(config["identity"]["username"]).pw_gid)
     return 0
 
 
@@ -384,12 +387,16 @@ def install_owner_ipc() -> int:
     1.1.4 cannot grant wheel full policy modify. Does not change device rules.
     """
     ipc_dir = os.environ.get("MIOS_USBGUARD_IPC_DIR", IPC_DIR)
-    owner = _owner_username()
     os.makedirs(ipc_dir, mode=0o755, exist_ok=True)
+    # USBGuard refuses to start, and then every device is allowed, unless each file here is 0600. Git and the image
+    # deliver the shipped ones as 0644. First, so that it also holds when the owner's name cannot be read.
+    for entry in os.scandir(ipc_dir):
+        if entry.is_file(follow_symlinks=False):
+            os.chmod(entry.path, 0o600)
+    owner = _owner_username()
     sys.path.insert(0, os.path.join(_REPO_ROOT, "usr/lib/mios"))
     import mios_toml
 
-    # USBGuard refuses to start unless IPC ACL files are 0600.
     mios_toml.write_atomic(os.path.join(ipc_dir, "root"), _OWNER_ACL, mode=0o600)
     mios_toml.write_atomic(os.path.join(ipc_dir, owner), _OWNER_ACL, mode=0o600)
     mios_toml.write_atomic(os.path.join(ipc_dir, ":wheel"), _WHEEL_ACL, mode=0o600)
