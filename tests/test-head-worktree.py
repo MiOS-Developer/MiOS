@@ -541,6 +541,8 @@ class HandoffTests(unittest.TestCase):
         self.state = {"agents": {"w": dict(parent_agent_id="h", expires=10**11),
                                  "h": dict(runtime_pid=20, runtime_start=15, expires=10**11)},
                       "messages": [{"from":"w", "to":"h", "message_id":"r", "created":10, "status":"received"}]}
+        from types import SimpleNamespace
+        self.api = {"mios_toml": SimpleNamespace(load_merged=lambda: VENDOR)}
 
     def test_refill_proposal_only_for_released_workers_and_linked_tasks(self):
         rows = [dict(self.item, worker_id=k, owned=owned) for k,owned in
@@ -613,11 +615,11 @@ class HandoffTests(unittest.TestCase):
                     process_identity=lambda pid:(9,15), descendant=lambda *args:True):
                 for status in ("active", "blocked", "paused", "worker_goal_dispatch_invalid"):
                     ledger._write(dict(self.row, native_goal=status, checkout_status="current"))
-                    result = launcher.worker_next({}, recovery=True)
+                    result = launcher.worker_next(self.api, recovery=True)
                     self.assertEqual(bool(result["batches"]), status == "active")
                 ledger._write(dict(self.row, native_goal="active", checkout_status="current"))
                 with patch.object(launcher, "peer_rosters", return_value=[{"members":{"remote":"task_7"}}]):
-                    result = launcher.worker_next({}, recovery=True)
+                    result = launcher.worker_next(self.api, recovery=True)
                     self.assertFalse(result["batches"])
                     self.assertEqual(result["review"][0]["reason"], "peer_claim")
 
@@ -641,10 +643,10 @@ class HandoffTests(unittest.TestCase):
                     _ledger=lambda api:ledger,_fleet_registry_state=lambda path:([task],{"new":task}),
                     _fleet_task=command,process_identity=lambda pid:(9,15),descendant=lambda *args:True,
                     _tmux=lambda *args:witness):
-                result = launcher.worker_next({})
+                result = launcher.worker_next(self.api)
                 self.assertEqual(result["waiting"][0]["report_id"],"r")
                 self.assertEqual(result["candidates"][0]["id"],"new")
-                brief = launcher.worker_next({}, brief=True)
+                brief = launcher.worker_next(self.api, brief=True)
                 self.assertEqual(brief["waiting"],[["w",None,True,[]]])
                 self.assertEqual(brief["candidates"],[1])
                 self.assertEqual(brief["readiness"]["summary"], {
@@ -654,36 +656,36 @@ class HandoffTests(unittest.TestCase):
                 self.assertEqual(result["readiness"]["summary"], brief["readiness"]["summary"])
                 with patch.dict(self.state["messages"][0], status="queued"):
                     (root/"state.json").write_text(json.dumps(self.state))
-                pending = launcher.worker_next({}, brief=True)
+                pending = launcher.worker_next(self.api, brief=True)
                 self.assertEqual(pending["readiness"]["summary"]["reports_to_review"], 1)
                 self.assertEqual(pending["readiness"]["summary"]["reports_acknowledged"], 0)
                 (root/"state.json").write_text(json.dumps(self.state))
 
                 ledger._write(dict(self.row, headless_status="running"))
-                active = launcher.worker_next({}, brief=True)
+                active = launcher.worker_next(self.api, brief=True)
                 self.assertEqual(active["readiness"]["summary"], {
                     "tracked_launches": 1, "running_reported": 1, "blocked": 0,
                     "reports_to_review": 0, "reports_acknowledged": 0,
                 })
                 self.assertEqual(active["waiting"], [])
                 ledger._write(dict(self.row, paused=True))
-                blocked = launcher.worker_next({}, brief=True)
+                blocked = launcher.worker_next(self.api, brief=True)
                 self.assertEqual(blocked["readiness"]["summary"]["blocked"], 1)
                 self.assertEqual(blocked["readiness"]["summary"]["running_reported"], 0)
                 ledger._write(self.row)
                 self.assertNotIn(self.row["launch_id"],json.dumps(brief))
-                self.assertIn("blocker",launcher.handoff({},[self.item])[0])
-                self.assertIn("blocker",launcher.handoff({},[dict(self.item,report_id="bad")],claim=True)[0])
+                self.assertIn("blocker",launcher.handoff(self.api,[self.item])[0])
+                self.assertIn("blocker",launcher.handoff(self.api,[dict(self.item,report_id="bad")],claim=True)[0])
                 command.assert_not_called()
                 task["owner"] = "foreign"
-                self.assertIn("blocker",launcher.handoff({},[self.item],claim=True)[0])
+                self.assertIn("blocker",launcher.handoff(self.api,[self.item],claim=True)[0])
                 command.assert_not_called()
                 task["owner"] = ""
-                first, repeat = launcher.handoff({},[self.item,self.item],claim=True)
+                first, repeat = launcher.handoff(self.api,[self.item,self.item],claim=True)
                 command.assert_called_once()
                 self.assertEqual(first["current_task_id"],"new")
                 self.assertTrue(repeat["duplicate"])
-                self.assertEqual(launcher.worker_next({})["available"],0)
+                self.assertEqual(launcher.worker_next(self.api)["available"],0)
 
     def test_same_chat_reconnect_and_duplicate_handoff(self):
         import json
@@ -700,9 +702,9 @@ class HandoffTests(unittest.TestCase):
                     process_identity=lambda pid:(9,15), descendant=lambda *args:True,
                     _tmux=lambda *args:witness):
                 with patch.object(launcher, "descendant", return_value=False):
-                    self.assertEqual(launcher.handoff({}, [self.item]), [{"blocker":"handoff_head_changed"}])
+                    self.assertEqual(launcher.handoff(self.api, [self.item]), [{"blocker":"handoff_head_changed"}])
                 self.assertEqual(ledger.get(self.row["launch_id"]), self.row)
-                one, two = launcher.handoff({}, [self.item, self.item])
+                one, two = launcher.handoff(self.api, [self.item, self.item])
                 self.assertFalse(one["duplicate"])
                 self.assertTrue(two["duplicate"])
                 ledger.update(self.row["launch_id"], {"cli_started"}, state="exited")
