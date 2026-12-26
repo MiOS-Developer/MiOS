@@ -24911,7 +24911,7 @@ RestartSec = "10s"
 TimeoutStartSec = "180s"
 
 [containers.mios-login-db.Unit]
-After = "network-online.target"
+After = "network-online.target mios-webtools-firstboot.service"
 ConditionPathExists = "/var/lib/mios/login/crt"
 ConditionVirtualization = [
   "|!container",
@@ -30082,6 +30082,8 @@ unit = [
     "tests/test-webrtc-screen-stream.py",
     "tests/test-pipewire-aec.py",
     "tests/test-audio-sharing.py",
+  "tests/test-task-2028-reimplement-mios-sync-theme.py",
+  "tests/test-strangler-control.sh",
     "tests/test-workspace-supervision.py",
     "tests/test-workspace-dispatch.py",
     "tests/test-workspace-peer.py",
