@@ -16476,11 +16476,17 @@ remote = "same"                             # every output, local or remote/mobi
 #   stock compositor cannot install function hooks.
 #   hyprland-touch-routing.patch: each touch keeps its down surface, origin, and receiving wl_touch
 #   objects until release. Cancels on removal and lock transitions leave other clients' touches alone.
+#   hyprland-focus-dwell.patch: stationary hover keyboard focus, preserving native clicks, pointer motion
+#   and no-follow-mouse surface rules. Must be installed together with the generated input option.
+#   hyprland-sdr-white-level.patch: use the same per-output SDR reference for client color
+#   descriptions and legacy SDR rendering. Preserve authored HDR transfer functions.
 [desktop.hyprland.compositor]
 patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch",
            "usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch",
-           "usr/share/mios/hyprland/patches/hyprland-touch-routing.patch"]
-release_tag = "mios5"
+           "usr/share/mios/hyprland/patches/hyprland-touch-routing.patch",
+           "usr/share/mios/hyprland/patches/hyprland-focus-dwell.patch",
+           "usr/share/mios/hyprland/patches/hyprland-sdr-white-level.patch"]
+release_tag = "mios8"
 
 # ABI held to the deployed Hyprland release; upgrade this pair together.
 [desktop.hyprland.hyprglass]
@@ -17368,6 +17374,8 @@ direct_scanout = 1
 [desktop.hyprland.config.input]
 kb_layout = "us"
 follow_mouse = 1
+follow_mouse_dwell_ms = 250 # stationary pointer before focus; zero restores immediate hover
+follow_mouse_dwell_deadband_px = 2.0 # logical pixels around a fixed anchor, not accumulated motion
 sensitivity = 0
 [desktop.hyprland.config.input.touchpad]
 natural_scroll = true
@@ -30189,6 +30197,8 @@ unit = [
     "tools/patches/portal/test_private_output_apply.py",
     "tests/test-hyprglass-surface-decorations.py",
     "tests/test-hyprland-touch-routing.py",
+    "tests/test-hyprland-sdr-white-level.py",
+    "tests/test-hyprland-focus-dwell.py",
     "tests/test-mios-wsl-sshd-ports.py",
     "tests/test-ps5-verify-image.py",
     "tests/test-theme-render-import.py",
