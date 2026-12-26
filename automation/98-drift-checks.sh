@@ -1119,8 +1119,19 @@ else:
             continue
         if published not in ports:
             bad.append(f"[ports].{published} (published sibling of {internal}) is not defined")
-        elif internal in ports and ports[internal] == ports[published]:
-            bad.append(f"[ports].{internal} = {ports[internal]} equals its published sibling {published}")
+            continue
+        if internal not in ports:
+            bad.append(f"[ports].{internal} (internal sibling of {published}) is not defined")
+            continue
+        iv, pv = ports[internal], ports[published]
+        iv_ok = isinstance(iv, int) and not isinstance(iv, bool) and 1 <= iv <= 65535
+        pv_ok = isinstance(pv, int) and not isinstance(pv, bool) and 1 <= pv <= 65535
+        if not iv_ok:
+            bad.append(f"[ports].{internal} = {iv!r} is not a valid TCP port")
+        if not pv_ok:
+            bad.append(f"[ports].{published} = {pv!r} is not a valid TCP port")
+        if iv_ok and pv_ok and iv == pv:
+            bad.append(f"[ports].{internal} = {iv} equals its published sibling {published}")
 if bad:
     print("\n".join(bad)); sys.exit(1)
 print(f"{len(pairs)} internal/published pairs distinct")

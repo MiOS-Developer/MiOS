@@ -41,16 +41,71 @@ pub fn executable_text(src: &str) -> String {
     out
 }
 
-/// A live shell function definition, not a commented example or a declaration
-/// after the script's top-level successful exit.
+fn brace_body(rest: &str) -> Option<&str> {
+    let rest = rest.strip_prefix('{')?;
+    rest.chars()
+        .next()
+        .is_none_or(|c| c.is_whitespace() || c == ';')
+        .then_some(rest)
+}
+
+/// Resolve a column-zero shell check like `gate_registry`'s declaration regex.
+/// Whole comments and text after the top-level successful exit are removed first.
 fn defines(src: &str, name: &str) -> bool {
     let live = executable_text(src);
-    live.lines().any(|l| {
-        let l = l.trim_end();
-        l.strip_prefix(name)
-            .map(|rest| rest.trim_start().starts_with("()"))
-            .unwrap_or(false)
+    live.lines().any(|line| {
+        if line.trim_start() != line {
+            return false;
+        }
+        let Some(rest) = line.strip_prefix(name) else {
+            return false;
+        };
+        let rest = rest.trim_start();
+        let Some(rest) = rest.strip_prefix("()") else {
+            return false;
+        };
+        brace_body(rest.trim_start()).is_some()
     })
+}
+
+fn registered_in_main(src: &str, name: &str) -> bool {
+    let mut mains = 0;
+    let (mut in_main, mut closed, mut registrations) = (false, false, 0);
+    for line in executable_text(src).lines() {
+        let clean = line.split('#').next().unwrap_or("").trim_end();
+        if clean == "main() {" {
+            mains += 1;
+            in_main = true;
+            continue;
+        }
+        if in_main && clean == "}" {
+            in_main = false;
+            closed = true;
+            continue;
+        }
+        if !in_main {
+            continue;
+        }
+
+        let call = clean.trim_start();
+        let call = call
+            .strip_prefix("_run_check")
+            .filter(|rest| rest.chars().next().is_some_and(char::is_whitespace))
+            .map(str::trim_start)
+            .unwrap_or(call);
+        let Some(rest) = call.strip_prefix(name) else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        if rest.is_empty()
+            || rest.starts_with(';')
+            || rest.starts_with("||")
+            || rest.starts_with("&&")
+        {
+            registrations += 1;
+        }
+    }
+    mains == 1 && closed && !in_main && registrations == 1
 }
 
 pub fn check(root: &Path) -> Report {
@@ -128,6 +183,12 @@ pub fn check(root: &Path) -> Report {
                         findings.push(format!(
                             "Law {id} ({slug}) -> {file}:{refname} is not defined in {DRIFT}"
                         ));
+                    } else if refname == "check_cli_eval_safety"
+                        && !registered_in_main(&drift_text, &refname)
+                    {
+                        findings.push(format!(
+                            "Law {id} ({slug}) -> {file}:{refname} is not registered in top-level main()"
+                        ));
                     }
                 }
                 "99-postcheck.sh" => {
@@ -194,7 +255,8 @@ mod tests {
 
     #[test]
     fn defines_wants_a_definition_not_a_call() {
-        let src = "check_a() {\n    true\n}\n\nmain() {\n    check_b\n}\ncheck_c ()\n";
+        let src =
+            "check_a() {\n    true\n}\n\nmain() {\n    check_b\n}\ncheck_c () {\n    true\n}\n";
         assert!(defines(src, "check_a"));
         assert!(defines(src, "check_c"));
         assert!(!defines(src, "check_b"));
