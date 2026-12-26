@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import sys
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 ESP_GUID = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
@@ -67,16 +68,26 @@ class UsbFormatEngine:
         label_repo: str = "MiOS-Repo",
         label_data: str = "MiOS-Data",
         fs_data: str = "exfat",
-        min_data_disk_gb: Optional[int] = None,
         force: bool = False,
         dry_run: bool = False,
         mock: bool = False,
+        *,
+        min_data_disk_gb: Optional[int] = None,
     ):
         self.target_dev = target_dev
         self.repo_size_mb = max(512, repo_size_mb)
         self.label_repo = label_repo[:11]  # FAT32 max 11 chars
         self.label_data = label_data[:15]  # exFAT max 15 chars
         self.fs_data = fs_data.lower()
+        if min_data_disk_gb is None:
+            sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "lib/mios"))
+            try:
+                from mios_toml import load_merged
+            finally:
+                sys.path.pop(0)
+            min_data_disk_gb = load_merged()["field"]["data_partition"]["min_disk_gb"]
+        if type(min_data_disk_gb) is not int or min_data_disk_gb < 0:
+            raise ValueError("min_data_disk_gb must be a nonnegative integer in GiB")
         self.min_data_disk_gb = min_data_disk_gb
         self.force = force
         self.dry_run = dry_run
@@ -84,9 +95,7 @@ class UsbFormatEngine:
 
     def include_data_partition(self, dev: DeviceInfo) -> bool:
         """Return True when the disk meets the MiOS-Data bulk-store size gate."""
-        if self.min_data_disk_gb is None or self.min_data_disk_gb <= 0:
-            return True
-        return dev.size_gb >= float(self.min_data_disk_gb)
+        return dev.size_bytes >= self.min_data_disk_gb * (1 << 30)
 
     def probe_device(self) -> DeviceInfo:
         """Inspect device properties and assert removable media safety."""
@@ -340,7 +349,7 @@ def main() -> int:
     parser.add_argument("--label-repo", default="MiOS-Repo", help="Filesystem label for EFI repo partition")
     parser.add_argument("--label-data", default="MiOS-Data", help="Filesystem label for Data partition")
     parser.add_argument("--fs-data", choices=["exfat", "ext4"], default="exfat", help="Data partition filesystem")
-    parser.add_argument("--min-data-disk-gb", type=int, default=None, help="Minimum disk size in GB to create MiOS-Data (skip on smaller disks)")
+    parser.add_argument("--min-data-disk-gb", type=int, default=None, help="Minimum disk size in GiB to create MiOS-Data (default: field.data_partition.min_disk_gb)")
     parser.add_argument("--force", "--yes", action="store_true", help="Force formatting even if non-removable or warning")
     parser.add_argument("--dry-run", action="store_true", help="Simulate partition and format steps without writing")
     parser.add_argument("--mock", action="store_true", help="Deterministic mock execution for CI testing")
@@ -348,19 +357,18 @@ def main() -> int:
 
     args = parser.parse_args()
 
-    engine = UsbFormatEngine(
-        target_dev=args.target_dev,
-        repo_size_mb=args.repo_size_mb,
-        label_repo=args.label_repo,
-        label_data=args.label_data,
-        fs_data=args.fs_data,
-        min_data_disk_gb=args.min_data_disk_gb,
-        force=args.force,
-        dry_run=args.dry_run,
-        mock=args.mock,
-    )
-
     try:
+        engine = UsbFormatEngine(
+            target_dev=args.target_dev,
+            repo_size_mb=args.repo_size_mb,
+            label_repo=args.label_repo,
+            label_data=args.label_data,
+            fs_data=args.fs_data,
+            min_data_disk_gb=args.min_data_disk_gb,
+            force=args.force,
+            dry_run=args.dry_run,
+            mock=args.mock,
+        )
         res = engine.run()
         if args.json:
             print(json.dumps(res, indent=2))
@@ -370,7 +378,7 @@ def main() -> int:
             if len(res["layout"]) > 1:
                 print(f"  Partition 2 ({res['layout'][1]['name']}): {res['layout'][1]['filesystem'].upper()} {res['layout'][1]['size_mb']}MB, Label: {res['layout'][1]['label']}")
             else:
-                print(f"  Partition 2 ({args.label_data}): skipped (disk below {args.min_data_disk_gb} GB threshold)")
+                print(f"  Partition 2 ({args.label_data}): skipped (disk below {engine.min_data_disk_gb} GiB threshold)")
         return 0
     except Exception as e:
         err = {"status": "error", "error": str(e), "target_dev": args.target_dev}
