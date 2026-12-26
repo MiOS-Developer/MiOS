@@ -45,6 +45,8 @@ if len(_sys.argv) == 3 and _sys.argv[1] in ("--workspace-focus", "--workspace-vi
     _os.execv(_relay, [_relay, _sys.argv[1], _sys.argv[2]])
 
 import asyncio
+import socket
+import struct
 import errno
 import json
 import os
@@ -3050,11 +3052,186 @@ class _AgentControlAuth:
         await self.app(scope, receive, send)
 
 
+_AGY_REQUIRED = frozenset({"mios_tmux_worker_context", "mios_agent_register", "mios_agent_receive",
+                           "mios_agent_list", "mios_workspace_slots", *mios_worker_launch.HEAD_ONLY_TOOLS})
+
+
+def _agy_catalog(rows):
+    tools = {r.name: r.input_schema for r in rows}
+    missing = _AGY_REQUIRED - tools.keys()
+    if missing or any("token" in tools[name].get("properties", {}) for name in _AGY_REQUIRED):
+        raise RuntimeError("Head MCP catalog missing or unbound: " + ", ".join(sorted(missing)))
+    return _AGY_REQUIRED
+
+
+async def _agy_preflight(ctx, config):
+    """Read the configured native stdio catalog without taking a lease or starting delivery."""
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+    path = Path.home()/".gemini/config/mcp_config.json"
+    entry = json.loads(path.read_text())["mcpServers"]["mios-control"]
+    expected = mios_worker_launch.agy_mcp_entry(config["mcp"]["python"], head=True)
+    if (entry.get("disabled") or any(entry.get(k) != expected[k] for k in ("command", "args"))
+            or set(entry.get("disabledTools", [])) & _AGY_REQUIRED
+            or not _AGY_REQUIRED.issubset(entry.get("enabledTools", _AGY_REQUIRED))):
+        raise RuntimeError("Head MCP disabled, restricted or unexpected transport")
+    env = {k:os.environ[k] for k in (*mios_worker_launch.PROFILE_KEYS, "TMUX", "TMUX_PANE", "MIOS_MCP_TOOL_SCOPE",
+           "MIOS_AGENT_ROLE", "MIOS_HEAD_WORKTREE", "MIOS_AGENT_RELAY_STATE") if k in os.environ}
+    env["MIOS_MCP_PREFLIGHT"] = "1"
+    target = StdioServerParameters(command=entry["command"], args=entry["args"], cwd=os.getcwd(), env=env)
+    async with stdio_client(target) as streams, ClientSession(*streams) as client:
+        await client.initialize()
+        _agy_catalog((await client.list_tools()).tools)
+        result = await client.call_tool(mios_worker_launch.CONTEXT, {})
+        info = result.structured_content or {}
+        if (result.is_error or not info.get("witnessed") or not info.get("visible")
+                or any(info.get(k) != ctx[k] for k in ("head_id", "generation", "head_worktree"))):
+            raise RuntimeError("Head MCP preflight returned a different workspace")
+
+
+def _agy_address(pid):
+    return chr(0) + f"mios-head-{os.getuid()}-{pid}-{mios_worker_launch.process_identity(pid)[1]}"
+
+
+def _agy_channel():
+    """Only a child of the selected native client can reach its waiting launcher."""
+    if os.name != "posix" or _VERIFIED_WORKSPACE != "workspace_head" or os.environ.get("MIOS_MCP_PREFLIGHT"):
+        return None
+    try:
+        pid = os.getppid()
+        if Path(f"/proc/{pid}/exe").resolve().name != "agy":
+            return None
+        parent = mios_worker_launch.process_identity(pid)[0]
+        conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        conn.connect(_agy_address(parent))
+        if _agy_peer(conn) == parent:
+            return conn
+        conn.close()
+    except (OSError, mios_worker_launch.Blocked):
+        return None
+
+
+def _agy_peer(conn):
+    pid, uid, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    if uid != os.getuid():
+        raise PermissionError("wrong MCP owner")
+    return pid
+
+
+async def _agy_activation(conn, session, tools, since, timeout, brief):
+    """Require fresh client schema consumption and a live round trip on the listing connection."""
+    try:
+        pending = _agy_catalog(tools).copy()
+        cache = Path.home()/".gemini/antigravity-cli/mcp/mios-control"
+        async with asyncio.timeout(timeout):
+            while pending:
+                for name in tuple(pending):
+                    path = cache/(name + ".json")
+                    try:
+                        st = path.lstat()
+                        if st.st_uid == os.getuid() and stat.S_ISREG(st.st_mode) and st.st_mtime_ns >= since:
+                            doc = json.loads(path.read_text())
+                            if doc.get("name") == name and isinstance(doc.get("parameters"), dict):
+                                pending = pending - {name}
+                    except (OSError, ValueError):
+                        continue
+                if pending:
+                    await asyncio.sleep(0.1)
+            await session.send_ping()
+            ctx = await asyncio.to_thread(mios_worker_launch._head_context, globals())
+            receipt = mios_worker_launch.digest([ctx["generation"], brief])
+            conn.sendall(receipt.encode() if ctx["visible"] else b"not-visible")
+    except Exception as exc:
+        sys.stderr.write(f"[mios-mcp] Head activation failed: {type(exc).__name__}\n")
+    finally:
+        conn.close()
+
+
+def _run_agy_head(executable, args, config):
+    """Preflight before starting the TUI. Only the selected client can release its initial turn."""
+    import runpy
+    native = mios_worker_launch
+    ctx = native._head_context(globals())
+    timeout = config["mcp"]["federation"]["startup_timeout_s"]
+    if not ctx["visible"] or ctx["head_worktree"] != os.getcwd() or args[-2:-1] != ["-i"]:
+        raise RuntimeError("AGY Head requires an owned visible workspace and interactive brief")
+    try:
+        asyncio.run(asyncio.wait_for(_agy_preflight(ctx, config), timeout))
+    except Exception as exc:
+        while isinstance(exc, BaseExceptionGroup):
+            exc = exc.exceptions[0]
+        reason = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+        raise RuntimeError("AGY Head MCP preflight failed: " + reason) from None
+    account = subprocess.run([executable, "login", "--status"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
+    if account.returncode:
+        raise RuntimeError("AGY is not signed in. Sign in before selecting the MiOS Head.")
+    guard = runpy.run_path(str(Path(__file__).with_name("mios-workspace-dispatch")))
+    guard["configure"](config)
+    pane = ctx["head_pane"]
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(_agy_address(os.getpid()))
+        listener.listen(1)
+        listener.settimeout(timeout)
+        child = subprocess.Popen([executable, *args[:-2]])
+        stage = "provider MCP connection"
+        try:
+            conn, _ = listener.accept()
+            with conn:
+                conn.settimeout(timeout)
+                pid = _agy_peer(conn)
+                if native.process_identity(pid)[0] != child.pid:
+                    raise RuntimeError("MCP child changed")
+                stage = "current AGY tools/list activation"
+                if conn.recv(128, socket.MSG_WAITALL) != native.digest([ctx["generation"], args[-1]]).encode():
+                    raise RuntimeError("provider catalog not activated")
+            stage = "workspace identity"
+            current = native._head_context(globals())
+            if (child.poll() is not None or not current["visible"] or not native._matches_head(current, ctx)
+                    or native.process_identity(pid)[0] != child.pid or Path(f"/proc/{child.pid}/exe").resolve() != Path(executable).resolve()):
+                raise RuntimeError("AGY Head changed")
+            stage = "empty prompt"
+            text = args[-1]
+            if not text.strip() or any(not c.isprintable() and c not in (chr(10),chr(9)) for c in text):
+                raise RuntimeError("unsafe Head brief")
+            tm = ["tmux", "-u", "-S", ctx["socket"]]
+            def ready():
+                flags = native._tmux(ctx["ui"], "display-message", "-pt", pane,
+                                    "#{bracket_paste_flag}|#{pane_input_off}|#{synchronize-panes}|#{@mios-agent-kind}")
+                if (flags not in ("1|0|off|agy","1|0|0|agy") or child.poll() is not None
+                        or native.process_identity(pid)[0] != child.pid
+                        or guard["wake_owner"](pane, pane, True)[0] or guard["wake_blocker"](*guard["wake_capture"](pane))):
+                    raise RuntimeError("pane busy, changed or bracketed paste unavailable")
+            ready()
+            name = "mios-head-" + secrets.token_hex(12)
+            event = dict(at=int(time.time()), recipient=ctx["head_id"], pane=pane, template="agy-head-start",
+                         pid=child.pid, server_pid=pid, generation=ctx["generation"], brief_digest=native.digest(text))
+            try:
+                subprocess.run([*tm,"load-buffer","-b",name,"-"], input=text.encode(), check=True, timeout=3)
+                guard["record"](dict(event, status="wake-attempt"))
+                ready()
+                stage = "one-shot bracketed paste (do not replay)"
+                subprocess.run([*tm,"paste-buffer","-p","-r","-d","-b",name,"-t",pane,";",
+                                "send-keys","-t",pane,"Enter"], check=True, timeout=5)
+                guard["record"](dict(event, status="wake-submitted"))
+            finally:
+                subprocess.run([*tm,"delete-buffer","-b",name], stderr=subprocess.DEVNULL, timeout=3)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            reason = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+            message = f"MiOS Head brief held at {stage}: {reason}"
+            print(message, file=sys.stderr, flush=True)
+            if child.poll() is None:
+                subprocess.run(["tmux", "-S",ctx["socket"],"display-message","-t",pane,message], timeout=3)
+    return child.wait()
+
+
 def _sdk_server(terminal_only=False, http=False, agent_control=False):
     """Use the upstream dual-era protocol engine; keep MiOS catalog and dispatch."""
     from mcp import types
     from mcp.server import Server
     from mcp.shared.exceptions import MCPError
+
+    preflight = not http and bool(os.environ.get("MIOS_MCP_PREFLIGHT"))
 
     @asynccontextmanager
     async def lifespan(_server):
@@ -3065,7 +3242,7 @@ def _sdk_server(terminal_only=False, http=False, agent_control=False):
         bridge = _TerminalSessions(config)
         # Caller-owned [mcp.servers] (user tier only) run as this caller and are
         # re-exported here; never from the agent-pipe's terminal-only child.
-        bridge.federation = None if terminal_only else _federation(http)
+        bridge.federation = None if terminal_only or preflight else _federation(http)
         bridge.agent_inventory = None
         if bridge.federation is not None:
             import mios_mcp_federation
@@ -3089,13 +3266,22 @@ def _sdk_server(terminal_only=False, http=False, agent_control=False):
             raise MCPError(error["code"], str(error["message"]), error.get("data"))
         return reply.get("result") or {}
 
+    channel = None if http or terminal_only or agent_control else _agy_channel()
+    activation = brief = None
+    if channel is not None:
+        cfg = mios_toml.load_merged()["mcp"]
+        brief = _load_head_brief(cfg["tmux"]["workspace"]["head"])
+        if not brief:
+            raise RuntimeError("AGY Head brief unavailable")
+
     async def list_tools(_ctx, _params):
+        nonlocal activation
         if agent_control:
             payload = await asyncio.to_thread(_agent_control_call, "control_catalog")
             return types.ListToolsResult(tools=[types.Tool.model_validate(row) for row in payload["tools"]])
-        payload = {} if terminal_only else result_or_raise(await asyncio.to_thread(_handle_tools_list, 0, {}))
+        payload = {} if terminal_only or preflight else result_or_raise(await asyncio.to_thread(_handle_tools_list, 0, {}))
         bridge = _ctx.lifespan_context
-        if _scope_uses_workspace_only():
+        if preflight or _scope_uses_workspace_only():
             terminal = []
         else:
             await bridge.default.start()
@@ -3174,10 +3360,12 @@ def _sdk_server(terminal_only=False, http=False, agent_control=False):
         rows = [row for row in rows if _scope_allows(str(row.get("name", "")))]
         _annotate_static(rows)
         rows.sort(key=lambda row: row.get("name", ""))
-        return types.ListToolsResult(
-            tools=[types.Tool.model_validate(row) for row in rows],
-            ttlMs=0, cacheScope="private",
-        )
+        result = types.ListToolsResult(tools=[types.Tool.model_validate(row) for row in rows],
+                                       ttlMs=0, cacheScope="private")
+        if channel is not None and activation is None and _ctx.method == "tools/list":
+            activation = asyncio.create_task(_agy_activation(channel, _ctx.session, result.tools,
+                                             time.time_ns(), cfg["federation"]["startup_timeout_s"], brief))
+        return result
 
     async def call_tool(_ctx, params):
         if agent_control:
@@ -3195,7 +3383,7 @@ def _sdk_server(terminal_only=False, http=False, agent_control=False):
         mios_callers.without.set(_ctx.request.headers.get(mios_callers.WITHOUT, "") if _ctx.request is not None else "")
         if _VERIFIED_WORKSPACE and await asyncio.to_thread(_workspace_witness) != _VERIFIED_WORKSPACE:
             return types.CallToolResult(content=[types.TextContent(type="text", text="Workspace identity changed")], isError=True)
-        if not _scope_allows(str(params.name or "")):
+        if (preflight and params.name != mios_worker_launch.CONTEXT) or not _scope_allows(str(params.name or "")):
             return types.CallToolResult(content=[types.TextContent(
                 type="text", text=f"{params.name} is outside MIOS_MCP_TOOL_SCOPE={_TOOL_SCOPE}")],
                 isError=True)
@@ -5833,6 +6021,12 @@ def main() -> int:
         if len(sys.argv) < 3:
             raise ValueError("Usage: mios agent NAME [ARGS...]")
         name = sys.argv[2]
+        # The selector enters through system Python. Switch before creating
+        # a worktree so the preflight client uses the installed MCP SDK once.
+        if name == "agy" and len(sys.argv) == 3 and not os.environ.get("MIOS_WORKER_LAUNCH_ID"):
+            sdk = mios_toml.load_merged()["mcp"]["python"]
+            if os.path.abspath(sys.executable) != os.path.abspath(sdk):
+                os.execv(sdk, [sdk, *sys.argv])
         cfg_cli = _agent_cli_config()
         row = next((r for r in cfg_cli["tools"] if r["name"] == name), None)
         if row is None:
@@ -6003,6 +6197,10 @@ def main() -> int:
                 )
                 if is_head:
                     os.environ.update(head_env)
+            if name == "agy" and is_head and not sys.argv[3:]:
+                if not designated_head_pane:
+                    raise RuntimeError("AGY Head needs the active managed selector pane")
+                return _run_agy_head(executable, final_args, merged_cfg)
             argv = [executable, *final_args]
             if not inspection and os.environ.get("MIOS_WORKER_LAUNCH_ID"):
                 return mios_worker_launch.run_cli(globals(), argv, held=held)
@@ -6051,14 +6249,14 @@ def main() -> int:
     http = ("--http" in sys.argv[1:]
             or os.environ.get("MIOS_MCP_HTTP", "").strip().lower() in {"1", "true", "yes"})
     _bind_workspace_stdio(http)
-    if _VERIFIED_WORKSPACE == "workspace_head":
+    if _VERIFIED_WORKSPACE == "workspace_head" and not os.environ.get("MIOS_MCP_PREFLIGHT"):
         _start_workspace_delivery()
     terminal_only = "--tmux-only" in argv_rest
     if _VERIFIED_WORKSPACE and set(_active_scopes()) == {_VERIFIED_WORKSPACE}:
         # Legacy role projections passed --tmux-only. Only a verified native
         # workspace may use the full catalog; the agent-pipe child stays narrow.
         terminal_only = False
-    if not terminal_only:
+    if not terminal_only and not os.environ.get("MIOS_MCP_PREFLIGHT"):
         _ensure_warm()
         threading.Thread(
             target=_refresh_loop, name="mcp-tools-refresh", daemon=True,

@@ -36,6 +36,13 @@ background installer for the reviewed release while you supervise the team.
 Check for an existing installer first. Verify each target and collect
 service receipts. Preserve quorum and respect stop or pause immediately.
 
+When the operator selects AGY, let the client connect before the first handoff.
+Use the signed-in session's `/mcp` view to confirm `mios-control` is connected.
+Use its eager declarations or read the advertised Lazy schema and invoke
+`call_mcp_tool` with `ServerName="mios-control"`, the exact `ToolName` and
+schema-matching `Arguments`. Confirm the live context and registration below.
+A cached schema alone does not establish a bound Head.
+
 ## What you do after checking the operator's request
 
 1. Start in observation mode. Read `mios_tmux_worker_context` for this workspace's generation,
