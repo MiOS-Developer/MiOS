@@ -198,6 +198,7 @@ class Lint(unittest.TestCase):
         out = subprocess.run([self.LINT, "-I", "/usr/lib64/qt6/qml", *files], cwd=GREETER,
                              capture_output=True, text=True, timeout=120)
         text = out.stdout + out.stderr
+        self.assertEqual(out.returncode, 0, text)
         self.assertNotIn("[syntax]", text)
         self.assertNotIn("Error:", text)
         # The only accepted warning: qmllint cannot follow the Theme.qml symlink to ../quickshell.
@@ -213,7 +214,10 @@ class Lint(unittest.TestCase):
             with open(os.path.join(d, "shell.qml"), "w") as f:
                 f.write(src.replace("function submit() {", "function submit( {", 1))
             out = subprocess.run([self.LINT, "shell.qml"], cwd=d, capture_output=True, text=True, timeout=60)
-            self.assertIn("[syntax]", out.stdout + out.stderr)
+            # Qt 6.8 reports the location and expected token without a category.
+            text = out.stdout + out.stderr
+            self.assertNotEqual(out.returncode, 0, text)
+            self.assertRegex(text, r"\[syntax\]|shell\.qml:\d+:\d+: Expected token")
 
     def test_hyprland_provisions_the_configured_login_stack(self):
         with open(os.path.join(ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
