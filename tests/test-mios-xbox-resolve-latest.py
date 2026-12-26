@@ -719,6 +719,57 @@ class ResolveLatestTest(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("off Microsoft", err)
 
+    def test_looking_glass_resolves_archive_row_commit_link(self):
+        t = routes()
+        t[("GET", f"{LG}/downloads")] = (200, {}, (
+            '<table>'
+            '<tr><td><a class="commit-link" href="https://github.com/gnif/LookingGlass/commit/00000000dead">'
+            '00000000</a></td><td><a href="/artifact/B7-999/host">Host</a></td></tr>'
+            f'<tr><td><a class="commit-link" href="https://github.com/gnif/LookingGlass/commit/{COMMIT[:12]}">'
+            f'{COMMIT[:8]}</a></td><td><a href="/artifact/B8-rc1/host">Host</a>'
+            '<a href="/artifact/B8-rc1/idd">IDD</a></td></tr>'
+            '</table>').encode())
+        t[("HEAD", f"{LG}/artifact/B8-rc1/host")] = (302, {"Location":
+            f"/artifact/file/host/{LG_SHA}/29a03249/download.bin?name=looking-glass-host-B8-rc1.zip"}, b"")
+        t[("HEAD", f"{LG}/artifact/B8-rc1/idd")] = (302, {"Location":
+            f"/artifact/file/idd/{LG_IDD_SHA}/29a03250/download.bin?name=looking-glass-idd-B8-rc1.zip"}, b"")
+        rc, _, err = self.resolve(t)
+        self.assertEqual(rc, 0, err)
+        a = _load(self.out)["artifacts"]
+        self.assertEqual(a["looking_glass_host"]["version"], "B8-rc1")
+        self.assertEqual(a["looking_glass_idd"]["version"], "B8-rc1")
+
+    def test_pwsh_falls_back_to_newest_non_prerelease_with_msi(self):
+        t = routes()
+        j = lambda o: json.dumps(o).encode()  # noqa: E731
+        t[("GET", f"{GH}/repos/PowerShell/PowerShell/releases/latest")] = (
+            200, {}, j(gh_release("PowerShell/PowerShell", "v7.7.1", ["PowerShell-7.7.1-win-x64.zip"])))
+        pre = gh_release("PowerShell/PowerShell", "v7.7.0-rc.1", ["PowerShell-7.7.0-rc.1-win-x64.msi"])
+        pre["prerelease"] = True
+        no_digest = gh_release("PowerShell/PowerShell", "v7.6.12", ["PowerShell-7.6.12-win-x64.msi"])
+        del no_digest["assets"][0]["digest"]
+        good = gh_release("PowerShell/PowerShell", "v7.6.11",
+                          ["PowerShell-7.6.11-win-x64.msi", "PowerShell-7.6.11-win-arm64.msi"])
+        t[("GET", f"{GH}/repos/PowerShell/PowerShell/releases?per_page=20")] = (
+            200, {}, j([gh_release("PowerShell/PowerShell", "v7.7.1", ["PowerShell-7.7.1-win-x64.zip"]),
+                        pre, no_digest, good]))
+        rc, _, err = self.resolve(t)
+        self.assertEqual(rc, 0, err)
+        pwsh = _load(self.out)["artifacts"]["pwsh"]
+        self.assertEqual((pwsh["version"], pwsh["tag"], pwsh["asset"]),
+                         ("7.6.11", "v7.6.11", "PowerShell-7.6.11-win-x64.msi"))
+
+    def test_pwsh_fallback_fails_when_no_release_carries_msi(self):
+        t = routes()
+        j = lambda o: json.dumps(o).encode()  # noqa: E731
+        t[("GET", f"{GH}/repos/PowerShell/PowerShell/releases/latest")] = (
+            200, {}, j(gh_release("PowerShell/PowerShell", "v7.7.1", ["PowerShell-7.7.1-win-x64.zip"])))
+        t[("GET", f"{GH}/repos/PowerShell/PowerShell/releases?per_page=20")] = (
+            200, {}, j([gh_release("PowerShell/PowerShell", "v7.7.1", ["PowerShell-7.7.1-win-x64.zip"])]))
+        rc, _, err = self.resolve(t)
+        self.assertEqual(rc, 2)
+        self.assertIn("expected exactly one", err)
+
 
 if __name__ == "__main__":
     unittest.main()
