@@ -291,6 +291,21 @@ fn sync(mode: SyncMode) -> Result<i32, Refused> {
             protected.insert(format!("usr/{e}"));
         }
     }
+    // The retained native renderer must understand the candidate desktop schema
+    // before any live source-only overlay writes. This is the native counterpart
+    // of mios-sync-to-root's preflight, not a fallback to obsolete SSOT keys.
+    if dest_abs == Path::new("/") && src.join("usr/share/mios/hyprland/session.lua").is_file() {
+        let gen = Command::new("/usr/bin/mios-gen")
+            .args(["render-hyprland", "--root"])
+            .arg(&src)
+            .arg("--check")
+            .stdout(std::process::Stdio::null())
+            .status()
+            .map_err(|e| Refused(format!("Missing native Hyprland renderer before sync: {e}")))?;
+        if !gen.success() {
+            return Err(r("Installed Hyprland renderer is incompatible with candidate SSOT; install the matching native mios-gen before sync"));
+        }
+    }
     let (mut plain, mut units, mut private) = (Vec::new(), Vec::new(), Vec::new());
     for f in &files {
         let rel = String::from_utf8_lossy(f).to_string();

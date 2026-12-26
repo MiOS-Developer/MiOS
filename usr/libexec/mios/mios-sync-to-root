@@ -82,6 +82,16 @@ if [[ -x "$DEST_ABS/usr/bin/miosd" && -f "$SRC/usr/share/mios/mios.toml" ]]; the
         protected_paths["usr/${entry#./}"]=1
     done <<< "$native_paths"
 fi
+# A source-only live overlay must not activate a desktop schema that the retained
+# native session renderer cannot consume. Check the actual installed renderer
+# against the candidate vendor projection before any rsync writes (even dry-run).
+# Native artifacts are protected above; install a matched artifact first.
+if [[ "$DEST_ABS" == / && -f "$SRC/usr/share/mios/hyprland/session.lua" ]]; then
+    [[ -x /usr/bin/mios-gen ]] || die "Missing native Hyprland renderer before sync"
+    /usr/bin/mios-gen render-hyprland --root "$SRC" --check >/dev/null ||
+        die "Installed Hyprland renderer is incompatible with candidate SSOT; install the matching native mios-gen before sync"
+fi
+
 PLAIN=()
 UNITS=()
 PRIVATE=()
