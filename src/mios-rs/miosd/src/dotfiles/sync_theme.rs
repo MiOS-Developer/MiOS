@@ -76,12 +76,14 @@ fn scratch_dir() -> std::io::Result<PathBuf> {
 }
 
 #[cfg(unix)]
-fn chmod(p: &Path, mode: u32) {
+fn chmod(p: &Path, mode: u32) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let _ = fs::set_permissions(p, fs::Permissions::from_mode(mode));
+    fs::set_permissions(p, fs::Permissions::from_mode(mode))
 }
 #[cfg(not(unix))]
-fn chmod(_: &Path, _: u32) {}
+fn chmod(_: &Path, _: u32) -> std::io::Result<()> {
+    Ok(())
+}
 
 /// Run the refresh; returns the process exit code (bash-equivalent).
 pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
@@ -143,9 +145,16 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         }
         let _ = fs::remove_dir_all(&bridge_dir);
     } else {
-        chmod(&out_dir, 0o755);
-        chmod(&out_dir.join("theme.json"), 0o644);
-        chmod(&out_dir.join("mios-theme.css"), 0o644);
+        for (path, mode) in [
+            (out_dir.clone(), 0o755),
+            (out_dir.join("theme.json"), 0o644),
+            (out_dir.join("mios-theme.css"), 0o644),
+        ] {
+            if let Err(e) = chmod(&path, mode) {
+                let _ = writeln!(err, "[mios-sync-theme] chmod {}: {e}", path.display());
+                return 1;
+            }
+        }
         let _ = writeln!(
             out,
             "[mios-sync-theme] wrote {0}/theme.json + {0}/mios-theme.css",
