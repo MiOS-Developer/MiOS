@@ -47,7 +47,51 @@ jobs="${spec[3]}"
 components=()
 for c in "${spec[@]:4}"; do components+=(-c "$c"); done
 scratch="$(mktemp -d /root/mios-native-component.XXXXXXXX)"
-trap 'if test -d "$scratch/stage"; then chmod u+w "$scratch/stage"; fi; rm -rf -- "$scratch"' EXIT
+observer_pid=
+cleanup() {
+  if [[ -n "$observer_pid" ]]; then
+    kill "$observer_pid" 2>/dev/null || true
+    wait "$observer_pid" 2>/dev/null || true
+  fi
+  if test -d "$scratch/stage"; then chmod u+w "$scratch/stage"; fi
+  rm -rf -- "$scratch"
+}
+trap cleanup EXIT
+if [[ "$component" == mios-resolver ]]; then
+# Preserve the 30-minute hard bound while collecting real child-process
+# evidence from /proc (names, state, cumulative CPU ticks, RSS pages).
+# Do not print command arguments or treat an observer sample as test progress.
+python3 -u - "$$" <<'PROC' &
+import os, sys, time
+from pathlib import Path
+parent = int(sys.argv[1])
+observer = os.getpid()
+def descendants(pid):
+    try:
+        children = Path(f"/proc/{pid}/task/{pid}/children").read_text().split()
+    except OSError:
+        return
+    for item in children:
+        child = int(item)
+        if child != observer:
+            yield child
+            yield from descendants(child)
+while Path(f"/proc/{parent}").is_dir():
+    time.sleep(60)
+    rows = []
+    for pid in descendants(parent):
+        try:
+            raw = Path(f"/proc/{pid}/stat").read_text()
+            name = raw[raw.index("(")+1:raw.rindex(")")]
+            fields = raw[raw.rindex(")")+2:].split()
+            rows.append((pid, name, fields[0], int(fields[11])+int(fields[12]), int(fields[21])))
+        except (OSError, ValueError, IndexError):
+            continue
+    if rows:
+        print("Native process sample (pid, comm, state, cpu_ticks, rss_pages):", sorted(rows)[:24])
+PROC
+observer_pid=$!
+fi
 export RUSTUP_HOME="$scratch/rustup" CARGO_HOME="$scratch/cargo"
 export PATH="$CARGO_HOME/bin:$PATH"
 export CARGO_NET_RETRY=2 CARGO_HTTP_TIMEOUT=60
