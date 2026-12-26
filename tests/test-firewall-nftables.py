@@ -45,6 +45,39 @@ class TestBakeStep(unittest.TestCase):
                 self.assertNotEqual(0, r.returncode, r.stdout + r.stderr)
                 self.assertIn(said, r.stderr)
 
+    def test_malformed_or_missing_ssot_fails_closed(self):
+        """FIREWALL-01 (#978): malformed TOML or missing SSOT must fail the bake closed."""
+        with tempfile.TemporaryDirectory(prefix="mios-fw-malformed-") as root:
+            os.makedirs(os.path.join(root, "usr/share/mios"))
+            bad_toml = os.path.join(root, "usr/share/mios/mios.toml")
+            with open(bad_toml, "w", encoding="utf-8") as fh:
+                fh.write("[network.firewall.container_matrix\nrules = [\n")
+            env = {
+                "PATH": "/usr/bin:/bin",
+                "HOME": root,
+                "MIOS_ROOT": root,
+                "MIOS_VENDOR_TOML": bad_toml,
+                "MIOS_MIOSD_BIN": _MIOSD,
+            }
+            r = subprocess.run(
+                ["bash", os.path.join(_ROOT, "automation/45-firewall.sh")],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertNotEqual(0, r.returncode, "malformed SSOT must fail closed")
+
+            os.remove(bad_toml)
+            r_missing = subprocess.run(
+                ["bash", os.path.join(_ROOT, "automation/45-firewall.sh")],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertNotEqual(0, r_missing.returncode, "missing SSOT must fail closed")
+
 
 if __name__ == "__main__":
     unittest.main()
