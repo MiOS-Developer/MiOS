@@ -28227,6 +28227,18 @@ list = [
 shim_max_lines = 15
 retired = []
 libexec_bash_ceiling = 159   # shrink-only: bash/sh-shebang executables under usr/libexec/mios (check_libexec_bash_ratchet)
+# task_2185 check_shim_delegates (mios-gate shim-delegates): an optional `crate` makes the ported
+# shim's exec line name that crate's binary, and the crate a resolved workspace member with a src entry point.
+[langx.ported.vfio-check]
+toggle = "use_native_vfio"
+fixture = "tests/test-task-1681-port-vfio-config-vfio.py"
+bash = "usr/libexec/mios/vfio-check.sh"
+crate = "miosd"
+[langx.ported.vfio-toggle]
+toggle = "use_native_vfio"
+fixture = "tests/test-task-1681-port-vfio-config-vfio.py"
+bash = "usr/libexec/mios/vfio-toggle.sh"
+crate = "miosd"
 # [template_validation] -- golden compiler fail-closed allowlist (task 1916)
 # mios-template-compile validates every registered template type; a type with no
 # validator fails unless listed here with the reason it cannot be validated. A
@@ -28369,15 +28381,15 @@ retired = [
 # fails the check. The digest freezes their identity -- number, opaque id and slice set (mios-task check names
 # the current digest) -- so a swap that keeps the count, a renumbered task or a stripped slice fails too.
 migrated = 3484
-migrated_sha256 = "79095e90f04be59d34652719fbf564da8580bc1c259962631c717ff26e860a75"
+migrated_sha256 = "a758abeb31adb1d2d55eec4fd954744ee6da31d10b775484aaddcd97848624b2"
 # Frozen history: every byte of these lists, as last merged and with every old task id rewritten to its typed
 # id by `mios-task migrate-ids`, lives in the records' provenance.sources and rebuilds to this digest
 # (`mios-task source <source>`). Git history keeps the bytes from before the rewrite.
 frozen = [
   { source = "MiOS:.devloop/tasks.jsonl",                                   bytes =   235424, sha256 = "ca0b0d53f73d07856d05d58dd0e22260bd2f8febdf30ef75e0a5a6551ee78bab" },
-  { source = "MiOS:AGY-TASKS.md",                                           bytes =  3035112, sha256 = "e363167bcb1761b219300a2bc60784f13362d260f78a5fec310181de8da07a00" },
+  { source = "MiOS:AGY-TASKS.md",                                           bytes =  3035121, sha256 = "388e07bc32fa370c3e3d0cd4ede38da5770b6938eeb7534397e0d45a2eb06056" },
   { source = "MiOS:ROADMAP.md",                                             bytes =   163127, sha256 = "1101fc7357b17c03ceec30cf703083528a178fc3ef0610344c435760c0bfc6fd" },
-  { source = "MiOS:TASKS.md",                                               bytes =  1690331, sha256 = "4e1d3c5451c2b579d1e3ead2ba04416ac2426598317c2c3be226ee58354d4153" },
+  { source = "MiOS:TASKS.md",                                               bytes =  1690306, sha256 = "0e8d2e2b541ba64efa89235a0f6968ae4ac34f3fb1817b16fbd4ffdc35b1bcc7" },
   { source = "MiOS:usr/share/mios/agents/TASKS.md",                         bytes =    36434, sha256 = "fe2a952a4558da9315194ddb1c3e95e277bbd966f81ae17c8d2889990a330a2e" },
   { source = "MiOS:usr/share/mios/docs/MIOS-GEMINI-TASKS-2026-06-22.md",    bytes =     6836, sha256 = "7736164fa292d72026dfa3321e16144f11c62e9e315e9037563d14e1affaae24" },
   { source = "MiOS:usr/share/mios/docs/MIOS-GEMINI-TASKS-R2-2026-06-22.md", bytes =     5291, sha256 = "ab70c6a65372a739b86b00e81733005e945ca986b6c7f2e20a71fd8565db16c8" },
