@@ -30142,6 +30142,8 @@ unit = [
     "tests/test-ide-native-preflight.py",
     # Verified fixture suites: no real service, device, provider or image mutation.
     "tests/test-android-terminal-themes.py",
+  "tests/test-android-signer-hook.py",
+  "tests/test-android-tv-parity-contract.py",
     "tests/test-application-glyphs.py",
     "tests/test-dock-popup-hover.py",
     "tests/test-dock-touch-edge.py",
