@@ -179,7 +179,15 @@ def satisfies_contract(answer: Any, expected: str) -> bool:
         return (isinstance(answer, dict) and isinstance(answer.get("result"), dict)
                 and "error" not in answer and answer["result"].get("isError", False) is False)
     if expected == "error":
-        return (is_error_reply(answer) and ("result" in answer) != ("error" in answer))
+        if not is_error_reply(answer) or ("result" in answer) == ("error" in answer):
+            return False
+        # Both implementations can hit the same missing dependency before
+        # validating the requested tool. That is not a successful rejection.
+        detail = json.dumps(answer.get("error", answer.get("result"))).lower()
+        return not any(marker in detail for marker in (
+            "agent-pipe unreachable", "connection refused", "no such file or directory",
+            "tmux-mcp unavailable", "timed out",
+        ))
     return False
 
 
@@ -207,7 +215,7 @@ def compare_pair(
             return False, "expected_method_not_found"
     elif expected == "error":
         if not satisfies_contract(python_answer, "error") or not satisfies_contract(rust_answer, "error"):
-            return False, "unexpected_success"
+            return False, "unexpected_success" if not any(map(is_error_reply, (python_answer, rust_answer))) else "invalid_rejection"
     else:
         return False, "invalid_contract"
     norm_py = normalize_value(python_answer)

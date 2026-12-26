@@ -226,6 +226,8 @@ class TestMcpBesideParity(unittest.TestCase):
         self.assertTrue(mcp_beside.compare_pair(rpc_err, rpc_err, "method_missing")[0])
         internal = {"error": {"code": -32603}}
         self.assertFalse(mcp_beside.compare_pair(internal, internal, "method_missing")[0])
+        offline = {"result": {"isError": True, "content": [{"text": "agent-pipe unreachable"}]}}
+        self.assertFalse(mcp_beside.compare_pair(offline, offline, "error")[0])
         self.assertEqual(reason, "same")
 
         mcp_err = {"result": {"isError": True, "content": [{"type": "text", "text": "unknown tool"}]}}
