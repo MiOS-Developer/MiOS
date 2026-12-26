@@ -1382,6 +1382,14 @@ enum Commands {
         check: Option<PathBuf>,
     },
 
+    /// Review-only native greeter Hyprglass projection from vendor+host SSOT.
+    /// Prints a scoped Lua fragment; does not launch or activate a compositor.
+    #[command(name = "render-greeter-native-glass")]
+    RenderGreeterNativeGlass {
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+
     /// Renders Fastfetch system banner JSONC configuration from host/AI metadata
     #[command(name = "render-fastfetch", aliases = ["fastfetch", "fastfetch-gen"])]
     RenderFastfetch {
@@ -1458,11 +1466,17 @@ enum DockAction {
     Receive {
         #[arg(long)]
         root: Option<PathBuf>,
+        /// The app; with --check it may be left out, which asks only whether a desktop is running here.
         #[arg(long)]
-        app: String,
+        app: Option<String>,
         /// Only say whether it could open here; start nothing.
         #[arg(long)]
         check: bool,
+    },
+    /// Ask the other MiOS machines whether they can take apps, for the next `targets` (JSON).
+    MeshProbe {
+        #[arg(long)]
+        root: Option<PathBuf>,
     },
     /// Run the Phosh on-screen keyboard inside the expanded dock (layer surface rewritten to the dock's rect).
     Osk {
@@ -2730,7 +2744,11 @@ fn main() -> ExitCode {
                 )
                 .map(|v| println!("{v}")),
                 DockAction::Receive { root, app, check } => {
-                    dock::receive(&root.unwrap_or_else(|| PathBuf::from("/")), &app, check)
+                    dock::receive(&root.unwrap_or_else(|| PathBuf::from("/")), app.as_deref(), check)
+                        .map(|v| println!("{v}"))
+                }
+                DockAction::MeshProbe { root } => {
+                    dock::mesh_probe(&root.unwrap_or_else(|| PathBuf::from("/")))
                         .map(|v| println!("{v}"))
                 }
                 DockAction::Osk {
@@ -3905,6 +3923,13 @@ fn main() -> ExitCode {
                 },
             )
         }
+        Commands::RenderGreeterNativeGlass { root } => (
+            "render-greeter-native-glass",
+            "review-only",
+            greeter::native_glass_review(&resolve_root(root))
+                .map(|text| print!("{text}"))
+                .map_err(|msg| (msg, 1)),
+        ),
         Commands::RenderFastfetch {
             root,
             check,

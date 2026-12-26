@@ -4,7 +4,21 @@
       "command": "/usr/lib/mios/mcp/.venv/bin/python3",
       "args": [
         "/usr/libexec/mios/mios-mcp-server"
-      ]
+      ],
+      "tools": {
+        "mios_agent_ack": {
+          "eager": true
+        },
+        "mios_agent_receive": {
+          "eager": true
+        },
+        "mios_agent_send": {
+          "eager": true
+        },
+        "mios_agent_worker_context": {
+          "eager": true
+        }
+      }
     }
   }
 }

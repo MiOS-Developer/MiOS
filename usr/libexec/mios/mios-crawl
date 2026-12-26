@@ -45,13 +45,16 @@ import os
 import sys
 import urllib.request
 
+sys.path.insert(0, os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib", "mios")))
+import mios_public_web  # noqa: E402
+
 _PORT = os.environ.get("MIOS_PORTS_CRAWL4AI", "8810").strip() or "8810"
 SERVICE_URL = os.environ.get(
     "MIOS_CRAWL_SERVICE_URL", f"http://127.0.0.1:{_PORT}").rstrip("/")
 
 
 def _post_crawl(url: str, timeout: float, force_camoufox: bool) -> dict:
-    payload = {"url": url}
+    payload = {"url": url, "private_hosts": mios_public_web.exceptions()}
     if force_camoufox:
         payload["force_camoufox"] = True
     req = urllib.request.Request(
@@ -116,6 +119,12 @@ def main() -> int:
             "error": "crawl needs an absolute http(s) URL, not a query "
                      "(use web_search to find a URL first)",
         }))
+        return 64
+    try:
+        mios_public_web.check(url)
+    except (PermissionError, ValueError) as e:
+        print(json.dumps({"success": False, "engine": "none", "url": url,
+                          "markdown": "", "error": str(e)}))
         return 64
 
     try:

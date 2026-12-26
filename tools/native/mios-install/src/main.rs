@@ -404,8 +404,27 @@ fn run(a: &Args) -> Result<serde_json::Value, String> {
 
     if run_it {
         let mut command = p.command.clone();
-        if a.yes {
+        if a.yes && !p.preload.is_empty() {
+            // Loading an offline archive can take minutes. Revalidate the exact
+            // previously selected disk after preload, without ranking a replacement.
+            let sequence = || {
+                std::fs::read_to_string(sys.join("block").join(&p.target.name).join("diskseq"))
+                    .map_err(|e| format!("cannot identify install disk: {e}"))?
+                    .trim()
+                    .parse::<u64>()
+                    .map_err(|e| format!("invalid install disk sequence: {e}"))
+            };
+            let before = sequence()?;
             apply_preload(&p.preload, &mut command)?;
+            let mounts = std::fs::read_to_string("/proc/self/mountinfo")
+                .map_err(|e| format!("cannot recheck boot media: {e}"))?;
+            let now = rank(scan(&sys), &boot_disks(&sys, &mounts), min_bytes);
+            if before == 0
+                || select(&now, Some(&p.target.device_path), false)? != p.target
+                || sequence()? != before
+            {
+                return Err("install disk changed during preflight".into());
+            }
         }
         execute(
             &command,

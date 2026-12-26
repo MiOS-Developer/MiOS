@@ -554,7 +554,7 @@ pub fn bound_mib(bound: &str, ram_mib: u64) -> Option<u64> {
     let b = bound.trim();
     if let Some(pct) = b.strip_suffix('%') {
         let pct: f64 = pct.trim().parse().ok()?;
-        return (pct > 0.0 && pct <= 100.0).then(|| (ram_mib as f64 * pct / 100.0) as u64);
+        return (pct > 0.0 && pct <= 100.0).then_some((ram_mib as f64 * pct / 100.0) as u64);
     }
     let split = b.find(|c: char| !c.is_ascii_digit()).unwrap_or(b.len());
     let (digits, unit) = b.split_at(split);

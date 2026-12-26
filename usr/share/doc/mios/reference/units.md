@@ -121,7 +121,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-hermes-tail.service` | `usr/lib/systemd/system` | MiOS' Hermes journal tail (in-flight status -> OWUI emitter) |
 | `mios-hybrid.target` | `usr/lib/systemd/system` | MiOS' Hybrid role (desktop + k3s-worker + ceph-osd) |
 | `mios-hyperv-enhanced.service` | `usr/lib/systemd/system` | MiOS' Hyper-V Enhanced Session Setup (gnome-remote-desktop) |
-| `mios-ibus.service` | `usr/lib/systemd/user` | MiOS input methods (IBus daemon) |
+| `mios-ibus.service` | `usr/lib/systemd/user` | MiOS input methods (IBus for Hyprland) |
 | `mios-ide-ssh.socket` | `usr/lib/systemd/user` | MiOS IDE container over ssh (keys only) |
 | `mios-ide-ssh@.service` | `usr/lib/systemd/user` | MiOS IDE container over ssh: one connection |
 | `mios-ide-web.socket` | `usr/lib/systemd/system` | MiOS' IDE address behind the MiOS sign-in |
@@ -225,7 +225,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-searxng.container` | `usr/share/containers/systemd` | MiOS' SearXNG metasearch (privacy-respecting search proxy) |
 | `mios-secret-init.service` | `usr/lib/systemd/system` | MiOS Quadlet Secrets Environment Initialization |
 | `mios-security-report.service` | `usr/lib/systemd/system` | MiOS': security report |
-| `mios-security-report.timer` | `usr/lib/systemd/system` | MiOS': daily security report |
+| `mios-security-report.timer` | `usr/lib/systemd/system` | MiOS': hourly security report |
 | `mios-self-heal.service` | `usr/lib/systemd/system` | MiOS Autonomous Self-Healing Code Remediation Agent |
 | `mios-selinux-init.service` | `usr/lib/systemd/system` | MiOS' SELinux Policy Loader |
 | `mios-session-resume.service` | `usr/lib/systemd/user` | MiOS desktop resume: what was open opens again where it was ([desktop.resume]) |

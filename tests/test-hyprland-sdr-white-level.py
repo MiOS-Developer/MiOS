@@ -21,7 +21,7 @@ class SDRWhiteLevel(unittest.TestCase):
         compositor = CONFIG['desktop']['hyprland']['compositor']
         self.assertEqual(compositor['patches'][-1], PATCH_PATH)
         self.assertTrue(compositor['patches'][-2].endswith('hyprland-focus-dwell.patch'))
-        self.assertEqual(compositor['release_tag'], 'mios7')
+        self.assertEqual(compositor['release_tag'], 'mios8')
         self.assertIn('tests/test-hyprland-sdr-white-level.py',
                       CONFIG['ci']['tiers']['unit'])
 

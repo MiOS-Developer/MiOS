@@ -4,11 +4,17 @@
 The committed `devcontainer.json` is the portable MiOS development baseline.
 It provisions the MiOS, mios-bootstrap, -dev-loop, and mios-micro workspace layout and initializes
 the development core for the published-image profile. GitHub Codespaces can
-also select the Fedora source profile below.
+also select the source-overlay profile below. Every profile here runs the one
+MiOS core image (`[image].core_ref`); the full MiOS image is that image plus
+the desktop, the apps and the users.
 
 ## Canonical published-image profile
 
-`Containerfile` layers only account and container wiring on `[image].ref`.
+`Containerfile` layers only account and container wiring on the core image.
+It names no image itself: `mios-gen sync-dotfiles` writes `[image].core_ref`
+into `build.args.MIOS_IMAGE_REF` of every `devcontainer.json`
+(`[dotfiles.devcontainer].image_key`), and a local build layers on
+`[image].core_local_tag` (`just build-core`).
 Packages, toolchains and application payloads belong to the OS pipeline.
 mios-bootstrap and -dev-loop carry byte-identical copies of this Containerfile;
 edit this source and synchronize its mirrors.
@@ -32,10 +38,10 @@ The development session runs as that account, never as root.
 The wrapper requires the base image to provide executable
 `/usr/libexec/mios/mios-toml-get` and
 `/usr/libexec/mios/mios-subuid-alloc` before any account changes. Missing
-helpers require a current full MiOS image from the OS pipeline. Rebuilding
+helpers require a current MiOS core image from the OS pipeline. Rebuilding
 the thin wrapper cannot add the missing OS payload. During a registry
 migration, `[image].name` identifies the publication target while
-`[image].ref` remains the released consumer reference until the new image
+`[image].core_ref` remains the released consumer reference until the new image
 is published and verified; source account tests do not prove that a retained
 registry image provides these helpers.
 
@@ -66,7 +72,7 @@ gh codespace create --repo MiOS-Developer/MiOS --branch "$MIOS_PROFILE_BRANCH" \
 
 This profile runs on Fedora and applies the checked-out MiOS root overlay on
 each start, builds the matching native TmuxOS programs, and installs OpenCode.
-Open `/workspaces/MiOS/mios.code-workspace` for the existing MiOS multi-root
+Open `/workspaces/mios.code-workspace` for the existing MiOS multi-root
 IDE. The hook restores missing sibling checkouts only and never updates or
 duplicates an existing one. It reports an inaccessible sibling instead of
 overwriting the workspace. The integrated terminal starts a fresh IDE client
@@ -74,15 +80,17 @@ of MiOS TmuxOS; the Python extension defaults to Fedora's Python 3.13. For an
 existing editor session that saved an invalid interpreter, use **Python:
 Select Interpreter** and choose `/usr/bin/python3.13` once.
 
-The Fedora source profile is a userspace development environment, not a boot
+The source-overlay profile is a userspace development environment, not a boot
 of a signed MiOS image. It does not promise host systemd, hardware services,
 or cluster sidecars.
 
-### Reuse the shared service base
+### The image it runs
 
-The source profile pulls the verified `ghcr.io/mios-developer/mios-base`
-digest directly. It has no derived build or Features layer. Update the digest
-only after verifying the new manifest. The repository needs package read access.
+The profile runs the MiOS core image unchanged: `image` in
+`codespaces/devcontainer.json` is written by `mios-gen sync-dotfiles` from
+`[image].core_ref` (`[dotfiles.devcontainer].image_surfaces`). It has no
+derived build or Features layer and carries no reference or digest of its own.
+The repository needs package read access.
 
 The development-only startup installs tools in the writable container and
 runs the source overlay as user 1000. It does not publish another image.

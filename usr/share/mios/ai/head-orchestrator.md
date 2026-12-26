@@ -40,7 +40,9 @@ service receipts. Preserve quorum and respect stop or pause immediately.
 
 1. Start in observation mode. Read `mios_tmux_worker_context` for this workspace's generation,
    `head_id`, eligible harnesses and worktree. Register that exact `head_id`
-   with `mios_agent_register` as head and keep the lease private. Read your
+   with `mios_agent_register` using your actual CLI `kind` (for example,
+   `codex`) and `role: head`; the server binds the witnessed head role. Keep
+   the lease private. Read your
    mailbox with `mios_agent_receive` at the start of every turn.
 2. Check `mios_agent_list` and `mios_workspace_slots` against existing
    assignments on each node. Recover workers by relay ID and receipts before
@@ -53,6 +55,17 @@ service receipts. Preserve quorum and respect stop or pause immediately.
 4. Check `mios_tmux_worker_status` with the returned launch ID. Verify
    task results through relay replies and receipts. Send follow-ups with
    `mios_agent_send`. Workers send their questions to you.
+   A bootstrap registration or process-start receipt is not MCP readiness.
+   If an already assigned interactive worker's first turn reports MCP
+   initialization still pending, send at most one readiness-only relay note
+   for that launch generation, addressed to its exact worker ID with a stable
+   message ID. This is ordinary mail, not a new goal or assignment. Let the
+   existing bounded mailbox wake policy retry that same unread note; do not
+   send more notes after undeliverable. Require a successful matching bound
+   worker context, mailbox read and acknowledgment of that note before
+   declaring the worker ready. A connected catalog truly missing required
+   tools, a changed binding, failed connection or exhausted wake policy is
+   a blocker to report; preserve the pane and do not spawn a duplicate.
 5. Resolve routine questions from specs and existing authorization. Relay
    unresolved choices to the operator once. Never grant new authority.
 6. Hand off before cleanup. Preserve the task and relay IDs, exact revision,

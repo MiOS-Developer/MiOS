@@ -30,12 +30,12 @@ There are **three** separately-coded "apply MiOS to `/`" mechanisms doing the sa
 **Key insight:** bare-metal and dev-VM **already** realize `Git = $ROOT` (git-worktree at `/`); only the CI bake still `cp`/tars from `ctx` — and it already ships `.git`. So convergence is a *short reach*, not a rewrite. The dev-VM only re-implements the bake because its base is podman-**machine-os** (raw FCOS), not the MiOS image. The rows already sharing `automation/*.sh` prove the model works.
 
 ### Duplication to collapse (seed → canonical stage)
-- Bibata cursor: `build-mios.ps1:9849-9925` ⇄ `automation/10-gnome.sh:59-95` (MANDATORY, identical fetch)
-- dconf: `build-mios.ps1:9820-9847` ⇄ `automation/30-locale-theme.sh:82`
-- home-owner + `LANG=C.utf8`: `build-mios.ps1:9944-9967` ⇄ `30-locale-theme` + `31-user`
+- Bibata cursor: `build-mios.ps1:9849-9925` ⇄ `automation/57-gnome.sh:22-45` (MANDATORY, identical fetch)
+- dconf: `build-mios.ps1:9820-9847` ⇄ `automation/10-locale-theme.sh:24`
+- home-owner + `LANG=C.utf8`: `build-mios.ps1:9944-9967` ⇄ `10-locale-theme` + `11-user`
 - pkg layering (hand-rolled awk-TOML + rpm-ostree): `build-mios.ps1:4350-4600` ⇄ `install_packages_strict` + `lib/packages.sh:217-277`
 - GNOME flatpak/sudoers/passwords: `build-mios.ps1:4129-4348` → new `dev-only` stage
-- terminal/btop/profile.d bridge: `build-mios.ps1:9690-9818` → `08-system-files-overlay` (wsl-dev guard)
+- terminal/btop/profile.d bridge: `build-mios.ps1:9690-9818` → `01-system-files-overlay` (wsl-dev guard)
 - **AI-CLIs (`install-ai-clis.sh`) has NO bake stage — a genuine gap, not just dup.**
 
 ### Installer skeleton (fold target)
@@ -106,10 +106,10 @@ The dnf-vs-rpm-ostree choice moves into `lib/packages.sh` behind `case "$MIOS_SU
 
 **Phase 4 — fold dev-VM seeds one at a time (reinstall green after each)**
 12. Packages: delete awk-TOML `parse_pkgs` (`build-mios.ps1:4350-4600`) → `install_packages_strict` via wsl-dev adapter.
-13. Bibata: delete `:9849-9925` → `10-gnome.sh` under wsl-dev.
-14. dconf + locale/home: delete `:9820-9847`,`:9944-9967` → `30-locale-theme`+`31-user`.
+13. Bibata: delete `:9849-9925` → `57-gnome.sh` under wsl-dev.
+14. dconf + locale/home: delete `:9820-9847`,`:9944-9967` → `10-locale-theme`+`11-user`.
 15. Desktop/flatpak/sudoers/passwords: move `:4129-4348` → new `60-wsl-dev-desktop.sh` (dev-only).
-16. terminal/btop bridge: delete `:9690-9818` → `08-system-files-overlay` (wsl-dev guard).
+16. terminal/btop bridge: delete `:9690-9818` → `01-system-files-overlay` (wsl-dev guard).
 17. Collapse `Invoke-MiosQuadletOverlay` (`:3479-4600`) → ensure git tree at `/` (root-merge.sh) then `wsl … sudo env MIOS_SUBSTRATE=wsl-dev mios-apply`. After this **no MiOS-mutation bash lives in PowerShell**. Re-run `Reinstall-MiOSDEV.ps1 -Go` + dashboard smoke after each fold.
 
 **Phase 5 — lock the unification**

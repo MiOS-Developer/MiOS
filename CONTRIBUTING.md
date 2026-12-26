@@ -70,6 +70,26 @@ machine stores its VHDX on C:. If other thin-provisioned backing storage
 limits the build, verify that separately. Do not run cleanup or prune a shared
 store just to pass the gate.
 
+For an explicitly configured remote block-backed build filesystem, also set
+`MIOS_RELEASE_REMOTE_BUILD_MOUNT` and `MIOS_RELEASE_REMOTE_BUILD_FS_UUID`
+(or use `--remote-build-mount` and `--remote-build-fs-uuid` on
+`tools/check-release-readiness.py`). Both values are required together. The
+gate verifies the actual mounted writable ext4/XFS filesystem and UUID, not
+merely the existence of a directory; Podman graph root and any writable
+image store must resolve to that same mount. Local checkout, temporary
+compiler scratch, and the WSL Windows backing volume remain independently
+checked. Leave both settings unset for the ordinary local VHDX builder.
+
+A remote block-backed builder depends on its storage-host availability.
+For the X570/VAULT-0 configuration, do not reboot B550 while X570 has an
+active iSCSI session or a build writing to the LUN. Finish or gracefully
+stop the writers, unmount X570's private filesystem, and log out of the
+specific iSCSI target before coordinated storage-host maintenance. Verify
+the expected filesystem UUID, exclusive initiator session, mount and
+available capacity after recovery before starting another build. Never
+multi-mount an ordinary ext4/XFS LUN from different hosts; file sharing
+and block sharing are distinct.
+
 The evidence file is JSON. The reviewer supplies these fields after checking
 the real hosts. The gate does not collect or certify live health itself:
 
@@ -89,6 +109,19 @@ not proof of enough capacity for every variant or of release readiness.
 Nothing is cleaned, built, signed or rolled out. Once the gate passes, the
 normal build and release review still apply; rerun it if the revision or live
 evidence changes.
+
+### Checked rollout preflight
+
+After a signed artifact exists, emit a dry-run receipt for the existing
+provisioning workflow. The gate maps the host install type (bootc PS5, mutable
+overlay, WSL/devcontainer, optional node) to the matching build-generated
+manifest and refuses a stale digest, mixed component hashes, wrong architecture,
+missing signatures, stale health, an active game, or a two-voter quorum risk.
+It never applies an image, overlay, reboot or voter change:
+
+```sh
+just rollout-preflight --expect-revision <40-char-source-revision> --collect --manifest /path/to/build-manifest.json
+```
 
 ## Prerequisites
 

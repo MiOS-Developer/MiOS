@@ -51,6 +51,47 @@ gradle wrapper --gradle-version 8.7
 # then sign with apksigner using your keystore.
 ```
 
+## Optional mobile app-only Portal browser package
+
+To build a standalone mobile browser APK without registering a HOME launcher
+role, system keyboard IME, or launcher/wallpaper permissions, set
+`-PmiosAppOnly=true`:
+
+```bash
+./gradlew -PmiosAppOnly=true assembleRelease
+```
+
+This package uses the distinct `io.mios.portal.app` application ID (preserving
+the default `io.mios.portal` MiOS Home + Portal package and the
+`io.mios.portal.tv` TV package). It removes `HomeLauncherActivity`,
+`MiOSKeyboardService`, `QUERY_ALL_PACKAGES`, and `SET_WALLPAPER`, keeps a
+single standard mobile `LAUNCHER` entry for `MainActivity`, and hides the
+`MiOS Home` launcher action in Tools. `-PmiosAppOnly=true` and
+`-PmiosTvBrowser=true` are mutually exclusive. Use the ordinary release signing
+flow before device installation.
+
+## Optional browser-only Android TV package
+
+To build a separate browser app for a TV, set `-PmiosTvBrowser=true`:
+
+```bash
+./gradlew -PmiosTvBrowser=true assembleRelease
+```
+
+This package is `io.mios.portal.tv`, has a Leanback launcher entry and does not
+register a HOME activity. The existing MiOS Keyboard remains an optional
+system input method; the mobile build is unchanged.
+It uses the normal Portal browser, keeps system navigation, and exposes the
+focus state of its native controls for remote navigation. Use the ordinary
+release signing flow before device installation. A manifest and compile test
+alone do not prove full TV usability; verify D-pad navigation, input, Back,
+HTTPS Portal access, stock Home return and the TV's current firmware on-device.
+Keep Google TV Home. To try the keyboard, enable MiOS Keyboard under
+Settings → System → Keyboard → Manage keyboards, then choose it using the
+Android input-method picker. The system default keyboard remains available.
+TV remote D-pad moves between visible MiOS keys; Center commits the selected
+key, and Back is left to Android. No automatic keyboard switch is performed.
+
 ## Alternative — Bubblewrap (TWA from the PWA, uses the manifest)
 `node`/`npm` are present in the MiOS VM. With a build host that has internet
 once (Bubblewrap fetches JDK + Android SDK on first run):

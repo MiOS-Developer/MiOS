@@ -201,7 +201,7 @@ firewall-cmd --list-all-zones
 
 ## CrowdSec
 
-Sovereign/offline IPS. `automation/12-virt.sh` (lines ~51-58) comments out
+Sovereign/offline IPS. `automation/21-virt.sh` (lines ~51-58) comments out
 `online_client` in `/etc/crowdsec/config.yaml` so no Central API is contacted —
 the upstream contract puts the file under `/etc/`, with no `/usr/lib` drop-in
 mechanism, so this edit is a deliberate exception to USR-OVER-ETC. CrowdSec

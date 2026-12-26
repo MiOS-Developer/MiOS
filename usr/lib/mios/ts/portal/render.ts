@@ -517,28 +517,26 @@ export function renderTerminals(view: View): string {
     renderSection("Sessions on all machines", nodes, "tmux-os sessions the global selector lists on each machine; attach from that machine's web terminal or SSH.");
 }
 
-function desktopHost(h: HostRow, open: boolean): string {
-  return '<details class="mh-card mh-hostcard' + (h.online ? "" : " off") + '" data-desktop-host="' + esc(h.name) + '"' + (open ? " open" : "") + ">" +
-    "<summary><h3>" + dot(h.online ? "ok" : "muted") + '<span class="mh-t">' + esc(h.label) + "</span>" + badge(h.kind === "windows" ? "Windows" : h.kind === "device" ? "NanoKVM" : h.self ? "this machine" : "MiOS") + "</h3>" +
-    '<div class="mh-meta"><span>' + esc(h.dns || h.address || "") + "</span></div></summary>" +
-    '<div data-desktop-slot="' + esc(h.name) + '"><p class="mh-empty" data-state="loading">' + (open ? "Loading sessions..." : "Open to list its sessions.") + "</p></div></details>";
+function desktopHost(h: HostRow): string {
+  return '<div class="mh-card mh-hostcard' + (h.online ? "" : " off") + '" data-desktop-host="' + esc(h.name) + '">' +
+    "<h3>" + dot(h.online ? "ok" : "muted") + '<span class="mh-t">' + esc(h.label) + "</span>" + badge(h.kind === "windows" ? "Windows" : h.kind === "device" ? "NanoKVM" : h.self ? "this machine" : "MiOS") + "</h3>" +
+    (h.online ? '<div data-desktop-slot="' + esc(h.name) + '"><p class="mh-empty" data-state="loading">Loading desktop...</p></div>' :
+      '<p class="mh-empty" data-state="off">Offline</p>') + "</div>";
 }
 
-export function renderDesktops(view: View): string {
+export function renderDesktops(view: View, selected = ""): string {
   if (!view.ready) return renderState("loading", "Loading desktops...");
   const d = view.desktops;
+  const hosts = selected ? d.hosts.filter((h) => h.name === findHost(view, selected)?.name) : d.hosts;
   const sys = d.systems.length || d.nested.length
     ? '<div class="mh-grid">' + d.systems.map((s) => '<div class="mh-card' + (s.ready ? "" : " off") + '"><h3>' + dot(s.ready ? "ok" : "muted") + '<span class="mh-t">' + esc(s.label) + "</span></h3>" +
         '<div class="mh-meta">' + (s.remote ? badge("remote") : badge("local")) + (s.operator ? badge("operator") : "") + "</div>" + (s.error ? '<div class="mh-warning">' + esc(s.error) + "</div>" : "") + "</div>").join("") +
       d.nested.map((n) => '<div class="mh-card"><h3>' + dot("ok") + '<span class="mh-t">' + esc(n.seat) + "</span>" + badge(n.user) + "</h3>" + kv("Target", n.target) + kv("Sessions", n.sessions.map((s) => s.name).join(", ")) + "</div>").join("") + "</div>"
     : renderState("empty", "No desktop session is listed on this machine.");
   const note = d.remote_sessions ? "" : '<div class="mh-banner info">The [remote.sessions] catalogue is not on this host: Windows hosts still offer their live console stream and RDP options.</div>';
-  return note + renderSection("Open a desktop", '<div class="mh-actions" data-delivery></div><div class="mh-grid wide">' + d.hosts.map((h) => desktopHost(h, h.self)).join("") + "</div>",
-    "Each opens in its default app (Remote Desktop, Moonlight, Steam) or in the browser. The other machine asks for the password.") +
-    renderSection("Sessions on this machine", sys) +
-    (view.join ? renderSection("Join from another device", renderJoin(view.join),
-      "Every phone, tablet and computer opens the Portal by this one address, whichever machine serves it.") : "") +
-    placed(view, "desktops", "Desktop gateway");
+  return note + renderSection("Open a desktop", '<div class="mh-grid wide">' + hosts.map(desktopHost).join("") + "</div>",
+    "Open your desktop in the browser. Other machines may ask you to sign in on their own Portal.") +
+    '<details><summary>Session details</summary>' + renderSection("Sessions on this machine", sys) + placed(view, "desktops", "Desktop gateway") + "</details>";
 }
 
 /** How another device joins: the Portal's one tailnet address with Copy and its QR code (open), and what to do next. */
@@ -566,6 +564,37 @@ export function renderDesktopOptions(options: DesktopOption[], state: string, de
       (o.note ? '<div class="mh-kv">' + esc(o.note) + "</div>" : "") + (o.warning ? '<div class="mh-warning">' + esc(o.warning) + "</div>" : "") +
       '<div class="mh-actions">' + acts + "</div>" + renderAddresses(o.addresses) + "</div>";
   }).join("");
+}
+
+/** The Remote desktops page: one normal browser action, all intentional alternatives behind one disclosure. */
+export function renderDesktopLaunch(options: DesktopOption[], state: string, detail: string, ide: IdeTile[]): string {
+  if (state !== "ok") return '<p class="mh-empty">' + esc(detail || state) + "</p>";
+  if (options.length && options.every((o) => o.id.startsWith("nanokvm:"))) return renderDesktopOptions(options, state, detail);
+  const primary = options.filter((o) => !o.warning && (o.id === "mios:guacamole-browser" || o.id === "windows:guacamole-browser"))
+    .flatMap((o) => o.actions.filter((a) => a.kind === "browser" &&
+      (/^\/portal\/desktop\?c=[A-Za-z0-9%._~-]{1,1600}$/.test(a.href) ||
+       (a.label === "Open on host Portal" && /^https:\/\/[^\s/#]+\/#\/@[A-Za-z0-9-]+\/desktops$/.test(a.href)))));
+  // Ambiguous inventory must not pick a connection. Non-MiOS device web actions remain explicit.
+  const chosen = primary.length === 1 ? primary[0] : null;
+  // Suppress all ambiguous promoted browser candidates, and deduplicate intentional secondary actions.
+  const candidates = new Set(primary);
+  const seen = new Set<string>();
+  const other = options.map((o) => ({ ...o, isDefault: false, addresses: [],
+    actions: o.actions.filter((a) => {
+      if (candidates.has(a)) return false;
+      const key = JSON.stringify([o.id, a.kind, a.href, a.file, a.filename]);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }) })).filter((o) => o.actions.length > 0);
+  // Another machine's desktop opens on top of this page (app.ts openPeerDesktop); its link stays the way out. The
+  // destination's Portal still performs its owner check; never inject a connection ID here.
+  const local = !!chosen && chosen.href.startsWith("/");
+  const launch = chosen ? '<div class="mh-actions"><a class="mh-btn primary" href="' + esc(chosen.href) +
+      (local ? '" data-act="desktop-launch">Open desktop' : '" target="_top" rel="noopener" data-act="desktop-over">Open desktop') + "</a></div>" :
+      '<p class="mh-empty">Fullscreen browser desktop unavailable' + (primary.length > 1 ? ': ambiguous connection inventory' : '') + '.</p>';
+  const extra = renderDesktopOptions(other, state, detail) + renderIdeTiles(ide);
+  return launch + (other.length || ide.length ? '<details data-desktop-other><summary>Other connection options</summary>' + extra + "</details>" : "");
 }
 
 /** An option's addresses, each with a Copy button and its QR code for a phone or a native client; tailnet-only ones say so. */
@@ -608,12 +637,15 @@ export function renderPeer(view: View, place: Place, frame: string): string {
   if (!h.online) return renderState("off", h.label + " is off.", "It is switched off or out of reach. Its pages come back when it does.", back);
   if (h.kind === "device" && frame) return "";
   if (h.kind === "windows" || h.kind === "device") {
-    return place.page === "desktops" ? '<div class="mh-actions" data-delivery></div>' + desktopHost(h, true)
+    return place.page === "desktops" ? desktopHost(h)
       : renderState("off", label + " is not available on " + h.label + ".", h.kind === "device" ? "It is a NanoKVM, without a MiOS Portal of its own."
         : "It runs Windows, without a MiOS Portal of its own.", anchor(routeHref(h.name, "desktops"), "Remote desktops", "mh-btn primary") + back);
   }
   const ways = anchor(h.terminal, "Terminal", "mh-btn") + anchor(h.ssh, "SSH", "mh-btn");
   if (h.portalUp === false) return renderState("off", "The Portal on " + h.label + " does not answer.", "The machine is on. Sign in to it another way, or wait until its Portal is back.", ways + back);
+  // A selected remote MiOS desktop shares the same trusted launch inventory as the all-host
+  // page. Do not frame the peer Portal, even if its ordinary dashboard can be framed.
+  if (place.page === "desktops") return desktopHost(h);
   if (frame) return "";
   return renderState("empty", h.label + " opens in its own tab.", "Its pages can be shown here when both Portals are opened by their tailnet name over https.",
     anchor(h.portal ? h.portal + routeHref("", place.page) : "", "Open " + label, "mh-btn primary") + ways);

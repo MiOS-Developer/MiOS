@@ -39,6 +39,8 @@ logging.basicConfig(
     format="[mios-agent-pipe] %(asctime)s %(levelname)s %(message)s",
     stream=sys.stdout,
 )
+from mios_pipe.redact import redact_log_handlers  # noqa: E402
+redact_log_handlers()
 log = logging.getLogger("mios-agent-pipe")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -4452,6 +4454,12 @@ from mios_pipe.devices import device_router as _device_router  # noqa: E402
 app.include_router(_device_router)
 from mios_pipe import dock_pins as _dock_pins  # noqa: E402
 app.include_router(_dock_pins.router)
+from mios_pipe import account_identity as _account_identity  # noqa: E402
+app.include_router(_account_identity.router)
+from mios_pipe import dock_catalog as _dock_catalog  # noqa: E402
+app.include_router(_dock_catalog.router)
+from mios_pipe import agent_apps_launch as _agent_apps_launch  # noqa: E402
+app.include_router(_agent_apps_launch.router)
 app.middleware("http")(_usage_completeness_mw)
 app.middleware("http")(_inbound_auth_mw)
 
@@ -4810,7 +4818,7 @@ def _manifest_tuning() -> dict[str, Any]:
 def _manifest_disk_tree(tuning: dict[str, Any], fresh: bool = False):
     import copy
     from mios_manifest_rag import load_manifest_tree
-    root = str(os.environ.get("MIOS_KNOWLEDGE_MANIFEST_ROOT")
+    root = str(env_str("MIOS_KNOWLEDGE_MANIFEST_ROOT")
                or _KN_TOML.get("manifest_root") or "/var/lib/mios/ai/manifest")
     ttl = _cfg_num(_KN_TOML, "MIOS_KNOWLEDGE_MANIFEST_CACHE_S", "manifest_cache_s", 300, float)
     cached = _MANIFEST_TREE
@@ -5038,7 +5046,7 @@ def main() -> int:
     tailnet = ((_toml_section("remote") or {}).get("rdp") or {}).get("tailscale_cidrs")
     from mios_callers import LocalCallers
     from mios_pipe.routing import portal_person
-    served = _TailnetSignIn(LocalCallers(app, {"/portal/session", _dock_pins.PATH}), local_port=PORT, tailnet=tailnet,
+    served = _TailnetSignIn(LocalCallers(app, {"/portal/session", _dock_pins.PATH, _dock_pins.IDENTITY_PATH, _dock_pins.CATALOG_PATH, _dock_pins.AGENT_APPS_PATH}), local_port=PORT, tailnet=tailnet,
                             doors=portal_person.doors())
     person = portal_person.person_mode()
     if person:      # a person's Portal (mios-portal-person@.service): only its own unix socket, only its own account
@@ -5076,6 +5084,7 @@ def main() -> int:
                 proxy_headers=False,    # TailnetSignIn reads them
                 http=http_cls,
                 log_level="info",
+                log_config=None,    # through the root handler, which redacts
                 access_log=False,
                 **ws_ping,
             )
@@ -5089,6 +5098,7 @@ def main() -> int:
             port=PORT,
             http=http_cls,
             log_level="info",
+            log_config=None,    # through the root handler, which redacts
             access_log=False,
             **ws_ping,
         )
@@ -5111,6 +5121,7 @@ def main() -> int:
                     uds=uds_path,
                     http=http_cls,
                     log_level="info",
+                    log_config=None,    # through the root handler, which redacts
                     access_log=False,
                     **ws_ping,
                 )

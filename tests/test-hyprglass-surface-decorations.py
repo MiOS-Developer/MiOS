@@ -51,6 +51,29 @@ class SurfaceDecorations(unittest.TestCase):
         for leftover in ("createFunctionHook", "m_original", "findFunctionsByName"):
             self.assertNotIn(leftover, plugin)
 
+    def test_native_greeter_review_is_inert_and_scoped(self):
+        with (ROOT / "usr/share/mios/mios.toml").open("rb") as file:
+            greeter = tomllib.load(file)["desktop"]["greeter"]
+        self.assertEqual(greeter["compositor"], "cage")
+        self.assertFalse(greeter.get("native_hyprland", {}).get("enabled", False))
+        render = (ROOT / "tools/native/mios-gen/src/render.rs").read_text()
+        main = (ROOT / "tools/native/mios-gen/src/main.rs").read_text()
+        greeter_src = (ROOT / "tools/native/mios-gen/src/greeter.rs").read_text()
+        self.assertIn('hyprglass_lua(data, h, rate_policy.is_some(), GlassScope::Desktop)', render)
+        review = render.split("pub fn project_greeter_native_glass", 1)[1].split(
+            "mod native_greeter_glass_tests", 1)[0]
+        self.assertIn("GlassScope::Greeter", review)
+        self.assertIn("greeter_glass_config_calls_completed = false", review)
+        self.assertIn("paired compositor and Hyprglass surface-decoration source patches", review)
+        for forbidden in ("hl.exec_cmd", "hl.bind", "io.open", "systemctl", "GREETD_SOCK"):
+            self.assertNotIn(forbidden, review)
+        self.assertIn('name = "render-greeter-native-glass"', main)
+        run = greeter_src.split("pub fn native_glass_review", 1)[1].split(
+            "pub fn run", 1)[0]
+        self.assertIn("resolve_projection(root)", run)
+        self.assertNotIn("exec_greeter", run)
+        self.assertNotIn("write_atomic", run)
+
     def test_actual_signal_path(self):
         # Use the real SDK's unique pointers and signal implementation. Only the
         # payload is a stand-in. This requires no Wayland socket or desktop.

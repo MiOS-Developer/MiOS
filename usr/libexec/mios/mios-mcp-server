@@ -175,6 +175,12 @@ def _scope_names() -> frozenset:
 
 
 _VERIFIED_WORKSPACE = None
+_ANCESTRY_STDIO_ENABLED = False
+_MCP_HTTP = False
+
+
+def _native_ancestry_worker_context():
+    return mios_worker_launch._native_ancestry_worker_context(globals(), allow_slot=True)
 
 
 def _workspace_witness():
@@ -183,6 +189,12 @@ def _workspace_witness():
         binding = mios_worker_launch._find_worker(globals())
         if binding is not None:
             root = Path(binding[1]["worktree"])
+            if root.resolve() != root or not Path.cwd().is_relative_to(root):
+                return None
+            return "workspace_worker"
+        slot_ctx = mios_worker_launch._find_slot_worker_context(globals())
+        if slot_ctx is not None:
+            root = Path(slot_ctx["worktree"])
             if root.resolve() != root or not Path.cwd().is_relative_to(root):
                 return None
             return "workspace_worker"
@@ -195,8 +207,13 @@ def _workspace_witness():
 
 
 def _bind_workspace_stdio(http):
-    global _VERIFIED_WORKSPACE
+    global _VERIFIED_WORKSPACE, _ANCESTRY_STDIO_ENABLED, _MCP_HTTP
     _VERIFIED_WORKSPACE = None
+    _MCP_HTTP = bool(http)
+    # Only the ordinary canonical local MCP command can recover stripped
+    # head ancestry. Explicit terminal-only/worker/catalogue or other scoped
+    # entrances retain their narrower existing contract.
+    _ANCESTRY_STDIO_ENABLED = not http and not sys.argv[1:]
     if http:
         return
     role = os.environ.get("MIOS_AGENT_ROLE")
@@ -204,8 +221,13 @@ def _bind_workspace_stdio(http):
         implied = "workspace_worker" if os.environ.get("MIOS_WORKER_LAUNCH_ID") else "workspace_" + role
         if implied not in _CLI_SCOPES:
             _CLI_SCOPES.append(implied)
-    if not set(_active_scopes()) & {"workspace_head", "workspace_worker"} and not os.environ.get("TMUX_PANE"):
-        return
+    if (
+        not set(_active_scopes()) & {"workspace_head", "workspace_worker"}
+        and not os.environ.get("TMUX_PANE")
+        and not os.environ.get("MIOS_TMUX_UI_PANE")
+    ):
+        if _native_ancestry_head_context() is None and _native_ancestry_worker_context() is None:
+            return
     _VERIFIED_WORKSPACE = _workspace_witness()
     if _VERIFIED_WORKSPACE and _VERIFIED_WORKSPACE not in _CLI_SCOPES:
         _CLI_SCOPES.append(_VERIFIED_WORKSPACE)
@@ -304,14 +326,13 @@ def _http_get(path: str, timeout: int | None = None) -> dict:
 
 
 def _http_post(path: str, body: dict) -> dict:
-    without = mios_callers.without.get()
     req = urllib.request.Request(
         f"{AGENT_PIPE_URL}{path}",
         data=json.dumps(body).encode("utf-8"),
         headers={
             "Accept": "application/json",
             "Content-Type": "application/json",
-            **({mios_callers.WITHOUT: without} if without else {}),
+            **mios_callers.passed_on(),
         },
         method="POST",
     )
@@ -727,12 +748,131 @@ def _ensure_warm() -> None:
             )
 
 
+def _native_ancestry_head_actor(kind, chain, pane_pid):
+    """Find the actual configured native head executable in the caller's worktree."""
+    cfg = _agent_cli_config()
+    row = next((r for r in cfg["tools"] if r["name"] == kind), None)
+    if not row or row["kind"] != "native" or row.get("runtime_backend") == "cloud":
+        return None
+    candidate = Path(cfg["linux_prefix"]) / "native" / kind
+    executable = candidate.resolve(strict=True)
+    cwd = Path.cwd()
+    # The caller and its head actor must be in the exact same owned Git
+    # worktree, not merely any directory descended from the Tmux pane.
+    revision, _ = mios_worker_launch.worktree_identity(str(cwd))
+    matches = []
+    for pid in list(chain)[1:list(chain).index(pane_pid)]:
+        try:
+            proc = Path("/proc") / str(pid)
+            if os.readlink(proc / "exe") == str(executable) and os.readlink(proc / "cwd") == str(cwd):
+                matches.append((pid, chain[pid], str(cwd), revision))
+        except OSError:
+            continue
+    return matches[0] if len(matches) == 1 else None
+
+
+def _native_ancestry_head_context():
+    """Recover a stripped local stdio head witness from the same-UID kernel ancestry.
+
+    Only native managed head panes are eligible. An HTTP process, explicitly
+    supplied pane, private helper, detached daemon, worker or ambiguous match
+    cannot gain authority from this fallback.
+    """
+    if not _ANCESTRY_STDIO_ENABLED or any(name in os.environ for name in (
+            "TMUX", "TMUX_PANE", "MIOS_TMUX_UI_SOCKET", "MIOS_TMUX_UI_PANE",
+            "TMUXOS_HELPER", "MIOS_WORKER_LAUNCH_ID")):
+        return None
+    if os.environ.get("MIOS_AGENT_ROLE") not in (None, "", "head"):
+        return None
+    uid = os.getuid()
+    identity = mios_worker_launch.process_identity
+    try:
+        chain = {}
+        current = os.getpid()
+        while current > 1 and current not in chain and len(chain) < 128:
+            try:
+                parent, start = identity(current)
+            except (OSError, RuntimeError, ValueError, IndexError):
+                break
+            chain[current] = (parent, start)
+            current = parent
+        if len(chain) < 3:
+            return None
+        socket_name = mios_toml.load_merged()["keybindings"]["socket_name"]
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", socket_name):
+            return None
+        sockets = (Path(f"/run/user/{uid}/tmux-{uid}/{socket_name}"),
+                   Path(f"/run/mios-tmux/{socket_name}"),
+                   Path(f"/tmp/tmux-{uid}/{socket_name}"))
+        fmt = "#{pane_id}|#{pane_pid}|#{@mios-workspace-head}|#{@mios-agent-role}|#{pid}|#{pane_dead}|#{@mios-agent-kind}"
+        candidates = []
+        for path in sockets:
+            try:
+                node, parent = path.lstat(), path.parent.lstat()
+                if (path.resolve() != path or not stat.S_ISSOCK(node.st_mode)
+                        or node.st_uid != uid or parent.st_uid != uid
+                        or parent.st_mode & 0o077):
+                    continue
+                rows = subprocess.check_output(["tmux", "-u", "-S", str(path),
+                                                "list-panes", "-a", "-F", fmt],
+                                               text=True, timeout=3)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                continue
+            for line in rows.splitlines():
+                fields = line.split("|")
+                if len(fields) != 7:
+                    continue
+                pane, process, head, role, server, dead, kind = fields
+                if (not re.fullmatch(r"%\d+", pane) or head != pane or role != "head"
+                        or dead != "0" or not process.isdigit() or not server.isdigit()
+                        or not re.fullmatch(r"[a-z][a-z0-9-]*", kind)):
+                    continue
+                pane_pid, server_pid = int(process), int(server)
+                ordered = list(chain)
+                if (pane_pid in chain and server_pid in chain
+                        and 0 < ordered.index(pane_pid) < ordered.index(server_pid)):
+                    candidates.append((path, pane, process, server, kind, line))
+        if len(candidates) != 1:
+            return None
+        path, pane, process, server, kind, line = candidates[0]
+        actor = _native_ancestry_head_actor(kind, chain, int(process))
+        if actor is None:
+            return None
+        ui = _human_tmux_context(str(path), pane)
+        if not ui or ui["pane"] != pane or ui["tmux"].rsplit(",", 2)[1] != server:
+            return None
+        launch = _workspace_call("launch-context", ui)
+        if (not launch.get("managed") or launch.get("head") != pane
+                or launch.get("window") != ui["window"]
+                or not launch.get("visible") or not launch.get("generation")):
+            return None
+        # PID reuse, parent changes, pane replacement or lease/generation changes
+        # must not preserve a previously observed witness.
+        if any(identity(pid) != value for pid, value in chain.items()):
+            return None
+        current_line = subprocess.check_output(["tmux", "-u", "-S", str(path),
+                                                "display-message", "-p", "-t", pane, fmt],
+                                               text=True, timeout=3).strip()
+        if current_line != line:
+            return None
+        fresh = _workspace_call("launch-context", ui)
+        if any(fresh.get(k) != launch.get(k) for k in ("managed", "head", "window", "visible", "generation")):
+            return None
+        if any(identity(pid) != value for pid, value in chain.items()):
+            return None
+        if _native_ancestry_head_actor(kind, chain, int(process)) != actor:
+            return None
+        return ui
+    except (OSError, ValueError, RuntimeError, KeyError, IndexError, subprocess.SubprocessError):
+        return None
+
+
 def _human_tmux_context(socket_path=None, pane=None):
     """Bind a private MiOS terminal or the caller's witnessed tmux pane."""
     socket_path = socket_path or os.environ.get("MIOS_TMUX_UI_SOCKET")
     pane = pane or os.environ.get("MIOS_TMUX_UI_PANE")
     if not socket_path and not pane:
-        return None
+        return _native_ancestry_head_context()
     keys = mios_toml.load_merged()["keybindings"]
     path = Path(socket_path or "")
     ambient = os.environ.get("TMUX", "").rsplit(",", 2)
@@ -2714,7 +2854,41 @@ def _workspace_inventory(frame):
     return workspace_inventory(frame, _agent_relay_directory())
 
 
-def _agent_relay_call(name, arguments):
+def _external_registration_kinds():
+    """Read registration-only host policy without user/MIOS_*_TOML redirects."""
+    def trusted(path):
+        for part in (path, *path.parents):
+            info = part.lstat()
+            if info.st_uid != 0 or info.st_mode & 0o022 or stat.S_ISLNK(info.st_mode):
+                raise ValueError("External registration policy path is not root-owned and protected")
+
+    paths = []
+    for base, fragments in ((Path("/usr/share/mios/mios.toml"), Path("/usr/lib/mios/mios.d")),
+                            (Path("/etc/mios/mios.toml"), Path("/etc/mios/mios.d"))):
+        if base.exists() or base.is_symlink():
+            trusted(base)
+            if not base.is_file():
+                raise ValueError("External registration policy is not a regular file")
+            paths.append(str(base))
+        if fragments.exists() or fragments.is_symlink():
+            trusted(fragments)
+            if not fragments.is_dir():
+                raise ValueError("External registration policy fragments are not a directory")
+            for part in sorted(fragments.glob("*.toml")):
+                trusted(part)
+                if not part.is_file():
+                    raise ValueError("External registration policy is not a regular file")
+                paths.append(str(part))
+    kinds = (mios_toml.load_strict(paths).get("mcp", {}).get("agents", {})
+             .get("external_registration_kinds", []))
+    if (not isinstance(kinds, list) or any(not isinstance(k, str)
+            or not re.fullmatch(r"[a-z][a-z0-9-]*", k) or k == "operator" for k in kinds)
+            or len(kinds) != len(set(kinds))):
+        raise ValueError("Invalid host external agent registration catalogue")
+    return kinds
+
+
+def _agent_relay_call(name, arguments, *, external_local_stdio=False):
     cfg = mios_toml.load_merged()["mcp"]["agents"]
     tool = next((row for row in _agent_relay_tools() if row["name"] == name), None)
     if tool is None:
@@ -2744,14 +2918,38 @@ def _agent_relay_call(name, arguments):
         if role not in {"head", "worker", "operator"}:
             raise ValueError("Agent role must be head, worker, or operator")
         catalog = {row["name"] for row in _agent_cli_config()["tools"]}
-        if not (role == "operator" and request["kind"] == "operator") and request["kind"] not in catalog:
-            raise ValueError("Agent kind is not in the SSOT CLI catalog")
+        kind = request["kind"]
+        ordinary = (role == "operator" and kind == "operator") or kind in catalog
+        # No user's layered config may turn a normal provider into an external
+        # registration class. Read the trusted host declaration only for the
+        # separate external admission path.
+        request["config"] = {**cfg, "external_registration_kinds": []}
+        if not ordinary:
+            # Only the actual local stdio handler supplies this flag. An MCP
+            # argument/header, HTTP initialization, or workspace lease cannot.
+            uid = os.getuid()
+            if (not external_local_stdio or uid != os.geteuid() or uid != mios_callers.OWNER_UID):
+                raise ValueError("External agent registration requires authenticated owner stdio")
+            external = _external_registration_kinds()
+            if catalog.intersection(external):
+                raise ValueError("External registration catalogue overlaps CLI catalog")
+            if kind not in external:
+                raise ValueError("Agent kind is not in the SSOT CLI or external registration catalog")
+            request["config"]["external_registration_kinds"] = external
+            if (role != "worker" or not request["agent_id"].startswith(kind + "-")
+                    or not request["agent_id"][len(kind)+1:]
+                    or request.get("workspace_id") or request.get("parent_agent_id")):
+                raise ValueError("External agent registration requires its own namespaced worker identity")
+            request.update(role="worker", external_client=True)
+            # A short-lived SSH/stdio transport is NOT the external agent's
+            # runtime; retain its original token across reconnects.
+        else:
+            request["runtime_pid"] = str(os.getpid())
+            try:
+                request["runtime_start"] = Path("/proc/self/stat").read_text().rsplit(") ", 1)[1].split()[19]
+            except (OSError, IndexError):
+                pass
         request.setdefault("token", secrets.token_hex(32))
-        request["runtime_pid"] = str(os.getpid())
-        try:
-            request["runtime_start"] = Path("/proc/self/stat").read_text().rsplit(") ", 1)[1].split()[19]
-        except (OSError, IndexError):
-            pass
     if action == "send":
         request.setdefault("message_id", secrets.token_hex(16))
     process = subprocess.run([cfg["binary"], "--state", str(_agent_relay_directory())],
@@ -2918,7 +3116,7 @@ def _sdk_server(terminal_only=False, http=False, agent_control=False):
                  "task": {"type": "string", "description": "Task or command instruction."},
                  "branch": {"type": "string", "description": "Target git branch; cloud agents must match branch_rule (e.g. cloud/<purpose>)."},
                  "env_id": {"type": "string", "description": "Cloud environment ID (e.g. codex-cloud)."},
-                 "repo": {"type": "string", "description": "owner/repo for cloud agents (jules, gh-agent-task)."},
+                 "repo": {"type": "string", "description": "owner/repo for cloud agents with repository-scoped launches (gh-agent-task)."},
                  "base": {"type": "string", "description": "Base branch for cloud execution (default: main)."},
                  "agent_session": {"type": "string", "description": "Target subagent session identifier."},
                  "task_id": {"type": "string", "description": "Target subagent task identifier."},
@@ -3027,7 +3225,10 @@ def _sdk_server(terminal_only=False, http=False, agent_control=False):
         if params.name.startswith("mios_agent_"):
             try:
                 if local_worker_tools:
-                    data = await asyncio.to_thread(mios_worker_launch.relay_call, globals(), params.name, params.arguments or {})
+                    data = await asyncio.to_thread(
+                        mios_worker_launch.relay_call, globals(), params.name, params.arguments or {},
+                        external_local_stdio=(not terminal_only and not _active_scopes()
+                                              and not _VERIFIED_WORKSPACE))
                 else:
                     data = await asyncio.to_thread(_agent_relay_call, params.name, params.arguments or {})
                 inventory = getattr(_ctx.lifespan_context, "agent_inventory", None)
@@ -3259,12 +3460,42 @@ def _agent_cli_config():
                 not isinstance(k, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*", k)
                 or not isinstance(v, str) for k, v in env.items()):
             raise ValueError(f"[agent_cli].tools {row['name']}: env must map UPPER_CASE names to strings")
+    merged = mios_toml.load_merged()
+    prefix = ((merged.get("ide") or {}).get("agents") or {}).get("prefix")
+    if prefix:
+        config = dict(config)
+        config["ide_agents_prefix"] = mios_toml.expand_refs(merged, prefix)
     return config
 
 
 def _is_opencode_v2_banner(version: str) -> bool:
     # V2 prefixes its version (for example, "opencode v2.5.1").
     return bool(re.fullmatch(r"\s*(?:opencode\s+)?v?2\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?\s*", version))
+
+
+def _agy_mcp_entry(entry, previous):
+    """Make core bound coordination tools eager using AGY's native MCP schema.
+
+    Retain explicit server/tool visibility and per-tool settings. Eager loading
+    affects declaration, not approval, identity, or relay authentication.
+    """
+    if not isinstance(previous, dict):
+        raise ValueError("Invalid Antigravity mios-control server settings")
+    result = mios_worker_launch.agy_mcp_entry(entry["command"])
+    for key in ("disabled", "enabledTools", "disabledTools", "timeoutSeconds"):
+        if key in previous:
+            result[key] = previous[key]
+    tools = previous.get("tools", {})
+    if not isinstance(tools, dict):
+        raise ValueError("Invalid Antigravity mios-control tool settings")
+    tools = dict(tools)
+    for name, declaration in result["tools"].items():
+        policy = tools.get(name, {})
+        if not isinstance(policy, dict):
+            raise ValueError("Invalid Antigravity coordination tool settings")
+        tools[name] = {**policy, **declaration}
+    result["tools"] = tools
+    return result
 
 
 def _project_agent_clients(home=None):
@@ -3296,7 +3527,10 @@ def _project_agent_clients(home=None):
         path = home / relative
         prior = path.read_text() if path.exists() else ""
         data = json.loads(prior) if prior.strip() else {}  # an empty client file is a fresh one
-        data.setdefault(key, {})["mios-control"] = value
+        servers = data.setdefault(key, {})
+        if relative in (".gemini/config/mcp_config.json", ".gemini/antigravity-cli/mcp_config.json"):
+            value = _agy_mcp_entry(value, servers.get("mios-control", {}))
+        servers["mios-control"] = value
         if relative == ".claude.json":
             env = data.setdefault("env", {})
             env["OPENAI_BASE_URL"] = endpoint
@@ -3637,6 +3871,358 @@ def _python_agent_packages(cfg):
     return packages
 
 
+def _normalize_grok_unpack_receipt(root):
+    """Canonicalize the vendor's nanosecond receipt for OCI/tar transports.
+
+    The pinned embedded archive's SHA256SUMS and receipt must describe the
+    same regular files, with exact bytes, sizes and original timestamps.
+    Only after validating the whole set may we normalize the matching mtimes
+    and receipt to whole seconds; OCI/GNU tar can truncate nanoseconds.
+    """
+    marker = root / ".unpacked"
+    sums = root / "SHA256SUMS"
+    if any(p.is_symlink() or not p.is_file() for p in (marker, sums)):
+        raise RuntimeError("Grok runtime has no regular vendor receipt or checksums")
+
+    def verified_path(name):
+        path = Path(name)
+        if (path.is_absolute() or path.as_posix() != name
+                or any(part in ("", ".", "..") for part in path.parts)):
+            raise RuntimeError("Grok runtime receipt has an invalid path")
+        candidate = root / path
+        # A symlink anywhere in the receipt path is disallowed, even if it
+        # resolves inside this runtime: receipt mtimes must name actual files.
+        if any(p.is_symlink() for p in (candidate, *candidate.parents)
+               if p == root or root in p.parents):
+            raise RuntimeError("Grok runtime receipt path traverses a symlink")
+        if not candidate.is_file() or not candidate.resolve().is_relative_to(root.resolve()):
+            raise RuntimeError("Grok runtime receipt path is not a contained regular file")
+        return candidate
+
+    checksums = {}
+    for line in sums.read_text().splitlines():
+        digest, sep, name = line.partition("  ./")
+        if not sep or not re.fullmatch(r"[0-9a-f]{64}", digest) or name in checksums:
+            raise RuntimeError("Grok runtime has a malformed or duplicate checksum")
+        checksums[name] = digest
+
+    records = []
+    seen = set()
+    for line in marker.read_text().splitlines():
+        fields = line.split(" ", 2)
+        if len(fields) != 3 or not fields[0].isdigit() or not fields[1].isdigit():
+            raise RuntimeError("Grok runtime has a malformed unpack receipt")
+        size, mtime_ns, name = int(fields[0]), int(fields[1]), fields[2]
+        if name in seen or name not in checksums:
+            raise RuntimeError("Grok runtime receipt does not match vendor checksums")
+        seen.add(name)
+        path = verified_path(name)
+        info = path.stat()
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if info.st_size != size or info.st_mtime_ns != mtime_ns or digest != checksums[name]:
+            raise RuntimeError("Grok runtime receipt or checksum does not match extracted bytes")
+        records.append((path, info.st_atime_ns, size, mtime_ns // 1_000_000_000 * 1_000_000_000, name))
+    if not records or seen != set(checksums):
+        raise RuntimeError("Grok runtime receipt and checksum sets differ")
+    # Validation completed for every path before touching the first timestamp.
+    for path, atime_ns, _, mtime_ns, _ in records:
+        os.utime(path, ns=(atime_ns, mtime_ns), follow_symlinks=False)
+    if any(path.stat().st_mtime_ns != mtime_ns for path, _, _, mtime_ns, _ in records):
+        raise RuntimeError("Grok runtime cannot preserve normalized vendor timestamps")
+    marker.write_text("".join(f"{size} {mtime_ns} {name}\n"
+                              for _, _, size, mtime_ns, name in records))
+
+
+def _prepare_grok_runtime(executable, content, stage):
+    """Extract the pinned Grok embedded runtime without importing account state."""
+    home = stage / "grok-isolated-home"
+    home.mkdir()
+    runtime = content / "runtime"
+    runtime.mkdir()
+    env = {"HOME": str(home), "GROK_HOME": str(home / ".grok"),
+           "PATH": os.defpath, "GROK_DISABLE_AUTOUPDATER": "1",
+           "GROK_AGENT_HOST_RUNTIME_DIR": str(runtime)}
+    # The vendor's normal startup extracts the embedded runtime before asking
+    # for login. Fresh private HOME and a minimal environment contain no sign-in
+    # credentials; no actual provider task is allowed to complete here.
+    result = subprocess.run([str(executable), "--no-auto-update", "-p",
+                             "MiOS offline runtime initialization: do not execute tools."],
+                            env=env, capture_output=True, text=True, timeout=90)
+    if result.returncode == 0 or "Not signed in" not in result.stderr:
+        raise RuntimeError("Grok embedded runtime did not reach the expected unauthenticated gate")
+    roots = [p for p in runtime.iterdir() if p.is_dir() and not p.is_symlink()
+             and re.fullmatch(r"[0-9a-f]{64}", p.name)]
+    if len(roots) != 1:
+        raise RuntimeError("Grok embedded runtime does not have one digest root")
+    root = roots[0]
+    node = root / "node/bin/node"
+    marker = root / ".unpacked"
+    if any(p.is_symlink() or not p.is_file() for p in (node, marker)) or not os.access(node, os.X_OK):
+        raise RuntimeError("Grok embedded runtime missing the vetted node or unpack marker")
+    _normalize_grok_unpack_receipt(root)
+    # Per-start host markers belong only to the disposable initialization.
+    for p in runtime.iterdir():
+        if p == root or p.name == f".lock-{root.name}":
+            continue
+        if p.name.startswith(f".host-{root.name}@") and p.is_file() and not p.is_symlink():
+            p.unlink()
+        else:
+            raise RuntimeError("Grok embedded runtime has an unexpected root entry")
+    rows = []
+    for p in sorted(root.rglob("*")):
+        relative = str(p.relative_to(root))
+        st = p.lstat()
+        if p.is_symlink():
+            if not p.resolve().is_relative_to(root.resolve()):
+                raise RuntimeError("Grok embedded runtime symlink escapes digest root")
+            fields = ("link", os.readlink(p))
+        elif p.is_file():
+            with p.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            fields = ("file", str(st.st_size), digest, str(bool(st.st_mode & 0o111)))
+            p.chmod(0o555 if st.st_mode & 0o111 else 0o444)
+        elif p.is_dir():
+            fields = ("dir",)
+            p.chmod(0o755)
+        else:
+            raise RuntimeError("Grok embedded runtime contains an unsupported entry")
+        rows.append("\t".join((relative, *fields)))
+    if len(rows) < 100:
+        raise RuntimeError("Grok embedded runtime manifest unexpectedly small")
+    root.chmod(0o755)
+    runtime.chmod(0o755)
+    (content / "official-runtime-manifest.tsv").write_text("\n".join(rows) + "\n")
+
+
+def _grok_baked_runtime(cfg):
+    """Read-only Grok runtime baked under [agent_cli].linux_prefix."""
+    version = cfg["native_assets"]["grok"]["version"]
+    return Path(cfg["linux_prefix"]) / "native" / f"grok-{version}" / "runtime"
+
+
+def _runtime_dir_is_executable(path):
+    """True when a per-user directory can run a staged native helper."""
+    path = Path(path)
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return False
+    if not os.access(path, os.W_OK | os.X_OK):
+        return False
+    probe = path / ".mios-exec-probe"
+    try:
+        probe.write_text("#!/bin/sh\nexit 0\n")
+        probe.chmod(0o755)
+        ran = subprocess.run([str(probe)], check=False, timeout=2,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return ran.returncode == 0
+    except OSError:
+        return False
+    finally:
+        try:
+            probe.unlink()
+        except OSError:
+            pass
+
+
+def _writable_grok_runtime_dir(cfg=None):
+    """Per-user writable, executable staging directory for GROK_AGENT_HOST_RUNTIME_DIR.
+
+    fapolicyd on this image allows uid 1000 to execute programs under
+    [ide.agents].prefix (/var/lib/mios/agent-cli) and ~/.local/share/mios.
+    ~/.cache and XDG_RUNTIME_DIR stay blocked, so those are last resorts
+    after an executable probe.
+    """
+    home = Path(os.environ.get("HOME") or Path.home())
+    candidates = []
+    prefix = (cfg or {}).get("ide_agents_prefix")
+    if prefix:
+        candidates.append(Path(prefix) / "grok-host-runtime")
+    candidates.append(home / ".local/share/mios/grok-host-runtime")
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime and os.path.isdir(runtime) and os.access(runtime, os.W_OK):
+        candidates.append(Path(runtime) / "mios-grok-runtime")
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or (home / ".cache"))
+    candidates.append(cache / "mios" / "grok-host-runtime")
+    for candidate in candidates:
+        try:
+            candidate.parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            continue
+        if os.access(candidate.parent, os.W_OK) and _runtime_dir_is_executable(candidate):
+            return candidate
+    dest = candidates[-1]
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    return dest
+
+
+def _make_staged_runtime_usable(dest):
+    """Keep the staged copy writable and restore execute bits on vendor helpers."""
+    for dirpath, _, filenames in os.walk(dest):
+        os.chmod(dirpath, 0o755)
+        for name in filenames:
+            path = Path(dirpath) / name
+            if path.is_symlink():
+                continue
+            try:
+                mode = path.stat().st_mode
+            except OSError:
+                continue
+            path.chmod(0o755 if mode & 0o111 else 0o644)
+
+
+def _stage_writable_grok_runtime(cfg, row=None):
+    """Copy the baked Grok runtime into a writable directory and point launch at it.
+
+    The image payload under [agent_cli].linux_prefix is read-only. Grok writes
+    per-start host markers beside the digest root, so launch cannot use the
+    baked path as GROK_AGENT_HOST_RUNTIME_DIR.
+    """
+    baked = _grok_baked_runtime(cfg)
+    declared = (row or {}).get("env", {}).get("GROK_AGENT_HOST_RUNTIME_DIR")
+    if declared:
+        declared_path = Path(declared)
+        if declared_path.is_dir():
+            baked = declared_path
+    prefix = Path(cfg["linux_prefix"]).resolve()
+    current = os.environ.get("GROK_AGENT_HOST_RUNTIME_DIR")
+    if current:
+        current_path = Path(current)
+        if (current_path.is_dir() and os.access(current_path, os.W_OK)
+                and current_path.resolve() != baked.resolve()
+                and prefix not in current_path.resolve().parents
+                and current_path.resolve() != prefix
+                and _runtime_dir_is_executable(current_path)):
+            _make_staged_runtime_usable(current_path)
+            return current_path
+    if not baked.is_dir():
+        return None
+    dest = _writable_grok_runtime_dir(cfg)
+    dest_resolved = dest.resolve()
+    if dest_resolved == prefix or prefix in dest_resolved.parents:
+        raise RuntimeError("Grok runtime staging refused a path under [agent_cli].linux_prefix")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        for dirpath, _, filenames in os.walk(dest):
+            os.chmod(dirpath, 0o755)
+            for name in filenames:
+                try:
+                    os.chmod(os.path.join(dirpath, name), 0o644)
+                except OSError:
+                    pass
+        shutil.rmtree(dest)
+    shutil.copytree(baked, dest, symlinks=True)
+    _make_staged_runtime_usable(dest)
+    os.environ["GROK_AGENT_HOST_RUNTIME_DIR"] = str(dest)
+    return dest
+
+
+def _install_release_cli(cfg, name, input_cache=None):
+    """Install a pinned vendor payload without running a remote installer or importing user state."""
+    release = cfg["native_assets"][name]
+    version = release["version"]
+    if not re.fullmatch(r"[A-Za-z0-9.-]+", version):
+        raise ValueError("Invalid native CLI release version")
+    asset = release.get(platform.machine())
+    if not isinstance(asset, dict):
+        raise RuntimeError(f"{name}: no pinned asset for this architecture")
+    native = Path(cfg["linux_prefix"]) / "native"
+    native.mkdir(parents=True, exist_ok=True)
+    destination = native / f"{name}-{version}"
+    executable = destination / name
+    link = native / name
+    receipt = {"version": version, "sha256": asset["sha256"]}
+    if destination.exists():
+        if (not executable.is_file() or not os.access(executable, os.X_OK)
+                or json.loads((destination / ".mios-release.json").read_text()) != receipt):
+            raise RuntimeError(f"{name}: existing payload has missing or different provenance")
+    else:
+        with tempfile.TemporaryDirectory(prefix=f".{name}-", dir=native) as temporary:
+            stage = Path(temporary)
+            payload, content = stage / "asset", stage / "content"
+            content.mkdir()
+            _download_agent_asset(asset["url"], asset["sha256"], payload, input_cache)
+            if release["format"] == "binary":
+                shutil.move(payload, content / name)
+            elif release["format"] == "tar.gz":
+                with tarfile.open(payload) as archive:
+                    archive.extractall(content, filter="data")
+                # The official legacy CLI archive has one dist-package root
+                # (the vendor installer uses --strip-components=1).
+                roots = list(content.iterdir())
+                if len(roots) != 1 or roots[0].name != "dist-package" or roots[0].is_symlink() or not roots[0].is_dir():
+                    raise RuntimeError(f"{name}: unexpected vendor archive root")
+                content = roots[0]
+            else:
+                raise ValueError(f"{name}: unknown native asset format")
+            candidate = content / name
+            if candidate.is_symlink() or not candidate.is_file():
+                raise RuntimeError(f"{name}: unexpected vendor asset layout")
+            candidate.chmod(0o755)
+            home = stage / "home"
+            home.mkdir()
+            result = subprocess.run([str(candidate), "--version"], check=True,
+                                    capture_output=True, text=True, timeout=30,
+                                    env={"HOME": str(home), "PATH": os.defpath,
+                                         "GROK_HOME": str(home / ".grok")})
+            if version not in result.stdout.split():
+                raise RuntimeError(f"{name}: vendor release version probe failed")
+            if name == "grok":
+                _prepare_grok_runtime(candidate, content, stage)
+            (content / ".mios-release.json").write_text(json.dumps(receipt) + "\n")
+            content.rename(destination)
+    if name == "grok" and not (destination / "runtime").is_dir():
+        # Upgrade an already-installed copy of this exact release (for example,
+        # an image carrying the version-only payload). Recheck the binary
+        # against the pinned SHA before extracting a protected runtime.
+        with executable.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != asset["sha256"]:
+                raise RuntimeError("Grok existing payload checksum mismatch")
+        with tempfile.TemporaryDirectory(prefix=".grok-runtime-", dir=native) as temporary:
+            stage = Path(temporary)
+            content = stage / "content"
+            content.mkdir()
+            _prepare_grok_runtime(executable, content, stage)
+            (content / "official-runtime-manifest.tsv").rename(destination / "official-runtime-manifest.tsv")
+            (content / "runtime").rename(destination / "runtime")
+    if name == "grok" and not (destination / "official-runtime-manifest.tsv").is_file():
+        raise RuntimeError("Grok protected embedded runtime is missing its manifest")
+    if link.exists() and not link.is_symlink():
+        raise RuntimeError(f"{name}: refusing to replace unmanaged native executable")
+    temporary_link = native / f".{name}-{os.getpid()}.link"
+    try:
+        temporary_link.symlink_to(executable)
+        os.replace(temporary_link, link)
+    finally:
+        temporary_link.unlink(missing_ok=True)
+
+
+def _normalize_npm_payload_ownership(prefix):
+    """The global npm payload is root-owned, including npm tarball owner metadata."""
+    npm = prefix / "npm"
+    if npm.is_symlink() or prefix.is_symlink():
+        raise RuntimeError("Global agent CLI npm prefix must not be a symlink")
+    if npm.exists():
+        # npm packages can ship arbitrary build-host UIDs/GIDs. Normalize before
+        # the image layer is committed, or rootless Podman cannot unpack it.
+        # Physical traversal and no dereference preserve symlink targets.
+        subprocess.run(["chown", "-hR", "-P", "--", "0:0", str(npm)], check=True)
+
+
+def _ensure_native_agent_releases(cfg):
+    """Reconcile pinned native releases on an already-baked Core without reinstalling npm."""
+    if os.geteuid() != 0:
+        raise PermissionError("Native CLI reconciliation needs root")
+    releases = cfg.get("native_assets", {})
+    rows = [row for row in cfg["tools"] if row["name"] in releases]
+    if set(releases) != {row["name"] for row in rows} or any(row["kind"] != "native" for row in rows):
+        raise ValueError("Native release assets must match native agent catalog entries")
+    for row in rows:
+        _install_release_cli(cfg, row["name"])
+    _project_agent_wrappers({**cfg, "tools": rows})
+
+
 def _install_agent_clis():
     """Global immutable Linux payload; runtime refreshes caller configuration only."""
     if os.geteuid() != 0:
@@ -3655,10 +4241,12 @@ def _install_agent_clis():
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
             failed.append(what); print(f"WARNING: agent CLI {what} not installed: {exc}", file=sys.stderr)
     packages = [row["package"] for row in cfg["tools"] if row["kind"] == "npm" and "package" in row]
-    # A cloud row's own npm package (jules) installs beside them, linked into /usr/bin (never /usr/local).
-    cloud = {r["launch_template"].split()[0]: r["package"] for r in cfg["tools"] if r["kind"] == "cloud" and r.get("package", packages[0]) not in packages}
+    # An independently packaged cloud row installs beside npm tools; shared/system CLIs are not reinstalled.
+    cloud = {r["launch_template"].split()[0]: r["package"] for r in cfg["tools"]
+             if r["kind"] == "cloud" and r.get("package") and r["package"] not in packages}
     for package in dict.fromkeys([*packages, *cloud.values()]):
         attempt(package, lambda: subprocess.run(["npm", "install", "--global", "--prefix", str(prefix / "npm"), package], check=True))
+    _normalize_npm_payload_ownership(prefix)
     for command in cloud:
         if (prefix / "npm/bin" / command).is_file():
             (link := Path("/usr/bin") / command).unlink(missing_ok=True); link.symlink_to(prefix / "npm/bin" / command)
@@ -3683,6 +4271,9 @@ def _install_agent_clis():
         attempt("agy", agy)
     if any(row["name"] == "zcode" for row in cfg["tools"]):
         attempt("zcode", lambda: _install_zcode(cfg))
+    for row in cfg["tools"]:
+        if row["name"] in cfg.get("native_assets", {}):
+            attempt(row["name"], lambda row=row: _install_release_cli(cfg, row["name"]))
     if required & set(failed):
         raise RuntimeError("Required agent CLIs failed to install: " + ", ".join(sorted(required & set(failed))))
     _project_agent_wrappers(cfg)
@@ -4017,6 +4608,44 @@ _CLI_LAUNCH_SPECS = {
         "variadic_opts": frozenset({"--disallowed-tools", "--disallowedTools"}),
         "optional_value_opts": frozenset(),
         "headless_flags": frozenset({"-p", "--prompt", "--target"}),
+        "prompt_flag": None,
+        "interactive_prompt_flags": frozenset(),
+        "version_short_v": True,
+    },
+    "grok": {
+        "subcommands": frozenset({
+            "about", "agent", "agent-host", "ah", "automations", "bedrock",
+            "clone", "cloud", "completions", "dashboard", "doctor", "du",
+            "disk-usage", "env", "export", "generate-rule", "rule", "help",
+            "inspect", "leader", "login", "logout", "mcp", "memory", "models",
+            "persist", "plugin", "sessions", "setup", "team", "trace", "update",
+            "usage", "version", "v", "whoami", "worker", "worktree", "wrap",
+        }),
+        "value_opts": frozenset({
+            "--add-dir", "--agent", "--agents", "--allow", "--allowedTools",
+            "--allowed-tools", "--cwd", "--debug-file", "--deny",
+            "--disallowedTools", "--disallowed-tools", "--fork", "--model",
+            "-p", "--print", "--output-format", "--resume", "--worktree",
+            "--worktree-ref", "--ref",
+        }),
+        "variadic_opts": frozenset(),
+        "optional_value_opts": frozenset({"--fork"}),
+        "headless_flags": frozenset({"-p", "--print"}),
+        "prompt_flag": None,
+        "interactive_prompt_flags": frozenset(),
+        "version_short_v": True,
+    },
+    "cursor-agent": {
+        "subcommands": frozenset({
+            "login", "logout", "mcp", "status", "models", "help", "update",
+        }),
+        "value_opts": frozenset({
+            "--api-key", "--api-key-file", "-H", "--header", "-e", "--endpoint",
+            "-p", "--print", "--output-format", "--mode", "--resume", "--model",
+        }),
+        "variadic_opts": frozenset({"-H", "--header"}),
+        "optional_value_opts": frozenset({"--resume"}),
+        "headless_flags": frozenset({"-p", "--print"}),
         "prompt_flag": None,
         "interactive_prompt_flags": frozenset(),
         "version_short_v": True,
@@ -4823,6 +5452,9 @@ def _agent_cli_main(args):
     if args == ["--install"]:
         _install_agent_clis()
         return 0
+    if args == ["--ensure-native-releases"]:
+        _ensure_native_agent_releases(cfg)
+        return 0
     if args == ["--project-wrappers"]:
         _project_agent_wrappers(cfg)
         return 0
@@ -4889,6 +5521,21 @@ def _unpack_vendored_bundles(vdir):
             print(f"[mios-mcp] vendored bundle {bundle.name} unreadable: {error}", file=sys.stderr)
 
 
+def _verify_native_font_archive(source, font):
+    """Fail closed with bounded evidence for the exact packaged font asset."""
+    archive = (source / font["native_archive"]).resolve()
+    if not archive.is_relative_to(source):
+        raise ValueError(f"MiOS terminal font asset checksum mismatch: path={str(archive)!r}; outside source root")
+    expected = font["native_sha256"]
+    observed = hashlib.sha256(archive.read_bytes()).hexdigest()
+    if observed != expected:
+        raise ValueError(
+            f"MiOS terminal font asset checksum mismatch: path={str(archive)!r}; "
+            f"expected_sha256={expected!r}; observed_sha256={observed}"
+        )
+    return archive
+
+
 def _install_native(source_root, target_root):
     """One offline payload installer for bootc, dev, service and agent images.
 
@@ -4910,9 +5557,7 @@ def _install_native(source_root, target_root):
     if hashlib.sha256(archive.read_bytes()).hexdigest() != asset["sha256"]:
         raise ValueError("tmux-mcp asset checksum mismatch")
     font = tomllib.loads((source / "usr/share/mios/mios.toml").read_text())["theme"]["font"]
-    font_archive = (source / font["native_archive"]).resolve()
-    if not font_archive.is_relative_to(source) or hashlib.sha256(font_archive.read_bytes()).hexdigest() != font["native_sha256"]:
-        raise ValueError("MiOS terminal font asset checksum mismatch")
+    font_archive = _verify_native_font_archive(source, font)
     wheels = (source / config["wheelhouse"]).resolve()
     if not wheels.is_relative_to(source) or not wheels.is_dir():
         raise ValueError("MCP wheelhouse is missing or outside source root")
@@ -5204,6 +5849,8 @@ def main() -> int:
         # own environment still wins.
         for key, value in row.get("env", {}).items():
             os.environ.setdefault(key, value)
+        if name == "grok":
+            _stage_writable_grok_runtime(cfg_cli, row)
         launch_args = sys.argv[3:]
         options = launch_args[:launch_args.index("--")] if "--" in launch_args else launch_args
         inspection = _is_inspection_args(name, options)
@@ -5259,13 +5906,17 @@ def main() -> int:
         # The exception is this launch's own worker pane: the controller marked it
         # with this launch id, or the shell wrapper that tagged it named it.
         owns_pane_tags = False
+        pane_workspace_head = ""
         if ui:
             os.environ["MIOS_TMUX_UI_SOCKET"] = ui["socket"]
             os.environ["MIOS_TMUX_UI_PANE"] = ui["pane"]
-            pane_role, _, pane_launch = subprocess.run(
+            pane_meta = subprocess.run(
                 ["tmux", "-S", ui["socket"], "display-message", "-p", "-t", ui["pane"],
-                 "#{@mios-agent-role}|#{@mios-worker-launch-id}"],
-                capture_output=True, text=True, check=True, timeout=3).stdout.strip().partition("|")
+                 "#{@mios-agent-role}|#{@mios-worker-launch-id}|#{@mios-workspace-head}"],
+                capture_output=True, text=True, check=True, timeout=3).stdout.strip().split("|", 2)
+            pane_role = pane_meta[0] if len(pane_meta) > 0 else ""
+            pane_launch = pane_meta[1] if len(pane_meta) > 1 else ""
+            pane_workspace_head = pane_meta[2] if len(pane_meta) > 2 else ""
             owns_pane_tags = not pane_role or wrapper_pane == ui["pane"] or (
                 bool(pane_launch) and pane_launch == os.environ.get("MIOS_WORKER_LAUNCH_ID"))
         if owns_pane_tags:
@@ -5283,7 +5934,19 @@ def main() -> int:
                 _verify_deploy_folder_trust(name, canon_cwd)
             if not inspection:
                 _project_agent_clients()
-            is_head = os.environ.get("MIOS_AGENT_ROLE") == "head"
+            # A replacement CLI launched directly inside an untagged designated
+            # workspace head pane restores @mios-agent-role=head; nested launches
+            # (owns_pane_tags=False), explicit workers, and headless runs do not.
+            designated_head_pane = bool(ui and owns_pane_tags and pane_workspace_head == ui["pane"])
+            is_head = (
+                os.environ.get("MIOS_AGENT_ROLE") == "head"
+                or (
+                    designated_head_pane
+                    and not os.environ.get("MIOS_AGENT_ROLE")
+                    and not os.environ.get("MIOS_WORKER_LAUNCH_ID")
+                    and not _is_headless_invocation(name, sys.argv[3:])
+                )
+            )
             head_cfg = {}
             head_args = []
             if not inspection and is_head:

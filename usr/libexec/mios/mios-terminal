@@ -263,6 +263,12 @@ fi
 "$_mios_tmux" -L "${_mios_terminal_config[0]}" source-file "$_mios_runtime/tmux.conf"
 "$_mios_tmux" -L "${_mios_terminal_config[0]}" set-environment -g MIOS_OMP_THEME "$MIOS_OMP_THEME"
 "$_mios_tmux" -L "${_mios_terminal_config[0]}" set-environment -g MIOS_THEME_PROJECTED 1
+# The server outlives the compositor it was started under, so its panes would keep addressing a Hyprland that has
+# exited. Adopt this launcher's instance while its command socket exists; an SSH or VT launcher has none and changes
+# nothing. Global on purpose: update-environment is per session and unsets the name when a client lacks it.
+if [[ -S "${XDG_RUNTIME_DIR:-}/hypr/${HYPRLAND_INSTANCE_SIGNATURE:-}/.socket.sock" ]]; then
+    "$_mios_tmux" -L "${_mios_terminal_config[0]}" set-environment -g HYPRLAND_INSTANCE_SIGNATURE "$HYPRLAND_INSTANCE_SIGNATURE"
+fi
 "$_mios_tmux" -L "${_mios_terminal_config[0]}" set-option -g default-command '/bin/bash --noprofile --rcfile /usr/share/mios/tmux/mios-bashrc'
 if [[ "$_mios_action" == agents ]]; then
     _mios_view=$(_mios_observer_window "${_mios_terminal_config[1]}" -L "${_mios_terminal_config[0]}")

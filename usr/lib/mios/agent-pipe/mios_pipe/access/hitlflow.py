@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import time
+from datetime import datetime
 from typing import Any, AsyncGenerator, Optional
 
 import httpx
@@ -19,6 +20,7 @@ from mios_hitl import (requires_approval as _hitl_requires,
                        block_result as _hitl_block_result)
 from mios_sse import _sse_chunk, _stream_answer, _sse_done
 import mios_pg as _mios_pg
+from mios_pipe.dbwrite import session_literal
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -133,7 +135,7 @@ async def _hitl_is_approved(session_id: Optional[str], action_hash: str) -> bool
         pg_where = "action_hash = %(ah)s AND status = 'approved'"
         pg_params = {"ah": action_hash}
         if session_id:
-            where += f" AND session = {session_id}"
+            where += f" AND session = {session_literal(session_id)}"
             pg_where += " AND session_id = %(sid)s"
             pg_params["sid"] = session_id
         resp = await _db_read(
@@ -162,7 +164,7 @@ def _hitl_record_pending(tool: str, args: dict, action_hash: str,
             "status": "pending",
         }, now_fields=("ts",), _mirror=False)
         if session_id:
-            sql = sql.rstrip().rstrip(";") + f", session = {session_id};"
+            sql = sql.rstrip().rstrip(";") + f", session = {session_literal(session_id)};"
         if not _PG_PRIMARY:                      # WS-9c: pgvector mirror is primary
             _db_fire(_db_post(sql))
     except Exception:  # noqa: BLE001
@@ -244,7 +246,7 @@ async def _read_recent_pending(session_id: "Optional[str]") -> "Optional[dict]":
     try:
         resp = await _db_read(
             "SELECT id, tool, args, action_hash, ts FROM pending_action "
-            f"WHERE status = 'pending' AND session = {session_id} ORDER BY ts DESC LIMIT 1;",
+            f"WHERE status = 'pending' AND session = {session_literal(session_id)} ORDER BY ts DESC LIMIT 1;",
             pg_sql=("SELECT id, tool, args, action_hash, ts FROM pending_action "
                     "WHERE status = 'pending' AND session_id = %(sid)s "
                     "ORDER BY ts DESC LIMIT 1"),
@@ -345,7 +347,7 @@ async def _recent_reflections(session_id: Optional[str],
         return []
     sql = (
         f"SELECT summary, ts FROM event "
-        f"WHERE kind = 'reflect_corrected' AND session = {session_id} "
+        f"WHERE kind = 'reflect_corrected' AND session = {session_literal(session_id)} "
         f"ORDER BY ts DESC LIMIT {int(limit)};"
     )
     r = await _db_read(sql, pg_sql=(
@@ -406,7 +408,12 @@ async def hitl_pending() -> JSONResponse:
                    "pending_action WHERE status = 'pending' ORDER BY ts DESC LIMIT 100")
         for st in (resp or []):
             if isinstance(st, dict) and isinstance(st.get("result"), list):
-                rows = st["result"]
+                # PostgreSQL supplies a native datetime; JSONResponse cannot
+                # serialize it. Convert only the display timestamp, leaving
+                # the exact action id, args and hash unmodified.
+                rows = [{**row, "ts": row["ts"].isoformat()}
+                        if isinstance(row, dict) and isinstance(row.get("ts"), datetime)
+                        else row for row in st["result"]]
     except Exception as e:  # noqa: BLE001
         return JSONResponse({"object": "mios.hitl.pending", "error": str(e),
                              "pending": []})

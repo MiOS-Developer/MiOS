@@ -3,9 +3,11 @@
 
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls as Controls
 import Quickshell as QS
 import Quickshell.Io
 import "." as MiOS
+import "../quickshell/Brightness.js" as Brightness
 
 QS.ShellRoot {
     id: root
@@ -40,14 +42,20 @@ QS.ShellRoot {
         const e = edits[name]
         if (e && e[key] !== undefined) return e[key]
         const m = monitors.find(o => o.name === name)
+        if (key === "sdr_brightness") return m && (m.hdr || m.hdr_settings) ? (m.hdr || m.hdr_settings).sdr_brightness : undefined
         return m ? m[key] : undefined
     }
     function edit(name, key, v) {
         const all = Object.assign({}, edits)
         const e = Object.assign({}, all[name] || {})
         const m = monitors.find(o => o.name === name)
-        if (m && m[key] === v) delete e[key]
+        const actual = key === "sdr_brightness" ? (m && (m.hdr || m.hdr_settings) && (m.hdr || m.hdr_settings).sdr_brightness)
+            : key === "color_mode" ? (m && m.color_mode) : (m && m[key])
+        if (m && actual === v) delete e[key]
         else e[key] = v
+        // A staged HDR gain cannot accompany an SDR switch. Choosing SDR is an
+        // explicit mode change, so discard only that incompatible pending edit.
+        if (key === "color_mode" && v === "SDR") delete e.sdr_brightness
         if (Object.keys(e).length) all[name] = e
         else delete all[name]
         edits = all
@@ -69,12 +77,18 @@ QS.ShellRoot {
         const cmds = []
         for (const name of Object.keys(edits)) {
             const e = edits[name]
+            if (e.color_mode === "SDR" && e.sdr_brightness !== undefined) {
+                root.setStatus("HDR gain cannot be applied with an SDR mode request.", true)
+                return
+            }
             const args = ["apply", name]
             if (e.disabled !== undefined) args.push(e.disabled ? "--disable" : "--enable")
             if (e.mode !== undefined) args.push("--mode", e.mode)
             if (e.scale !== undefined) args.push("--scale", String(e.scale))
             if (e.transform !== undefined) args.push("--transform", String(e.transform))
             if (e.position !== undefined) args.push("--position", e.position)
+            if (e.color_mode !== undefined) args.push("--color-mode", String(e.color_mode).toLowerCase())
+            if (e.sdr_brightness !== undefined) args.push("--sdr-brightness", String(e.sdr_brightness))
             cmds.push(args)
         }
         // Enable before disabling so an output stays lit between steps.
@@ -181,7 +195,7 @@ QS.ShellRoot {
         function list(): string { return JSON.stringify({ monitors: root.monitors, edits: root.edits, remaining: root.remaining, status: root.status }) }
         function select(output: string): void { root.selected = output }
         function set(output: string, key: string, value: string): void {
-            const v = (key === "scale") ? Number(value) : (key === "transform") ? parseInt(value) : (key === "disabled") ? value === "true" : value
+            const v = (key === "scale" || key === "sdr_brightness") ? Number(value) : (key === "transform") ? parseInt(value) : (key === "disabled") ? value === "true" : value
             root.edit(output, key, v)
         }
         function apply(): void { root.applyEdits() }
@@ -408,6 +422,7 @@ QS.ShellRoot {
                 }
 
                 GridLayout {
+                    id: displayGrid
                     Layout.fillWidth: true
                     columns: 2
                     columnSpacing: theme.edgeMargin * 2
@@ -457,6 +472,74 @@ QS.ShellRoot {
                         options: (root.settings.transforms || ["Normal"]).map((t, i) => ({ value: i, label: t }))
                         current: root.value(parent.m.name, "transform")
                         onChosen: v => root.edit(parent.m.name, "transform", v)
+                    }
+
+                    Label { text: "Brightness"; color: theme.subtle }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        readonly property bool modeKnown: displayGrid.m && (displayGrid.m.color_mode === "HDR" || displayGrid.m.color_mode === "SDR")
+                        readonly property var brightnessState: displayGrid.m ? Brightness.normalizeOutput(displayGrid.m) : null
+                        readonly property var requestedColorMode: root.value(root.selected, "color_mode")
+                        readonly property var hdrBrightness: displayGrid.m && displayGrid.m.color_mode === "HDR"
+                            ? Brightness.normalizeHdr(root.value(root.selected, "sdr_brightness"), displayGrid.m.hdr_sdr_range) : null
+                        readonly property bool hdrSettingsReady: displayGrid.m && displayGrid.m.hdr_settings
+                            && Brightness.normalizeHdr(displayGrid.m.hdr_settings.sdr_brightness, displayGrid.m.hdr_sdr_range) !== null
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: displayGrid.m && displayGrid.m.hdr_capable
+                            Label {
+                                text: "Color mode: " + (displayGrid.m ? displayGrid.m.color_mode : "unknown")
+                                    + (parent.parent.requestedColorMode !== (displayGrid.m ? displayGrid.m.color_mode : "unknown")
+                                        ? " → pending " + parent.parent.requestedColorMode : "")
+                                color: theme.fg
+                            }
+                            Item { Layout.fillWidth: true }
+                            Controls.Button {
+                                text: parent.parent.requestedColorMode !== displayGrid.m.color_mode
+                                    ? "Cancel pending mode change"
+                                    : displayGrid.m && displayGrid.m.color_mode === "HDR" ? "Switch to SDR" : "Switch to HDR"
+                                enabled: !root.busy && !root.pending && parent.parent.modeKnown
+                                    && (displayGrid.m.color_mode === "HDR" || parent.parent.hdrSettingsReady)
+                                    && !root.value(root.selected, "disabled")
+                                onClicked: root.edit(root.selected, "color_mode", parent.parent.requestedColorMode === "HDR" ? "SDR" : "HDR")
+                                Accessible.name: text
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: displayGrid.m && displayGrid.m.color_mode === "HDR" && parent.hdrBrightness !== null
+                            Controls.Slider {
+                                id: brightnessSlider
+                                Layout.fillWidth: true
+                                from: 0; to: 100; stepSize: 1
+                                enabled: !root.busy && !root.pending && !root.value(root.selected, "disabled")
+                                    && parent.parent.requestedColorMode !== "SDR"
+                                value: parent.parent.hdrBrightness ? parent.parent.hdrBrightness.percent : 0
+                                onMoved: {
+                                    if (root.value(root.selected, "color_mode") === "SDR") return
+                                    const nextRaw = Brightness.percentToRaw(value, displayGrid.m.hdr_sdr_range)
+                                    if (nextRaw !== null) root.edit(root.selected, "sdr_brightness", nextRaw)
+                                }
+                                Accessible.name: "HDR display brightness"
+                            }
+                            Label { text: Math.round(brightnessSlider.value) + "%" }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            font.pixelSize: theme.smallFontSize
+                            color: theme.subtle
+                            visible: displayGrid.m && (displayGrid.m.color_mode === "SDR"
+                                || displayGrid.m.color_mode === "HDR" && parent.hdrBrightness === null
+                                || displayGrid.m.color_mode === "unknown")
+                            text: displayGrid.m.color_mode === "SDR"
+                                ? (parent.brightnessState && parent.brightnessState.kind === "backlight"
+                                    ? "SDR backlight " + parent.brightnessState.percent + "% (hardware control)."
+                                    : "SDR backlight brightness unavailable for this output.")
+                                : displayGrid.m.color_mode === "HDR"
+                                    ? "HDR brightness mapping unavailable; controls are disabled."
+                                    : "Color mode unknown; controls are disabled."
+                        }
                     }
 
                     Label { text: "Primary"; color: theme.subtle }

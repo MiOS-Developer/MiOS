@@ -630,12 +630,13 @@ async def tailnet_login(request):
         return _refuse("temporarily_unavailable", 503) if wants_json else _page(
             "<p>MiOS cannot check your sign-in: the sign-in settings of this machine do not load.</p>", 503)
     if need and not wants_json:
-        step = await approvals.start_step(user, where, [_hash(address)])
+        step = await approvals.start_step(user, rows[0]["password_hash"], where, [_hash(address)])
         if step is None:
             return _page(NO_ANSWER, 503)
         response = RedirectResponse("/portal/second-step", status_code=303)
+        # A browser takes a __Host- cookie only with Path=/, and drops any other.
         response.set_cookie(own_cookie(request, approvals.STEP_COOKIE), step, max_age=approvals.STEP_S, httponly=True,
-                            samesite="strict", path="/portal/second-step", secure=request.scope["scheme"] == "https")
+                            samesite="strict", path="/", secure=request.scope["scheme"] == "https")
         return response
     if need and not await asyncio.to_thread(approvals.totp_ok, user, form.get("code", "")):
         if need["mode"] == "on":
@@ -650,6 +651,9 @@ async def tailnet_login(request):
         return JSONResponse({"token": token, "user": user, "expires_in": portal.PORTAL_SESSION_TTL},
                             headers={"Cache-Control": "no-store"})
     return _welcome(request, token, portal.PORTAL_SESSION_TTL)
+
+
+_TAILNET = ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48")
 
 
 async def device(address):
@@ -672,6 +676,9 @@ async def device(address):
         return (name if node.get("Tags") else f"{name}, {found['UserProfile']['LoginName']}",
                 [str(ipaddress.ip_interface(each).ip) for each in node["Addresses"]])
     except (OSError, ValueError, KeyError, TypeError, TimeoutError):
+        with suppress(ValueError):      # a tailnet address names one device by itself
+            if ipaddress.ip_address(address) in _TAILNET[":" in address]:
+                return address, [str(ipaddress.ip_address(address))]
         return address, []
 
 

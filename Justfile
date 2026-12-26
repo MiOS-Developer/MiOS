@@ -95,6 +95,11 @@ preflight:
 release-prep evidence +hosts:
     @python3 ./tools/check-release-readiness.py "$@"
 
+# Dry-run rollout receipt for the existing provisioning workflow. Never applies.
+[positional-arguments]
+rollout-preflight *args:
+    @python3 ./tools/check-rollout-preflight.py "$@"
+
 check-build-urls:
     @./tools/check-build-urls.sh
 
@@ -335,9 +340,10 @@ build: preflight flight-status
         -t {{LOCAL}} .; _rc=$?; exit $_rc
     @echo "[OK] Built: {{LOCAL}}"
 
-# The core profile (the [profiles] floor) of the same pipeline, without bound images, tagged
-# [image].core_local_tag: what CI publishes as [image].core_ref, and the base the IDE
-# ([ide].base_local_key) builds FROM whenever it is in the local store. The floor bakes no
+# The core image (the [profiles] floor) of the same pipeline, without bound images, tagged
+# [image].core_local_tag: what CI publishes as [image].core_ref, and the base the local
+# devcontainer ([build.images.devcontainer]) and the IDE ([ide].base_local_key) build FROM.
+# It is everything but the desktop, the apps and the users ([profiles.full.adds]). The floor bakes no
 # signed RPM ([build.rpm_artifacts] are signed only by phase bake-hyprland, outside core; CI's
 # core job passes no RPM key either), so the release key is used when given, not required.
 # Nor does the floor run the Portal phase ([desktop.portal.gecko].phase_script), the only reader
@@ -703,3 +709,12 @@ gate-rust-coverage mode="check":
     if mode == "ratchet" and not bad:
         open(path, "w").write(text)
     sys.exit(bad)
+
+# Optional native agent apps sidecar. No ordinary build depends on this recipe.
+# Default explicitly selects all native applications and fails closed until all
+# chosen payloads and the immutable Debian base have passed admission.
+agent-apps-plan selection="all":
+    python3 tools/mios-agent-apps-plan.py --config usr/share/mios/mios.toml --select {{quote(selection)}}
+
+build-agent-apps selection="all" artifacts=".":
+    python3 tools/mios-agent-apps-build.py --config usr/share/mios/mios.toml --select {{quote(selection)}} --artifacts {{quote(artifacts)}} --apply

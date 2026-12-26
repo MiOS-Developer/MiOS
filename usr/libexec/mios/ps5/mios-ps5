@@ -12,6 +12,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 YES=
+FLASH_PAIR=
 
 die() { echo "mios-ps5: $*" >&2; exit 1; }
 log() { echo "mios-ps5: $*" >&2; }
@@ -38,19 +39,26 @@ On a PC or on the PS5:
                          NetworkManager keyfile for the hotspot (0600)
   tailnet <authkey-file> [--root DIR]
                          one-shot tailnet enrollment via mios-tailscale-sync
+  send <[user@]host> [--image REF] [--remote-tmp DIR]
+                         transfer an image to a trusted build host and compare IDs
+  watch <log> [dev]      follow a log with optional per-device write statistics
+  flash --stick DEV --stick-model MODEL --disk DEV --disk-model MODEL
+        --image REPOSITORY@sha256:DIGEST --revision SHA [--wifi SSID PSK-FILE]
+        [--tailnet KEY-FILE]   verify and confirm the exact pair from a build checkout
 
 On the PS5, booted from the stick:
   m2-init                partition the M.2 SSD (PS5 OS must have formatted it)
-  m2-install [IMGREF] [--target-imgref REF]
+  m2-install [IMGREF] [--target-imgref REF] [--wifi SSID PSK-FILE] [--tailnet KEY-FILE]
                          bootc install onto the SSD; IMGREF is registry:REF,
                          oci-archive:PATH or containers-storage:REF
 
 Internal (image build and units):
   image-build <rpm-dir>  stage-1-init  stage1-build <out>  warm-reboot-load
-  clock-sync  gaming-session [--nested]
+  clock-sync  gaming-session [--nested]  wifi-firmware-check pre|post  wifi-firmware-hardware
   tailnet-cleanup
 
-Options: -y/--yes skips the ERASE confirmation.
+Options: -y/--yes skips confirmation for standalone commands only, never flash.
+TMPDIR (default /var/tmp) needs room for the image's largest layer.
 EOF
     exit 2
 }
@@ -540,6 +548,116 @@ kernel_has_module() {
         grep -qE "/(${m}|${m//_/-})\.ko\$" "$dir/modules.builtin" 2>/dev/null
 }
 
+# IW620 PCI identity from the PS5 loader's WLAN documentation and driver.
+# Do not run NXP-specific staging/recovery on a different PS5 WLAN device.
+wifi_iw620_present() {
+    local sys="$1" d vendor device seen=0 bad=0
+    [ -d "$sys" ] || { log "PCI inventory unavailable"; return 255; }
+    for d in "$sys"/*; do
+        [ -d "$d" ] || continue
+        seen=1
+        if ! vendor="$(cat "$d/vendor" 2>/dev/null)" ||
+           ! device="$(cat "$d/device" 2>/dev/null)" ||
+           [[ ! "$vendor" =~ ^0x[[:xdigit:]]{4}$ || ! "$device" =~ ^0x[[:xdigit:]]{4}$ ]]; then
+            bad=1
+            continue
+        fi
+        if [ "$vendor" = 0x1b4b ] && [ "$device" = 0x2b56 ]; then return 0; fi
+    done
+    if [ "$seen" -eq 0 ] || [ "$bad" -eq 1 ]; then
+        log "PCI inventory incomplete; cannot determine IW620 applicability"
+        return 255
+    fi
+    log "IW620 PCI device absent; skip NXP-specific boot stage"
+    return 1
+}
+
+# Return 1 only for an absent mount; a mounted but unexpected filesystem or
+# device is a failure. Never read the directory uncovered beneath the mount.
+wifi_loader_mount() {
+    local loader="$1" expected="$2" fstype source extra actual wanted
+    mountpoint -q -- "$loader" || return 1
+    read -r fstype source extra < <(findmnt -rn -M "$loader" -o FSTYPE,SOURCE) || return 2
+    [ "$fstype" = vfat ] && [ -z "$extra" ] || return 2
+    actual="$(readlink -e -- "$source")" && wanted="$(readlink -e -- "$expected")" || return 2
+    [ "$actual" = "$wanted" ] || return 2
+}
+
+# Stage only the console-owned mounted FAT payload. Install a new file with
+# the package's 0644 mode and normal system label, but never replace a stage.
+# A same-directory hard link is atomic and fails if another writer won.
+wifi_stage_missing() (
+    local source="$1" staged="$2" temp created=0
+    install -d -- "$(dirname "$staged")" || die "cannot create Wi-Fi firmware directory"
+    temp="$(mktemp "$(dirname "$staged")/.mios-wifi.XXXXXXXX")" || die "cannot create Wi-Fi firmware temporary file"
+    cleanup() {
+        if [ "$created" -eq 1 ] && [ "$temp" -ef "$staged" ]; then rm -f -- "$staged"; fi
+        rm -f -- "$temp"
+    }
+    trap cleanup EXIT
+    install -m 0644 -- "$source" "$temp" || die "cannot stage loader Wi-Fi firmware"
+    cmp -s -- "$source" "$temp" || die "loader Wi-Fi firmware copy verification failed"
+    if ln -T -- "$temp" "$staged"; then
+        created=1
+        if command -v restorecon >/dev/null; then
+            restorecon -- "$staged" || die "cannot label staged Wi-Fi firmware"
+        fi
+    fi
+    [ -f "$staged" ] && [ ! -L "$staged" ] && cmp -s -- "$source" "$staged" ||
+        die "Wi-Fi stage changed concurrently; preserve existing bytes"
+    created=0
+)
+
+# Firmware admission, not radio readiness. The original package's ExecStart
+# checks whether DST exists before searching /efi, /boot/efi and /boot; after
+# pre-admission DST is present so it cannot consume an uncovered directory.
+# Preserve its original boot-only module recovery; do not trigger it on a late
+# hotplug or perform any module operation in the MiOS helper.
+wifi_firmware_check() {
+    local phase="$1" loader="$2" dst="$3" fw="$4" path_param="$5" expected="$6" source= staged rc
+    case "$phase" in pre|post) ;; *) die "invalid firmware check phase: $phase" ;; esac
+    [[ "$fw" =~ ^nxp/[A-Za-z0-9._-]+\.bin$ ]] || die "unsafe PS5 firmware path"
+    if wifi_loader_mount "$loader" "$expected"; then
+        source="$loader/lib/$fw"
+        if [ -e "$source" ] || [ -L "$source" ]; then
+            [ -f "$source" ] && [ -s "$source" ] && [ ! -L "$source" ] ||
+                die "invalid loader-owned Wi-Fi firmware at $source"
+        fi
+    else
+        rc=$?
+        [ "$rc" -eq 1 ] || die "unexpected device or filesystem mounted at $loader"
+        log "PS5 loader partition unavailable; use only a valid previous stage"
+    fi
+    staged="$dst/$fw"
+    if [ -e "$staged" ] || [ -L "$staged" ]; then
+        [ -f "$staged" ] && [ -s "$staged" ] && [ ! -L "$staged" ] ||
+            die "invalid previously staged Wi-Fi firmware at $staged"
+        if [ -n "$source" ] && [ -f "$source" ]; then
+            cmp -s -- "$source" "$staged" ||
+                die "loader and staged Wi-Fi firmware differ; preserve both for operator review"
+        fi
+    elif [ "$phase" = pre ] && [ -n "$source" ] && [ -f "$source" ]; then
+        wifi_stage_missing "$source" "$staged"
+    else
+        die "missing Wi-Fi firmware: expected console loader payload on $loader or valid previous stage at $staged"
+    fi
+    if [ "$phase" = post ] && [ -n "$path_param" ]; then
+        [ -r "$path_param" ] && [ "$(cat "$path_param")" = "$dst" ] ||
+            die "Wi-Fi firmware_class path does not select $dst"
+    fi
+    log "Wi-Fi firmware $phase admission passed (not a radio readiness check)"
+}
+
+wifi_firmware_admission() {
+    local dst=/lib/firmware path_param=
+    wifi_iw620_present /sys/bus/pci/devices || die "IW620 hardware admission did not pass"
+    if [ -f /run/ostree-booted ]; then
+        dst=/etc/firmware
+        path_param=/sys/module/firmware_class/parameters/path
+    fi
+    wifi_firmware_check "$1" /boot/efi "$dst" "$WIFI_FW" "$path_param" "/dev/disk/by-partlabel/$FAT_PARTLABEL"
+}
+
 # Units of the stock-loader boot. Adapted from psboot-dev/images PR #18
 # build/boot-efi.mount, boot-efi-device.conf, boot-efi.rules, build/warm-reboot/*
 # and build/ps5/rootfs/usr/lib/udev/rules.d/70-ps5-bluetooth.rules.
@@ -564,6 +682,19 @@ Options=umask=0077,shortname=winnt,nofail
 
 [Install]
 WantedBy=local-fs.target
+EOF
+    # Request the optional mount in the same boot transaction, with the
+    # existing device wait timeout. Keep valid previous stages without a stick.
+    # Never auto-trigger the upstream stage on a later mount event.
+    put "$s/ps5-stage-firmware.service.d/10-mios-ps5-admission.conf" 0644 <<'EOF'
+[Unit]
+Wants=boot-efi.mount
+After=boot-efi.mount
+
+[Service]
+ExecCondition=/usr/libexec/mios/ps5/mios-ps5 wifi-firmware-hardware
+ExecStartPre=/usr/libexec/mios/ps5/mios-ps5 wifi-firmware-check pre
+ExecStartPost=/usr/libexec/mios/ps5/mios-ps5 wifi-firmware-check post
 EOF
     # Without a stick, local-fs.target would wait 90 s for it.
     put "$s/$dev.d/10-mios-ps5.conf" 0644 <<'EOF'
@@ -784,11 +915,36 @@ imgrefs() {
     TGT="$tgt"
 }
 
+# What makes bootc install of $SRC fail half way, checked before anything is
+# erased: room for the largest layer in TMPDIR, and the bound images, which bootc
+# takes from this machine's store.
+check_source() {
+    local img need free missing
+    case "$SRC" in containers-storage:*) img="${SRC#containers-storage:}" ;; *) return 0 ;; esac
+    podman image exists "$img" || die "no image $img in root's podman store"
+    need="$(podman history --format json "$img" |
+        python3 -I -c 'import json,sys; print(max(int(l.get("size", l.get("Size")) or 0) for l in json.load(sys.stdin)))')"
+    [ "$need" -gt 0 ] || die "cannot establish the largest layer size"
+    free="$(df -B1 --output=avail "${TMPDIR:-/var/tmp}" | tail -n 1 | tr -d ' ')"
+    [ "$free" -gt $((need + need / 20)) ] ||
+        die "${TMPDIR:-/var/tmp} has $((free / 1000000000)) GB free; the largest layer of $img needs $((need / 1000000000)) GB. Set TMPDIR to a bigger disk"
+    missing="$(podman run --pull=never --rm --network none --entrypoint /bin/sh "$img" -c \
+        'set -e; for f in /usr/lib/bootc/bound-images.d/*; do
+             [ -f "$f" ] || exit 1
+             grep "^Image=." "$f" || exit 1
+         done' | sed -n 's/^Image=//p' | sort -u |
+        while read -r i; do podman image exists "$i" </dev/null || echo "$i"; done)" || die "cannot inventory bound images"
+    if [ -n "$missing" ]; then
+        printf '%s\n' "$missing" | sed 's/^/mios-ps5: missing bound image: /' >&2
+        die "bootc needs every bound image of $img in this machine's root store"
+    fi
+}
+
 # bootc install to-filesystem of SRC into the mounted MNT, rooted at LABEL.
 # On a booted bootc host, bootc runs here (like psboot's ps5-install);
 # elsewhere in a container of the image (like make-disk.sh).
 bootc_install() {
-    local mnt="$1" label="$2" img
+    local mnt="$1" label="$2" img spool rc=0
     local common=(--root-mount-spec="LABEL=$label" --target-imgref "$TGT" "${TGT_ARGS[@]}"
         --skip-fetch-check --bootloader=none)
     log "bootc install $SRC -> $mnt (LABEL=$label, follows $TGT)"
@@ -801,20 +957,49 @@ bootc_install() {
             *) die "$SRC: off a booted bootc host only registry: and containers-storage: images install" ;;
         esac
         command -v podman >/dev/null || die "podman is needed to run bootc install here"
+        # bootc's image reader writes each layer to a temporary file first. A mount on
+        # /var/tmp does not move it: bootc mounts this machine's own /var/tmp on top.
+        spool="$(mktemp -d "${TMPDIR:-/var/tmp}/mios-ps5-spool.XXXXXX")"
         podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
             -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$mnt:/target" \
-            "$img" bootc install to-filesystem "${common[@]}" /target
+            -v "$spool:/mios-spool" -e TMPDIR=/mios-spool \
+            "$img" bootc install to-filesystem "${common[@]}" /target || rc=$?
+        rm -rf "$spool"
+        [ "$rc" = 0 ] || die "bootc install of $SRC failed ($rc)"
     fi
     # Mount point for boot-efi.mount: /boot is read-only once booted, and
     # with --bootloader=none bootc does not make it.
     mount -o remount,rw "$mnt"
     mkdir -p "$mnt/boot/efi"
+
+    local etc host
+    etc="$(etc_of "$mnt")"
+    # Static hostname on the installed root. bootc install does not carry the
+    # image's /etc/hostname (it is machine-specific), so a fresh PS5 came up as
+    # the base image's fallback name and Bluetooth advertised it; set it from
+    # SSOT [ps5].hostname here so the node name is right on first boot.
+    host="$(cfg hostname mios-ps5)"
+    printf '%s\n' "$host" | put "$etc/hostname" 0644
+    # The PS5 is a console: game controllers must pair without a desktop prompt.
+    # Make the adapter auto-powered and pairable by default. [ps5].bt_always_pairable
+    # and [ps5].bt_auto_enable override these in an overlay.
+    put "$etc/bluetooth/main.conf" 0644 <<EOF
+# Written by mios-ps5 bootc_install from SSOT [ps5].bt_*.
+[General]
+AlwaysPairable=$(cfg bt_always_pairable true)
+
+[Policy]
+AutoEnable=$(cfg bt_auto_enable true)
+EOF
+    log "staged hostname '$host' and Bluetooth defaults under $etc"
 }
 
 check_free_disk() {
     local dev="$1"
     [ -b "$dev" ] || die "$dev is not a block device"
-    if lsblk -nro MOUNTPOINTS "$dev" 2>/dev/null | grep -q .; then
+    local mounts
+    mounts="$(lsblk -nro MOUNTPOINTS "$dev")" || die "cannot inspect mounts on $dev"
+    if [ -n "$mounts" ]; then
         die "something on $dev is mounted: $(lsblk -nro NAME,MOUNTPOINTS "$dev" | tr '\n' ' ')"
     fi
 }
@@ -844,10 +1029,12 @@ make_stick() {
     fi
     need_root
     check_free_disk "$dev"
-    autoloader="${autoloader:-$(cfg autoloader_dir '')}"
+    if [ -z "$FLASH_PAIR" ]; then autoloader="${autoloader:-$(cfg autoloader_dir '')}"; fi
     [ -z "$autoloader" ] || [ -d "$autoloader" ] || die "no autoloader directory $autoloader"
     fat_mib="$(cfg fat_mib 512)"
     rescue="${rescue:-${image:-containers-storage:$(cfg image localhost/mios-ps5:latest)}}"
+
+    if [ "$rescue" != none ]; then imgrefs "$rescue" ""; fi
 
     log "$dev: p1 ext4 $RESCUE_LABEL (${rescue}), p2 FAT32 $FAT_LABEL/$FAT_PARTLABEL 1..${fat_mib} MiB"
     confirm "This erases everything on $dev."
@@ -855,7 +1042,7 @@ make_stick() {
     t="$(mktemp -d)"
     # shellcheck disable=SC2064 # expand now
     # rmdir, never rm -rf: a mount that would not let go keeps its files.
-    trap "umount '$t/fat' '$t/root' 2>/dev/null; rm -rf '$t/boot'; rmdir '$t/fat' '$t/root' '$t'" EXIT
+    trap "umount '$t/fat' '$t/root' 2>/dev/null || true; rm -rf '$t/boot'; rmdir '$t/fat' '$t/root' '$t'" EXIT
     mkdir -p "$t/fat" "$t/root" "$t/boot"
     if [ -n "${BOOT_DIR:-}" ]; then
         cp "$BOOT_DIR/bzImage" "$BOOT_DIR/initrd.img" "$t/boot/"
@@ -863,6 +1050,10 @@ make_stick() {
         boot_files "$image" "$t/boot"
     fi
 
+    if [ -n "$FLASH_PAIR" ]; then
+        [ "$(blockdev --getsize64 "$dev")" -gt "$((fat_mib * 1048576 + 67108864))" ] || die "stick too small"
+        flash_recheck
+    fi
     wipefs -a -q "$dev"
     # p1 listed first so it is number 1; the FAT sits at the front.
     sfdisk --quiet "$dev" <<EOF
@@ -873,17 +1064,26 @@ EOF
     partprobe "$dev" 2>/dev/null || blockdev --rereadpt "$dev" || true
     udevadm settle 2>/dev/null || sleep 2
     p1="$(part "$dev" 1)" p2="$(part "$dev" 2)"
+    # The old partitions' signatures survive the new table, and udev reports them
+    # until it has looked again: clear them, and name the type on every mount.
+    if [ -n "$FLASH_PAIR" ]; then
+        flash_recheck
+        [ "$(lsblk -dnro PKNAME "$p1")" = "${dev##*/}" ] &&
+            [ "$(lsblk -dnro PKNAME "$p2")" = "${dev##*/}" ] || die "wrong stick partitions"
+        [ "$(lsblk -dnro PARTLABEL "$p1")" = "$RESCUE_LABEL" ] &&
+            [ "$(lsblk -dnro PARTLABEL "$p2")" = "$FAT_PARTLABEL" ] || die "stale stick table"
+    fi
+    wipefs -a -q "$p1" "$p2"
     mkfs.ext4 -q -F -L "$RESCUE_LABEL" -O "$(cfg mkfs_ext4_features verity)" -m 1 "$p1"
     mkfs.vfat -F 32 -n "$FAT_LABEL" "$p2" >/dev/null
 
     if [ "$rescue" != none ]; then
-        imgrefs "$rescue" ""
-        mount "$p1" "$t/root"
+        mount -t ext4 "$p1" "$t/root"
         bootc_install "$t/root" "$RESCUE_LABEL"
         umount "$t/root"
     fi
 
-    mount "$p2" "$t/fat"
+    mount -t vfat "$p2" "$t/fat"
     cp "$t/boot/bzImage" "$t/boot/initrd.img" "$t/fat/"
     cfg vram 0x40000000 > "$t/fat/vram.txt"
     if [ -n "$netinst" ]; then
@@ -944,7 +1144,7 @@ root_image() {
     t="$(mktemp -d)"
     loop=""
     # shellcheck disable=SC2064 # expand now
-    trap "umount '$t/root' 2>/dev/null; [ -z \"\$loop\" ] || losetup -d \"\$loop\"; rmdir '$t/root' '$t'" EXIT
+    trap "umount '$t/root' 2>/dev/null || true; [ -z \"\$loop\" ] || losetup -d \"\$loop\"; rmdir '$t/root' '$t'" EXIT
     mkdir -p "$t/root" "$(dirname "$out")"
     rm -f "$img" "$out"
     truncate -s "$size" "$img"
@@ -1007,7 +1207,7 @@ stage_image() {
     if [ -b "$where" ]; then
         t="$(mktemp -d)"
         # shellcheck disable=SC2064 # expand now
-        trap "umount '$t' 2>/dev/null; rmdir '$t'" EXIT
+        trap "umount '$t' 2>/dev/null || true; rmdir '$t'" EXIT
         mount "$(part "$where" 1)" "$t"
         dest="$(var_of "$t")/lib/mios/ps5/$name"
     else
@@ -1156,34 +1356,55 @@ print("%s:%s" % (t, img["image"]) if img.get("image") else "")' 2>/dev/null || t
 }
 
 m2_install() {
-    local ref="" tgt="" p t fat="" k s hotspot
+    local ref="" tgt="" p t fat="" k s hotspot ssid="" pskf="" keyf=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --target-imgref) tgt="$2"; shift ;;
+            --wifi) ssid="$2"; pskf="$3"; shift 2 ;;
+            --tailnet) keyf="$2"; shift ;;
             -*) usage ;;
             *) [ -z "$ref" ] || usage; ref="$1" ;;
         esac
         shift
     done
     need_root
-    m2_partition
+    [ -z "$ssid" ] || [ -f "$pskf" ] || die "no passphrase file $pskf"
+    [ -z "$keyf" ] || [ -s "$keyf" ] || die "no tailnet key in $keyf"
+    if [ -n "$FLASH_PAIR" ]; then
+        flash_recheck
+        M2_LOOP="$(losetup -f --show -o "$((start * 512))" --sizelimit "$(((end - start + 1) * 512))" "$M2_DISK")"
+        p="$M2_LOOP"
+        trap 'losetup -d "$M2_LOOP"' EXIT
+    else
+        m2_partition
+    fi
     findmnt -rn -S "$p" >/dev/null && die "$p is mounted"
     ref="${ref:-$(default_imgref)}"
     imgrefs "$ref" "$tgt"
+    if [ -n "$FLASH_PAIR" ]; then check_source; fi
     log "installs $SRC to $p (LABEL=$ROOT_LABEL)"
     confirm "This erases $p."
 
     t="$(mktemp -d)"
     # shellcheck disable=SC2064 # expand now
-    trap "umount '$t/root' '$t/fat' 2>/dev/null; rmdir '$t/root' '$t/fat' '$t'; [ -z '$M2_LOOP' ] || losetup -d '$M2_LOOP'" EXIT
+    trap "umount '$t/root' '$t/fat' 2>/dev/null || true; rmdir '$t/root' '$t/fat' '$t'; [ -z '$M2_LOOP' ] || losetup -d '$M2_LOOP'" EXIT
     mkdir -p "$t/root" "$t/fat"
+    if [ -n "$FLASH_PAIR" ]; then
+        flash_recheck
+        [ "$(losetup -lnO BACK-FILE "$p")" = "$M2_DISK" ] || die "SSD backing device changed"
+        [ "$(losetup -lnbO OFFSET "$p")" = "$((start * 512))" ] || die "SSD offset changed"
+        [ "$(losetup -lnbO SIZELIMIT "$p")" = "$(((end - start + 1) * 512))" ] || die "SSD size changed"
+    fi
+    wipefs -a -q "$p"
     mkfs.ext4 -q -F -L "$ROOT_LABEL" -O "$(cfg mkfs_ext4_features verity)" "$p"
-    mount "$p" "$t/root"
+    mount -t ext4 "$p" "$t/root"
     bootc_install "$t/root" "$ROOT_LABEL"
+    if [ -n "$ssid" ]; then wifi "$ssid" "$pskf" --root "$t/root"; fi
+    if [ -n "$keyf" ]; then tailnet "$keyf" --root "$t/root"; fi
 
     # Carry the hotspot connection over, so the SSD system is online at once.
     hotspot="$(cfg hotspot_connection mios-ps5-hotspot).nmconnection"
-    if [ -f "/etc/NetworkManager/system-connections/$hotspot" ]; then
+    if [ -z "$FLASH_PAIR" ] && [ -f "/etc/NetworkManager/system-connections/$hotspot" ]; then
         put "$(etc_of "$t/root")/NetworkManager/system-connections/$hotspot" 0600 \
             < "/etc/NetworkManager/system-connections/$hotspot"
         log "carried $hotspot over"
@@ -1191,11 +1412,21 @@ m2_install() {
 
     # The FAT: stage-1 runs its kernel, which must see the SSD, so it is the
     # installed image's kernel and stage-1, not whatever made the stick.
-    if findmnt -rn /boot/efi >/dev/null; then
+    # On another machine /boot/efi is that machine's own ESP: never write there.
+    if [ -n "$FLASH_PAIR" ]; then
+        local loader
+        loader="$(part "$stick" 2)"
+        [ "$(blockdev --getdiskseq "$stick")" = "${approved%% *}" ] || die "loader disk changed"
+        check_free_disk "$stick"
+        [ "$(lsblk -dnro PKNAME "$loader")" = "${stick##*/}" ] || die "loader parent changed"
+        [ "$(lsblk -dnro PARTLABEL "$loader")" = "$FAT_PARTLABEL" ] || die "wrong loader"
+        mount -t vfat "$loader" "$t/fat"
+        fat="$t/fat"
+    elif [ "$(findmnt -rno PARTLABEL /boot/efi 2>/dev/null)" = "$FAT_PARTLABEL" ]; then
         fat=/boot/efi
     else
         [ -b "/dev/disk/by-partlabel/$FAT_PARTLABEL" ] || die "no loader partition ($FAT_PARTLABEL): is the stick in?"
-        mount "/dev/disk/by-partlabel/$FAT_PARTLABEL" "$t/fat"
+        mount -t vfat "/dev/disk/by-partlabel/$FAT_PARTLABEL" "$t/fat"
         fat="$t/fat"
     fi
     k="$(find "$t/root/ostree/deploy" -path '*/deploy/*/usr/lib/modules/*/vmlinuz' 2>/dev/null | head -n 1)"
@@ -1211,6 +1442,259 @@ m2_install() {
     sync
     cat "$fat/cmdline.txt"
     log "done. Reboot: stage-1 starts LABEL=$ROOT_LABEL, and LABEL=$RESCUE_LABEL when it is missing."
+}
+
+# ------------------------------------------------- from another machine
+
+# REF into HOST's root podman store as a zstd stream. podman load keeps the
+# stream, the unpacked archive and every layer in its TMPDIR at the same time
+# (2.4 times the image, measured), so the room is checked before sending.
+send() {
+    local host="" image="" rtmp=/var/tmp size id have
+    local -a ssh_cmd=(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes)
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --image) image="$2"; shift ;;
+            --remote-tmp) rtmp="$2"; shift ;;
+            -*) usage ;;
+            *) [ -z "$host" ] || usage; host="$1" ;;
+        esac
+        shift
+    done
+    [ -n "$host" ] || usage
+    [[ "$host" =~ ^([[:alnum:]_][[:alnum:]_.-]*@)?[[:alnum:]][[:alnum:].-]*$ ]] || die "invalid SSH destination"
+    [[ "$rtmp" =~ ^/[[:alnum:]_./-]+$ && "/$rtmp/" != */../* ]] || die "invalid absolute temporary directory"
+    need_root
+    command -v zstd >/dev/null || die "zstd is needed"
+    image="${image:-$(cfg image localhost/mios-ps5:latest)}"
+    image="${image#containers-storage:}"
+    [[ "$image" =~ ^[[:alnum:]][[:alnum:]_.:@/-]*$ ]] || die "invalid local image reference"
+    size="$(podman image inspect --format '{{.Size}}' "$image")" || die "no image $image"
+    [[ "$size" =~ ^[1-9][0-9]*$ ]] || die "missing local image size"
+    id="$(podman image inspect --format '{{.Id}}' "$image")"
+    [ -n "$id" ] || die "missing local image identity"
+    "${ssh_cmd[@]}" "$host" sudo -n bash -s -- "$size" "$(printf %q "$rtmp")" <<'EOF' || die "nothing sent"
+set -eu
+size="$1" tmp="$2" store="$(podman info --format '{{.Store.GraphRoot}}')"
+room() { df -B1 --output=avail "$1" | tail -n 1 | tr -d ' '; }
+t=$((size * 5 / 2)) s=$((size * 21 / 20))
+[ "$(stat -c %d "$tmp")" != "$(stat -c %d "$store")" ] || s=$((s + t))
+[ "$(room "$tmp")" -ge "$t" ] || { echo "$tmp has $(($(room "$tmp") / 1000000000)) GB free, needs $((t / 1000000000)) (--remote-tmp names another)" >&2; exit 1; }
+[ "$(room "$store")" -ge "$s" ] || { echo "$store has $(($(room "$store") / 1000000000)) GB free, needs $((s / 1000000000))" >&2; exit 1; }
+EOF
+    log "sending $image ($((size / 1000000000)) GB) to $host"
+    # shellcheck disable=SC2029 # rtmp expands here, quoted for the far shell
+    podman save --format docker-archive "$image" | zstd -q -T0 -3 |
+        "${ssh_cmd[@]}" -o ServerAliveInterval=30 "$host" \
+            "T=\$(sudo -n mktemp -d $(printf %q "$rtmp")/mios-ps5-load.XXXXXX) && { sudo -n env TMPDIR=\"\$T\" podman load; r=\$?; sudo -n rm -rf \"\$T\"; exit \$r; }"
+    # shellcheck disable=SC2029
+    have="$("${ssh_cmd[@]}" "$host" "sudo -n podman image inspect --format '{{.Id}}' $(printf %q "$image")")"
+    [ "$have" = "$id" ] || die "$host has $image as $have, not $id"
+    log "done: $host has $image ($id)"
+}
+
+# LOG as it grows, above a status line that moves while a step prints nothing.
+watch_log() {
+    local logf="$1" dev="${2:-}" pos=0 size now last=0 w prev="" s
+    dev="${dev#/dev/}"
+    [[ -z "$dev" || "$dev" =~ ^[[:alnum:]][[:alnum:]_.-]*$ ]] || die "invalid device name"
+    [ -f "$logf" ] || die "no log $logf"
+    size="$(stat -c %s -- "$logf")"
+    if [ "$size" -gt 2000 ]; then pos=$((size - 2000)); fi
+    while :; do
+        size="$(stat -c %s -- "$logf" 2>/dev/null || echo 0)"
+        [ "$size" -ge "$pos" ] || pos=0
+        if [ "$size" -gt "$pos" ]; then
+            printf '\r\033[K'
+            dd if="$logf" iflag=skip_bytes,count_bytes skip="$pos" count="$((size - pos))" status=none | tr '\r' '\n'
+            pos="$size"
+        fi
+        s="$(date +%T)"
+        if [ -n "$dev" ]; then
+            if w="$(awk '{print $7}' "/sys/class/block/$dev/stat" 2>/dev/null)" && [ -n "$w" ]; then
+                now="$(date +%s)"
+                s+="$(awk -v w="$w" -v p="${prev:-$w}" -v t=$((now - last)) -v d="$dev" \
+                    'BEGIN { printf "  %s: %.2f GB written, %.0f MB/s", d, w * 512 / 1e9, (t > 0) ? (w - p) * 512 / 1e6 / t : 0 }')"
+                prev="$w" last="$now"
+            else
+                s+="  $dev is NOT CONNECTED"
+            fi
+        fi
+        s+="  log quiet $(($(date +%s) - $(stat -c %Y -- "$logf" 2>/dev/null || date +%s))) s"
+        printf '\r\033[K%s' "$s"
+        sleep "${WATCH_SECONDS:-2}"
+    done
+}
+
+# Build-host flash is intentionally narrower than either standalone installer.
+# Read metadata only until the operator confirms the exact pair. Never pick a
+# device by partition label, by kernel enumeration order, or by model substring.
+flash_inventory() {
+    python3 -I -c '
+import json, sys
+stick, smodel, disk, dmodel = sys.argv[1:]
+rows = json.load(sys.stdin)["blockdevices"]
+def identify(path, model):
+    if not model.strip() or not model.isprintable():
+        sys.exit("invalid model")
+    matches = [r for r in rows if r["type"] == "disk" and (r["model"] or "").strip() == model]
+    if len(matches) != 1 or matches[0]["path"] != path:
+        sys.exit("wrong or ambiguous disk model: " + model)
+    r = matches[0]
+    ident = (r["wwn"] or r["serial"] or "").strip()
+    if not ident or not ident.isprintable() or r["tran"] != "usb" or int(r["log-sec"]) != 512:
+        sys.exit("expected an identified USB disk with 512-byte sectors")
+    if sum(1 for x in rows if x["type"]=="disk" and (x["wwn"] or x["serial"] or "").strip()==ident)!=1:
+        sys.exit("ambiguous hardware identity")
+    for child in [r] + r.get("children", []):
+        if (child is not r and (child["type"] != "part" or child.get("children"))) or child["ro"] is not False:
+            sys.exit("device is read-only or has active holders")
+        if not isinstance(child["mountpoints"], list) or any(child["mountpoints"]):
+            sys.exit("mounted or uninspectable disk, including a possible source filesystem")
+    return [path, model, ident, r["maj:min"], int(r["size"])]
+a, b = identify(stick, smodel), identify(disk, dmodel)
+if a[3] == b[3] or a[0] == b[0]: sys.exit("same disk")
+print(json.dumps([a,b], separators=(",",":")))
+' "$@"
+}
+
+# Verify the exact m2-init layout before touching either target, without
+# attaching a loop. A valid label alone cannot authorize arbitrary extents.
+flash_layout() {
+    python3 -I - "$M2_DISK" "$SECTORS" "$MBR_LBA" "$TAIL" "$ROOT_LABEL" <<'PY'
+import hashlib, struct, sys, zlib, uuid
+path, sectors, base, tail, label = sys.argv[1:]
+last = int(sectors) - int(tail) - 1
+primary = int(base) + 1
+first, limit = primary + 9, last - 9
+def check(ok):
+    if not ok: sys.exit("invalid or corrupt PS5 m2-init geometry")
+with open(path, "rb", buffering=0) as disk:
+    def read(at, n):
+        disk.seek(at * 512)
+        data = disk.read(n)
+        check(len(data) == n)
+        return data
+    def header(at, other, table):
+        raw = read(at, 92)
+        sig, ver, size, crc, reserved, here, alt, lo, hi, guid, offset, count, width, checksum = struct.unpack("<8sIIIIQQQQ16sQIII", raw)
+        check((sig, ver, size, reserved, here, alt, lo, hi, offset, count, width) ==
+              (b"EFI PART", 65536, 92, 0, at, other, first, limit, table, 32, 128))
+        check(zlib.crc32(raw[:16]+bytes(4)+raw[20:]) == crc)
+        entries = read(table, 4096)
+        check(zlib.crc32(entries) == checksum and not any(entries[128:]))
+        return guid, entries
+    guid, entries = header(primary, last, primary+1)
+    check((guid, entries) == header(last, primary, last-8))
+    kind, part, start, end, flags, name = struct.unpack("<16s16sQQQ72s", entries[:128])
+    check(kind == uuid.UUID("0fc63daf-8483-4772-8e79-3d69d8477de4").bytes_le)
+    check(any(guid) and any(part) and flags == 0 and name.decode("utf-16-le").rstrip("\0") == label)
+    check(start == (first+2047)//2048*2048 and end == (limit+1)//2048*2048-1 and start < end)
+    print(start, end, hashlib.sha256(guid+entries).hexdigest())
+PY
+}
+
+flash_snapshot() {
+    local dev seq loops
+    udevadm settle --timeout=10 || die "device inventory is unsettled"
+    for dev in "$stick" "$disk"; do
+        [ -b "$dev" ] || die "not a block device: $dev"
+        loops="$(losetup -j "$dev" -lnO NAME)" || die "cannot inspect loop users"
+        if [ -n "$loops" ]; then
+            [ "$dev" = "$disk" ] && [ "$loops" = "$M2_LOOP" ] || die "disk in use by another loop"
+        fi
+        seq="$(blockdev --getdiskseq "$dev")" || die "cannot identify $dev"
+        [[ "$seq" =~ ^[1-9][0-9]*$ ]] || die "missing disk sequence"
+        printf '%s ' "$seq"
+    done
+    lsblk --json --tree --bytes -o PATH,TYPE,MODEL,SERIAL,WWN,MAJ:MIN,RO,SIZE,MOUNTPOINTS,LOG-SEC,TRAN |
+        flash_inventory "$stick" "$smodel" "$disk" "$dmodel" || die "unsafe flash targets"
+    m2_check_disk
+    flash_layout
+}
+
+flash_recheck() {
+    local now
+    now="$(flash_snapshot)" || die "cannot re-identify targets"
+    [ "$now" = "$approved" ] || die "disk identity or PS5 layout changed"
+}
+
+# Verify the signed subject, pinned source and locally installed manifest.
+flash_provenance() {
+    python3 -I -c '
+import base64,json,sys
+digest, rev = sys.argv[1:]
+for line in sys.stdin:
+    stmt=json.loads(base64.b64decode(json.loads(line)["payload"],validate=True))
+    if stmt.get("predicateType")!="https://slsa.dev/provenance/v1": continue
+    src=stmt["predicate"]["buildDefinition"]["externalParameters"]["source"]
+    if (src["uri"].lower().removesuffix(".git") in ("https://github.com/mios-dev/mios","https://github.com/mios-developer/mios")
+        and src["digest"]["sha1"]==rev and any(s["digest"].get("sha256")==digest for s in stmt["subject"])):
+        sys.exit(0)
+sys.exit("no matching signed PS5 provenance")
+' "$@"
+}
+
+flash_image() {
+    local ref="$1" rev="$2" key digest verified="" metadata
+    [[ "$ref" =~ ^ghcr[.]io/mios-(dev|developer)/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] || die "supply an immutable MiOS registry digest"
+    [[ "$rev" =~ ^[0-9a-f]{40}$ ]] || die "supply the full reviewed source revision"
+    digest="${ref##*@sha256:}"
+    for key in /usr/share/pki/containers/mios-cosign{,-backup}.pub; do
+        [ -s "$key" ] || continue
+        if cosign verify --key "$key" "$ref" >/dev/null &&
+           cosign verify-attestation --type https://slsa.dev/provenance/v1 --key "$key" "$ref" |
+               flash_provenance "$digest" "$rev"; then verified=1; break; fi
+    done
+    [ -n "$verified" ] || die "signature or provenance not verified"
+    metadata="$(podman image inspect --format '{{.Os}} {{.Architecture}} {{.Digest}} {{index .Labels "org.opencontainers.image.revision"}}' "$ref")"
+    [ "$metadata" = "linux amd64 sha256:$digest $rev" ] || die "local image digest, platform or revision mismatch"
+    bash "$HERE/../../../../tools/ps5-verify-image.sh" "$ref" --store root --revision "$rev" || die "PS5 image checks failed"
+}
+
+flash() {
+    local stick="" disk="" smodel="" dmodel="" image="" revision="" approved="" layout start end
+    local M2_DISK="" dargs=() seen=" "
+    [ -z "$YES" ] || die "flash requires interactive confirmation"
+    while [ "$#" -gt 0 ]; do
+        [[ "$seen" != *" $1 "* ]] || die "duplicate flash option: $1"
+        seen+="$1 "
+        case "$1" in
+            --stick) stick="$2" ;;
+            --disk) disk="$2" ;;
+            --stick-model) smodel="$2" ;;
+            --disk-model) dmodel="$2" ;;
+            --image) image="$2" ;;
+            --revision) revision="$2" ;;
+            --wifi) [ -n "$2" ] && [ -f "$3" ] && [ -s "$3" ] || die "invalid Wi-Fi input"; dargs+=("$1" "$2" "$3"); shift ;;
+            --tailnet) [ -f "$2" ] && [ -s "$2" ] || die "invalid tailnet input"; dargs+=("$1" "$2") ;;
+            *) usage ;;
+        esac
+        shift 2
+    done
+    need_root
+    [ -n "$stick" ] && [ -n "$disk" ] && [ -n "$smodel" ] && [ -n "$dmodel" ] || usage
+    [ -t 0 ] && [ -t 2 ] || die "flash requires an interactive terminal"
+    stick="$(readlink -e -- "$stick")" || die "cannot resolve stick"
+    disk="$(readlink -e -- "$disk")" || die "cannot resolve SSD"
+    M2_DISK="$disk"
+    approved="$(flash_snapshot)" || die "unsafe targets"
+    layout="${approved##*$'\n'}"
+    read -r start end _ <<<"$layout"
+    [[ "${TMPDIR:-}" != *"'"* ]] || die "unsafe scratch directory"
+    flash_image "$image" "$revision"
+    imgrefs "containers-storage:$image" "$image"
+    check_source
+    log "Verified $image at $revision. Device sequences, models, IDs and SSD layout: $approved"
+    confirm "Erase $stick and partition 1 of $disk?"
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    local YES=1 FLASH_PAIR=1 BOOT_DIR=""
+    flash_recheck
+    ( make_stick "$stick" --image "$image" --rescue none )
+    flash_recheck
+    ( m2_install "containers-storage:$image" --target-imgref "$image" "${dargs[@]}" )
+    log "Writer exited successfully. Read-back and physical console acceptance remain separate."
 }
 
 # ---------------------------------------------------------------- network
@@ -1325,6 +1809,9 @@ case "$cmd" in
     stage-image) stage_image "${args[@]}" ;;
     m2-init) [ "${#args[@]}" -eq 0 ] || usage; m2_init ;;
     m2-install) m2_install "${args[@]}" ;;
+    send) send "${args[@]}" ;;
+    watch) [ "${#args[@]}" -ge 1 ] && [ "${#args[@]}" -le 2 ] || usage; watch_log "${args[@]}" ;;
+    flash) flash "${args[@]}" ;;
     wifi) need_root; wifi "${args[@]}" ;;
     tailnet) need_root; tailnet "${args[@]}" ;;
     tailnet-cleanup) tailnet_cleanup ;;
@@ -1333,6 +1820,8 @@ case "$cmd" in
     stage1-build) stage1_build "${args[0]:-}" ;;
     warm-reboot-load) warm_reboot_load ;;
     clock-sync) clock_sync ;;
+    wifi-firmware-check) [ "${#args[@]}" -eq 1 ] || usage; wifi_firmware_admission "${args[0]}" ;;
+    wifi-firmware-hardware) [ "${#args[@]}" -eq 0 ] || usage; wifi_iw620_present /sys/bus/pci/devices ;;
     gaming-session) gaming_session "${args[@]}" ;;
     *) usage ;;
 esac

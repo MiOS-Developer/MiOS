@@ -3,6 +3,10 @@
 # AI-related: automation/61-flatpak-bake.sh, etc/xdg/mimeapps.list, usr/share/mios/mios.toml, usr/bin/mios-portal, tools/native/mios-browser/src/main.rs, usr/libexec/mios/mios-hermes-browser, usr/libexec/mios/mios-app-type, usr/libexec/mios/mios-launch, usr/libexec/mios/mios-open-url
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# These fixtures execute private helpers. MiOS permits that in its build directory.
+if [[ -z ${TMPDIR:-} && -d ${MIOS_BUILD_DIR:-} && -w ${MIOS_BUILD_DIR:-} ]]; then
+    export TMPDIR="$MIOS_BUILD_DIR"
+fi
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 # Execute the real bridge tail in a private filesystem fixture. Retire only
@@ -46,6 +50,9 @@ mios_err() { echo "ERROR $*"; }
 mios_skip() { echo "SKIP $*"; }
 export MIOS_DESKTOP_FLATPAKS=org.example.ResolverDefault
 EOF
+# This fixture never applies extra data. Leave the host sysctl mounts untouched.
+printf '#!/bin/sh\necho rw\n' > "$TMP/bin/findmnt"
+chmod +x "$TMP/bin/findmnt"
 cat > "$TMP/bin/flatpak" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -53,14 +60,29 @@ printf '%s\n' "$*" >> "$MIOS_TEST_FLATPAK_LOG"
 case "$1" in
     remote-list)
         if [[ "$*" == *'--columns=name,url'* ]]; then
-            printf 'flathub\thttps://example.invalid/flathub\nfedora\toci+https://example.invalid/fedora\n'
+            printf 'flathub\thttps://example.invalid/flathub\n'
+            [[ -z "${MIOS_TEST_REMOTE:-}" || -f "$MIOS_TEST_REMOTE" ]] && printf 'fedora\toci+https://example.invalid/fedora\n'
         else
-            printf 'flathub\nfedora\n'
+            echo flathub
+            [[ -z "${MIOS_TEST_REMOTE:-}" || -f "$MIOS_TEST_REMOTE" ]] && echo fedora
         fi
         exit 0 ;;
-    remote-modify) exit 0 ;;
-    remote-add) exit "${MIOS_TEST_REMOTE_RC:-0}" ;;
+    remote-modify)
+        if [[ "$*" == *'-- fedora'* && -n "${MIOS_TEST_REMOTE:-}" ]]; then
+            [[ -f "$MIOS_TEST_REMOTE" && "${MIOS_TEST_ENABLE_FAIL:-0}" == 0 ]] || exit 8
+        fi ;;
+    remote-add)
+        if [[ -n "${MIOS_TEST_REMOTE:-}" ]]; then
+            [[ "$*" == *'fedora oci+https://registry.fedoraproject.org'* ]] || exit 6
+            touch "$MIOS_TEST_REMOTE"
+        fi
+        exit "${MIOS_TEST_REMOTE_RC:-0}" ;;
+    remote-info)
+        [[ -f "$MIOS_TEST_REMOTE" && "${MIOS_TEST_METADATA_FAIL:-0}" == 0 ]] || exit 9
+        [[ "$*" == *'--show-runtime fedora org.gnome.'* ]] || exit 10
+        printf 'org.fedoraproject.Platform/x86_64/%s\n' "$MIOS_TEST_BRANCH" ;;
     install)
+        [[ "${*: -1}" != org.fedoraproject.Platform ]] || exit 11
         # The real daemon must answer without DISPLAY; a dummy address is insufficient.
         dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames >/dev/null
         if [[ "$*" == *'fedora org.gnome.Epiphany'* ]] &&
@@ -111,8 +133,15 @@ export MIOS_TEST_OCI_PID="$TMP/oci-pid"
 export PATH="$TMP/bin:$PATH" MIOS_TEST_FLATPAK_LOG="$TMP/calls"
 export MIOS_USR_DIR="$TMP/lib" MIOS_SHARE_DIR="$TMP/share"
 export MIOS_DESKTOP_FLATPAKS='fedora:org.gnome.Epiphany,com.google.ChromeDev'
+# Exercise application startup alone. An inherited preseed can already own
+# the OCI bus name and mask the omitted-start negative control below.
+export MIOS_DESKTOP_RUNTIME_PRESEED=''
 unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
-bash "$TMP/automation/61-flatpak-bake.sh" > "$TMP/success" 2>&1
+bash "$TMP/automation/61-flatpak-bake.sh" > "$TMP/success" 2>&1 || {
+    rc=$?
+    cat "$TMP/success" >&2
+    exit "$rc"
+}
 grep -q 'OK 2 refs installed, 0 failed' "$TMP/success"
 grep -q 'MIOS_FLATPAK_BAKE_INSTALLED=2' "$TMP/lib/state/flatpak-bake.env"
 ! kill -0 "$(cat "$MIOS_TEST_OCI_PID")" 2>/dev/null
@@ -159,6 +188,47 @@ if MIOS_DESKTOP_FLATPAKS=gnome-nightly:org.gnome.Nautilus.Devel MIOS_TEST_REMOTE
     echo 'FAIL remote setup error returned success' >&2; exit 1
 fi
 echo 'PASS remote creation failure propagates'
+# Regression: a fresh system lacks the Fedora OCI remote, and the provider
+# advertises multiple branches. Preseed must add/enable first, use the actual
+# selected application's runtime, and never turn optional failure into fake
+# required-application success.
+(
+    p="$TMP"
+    export MIOS_TEST_REMOTE="$TMP/fedora-added" MIOS_DESKTOP_RUNTIME_PRESEED=fedora:org.fedoraproject.Platform
+    : > "$p/calls"
+    export MIOS_DESKTOP_FLATPAKS=fedora:org.gnome.Epiphany,fedora:org.gnome.Other
+    export MIOS_TEST_BRANCH=f45
+    bash "$p/automation/61-flatpak-bake.sh" >"$p/success" 2>&1
+    grep -Fq 'OK 2 refs installed, 0 failed' "$p/success"
+    test "$(grep -Fc 'install --system --noninteractive --assumeyes --or-update fedora runtime/org.fedoraproject.Platform/x86_64/f45' "$p/calls")" = 1
+    test "$(grep -n 'remote-add.*fedora' "$p/calls" | head -1 | cut -d: -f1)" -lt "$(grep -n 'remote-info.*fedora' "$p/calls" | head -1 | cut -d: -f1)"
+    echo 'PASS fresh remote setup, exact declared runtime and deduplicated preseed'
+    : > "$p/calls"
+    MIOS_TEST_BRANCH=f46 bash "$p/automation/61-flatpak-bake.sh" >"$p/rolling" 2>&1
+    grep -Fq 'fedora runtime/org.fedoraproject.Platform/x86_64/f46' "$p/calls"
+    test 0 = "$(grep -Fc '/f45' "$p/calls")"
+    echo 'PASS rolling provider branch is discovered rather than hard-coded'
+    : > "$p/calls"
+    MIOS_TEST_METADATA_FAIL=1 bash "$p/automation/61-flatpak-bake.sh" >"$p/metadata" 2>&1
+    grep -Fq 'runtime metadata unavailable; application install will decide' "$p/metadata"
+    test 0 = "$(grep -Fc 'install --system --noninteractive --assumeyes --or-update fedora runtime/' "$p/calls")"
+    grep -Fq 'OK 2 refs installed, 0 failed' "$p/metadata"
+    echo 'PASS unavailable runtime metadata defers to required application install'
+    MIOS_TEST_FAILED_APP=runtime/ bash "$p/automation/61-flatpak-bake.sh" >"$p/runtime-fail" 2>&1
+    grep -Fq 'install returned non-zero' "$p/runtime-fail"
+    grep -Fq 'OK 2 refs installed, 0 failed' "$p/runtime-fail"
+    echo 'PASS optional runtime install failure remains warning only'
+    if MIOS_TEST_FAILED_APP=org.gnome. bash "$p/automation/61-flatpak-bake.sh" >"$p/app-fail" 2>&1; then
+        echo 'FAIL required app returned success' >&2; exit 1
+    fi
+    grep -Fq 'ERROR 0 refs installed, 2 failed' "$p/app-fail"
+    echo 'PASS required application failure still fails stage'
+    if MIOS_TEST_ENABLE_FAIL=1 bash "$p/automation/61-flatpak-bake.sh" >"$p/enable-fail" 2>&1; then
+        echo 'FAIL required remote enable failure returned success' >&2; exit 1
+    fi
+    grep -Fq 'remote setup failed; application install will decide' "$p/enable-fail"
+    echo 'PASS remote enable failure never bypassed'
+)
 mkdir -p "$TMP/share/vendored directory"
 export MIOS_SHARE_DIR="$TMP/share/vendored directory"
 mkdir -p "$MIOS_SHARE_DIR/vendored"
@@ -168,13 +238,24 @@ echo 'PASS local bundle path with spaces installs through quoted argv'
 export MIOS_TEST_BROWSER_LOG="$TMP/browser-argv"
 export HERMES_BROWSER_PROFILE_DIR="$TMP/profile" HERMES_BROWSER_LOG="$TMP/browser.log"
 unset HERMES_BROWSER_APP_ID MIOS_CHROME_FLATPAK_ID
-bash "$ROOT/usr/libexec/mios/mios-hermes-browser" start >/dev/null
+# Capture the browser arguments at the wrapper boundary in the checkout.
+sed 's|/usr/libexec/mios/mios-flatpak-run |flatpak run |' "$ROOT/usr/libexec/mios/mios-hermes-browser" > "$TMP/browser"
+bash "$TMP/browser" start >/dev/null
 grep -Fxq com.google.ChromeDev "$TMP/browser-argv"
 grep -Fxq -- '--remote-debugging-address=127.0.0.1' "$TMP/browser-argv"
-HERMES_BROWSER_APP_ID=org.chromium.Chromium bash "$ROOT/usr/libexec/mios/mios-hermes-browser" start >/dev/null
+HERMES_BROWSER_APP_ID=org.chromium.Chromium bash "$TMP/browser" start >/dev/null
 grep -Fxq org.chromium.Chromium "$TMP/browser-argv"
 echo 'PASS Chrome Dev CDP default and explicit browser override'
-python3 - "$ROOT" <<'PY'
+# A clean checkout ships hand-written entries only. Render the build outputs
+# in the fixture, leaving the source tree and the host desktop untouched.
+FD_APPS="$ROOT/usr/share/applications"
+if [[ ! -f "$FD_APPS/mios-portal.desktop" ]]; then
+    mkdir -p "$TMP/desktop/usr/share"
+    cp -R "$FD_APPS" "$TMP/desktop/usr/share/applications"
+    MIOS_TOML="$ROOT/usr/share/mios/mios.toml" "${MIOS_GEN_BIN:-mios-gen}" render-desktop --root "$TMP/desktop"
+    FD_APPS="$TMP/desktop/usr/share/applications"
+fi
+python3 - "$ROOT" "$FD_APPS" <<'PY'
 import os, sys, tomllib
 root = sys.argv[1]
 with open(os.path.join(root, 'usr/share/mios/mios.toml'), 'rb') as source:
@@ -187,7 +268,7 @@ assert next(p for p in config['build']['phases']['list'] if p['name'] == 'flatpa
 portal = config['desktop']['portal']['launcher']
 assert portal == config['desktop']['portal']['gecko']['binary'] == 'mios-portal', portal
 assert portal in config['desktop']['launchers'], portal
-assert os.path.isfile(os.path.join(root, 'usr/share/applications', portal + '.desktop'))
+assert os.path.isfile(os.path.join(sys.argv[2], portal + '.desktop'))
 assert config['aliases']['browser'] == portal, config['aliases']['browser']
 assert config.get('browser', {}).get('default') in (None, portal), config['browser'].get('default')
 assert config['mios-find']['aliases']['web'] == portal, config['mios-find']['aliases']['web']
@@ -198,9 +279,11 @@ assert portal in config['browser']['family']['firefox']
 browsers = {a['id']: a for a in config['desktop']['apps'] if a.get('role') == 'browser'}
 assert portal not in browsers and not any(f.split(':')[-1] == portal for f in apps)
 assert [i for i, a in browsers.items() if a.get('default') is not False] == [], browsers
-for app_id in ('app.zen_browser.zen', 'org.gnome.Epiphany', 'com.google.ChromeDev'):
+for app_id in ('org.gnome.Epiphany', 'com.google.ChromeDev'):
     assert app_id in browsers and any(f.split(':')[-1] == app_id for f in apps), app_id
-print('PASS SSOT names MiOS-Portal the one default browser; Zen, Epiphany and Chrome Dev stay secondary flatpaks')
+assert 'app.zen_browser.zen' not in browsers and all(f.split(':')[-1] != 'app.zen_browser.zen' for f in apps)
+assert 'mios-zen' not in config['desktop']['launchers'] and not os.path.exists(os.path.join(sys.argv[2], 'mios-zen.desktop'))
+print('PASS SSOT names MiOS-Portal the default browser, retains Epiphany and Chrome Dev, and excludes retired Zen')
 PY
 # The real resolvers, against the vendor SSOT of this tree only (no host or user layer).
 NOLAYER="$TMP/no-layer"
@@ -259,13 +342,14 @@ def check(desktop):
     named = desktop['default_applications']['launchers']
     need(named[:1] == [portal], 'portal-not-first', named)
     # render-desktop lists every type a named launcher declares, so the projection is web-only too.
-    need(all(types(n) <= BROWSER for n in named), 'projection-not-web-only', {n: sorted(types(n) - BROWSER) for n in named})
-    need('mios-zen' in launchers and not types('mios-zen') & BROWSER, 'zen-web-type', sorted(types('mios-zen') & BROWSER))
-    need(zen_before - BROWSER <= types('mios-zen'), 'zen-lost-type', sorted(zen_before - BROWSER - types('mios-zen')))
+    need(all(n in launchers and types(n) <= BROWSER for n in named), 'projection-not-web-only', {n: sorted(types(n) - BROWSER) for n in named})
+    if 'mios-zen' in launchers:
+        need(not types('mios-zen') & BROWSER, 'zen-web-type', sorted(types('mios-zen') & BROWSER))
+        need(zen_before - BROWSER <= types('mios-zen'), 'zen-lost-type', sorted(zen_before - BROWSER - types('mios-zen')))
     rivals = {n: sorted(types(n) & types(portal)) for n in launchers if n != portal and types(n) & types(portal)}
     need(not rivals, 'rival-web-type', rivals)
 check(shipped)
-print('PASS SSOT gives the four web types and %u to MiOS-Portal alone, heads a web-only [desktop.default_applications] with it, and leaves mailto, PDF, feeds and XML to mios-zen')
+print('PASS SSOT gives only the four web types and %u to MiOS-Portal and leaves non-web associations alone')
 def zen_first(d): d['default_applications']['launchers'] = ['mios-zen'] + d['default_applications']['launchers']
 def zen_listed_after(d): d['default_applications']['launchers'] = d['default_applications']['launchers'] + ['mios-zen']
 def zen_mime(d): d['launchers']['mios-zen']['mime_type'] = 'x-scheme-handler/http;x-scheme-handler/https;'
@@ -285,6 +369,9 @@ for plant, expect in ((zen_first, 'portal-not-first'), (zen_listed_after, 'proje
                       (portal_mailto, 'portal-not-web-only'), (portal_pdf, 'portal-not-web-only'),
                       (rival_html, 'rival-web-type')):
     planted = copy.deepcopy(shipped)
+    # The legacy handler exists only in upgrade scenarios, never in the shipped SSOT.
+    if plant in (zen_first, zen_listed_after, zen_mime, zen_drops_mailto):
+        planted['launchers']['mios-zen'] = {'mime_type': ''.join(t + ';' for t in sorted(zen_before - BROWSER))}
     plant(planted)
     try:
         check(planted)
@@ -310,7 +397,7 @@ done
 # program it Execs is checked here, in the tree: shipped, as an executable file, at the absolute path
 # the [Desktop Entry] Exec names. Prints that path, or the finding.
 fd_ships_portal() {
-    local entry="$1/usr/share/applications/mios-portal.desktop" prog
+    local entry="${2:-$1/usr/share/applications}/mios-portal.desktop" prog
     [ -f "$entry" ] || { echo "ships: mios-portal.desktop is not shipped"; return 1; }
     prog="$(awk '/^\[/ { main = ($0 == "[Desktop Entry]"); next } main && /^Exec=/ { sub(/^Exec=/, ""); sub(/[ \t].*/, ""); print; exit }' "$entry")"
     case "$prog" in /*) ;; *) echo "ships: mios-portal.desktop Execs '$prog', not an absolute path"; return 1 ;; esac
@@ -319,13 +406,13 @@ fd_ships_portal() {
     fi
     printf '%s\n' "$prog"
 }
-PORTAL_PROG="$(fd_ships_portal "$ROOT")" || { echo "FAIL $PORTAL_PROG" >&2; exit 1; }
+PORTAL_PROG="$(fd_ships_portal "$ROOT" "$FD_APPS")" || { echo "FAIL $PORTAL_PROG" >&2; exit 1; }
 echo "PASS the tree ships $PORTAL_PROG, the program mios-portal.desktop Execs, as an executable file"
 # ships_plant <name> <expected finding>: ships_<name> mutates a minimal copy of the tree that passes first.
 ships_plant() {
     local name="$1" expect="$2" t="$TMP/ships/$1" out
     mkdir -p "$t/usr/share/applications" "$t${PORTAL_PROG%/*}"
-    cp "$ROOT/usr/share/applications/mios-portal.desktop" "$t/usr/share/applications/"
+    cp "$FD_APPS/mios-portal.desktop" "$t/usr/share/applications/"
     cp -p "$ROOT$PORTAL_PROG" "$t$PORTAL_PROG"
     out="$(fd_ships_portal "$t")" || { echo "FAIL the unplanted copy for $name fails the shipped-program check: $out" >&2; exit 1; }
     "ships_$name" "$t"
@@ -384,6 +471,10 @@ fd_fixture() {
         "$r/user-flatpak/share/applications" "$r/flatpak/share/applications" "$r/usr/share/applications"
     cp "$2"/*.desktop "$r/shipped/applications/"
     [ -z "${3:-}" ] || cp -R "$3/." "$r/etc-xdg/"
+    # Model an existing non-web handler on upgraded systems independently
+    # of the current image's launchers.
+    printf '[Desktop Entry]\nType=Application\nName=Legacy Zen\nExec=/usr/bin/zen %%u\nMimeType=%s;\n' \
+        "${FD_NON_WEB// /;}" > "$r/exports/mios-zen.desktop"
     for app in app.zen_browser.zen org.gnome.Epiphany org.mozilla.firefox; do
         printf '[Desktop Entry]\nType=Application\nName=%s\nExec=/usr/bin/flatpak run %s @@u %%u @@\nMimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;\nX-Flatpak=%s\n' \
             "$app" "$app" "$app" > "$r/exports/$app.desktop"
@@ -419,7 +510,7 @@ fd_guard() {
     for type in $FD_TYPES; do
         grep -E '^MimeType=' "$entry" | tr ';=' '\n\n' | grep -Fxq "$type" \
             || { echo "guard: mios-portal.desktop does not declare $type"; return 1; }
-        if grep -E '^MimeType=' "$apps/mios-zen.desktop" | tr ';=' '\n\n' | grep -Fxq "$type"; then
+        if grep -E '^MimeType=' "$r/exports/mios-zen.desktop" | tr ';=' '\n\n' | grep -Fxq "$type"; then
             echo "guard: mios-zen.desktop declares $type"; return 1
         fi
     done
@@ -488,14 +579,14 @@ plant_no_default_list() { rm -f "$1/etc-xdg/mimeapps.list"; }
 plant_stray_gnome_list() { fd_stray_list "$1/etc-xdg/gnome-mimeapps.list"; }
 plant_stray_hyprland_list() { fd_stray_list "$1/etc-xdg/hyprland-mimeapps.list"; }
 plant_zen_launcher_mime() {
-    local f="$1/shipped/applications/mios-zen.desktop"
+    local f="$1/exports/mios-zen.desktop"
     if grep -q '^MimeType=' "$f"; then
         sed -i 's|^MimeType=|&text/html;x-scheme-handler/http;x-scheme-handler/https;|' "$f"
     else
         sed -i 's|^\[Desktop Entry\]$|&\nMimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;|' "$f"
     fi
 }
-plant_zen_drops_non_web() { sed -i '/^MimeType=/d' "$1/shipped/applications/mios-zen.desktop"; }
+plant_zen_drops_non_web() { sed -i '/^MimeType=/d' "$1/exports/mios-zen.desktop"; }
 plant_portal_without_url() { sed -i 's|^Exec=\(.*\) %u$|Exec=\1|' "$1/shipped/applications/mios-portal.desktop"; }
 plant_portal_without_mime() { sed -i '/^MimeType=/d' "$1/shipped/applications/mios-portal.desktop"; }
 plant_portal_claims_mailto() { sed -i 's|^MimeType=.*|&x-scheme-handler/mailto;|' "$1/shipped/applications/mios-portal.desktop"; }
@@ -507,23 +598,23 @@ plant_portal_removed_association() { printf '\n[Removed Associations]\nx-scheme-
 # The layer before MiOS-Portal took the browser types: mios-zen.desktop declared them, the portal's
 # Exec took no URL and it declared none, and no list shipped.
 plant_pre_portal_layer() {
-    sed -i -e '/^MimeType=/d' -e "s|^\[Desktop Entry\]\$|&\nMimeType=$FD_ZEN_TYPES|" "$1/shipped/applications/mios-zen.desktop"
+    sed -i -e '/^MimeType=/d' -e "s|^\[Desktop Entry\]\$|&\nMimeType=$FD_ZEN_TYPES|" "$1/exports/mios-zen.desktop"
     plant_portal_without_url "$1"; plant_portal_without_mime "$1"; plant_no_default_list "$1"
 }
 # The layer before the web-only scope: the portal declared and was the listed default for every type
 # mios-zen.desktop had declared, mailto and PDF included, and mios-zen.desktop declared none.
 plant_pre_web_only_layer() {
     local type
-    sed -i '/^MimeType=/d' "$1/shipped/applications/mios-zen.desktop"
+    sed -i '/^MimeType=/d' "$1/exports/mios-zen.desktop"
     sed -i "s|^MimeType=.*|MimeType=$FD_ZEN_TYPES|" "$1/shipped/applications/mios-portal.desktop"
     for type in $FD_NON_WEB; do printf '%s=mios-portal.desktop;\n' "$type" >> "$1/etc-xdg/mimeapps.list"; done
 }
 FDT="$TMP/freedesktop"
 FD_BEFORE="$FDT/before"
-fd_fixture "$FD_BEFORE" "$ROOT/usr/share/applications" "$ROOT/etc/xdg"
+fd_fixture "$FD_BEFORE" "$FD_APPS" "$ROOT/etc/xdg"
 plant_pre_portal_layer "$FD_BEFORE"
 out="$(fd_session "$FD_BEFORE")" || { echo "FAIL the pre-portal reference layer: $out" >&2; exit 1; }
-fd_fixture "$FDT/shipped" "$ROOT/usr/share/applications" "$ROOT/etc/xdg"
+fd_fixture "$FDT/shipped" "$FD_APPS" "$ROOT/etc/xdg"
 fd_guard "$FDT/shipped" || { echo 'FAIL the shipped freedesktop layer does not make MiOS-Portal the default browser for web content only' >&2; exit 1; }
 echo 'PASS gio and xdg-mime resolve http, https and html to mios-portal.desktop over exported Flatpaks and the Fedora lists (GNOME, Hyprland, none), with every Exec program a fixture stub'
 for type in $FD_NON_WEB; do
@@ -534,7 +625,7 @@ done
 fd_plant() {
     local name="$1" expect="$2" out
     rm -rf "${FDT:?}/${name:?}"
-    fd_fixture "$FDT/$name" "$ROOT/usr/share/applications" "$ROOT/etc/xdg"
+    fd_fixture "$FDT/$name" "$FD_APPS" "$ROOT/etc/xdg"
     "plant_$name" "$FDT/$name"
     if out="$(fd_guard "$FDT/$name")"; then
         echo "FAIL planted $name still passed the freedesktop guard" >&2; exit 1

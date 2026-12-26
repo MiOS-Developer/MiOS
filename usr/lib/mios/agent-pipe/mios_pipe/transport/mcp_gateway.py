@@ -23,6 +23,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from mios_config import _toml_section
+from mios_pipe.kernel.config import env_str
 from mios_mcp_manifest import validate_tool_manifest
 from mios_pipe.transport.mcp_schema import (          # noqa: F401 -- re-exported: importers and tests use mios_mcp
     convert_mcp_to_openai_schema,
@@ -570,7 +571,7 @@ async def _mcp_probe_server(cfg: dict) -> None:
 
 async def _mcp_client_startup() -> None:
     """Read all declarative registries, probe every enabled server concurrently."""
-    if os.environ.get("MIOS_MCP_CLIENT_DISABLED", "").strip().lower() in {"1", "true", "yes"}:
+    if env_str("MIOS_MCP_CLIENT_DISABLED", "").strip().lower() in {"1", "true", "yes"}:
         log.info("mcp client: disabled by env (MIOS_MCP_CLIENT_DISABLED)")
         return
     servers = _mcp_load_registry()

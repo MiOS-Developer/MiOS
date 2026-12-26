@@ -5,7 +5,7 @@
 use serde_json::{json, Value as Json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -53,6 +53,7 @@ pub enum Action {
 pub struct Repo {
     pub name: String,
     pub url: String,
+    pub label: String,
 }
 
 /// [ide] resolved against the layered SSOT, every ${MIOS_*} reference expanded.
@@ -63,6 +64,7 @@ pub struct Ide {
     pub image: String,
     pub home: PathBuf,
     pub workspaces: PathBuf,
+    pub workspace_file: String,
     /// The host directory [ide].system_root is mounted over, inside `workspaces`.
     pub system_mount: PathBuf,
     pub repos: Vec<Repo>,
@@ -152,6 +154,15 @@ impl Ide {
             ));
         }
         let root = text(doc, &exports, "workspace.root")?;
+        let workspace_file = text(doc, &exports, "workspace.code_workspace")?;
+        if !repo_name_ok(&workspace_file)
+            || workspace_file.starts_with('.')
+            || !workspace_file.ends_with(".code-workspace")
+        {
+            return Err(
+                "[workspace].code_workspace must be a plain .code-workspace filename".into(),
+            );
+        }
         let system_root = text(doc, &exports, "ide.system_root")?;
         let system_name = Path::new(&system_root)
             .strip_prefix(&root)
@@ -176,9 +187,18 @@ impl Ide {
                         "[workspace].repos entry {name:?} needs a plain name and an https:// url"
                     ));
                 }
+                if repos.iter().any(|r: &Repo| r.name == name) {
+                    return Err(format!("[workspace].repos names {name:?} twice"));
+                }
+                let label = entry
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or(name);
                 repos.push(Repo {
                     name: name.to_owned(),
                     url,
+                    label: label.to_owned(),
                 });
             }
         }
@@ -213,6 +233,7 @@ impl Ide {
             home,
             system_mount: workspaces.join(system_name),
             workspaces,
+            workspace_file,
             repos,
             migrate_from,
             settings: strings(doc, "ide.settings")?,
@@ -311,12 +332,78 @@ pub fn merge_settings(source: &Json, target: Option<&str>) -> Result<Option<Stri
             added = true;
         }
     }
+    // The generated IDE commands must reach the editor even with terminal focus.
+    // Preserve a user's explicit negative entry and all existing unrelated values.
+    let capture = "terminal.integrated.commandsToSkipShell";
+    if let (Some(required), Some(existing)) = (src.get(capture).and_then(Json::as_array), obj.get_mut(capture).and_then(Json::as_array_mut)) {
+        for item in required.iter().filter_map(Json::as_str).filter(|v| !v.starts_with('-')) {
+            if !existing.iter().any(|v| v.as_str() == Some(item) || v.as_str() == Some(&format!("-{item}"))) {
+                existing.push(Json::String(item.to_owned()));
+                added = true;
+            }
+        }
+    }
     if !added {
         return Ok(None);
     }
     serde_json::to_string_pretty(&have)
         .map(|t| Some(t + "\n"))
         .map_err(|e| e.to_string())
+}
+
+/// Add every SSOT keybinding whose key (case-insensitive) is absent; the operator's own rows stay.
+pub fn merge_keybindings(source: &str, target: Option<&str>) -> Result<Option<String>, String> {
+    let src: Json = serde_json::from_str(source).map_err(|e| format!("SSOT keybindings: {e}"))?;
+    let src = src
+        .as_array()
+        .ok_or("the SSOT code-server keybindings are not a JSON array")?;
+    let Some(text) = target else {
+        return serde_json::to_string_pretty(&Json::Array(src.clone()))
+            .map(|t| Some(t + "\n"))
+            .map_err(|e| e.to_string());
+    };
+    let mut have: Json = serde_json::from_str(text)
+        .map_err(|e| format!("the IDE keybindings.json does not parse ({e}); left as it is"))?;
+    let rows = have
+        .as_array_mut()
+        .ok_or("the IDE keybindings.json is not a JSON array; left as it is")?;
+    let mut seen: std::collections::BTreeSet<String> = rows
+        .iter()
+        .filter_map(|row| row.get("key").and_then(Json::as_str).map(str::to_lowercase))
+        .collect();
+    let mut added = false;
+    for row in src {
+        let Some(key) = row.get("key").and_then(Json::as_str) else {
+            continue;
+        };
+        if seen.insert(key.to_lowercase()) {
+            rows.push(row.clone());
+            added = true;
+        }
+    }
+    if !added {
+        return Ok(None);
+    }
+    serde_json::to_string_pretty(&have)
+        .map(|t| Some(t + "\n"))
+        .map_err(|e| e.to_string())
+}
+
+/// Install the versioned, source-owned workspace extension in code-server's
+/// actual data directory, not the operator's unrelated home or skel.
+fn seed_workspace_extension(root: &Path, data: &Path) -> Result<usize, String> {
+    let source = root.join("usr/share/mios/extensions/mios-workspace");
+    if !source.is_dir() { return Ok(0); }
+    let manifest: Json = serde_json::from_str(&fs::read_to_string(source.join("package.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    if manifest["publisher"] != "mios" || manifest["name"] != "mios-workspace" {
+        return Err("unexpected MiOS workspace extension identity".into());
+    }
+    let version = manifest["version"].as_str().filter(|v| !v.is_empty() && v.split('.').count() == 3 && v.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))).ok_or("invalid MiOS workspace extension version")?;
+    let target = data.join("extensions").join(format!("mios.mios-workspace-{version}"));
+    if fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err("workspace extension target is a symlink".into());
+    }
+    copy_missing(&source, &target).map_err(|e| e.to_string())
 }
 
 /// Copy every file under `src` that `dst` lacks (directories made as needed); links are skipped.
@@ -446,6 +533,61 @@ fn first_present(root: &Path, rels: &[String]) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Publish the workspace beside the checkouts, not inside a checkout or at
+/// the deployed root. An existing operator file is never replaced. A symlink
+/// or non-file is not a workspace and is refused rather than followed.
+fn seed_workspace(ide: &Ide) -> Result<bool, String> {
+    let target = ide.workspaces.join(&ide.workspace_file);
+    let existing = || match fs::symlink_metadata(&target) {
+        Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => Ok(true),
+        Ok(_) => Err(format!(
+            "{}: expected a regular workspace file",
+            target.display()
+        )),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("{}: {e}", target.display())),
+    };
+    if existing()? {
+        return Ok(false);
+    }
+    let want = crate::workspace::render_code_workspace_rows(
+        ide.repos
+            .iter()
+            .map(|repo| (repo.label.as_str(), repo.name.as_str())),
+    );
+    // Atomic publication without replacing a concurrently created workspace.
+    let tmp = ide
+        .workspaces
+        .join(format!(
+            ".{}.{}.{}",
+            ide.workspace_file,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|e| e.to_string())?
+                .as_nanos()
+        ));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let result = (|| {
+        file.write_all(want.as_bytes()).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        match fs::hard_link(&tmp, &target) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                if existing()? { Ok(false) } else { Err("workspace disappeared concurrently".into()) }
+            },
+            Err(e) => Err(format!("{}: {e}", target.display())),
+        }
+    })();
+    drop(file);
+    let _ = fs::remove_file(&tmp);
+    result
+}
+
 /// The ExecStartPre, run as the operator under its user manager. Err fails the start (the unit
 /// retries): the home or the directory of its socket missing or not the caller's.
 pub fn prepare(
@@ -512,16 +654,36 @@ pub fn prepare(
     }
     if let Some(src) = first_present(root, &ide.keybindings) {
         let target = data.join("User/keybindings.json");
-        if fs::symlink_metadata(&target).is_err() {
-            fs::copy(&src, &target).map_err(|e| format!("{}: {e}", target.display()))?;
-            log(format!("seeded keybindings from {}", src.display()));
+        let source = fs::read_to_string(&src).map_err(|e| format!("{}: {e}", src.display()))?;
+        let have = fs::read_to_string(&target).ok();
+        match merge_keybindings(&source, have.as_deref()) {
+            Ok(Some(text)) => {
+                fs::write(&target, text).map_err(|e| format!("{}: {e}", target.display()))?;
+                log(format!(
+                    "merged the SSOT keybindings ({}) into the IDE",
+                    src.display()
+                ));
+            }
+            Ok(None) => {}
+            Err(e) => log(format!("WARN: {e}")),
         }
+    }
+    match seed_workspace_extension(root, &data) {
+        Ok(n) if n > 0 => log(format!("seeded the MiOS workspace extension ({n} file(s))")),
+        Ok(_) => {}
+        Err(e) => log(format!("WARN: workspace extension seed skipped ({e})")),
     }
     if let Some(why) = web_dir_problem(&ide.web_dir, me) {
         return Err(why);
     }
     if clone {
         sync_checkouts(ide, log);
+    }
+    if seed_workspace(ide)? {
+        log(format!(
+            "seeded multi-root workspace {}",
+            ide.workspaces.join(&ide.workspace_file).display()
+        ));
     }
     Ok(())
 }
@@ -623,6 +785,7 @@ username = "op"
 [workspace]
 root = "/workspaces"
 primary = "MiOS"
+code_workspace = "mios.code-workspace"
 repos = [
   { name = "MiOS", url = "https://example.invalid/MiOS.git" },
   { name = "mios-bootstrap", url = "https://example.invalid/mios-bootstrap.git" },
@@ -742,6 +905,14 @@ clone_timeout_s = 5
         );
         assert!(merge_settings(&src, Some("// jsonc\n{}")).is_err());
         assert!(merge_settings(&src, Some("[1]")).is_err());
+        let keys = r#"[{"key":"ctrl+alt+h","command":"mios.home"}]"#;
+        let merged = merge_keybindings(keys, Some(r#"[{"key":"ctrl+b t","command":"x"}]"#))
+            .unwrap()
+            .unwrap();
+        assert!(merged.contains("ctrl+alt+h"));
+        assert!(merged.contains("ctrl+b t"));
+        assert!(merge_keybindings(keys, Some(&merged)).unwrap().is_none());
+        assert!(merge_keybindings(keys, Some("{}")).is_err());
     }
 
     #[test]
@@ -784,6 +955,22 @@ clone_timeout_s = 5
     }
 
     #[test]
+    fn keybinding_merge_keeps_operator_remaps_and_adds_missing_shortcuts() {
+        let source = r#"[{"key":"ctrl+alt+t","command":"mios.terminal"},{"key":"ctrl+alt+p","command":"workbench.action.showCommands"}]"#;
+        let old = r#"[{"key":"CTRL+ALT+T","command":"mine"}]"#;
+        let merged = merge_keybindings(source,Some(old)).unwrap().unwrap();
+        let rows: Json = serde_json::from_str(&merged).unwrap();
+        assert_eq!(rows[0]["command"], "mine");
+        assert_eq!(rows[1]["command"], "workbench.action.showCommands");
+        assert!(merge_keybindings(source,Some(&merged)).unwrap().is_none());
+        assert!(merge_keybindings(source,Some("not JSON")).is_err());
+        let caps = json!({"terminal.integrated.commandsToSkipShell":["mios.terminal","runCommands"]});
+        let old= r#"{"terminal.integrated.commandsToSkipShell":["-mios.terminal","mine"]}"#;
+        let merged:Json=serde_json::from_str(&merge_settings(&caps,Some(old)).unwrap().unwrap()).unwrap();
+        assert_eq!(merged["terminal.integrated.commandsToSkipShell"],json!(["-mios.terminal","mine","runCommands"]));
+    }
+
+    #[test]
     fn prepare_needs_the_closed_socket_directory_and_seeds_the_ssot_settings() {
         use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
@@ -797,9 +984,13 @@ clone_timeout_s = 5
         fs::create_dir_all(root.join("etc/skel/.local/share/code-server/User")).unwrap();
         fs::write(
             root.join("etc/skel/.local/share/code-server/User/keybindings.json"),
-            "[]",
+            r#"[{"key":"ctrl+b t","command":"workbench.action.terminal.toggleTerminal"}]"#,
         )
         .unwrap();
+        let extension = root.join("usr/share/mios/extensions/mios-workspace");
+        fs::create_dir_all(&extension).unwrap();
+        fs::write(extension.join("package.json"), r#"{"publisher":"mios","name":"mios-workspace","version":"1.0.1"}"#).unwrap();
+        fs::write(extension.join("extension.js"), "exports.activate = () => {}").unwrap();
         let mut ide = rooted(d.path());
         ide.web_dir = d.path().join("web");
         ide.repos.clear();
@@ -815,10 +1006,14 @@ clone_timeout_s = 5
                 .unwrap(),
             json!({"editor.fontSize": 15})
         );
-        assert_eq!(
-            fs::read_to_string(user.join("keybindings.json")).unwrap(),
-            "[]"
-        );
+        assert!(fs::read_to_string(user.join("keybindings.json"))
+            .unwrap()
+            .contains("ctrl+b t"));
+        let installed = ide.data_dir().join("extensions/mios.mios-workspace-1.0.1");
+        assert!(installed.join("extension.js").is_file());
+        fs::write(installed.join("extension.js"), "existing user copy").unwrap();
+        assert_eq!(seed_workspace_extension(&root, &ide.data_dir()).unwrap(), 0);
+        assert_eq!(fs::read_to_string(installed.join("extension.js")).unwrap(), "existing user copy");
         assert!(ide.system_mount.is_dir(), "the deployed root's mountpoint");
         fs::create_dir_all(&ide.web_dir).unwrap();
         let mode = |m| fs::set_permissions(&ide.web_dir, fs::Permissions::from_mode(m)).unwrap();
@@ -834,11 +1029,35 @@ clone_timeout_s = 5
     }
 
     #[test]
+    fn workspace_seed_uses_repo_folders_beside_checkouts_and_preserves_operator_file() {
+        let d = tempfile::tempdir().unwrap();
+        let ide = rooted(d.path());
+        fs::create_dir_all(&ide.workspaces).unwrap();
+        let target = ide.workspaces.join(&ide.workspace_file);
+        assert!(seed_workspace(&ide).unwrap());
+        let document: Json = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
+        assert_eq!(
+            document["folders"],
+            json!([
+                {"path":"MiOS","name":"MiOS"},
+                {"path":"mios-bootstrap","name":"mios-bootstrap"}
+            ])
+        );
+        fs::write(&target, "operator workspace").unwrap();
+        assert!(!seed_workspace(&ide).unwrap());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "operator workspace");
+        fs::remove_file(&target).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", &target).unwrap();
+        assert!(seed_workspace(&ide).is_err());
+    }
+
+    #[test]
     fn a_failed_clone_only_warns() {
         let d = tempfile::tempdir().unwrap();
         let mut ide = rooted(d.path());
         ide.repos = vec![Repo {
             name: "nowhere".into(),
+            label: "Nowhere".into(),
             url: format!("https://127.0.0.1:1/{}.git", "nowhere"),
         }];
         fs::create_dir_all(&ide.workspaces).unwrap();

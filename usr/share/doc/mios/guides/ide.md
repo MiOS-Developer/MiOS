@@ -49,10 +49,26 @@ Everything the IDE keeps is under `[paths].var_ide_dir` (tmpfiles.d, the operato
 
 Every one of them, `[workspace].primary` included, is the operator's own clone, so files save and git
 works. The deployed root is mounted read-only beside them at `[ide].system_root`. code-server opens
-`[ide].open`, the multi-root workspace of the checkouts. At every start
+`[ide].open`, the canonical multi-root workspace beside the checkouts. Core and devcontainer images carry the generated workspace definition; it does not embed private checkout content or credentials. The runtime preparation seeds the same workspace in the persistent mount (without replacing an existing operator file), and clones missing repos from [workspace].repos. A fresh bare image carries the definition until the normal IDE/devcontainer lifecycle hydrates the checkouts. At every start
 `miosd ide prepare` merges the SSOT code-server settings (`.dotfiles/code-server/settings.json`,
 or its byte copy in the image's skel) into the IDE's settings -- only keys the IDE lacks, never
 replacing the operator's -- and clones any missing checkout; a failed clone only warns.
+
+## Start page and mobile keyboard
+
+The MiOS Workspace extension is seeded in the IDE's actual extension directory.
+The default opens **MiOS Home**, not a maximized terminal. Set `mios.startInTerminal`
+to true if you prefer to start directly in TmuxOS.
+
+With Blink Code on iOS, connect to the MiOS mesh and run `code <IDE HTTPS URL>`
+in Blink's local shell. Use the editor shortcuts projected from `[keybindings]`:
+Ctrl+Alt+H (home), T (terminal), N (new terminal), A (AI), G (agents), M (monitor),
+P (command palette), O (quick open), F (search), E (Explorer), S (source control).
+The desktop's Ctrl+Alt+Shift+T/A/G/M aliases invoke the same system actions.
+Ctrl+B remains the TmuxOS prefix while a terminal has focus. If an iOS/Blink
+shortcut intercepts a combination, reassign that app shortcut in Blink's
+Config > Keyboard > Blink Shortcuts; the server cannot change a local app's settings.
+Existing custom editor bindings are retained when missing global shortcuts are seeded.
 
 ## Sending changes upstream
 In the IDE's terminal, after `gh auth login` once:

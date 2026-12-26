@@ -9,10 +9,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { DesktopFacts, Facts, SpecNode, View } from "../../usr/lib/mios/ts/portal/facts.ts";
-import { appLinks, deviceFrameHref, frameHref, joinPath, openTarget, parseRoute, parseUrlTemplate, portalJoinHref, portalRoot, routeHref, serveHref, sshHref, startPlace, webTerminal } from "../../usr/lib/mios/ts/portal/links.ts";
+import { appLinks, DEVICE_FRAME_ALLOW, deviceFrameHref, frameHref, joinPath, nanokvmCaptureMode, nanokvmStreamPath, nanokvmVideoMode, openTarget, parseRoute, peerDesktopHref, parseUrlTemplate, portalJoinHref, portalRoot, routeHref, serveHref, sshHref, startPlace, webTerminal } from "../../usr/lib/mios/ts/portal/links.ts";
 import { desktopOptions, filterDelivery, ideTiles, rdpFilename } from "../../usr/lib/mios/ts/portal/desktops.ts";
 import { appGroups, buildView, hostRows, laneRows, offReason, stubView } from "../../usr/lib/mios/ts/portal/view.ts";
-import { drawer, esc, MACHINE_PAGES, renderAccounts, renderApps, renderBlockedFrame, renderChart, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderJoin, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "../../usr/lib/mios/ts/portal/render.ts";
+import { drawer, esc, MACHINE_PAGES, renderAccounts, renderApps, renderBlockedFrame, renderChart, renderChatOff, renderDesktopLaunch, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderJoin, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "../../usr/lib/mios/ts/portal/render.ts";
 import { homeCss, styleOf, styleVars, withVendorStyle } from "../../usr/lib/mios/ts/portal/styles.ts";
 import { aggregate, answerState, embedHref, gb, keepOf, meshCss, nextLive, renderBand, parseStats, renderLiveDesktops, renderMachineCard, renderMeshOverview, renderMeshStrip, selfStats, statsUrl, streamOf, STATS_OBJECT } from "../../usr/lib/mios/ts/portal/mesh.ts";
 import type { HostLive, MeshStats } from "../../usr/lib/mios/ts/portal/mesh.ts";
@@ -20,7 +20,7 @@ import { glassCss } from "../../usr/lib/mios/ts/portal/styles.ts";
 import { limitsOf, staleStyleNotice } from "../../usr/lib/mios/ts/portal/view.ts";
 import { parseToml } from "../../usr/lib/mios/ts/portal/toml.ts";
 import { buildBundle, vendorStyle, vendorStylePrelude } from "../../usr/lib/mios/ts/portal/bundle.ts";
-import { fetchLatestFeed } from "../../usr/lib/mios/ts/portal/app.ts";
+import { desktopNavigation, fetchLatestFeed, peerUsesFrame } from "../../usr/lib/mios/ts/portal/app.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "../..");
@@ -265,6 +265,23 @@ test("apps: serve routes and [urls] merged on the port key, grouped by [ports.ca
   assert.ok(!ids.includes("chrome_cdp") && !ids.includes("agent_pipe") && !ids.includes("llm_light"), "hide_apps and the portal route itself are not tiles");
 });
 
+
+test("a shared cluster service stays up from its catalog address when this machine's loopback is down", () => {
+  const f = facts();
+  f.ssot.cluster = { workloads: { "open-webui": { tailscale_service: "open-webui", port_key: "open_webui", class: "K" } }, per_blade: { cockpit: "the console of the Blade it runs on" } };
+  f.probes.apps.open_webui = { ok: false, ms: 1 };
+  f.probes.services = { "open-webui": { ok: true, ms: 4 } };
+  const owui = appGroups(f).flatMap((g) => g.tiles).find((t) => t.id === "open_webui")!;
+  assert.equal(owui.primary.via, "service");
+  assert.equal(owui.primary.href, "https://open-webui.tail1234.ts.net/");
+  assert.equal(owui.requireAuth, true);
+  assert.equal(owui.tone, "ok", "the shared name answered");
+  assert.equal(owui.ms, 4);
+  f.probes.services = { "open-webui": { ok: false, ms: 4 } };
+  const down = appGroups(f).flatMap((g) => g.tiles).find((t) => t.id === "open_webui")!;
+  assert.notEqual(down.primary.via, "service", "nobody serves the shared name: this machine's own route");
+});
+
 test("the chat pane opens Open WebUI at its own address, never through the Portal proxy it cannot start under", () => {
   const f = facts();
   assert.equal(buildView(f).chat, "https://open-webui.tail1234.ts.net/", "its shared address wins");
@@ -389,7 +406,12 @@ test("another machine's page: its own Portal in a frame, or why not and what is 
   assert.match(why("MiOS-DEV"), /data-state="off"><h3>The Portal on MiOS-DEV does not answer/);
   assert.match(why("mios-ps5"), /data-state="off"><h3>mios-ps5 is off/);
   assert.match(why("x570"), /data-state="off"><h3>Storage is not available on X570/);
-  assert.match(why("x570", "desktops"), /data-desktop-host="x570" open/);
+  assert.match(why("x570", "desktops"), /data-desktop-host="x570"/);
+  assert.equal(peerUsesFrame(view.hosts.find(h => h.name === "b550")!, "desktops"), false);
+  assert.equal(peerUsesFrame(view.hosts.find(h => h.name === "b550")!, "storage"), true);
+  const selectedDesktop = why("b550", "desktops", "https://b550.tail1234.ts.net/#/desktops");
+  assert.match(selectedDesktop, /data-desktop-host="b550"[^]*data-desktop-slot="b550"/);
+  assert.doesNotMatch(selectedDesktop, /<iframe|data-desktop-host="x570"/);
   assert.match(why("<gone>"), /data-state="error" role="alert"><h3>No machine is called \u201c&lt;gone&gt;/);
 });
 
@@ -402,6 +424,12 @@ test("a frame opens only https names of one tailnet, and carries no session", ()
   assert.equal(frame("https://eviltail1234.ts.net/"), "");
   assert.equal(frame("https://b550.tail1234.ts.net/", { protocol: "http:", hostname: "localhost" }), "");
   assert.equal(frameHref("https://b550.tail1234.ts.net/", "storage", here, ""), "");
+  // The same rule for a machine's desktop on top of this page: its own page only, never a link this tailnet does not own.
+  const desk = (link: string, at = here) => peerDesktopHref(link, at, "tail1234.ts.net");
+  assert.equal(desk("https://mios-b550.tail1234.ts.net/#/@mios-b550/desktops"), "https://mios-b550.tail1234.ts.net/portal/desktop?own=1");
+  for (const bad of ["https://evil.example/#/@mios-b550/desktops", "http://mios-b550.tail1234.ts.net/#/@mios-b550/desktops",
+    "https://mios-b550.tail1234.ts.net/x#/@mios-b550/desktops", "/portal/desktop?c=a", "javascript:alert(1)"]) assert.equal(desk(bad), "", bad);
+  assert.equal(desk("https://mios-b550.tail1234.ts.net/#/@mios-b550/desktops", { protocol: "http:", hostname: "localhost" }), "");
 });
 
 test("page addresses: a tab, a machine and a service; the last place comes back, search and chat after signing in", () => {
@@ -631,7 +659,7 @@ test("every device joins by the Portal's service name: join address, QR code and
   assert.equal((join.match(/<svg/g) || []).length, 1, "one QR code: the address row does not repeat it");
   assert.equal(renderJoin(""), "");
   const v = buildView(facts(), null, here);
-  assert.match(renderDesktops(v), /Join from another device/);
+  assert.doesNotMatch(renderDesktops(v), /Join from another device|data-delivery/);
   assert.doesNotMatch(renderDesktops({ ...v, join: "" }), /Join from another device/);
   // The desktop rows: a same-origin page becomes absolute on the join name; native clients get host:port to copy or scan.
   const d = desktops("blade");
@@ -658,6 +686,55 @@ test("a private remote desktop handoff opens the destination's Portal", () => {
   assert.deepEqual(option.actions.map(a => [a.label, a.href]), [["Open on host Portal", target.browser]]);
 });
 
+test("Remote desktops page has exactly one direct primary, alternatives collapsed, no duplicate copy or QR", () => {
+  const f = desktops("blade");
+  const t = f.targets.find(t => t.entry === "mios" && t.transport === "guacamole-browser")!;
+  t.browser = "/portal/desktop?c=generated-test";
+  const options = desktopOptions(f).options;
+  const html = renderDesktopLaunch(options, "ok", "", []);
+  const main = html.split("<details data-desktop-other>")[0];
+  assert.match(main, /href="\/portal\/desktop\?c=generated-test" data-act="desktop-launch">Open desktop<\/a>/);
+  const nav: string[] = [];
+  const here = { location: { origin: "https://portal.tail1234.ts.net", assign: (p: string) => nav.push(p) } } as unknown as Window;
+  Object.defineProperty(here, "top", { value: here });
+  assert.equal(desktopNavigation(here, "/portal/desktop?c=generated-test"), true);
+  assert.deepEqual(nav, ["/portal/desktop?c=generated-test"]);
+  const otherOrigin = { location: { origin: "https://peer.tail1234.ts.net", assign: (p: string) => nav.push(p) } } as unknown as Window;
+  const foreign = { location: here.location, top: otherOrigin } as unknown as Window;
+  assert.equal(desktopNavigation(foreign, "/portal/desktop?c=generated-test"), false);
+  assert.equal(desktopNavigation(here, "https://peer.tail1234.ts.net/portal/desktop?c=generated-test"), false);
+  assert.equal(nav.length, 1);
+  assert.equal((html.match(/mh-btn primary/g) || []).length, 1);
+  assert.doesNotMatch(main, /Moonlight|Steam|GNOME|\.rdp|Copy|QR code/);
+  assert.match(html, /<details data-desktop-other><summary>Other connection options/);
+  assert.doesNotMatch(html, /Full-screen link|QR code|data-act="copy"/);
+  assert.equal((html.match(/generated-test/g) || []).length, 1);
+  t.browser = "https://mios-b550.tail1234.ts.net/#/@mios-b550/desktops";
+  const peer = renderDesktopLaunch(desktopOptions(f).options, "ok", "", []);
+  assert.match(peer.split("<details data-desktop-other>")[0], /href="https:\/\/mios-b550\.tail1234\.ts\.net\/#\/@mios-b550\/desktops" target="_top" rel="noopener" data-act="desktop-over">Open desktop<\/a>/);
+  const duplicate = [...options, options.find(o => o.id === "mios:guacamole-browser")!];
+  const ambiguous = renderDesktopLaunch(duplicate, "ok", "", []);
+  assert.match(ambiguous, /ambiguous connection inventory/);
+  assert.doesNotMatch(ambiguous, /mh-btn primary|generated-test/);
+  const different = [...options, { ...options.find(o => o.id === "mios:guacamole-browser")!,
+    actions: [{ ...options.find(o => o.id === "mios:guacamole-browser")!.actions[0], href: "/portal/desktop?c=different-test" }] }];
+  assert.doesNotMatch(renderDesktopLaunch(different, "ok", "", []), /generated-test|different-test|mh-btn primary/);
+  const repeatedNative = renderDesktopLaunch([...options, options[0]], "ok", "", []);
+  assert.equal((repeatedNative.match(/data-name="mios-1-mios.rdp"/g) || []).length, 1);
+  const page = renderDesktops(buildView(facts()));
+  assert.match(page, /data-desktop-host="mios-ps5"[^>]*>[^]*?<p class="mh-empty" data-state="off">Offline<\/p>/);
+  assert.doesNotMatch(page, /data-desktop-slot="mios-ps5"/);
+  assert.match(page, /data-desktop-host="x570"[^]*?data-desktop-slot="x570"/);
+  const local = buildView(facts());
+  const selectedLocal = renderDesktops(local, local.self.name);
+  assert.ok(selectedLocal.includes('data-desktop-host="' + local.self.name + '"'));
+  assert.doesNotMatch(selectedLocal, /data-desktop-host="x570"|data-desktop-host="b550"/);
+
+  t.browser = "javascript:alert(1)";
+  assert.match(renderDesktopLaunch(desktopOptions(f).options, "ok", "", []), /Fullscreen browser desktop unavailable/);
+  assert.doesNotMatch(renderDesktopLaunch(desktopOptions(f).options, "ok", "", []), /mh-btn primary/);
+  assert.doesNotMatch(renderDesktopLaunch(options, "unavailable", "Offline", []), /href=|data-act="launch"/);
+});
 test("the portrait profile is an optional separate download for native MiOS RDP only", () => {
   const f = desktops("blade");
   const profile = "full address:s:mios-1.tail1234.ts.net:8300\r\ndesktopwidth:i:720\r\ndesktopheight:i:1280\r\n";
@@ -755,6 +832,30 @@ test("a served [nanokvm] device opens full-bleed in the Portal frame; unserved o
   // no viewer port: no page to frame
   f.ssot.nanokvm = { title: "MiOS AI Mode", port: 5000, devices: ["mios-nanokvm-pro"] };
   assert.equal(hostRows(f).find((r) => r.name === "mios-nanokvm-pro")!.portal, "");
+  assert.equal(deviceFrameHref("https://100.64.0.77/", here, "tail1234.ts.net"), "", "a bare tailnet IP is refused: the KVM CSP allows only *.<tailnet>");
+});
+
+test("NanoKVM video modes: native H.264/direct, MJPEG and WebRTC, and capture-safe HDMI", () => {
+  assert.equal(nanokvmVideoMode("H264"), "h264");
+  assert.equal(nanokvmVideoMode("direct"), "direct");
+  assert.equal(nanokvmVideoMode("mjpeg"), "mjpeg");
+  assert.equal(nanokvmVideoMode("webrtc"), "webrtc");
+  assert.equal(nanokvmVideoMode("vp9"), "direct", "an unknown mode falls back to native H.264");
+  assert.equal(nanokvmStreamPath("direct"), "/api/stream/h264/direct");
+  assert.equal(nanokvmStreamPath("h264"), "/api/stream/h264/direct");
+  assert.equal(nanokvmStreamPath("mjpeg"), "/api/stream/mjpeg");
+  assert.equal(nanokvmStreamPath("webrtc"), "/api/stream/h264/webrtc");
+  const capture = ["1920x1080@60", "2560x1440@60"];
+  assert.equal(nanokvmCaptureMode("1920x1080@60.00Hz", capture), true);
+  assert.equal(nanokvmCaptureMode("2560x1440@59.95", capture), true);
+  assert.equal(nanokvmCaptureMode("2560x1440@143.99", capture), false, "1440p144 is not a capture lock");
+  assert.equal(nanokvmCaptureMode("3840x2160@60", capture), false);
+  assert.match(DEVICE_FRAME_ALLOW, /autoplay/);
+  const hdmi = (VENDOR.nanokvm as Record<string, any>).hdmi;
+  assert.deepEqual(hdmi.capture_modes, capture);
+  assert.deepEqual(hdmi.video_modes, ["direct", "h264", "mjpeg", "webrtc"]);
+  assert.equal(Number(hdmi.passthrough_vrr.raw ?? hdmi.passthrough_vrr), 0);
+  assert.equal(hdmi.preferred, "1920x1080@60");
 });
 
 test("each host's IDE tile: the ssh tunnel while the route is off, the tailnet URL once it is on, unsafe values dropped", () => {
@@ -807,6 +908,15 @@ test("phone width: at or below [portal.home].phone_max_px the sidebar is an off-
   assert.match(homeCss(760, { radius: 12, inset: 4, fill: 30, outline: 10 }), /--mh-rad:12px;--mh-inset:4px/, "the glass tokens reach the page");
   assert.match(homeCss(760, { radius: 1e9, inset: -1, fill: Number.NaN, outline: 200 }), /--mh-rad:20px;--mh-inset:6px/, "a bad token cannot break a rule");
   assert.match(css, /:root\[data-theme=light\]\{color-scheme:light;--c-page:var\(--fg\);--c-text:var\(--bg\)/, "light mode swaps the same two tokens");
+});
+
+
+test("native launcher glass keeps html and body transparent, including reduced motion", () => {
+  const css = homeCss(760, undefined, STYLE);
+  assert.match(css, /:root\[data-mios-native-backdrop="true"\],:root\[data-mios-native-backdrop="true"\] body\{background:transparent;background-image:none\}/);
+  assert.match(css, /@media \(prefers-reduced-motion:reduce\)\{\s*:root\[data-mios-native-backdrop="true"\],:root\[data-mios-native-backdrop="true"\] body\{background:transparent;background-image:none\}/);
+  assert.doesNotMatch(css, /prefers-reduced-motion:reduce\)\{\s*:root\[data-mios-native-backdrop="true"\] body\{background:var\(--mh-backdrop\)\}/);
+  assert.match(css, /prefers-reduced-transparency:reduce/);
 });
 
 test("the stylesheet uses only the [colors] tokens: no colour literals", () => {

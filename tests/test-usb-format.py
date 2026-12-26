@@ -67,7 +67,7 @@ class TestUsbFormat(unittest.TestCase):
         self.assertIn("Refusing to format potential system disk", reason)
 
     def test_plan_layout_geometry_and_guids(self):
-        engine = usb_format.UsbFormatEngine(target_dev="/dev/sdb", repo_size_mb=2048, mock=True)
+        engine = usb_format.UsbFormatEngine(target_dev="/dev/sdb", repo_size_mb=2048, mock=True, min_data_disk_gb=0)
         dev = engine.probe_device()
         layout = engine.plan_layout(dev)
 
@@ -90,7 +90,7 @@ class TestUsbFormat(unittest.TestCase):
         self.assertGreater(data_part.start_sector, repo_part.end_sector)
 
     def test_run_mock_execution(self):
-        engine = usb_format.UsbFormatEngine(target_dev="/dev/sdb", mock=True)
+        engine = usb_format.UsbFormatEngine(target_dev="/dev/sdb", mock=True, min_data_disk_gb=32)
         res = engine.run()
         self.assertEqual(res["status"], "success")
         self.assertEqual(len(res["layout"]), 2)
@@ -110,6 +110,55 @@ class TestUsbFormat(unittest.TestCase):
         with patch.object(sys, "argv", test_args):
             exit_code = usb_format.main()
             self.assertEqual(exit_code, 0)
+
+    def test_mios_data_created_on_512gb_disk_and_skipped_on_small_disk(self):
+        with open(os.path.join(_ROOT, "usr", "share", "mios", "mios.toml"), "rb") as fh:
+            ssot = tomllib.load(fh)
+        min_gb = int(ssot["field"]["data_partition"]["min_disk_gb"])
+        self.assertGreaterEqual(min_gb, 512)
+
+        engine = usb_format.UsbFormatEngine(
+            target_dev="/dev/sdb",
+            repo_size_mb=2048,
+            mock=True,
+        )
+
+        # Positive control: 512 GB disk creates both MiOS-Repo and MiOS-Data.
+        large_dev = usb_format.DeviceInfo(
+            device_path="/dev/sdb",
+            model="Large USB SSD",
+            size_bytes=min_gb * 1024 * 1024 * 1024,
+            size_gb=float(min_gb),
+            is_removable=True,
+            bus_type="usb",
+        )
+        large_layout = engine.plan_layout(large_dev)
+        self.assertEqual([p.name for p in large_layout], ["MiOS-Repo", "MiOS-Data"])
+        large_res = engine.execute_format(large_dev, large_layout)
+        self.assertFalse(large_res["data_partition_skipped"])
+        self.assertTrue(any("mkfs.exfat" in c for c in large_res["commands_planned"]))
+
+        # Probe rounds size_gb for display, including disks one sector short.
+        large_dev.size_bytes -= usb_format.SECTOR_SIZE
+        self.assertEqual(len(engine.plan_layout(large_dev)), 1)
+
+        # Negative control: smaller disk (64 GB < min_disk_gb) skips MiOS-Data.
+        small_dev = usb_format.DeviceInfo(
+            device_path="/dev/sdb",
+            model="Small USB Stick",
+            size_bytes=64 * 1024 * 1024 * 1024,
+            size_gb=64.0,
+            is_removable=True,
+            bus_type="usb",
+        )
+        small_layout = engine.plan_layout(small_dev)
+        self.assertEqual([p.name for p in small_layout], ["MiOS-Repo"])
+        small_res = engine.execute_format(small_dev, small_layout)
+        self.assertTrue(small_res["data_partition_skipped"])
+        self.assertEqual(small_res["commands_executed"], [])
+        self.assertNotIn("-n 2:", small_res["commands_planned"][1])
+        self.assertIn("-h 1 ", small_res["commands_planned"][1])
+        self.assertFalse(any("mkfs.exfat" in c or "mkfs.ext4" in c for c in small_res["commands_planned"]))
 
 FIELD_IMAGE = os.path.join(_ROOT, "installation", "field-image.sh")
 EFI_PROGRAM = "/usr/lib/systemd/boot/efi/systemd-bootx64.efi"
@@ -376,6 +425,60 @@ class TestFieldDataImage(unittest.TestCase):
     def test_prebuilt_archive_lands_where_install_sh_looks(self):
         self.tool("podman", "exit 1\n")
         self.assert_staged_and_found(self.stage("--archive", self.archive))
+
+        # A restage may repair only the bytes authorized by the published pair.
+        from pathlib import Path
+        data = Path(self.stick, "MiOS-Data")
+        repo = Path(self.stick, "MiOS-Repo")
+        dest = data / self.rel
+        manifest = data / "manifest.json"
+        record = json.loads(manifest.read_bytes())
+        record["release_commit"] = "a" * 40
+        release = repo / "RELEASE.txt"
+        record["bootstrap_commit"] = "c" * 40
+        release_text = record["release_commit"] + " fixture\n" + record["bootstrap_commit"] + " bootstrap\n"
+        release.write_text(release_text, encoding="ascii")
+        record["release_sha256"] = hashlib.sha256(release.read_bytes()).hexdigest()
+        manifest.write_text(json.dumps(record), encoding="utf-8")
+        bundle = data / "manifest.json.bundle"
+        bundle.write_bytes(b"fixture")
+        helper = Path(_ROOT, "usr/libexec/mios/mios-stage-oci-archive").read_text(encoding="utf-8")
+        code = helper.split("<<'PY'\n", 1)[1].split("\nsource, data, target, label, repo =", 1)[0]
+        ns = {}
+        exec(compile(code, "stage-archive", "exec"), ns)
+        original = (manifest.read_bytes(), bundle.read_bytes())
+        dest.write_bytes(b"old")
+        def stage():
+            ns["stage"](Path(self.archive), data, dest, "MiOS-Data", repo)
+        def preserved():
+            self.assertEqual(dest.read_bytes(), b"old")
+            self.assertEqual((manifest.read_bytes(), bundle.read_bytes()), original)
+            self.assertFalse(list(dest.parent.glob(".mios-*")))
+        with patch.object(Path, "is_file", autospec=True, side_effect=lambda path: path in (manifest, bundle)):
+            with self.assertRaises(SystemExit):
+                stage()
+        preserved()
+        # Stub only signature acceptance, never the hash, release or copy logic.
+        ns["verify"] = lambda doc, sig: self.assertEqual((doc, sig), original)
+        source = Path(self.archive)
+        valid = source.read_bytes()
+        source.write_bytes(b"wrong")
+        with self.assertRaises(SystemExit):
+            stage()
+        preserved()
+        source.write_bytes(valid)
+        release.write_text("b" * 40 + " fixture\n", encoding="ascii")
+        with self.assertRaises(SystemExit):
+            stage()
+        preserved()
+        release.write_text(release_text, encoding="ascii")
+        with patch.object(shutil, "copyfileobj", side_effect=OSError("copy failed")):
+            with self.assertRaises(OSError):
+                stage()
+        preserved()
+        stage()
+        self.assertEqual(dest.read_bytes(), valid)
+        self.assertEqual((manifest.read_bytes(), bundle.read_bytes()), original)
 
     def test_local_image_is_saved_with_podman_when_no_archive_exists(self):
         log = os.path.join(self.tmp, "podman.log")
@@ -785,6 +888,394 @@ class TestFieldKickstartLoader(unittest.TestCase):
                              f"hd:LABEL=MiOS-Field:/{repo_label}/repos/MiOS/usr/share/mios/ventoy/mios-oci-install.ks")
         # A volume with neither layout resolves nothing.
         self.assertEqual(self.resolve(menu, {"Ventoy": tempfile.mkdtemp(dir=self.tmp)}), ("", ""))
+
+
+class TestFieldPartDMenusAndPathB(unittest.TestCase):
+    """Part D <512 GiB stick fixes: loopback.cfg Path A/Live fallbacks, stage-mios-repo.sh
+    ISO glob non-collision + MiOS-Field/MiOS-Data staging + --dry-run, and end-to-end Path B
+    resolution across mios-oci-install.ks and tools/install.sh."""
+
+    setUp = TestFieldDataImage.setUp
+    tool = TestFieldDataImage.tool
+
+    def _version(self):
+        with open(os.path.join(_ROOT, "VERSION"), encoding="utf-8") as fh:
+            return fh.read().strip()
+
+    def test_loopback_path_a_and_live_fallback_with_uuid(self):
+        with open(os.path.join(_ROOT, "field", "loopback.cfg"), encoding="utf-8") as fh:
+            cfg = fh.read()
+        self.assertIn("@@DATA_LABEL@@", cfg)
+        self.assertIn("@@REPO_LABEL@@", cfg)
+
+        path_a = cfg.split('menuentry "Install MiOS (Immutable bootc Workstation & Agentic AI OS)"', 1)[1].split("\n}\n", 1)[0]
+        self.assertRegex(path_a, r"if search --no-floppy --set=root --label @@DATA_LABEL@@\s*; then")
+        self.assertIn('set iso_label="@@DATA_LABEL@@"', path_a)
+        self.assertIn("search --no-floppy --set=root --file $iso", path_a)
+        self.assertIn("probe --set=iso_label --label $root", path_a)
+        self.assertIn("inst.stage2=hd:LABEL=${iso_label}:$iso", path_a)
+        self.assertIn("probe --set=iso_uuid --fs-uuid $root", path_a)
+        self.assertIn("inst.stage2=hd:UUID=${iso_uuid}:$iso", path_a)
+
+        live = cfg.split('menuentry "MiOS Live / Rescue Environment"', 1)[1]
+        self.assertRegex(live, r"if search --no-floppy --set=root --label @@DATA_LABEL@@\s*; then")
+        self.assertIn("search --no-floppy --set=root --file $iso", live)
+
+    def test_stage_mios_repo_iso_glob_non_collision_and_xbox_staging(self):
+        version = self._version()
+        build = os.path.join(self.tmp, "build-iso")
+        os.makedirs(os.path.join(build, "iso"), exist_ok=True)
+        os.makedirs(os.path.join(build, "oci-archive"), exist_ok=True)
+        shutil.copy(self.archive, os.path.join(build, "oci-archive", f"mios-{version}.tar"))
+        # 'MiOS-Xbox.iso' sorts before 'MiOS.iso' in ASCII; verify no collision.
+        with open(os.path.join(build, "iso", "MiOS-Xbox.iso"), "wb") as fh:
+            fh.write(b"xbox-iso-bytes")
+        with open(os.path.join(build, "iso", "MiOS.iso"), "wb") as fh:
+            fh.write(b"mios-iso-bytes")
+
+        repo = os.path.join(self.tmp, "part-repo")
+        data = os.path.join(self.tmp, "part-data")
+        os.makedirs(repo, exist_ok=True)
+        os.makedirs(data, exist_ok=True)
+        env = dict(self.env, MIOS_ROOT=_ROOT, MIOS_REPO_MP=repo, MIOS_DATA_MP=data,
+                   MIOS_BUILD_DIR=build, MIOS_STAGE_REPOS="0")
+        r = subprocess.run(["bash", STAGE_SH], capture_output=True, text=True, env=env, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+        with open(os.path.join(data, "Live_Operating_Systems", "MiOS.iso"), "rb") as fh:
+            self.assertEqual(fh.read(), b"mios-iso-bytes")
+        with open(os.path.join(data, "Live_Operating_Systems", "MiOS-Xbox.iso"), "rb") as fh:
+            self.assertEqual(fh.read(), b"xbox-iso-bytes")
+        self.assertTrue(os.path.isfile(os.path.join(data, self.rel)))
+        self.assertTrue(os.path.isfile(os.path.join(data, "manifest.json")))
+
+        # When MiOS.iso is absent, MiOS-Xbox.iso must still never be mis-staged as MiOS.iso.
+        os.remove(os.path.join(build, "iso", "MiOS.iso"))
+        data2 = os.path.join(self.tmp, "part-data-2")
+        os.makedirs(data2, exist_ok=True)
+        env["MIOS_DATA_MP"] = data2
+        r2 = subprocess.run(["bash", STAGE_SH], capture_output=True, text=True, env=env, check=False)
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertFalse(os.path.exists(os.path.join(data2, "Live_Operating_Systems", "MiOS.iso")))
+        self.assertTrue(os.path.isfile(os.path.join(data2, "Live_Operating_Systems", "MiOS-Xbox.iso")))
+
+    def test_stage_mios_repo_ventoy_root_archive_manifest_and_preserves_ventoy_json(self):
+        version = self._version()
+        build = os.path.join(self.tmp, "build-ventoy")
+        os.makedirs(os.path.join(build, "iso"), exist_ok=True)
+        os.makedirs(os.path.join(build, "oci-archive"), exist_ok=True)
+        shutil.copy(self.archive, os.path.join(build, "oci-archive", f"mios-{version}.tar"))
+        with open(os.path.join(build, "iso", "MiOS.iso"), "wb") as fh:
+            fh.write(b"mios-iso-bytes")
+
+        repo = os.path.join(self.tmp, "stick-repo")
+        field = os.path.join(self.tmp, "stick-field")
+        os.makedirs(repo, exist_ok=True)
+        os.makedirs(os.path.join(field, "ventoy"), exist_ok=True)
+        sentinel_vj = '{"sentinel": "preserve-existing-ventoy-json"}\n'
+        with open(os.path.join(field, "ventoy", "ventoy.json"), "w", encoding="utf-8") as fh:
+            fh.write(sentinel_vj)
+
+        self.tool("blkid", '''
+if [[ "$1" == "-L" ]]; then
+    case "$2" in
+        MiOS-Repo) echo "/dev/fake-repo"; exit 0 ;;
+        MiOS-Field) echo "/dev/fake-field"; exit 0 ;;
+        *) exit 2 ;;
+    esac
+fi
+exit 2
+''')
+        self.tool("findmnt", f'''
+for a in "$@"; do
+    case "$a" in
+        /dev/fake-repo) echo "{repo}"; exit 0 ;;
+        /dev/fake-field) echo "{field}"; exit 0 ;;
+    esac
+done
+exit 1
+''')
+        env = {k: v for k, v in self.env.items() if k not in ("MIOS_REPO_MP", "MIOS_DATA_MP")}
+        env.update(MIOS_ROOT=_ROOT, MIOS_BUILD_DIR=build, MIOS_STAGE_REPOS="0")
+        r = subprocess.run(["bash", STAGE_SH], capture_output=True, text=True, env=env, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+        with open(os.path.join(field, "ventoy", "ventoy.json"), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), sentinel_vj)
+        staged_tar = os.path.join(field, "MiOS-Data", self.rel)
+        self.assertTrue(os.path.isfile(staged_tar))
+        with open(staged_tar, "rb") as a, open(self.archive, "rb") as b:
+            self.assertEqual(a.read(), b.read())
+        manifest_path = os.path.join(field, "MiOS-Data", "manifest.json")
+        self.assertTrue(os.path.isfile(manifest_path))
+        with open(manifest_path, encoding="utf-8") as fh:
+            manifest = json.load(fh)
+        self.assertTrue(manifest["gate_passed"])
+        self.assertEqual(manifest["oci_archive"]["path"], "MiOS-Data/" + self.rel)
+        with open(self.archive, "rb") as fh:
+            expected_sha = hashlib.sha256(fh.read()).hexdigest()
+        self.assertEqual(manifest["oci_archive"]["sha256"], expected_sha)
+        self.assertFalse(os.path.exists(os.path.join(repo, "mios-latest.tar")))
+        self.assertTrue(os.path.isfile(os.path.join(field, "Live_Operating_Systems", "MiOS.iso")))
+
+        # A repeat through the initial staging path must not split the existing pair.
+        with open(manifest_path, "rb") as fh:
+            original_manifest = fh.read()
+        with open(os.path.join(build, "oci-archive", f"mios-{version}.tar"), "wb") as fh:
+            fh.write(b"different image")
+        again = subprocess.run(["bash", STAGE_SH], capture_output=True, text=True, env=env)
+        self.assertNotEqual(again.returncode, 0)
+        self.assertIn("Existing Field release", again.stdout + again.stderr)
+        with open(staged_tar, "rb") as fh:
+            self.assertEqual(hashlib.sha256(fh.read()).hexdigest(), expected_sha)
+        with open(manifest_path, "rb") as fh:
+            self.assertEqual(fh.read(), original_manifest)
+
+    def test_stage_mios_repo_dry_run_is_side_effect_free(self):
+        version = self._version()
+        build = os.path.join(self.tmp, "build-dry")
+        os.makedirs(os.path.join(build, "iso"), exist_ok=True)
+        os.makedirs(os.path.join(build, "oci-archive"), exist_ok=True)
+        shutil.copy(self.archive, os.path.join(build, "oci-archive", f"mios-{version}.tar"))
+        open(os.path.join(build, "iso", "MiOS.iso"), "wb").close()
+
+        repo = os.path.join(self.tmp, "dry-repo")
+        os.makedirs(repo, exist_ok=True)
+        self.tool("blkid", '''
+if [[ "$1" == "-L" && "$2" == "MiOS-Field" ]]; then
+    echo "/dev/fake-field"; exit 0
+fi
+exit 2
+''')
+        self.tool("findmnt", "exit 1\n")
+        env = dict(self.env, MIOS_ROOT=_ROOT, MIOS_REPO_MP=repo, MIOS_BUILD_DIR=build, MIOS_STAGE_REPOS="0")
+        r = subprocess.run(["bash", STAGE_SH, "--dry-run"], capture_output=True, text=True, env=env, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(os.listdir(repo), [])
+
+    def test_path_b_end_to_end_archive_resolution_small_stick(self):
+        repo = os.path.join(self.tmp, "pb-repo")
+        field = os.path.join(self.tmp, "pb-field")
+        os.makedirs(os.path.join(repo, "repos", "MiOS", "tools"), exist_ok=True)
+        os.makedirs(os.path.join(repo, "repos", "MiOS", "usr", "share", "mios"), exist_ok=True)
+        shutil.copy(SSOT, os.path.join(repo, "mios.toml"))
+        shutil.copy(SSOT, os.path.join(repo, "repos", "MiOS", "usr", "share", "mios", "mios.toml"))
+        staged_install_sh = os.path.join(repo, "repos", "MiOS", "tools", "install.sh")
+        shutil.copy(INSTALL_SH, staged_install_sh)
+
+        staged_tar = os.path.join(field, "MiOS-Data", self.rel)
+        os.makedirs(os.path.dirname(staged_tar), exist_ok=True)
+        shutil.copy(self.archive, staged_tar)
+        with open(os.path.join(field, "MiOS-Data", "manifest.json"), "w", encoding="utf-8") as fh:
+            json.dump({"gate_passed": True, "oci_archive": {"path": "MiOS-Data/" + self.rel}}, fh)
+
+        self.tool("blkid", '''
+if [[ "$1" == "-L" ]]; then
+    case "$2" in
+        MiOS-Repo) echo "/dev/fake-repo"; exit 0 ;;
+        MiOS-Field) echo "/dev/fake-field"; exit 0 ;;
+        *) exit 2 ;;
+    esac
+fi
+exit 2
+''')
+        self.tool("findmnt", f'''
+for a in "$@"; do
+    case "$a" in
+        /dev/fake-repo) echo "{repo}"; exit 0 ;;
+        /dev/fake-field) echo "{field}"; exit 0 ;;
+    esac
+done
+exit 1
+''')
+        install_args_log = os.path.join(self.tmp, "mios-install.args")
+        self.tool("mios-install", f'printf "%s\\n" "$@" > "{install_args_log}"\n')
+        self.tool("id", 'if [[ "${1:-}" == "-u" ]]; then echo 0; else /usr/bin/id "$@"; fi\n')
+        self.tool("lsblk", 'echo "sda disk 0"\n')
+
+        env = {k: v for k, v in self.env.items() if k not in ("MIOS_USB_MP", "MIOS_DATA_MP", "MIOS_OCI_ARCHIVE")}
+        r_direct = subprocess.run(
+            ["bash", staged_install_sh, "--target-disk", "/dev/sda", "--dry-run"],
+            capture_output=True, text=True, env=env, check=False,
+        )
+        self.assertEqual(r_direct.returncode, 0, r_direct.stdout + r_direct.stderr)
+        with open(install_args_log, encoding="utf-8") as fh:
+            direct_lines = fh.read().splitlines()
+        self.assertEqual(direct_lines[direct_lines.index("--source") + 1], "oci-archive:" + staged_tar)
+
+        # Verify mios-oci-install.ks %post syntax and end-to-end execution into tools/install.sh
+        with open(OCI_KS, encoding="utf-8") as fh:
+            ks_text = fh.read()
+        post_body = ks_text.split("%post --nochroot --log=/var/log/mios-oci-install.log --erroronfail\n", 1)[1].split("\n%end", 1)[0]
+        post_script = os.path.join(self.tmp, "oci-post.sh")
+        with open(post_script, "w", encoding="utf-8") as fh:
+            fh.write(post_body + "\n")
+        syntax = subprocess.run(["bash", "-n", post_script], capture_output=True, text=True)
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+
+        os.remove(install_args_log)
+        # Never open the real console. A non-TTY cannot authorize a write.
+        self.assertNotIn('echo "YES"', post_body)
+        self.assertNotIn("TYPE,RM | awk", post_body)
+        isolated = post_body.replace("exec 3<>/dev/console", "exec 3<>/dev/null")
+        r_ks = subprocess.run(["bash", "-c", isolated], capture_output=True, text=True, env=env, check=False)
+        self.assertNotEqual(r_ks.returncode, 0)
+        self.assertIn("No interactive installer console", r_ks.stderr)
+        self.assertFalse(os.path.exists(install_args_log))
+        # Preserve the small-drive resolution check with only the console simulated
+        # and the existing native stub restricted to a dry run.
+        isolated = isolated.replace('[[ -t 3 ]]', 'true').replace('IFS= read -r target <&3',
+                                                                 'target=/dev/disk/by-id/test-drive')
+        isolated = 'bash() { command bash "$@" --dry-run; }\n' + isolated
+        result = subprocess.run(["bash", "-c", isolated], capture_output=True, text=True, env=env, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with open(install_args_log, encoding="utf-8") as fh:
+            ks_lines = fh.read().splitlines()
+        self.assertEqual(ks_lines[ks_lines.index("--target-disk") + 1], "/dev/disk/by-id/test-drive")
+        self.assertEqual(ks_lines[ks_lines.index("--source") + 1], "oci-archive:" + staged_tar)
+        self.assertNotIn("--yes", ks_lines)
+
+        # Exercise the actual identity predicate with synthetic lsblk/planner JSON.
+        with open(staged_install_sh, encoding="utf-8") as fh:
+            source = fh.read()
+        validator = source.split("disk_identity() {", 1)[1].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        disk = {"path": "/dev/example", "type": "disk", "rm": False, "ro": False, "size": 1024,
+                "serial": "test-ID", "wwn": None, "maj:min": "8:0", "mountpoints": [None],
+                "label": None, "partlabel": None}
+        target = {"device_path": disk["path"], "status": "eligible", "model": "example",
+                  "size_bytes": disk["size"], "serial": disk["serial"], "is_current_boot": False,
+                  "is_removable": False}
+        def sample(rows, seq="1", **changes):
+            plan = {"target": dict(target, **changes), "status": "success", "executed": False, "dry_run": True}
+            return subprocess.run([sys.executable, "-I", "-B", "-c", validator, disk["path"], seq,
+                                   json.dumps(plan), json.dumps({"blockdevices": rows}), "8:1", "8:2"],
+                                  capture_output=True, text=True, timeout=5)
+        approved = sample([disk])
+        self.assertEqual(approved.returncode, 0, approved.stderr)
+        self.assertNotEqual(approved.stdout, sample([disk], seq="2").stdout)
+        for refused in (sample([]), sample([disk, dict(disk, path="/dev/other")]),
+                        sample([disk], is_current_boot=True), sample([disk], serial=""),
+                        sample([dict(disk, mountpoints=["/boot"])]),
+                        sample([dict(disk, label="MiOS-Field")]),
+                        sample([dict(disk, children=[dict(disk, type="part", **{"maj:min": "8:1"})])])):
+            self.assertNotEqual(refused.returncode, 0)
+
+
+class TestFieldImageMenuAutorunAndDryRun(unittest.TestCase):
+    """Part D field-image.sh --dry-run, menu_json, autorun staging, theme colors, and verify."""
+
+    setUp = TestFieldDataImage.setUp
+
+    def _ssot(self):
+        with open(SSOT, "rb") as fh:
+            return tomllib.load(fh)
+
+    @unittest.skipUnless(all(shutil.which(c, path=os.environ["PATH"] + ":/usr/sbin")
+                             for c in ("sfdisk", "mkntfs", "mkfs.vfat", "mcopy", "jq", "curl", "tar", "xzcat", "unshare", "ntfs-3g")),
+                         "image tools missing")
+    def test_field_image_build_dry_run_is_non_destructive(self):
+        cfg = self._ssot()
+        img = os.path.join(self.tmp, "stick.img")
+        env = dict(self.env, PATH=self.env["PATH"] + ":/usr/sbin", MIOS_ROOT=_ROOT)
+        for cmd in (["bash", FIELD_IMAGE, "build", "--dry-run", img],
+                    ["bash", FIELD_IMAGE, "--dry-run", "build", img]):
+            with self.subTest(cmd=cmd):
+                r = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertFalse(os.path.exists(img), "--dry-run created an image file")
+                self.assertIn(cfg["field"]["sysrescue"]["ar_source_label"], r.stdout)
+                self.assertIn(cfg["field"]["repo_partition"]["label"], r.stdout)
+                self.assertIn("VTOYEFI", r.stdout)
+                self.assertIn("build plan verified", r.stdout)
+
+    @unittest.skipUnless(shutil.which("jq"), "jq missing")
+    def test_menu_json_autorun_theme_and_verify_with_xbox_iso(self):
+        cfg = self._ssot()
+        mnt = os.path.join(self.tmp, "mnt-field")
+        os.makedirs(mnt)
+        for entry in cfg["field"]["image"]["files"].values():
+            p = os.path.join(mnt, entry["path"])
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "wb") as fh:
+                fh.write(b"iso")
+        for rel in (
+            "Live_Operating_Systems/Memtest86+.efi",
+            "Live_Operating_Systems/MiOS.iso",
+            "Live_Operating_Systems/MiOS-Xbox.iso",
+            "ventoy/mios-oci-install.ks",
+            "ventoy/mios-kickstart.cfg",
+            "ventoy/sysrescue_grub.cfg",
+            "ventoy/sysrescue_syslinux.cfg",
+            "ventoy/theme/uefi/theme.txt",
+        ):
+            p = os.path.join(mnt, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "wb") as fh:
+                fh.write(b"stub")
+
+        glass_sh = os.path.join(_ROOT, "installation", "field-glass.sh")
+        autorun_src = os.path.join(_ROOT, "usr", "share", "mios", "ventoy", "autorun")
+        r_glass = subprocess.run(["bash", glass_sh, autorun_src, mnt],
+                                 capture_output=True, text=True, env=self.env, check=False)
+        self.assertEqual(r_glass.returncode, 0, r_glass.stdout + r_glass.stderr)
+        shutil.copy2(os.path.join(autorun_src, "01-sysrescue-firstboot.sh"),
+                     os.path.join(mnt, "autorun", "01-sysrescue-firstboot.sh"))
+
+        env = dict(self.env, MIOS_ROOT=_ROOT)
+        r_menu = subprocess.run(["bash", FIELD_IMAGE, "_menu", mnt],
+                                capture_output=True, text=True, env=env, check=False)
+        self.assertEqual(r_menu.returncode, 0, r_menu.stdout + r_menu.stderr)
+        menu = json.loads(r_menu.stdout)
+        with open(os.path.join(mnt, "ventoy", "ventoy.json"), "w", encoding="utf-8") as fh:
+            fh.write(r_menu.stdout)
+
+        r_verify = subprocess.run(["bash", FIELD_IMAGE, "verify", mnt],
+                                  capture_output=True, text=True, env=env, check=False)
+        self.assertEqual(r_verify.returncode, 0, r_verify.stdout + r_verify.stderr)
+
+        images = {item["image"]: item["alias"] for item in menu["menu_alias"]}
+        self.assertIn("/Live_Operating_Systems/MiOS.iso", images)
+        self.assertIn("/Live_Operating_Systems/MiOS-Xbox.iso", images)
+        self.assertIn("/Live_Operating_Systems/Memtest86+.efi", images)
+        self.assertEqual(menu["theme"]["file"], "/ventoy/theme/uefi/theme.txt")
+        self.assertEqual(menu["theme"]["ventoy_color"], cfg["colors"]["warning"])
+        self.assertEqual(
+            {(a["image"], a["template"]) for a in menu["auto_install"]},
+            {
+                ("/Live_Operating_Systems/MiOS.iso", "/ventoy/mios-oci-install.ks"),
+                ("/Live_Operating_Systems/Fedora-Server.iso", "/ventoy/mios-kickstart.cfg"),
+            },
+        )
+        self.assertTrue(os.path.isfile(os.path.join(mnt, "autorun", "mios.ico")))
+        self.assertTrue(os.path.isfile(os.path.join(mnt, "autorun", "glass", "Theme", "PATheme.ini")))
+        self.assertTrue(os.path.isfile(os.path.join(mnt, "autorun.inf")))
+
+        # Negative control: missing autorun/01-sysrescue-firstboot.sh fails verify naming it.
+        os.remove(os.path.join(mnt, "autorun", "01-sysrescue-firstboot.sh"))
+        r_bad = subprocess.run(["bash", FIELD_IMAGE, "verify", mnt],
+                               capture_output=True, text=True, env=env, check=False)
+        self.assertNotEqual(r_bad.returncode, 0)
+        self.assertIn("autorun/01-sysrescue-firstboot.sh", r_bad.stderr)
+
+    def test_shipped_ventoy_json_uses_ssot_palette_and_autorun_honors_header_flag(self):
+        cfg = self._ssot()
+        vj_path = os.path.join(_ROOT, "usr", "share", "mios", "ventoy", "ventoy.json")
+        with open(vj_path, encoding="utf-8") as fh:
+            raw = fh.read()
+        vj = json.loads(raw)
+        self.assertEqual(vj["theme"]["ventoy_color"], cfg["colors"]["warning"])
+        self.assertEqual(vj["theme_uefi"]["ventoy_color"], cfg["colors"]["warning"])
+        self.assertEqual(vj["theme_legacy"]["ventoy_color"], cfg["colors"]["accent"])
+        self.assertNotIn("#F35C15", raw)
+        self.assertNotIn("#1A407F", raw)
+
+        firstboot = os.path.join(_ROOT, "usr", "share", "mios", "ventoy", "autorun", "01-sysrescue-firstboot.sh")
+        syn = subprocess.run(["bash", "-n", firstboot], capture_output=True, text=True, check=False)
+        self.assertEqual(syn.returncode, 0, syn.stderr)
+        with open(firstboot, encoding="utf-8") as fh:
+            fb_text = fh.read()
+        self.assertIn('if [ "${MIOS_HEADER:-1}" != "0" ]; then', fb_text)
+        self.assertIn('"$(basename "$(dirname "$0")")" = "autorun"', fb_text)
 
 
 def main() -> int:

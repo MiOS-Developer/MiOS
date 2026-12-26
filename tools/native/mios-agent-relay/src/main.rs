@@ -1104,6 +1104,9 @@ fn handle_lease(
         return Ok(lease);
     }
     let caller = authenticate(state, request)?;
+    if state["agents"][caller]["external_client"] == true {
+        return Err("external clients may register, but cannot hold a workspace coordinator lease".into());
+    }
     let note = bounded(request, "note")?;
     let t = format_iso(now);
     let path = contained(directory, "lease.json")?;
@@ -1595,6 +1598,20 @@ fn dispatch_relay(
         return Err("invalid agent lease token".into());
     }
     if action == "register" {
+        let kind = string(request, "kind")?;
+        identifier(kind)?;
+        let external = cfg["external_registration_kinds"].as_array().is_some_and(|kinds| {
+            kinds.iter().any(|value| value.as_str() == Some(kind))
+        });
+        if external != (request["external_client"] == true)
+            || (external && (request["role"] != "worker"
+                || !id.starts_with(&format!("{kind}-")) || id.len() <= kind.len() + 1
+                || request.get("runtime_pid").is_some() || request.get("runtime_start").is_some()
+                || request["workspace_id"].as_str().is_some_and(|s| !s.is_empty())
+                || request["parent_agent_id"].as_str().is_some_and(|s| !s.is_empty())))
+        {
+            return Err("external registration requires a namespaced worker identity and local admission".into());
+        }
         // Keep live registrations, fresh unread mail, and every identity the
         // coordinator lease names. Expired registrations with only mail older
         // than mailbox_retention_s may be reclaimed on a new registration.
@@ -1635,6 +1652,11 @@ fn dispatch_relay(
         }
         let agents = state["agents"].as_object_mut().unwrap();
         if let Some(prior) = agents.get(id) {
+            if (prior["external_client"] == true) != external
+                || (external && prior["kind"] != kind)
+            {
+                return Err("external registration cannot change an existing identity's class".into());
+            }
             if prior["token_hash"] != digest(token)
                 && !same_head_runtime(prior, request)
                 && !prior_runtime_exited(prior)
@@ -1644,8 +1666,6 @@ fn dispatch_relay(
         } else if agents.len() as u64 >= max_agents {
             return Err("agent registry is full".into());
         }
-        let kind = string(request, "kind")?;
-        identifier(kind)?;
         let label = request["label"].as_str().unwrap_or(id);
         if label.len() > max_bytes as usize {
             return Err("agent label is too long".into());
@@ -1670,6 +1690,9 @@ fn dispatch_relay(
                 metadata[key] = json!(value);
             }
         }
+        if external {
+            metadata["external_client"] = json!(true);
+        }
         metadata["kind"] = json!(kind);
         metadata["label"] = json!(label);
         metadata["token_hash"] = json!(digest(token));
@@ -1679,7 +1702,11 @@ fn dispatch_relay(
         if !fit_state_budget(state, state_budget(cfg)) {
             return Err("relay_registry_full: retained relay state exceeds max_state_bytes".into());
         }
-        return Ok(json!({"agent_id":id,"expires":now+ttl}));
+        return Ok(if external {
+            json!({"agent_id":id,"expires":now+ttl,"external_client":true})
+        } else {
+            json!({"agent_id":id,"expires":now+ttl})
+        });
     }
     let agent = &state["agents"][id];
     if agent["token_hash"].as_str() != Some(digest(token).as_str()) {

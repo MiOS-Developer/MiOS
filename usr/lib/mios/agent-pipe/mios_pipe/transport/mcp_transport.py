@@ -25,11 +25,12 @@ from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamable_http_client
 
 from mios_config import _toml_section
+from mios_pipe.kernel.config import env_str
 
 log = logging.getLogger("mios-agent-pipe")
 
 MCP_PROTOCOL_VERSION = str(
-    os.environ.get("MIOS_MCP_PROTOCOL_VERSION")
+    env_str("MIOS_MCP_PROTOCOL_VERSION")
     or (_toml_section("mcp") or {}).get("protocol_version")
     or "2026-07-28"
 ).strip()
@@ -38,7 +39,7 @@ _MCP_SANDBOX_CFG = (_toml_section("security") or {}).get("mcp_sandbox") or {}
 if isinstance(_MCP_SANDBOX_CFG, str):
     _MCP_SANDBOX_CFG = {}
 MCP_SANDBOX_ENABLE = (
-    str(os.environ.get("MIOS_MCP_SANDBOX") or _MCP_SANDBOX_CFG.get("enable", "false"))
+    str(env_str("MIOS_MCP_SANDBOX") or _MCP_SANDBOX_CFG.get("enable", "false"))
     .strip().lower() not in {"false", "0", "no", "off", ""}
 )
 MCP_SANDBOX_GATEKEEPER = "/usr/libexec/mios/mcp-server-runner"
@@ -51,7 +52,7 @@ def _mcp_render_headers(values: dict) -> dict:
     for key, value in (values or {}).items():
         rendered = str(value)
         for variable in _MCP_ENV_RE.findall(rendered):
-            rendered = rendered.replace("${" + variable + "}", os.environ.get(variable, ""))
+            rendered = rendered.replace("${" + variable + "}", env_str(variable, ""))
         result[key] = rendered
     return result
 

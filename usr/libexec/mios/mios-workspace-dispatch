@@ -338,6 +338,8 @@ class Roster(dict):
         self.activity = {}
         self.head = None
         self.briefs = {}
+        self.renewal_expires = None
+        self.renewal_only = False
 
     def bind(self, r, state, key):
         self.head = key
@@ -376,11 +378,27 @@ def recipients(state, dry=False):
             continue
         key = native._generation_head_id(env["MIOS_HEAD_RELAY_ID"], ctx["generation"])
         entry = state["agents"].get(key, {})
-        if entry.get("expires", 0) <= time.time() or entry.get("closed"):
+        expires = entry.get("expires", 0)
+        if type(expires) not in (int, float) or expires <= 0 or entry.get("closed"):
             continue
-        mcp = entry["runtime_pid"]
-        cli, start = native.process_identity(mcp)
-        if start != entry["runtime_start"] or not native.descendant(mcp, int(pid)):
+        try:
+            mcp = entry["runtime_pid"]
+            cli, start = native.process_identity(mcp)
+            if start != entry["runtime_start"] or not native.descendant(mcp, int(pid)):
+                continue
+            head = (p, kind, cli, os.readlink(f"/proc/{cli}/cwd"), "head")
+        except (OSError, KeyError, ValueError, TypeError, native.Blocked):
+            continue
+        now = time.time()
+        # Wake early enough for the existing bounded retry policy. After expiry
+        # this is strictly a local re-registration candidate, not live presence,
+        # an inbox recipient, a roster, or authority to release/dispatch work.
+        workers = Roster()
+        if expires <= now + max(PERIOD, HEAD_INTERVAL + WAKE_ATTEMPTS * WAKE_RETRY):
+            workers.renewal_expires = expires
+        if expires <= now:
+            workers.renewal_only = True
+            yield key, workers, head
             continue
         if not dry and not tm("show-options", "-pqv", "-t", p, "@mios-pane-header-agent-nerd").strip():
             fmt = tm("show-options", "-gqv", "@mios-pane-header-agent-nerd").strip()
@@ -389,7 +407,6 @@ def recipients(state, dry=False):
             if 0 < start < end:
                 tm("set-option", "-p", "-t", p, "@mios-pane-header-agent-nerd",
                    fmt[:start] + "MiOS Head · Orchestrator" + fmt[end:])
-        workers = Roster()
         for wp, wr, wk, bp, wd, _, launch, parent, owner in panes:
             if wr not in ("worker", "") or wd != "0" or parent != p or launch != owner or not re.fullmatch("[0-9a-f]{64}", launch):
                 continue
@@ -416,7 +433,7 @@ def recipients(state, dry=False):
                 retile(ui, workers)
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
                 print("workspace resize deferred", p, flush=True)
-        yield key, workers, (p, kind, cli, os.readlink(f"/proc/{cli}/cwd"), "head")
+        yield key, workers, head
 
 
 def slot_summary(snapshot, pane, workers):
@@ -688,12 +705,17 @@ def review_snapshot(key, workers, relay, registry, now):
     for worker, (pane, kind, _, _, original) in workers.items():
         current = workers.current.get(worker, original)
         report = reports.get(worker)
-        if (kind != "headless-waiting" or worker not in workers.launches or worker in pending_mail
+        # Interactive completion is reviewed from bound receipts, not a
+        # headless adapter status. This snapshot never grants a claim.
+        if (kind != "headless-waiting" and WAKE.get(kind) != "type") or (
+                worker not in workers.launches or worker in pending_mail
                 or relay["agents"].get(worker, {}).get("paused") or relay["agents"][key].get("paused")
                 or tasks.get(current, {}).get("status") in ("paused", "suspended")
                 or workers.activity.get(worker) == "parked"):
             continue
-        if workers.activity.get(worker) == "done":
+        if (workers.activity.get(worker) == "done" or
+                (report and report["status"] == "received" and
+                 tasks.get(current, {}).get("status") == "completed")):
             completed.append((worker, current, workers.launches[worker]))
         if (not report or report["created"] <= workers.changed.get(worker, 0)
                 or report["created"] < sent.get(worker, 0)):
@@ -718,12 +740,13 @@ def roadmap_hint(snapshot):
     # Only numeric identifiers from the registry enter a head prompt.
     numbers = [str(t["number"]) for t in snapshot["candidates"]
                if type(t.get("number")) is int and t["number"] > 0][:24]
-    if not numbers:
-        return "", ""
-    hint = " Roadmap shortlist " + ",".join(numbers) + ". Recheck --worker-next, review and release before --worker-refill and MCP /goal."
-    if not snapshot["completed"]:
+    hint = (" Roadmap shortlist " + ", ".join(numbers) + ". Recheck --worker-next, review and release before --worker-refill and MCP /goal.") if numbers else ""
+    # ACK is not review approval; a bound report needs review even without
+    # a ready task. Only a state change can consume this notification.
+    reports = [(w["worker_id"], w["from_task_id"], w["report_id"]) for w in snapshot.get("waiting", [])]
+    if not reports and (not numbers or not snapshot["completed"]):
         return "", hint
-    payload = [snapshot["head"], snapshot["completed"], numbers]
+    payload = [snapshot["head"], snapshot["completed"], reports, numbers]
     return "rotation:" + hashlib.sha256(json.dumps(payload).encode()).hexdigest(), hint
 
 
@@ -731,8 +754,11 @@ def refresh_review(key, workers, cwd, state, last, now, head_pane=None):
     # Refresh during compaction and backpressure. No queue mutation or extra prompts.
     import tempfile
     tag = "sample:" + key
-    if not workers or not isinstance(workers, Roster) or now - last.get(tag, -HEAD_INTERVAL) < HEAD_INTERVAL:
+    if not workers or not isinstance(workers, Roster):
         return
+    if now - last.get(tag, -HEAD_INTERVAL) < HEAD_INTERVAL:
+        cached = last.get("review:" + key)
+        return cached if cached and cached["expires"] > now else None
     last[tag] = now
     native = API["mios_worker_launch"]
     tmp = None
@@ -749,6 +775,7 @@ def refresh_review(key, workers, cwd, state, last, now, head_pane=None):
             tmp = Path(out.name)
             json.dump(snapshot, out, separators=(",", ":"))
         tmp.replace(target)
+        last["review:" + key] = snapshot
         return snapshot
     except (OSError, ValueError, KeyError, TypeError, IndexError, native.Blocked):
         print("workspace refill sample unavailable", flush=True)
@@ -865,10 +892,31 @@ def wake_owner(pane, head_pane, is_head):
     return ("mode" if fields[2] != "0" else ""), int(fields[6])
 
 
+def _idle_frame(pane, frame):
+    """Remove only the coloured AGY placeholder under a witnessed empty cursor."""
+    hint = ("\x1b[94m>\x1b[39m \x1b[90mAuto mode: edits & safe commands "
+            "auto-approved (shift+tab to cycle)\x1b[39m")
+    if hint not in frame:
+        return frame
+    lines = frame.split("\n")
+    meta = tm("display-message", "-pt", pane,
+              "#{@mios-agent-kind}|#{cursor_x}|#{cursor_y}|#{pane_width}|#{pane_height}|#{cursor_flag}").strip().split("|")
+    if (len(meta) != 6 or meta[:2] != ["agy", "2"] or meta[5] != "1"
+            or not all(s.isdecimal() for s in meta[2:5])):
+        return frame
+    y, width, height = map(int, meta[2:5])
+    if (1 <= y == height - 3 and y + 2 < len(lines) and lines[y] == hint
+            and all(screen_text(lines[j]) == "─" * width for j in (y - 1, y + 1))
+            and screen_text(lines[y + 2]).startswith("? for shortcuts")):
+        lines[y] = "> "
+    return "\n".join(lines)
+
+
 def wake_capture(pane):
     """The pane as (all text, typed text): a client's dim suggestion is on screen but was not typed."""
     full, typed, dim = [], [], False
-    for part in re.split(r"(\x1b\[[0-9;:]*[A-Za-z])", tm("capture-pane", "-ept", pane)):
+    frame = _idle_frame(pane, tm("capture-pane", "-ept", pane))
+    for part in re.split(r"(\x1b\[[0-9;:]*[A-Za-z])", frame):
         if not part.startswith("\x1b["):
             part = part.replace("\u00a0", " ")
             full.append(part)
@@ -911,6 +959,22 @@ def wake_typed(screen, text):
     return len(ours) == 1 and not any(p.search(line) for line in lines for p in IDLE_PROMPT)
 
 
+def submit_witnessed_draft(pane, head_pane, is_head, text, captured=None):
+    """Submit only the exact own text in the still-idle, still-owned pane."""
+    for check in range(2):
+        if wake_owner(pane, head_pane, is_head)[0]:
+            return False
+        screen, typed = captured if check == 0 and captured is not None else wake_capture(pane)
+        if not wake_typed(typed, text):
+            return False
+        # The only nonempty text is ours. Removing exactly that text must
+        # leave the same idle input shape, with no modal or busy marker.
+        if wake_blocker(screen, typed.replace(text, "", 1)):
+            return False
+    tm("send-keys", "-t", pane, "Enter")
+    return True
+
+
 def typed_wake(pane, head_pane, is_head, text, event):
     """Type the fixed wake into an idle pane of this head. Returns (status, reason)."""
     def blocked():
@@ -931,11 +995,9 @@ def typed_wake(pane, head_pane, is_head, text, event):
         time.sleep(.15)
         screen, typed = wake_capture(pane)
         if wake_typed(typed, text):
-            # Enter submits only our own witnessed line in a pane that is still ours.
-            if wake_owner(pane, head_pane, is_head)[0] or not wake_typed(wake_capture(pane)[1], text):
-                break
-            tm("send-keys", "-t", pane, "Enter")
-            return "wake-submitted", ""
+            if submit_witnessed_draft(pane, head_pane, is_head, text, (screen, typed)):
+                return "wake-submitted", ""
+            break
         if wake_blocker(screen, typed):
             break
     return "wake-unverified", "input-changed"
@@ -954,7 +1016,7 @@ def undeliverable(key, workers, last):
 
 def deliver_typed(dest, details, head_pane, is_head, ids, text, interval, last, now, dry):
     """Wake a recipient that has no queue command. True once the wake was submitted."""
-    pane, kind, _, _, task = details
+    pane, kind, pid, _, task = details
     tag = "typed:" + dest
     entry = last.get(tag)
     event = dict(at=now, recipient=dest, task=task, pane=pane, receipts=ids, health=False,
@@ -969,7 +1031,44 @@ def deliver_typed(dest, details, head_pane, is_head, ids, text, interval, last, 
     if dry:
         print("would wake", pane, len(ids), WAKE.get(kind, "none"))
         return False
-    entry = last.setdefault(tag, dict(count=0, at=0, first=now, reason="", flagged=False))
+    # A new receipt/rotation is not an exhausted old wake attempt.
+    fingerprint = tuple(sorted(ids))
+    if entry and entry.get("draft") and set(entry.get("ids") or ()).issubset(fingerprint):
+        # Additional queued evidence must not erase our still-valid draft.
+        entry["ids"] = fingerprint
+    elif entry is None or entry.get("ids") != fingerprint:
+        entry = last[tag] = dict(count=0, at=0, first=now, reason="", flagged=False, ids=fingerprint)
+    draft = entry.get("draft")
+    text_hash = hashlib.sha256(text.encode()).hexdigest()
+    if draft:
+        # Terminal rendering can lag well beyond the initial 1.2s witness
+        # window. Never type twice. Retry only the identical, witnessed
+        # pending draft of this same recipient generation, pane and task.
+        exact_binding = (draft.get("pane") == pane and draft.get("task") == task
+                         and draft.get("recipient") == dest and now - draft["at"] < DELIVERABLE)
+        modern = draft.get("pid") == pid and draft.get("text_hash") == text_hash
+        # Compatibility for the immediate previous journal format: an
+        # unverified attempt necessarily followed send-keys, and a single
+        # rotation on this verified head is a deterministic fixed wake.
+        prior_ids = draft.get("ids") or ()
+        legacy = (is_head and draft.get("pid") is None and draft.get("text_hash") is None
+                  and len(prior_ids) == 1 and prior_ids[0].startswith("rotation:")
+                  and prior_ids[0] in ids)
+        if exact_binding and (modern or legacy) and WAKE.get(kind) == "type":
+            if submit_witnessed_draft(pane, head_pane, is_head, text):
+                entry.pop("draft", None)
+                entry.update(at=now, reason="")
+                last[dest] = now
+                record(dict(event, status="wake-submitted", attempts=entry["count"], delayed=True))
+                return True
+            # Still awaiting full rendering, or user/agent changed input.
+            # Do not type again while there may be an unsubmitted draft.
+            if wake_owner(pane, head_pane, is_head)[0] or wake_blocker(*wake_capture(pane)):
+                return False
+        elif exact_binding:
+            # A different payload or process is not our draft.
+            return False
+        entry.pop("draft", None)
     spent = entry["count"] >= WAKE_ATTEMPTS
     rested = now - entry["at"] >= WAKE_RETRY
     reason = ("no-method" if WAKE.get(kind) != "type" else "unanswered" if spent and rested
@@ -989,7 +1088,12 @@ def deliver_typed(dest, details, head_pane, is_head, ids, text, interval, last, 
         return False
     entry.update(count=entry["count"] + 1, at=now, reason=reason)
     last[dest] = now
-    record(dict(event, status=status, attempts=entry["count"], **({"reason": reason} if reason else {})))
+    proof = {}
+    if status == "wake-unverified" and reason == "input-changed":
+        proof = dict(draft_pid=pid, draft_text_hash=hashlib.sha256(text.encode()).hexdigest())
+        entry["draft"] = dict(pane=pane, task=task, recipient=dest, at=now, ids=fingerprint,
+                              pid=pid, text_hash=proof["draft_text_hash"])
+    record(dict(event, status=status, attempts=entry["count"], **proof, **({"reason": reason} if reason else {})))
     return status == "wake-submitted"
 
 
@@ -1025,7 +1129,7 @@ def recovery_prompt(workers, ready, inbox, checks, rotation=""):
     panes = ",".join(blocked[:12]) + (f" +{len(blocked)-12}" if len(blocked) > 12 else "")
     scope = f" Blocked {panes}." if panes else ""
     return (f"MiOS MCP: {inbox} mail, {checks} checks.{rotation}{scope} Run /usr/libexec/mios/mios-mcp-server --worker-recovery. "
-            "Send eligible batches via mios_agent_plan. Review outputs, refill cheapest roadmap tasks, coordinate disjoint ownership. "
+            "Send eligible batches via mios_agent_plan. Review outputs, then --worker-next --brief; refill cheapest roadmap via --worker-refill only proposed rows. Keep claims disjoint. "
             "Only reply with new resolutions. Verify edits. Honor pauses and current scope.")
 
 
@@ -1048,11 +1152,84 @@ def tui_landed(after, msg):
     return msg.lower() in bottom or tail in bottom or re.sub(r"\s+", "", tail) in re.sub(r"\s+", "", bottom)
 
 
+LEASE_WAKE_TEXT = "Renew the same bound head via mios_agent_register; no new identity."
+
+
+def renewal_witness(key, head, state):
+    """No lease authority here: re-witness only the original local native head."""
+    pane, kind, pid, cwd, _ = head
+    entry = state["agents"].get(key, {})
+    current = read(STATE / "state.json")["agents"].get(key)
+    if entry.get("closed") or entry.get("paused") or current != entry:
+        return False
+    native = API["mios_worker_launch"]
+    ui = API["_human_tmux_context"](tm("display-message", "-pt", pane, "#{socket_path}").strip(), pane)
+    ctx = API["_workspace_call"]("launch-context", ui)
+    cfg = API["mios_toml"].load_merged()["mcp"]["tmux"]["workspace"]["head"]
+    _, env = API["_head_brief_args"]("", cfg, ["context"])
+    if (not ctx.get("managed") or ctx["head"] != pane or ctx["window"] != ui["window"]
+            or native._generation_head_id(env["MIOS_HEAD_RELAY_ID"], ctx["generation"]) != key):
+        return False
+    cli, start = native.process_identity(entry["runtime_pid"])
+    return (cli == pid and start == entry["runtime_start"]
+            and os.readlink(f"/proc/{cli}/cwd") == cwd
+            and pane_ok(pane, "head", kind, entry["runtime_pid"]))
+
+
+def wake_head_renewal(key, head, expires, state, seen, last, now, dry):
+    """Ask the existing native client to renew its own bound registration."""
+    pane, kind, pid, cwd, task = head
+    if dry:
+        print("would renew owned head", pane)
+        return False
+    tag = "lease-renew:" + hashlib.sha256(json.dumps([key, expires]).encode()).hexdigest()
+    try:
+        if not renewal_witness(key, head, state):
+            return False
+        if WAKE.get(kind) == "type":
+            return deliver_typed(key, head, pane, True, [tag], LEASE_WAKE_TEXT,
+                                 HEAD_INTERVAL, last, now, False)
+        if WAKE.get(kind) != "queue" or now - last.get(key, 0) < max(HEAD_INTERVAL, WAKE_RETRY):
+            return False
+        # A queue receipt is an attempt, not evidence of renewed registration.
+        # Retry only if the old expiry is still observed and no turn is pending.
+        attempt = next((f"{tag}:{n}" for n in range(WAKE_ATTEMPTS) if f"{tag}:{n}" not in seen), None)
+        if attempt is None:
+            return False
+        thread = chat(pid, cwd)
+        if (not thread or wake_owner(pane, pane, True)[0]
+                or not idle(tm("capture-pane", "-ept", pane)) or queue_busy(thread)):
+            return False
+        exe = Path(f"/proc/{pid}/exe").resolve(strict=True)
+        if exe.name != kind or exe.stat().st_uid != 0 or not exe.is_relative_to("/usr/lib/mios/agent-cli"):
+            return False
+        if (not renewal_witness(key, head, state) or chat(pid, cwd) != thread
+                or not idle(tm("capture-pane", "-ept", pane)) or queue_busy(thread)):
+            return False
+        event = dict(at=now, recipient=key, task=task, pane=pane, receipts=[attempt], health=False,
+                     template="head-lease-renewal", method="queue")
+        record(dict(event, status="attempt"))
+        last[key] = now
+        seen.add(attempt)  # a timeout or interrupted sender is not a retry grant
+        ok = subprocess.run([str(exe), "queue", "--thread", thread, "--message", LEASE_WAKE_TEXT],
+                            capture_output=True, timeout=10, cwd=cwd).returncode == 0
+        record(dict(event, status="queued" if ok else "failed"))
+        return ok
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, API["mios_worker_launch"].Blocked):
+        print("workspace head renewal deferred", pane, flush=True)
+        return False
+
+
 def dispatch(state, seen, last, dry=False):
     now = int(time.time())
     for key, workers, head in recipients(state, dry):
         if state["agents"].get(key, {}).get("paused"):
             continue
+        renew_due = isinstance(workers, Roster) and workers.renewal_expires is not None
+        if renew_due:
+            wake_head_renewal(key, head, workers.renewal_expires, state, seen, last, now, dry)
+            if workers.renewal_only:
+                continue
         snapshot, rotation, shortlist = None, "", ""
         if not dry:
             snapshot = refresh_review(key, workers, head[3], state, last, now, head[0])
@@ -1067,6 +1244,10 @@ def dispatch(state, seen, last, dry=False):
         for dest, details in {key: head, **workers}.items():
             pane, kind, pid, cwd, task = details
             is_head = dest == key
+            # Until the old expiry changes, keep the lease-only attempt state;
+            # a normal empty-inbox wake would otherwise clear its typed retry.
+            if is_head and renew_due:
+                continue
             sources = set(workers) | operators if is_head else {key}
             inbox = pending(state["messages"], dest, sources)
             ids = sorted(hashlib.sha256(json.dumps([dest, m["from"], m["message_id"]]).encode()).hexdigest() for m in inbox)
@@ -1078,8 +1259,13 @@ def dispatch(state, seen, last, dry=False):
             lost = {tag: p for tag, p in lost.items() if tag not in seen}
             if WAKE.get(kind) != "queue":
                 try:
-                    text = WAKE_TEXT + (UNDELIVERABLE_TEXT.format(panes=",".join(sorted(lost.values()))) if lost else "")
-                    if deliver_typed(dest, details, head[0], is_head, ids + sorted(lost), text, interval, last, now, dry):
+                    # The typed head must see completed/review-ready work
+                    # even after inbox ACK clears the original message.
+                    review_ids = [rotation] if is_head and rotation else []
+                    text = WAKE_TEXT + (" Review/refill via --worker-next." if review_ids else "")
+                    if lost:
+                        text += UNDELIVERABLE_TEXT.format(panes=",".join(sorted(lost.values())))
+                    if deliver_typed(dest, details, head[0], is_head, ids + sorted(lost) + review_ids, text, interval, last, now, dry):
                         seen.update(lost)
                 except (OSError, ValueError, subprocess.SubprocessError):
                     print("workspace wake deferred", pane, flush=True)
@@ -1201,22 +1387,47 @@ def main():
         if JOURNAL.exists():
             with JOURNAL.open() as f:
                 for line in f:
-                    e = json.loads(line)
-                    if e["status"] == "wake-attempt":
-                        last["wake:" + e["recipient"]] = e["at"]
-                    typed = "typed:" + e["recipient"]
-                    if e["status"] in ("wake-submitted", "wake-unverified") and e.get("method") == "type":
-                        entry = last.setdefault(typed, dict(count=0, at=0, first=e["at"], reason="", flagged=False))
-                        entry.update(count=entry["count"] + 1, at=e["at"])
-                    elif e["status"] == "undeliverable":
-                        last.setdefault(typed, dict(count=0, at=0, first=e["at"], reason="", flagged=False))["flagged"] = True
-                    elif e["status"] == "wake-cleared":
+                    try:
+                        e = json.loads(line)
+                    except ValueError:
+                        # An interrupted append is not a delivery receipt.
+                        continue
+                    if not isinstance(e, dict):
+                        continue
+                    recipient, stamp, status = e.get("recipient"), e.get("at"), e.get("status")
+                    # The journal also contains older routine-tool/pane audit
+                    # events without a recipient. Preserve them on disk, but
+                    # replay only actual timestamped delivery records.
+                    if not isinstance(recipient, str) or not recipient or type(stamp) not in (int, float):
+                        continue
+                    if status == "wake-attempt":
+                        last["wake:" + recipient] = stamp
+                    typed = "typed:" + recipient
+                    receipts = e.get("receipts")
+                    valid_ids = isinstance(receipts, list) and all(isinstance(i, str) for i in receipts)
+                    if status in ("wake-submitted", "wake-unverified", "undeliverable") and (e.get("method") == "type" or status == "undeliverable"):
+                        fingerprint = tuple(sorted(receipts)) if valid_ids else None
+                        entry = last.get(typed)
+                        if entry is None or (fingerprint is not None and entry.get("ids") != fingerprint):
+                            entry = last[typed] = dict(count=0, at=0, first=stamp, reason="", flagged=False, ids=fingerprint)
+                        if status == "undeliverable":
+                            entry["flagged"] = True
+                        elif status == "wake-unverified":
+                            entry.update(count=entry["count"] + 1, at=stamp, reason=e.get("reason", ""))
+                            if e.get("reason") == "input-changed" and valid_ids:
+                                entry["draft"] = dict(pane=e.get("pane"), task=e.get("task"), recipient=recipient,
+                                                      at=stamp, ids=fingerprint, pid=e.get("draft_pid"), text_hash=e.get("draft_text_hash"))
+                        else:
+                            entry.pop("draft", None)
+                            entry.update(count=entry["count"] + (0 if e.get("delayed") is True else 1), at=stamp)
+                    elif status == "wake-cleared":
                         last.pop(typed, None)
-                    if e["status"] == "queued":
-                        seen.update(e["receipts"])
-                        last[e["recipient"]] = e["at"]
-                        if e["health"]:
-                            last["health:"+e["recipient"]] = e["at"]
+                    if valid_ids and (status == "queued" or
+                                      status in ("attempt", "failed") and e.get("template") == "head-lease-renewal"):
+                        seen.update(receipts)
+                        last[recipient] = stamp
+                        if e.get("health") is True:
+                            last["health:" + recipient] = stamp
         if not args.check:
             print(f"workspace cadence poll={POLL}s head={HEAD_INTERVAL}s worker={WORKER_INTERVAL}s "
                   f"busy={BUSY_INTERVAL}s health={PERIOD}s", flush=True)

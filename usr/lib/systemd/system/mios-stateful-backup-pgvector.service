@@ -4,7 +4,7 @@
 [Unit]
 Description=MiOS off-Blade backup of pgvector state
 Documentation=file:///usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md
-After=network-online.target mios-backup-pgvector.service
+After=network-online.target mios-ssh-mesh-identity.service mios-pgvector-backup.service
 Wants=network-online.target
 
 [Service]

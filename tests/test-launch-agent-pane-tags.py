@@ -174,6 +174,28 @@ class LaunchAgentPaneTags(PrivateTmuxCase):
         self.assertEqual(during, AGENT + "||")
         self.assertEqual(self.tags(), "||")
 
+    def test_relaunch_in_untagged_designated_head_pane_restores_head_role(self):
+        self.tmux("set-option", "-p", "-t", self.pane, "@mios-workspace-head", self.pane)
+        during = self.launch()
+        self.assertEqual(during, AGENT + "|head|")
+        self.assertEqual(self.tags(), "||")
+
+    def test_designated_head_pane_never_promotes_nested_worker_or_foreign_pane(self):
+        # Nested launch inside an already-tagged head pane must leave tags untouched.
+        self.tmux("set-option", "-p", "-t", self.pane, "@mios-workspace-head", self.pane)
+        self.tag_pane("claude", "head", "running")
+        self.assertEqual(self.launch(), "claude|head|running")
+        self.assertEqual(self.tags(), "claude|head|running")
+        # Clear role, then confirm explicit worker role is never promoted to head.
+        for tag in TAGS:
+            self.tmux("set-option", "-pqu", "-t", self.pane, tag)
+        with mock.patch.object(self.server, "_verify_deploy_folder", side_effect=lambda path: path), \
+             mock.patch.object(self.server, "_verify_deploy_folder_trust"):
+            self.assertEqual(self.launch(role_env="worker"), AGENT + "||")
+        # A pane whose @mios-workspace-head points to another pane is not promoted.
+        self.tmux("set-option", "-p", "-t", self.pane, "@mios-workspace-head", "%999")
+        self.assertEqual(self.launch(), AGENT + "||")
+
     def test_own_head_sets_and_clears_kind_and_role(self):
         during = self.launch(role_env="head")
         self.assertEqual(during, AGENT + "|head|")

@@ -1,6 +1,6 @@
 // AI-hint: Project the opt-in native TTY desktop dock, painted title controls, and guarded mouse callbacks from SSOT.
 // AI-related: /usr/share/mios/templates/rust, usr/share/mios/mios.toml [keybindings.tmux.desktop], tools/native/mios-gen/src/tmux_desktop.rs, src/mios-rs/miosd/src/desktop.rs
-// AI-functions: render
+// AI-functions: render, key_callback
 //! Appended after the ordinary tmux-os projection. These are format definitions
 //! and conditional bindings, never a global desktop layout. The desktop owner
 //! applies the formats only to its own session/window and marks that scope
@@ -59,6 +59,9 @@ fn label(table: &Value, key: &str) -> Result<String, UnitGenError> {
     text(required(table, "labels")?, key)
 }
 
+/// The desktop owner's entry, as every mouse and key callback runs it.
+const DESKTOP_CLI: &str = "TMUX_PANE=#{pane_id} /usr/bin/mios-gen tmux-os --root / desktop";
+
 fn callback(verb: &str, mouse_pane: bool, extra: &str) -> String {
     let target = if mouse_pane { " -t =" } else { "" };
     let pane = if mouse_pane {
@@ -71,7 +74,18 @@ fn callback(verb: &str, mouse_pane: bool, extra: &str) -> String {
     format!(
         "run-shell -b{target} {}",
         quote(&format!(
-            "TMUX_PANE=#{{pane_id}} /usr/bin/mios-gen tmux-os --root / desktop {verb} --socket #{{q:socket_path}} --client #{{q:client_name}}{pane}{extra}"
+            "{DESKTOP_CLI} {verb} --socket #{{q:socket_path}} --client #{{q:client_name}}{pane}{extra}"
+        ))
+    )
+}
+
+/// A desktop verb fired by a key: the focused pane is the target, witnessed by its pid and window as
+/// mios-inputd's `tmux:desktop <verb>` does.
+pub(crate) fn key_callback(verb: &str) -> String {
+    format!(
+        "run-shell -b {}",
+        quote(&format!(
+            "{DESKTOP_CLI} {verb} --socket #{{q:socket_path}} --client #{{q:client_name}} --pane #{{q:pane_id}} --expected-pid #{{q:pane_pid}} --expected-window #{{q:window_id}}"
         ))
     )
 }

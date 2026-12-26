@@ -8,6 +8,7 @@ pub mod json_merge;
 pub mod merge;
 pub mod project;
 pub mod registry;
+pub mod sync_theme;
 pub mod template;
 
 pub mod cmd;

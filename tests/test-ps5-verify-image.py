@@ -111,5 +111,86 @@ class VerifyImage(unittest.TestCase):
         self.assertFails("ps5-control", self.run_tool())
 
 
+class FlashAdmission(unittest.TestCase):
+    """Exercise only the writer's pure validators. No installer, device or loop."""
+    def setUp(self):
+        self.source = (ROOT / "usr/libexec/mios/ps5/mios-ps5").read_text(encoding="utf-8")
+
+    def check_fragment(self, name, args, data="", *, ok):
+        import sys
+        body = self.source.split("\nflash_" + name + "() {\n", 1)[1]
+        if name == "layout":
+            code = body.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        else:
+            code = body.split("python3 -I -c '\n", 1)[1].split("\n' ", 1)[0]
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", code, *args],
+                                input=data, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode == 0, ok, result.stderr)
+        return result.stdout
+
+    def test_target_identity_and_source_exclusion(self):
+        import json
+        def row(path, name, number):
+            return {"path": path, "model": name, "type": "disk", "tran": "usb",
+                    "serial": name+"-serial", "wwn": None, "maj:min": number,
+                    "mountpoints": [None], "ro": False, "log-sec": 512, "size": 1 << 34}
+        a, b = row("stick", "small", "8:0"), row("ssd", "large", "8:16")
+        def check(rows, ok=False):
+            return self.check_fragment("inventory", ["stick", "small", "ssd", "large"],
+                                       json.dumps({"blockdevices": rows}), ok=ok)
+        before = check([a, b], True)
+        self.assertNotEqual(before, check([dict(a, serial="swapped"), b], True))
+        check([a, b, row("other", "small", "8:32")])
+        check([a, dict(b, serial=a["serial"])])
+        check([a, {**b, "maj:min": a["maj:min"]}])
+        check([a, dict(b, children=[{"type": "part", "mountpoints": ["/var/lib/containers"], "ro": False}])])
+        check([dict(a, mountpoints=["/"]), b])
+        check([dict(a, ro=True), b])
+        check([dict(a, model="small extra"), b])
+
+    def test_provenance_subject_and_revision(self):
+        import base64
+        import json
+        statement = {"predicateType": "https://slsa.dev/provenance/v1",
+                     "subject": [{"digest": {"sha256": "a"*64}}],
+                     "predicate": {"buildDefinition": {"externalParameters": {"source": {
+                         "uri": "https://github.com/MiOS-Developer/MiOS", "digest": {"sha1": "b"*40}}}}}}
+        envelope = json.dumps({"payload": base64.b64encode(json.dumps(statement).encode()).decode()})
+        for digest, revision, ok in [("a", "b", True), ("c", "b", False), ("a", "d", False)]:
+            self.check_fragment("provenance", [digest*64, revision*40], envelope, ok=ok)
+
+    def test_geometry_rejects_corruption_in_either_copy(self):
+        import struct
+        import uuid
+        import zlib
+        # Compact geometry uses the same header and table lengths as m2-init.
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "fixture.raw"
+            args = [str(path), "8192", "0", "0", "target"]
+            kind = uuid.UUID("0fc63daf-8483-4772-8e79-3d69d8477de4").bytes_le
+            table = struct.pack("<16s16sQQQ72s", kind, bytes(range(16)), 2048, 6143, 0,
+                                "target".encode("utf-16-le")).ljust(4096, b"\0")
+            with path.open("wb") as f:
+                for here, other, offset in [(1, 8191, 2), (8191, 1, 8183)]:
+                    h = struct.pack("<8sIIIIQQQQ16sQIII", b"EFI PART", 65536, 92, 0, 0,
+                                    here, other, 10, 8182, bytes(range(16)), offset, 32, 128, zlib.crc32(table))
+                    f.seek(here*512)
+                    f.write(h[:16]+struct.pack("<I", zlib.crc32(h))+h[20:])
+                    f.seek(offset*512)
+                    f.write(table)
+            self.assertTrue(self.check_fragment("layout", args, ok=True).startswith("2048 6143 "))
+            self.check_fragment("layout", args[:-1]+["wrong"], ok=False)
+            for sector in (1, 2, 8183, 8191):
+                with path.open("r+b") as f:
+                    f.seek(sector*512)
+                    old = f.read(1)
+                    f.seek(-1, 1)
+                    f.write(b"!")
+                self.check_fragment("layout", args, ok=False)
+                with path.open("r+b") as f:
+                    f.seek(sector*512)
+                    f.write(old)
+
+
 if __name__ == "__main__":
     unittest.main()

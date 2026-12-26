@@ -20,7 +20,7 @@ const USAGE: &str = "mios-displays -- MiOS monitor settings backend (Hyprland, S
 USAGE:
     mios-displays list                       Outputs, modes, saved SSOT layout, settings (JSON)
     mios-displays apply OUTPUT [--mode WxH@Hz|preferred|highres|highrr] [--position XxY|auto]
-                     [--scale S] [--transform 0-7] [--enable|--disable] [--confirm SECS]
+                     [--scale S] [--transform 0-7] [--color-mode hdr|sdr] [--sdr-brightness 0.5-2] [--enable|--disable] [--confirm SECS]
                                              Validate and apply live; reverts after SECS
                                              (default [desktop.displays].confirm_seconds; 0 = no timer)
                                              unless `confirm` runs first
@@ -232,14 +232,67 @@ fn shows(m: &Monitor, r: &Rule) -> bool {
             return false;
         }
     }
+    if model::active_color_mode(&r.color_management, r.bitdepth) != "unknown"
+        && (m.color_management != r.color_management || m.bitdepth != r.bitdepth)
+    {
+        return false;
+    }
+    if model::active_color_mode(&r.color_management, r.bitdepth) == "HDR" && r.hdr.is_some() {
+        if !m
+            .hdr
+            .as_ref()
+            .zip(r.hdr.as_ref())
+            .is_some_and(|(actual, wanted)| {
+                actual.bitdepth == wanted.bitdepth
+                    && actual.cm == wanted.cm
+                    && (actual.sdr_brightness - wanted.sdr_brightness).abs() < 0.001
+                    && (actual.sdr_saturation - wanted.sdr_saturation).abs() < 0.001
+                    && (actual.sdr_min_luminance - wanted.sdr_min_luminance).abs() < 0.001
+                    && (actual.sdr_max_luminance - wanted.sdr_max_luminance).abs() < 0.001
+            })
+        {
+            return false;
+        }
+    }
     !r.position.contains('x') || r.position.starts_with("auto") || r.position == m.position()
+}
+
+/// Overlay the native live geometry and color mapping onto the full named SSOT rule.
+fn eval_rule(rule: &Rule) -> Result<(), String> {
+    let live = model::lua_rule(rule);
+    let table = |line: &str| -> Result<String, String> {
+        line.strip_prefix("hl.monitor(")
+            .and_then(|l| l.strip_suffix(')'))
+            .map(str::to_string)
+            .ok_or_else(|| "invalid generated monitor rule".into())
+    };
+    let current = table(&live)?;
+    // For HDR, never replace the full rule with a lossy subset: operator fields
+    // such as VRR and manufacturer luminance metadata must remain intact.
+    if (!rule.hdr_capable
+        && model::active_color_mode(&rule.color_management, rule.bitdepth) != "HDR")
+        || rule.disabled
+    {
+        let disabled = if rule.disabled { "true" } else { "false" };
+        return eval(&format!(
+            "local rule = {current}; rule.disabled = {disabled}; MIOS_APPLY_MONITOR_RULE(rule)"
+        ));
+    }
+    let output = serde_json::to_string(&rule.output).map_err(|e| e.to_string())?;
+    let needle = format!("[\"output\"] = {output}");
+    let projected = projection_lines(None)?
+        .into_iter()
+        .find(|line| line.contains(&needle))
+        .ok_or("HDR output needs a named SSOT monitor rule")?;
+    let base = table(&projected)?;
+    eval(&format!("local rule = {base}; for k, v in pairs({current}) do rule[k] = v end; rule.disabled = false; MIOS_APPLY_MONITOR_RULE(rule)"))
 }
 
 fn apply_rules(rules: &[Rule]) -> Result<(), String> {
     // Enable before disabling so an output is always lit.
     let (off, on): (Vec<&Rule>, Vec<&Rule>) = rules.iter().partition(|r| r.disabled);
     for r in on.into_iter().chain(off) {
-        eval(&model::lua_rule(r))?;
+        eval_rule(r)?;
     }
     Ok(())
 }
@@ -283,10 +336,14 @@ fn now() -> u64 {
 
 fn rule_json(r: &Rule) -> Value {
     json!({"output": r.output, "mode": r.mode, "position": r.position, "scale": r.scale,
-           "transform": r.transform, "disabled": r.disabled})
+           "transform": r.transform, "disabled": r.disabled, "hdr_capable": r.hdr_capable,
+           "color_management": r.color_management, "bitdepth": r.bitdepth, "hdr": r.hdr})
 }
 
 fn rule_from_json(v: &Value) -> Option<Rule> {
+    let hdr: Option<model::HdrMapping> = v
+        .get("hdr")
+        .and_then(|h| serde_json::from_value(h.clone()).ok());
     Some(Rule {
         output: v.get("output")?.as_str()?.to_string(),
         mode: v.get("mode")?.as_str()?.to_string(),
@@ -294,6 +351,23 @@ fn rule_from_json(v: &Value) -> Option<Rule> {
         scale: v.get("scale")?.as_f64()?,
         transform: v.get("transform")?.as_i64()?,
         disabled: v.get("disabled")?.as_bool()?,
+        hdr_capable: v
+            .get("hdr_capable")
+            .and_then(Value::as_bool)
+            .unwrap_or(hdr.is_some()),
+        color_management: v
+            .get("color_management")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| hdr.as_ref().map(|h| h.cm.clone()))
+            .unwrap_or_else(|| "srgb".into()),
+        bitdepth: v
+            .get("bitdepth")
+            .and_then(Value::as_u64)
+            .map(|n| n as u8)
+            .or_else(|| hdr.as_ref().map(|h| h.bitdepth))
+            .unwrap_or(8),
+        hdr,
     })
 }
 
@@ -328,8 +402,63 @@ fn restore(p: &Value) -> Result<Vec<Monitor>, String> {
 
 // ---- commands ---------------------------------------------------------------------------------
 
+// Report actual hardware brightness only when the kernel links exactly one backlight
+// to exactly one matching DRM connector. Do not guess that a laptop panel's backlight
+// belongs to an external, duplicated, remote, or otherwise unidentified output.
+fn hardware_brightness(output: &str) -> Option<u64> {
+    let suffix = format!("-{output}");
+    let connectors: Vec<PathBuf> = fs::read_dir("/sys/class/drm")
+        .ok()?
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("card") && name.ends_with(&suffix))
+        })
+        .filter_map(|entry| entry.path().canonicalize().ok())
+        .collect();
+    let [connector] = connectors.as_slice() else {
+        return None;
+    };
+    let devices: Vec<PathBuf> = fs::read_dir("/sys/class/backlight")
+        .ok()?
+        .flatten()
+        .filter_map(|entry| entry.path().canonicalize().ok())
+        .filter(|path| path.starts_with(connector))
+        .collect();
+    let [device] = devices.as_slice() else {
+        return None;
+    };
+    let read = |key: &str| -> Option<u64> {
+        fs::read_to_string(device.join(key))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    };
+    let max = read("max_brightness")?;
+    let actual = read("actual_brightness")?;
+    if max == 0 || actual > max {
+        return None;
+    }
+    Some(((actual as f64 / max as f64) * 100.0).round() as u64)
+}
+
 fn monitors_json(ms: &[Monitor]) -> Value {
-    Value::Array(ms.iter().map(Monitor::to_json).collect())
+    Value::Array(
+        ms.iter()
+            .map(|monitor| {
+                let mut value = monitor.to_json();
+                if !monitor.disabled {
+                    if let Some(percent) = hardware_brightness(&monitor.name) {
+                        value["backlight_percent"] = json!(percent);
+                    }
+                }
+                value
+            })
+            .collect(),
+    )
 }
 
 fn cmd_list() -> Result<Value, String> {
@@ -363,6 +492,13 @@ fn cmd_apply(mut args: Vec<String>) -> Result<Value, String> {
     }
     if let Some(v) = take(&mut args, "--transform")? {
         change.transform = Some(v.parse().map_err(|_| format!("invalid transform {v:?}"))?);
+    }
+    change.color_mode = take(&mut args, "--color-mode")?;
+    if let Some(v) = take(&mut args, "--sdr-brightness")? {
+        change.sdr_brightness = Some(
+            v.parse()
+                .map_err(|_| format!("invalid SDR brightness {v:?}"))?,
+        );
     }
     let confirm = match take(&mut args, "--confirm")? {
         Some(v) => v
@@ -410,7 +546,7 @@ fn cmd_apply(mut args: Vec<String>) -> Result<Value, String> {
     let path = state_dir()?.join("pending.json");
     fs::write(&path, pend.to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
 
-    let applied = eval(&model::lua_rule(&rule)).and_then(|_| wait_for(std::slice::from_ref(&rule)));
+    let applied = eval_rule(&rule).and_then(|_| wait_for(std::slice::from_ref(&rule)));
     let after = match applied {
         Ok(after) => after,
         Err(e) => {
@@ -673,10 +809,24 @@ fn merged_fragment(
         .and_then(toml::Value::as_table_mut)
         .ok_or("fragment without [desktop.hyprland.monitors]")?;
     for (name, entry) in saved {
-        if monitors.contains_key(name)
-            || skip
-                .iter()
-                .any(|p| !p.is_empty() && name.starts_with(p.as_str()))
+        if let Some(live) = monitors.get_mut(name) {
+            let old = entry
+                .as_table()
+                .ok_or_else(|| format!("saved output {name} is not a table"))?;
+            let current = live.as_table_mut().ok_or("live output is not a table")?;
+            for (key, value) in old {
+                if !matches!(
+                    key.as_str(),
+                    "mode" | "position" | "scale" | "transform" | "disabled" | "primary"
+                ) {
+                    current.entry(key.clone()).or_insert_with(|| value.clone());
+                }
+            }
+            continue;
+        }
+        if skip
+            .iter()
+            .any(|p| !p.is_empty() && name.starts_with(p.as_str()))
         {
             continue;
         }
@@ -1073,6 +1223,10 @@ mod save_tests {
             scale: 1.0,
             transform: 0,
             disabled: false,
+            hdr_capable: false,
+            color_management: "srgb".into(),
+            bitdepth: 8,
+            hdr: None,
         }
     }
 

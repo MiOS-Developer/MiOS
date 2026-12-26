@@ -282,6 +282,33 @@ class TestCodeServerBake(unittest.TestCase):
         r = self.bake("verify")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+    def test_remote_fonts_use_same_origin_static_assets_and_verify_bytes(self):
+        tool = _load_tool()
+        from unittest.mock import patch
+        faces = []
+        for weight in (400, 700):
+            path = os.path.join(self.tmp, f"face-{weight}.otf")
+            Path(path).write_bytes(b"OTTO" + bytes(str(weight), "ascii"))
+            faces.append((path, weight))
+        with patch.object(tool, "WEB_FONT_FACES", faces):
+            tool.bake_workbench(self.html, self.css, 0, 0)
+            html = _read(self.html)
+            self.assertNotIn("data:font", html)
+            self.assertEqual(html.count("as=\"font\""), 2)
+            for source, weight in faces:
+                data = Path(source).read_bytes()
+                name = f"mios-geist-mono-nerd-{weight}-{hashlib.sha256(data).hexdigest()}.otf"
+                self.assertIn(tool.WEB_FONT_URL + name, html)
+                self.assertEqual(Path(self.tmp, name).read_bytes(), data)
+                self.assertIn(f"font-weight:{weight}", html)
+            self.assertEqual(tool.verify_workbench(self.html, self.css, 0, 0), [])
+            os.unlink(os.path.join(self.tmp, name))
+            self.assertTrue(any("static font missing" in e for e in tool.verify_workbench(self.html, self.css, 0, 0)))
+            tool.bake_workbench(self.html, self.css, 0, 0)
+            self.assertEqual(tool.verify_workbench(self.html, self.css, 0, 0), [])
+            Path(self.tmp, name).write_bytes(b"tampered")
+            self.assertTrue(any("static font missing or differs" in e for e in tool.verify_workbench(self.html, self.css, 0, 0)))
+
     def test_value_is_the_flag_not_a_literal(self):
         self.assertEqual(self.bake(sb="3", pm="2").returncode, 0)
         js = _read(self.js)
@@ -826,8 +853,8 @@ class TestHermesDashboardArtifact(unittest.TestCase):
 
 
 class TestDevImageWiring(unittest.TestCase):
-    """The dev container IS [image].ref: its Containerfile adds wiring only, so every
-    component it used to install by hand must come from the OS image pipeline."""
+    """The dev container IS the MiOS core image: its Containerfile adds wiring only and names no
+    image itself, so every component it used to install by hand must come from the OS image pipeline."""
 
     def setUp(self):
         with open(TOML, "rb") as f:
@@ -837,7 +864,7 @@ class TestDevImageWiring(unittest.TestCase):
         self.ci = _load_ci_suites()
 
     def test_dev_containerfile_is_the_image(self):
-        self.assertEqual(self.ci.devcontainer_violations(_read(DEV_CF), self.ref), [])
+        self.assertEqual(self.ci.devcontainer_violations(_read(DEV_CF)), [])
 
     def test_dev_containerfile_mutants_fail(self):
         cf = _read(DEV_CF)
@@ -847,20 +874,21 @@ class TestDevImageWiring(unittest.TestCase):
             "a toolchain": cf + "RUN rustup-init -y\n",
             "a hardcoded image": cf.replace("FROM ${MIOS_IMAGE_REF}", "FROM " + self.ref),
             "the CI harness": cf.replace("FROM ${MIOS_IMAGE_REF}", "FROM " + self.ci_ref),
-            "a stale default": cf.replace("MIOS_IMAGE_REF=" + self.ref, "MIOS_IMAGE_REF=ghcr.io/mios-dev/mios:0.2.4"),
+            "a literal default": cf.replace("ARG MIOS_IMAGE_REF\n", "ARG MIOS_IMAGE_REF=" + self.ref + "\n"),
             "files from the context": cf + "COPY usr/ /usr/\n",
         }
         for name, text in mutants.items():
             with self.subTest(name):
                 self.assertNotEqual(text, cf, name)
-                self.assertNotEqual(self.ci.devcontainer_violations(text, self.ref), [], name)
+                self.assertNotEqual(self.ci.devcontainer_violations(text), [], name)
 
     def test_dev_image_pulls_a_released_repository(self):
         """[image].ref and the Containerfile default name a published, verified repository."""
         with open(TOML, "rb") as f:
             image = tomllib.load(f)["image"]
         default = self.ci.devcontainer_arg_default(_read(DEV_CF))
-        self.assertEqual(default, image["ref"])
+        self.assertIsNone(default)
+        self.assertEqual(self.ci.image_release_violations(image, image["core_ref"]), [])
         self.assertIn(self.ci.image_repository(image["ref"]), image["released"])
         self.assertEqual(self.ci.image_release_violations(image, default), [])
 
@@ -883,7 +911,7 @@ class TestDevImageWiring(unittest.TestCase):
         for name, (img, default) in mutants.items():
             with self.subTest(name):
                 self.assertNotEqual(self.ci.image_release_violations(img, default), [], name)
-        cf = _read(DEV_CF).replace("MIOS_IMAGE_REF=" + self.ref, "MIOS_IMAGE_REF=ghcr.io/example/mios:0.1")
+        cf = _read(DEV_CF).replace("ARG MIOS_IMAGE_REF\n", "ARG MIOS_IMAGE_REF=ghcr.io/example/mios:0.1\n")
         self.assertNotEqual(cf, _read(DEV_CF))
         self.assertEqual(self.ci.devcontainer_arg_default(cf), "ghcr.io/example/mios:0.1")
         # Recording the target as released is what lets the consumer move: the gate
@@ -1536,7 +1564,7 @@ save()
                 result, state = self._run(missing=helper)
                 self.assertNotEqual(0, result.returncode)
                 self.assertIn("base image lacks required account helper", result.stderr)
-                self.assertIn("publish the current full MiOS image", result.stderr)
+                self.assertIn("publish the current MiOS core image", result.stderr)
                 self.assertEqual([], state["calls"])
                 self.assertEqual({}, state["users"])
 

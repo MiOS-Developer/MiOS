@@ -219,12 +219,43 @@ class TestEnvSnapshotNativeParity(unittest.TestCase):
             self.fail("%s: native snapshot differs from the legacy bash body at %s"
                       % (label, first_difference(legacy, native)))
 
-    def test_real_vendor_ssot(self):
-        tree = Tree(self.tmp, "real")
+    def real_tree(self, name):
+        tree = Tree(self.tmp, name)
         shutil.copy2(ROOT / "usr/share/mios/mios.toml", tree.vendor)
         frags = ROOT / "usr/lib/mios/mios.d"
         if frags.is_dir():
             shutil.copytree(frags, tree.dir / "usr/lib/mios/mios.d")
+        return tree
+
+    def test_lossless_gate_across_roots_and_homes(self):
+        # Exercise the gate's default adapter path with the same committed baseline.
+        def check(tree, home):
+            env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "MIOS_DRIFT_CHECK_ROOT": str(tree.dir),
+                   "MIOS_GEN_BIN": str(Path(GEN).resolve())}
+            return subprocess.run(["bash", str(ROOT / "automation/98-drift-checks.sh"),
+                                   "check_resolved_env_lossless"], env=env, capture_output=True, timeout=120)
+
+        for name in ("runner-a", "nested/runner-b"):
+            home = Path(self.tmp) / name / "home"
+            home.mkdir(parents=True)
+            tree = self.real_tree(name + "/checkout")
+            for rel in ("usr/libexec/mios/mios-env-snapshot", "usr/share/mios/reference/env-baseline.txt"):
+                dst = tree.dir / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / rel, dst)
+            result = check(tree, home)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(b"resolved environment is lossless", result.stdout)
+
+        # Change a resolved value in the relocated tree, keeping the baseline intact.
+        tree.write("usr/lib/mios/mios.d/99-mios-env-drift.toml", '[finetune]\noutput_tag = "mios-env-drift"\n')
+        result = check(tree, home)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(b"[lossless-env-drift]", result.stderr)
+        self.assertIn(b"+MIOS_FINETUNE_OUTPUT_TAG=mios-env-drift", result.stderr.splitlines())
+
+    def test_real_vendor_ssot(self):
+        tree = self.real_tree("real")
         legacy, native = legacy_leg(tree.dir), native_leg(tree.dir)
         self.assertGreater(len(native.splitlines()), 1000)
         self.assertSameBytes(legacy, native, "real SSOT")

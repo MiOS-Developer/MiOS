@@ -336,7 +336,7 @@ pub fn geometry(cfg: &Config, m: &MonitorBox) -> Geometry {
         .unwrap_or(m.reserved);
     let uw = (m.w - rl - rr).max(1.0);
     let uh = (m.h - rt - rb).max(1.0);
-    let ppm = (m.width_mm > 0.0).then(|| m.w / m.width_mm);
+    let ppm = (m.width_mm > 0.0).then_some(m.w / m.width_mm);
     let (w, h) = size_for(cfg, uw, uh, ppm);
     Geometry {
         x: (m.x + rl + (uw - w) / 2.0).round() as i64,
@@ -3952,6 +3952,10 @@ candidate_tag = "mios-place-game-candidate"
         assert!(!forza_x11_role(&[1, 7], &[], false, 1, 2, 3));
         assert!(!forza_x11_role(&[1], &[7], false, 1, 2, 3));
         assert!(!forza_x11_role(&[1], &[], true, 1, 2, 3));
+        let lua = forza_lower_lua("0x2");
+        assert!(lua.contains("alter_zorder"));
+        assert!(!lua.contains("focus"));
+        assert!(!lua.contains("dsp.focus"));
     }
 
     #[test]

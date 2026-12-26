@@ -63,9 +63,49 @@ QtObject {
         const c = rgb(query["bg"] || query["a0"], defaultPalette[0])
         return Qt.vector4d(c[0], c[1], c[2], 1)
     }
+    // New supervisors pass the resolved SSOT value in the same URL. The
+    // exact canonical file fallback supports a live data-only update on the
+    // existing supervisor. Never use monitor SDR brightness as a driver.
+    property real hdrExposure: num("hdrExposure", 1.0, 0.5, 4.0)
+    function readHdrExposure() {
+        if (query["hdrExposure"] !== undefined) return
+        const xhr = new XMLHttpRequest()
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState !== XMLHttpRequest.DONE) return
+            let section = ""
+            for (const line of xhr.responseText.split("\n")) {
+                const h = line.match(/^\s*\[([^\]]+)\]\s*(?:#.*)?$/)
+                if (h) { section = h[1]; continue }
+                if (section !== "theme.wallpaper") continue
+                const m = line.match(/^\s*hdr_exposure\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*(?:#.*)?$/)
+                if (m) {
+                    const v = Number(m[1])
+                    if (v >= 0.5 && v <= 4.0) host.hdrExposure = v
+                    return
+                }
+            }
+        }
+        xhr.open("GET", "file:///usr/share/mios/mios.toml")
+        xhr.send()
+    }
+    onHdrExposureChanged: console.info("mios-wallpaper: HDR diffuse exposure", hdrExposure)
+    Component.onCompleted: {
+        console.info("mios-wallpaper: HDR diffuse exposure", hdrExposure)
+        readHdrExposure()
+    }
     readonly property real dark: (query["mode"] || "dark").toLowerCase() === "light" ? 0 : 1
     readonly property real refFps: num("ref", num("fps", 30, 1, 240), 1, 240)
     property real fps: num("fps", 30, 1, 240)
+    // A desktop without a screen is watched over a network: each step changes the whole picture, so every step is a whole
+    // frame for the viewer. There the field takes at most `rfps` steps a second (it evolves the same per second); with 0
+    // it plays its intro and then holds that picture until the screen's size changes.
+    readonly property bool remoteOnly: Qt.application.screens.length > 0 && Array.from(Qt.application.screens).every(s => String(s.name).startsWith("HEADLESS-"))
+    readonly property real remoteFps: num("rfps", 0, 0, 240)
+    readonly property bool still: remoteOnly && fixedSteps === 0 && remoteFps === 0
+    readonly property real rate: remoteOnly && fixedSteps === 0 ? Math.min(fps, still ? 5 : remoteFps) : fps
+    property bool settling: true
+    function settle() { settling = true; settled.restart() }
+    property Timer settled: Timer { interval: host.introMs + 1000; running: true; onTriggered: host.settling = false }
     readonly property string ctl: query["ctl"] || ""
     readonly property real speed: num("speed", 0.40, 0, 10)
     readonly property real introMs: num("intro", 3500, 0, 60000)
@@ -86,9 +126,9 @@ QtObject {
     function simTime() { return t0 + (Date.now() - startedMs) / 1000 * speed }
 
     property Timer clock: Timer {
-        interval: Math.max(1, Math.round(1000 / host.fps))
+        interval: Math.max(1, Math.round(1000 / host.rate))
         repeat: true
-        running: host.fixedSteps === 0 && !host.paced
+        running: host.fixedSteps === 0 && !host.paced && (!host.still || host.settling)
         triggeredOnStart: true
         onTriggered: host.tick(host.simTime())
     }
@@ -96,7 +136,7 @@ QtObject {
     // ---- compositor pacing: one step per presented frame while the compositor releases frames at W ----
     property bool pacedByCompositor: false        // the state file's wallpaper_paced
     property bool pacedRefused: false             // the self-check saw no pacing: own timer until the flag toggles
-    readonly property bool paced: pacedByCompositor && !pacedRefused && fixedSteps === 0
+    readonly property bool paced: pacedByCompositor && !pacedRefused && fixedSteps === 0 && !remoteOnly
     onPacedByCompositorChanged: pacedRefused = false
     function pacedFrom(text) {
         try {
@@ -167,7 +207,54 @@ QtObject {
             screen: modelData
             x: modelData.virtualX
             y: modelData.virtualY
-            Component.onCompleted: { win.screen = win.modelData; win.visible = true }
+            readonly property bool bridgeAvailable: typeof hdrBridge !== "undefined"
+            property bool hdrPending: false
+            property bool hdrReady: false
+            property real hdrReference: 0
+            property real hdrPeak: 0
+            Component.onCompleted: {
+                win.screen = win.modelData
+                win.hdrPending = win.bridgeAvailable && hdrBridge.prepare(win)
+                win.visible = true
+            }
+            // Keep content black until actual swapchain format and output
+            // metadata are confirmed by the native bridge. Original legacy
+            // qml runner never supplies hdrBridge and is unaltered SDR.
+            Connections {
+                target: win.bridgeAvailable ? hdrBridge : null
+                function onSwapchainChecked(candidate, ok, reference, peak) {
+                    if (candidate !== win || !win.hdrPending) return
+                    if (ok) {
+                        win.hdrReference = reference
+                        win.hdrPeak = peak
+                        win.hdrReady = true
+                    } else {
+                        hdrBridge.fallback(win)
+                    }
+                    win.hdrPending = false
+                }
+                function onMetadataRechecked(candidate, valid) {
+                    if (candidate !== win || !win.hdrReady || valid) return
+                    win.hdrPending = true
+                    hdrBridge.fallback(win)
+                    win.hdrReady = false
+                    win.hdrPending = false
+                }
+            }
+            Timer {
+                interval: 5000
+                repeat: true
+                running: win.hdrReady
+                onTriggered: hdrBridge.revalidate(win, win.hdrReference, win.hdrPeak)
+            }
+            Timer {
+                interval: 3000
+                running: win.hdrPending
+                onTriggered: {
+                    hdrBridge.fallback(win)
+                    win.hdrPending = false
+                }
+            }
             width: modelData.width
             height: modelData.height
             color: "black"
@@ -185,10 +272,15 @@ QtObject {
             MeshGradient {
                 id: ocean
                 anchors.fill: parent
+                visible: !win.hdrPending
+                hdrEnabled: win.hdrReady
+                hdrReferenceNits: win.hdrReference
+                hdrPeakNits: win.hdrPeak
+                hdrExposure: host.hdrExposure
                 colors: host.colors
                 bg: host.bg
                 dark: host.dark
-                fps: host.fps
+                fps: host.rate
                 refFps: host.refFps
                 emitters: host.emitters
                 dprCap: host.dprCap
@@ -258,7 +350,10 @@ QtObject {
                         Qt.quit()
                 })
             }
-            onVisibleChanged: if (visible && host.fixedSteps > 0) fixedStartTimer.start()
+            onWidthChanged: host.settle()
+            onHeightChanged: host.settle()
+            onVisibleChanged: if (visible && !hdrPending && host.fixedSteps > 0) fixedStartTimer.start()
+            onHdrPendingChanged: if (!hdrPending && visible && host.fixedSteps > 0) fixedStartTimer.start()
             property Timer fixedStartTimer: Timer { interval: 200; onTriggered: win.fixedStep() }
         }
     }
