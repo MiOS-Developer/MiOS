@@ -113,7 +113,7 @@ class TestHermesConfig(unittest.TestCase):
             self.assertEqual(config["display"]["skin"], "mios")
 
 
-_FIXTURE_BANNER = """VERSION, RELEASE_DATE = "0.19.1", "2026.7.30"
+_FIXTURE_BANNER = """VERSION, RELEASE_DATE = "1.19.1", "2026.7.30"
 
 
 def title():
@@ -197,7 +197,7 @@ class TestBrandPatch(unittest.TestCase):
             self._tree(tree)
             subprocess.run([sys.executable, str(_PATCH), tree], capture_output=True, text=True, check=True)
             title, model, status, fragment, compact = self._probe(tree, {})
-            self.assertEqual(title, "Hermes Agent v0.19.1 (2026.7.30)")
+            self.assertEqual(title, "Hermes Agent v1.19.1 (2026.7.30)")
             self.assertTrue(model.endswith("[dim d]Nous Research[/]"))
             self.assertEqual((status, fragment), ("⚕ m", " ⚕ "))
             self.assertTrue(compact.endswith("- Nous Research[/]"))
