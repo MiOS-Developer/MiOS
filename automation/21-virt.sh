@@ -76,7 +76,7 @@ VIRTIO_VENDORED="$(virtio_artifact_value vendored 2>/dev/null || true)"
 
 [[ -n "$VIRTIO_URL" && "$VIRTIO_URL" == https://* ]] \
     || die "MIOS-PIN-MISSING: [build.artifacts.virtio_win] requires a pinned https:// url in mios.toml"
-[[ "$VIRTIO_URL" != */latest-virtio/* ]] \
+[[ "$VIRTIO_URL" != */latest-virtio/* && "$VIRTIO_URL" != */stable-virtio/* ]] \
     || die "MIOS-PIN-MISSING: [build.artifacts.virtio_win].url must be a pinned release URL"
 [[ "$VIRTIO_SHA256" =~ ^[0-9a-f]{64}$ ]] \
     || die "MIOS-PIN-MISSING: [build.artifacts.virtio_win] requires a valid 64-hex sha256 in mios.toml"

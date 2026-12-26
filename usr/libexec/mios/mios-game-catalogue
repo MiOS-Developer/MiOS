@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+# AI-hint: Game-centric one-entry-per-title catalogue & native launcher with verified ROM serials, SSOT trusted cores, and SMB/NFS->CephFS storage abstraction (task_3862).
+# AI-related: usr/share/mios/mios.toml, tests/test-gaming-catalogue-launcher.py
+"""Build a deduplicated one-entry-per-title game catalogue and construct native launch argv.
+
+Security invariants (task_3862):
+- One entry per verified ROM serial (collapses multi-disc sets and duplicate per-core views).
+- Stable game_id independent of storage backend (smb, nfs, cephfs) and no copy per device.
+- Trusted core/profile resolved strictly from SSOT [gaming.catalogue.trusted_cores].
+- Never execute metadata-driven commands or paths; reject traversal, URLs, and public sockets.
+- Never acquire external ROMs or BIOS files.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import re
+import sys
+import tomllib
+import unicodedata
+from typing import Any
+
+DEFAULT_SSOT = pathlib.Path("/usr/share/mios/mios.toml")
+SERIAL_RE = re.compile(r"^[A-Z0-9][A-Z0-9._-]{2,63}$")
+URL_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
+SHELL_META_RE = re.compile(r"[;&|`$<>\\]")
+
+
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON object key refused: {key!r}")
+        result[key] = value
+    return result
+
+
+def _reject_launch_overrides(value: Any) -> None:
+    """Reject launch and mount controls anywhere in untrusted record metadata."""
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if not isinstance(key, str):
+                raise ValueError("ROM metadata keys must be strings")
+            normalized = "".join(
+                char for char in unicodedata.normalize("NFKC", key).casefold()
+                if char.isalnum()
+            )
+            mount_override = "mount" in normalized and (
+                normalized == "mount"
+                or any(part in normalized for part in ("root", "path", "dir", "point"))
+            )
+            launch_override = (
+                "command" in normalized
+                or "launcher" in normalized
+                or mount_override
+                or "argv" in normalized
+                or "exec" in normalized
+                or "cmd" in normalized
+                or normalized in {
+                    "args", "arguments", "executable", "binary", "program", "core", "corepath", "path", "root",
+                    "rootpath", "rompath", "relativepath", "cwd", "workingdirectory",
+                    "downloadurl", "biosurl",
+                }
+            )
+            if launch_override:
+                raise ValueError(f"metadata-driven field {key!r} refused")
+            _reject_launch_overrides(child)
+    elif isinstance(value, list):
+        for child in value:
+            _reject_launch_overrides(child)
+
+
+def load_policy(ssot_path: pathlib.Path) -> dict[str, Any]:
+    with ssot_path.open("rb") as fh:
+        data = tomllib.load(fh)
+    pol = data.get("gaming", {}).get("catalogue")
+    if not isinstance(pol, dict):
+        raise ValueError("missing [gaming.catalogue] in SSOT")
+    if pol.get("copy_per_device") is not False:
+        raise ValueError("copy_per_device must be false")
+    if pol.get("allow_external_acquisition") is not False:
+        raise ValueError("allow_external_acquisition must be false")
+    if pol.get("control_socket_public") is not False:
+        raise ValueError("control_socket_public must be false")
+    cores = pol.get("trusted_cores")
+    if not isinstance(cores, dict) or not cores:
+        raise ValueError("missing [gaming.catalogue.trusted_cores] in SSOT")
+    launcher = pol.get("launcher_bin")
+    if not isinstance(launcher, str) or not pathlib.Path(launcher).is_absolute():
+        raise ValueError("launcher_bin must be an absolute configured emulator path")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in launcher):
+        raise ValueError("launcher_bin contains control characters")
+    for platform, core in cores.items():
+        if not isinstance(platform, str) or not re.fullmatch(r"[a-z0-9_-]+", platform):
+            raise ValueError(f"invalid trusted core platform: {platform!r}")
+        if not isinstance(core, str) or not pathlib.Path(core).is_absolute():
+            raise ValueError(f"trusted core for {platform!r} must be an absolute path")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in core):
+            raise ValueError(f"trusted core for {platform!r} contains control characters")
+    return pol
+
+
+def validate_serial(serial: str) -> str:
+    if not isinstance(serial, str):
+        raise ValueError(f"unverified or malformed ROM serial: {serial!r}")
+    s = serial.strip().upper()
+    if not SERIAL_RE.fullmatch(s):
+        raise ValueError(f"unverified or malformed ROM serial: {serial!r}")
+    return s
+
+
+def validate_rel_path(rel_path: str) -> pathlib.PurePosixPath:
+    if not isinstance(rel_path, str):
+        raise ValueError(f"invalid ROM path: {rel_path!r}")
+    raw = rel_path
+    if not raw or URL_RE.match(raw):
+        raise ValueError(f"external URL or empty ROM path refused: {rel_path!r}")
+    if raw != raw.strip():
+        raise ValueError(f"noncanonical ROM path whitespace refused: {rel_path!r}")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise ValueError(f"control characters in ROM path refused: {rel_path!r}")
+    if SHELL_META_RE.search(raw):
+        raise ValueError(f"shell metacharacters in ROM path refused: {rel_path!r}")
+    p = pathlib.PurePosixPath(raw)
+    if p.is_absolute() or ".." in p.parts:
+        raise ValueError(f"absolute or traversing ROM path refused: {rel_path!r}")
+    if not p.parts or raw != p.as_posix():
+        raise ValueError(f"noncanonical ROM path refused: {rel_path!r}")
+    return p
+
+
+def stable_game_id(platform: str, serial: str) -> str:
+    """Return a storage-agnostic, deterministic game_id from platform + verified serial."""
+    if not isinstance(platform, str):
+        raise ValueError(f"invalid platform: {platform!r}")
+    plat = platform.strip().lower()
+    if not plat or not re.fullmatch(r"[a-z0-9_-]+", plat):
+        raise ValueError(f"invalid platform: {platform!r}")
+    return f"{plat}:{validate_serial(serial)}"
+
+
+def build_catalogue(records: list[dict[str, Any]], policy: dict[str, Any]) -> list[dict[str, Any]]:
+    """Collapse multi-disc and duplicate per-core records into one entry per title."""
+    trusted_cores: dict[str, str] = policy["trusted_cores"]
+    by_id: dict[str, dict[str, Any]] = {}
+    path_owners: dict[str, tuple[str, int]] = {}
+
+    for rec in records:
+        if not isinstance(rec, dict):
+            raise ValueError("ROM record must be an object")
+        if rec.get("verified") is not True:
+            raise ValueError(f"unverified ROM record refused: {rec.get('serial')!r}")
+        _reject_launch_overrides(rec)
+
+        platform_value = rec.get("platform", "")
+        if not isinstance(platform_value, str):
+            raise ValueError(f"invalid platform: {platform_value!r}")
+        platform = platform_value.strip().lower()
+        if platform not in trusted_cores:
+            raise ValueError(f"untrusted or unknown platform {platform!r}")
+
+        gid = stable_game_id(platform, rec.get("serial", ""))
+        rel = validate_rel_path(rec.get("rel_path", ""))
+        disc_value = rec.get("disc", 1)
+        if isinstance(disc_value, bool) or not isinstance(disc_value, int) or disc_value < 1:
+            raise ValueError(f"invalid disc number: {disc_value!r}")
+        disc = disc_value
+        title_value = rec.get("title", "")
+        if not isinstance(title_value, str):
+            raise ValueError(f"invalid title: {title_value!r}")
+        title = title_value.strip()
+        if not title or len(title) > 512 or any(ord(ch) < 32 for ch in title):
+            raise ValueError("invalid title metadata")
+        serial = validate_serial(rec["serial"])
+
+        entry = by_id.get(gid)
+        if entry is None:
+            entry = {
+                "game_id": gid,
+                "title": title,
+                "platform": platform,
+                "serial": serial,
+                "core": trusted_cores[platform],
+                "_title_candidates": set(),
+                "_path_by_disc": {},
+                "_disc_by_path": {},
+            }
+            by_id[gid] = entry
+
+        if entry["_title_candidates"] and title not in entry["_title_candidates"]:
+            prior_title = min(entry["_title_candidates"])
+            raise ValueError(
+                f"conflicting verified titles for {gid}: {prior_title!r} and {title!r}"
+            )
+        entry["_title_candidates"].add(title)
+        disc_str = rel.as_posix()
+        owner = path_owners.get(disc_str)
+        if owner is not None and owner != (gid, disc):
+            raise ValueError(
+                f"ROM path {disc_str!r} has conflicting title/disc identities: "
+                f"{owner[0]} disc {owner[1]} and {gid} disc {disc}"
+            )
+        prior_path = entry["_path_by_disc"].get(disc)
+        if prior_path is not None and prior_path != disc_str:
+            raise ValueError(
+                f"conflicting ROM paths for {gid} disc {disc}: {prior_path!r} and {disc_str!r}"
+            )
+        prior_disc = entry["_disc_by_path"].get(disc_str)
+        if prior_disc is not None and prior_disc != disc:
+            raise ValueError(
+                f"ROM path {disc_str!r} assigned to multiple discs for {gid}: {prior_disc} and {disc}"
+            )
+        entry["_path_by_disc"][disc] = disc_str
+        entry["_disc_by_path"][disc_str] = disc
+        path_owners[disc_str] = (gid, disc)
+
+    catalogue = []
+    for gid in sorted(by_id):
+        entry = by_id[gid]
+        candidates = entry.pop("_title_candidates")
+        entry["title"] = next(iter(candidates))
+        entry["discs"] = [
+            {"disc": number, "rel_path": rel_path}
+            for number, rel_path in sorted(entry.pop("_path_by_disc").items())
+        ]
+        entry.pop("_disc_by_path")
+        catalogue.append(entry)
+    return catalogue
+
+
+def resolve_launch_argv(
+    entry: dict[str, Any],
+    policy: dict[str, Any],
+    backend: str,
+    mount_root: pathlib.Path,
+    disc: int = 1,
+) -> list[str]:
+    """Construct native argv without copying ROMs per device or trusting metadata."""
+    if isinstance(disc, bool) or not isinstance(disc, int) or disc < 1:
+        raise ValueError(f"invalid disc number: {disc!r}")
+    backends = set(policy.get("storage_backends", []))
+    if backend not in backends:
+        raise ValueError(f"unsupported storage backend {backend!r}; allowed: {sorted(backends)}")
+    trusted_core = policy["trusted_cores"].get(entry["platform"])
+    if not trusted_core or entry.get("core") != trusted_core:
+        raise ValueError(f"untrusted core {entry.get('core')!r} for platform {entry['platform']!r}")
+
+    disc_entry = next((d for d in entry["discs"] if d["disc"] == disc), None)
+    if disc_entry is None:
+        raise ValueError(f"disc {disc} not found for {entry['game_id']}")
+    rel = validate_rel_path(disc_entry["rel_path"])
+    rom_path = (mount_root / pathlib.Path(*rel.parts)).resolve()
+    root_resolved = mount_root.resolve()
+    if not rom_path.is_relative_to(root_resolved):
+        raise ValueError(f"resolved ROM path escapes mount root: {rom_path}")
+
+    return [str(policy["launcher_bin"]), "-L", trusted_core, str(rom_path)]
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Build MiOS game-centric catalogue or emit native launch argv")
+    ap.add_argument("--ssot", type=pathlib.Path, default=DEFAULT_SSOT)
+    ap.add_argument("--records-json", type=pathlib.Path, required=True)
+    ap.add_argument("--backend", default="smb")
+    ap.add_argument("--mount-root", type=pathlib.Path, default=pathlib.Path("/mnt/games"))
+    ap.add_argument("--launch-id", default="")
+    ap.add_argument("--disc", type=int, default=1)
+    args = ap.parse_args(argv)
+
+    try:
+        policy = load_policy(args.ssot)
+        records = json.loads(
+            args.records_json.read_text(encoding="utf-8"),
+            object_pairs_hook=_unique_json_object,
+        )
+        catalogue = build_catalogue(records, policy)
+        if args.launch_id:
+            entry = next((e for e in catalogue if e["game_id"] == args.launch_id), None)
+            if entry is None:
+                raise ValueError(f"unknown game_id: {args.launch_id}")
+            argv_out = resolve_launch_argv(entry, policy, args.backend, args.mount_root, args.disc)
+            disc_entry = next((d for d in entry["discs"] if d["disc"] == args.disc), None)
+            if disc_entry is None:
+                raise ValueError(f"disc {args.disc} not found for {entry['game_id']}")
+            print(json.dumps({
+                "game_id": entry["game_id"],
+                "title": entry["title"],
+                "disc": args.disc,
+                "backend": args.backend,
+                "relative_path": disc_entry["rel_path"],
+                "argv": argv_out,
+            }))
+        else:
+            print(json.dumps(catalogue, indent=2))
+    except Exception as exc:
+        print(f"mios-game-catalogue: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
