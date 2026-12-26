@@ -1230,18 +1230,22 @@ fn windows_peer(c: &Config, node: &Node, deadline: Instant) -> PeerInventory {
             availability,
             error: None,
             roles: Vec::new(),
+            ssh_port: None,
         },
         Err(error) => PeerInventory {
             sessions: Vec::new(),
             availability,
             error: Some(error),
             roles: Vec::new(),
+            ssh_port: None,
         },
     }
 }
 
 /// A peer's answer: its sessions and, from a MiOS node new enough to say, what it can serve;
-/// `error` = why it lists no session although it answered (a Windows host judged regardless).
+/// `error` = why it lists no session although it answered (a Windows host judged regardless);
+/// `ssh_port` = the verified fallback SSH port that answered, persisted on `Node` so attach,
+/// new-session, and pairing reuse the exact same trusted transport.
 #[derive(Default)]
 struct PeerInventory {
     sessions: Vec<Session>,
@@ -1249,6 +1253,8 @@ struct PeerInventory {
     error: Option<String>,
     /// The roles a MiOS peer reports for itself; empty = the viewer's tailnet facts decide.
     roles: Vec<String>,
+    /// Resolved SSH port when a fallback transport succeeded (None = default/configured port).
+    ssh_port: Option<u16>,
 }
 
 impl From<Vec<Session>> for PeerInventory {
@@ -1258,6 +1264,7 @@ impl From<Vec<Session>> for PeerInventory {
             availability: None,
             error: None,
             roles: Vec::new(),
+            ssh_port: None,
         }
     }
 }
@@ -1303,10 +1310,85 @@ fn peer_inventory(c: &Config, value: &serde_json::Value) -> Result<PeerInventory
         availability,
         error: None,
         roles,
+        ssh_port: None,
     })
 }
 
+/// Candidate SSH ports for a native peer's inventory, in order.
+/// A peer whose port is explicitly pinned (via discovery, e.g. a WSL guest on `[ports].ssh_wsl`,
+/// or via `[[terminal.sessions.peers]].ssh_port`) tries only that port. Otherwise the primary
+/// mesh sshd port (`[terminal.sessions].ssh_port`) is tried first, followed by the protocol-pinned
+/// standard SSH transport (`[ports].ssh_wsl`, which Tailscale SSH intercepts on tailnet nodes)
+/// under the exact same `BatchMode=yes` and `StrictHostKeyChecking=yes` guarantees.
+fn candidate_ssh_ports(c: &Config, node: &Node) -> Vec<u16> {
+    let peer = peer_config(c, &node.name, &node.address);
+    if let Some(port) = node.ssh_port.or_else(|| peer.and_then(|p| p.ssh_port)) {
+        return vec![port];
+    }
+    let Ok(primary @ 1..) = u16::try_from(c.ssh_port) else {
+        return Vec::new();
+    };
+    let mut ports = vec![primary];
+    if let Some(standard) = c.guest_ssh_port {
+        if standard > 0 && !ports.contains(&standard) {
+            ports.push(standard);
+        }
+    }
+    ports
+}
+
+/// Whether ssh stderr reports a host-key verification or identity trust failure.
+/// Trust failures always fail closed and never trigger a port fallback.
+fn ssh_trust_failure(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("host key verification failed")
+        || lower.contains("remote host identification has changed")
+        || lower.contains("no matching host key")
+        || lower.contains("host key for")
+        || lower.contains("strict checking")
+        || lower.contains("offending")
+        || lower.contains("dns spoofing")
+}
+
+/// OpenSSH exits with 255 for a transport failure. Never retry arbitrary diagnostics
+/// from the remote inventory program or local key files on another port.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SshRetry {
+    AuthDenied,
+    Refused,
+}
+
+fn ssh_retry(status: Option<i32>, stderr: &str) -> Option<SshRetry> {
+    if status != Some(255) || ssh_trust_failure(stderr) {
+        return None;
+    }
+    let line = stderr.lines().last()?.trim();
+    if let Some((target, methods)) = line.split_once(": Permission denied (") {
+        if target.contains('@') && methods.ends_with(").") {
+            return Some(SshRetry::AuthDenied);
+        }
+    }
+    if line.starts_with("ssh: connect to host ") && line.ends_with(": Connection refused") {
+        return Some(SshRetry::Refused);
+    }
+    None
+}
+
 fn remote_sessions(c: &Config, node: &Node, deadline: Instant) -> Result<PeerInventory, String> {
+    remote_sessions_with(c, node, deadline, |args, remote, until| {
+        run_bounded(Command::new("ssh").args(args).arg(remote), until)
+    })
+}
+
+fn remote_sessions_with<F>(
+    c: &Config,
+    node: &Node,
+    deadline: Instant,
+    run_ssh: F,
+) -> Result<PeerInventory, String>
+where
+    F: Fn(&[String], &str, Instant) -> Result<Output, String>,
+{
     if peer_config(c, &node.name, &node.address).is_some_and(|peer| {
         matches!(
             peer.backend,
@@ -1316,41 +1398,86 @@ fn remote_sessions(c: &Config, node: &Node, deadline: Instant) -> Result<PeerInv
         return Ok(windows_peer(c, node, deadline));
     }
 
-    let remote = inventory_command(&inventory_programs(c, node));
-    let out = run_bounded(
-        Command::new("ssh").args(node_ssh_args(c, node)).arg(remote),
-        deadline,
-    )
-    .map_err(|e| format!("ssh: {e}"))?;
-    if out.status.success() {
-        let value: serde_json::Value = serde_json::from_slice(&out.stdout)
-            .map_err(|error| format!("native session inventory: {error}"))?;
-        return peer_inventory(c, &value);
+    let ports = candidate_ssh_ports(c, node);
+    if ports.is_empty() {
+        return Err("terminal.sessions.ssh_port is not a port".into());
     }
-    let error = String::from_utf8_lossy(&out.stderr);
-    if out.status.code() != Some(2) || !error.contains("unexpected argument '--local'") {
-        return Err(error
+    let remote = inventory_command(&inventory_programs(c, node));
+    let mut first_error: Option<String> = None;
+    let mut first_was_auth = false;
+
+    for (idx, port) in ports.iter().copied().enumerate() {
+        if idx > 0 && Instant::now() >= deadline {
+            break;
+        }
+        let args = ssh_args_with(
+            c,
+            &node.address,
+            &node.name,
+            Some(port),
+            node.host_key_alias.as_deref(),
+        );
+        let out = match run_ssh(&args, &remote, deadline) {
+            Ok(out) => out,
+            Err(e) => {
+                return Err(if idx > 0 {
+                    first_error.unwrap_or_else(|| format!("ssh: {e}"))
+                } else {
+                    format!("ssh: {e}")
+                });
+            }
+        };
+        if out.status.success() {
+            let value: serde_json::Value = serde_json::from_slice(&out.stdout)
+                .map_err(|error| format!("native session inventory: {error}"))?;
+            let mut inventory = peer_inventory(c, &value)?;
+            if idx > 0 {
+                inventory.ssh_port = Some(port);
+            }
+            return Ok(inventory);
+        }
+        let error = String::from_utf8_lossy(&out.stderr);
+        if out.status.code() == Some(2) && error.contains("unexpected argument '--local'") {
+            // Older MiOS nodes retain their legacy human inventory. Resolve their own
+            // SSOT socket policy over the exact same verified SSH transport.
+            let legacy = format!(
+                "r=$(/usr/bin/mios-toml-get terminal socket_root) && s=$(/usr/bin/mios-toml-get keybindings socket_name) && TMUX_TMPDIR=\"$r\" tmux -u -L \"$s\" list-sessions -F {} 2>/dev/null; true",
+                shell_quote(FORMAT)
+            );
+            let out = run_ssh(&args, &legacy, deadline)
+                .map_err(|e| format!("legacy session inventory: {e}"))?;
+            if !out.status.success() {
+                return Err(String::from_utf8_lossy(&out.stderr).trim().into());
+            }
+            let mut inventory: PeerInventory =
+                visible_sessions(c, parse_sessions(&String::from_utf8_lossy(&out.stdout))).into();
+            if idx > 0 {
+                inventory.ssh_port = Some(port);
+            }
+            return Ok(inventory);
+        }
+        let last_line = error
             .lines()
             .last()
             .unwrap_or("unreachable")
             .trim()
-            .to_owned());
+            .to_owned();
+        let retry = ssh_retry(out.status.code(), &error);
+        if idx == 0 {
+            if retry.is_none() || ports.len() == 1 {
+                return Err(last_line);
+            }
+            first_error = Some(last_line);
+            first_was_auth = retry == Some(SshRetry::AuthDenied);
+            continue;
+        }
+        if first_was_auth && retry == Some(SshRetry::Refused) {
+            return Err(first_error.unwrap_or(last_line));
+        }
+        return Err(last_line);
     }
-    // Older MiOS nodes retain their legacy human inventory. Resolve their own
-    // SSOT socket policy rather than assuming this node's socket configuration.
-    let legacy = format!(
-        "r=$(/usr/bin/mios-toml-get terminal socket_root) && s=$(/usr/bin/mios-toml-get keybindings socket_name) && TMUX_TMPDIR=\"$r\" tmux -u -L \"$s\" list-sessions -F {} 2>/dev/null; true",
-        shell_quote(FORMAT)
-    );
-    let out = run_bounded(
-        Command::new("ssh").args(node_ssh_args(c, node)).arg(legacy),
-        deadline,
-    )
-    .map_err(|e| format!("legacy session inventory: {e}"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().into());
-    }
-    Ok(visible_sessions(c, parse_sessions(&String::from_utf8_lossy(&out.stdout))).into())
+
+    Err(first_error.unwrap_or_else(|| "unreachable".into()))
 }
 
 /// The programs a peer's native inventory is asked of, in order: its own route's
@@ -1906,11 +2033,18 @@ fn peer_candidates(c: &Config, peer: &serde_json::Value, windows_host: bool) -> 
                     }
                 }
                 let guest = format!("{parent}{}", c.guest_suffix);
-                if !c
+                let guest_routes: Vec<&PeerConfig> = c
                     .peers
                     .iter()
-                    .any(|route| route.label.as_ref().unwrap_or(&route.node) == &guest)
-                {
+                    .filter(|route| {
+                        route.node == guest
+                            || route.label.as_deref() == Some(guest.as_str())
+                            || (route.backend == PeerBackend::Native
+                                && route.address.as_deref() == Some(address.as_str())
+                                && route.ssh_port.unwrap_or(port) == port)
+                    })
+                    .collect();
+                if guest_routes.is_empty() {
                     out.push((
                         Node {
                             name: guest.clone(),
@@ -1927,6 +2061,31 @@ fn peer_candidates(c: &Config, peer: &serde_json::Value, windows_host: bool) -> 
                         },
                         true,
                     ));
+                } else {
+                    for route in guest_routes {
+                        let route_name = route.label.clone().unwrap_or_else(|| route.node.clone());
+                        out.push((
+                            Node {
+                                name: route_name,
+                                address: route.address.clone().unwrap_or_else(|| address.clone()),
+                                online,
+                                dns_name: String::new(),
+                                host_name: route.node.clone(),
+                                roles: guest_roles.clone(),
+                                ssh_port: Some(route.ssh_port.unwrap_or(port)),
+                                host_key_alias: Some(
+                                    route
+                                        .host_key_alias
+                                        .clone()
+                                        .unwrap_or_else(|| guest.clone()),
+                                ),
+                                parent: Some(parent.clone()),
+                                tagged,
+                                ..Node::default()
+                            },
+                            true,
+                        ));
+                    }
                 }
             }
         }
@@ -1955,7 +2114,26 @@ fn collect_view_candidates(c: &Config, view: &tailnet::View) -> Vec<(Node, bool)
             continue;
         };
         let name = route.label.as_ref().unwrap_or(&route.node);
-        if !remote.iter().any(|(node, _)| &node.name == name) {
+        let route_port = route.ssh_port.map(i64::from).unwrap_or(c.ssh_port);
+        let already_present = remote.iter().any(|(node, _)| {
+            if &node.name == name {
+                return true;
+            }
+            if node.address != *address {
+                return false;
+            }
+            let existing_peer = peer_config(c, &node.name, &node.address);
+            let existing_port = node
+                .ssh_port
+                .or_else(|| existing_peer.and_then(|p| p.ssh_port))
+                .map(i64::from)
+                .unwrap_or(c.ssh_port);
+            let existing_backend = existing_peer
+                .map(|p| &p.backend)
+                .unwrap_or(&PeerBackend::Native);
+            existing_port == route_port && existing_backend == &route.backend
+        });
+        if !already_present {
             remote.push((
                 Node {
                     name: name.clone(),
@@ -2042,12 +2220,16 @@ where
                         availability,
                         error,
                         roles,
+                        ssh_port,
                     }) => {
                         node.sessions = sessions;
                         node.availability = availability;
                         node.error = error;
                         if !roles.is_empty() {
                             node.roles = roles;
+                        }
+                        if let Some(port) = ssh_port {
+                            node.ssh_port = Some(port);
                         }
                     }
                     // A tagged host that runs neither the MiOS node service nor the session
@@ -4103,7 +4285,73 @@ fn session_choice(node: usize, session: &Session) -> Choice {
     }
 }
 
+/// Build the remote SSH command for attach, new-session, socket-attach, SSH shell, or sign-in.
+/// Reuses the exact `Node` transport metadata (including any verified fallback `ssh_port`
+/// resolved during discovery) without weakening `BatchMode` or `StrictHostKeyChecking`.
+fn remote_exec_command(choice: &Choice, nodes: &[Node], c: &Config) -> Option<Command> {
+    let mut cmd = Command::new("ssh");
+    match choice {
+        Choice::SshShell { node } => {
+            cmd.arg("-t").args(node_ssh_args(c, &nodes[*node]));
+        }
+        Choice::SignIn { node } => {
+            let windows = peer_config(c, &nodes[*node].name, &nodes[*node].address)
+                .is_some_and(|peer| peer.backend == PeerBackend::NativeWindows);
+            let remote = if windows {
+                native_windows_command(c, None)
+            } else {
+                format!("{TERMINAL} --picker")
+            };
+            cmd.arg(if windows { "-tt" } else { "-t" })
+                .args(sign_in_ssh_args(c, &nodes[*node]))
+                .arg(remote);
+        }
+        Choice::AttachSocket {
+            node,
+            socket,
+            session,
+        } if !nodes[*node].local => {
+            cmd.arg("-t")
+                .args(node_ssh_args(c, &nodes[*node]))
+                .arg(format!(
+                    "{} sessions --root / --attach-socket {} --attach-session {}",
+                    shell_quote(
+                        peer_config(c, &nodes[*node].name, &nodes[*node].address)
+                            .and_then(|peer| peer.inventory_program.as_deref())
+                            .unwrap_or(&c.inventory_program)
+                    ),
+                    shell_quote(socket),
+                    shell_quote(session)
+                ));
+        }
+        Choice::Attach { node, session }
+            if !nodes[*node].local
+                && peer_config(c, &nodes[*node].name, &nodes[*node].address)
+                    .is_some_and(|peer| peer.backend == PeerBackend::NativeWindows) =>
+        {
+            cmd.arg("-tt")
+                .args(node_ssh_args(c, &nodes[*node]))
+                .arg(native_windows_command(c, Some(session)));
+        }
+        Choice::Attach { node, session } if !nodes[*node].local => {
+            cmd.arg("-t")
+                .args(node_ssh_args(c, &nodes[*node]))
+                .arg(format!("{TERMINAL} --session {}", shell_quote(session)));
+        }
+        Choice::New { node } if !nodes[*node].local => {
+            cmd.arg("-t")
+                .args(node_ssh_args(c, &nodes[*node]))
+                .arg(format!("{TERMINAL} --bare"));
+        }
+        _ => return None,
+    }
+    Some(cmd)
+}
+
 fn exec(choice: Choice, nodes: &[Node], c: &Config) -> String {
+    if let Some(mut command) = remote_exec_command(&choice, nodes, c) {
+        return format!("exec failed: {}", command.exec());
+    }
     let err = match choice {
         Choice::GlobalLaunch { name, session } => Command::new(&c.menu.launch_program)
             .arg(name)
@@ -4114,24 +4362,6 @@ fn exec(choice: Choice, nodes: &[Node], c: &Config) -> String {
         | Choice::Notice(_)
         | Choice::RemoteOptions
         | Choice::Toggle(_) => return "Menu selection is not an execution request".into(),
-        Choice::SshShell { node } => Command::new("ssh")
-            .arg("-t")
-            .args(node_ssh_args(c, &nodes[node]))
-            .exec(),
-        Choice::SignIn { node } => {
-            let windows = peer_config(c, &nodes[node].name, &nodes[node].address)
-                .is_some_and(|peer| peer.backend == PeerBackend::NativeWindows);
-            let remote = if windows {
-                native_windows_command(c, None)
-            } else {
-                format!("{TERMINAL} --picker")
-            };
-            Command::new("ssh")
-                .arg(if windows { "-tt" } else { "-t" })
-                .args(sign_in_ssh_args(c, &nodes[node]))
-                .arg(remote)
-                .exec()
-        }
         Choice::Remote {
             node,
             entry,
@@ -4150,24 +4380,6 @@ fn exec(choice: Choice, nodes: &[Node], c: &Config) -> String {
                 .map(|_| String::new())
                 .unwrap_or_else(|error| error);
         }
-        Choice::AttachSocket {
-            node,
-            socket,
-            session,
-        } => Command::new("ssh")
-            .arg("-t")
-            .args(node_ssh_args(c, &nodes[node]))
-            .arg(format!(
-                "{} sessions --root / --attach-socket {} --attach-session {}",
-                shell_quote(
-                    peer_config(c, &nodes[node].name, &nodes[node].address)
-                        .and_then(|peer| peer.inventory_program.as_deref())
-                        .unwrap_or(&c.inventory_program)
-                ),
-                shell_quote(&socket),
-                shell_quote(&session)
-            ))
-            .exec(),
         Choice::AttachNested {
             socket,
             session,
@@ -4192,27 +4404,12 @@ fn exec(choice: Choice, nodes: &[Node], c: &Config) -> String {
                 .args(["-L", &socket, "new-session"])
                 .exec()
         }
-        Choice::Attach { node, session }
-            if peer_config(c, &nodes[node].name, &nodes[node].address)
-                .is_some_and(|peer| peer.backend == PeerBackend::NativeWindows) =>
-        {
-            Command::new("ssh")
-                .arg("-tt")
-                .args(node_ssh_args(c, &nodes[node]))
-                .arg(native_windows_command(c, Some(&session)))
-                .exec()
-        }
-        Choice::Attach { node, session } => Command::new("ssh")
-            .arg("-t")
-            .args(node_ssh_args(c, &nodes[node]))
-            .arg(format!("{TERMINAL} --session {}", shell_quote(&session)))
-            .exec(),
-        Choice::New { node } => Command::new("ssh")
-            .arg("-t")
-            .args(node_ssh_args(c, &nodes[node]))
-            .arg(format!("{TERMINAL} --bare"))
-            .exec(),
         Choice::Shell => Command::new(TERMINAL).arg("--bare").exec(),
+        Choice::SshShell { .. }
+        | Choice::SignIn { .. }
+        | Choice::Attach { .. }
+        | Choice::AttachSocket { .. }
+        | Choice::New { .. } => unreachable!("handled by remote_exec_command"),
     };
     format!("exec failed: {err}")
 }
@@ -7338,6 +7535,7 @@ mod tests {
                     )),
                     error: Some("No live native Windows sessions".into()),
                     roles: Vec::new(),
+                    ssh_port: None,
                 })
             },
         );
@@ -8122,5 +8320,434 @@ mod tests {
         assert!(screen.iter().any(|l| l.contains("Remote desktop")));
         assert_eq!(hit.navigation.len(), TABS);
         assert!(hit.navigation[3].x > hit.navigation[1].x);
+    }
+
+    fn fake_output(code: i32, stdout: &[u8], stderr: &[u8]) -> Output {
+        use std::os::unix::process::ExitStatusExt;
+        Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: stdout.to_vec(),
+            stderr: stderr.to_vec(),
+        }
+    }
+
+    fn cmd_args(command: &Command) -> Vec<String> {
+        command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// When a tailnet peer refuses auth on `[terminal.sessions].ssh_port` (e.g. 8100 OpenSSH
+    /// without cross-exchanged mesh keys), discovery falls back to `[ports].ssh_wsl` (22,
+    /// where Tailscale SSH answers) while keeping `BatchMode=yes` and `StrictHostKeyChecking=yes`,
+    /// and persists that verified port on `Node` so attach, new-session, socket-attach, and
+    /// pairing reuse the exact same trusted transport.
+    #[test]
+    fn remote_discovery_and_attach_fall_back_from_auth_denial_to_standard_ssh_port_preserving_strict_trust(
+    ) {
+        let mut c = remote_cfg();
+        c.ssh_port = doc_port("ssh");
+        c.guest_ssh_port = u16::try_from(doc_port("ssh_wsl")).ok();
+        c.known_hosts_file = Some("/etc/ssh/ssh_known_hosts".into());
+        let primary = u16::try_from(c.ssh_port).unwrap();
+        let standard = c.guest_ssh_port.unwrap();
+        assert_ne!(primary, standard);
+
+        let f = Fleet::new();
+        let peer_name = f.name("blade", 1);
+        let peer_addr = f.address(1);
+        let candidate = Node {
+            name: peer_name.clone(),
+            address: peer_addr.clone(),
+            online: true,
+            tagged: true,
+            roles: vec!["blade".into()],
+            ..Node::default()
+        };
+
+        let seen_ports = std::sync::Mutex::new(Vec::new());
+        let inventory_json = serde_json::json!({
+            "nodes": [{
+                "name": peer_name,
+                "address": "",
+                "local": true,
+                "online": true,
+                "error": null,
+                "roles": ["blade"],
+                "sessions": [{
+                    "name": "mios",
+                    "windows": 2,
+                    "attached": true
+                }]
+            }]
+        })
+        .to_string();
+
+        let nodes = query_candidate_nodes(
+            &c,
+            vec![(candidate, false)],
+            Instant::now() + Duration::from_secs(5),
+            |_, _, _| true,
+            |cfg, node, deadline| {
+                remote_sessions_with(cfg, node, deadline, |args, _remote, _until| {
+                    assert!(args.iter().any(|a| a == "BatchMode=yes"), "{args:?}");
+                    assert!(
+                        args.iter().any(|a| a == "StrictHostKeyChecking=yes"),
+                        "{args:?}"
+                    );
+                    assert!(
+                        args.iter()
+                            .any(|a| a == "GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts"),
+                        "{args:?}"
+                    );
+                    assert!(
+                        !args.iter().any(|a| a.contains("StrictHostKeyChecking=no")),
+                        "{args:?}"
+                    );
+                    let port: u16 = at_of(args, "-p").unwrap().parse().unwrap();
+                    seen_ports.lock().unwrap().push(port);
+                    if port == primary {
+                        Ok(fake_output(
+                            255,
+                            b"",
+                            format!(
+                                "u@{peer_addr}: Permission denied (publickey,password,keyboard-interactive).\n"
+                            )
+                            .as_bytes(),
+                        ))
+                    } else if port == standard {
+                        Ok(fake_output(0, inventory_json.as_bytes(), b""))
+                    } else {
+                        panic!("unexpected port {port}");
+                    }
+                })
+            },
+        );
+
+        assert_eq!(*seen_ports.lock().unwrap(), vec![primary, standard]);
+        assert_eq!(nodes.len(), 1);
+        let discovered = &nodes[0];
+        assert!(discovered.error.is_none(), "{:?}", discovered.error);
+        assert_eq!(discovered.ssh_port, Some(standard));
+        assert_eq!(discovered.sessions.len(), 1);
+        assert_eq!(discovered.sessions[0].name, "mios");
+
+        // Selection serialization (portal_selection -> exec) preserves the resolved ssh_port.
+        let selection = Selection {
+            choice: Choice::Attach {
+                node: 0,
+                session: "mios".into(),
+            },
+            nodes: nodes.clone(),
+        };
+        let roundtrip: Selection =
+            serde_json::from_slice(&serde_json::to_vec(&selection).unwrap()).unwrap();
+        assert_eq!(roundtrip.nodes[0].ssh_port, Some(standard));
+
+        // Attach, AttachSocket, New, SshShell, and pairing all dial the verified fallback port
+        // with strict host-key checking intact.
+        for choice in [
+            Choice::Attach {
+                node: 0,
+                session: "mios".into(),
+            },
+            Choice::AttachSocket {
+                node: 0,
+                socket: "/run/user/1000/owned/tmux.sock".into(),
+                session: "$1".into(),
+            },
+            Choice::New { node: 0 },
+            Choice::SshShell { node: 0 },
+        ] {
+            let cmd = remote_exec_command(&choice, &roundtrip.nodes, &c).unwrap();
+            assert_eq!(cmd.get_program(), "ssh");
+            let args = cmd_args(&cmd);
+            assert_eq!(
+                at_of(&args, "-p").as_deref(),
+                Some(standard.to_string().as_str())
+            );
+            assert!(args.iter().any(|a| a == "BatchMode=yes"), "{args:?}");
+            assert!(
+                args.iter().any(|a| a == "StrictHostKeyChecking=yes"),
+                "{args:?}"
+            );
+            assert!(
+                !args.iter().any(|a| a.contains("StrictHostKeyChecking=no")),
+                "{args:?}"
+            );
+        }
+        let pair = pair_command(&c, &roundtrip.nodes[0], "4321", None, None).unwrap();
+        let pair_args = cmd_args(&pair);
+        assert_eq!(
+            at_of(&pair_args, "-p").as_deref(),
+            Some(standard.to_string().as_str())
+        );
+        assert!(pair_args.iter().any(|a| a == "StrictHostKeyChecking=yes"));
+    }
+
+    /// Failed host-key trust fails closed on both primary and fallback ports:
+    /// - Untrusted or changed host key on the primary port never falls back to port 22.
+    /// - Failed trust on the fallback port surfaces verbatim and never succeeds.
+    /// - Auth denial on primary + connection refused on fallback preserves the auth error.
+    /// - Primary port success never touches the fallback port and keeps `ssh_port = None`.
+    #[test]
+    fn failed_host_key_trust_never_falls_back_or_weakens_strict_checking() {
+        let mut c = remote_cfg();
+        c.ssh_port = doc_port("ssh");
+        c.guest_ssh_port = u16::try_from(doc_port("ssh_wsl")).ok();
+        let primary = u16::try_from(c.ssh_port).unwrap();
+        let standard = c.guest_ssh_port.unwrap();
+        let f = Fleet::new();
+        let node = f.host(&f.name("blade", 2), 2, &["blade"]);
+
+        // A remote program's exit or a local file error is not an SSH transport failure.
+        for (code, diagnostic) in [
+            (126, "inventory: Permission denied"),
+            (1, "tmux: Connection refused"),
+            (255, "Load key /home/u/.ssh/id: Permission denied"),
+            (255, "banner: connection refused by policy"),
+        ] {
+            let _ = remote_sessions_with(
+                &c,
+                &node,
+                Instant::now() + Duration::from_secs(5),
+                |args, _, _| {
+                    assert_eq!(at_of(args, "-p").unwrap(), primary.to_string());
+                    Ok(fake_output(code, b"", diagnostic.as_bytes()))
+                },
+            )
+            .err()
+            .expect("non-transport error");
+        }
+
+        // 1. Unknown host key under StrictHostKeyChecking=yes on primary: fail closed, no retry.
+        for trust_stderr in [
+            "No ED25519 host key is known for [100.64.0.2]:8100 and you have requested strict checking.\nHost key verification failed.\n",
+            "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nOffending ED25519 key in /home/u/.ssh/known_hosts:1\nHost key verification failed.\n",
+        ] {
+            let attempts = std::sync::Mutex::new(Vec::new());
+            let err = remote_sessions_with(
+                &c,
+                &node,
+                Instant::now() + Duration::from_secs(5),
+                |args, _, _| {
+                    let port: u16 = at_of(args, "-p").unwrap().parse().unwrap();
+                    attempts.lock().unwrap().push(port);
+                    Ok(fake_output(255, b"", trust_stderr.as_bytes()))
+                },
+            )
+            .err()
+            .expect("host-key trust failure must return Err");
+            assert_eq!(
+                *attempts.lock().unwrap(),
+                vec![primary],
+                "failed host-key trust on primary must never retry on another port"
+            );
+            assert!(err.contains("Host key verification failed"), "{err}");
+        }
+
+        // 2. Auth denied on primary, then host-key trust failure on fallback: fail closed and
+        // surface the trust error verbatim (never hidden or weakened).
+        let attempts = std::sync::Mutex::new(Vec::new());
+        let err = remote_sessions_with(
+            &c,
+            &node,
+            Instant::now() + Duration::from_secs(5),
+            |args, _, _| {
+                let port: u16 = at_of(args, "-p").unwrap().parse().unwrap();
+                attempts.lock().unwrap().push(port);
+                if port == primary {
+                    Ok(fake_output(
+                        255,
+                        b"",
+                        b"u@100.64.0.2: Permission denied (publickey).\n",
+                    ))
+                } else {
+                    Ok(fake_output(
+                        255,
+                        b"",
+                        b"No ED25519 host key is known for 100.64.0.2 and you have requested strict checking.\nHost key verification failed.\n",
+                    ))
+                }
+            },
+        )
+        .err()
+        .expect("fallback host-key failure must fail closed");
+        assert_eq!(*attempts.lock().unwrap(), vec![primary, standard]);
+        assert!(err.contains("Host key verification failed"), "{err}");
+
+        // 3. Auth denied on primary, fallback port refused: keep the informative auth denial.
+        let err = remote_sessions_with(
+            &c,
+            &node,
+            Instant::now() + Duration::from_secs(5),
+            |args, _, _| {
+                let port: u16 = at_of(args, "-p").unwrap().parse().unwrap();
+                if port == primary {
+                    Ok(fake_output(
+                        255,
+                        b"",
+                        b"u@100.64.0.2: Permission denied (publickey).\n",
+                    ))
+                } else {
+                    Ok(fake_output(
+                        255,
+                        b"",
+                        b"ssh: connect to host 100.64.0.2 port 22: Connection refused\n",
+                    ))
+                }
+            },
+        )
+        .err()
+        .expect("both ports failed");
+        assert!(err.contains("Permission denied"), "{err}");
+
+        // 4. Primary port succeeds: fallback is never touched and ssh_port stays None.
+        let attempts = std::sync::Mutex::new(Vec::new());
+        let inv = remote_sessions_with(
+            &c,
+            &node,
+            Instant::now() + Duration::from_secs(5),
+            |args, _, _| {
+                let port: u16 = at_of(args, "-p").unwrap().parse().unwrap();
+                attempts.lock().unwrap().push(port);
+                Ok(fake_output(
+                    0,
+                    br#"{"nodes":[{"name":"blade-2","local":true,"online":true,"sessions":[]}]}"#,
+                    b"",
+                ))
+            },
+        )
+        .unwrap();
+        assert_eq!(*attempts.lock().unwrap(), vec![primary]);
+        assert_eq!(inv.ssh_port, None);
+    }
+
+    #[test]
+    fn pinned_peer_ports_never_fall_back_to_standard_ssh_port() {
+        let mut c = remote_cfg();
+        c.ssh_port = doc_port("ssh");
+        c.guest_ssh_port = u16::try_from(doc_port("ssh_wsl")).ok();
+        let standard = c.guest_ssh_port.unwrap();
+        c.peers = vec![PeerConfig {
+            node: "custom-peer".into(),
+            ssh_port: Some(2222),
+            ..PeerConfig::default()
+        }];
+        let custom = peer("custom-peer");
+        assert_eq!(candidate_ssh_ports(&c, &custom), vec![2222]);
+
+        let mut wsl_guest = peer("win-dev");
+        wsl_guest.ssh_port = Some(standard);
+        assert_eq!(candidate_ssh_ports(&c, &wsl_guest), vec![standard]);
+
+        // Unconfigured native peer gets [primary, standard] deduplicated.
+        let unconfigured = peer("blade-peer");
+        assert_eq!(
+            candidate_ssh_ports(&c, &unconfigured),
+            vec![u16::try_from(c.ssh_port).unwrap(), standard]
+        );
+        c.ssh_port = i64::from(standard);
+        assert_eq!(candidate_ssh_ports(&c, &unconfigured), vec![standard]);
+    }
+
+    /// Verify duplicate X570 / Windows+WSL guest alias handling:
+    /// - Default discovery yields one Windows host + one nested WSL guest (two distinct OSes).
+    /// - Explicit `[[terminal.sessions.peers]]` routes targeting the guest (by node name, by
+    ///   custom label, without an address, or by matching address+port) bind once instead of
+    ///   duplicating or dropping the WSL guest alias.
+    #[test]
+    fn windows_host_and_wsl_guest_aliases_do_not_duplicate_when_configured_in_peers() {
+        let f = Fleet::new();
+        let win = f.name("windows", 1);
+        let guest_name = f.guest(&win);
+        let addr = f.address(2);
+        let status = serde_json::json!({
+            "Peer": {
+                "p": f.peer(&win, 2, "windows", true, &[f.tag("dev")])
+            }
+        });
+        let status_bytes = status.to_string().into_bytes();
+
+        // 1. Explicit guest route with a custom label AND static address: replaces synthesized
+        //    guest instead of emitting both `<host>-dev` and `<label>`.
+        let mut c = remote_cfg();
+        c.peers = vec![PeerConfig {
+            node: guest_name.clone(),
+            label: Some(format!("{win} · MiOS-DEV")),
+            address: Some(addr.clone()),
+            ssh_user: Some("user".into()),
+            ssh_port: c.guest_ssh_port,
+            ..PeerConfig::default()
+        }];
+        let candidates = collect_tailscale_candidates(&c, &status_bytes);
+        let dev_nodes: Vec<&Node> = candidates
+            .iter()
+            .map(|(n, _)| n)
+            .filter(|n| n.roles.contains(&"dev".to_owned()))
+            .collect();
+        assert_eq!(
+            dev_nodes.len(),
+            1,
+            "must not emit duplicate WSL guest aliases: {:?}",
+            candidates.iter().map(|(n, _)| &n.name).collect::<Vec<_>>()
+        );
+        assert_eq!(dev_nodes[0].name, format!("{win} · MiOS-DEV"));
+        assert_eq!(dev_nodes[0].parent.as_deref(), Some(win.as_str()));
+        assert_eq!(dev_nodes[0].ssh_port, c.guest_ssh_port);
+
+        // 2. Explicit guest route WITHOUT address (e.g. overriding ssh_user only): keeps the
+        //    nested WSL guest with the Windows host's tailnet address instead of dropping it.
+        let mut c = remote_cfg();
+        c.peers = vec![PeerConfig {
+            node: guest_name.clone(),
+            ssh_user: Some("operator".into()),
+            ..PeerConfig::default()
+        }];
+        let candidates = collect_tailscale_candidates(&c, &status_bytes);
+        let dev_nodes: Vec<&Node> = candidates
+            .iter()
+            .map(|(n, _)| n)
+            .filter(|n| n.roles.contains(&"dev".to_owned()))
+            .collect();
+        assert_eq!(dev_nodes.len(), 1);
+        assert_eq!(dev_nodes[0].name, guest_name);
+        assert_eq!(dev_nodes[0].address, addr);
+        assert_eq!(dev_nodes[0].ssh_port, c.guest_ssh_port);
+
+        // 3. Explicit two-route Windows+WSL host config PLUS a stray static guest alias on the
+        //    same (address, ssh_wsl, Native) endpoint: deduplicated to one dev + one windows.
+        let mut c = remote_cfg();
+        c.peers = vec![
+            PeerConfig {
+                node: win.clone(),
+                label: Some(format!("{win} · MiOS-DEV")),
+                ssh_port: c.guest_ssh_port,
+                ..PeerConfig::default()
+            },
+            PeerConfig {
+                node: win.clone(),
+                label: Some(format!("{win} · Windows")),
+                ssh_port: u16::try_from(doc_port("ssh")).ok(),
+                backend: PeerBackend::NativeWindows,
+                ..PeerConfig::default()
+            },
+            PeerConfig {
+                node: "guest-hostname-alias".into(),
+                address: Some(addr.clone()),
+                ssh_port: c.guest_ssh_port,
+                ..PeerConfig::default()
+            },
+        ];
+        let candidates = collect_tailscale_candidates(&c, &status_bytes);
+        let names: Vec<&str> = candidates.iter().map(|(n, _)| n.name.as_str()).collect();
+        assert_eq!(
+            names.len(),
+            2,
+            "stray static alias for same address+port+backend must not duplicate: {names:?}"
+        );
+        assert!(names.contains(&format!("{win} · MiOS-DEV").as_str()));
+        assert!(names.contains(&format!("{win} · Windows").as_str()));
     }
 }
