@@ -330,6 +330,7 @@ impl Config {
 
     /// The rsync argv that delivers a staged snapshot directory to the peer. Built here, run
     /// only by `backup`; the manifest sorts after its archive, so rsync sends it last.
+    #[cfg(test)]
     pub fn rsync_argv(&self, service: &Service, peer: &Peer, staged: &Path) -> Vec<String> {
         self.rsync_argv_with_identity(service, peer, staged, &self.identity_file)
     }
