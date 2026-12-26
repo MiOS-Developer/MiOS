@@ -65,9 +65,9 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1812 |
+| pending | 1811 |
 | in_progress | 82 |
-| completed | 1934 |
+| completed | 1935 |
 | incomplete | 20 |
 | cancelled | 25 |
 | total | 3873 |
@@ -2588,7 +2588,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_1665` Port the greenboot AI-plane required health check to a static Rust binary -- pending · P2 · size M · depends_on task_1653
 - `task_1666` Port the remaining greenboot required.d/wanted.d checks into the shared Rust greenboot crate -- pending · P2 · size M · depends_on task_1665
 - `task_1667` Port mios-db to a Rust shared-state CLI with out-of-band SQL binding -- pending · P2 · size L · depends_on task_1653
-- `task_1668` Port mios-doctor to a miosd doctor health-probe subcommand -- pending · P2 · size L · depends_on task_1653
+- `task_1668` Port mios-doctor to a miosd doctor health-probe subcommand -- completed · owner mios-doctor-probes · P2 · size L · depends_on task_1653
 - `task_1669` Absorb mios-ssot-regen orchestration into a miosd ssot-regen subcommand with real exit aggregation -- pending · P2 · size S
 - `task_1670` Port hermes-worker-firstboot to a small idempotent Rust unit binary (the firstboot port template) -- pending · P2 · size S · depends_on task_1654
 - `task_1671` Port libvirtd-firstboot to Rust on the firstboot-crate template -- pending · P2 · size M · depends_on task_1670
