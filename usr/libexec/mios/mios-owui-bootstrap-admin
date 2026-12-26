@@ -265,7 +265,7 @@ def main():
         if not row and before != email:     # mios-owui-accounts has not made it the owner's account yet
             row = conn.execute("SELECT id FROM user WHERE email = ? LIMIT 1", (before,)).fetchone()
             email = before if row else email
-        # Open WebUI 0.14.3 has no auth.active: it archives an account instead of switching it off.
+        # Current Open WebUI schemas have no auth.active: it archives an account instead of switching it off.
         credentials = {"email": email, "password": password_hash}
         if any(col[1] == "active" for col in conn.execute("PRAGMA table_info(auth)")):
             credentials["active"] = 1

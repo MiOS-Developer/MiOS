@@ -3727,6 +3727,7 @@ install-mios-agents.sh			2	24	ad6c63625dc9	STAY	local-scoped		0				0
 installation/field-glass.sh			2	13	536d58cdd40d	STAY	local-scoped		0				0
 installation/field-image.sh			1	14	0761f9e94f93	STAY	local-scoped		0				0
 installation/field-image.sh			1	7	1a7b9939ed76	STAY	local-scoped		0				0
+installation/field-image.sh			1	1	26f50a0c7e20	DROP	banner		0				0
 installation/field-image.sh			1	9	2c47ade7e6c4	STAY	inline-scoped		0				0
 installation/field-image.sh			1	4	3a1f26518248	STAY	inline-scoped		0				0
 installation/field-image.sh			1	17	47a933296aa2	STAY	inline-scoped		0				0
@@ -3755,7 +3756,7 @@ installation/field-image.sh			1	7	b7e16a1a7bd9	STAY	inline-scoped		0				0
 installation/field-image.sh			1	7	b9ad96fd4880	STAY	inline-scoped		0				0
 installation/field-image.sh			1	3	d67ad140cca4	DROP	banner		0				0
 installation/field-image.sh			1	17	e178ba5e4550	STAY	local-scoped		0				0
-installation/field-image.sh			1	2	ea60d999f05c	DROP	banner		0				0
+installation/field-image.sh			1	3	eaf3c880b97f	DROP	banner		0				0
 installation/field-image.sh			1	3	f5d0bc072ca7	DROP	banner		0				0
 installation/field-image.sh			1	2	f98f6833d96b	DROP	banner		0				0
 installation/mios-common.ps1			1	3	01ba7c8584d8	STAY	local-scoped		0				0
@@ -3962,6 +3963,7 @@ installation/stage-mios-repo.sh			1	3	1ce5f02a6f9f	STAY	inline-scoped		0				0
 installation/stage-mios-repo.sh			1	4	324dad7c5f13	STAY	inline-scoped		0				0
 installation/stage-mios-repo.sh			3	22	88e34f1f8256	STAY	ai-header		0				0
 installation/stage-mios-repo.sh			1	10	991af15938fd	STAY	inline-scoped		0				0
+installation/stage-mios-repo.sh			1	0	9d061c629f5b	DROP	banner		0				0
 installation/stage-mios-repo.sh			1	4	9f3579674b1b	STAY	inline-scoped		0				0
 installation/stage-mios-repo.sh			1	3	b24fe61d02ab	STAY	inline-scoped		0				0
 installation/stage-mios-repo.sh			1	17	d7e237b152a3	STAY	local-scoped		0				0
@@ -17010,6 +17012,8 @@ tests/test-mios-xbox-resolve-latest.py			1	4	5be36a2ffe70	STAY	inline-scoped		0	
 tests/test-mios-xbox-resolve-latest.py			3	49	6a92c7019011	STAY	midsize-why		0				0
 tests/test-mios-xbox-resolve-latest.py			1	9	6cfd26138899	STAY	inline-scoped		0				0
 tests/test-mios-xbox-resolve-latest.py			1	2	766478cd7bde	STAY	inline-scoped		0				0
+tests/test-mios-xbox-resolve-latest.py			1	2	766478cd7bde	STAY	inline-scoped		0				0
+tests/test-mios-xbox-resolve-latest.py			1	2	766478cd7bde	STAY	inline-scoped		0				0
 tests/test-mios-xbox-resolve-latest.py			1	2	797d2a09caf7	STAY	local-scoped		0				0
 tests/test-mios-xbox-resolve-latest.py			1	9	7d059f8a82b8	STAY	inline-scoped		0				0
 tests/test-mios-xbox-resolve-latest.py			3	30	7e5e82f17ba9	STAY	midsize-why		0				0
@@ -21974,8 +21978,10 @@ tests/test-upstream-latest.sh			1	12	f822fab319d1	STAY	local-scoped		0				0
 tests/test-upstream-latest.sh			1	13	ff142368db36	STAY	local-scoped		0				0
 tests/test-usb-format.py			1	13	005365dcfc85	STAY	local-scoped		0				0
 tests/test-usb-format.py			2	26	01c977ae02e7	STAY	midsize-why		0				0
+tests/test-usb-format.py			1	12	17afd2ece8e7	STAY	local-scoped		0				0
 tests/test-usb-format.py			1	13	1a370beaa525	STAY	local-scoped		0				0
 tests/test-usb-format.py			1	9	1fa6244525e0	STAY	local-scoped		0				0
+tests/test-usb-format.py			1	11	2ace1d2b0920	STAY	local-scoped		0				0
 tests/test-usb-format.py			1	13	2c5f77cd981b	STAY	local-scoped		0				0
 tests/test-usb-format.py			2	22	3566082455c1	STAY	local-scoped		0				0
 tests/test-usb-format.py			1	4	3884b29e8893	DROP	banner		0				0
@@ -21992,7 +21998,9 @@ tests/test-usb-format.py			1	13	9a97d9a3ad33	STAY	local-scoped		0				0
 tests/test-usb-format.py			1	15	ac72a270a238	STAY	local-scoped		0				0
 tests/test-usb-format.py			1	8	ac76f4fc3eb0	STAY	local-scoped		0				0
 tests/test-usb-format.py			1	15	b0ef7e11cdc7	STAY	local-scoped		0				0
+tests/test-usb-format.py			1	9	b3cc577371f8	STAY	local-scoped		0				0
 tests/test-usb-format.py			1	8	b63c1b0562dd	STAY	local-scoped		0				0
+tests/test-usb-format.py			1	9	c14d8ea7f01f	STAY	local-scoped		0				0
 tests/test-usb-format.py			1	12	c66e74d57a42	STAY	local-scoped		0				0
 tests/test-usb-format.py			1	9	d0f5d06bfa3c	STAY	local-scoped		0				0
 tests/test-usb-format.py			1	2	d1bde9edb58f	STAY	inline-scoped		0				0
@@ -22000,10 +22008,12 @@ tests/test-usb-format.py			2	26	d325b3feac4f	STAY	midsize-why		0				0
 tests/test-usb-format.py			3	33	d7abb7084151	STAY	ai-header		0				0
 tests/test-usb-format.py			2	19	d889e4b2689e	STAY	local-scoped		0				0
 tests/test-usb-format.py			1	7	da8bae991cfe	STAY	local-scoped		0				0
+tests/test-usb-format.py			1	8	de17100196ae	STAY	local-scoped		0				0
 tests/test-usb-format.py			3	45	e1ce0ead9e97	STAY	midsize-why		0				0
 tests/test-usb-format.py			1	14	e6de1ccbeac2	STAY	local-scoped		0				0
 tests/test-usb-format.py			1	7	e707bca5fe4a	STAY	local-scoped		0				0
 tests/test-usb-format.py			1	13	e920000acfa4	STAY	local-scoped		0				0
+tests/test-usb-format.py			3	26	eca83f919071	STAY	midsize-why		0				0
 tests/test-usb-format.py			1	11	f26b83953453	STAY	local-scoped		0				0
 tests/test-usb-format.py			1	12	f43ca8d0a34e	STAY	local-scoped		0				0
 tests/test-usb-format.py			1	12	f60e14252bdb	STAY	local-scoped		0				0
@@ -23980,13 +23990,14 @@ tools/get-secureboot-ovmf.sh			2	13	8b550a27765e	STAY	local-scoped		0				0
 tools/get-secureboot-ovmf.sh			1	3	930baff466d3	STAY	local-scoped		0				0
 tools/get-secureboot-ovmf.sh			2	22	955508a87f5c	STAY	local-scoped		0				0
 tools/get-secureboot-ovmf.sh			1	11	9743dc219c5a	STAY	local-scoped		0				0
+tools/install.sh			2	23	03fbb0da557d	STAY	local-scoped		0				0
+tools/install.sh			3	34	11a4f9c980af	STAY	midsize-why		0				0
 tools/install.sh			1	3	1ce5f02a6f9f	STAY	inline-scoped		0				0
 tools/install.sh			1	10	23464cf250a9	STAY	local-scoped		0				0
 tools/install.sh			5	58	2dd37bf4b4d1	STAY	midsize-why		0				0
 tools/install.sh			2	28	456fddbd09b7	STAY	midsize-why		0				0
 tools/install.sh			1	0	9d061c629f5b	DROP	banner		0				0
 tools/install.sh			1	10	c8d12463ece1	STAY	local-scoped		0				0
-tools/install.sh			3	30	d67cc70b0b5b	STAY	midsize-why		0				0
 tools/install.sh			3	23	e902f23f0b17	STAY	ai-header		0				0
 tools/lib/ci-runtime.sh			5	47	03c1791f7e70	STAY	midsize-why		0				0
 tools/lib/ci-runtime.sh			2	15	0ebdda348d1f	STAY	local-scoped		0				0
@@ -25953,6 +25964,7 @@ tools/native/mios-gen/src/hyprland_build.rs			2	26	c02931ea8d23	MIGRATE	fat-inli
 tools/native/mios-gen/src/hyprland_build.rs			1	14	c5d2b9a47ef4	STAY	local-scoped		0				0
 tools/native/mios-gen/src/hyprland_build.rs			1	35	ce20c323f3f6	STAY	inline-scoped		0				0
 tools/native/mios-gen/src/hyprland_build.rs			15	194	d632d6f5a2b9	MIGRATE_HEADER	overlong-hint		0				0
+tools/native/mios-gen/src/hyprland_build.rs			3	42	ed19f472aede	STAY	midsize-why		0				0
 tools/native/mios-gen/src/hyprland_build.rs			1	18	fc5b2525c4ab	STAY	local-scoped		0				0
 tools/native/mios-gen/src/ide_agents.rs			1	1	0701e110bc6a	DROP	commented-out-code		0				0
 tools/native/mios-gen/src/ide_agents.rs			1	20	073753486896	STAY	local-scoped		0				0
@@ -39951,6 +39963,7 @@ usr/lib/mios/mios_people.py			5	69	ee7d34adde03	MIGRATE	narrative-rationale		0		
 usr/lib/mios/mios_public_web.py			1	9	0508f95d2cf9	STAY	inline-scoped		0				0
 usr/lib/mios/mios_public_web.py			1	19	175d357516d7	STAY	local-scoped		0				0
 usr/lib/mios/mios_public_web.py			1	18	8fdd5dd03f81	STAY	local-scoped		0				0
+usr/lib/mios/mios_public_web.py			1	13	95348498961a	STAY	local-scoped		0				0
 usr/lib/mios/mios_public_web.py			2	27	972d8bd89adf	STAY	midsize-why		0				0
 usr/lib/mios/mios_public_web.py			1	17	ab7e93bedf4a	STAY	local-scoped		0				0
 usr/lib/mios/mios_public_web.py			1	6	bfaaa00d4170	STAY	local-scoped		0				0
@@ -45593,7 +45606,6 @@ usr/libexec/mios/mios-owui-bootstrap-admin			2	21	3d3c5361f92b	STAY	local-scoped
 usr/libexec/mios/mios-owui-bootstrap-admin			1	7	64271cfd5e64	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-owui-bootstrap-admin			6	54	65afdebf0a05	MIGRATE	narrative-rationale		0				0
 usr/libexec/mios/mios-owui-bootstrap-admin			1	9	70ec65b19d6b	STAY	local-scoped		0				0
-usr/libexec/mios/mios-owui-bootstrap-admin			1	15	734473053331	STAY	local-scoped		0				0
 usr/libexec/mios/mios-owui-bootstrap-admin			7	68	7a902da63839	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:7a902da63839	68	0
 usr/libexec/mios/mios-owui-bootstrap-admin			2	18	817c98bc6cec	STAY	local-scoped		0				0
 usr/libexec/mios/mios-owui-bootstrap-admin			1	10	89958f65d225	STAY	inline-scoped		0				0
@@ -45606,6 +45618,7 @@ usr/libexec/mios/mios-owui-bootstrap-admin			1	4	b06820e2eb1d	STAY	inline-scoped
 usr/libexec/mios/mios-owui-bootstrap-admin			31	269	b7fa861c8294	MIGRATE	narrative-history	adr-candidate	0				0
 usr/libexec/mios/mios-owui-bootstrap-admin			1	3	c29e070d94d9	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-owui-bootstrap-admin			3	42	d5d5b8d07945	STAY	ai-header		0				0
+usr/libexec/mios/mios-owui-bootstrap-admin			1	16	e09d97794303	STAY	local-scoped		0				0
 usr/libexec/mios/mios-owui-bootstrap-admin			2	19	e69c76e2f5e1	STAY	local-scoped		0				0
 usr/libexec/mios/mios-owui-bootstrap-admin			3	37	ef5c667132ff	STAY	midsize-why		0				0
 usr/libexec/mios/mios-owui-install-computer-use			1	8	26053d0ec195	STAY	inline-scoped		0				0
