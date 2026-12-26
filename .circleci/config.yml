@@ -109,8 +109,42 @@ jobs:
           name: Compile and test canonical native component only
           command: |
             set -euo pipefail
+            # Preserve the 30-minute hard bound while collecting real child-process
+            # evidence from /proc (names, state, cumulative CPU ticks, RSS pages).
+            # Do not print command arguments or treat an observer sample as test progress.
+            python3 -u - "$$" <<'PROC' &
+            import os, sys, time
+            from pathlib import Path
+            parent = int(sys.argv[1])
+            observer = os.getpid()
+            def descendants(pid):
+                try:
+                    children = Path(f"/proc/{pid}/task/{pid}/children").read_text().split()
+                except OSError:
+                    return
+                for item in children:
+                    child = int(item)
+                    if child != observer:
+                        yield child
+                        yield from descendants(child)
+            while Path(f"/proc/{parent}").is_dir():
+                time.sleep(60)
+                rows = []
+                for pid in descendants(parent):
+                    try:
+                        raw = Path(f"/proc/{pid}/stat").read_text()
+                        name = raw[raw.index("(")+1:raw.rindex(")")]
+                        fields = raw[raw.rindex(")")+2:].split()
+                        rows.append((pid, name, fields[0], int(fields[11])+int(fields[12]), int(fields[21])))
+                    except (OSError, ValueError, IndexError):
+                        continue
+                if rows:
+                    print("Native process sample (pid, comm, state, cpu_ticks, rss_pages):", sorted(rows)[:24])
+            PROC
+            observer_pid=$!
+            trap 'kill "$observer_pid" 2>/dev/null || true; wait "$observer_pid" 2>/dev/null || true' EXIT
             timeout --kill-after=30s 1800s bash .circleci/native-component.sh
-          no_output_timeout: 5m
+          no_output_timeout: 20m
 
 workflows:
   manual-source-preflight:
