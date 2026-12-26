@@ -334,13 +334,19 @@ def workspace_labels(directory):
             label = caption[len(prefix):] if caption.startswith(prefix) else title
             worker = receipt.get("worker_id")
             if isinstance(worker, str) and label:
-                labels[worker] = dict(name=clean(label, 48), state=clean(receipt.get("headless_status") or "unknown", 18),
+                interactive_mcp = (receipt.get("execution") == "interactive"
+                                   and receipt.get("state") == "cli_started"
+                                   and receipt.get("interactive_mcp_evidence") == "context_receive_send_observed")
+                state = "" if interactive_mcp else clean(receipt.get("headless_status") or "unknown", 18)
+                labels[worker] = dict(name=clean(label, 48), state=state,
                                       kind="Worker", task=clean(task), pane=pane, launch=launch,
                                       goal=clean(receipt.get("native_goal") or "", 40),
                                       checkout=clean(receipt.get("checkout_status") or "", 40),
                                       checkpoint=clean(receipt.get("checkpoint_revision") or "", 16),
                                       worktree=clean(receipt.get("worktree") or "", 180),
                                       blocker=clean(receipt.get("blocker") or "", 160))
+                if interactive_mcp:
+                    labels[worker]["mcp_status"] = "MCP observed"
                 peer_status = receipt.get("peer_wake_status")
                 if (receipt.get("state") == "cli_started" and isinstance(peer_status, str)
                         and peer_status in PEER_MAIL_DETAIL):
@@ -444,21 +450,41 @@ def host_sample(root="/"):
 
 
 def turn_tally(snapshot, labels=None):
-    """Count turns by what is verified: running counts only for live, fresh, non-stale, verified registrations."""
+    """Count fresh live turn reports; running labels require an authoritative row.turn."""
     tally = dict(running=0, waiting=0, blocked=0, stale=0, review=0)
     if not isinstance(snapshot, dict):
         return tally
-    labels, snap_stale = labels or {}, bool(snapshot.get("stale"))
-    for row in snapshot.get("agents") or []:
+    labels = labels if isinstance(labels, dict) else {}
+    snap_stale = snapshot.get("stale") is True or ("stale" in snapshot and not isinstance(snapshot.get("stale"), bool))
+    agents = snapshot.get("agents")
+    if not isinstance(agents, list):
+        return tally
+    for row in agents:
         if not isinstance(row, dict):
             continue
-        turn = clean(row.get("turn") or labels.get(row.get("agent_id"), {}).get("state") or "", 24).strip().lower()
-        if snap_stale or row.get("stale") or row.get("online") is not True:
+        agent_id = row.get("agent_id")
+        label = labels.get(agent_id) if isinstance(agent_id, str) else None
+        label = label if isinstance(label, dict) else {}
+        raw_turn = row.get("turn")
+        row_turn_present = "turn" in row
+        malformed_turn = row_turn_present and (
+            not isinstance(raw_turn, str) or len(raw_turn) > 24 or clean(raw_turn, 24) != raw_turn
+        )
+        has_row_turn = isinstance(raw_turn, str) and bool(raw_turn.strip())
+        if not has_row_turn:
+            if not row_turn_present:
+                raw_turn = label.get("state")
+        turn = clean(raw_turn if isinstance(raw_turn, str) else "", 24).strip().lower()
+        flags = [row[k] for k in ("verified", "turn_verified") if k in row]
+        malformed_flags = any(not isinstance(flag, bool) for flag in flags)
+        contradictory_flags = len(flags) == 2 and flags[0] != flags[1]
+        malformed_stale = "stale" in row and not isinstance(row.get("stale"), bool)
+        if snap_stale or row.get("stale") is True or row.get("online") is not True or malformed_flags or contradictory_flags or malformed_turn or malformed_stale:
             if turn or row.get("stale") or snap_stale:
                 tally["stale"] += 1
             continue
         if turn == "running":
-            tally["stale" if row.get("verified") is False or row.get("turn_verified") is False else "running"] += 1
+            tally["running" if has_row_turn and all(flags) else "stale"] += 1
         elif turn in ("waiting", "paused"): tally["waiting"] += 1
         elif turn in ("blocked", "failed"): tally["blocked"] += 1
         elif turn in ("stale", "unknown"): tally["stale"] += 1
@@ -484,11 +510,14 @@ def monitor_line(sample, states, snapshot, labels, width, palette=None, now=None
     snap = snapshot if isinstance(snapshot, dict) else {}
     snap_at = _num(snap.get("at", snap.get("sampled_at")), -1e18)
     snap_expired = snap_at is not None and ((now - snap_at) < -2.0 or (now - snap_at) > STALE_AFTER_S)
-    relay_stale = not snap or bool(snap.get("stale")) or snap_expired
+    snapshot_stale = snap.get("stale")
+    relay_stale = (not snap or snapshot_stale is True or
+                   ("stale" in snap and not isinstance(snapshot_stale, bool)) or snap_expired)
     fresh = host_fresh and not relay_stale
     sample = sample if isinstance(sample, dict) else {}
     agents = snap.get("agents") if isinstance(snap.get("agents"), list) else []
-    online = sum(isinstance(r, dict) and r.get("online") is True and not r.get("stale") for r in agents)
+    online = sum(isinstance(r, dict) and r.get("online") is True and
+                 ("stale" not in r or r.get("stale") is False) for r in agents)
     tally = turn_tally({**snap, "stale": True} if relay_stale and snap else snap, labels)
     tier = "4k" if width >= 160 else "desktop" if width >= 96 else "portrait" if width >= 56 else "narrow"
     use_sep = g["sep"] if tier in ("4k", "desktop") or width >= 48 else g["sep_tight"]
@@ -734,7 +763,8 @@ class AgentView(Vertical):
                 stale = snapshot.get("stale") or row.get("stale")
                 state = row.get("state", "Unknown").capitalize() if key == "sources" else "Unknown" if stale else ("Online" if row.get("online") else "Offline") if row.get("agent_id") else "Exited" if row.get("dead") else "Empty" if row.get("command") == "sleep" else "Detected"
                 child = category == "subagents" or bool(row.get("parent_agent_id"))
-                kind = "Source" if key == "sources" else "Subagent" if child else "Agent" if row.get("agent_id") else "Pane" if row.get("pane") else "Session"
+                kind = ("Source" if key == "sources" else "AGY" if row.get("agent_id") and row.get("kind") == "agy"
+                        else "Subagent" if child else "Agent" if row.get("agent_id") else "Pane" if row.get("pane") else "Session")
                 scopes = {category}
                 if child: scopes.add("subagents")
                 if row_key in rows: scopes |= rows[row_key]["scopes"]
@@ -744,7 +774,10 @@ class AgentView(Vertical):
                     detail += f" · registration: {name}"
                     meta = self.worker_labels[row["agent_id"]]
                     name, work = meta["name"], meta["state"]
-                    detail += f" · turn: {work}"
+                    if work:
+                        detail += f" · turn: {work}"
+                    elif meta.get("mcp_status"):
+                        detail += f" · {meta['mcp_status']}"
                     if meta.get("peer_mail") in PEER_MAIL_DETAIL.values():
                         # Put the short secondary detail first so it survives
                         # the compact Agents detail strip without resizing it.
@@ -761,7 +794,7 @@ class AgentView(Vertical):
                 glyph, tone = {"Online": ("●", "success"), "Offline": ("○", "muted"),
                                "Detected": ("◆", "subtle"), "Exited": ("×", "error"),
                                "Empty": ("◇", "muted"), "Ready": ("●", "success")}.get(state, ("?", "warning"))
-                role = {"Agent": "◉", "Subagent": "↳", "Pane": "▣", "Session": "▤", "Source": "◎"}.get(kind, "·")
+                role = kind if kind == "AGY" else {"Agent": "◉", "Subagent": "↳", "Pane": "▣", "Session": "▤", "Source": "◎"}.get(kind, "·")
                 work = rows[key]["work"]
                 activity = {"running": "▶", "waiting": "Ⅱ", "failed": "×", "completed": "✓",
                             "blocked": "!", "paused": "⊘", "resuming": "↻",
