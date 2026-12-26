@@ -244,6 +244,8 @@ QS.ShellRoot {
                 const hdr = output.hdr
                 if (hdr && typeof hdr.sdr_brightness === "number" && isFinite(hdr.sdr_brightness))
                     return {kind: "sdr", percent: Math.round(hdr.sdr_brightness * 100)}
+                if (typeof output.backlight_percent === "number" && isFinite(output.backlight_percent))
+                    return {kind: "backlight", percent: output.backlight_percent}
             }
             return null
         }

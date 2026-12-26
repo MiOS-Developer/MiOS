@@ -557,7 +557,7 @@ QS.PanelWindow {
         return muted || pct <= 0 ? "\u{f075f}" : pct < 34 ? "\u{f057f}" : pct < 67 ? "\u{f0580}" : "\u{f057e}"
     }
     readonly property var brightness: screen && typeof shellState.brightnessFor === "function" ? shellState.brightnessFor(screen.name) : null
-    readonly property string brightnessText: brightness === null ? "" : "\u{f00e0} SDR " + brightness.percent + "%"
+    readonly property string brightnessText: brightness === null ? "" : "\u{f00e0} " + (brightness.kind === "sdr" ? "SDR " : "") + brightness.percent + "%"
     readonly property string volumeText: volumePct < 0 ? "" : volumeIcon(volumePct, volumeMuted) + " " + (volumeMuted ? "muted" : volumePct + "%")
     // One wheel event (angleDelta.y, 120 per notch); returns the new level in percent, -1 when nothing changed.
     function volumeWheel(deltaY) {
@@ -695,7 +695,7 @@ QS.PanelWindow {
                     id: brightnessGlyph
                     visible: pill.shown("brightness") && pill.brightness !== null && pill.fits("brightness")
                     text: pill.brightnessText
-                    Accessible.name: pill.brightness === null ? "Brightness unavailable" : "SDR brightness in HDR mode, " + pill.brightness.percent + "%"
+                    Accessible.name: pill.brightness === null ? "Brightness unavailable" : (pill.brightness.kind === "sdr" ? "SDR brightness in HDR mode, " : "Hardware display brightness, ") + pill.brightness.percent + "%"
                 }
                 Row {
                     id: batteryItems
