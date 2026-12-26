@@ -298,11 +298,15 @@ fn sync(mode: SyncMode) -> Result<i32, Refused> {
         let gen = Command::new("/usr/bin/mios-gen")
             .args(["render-hyprland", "--root"])
             .arg(&src)
-            .arg("--check")
-            .stdout(std::process::Stdio::null())
-            .status()
+            .arg("--runtime")
+            .env("MIOS_VENDOR_TOML", src.join("usr/share/mios/mios.toml"))
+            .env("MIOS_VENDOR_TOML_D", src.join("usr/lib/mios/mios.d"))
+            .env("MIOS_HOST_TOML", dest_abs.join("etc/mios/mios.toml"))
+            .env("MIOS_HOST_TOML_D", dest_abs.join("etc/mios/mios.d"))
+            .stderr(std::process::Stdio::inherit())
+            .output()
             .map_err(|e| Refused(format!("Missing native Hyprland renderer before sync: {e}")))?;
-        if !gen.success() {
+        if !gen.status.success() || !gen.stdout.starts_with(b"-- AI-hint:") {
             return Err(r("Installed Hyprland renderer is incompatible with candidate SSOT; install the matching native mios-gen before sync"));
         }
     }

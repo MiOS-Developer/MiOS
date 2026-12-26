@@ -88,8 +88,14 @@ fi
 # Native artifacts are protected above; install a matched artifact first.
 if [[ "$DEST_ABS" == / && -f "$SRC/usr/share/mios/hyprland/session.lua" ]]; then
     [[ -x /usr/bin/mios-gen ]] || die "Missing native Hyprland renderer before sync"
-    /usr/bin/mios-gen render-hyprland --root "$SRC" --check >/dev/null ||
+    if ! rendered_session=$(MIOS_VENDOR_TOML="$SRC/usr/share/mios/mios.toml" \
+        MIOS_VENDOR_TOML_D="$SRC/usr/lib/mios/mios.d" \
+        MIOS_HOST_TOML="$DEST_ABS/etc/mios/mios.toml" MIOS_HOST_TOML_D="$DEST_ABS/etc/mios/mios.d" \
+        /usr/bin/mios-gen render-hyprland --root "$SRC" --runtime) ||
+        [[ "$rendered_session" != "-- AI-hint:"* ]]; then
         die "Installed Hyprland renderer is incompatible with candidate SSOT; install the matching native mios-gen before sync"
+    fi
+    unset rendered_session
 fi
 
 PLAIN=()
