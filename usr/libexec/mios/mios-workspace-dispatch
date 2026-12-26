@@ -618,7 +618,7 @@ def claim_review(workers, state):
 def release_context(native, cwd, workers, review=None, sampled=None):
     try:
         root = native._fleet_registry({"head_worktree": cwd})
-        state = native._fleet_registry_state(root, head=cwd, issues=[])
+        state = native._fleet_registry_state((root, cwd, []))
         if review is not None:
             review.update(claim_review(workers, state))
         if sampled is not None:
@@ -756,9 +756,10 @@ def refresh_review(key, workers, cwd, state, last, now, head_pane=None):
     tmp = None
     try:
         root, issues = native._fleet_registry({"head_worktree": cwd}), []
-        registry = native._fleet_registry_state(root, head=cwd, issues=issues)
+        registry = native._fleet_registry_state((root, cwd, issues))
         snapshot = review_snapshot(key, workers, state, registry, now)
-        snapshot.update(claim_blockers=issues, registry=str(Path(cwd) / "tasks.jsonl"))
+        if issues:
+            snapshot.update(claim_blockers=issues, registry=str(Path(cwd) / "tasks.jsonl"))
         if issues and issues != last.get("review:" + key, {}).get("claim_blockers"):
             print("workspace refill claims held", key, *issues, flush=True)
         try:
