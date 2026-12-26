@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Optional mobile app-only Portal browser; no Home launcher role, no IME, no launcher/wallpaper permissions. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:node="remove" />
+    <uses-permission android:name="android.permission.SET_WALLPAPER" tools:node="remove" />
+    <application>
+        <activity android:name=".HomeLauncherActivity" tools:node="remove" />
+        <service android:name=".MiOSKeyboardService" tools:node="remove" />
+    </application>
+</manifest>

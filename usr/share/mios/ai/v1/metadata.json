@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5950,
-  "total_metadata_entries": 4473,
-  "total_hints": 4467,
-  "total_functions_indexed": 3643,
-  "total_related_links": 9973,
+  "total_files_scanned": 5957,
+  "total_metadata_entries": 4478,
+  "total_hints": 4472,
+  "total_functions_indexed": 3644,
+  "total_related_links": 9983,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -9285,12 +9285,33 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-android-app-only-browser.py",
+      "hint": "Static manifest/build/source boundary checks for the optional mobile app-only Portal browser package (no HOME role, no IME, preserves full MiOS launcher and TV variants).",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-android-portal-themes.py",
       "hint": "Tests for the Android MiOS Portal SSOT theme, glass physics, brand, and icon generator.",
       "related": [
         "tools/render-android-portal-themes.py",
         "usr/share/mios/mios.toml",
         "tools/mios-portal-app/"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-android-signer-hook.py",
+      "hint": "Two-sided verification tests for the non-key-exposing Android/TV per-device release-signing hook wrapper (tools/mios-portal-app/mios-apk-sign-verify.sh) using synthetic test-only fixtures.",
+      "related": [
+        "tools/mios-portal-app/mios-apk-sign-verify.sh",
+        "tools/mios-portal-app/app/build.gradle"
       ],
       "functions": [],
       "doc": null,
@@ -9313,6 +9334,19 @@
       "path": "tests/test-android-tv-browser.py",
       "hint": "Static manifest/build boundary checks for the optional Google TV browser-only package.",
       "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-android-tv-parity-contract.py",
+      "hint": "Two-sided Android/TV parity contract test (#920 Slice 2): verifies mobile (io.mios.portal) and TV (io.mios.portal.tv) version parity in build.gradle, TV manifest non-HOME guarantee, and negative controls for version/manifest drift.",
+      "related": [
+        "tools/mios-portal-app/app/build.gradle",
+        "tools/mios-portal-app/app/src/tv/AndroidManifest.xml",
+        "tests/test-android-tv-browser.py"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -18393,6 +18427,18 @@
       "doc": null,
       "comment_style": "xml",
       "has_shebang": false
+    },
+    {
+      "path": "tools/mios-portal-app/mios-apk-sign-verify.sh",
+      "hint": "Non-key-exposing, fail-closed per-device Android/TV APK signing hook and signer-verification wrapper (#920). Never reads, prints, or exports private keys or passwords; invokes an operator-supplied external signer hook and verifies the resulting APK certificate SHA-256 against --expected-sha256 via apksigner before allowing any scoped `adb -s <serial> install -r`.",
+      "related": [
+        "tools/mios-portal-app/app/build.gradle",
+        "tests/test-android-signer-hook.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": "tools/mios-portal-ios/IOS-BROWSER.md",
@@ -43615,7 +43661,8 @@
         "cfg_load",
         "find_link",
         "cmd_status",
-        "cmd_setup_host"
+        "cmd_setup_host",
+        "cmd_probe_adb"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -55217,6 +55264,19 @@
         "usr/share/mios/quickshell/SecretPrompt.qml",
         "usr/share/mios/quickshell/Config.qml",
         "usr/share/mios/mios.toml [security.sign_in]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/quickshell/Brightness.js",
+      "hint": "Shared QML helper normalizing HDR SDR-boost brightness to 0-100% over native hdr_sdr_range [min, max] and converting slider percent back to raw backend --sdr-brightness.",
+      "related": [
+        "usr/share/mios/quickshell/Config.qml",
+        "usr/share/mios/quickshell/PanelWindow.qml",
+        "usr/share/mios/displays/Displays.qml"
       ],
       "functions": [],
       "doc": null,
