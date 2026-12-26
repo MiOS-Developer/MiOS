@@ -891,9 +891,8 @@ def wake_owner(pane, head_pane, is_head):
 
 def _idle_frame(pane, frame):
     """Remove only the coloured AGY placeholder under a witnessed empty cursor."""
-    hint = ("\x1b[94m>\x1b[39m \x1b[90mAuto mode: edits & safe commands "
-            "auto-approved (shift+tab to cycle)\x1b[39m")
-    if hint not in frame:
+    prefix = "\x1b[94m>\x1b[39m \x1b[90m"
+    if prefix not in frame:
         return frame
     lines = frame.split("\n")
     meta = tm("display-message", "-pt", pane,
@@ -902,7 +901,11 @@ def _idle_frame(pane, frame):
             or not all(s.isdecimal() for s in meta[2:5])):
         return frame
     y, width, height = map(int, meta[2:5])
-    if (1 <= y == height - 3 and y + 2 < len(lines) and lines[y] == hint
+    text = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
+    # AGY reserves the prompt and a trailing cell, replacing the last three characters with dots.
+    if len("Auto mode: edits & safe commands") + 6 <= width < len(text) + 3:
+        text = text[:width - 6] + "..."
+    if (1 <= y == height - 3 and y + 2 < len(lines) and lines[y] == prefix + text + "\x1b[39m"
             and all(screen_text(lines[j]) == "─" * width for j in (y - 1, y + 1))
             and screen_text(lines[y + 2]).startswith("? for shortcuts")):
         lines[y] = "> "
