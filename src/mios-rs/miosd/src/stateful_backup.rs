@@ -25,7 +25,7 @@ use clap::Subcommand;
 use sha2::{Digest, Sha256};
 use std::ffi::{CStr, CString};
 use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use toml::Value;
@@ -541,7 +541,45 @@ fn chown_path(path: &Path, uid: libc::uid_t, gid: libc::gid_t) -> Result<(), Str
     Ok(())
 }
 
+fn is_traversable_by(path: &Path, account: &DeliveryAccount) -> Result<bool, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.is_dir() {
+        return Err(format!("{}: not a directory", path.display()));
+    }
+    let mode = meta.mode();
+    let ok = (meta.uid() == account.uid && (mode & 0o100) != 0)
+        || (meta.gid() == account.gid && (mode & 0o010) != 0)
+        || (mode & 0o001) != 0;
+    Ok(ok)
+}
+
+fn verify_ancestors_traversable(dir: &Path, account: &DeliveryAccount) -> Result<(), String> {
+    for ancestor in dir.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        if !is_traversable_by(ancestor, account)? {
+            return Err(format!(
+                "staging ancestor {} is not traversable by mesh login {:?} (uid {}, gid {}); declare receiver/store directory ownership before running backups",
+                ancestor.display(),
+                account.login,
+                account.uid,
+                account.gid
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn prepare_staged_for_account(staged: &Path, account: &DeliveryAccount) -> Result<(), String> {
+    if let Some(outgoing) = staged.parent() {
+        if let Some(store_dir) = outgoing.parent() {
+            verify_ancestors_traversable(store_dir, account)?;
+        }
+        std::fs::set_permissions(outgoing, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("{}: {e}", outgoing.display()))?;
+        chown_path(outgoing, account.uid, account.gid)?;
+    }
     std::fs::set_permissions(staged, std::fs::Permissions::from_mode(0o700))
         .map_err(|e| format!("{}: {e}", staged.display()))?;
     chown_path(staged, account.uid, account.gid)?;
