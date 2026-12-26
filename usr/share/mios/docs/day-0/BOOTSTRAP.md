@@ -109,7 +109,7 @@ This is the seam where Day-0 becomes the rest of the lifecycle: the merged root
 is exactly the layout the `Containerfile` bakes (`usr/`, `etc/`, `srv/`, `var/`
 land where they sit in the repo), so Phase-2's numbered automation scripts —
 including the ones that stand up the **AI plane** (the inference lanes
-`mios-llm-light` / `mios-llm-heavy` / `mios-llm-heavy-alt`, the agent units
+`mios-llm-light` / `mios-llm-heavy`, the agent units
 `mios-agent-pipe` / MiOS-Hermes, and the PostgreSQL+pgvector schema that backs
 agent memory) — operate on a root the bootstrap merge produced. The image that
 emerges is the same one whose `bootc upgrade`/`rollback` lifecycle the host then
