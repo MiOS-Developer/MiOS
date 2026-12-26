@@ -113,7 +113,7 @@ endpoint and paging each conversation's KV-cache to disk. The same lane serves
 embeddings (`nomic-embed-text`, `/v1/embeddings`) and the `mios-opencode` coder
 model. Heavy work can route to the gated GPU lane `mios-llm-heavy` (port key
 `llm_heavy`, served-name `mios-heavy`; `[ai].heavy_engine` default `"auto"`
-using `llama.cpp`, with `"vllm"`/`"sglang"` options); it stays
+using `llama.cpp`, with `"llamacpp"` or `"llamacpp-vulkan"` pins); it stays
 inert until enabled and reachable.
 
 * **MiOS-Sys-Agent** (the refine pass inside `mios-agent-pipe`) rewrites the
@@ -132,7 +132,7 @@ inert until enabled and reachable.
 
 Everything you and your peers persist — memory, prior answers (knowledge),
 sessions, skills, tool-call traces, RAG embeddings — lands in one place:
-**PostgreSQL + pgvector** (the `mios-pgvector` service on :5432, reached via
+**PostgreSQL + pgvector** (the `mios-pgvector` service on :8600, reached via
 `mios-pg-query` / `mios-db --pg`). That shared datastore is why `memory_save`
 on one turn is recallable on the next, and across agents.
 

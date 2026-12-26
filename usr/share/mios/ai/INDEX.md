@@ -35,7 +35,7 @@ build pipeline (Containerfile + automation/) -> OCI image -> bootc lifecycle
  agent orchestration (agent-pipe -> MiOS-Hermes + council peers)
         │  refine -> swarm/DAG -> tool-loop -> polish
         ▼
- agent memory (PostgreSQL + pgvector :5432) · capability surface (MCP / A2A)
+ agent memory (PostgreSQL + pgvector :8600) · capability surface (MCP / A2A)
 ```
 
 Everything below is the contract for one of those stages and how it serves the
@@ -73,7 +73,7 @@ Law 5). The layers, front to back:
   raw model inference + embeddings live on **mios-llm-light** (port key
   `llm_light`); one gated heavy GPU lane (**mios-llm-heavy**, port key
   `llm_heavy`, `8520`; `[ai].heavy_engine` defaults to `"auto"` using
-  `llama.cpp`, with `"vllm"`/`"sglang"` options) serves the heavy
+  `llama.cpp`, with `"llamacpp"` or `"llamacpp-vulkan"` pins) serves the heavy
   reasoner when VRAM permits. See §2a.
 
 The endpoints below follow the OpenAI public API spec
@@ -115,7 +115,7 @@ which is why OWUI's `RAG_*` knobs and every OpenAI SDK work unchanged.
 | Lane (unit) | `[ports]` key | Engine (upstream image) | Role | State |
 |---|---|---|---|---|
 | **mios-llm-light** (`mios-llm-light.service`) | `llm_light` | llama.cpp via the **llama-swap** proxy (`ghcr.io/mostlygeek/llama-swap:cuda`) | PRIMARY everyday inference + embeddings + the `mios-opencode` coder model; multi-model auto-swap with per-conversation KV-paging to disk | default-on (gated on baked GGUFs) |
-| **mios-llm-heavy** (`mios-llm-heavy.service`) | `llm_heavy` | `[ai].heavy_engine` (default `"auto"` = `llama.cpp`; options `"llamacpp"`, `"llamacpp-vulkan"`, `"vllm"`, `"sglang"`) | heavy GPU reasoner, served-name `mios-heavy` | gated/off (VRAM) |
+| **mios-llm-heavy** (`mios-llm-heavy.service`) | `llm_heavy` | `[ai].heavy_engine` (default `"auto"` = `llama.cpp`; options `"llamacpp"`, `"llamacpp-vulkan"`) | heavy GPU reasoner, served-name `mios-heavy` | gated/off (VRAM) |
 | **mios-llm-worker@** (template) | -- | single-model swarm worker | one model per process for fan-out concurrency | on-demand |
 
 `mios-llm-light` is the linchpin of the everyday lane: llama-swap launches/swaps
@@ -124,7 +124,13 @@ a `llama-server` per requested model behind ONE OpenAI `/v1` endpoint, and each
 (`--slot-save-path` + the agent-pipe's `_kv_paging` over `POST /slots/{id}`) --
 the fleet-wide AIOS Context Manager. The embed model runs an `--embedding`
 `llama-server` so `/v1/embeddings` is served locally on the same port. Config:
-`usr/share/mios/llamacpp/llama-swap.yaml`. The heavy lane advertises
+`usr/share/mios/llamacpp/llama-swap.yaml`. The Quadlet renderer retains legacy engine templates.
+The distributed inference validator in `tools/native/mios-gen/src/distributed_inference.rs`
+admits only `auto`, `llamacpp` and `llamacpp-vulkan` for primary inference.
+Preserve legacy settings during migration. vLLM is undeployed and SGLang needs
+separate supplementary admission on a single Blade with multiple GPUs.
+
+The heavy lane advertises
 served-model-name `mios-heavy` on port key `llm_heavy` (`8520`); enable it on a
 GPU with headroom, after provisioning weights.
 
@@ -192,7 +198,7 @@ satisfy -- they keep the OS immutable, auditable, and self-replicating.
 | 3 | **BOUND-IMAGES** -- every Quadlet image symlinked into `/usr/lib/bootc/bound-images.d/` and baked into `/usr/lib/containers/storage` at build time. Binder loop: `automation/01-system-files-overlay.sh:74-86`. | `usr/lib/bootc/bound-images.d/` |
 | 4 | **BOOTC-CONTAINER-LINT** -- final RUN of `Containerfile`. Fail = fail the build. | `Containerfile` (last `RUN`) |
 | 5 | **UNIFIED-AI-REDIRECTS** -- every OpenAI-API-shaped client resolves through one canonical surface: `MIOS_AI_ENDPOINT` (the OpenAI-SDK `base_url` slot), `MIOS_AI_MODEL` (default model id), `MIOS_AI_KEY` (api key, empty for the local proxy). No vendor-hardcoded URLs. | `/etc/profile.d/mios-env.sh`, `usr/bin/mios`, `usr/bin/mios-env`, `etc/mios/ai/` |
-| 6 | **UNPRIVILEGED-QUADLETS** -- every Quadlet declares `User=`, `Group=`, `Delegate=yes`. Documented exceptions: `mios-ceph` and `mios-k3s` declare `User=root`/`Group=root` because Ceph/K3s require uid 0; `mios-forgejo-runner` declares `User=0`/`Group=0` because the closed self-replication loop runs `podman build -f /Containerfile` on every push (needs write access to rootful `/var/lib/containers/storage/` and `bootc switch` permissions on the resulting image); the optional `mios-llm-heavy` (`vllm`/`sglang`) images run image-default root because they probe GPU memory via a root-only `nvidia-smi` and have no `mios` user. Rationale lives in each unit's file header. | `etc/containers/systemd/`, `usr/share/containers/systemd/` |
+| 6 | **UNPRIVILEGED-QUADLETS** -- every Quadlet declares `User=`, `Group=`, `Delegate=yes`. Documented exceptions: `mios-ceph` and `mios-k3s` declare `User=root`/`Group=root` because Ceph/K3s require uid 0; `mios-forgejo-runner` declares `User=0`/`Group=0` because the closed self-replication loop runs `podman build -f /Containerfile` on every push (needs write access to rootful `/var/lib/containers/storage/` and `bootc switch` permissions on the resulting image); the legacy `mios-llm-heavy` (`vllm`/`sglang`) images run image-default root because they probe GPU memory via a root-only `nvidia-smi` and have no `mios` user. Rationale lives in each unit's file header. | `etc/containers/systemd/`, `usr/share/containers/systemd/` |
 | 7 | **NO-HARDCODE** -- nothing operator-tunable, including model names, ports, or scoring parameters, may be hardcoded. Values must resolve via the `mios.toml` configuration cascade. | `usr/share/mios/mios.toml`, `C:\mios-bootstrap\mios.toml` |
 | 8 | **K-I-S-S-LANGUAGES** -- all scripting and automation must consolidate strictly around modern, FOSS, user-selected, and defined languages (Nushell, Rust, Zig) using Keep-It-Simple-Stupid (K.I.S.S.) principles to eliminate shell script sprawl. | `C:\MiOS\automation\13-accounts-db.sh`, `language_modernization_blueprint.md` |
 
@@ -253,7 +259,7 @@ Active gating (referenced in `etc/containers/systemd/` and
 |---|---|---|
 | `mios-ai` | `ConditionPathIsDirectory=/etc/mios/ai` | bootstrap incomplete |
 | `mios-llm-light` | `ConditionPathExists=/usr/share/mios/llamacpp/models/.ready` | GGUFs not yet baked/provisioned |
-| `mios-llm-heavy` | `ConditionPathExists=/usr/share/mios/llamacpp/models/.ready` (`auto`/`llamacpp*`) or `/var/lib/mios/vllm/model/config.json` (`vllm`/`sglang`) | heavy weights not baked (VRAM-gated; off by default) |
+| `mios-llm-heavy` | `ConditionPathExists=/usr/share/mios/llamacpp/models/.ready` (`auto`/`llamacpp*`) | heavy weights not baked (VRAM-gated; off by default) |
 | `mios-pgvector` | `ConditionVirtualization=\|!container`, `\|wsl` | true nested container (overlay-on-overlay PGDATA); runs on bare-metal + WSL2 |
 | `mios-ceph` | `ConditionPathExists=/etc/ceph/ceph.conf`, `!container` | Ceph not configured, nested |
 | `mios-k3s` | `!wsl`, `!container` | WSL2, nested containers |
@@ -370,10 +376,10 @@ SSOT in `[ports]` of `mios.toml`:
 | 8210  | tcp | hermes dashboard    | Hermes Dashboard web UI (sessions, skills, stats) |
 | 8100  | tcp | sshd                | host admin sshd (`ssh`, hardened off :22) |
 | 8400  | tcp | mios-forge          | Forgejo HTTP web UI |
-| 8410  | tcp | mios-forge          | Forgejo git+ssh (vacated 2222 for host admin sshd) |
+| 8410  | tcp | mios-forge          | Forgejo git+ssh |
 | 8300 / 8340 | tcp | RDP           | MiOS desktop (`rdp`) / GNOME Remote Desktop (`rdp_gnome`) |
-| `pgvector` | tcp | **mios-pgvector**   | PostgreSQL + pgvector unified agent DB (`8600` → container `5432`) |
-| `llm_heavy` | tcp | **mios-llm-heavy** | Heavy dGPU lane (`8520`; `[ai].heavy_engine` default `"auto"` = `llama.cpp`, options `"llamacpp"`, `"llamacpp-vulkan"`, `"vllm"`, `"sglang"`; gated/off by default) |
+| `pgvector` | tcp | **mios-pgvector**   | PostgreSQL + pgvector unified agent DB (`8600` on loopback, set by `MIOS_PORTS_PGVECTOR`) |
+| `llm_heavy` | tcp | **mios-llm-heavy** | Heavy dGPU lane (`8520`; `[ai].heavy_engine` default `"auto"` = `llama.cpp`, options `"llamacpp"`, `"llamacpp-vulkan"`; gated/off by default) |
 | 8450  | tcp | mios-k3s            | Kubernetes API |
 | 8460  | tcp | mios-ceph           | Ceph dashboard |
 | `llm_light` | tcp | **mios-llm-light**  | PRIMARY inference + embeddings (llama.cpp via llama-swap; backs Hermes) |

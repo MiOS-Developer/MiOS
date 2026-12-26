@@ -63,7 +63,7 @@ operator front-end          (Open WebUI, Discord/chat gateway, or the `mios` CLI
       │                            mios-opencode coder model + embeddings
       │                            (nomic-embed-text, /v1/embeddings)
       │    mios-llm-heavy (port key llm_heavy)   heavy GPU lane ([ai].heavy_engine,
-      │                            default "auto" = llama.cpp, options "vllm"/"sglang",
+      │                            default "auto" = llama.cpp, CUDA or Vulkan,
       │                            served-name mios-heavy); gated off by default (VRAM)
       │
       ▼
@@ -84,7 +84,7 @@ operator front-end          (Open WebUI, Discord/chat gateway, or the `mios` CLI
 | Lane | Unit | `[ports]` key | Role |
 |---|---|---|---|
 | MiOS-LLM-Light | `mios-llm-light.service` | `llm_light` | **Primary** local inference — `llama.cpp` behind the `mios-llm-light` proxy image; multi-model auto-swap + KV-cache paging (slot save/restore to disk); serves everyday chat/reasoning models, the `mios-opencode` coder model, **and** embeddings (`nomic-embed-text`, OpenAI-compat `/v1/embeddings`). |
-| MiOS-LLM-Heavy | `mios-llm-heavy.service` | `llm_heavy` | Heavy GPU lane (`8520`, served-name `mios-heavy`; `[ai].heavy_engine` default `"auto"` = `llama.cpp`, options `"llamacpp"`, `"llamacpp-vulkan"`, `"vllm"`, `"sglang"`). **Gated/off-by-default** (VRAM). |
+| MiOS-LLM-Heavy | `mios-llm-heavy.service` | `llm_heavy` | Heavy GPU lane (`8520`, served-name `mios-heavy`; `[ai].heavy_engine` default `"auto"` = `llama.cpp`, options `"llamacpp"`, `"llamacpp-vulkan"`). **Gated/off-by-default** (VRAM). |
 | MiOS-LLM-Worker | `mios-llm-worker@.service` | — | Single-model swarm workers (templated; for the dGPU swarm topology). |
 
 The light lane's model map is
@@ -123,7 +123,7 @@ background log/journal watch stays read-only.
 ## Memory — PostgreSQL + pgvector
 
 The unified agent datastore is the **`mios-pgvector`** container
-(`mios-pgvector.service`, `:5432`), accessed via the pure-python `mios-pg-query`
+(`mios-pgvector.service`, `:8600`), accessed via the pure-python `mios-pg-query`
 client and `mios-db --pg`. Its tables (in
 `usr/share/mios/postgres/schema-init.sql`) include `agent_memory`, `event`,
 `tool_call`, `session`, `skill`, `scratch`, `knowledge`, `sys_env`, `kanban`,

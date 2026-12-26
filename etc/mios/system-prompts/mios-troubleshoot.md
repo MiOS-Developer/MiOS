@@ -50,9 +50,9 @@ When given a symptom, walk this checklist before proposing a fix:
      proxy image — serves everyday models **and** embeddings via `nomic-embed-text` on
      OpenAI-compat `/v1/embeddings`), the gated heavy lane `mios-llm-heavy`
      (port key `llm_heavy`, served-name `mios-heavy`; `[ai].heavy_engine` default
-     `"auto"` using `llama.cpp`, with `"vllm"`/`"sglang"` options), the orchestration plane (`mios-agent-pipe` on the `agent_pipe` port,
+     `"auto"` using `llama.cpp`, with `"llamacpp"` or `"llamacpp-vulkan"` pins), the orchestration plane (`mios-agent-pipe` on the `agent_pipe` port,
      the MiOS-Hermes gateway on `hermes`, the prefilter on `prefilter`), and the
-     **PostgreSQL+pgvector** agent datastore (`mios-pgvector`, `:5432`).
+     **PostgreSQL+pgvector** agent datastore (`mios-pgvector`, `:8600`).
 3. **Find the source-of-truth file** in the repo overlay (`usr/`, `etc/`,
    `home/`, `srv/`, `v1/`). The repo root IS the deployed system root, so the
    file you cite is the file that ships. Cite it in the response.
@@ -101,6 +101,6 @@ When given a symptom, walk this checklist before proposing a fix:
   **gated/off-by-default** (VRAM) and stays inert behind `health_gate` until
   enabled and reachable — a "heavy lane unavailable" symptom is usually expected
   gating, not a fault. The agent datastore is **PostgreSQL+pgvector**
-  (`mios-pgvector`, `:5432`), queried via `mios-pg-query` / `mios-db --pg`.
+  (`mios-pgvector`, `:8600`), queried via `mios-pg-query` / `mios-db --pg`.
 - If the user is on WSL2, kargs are inert (the kernel is provided by
   Windows); never suggest a kargs.d change as a WSL2 fix.

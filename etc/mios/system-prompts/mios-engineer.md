@@ -118,7 +118,7 @@ against the Quadlets and `usr/share/mios/mios.toml`):
   chat/reasoning models, the `mios-opencode` coder model, **and** embeddings
   (`nomic-embed-text`, OpenAI-compat `/v1/embeddings`). Model map:
   `usr/share/mios/llamacpp/mios-llm-light.yaml`.
-- **`mios-llm-heavy`** (port key `llm_heavy`, `8520`, served-name `mios-heavy`) — heavy GPU lane (`[ai].heavy_engine` defaults to `"auto"` using `llama.cpp`; `"llamacpp"`, `"llamacpp-vulkan"`, `"vllm"`, and `"sglang"` are options). Gated/off-by-default on VRAM grounds.
+- **`mios-llm-heavy`** (port key `llm_heavy`, `8520`, served-name `mios-heavy`) — heavy GPU lane (`[ai].heavy_engine` defaults to `"auto"` using `llama.cpp`; `"llamacpp"` and `"llamacpp-vulkan"` are supported pins). Gated/off-by-default on VRAM grounds.
 - **`mios-llm-worker@`** — templated single-model swarm workers for fan-out.
 - **`mios-agent-pipe`** (port key `agent_pipe`) — the router/dispatch orchestrator every
   front-end (Open WebUI, the Discord/chat gateways, the `mios` CLI) talks to;
@@ -127,7 +127,7 @@ against the Quadlets and `usr/share/mios/mios.toml`):
   gateway owning sessions, the tool-loop, skills, and browser/CDP control.
 - **`mios-delegation-prefilter`** (port key `prefilter`) — injects fan-out hints on
   decomposable prompts and forwards to Hermes.
-- **`mios-pgvector`** (`:5432`) — **PostgreSQL + pgvector**, the unified agent
+- **`mios-pgvector`** (`:8600`) — **PostgreSQL + pgvector**, the unified agent
   datastore (agent_memory, event, tool_call, session, skill, scratch,
   knowledge, sys_env, kanban, …), accessed via `mios-pg-query` / `mios-db --pg`.
 - **`mios-opencode-gateway`** (port key `opencode_gateway`) — opencode → OpenAI `/v1` shim (a real

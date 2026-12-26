@@ -64,8 +64,8 @@ ACP); web research goes via `web_search`, which routes through the local SearXNG
 | **MiOS-Agent-Pipe**| `mios-agent-pipe.service`                                                            | `agent_pipe` | The front door AND orchestrator — refine + route + council/swarm fan-out + critic/polish; every gateway funnels through it; fronts Hermes and the lanes |
 | **MiOS-Hermes**    | `mios-gateway-agent.service` (host-direct)                                           | `hermes` | OpenAI-compat agent gateway / tool-loop the pipe fronts — sessions, tool-calling, skills, browser/CDP loop |
 | **MiOS-Prefilter** | `mios-delegation-prefilter.service`                                                  | `prefilter` | HTTP forwarder; injects `tool_choice=delegate_task` on fan-outable prompts    |
-| **MiOS-Inference** | `mios-llm-light` (llama.cpp, fronted by the upstream llama-swap proxy) primary + `mios-llm-heavy` (`[ai].heavy_engine`, default `"auto"` = `llama.cpp`, `vllm`/`sglang` options) heavy lane | `llm_light` / `llm_heavy` | GGUF models + embeddings (`nomic-embed-text`) behind the unified `MIOS_AI_ENDPOINT`; lanes across CPU / iGPU / dGPU / heavy |
-| **MiOS-Memory**    | `mios-pgvector` (PostgreSQL + pgvector)                                              | `:5432`  | Unified agent datastore — memory, sessions, events, skills, knowledge/RAG vectors |
+| **MiOS-Inference** | `mios-llm-light` (llama.cpp, fronted by the upstream llama-swap proxy) primary + `mios-llm-heavy` (`[ai].heavy_engine`, default `"auto"` = `llama.cpp`, CUDA or Vulkan) heavy lane | `llm_light` / `llm_heavy` | GGUF models + embeddings (`nomic-embed-text`) behind the unified `MIOS_AI_ENDPOINT`; lanes across CPU / iGPU / dGPU / heavy |
+| **MiOS-Memory**    | `mios-pgvector` (PostgreSQL + pgvector)                                              | `:8600`  | Unified agent datastore — memory, sessions, events, skills, knowledge/RAG vectors |
 | **MiOS-Delegate**  | light-lane children via `delegate_task`                                              | (in-proc)| CPU/iGPU-side fanout pool (bounded concurrency + depth)                       |
 | **MiOS-OpenCoder** | `mios-opencode-gateway.service` (`opencode` at `/usr/lib/mios/agents/opencode/bin/`) | `opencode_gateway` | Coding specialist — first-class OpenAI `/v1` council peer dispatched by the orchestrator |
 | **MiOS-Search**    | `mios-searxng.service` (Quadlet)                                                     | `searxng` | Local SearXNG; backs `web_search` + OWUI's web-augmentation                   |
@@ -149,7 +149,7 @@ next MiOS forever (Day-0 → Day-1 → Day-N).
   OpenAI-compat `/v1/embeddings`), AND a vision VLM (`qwen3-vl`), hot-swapping on
   demand; **`mios-llm-heavy`** (port key `llm_heavy`, served-name `mios-heavy`;
   `[ai].heavy_engine` default `"auto"` using `llama.cpp`, with
-  `"vllm"`/`"sglang"` options) is the gated heavy GPU lane, and
+  `"llamacpp"` or `"llamacpp-vulkan"` pins) is the gated heavy GPU lane, and
   **`mios-llm-worker@`** for
   single-model swarm fan-out. All sit behind the OpenAI-compat `MIOS_AI_ENDPOINT`.
   The front door AND orchestrator is **MiOS-Agent-Pipe**
@@ -159,8 +159,9 @@ next MiOS forever (Day-0 → Day-1 → Day-N).
   `tool_choice=delegate_task` on fan-outable prompts; **MiOS-OpenCoder**
   (`mios-opencode-gateway.service`, port key `opencode_gateway`) is a first-class `/v1` council peer. The unified agent datastore is
   **PostgreSQL + pgvector** (`mios-pgvector`) — memory, sessions, events, skills,
-  knowledge/RAG vectors. Optional drop-in alternatives (vLLM, LiteLLM) flip on
-  in `mios.toml [ai]`.
+  knowledge/RAG vectors. The distributed inference validator rejects vLLM and
+  SGLang as primary heavy profiles. SGLang requires separate supplementary
+  admission on a single Blade with multiple GPUs.
 - **Container / orchestration:** Podman Quadlets, K3s, Ceph, Pacemaker/Corosync,
   CrowdSec (sovereign mode).
 - **Dev environment:** OpenHands integrated inside MiOS-DEV; Forgejo for local

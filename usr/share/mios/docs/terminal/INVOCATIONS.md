@@ -31,7 +31,7 @@ Where the request goes once you press Enter:
         ▼
   inference lanes (CPU and GPU, this machine's and the mesh's)
         ▼
-  pgvector memory (:5432)  ·  tools over MCP  ·  peers over A2A
+  pgvector memory (:8600)  ·  tools over MCP  ·  peers over A2A
 ```
 
 The CLI is intentionally thin: it resolves the layered system prompt, loads the
@@ -198,12 +198,12 @@ mios sync-env                         # regenerate install.env after editing mio
   `mios-opencode` coder model, **and** embeddings via `nomic-embed-text`) plus
   the gated heavy lane **`mios-llm-heavy`** (port key `llm_heavy`, `8520`;
   `[ai].heavy_engine` default `"auto"` using `llama.cpp`, with
-  `"vllm"`/`"sglang"` options). The lanes speak the OpenAI/Ollama-compatible
+  `"llamacpp"` or `"llamacpp-vulkan"` pins). The lanes speak the OpenAI/Ollama-compatible
   API (an upstream API-compat reference only — Ollama itself is not a MiOS
   backend).
 - Orchestration: **agent-pipe** (port key `agent_pipe`) fronting **MiOS-Hermes** (port key `hermes`),
   with the **prefilter** (port key `prefilter`) and **opencode-gateway** (port key `opencode_gateway`).
-- Memory: **PostgreSQL + pgvector** (`mios-pgvector`, `:5432`) — the unified
+- Memory: **PostgreSQL + pgvector** (`mios-pgvector`, `:8600`) — the unified
   agent datastore (agent_memory, event, tool_call, session, skill, scratch,
   knowledge, sys_env, kanban, …), accessed via `mios-pg-query` / `mios-db --pg`.
 - Repo context switching from the shell: `mios-repo {main|bootstrap}` (the

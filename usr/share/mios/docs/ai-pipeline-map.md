@@ -72,7 +72,7 @@ the visible answer is always polish's output.
    │             │               │                          │
    ▼             ▼               ▼                          ▼
  micro lane   Hermes (port key hermes)   sub-agent registry        PostgreSQL+pgvector
- (mios-llm-   OpenAI gateway  [agents.*] in mios.toml   (mios-pgvector :5432:
+ (mios-llm-   OpenAI gateway  [agents.*] in mios.toml   (mios-pgvector :8600:
   light)      standard         opencode, daemon-agent,   session, tool_call,
  classify/    tool-loop        client nodes…)            knowledge, scratch,
  refine/web                                              event, agent_memory)
@@ -102,7 +102,7 @@ embeddings (`nomic-embed-text`, OpenAI-compat `/v1/embeddings`) and the
 | Hermes orchestrator | served via the gateway | MiOS-Hermes (port key `hermes`) → `mios-llm-light` backend | OpenAI gateway, full tool-loop |
 | Swarm decomposer | refine model | `mios-llm-light` (port key `llm_light`) | `_plan_swarm`; `/api/chat think:false` |
 | Vision | opt-in VLM (e.g. `qwen3-vl:4b`) | `mios-llm-light` (port key `llm_light`, vision GGUF) | image turns bypass refine; slot ships **empty** (operator opt-in) |
-| Heavy GPU lane | `mios-heavy` | `mios-llm-heavy` (port key `llm_heavy`, `8520`; `[ai].heavy_engine` default `"auto"` = `llama.cpp`, options `"llamacpp"`, `"llamacpp-vulkan"`, `"vllm"`, `"sglang"`) | gated/off-by-default (VRAM) |
+| Heavy GPU lane | `mios-heavy` | `mios-llm-heavy` (port key `llm_heavy`, `8520`; `[ai].heavy_engine` default `"auto"` = `llama.cpp`, options `"llamacpp"`, `"llamacpp-vulkan"`) | gated/off-by-default (VRAM) |
 | Embeddings | `nomic-embed-text` | `mios-llm-light` (port key `llm_light`) | knowledge recall + RAG |
 
 > Note on model names: the agent registry, Hermes, and the planner still emit
@@ -243,7 +243,7 @@ silently pulls a multi-GB VLM. No session or refine overhead. **Loop:** none.
 ## 4. Cross-cutting loops & context (active across all backends)
 
 These aren't separate paths — they wrap the backends above. The unified
-datastore for all of them is **PostgreSQL + pgvector** (`mios-pgvector`, `:5432`,
+datastore for all of them is **PostgreSQL + pgvector** (`mios-pgvector`, `:8600`,
 accessed via `mios-pg-query` / `mios-db --pg`); the vector columns hold the
 embeddings produced by `nomic-embed-text` on `mios-llm-light`.
 

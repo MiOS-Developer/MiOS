@@ -90,7 +90,7 @@ AI plane unified and least-privileged:
 | **BOUND-IMAGES** | `for c in usr/share/containers/systemd/*.container etc/containers/systemd/*.container; do test -e "usr/lib/bootc/bound-images.d/$(basename "$c")" \|\| echo "missing: $c"; done` |
 | **BOOTC-CONTAINER-LINT** | `grep -n 'RUN bootc container lint' Containerfile \| tail -1` must be the LAST `RUN` instruction (verify with `tac Containerfile \| grep -m1 '^RUN'`). |
 | **UNIFIED-AI-REDIRECTS** | `grep -rE 'https?://(api\.openai\.com\|api\.anthropic\.com\|generativelanguage\.googleapis\.com\|api\.cohere)' --include='*.sh' --include='*.py' --include='*.json' .` -- any vendor-hardcoded URL is a finding (every agent/tool must resolve through `MIOS_AI_ENDPOINT`). The upstream proxy image `ghcr.io/mostlygeek/llama-swap` and "OpenAI/Ollama-compatible API" references are legitimate and NOT findings. |
-| **UNPRIVILEGED-QUADLETS** | `for c in usr/share/containers/systemd/*.container etc/containers/systemd/*.container; do { grep -q '^User=' "$c" && grep -q '^Group=' "$c" && grep -q '^Delegate=yes' "$c"; } \|\| echo "$c missing User/Group/Delegate"; done`. Documented exceptions (rationale in each unit header): `mios-ceph` and `mios-k3s` (require uid 0); `mios-forgejo-runner` (`User=0`/`Group=0` -- the closed self-replication loop runs `podman build` + `bootc switch`); the optional `mios-llm-heavy` (`vllm`/`sglang`) images, which run image-default root (root-only `nvidia-smi` GPU probe, no `mios` user). |
+| **UNPRIVILEGED-QUADLETS** | `for c in usr/share/containers/systemd/*.container etc/containers/systemd/*.container; do { grep -q '^User=' "$c" && grep -q '^Group=' "$c" && grep -q '^Delegate=yes' "$c"; } \|\| echo "$c missing User/Group/Delegate"; done`. Documented exceptions (rationale in each unit header): `mios-ceph` and `mios-k3s` (require uid 0); `mios-forgejo-runner` (`User=0`/`Group=0` -- the closed self-replication loop runs `podman build` + `bootc switch`); the legacy `mios-llm-heavy` (`vllm`/`sglang`) images, which run image-default root (root-only `nvidia-smi` GPU probe, no `mios` user). |
 
 ### 2. Build Correctness
 - `bash -n automation/build.sh` → must parse.
@@ -116,7 +116,7 @@ Per `usr/share/doc/mios/guides/engineering.md` shell conventions:
   `grep -h '^Image=' usr/share/containers/systemd/*.container etc/containers/systemd/*.container | sort -u`.
   (Expected upstream images include `ghcr.io/mostlygeek/llama-swap:cuda` for
   `mios-llm-light`, `ghcr.io/mostlygeek/llama-swap` (default `auto`/`llama.cpp`)
-  or optional `vllm/vllm-openai` / `lmsysorg/sglang` for `mios-llm-heavy`, and
+  for `mios-llm-heavy`, and
   the `pgvector`/PostgreSQL image for
   `mios-pgvector` -- all legitimate, function-named units over upstream engines.)
 - `bound-images.d/` symlink targets must resolve. For each entry:
@@ -155,7 +155,7 @@ cite a real shipped file -- a stale path is a promise the image can't keep.
 - AI-plane currency: docs must describe the **current** inference + memory stack
   -- function-named inference lanes (`mios-llm-light` primary (port key `llm_light`) incl.
   embeddings, gated `mios-llm-heavy`) and the
-  PostgreSQL+pgvector agent datastore (`mios-pgvector` `:5432`). References to the
+  PostgreSQL+pgvector agent datastore (`mios-pgvector` `:8600`). References to the
   retired backends as *live* (`Ollama`/`mios-ollama`, `the legacy datastore`, `Qdrant`, the
   former `CloudWS`/`cloudws-*` naming) are drift findings; the same names as an
   *upstream API-compat reference* (the lanes speak the OpenAI/Ollama-compatible
