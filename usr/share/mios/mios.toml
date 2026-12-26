@@ -2420,7 +2420,9 @@ retry_delay = "3s"
 [build.images.os]
 containerfile = "Containerfile"
 tag_key = "image.local_tag"
-build_args = { BASE_IMAGE = "image.base" }
+# The driver pins this local Core lookup to a verified image ID for Full.
+# Only the explicit Core target starts at [image].base.
+build_args = { CORE_IMAGE = "image.core_local_tag" }
 
 # The dev container is the core image plus container wiring: it layers on the
 # local core build ([image].core_local_tag, made by `just build-core`), never on

@@ -1048,6 +1048,9 @@ enum Commands {
         /// Select phases through a mios.toml [profiles] entry (ADR-0025)
         #[arg(long)]
         profile: Option<String>,
+        /// Select only this profile's additions to a verified parent image.
+        #[arg(long, requires = "profile", conflicts_with = "post_list")]
+        delta_from: Option<String>,
         /// Print the profile's package sections ("*" = every section) instead of phases
         #[arg(long)]
         sections: bool,
@@ -3053,6 +3056,7 @@ async fn main() {
             plan,
             list,
             profile,
+            delta_from,
             sections,
             post_list,
         } => {
@@ -3073,9 +3077,14 @@ async fn main() {
                 }
                 return;
             }
-            if let Err(e) =
-                mios_build::run_build_selected(phase, *plan, *list, *sections, profile.as_deref())
-            {
+            if let Err(e) = mios_build::run_build_composed(
+                phase,
+                *plan,
+                *list,
+                *sections,
+                profile.as_deref(),
+                delta_from.as_deref(),
+            ) {
                 eprintln!("[miosd] Build error: {}", e);
                 std::process::exit(1);
             }

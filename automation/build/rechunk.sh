@@ -28,6 +28,15 @@ with open('$MIOS_TOML', 'rb') as f:
 print(cfg.get('image', {}).get('local_tag', 'localhost/mios:latest'))
 " 2>/dev/null || echo 'localhost/mios:latest')}"
 
+# A composed Full image is already in its publication layout. Rechunking
+# across the parent boundary would invalidate the verified layer prefix.
+parent="$(podman image inspect --format '{{index .Config.Labels "io.mios.core.id"}}' "$TARGET_IMAGE")"
+if [[ "$parent" == sha256:* ]]; then
+    podman tag "$TARGET_IMAGE" "${TARGET_IMAGE}-rechunked"
+    echo "Retained Core layers for ${TARGET_IMAGE}"
+    exit 0
+fi
+
 SRC_DIGEST=$(podman inspect "${TARGET_IMAGE}" --format '{{.Digest}}' 2>/dev/null || echo "")
 
 if [[ -n "$SRC_DIGEST" ]]; then

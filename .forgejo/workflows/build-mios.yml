@@ -169,7 +169,7 @@ jobs:
           # Quadlet mounts read-only from the host.
           BASE_IMAGE="$(./usr/libexec/mios/mios-toml-get --vendor image base)"
           [[ -n "$BASE_IMAGE" ]] || { echo "SSOT image.base is empty" >&2; exit 1; }
-          BUILD_ARGS=(--build-arg "BASE_IMAGE=$BASE_IMAGE")
+          BUILD_ARGS=()
           if [[ -r /etc/mios/install.env ]]; then
               # shellcheck source=/dev/null
               source /etc/mios/install.env
@@ -178,14 +178,11 @@ jobs:
               [[ -n "${MIOS_AI_MODEL:-}"       ]] && BUILD_ARGS+=(--build-arg "MIOS_AI_MODEL=${MIOS_AI_MODEL}")
               [[ -n "${MIOS_AI_EMBED_MODEL:-}" ]] && BUILD_ARGS+=(--build-arg "MIOS_AI_EMBED_MODEL=${MIOS_AI_EMBED_MODEL}")
           fi
-          podman build \
+          MIOS_BASE_IMAGE="$BASE_IMAGE" bash ./usr/libexec/mios/mios-build-driver --compose pair podman localhost/mios:latest \
               "${BUILD_ARGS[@]}" \
               --secret id=mios_rpm_signing_key,env=MIOS_RPM_SIGNING_KEY \
-              --retry 5 --retry-delay 3s \
-              -f Containerfile \
-              -t "localhost/mios:latest" \
-              -t "localhost/mios:${{ steps.tag.outputs.image_tag }}" \
-              .
+              --retry 5 --retry-delay 3s
+          podman tag localhost/mios:latest "localhost/mios:${{ steps.tag.outputs.image_tag }}"
 
       - name: Image is bootc-switchable (Architectural Law 4)
         run: |

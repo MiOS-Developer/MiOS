@@ -302,7 +302,7 @@ build.images.retries  MIOS_BUILD_IMAGES_RETRIES
 build.images.retry_delay  MIOS_BUILD_IMAGES_RETRY_DELAY
 build.images.os.containerfile  MIOS_BUILD_IMAGES_OS_CONTAINERFILE
 build.images.os.tag_key  MIOS_BUILD_IMAGES_OS_TAG_KEY
-build.images.os.build_args.BASE_IMAGE  MIOS_BUILD_IMAGES_OS_BUILD_ARGS_BASE_IMAGE
+build.images.os.build_args.CORE_IMAGE  MIOS_BUILD_IMAGES_OS_BUILD_ARGS_CORE_IMAGE
 build.images.devcontainer.containerfile  MIOS_BUILD_IMAGES_DEVCONTAINER_CONTAINERFILE
 build.images.devcontainer.tag_key  MIOS_BUILD_IMAGES_DEVCONTAINER_TAG_KEY
 build.images.devcontainer.build_args.MIOS_IMAGE_REF  MIOS_BUILD_IMAGES_DEVCONTAINER_BUILD_ARGS_MIOS_IMAGE_REF

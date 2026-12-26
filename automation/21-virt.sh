@@ -44,20 +44,10 @@ install_packages "network-discovery"
 mios_log "Install Windows interop tools"
 install_packages "wintools"
 
-mios_log "Install gaming packages"
-GAMING_PKGS=$(get_packages "gaming")
-if [[ -n "$GAMING_PKGS" ]]; then
-    ($DNF_BIN "${DNF_SETOPT[@]}" install -y "${DNF_OPTS[@]}" --skip-unavailable --exclude=udev-joystick-blacklist-rm $GAMING_PKGS) || {
-        mios_warn "Some gaming packages failed to install"
-    }
+# App sections are installed by the desktop delta, never by the Core virt phase.
+if _in_build_profile gaming || _in_build_profile steam || _in_build_profile docgen || _in_build_profile android; then
+    mios_install_desktop_apps
 fi
-
-# One transaction each: a package that cannot be installed must not hold back the other sections.
-mios_log "Install Steam, Wine and the game tools"
-install_packages "steam"
-
-mios_log "Install the document tools (mios-docgen)"
-install_packages "docgen"
 
 mios_log "Install UPS support"
 install_packages "nut"
@@ -73,9 +63,6 @@ install_packages "ha"
 
 mios_log "Install CLI utilities"
 install_packages "utils"
-
-mios_log "Install Waydroid"
-install_packages "android"
 
 mios_log "Install pinned VirtIO-Win ISO"
 virtio_artifact_value() {

@@ -171,16 +171,33 @@ pub mod images {
             if mounts_rpm_key {
                 args.extend(["--secret".into(), RPM_SIGNING_FILE_MARKER.into()]);
             }
-            args.extend([
-                "-f".into(),
-                file.into(),
-                "-t".into(),
-                tag.into(),
-                ".".into(),
-            ]);
+            // Keep the native signing-file marker and execution-time validation.
+            // The driver resolves the mutable Core tag only at execution time.
+            let compose = name == "os" && file == "Containerfile";
+            let build_engine = if compose {
+                let mut composed = vec![
+                    "./usr/libexec/mios/mios-build-driver".to_string(),
+                    "--compose".into(),
+                    "full".into(),
+                    engine.into(),
+                    tag.into(),
+                ];
+                composed.extend(args.into_iter().skip(1));
+                args = composed;
+                "bash"
+            } else {
+                args.extend([
+                    "-f".into(),
+                    file.into(),
+                    "-t".into(),
+                    tag.into(),
+                    ".".into(),
+                ]);
+                engine
+            };
             plan.push(ImageCommand {
                 target: name.into(),
-                engine: engine.into(),
+                engine: build_engine.into(),
                 root: root.clone(),
                 args,
                 credential_env: mounts_password.then(|| PASSWORD_SECRET_ENV.to_string()),
@@ -2228,6 +2245,71 @@ impl Profiles {
         }
     }
 
+    /// Only the default image may add phases to an already-built floor.
+    /// Keep resolve() unchanged for package inventory and image equivalence.
+    pub fn delta_from(&self, name: &str, parent: &str) -> Result<ResolvedProfile, String> {
+        use std::collections::BTreeSet;
+        if parent != self.floor()? || name != self.default_name()? || name == parent {
+            return Err("delta requires the configured default profile and Core floor".into());
+        }
+        let full = self
+            .table
+            .get(name)
+            .and_then(toml::Value::as_table)
+            .ok_or("missing default profile")?;
+        let core = self.resolve(parent)?;
+        if Self::strings(full, "extends", name)? != [parent] || core.all || self.resolve(name)?.all
+        {
+            return Err(format!(
+                "[profiles.{name}] must extend only {parent} without all=true"
+            ));
+        }
+        let adds = full
+            .get("adds")
+            .and_then(toml::Value::as_table)
+            .ok_or("missing Full additions")?;
+        let kinds = Self::strings(adds, "kinds", "full.adds")?;
+        let permitted = BTreeSet::from(["desktop", "apps", "users"]);
+        if kinds.len() != permitted.len()
+            || kinds.iter().map(String::as_str).collect::<BTreeSet<_>>() != permitted
+            || adds.len() != permitted.len() + 1
+        {
+            return Err("Full additions must be exactly desktop, apps and users".into());
+        }
+        let select = |key: &str, field: &str, inherited: &BTreeSet<String>| {
+            let mut delta = BTreeSet::new();
+            for kind in &kinds {
+                let group = adds
+                    .get(kind)
+                    .and_then(toml::Value::as_table)
+                    .ok_or_else(|| format!("missing Full additions for {kind}"))?;
+                for item in Self::strings(group, key, &format!("full.adds.{kind}"))? {
+                    if inherited.contains(&item) || !delta.insert(item.clone()) {
+                        return Err(format!(
+                            "duplicate or inherited {key} entry {item} in {kind}"
+                        ));
+                    }
+                }
+            }
+            let own = Self::strings(full, field, name)?;
+            if delta.is_empty()
+                || own.len() != delta.len()
+                || own.iter().any(|v| !delta.contains(v))
+            {
+                return Err(format!(
+                    "[profiles.{name}].{field} disagrees with its additions"
+                ));
+            }
+            Ok(delta)
+        };
+        Ok(ResolvedProfile {
+            name: name.to_owned(),
+            all: false,
+            phases: select("phases", "phases", &core.phases)?,
+            package_sections: select("sections", "package_sections", &core.package_sections)?,
+        })
+    }
+
     /// Resolve `name` over its `extends` closure; a cycle or an unknown name is an error.
     pub fn resolve(&self, name: &str) -> Result<ResolvedProfile, String> {
         let mut out = ResolvedProfile {
@@ -2366,10 +2448,25 @@ pub fn run_build_selected(
     sections_only: bool,
     profile: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    run_build_composed(phase, plan_only, list_only, sections_only, profile, None)
+}
+
+pub fn run_build_composed(
+    phase: &str,
+    plan_only: bool,
+    list_only: bool,
+    sections_only: bool,
+    profile: Option<&str>,
+    delta_from: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let root_str = std::env::var("MIOS_ROOT").unwrap_or_else(|_| ".".to_string());
     let toml_path = std::path::Path::new(&root_str).join("usr/share/mios/mios.toml");
     let text = std::fs::read_to_string(&toml_path)?;
-    let profiles = Profiles::from_toml_str(&text).ok();
+    let profiles = match Profiles::from_toml_str(&text) {
+        Ok(p) => Some(p),
+        Err(e) if delta_from.is_some() => return Err(e.into()),
+        Err(_) => None,
+    };
     let name = match (profile, &profiles) {
         (Some(n), _) => n.to_string(),
         (None, Some(p)) => p.default_name()?,
@@ -2381,7 +2478,10 @@ pub fn run_build_selected(
         (None, None) => return run_build(phase, plan_only, list_only),
     };
     let profiles = profiles.ok_or("mios.toml declares no [profiles] table")?;
-    let resolved = profiles.resolve(&name)?;
+    let resolved = match delta_from {
+        Some(parent) => profiles.delta_from(&name, parent)?,
+        None => profiles.resolve(&name)?,
+    };
     let registry = PhaseRegistry::load_from_toml(&toml_path)?;
     let selected = registry.for_profile(&resolved)?;
     if selected.is_empty() {

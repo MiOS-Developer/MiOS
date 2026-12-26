@@ -14,6 +14,9 @@ mios_log "Install GNOME 50 packages from mios.toml [packages.gnome]"
 install_packages "gnome"
 
 install_packages_optional "gnome-core-apps"
+if [[ -n "${MIOS_DELTA_FROM:-}" ]]; then
+    mios_install_desktop_apps
+fi
 
 mios_log "Localsearch/tracker indexing disabled via static autostart override files in the usr/share/xdg/autostart/ overlay"
 

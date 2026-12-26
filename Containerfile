@@ -4,6 +4,8 @@
 # no literal default, so a caller that forgets it fails at FROM instead of
 # silently building a base the SSOT does not name.
 ARG BASE_IMAGE
+# The Full stage accepts only a locally pinned, verified Core image ID.
+ARG CORE_IMAGE=scratch
 # Builder base from the SSOT ([image].rust_builder); the default only covers callers that pass no build-arg.
 ARG RUST_BUILDER_IMAGE=docker.io/library/rust:slim
 
@@ -17,9 +19,6 @@ COPY tools/                /ctx/tools/
 # Strict plugin postcondition runs immediately after phase 65 builds the image artifact.
 COPY tests/test-hypr3d-crt.py /ctx/tests/test-hypr3d-crt.py
 COPY src/                  /ctx/src/
-# Produced by mios-portal-tree stage-run after the off-image builder succeeds.
-# Required by universal phase 67; never copy the whole /artifacts symlink store.
-COPY .staged-portal/       /ctx/artifacts/portal/
 COPY MiOS.md               /ctx/MiOS.md
 COPY AGENTS.md             /ctx/AGENTS.md
 COPY CLAUDE.md             /ctx/CLAUDE.md
@@ -31,6 +30,11 @@ COPY Justfile              /ctx/Justfile
 COPY Containerfile         /ctx/Containerfile
 # The real file: COPY follows the .dockerignore symlink, and source-stage refuses the regular file it leaves.
 COPY .containerignore      /ctx/.containerignore
+
+FROM ctx AS core-context
+# Produced by mios-portal-tree stage-run after the off-image builder succeeds.
+# Required by universal phase 67; never copy the whole /artifacts symlink store.
+COPY .staged-portal/       /ctx/artifacts/portal/
 
 FROM ${RUST_BUILDER_IMAGE} AS rust-builder
 WORKDIR /build
@@ -67,7 +71,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     install -d /out/usr/share/mios/artifacts/sbom && \
     printf '%s\t%s\t%s\n' "native-binaries" "cargo-auditable" "$(sha256sum /build/src/mios-rs/Cargo.lock | cut -d' ' -f1)" >> /out/usr/share/mios/artifacts/sbom/binaries.tsv
 
-FROM ${BASE_IMAGE}
+FROM ${BASE_IMAGE} AS core
+ARG BASE_IMAGE
 
 # MIOS_VERSION: parameterized from the canonical repo-root VERSION file
 ARG MIOS_VERSION=0.3.0
@@ -100,14 +105,15 @@ ARG MIOS_IDENTITY_HOSTNAME
 ARG MIOS_DESKTOP_FLATPAKS=
 ARG MIOS_AI_MODEL
 ARG MIOS_AI_EMBED_MODEL
-# ADR-0025 image profile ([profiles]); empty means [profiles].default.
-ARG MIOS_PROFILES_DEFAULT
+# Core is the only stage allowed to bootstrap from the upstream base.
+ARG MIOS_PROFILES_DEFAULT=core
+LABEL io.mios.profile="${MIOS_PROFILES_DEFAULT}"
 # MIOS_BAKE_BOUND_IMAGES=0 skips every bound-image bake (PR / CI-validation
 # builds; sidecars resolve at bootc deploy time instead of being pre-baked).
 # Ruling Q1: only the full image bakes them. Declared before the main RUN so
 # build.sh and its phases see it too: declared after it, 54's nested
 # localhost/mios-base build never saw the 0 and baked anyway.
-ARG MIOS_BAKE_BOUND_IMAGES=1
+ARG MIOS_BAKE_BOUND_IMAGES=0
 
 # Every SSOT projection the image ships is rendered inside this RUN from the
 # build's own mios.toml by tools/sync-generated.sh, the entry point CI's
@@ -122,7 +128,7 @@ ARG MIOS_BAKE_BOUND_IMAGES=1
 # /.claude/commands is untracked; the devcontainer render (--render-shims) copies it from /.agents/workflows.
 # The SSOT Rust toolchain (channel, components, musl target, rust-lld) follows it
 # into [build.toolchain].rustup_home, so every image can rebuild its own catalog.
-RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
+RUN --mount=type=bind,from=core-context,source=/ctx,target=/ctx,ro \
     --mount=type=cache,dst=/var/cache/libdnf5,sharing=locked \
     --mount=type=cache,dst=/var/cache/dnf5,sharing=locked \
     --mount=type=cache,dst=/var/cache/dnf,sharing=locked \
@@ -133,6 +139,7 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     --mount=type=secret,id=mios_rpm_signing_key,mode=0400,required=false \
     --mount=type=secret,id=mios_module_signing_key,mode=0400,required=false \
     set +x; set -e; \
+    test "$MIOS_PROFILES_DEFAULT" = core && test "$MIOS_BAKE_BOUND_IMAGES" = 0 || exit 1; \
     unset MIOS_USER_PASSWORD_HASH MIOS_PASSWORD_HASH; \
     install -d -m 0755 /tmp/build; \
     cp -a /ctx/automation /ctx/usr /ctx/etc /ctx/VERSION /ctx/config /ctx/tests /ctx/tools /ctx/Justfile /ctx/.dotfiles /ctx/src /ctx/artifacts /tmp/build/; \
@@ -216,9 +223,61 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     find /run -mindepth 1 -maxdepth 1 ! -name "secrets" -exec rm -rf {} + 2>/dev/null || true
 
 RUN bootc completion bash > /etc/bash_completion.d/bootc
+CMD ["/sbin/init"]
+RUN set -eu; \
+    skips="$(python3 -c 'import tomllib;t=tomllib.load(open("/usr/share/mios/mios.toml","rb"));print(" ".join("--skip "+n for n in t.get("build",{}).get("lint",{}).get("skip",[])))')"; \
+    bootc container lint --fatal-warnings ${skips}
 
-# The bound-image bake layers. ARG MIOS_BAKE_BOUND_IMAGES is declared above the
-# main RUN and stays in scope for the rest of this stage.
+# CORE-01: no bootstrap COPY, overlay, compiler install or inherited phase replay.
+# The driver passes the inspected local ID with pulls disabled. The rootfs
+# records must independently bind that parent to this exact clean source.
+FROM ${CORE_IMAGE} AS full
+ARG CORE_IMAGE
+ARG CORE_MANIFEST_DIGEST
+ARG MIOS_SOURCE_REVISION
+ARG SOURCE_DATE_EPOCH
+ARG MIOS_PROFILES_DEFAULT=full
+ARG MIOS_BAKE_BOUND_IMAGES=1
+ARG MIOS_DESKTOP_FLATPAKS=
+LABEL io.mios.profile="${MIOS_PROFILES_DEFAULT}" io.mios.core.id="sha256:${CORE_IMAGE}" io.mios.core.manifest="${CORE_MANIFEST_DIGEST}"
+RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
+    --mount=type=cache,dst=/var/cache/libdnf5,sharing=locked \
+    --mount=type=cache,dst=/var/cache/dnf5,sharing=locked \
+    --mount=type=cache,dst=/var/cache/dnf,sharing=locked \
+    --mount=type=cache,target=/var/tmp/mios-bakescratch \
+    --mount=type=cache,target=/var/tmp/mios-bake-cache \
+    --mount=type=secret,id=mios_github_token,required=false \
+    --mount=type=secret,id=mios_people,required=false \
+    --mount=type=secret,id=mios_rpm_signing_key,mode=0400,required=false \
+    --mount=type=secret,id=mios_module_signing_key,mode=0400,required=false \
+    set +x; set -e; \
+    test -n "$MIOS_SOURCE_REVISION"; \
+    test "$MIOS_PROFILES_DEFAULT" = full; \
+    test "${#CORE_IMAGE}" -eq 64; \
+    test "$(cat /usr/share/mios/source-state)" = clean; \
+    test "$(cat /usr/share/mios/source-revision)" = "$MIOS_SOURCE_REVISION"; \
+    test "$(git -c safe.directory=/ctx -C /ctx rev-parse HEAD)" = "$MIOS_SOURCE_REVISION"; \
+    git -c safe.directory=/ctx -C /ctx diff --quiet --no-ext-diff HEAD -- automation/ usr/ etc/ src/ tools/ Containerfile Justfile; \
+    grep -Fxq MIOS_PROFILES_DEFAULT=core /usr/lib/mios/version; \
+    grep -Fxq MIOS_PROFILES_DEFAULT=core /usr/lib/os-release; \
+    cmp /usr/share/mios/mios.toml /ctx/usr/share/mios/mios.toml; \
+    install -d -m 0755 /tmp/build; \
+    cp -a /ctx/. /tmp/build/; \
+    export MIOS_TOML=/tmp/build/usr/share/mios/mios.toml MIOS_VENDOR_TOML=/tmp/build/usr/share/mios/mios.toml; \
+    if [ -n "$MIOS_DESKTOP_FLATPAKS" ]; then \
+        printf '%s\n' "$MIOS_DESKTOP_FLATPAKS" | tr ',' '\n' > /tmp/build/usr/share/mios/flatpak-list; \
+    fi; \
+    export MIOS_PROFILES_DEFAULT MIOS_BAKE_BOUND_IMAGES; \
+    CTX=/tmp/build MIOS_QUADLET_DEPLOY_ROOT=/ MIOS_DELTA_FROM=core BASE_IMAGE="$CORE_IMAGE" \
+        bash /tmp/build/automation/build.sh; \
+    /usr/bin/miosd harden --refresh-trust; \
+    dnf clean all; \
+    rm -rf /tmp/build; \
+    find /tmp -mindepth 1 -maxdepth 1 -exec rm -rf {} +; \
+    find /var -mindepth 1 -maxdepth 1 ! -name tmp ! -name cache -exec rm -rf {} +; \
+    find /run -mindepth 1 -maxdepth 1 ! -name secrets -exec rm -rf {} + 2>/dev/null || true
+
+# Only Full carries the bound sidecars. These layers never replace Core layers.
 RUN --network=host --mount=type=cache,target=/var/tmp/mios-bakescratch \
     MIOS_BAKE_BOUND_IMAGES="${MIOS_BAKE_BOUND_IMAGES}" bash /usr/libexec/mios/57-mios-sys-build.sh
 RUN --network=host --mount=type=cache,target=/var/tmp/mios-bakescratch \

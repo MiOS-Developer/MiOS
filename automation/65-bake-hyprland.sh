@@ -26,6 +26,16 @@ _check_user_units() (
     /usr/libexec/mios/mios-unit-gen --root "$scope" --user --check
 )
 
+# The inherited hardware phase has already handled the GPU. Only the Full
+# Xbox section needs out-of-tree modules and the matching signing policy.
+if [[ -n "${MIOS_DELTA_FROM:-}" ]] && _in_build_profile xbox && _is_section_enabled xbox; then
+    _kernel="$(find /usr/lib/modules -mindepth 1 -maxdepth 1 -printf '%f\n' | sort -V | tail -1)"
+    [[ -n "$_kernel" ]] || exit 1
+    mios_install_xbox_modules "$_kernel"
+    source "${SCRIPT_DIR}/lib/module-sign.sh"
+    mios_sign_modules "$_kernel" "/usr/lib/modules/$_kernel/extra"
+fi
+
 mios_log "Installing Hyprland compositor & tools"
 # Select the compositor before installation using the same ABI hold as its native rebuild/plugins.
 _hl_package="$(/usr/libexec/mios/mios-gen build-hyprland --root / --package-spec)"

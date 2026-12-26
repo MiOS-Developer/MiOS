@@ -445,6 +445,46 @@ install_packages_strict() {
     }
 }
 
+# The direct phase callers and the Full delta share the same package policy.
+mios_install_desktop_apps() {
+    local GAMING_PKGS
+    if _in_build_profile gaming && _is_section_enabled gaming; then
+        mios_log "Install gaming packages"
+        GAMING_PKGS=$(get_packages "gaming")
+        if [[ -n "$GAMING_PKGS" ]]; then
+            ($DNF_BIN "${DNF_SETOPT[@]}" install -y "${DNF_OPTS[@]}" --skip-unavailable --exclude=udev-joystick-blacklist-rm $GAMING_PKGS) || {
+                mios_warn "Some gaming packages failed to install"
+            }
+        fi
+    fi
+    # One transaction each: a package that cannot be installed must not hold back the other sections.
+    mios_log "Install Steam, Wine and the game tools"
+    install_packages "steam"
+
+    mios_log "Install the document tools (mios-docgen)"
+    install_packages "docgen"
+
+    mios_log "Install Waydroid"
+    install_packages "android"
+}
+
+mios_install_xbox_modules() {
+    local KVER="$1" _xbox_mods _mod
+    # Xbox peripherals ([packages.xbox]): Terra akmods (xone, xpadneo, xpad-noone) built for $KVER.
+    # Not fatal, like the NVIDIA fallback: without kernel-devel-$KVER the image ships without them.
+    if _in_build_profile "xbox" && _is_section_enabled "xbox"; then
+        [[ -d "/usr/src/kernels/$KVER" ]] || $DNF_BIN "${DNF_SETOPT[@]}" install -y "${DNF_OPTS[@]}" "kernel-devel-$KVER" >/dev/null 2>&1 || true
+        install_packages "xbox"
+        if command -v akmods &>/dev/null && [[ -d "/usr/src/kernels/$KVER" ]]; then
+            akmods --force --kernels "$KVER" 2>&1 | sed 's/^/[akmods] /' || true
+            depmod -a "$KVER" 2>/dev/null || true
+        fi
+        _xbox_mods=""; for _mod in xone_dongle xone_gip hid_xpadneo xpad_noone; do modinfo -k "$KVER" "$_mod" &>/dev/null && _xbox_mods+=" $_mod"; done
+        if [[ -n "$_xbox_mods" ]]; then mios_ok "Xbox modules for $KVER:$_xbox_mods"
+        else mios_warn "No Xbox modules for $KVER (kernel-devel-$KVER missing or akmods failed: /var/cache/akmods/)"; fi
+    fi
+}
+
 install_packages_optional() {
     local category="$1"
     if ! _in_build_profile "$category"; then

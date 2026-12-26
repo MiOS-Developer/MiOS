@@ -6,6 +6,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Captured before common.sh re-exports the resolved SSOT environment over it (ADR-0025).
 _requested_profile="${MIOS_PROFILES_DEFAULT:-}"
+_delta_from="${MIOS_DELTA_FROM:-}"
+_parent_image="${BASE_IMAGE:-}"
 source "${SCRIPT_DIR}/lib/common.sh"
 source "${SCRIPT_DIR}/lib/packages.sh"
 register_common_masks
@@ -154,9 +156,16 @@ _profile_args=()
 # The profile's package sections, SPACE-separated: lib/packages.sh matches
 # " $BUILD_PROFILE_SECTIONS " == *" <section> "*, so miosd's one-per-line list
 # left verbatim selected no section at all under any profile but "*".
+if [[ -n "$_delta_from" ]]; then
+    [[ -n "$_requested_profile" && -n "$_parent_image" ]] || die "Delta needs a verified parent and target"
+    _profile_args+=(--delta-from "$_delta_from")
+fi
 if ! BUILD_PROFILE_SECTIONS="$(MIOS_ROOT="$_mios_root" "$_miosd" build --sections "${_profile_args[@]}" 2>&1 | tr '\n' ' ')"; then
     printf '[FATAL] miosd build --sections failed: %s\n' "$BUILD_PROFILE_SECTIONS" >&2
     exit 1
+fi
+if [[ -n "$_delta_from" && ( -z "${BUILD_PROFILE_SECTIONS// }" || "$BUILD_PROFILE_SECTIONS" == *'*'* ) ]]; then
+    die "Empty or unbounded delta would select every package section"
 fi
 export BUILD_PROFILE_SECTIONS
 # The profile this bake IS, for 88-finalize's record in /usr/lib/mios/version
@@ -183,22 +192,30 @@ done < "$_phase_list"
 rm -f "$_phase_list"
 [[ ${#ALL_SCRIPTS[@]} -gt 0 ]] || { printf '[MISSING] Native build plan selected no phases\n' >&2; exit 1; }
 
-if [[ -d "/usr/share/mios/vendored" ]]; then
+if [[ -z "$_delta_from" && -d "/usr/share/mios/vendored" ]]; then
     for _bundle in /usr/share/mios/vendored/*.tar; do
         [[ -f "$_bundle" ]] || continue
         tar -xf "$_bundle" -C /usr/share/mios/vendored
     done
 fi
 
-rm -f "$MIOS_VERSION_MANIFEST"
-record_version mios       "$VERSION_STR"                               "git:$(cat /ctx/VERSION 2>/dev/null || echo unknown)"
-_base_image="${BASE_IMAGE:-}"
-if [[ -z "$_base_image" ]]; then
-    _base_image="$(MIOS_ROOT="$_mios_root" /usr/bin/mios-toml-get image base)"
+if [[ -n "$_delta_from" ]]; then
+    # Preserve Core's component provenance and append the exact parent ID.
+    cp "$MIOS_VERSION_MANIFEST_FINAL" "$MIOS_VERSION_MANIFEST"
+    record_version core-image "$_parent_image" "source:${MIOS_SOURCE_REVISION:?} manifest:${CORE_MANIFEST_DIGEST:-local}"
+    export MIOS_DELTA_FROM="$_delta_from"
+else
+    rm -f "$MIOS_VERSION_MANIFEST"
+    record_version mios       "$VERSION_STR"                               "git:$(cat /ctx/VERSION 2>/dev/null || echo unknown)"
+    _base_image="${BASE_IMAGE:-}"
+    if [[ -z "$_base_image" ]]; then
+        _base_image="$(MIOS_ROOT="$_mios_root" /usr/bin/mios-toml-get image base)"
+    fi
+    [[ -n "$_base_image" ]] || { printf '[MISSING] Resolved SSOT build base image is required\n' >&2; exit 1; }
+    record_version base-image "$_base_image" "resolved build base image"
+    record_version kernel     "$(find /usr/lib/modules/ -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | sort -V | tail -1)" "from base image"
+
 fi
-[[ -n "$_base_image" ]] || { printf '[MISSING] Resolved SSOT build base image is required\n' >&2; exit 1; }
-record_version base-image "$_base_image" "resolved build base image"
-record_version kernel     "$(find /usr/lib/modules/ -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | sort -V | tail -1)" "from base image"
 
 SCRIPT_COUNT=0
 FAIL_LOG=()
@@ -399,7 +416,7 @@ gzip -9f "$MIOS_LOG_DIR"/dnf5.log* "$MIOS_LOG_DIR/hawkey.log" 2>/dev/null || tru
 _row "  Unified chain log: ${MIOS_BUILD_CHAIN_LOG}.gz"
 _row "  Step count in chain: ${SCRIPT_COUNT}"
 
-SBOM_ARTIFACTS_DIR="${MIOS_USR_DIR:-/usr/share/mios}/artifacts/sbom"
+SBOM_ARTIFACTS_DIR="${MIOS_SHARE_DIR:-/usr/share/mios}/artifacts/sbom"
 mkdir -p "$SBOM_ARTIFACTS_DIR" 2>/dev/null || true
 MARKER_FILE="${SBOM_ARTIFACTS_DIR}/non-fatal-failures.json"
 if [[ -d "$SBOM_ARTIFACTS_DIR" ]]; then
@@ -557,6 +574,10 @@ while IFS=: read -r _name _action _extra; do
         bloat|package_health|invariants|libexec_tests|image_digests|log_chain|finalize) ;;
         *) printf '[FAIL] Unknown post-build action: %s\n' "$_action" >&2; exit 1 ;;
     esac
+    if [[ -n "$_delta_from" ]]; then
+        # Core already performed global removals and manual rendering.
+        case "$_action" in bloat|finalize) continue ;; esac
+    fi
     POST_NAMES+=("$_name")
     POST_FUNCTIONS+=("_post_${_action}")
     POST_SEEN[$_name]=true
@@ -577,6 +598,20 @@ _progress_exit() {
 trap _progress_exit EXIT
 printf '[BUILD] MiOS %s | base %s | started %s | log %s | receipt %s\n' "$VERSION_STR" "$_base_image" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$BUILD_LOG" "$PROGRESS_STATE"
 for script in "${ALL_SCRIPTS[@]}"; do _run_stage "$(basename "$script")" _run_script "$script"; done
+if [[ -n "$_delta_from" ]]; then
+    # These are output records, not a second pass over the phase registry.
+    (
+        source "$SCRIPT_DIR/88-finalize.sh"
+        for record in /usr/lib/mios/version /usr/lib/os-release; do
+            mios_finalize_record_profile "$record" "$_requested_profile"
+        done
+        if [[ -x /usr/libexec/mios/mios-dock-app-inventory ]]; then
+            /usr/libexec/mios/mios-dock-app-inventory --capture-bundle --source-root "$_build_root"
+        fi
+        source "$SCRIPT_DIR/90-generate-sbom.sh"
+        mios_scan_image_sbom "${MIOS_SHARE_DIR:-/usr/share/mios}/artifacts/sbom" "$VERSION_STR" /tmp/mios-sbom-scan.spdx.json
+    )
+fi
 for i in "${!POST_NAMES[@]}"; do _run_stage "${POST_NAMES[$i]}" "${POST_FUNCTIONS[$i]}"; done
 
 _fail_report "${FAIL_LOG[@]+"${FAIL_LOG[@]}"}"

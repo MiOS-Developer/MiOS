@@ -1272,7 +1272,7 @@ _mios_input MIOS_PATHS_BUILD_DIR MIOS_BUILD_DIR || { return 1 2>/dev/null || exi
 : "${MIOS_BUILD_IMAGES_ENGINE:=podman}"
 : "${MIOS_BUILD_IMAGES_NETWORK:=host}"
 : "${MIOS_BUILD_IMAGES_ORDER:=os,devcontainer}"
-: "${MIOS_BUILD_IMAGES_OS_BUILD_ARGS_BASE_IMAGE:=image.base}"
+: "${MIOS_BUILD_IMAGES_OS_BUILD_ARGS_CORE_IMAGE:=image.core_local_tag}"
 : "${MIOS_BUILD_IMAGES_OS_CONTAINERFILE:=Containerfile}"
 : "${MIOS_BUILD_IMAGES_OS_TAG_KEY:=image.local_tag}"
 : "${MIOS_BUILD_IMAGES_RETRIES:=5}"

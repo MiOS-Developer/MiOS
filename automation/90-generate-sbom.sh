@@ -2,6 +2,17 @@
 # MIOS_APPLY_CLASS=bake-only
 # AI-hint: Runs Syft to generate CycloneDX + SPDX SBOM manifests into ${MIOS_USR_DIR}/artifacts/sbom.
 # AI-doc: usr/share/doc/mios/manual/automation.md
+# Also used to attest a completed Full layer without replaying the Core phase.
+mios_scan_image_sbom() {
+    local ARTIFACT_DIR="$1" VERSION="$2" SBOM_SCAN_CACHE="$3"
+    syft scan dir:/ --source-name mios --source-version "${VERSION}" \
+        --output "cyclonedx-json=${ARTIFACT_DIR}/mios-sbom-${VERSION}.cyclonedx.json" \
+        --output "spdx-tag-value=${ARTIFACT_DIR}/mios-sbom-${VERSION}.spdx.txt" \
+        --output "spdx-json=${SBOM_SCAN_CACHE}" \
+        --exclude "./ctx/**" --exclude "./var/cache/**"
+}
+
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 set -uo pipefail   # deliberately NOT -e
 
 # shellcheck source=/dev/null
@@ -13,7 +24,7 @@ source "$(dirname "$0")/lib/common.sh"   2>/dev/null || true
 mios_log "SBOM generation"
 
 # MIOS_USR_DIR may be unset in some build contexts -> default it (was an unbound
-ARTIFACT_DIR="${MIOS_USR_DIR:-/usr/share/mios}/artifacts/sbom"
+ARTIFACT_DIR="${MIOS_SHARE_DIR:-/usr/share/mios}/artifacts/sbom"
 if ! mkdir -p "$ARTIFACT_DIR"; then
     mios_warn "Cannot create $ARTIFACT_DIR"
     [ "${MIOS_SBOM_ASSERT:-0}" = 1 ] && exit 1
@@ -174,11 +185,7 @@ mios_log "Scanning root filesystem with syft"
 # 91-strip-build-toolchain.sh deletes that cache when it changes the tree.
 SBOM_SCAN_CACHE=/tmp/mios-sbom-scan.spdx.json
 rm -f "$SBOM_SCAN_CACHE"
-syft scan dir:/ --source-name mios --source-version "${VERSION}" \
-    --output "cyclonedx-json=${ARTIFACT_DIR}/mios-sbom-${VERSION}.cyclonedx.json" \
-    --output "spdx-tag-value=${ARTIFACT_DIR}/mios-sbom-${VERSION}.spdx.txt" \
-    --output "spdx-json=${SBOM_SCAN_CACHE}" \
-    --exclude "./ctx/**" --exclude "./var/cache/**" \
+mios_scan_image_sbom "$ARTIFACT_DIR" "$VERSION" "$SBOM_SCAN_CACHE" \
     || { rm -f "$SBOM_SCAN_CACHE"; mios_warn "SBOM generation failed"; }
 
 mios_log "SBOM artifacts in ${ARTIFACT_DIR}:"

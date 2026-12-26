@@ -308,8 +308,8 @@ jobs:
           if-no-files-found: error
 
   build:
-    needs: [drift-gate, portal-artifact]
-    if: ${{ !cancelled() && needs.drift-gate.result == 'success' && needs.portal-artifact.result == 'success' }}
+    needs: [drift-gate, portal-artifact, build-core]
+    if: ${{ !cancelled() && needs.drift-gate.result == 'success' && needs.portal-artifact.result == 'success' && needs.build-core.result == 'success' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 355
     env:
@@ -392,6 +392,12 @@ jobs:
           key: ${{ steps.bake_cache.outputs.prefix }}${{ github.run_id }}
           restore-keys: ${{ steps.bake_cache.outputs.prefix }}
 
+      - name: Install the Core signature verifier
+        if: env.PUBLISH == 'true' && github.event_name != 'pull_request'
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac
+        with:
+          cosign-release: v2.6.4
+
       - name: Build the OCI image
         # GitHub API calls inside the bake (release digests, latest-release lookups)
         # authenticate with this job's token as a build secret: a tmpfs file for the
@@ -410,10 +416,22 @@ jobs:
           # Build arguments come from /etc/mios/install.env when a self-hosted
           # runner mounts one. A hosted runner has none, so identity and model
           # resolve from the SSOT inside the build.
-          # [image].base from the SSOT; the Containerfile carries no default.
-          BASE_IMAGE="$(./usr/libexec/mios/mios-toml-get --vendor image base)"
-          [[ -n "$BASE_IMAGE" ]] || { echo "::error::SSOT image.base is empty" >&2; exit 1; }
-          BUILD_ARGS=(--build-arg "BASE_IMAGE=$BASE_IMAGE")
+          BUILD_ARGS=()
+          mode=pair
+          if [[ "$PUBLISH" == true && "$GITHUB_EVENT_NAME" != pull_request ]]; then
+              digest="${{ needs.build-core.outputs.digest }}"
+              [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+              source ./tools/lib/ci-runtime.sh
+              host="$(mios_ci_registry_host .)"
+              core="$(./usr/libexec/mios/mios-toml-get --vendor image name)@$digest"
+              echo "$GITHUB_TOKEN" | cosign login "$host" -u "$GITHUB_ACTOR" --password-stdin
+              cosign verify --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}" \
+                  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" "$core" >/dev/null
+              sudo podman pull "$core"
+              sudo podman tag "$core" "$(./usr/libexec/mios/mios-toml-get --vendor image core_local_tag)"
+              BUILD_ARGS+=(--build-arg "CORE_MANIFEST_DIGEST=$digest")
+              mode=full
+          fi
           if [[ -r /etc/mios/install.env ]]; then
               # shellcheck source=/dev/null
               source /etc/mios/install.env
@@ -428,7 +446,8 @@ jobs:
           # honours it for layer timestamps unaided. Passing --timestamp as well
           # sets the same thing twice, and podman refuses the pair outright,
           # exiting 125 before the Containerfile is read.
-          sudo --preserve-env=GITHUB_TOKEN,MIOS_RPM_SIGNING_KEY,MIOS_MODULE_SIGNING_KEY TMPDIR=/mnt/tmp SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" podman build \
+          sudo --preserve-env=GITHUB_TOKEN,MIOS_RPM_SIGNING_KEY,MIOS_MODULE_SIGNING_KEY TMPDIR=/mnt/tmp SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
+              bash ./usr/libexec/mios/mios-build-driver --compose "$mode" podman localhost/mios:latest \
               --secret id=mios_github_token,env=GITHUB_TOKEN \
               --secret id=mios_rpm_signing_key,env=MIOS_RPM_SIGNING_KEY \
               --secret id=mios_module_signing_key,env=MIOS_MODULE_SIGNING_KEY \
@@ -441,56 +460,15 @@ jobs:
               --security-opt apparmor=unconfined \
               --retry 5 --retry-delay 3s \
               --build-arg MIOS_BAKE_BOUND_IMAGES=${{ env.PUBLISH == 'true' && '1' || '0' }} \
-              -f Containerfile \
-              -t "localhost/mios:latest" \
-              -t "localhost/mios:${{ steps.tag.outputs.image_tag }}" \
-              .
+              --network=host
+          sudo podman tag localhost/mios:latest "localhost/mios:${{ steps.tag.outputs.image_tag }}"
 
       - name: Image is bootc-switchable (Architectural Law 4)
         run: |
           source ./tools/lib/ci-runtime.sh
           mios_ci_verify_bootc_labels localhost/mios:latest
 
-      - name: Rechunk for smaller Day-2 deltas
-        # Pull requests exercise the rechunkers and discard the image; main
-        # publishes the result.
-        if: env.PUBLISH == 'true'
-        run: |
-          set -uo pipefail
-          IMAGE_TAG="localhost/mios:${{ steps.tag.outputs.image_tag }}"
-          MAX_LAYERS="${MIOS_BUILD_RECHUNK_MAX_LAYERS:-67}"
-          _RECHUNKED=""
-          if sudo podman run --rm --privileged \
-              -v /mnt/containers-storage:/var/lib/containers/storage \
-              "${IMAGE_TAG}" \
-              rpm-ostree compose build-chunked-oci --bootc --format-version=2 \
-                  --from="containers-storage:${IMAGE_TAG}" \
-                  --output="containers-storage:${IMAGE_TAG}-rechunked"; then
-              _RECHUNKED=1
-              echo "rechunk: rpm-ostree build-chunked-oci --format-version=2 OK"
-          elif sudo podman run --rm \
-              --security-opt label=type:unconfined_t \
-              -v /mnt/containers-storage:/var/lib/containers/storage \
-              "${IMAGE_TAG}" \
-              /usr/libexec/bootc-base-imagectl rechunk \
-                  --max-layers "${MAX_LAYERS}" \
-                  "containers-storage:${IMAGE_TAG}" \
-                  "containers-storage:${IMAGE_TAG}-rechunked"; then
-              _RECHUNKED=1
-              echo "rechunk: bootc-base-imagectl fallback OK"
-          fi
-          # Strict before merge, degrade-open on main: a layering optimisation
-          # must never block a publish.
-          if [[ -n "${_RECHUNKED}" ]]; then
-              sudo podman tag "${IMAGE_TAG}-rechunked" "${IMAGE_TAG}"
-          elif [[ "${{ github.event_name }}" == "pull_request" ]]; then
-              echo "::error::every rechunker failed -- pre-merge rechunk validation is strict"
-              exit 1
-          else
-              echo "WARN: every rechunker failed; publishing the un-rechunked image" >&2
-          fi
-          sudo podman tag "${IMAGE_TAG}" "localhost/mios:latest"
-
+      # Full is published exactly as composed. Rechunking it would destroy Core ancestry.
       - name: Verify source revision and devcontainer account before publication
         run: |
           source ./tools/lib/ci-runtime.sh
@@ -578,6 +556,8 @@ jobs:
   # Codespace, cloud environment and the IDE run; the full image is it plus the
   # desktop, the apps and the users ([profiles.full.adds]).
   build-core:
+    outputs:
+      digest: ${{ steps.push_core.outputs.digest }}
     needs: [drift-gate, portal-artifact]
     if: ${{ !cancelled() && needs.drift-gate.result == 'success' && needs.portal-artifact.result == 'success' }}
     runs-on: ubuntu-26.04
@@ -637,7 +617,7 @@ jobs:
         run: echo "$GH_TOKEN" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       - name: Download the verified Portal build context
-        # The ctx stage COPYs it for every profile; the portal phase itself is outside core.
+        # Core owns the Portal bake. Full inherits the verified result.
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: mios-portal-build-context
@@ -651,16 +631,18 @@ jobs:
       - name: Build the core OCI image
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MIOS_MODULE_SIGNING_KEY: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.MIOS_MODULE_SIGNING_KEY || '' }}
         run: |
           set -euo pipefail
           BASE_IMAGE="$(./usr/libexec/mios/mios-toml-get --vendor image base)"
           [[ -n "$BASE_IMAGE" ]] || { echo "::error::SSOT image.base is empty" >&2; exit 1; }
           SOURCE_DATE_EPOCH=$(git -C "$GITHUB_WORKSPACE" log -1 --format=%ct 2>/dev/null || date +%s)
           export SOURCE_DATE_EPOCH
-          sudo --preserve-env=GITHUB_TOKEN TMPDIR=/mnt/tmp SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" podman build \
+          core_local="$(./usr/libexec/mios/mios-toml-get --vendor image core_local_tag)"
+          sudo --preserve-env=GITHUB_TOKEN,MIOS_MODULE_SIGNING_KEY TMPDIR=/mnt/tmp SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
+              bash ./usr/libexec/mios/mios-build-driver --compose core podman "$core_local" \
               --secret id=mios_github_token,env=GITHUB_TOKEN \
-              --build-arg "BASE_IMAGE=$BASE_IMAGE" \
-              --build-arg "MIOS_PROFILES_DEFAULT=${{ steps.core.outputs.profile }}" \
+              --secret id=mios_module_signing_key,env=MIOS_MODULE_SIGNING_KEY \
               --build-arg MIOS_BAKE_BOUND_IMAGES=0 \
               --build-arg SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
               --device /dev/fuse \
@@ -668,9 +650,10 @@ jobs:
               --security-opt seccomp=unconfined \
               --security-opt apparmor=unconfined \
               --retry 5 --retry-delay 3s \
-              -f Containerfile \
-              -t "localhost/mios:${{ steps.core.outputs.core_tag }}" \
-              .
+              --network=host
+          if [[ "$core_local" != "localhost/mios:${{ steps.core.outputs.core_tag }}" ]]; then
+              sudo podman tag "$core_local" "localhost/mios:${{ steps.core.outputs.core_tag }}"
+          fi
 
       - name: Image is bootc-switchable and records its profile
         # 88-finalize writes MIOS_PROFILES_DEFAULT into /usr/lib/mios/version; a core
@@ -719,6 +702,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Push the core image
+        id: push_core
         if: env.PUBLISH == 'true' && github.event_name != 'pull_request'
         run: |
           set -euo pipefail
@@ -729,16 +713,17 @@ jobs:
           while IFS= read -r tag; do
               [[ -z "$tag" ]] && continue
               sudo podman tag "localhost/mios:${{ steps.core.outputs.core_tag }}" "$tag"
-              sudo podman push "$tag"
+              sudo podman push --digestfile "$RUNNER_TEMP/mios-core.digest" "$tag"
               echo "Pushed: $tag"
           done <<< "${{ steps.meta.outputs.tags }}"
+          digest="$(sudo cat "$RUNNER_TEMP/mios-core.digest")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       - name: Install cosign
         if: env.PUBLISH == 'true' && github.event_name != 'pull_request'
         uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
         with:
-          # v2.x writes the legacy `.sig` attachment containers-image/rpm-ostree policy reads;
-          # v3 emits a referrers bundle it cannot. Must equal [security.sigstore].ci_cosign_release.
           cosign-release: v2.6.4
 
       - name: Sign every pushed core tag
@@ -861,14 +846,13 @@ jobs:
           set -euo pipefail
           BASE_IMAGE="$(./usr/libexec/mios/mios-toml-get --vendor image base)"
           [[ -n "$BASE_IMAGE" ]] || { echo "::error::SSOT image.base is empty" >&2; exit 1; }
-          sudo --preserve-env=GITHUB_TOKEN,MIOS_RPM_SIGNING_KEY,MIOS_MODULE_SIGNING_KEY TMPDIR=/mnt/tmp podman build --device /dev/fuse --cap-add all \
+          sudo --preserve-env=GITHUB_TOKEN,MIOS_RPM_SIGNING_KEY,MIOS_MODULE_SIGNING_KEY TMPDIR=/mnt/tmp bash ./usr/libexec/mios/mios-build-driver --compose pair podman mios:smoke --device /dev/fuse --cap-add all \
               --secret id=mios_github_token,env=GITHUB_TOKEN \
               --secret id=mios_rpm_signing_key,env=MIOS_RPM_SIGNING_KEY \
               --secret id=mios_module_signing_key,env=MIOS_MODULE_SIGNING_KEY \
               --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
               --volume "${BAKE_CACHE_HOST}:${BAKE_CACHE_MOUNT}:rw" \
-              --build-arg "BASE_IMAGE=$BASE_IMAGE" \
-              --build-arg MIOS_BAKE_BOUND_IMAGES=0 -t mios:smoke -f Containerfile .
+              --build-arg MIOS_BAKE_BOUND_IMAGES=0
 
       - name: List what the bake cache holds
         # Also after a failed, cancelled or timed-out build: whatever a cold build finished
@@ -1035,13 +1019,12 @@ jobs:
           BASE_IMAGE="$(./usr/libexec/mios/mios-toml-get --vendor image base)"
           LOCAL_TAG="$(./usr/libexec/mios/mios-toml-get --vendor image local_tag)"
           [[ -n "$BASE_IMAGE" && -n "$LOCAL_TAG" ]] || { echo "::error::SSOT image.base or image.local_tag is empty" >&2; exit 1; }
-          sudo --preserve-env=GITHUB_TOKEN,MIOS_RPM_SIGNING_KEY,MIOS_MODULE_SIGNING_KEY TMPDIR=/mnt/tmp podman build --device /dev/fuse --cap-add all \
+          sudo --preserve-env=GITHUB_TOKEN,MIOS_RPM_SIGNING_KEY,MIOS_MODULE_SIGNING_KEY TMPDIR=/mnt/tmp bash ./usr/libexec/mios/mios-build-driver --compose pair podman "$LOCAL_TAG" --device /dev/fuse --cap-add all \
               --secret id=mios_github_token,env=GITHUB_TOKEN \
               --secret id=mios_rpm_signing_key,env=MIOS_RPM_SIGNING_KEY \
               --secret id=mios_module_signing_key,env=MIOS_MODULE_SIGNING_KEY \
               --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
-              --build-arg "BASE_IMAGE=$BASE_IMAGE" \
-              --build-arg MIOS_BAKE_BOUND_IMAGES=0 -t "$LOCAL_TAG" -f Containerfile .
+              --build-arg MIOS_BAKE_BOUND_IMAGES=0
 
       - name: Mint a throwaway login for the boot test
         # The build refuses a disk no credential opens; this key exists only for
