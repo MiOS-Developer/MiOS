@@ -20,7 +20,7 @@ const USAGE: &str = "mios-displays -- MiOS monitor settings backend (Hyprland, S
 USAGE:
     mios-displays list                       Outputs, modes, saved SSOT layout, settings (JSON)
     mios-displays apply OUTPUT [--mode WxH@Hz|preferred|highres|highrr] [--position XxY|auto]
-                     [--scale S] [--transform 0-7] [--sdr-brightness 0.5-2] [--enable|--disable] [--confirm SECS]
+                     [--scale S] [--transform 0-7] [--color-mode hdr|sdr] [--sdr-brightness 0.5-2] [--enable|--disable] [--confirm SECS]
                                              Validate and apply live; reverts after SECS
                                              (default [desktop.displays].confirm_seconds; 0 = no timer)
                                              unless `confirm` runs first
@@ -232,15 +232,25 @@ fn shows(m: &Monitor, r: &Rule) -> bool {
             return false;
         }
     }
-    if let Some(wanted) = &r.hdr {
-        if !m.hdr.as_ref().is_some_and(|actual| {
-            actual.bitdepth == wanted.bitdepth
-                && actual.cm == wanted.cm
-                && (actual.sdr_brightness - wanted.sdr_brightness).abs() < 0.001
-                && (actual.sdr_saturation - wanted.sdr_saturation).abs() < 0.001
-                && (actual.sdr_min_luminance - wanted.sdr_min_luminance).abs() < 0.001
-                && (actual.sdr_max_luminance - wanted.sdr_max_luminance).abs() < 0.001
-        }) {
+    if model::active_color_mode(&r.color_management, r.bitdepth) != "unknown"
+        && (m.color_management != r.color_management || m.bitdepth != r.bitdepth)
+    {
+        return false;
+    }
+    if model::active_color_mode(&r.color_management, r.bitdepth) == "HDR" && r.hdr.is_some() {
+        if !m
+            .hdr
+            .as_ref()
+            .zip(r.hdr.as_ref())
+            .is_some_and(|(actual, wanted)| {
+                actual.bitdepth == wanted.bitdepth
+                    && actual.cm == wanted.cm
+                    && (actual.sdr_brightness - wanted.sdr_brightness).abs() < 0.001
+                    && (actual.sdr_saturation - wanted.sdr_saturation).abs() < 0.001
+                    && (actual.sdr_min_luminance - wanted.sdr_min_luminance).abs() < 0.001
+                    && (actual.sdr_max_luminance - wanted.sdr_max_luminance).abs() < 0.001
+            })
+        {
             return false;
         }
     }
@@ -259,9 +269,14 @@ fn eval_rule(rule: &Rule) -> Result<(), String> {
     let current = table(&live)?;
     // For HDR, never replace the full rule with a lossy subset: operator fields
     // such as VRR and manufacturer luminance metadata must remain intact.
-    if rule.hdr.is_none() || rule.disabled {
+    if (!rule.hdr_capable
+        && model::active_color_mode(&rule.color_management, rule.bitdepth) != "HDR")
+        || rule.disabled
+    {
         let disabled = if rule.disabled { "true" } else { "false" };
-        return eval(&format!("local rule = {current}; rule.disabled = {disabled}; MIOS_APPLY_MONITOR_RULE(rule)"));
+        return eval(&format!(
+            "local rule = {current}; rule.disabled = {disabled}; MIOS_APPLY_MONITOR_RULE(rule)"
+        ));
     }
     let output = serde_json::to_string(&rule.output).map_err(|e| e.to_string())?;
     let needle = format!("[\"output\"] = {output}");
@@ -321,10 +336,14 @@ fn now() -> u64 {
 
 fn rule_json(r: &Rule) -> Value {
     json!({"output": r.output, "mode": r.mode, "position": r.position, "scale": r.scale,
-           "transform": r.transform, "disabled": r.disabled, "hdr": r.hdr})
+           "transform": r.transform, "disabled": r.disabled, "hdr_capable": r.hdr_capable,
+           "color_management": r.color_management, "bitdepth": r.bitdepth, "hdr": r.hdr})
 }
 
 fn rule_from_json(v: &Value) -> Option<Rule> {
+    let hdr = v
+        .get("hdr")
+        .and_then(|h| serde_json::from_value(h.clone()).ok());
     Some(Rule {
         output: v.get("output")?.as_str()?.to_string(),
         mode: v.get("mode")?.as_str()?.to_string(),
@@ -332,9 +351,23 @@ fn rule_from_json(v: &Value) -> Option<Rule> {
         scale: v.get("scale")?.as_f64()?,
         transform: v.get("transform")?.as_i64()?,
         disabled: v.get("disabled")?.as_bool()?,
-        hdr: v
-            .get("hdr")
-            .and_then(|h| serde_json::from_value(h.clone()).ok()),
+        hdr_capable: v
+            .get("hdr_capable")
+            .and_then(Value::as_bool)
+            .unwrap_or(hdr.is_some()),
+        color_management: v
+            .get("color_management")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| hdr.as_ref().map(|h| h.cm.clone()))
+            .unwrap_or_else(|| "srgb".into()),
+        bitdepth: v
+            .get("bitdepth")
+            .and_then(Value::as_u64)
+            .map(|n| n as u8)
+            .or_else(|| hdr.as_ref().map(|h| h.bitdepth))
+            .unwrap_or(8),
+        hdr,
     })
 }
 
@@ -374,36 +407,58 @@ fn restore(p: &Value) -> Result<Vec<Monitor>, String> {
 // belongs to an external, duplicated, remote, or otherwise unidentified output.
 fn hardware_brightness(output: &str) -> Option<u64> {
     let suffix = format!("-{output}");
-    let connectors: Vec<PathBuf> = fs::read_dir("/sys/class/drm").ok()?.flatten()
-        .filter(|entry| entry.file_name().to_str().is_some_and(|name|
-            name.starts_with("card") && name.ends_with(&suffix)))
+    let connectors: Vec<PathBuf> = fs::read_dir("/sys/class/drm")
+        .ok()?
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("card") && name.ends_with(&suffix))
+        })
         .filter_map(|entry| entry.path().canonicalize().ok())
         .collect();
-    let [connector] = connectors.as_slice() else { return None };
-    let devices: Vec<PathBuf> = fs::read_dir("/sys/class/backlight").ok()?.flatten()
+    let [connector] = connectors.as_slice() else {
+        return None;
+    };
+    let devices: Vec<PathBuf> = fs::read_dir("/sys/class/backlight")
+        .ok()?
+        .flatten()
         .filter_map(|entry| entry.path().canonicalize().ok())
         .filter(|path| path.starts_with(connector))
         .collect();
-    let [device] = devices.as_slice() else { return None };
+    let [device] = devices.as_slice() else {
+        return None;
+    };
     let read = |key: &str| -> Option<u64> {
-        fs::read_to_string(device.join(key)).ok()?.trim().parse().ok()
+        fs::read_to_string(device.join(key))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
     };
     let max = read("max_brightness")?;
     let actual = read("actual_brightness")?;
-    if max == 0 || actual > max { return None }
+    if max == 0 || actual > max {
+        return None;
+    }
     Some(((actual as f64 / max as f64) * 100.0).round() as u64)
 }
 
 fn monitors_json(ms: &[Monitor]) -> Value {
-    Value::Array(ms.iter().map(|monitor| {
-        let mut value = monitor.to_json();
-        if !monitor.disabled {
-            if let Some(percent) = hardware_brightness(&monitor.name) {
-                value["backlight_percent"] = json!(percent);
-            }
-        }
-        value
-    }).collect())
+    Value::Array(
+        ms.iter()
+            .map(|monitor| {
+                let mut value = monitor.to_json();
+                if !monitor.disabled {
+                    if let Some(percent) = hardware_brightness(&monitor.name) {
+                        value["backlight_percent"] = json!(percent);
+                    }
+                }
+                value
+            })
+            .collect(),
+    )
 }
 
 fn cmd_list() -> Result<Value, String> {
@@ -438,6 +493,7 @@ fn cmd_apply(mut args: Vec<String>) -> Result<Value, String> {
     if let Some(v) = take(&mut args, "--transform")? {
         change.transform = Some(v.parse().map_err(|_| format!("invalid transform {v:?}"))?);
     }
+    change.color_mode = take(&mut args, "--color-mode")?;
     if let Some(v) = take(&mut args, "--sdr-brightness")? {
         change.sdr_brightness = Some(
             v.parse()
@@ -1167,6 +1223,9 @@ mod save_tests {
             scale: 1.0,
             transform: 0,
             disabled: false,
+            hdr_capable: false,
+            color_management: "srgb".into(),
+            bitdepth: 8,
             hdr: None,
         }
     }
