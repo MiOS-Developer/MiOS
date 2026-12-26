@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 15154 keys.
+Registry total: 15167 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -224,7 +224,7 @@ Registry total: 15154 keys.
 | `host` | 36 | `MIOS_HOST_` |
 | `wsl2` | 58 | `MIOS_WSL2_` |
 | `terminal` | 127 | `MIOS_TERMINAL_` |
-| `theme` | 558 | `MIOS_THEME_` |
+| `theme` | 561 | `MIOS_THEME_` |
 | `branding` | 27 | `MIOS_BRANDING_` |
 | `btop` | 61 | `MIOS_BTOP_` |
 | `dashboard` | 9 | `MIOS_DASHBOARD_` |
@@ -259,7 +259,7 @@ Registry total: 15154 keys.
 | `kargs` | 9 | `MIOS_KARGS_` |
 | `testing` | 29 | `MIOS_TESTING_` |
 | `pipeline` | 26 | `MIOS_PIPELINE_` |
-| `langx` | 3 | `MIOS_LANGX_` |
+| `langx` | 11 | `MIOS_LANGX_` |
 | `template_validation` | 2 | `MIOS_TEMPLATE_VALIDATION_` |
 | `template_gate` | 3 | `MIOS_TEMPLATE_GATE_` |
 | `resolver` | 4 | `MIOS_RESOLVER_` |
@@ -270,7 +270,7 @@ Registry total: 15154 keys.
 | `legibility` | 67 | `MIOS_LEGIBILITY_` |
 | `eval` | 5 | `MIOS_EVAL_` |
 | `ci` | 146 | `MIOS_CI_` |
-| `tests` | 13 | `MIOS_TESTS_` |
+| `tests` | 15 | `MIOS_TESTS_` |
 | `determinism` | 7 | `MIOS_DETERMINISM_` |
 | `layers` | 36 | `MIOS_LAYERS_` |
 | `atlas` | 8 | `MIOS_ATLAS_` |

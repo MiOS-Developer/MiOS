@@ -468,6 +468,16 @@ fn wallpaper_url(data: &toml::Value, windows: bool) -> Result<String, String> {
         .filter(|m| matches!(*m, "dark" | "light"))
         .ok_or("Wallpaper mode must be dark or light")?;
     query.push(format!("mode={mode}"));
+    if !windows {
+        if let Some(raw) = config.get("hdr_exposure") {
+            let exposure = raw
+                .as_float()
+                .or_else(|| raw.as_integer().map(|n| n as f64))
+                .filter(|n| n.is_finite() && (0.5..=4.0).contains(n))
+                .ok_or("Wallpaper hdr_exposure must be a finite number in 0.5..=4.0")?;
+            query.push(format!("hdrExposure={exposure}"));
+        }
+    }
     let mut motion = motion_query(config)?;
     if let Some(cap) = mios_resolver::framerate::visual_rate_cap(data)? {
         if let Some(rate) = motion.iter_mut().find(|v| v.starts_with("fps=")) {
@@ -522,7 +532,10 @@ fn motion_query(config: &toml::Value) -> Result<Vec<String>, String> {
         format!("nsim={}", fmt(num(native, "sim_scale", 0.02, 2.0)?)),
     ];
     if native.get("remote_fps").is_some() {
-        q.push(format!("rfps={}", fmt(num(native, "remote_fps", 0.0, 240.0)?)));
+        q.push(format!(
+            "rfps={}",
+            fmt(num(native, "remote_fps", 0.0, 240.0)?)
+        ));
     }
     let weights = motion
         .get("weights")
@@ -592,6 +605,23 @@ fn linux_host(config: &toml::Value) -> Result<&str, String> {
         .ok_or(format!("Missing Linux wallpaper {key}"))
 }
 
+/// HDR is an optional native helper, not an override for WebEngine or an
+/// unsupported/missing installation. An unknown or off policy remains SDR.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn select_hdr_runner(
+    config: &toml::Value,
+    native: bool,
+    exists: impl FnOnce(&str) -> bool,
+) -> Option<&str> {
+    if !native || config.get("hdr_policy").and_then(toml::Value::as_str) != Some("auto") {
+        return None;
+    }
+    let runner = config
+        .get("linux_hdr_runner")
+        .and_then(toml::Value::as_str)?;
+    (runner.starts_with('/') && exists(runner)).then_some(runner)
+}
+
 #[cfg(target_os = "linux")]
 fn check_wayland_socket(runtime: &std::path::Path) -> bool {
     use std::os::unix::net::UnixStream;
@@ -650,7 +680,7 @@ fn linux_main() -> Result<(), String> {
     let runtime = env::var_os("XDG_RUNTIME_DIR").ok_or("A Wayland login session is required")?;
     let runtime_path = Path::new(&runtime);
     let config = &data["theme"]["wallpaper"];
-    let runner = config["linux_runner"]
+    let legacy_runner = config["linux_runner"]
         .as_str()
         .ok_or("Missing Linux wallpaper runner")?;
     let host = linux_host(config)?;
@@ -658,6 +688,8 @@ fn linux_main() -> Result<(), String> {
         return Err("Linux wallpaper host is not installed".into());
     }
     let native = config.get("renderer").and_then(toml::Value::as_str) == Some("native");
+    let hdr_runner = select_hdr_runner(config, native, |candidate| Path::new(candidate).is_file());
+    let mut runner = hdr_runner.unwrap_or(legacy_runner);
     let url = match rate_query(&data, native, runtime_path)? {
         Some(q) => format!("{url}&{q}"),
         None => url,
@@ -691,6 +723,9 @@ fn linux_main() -> Result<(), String> {
             .arg(&url)
             .env("QT_QPA_PLATFORM", "wayland")
             .env("QT_WAYLAND_SHELL_INTEGRATION", "layer-shell")
+            // The Qt bridge requests the HDR format per window; the legacy
+            // shader/host must retain SDR even if a parent environment asks HDR.
+            .env_remove("QSG_RHI_HDR")
             // Host.qml reads the frame-rate state file through XMLHttpRequest (Qt refuses file:// reads without it)
             .env("QML_XHR_ALLOW_FILE_READ", "1")
             // The layer-shell host has no application desktop entry.
@@ -702,6 +737,13 @@ fn linux_main() -> Result<(), String> {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("[mios-wallpaperd] Failed to spawn wallpaper process: {e}");
+                if runner != legacy_runner {
+                    runner = legacy_runner;
+                    eprintln!(
+                        "[mios-wallpaperd] Native HDR host unavailable; using legacy SDR runner"
+                    );
+                    continue;
+                }
                 std::thread::sleep(Duration::from_secs(backoff_secs));
                 backoff_secs = (backoff_secs * 2).min(max_backoff);
                 continue;
@@ -736,6 +778,11 @@ fn linux_main() -> Result<(), String> {
         }
 
         let elapsed = start_time.elapsed();
+        if runner != legacy_runner && elapsed < stability_threshold {
+            runner = legacy_runner;
+            eprintln!("[mios-wallpaperd] Native HDR host did not stay ready; using legacy SDR runner for this session");
+            continue;
+        }
         if let Some(status) = exit_status {
             if elapsed >= stability_threshold {
                 backoff_secs = min_backoff;
@@ -773,6 +820,20 @@ fn main() {
 #[cfg(test)]
 mod shared_wallpaper_tests {
     use super::*;
+    #[test]
+    fn optional_hdr_runner_never_replaces_web_or_missing_and_off_policy() {
+        let mut cfg: toml::Value =
+            toml::from_str("hdr_policy='auto'\nlinux_hdr_runner='/owned/hdr'\n").unwrap();
+        assert_eq!(select_hdr_runner(&cfg, true, |_| true), Some("/owned/hdr"));
+        assert_eq!(select_hdr_runner(&cfg, false, |_| true), None);
+        assert_eq!(select_hdr_runner(&cfg, true, |_| false), None);
+        cfg["hdr_policy"] = toml::Value::String("off".into());
+        assert_eq!(select_hdr_runner(&cfg, true, |_| true), None);
+        cfg["hdr_policy"] = toml::Value::String("auto".into());
+        cfg["linux_hdr_runner"] = toml::Value::String("relative".into());
+        assert_eq!(select_hdr_runner(&cfg, true, |_| true), None);
+    }
+
     fn fixture() -> toml::Value {
         let mut colors = toml::map::Map::new();
         for slot in 0..16 {
@@ -827,6 +888,28 @@ mod shared_wallpaper_tests {
         }
     }
     #[test]
+    fn hdr_exposure_is_linux_only_and_validated() {
+        let mut doc = fixture();
+        // toml IndexMut panics when the key is absent. hdr_exposure is optional
+        // in the live SSOT, so the shared fixture omits it and this test inserts
+        // through the table instead of assigning with doc[...]["hdr_exposure"].
+        doc["theme"]["wallpaper"]
+            .as_table_mut()
+            .expect("[theme.wallpaper] table")
+            .insert("hdr_exposure".into(), toml::Value::Float(2.0));
+        assert!(wallpaper_url(&doc, false)
+            .unwrap()
+            .contains("hdrExposure=2"));
+        assert!(!wallpaper_url(&doc, true).unwrap().contains("hdrExposure"));
+        doc["theme"]["wallpaper"]
+            .as_table_mut()
+            .expect("[theme.wallpaper] table")
+            .insert("hdr_exposure".into(), toml::Value::Float(4.01));
+        assert!(wallpaper_url(&doc, false)
+            .unwrap_err()
+            .contains("hdr_exposure"));
+    }
+    #[test]
     fn motion_contract_is_shared_and_validated() {
         let doc = fixture();
         let linux = wallpaper_url(&doc, false).unwrap();
@@ -868,7 +951,9 @@ mod shared_wallpaper_tests {
             .as_table_mut()
             .unwrap()
             .insert("remote_fps".into(), toml::Value::Integer(-1));
-        assert!(wallpaper_url(&remote, false).unwrap_err().contains("remote_fps"));
+        assert!(wallpaper_url(&remote, false)
+            .unwrap_err()
+            .contains("remote_fps"));
         // Negative controls: a missing table, a short weight list, an out-of-range value, too many emitters.
         let mut doc = fixture();
         doc["theme"]["wallpaper"]

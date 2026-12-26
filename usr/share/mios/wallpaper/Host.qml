@@ -63,6 +63,36 @@ QtObject {
         const c = rgb(query["bg"] || query["a0"], defaultPalette[0])
         return Qt.vector4d(c[0], c[1], c[2], 1)
     }
+    // New supervisors pass the resolved SSOT value in the same URL. The
+    // exact canonical file fallback supports a live data-only update on the
+    // existing supervisor. Never use monitor SDR brightness as a driver.
+    property real hdrExposure: num("hdrExposure", 1.0, 0.5, 4.0)
+    function readHdrExposure() {
+        if (query["hdrExposure"] !== undefined) return
+        const xhr = new XMLHttpRequest()
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState !== XMLHttpRequest.DONE) return
+            let section = ""
+            for (const line of xhr.responseText.split("\n")) {
+                const h = line.match(/^\s*\[([^\]]+)\]\s*(?:#.*)?$/)
+                if (h) { section = h[1]; continue }
+                if (section !== "theme.wallpaper") continue
+                const m = line.match(/^\s*hdr_exposure\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*(?:#.*)?$/)
+                if (m) {
+                    const v = Number(m[1])
+                    if (v >= 0.5 && v <= 4.0) host.hdrExposure = v
+                    return
+                }
+            }
+        }
+        xhr.open("GET", "file:///usr/share/mios/mios.toml")
+        xhr.send()
+    }
+    onHdrExposureChanged: console.info("mios-wallpaper: HDR diffuse exposure", hdrExposure)
+    Component.onCompleted: {
+        console.info("mios-wallpaper: HDR diffuse exposure", hdrExposure)
+        readHdrExposure()
+    }
     readonly property real dark: (query["mode"] || "dark").toLowerCase() === "light" ? 0 : 1
     readonly property real refFps: num("ref", num("fps", 30, 1, 240), 1, 240)
     property real fps: num("fps", 30, 1, 240)
@@ -177,7 +207,54 @@ QtObject {
             screen: modelData
             x: modelData.virtualX
             y: modelData.virtualY
-            Component.onCompleted: { win.screen = win.modelData; win.visible = true }
+            readonly property bool bridgeAvailable: typeof hdrBridge !== "undefined"
+            property bool hdrPending: false
+            property bool hdrReady: false
+            property real hdrReference: 0
+            property real hdrPeak: 0
+            Component.onCompleted: {
+                win.screen = win.modelData
+                win.hdrPending = win.bridgeAvailable && hdrBridge.prepare(win)
+                win.visible = true
+            }
+            // Keep content black until actual swapchain format and output
+            // metadata are confirmed by the native bridge. Original legacy
+            // qml runner never supplies hdrBridge and is unaltered SDR.
+            Connections {
+                target: win.bridgeAvailable ? hdrBridge : null
+                function onSwapchainChecked(candidate, ok, reference, peak) {
+                    if (candidate !== win || !win.hdrPending) return
+                    if (ok) {
+                        win.hdrReference = reference
+                        win.hdrPeak = peak
+                        win.hdrReady = true
+                    } else {
+                        hdrBridge.fallback(win)
+                    }
+                    win.hdrPending = false
+                }
+                function onMetadataRechecked(candidate, valid) {
+                    if (candidate !== win || !win.hdrReady || valid) return
+                    win.hdrPending = true
+                    hdrBridge.fallback(win)
+                    win.hdrReady = false
+                    win.hdrPending = false
+                }
+            }
+            Timer {
+                interval: 5000
+                repeat: true
+                running: win.hdrReady
+                onTriggered: hdrBridge.revalidate(win, win.hdrReference, win.hdrPeak)
+            }
+            Timer {
+                interval: 3000
+                running: win.hdrPending
+                onTriggered: {
+                    hdrBridge.fallback(win)
+                    win.hdrPending = false
+                }
+            }
             width: modelData.width
             height: modelData.height
             color: "black"
@@ -195,6 +272,11 @@ QtObject {
             MeshGradient {
                 id: ocean
                 anchors.fill: parent
+                visible: !win.hdrPending
+                hdrEnabled: win.hdrReady
+                hdrReferenceNits: win.hdrReference
+                hdrPeakNits: win.hdrPeak
+                hdrExposure: host.hdrExposure
                 colors: host.colors
                 bg: host.bg
                 dark: host.dark
@@ -270,7 +352,8 @@ QtObject {
             }
             onWidthChanged: host.settle()
             onHeightChanged: host.settle()
-            onVisibleChanged: if (visible && host.fixedSteps > 0) fixedStartTimer.start()
+            onVisibleChanged: if (visible && !hdrPending && host.fixedSteps > 0) fixedStartTimer.start()
+            onHdrPendingChanged: if (!hdrPending && visible && host.fixedSteps > 0) fixedStartTimer.start()
             property Timer fixedStartTimer: Timer { interval: 200; onTriggered: win.fixedStep() }
         }
     }

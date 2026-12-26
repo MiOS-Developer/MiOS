@@ -19,6 +19,25 @@ fi
 mios_log "Compiling quickshell from upstream"
 source "${SCRIPT_DIR}/lib/common.sh" 2>/dev/null || true
 
+# Native wallpaper color management host must be built against the exact Qt
+# private RHI ABI in this image; the existing Qt desktop build catalog owns
+# these dependencies. This small local-source build is independent of the
+# upstream Quickshell cache.
+_hdr_source="${SCRIPT_DIR}/../tools/native/mios-wallpaper-hdr-host"
+_hdr_build="$(mktemp -d /tmp/mios-wallpaper-hdr-build.XXXXXXXX)"
+cmake -S "$_hdr_source" -B "$_hdr_build" -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build "$_hdr_build" --parallel 2
+DESTDIR="$DESTDIR" cmake --install "$_hdr_build" --prefix /usr
+rm -rf -- "$_hdr_build"
+# Recompile only the HDR shader from checked-in source using this image Qt;
+# keep the existing SDR and simulation binaries unchanged.
+_hdr_shaders="${DESTDIR}/usr/share/mios/wallpaper/shaders"
+install -d "$_hdr_shaders"
+/usr/lib64/qt6/bin/qsb --glsl "300es,330" -O \
+    -o "$_hdr_shaders/ocean-present-hdr.frag.qsb" \
+    "${SCRIPT_DIR}/../usr/share/mios/wallpaper/shaders/ocean-present-hdr.frag"
+
+
 PIN_REF="${MIOS_BUILD_BAKE_REFS_QUICKSHELL:-latest}"
 [ "$PIN_REF" != latest ] || PIN_REF="$(/usr/libexec/mios/mios-bake-plan latest-git "${MIOS_URL_QUICKSHELL:-https://github.com/quickshell-mirror/quickshell.git}")" || { echo "quickshell: newest release could not be resolved" >&2; exit 1; }
 mios_log "Quickshell pin ref: ${PIN_REF}"
