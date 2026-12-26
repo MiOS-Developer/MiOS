@@ -42,6 +42,7 @@ gate instead of dropping out of the list.
 | `docs/design/impl-db-accounts.md` | DESIGN. |
 | `docs/design/impl-mios-cat-live-boot.md` | MiOS-Cat: Flash-Tonight Deliverables. All findings confirmed on disk. Synthesis below. |
 | `docs/design/mios-desktop-continuation-handoff.md` | Operator-requested engineering handoff for live desktop ownership, HUD/session resilience, remote delivery and Controls/Tmux work. Read current state before repeating a deployment. |
+| `docs/design/mios-distributed-resource-fabric.md` | Canonical L0-L3 architecture design specification for MiOS as a distributed Linux resource fabric (local, localhost, remote), covering CephFS vs fenced RBD locality, gateway vs OSD locality, K3s... |
 | `docs/design/mios-field-hypervisor.md` | MiOS-Field hypervisor and blade architecture (milestone M7): one L1 flow from the Field deployment environment to the installed MiOS-Metal admin plane, sibling L2 VMs, GPU arbitration, and L3... |
 | `docs/design/mios-finalization-plan.md` | MiOS Finalization Master Plan. Synthesized from six domain task-lists (runtime wiring, agent-pipe/config resolver, templates/conformance, registry/CI, verbosity/docs/coordination, MiOS-Metal design,... |
 | `docs/design/mios-global-bindings-final.md` | Final global controller + keyboard binding spec: 20 controller inputs x 10 contexts (tap/hold), keyboard map, ownership-contract integration and the staged implementation plan by owner (S0, I1, I2,... |
@@ -54,7 +55,7 @@ gate instead of dropping out of the list.
 | `docs/design/w10-live-boot/_design.md` | W10 Design — MiOS-Cat Live-USB-to-AI-Chat (bootc-live-squashfs). Grounded against: `C:\MiOS\docs\agy\impl-mios-cat-live-boot.md` (prior WinPE-stopgap research), `C:\mios-bootstrap\cat\MiOS-Cat.bat`... |
 | `docs/design/w10-live-boot/_landing.md` | W10 — MiOS-Cat Live-Chat: Flash-Tonight Landing Plan. |
 
-<!-- derived from the AI-hint headers of 35 file(s) matching docs/design/*.md -->
+<!-- derived from the AI-hint headers of 36 file(s) matching docs/design/*.md -->
 <!-- /MIOS-GEN:index-strict:docs/design/*.md -->
 
 > Renamed from `docs/agy/`. The old name was an agent's name, and Law 5

@@ -407,7 +407,7 @@ QS.ShellRoot {
         onTriggered: {
             workspaceState.frameSampleTime = Date.now() / 1000
             if (workspaceState.topbarShown("fps") && !frameSample.running) frameSample.running = true
-            if (workspaceState.topbarShown("brightness") && !brightnessSample.running) brightnessSample.running = true
+            if ((workspaceState.topbarShown("brightness") || workspaceState.topbarConfig.volume_osd_ms !== 0) && !brightnessSample.running) brightnessSample.running = true
             if (workspaceState.topbarShown("shaderglass") && !shaderSample.running) shaderSample.running = true
         }
     }
