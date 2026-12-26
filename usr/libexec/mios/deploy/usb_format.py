@@ -299,7 +299,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="MiOS-Field Removable USB Hybrid GPT/MBR Partition Formatter"
     )
-    parser.add_argument("--target-dev", required=False, default="/dev/sdb", help="Target device path (e.g. /dev/sdb)")
+    parser.add_argument("--target-dev", required=True, help="Target device path (e.g. /dev/sdb)")
     parser.add_argument("--repo-size-mb", type=int, default=2048, help="FAT32 EFI repo partition size in MB (default: 2048)")
     parser.add_argument("--label-repo", default="MiOS-Repo", help="Filesystem label for EFI repo partition")
     parser.add_argument("--label-data", default="MiOS-Data", help="Filesystem label for Data partition")
@@ -328,7 +328,8 @@ def main() -> int:
         if args.json:
             print(json.dumps(res, indent=2))
         else:
-            print(f"[usb_format] SUCCESS: Formatted {args.target_dev} with hybrid GPT/MBR")
+            action = "Planned" if args.mock or args.dry_run else "Formatted"
+            print(f"[usb_format] SUCCESS: {action} {args.target_dev} with hybrid GPT/MBR")
             print(f"  Partition 1 ({res['layout'][0]['name']}): {res['layout'][0]['filesystem'].upper()} {res['layout'][0]['size_mb']}MB, Label: {res['layout'][0]['label']}")
             if len(res["layout"]) > 1:
                 print(f"  Partition 2 ({res['layout'][1]['name']}): {res['layout'][1]['filesystem'].upper()} {res['layout'][1]['size_mb']}MB, Label: {res['layout'][1]['label']}")
