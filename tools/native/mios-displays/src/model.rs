@@ -19,25 +19,54 @@ pub struct HdrMapping {
 }
 
 impl HdrMapping {
-    fn from_monitor(v: &Value) -> Option<Self> {
-        let cm = v.get("colorManagementPreset")?.as_str()?;
-        if !matches!(cm, "hdr" | "hdredid") {
-            return None;
-        }
-        let format = v.get("currentFormat")?.as_str()?;
-        let bitdepth = match format {
-            "XRGB2101010" | "ARGB2101010" | "XBGR2101010" | "ABGR2101010" => 10,
-            _ => return None,
-        };
+    fn settings_from_monitor(v: &Value) -> Option<Self> {
         let n = |k| v.get(k)?.as_f64().filter(|f| f.is_finite());
         Some(Self {
-            bitdepth,
-            cm: cm.into(),
+            bitdepth: 10,
+            cm: "hdr".into(),
             sdr_brightness: n("sdrBrightness")?,
             sdr_saturation: n("sdrSaturation")?,
             sdr_min_luminance: n("sdrMinLuminance")?,
             sdr_max_luminance: n("sdrMaxLuminance")?,
         })
+    }
+}
+
+fn format_bitdepth(format: &str) -> u8 {
+    match format {
+        "XRGB2101010" | "ARGB2101010" | "XBGR2101010" | "ABGR2101010" => 10,
+        "XRGB8888" | "ARGB8888" | "XBGR8888" | "ABGR8888" => 8,
+        _ => 0,
+    }
+}
+
+fn hdr_hardware_capable(v: &Value) -> bool {
+    let Some(details) = v.get("hardwareDetails") else {
+        return false;
+    };
+    let hdr = details.get("hdr").and_then(Value::as_bool).unwrap_or(false);
+    let bt2020 = details
+        .get("bt2020")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let chroma_bt2020 = details.get("chroma").is_some_and(|value| match value {
+        Value::String(s) => s.to_ascii_lowercase().contains("bt2020"),
+        Value::Array(a) => a.iter().any(|v| {
+            v.as_str()
+                .is_some_and(|s| s.to_ascii_lowercase().contains("bt2020"))
+        }),
+        _ => false,
+    });
+    hdr && (bt2020 || chroma_bt2020)
+}
+
+pub fn active_color_mode(cm: &str, bitdepth: u8) -> &'static str {
+    if matches!(cm, "hdr" | "hdredid") && bitdepth == 10 {
+        "HDR"
+    } else if cm == "srgb" && matches!(bitdepth, 8 | 10) {
+        "SDR"
+    } else {
+        "unknown"
     }
 }
 
@@ -59,7 +88,11 @@ pub struct Monitor {
     /// EDID physical size; 0 for virtual/headless outputs and projectors without one.
     pub physical_w_mm: u32,
     pub physical_h_mm: u32,
+    pub hdr_capable: bool,
+    pub color_management: String,
+    pub bitdepth: u8,
     pub hdr: Option<HdrMapping>,
+    pub hdr_settings: Option<HdrMapping>,
 }
 
 /// A parsed `WxH@Hz` mode.
@@ -111,6 +144,37 @@ impl Monitor {
         if name.is_empty() {
             return Err("hyprctl monitor without a name".into());
         }
+        let color_management = s("colorManagementPreset");
+        let bitdepth = format_bitdepth(&s("currentFormat"));
+        let reported_hdr = HdrMapping::settings_from_monitor(v);
+        let hdr_capable = hdr_hardware_capable(v);
+        let active_hdr = matches!(color_management.as_str(), "hdr" | "hdredid") && bitdepth == 10;
+        let hdr_settings = if hdr_capable {
+            reported_hdr.as_ref().map(|settings| HdrMapping {
+                cm: if active_hdr {
+                    color_management.clone()
+                } else {
+                    settings.cm.clone()
+                },
+                bitdepth: if active_hdr {
+                    bitdepth
+                } else {
+                    settings.bitdepth
+                },
+                ..settings.clone()
+            })
+        } else {
+            None
+        };
+        let hdr = (active_color_mode(&color_management, bitdepth) == "HDR")
+            .then(|| {
+                reported_hdr.as_ref().map(|settings| HdrMapping {
+                    cm: color_management.clone(),
+                    bitdepth,
+                    ..settings.clone()
+                })
+            })
+            .flatten();
         Ok(Monitor {
             description: s("description"),
             width: n("width").unwrap_or(0.0) as u32,
@@ -122,9 +186,13 @@ impl Monitor {
             transform: n("transform").unwrap_or(0.0) as i64,
             disabled: v.get("disabled").and_then(Value::as_bool).unwrap_or(false),
             focused: v.get("focused").and_then(Value::as_bool).unwrap_or(false),
-            hdr: HdrMapping::from_monitor(v),
             physical_w_mm: n("physicalWidth").unwrap_or(0.0).max(0.0) as u32,
             physical_h_mm: n("physicalHeight").unwrap_or(0.0).max(0.0) as u32,
+            hdr_capable,
+            color_management,
+            bitdepth,
+            hdr,
+            hdr_settings,
             available: v
                 .get("availableModes")
                 .and_then(Value::as_array)
@@ -188,7 +256,12 @@ impl Monitor {
             "modes": self.modes().iter().map(Mode::render).collect::<Vec<_>>(),
             "physical_mm": [self.physical_w_mm, self.physical_h_mm],
             "hdr": self.hdr,
-            "hdr_sdr_range": self.hdr.as_ref().map(|_| serde_json::json!({ "min": HDR_SDR_BRIGHTNESS_MIN, "max": HDR_SDR_BRIGHTNESS_MAX })),
+            "hdr_settings": self.hdr_settings,
+            "hdr_capable": self.hdr_capable,
+            "color_management": self.color_management,
+            "bitdepth": self.bitdepth,
+            "color_mode": active_color_mode(&self.color_management, self.bitdepth),
+            "hdr_sdr_range": self.hdr_settings.as_ref().map(|_| serde_json::json!({ "min": HDR_SDR_BRIGHTNESS_MIN, "max": HDR_SDR_BRIGHTNESS_MAX })),
         })
     }
 }
@@ -246,6 +319,7 @@ pub struct Change {
     pub transform: Option<i64>,
     pub disabled: Option<bool>,
     pub sdr_brightness: Option<f64>,
+    pub color_mode: Option<String>,
 }
 
 /// A fully resolved monitor rule, ready to project.
@@ -257,6 +331,9 @@ pub struct Rule {
     pub scale: f64,
     pub transform: i64,
     pub disabled: bool,
+    pub hdr_capable: bool,
+    pub color_management: String,
+    pub bitdepth: u8,
     pub hdr: Option<HdrMapping>,
 }
 
@@ -269,7 +346,18 @@ impl Rule {
             scale: m.scale,
             transform: m.transform,
             disabled: m.disabled,
-            hdr: m.hdr.clone(),
+            hdr_capable: m.hdr_capable,
+            color_management: if m.color_management.is_empty() {
+                m.hdr.as_ref().map(|h| h.cm.clone()).unwrap_or_default()
+            } else {
+                m.color_management.clone()
+            },
+            bitdepth: if m.bitdepth == 0 {
+                m.hdr.as_ref().map(|h| h.bitdepth).unwrap_or(0)
+            } else {
+                m.bitdepth
+            },
+            hdr: m.hdr_settings.clone().or_else(|| m.hdr.clone()),
         }
     }
 }
@@ -374,12 +462,39 @@ impl Change {
             }
             rule.disabled = d;
         }
+        if let Some(mode) = &self.color_mode {
+            if !m.hdr_capable {
+                return Err("HDR/SDR color mode is not supported by this output".into());
+            }
+            if active_color_mode(&m.color_management, m.bitdepth) == "unknown" {
+                return Err(
+                    "cannot change color mode while the active compositor mode is unknown".into(),
+                );
+            }
+            if !matches!(mode.as_str(), "hdr" | "sdr") {
+                return Err("color mode must be hdr or sdr".into());
+            }
+            if mode == "hdr" {
+                let settings = rule
+                    .hdr
+                    .as_ref()
+                    .ok_or("HDR color settings are unavailable for this output")?;
+                rule.color_management = settings.cm.clone();
+                rule.bitdepth = settings.bitdepth;
+            } else {
+                rule.color_management = "srgb".into();
+                rule.bitdepth = if m.bitdepth == 10 { 10 } else { 8 };
+            }
+        }
         if let Some(b) = self.sdr_brightness {
             if !b.is_finite() || !(HDR_SDR_BRIGHTNESS_MIN..=HDR_SDR_BRIGHTNESS_MAX).contains(&b) {
                 return Err("HDR SDR brightness must be between 0.5 and 2.0".into());
             }
             if rule.disabled {
                 return Err("cannot adjust a disabled output".into());
+            }
+            if active_color_mode(&rule.color_management, rule.bitdepth) != "HDR" {
+                return Err("HDR SDR brightness can only be changed in HDR mode".into());
             }
             let hdr = rule
                 .hdr
@@ -424,11 +539,20 @@ pub fn lua_rule(r: &Rule) -> String {
         num(r.scale),
         r.transform
     );
-    if let Some(h) = &r.hdr {
+    let color_mode = active_color_mode(&r.color_management, r.bitdepth);
+    if color_mode != "unknown" {
         result.truncate(result.len() - 2);
-        result.push_str(&format!(", bitdepth = {}, cm = {}, sdrbrightness = {}, sdrsaturation = {}, sdr_min_luminance = {}, sdr_max_luminance = {}}})",
-            h.bitdepth, lua_str(&h.cm), num(h.sdr_brightness), num(h.sdr_saturation),
-            num(h.sdr_min_luminance), num(h.sdr_max_luminance)));
+        result.push_str(&format!(
+            ", bitdepth = {}, cm = {}",
+            r.bitdepth,
+            lua_str(&r.color_management)
+        ));
+        if color_mode == "HDR" {
+            if let Some(h) = &r.hdr {
+                result.push_str(&format!(", sdrbrightness = {}, sdrsaturation = {}, sdr_min_luminance = {}, sdr_max_luminance = {}", num(h.sdr_brightness), num(h.sdr_saturation), num(h.sdr_min_luminance), num(h.sdr_max_luminance)));
+            }
+        }
+        result.push_str("})");
     }
     result
 }
@@ -452,16 +576,21 @@ pub fn fragment_toml(rules: &[Rule], primary: Option<&str>) -> Result<String, St
                 },
             );
             t.insert("transform".into(), toml::Value::Integer(r.transform));
-            if let Some(h) = &r.hdr {
-                t.insert("bitdepth".into(), toml::Value::Integer(h.bitdepth.into()));
-                t.insert("cm".into(), toml::Value::String(h.cm.clone()));
-                for (key, val) in [
-                    ("sdrbrightness", h.sdr_brightness),
-                    ("sdrsaturation", h.sdr_saturation),
-                    ("sdr_min_luminance", h.sdr_min_luminance),
-                    ("sdr_max_luminance", h.sdr_max_luminance),
-                ] {
-                    t.insert(key.into(), toml::Value::Float(val));
+            let color_mode = active_color_mode(&r.color_management, r.bitdepth);
+            if color_mode != "unknown" {
+                t.insert("bitdepth".into(), toml::Value::Integer(r.bitdepth.into()));
+                t.insert("cm".into(), toml::Value::String(r.color_management.clone()));
+            }
+            if color_mode == "HDR" {
+                if let Some(h) = &r.hdr {
+                    for (key, val) in [
+                        ("sdrbrightness", h.sdr_brightness),
+                        ("sdrsaturation", h.sdr_saturation),
+                        ("sdr_min_luminance", h.sdr_min_luminance),
+                        ("sdr_max_luminance", h.sdr_max_luminance),
+                    ] {
+                        t.insert(key.into(), toml::Value::Float(val));
+                    }
                 }
             }
         }
