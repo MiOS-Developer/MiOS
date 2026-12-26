@@ -7,6 +7,7 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import math
 import os
 import pwd
 import secrets
@@ -1380,7 +1381,27 @@ def peer_rosters(directory, head=None):
     for path in Path(directory).glob("peer-*-members.json"):
         if path.is_symlink() or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o077:
             continue
-        record = json.loads(path.read_text())
+        try:
+            raw = path.read_text()
+            record = json.loads(raw)
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise Blocked(f"peer_roster_invalid:{path.name}") from exc
+        valid = (
+            isinstance(record, dict)
+            and isinstance(record.get("head"), str) and bool(record["head"])
+            and isinstance(record.get("peer"), str) and bool(record["peer"])
+            and isinstance(record.get("sampled"), (int, float))
+            and not isinstance(record.get("sampled"), bool)
+            and math.isfinite(record["sampled"])
+            and isinstance(record.get("members"), dict)
+            and all(isinstance(agent, str) and agent and isinstance(task, str) and task
+                    for agent, task in record["members"].items())
+            and record.get("members", {}).get(record.get("peer")) == "head"
+            and all(task == "head" if agent == record.get("peer") else task != "head"
+                    for agent, task in record.get("members", {}).items())
+        )
+        if not valid:
+            raise Blocked(f"peer_roster_invalid:{path.name}")
         if head and record.get("head") != head:
             continue
         if record["members"].get(record["peer"]) == "head":

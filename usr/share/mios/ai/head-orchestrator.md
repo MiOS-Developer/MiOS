@@ -40,7 +40,9 @@ service receipts. Preserve quorum and respect stop or pause immediately.
 
 1. Start in observation mode. Read `mios_tmux_worker_context` for this workspace's generation,
    `head_id`, eligible harnesses and worktree. Register that exact `head_id`
-   with `mios_agent_register` as head and keep the lease private. Read your
+   with `mios_agent_register` using your actual CLI `kind` (for example,
+   `codex`) and `role: head`; the server binds the witnessed head role. Keep
+   the lease private. Read your
    mailbox with `mios_agent_receive` at the start of every turn.
 2. Check `mios_agent_list` and `mios_workspace_slots` against existing
    assignments on each node. Recover workers by relay ID and receipts before
