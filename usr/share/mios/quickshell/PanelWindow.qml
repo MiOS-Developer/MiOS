@@ -291,6 +291,7 @@ QS.PanelWindow {
         const gap = row.spacing, sep = Glass.hairline + gap, has = {
             workspaces: shown("workspaces") ? workspaceGlyph.implicitWidth + gap : 0,
             sound: shown("sound") && sink && sink.audio ? soundGlyph.implicitWidth + gap : 0,
+            brightness: shown("brightness") && brightness !== null ? brightnessGlyph.implicitWidth + gap : 0,
             fps: shown("fps") ? fpsGlyph.implicitWidth + gap : 0,
             date: shown("date") ? dateGlyph.implicitWidth + gap : 0,
             notifications: shown("notifications") ? Glass.bar + gap : 0 }
@@ -429,7 +430,8 @@ QS.PanelWindow {
     onRevealChanged: if (reveal) reveal.topSurface = pill
     Component.onDestruction: if (reveal && reveal.topSurface === pill) reveal.topSurface = null
     // islandShown: the top row's reveal, or a notification growing out of the island (EdgeReveal.qml).
-    visible: (!overFullscreen || reveal.islandShown) && !reserveRebuild
+    // Volume feedback must reveal the actual island over fullscreen without reserving desktop space.
+    visible: (!overFullscreen || reveal.islandShown || levelOsdKind !== "") && !reserveRebuild
     color: "transparent"
     // Input: desktop, the row; mobile, the pill and the shell-drawn tabs only -- the compositor's tabs under this
     // transparent surface must receive their own taps (hyprbars ignores input under a layer surface).
@@ -530,20 +532,33 @@ QS.PanelWindow {
     // ---- scroll volume ([desktop.topbar] volume_scroll*, volume_osd_ms) ------------------------------------------------
     // The wheel anywhere on the island steps the default sink's volume (one step per wheel notch; high-resolution
     // wheels and touchpads accumulate to a notch). Every volume or mute change -- the wheel, a media key, another app --
-    // shows the level as a percentage chip in the island for volume_osd_ms, also when the sound item is hidden
-    // ([desktop.topbar.visibility] sound = false); while the sound item is shown its own percentage carries it.
+    // shows a distinct percentage chip in the island for volume_osd_ms, whether or not the persistent
+    // sound item is shown; the island itself is revealed over a fullscreen window while the chip is active.
     readonly property bool volumeScroll: bar.volume_scroll !== false
     readonly property real volumeStepPct: bar.volume_scroll_step_pct > 0 ? bar.volume_scroll_step_pct : 5
     readonly property real volumeMax: (bar.volume_max_pct > 0 ? bar.volume_max_pct : 100) / 100
     readonly property int volumeOsdMs: bar.volume_osd_ms !== undefined ? bar.volume_osd_ms : 1500
     readonly property int volumePct: sink && sink.audio ? Math.round(sink.audio.volume * 100) : -1
     readonly property bool volumeMuted: !!(sink && sink.audio && sink.audio.muted)
-    property bool volumeOsd: false
+    property string levelOsdKind: ""
+    property string levelShadeKind: "" // retain content while the glass melts out
+    readonly property bool volumeOsd: levelOsdKind === "volume"
+    readonly property bool brightnessOsd: levelOsdKind === "brightness"
+    property string brightnessSeenKind: ""
+    property real brightnessSeenRaw: NaN
+    property real brightnessSeenFraction: NaN
+    readonly property real levelFraction: {
+        if (levelShadeKind === "volume") return volumeMuted ? 0 : Math.max(0, Math.min(1, volumePct / (volumeMax * 100)))
+        if (levelShadeKind === "brightness" && brightness && typeof brightness.fraction === "number")
+            return Math.max(0, Math.min(1, brightness.fraction))
+        return 0
+    }
     property int volumeSeen: -1          // last level seen: the first reading (startup, a sink change) shows nothing
     property string volumeSeenSink: ""
     property real volumeWheelAcc: 0
-    Timer { id: volumeOsdHide; interval: Math.max(1, pill.volumeOsdMs); onTriggered: pill.volumeOsd = false }
-    function showVolumeOsd() { if (volumeOsdMs > 0) { volumeOsd = true; volumeOsdHide.restart() } }
+    Timer { id: volumeOsdHide; interval: Math.max(1, pill.volumeOsdMs); onTriggered: pill.levelOsdKind = "" }
+    function showLevelOsd(kind) { if (volumeOsdMs > 0) { levelShadeKind = kind; levelOsdKind = kind; volumeOsdHide.restart() } }
+    function showVolumeOsd() { showLevelOsd("volume") }
     function volumeChanged() {
         const id = sink ? String(sink.id) : ""
         if (volumePct >= 0 && volumeSeen >= 0 && id === volumeSeenSink) showVolumeOsd()
@@ -555,6 +570,18 @@ QS.PanelWindow {
     function volumeIcon(pct, muted) {
         return muted || pct <= 0 ? "\u{f075f}" : pct < 34 ? "\u{f057f}" : pct < 67 ? "\u{f0580}" : "\u{f057e}"
     }
+    readonly property var brightness: screen && typeof shellState.brightnessFor === "function" ? shellState.brightnessFor(screen.name) : null
+    onBrightnessChanged: {
+        const oldKind = brightnessSeenKind, oldRaw = brightnessSeenRaw, oldFraction = brightnessSeenFraction
+        brightnessSeenKind = brightness ? brightness.kind : ""
+        brightnessSeenRaw = brightness && typeof brightness.raw === "number" ? brightness.raw : NaN
+        brightnessSeenFraction = brightness && typeof brightness.fraction === "number" ? brightness.fraction : NaN
+        if (brightness && typeof brightness.fraction === "number" && brightness.kind === oldKind
+                && isFinite(oldRaw) && isFinite(oldFraction)
+                && (oldRaw !== brightnessSeenRaw || oldFraction !== brightnessSeenFraction))
+            showLevelOsd("brightness")
+    }
+    readonly property string brightnessText: brightness === null ? "" : "\u{f00e0} " + brightness.mode + " " + brightness.percent + "%"
     readonly property string volumeText: volumePct < 0 ? "" : volumeIcon(volumePct, volumeMuted) + " " + (volumeMuted ? "muted" : volumePct + "%")
     // One wheel event (angleDelta.y, 120 per notch); returns the new level in percent, -1 when nothing changed.
     function volumeWheel(deltaY) {
@@ -688,6 +715,12 @@ QS.PanelWindow {
                         onWheel: wheel => pill.volumeWheel(wheel.angleDelta.y)
                     }
                 }
+                Glyph {
+                    id: brightnessGlyph
+                    visible: pill.shown("brightness") && pill.brightness !== null && pill.fits("brightness")
+                    text: pill.brightnessText
+                    Accessible.name: pill.brightness === null ? "Brightness unavailable" : pill.brightness.mode + " display brightness, " + pill.brightness.percent + "%"
+                }
                 Row {
                     id: batteryItems
                     spacing: Glass.gap
@@ -722,7 +755,7 @@ QS.PanelWindow {
                 }
 
                 Rectangle {
-                    visible: (dateGlyph.visible || timeGlyph.visible) && (netGlyph.visible || remoteGlyph.visible || soundGlyph.visible || batteryItems.width > 0 || sysmonItems.visible || fpsGlyph.visible)
+                    visible: (dateGlyph.visible || timeGlyph.visible) && (netGlyph.visible || remoteGlyph.visible || soundGlyph.visible || brightnessGlyph.visible || batteryItems.width > 0 || sysmonItems.visible || fpsGlyph.visible)
                     width: Glass.hairline; height: Glass.control; y: (Glass.bar - height) / 2
                     color: pill.theme.outlineColor
                 }
@@ -741,7 +774,7 @@ QS.PanelWindow {
                     Hit { onClicked: pill.popup = pill.popup === "calendar" ? "" : "calendar" }
                 }
                 Rectangle {
-                    visible: dateGlyph.visible || timeGlyph.visible || batteryItems.width > 0 || netGlyph.visible || soundGlyph.visible || sysmonItems.visible || fpsGlyph.visible
+                    visible: dateGlyph.visible || timeGlyph.visible || batteryItems.width > 0 || netGlyph.visible || soundGlyph.visible || brightnessGlyph.visible || sysmonItems.visible || fpsGlyph.visible
                     width: Glass.hairline; height: Glass.control; y: (Glass.bar - height) / 2
                     color: pill.theme.outlineColor
                 }
@@ -773,25 +806,13 @@ QS.PanelWindow {
                 }
 
             }
-            // The scroll-volume percentage: a chip of the island's own glass centred over the row, shown for
-            // volume_osd_ms after every volume or mute change while the sound item (which carries the level itself)
-            // is hidden or the island is too narrow for it (mobile). Above the row so a crowded row never hides it.
-            GlassSurface {
-                id: volumeChip
-                visible: pill.volumeOsd && pill.volumePct >= 0 && (!soundGlyph.visible || pill.mobile)
-                anchors.centerIn: parent
-                height: Glass.control   // a chip inside the bar: concentric with the island (inset all round)
-                width: Math.min(parent.width - 2 * Glass.inset, volumeChipText.implicitWidth + 2 * Glass.inset)
-                color: pill.theme.withAlpha(Glass.fillHex, pill.theme.notificationOpacity)
-                Glyph {
-                    id: volumeChipText
-                    anchors.centerIn: parent
-                    text: pill.volumeText
-                    font.bold: true
-                    color: pill.theme.fg
-                    Accessible.name: "Volume " + (pill.volumeMuted ? "muted" : pill.volumePct + "%")
-                }
-                Hit { onClicked: pill.togglePopup("sound", "sound") }
+            // The glass shade originates at the lower edge, never covering the top island.
+            Item {
+                id: shadeAnchor
+                x: (island.width - width) / 2
+                y: island.height + Glass.gap
+                width: Glass.control
+                height: Glass.hairline
             }
         }
         Tab {
@@ -809,6 +830,51 @@ QS.PanelWindow {
             y: (pill.targetTabs.length && pill.barsTabs ? pill.targetTabs[1].y - pill.islandTop : 0) / pill.ui
             // Right tab: close the tabs' window (always visible, focused or not).
             onTapped: { pill.popup = ""; pill.closeTarget() }
+        }
+    }
+
+    // One passive notification-style shade for both measured levels. No numeric text or input grab.
+    MeltPopup {
+        id: levelShade
+        anchor.window: pill
+        theme: pill.theme
+        trigger: shadeAnchor
+        passive: true
+        open: pill.levelOsdKind !== ""
+        duration: pill.popupMs
+        gap: Glass.gap * pill.ui
+        panelWidth: Math.max(1, Math.min(NotifModel.width * pill.ui, pill.outputWidth - 2 * gap))
+        panelHeight: (Glass.bar + 2 * Glass.panelPad) * pill.ui
+        Item {
+            anchors.fill: parent
+            Item {
+                width: parent.width / pill.ui
+                height: parent.height / pill.ui
+                scale: pill.ui
+                transformOrigin: Item.TopLeft
+                Glyph {
+                    id: levelIcon
+                    x: Glass.panelPad
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: pill.levelShadeKind === "volume" ? pill.volumeIcon(pill.volumePct, pill.volumeMuted) : "\u{f00e0}"
+                    color: pill.levelShadeKind === "volume" && pill.volumeMuted ? pill.theme.muted : pill.theme.fg
+                    Accessible.name: pill.levelShadeKind === "volume" ? "Output volume" : "Display brightness"
+                }
+                GlassSurface {
+                    anchors.left: levelIcon.right
+                    anchors.right: parent.right
+                    anchors.leftMargin: Glass.gap
+                    anchors.rightMargin: Glass.panelPad
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: Glass.control
+                    color: pill.theme.outlineColor
+                    GlassSurface {
+                        height: parent.height
+                        width: parent.width * pill.levelFraction
+                        color: pill.levelShadeKind === "volume" && pill.volumeMuted ? pill.theme.muted : pill.theme.accent
+                    }
+                }
+            }
         }
     }
 
@@ -1013,8 +1079,11 @@ QS.PanelWindow {
                                                                                level_icon: pill.batteryLevelIcon(d), glyphs: pill.batteryGlyphs(d),
                                                                                percentage: Math.round(d.percentage * 100)})),
                                     volume: { percent: pill.volumePct, muted: pill.volumeMuted, osd: pill.volumeOsd, text: pill.volumeText,
-                                              chip: volumeChip.visible, sound_item: soundGlyph.visible, scroll: pill.volumeScroll,
+                                              chip: levelShade.open, sound_item: soundGlyph.visible, scroll: pill.volumeScroll,
                                               step_pct: pill.volumeStepPct, osd_ms: pill.volumeOsdMs, sink: pill.sink ? String(pill.sink.name) : "" },
+                                    brightness: { value: pill.brightness, raw: pill.brightness ? pill.brightness.raw : null, text: pill.brightnessText, item: brightnessGlyph.visible, osd: pill.brightnessOsd },
+                                    level_shade: {kind: pill.levelOsdKind, fraction: pill.levelFraction, open: levelShade.open,
+                                                  progress: levelShade.progress, rect: levelShade.toScreenRect },
                                     batteries_rect: batteriesPanel.toScreenRect,
                                     hud: { x: pill.hudScreenX, width: pill.width, alignment: pill.hudAlignment, shown: pill.visible,
                                            autohide: !!pill.reveal && pill.reveal.topActive, layer: pill.WlrLayershell.layer,

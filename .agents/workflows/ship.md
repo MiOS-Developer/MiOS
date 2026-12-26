@@ -1,6 +1,6 @@
 ---
 description: Safe trunk-based branch merge, worktree pruning, and changelog update
-argument-hint: [source_branch] [--target main] [--tag vX.Y.Z]
+argument-hint: '[source_branch] [--target main] [--tag vX.Y.Z]'
 ---
 
 # /ship (alias /sh): Trunk-Based Release & Worktree Reconciliation

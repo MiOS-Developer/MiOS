@@ -114,13 +114,13 @@ Item {
     Keys.onPressed: event => {
         if (!loginOnly || !enabled) return
         switch (event.key) {
-        case Qt.Key_Left: moveHorizontal(-1); event.accepted = true; break
-        case Qt.Key_Right: moveHorizontal(1); event.accepted = true; break
-        case Qt.Key_Up: moveVertical(-1); event.accepted = true; break
-        case Qt.Key_Down: moveVertical(1); event.accepted = true; break
+        case Qt.Key_Left: if (navActive) navigate("left"); else moveHorizontal(-1); event.accepted = true; break
+        case Qt.Key_Right: if (navActive) navigate("right"); else moveHorizontal(1); event.accepted = true; break
+        case Qt.Key_Up: if (navActive) navigate("up"); else moveVertical(-1); event.accepted = true; break
+        case Qt.Key_Down: if (navActive) navigate("down"); else moveVertical(1); event.accepted = true; break
         case Qt.Key_Return:
         case Qt.Key_Enter:
-            if (focusedButton) focusedButton.clicked()
+            activateFocused()
             event.accepted = true
             break
         case Qt.Key_Space:

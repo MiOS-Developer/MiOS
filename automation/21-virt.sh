@@ -8,6 +8,7 @@ for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib/packages.sh"
 source "${SCRIPT_DIR}/lib/common.sh"
+source "${SCRIPT_DIR}/lib/upstream-latest.sh"
 
 mios_log "Install KVM/QEMU/Libvirt"
 install_packages "virt"
@@ -76,12 +77,45 @@ install_packages "utils"
 mios_log "Install Waydroid"
 install_packages "android"
 
-mios_log "Download VirtIO-Win ISO"
-VIRTIO_URL="https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/latest-virtio/virtio-win.iso"
-mkdir -p ${MIOS_SHARE_DIR}/virtio
-scurl -sL "$VIRTIO_URL" -o ${MIOS_SHARE_DIR}/virtio/virtio-win.iso 2>/dev/null || {
-    mios_warn "VirtIO-Win ISO download failed"
+mios_log "Install pinned VirtIO-Win ISO"
+virtio_artifact_value() {
+    MIOS_TOML_ROOT="${MIOS_TOML_ROOT:-$_mios_ul_src}" \
+        "${MIOS_TOML_GET:-$_mios_ul_src/usr/libexec/mios/mios-toml-get}" --vendor build.artifacts.virtio_win "$1"
 }
+VIRTIO_URL="$(virtio_artifact_value url)" || die "Missing VirtIO-Win ISO URL"
+VIRTIO_SHA256="$(virtio_artifact_value sha256)" || die "Missing VirtIO-Win ISO digest"
+VIRTIO_SHA256="${VIRTIO_SHA256,,}"
+VIRTIO_VENDORED="$(virtio_artifact_value vendored 2>/dev/null || true)"
+
+[[ -n "$VIRTIO_URL" && "$VIRTIO_URL" == https://* ]] \
+    || die "MIOS-PIN-MISSING: [build.artifacts.virtio_win] requires a pinned https:// url in mios.toml"
+[[ "$VIRTIO_URL" != */latest-virtio/* ]] \
+    || die "MIOS-PIN-MISSING: [build.artifacts.virtio_win].url must be a pinned release URL"
+[[ "$VIRTIO_SHA256" =~ ^[0-9a-f]{64}$ ]] \
+    || die "MIOS-PIN-MISSING: [build.artifacts.virtio_win] requires a valid 64-hex sha256 in mios.toml"
+
+VIRTIO_DEST="${MIOS_SHARE_DIR}/virtio/virtio-win.iso"
+mkdir -p "${MIOS_SHARE_DIR}/virtio"
+VIRTIO_TMP="$(mktemp "${MIOS_SHARE_DIR}/virtio/.virtio-win.iso.XXXXXX")"
+if [[ -n "$VIRTIO_VENDORED" && -f "$VIRTIO_VENDORED" ]]; then
+    cp -f -- "$VIRTIO_VENDORED" "$VIRTIO_TMP" || { rm -f -- "$VIRTIO_TMP"; exit 1; }
+    VIRTIO_GOT="$(sha256sum "$VIRTIO_TMP" | awk '{print $1}')"
+    if [[ "$VIRTIO_GOT" != "$VIRTIO_SHA256" ]]; then
+        rm -f -- "$VIRTIO_TMP"
+        mios_ul_integrity_fail "virtio-win.iso: vendored ${VIRTIO_VENDORED} sha256 ${VIRTIO_GOT} != [build.artifacts.virtio_win] ${VIRTIO_SHA256}"
+    fi
+    VIRTIO_PROMOTE_MSG="VirtIO-Win ISO verified from vendored copy (${VIRTIO_GOT:0:16}...)"
+else
+    mios_fetch_verified "$VIRTIO_URL" "$VIRTIO_TMP" "$VIRTIO_SHA256" "virtio-win.iso" || {
+        rc=$?
+        rm -f -- "$VIRTIO_TMP"
+        exit "$rc"
+    }
+    VIRTIO_PROMOTE_MSG="VirtIO-Win ISO fetched and verified (${VIRTIO_SHA256:0:16}...)"
+fi
+chmod 0644 "$VIRTIO_TMP" || { rm -f -- "$VIRTIO_TMP"; exit 1; }
+mv -f -T -- "$VIRTIO_TMP" "$VIRTIO_DEST" || { rm -f -- "$VIRTIO_TMP"; exit 1; }
+mios_ok "$VIRTIO_PROMOTE_MSG"
 
 mios_ok "Virtualization stack ready"
 

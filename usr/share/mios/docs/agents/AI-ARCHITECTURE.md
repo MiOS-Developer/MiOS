@@ -62,16 +62,16 @@ operator front-end          (Open WebUI, Discord/chat gateway, or the `mios` CLI
       │                            everyday chat/reasoning models + the
       │                            mios-opencode coder model + embeddings
       │                            (nomic-embed-text, /v1/embeddings)
-      │    mios-llm-heavy (port key vllm)   heavy GPU lane (vLLM, served-name
-      │                            mios-heavy); gated off by default (VRAM)
-      │    mios-llm-heavy-alt (port key sglang)  alternate heavy lane (SGLang); gated
+      │    mios-llm-heavy (port key llm_heavy)   heavy GPU lane ([ai].heavy_engine,
+      │                            default "auto" = llama.cpp, CUDA or Vulkan,
+      │                            served-name mios-heavy); gated off by default (VRAM)
       │
       ▼
   response streams back through the orchestrator to the front-end
 ```
 
 > **Inference is function-named, not tool-named.** The lanes are
-> `mios-llm-light` / `mios-llm-heavy` / `mios-llm-heavy-alt`, named by what they
+> `mios-llm-light` / `mios-llm-heavy`, named by what they
 > *do*. `mios-llm-light` (the upstream proxy image
 > `ghcr.io/mostlygeek/llama-swap`) and the Ollama-compatible API are legitimate
 > *upstream* references — the engines speak that API so any OpenAI-API client
@@ -84,8 +84,7 @@ operator front-end          (Open WebUI, Discord/chat gateway, or the `mios` CLI
 | Lane | Unit | `[ports]` key | Role |
 |---|---|---|---|
 | MiOS-LLM-Light | `mios-llm-light.service` | `llm_light` | **Primary** local inference — `llama.cpp` behind the `mios-llm-light` proxy image; multi-model auto-swap + KV-cache paging (slot save/restore to disk); serves everyday chat/reasoning models, the `mios-opencode` coder model, **and** embeddings (`nomic-embed-text`, OpenAI-compat `/v1/embeddings`). |
-| MiOS-LLM-Heavy | `mios-llm-heavy.service` | `vllm` | Heavy GPU lane (vLLM, served-name `mios-heavy`, PagedAttention + prefix cache). **Gated/off-by-default** (VRAM). |
-| MiOS-LLM-Heavy-Alt | `mios-llm-heavy-alt.service` | `sglang` | Alternate heavy lane (SGLang, HiCache CPU KV-offload). **Gated/off-by-default** (VRAM). |
+| MiOS-LLM-Heavy | `mios-llm-heavy.service` | `llm_heavy` | Heavy GPU lane (`8520`, served-name `mios-heavy`; `[ai].heavy_engine` default `"auto"` = `llama.cpp`, options `"llamacpp"`, `"llamacpp-vulkan"`). **Gated/off-by-default** (VRAM). |
 | MiOS-LLM-Worker | `mios-llm-worker@.service` | — | Single-model swarm workers (templated; for the dGPU swarm topology). |
 
 The light lane's model map is
@@ -99,8 +98,8 @@ is set by `[ai].model` (e.g. `granite4.1:8b`); `mios-llm-light` aliases the
 legacy/role model names the pipeline still emits onto the served GGUF so the
 lane is a drop-in.
 
-The heavy lanes (`mios-llm-heavy`, `mios-llm-heavy-alt`) are gated in
-`mios.toml` and stay inert until enabled and reachable (`health_gate`).
+The heavy lane (`mios-llm-heavy`, port key `llm_heavy`) is gated in
+`mios.toml` and stays inert until enabled and reachable (`health_gate`).
 
 ## Background daemons (READ-only — micro-LLM for status, never launch)
 
@@ -117,14 +116,14 @@ logs and files on pass/fail." Daemons stay observation-only.
 
 The always-on `mios-daemon-agent` (a CPU-pinned, low-resource sub-agent) tails
 system logs and feeds context to the council; per `[agents.mios-daemon-agent]`
-in `mios.toml` it now dispatches reasoning to the heavy SGLang lane (port key `sglang`)
+in `mios.toml` it now dispatches reasoning to the heavy lane `mios-llm-heavy` (port key `llm_heavy`)
 like the other council agents rather than the contended light lane. Its
 background log/journal watch stays read-only.
 
 ## Memory — PostgreSQL + pgvector
 
 The unified agent datastore is the **`mios-pgvector`** container
-(`mios-pgvector.service`, `:5432`), accessed via the pure-python `mios-pg-query`
+(`mios-pgvector.service`, `:8600`), accessed via the pure-python `mios-pg-query`
 client and `mios-db --pg`. Its tables (in
 `usr/share/mios/postgres/schema-init.sql`) include `agent_memory`, `event`,
 `tool_call`, `session`, `skill`, `scratch`, `knowledge`, `sys_env`, `kanban`,

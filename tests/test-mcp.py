@@ -1552,6 +1552,112 @@ class TestManagedMcpClientStartup(unittest.TestCase):
         mios_toml.clear_cache()
 
 
+class TestAntigravityMcpProjection(unittest.TestCase):
+    """Test the actual launcher projector, with only native external calls stubbed."""
+
+    def projector(self, source=None):
+        import ast
+        import importlib.util
+        import re
+        import subprocess
+
+        if source is None:
+            source = (Path(_ROOT) / "usr/libexec/mios/mios-mcp-server").read_text()
+        parsed = ast.parse(source)
+        names = {"_project_agent_clients", "_agy_mcp_entry"}
+        funcs = [n for n in parsed.body if isinstance(n, ast.FunctionDef) and n.name in names]
+        worker_spec = importlib.util.spec_from_file_location(
+            "_agy_projection_worker", Path(_ROOT) / "usr/lib/mios/mios_worker_launch.py")
+        worker = importlib.util.module_from_spec(worker_spec)
+        worker_spec.loader.exec_module(worker)
+
+        def native_stub(command, **kwargs):
+            if command[0] == "/usr/libexec/mios/mios-gen":
+                self.assertEqual(command[1], "render-agent-interaction")
+                return subprocess.CompletedProcess(command, 0, "", "")
+            if command[0] == "/usr/bin/mios-ai-config":
+                return subprocess.CompletedProcess(command, 0, kwargs["input"], "")
+            self.fail(f"Unexpected subprocess: {command}")
+
+        namespace = {
+            "os": os, "json": json, "re": re, "Path": Path, "sys": sys,
+            "mios_worker_launch": worker,
+            "mios_toml": types.SimpleNamespace(
+                load_merged=lambda: {"mcp": {"python": "/fixture/python"}},
+                emit_exports=lambda: {"MIOS_AI_ENDPOINT": "http://fixture.invalid", "MIOS_AI_AGENT_MODEL": "fixture"},
+                write_atomic=lambda path, text: Path(path).write_text(text),
+                LayerError=ValueError),
+            "subprocess": types.SimpleNamespace(run=native_stub),
+            "_agent_cli_config": lambda: {"linux_prefix": "/nonexistent", "zcode": {"config_relative": ".agent/cli/config.json"}},
+            "_project_agent_skills": lambda home: None,
+        }
+        exec(compile(ast.Module(body=funcs, type_ignores=[]), "launcher-projection", "exec"), namespace)
+        return namespace["_project_agent_clients"], worker
+
+    def test_eager_bound_coordination_only_and_visibility_policy_preserved(self):
+        project, worker = self.projector()
+        required = worker.WORKER_MAIL | {worker.SELF}
+        clients = (".gemini/config/mcp_config.json", ".gemini/antigravity-cli/mcp_config.json")
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            foreign = {"command": "foreign", "args": ["--fixture"], "disabled": True}
+            prior = {
+                "command": "/fixture/python", "args": ["/usr/libexec/mios/mios-mcp-server"],
+                "disabled": False, "enabledTools": sorted(required | {"system_status"}),
+                "disabledTools": ["mios_agent_send"], "timeoutSeconds": 42,
+                "tools": {"mios_agent_receive": {"background": "off"},
+                          "system_status": {"eager": False},
+                          "custom-tool": {"eager": True}},
+            }
+            for relative in clients:
+                path = home / relative
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps({"mcpServers": {"mios-control": prior, "other": foreign},
+                                            "operator": {"keep": True}}))
+            with mock.patch.dict(os.environ, {}, clear=True):
+                project(home)
+                snapshots = {}
+                for relative in clients:
+                    path = home / relative
+                    snapshots[relative] = path.read_bytes()
+                    data = json.loads(snapshots[relative])
+                    self.assertEqual(data["operator"], {"keep": True})
+                    self.assertEqual(data["mcpServers"]["other"], foreign)
+                    owned = data["mcpServers"]["mios-control"]
+                    for key in ("command", "args", "disabled", "enabledTools", "disabledTools", "timeoutSeconds"):
+                        self.assertEqual(owned[key], prior[key])
+                    self.assertEqual(set(owned["tools"]), required | {"system_status", "custom-tool"})
+                    for name in required:
+                        self.assertIs(owned["tools"][name]["eager"], True)
+                    self.assertEqual(owned["tools"]["mios_agent_receive"]["background"], "off")
+                    self.assertEqual(owned["tools"]["system_status"], {"eager": False})
+                    self.assertEqual(owned["tools"]["custom-tool"], {"eager": True})
+                    # An eager declaration must not undo the explicit deny.
+                    self.assertIn("mios_agent_send", owned["disabledTools"])
+                for relative in (".gemini/settings.json", ".cursor/mcp.json", ".claude.json"):
+                    owned = json.loads((home / relative).read_text())["mcpServers"]["mios-control"]
+                    self.assertNotIn("tools", owned)
+                project(home)
+                for relative, snapshot in snapshots.items():
+                    self.assertEqual((home / relative).read_bytes(), snapshot)
+
+    def test_fresh_and_disabled_antigravity_server(self):
+        project, worker = self.projector()
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            path = home / ".gemini/config/mcp_config.json"
+            with mock.patch.dict(os.environ, {}, clear=True):
+                project(home)
+                data = json.loads(path.read_text())
+                owned = data["mcpServers"]["mios-control"]
+                self.assertEqual(owned["tools"], {
+                    name: {"eager": True} for name in worker.WORKER_MAIL | {worker.SELF}})
+                owned["disabled"] = True
+                path.write_text(json.dumps(data))
+                project(home)
+                self.assertTrue(json.loads(path.read_text())["mcpServers"]["mios-control"]["disabled"])
+
+
 class TestAgentSkillProjection(unittest.TestCase):
     """Every agent CLI gets the same skills (/dev-loop included) from [agent_cli.skills]."""
 

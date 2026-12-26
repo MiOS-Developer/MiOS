@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5928,
-  "total_metadata_entries": 4462,
-  "total_hints": 4456,
-  "total_functions_indexed": 3645,
-  "total_related_links": 9937,
+  "total_files_scanned": 5953,
+  "total_metadata_entries": 4474,
+  "total_hints": 4468,
+  "total_functions_indexed": 3648,
+  "total_related_links": 9973,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -980,7 +980,7 @@
     },
     {
       "path": "README.md",
-      "hint": "Repository entry point for the MiOS system FHS overlay, its SSOT, image build pipeline, local AI interface, deployment shapes, and documented scope. AI-related: /usr/share/mios/mios.toml, /usr/libexec/mios/mios-build-driver, /usr/share/mios/ai/system.md, mios-bootstrap, MiOS-DEV.",
+      "hint": "Product overview and documentation entry point for the MiOS system FHS overlay, declarative SSOT, local AI runtime, deployment shapes, and supported entrypoints. AI-related: /usr/share/mios/mios.toml, /usr/share/doc/mios/manual/thesis.md, /usr/share/mios/ai/INDEX.md, mios-bootstrap.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -3283,6 +3283,28 @@
       "has_shebang": false
     },
     {
+      "path": "docs/design/mios-distributed-resource-fabric.md",
+      "hint": "Canonical L0-L3 architecture design specification for MiOS as a distributed Linux resource fabric (local, localhost, remote), covering CephFS vs fenced RBD locality, gateway vs OSD locality, K3s rescheduling vs Pacemaker VM/session migration, Q12 local-compute + storage-toward-session placement, pressure-aware remote I/O offload, per-account graftable sessions, ADR-0017/0018/0031/0033 reconciliations, and phased 3-blade to 5-blade adoption.",
+      "related": [
+        "docs/design/mios-field-hypervisor.md",
+        "usr/share/doc/mios/manual/sovereign-hypervisor.md",
+        "usr/share/doc/mios/adr/0016-blade-node-topology.md",
+        "usr/share/doc/mios/adr/0017-blade-workload-mobility.md",
+        "usr/share/doc/mios/adr/0018-shutdown-diff-snapshotting-and-boot-cycle-accrual.md",
+        "usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md",
+        "usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md",
+        "usr/share/doc/mios/manual/ch24-cephfs-local-storage-cluster.md",
+        "usr/share/doc/mios/manual/ch66-v5-authority-inversion-and-cephfs-tiering.md",
+        "usr/share/doc/mios/manual/ch73-cephfs-user-subvolumes.md",
+        "usr/share/doc/mios/concepts/aios-engineering-blueprint.md",
+        "usr/share/doc/mios/concepts/architecture.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
       "path": "docs/design/mios-field-hypervisor.md",
       "hint": "MiOS-Field hypervisor and blade architecture (milestone M7): one L1 flow from the Field deployment environment to the installed MiOS-Metal admin plane, sibling L2 VMs, GPU arbitration, and L3 Quadlets.",
       "related": [
@@ -5338,6 +5360,19 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/mios-gate/src/shim_delegates.rs",
+      "hint": "Verify the executable of each crate-backed shim against Cargo's workspace binary targets.",
+      "related": [
+        "automation/98-drift-checks.sh",
+        "usr/share/mios/mios.toml [langx.ported]",
+        "tests/test-drift-gate.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/mios-gate/src/sigpolicy.rs",
       "hint": "Asserts usr/lib/containers/policy.json is the byte-exact, sound projection of [security.sigstore] and that every MiOS trust anchor it names ships under usr/share/pki/containers.",
       "related": [
@@ -6218,6 +6253,20 @@
       "related": [
         "usr/share/mios/mios.toml",
         "usr/libexec/mios/mios-dotfiles-render"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/dotfiles/sync_theme.rs",
+      "hint": "`miosd dotfiles sync [--apply-home] [--check] [--bridge-only]` -- the global theme refresh orchestration",
+      "related": [
+        "usr/libexec/mios/mios-sync-theme",
+        "usr/libexec/mios/mios-dotfiles-render",
+        "usr/libexec/mios/mios-theme-render",
+        "usr/libexec/mios/mios-generate-icons"
       ],
       "functions": [],
       "doc": null,
@@ -9202,12 +9251,33 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-android-app-only-browser.py",
+      "hint": "Static manifest/build/source boundary checks for the optional mobile app-only Portal browser package (no HOME role, no IME, preserves full MiOS launcher and TV variants).",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-android-portal-themes.py",
       "hint": "Tests for the Android MiOS Portal SSOT theme, glass physics, brand, and icon generator.",
       "related": [
         "tools/render-android-portal-themes.py",
         "usr/share/mios/mios.toml",
         "tools/mios-portal-app/"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-android-signer-hook.py",
+      "hint": "Two-sided verification tests for the non-key-exposing Android/TV per-device release-signing hook wrapper (tools/mios-portal-app/mios-apk-sign-verify.sh) using synthetic test-only fixtures.",
+      "related": [
+        "tools/mios-portal-app/mios-apk-sign-verify.sh",
+        "tools/mios-portal-app/app/build.gradle"
       ],
       "functions": [],
       "doc": null,
@@ -9230,6 +9300,19 @@
       "path": "tests/test-android-tv-browser.py",
       "hint": "Static manifest/build boundary checks for the optional Google TV browser-only package.",
       "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-android-tv-parity-contract.py",
+      "hint": "Two-sided Android/TV parity contract test (#920 Slice 2): verifies mobile (io.mios.portal) and TV (io.mios.portal.tv) version parity in build.gradle, TV manifest non-HOME guarantee, and negative controls for version/manifest drift.",
+      "related": [
+        "tools/mios-portal-app/app/build.gradle",
+        "tools/mios-portal-app/app/src/tv/AndroidManifest.xml",
+        "tests/test-android-tv-browser.py"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -14547,6 +14630,18 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-strangler-control.sh",
+      "hint": "Positive and negative tests for the strangler-fig MIOS_NATIVE per-phase control plane in automation/lib/common.sh (task_1641, ADR-0032).",
+      "related": [
+        "automation/lib/common.sh",
+        "usr/share/doc/mios/adr/0032-strangler-fig-native-cutover-order.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-stream-host-capability.py",
       "hint": "Asserts game/desktop streaming stays on a Blade that owns a GPU encoder: only the GPU and desktop archetypes grant stream-host, [blade.hardware_caps] gates it on the gpu-encoder proof (so the WSL GPU fallback and every hosted guest lose it), mios-sunshine requires it, its generated drop-in and k3s/Pacemaker projections condition on the marker, and the drop-in fanout puts a user-scope Quadlet's drop-ins where the user manager reads them.",
       "related": [
@@ -18285,6 +18380,18 @@
       "doc": null,
       "comment_style": "xml",
       "has_shebang": false
+    },
+    {
+      "path": "tools/mios-portal-app/mios-apk-sign-verify.sh",
+      "hint": "Non-key-exposing, fail-closed per-device Android/TV APK signing hook and signer-verification wrapper (#920). Never reads, prints, or exports private keys or passwords; invokes an operator-supplied external signer hook and verifies the resulting APK certificate SHA-256 against --expected-sha256 via apksigner before allowing any scoped `adb -s <serial> install -r`.",
+      "related": [
+        "tools/mios-portal-app/app/build.gradle",
+        "tests/test-android-signer-hook.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": "tools/mios-portal-ios/IOS-BROWSER.md",
@@ -24029,6 +24136,21 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-wallpaperd/focused-hdr-tests.sh",
+      "hint": "Focused native runner for mios-wallpaperd HDR policy tests excluded from default workspace CI.",
+      "related": [
+        "tools/native/mios-wallpaperd/src/main.rs",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "main",
+        "run_filter"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tools/native/mios-wallpaperd/src/main.rs",
       "hint": "Main entry point for mios-wallpaperd wallpaper daemon on Windows.",
       "related": [],
@@ -25710,6 +25832,15 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/bench_mios_mcp_transport.py",
+      "hint": "Measure warm MCP adapter latency or compare read-only Python and Rust stdio replies.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": "usr/lib/mios/agent-pipe/context_compactor.py",
@@ -43497,7 +43628,8 @@
         "cfg_load",
         "find_link",
         "cmd_status",
-        "cmd_setup_host"
+        "cmd_setup_host",
+        "cmd_probe_adb"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -47415,6 +47547,20 @@
         "tools/native/mios-resolver",
         "tests/golden",
         "tests/drift-gate-negatives.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/adr/0032-strangler-fig-native-cutover-order.md",
+      "hint": "ADR-0032 declaring the strangler-fig control plane (per-phase MIOS_NATIVE toggle) and the dependency-ordered cutover sequence for porting build phases from bash to static Rust binaries.",
+      "related": [
+        "automation/lib/common.sh",
+        "automation/build.sh",
+        "tests/test-strangler-control.sh",
+        "usr/share/doc/mios/adr/0021-rust-static-binary-consolidation.md"
       ],
       "functions": [],
       "doc": null,
@@ -52546,7 +52692,7 @@
     },
     {
       "path": "usr/share/mios/ai/INDEX.md",
-      "hint": "The primary architectural specification and API-surface map for MiOS as a whole system: how an immutable bootc/OCI Fedora workstation is also a local, self-replicating agentic AI OS. Defines the OpenAI-compatible routing (agent-pipe, port key agent_pipe; MiOS-Hermes, port key hermes; prefilter, port key prefilter), the function-named inference lanes (mios-llm-light, port key llm_light, primary + embeddings; mios-llm-heavy vLLM, port key vllm; mios-llm-heavy-alt SGLang, port key sglang), the PostgreSQL+pgvector agent datastore (port key pgvector), the eight Architectural Laws, and the layered mios.toml SSOT.",
+      "hint": "The primary architectural specification and API-surface map for MiOS as a whole system: how an immutable bootc/OCI Fedora workstation is also a local, self-replicating agentic AI OS. Defines the OpenAI-compatible routing (agent-pipe, port key agent_pipe; MiOS-Hermes, port key hermes; prefilter, port key prefilter), the function-named inference lanes (mios-llm-light, port key llm_light, primary + embeddings; mios-llm-heavy, port key llm_heavy, [ai].heavy_engine), the PostgreSQL+pgvector agent datastore (port key pgvector), the eight Architectural Laws, and the layered mios.toml SSOT.",
       "related": [
         "/usr/share/mios/llamacpp/llama-swap.yaml",
         "/usr/share/mios/postgres/schema-init.sql",
@@ -53021,7 +53167,7 @@
     },
     {
       "path": "usr/share/mios/docs/agents/PC-CONTROL-LOCAL.md",
-      "hint": "Explains MiOS's local-only, vision-grounded desktop-automation lane (the \"Computer Use\" capability) \u2014 how screenshot-capture (mios-pc-control / mios-computer-use) is bridged to UI click-coordinates by a local grounding VLM (qwen3-vl:4b on the mios-llm-light lane, or UI-TARS on the gated mios-llm-heavy vLLM lane) and orchestrated by Hermes + opencode, with no cloud APIs. Use to understand how PC/desktop control fits the whole MiOS agent stack.",
+      "hint": "Explains MiOS's local-only, vision-grounded desktop-automation lane (the \"Computer Use\" capability) \u2014 how screenshot-capture (mios-pc-control / mios-computer-use) is bridged to UI click-coordinates by a local grounding VLM (qwen3-vl:4b on the mios-llm-light lane) and orchestrated by Hermes + opencode, with no cloud APIs. Use to understand how PC/desktop control fits the whole MiOS agent stack.",
       "related": [
         "/usr/libexec/mios/mios-pc-control",
         "/usr/libexec/mios/mios-pc-vision",
@@ -53033,7 +53179,7 @@
         "mios-pc-vision",
         "mios-computer-use",
         "mios-llm-light",
-        "mios-llm-heavy-alt",
+        "mios-llm-heavy",
         "mios-hermes-browser",
         "mios-opencode-gateway"
       ],
@@ -56728,6 +56874,18 @@
       "functions": [],
       "doc": null,
       "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/wallpaper/shaders/ocean-present-hdr.frag",
+      "hint": "Native (Qt RHI) port of the PRES pass of usr/share/mios/branding/living-wallpaper.html -- the calm-ocean",
+      "related": [
+        "usr/share/mios/wallpaper/MeshGradient.qml",
+        "usr/share/mios/wallpaper/shaders/ocean-sim.frag"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
       "has_shebang": false
     },
     {

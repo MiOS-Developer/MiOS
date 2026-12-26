@@ -244,12 +244,12 @@ class TestQml(unittest.TestCase):
     def test_island_scroll_volume(self):
         t = read(os.path.join(QS, "PanelWindow.qml"))
         self.assertRegex(t, r"WheelHandler\s*\{[^}]*pill\.volumeWheel\(event\.angleDelta\.y\)")
-        self.assertIn("id: volumeChip", t)
+        self.assertIn("id: levelShade", t)
         self.assertIn("function volumeWheel(deltaY: int): int", t)  # IPC
         for k in ("volume_scroll", "volume_scroll_step_pct", "volume_max_pct", "volume_osd_ms"):
             self.assertIn("bar." + k, t)
-        # the chip is not gated on the sound item alone (it shows while that item is hidden)
-        self.assertRegex(t, r"visible: pill\.volumeOsd && pill\.volumePct >= 0 && \(!soundGlyph\.visible")
+        # Feedback is a passive shade below the island and independent of persistent item visibility.
+        self.assertRegex(t, r'open: pill\.levelOsdKind !== ""')
 
     def test_battery_glyphs(self):
         t = read(os.path.join(QS, "PanelWindow.qml"))

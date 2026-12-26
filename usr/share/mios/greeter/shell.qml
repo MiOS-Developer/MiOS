@@ -2,7 +2,7 @@
 // cage by usr/libexec/mios/mios-greeter-session, which falls back to tuigreet whenever this greeter fails to
 // start, crashes, hangs before "ready", or the operator presses F10. Tab/Shift+Tab move
 // focus, Enter signs in, Up/Down pick a user, Left/Right or F2 pick a session, F11 reboot, F12 power off
-// (each asks for a second press), Esc cancels. Colours/font come from the shared theme bridge
+// (each asks for a second press), F4 toggles the keyboard, Esc cancels. Colours/font come from the shared theme bridge
 // (/etc/mios/theme/theme.json via Theme.qml -> ../quickshell/Theme.qml); nothing here is a palette.
 // Status protocol with the launcher (MIOS_GREETER_STATUS file): "ready" once the window is up,
 // "launched" after greetd accepted start_session, "fallback" when the operator asks for text login.
@@ -297,6 +297,7 @@ ShellRoot {
                 shell.writeStatus("ready")
                 if (login.username.length > 0) passwordField.forceActiveFocus()
                 else userField.forceActiveFocus()
+                root.requestControllerGridFocus()
             }
         }
 
@@ -328,15 +329,34 @@ ShellRoot {
             property var lastField: userField
             readonly property var targetField: login.phase === "prompt" ? promptField
                 : lastField === passwordField ? passwordField : userField
+            // Explicitly leaving the grid remains possible. Otherwise a
+            // controller-only user gets the desktop-style keyboard highlight
+            // immediately when the local input field becomes the target.
+            property bool suppressControllerGridFocus: false
+            function requestControllerGridFocus() {
+                if (shell.statusWord !== "ready" || suppressControllerGridFocus
+                        || !keyboard.controllerFocusMode || login.busy)
+                    return
+                Qt.callLater(() => {
+                    const field = root.targetField
+                    if (shell.statusWord === "ready" && !root.suppressControllerGridFocus
+                            && keyboard.controllerFocusMode && !login.busy
+                            && field && field.visible && field.enabled && !keyboard.activeFocus
+                            && field.activeFocus)
+                        keyboard.enterFocus(false)
+                })
+            }
             function followFocus(item) {
                 lastField = item
                 Qt.callLater(scroll.reveal)
+                requestControllerGridFocus()
             }
 
             Keys.onPressed: event => {
                 switch (event.key) {
                 case Qt.Key_F2: login.cycleSession(event.modifiers & Qt.ShiftModifier ? -1 : 1); event.accepted = true; break
                 case Qt.Key_F3: login.cycleUser(1); userField.forceActiveFocus(); event.accepted = true; break
+                case Qt.Key_F4: keyboard.toggle(); event.accepted = true; break
                 case Qt.Key_F10: login.textLogin(); event.accepted = true; break
                 case Qt.Key_F11: login.powerAction("reboot"); event.accepted = true; break
                 case Qt.Key_F12: login.powerAction("poweroff"); event.accepted = true; break
@@ -394,7 +414,7 @@ ShellRoot {
                 id: card
                 readonly property real padPx: Glass.panelPad
                 readonly property real gapPx: Glass.gap
-                readonly property real available: buttons.y - 2 * gapPx
+                readonly property real available: loginDock.y - 2 * gapPx
                 readonly property bool compact: available < theme.fontSize * 32 || root.width < 460
                 readonly property real margin: compact ? gapPx : padPx * 2
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -589,117 +609,155 @@ ShellRoot {
                 }
             }
 
-            LoginKeyboard {
-                id: keyboard
-                theme: shell.theme
-                field: root.targetField
-                onNavigate: key => {
-                    if (login.phase === "prompt") promptField.forceActiveFocus()
-                    else if (field === userField && (key === "Up" || key === "Down")) {
-                        login.cycleUser(key === "Up" ? -1 : 1)
-                        userField.forceActiveFocus()
-                    } else if (field === passwordField) userField.forceActiveFocus()
-                    else passwordField.forceActiveFocus()
-                }
-                devicesPath: shell.dryRun ? shell.env("MIOS_GREETER_TEST_DEVICES", "/proc/bus/input/devices")
-                                          : "/proc/bus/input/devices"
-                enabled: !login.busy
-                width: Math.min(root.width - 2 * card.gapPx, shell.theme.fontSize * 88)
-                height: expanded ? Math.min(root.height * 0.44, shell.theme.fontSize * 26) : 0
+            // The latest MiOS dock composition: one shared glass material,
+            // a stable bottom control row, and the same keyboard layout
+            // revealed above that row. Cage has no authenticated desktop,
+            // so only these local login actions are admitted to the dock.
+            GlassSurface {
+                id: loginDock
+                readonly property real barHeight: shell.theme.dockHeight
+                readonly property real keyboardHeight: keyboard.expanded
+                    ? Math.min(root.height * 0.44, shell.theme.fontSize * 26) : 0
+                width: keyboard.expanded
+                    ? root.width - 2 * Glass.gap
+                    : Math.min(root.width - 2 * Glass.gap, buttons.implicitWidth + 2 * Glass.inset)
+                height: barHeight + keyboardHeight + 2 * Glass.inset
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
-                anchors.bottomMargin: card.gapPx
-                KeyNavigation.tab: keyboardButton
-                KeyNavigation.backtab: loginButton
-                onExitFocus: dir => {
-                    if (dir < 0) root.targetField.forceActiveFocus()
-                    else keyboardButton.forceActiveFocus()
-                }
-                onCancelRequested: login.cancel()
-            }
+                anchors.bottomMargin: Glass.gap
+                color: Glass.fill
+                specular: true
+                clip: true
 
-            // Hints share the footer only when there is room for all controls.
-            Row {
-                anchors.left: parent.left
-                anchors.leftMargin: card.padPx
-                anchors.verticalCenter: buttons.verticalCenter
-                visible: width + card.padPx * 2 < buttons.x
-                Text {
-                    color: theme.subtle
-                    font.family: theme.fontFamily
-                    font.pixelSize: theme.fontSize
-                    text: "Tab next  ·  Enter sign in  ·  ↑↓ user  ·  ←→/F2 session  ·  Esc cancel"
-                        + (shell.dryRun ? "  ·  TEST MODE" : "")
-                }
-            }
-            Row {
-                id: buttons
-                anchors.right: parent.right
-                anchors.bottom: keyboard.top
-                anchors.margins: card.gapPx
-                spacing: card.gapPx
-                readonly property bool compact: root.width < theme.fontSize * 58
-                readonly property real cell: (root.width - 5 * spacing) / 4
-                GlassButton {
-                    id: keyboardButton
+                LoginKeyboard {
+                    id: keyboard
                     theme: shell.theme
-                    width: buttons.compact ? buttons.cell : implicitWidth
-                    text: keyboard.expanded ? (buttons.compact ? "Hide" : "Hide keys") : (buttons.compact ? "Keys" : "Keyboard")
-                    KeyNavigation.tab: textLoginButton
-                    KeyNavigation.backtab: keyboard.expanded ? keyboard : loginButton
-                    Keys.onUpPressed: {
-                        if (keyboard.expanded) keyboard.enterFocus(true)
-                        else loginButton.forceActiveFocus()
+                    field: root.targetField
+                    onFieldNavigation: key => {
+                        if (login.phase === "prompt") promptField.forceActiveFocus()
+                        else if (field === userField && (key === "Up" || key === "Down")) {
+                            login.cycleUser(key === "Up" ? -1 : 1)
+                            userField.forceActiveFocus()
+                        } else if (field === passwordField) userField.forceActiveFocus()
+                        else passwordField.forceActiveFocus()
                     }
-                    Keys.onDownPressed: if (keyboard.expanded) keyboard.enterFocus(false)
-                    onActivated: keyboard.toggle()
+                    devicesPath: shell.dryRun ? shell.env("MIOS_GREETER_TEST_DEVICES", "/proc/bus/input/devices")
+                                              : "/proc/bus/input/devices"
+                    enabled: !login.busy
+                    onControllerFocusModeChanged: {
+                        if (controllerFocusMode) root.requestControllerGridFocus()
+                        else if (physicalKeyboardPresent && activeFocus
+                                 && field && field.visible && field.enabled)
+                            field.forceActiveFocus()
+                    }
+                    width: loginDock.width - 2 * Glass.inset
+                    height: loginDock.keyboardHeight
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottom: buttons.top
+                    KeyNavigation.tab: keyboardButton
+                    KeyNavigation.backtab: loginButton
+                    onExitFocus: dir => {
+                        if (dir < 0) {
+                            root.suppressControllerGridFocus = true
+                            root.targetField.forceActiveFocus()
+                            Qt.callLater(() => { root.suppressControllerGridFocus = false })
+                        } else keyboardButton.forceActiveFocus()
+                    }
+                    onCancelRequested: login.cancel()
                 }
-                GlassButton {
-                    id: textLoginButton
-                    Keys.onUpPressed: {
-                        if (keyboard.expanded) keyboard.enterFocus(true)
-                        else loginButton.forceActiveFocus()
+
+                // Hints share the footer only when there is room for all controls.
+                Row {
+                    anchors.left: parent.left
+                    anchors.leftMargin: card.padPx
+                    anchors.verticalCenter: buttons.verticalCenter
+                    visible: width + card.padPx * 2 < buttons.x
+                    Text {
+                        color: theme.subtle
+                        font.family: theme.fontFamily
+                        font.pixelSize: theme.fontSize
+                        text: "Tab next  ·  F4 keys  ·  Esc cancel"
+                            + (shell.dryRun ? "  ·  TEST MODE" : "")
                     }
-                    Keys.onDownPressed: if (keyboard.expanded) keyboard.enterFocus(false)
-                    width: buttons.compact ? buttons.cell : implicitWidth
-                    theme: shell.theme
-                    text: buttons.compact ? "Text" : "Text login"
-                    keyHint: buttons.compact ? "" : "F10"
-                    KeyNavigation.tab: rebootButton
-                    KeyNavigation.backtab: keyboardButton
-                    onActivated: login.textLogin()
                 }
-                GlassButton {
-                    id: rebootButton
-                    Keys.onUpPressed: {
-                        if (keyboard.expanded) keyboard.enterFocus(true)
-                        else loginButton.forceActiveFocus()
+                Row {
+                    id: buttons
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: Glass.inset
+                    height: loginDock.barHeight
+                    spacing: Glass.gap
+                    readonly property bool compact: root.width < theme.fontSize * 58
+                    readonly property real cell: Math.max(1, (root.width - 2 * Glass.gap - 2 * Glass.inset - 3 * spacing) / 4)
+                    GlassButton {
+                        id: keyboardButton
+                        theme: shell.theme
+                        width: buttons.compact ? buttons.cell : implicitWidth
+                        height: buttons.height
+                        text: keyboard.expanded ? "Hide keys" : "Keyboard"
+                        icon: "\u{f030c}"
+                        iconActive: keyboard.expanded
+                        Accessible.name: keyboard.expanded ? "Hide keyboard" : "Show keyboard"
+                        keyHint: buttons.compact ? "" : "F4"
+                        KeyNavigation.tab: textLoginButton
+                        KeyNavigation.backtab: keyboard.expanded ? keyboard : loginButton
+                        Keys.onUpPressed: {
+                            if (keyboard.expanded) keyboard.enterFocus(true)
+                            else loginButton.forceActiveFocus()
+                        }
+                        Keys.onDownPressed: if (keyboard.expanded) keyboard.enterFocus(false)
+                        onActivated: keyboard.toggle()
                     }
-                    Keys.onDownPressed: if (keyboard.expanded) keyboard.enterFocus(false)
-                    width: buttons.compact ? buttons.cell : implicitWidth
-                    theme: shell.theme
-                    text: login.confirm === "reboot" ? "Confirm reboot" : "Reboot"
-                    keyHint: buttons.compact ? "" : "F11"
-                    danger: login.confirm === "reboot"
-                    KeyNavigation.tab: poweroffButton
-                    KeyNavigation.backtab: textLoginButton
-                    onActivated: login.powerAction("reboot")
-                }
-                GlassButton {
-                    id: poweroffButton
-                    Keys.onUpPressed: {
-                        if (keyboard.expanded) keyboard.enterFocus(true)
-                        else loginButton.forceActiveFocus()
+                    GlassButton {
+                        id: textLoginButton
+                        Keys.onUpPressed: {
+                            if (keyboard.expanded) keyboard.enterFocus(true)
+                            else loginButton.forceActiveFocus()
+                        }
+                        Keys.onDownPressed: if (keyboard.expanded) keyboard.enterFocus(false)
+                        width: buttons.compact ? buttons.cell : implicitWidth
+                        height: buttons.height
+                        theme: shell.theme
+                        text: buttons.compact ? "Text" : "Text login"
+                        keyHint: buttons.compact ? "" : "F10"
+                        KeyNavigation.tab: rebootButton
+                        KeyNavigation.backtab: keyboardButton
+                        onActivated: login.textLogin()
                     }
-                    Keys.onDownPressed: if (keyboard.expanded) keyboard.enterFocus(false)
-                    width: buttons.compact ? buttons.cell : implicitWidth
-                    theme: shell.theme
-                    text: login.confirm === "poweroff" ? "Confirm power off" : "Power off"
-                    keyHint: buttons.compact ? "" : "F12"
-                    danger: login.confirm === "poweroff"
-                    KeyNavigation.tab: login.phase === "prompt" ? promptField : userField
-                    KeyNavigation.backtab: rebootButton
-                    onActivated: login.powerAction("poweroff")
+                    GlassButton {
+                        id: rebootButton
+                        Keys.onUpPressed: {
+                            if (keyboard.expanded) keyboard.enterFocus(true)
+                            else loginButton.forceActiveFocus()
+                        }
+                        Keys.onDownPressed: if (keyboard.expanded) keyboard.enterFocus(false)
+                        width: buttons.compact ? buttons.cell : implicitWidth
+                        height: buttons.height
+                        theme: shell.theme
+                        text: login.confirm === "reboot" ? "Confirm reboot" : "Reboot"
+                        keyHint: buttons.compact ? "" : "F11"
+                        danger: login.confirm === "reboot"
+                        KeyNavigation.tab: poweroffButton
+                        KeyNavigation.backtab: textLoginButton
+                        onActivated: login.powerAction("reboot")
+                    }
+                    GlassButton {
+                        id: poweroffButton
+                        Keys.onUpPressed: {
+                            if (keyboard.expanded) keyboard.enterFocus(true)
+                            else loginButton.forceActiveFocus()
+                        }
+                        Keys.onDownPressed: if (keyboard.expanded) keyboard.enterFocus(false)
+                        width: buttons.compact ? buttons.cell : implicitWidth
+                        height: buttons.height
+                        theme: shell.theme
+                        text: login.confirm === "poweroff" ? "Confirm power off" : "Power off"
+                        keyHint: buttons.compact ? "" : "F12"
+                        danger: login.confirm === "poweroff"
+                        KeyNavigation.tab: login.phase === "prompt" ? promptField : userField
+                        KeyNavigation.backtab: rebootButton
+                        onActivated: login.powerAction("poweroff")
+                    }
                 }
             }
         }

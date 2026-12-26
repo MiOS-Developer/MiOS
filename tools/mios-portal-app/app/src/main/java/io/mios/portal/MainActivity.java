@@ -1364,6 +1364,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         quickRow.setGravity(Gravity.CENTER);
         toolsLauncherBtn = makePillButton(getString(R.string.action_mios_home), v -> {
             if (BuildConfig.MIOS_TV_BROWSER) return;
+            if (BuildConfig.MIOS_APP_ONLY) return;
             hideTools();
             Intent home = new Intent(this, HomeLauncherActivity.class);
             home.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -1424,6 +1425,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         toolsCard.addView(header);
         toolsCard.addView(toolsLauncherBtn);
         if (BuildConfig.MIOS_TV_BROWSER) toolsLauncherBtn.setVisibility(View.GONE);
+        if (BuildConfig.MIOS_APP_ONLY) toolsLauncherBtn.setVisibility(View.GONE);
         toolsCard.addView(makePillButton(getString(R.string.portal_media_title), v -> {
             hideTools();
             mediaPreview.setForeground(resumed && hasWindowFocus());

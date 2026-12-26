@@ -254,7 +254,9 @@ Pass receipt IDs directly from receive results to acknowledgement calls.
    choices yourself. A question, demonstration, quoted instruction or negation
    grants no launch authority. While idle, observe and report only.
 2. Call `mios_tmux_worker_context`. Check the caller, generation, revision and
-   available harnesses. Register the witnessed head via `mios_agent_register`.
+   available harnesses. Register with `mios_agent_register` using the actual
+   CLI `kind` (for example, `codex`) and `role: head`; the server binds the
+   witnessed head role.
    Use the session-bound lease and omit credentials when the tool schema omits them. Reconcile `mios_agent_list`, `mios_workspace_slots`,
    `mios_agent_receive`, receipts and running processes. Reuse active assignments.
    Verify the current tool list and read the relevant installed skills for

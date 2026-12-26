@@ -12,6 +12,7 @@ pub mod version_manifest;
 pub mod root_merge;
 pub mod field_hypervisor;
 pub mod monitor;
+pub mod postcheck;
 pub mod images {
     use serde::Serialize;
     use std::path::{Component, Path, PathBuf};
