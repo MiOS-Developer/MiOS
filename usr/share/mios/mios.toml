@@ -29754,7 +29754,7 @@ hash_seed = "random"
 # parity oracle for any replacement dispatcher. Each case maps verb + args to
 # the exact argv (shlex-split) the dispatcher emits, or reject = true when it
 # returns None. Adversarial args must arrive as ONE inert argv token. Read by
-# tests/test-task-2172-characterization-golden-agent-pipe.py.
+# usr/lib/mios/agent-pipe/test_mios_dispatch.py.
 # Files that must contain no eval/exec/os.system on the dispatch path:
 no_eval_files = ["usr/lib/mios/agent-pipe/mios_pipe/routing/dispatch_cmd.py", "usr/lib/mios/agent-pipe/mios_pipe/context/template.py"]
 
