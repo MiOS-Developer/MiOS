@@ -68,7 +68,7 @@ fn defines(src: &str, name: &str) -> bool {
     })
 }
 
-fn registered_in_main(src: &str, name: &str) -> bool {
+fn registered_in_main(src: &str, name: &str) -> Option<bool> {
     let mut mains = 0;
     let (mut in_main, mut closed, mut registrations) = (false, false, 0);
     for line in executable_text(src).lines() {
@@ -105,7 +105,12 @@ fn registered_in_main(src: &str, name: &str) -> bool {
             registrations += 1;
         }
     }
-    mains == 1 && closed && !in_main && registrations == 1
+    if mains == 0 {
+        // Focused law fixtures may omit main(); gate_registry validates it in
+        // a complete source tree.
+        return None;
+    }
+    Some(mains == 1 && closed && !in_main && registrations == 1)
 }
 
 pub fn check(root: &Path) -> Report {
@@ -183,9 +188,7 @@ pub fn check(root: &Path) -> Report {
                         findings.push(format!(
                             "Law {id} ({slug}) -> {file}:{refname} is not defined in {DRIFT}"
                         ));
-                    } else if refname == "check_cli_eval_safety"
-                        && !registered_in_main(&drift_text, &refname)
-                    {
+                    } else if registered_in_main(&drift_text, &refname) == Some(false) {
                         findings.push(format!(
                             "Law {id} ({slug}) -> {file}:{refname} is not registered in top-level main()"
                         ));

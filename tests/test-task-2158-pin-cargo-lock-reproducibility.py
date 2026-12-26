@@ -20,31 +20,62 @@ def run_gate(root, ssot="0.3.0"):
     return r.stdout
 
 
-def scratch(members):
+def scratch(workspaces):
     d = Path(tempfile.mkdtemp(prefix="mios-t2158-"))
-    (d / "tools/native").mkdir(parents=True)
-    (d / "tools/native/Cargo.toml").write_text('[workspace.package]\nversion = "0.3.0"\n')
-    for name, body in members.items():
-        (d / "tools/native" / name).mkdir()
-        (d / "tools/native" / name / "Cargo.toml").write_text(body)
+    for workspace, members in workspaces.items():
+        ws = d / workspace
+        ws.mkdir(parents=True)
+        names = list(members)
+        (ws / "Cargo.toml").write_text(
+            '[workspace]\nresolver = "2"\nmembers = ['
+            + ", ".join(f'"{name}"' for name in names)
+            + ']\n[workspace.package]\nversion = "0.3.0"\n'
+        )
+        for name, body in members.items():
+            manifest = ws / name / "Cargo.toml"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(body)
+            source = manifest.parent / "src/lib.rs"
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_text("")
     return d
 
 
 class T(unittest.TestCase):
     def test_gate_covers_unlisted_member_with_drifted_literal(self):
-        d = scratch({"brand-new-crate": '[package]\nname="x"\nversion = "9.9.9"\n'})
+        d = scratch({"tools/native": {
+            "crates/ported/new-crate": '[package]\nname="new-crate"\nversion = "9.9.9"\nedition="2021"\n'
+        }})
         self.addCleanup(shutil.rmtree, d)
         out = run_gate(d)
-        self.assertIn("brand-new-crate/Cargo.toml version = [9.9.9]", out)
+        self.assertIn("tools/native/crates/ported/new-crate/Cargo.toml version = [9.9.9]", out)
+
+    def test_miosd_and_new_port_members_fail_on_version_drift(self):
+        d = scratch({
+            "tools/native": {
+                "crates/ported/new-port": '[package]\nname="new-port"\nversion = "9.9.9"\nedition="2021"\n',
+            },
+            "src/mios-rs": {
+                "miosd": '[package]\nname="miosd"\nversion = "8.8.8"\nedition="2021"\n',
+            },
+        })
+        self.addCleanup(shutil.rmtree, d)
+        out = run_gate(d)
+        self.assertIn("tools/native/crates/ported/new-port/Cargo.toml version = [9.9.9]", out)
+        self.assertIn("src/mios-rs/miosd/Cargo.toml version = [8.8.8]", out)
 
     def test_inherited_and_matching_literal_pass(self):
-        d = scratch({"a": '[package]\nname="a"\nversion.workspace = true\n',
-                     "b": '[package]\nname="b"\nversion = "0.3.0"\n[dependencies]\nz = { version = "1" }\n'})
+        d = scratch({"tools/native": {
+            "a": '[package]\nname="a"\nversion.workspace = true\nedition="2021"\n',
+            "b": '[package]\nname="b"\nversion = "0.3.0"\nedition="2021"\n[dependencies]\nz = { version = "1" }\n',
+        }})
         self.addCleanup(shutil.rmtree, d)
         self.assertEqual(run_gate(d), "")
 
     def test_dependency_version_not_mistaken_for_package_version(self):
-        d = scratch({"c": '[package]\nname="c"\n[dependencies]\nversion = "7"\n'})
+        d = scratch({"tools/native": {
+            "c": '[package]\nname="c"\nversion.workspace = true\nedition="2021"\n[dependencies]\nversion = "7"\n'
+        }})
         self.addCleanup(shutil.rmtree, d)
         self.assertEqual(run_gate(d), "")
 

@@ -2339,20 +2339,46 @@ PY
     fi
 }
 
-# Every workspace root and member manifest under tools/native and src/mios-rs
-# must inherit the version (version.workspace = true) or carry the SSOT literal;
-# a new crate is covered by the glob, not by a hand-listed name.
+# Every Cargo member in the MiOS native workspaces must inherit the version
+# (version.workspace = true) or carry the SSOT literal.
 _cargo_manifest_version_drift() {
-    local root="$1" ssot="$2" m v
-    for m in "$root"/tools/native/Cargo.toml "$root"/tools/native/*/Cargo.toml \
-             "$root"/src/mios-rs/Cargo.toml "$root"/src/mios-rs/*/Cargo.toml; do
-        [[ -f "$m" ]] || continue
-        v="$(awk '/^\[/{s=($0=="[package]"||$0=="[workspace.package]")} s && /^[[:space:]]*version[[:space:]]*=[[:space:]]*"/{sub(/[^"]*"/,""); sub(/".*/,""); print; exit}' "$m")"
-        [[ -n "$v" && "$v" != "$ssot" ]] && printf '    %s version = [%s], expected [%s]\n' "${m#$root/}" "$v" "$ssot"
-    done
+    local root="$1" ssot="$2" workspace_manifest metadata members m v cargo_bin
+    cargo_bin="$(command -v cargo 2>/dev/null || true)"
+    if [[ -z "$cargo_bin" ]]; then
+        printf '    cargo is unavailable, so workspace member versions could not be checked\n'
+        return 0
+    fi
+
+    while IFS= read -r workspace_manifest; do
+        grep -q '^\[workspace\][[:space:]]*$' "$workspace_manifest" || continue
+        v="$(awk '/^\[/{s=($0=="[package]"||$0=="[workspace.package]")} s && /^[[:space:]]*version[[:space:]]*=[[:space:]]*"/{sub(/[^"]*"/,""); sub(/".*/,""); print; exit}' "$workspace_manifest")"
+        if [[ -n "$v" && "$v" != "$ssot" ]]; then
+            printf '    %s version = [%s], expected [%s]\n' "${workspace_manifest#$root/}" "$v" "$ssot"
+        fi
+
+        if ! metadata="$("$cargo_bin" metadata --no-deps --offline --format-version 1 \
+                              --manifest-path "$workspace_manifest" 2>&1)"; then
+            printf '    %s: cargo metadata failed: %s\n' "${workspace_manifest#$root/}" "${metadata##*$'\n'}"
+            continue
+        fi
+        if ! members="$(printf '%s' "$metadata" | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+workspace_members = set(data["workspace_members"])
+for package in data["packages"]:
+    if package["id"] in workspace_members:
+        print("{}\t{}".format(package["manifest_path"], package["version"]))
+')"; then
+            printf '    %s: could not read Cargo workspace member metadata\n' "${workspace_manifest#$root/}"
+            continue
+        fi
+        while IFS=$'\t' read -r m v; do
+            [[ -n "$m" && "$m" != "$workspace_manifest" && -n "$v" && "$v" != "$ssot" ]] || continue
+            printf '    %s version = [%s], expected [%s]\n' "${m#$root/}" "$v" "$ssot"
+        done <<< "$members"
+    done < <(printf '%s\n' "$root/tools/native/Cargo.toml" "$root/src/mios-rs/Cargo.toml")
     return 0
 }
-
 check_version_ssot() {
     local toml="$ROOT/usr/share/mios/mios.toml"
     local ssot vfile bad=""
