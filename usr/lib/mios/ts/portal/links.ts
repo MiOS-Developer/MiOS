@@ -1,6 +1,6 @@
 // AI-hint: MiOS Portal link resolution: a web app or host surface opens through its tailscale serve route on the node's MagicDNS name when that route is on, else [portal].public_host, else the host:port the client reached the Portal by, else localhost; also each mesh host's Portal root, web terminal and ssh:// link, and the Portal's own page addresses (#/page, #/@machine/page).
 // AI-related: /usr/lib/mios/ts/portal/facts.ts, /usr/lib/mios/ts/portal/view.ts, /usr/share/mios/mios.toml [tailscale.serve] [tailscale.services] [ports] [urls] [portal]
-// AI-functions: bareDns, isLoopback, hostPart, joinPath, serveHref, serviceHref, parseUrlTemplate, appLinks, portalRoot, webTerminal, sshHref, routeHref, openTarget, parseRoute, startPlace, deviceFrameHref, deviceFrameAllow, nanokvmVideoMode, nanokvmStreamPath, nanokvmCaptureMode, frameHref, portalJoinHref
+// AI-functions: bareDns, isLoopback, hostPart, joinPath, serveHref, serviceHref, parseUrlTemplate, appLinks, portalRoot, webTerminal, sshHref, routeHref, openTarget, parseRoute, startPlace, deviceFrameHref, deviceFrameAllow, nanokvmVideoMode, nanokvmStreamPath, nanokvmCaptureMode, frameHref, peerDesktopHref, portalJoinHref
 
 import type { Link, Probe, Route, Ssot } from "./facts.ts";
 
@@ -281,6 +281,15 @@ export function frameHref(portal: string, page: string, here: { protocol: string
   const m = /^https:\/\/([A-Za-z0-9.-]+)(?::[0-9]+)?\/$/.exec(portal);
   if (!m || tail === "." || here.protocol !== "https:" || !here.hostname.toLowerCase().endsWith(tail) || !m[1].toLowerCase().endsWith(tail)) return "";
   return portal + routeHref("", page);
+}
+
+/**
+ * Another machine's own desktop, to show on top of this page: its Portal's /portal/desktop?own=1. From the link its row
+ * carries (https://<machine>.<tailnet>/#/@<machine>/desktops); "" unless both pages are https on the same tailnet.
+ */
+export function peerDesktopHref(link: string, here: { protocol: string; hostname: string }, suffix: string): string {
+  const m = /^(https:\/\/[A-Za-z0-9.-]+\/)#\/@[A-Za-z0-9-]+\/desktops$/.exec(link);
+  return m && frameHref(m[1], "desktops", here, suffix) ? m[1] + "portal/desktop?own=1" : "";
 }
 
 /**

@@ -110,7 +110,7 @@ fn resolve_in_root(root: &Path, path: &str) -> Option<PathBuf> {
             if target.starts_with('/') {
                 current.clear();
             }
-            rest.extend(pending.drain(..));
+            rest.append(&mut pending);
             pending = rest;
         } else {
             current.push(component);

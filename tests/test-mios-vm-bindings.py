@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -34,7 +35,27 @@ def _find_inputd():
 
 _INPUTD = _find_inputd()
 
-VENDOR_TOML = "/usr/share/mios/mios.toml"
+# This tree's own vendor SSOT (on a deployed host ROOT is /, so it is the live file).
+VENDOR_TOML = str(ROOT / "usr/share/mios/mios.toml")
+# The columns a host row carries beside its keyboard chord, and the keys of its console projection.
+DEVICE_COLUMNS = ("mouse", "touch", "touchpad", "controller", "console")
+CONSOLE_KEYS = ("tmux", "native", "plain")
+# The mouse, touch and touchpad columns the vendor registry ships, per row id; a row not named here ships "none" x3.
+_OVER_VM = ["vm-passthrough"]  # a device chord states its own passthrough
+
+
+def _device(chord):
+    return {"chord": chord, "passthrough": _OVER_VM}
+
+
+SHIPPED_DEVICES = {
+    "session-scale-up": ["SUPER+CTRL+mouse_up", "none", "none"],
+    "session-scale-down": ["SUPER+CTRL+mouse_down", "none", "none"],
+    "app-drawer": [_device("SUPER+mouse:274"), _device("touch:edge:bottom:up"), _device("touchpad:swipe:4:up")],
+    "hypr3d-toggle": [_device("SUPER+SHIFT+mouse:274"), "none", _device("touchpad:swipe:4:down")],
+    "workspace-prev": ["none", "none", _device("touchpad:swipe:3:left")],
+    "workspace-next": ["none", "none", _device("touchpad:swipe:3:right")],
+}
 DRAWER_LINE_PREFIX = '"quickshell:drawer-toggle" = ['
 
 
@@ -96,6 +117,73 @@ class TestVmBindings(unittest.TestCase):
         m = re.search(r"exclusive_grab\s*=\s*(true|false)", vendor_text)
         self.assertIsNotNone(m, "vendor controller table lost exclusive_grab")
         self.assertEqual(doc["exclusive_grab"], m.group(1) == "true")
+
+    def rows(self, text=None):
+        return tomllib.loads(text or FIXTURE_TOML)["keybindings"]["global"]["bindings"]
+
+    def check(self, text):
+        (self.root / "usr/share/mios/mios.toml").write_text(text)
+        return run_inputd("check", root=self.root)
+
+    def test_rows_with_device_columns_load_and_every_row_is_counted(self):
+        rows = self.rows()
+        host = [r for r in rows if r.get("scope", "host") == "host"]
+        self.assertGreaterEqual(len(host), 10)
+        for row in host:
+            for column in DEVICE_COLUMNS:
+                self.assertIn(column, row, f"{row['id']}: a host row gives every device a binding or \"none\"")
+            console = row["console"]
+            self.assertTrue(console == "none" or sorted(console) == sorted(CONSOLE_KEYS),
+                            f"{row['id']}: console is \"none\" or {{ tmux, native, plain }}")
+            # shipped behaviour: exactly these mouse, touch and touchpad bindings (the wheel rows folded into the
+            # scale rows' mouse; the Dock, 3D mode and relative-workspace gestures); every other column is "none"
+            self.assertEqual([row[c] for c in ("mouse", "touch", "touchpad")], SHIPPED_DEVICES.get(row["id"], ["none"] * 3), row["id"])
+        self.assertEqual(sorted(set(SHIPPED_DEVICES) - {r["id"] for r in host}), [], "a pinned row left the registry")
+        r = run_inputd("check", root=self.root)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        doc = json.loads(r.stdout)
+        self.assertTrue(doc["valid"])
+        self.assertEqual(doc["bindings"], len(rows), "a row with device columns was dropped or split")
+        self.assertEqual(doc["unresolved_actions"], [])
+
+    def test_bound_device_columns_change_nothing_mios_inputd_reads(self):
+        """The columns document the row for the compositor, tmux and the editors; the router keeps reading `chord`
+        and [keybindings.global.controller]. Binding every column of the Dock row leaves its report identical."""
+        before = run_inputd("check", root=self.root)
+        self.assertEqual(before.returncode, 0, before.stderr)
+        start = FIXTURE_TOML.index('[[keybindings.global.bindings]]\nid = "app-drawer"\n')
+        stop = FIXTURE_TOML.index("\n[[keybindings.global.bindings]]", start + 1)
+        row = FIXTURE_TOML[start:stop]
+        bound = row
+        # Every device column of the Dock row gets a value other than the shipped one: bound, rebound or unbound.
+        for column, new in (
+            ("mouse", 'mouse = { chord = "SUPER+mouse:275", bypass = "SUPER+CTRL+mouse:275", passthrough = ["vm-passthrough"] }'),
+            ("touch", 'touch = "none"'),
+            ("touchpad", 'touchpad = { chord = "touchpad:swipe:5:up", contexts = ["desktop-2d"] }'),
+            ("controller", 'controller = ["guide:tap", "BTN_SELECT:hold"]'),
+            ("console", 'console = "none"'),
+        ):
+            lines = [text for text in row.splitlines() if text.startswith(column + " = ")]
+            self.assertEqual(len(lines), 1, f"the Dock row no longer carries one {column!r} line; update the fixture")
+            self.assertNotEqual(lines[0].split("#")[0].strip(), new, f"{column}: the edit must change the column")
+            bound = bound.replace(lines[0], new)
+        after = self.check(FIXTURE_TOML[:start] + bound + FIXTURE_TOML[stop:])
+        self.assertEqual(after.returncode, 0, after.stderr)
+        self.assertEqual(json.loads(after.stdout), json.loads(before.stdout))
+        edited = next(r for r in self.rows((self.root / "usr/share/mios/mios.toml").read_text()) if r["id"] == "app-drawer")
+        self.assertEqual([edited["touch"], edited["mouse"]["chord"], edited["touchpad"]["chord"]],
+                         ["none", "SUPER+mouse:275", "touchpad:swipe:5:up"], "the fixture really carried the edited columns")
+
+    def test_a_device_column_is_not_a_controller_table_key(self):
+        """The router's strict controller tables refuse a key they do not know: a device column belongs on a
+        row, and one written there must fail loudly, not load as a setting nobody reads."""
+        for table in ("osk", "agent_pad", "teleport"):
+            header = f"[keybindings.global.controller.{table}]\n"
+            self.assertEqual(FIXTURE_TOML.count(header), 1, f"vendor section lost {header.strip()}; update the splice")
+            for planted in ('mouse = "none"', 'touchpad = "touchpad:swipe:4:up"'):
+                r = self.check(FIXTURE_TOML.replace(header, header + planted + "\n"))
+                self.assertNotEqual(r.returncode, 0, f"{planted} under {header.strip()} must be rejected")
+                self.assertIn(planted.split(" = ")[0], r.stderr + r.stdout)
 
     def test_resolve_action_two_sided(self):
         r = run_inputd("resolve-action", "mios:test-true", root=self.root)

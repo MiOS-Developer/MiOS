@@ -17,6 +17,8 @@
 // usr/share/mios/quickshell/Mobile.qml, usr/share/mios/quickshell/Glass.qml, usr/share/mios/quickshell/DockLamp.qml,
 // usr/share/mios/quickshell/DockHotZone.qml, usr/share/mios/quickshell/DockExpanded.qml, usr/share/mios/quickshell/DockConfig.qml,
 // usr/share/mios/mios.toml [desktop.dock], tools/native/mios-gen/src/dock.rs, tests/test-mios-lamp.py, tests/test-dock-hud.py
+// Touchscreen: a swipe up from the bottom edge (registry gesture touch:edge:bottom:up) is sensed by DockHotZone and
+// handed to the compositor's input policy; the sensor exists only while a registry row binds that gesture.
 import QtQuick
 import Quickshell as QS
 import Quickshell.Hyprland
@@ -62,7 +64,16 @@ QS.Scope {
     // Mobile output: auto-hide is off so the dock keeps its reserved row below the window.
     readonly property bool mobile: !!screen && Mobile.isMobile(screen.name)
     readonly property bool autohide: theme.dockAutohide && !mobile
-    property var applications: AppLaunch.choices(QS.DesktopEntries.applications.values, theme.dockPinned).sort((a,b) => a.name.localeCompare(b.name))
+    // Touchscreen swipe up from the bottom edge. The binding registry decides whether it exists: the sensor
+    // (DockHotZone) is armed only while a keymap line (Theme.keymap, `mios-gen keymap-overlay`) states this gesture
+    // in its `touch` column, so `touch = "none"` on every row leaves no touch strip. Under a fullscreen window
+    // it follows the dock's own reveal ([theme.shell] dock_fullscreen_reveal).
+    readonly property string touchEdgeGesture: "touch:edge:bottom:up"
+    readonly property bool touchEdgeBound: (theme.keymap || []).some(e => {
+        const v = !e ? undefined : (e.touch !== undefined ? e.touch : (e.devices ? e.devices.touch : undefined))
+        return typeof v === "string" && v.split(" / ").some(t => t.trim() === touchEdgeGesture)
+    })
+    property var applications: DockLamp.catalogApplications(QS.DesktopEntries.applications.values, theme.dockPinned)
     readonly property var hyprMonitor: screen ? Hyprland.monitorFor(screen) : null
     readonly property real monX: (hyprMonitor && typeof hyprMonitor.x === "number") ? hyprMonitor.x : (screen ? screen.x : 0)
     readonly property real monY: (hyprMonitor && typeof hyprMonitor.y === "number") ? hyprMonitor.y : (screen ? screen.y : 0)
@@ -88,7 +99,7 @@ QS.Scope {
     // A window belongs to an entry by desktop id, or when a wrapper entry (mios-zen launching a
     // Flatpak) names the window's app id as its StartupWMClass or icon.
     function owns(entry, t) {
-        if (!entry || !t) return false
+        if (!entry || entry.meshService || !t) return false
         const appId = t.appId || ""
         if (!appId) return false
         const app = QS.DesktopEntries.heuristicLookup(appId)
@@ -97,6 +108,7 @@ QS.Scope {
             || root.ownsClass(entry, appId)
     }
     function ownsClass(entry, cls) {
+        if (entry && entry.meshService) return false
         if (!entry || !cls) return false
         const s = String(cls).trim()
         if (!s) return false
@@ -194,17 +206,13 @@ QS.Scope {
             toplevel: root.waylandToplevelForAddress(m.address)
         }]
     }
-    property var starredApplications: {
-        const out = []
-        const ids = DockLamp.starredApps || []
-        for (let i = 0; i < ids.length; i++) {
-            const e = QS.DesktopEntries.heuristicLookup(ids[i])
-            if (e && !e.noDisplay && !out.some(x => x.id === e.id)) out.push(e)
-        }
-        return out
-    }
+    property var starredApplications: DockLamp.starredApplicationsFor(root.applications)
     function launch(entry, iconRect) {
         if (!entry || entry.runtimeOnly) return
+        if (entry.meshService) {
+            if (DockLamp.openService(entry)) shellState.drawerOpen = false
+            return
+        }
         const outName = screen ? screen.name : ""
         const isBad = !Array.isArray(iconRect) || iconRect.length !== 4 || (iconRect[0] === 0 && iconRect[1] === 0 && iconRect[2] <= 48 && iconRect[3] <= 48)
         const rect = isBad ? dock.rectForEntry(entry) : iconRect
@@ -362,6 +370,13 @@ QS.Scope {
         active: (root.autohide && !root.fullscreen) || root.fullscreenReveal
         overlay: root.fullscreenReveal
         onHoveredChanged: root.hotHovered = hovered
+        // The strip is the gap under the dock, so it never covers the dock itself.
+        touchEdge: root.touchEdgeBound && (!root.fullscreen || root.fullscreenReveal)
+        touchHeight: dock.margins.bottom
+        // The shell only senses the swipe. The compositor's input policy owns what it runs and where: the row
+        // of this gesture, its contexts and passthrough (generated hyprland.lua, MIOS_INPUT_POLICY.gesture).
+        onEdgeSwipe: QS.Quickshell.execDetached(["/usr/bin/hyprctl", "eval",
+            "local p = rawget(_G, 'MIOS_INPUT_POLICY') if p and p.gesture then p.gesture('" + root.touchEdgeGesture + "') end"])
     }
 
     QS.PanelWindow {
@@ -425,7 +440,7 @@ QS.Scope {
                 if (e && !e.noDisplay && !ids.has(e.id)) { ids.add(e.id); result.push(e) }
             }
             const pinnedList = DockLamp.effectivePinned(theme.dockPinned)
-            pinnedList.forEach(id => add(QS.DesktopEntries.heuristicLookup(id)))
+            pinnedList.forEach(id => add(root.applications.find(e => DockLamp.canonAppId(e).toLowerCase() === String(id).toLowerCase()) || QS.DesktopEntries.heuristicLookup(id)))
             ToplevelManager.toplevels.values.forEach(t => {
                 if (!result.some(e => root.owns(e, t))) {
                     const looked = QS.DesktopEntries.heuristicLookup(t.appId)
@@ -790,7 +805,8 @@ QS.Scope {
                                 anchors.centerIn: parent
                                 width: Math.min(dock.tileWidth, dock.theme.appIcon)
                                 height: width
-                                source: QS.Quickshell.iconPath(modelData.icon, true)
+                                source: DockLamp.iconSource(modelData)
+                                opacity: modelData.meshService && modelData.meshState !== "online" ? 0.45 : 1
                                 fillMode: Image.PreserveAspectFit
                                 scale: tileMouse.containsMouse ? dock.hoverMagScale : 1.0
                                 Behavior on scale { NumberAnimation { duration: DockConfig.hoverMs; easing.type: Easing.OutCubic } }

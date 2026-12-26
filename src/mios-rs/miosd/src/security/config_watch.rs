@@ -14,7 +14,7 @@ pub enum Action {
     Apply,
     /// Remove the watch and put Fedora's `task,never` rule back
     Remove,
-    /// Who changed what since a time ausearch knows (today, recent, this-week, ...)
+    /// Who changed what since a day (2026-12-22) or a time ausearch knows (today, recent, this-week, ...)
     Report {
         #[arg(long, default_value = "today")]
         since: String,
@@ -134,11 +134,25 @@ fn parse_changes(csv: &str) -> Result<BTreeMap<Change, usize>, String> {
     Ok(out)
 }
 
+/// ausearch reads a day only as its locale writes it, and `tool` runs it with LC_ALL=C.
+fn start(since: &str) -> String {
+    chrono::NaiveDate::parse_from_str(since, "%Y-%m-%d")
+        .map_or_else(|_| since.to_string(), |d| d.format("%m/%d/%y").to_string())
+}
+
 pub fn changes(since: &str) -> Result<BTreeMap<Change, usize>, String> {
     // --input-logs: without a terminal ausearch would read standard input.
     match tool(
         "ausearch",
-        &["--input-logs", "-k", KEY, "-ts", since, "--format", "csv"],
+        &[
+            "--input-logs",
+            "-k",
+            KEY,
+            "-ts",
+            &start(since),
+            "--format",
+            "csv",
+        ],
         "",
     ) {
         Ok(csv) => parse_changes(&csv),
@@ -213,6 +227,17 @@ mod tests {
             "-a always,exit -F arch=b64 -F dir=/etc/mios -F perm=wa -F key={KEY}"
         )));
         assert!(text.iter().any(|r| r.contains("-F path=/etc/p.json")));
+    }
+
+    #[test]
+    fn a_day_is_given_the_way_ausearch_reads_it() {
+        for (given, passed) in [
+            ("2026-12-22", "12/22/26"),
+            ("today", "today"),
+            ("2026-13-01", "2026-13-01"),
+        ] {
+            assert_eq!(start(given), passed);
+        }
     }
 
     #[test]

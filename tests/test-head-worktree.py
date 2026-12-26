@@ -1032,6 +1032,14 @@ class RuntimeProfileTests(unittest.TestCase):
 
 class FleetHandoffTests(unittest.TestCase):
     def setUp(self):
+        manifest_root = tempfile.TemporaryDirectory()
+        self.addCleanup(manifest_root.cleanup)
+        for isolate in (patch.object(launcher, "FLEET_DIR", Path(manifest_root.name)),
+                        patch.object(launcher, "_FLEET_RUN", None),
+                        patch.dict(launcher._FLEET_RUNS, clear=True),
+                        patch.dict(launcher._FLEET_LAST_RUNS, clear=True)):
+            isolate.start()
+            self.addCleanup(isolate.stop)
         self.nodes = ["node-a", "node-b"]
         self.release = "a" * 40
         self.tasks = [{"id": f"task-{i}", "node": self.nodes[i % 2], "title": f"Task {i}",
@@ -1844,6 +1852,401 @@ class FolderTrustTests(unittest.TestCase):
         self.assertEqual(blocked["state"], "blocked")
         self.assertEqual(blocked["blocker"], "folder_trust_conflicting_settings")
         self.assertEqual(blocked["folder_trust"], "blocked")
+
+
+class FleetMultiRunCoexistenceTests(unittest.TestCase):
+    def setUp(self):
+        import json as _json, shutil as _shutil, threading as _threading
+        self._json = _json
+        self._shutil = _shutil
+        self._threading = _threading
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.fleet_dir = Path(self.temp.name) / "fleet-workflow"
+        self.fleet_dir.mkdir(mode=0o755)
+        self.runs_dir = self.fleet_dir / "runs"
+        self.runs_dir.mkdir(mode=0o755)
+        self.ledger_dir = Path(self.temp.name) / "ledger"
+        self.ledger_dir.mkdir(mode=0o700)
+        self.release = "a" * 40
+        self.node = "mios-b550"
+        self.ctx = {
+            "generation": "0" * 64,
+            "head_id": "head-mios-4ae60-00000000",
+            "visible": True,
+            "head_worktree": self.temp.name,
+            "head_revision": self.release,
+            "socket": "mios-human",
+            "head_pane": "%16",
+            "ui": ["tmux", "-L", "mios-human"],
+        }
+        self.api = {
+            "_config": lambda: {
+                "shared_login": {"machine": self.node},
+                "mcp": {"tmux": {"max_slots": 64, "workspace": {"dispatch": {"head_interval_s": 5}}}},
+            },
+            "_agent_relay_call": lambda name, req: {"agent_id": self.ctx["head_id"]},
+        }
+        self._orig_run = launcher._FLEET_RUN
+        self._orig_runs = dict(launcher._FLEET_RUNS)
+        self._orig_last = dict(launcher._FLEET_LAST_RUNS)
+        launcher._FLEET_RUN = None
+        launcher._FLEET_RUNS.clear()
+        launcher._FLEET_LAST_RUNS.clear()
+        self.addCleanup(self._restore_fleet_globals)
+
+    def _restore_fleet_globals(self):
+        for r in list(launcher._FLEET_RUNS.values()):
+            r["stop"].set()
+        launcher._FLEET_RUN = self._orig_run
+        launcher._FLEET_RUNS.clear()
+        launcher._FLEET_RUNS.update(self._orig_runs)
+        launcher._FLEET_LAST_RUNS.clear()
+        launcher._FLEET_LAST_RUNS.update(self._orig_last)
+
+    def _manifest(self, run_id, task_ids):
+        return {
+            "run_id": run_id,
+            "release": self.release,
+            "head_nodes": [self.node],
+            "tasks": [
+                {"id": tid, "node": self.node, "title": f"Title {tid}", "scope": f"scope/{tid}", "task": f"Do {tid}"}
+                for tid in task_ids
+            ],
+        }
+
+    def _write_json(self, path, data):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.chmod(0o755)
+        path.write_text(self._json.dumps(data, sort_keys=True), encoding="utf-8")
+        path.chmod(0o644)
+
+    def _patch_root_uid(self):
+        orig_lstat = Path.lstat
+        orig_fstat = os.fstat
+        fleet_prefix = str(self.fleet_dir)
+
+        def fake_stat(st):
+            vals = list(st)
+            vals[4] = 0  # st_uid = 0 (root) while preserving real st_mode/symlinks
+            return os.stat_result(vals)
+
+        def fake_lstat(p):
+            st = orig_lstat(p)
+            return fake_stat(st) if str(p).startswith(fleet_prefix) else st
+
+        def fake_fstat(fd):
+            st = orig_fstat(fd)
+            try:
+                target = os.readlink(f"/proc/self/fd/{fd}")
+            except OSError:
+                return st
+            return fake_stat(st) if target.startswith(fleet_prefix) else st
+
+        return (
+            patch.object(launcher, "FLEET_DIR", self.fleet_dir),
+            patch.object(Path, "lstat", fake_lstat),
+            patch.object(launcher.os, "fstat", fake_fstat),
+        )
+
+    def test_two_run_coexistence_preserves_legacy_and_admits_fresh_run(self):
+        legacy_m = self._manifest("fleet-legacy-01", ["task_leg_1"])
+        fresh_m = self._manifest("fleet-fresh-02", ["task_new_1", "task_new_2"])
+        self._write_json(self.fleet_dir / "tasks.json", legacy_m)
+        self._write_json(self.runs_dir / "fleet-fresh-02" / "tasks.json", fresh_m)
+        legacy_before = (self.fleet_dir / "tasks.json").read_bytes()
+
+        p_dir, p_lstat, p_fstat = self._patch_root_uid()
+        ledger = launcher.Ledger(self.ledger_dir, 64)
+        # Seed a legacy receipt that must stay untouched.
+        leg_key = launcher.digest(["fleet-legacy-01", "task_leg_1"])[:32]
+        ledger._write({
+            "launch_id": "1" * 64, "request_id": "fleet-r-" + leg_key, "worker_id": "fleet-w-" + leg_key,
+            "task_id": "task_leg_1", "agent": "claude", "state": "cli_started", "generation": "9" * 64,
+            "head_id": "head-old", "pane": "%99", "execution": "interactive",
+        })
+        reg_tasks = {tid: {"id": tid, "status": "pending", "owner": ""} for tid in ("task_leg_1", "task_new_1", "task_new_2")}
+        reg_state = (list(reg_tasks.values()), reg_tasks)
+
+        with p_dir, p_lstat, p_fstat, \
+                patch.object(launcher, "_config", return_value=self.api["_config"]()), \
+                patch.object(launcher, "_ledger", return_value=ledger), \
+                patch.object(launcher, "_fleet_registry", return_value=Path(self.temp.name)), \
+                patch.object(launcher, "_fleet_registry_state", return_value=reg_state), \
+                patch.object(launcher, "_fleet_revision", return_value=self.release):
+            # 1. Idle context lists both runs without overwriting legacy primary run_id.
+            idle = launcher._fleet_workflow(self.api, self.ctx)
+            self.assertEqual(idle["state"], "awaiting_instruction")
+            self.assertEqual(idle["run_id"], "fleet-legacy-01")
+            self.assertEqual([r["run_id"] for r in idle["available_runs"]], ["fleet-legacy-01", "fleet-fresh-02"])
+
+            # 2. Authorize fresh run and verify assignments admit cleanly while legacy stays intact.
+            _, fresh_csum, fresh_path = launcher._fleet_load_run("fleet-fresh-02")
+            launcher._FLEET_RUNS["fleet-fresh-02"] = {
+                "run_id": "fleet-fresh-02", "generation": self.ctx["generation"], "target": 2,
+                "agent": "codex", "head_id": self.ctx["head_id"], "node": self.node,
+                "checksum": fresh_csum, "manifest_path": str(fresh_path), "baseline": self.release,
+                "task_ids": {"task_new_1", "task_new_2"}, "worktrees": set(),
+                "stop": self._threading.Event(),
+            }
+            plan = launcher._fleet_workflow(self.api, self.ctx)
+            self.assertEqual(plan["state"], "ready")
+            self.assertEqual(plan["run_id"], "fleet-fresh-02")
+            self.assertEqual([a["task_id"] for a in plan["assignments"]], ["task_new_1", "task_new_2"])
+
+            # 3. Exact assignment admission passes for fresh run, while cross-run task fails closed.
+            admit_args = dict(plan["assignments"][0], agent="codex")
+            admitted = launcher._fleet_workflow(self.api, self.ctx, admit_args)
+            self.assertEqual(admitted["run_id"], "fleet-fresh-02")
+            with self.assertRaisesRegex(launcher.Blocked, "^fleet_assignment_mismatch$"):
+                launcher._fleet_workflow(self.api, self.ctx, {
+                    "task_id": "task_leg_1", "request_id": "req-other", "worker_id": "w-other",
+                    "agent": "codex", "revision": self.release, "worktree": "auto", "task": "x",
+                })
+            # 4. Legacy manifest & receipt are byte-for-byte untouched.
+            self.assertEqual((self.fleet_dir / "tasks.json").read_bytes(), legacy_before)
+            self.assertEqual(ledger.get("1" * 64)["worker_id"], "fleet-w-" + leg_key)
+
+    def test_negative_forged_duplicate_tampered_traversal_unsafe_and_replay(self):
+        p_dir, p_lstat, p_fstat = self._patch_root_uid()
+        with p_dir, p_lstat, p_fstat:
+            # Invalid / path traversal run IDs
+            for bad in ("../escape", "a/b", "a\\b", ".", "..", "a\0b", ""):
+                with self.subTest(bad=bad), self.assertRaisesRegex(launcher.Blocked, "^fleet_run_id_invalid$"):
+                    launcher._fleet_load_run(bad)
+
+            # Forged run_id inside per-run manifest
+            self._write_json(self.runs_dir / "fleet-forged" / "tasks.json", self._manifest("fleet-other", ["t1"]))
+            with self.assertRaisesRegex(launcher.Blocked, "^fleet_manifest_mismatch$"):
+                launcher._fleet_load_run("fleet-forged")
+            self._shutil.rmtree(self.runs_dir / "fleet-forged")
+
+            # Duplicate run_id across legacy and per-run
+            dup = self._manifest("fleet-dup-01", ["t1"])
+            self._write_json(self.fleet_dir / "tasks.json", dup)
+            self._write_json(self.runs_dir / "fleet-dup-01" / "tasks.json", dup)
+            with self.assertRaisesRegex(launcher.Blocked, "^fleet_run_id_duplicate$"):
+                launcher._fleet_load_run("fleet-dup-01")
+            with self.assertRaisesRegex(launcher.Blocked, "^fleet_run_id_duplicate$"):
+                launcher._fleet_manifests()
+            self._shutil.rmtree(self.runs_dir / "fleet-dup-01")
+            (self.fleet_dir / "tasks.json").unlink()
+
+            # Tampered checksum after START fails closed
+            good = self._manifest("fleet-tamper-01", ["t1"])
+            tpath = self.runs_dir / "fleet-tamper-01" / "tasks.json"
+            self._write_json(tpath, good)
+            _, orig_csum, _ = launcher._fleet_load_run("fleet-tamper-01")
+            launcher._FLEET_RUNS["fleet-tamper-01"] = {
+                "run_id": "fleet-tamper-01", "generation": self.ctx["generation"], "target": 1,
+                "agent": "codex", "head_id": self.ctx["head_id"], "node": self.node,
+                "checksum": orig_csum, "manifest_path": str(tpath), "baseline": self.release,
+                "task_ids": {"t1"}, "worktrees": set(), "stop": self._threading.Event(),
+            }
+            self._write_json(tpath, self._manifest("fleet-tamper-01", ["t1", "t2"]))
+            with patch.object(launcher, "_config", return_value=self.api["_config"]()):
+                res = launcher._fleet_workflow(self.api, self.ctx, run_id="fleet-tamper-01")
+                self.assertEqual(res, {"state": "waiting", "blocker": "fleet_explicit_start_required"})
+            launcher._FLEET_RUNS.pop("fleet-tamper-01", None)
+
+            # Unsafe directory mode (group-writable) and symlinked run dir fail closed
+            (self.runs_dir / "fleet-tamper-01").chmod(0o775)
+            with self.assertRaisesRegex(launcher.Blocked, "^fleet_directory_unsafe$"):
+                launcher._fleet_load_run("fleet-tamper-01")
+            (self.runs_dir / "fleet-tamper-01").chmod(0o755)
+            sym = self.runs_dir / "fleet-sym-01"
+            sym.symlink_to(self.runs_dir / "fleet-tamper-01")
+            with self.assertRaisesRegex(launcher.Blocked, "^fleet_directory_unsafe$"):
+                launcher._fleet_load_run("fleet-sym-01")
+            sym.unlink()
+
+            # Replay of already-reserved worker_id fails closed
+            ledger = launcher.Ledger(self.ledger_dir, 64)
+            key = launcher.digest(["fleet-tamper-01", "t1"])[:32]
+            ledger._write({
+                "launch_id": "2" * 64, "request_id": "fleet-r-" + key, "worker_id": "fleet-w-" + key,
+                "task_id": "t1", "agent": "codex", "state": "admitted", "generation": self.ctx["generation"],
+                "head_id": self.ctx["head_id"],
+            })
+            _, new_csum, _ = launcher._fleet_load_run("fleet-tamper-01")
+            launcher._FLEET_RUNS["fleet-tamper-01"] = {
+                "run_id": "fleet-tamper-01", "generation": self.ctx["generation"], "target": 2,
+                "agent": "codex", "head_id": self.ctx["head_id"], "node": self.node,
+                "checksum": new_csum, "manifest_path": str(tpath), "baseline": self.release,
+                "task_ids": {"t1", "t2"}, "worktrees": set(), "stop": self._threading.Event(),
+            }
+            with patch.object(launcher, "_config", return_value=self.api["_config"]()), \
+                    patch.object(launcher, "_ledger", return_value=ledger), \
+                    patch.object(launcher, "_fleet_registry", return_value=Path(self.temp.name)), \
+                    patch.object(launcher, "_fleet_revision", return_value=self.release):
+                with self.assertRaisesRegex(launcher.Blocked, "^fleet_assignment_already_reserved$"):
+                    launcher._fleet_workflow(self.api, self.ctx, {
+                        "task_id": "t1", "request_id": "fleet-r-" + key, "worker_id": "fleet-w-" + key,
+                        "task": "Title t1\nOwned scope: scope/t1\nDo t1", "revision": self.release,
+                        "worktree": "auto", "agent": "codex",
+                    })
+            launcher._FLEET_RUNS.pop("fleet-tamper-01", None)
+
+    def test_dual_run_concurrent_start_refill_stop_and_isolation(self):
+        run_a = self._manifest("fleet-run-a", ["task_a1"])
+        run_b = self._manifest("fleet-run-b", ["task_b1"])
+        run_overlap = self._manifest("fleet-run-c", ["task_a1"])
+        self._write_json(self.runs_dir / "fleet-run-a" / "tasks.json", run_a)
+        self._write_json(self.runs_dir / "fleet-run-b" / "tasks.json", run_b)
+        self._write_json(self.runs_dir / "fleet-run-c" / "tasks.json", run_overlap)
+
+        p_dir, p_lstat, p_fstat = self._patch_root_uid()
+        ledger = launcher.Ledger(self.ledger_dir, 64)
+        token = "t" * 40
+        api = dict(self.api, _agent_cli_config=lambda: {"tools": [{"name": "codex"}]})
+        reg_tasks = {tid: {"id": tid, "status": "pending", "owner": ""} for tid in ("task_a1", "task_b1")}
+        reg_state = (list(reg_tasks.values()), reg_tasks)
+
+        with p_dir, p_lstat, p_fstat, \
+                patch.object(launcher, "_config", return_value=self.api["_config"]()), \
+                patch.object(launcher, "_ledger", return_value=ledger), \
+                patch.object(launcher, "_find_worker", return_value=None), \
+                patch.object(launcher, "_fleet_registry", return_value=Path(self.temp.name)), \
+                patch.object(launcher, "_fleet_registry_state", return_value=reg_state), \
+                patch.object(launcher, "_fleet_revision", return_value=self.release), \
+                patch.object(launcher, "interactive_args", return_value=[]), \
+                patch.object(launcher, "worker_prompt_templates", return_value={}), \
+                patch.object(launcher, "_native_executable", return_value="/usr/bin/codex"), \
+                patch.object(launcher, "_provider_preflight", return_value="ok"), \
+                patch.object(launcher, "_fleet_refill", lambda _api, r, _tok, lk: (r["stop"].wait(5), lk.close())):
+            r1 = launcher._fleet_control(api, self.ctx, launcher.START, {
+                "run_id": "fleet-run-a", "generation": self.ctx["generation"], "head_token": token,
+                "agent": "codex", "target": 2, "instruction": "Start run A",
+            })
+            r2 = launcher._fleet_control(api, self.ctx, launcher.START, {
+                "run_id": "fleet-run-b", "generation": self.ctx["generation"], "head_token": token,
+                "agent": "codex", "target": 2, "instruction": "Start run B",
+            })
+            self.assertEqual(r1["state"], "authorized")
+            self.assertEqual(r2["state"], "authorized")
+            self.assertTrue((self.ledger_dir / ".fleet.fleet-run-a.lock").exists())
+            self.assertTrue((self.ledger_dir / ".fleet.fleet-run-b.lock").exists())
+            # Overlapping task across concurrent runs fails closed
+            with self.assertRaisesRegex(launcher.Blocked, "^fleet_run_task_overlap$"):
+                launcher._fleet_control(api, self.ctx, launcher.START, {
+                    "run_id": "fleet-run-c", "generation": self.ctx["generation"], "head_token": token,
+                    "agent": "codex", "target": 1, "instruction": "Start overlapping run C",
+                })
+            # Stopping run B leaves run A active and unaffected
+            stopped = launcher._fleet_control(api, self.ctx, launcher.STOP, {
+                "run_id": "fleet-run-b", "generation": self.ctx["generation"], "head_token": token,
+            })
+            self.assertEqual(stopped["state"], "stopping")
+            self.assertTrue(launcher._FLEET_RUNS["fleet-run-b"]["stop"].is_set())
+            self.assertFalse(launcher._FLEET_RUNS["fleet-run-a"]["stop"].is_set())
+            plan_a = launcher._fleet_workflow(api, self.ctx, run_id="fleet-run-a")
+            self.assertEqual(plan_a["state"], "ready")
+            self.assertEqual(plan_a["run_id"], "fleet-run-a")
+            launcher._fleet_control(api, self.ctx, launcher.STOP, {
+                "run_id": "fleet-run-a", "generation": self.ctx["generation"], "head_token": token,
+            })
+
+    def test_stale_claim_without_receipt_routes_to_recovery_and_explicit_worktree_binds(self):
+        m = self._manifest("fleet-wt-01", ["task_claimed_1", "task_free_2"])
+        m["tasks"][0]["worktree"] = "/var/lib/mios/worktrees/codex-t3485-resolver"
+        m["tasks"][0]["worker_id"] = "codex-t3485-resolver"
+        m["tasks"][1]["worktree"] = "/var/lib/mios/worktrees/codex-t167-firstboot"
+        planned = launcher._fleet_plan(m, self.node)
+        self.assertEqual(planned["assignments"][0]["worktree"], "/var/lib/mios/worktrees/codex-t3485-resolver")
+        self.assertEqual(planned["assignments"][1]["worktree"], "/var/lib/mios/worktrees/codex-t167-firstboot")
+        # Invalid relative / traversal worktree rejected
+        bad = self._manifest("fleet-wt-bad", ["t1"])
+        bad["tasks"][0]["worktree"] = "../escape"
+        with self.assertRaisesRegex(launcher.Blocked, "^fleet_task_invalid$"):
+            launcher._fleet_plan(bad, self.node)
+        # Claim without receipt routes to recovery without resetting owner
+        rows = {
+            "task_claimed_1": {"id": "task_claimed_1", "status": "pending", "owner": "codex-t3485-resolver"},
+            "task_free_2": {"id": "task_free_2", "status": "pending", "owner": ""},
+        }
+        planned["target"] = 2
+        win = launcher._fleet_window(planned, m, ([rows["task_free_2"]], rows))
+        self.assertEqual(win["recovery_count"], 1)
+        self.assertEqual(win["recovery"][0]["blocker"], "claim_without_receipt")
+        self.assertEqual(win["recovery"][0]["owner"], "codex-t3485-resolver")
+        self.assertEqual([a["task_id"] for a in win["assignments"]], ["task_free_2"])
+
+    def test_real_launch_entrypoint_per_run_legacy_present_absent_and_failed_claim(self):
+        # End-to-end through launcher.call(api, launcher.LAUNCH, ...) with temp ledger + fake native boundary.
+        for legacy_present in (True, False):
+            with self.subTest(legacy_present=legacy_present):
+                if (self.fleet_dir / "tasks.json").exists():
+                    (self.fleet_dir / "tasks.json").unlink()
+                if legacy_present:
+                    self._write_json(self.fleet_dir / "tasks.json", self._manifest("fleet-legacy-99", ["task_old_99"]))
+                fresh_m = self._manifest("fleet-e2e-01", ["task_e2e_1", "task_e2e_2"])
+                self._write_json(self.runs_dir / "fleet-e2e-01" / "tasks.json", fresh_m)
+                ledger_dir = Path(self.temp.name) / f"ledger-e2e-{legacy_present}"
+                ledger_dir.mkdir(mode=0o700, exist_ok=True)
+                ledger = launcher.Ledger(ledger_dir, 64)
+                p_dir, p_lstat, p_fstat = self._patch_root_uid()
+                token = "t" * 40
+                wt_ok = Path(self.temp.name) / f"wt-e2e-{legacy_present}"
+                wt_ok.mkdir(exist_ok=True)
+                claims = {}
+                launched = []
+
+                def fake_fleet_task(_root, *cmd):
+                    if cmd[0] == "claim":
+                        if cmd[1] == "task_e2e_2":
+                            raise launcher.Blocked("claim_conflict")
+                        claims[cmd[1]] = cmd[2]
+                        return "ok"
+                    if cmd[0] == "next":
+                        return self._json.dumps([
+                            {"id": tid, "status": "pending", "owner": claims.get(tid, "")}
+                            for tid in ("task_e2e_1", "task_e2e_2")
+                        ])
+                    return ""
+
+                def fake_split(_api, _ctx, _ledger, row, _budget):
+                    launched.append((row["task_id"], row["worker_id"]))
+                    return {"managed": True, "pane": "%77", "cli_pid": 4242, "bootstrap_pid": 4241}
+
+                api = dict(self.api, _agent_cli_config=lambda: {"tools": [{"name": "codex", "command": ["codex"]}]})
+                reg_tasks = {tid: {"id": tid, "status": "pending", "owner": ""} for tid in ("task_e2e_1", "task_e2e_2")}
+                reg_state = (list(reg_tasks.values()), reg_tasks)
+
+                with p_dir, p_lstat, p_fstat, \
+                        patch.object(launcher, "_head_context", return_value=self.ctx), \
+                        patch.object(launcher, "_config", return_value={"shared_login": {"machine": self.node}, "mcp": {"tmux": {"max_slots": 64, "workspace": {"dispatch": {"head_interval_s": 5}}}, "agents": {"max_message_bytes": 16384}}}), \
+                        patch.object(launcher, "_ledger", return_value=ledger), \
+                        patch.object(launcher, "_find_worker", return_value=None), \
+                        patch.object(launcher, "_fleet_registry", return_value=Path(self.temp.name)), \
+                        patch.object(launcher, "_fleet_registry_state", return_value=reg_state), \
+                        patch.object(launcher, "_fleet_revision", return_value=self.release), \
+                        patch.object(launcher, "_fleet_task", side_effect=fake_fleet_task), \
+                        patch.object(launcher, "ensure_worker_worktree", side_effect=lambda _hw, wid, *_, **__: str(wt_ok / wid)), \
+                        patch.object(launcher, "validate_request", side_effect=lambda a, *_, **__: dict(a, socket="mios-human", head_pane="%16", head_id=self.ctx["head_id"], generation=self.ctx["generation"])), \
+                        patch.object(launcher, "interactive_args", return_value=[]), \
+                        patch.object(launcher, "worker_prompt_templates", return_value={}), \
+                        patch.object(launcher, "_native_executable", return_value="/usr/bin/codex"), \
+                        patch.object(launcher, "_provider_preflight", return_value="ok"), \
+                        patch.object(launcher, "_split_tile", side_effect=fake_split):
+                    _, csum, fpath = launcher._fleet_load_run("fleet-e2e-01")
+                    launcher._FLEET_RUNS["fleet-e2e-01"] = {
+                        "run_id": "fleet-e2e-01", "generation": self.ctx["generation"], "target": 2,
+                        "agent": "codex", "head_id": self.ctx["head_id"], "node": self.node,
+                        "checksum": csum, "manifest_path": str(fpath), "baseline": self.release,
+                        "task_ids": {"task_e2e_1", "task_e2e_2"}, "worktrees": set(), "stop": self._threading.Event(),
+                    }
+                    plan = launcher._fleet_workflow(api, self.ctx, run_id="fleet-e2e-01")
+                    a1 = dict(plan["assignments"][0], agent="codex", generation=self.ctx["generation"], head_token=token)
+                    res1 = launcher.call(api, launcher.LAUNCH, a1)
+                    self.assertEqual(res1["state"], "admitted")
+                    self.assertEqual(launched, [("task_e2e_1", a1["worker_id"])])
+                    # Failed claim must not leave an active/admitted receipt stranded
+                    a2 = dict(plan["assignments"][1], agent="codex", generation=self.ctx["generation"], head_token=token)
+                    res2 = launcher.call(api, launcher.LAUNCH, a2)
+                    self.assertEqual(res2["state"], "blocked")
+                    self.assertEqual(res2["blocker"], "fleet_claim_failed")
+                    self.assertEqual(len(launched), 1)
+                    launcher._FLEET_RUNS.pop("fleet-e2e-01", None)
 
 
 if __name__ == "__main__":

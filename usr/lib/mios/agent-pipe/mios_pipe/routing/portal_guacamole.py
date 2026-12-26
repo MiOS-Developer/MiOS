@@ -1,6 +1,6 @@
 # AI-hint: Guacamole browser-desktop gating for the Portal home's desktop rows: which held roles a Windows peer may serve in the browser, the connection id/datasource bound in a client link, the secret-free connection catalog rendered by this host's Guacamole, and the private same-origin handoff to a Linux peer's own Portal. Pure helpers; imports nothing from the Portal.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/lib/mios/agent-pipe/test_mios_portal_home.py, usr/share/mios/mios.toml
-# AI-functions: guacamole_target_roles, guacamole_client_binding, guacamole_bindings, private_browser_host_portal, guacamole_target_available, portal_desktop_href
+# AI-functions: guacamole_target_roles, guacamole_client_binding, guacamole_bindings, guacamole_own_binding, private_browser_host_portal, guacamole_target_available, portal_desktop_href
 
 from __future__ import annotations
 
@@ -57,6 +57,13 @@ def guacamole_bindings(merged: Json, runtime_root: str = "/run") -> set[tuple[st
         return set()
     return {(row["id"], configured_source) for row in doc["data"]
             if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"]}
+
+
+def guacamole_own_binding(bindings: set[tuple[str, str]], labels: set[str]) -> Optional[tuple[str, str]]:
+    """This machine's own MiOS desktop (mios@<one of its names>) in its catalogue. Two matches, or none, pick nothing."""
+    want = {f"mios@{label.strip().lower()}" for label in labels if isinstance(label, str) and label.strip()}
+    found = [b for b in bindings if b[0].lower() in want]
+    return found[0] if len(found) == 1 else None
 
 
 def private_browser_host_portal(target: Json, host: Json, facts: Json) -> str:

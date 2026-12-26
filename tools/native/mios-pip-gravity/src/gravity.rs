@@ -183,6 +183,23 @@ pub fn flank_width(monitor_width: f64, opening_width: f64, margin: f64) -> f64 {
     ((monitor_width - opening_width) / 2.0 - 2.0 * margin).max(0.0)
 }
 
+/// First PiP slot: right rail on landscape, top rail on portrait, inset by the shared margin.
+/// Uses the output's logical size so 1080p, 1440p and 4K land on the same relative rail.
+pub fn launch_anchor(mon: Rect, width: f64, height: f64, margin: f64) -> (f64, f64) {
+    let w = width.max(1.0);
+    let h = height.max(1.0);
+    let m = margin.max(0.0);
+    let (x, y) = if portrait(mon) {
+        (mon.x + m, mon.y + m)
+    } else {
+        (mon.x + mon.w - m - w, mon.y + m)
+    };
+    (
+        x.clamp(mon.x, (mon.right() - w).max(mon.x)),
+        y.clamp(mon.y, (mon.bottom() - h).max(mon.y)),
+    )
+}
+
 /// Aspect-aware size clamp: width bounded by the minimum (absolute px and monitor fraction) and the maximum (monitor
 /// fraction and the largest aspect-true size inside the usable area); height follows the content aspect and is bounded
 /// by the same fraction of the output height (a tall pane on a portrait output). Inside `size_snap` of the minimum,
@@ -1005,6 +1022,22 @@ mod flank_tests {
         assert_eq!(flank_width(1920.0, 960.0, 8.0), 464.0);
         assert_eq!(flank_width(3840.0, 1800.0, 16.0), 988.0);
         assert_eq!(flank_width(400.0, 400.0, 8.0), 0.0);
+    }
+    #[test]
+    fn launch_anchor_is_resolution_aware_and_stays_on_the_rail() {
+        let margin = 8.0;
+        for (mw, mh) in [(1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)] {
+            let mon = Rect::new(0.0, 0.0, mw, mh);
+            let width = flank_width(mw, mw * 0.5, margin).max(160.0);
+            let height = width * 9.0 / 16.0;
+            let (x, y) = launch_anchor(mon, width, height, margin);
+            assert!((x + width + margin - mw).abs() < 0.01, "{mw}x{mh} x={x}");
+            assert!((y - margin).abs() < 0.01, "{mw}x{mh} y={y}");
+            assert!(x >= 0.0 && y >= 0.0 && x + width <= mw && y + height <= mh);
+        }
+        let portrait = Rect::new(0.0, 0.0, 1080.0, 1920.0);
+        let (x, y) = launch_anchor(portrait, 240.0, 426.0, 8.0);
+        assert_eq!((x, y), (8.0, 8.0));
     }
     #[test]
     fn tall_content_fits_without_changing_aspect() {

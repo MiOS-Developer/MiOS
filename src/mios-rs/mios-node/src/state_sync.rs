@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct VectorClock {
@@ -88,6 +89,29 @@ pub struct CompactionStats {
     pub duration_us: u64,
 }
 
+fn quarantine_corrupt_path(path_str: &str) -> PathBuf {
+    let base = PathBuf::from(format!("{}.corrupt", path_str));
+    if !base.exists() {
+        return base;
+    }
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let ts_candidate = PathBuf::from(format!("{}.corrupt.{}", path_str, secs));
+    if !ts_candidate.exists() {
+        return ts_candidate;
+    }
+    let mut seq = 1u64;
+    loop {
+        let candidate = PathBuf::from(format!("{}.corrupt.{}.{}", path_str, secs, seq));
+        if !candidate.exists() {
+            return candidate;
+        }
+        seq = seq.saturating_add(1);
+    }
+}
+
 impl StateStore {
     pub fn new(node_id: u32) -> Self {
         Self {
@@ -100,11 +124,115 @@ impl StateStore {
 
     pub fn with_persistence(node_id: u32, path: impl Into<String>) -> Result<Self> {
         let path_str = path.into();
-        let mut store = if Path::new(&path_str).exists() {
-            Self::load_from_disk(&path_str, node_id).unwrap_or_else(|_| Self::new(node_id))
+        let snapshot_path = Path::new(&path_str);
+        if let Some(parent) = snapshot_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)
+                    .with_context(|| format!("Failed to create state directory {:?}", parent))?;
+            }
+        }
+
+        let mut store = if snapshot_path.exists() {
+            let meta = fs::metadata(snapshot_path)
+                .with_context(|| format!("Failed to stat state snapshot {:?}", snapshot_path))?;
+            if meta.len() > 0 {
+                match Self::load_from_disk(&path_str, node_id) {
+                    Ok(loaded) => loaded,
+                    Err(err) => {
+                        let quarantine_path = quarantine_corrupt_path(&path_str);
+                        fs::rename(snapshot_path, &quarantine_path).with_context(|| {
+                            format!(
+                                "Failed to quarantine corrupt state snapshot {:?} to {:?}",
+                                snapshot_path, quarantine_path
+                            )
+                        })?;
+                        eprintln!(
+                            "⚠️ [MiOS State] Quarantined corrupt snapshot {} to {}: {}",
+                            path_str,
+                            quarantine_path.display(),
+                            err
+                        );
+                        Self::new(node_id)
+                    }
+                }
+            } else {
+                Self::new(node_id)
+            }
         } else {
             Self::new(node_id)
         };
+
+        let log_path = format!("{}.log", path_str);
+        if Path::new(&log_path).exists() {
+            let wal_content = fs::read_to_string(&log_path)
+                .with_context(|| format!("Failed to read state WAL {:?}", log_path))?;
+            let non_empty: Vec<(usize, &str)> = wal_content
+                .lines()
+                .enumerate()
+                .filter_map(|(idx, line)| {
+                    let trimmed = line.trim();
+                    (!trimmed.is_empty()).then_some((idx, trimmed))
+                })
+                .collect();
+            let last_pos = non_empty.len().saturating_sub(1);
+            let mut valid_lines: Vec<&str> = Vec::with_capacity(non_empty.len());
+            let mut dropped_tail = false;
+
+            for (pos, (idx, trimmed)) in non_empty.iter().enumerate() {
+                match serde_json::from_str::<StateElement>(trimmed) {
+                    Ok(elem) => {
+                        store.merge_element_in_memory(elem);
+                        valid_lines.push(trimmed);
+                    }
+                    Err(err) if pos == last_pos => {
+                        eprintln!(
+                            "⚠️ [MiOS State] Dropping truncated last WAL line at {}:{}: {}",
+                            log_path,
+                            idx + 1,
+                            err
+                        );
+                        dropped_tail = true;
+                    }
+                    Err(err) => {
+                        return Err(err).with_context(|| {
+                            format!(
+                                "Failed to parse state WAL entry at {}:{}",
+                                log_path,
+                                idx + 1
+                            )
+                        });
+                    }
+                }
+            }
+
+            if dropped_tail {
+                let tmp_log_path = format!("{}.log.tmp", path_str);
+                {
+                    let mut file = OpenOptions::new()
+                        .create(true)
+                        .write(true)
+                        .truncate(true)
+                        .open(&tmp_log_path)
+                        .with_context(|| {
+                            format!(
+                                "Failed to open temp WAL {:?} for tail cleanup",
+                                tmp_log_path
+                            )
+                        })?;
+                    for line in valid_lines {
+                        writeln!(file, "{}", line).with_context(|| {
+                            format!("Failed to write valid WAL line to {:?}", tmp_log_path)
+                        })?;
+                    }
+                }
+                fs::rename(&tmp_log_path, &log_path).with_context(|| {
+                    format!(
+                        "Failed to replace WAL {:?} after dropping truncated tail",
+                        log_path
+                    )
+                })?;
+            }
+        }
 
         store.persistence_path = Some(path_str);
         Ok(store)
@@ -120,6 +248,8 @@ impl StateStore {
 
     /// Compacts tombstones older than `ttl_ns` relative to `current_time_ns`.
     /// Retains active elements and fresh unexpired tombstones.
+    ///
+    /// Note: pruning is TTL-only; it does not yet verify peer vector-clock acknowledgement.
     pub fn compact_tombstones(&mut self, current_time_ns: u64, ttl_ns: u64) -> CompactionStats {
         let start = std::time::Instant::now();
         let initial_elements = self.elements.len();
@@ -242,17 +372,17 @@ impl StateStore {
         None
     }
 
-    pub fn merge_element(&mut self, remote_elem: StateElement) -> bool {
+    fn merge_element_in_memory(&mut self, remote_elem: StateElement) -> bool {
         let key = remote_elem.key.clone();
 
-        let updated = match self.elements.get(&key) {
+        match self.elements.get(&key) {
             Some(local_elem) => {
                 if remote_elem.timestamp_ns > local_elem.timestamp_ns {
-                    self.elements.insert(key, remote_elem.clone());
+                    self.elements.insert(key, remote_elem);
                     true
                 } else if remote_elem.timestamp_ns == local_elem.timestamp_ns {
                     if remote_elem.originating_node_id > local_elem.originating_node_id {
-                        self.elements.insert(key, remote_elem.clone());
+                        self.elements.insert(key, remote_elem);
                         true
                     } else {
                         false
@@ -262,11 +392,14 @@ impl StateStore {
                 }
             }
             None => {
-                self.elements.insert(key, remote_elem.clone());
+                self.elements.insert(key, remote_elem);
                 true
             }
-        };
+        }
+    }
 
+    pub fn merge_element(&mut self, remote_elem: StateElement) -> bool {
+        let updated = self.merge_element_in_memory(remote_elem.clone());
         if updated {
             self.persist_element(&remote_elem);
         }
@@ -563,6 +696,96 @@ mod tests {
         assert_ne!(
             node_c.get("resurrect.target"),
             node_b.get("resurrect.target")
+        );
+    }
+
+    #[test]
+    fn test_with_persistence_creates_parent_and_replays_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_path = dir.path().join("nested").join("node").join("state.json");
+        let path_str = state_path.to_str().unwrap().to_string();
+
+        // Parent directories do not exist yet; with_persistence creates them.
+        assert!(!state_path.parent().unwrap().exists());
+        let mut store = StateStore::with_persistence(101, &path_str).unwrap();
+        assert!(state_path.parent().unwrap().exists());
+
+        store.set("wal.live".to_string(), b"before-snapshot".to_vec());
+        store.set("wal.deleted".to_string(), b"temp".to_vec());
+        store.delete("wal.deleted");
+        drop(store);
+
+        // No snapshot file written yet, only the append-only WAL log.
+        assert!(!state_path.exists());
+        let log_path = format!("{}.log", path_str);
+        assert!(Path::new(&log_path).exists());
+
+        let log_size_before = fs::metadata(&log_path).unwrap().len();
+        let reloaded = StateStore::with_persistence(101, &path_str).unwrap();
+        assert_eq!(reloaded.get("wal.live"), Some(&b"before-snapshot".to_vec()));
+        assert_eq!(reloaded.get("wal.deleted"), None);
+        assert!(reloaded
+            .replicable_elements()
+            .iter()
+            .any(|e| e.key == "wal.deleted" && e.is_deleted));
+        // Replay must not re-append duplicate entries to the WAL log.
+        let log_size_after = fs::metadata(&log_path).unwrap().len();
+        assert_eq!(log_size_before, log_size_after);
+    }
+
+    #[test]
+    fn test_with_persistence_quarantine_avoids_overwriting_existing_corrupt_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_path = dir.path().join("state.json");
+        let first_corrupt = dir.path().join("state.json.corrupt");
+        let path_str = state_path.to_str().unwrap().to_string();
+
+        fs::write(&first_corrupt, b"previous-corrupt").unwrap();
+        fs::write(&state_path, b"new-corrupt").unwrap();
+
+        let store = StateStore::with_persistence(101, &path_str).unwrap();
+        assert_eq!(store.total_elements_count(), 0);
+        assert_eq!(fs::read(&first_corrupt).unwrap(), b"previous-corrupt");
+        assert!(!state_path.exists());
+
+        let quarantined: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.starts_with("state.json.corrupt.")
+            })
+            .collect();
+        assert_eq!(quarantined.len(), 1);
+        assert_eq!(fs::read(quarantined[0].path()).unwrap(), b"new-corrupt");
+    }
+
+    #[test]
+    fn test_with_persistence_rejects_mid_file_wal_corruption() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_path = dir.path().join("state.json");
+        let log_path = dir.path().join("state.json.log");
+        let path_str = state_path.to_str().unwrap().to_string();
+
+        let elem = StateElement {
+            key: "k.ok".to_string(),
+            value: b"v".to_vec(),
+            timestamp_ns: 100,
+            originating_node_id: 1,
+            is_deleted: false,
+        };
+        let valid_line = serde_json::to_string(&elem).unwrap();
+        fs::write(
+            &log_path,
+            format!("{valid_line}\n{{bad mid\n{valid_line}\n"),
+        )
+        .unwrap();
+
+        let err = StateStore::with_persistence(101, &path_str).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("state.json.log:2"),
+            "expected mid-file WAL error pointing at line 2, got: {msg}"
         );
     }
 }

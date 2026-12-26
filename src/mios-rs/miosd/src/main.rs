@@ -4,6 +4,9 @@
 
 #![warn(clippy::unwrap_used, clippy::panic, clippy::todo)]
 
+mod android;
+#[cfg(target_os = "linux")]
+mod agent_apps;
 #[cfg(target_os = "linux")]
 mod appmenu;
 mod build_log_copy;
@@ -531,6 +534,15 @@ enum Commands {
         /// sync only: regenerate just the /etc/mios/theme bridge
         #[arg(long)]
         bridge_only: bool,
+        /// sync only: global theme refresh, also apply the SSOT dotfiles to HOME (task 2028)
+        #[arg(long)]
+        apply_home: bool,
+        /// sync only: select the global theme refresh (task 2028)
+        #[arg(long)]
+        global: bool,
+        /// sync only: global theme refresh preview, writes nothing (task 2028)
+        #[arg(long)]
+        check: bool,
         /// Repo/system root for the native render|capture verbs (task 2014)
         #[arg(long, default_value = ".")]
         root: String,
@@ -762,6 +774,8 @@ enum Commands {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Drive an Android phone over ADB ([android.adb]). Exit: 3 no phone, 4 unauthorized, 5 offline, 6 several phones, 7 not one element, 124 timeout, 127 no adb
+    Android(android::AndroidArgs),
     /// System-wide CPU isolation and latency tuning ([tune]): `--dry-run` prints the mutation plan, `--apply` performs it with checked writes
     #[cfg(target_os = "linux")]
     Tune {
@@ -785,6 +799,12 @@ enum Commands {
         role_target: String,
         #[arg(long, default_value = "/")]
         root: String,
+    },
+    /// Optional graphical agent app catalog, broker preflight and disposable canary
+    #[cfg(target_os = "linux")]
+    AgentApps {
+        #[command(subcommand)]
+        action: agent_apps::AgentAppsCommand,
     },
     /// The tmux-os launcher: one organised popup for apps, TUIs, running instances and the tmux-os actions ([keybindings.tmux.launcher])
     #[cfg(target_os = "linux")]
@@ -2223,6 +2243,9 @@ async fn main() {
             names,
             dry_run,
             bridge_only,
+            apply_home,
+            global,
+            check,
             root,
         } => {
             if matches!(verb.as_str(), "status" | "sync") {
@@ -2230,6 +2253,15 @@ async fn main() {
                 a.extend(names.iter().cloned());
                 if *bridge_only {
                     a.push("--bridge-only".to_string());
+                }
+                if *global {
+                    a.push("--global".to_string());
+                }
+                if *apply_home {
+                    a.push("--apply-home".to_string());
+                }
+                if *check {
+                    a.push("--check".to_string());
                 }
                 std::process::exit(miosd::dotfiles::cmd::run(&a));
             }
@@ -2550,6 +2582,7 @@ async fn main() {
             }
         }
         Commands::Summary => std::process::exit(summary::run()),
+        Commands::Android(args) => std::process::exit(android::run(args)),
         Commands::Env { arg } => std::process::exit(env::run(arg.clone())),
         #[cfg(target_os = "linux")]
         Commands::SealComposefs(args) => {
@@ -2736,6 +2769,13 @@ async fn main() {
                 "{}",
                 headless::boot_target(std::path::Path::new(root), role_target)
             );
+        }
+        #[cfg(target_os = "linux")]
+        Commands::AgentApps { action } => {
+            if let Err(error) = agent_apps::run(action) {
+                eprintln!("[miosd] agent-apps: {error}");
+                std::process::exit(1);
+            }
         }
         #[cfg(target_os = "linux")]
         Commands::Launcher { action } => {

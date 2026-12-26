@@ -140,6 +140,13 @@ class TestProxyBase(unittest.TestCase):
         self.assertIn('<base href="/portal/proxy/8220/">', rewrite("<head></head>", 8220))
         self.assertIn('<base href="/portal/proxy/8220/x/">', rewrite('<head><base href="/portal/proxy/8220/x/"></head>', 8220, "/"))
 
+    def test_guacamole_decodes_with_plain_images_and_other_apps_are_untouched(self):
+        """Guacamole 1.6.0 freezes for good when one ImageDecoder picture never arrives; the switch must run first."""
+        page = portal_proxy._rewrite_html(self.INDEX, 8220, "/guacamole/")
+        self.assertIn("window.ImageDecoder=undefined", page)
+        self.assertEqual(page.index("<script"), page.index(portal_proxy._GUAC_PLAIN_IMAGES))
+        self.assertNotIn("ImageDecoder", portal_proxy._rewrite_html(self.INDEX, 8080, "/app/"))
+
     def test_a_path_cannot_break_out_of_the_base_attribute(self):
         out = portal_proxy._rewrite_html("<head></head>", 8220, '/"><script>alert(1)</script>/x')
         self.assertNotIn("<script>", out)
@@ -218,7 +225,8 @@ class TestOwnerOnly(unittest.TestCase):
     """The page signs in to Guacamole with the OWNER's login, so only the owner's own Portal session may get it: every
     other signed-in account fails closed, and Guacamole is never even asked for a token for them."""
 
-    def _run(self, session, raises=False, cid=CID, bindings=frozenset(), headers=None, embed=""):
+    def _run(self, session, raises=False, cid=CID, bindings=frozenset(), headers=None, embed="",
+             own="", place=(frozenset(), ())):
         import asyncio
         from unittest import mock
         import types
@@ -240,6 +248,10 @@ class TestOwnerOnly(unittest.TestCase):
         fake_portal.PORTAL_USER, fake_portal.PORTAL_PASSWORD = "machine", "not-a-real-password"
         fake_home = types.ModuleType("mios_pipe.routing.portal_home")
         fake_home._merged = lambda: MERGED
+
+        async def desktop_place(_merged):
+            return set(place[0]), list(place[1])
+        fake_home.desktop_place = desktop_place
         import mios_pipe
         import mios_pipe.routing as routing
         with mock.patch.dict(sys.modules, {"mios_pipe.auth": fake_auth, "mios_pipe.routing.portal": fake_portal,
@@ -249,7 +261,7 @@ class TestOwnerOnly(unittest.TestCase):
                 mock.patch.object(routing, "portal_home", fake_home, create=True), \
                 mock.patch.object(portal_app, "guacamole_token", token), \
                 mock.patch.object(portal_guacamole, "guacamole_bindings", lambda merged: set(bindings)):
-            response = asyncio.run(portal_app.portal_desktop(_Req(headers), cid, embed))
+            response = asyncio.run(portal_app.portal_desktop(_Req(headers), cid, embed, own))
         return response, calls
 
     def test_owner_gets_the_stream_signed_in(self):
@@ -269,6 +281,52 @@ class TestOwnerOnly(unittest.TestCase):
             full, _ = self._run(owner, headers=headers, embed="1")
             self.assertNotIn("<body data-embed>", full.body.decode(), headers)
             self.assertIn('id="bar"', full.body.decode(), headers)
+
+    def test_own_desktop_opens_over_the_mesh_portals_only(self):
+        owner = {"uid": 1000, "is_admin": True, "username": "owner"}
+        peers = ["https://mios-ps5.tail1.ts.net", "https://portal.tail1.ts.net"]
+        has = {("mios@mios-b550", "mios"), ("mios@mios-ps5", "mios"), ("gnome@mios-b550", "mios")}
+        framed = {"sec-fetch-dest": "iframe", "sec-fetch-site": "same-site"}
+        page, calls = self._run(owner, cid="", own="1", bindings=has, headers=framed, place=({"mios-b550"}, peers))
+        body = page.body.decode()
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(page.headers["content-security-policy"], "frame-ancestors 'self' " + " ".join(peers))
+        self.assertIn(CID.rstrip("="), body)
+        cfg = json.loads(re.search(r'id="cfg">(.*?)</script>', body)[1])
+        self.assertEqual((cfg["own"], cfg["parents"]), (True, peers))
+        # No known mesh: only this Portal may show it. Another site, or a named connection from a peer, gets no page.
+        alone, _ = self._run(owner, cid="", own="1", bindings=has, headers=framed, place=({"mios-b550"}, ()))
+        self.assertEqual(alone.headers["content-security-policy"], "frame-ancestors 'self'")
+        for cid, own, site in (("", "1", "cross-site"), (CID, "", "same-site"), (CID, "1", "same-site"), ("", "", "same-site")):
+            r, calls = self._run(owner, cid=cid, own=own, bindings=has, headers={**framed, "sec-fetch-site": site},
+                                 place=({"mios-b550"}, peers))
+            self.assertEqual((r.status_code, calls), (303, []), (cid, own, site))
+        plain, _ = self._run(owner, bindings=has)
+        self.assertEqual(plain.headers["content-security-policy"], "frame-ancestors 'self'")
+        # Nobody but the owner, and no guess between two desktops.
+        for who, code in (({"uid": 2000}, 403), (None, 503)):
+            r, calls = self._run(who, cid="", own="1", bindings=has, headers=framed, place=({"mios-b550"}, peers))
+            self.assertEqual((r.status_code, calls), (code, []))
+        r, calls = self._run(owner, cid="", own="1", bindings=has, headers=framed, place=({"mios-b550", "mios-ps5"}, peers))
+        self.assertEqual((r.status_code, calls), (404, []))
+
+    def test_portal_origins_are_the_named_mesh_portals(self):
+        from mios_pipe.routing import portal_home
+        ssot = {"host_tags": ["tag:mios-blade"], "services": {"items": {
+            "portal": {"enabled": True, "routes": ["portal"]}, "forge": {"enabled": True, "routes": ["forge_http"]}}}}
+        net = {"suffix": "tail1.ts.net", "self": {"dns_name": "mios-b550.tail1.ts.net.", "tags": ["tag:mios-blade"]},
+               "peers": [{"dns_name": "mios-ps5.tail1.ts.net", "tags": ["tag:mios-blade"]},
+                         {"dns_name": "iphone.tail1.ts.net", "tags": []}, {"dns_name": "guest.tail1.ts.net", "tags": ["tag:guest"]},
+                         {"dns_name": "x.other.ts.net", "tags": ["tag:mios-blade"]},
+                         {"dns_name": "a;b.tail1.ts.net", "tags": ["tag:mios-blade"]}]}
+        self.assertEqual(portal_home.portal_origins(ssot, net),
+                         ["https://mios-b550.tail1.ts.net", "https://mios-ps5.tail1.ts.net", "https://portal.tail1.ts.net"])
+        # The shared name counts also on a machine that does not serve it itself: another one does (b550, Dec 2026).
+        ssot["services"]["items"]["portal"]["enabled"] = False
+        self.assertIn("https://portal.tail1.ts.net", portal_home.portal_origins(ssot, net))
+        for suffix in ("", "ts.net", "tail1.example.com", "*.ts.net"):
+            self.assertEqual(portal_home.portal_origins(ssot, {**net, "suffix": suffix}), [], suffix)
 
     def test_other_accounts_never_inherit_the_owners_login(self):
         for who in ({"uid": 2000, "is_admin": False, "username": "gaboo"},
@@ -331,18 +389,40 @@ class TestPageScript(unittest.TestCase):
             "console.log(JSON.stringify([fit(393,852,3,1920,1080),fit(852,393,3,1920,1080),fit(393,852,3,0,0)]))"
         )
         for (w, h), r in zip(((393, 852), (852, 393), (393, 852)), got):
-            self.assertLessEqual(r["width"] * r["scale"], w + 1e-6)
-            self.assertLessEqual(r["height"] * r["scale"], h + 1e-6)
+            # It covers the whole canvas: rounding may cut a sliver off one side, never leave a bar.
+            self.assertGreaterEqual(r["width"] * r["scale"], w - 1e-6)
+            self.assertGreaterEqual(r["height"] * r["scale"], h - 1e-6)
             self.assertAlmostEqual(r["left"], (w - r["width"] * r["scale"]) / 2)
             self.assertAlmostEqual(r["top"], (h - r["height"] * r["scale"]) / 2)
             self.assertTrue(
-                abs(r["width"] * r["scale"] - w) < 1.5 or abs(r["height"] * r["scale"] - h) < 1.5
+                r["width"] * r["scale"] - w < 5 and r["height"] * r["scale"] - h < 5
             )
         self.assertLessEqual(got[0]["pixels"][1], 1080)
         self.assertEqual(
             got[2],
             {"width": 393, "height": 852, "scale": 1, "left": 0, "top": 0, "pixels": [1179, 2556]},
         )
+
+    def test_a_capped_size_is_even_so_the_desktop_can_draw_at_scale_2(self):
+        # 402 x 874 CSS px at dpr 3 under a 1600 px cap was 735 x 1599, which Hyprland can only divide by 1.5.
+        got = _node("console.log(JSON.stringify([[402,874],[440,956],[393,852],[874,402]].map(function(c){"
+                    "return fit(c[0],c[1],3,1600,1600);})))")
+        self.assertEqual(got[0]["pixels"], [732, 1596])
+        for (w, h), r in zip(((402, 874), (440, 956), (393, 852), (874, 402)), got):
+            self.assertEqual([n % 2 for n in r["pixels"]], [0, 0])
+            self.assertLessEqual(max(r["pixels"]), 1600)
+            self.assertGreaterEqual(r["width"] * r["scale"], w - 1e-6)
+            self.assertGreaterEqual(r["height"] * r["scale"], h - 1e-6)
+
+    def test_turning_the_phone_never_asks_for_a_square_desktop(self):
+        # 440 x 956 CSS px turned: the page is wide already while the visual viewport is still tall, and the reverse.
+        got = _node(
+            "console.log(JSON.stringify(["
+            "canvasSize(956,440,956,440,{scale:1,width:440,height:956},440,956),"
+            "canvasSize(440,956,440,956,{scale:1,width:956,height:440},956,440),"
+            "canvasSize(956,440,956,440,{scale:1,width:956,height:200},440,956)]))"
+        )
+        self.assertEqual(got, [{"w": 956, "h": 440}, {"w": 440, "h": 956}, {"w": 956, "h": 200}])
 
     def test_device_keyboard_shrinks_canvas_but_pinch_keeps_it(self):
         got = _node(
@@ -359,6 +439,26 @@ class TestPageScript(unittest.TestCase):
         self.assertEqual(got[2], {"w": 393, "h": 852})  # a pinch keeps the last size
         self.assertEqual(got[3], {"w": 393, "h": 852})
 
+    def test_ios_visible_rect_tracks_keyboard_pan_and_not_pinch(self):
+        got = _node(
+            "console.log(JSON.stringify(["
+            "canvasOrigin(393,852,{w:393,h:500},{scale:1,offsetLeft:0,offsetTop:90},0,0),"
+            "canvasOrigin(393,852,{w:393,h:500},{scale:2,offsetLeft:50,offsetTop:300},0,90),"
+            "canvasOrigin(393,852,{w:393,h:852},{scale:1,offsetLeft:0,offsetTop:90},0,90),"
+            "canvasOrigin(852,393,{w:800,h:350},{scale:1,offsetLeft:500,offsetTop:-2},0,0)]))"
+        )
+        self.assertEqual(got, [{"x":0,"y":90},{"x":0,"y":90},{"x":0,"y":0},{"x":52,"y":0}])
+
+    def test_installed_phone_immersive_default_only(self):
+        got = _node(
+            "console.log(JSON.stringify(["
+            "standaloneMode({navigator:{standalone:true},matchMedia:()=>({matches:false})}),"
+            "standaloneMode({navigator:{},matchMedia:()=>({matches:true})}),"
+            "standaloneMode({navigator:{},matchMedia:()=>({matches:false})}),"
+            "immersiveDefault(true,true),immersiveDefault(true,false),immersiveDefault(false,true)]))"
+        )
+        self.assertEqual(got,[True,True,False,True,False,False])
+
     def test_each_failure_stage_says_what_failed(self):
         base = {
             "loaded": True,
@@ -373,6 +473,7 @@ class TestPageScript(unittest.TestCase):
             "ok": {**base, "drawn": True},
             "connecting": {**base},
             "sign-in": {**base, "found": False, "login": True},
+            "prompt": {**base, "found": True, "asks": True, "ms": 10**9},
             "tunnel": {**base, "state": "TUNNEL_ERROR"},
             "nopage": {**base, "loaded": False, "found": False, "ms": 25000},
             "noclient": {**base, "found": False, "ms": 25000},
@@ -387,6 +488,7 @@ class TestPageScript(unittest.TestCase):
         self.assertEqual(
             (got["connecting"]["stage"], got["connecting"]["fail"]), ("first-frame", False)
         )
+        self.assertEqual(got["prompt"], {"stage": "prompt", "fail": False, "text": ""})
         want = {
             "sign-in": "sign-in",
             "tunnel": "tunnel",
@@ -397,6 +499,36 @@ class TestPageScript(unittest.TestCase):
         for name, stage in want.items():
             self.assertEqual((got[name]["stage"], got[name]["fail"]), (stage, True), name)
             self.assertGreater(len(got[name]["text"]), 15, name)
+
+    def test_adaptive_display_capability_stays_false_without_runtime_proof(self):
+        cfg = {**portal_app.app_config({}), "adaptive_display": True}
+        page = portal_app.desktop_html("/guac", cfg, {"bg":"#000000"}, "Desktop")
+        self.assertIn('"adaptiveDisplay": false', page)
+        self.assertNotIn('"adaptiveDisplay": true', page)
+
+    def test_actual_frame_aspect_and_explicit_native_guac_fill(self):
+        got = _node("""
+          var fixed=displayLayout(393,852,1280,720),
+              portrait=displayLayout(393,852,1179,2556),
+              landscape=displayLayout(852,393,2556,1179),
+              props={autoFit:true,minScale:fixed.fit,maxScale:3,scale:fixed.fit};
+          var filled=setGuacLayout(props,fixed,true),fillScale=props.scale;
+          var reset=setGuacLayout(props,fixed,false);
+          props.autoFit=false;props.minScale=NaN;
+          var refused=setGuacLayout(props,fixed,true);
+          console.log(JSON.stringify({fixed:fixed,portrait:portrait,landscape:landscape,
+            filled:filled,fillScale:fillScale,reset:reset,refused:refused,autoFit:props.autoFit,
+            invalid:displayLayout(0,393,1280,720),unknown:setGuacLayout({},fixed,true)}));
+        """)
+        self.assertFalse(got["fixed"]["matched"])
+        self.assertTrue(got["portrait"]["matched"])
+        self.assertTrue(got["landscape"]["matched"])
+        self.assertGreater(got["fixed"]["fill"],got["fixed"]["fit"])
+        self.assertAlmostEqual(got["fillScale"],852/720)
+        self.assertTrue(got["filled"] and got["reset"] and got["autoFit"])
+        self.assertFalse(got["refused"])
+        self.assertIsNone(got["invalid"])
+        self.assertFalse(got["unknown"])
 
     def test_keysyms(self):
         self.assertEqual(
@@ -410,20 +542,24 @@ class TestPageScript(unittest.TestCase):
 # The stub Guacamole the real page frames: an angular-shaped scope whose client draws (or fails) as the query says.
 _STUB = """<!DOCTYPE html><html><body style="margin:0"><div class="main" id="m" style="width:100%;height:100vh"></div>
 <script>
-var q=new URLSearchParams((location.hash.split("?")[1])||""),how=q.get("how")||"draw",w=0;
+var q=new URLSearchParams((location.hash.split("?")[1])||""),how=q.get("how")||"draw",w=0,h=0;
+window.resizes=[];window.addEventListener("resize",function(){window.resizes.push([innerWidth,innerHeight]);});
 window.taps=[];
 document.addEventListener("pointerdown",function(e){taps.push([e.clientX,e.clientY,innerWidth,innerHeight]);});
 if(how==="login"){document.body.innerHTML='<div class="login-ui"><div class="login-fields"><input type="password"></div></div>';}
 else{
   var layer=document.createElement("canvas");layer.width=layer.height=0;
-  var display={getWidth:function(){return w;},getHeight:function(){return w?720:0;},getDefaultLayer:function(){return {getCanvas:function(){return layer;}};}};
+  var display={getWidth:function(){return w;},getHeight:function(){return h;},getDefaultLayer:function(){return {getCanvas:function(){return layer;}};}};
+  window.remoteFrame=function(width,height){w=width;h=height;layer.width=w;layer.height=h;
+    var x=layer.getContext("2d");x.fillStyle="#000";x.fillRect(0,0,w,h);};
   window.keys=[];
   var client={client:{sendKeyEvent:function(p,k){keys.push([p,k]);},getDisplay:function(){return display;}},
-              clientState:{connectionState:"CONNECTING"},clientProperties:{}};
+              clientState:{connectionState:"CONNECTING"},clientProperties:{autoFit:true,minScale:0.1,maxScale:3,scale:0.1}};
+  window.guacProps=client.clientProperties;
   var scope={client:client,$parent:null,$applyAsync:function(){}};
   window.angular={element:function(){return {scope:function(){return scope;}};}};
   setTimeout(function(){
-    if(how==="draw"||how==="sized"){w=1280;layer.width=1280;layer.height=720;client.clientState.connectionState="CONNECTED";}
+    if(how==="draw"||how==="sized"){w=1280;h=720;layer.width=1280;layer.height=720;client.clientState.connectionState="CONNECTED";}
     // "sized": Guacamole knows the size but nothing is painted yet (a transparent layer), which is not a picture
     if(how==="draw"){var x=layer.getContext("2d");x.fillStyle="#000";x.fillRect(0,0,1280,720);x.fillStyle="#2a6";x.fillRect(100,100,200,80);}
     if(how==="tunnel")client.clientState.connectionState="TUNNEL_ERROR";
@@ -543,6 +679,110 @@ class TestPhoneBrowser(unittest.TestCase):
         finally:
             ctx.close()
 
+    def test_a_phone_fills_a_fixed_frame_by_default_and_does_not_claim_resize(self):
+        ctx = self.browser.new_context(**self.pw.devices["iPhone 13"])
+        try:
+            page = ctx.new_page()
+            page.add_init_script("Object.defineProperty(navigator,'standalone',{value:true})")
+            page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/wide.html")
+            page.wait_for_function("document.body.dataset.stage==='ok'")
+            self.assertEqual(page.locator("body").get_attribute("data-display-aspect"),"letterboxed")
+            self.assertEqual(page.locator("body").get_attribute("data-display-adaptive"),"unverified")
+            frame=page.frame_locator("#stream").locator("body")
+            self.assertFalse(frame.evaluate("()=>window.guacProps.autoFit"))
+            self.assertGreater(frame.evaluate("()=>window.guacProps.scale"),0.5)
+            page.tap("#handle");page.tap("#morebtn");page.tap("#layout")
+            self.assertTrue(frame.evaluate("()=>window.guacProps.autoFit"))
+            self.assertEqual(page.locator("body").get_attribute("data-display-adaptive"),"unverified")
+            page.tap("#morebtn");page.tap("#layout")
+            self.assertFalse(frame.evaluate("()=>window.guacProps.autoFit"))
+        finally:
+            ctx.close()
+
+    def test_home_screen_fullscreen_starts_without_keys_and_refits_real_frame(self):
+        ctx = self.browser.new_context(**self.pw.devices["iPhone 13"])
+        try:
+            page = ctx.new_page()
+            page.add_init_script("Object.defineProperty(navigator,'standalone',{value:true})")
+            page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/wide.html")
+            page.wait_for_function("document.body.dataset.stage==='ok'")
+            self.assertTrue(page.evaluate("document.body.hasAttribute('data-immersive')"))
+            self.assertFalse(page.is_visible(".mios-osk"))
+            self.assertTrue(page.is_visible("#handle"))
+            page.wait_for_function("document.querySelector('#stream').getBoundingClientRect().height > 660")
+            # folded, the handle waits at the right edge halfway down, clear of the desktop's own top bar and dock
+            folded=page.locator("#handle").bounding_box();view=page.viewport_size
+            self.assertGreater(folded["x"]+folded["width"],view["width"]-10)
+            self.assertAlmostEqual(folded["y"]+folded["height"]/2,view["height"]/2,delta=3)
+            page.tap("#handle");page.tap("#morebtn")
+            self.assertLess(page.locator("#handle").bounding_box()["y"],60)
+            self.assertEqual(page.inner_text("#full"),"Exit full screen")
+            page.tap("#full")
+            self.assertFalse(page.evaluate("document.body.hasAttribute('data-immersive')"))
+            self.assertFalse(page.evaluate("document.querySelector('#more').classList.contains('open')"))
+            page.tap("#morebtn");page.tap("#full")
+            self.assertTrue(page.evaluate("document.body.hasAttribute('data-immersive')"))
+            self.assertFalse(page.is_visible(".mios-osk"))
+            # Real framebuffer replacement, without a viewport resize.
+            frame=page.frame_locator("#stream").locator("body")
+            n=frame.evaluate("()=>window.resizes.length")
+            frame.evaluate("()=>window.remoteFrame(720,1280)")
+            page.wait_for_function("n=>document.querySelector('#stream').contentWindow.resizes.length>n",arg=n)
+            page.evaluate("""() => {
+                Object.defineProperties(visualViewport,{height:{configurable:true,value:475},offsetTop:{configurable:true,value:80}});
+                visualViewport.dispatchEvent(new Event('scroll'));
+            }""")
+            page.wait_for_function("Math.abs(document.querySelector('#stream').getBoundingClientRect().top-80)<1.5")
+            self.assertAlmostEqual(page.locator("#stream").bounding_box()["height"],475,delta=2)
+            handle=page.locator("#handle").bounding_box()
+            self.assertGreaterEqual(handle["y"],79)
+            self.assertLessEqual(handle["y"]+handle["height"],555)
+            page.evaluate("""() => {
+                Object.defineProperties(visualViewport,{height:{configurable:true,value:664},offsetTop:{configurable:true,value:0}});
+                visualViewport.dispatchEvent(new Event('resize'));
+            }""")
+            page.wait_for_function("document.querySelector('#stream').getBoundingClientRect().height>660")
+            # Cramped landscape/keyboard height: More must remain a scrollable
+            # visible menu, not extend under the keyboard.
+            page.evaluate("""() => {
+                Object.defineProperties(visualViewport,{height:{configurable:true,value:140},offsetTop:{configurable:true,value:80}});
+                visualViewport.dispatchEvent(new Event('resize'));
+            }""")
+            page.wait_for_function("document.documentElement.style.getPropertyValue('--mios-view-y')==='80px'")
+            page.tap("#handle");page.tap("#morebtn")
+            menu=page.locator("#more").bounding_box()
+            self.assertGreaterEqual(menu["y"],79)
+            self.assertLessEqual(menu["y"]+menu["height"],222)
+            self.assertEqual(page.locator("#more").evaluate("e=>getComputedStyle(e).overflowY"),"auto")
+        finally:
+            ctx.close()
+
+    def test_browser_fullscreen_rejection_and_escape_follow_actual_state(self):
+        ctx=self.browser.new_context(viewport={"width":1100,"height":700})
+        try:
+            page=ctx.new_page()
+            page.add_init_script("""() => {
+                Object.defineProperty(document,'fullscreenEnabled',{value:true});
+                Object.defineProperty(document,'fullscreenElement',{get:()=>window.demoFull||null});
+                Element.prototype.requestFullscreen=()=>Promise.reject(new Error('Denied'));
+                document.exitFullscreen=()=>Promise.reject(new Error('Denied'));
+            }""")
+            page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/draw.html")
+            page.wait_for_function("document.body.dataset.stage==='ok'")
+            page.locator("#handle").click()
+            page.locator("#full").click()
+            page.wait_for_function("document.querySelector('#full').textContent==='Full screen'")
+            self.assertFalse(page.evaluate("document.body.hasAttribute('data-immersive')"))
+            page.evaluate("""() => {window.demoFull=document.documentElement;document.dispatchEvent(new Event('fullscreenchange'));}""")
+            page.wait_for_function("document.body.hasAttribute('data-immersive')")
+            page.locator("#handle").click();page.locator("#full").click()
+            self.assertTrue(page.evaluate("document.body.hasAttribute('data-immersive')"))
+            page.evaluate("""() => {window.demoFull=null;document.dispatchEvent(new Event('fullscreenchange'));}""")
+            page.wait_for_function("!document.body.hasAttribute('data-immersive')")
+            self.assertEqual(page.locator("#full").inner_text(),"Full screen")
+        finally:
+            ctx.close()
+
     def test_device_keyboard_shrinks_and_restores_remote_desktop(self):
         ctx, page = self._page("draw")
         try:
@@ -558,6 +798,22 @@ class TestPhoneBrowser(unittest.TestCase):
                 page.wait_for_function(
                     "h => Math.abs(document.querySelector('#stream').getBoundingClientRect().bottom - h)<1.5",
                     arg=height, timeout=3000)
+        finally:
+            ctx.close()
+
+    def test_a_tap_that_closes_the_glass_keyboard_stays_out_of_the_desktop(self):
+        ctx, page = self._page("draw")
+        try:
+            page.wait_for_function("document.body.dataset.stage==='ok'", timeout=5000)
+            page.evaluate("""()=>{window.ended=[];document.querySelector('.mios-osk').addEventListener('touchend',
+                e=>setTimeout(()=>window.ended.push(e.defaultPrevented),0))}""")
+            for _ in range(8):
+                page.tap(".mios-osk [data-k=Device]")
+                page.wait_for_timeout(60)
+                self.assertEqual(page.evaluate("document.activeElement.id"), "kbd", "the phone's field keeps the focus")
+                page.evaluate("document.getElementById('oskbtn').click()")
+                page.wait_for_selector(".mios-osk", state="visible")
+            self.assertEqual(page.evaluate("window.ended"), [True] * 8)
         finally:
             ctx.close()
 
