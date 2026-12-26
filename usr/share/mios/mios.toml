@@ -5247,7 +5247,7 @@ kvm_device = "/dev/kvm"
 laws = [
   { id = 1,  slug = "USR-OVER-ETC",         applies_to = "both",  enforced_by = "98-drift-checks.sh:check_usr_over_etc" },
   { id = 2,  slug = "NO-MKDIR-IN-VAR",       applies_to = "both",  enforced_by = "98-drift-checks.sh:check_no_mkdir_in_var" },
-  { id = 3,  slug = "BOUND-IMAGES",          applies_to = "bootc", enforced_by = "99-postcheck.sh:check_bound_images" },
+  { id = 3,  slug = "BOUND-IMAGES",          applies_to = "bootc", enforced_by = "99-postcheck.sh:--law \"$_law_id\"" },
   { id = 4,  slug = "BOOTC-CONTAINER-LINT",  applies_to = "bootc", enforced_by = "98-drift-checks.sh:check_lint_is_final" },
   { id = 5,  slug = "UNIFIED-AI-REDIRECTS",  applies_to = "both",  enforced_by = "99-postcheck.sh:UNIFIED-AI-REDIRECTS" },
   { id = 6,  slug = "UNPRIVILEGED-QUADLETS", applies_to = "bootc", enforced_by = "98-drift-checks.sh:check_quadlet_privilege" },
@@ -5261,7 +5261,7 @@ laws = [
   { id = 14, slug = "TARGET-LANGUAGES",      applies_to = "both",  enforced_by = "98-drift-checks.sh:check_target_languages,check_agentpipe_mypy" },
   { id = 15, slug = "DOUBLE-REPO-TRIPLE-CHECK", applies_to = "both", enforced_by = "process:CLAUDE.md/AGENTS.md (both repos); parity via 98-drift-checks.sh checks 22+27" },
   { id = 16, slug = "ONE-TEMPLATE-PER-TYPE",    applies_to = "both", enforced_by = "98-drift-checks.sh:check_template_conformance,check_templates_compilation" },
-  { id = 17, slug = "NO-EVAL-ON-AGENT-ARGS",  applies_to = "both", enforced_by = "98-drift-checks.sh:check_no_eval_on_args; usr/libexec/mios/test_mios_subprocess_safety.py (candidate; mirrored in mios-bootstrap)" },
+  { id = 17, slug = "NO-EVAL-ON-AGENT-ARGS",  applies_to = "both", enforced_by = "98-drift-checks.sh:check_cli_eval_safety" },
   { id = 18, slug = "THIN-GLUE-BUDGET",          applies_to = "both", enforced_by = "98-drift-checks.sh:check_bash_thin_glue_budget" },
 ]
 

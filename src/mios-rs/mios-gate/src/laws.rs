@@ -41,10 +41,11 @@ pub fn executable_text(src: &str) -> String {
     out
 }
 
-/// A shell function definition, the same predicate the drift script's own
-/// targets have always been held to.
+/// A live shell function definition, not a commented example or a declaration
+/// after the script's top-level successful exit.
 fn defines(src: &str, name: &str) -> bool {
-    src.lines().any(|l| {
+    let live = executable_text(src);
+    live.lines().any(|l| {
         let l = l.trim_end();
         l.strip_prefix(name)
             .map(|rest| rest.trim_start().starts_with("()"))
