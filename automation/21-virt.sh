@@ -95,15 +95,17 @@ VIRTIO_VENDORED="$(_mios_pin_get virtio_win vendored noarch)"
 
 VIRTIO_DEST="${MIOS_SHARE_DIR}/virtio/virtio-win.iso"
 mkdir -p "${MIOS_SHARE_DIR}/virtio"
+VIRTIO_TMP="$(mktemp "${MIOS_SHARE_DIR}/virtio/.virtio-win.iso.XXXXXX")"
 if [[ -n "$VIRTIO_VENDORED" && -f "$VIRTIO_VENDORED" ]]; then
-    VIRTIO_GOT="$(sha256sum "$VIRTIO_VENDORED" | awk '{print $1}')"
-    [[ "$VIRTIO_GOT" == "$VIRTIO_SHA256" ]] \
-        || mios_ul_integrity_fail "virtio-win.iso: vendored ${VIRTIO_VENDORED} sha256 ${VIRTIO_GOT} != [build.pins.virtio_win] ${VIRTIO_SHA256}"
-    cp -f -- "$VIRTIO_VENDORED" "$VIRTIO_DEST"
+    cp -f -- "$VIRTIO_VENDORED" "$VIRTIO_TMP" || { rm -f -- "$VIRTIO_TMP"; exit 1; }
+    VIRTIO_GOT="$(sha256sum "$VIRTIO_TMP" | awk '{print $1}')"
+    if [[ "$VIRTIO_GOT" != "$VIRTIO_SHA256" ]]; then
+        rm -f -- "$VIRTIO_TMP"
+        mios_ul_integrity_fail "virtio-win.iso: vendored ${VIRTIO_VENDORED} sha256 ${VIRTIO_GOT} != [build.pins.virtio_win] ${VIRTIO_SHA256}"
+    fi
+    mv -f -- "$VIRTIO_TMP" "$VIRTIO_DEST"
     mios_ok "VirtIO-Win ISO verified from vendored copy (${VIRTIO_GOT:0:16}...)"
 else
-    VIRTIO_TMP="${VIRTIO_DEST}.tmp.$$"
-    rm -f -- "$VIRTIO_TMP"
     mios_fetch_verified "$VIRTIO_URL" "$VIRTIO_TMP" "$VIRTIO_SHA256" "virtio-win.iso" || {
         rc=$?
         rm -f -- "$VIRTIO_TMP"
