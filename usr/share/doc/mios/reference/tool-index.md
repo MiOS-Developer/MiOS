@@ -57,6 +57,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-bench` | MiOS agentic-capability benchmark harness CLI. `score` (OFFLINE, pure): reads a trial-results JSON, prints the CLASSic rollup + pass@k / pass^k (tau-bench) via the tested mios_bench core. `run`... |
 | `usr/libexec/mios/mios-blade` | The `mios blade` verb -- the day-2 face of the blade archetype (WS-BLADE). Writes the HOST tier (/etc/mios/role.conf) and re-runs role-apply, which detects the change and activates the new role... |
 | `usr/libexec/mios/mios-blade-enroll` | Declarative SSOT blade pre-enrollment registry and TPM EK fingerprint parser (task_473, task_2706). |
+| `usr/libexec/mios/mios-bluetooth` | Bluetooth radio status and enable/disable for MiOS Hyprland. Uses the kernel rfkill device when it exists; a host without a radio is reported unsupported and is never treated as having Bluetooth.... |
 | `usr/libexec/mios/mios-boot-chain-verify` | Measures each boot trust boundary on the running host (Secure Boot, UKI, composefs mode, commit signature, fs-verity digest); --enforce fails on a required boundary that does not hold (task_3245). |
 | `usr/libexec/mios/mios-boot-checks` | The start-up health checks, run by greenboot-healthcheck.service. greenboot reboots on a failed required check so the boot loader can fall back to the previous image, so it runs only when there is... |
 | `usr/libexec/mios/mios-bound-images-firstboot` | First-boot bound-image provisioner. Resolve the layered fleet and pull only missing images; publish completion only when every configured image is available. Incomplete runs leave the next boot or... |
@@ -111,6 +112,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-disk-encrypt` | In-place LUKS2 encryption, run by hand only: read-only plan per disk, backup-check, and apply for one disk at a time after the owner's yes and a fresh verified backup. apply is refused unless... |
 | `usr/libexec/mios/mios-doc-distill` | Day-N+1 runner -- distils source comments into the manual and re-renders every derived section, refusing to touch a read-only tree so a booted immutable host no-ops instead of failing. |
 | `usr/libexec/mios/mios-docgen` | A headless document generation engine using Pandoc and LibreOffice to convert markdown/text into office binaries (docx, pptx, xlsx, pdf) or perform format conversions, gated by the... |
+| `usr/libexec/mios/mios-dock-app-inventory` | Read-only XDG desktop inventory joined to MiOS image/SSOT provenance; emits metadata only. |
 | `usr/libexec/mios/mios-docs-index` | Generates a unified index of all system documentation (.md files) across MiOS directories to allow agents to discover and selectively load specific documentation into context via grep or direct path... |
 | `usr/libexec/mios/mios-doctor` | A diagnostic tool for identifying system-level failures in MiOS, checking sudo permissions, hermes-agent status, and mount-namespace escapability to troubleshoot environment issues. |
 | `usr/libexec/mios/mios-dotfiles` | Compatibility command for the authoritative `miosd dotfiles` dispatcher; Python projector selection is governed by [migration].use_rust_projector/[migration].rust_surfaces. |
@@ -164,6 +166,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-host-launch` | Wraps host GUI binaries (e.g., gnome-software) to inject the operator's session environment (DISPLAY, WAYLAND_DISPLAY, DBUS_SESSION_BUS_ADDRESS) via systemd-run when invoked by service-level agents. |
 | `usr/libexec/mios/mios-html` | A shim script that resolves and opens the mios.html configurator in the operator's default browser via a WSL UNC path, mapping "configurator" and "settings" commands to the UI for editing mios.toml. |
 | `usr/libexec/mios/mios-ide-agents` | The IDE's one agent hook. `mios-ide-agents start -- CMD...` prepares the [ide.agents] CLIs, sign-in |
+| `usr/libexec/mios/mios-ide-native-preflight` | Fail closed when a MiOS IDE base lacks SSOT native CLI assets; validate without signing in. |
 | `usr/libexec/mios/mios-ide-ssh` | ssh into the IDE container ([ide.ssh], off by default: [ide.ssh].enabled and the user socket): one connection of the operator's mios-ide-ssh.socket (stdin and stdout are the socket) becomes sshd in... |
 | `usr/libexec/mios/mios-ingest` | Python script for offline ingestion of local files (md, txt, rst, org) into the Postgres+pgvector knowledge table via parameterized mios-pg-query (extended-protocol bound params), utilizing... |
 | `usr/libexec/mios/mios-install-provenance` | Install-provenance record and check. `record` stores the digest of the media an install actually came from (read from the local media, never the registry); `verify` compares the running image digest... |
@@ -333,7 +336,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-wslg-env-import` | Injects WSLg display, Wayland, and PulseAudio environment variables into the systemd --user manager and D-Bus activation environment to ensure GUI applications and Flatpaks can reach the WSLg... |
 | `usr/libexec/mios/mios-xdp` | Native eBPF XDP network fastpath and WireGuard packet router manager (task_746). |
 
-<!-- derived from the AI-hint headers of 303 file(s) matching usr/libexec/mios/mios-* -->
+<!-- derived from the AI-hint headers of 306 file(s) matching usr/libexec/mios/mios-* -->
 <!-- /MIOS-GEN:index:usr/libexec/mios/mios-* -->
 
 ## Generators and repo tooling (`tools/`)
@@ -355,6 +358,7 @@ is generated, its generator is here.
 | `tools/check-projector-coverage.py` | Gate check_projector_coverage: every projected artifact is claimed by a [dotfiles.registry.*] surface and every demoted producer hands off to the engine. |
 | `tools/check-registrations.py` | Commit-time and tree-time assertion that no gate registration was silently dropped: every tools/check-* is called from somewhere, every check_ function is dispatched, no dispatch or negative-test... |
 | `tools/check-release-readiness.py` | Read-only release admission for the exact upstream MiOS build, separate from CI/preview preflight. |
+| `tools/check-rollout-preflight.py` | Read-only rollout receipt/preflight for the existing MiOS provisioning workflow. Maps install type to the build-generated manifest and refuses unsafe activation. Does not deploy, reboot, or change... |
 | `tools/check-runtime.py` | Runtime and unit gates in one module: container names, privileged Quadlets, service URLs, daemon governor coverage, firstboot degrade-open, firstboot provisioners, artifact verification, resolver... |
 | `tools/check-ssot.py` | SSOT-plane drift gates in one module: mios.toml integrity, consumer keys, unit projection, port fallbacks and binding, variant registry, deploy formats, role SSOT, node pool, blade coverage and fleet... |
 | `tools/check-tasks.py` | Task-plane drift gates in one module: the retired TASKS.md table-vs-section parity, AGY task schema, and task id/dependency resolution, over the frozen lists tasks.jsonl keeps (ADR-0028). |
@@ -366,6 +370,9 @@ is generated, its generator is here.
 | `tools/drift-checks.py` | The three largest drift checks, lifted out of their shell heredocs so they can be imported, linted and tested. |
 | `tools/lib/generate-build-scripts.py` | Generates a consolidated markdown reference of all build scripts in execution order, used by agents to map the MiOS build pipeline, i... |
 | `tools/lib/generate-sbom.py` | Parses mios.toml to generate MiOS-SBOM.csv, aggregating package metadata, Quadlet image references, and environment defaults to provide a comp... |
+| `tools/mios-agent-apps-build.py` | Opt-in private graphical agent app image, canonical agent_cli.desktop_apps. |
+| `tools/mios-agent-apps-launch.py` | Opt-in private graphical agent app image, canonical agent_cli.desktop_apps. |
+| `tools/mios-agent-apps-plan.py` | Opt-in private graphical agent app image, canonical agent_cli.desktop_apps. |
 | `tools/mios-artifact-ingest.py` | the ingest validator for the daily out-of-loop artifact bundle. It alone may print ACCEPTED ([artifacts.daily].ingest_validator). |
 | `tools/mios-owui-migration/plan.py` | Pure, fail-closed manifest planner for Open WebUI consolidation. |
 | `tools/mios-owui-migration/sqlite_inventory.py` | Read-only Open WebUI SQLite inventory for consolidation planning; opens the DB read-only and the CLI emits aggregate counts, never records or credentials. |
@@ -400,10 +407,10 @@ is generated, its generator is here.
 | `tools/test_ci-suites.py` | Registry rejection and bounded producer controls for the shared CI workflow helpers. |
 | `tools/test_configurator_security.py` | The Portal's status and goals card: runs the served /portal/status.js and the Portal's own mount in node against hostile labels, old payloads and failed answers. The settings page has its own tests. |
 | `tools/test_conformance_golden.py` | Golden CLI fixture and template conformance test runner against committed independent golden.snap without auto-regeneration. |
-| `tools/test_dedup_helpers.py` | Guards task_3479 (WS-DEDUP): each helper the dead-code audit found copied between libexec/tool scripts is defined once and every former copy-holder imports or sources it. |
 | `tools/test_drift-checks.py` | Sibling test for tools/drift-checks.py; asserts each extracted check is importable, dispatchable and agrees with the shell gate. |
 | `tools/test_generate-gate-index.py` | Sibling test for tools/generate-gate-index.py; proves a row never carries a description belonging to another check. |
 | `tools/test_generator_check_agrees_with_write.py` | Asserts a generator's --check mode compares what its write mode produces; the pairs are read from the gate's own projection-evidence emitter, not listed here. |
+| `tools/test_mios_access_shared.py` | Tests that the people (account rows) come from the shared login database when the machines share one, this machine's own copy first, and from the local pgvector otherwise. |
 | `tools/test_mios_tracked.py` | Fixtures for mios_tracked.py -- proves a dead git and an empty listing both raise instead of reading as a clean, empty tree. |
 | `tools/test_monitor_ports.py` | mios-mon service dots read the procfs LISTEN table instead of connecting to every [ports] service each refresh (a connect probe made xrdp fork and log a failed handshake every 3 s). |
 | `tools/test_monitor_runtime.py` | Verify actual monitor lifecycle restores caller signal handlers before launching another terminal client, including real Linux Textual stale-handler failure. |
@@ -420,7 +427,7 @@ is generated, its generator is here.
 | `tools/verb-template-check.py` | Validates verb command templates against declared verb arguments and synonyms at build time. |
 | `tools/verify-images.py` | Verifies the built deployment artifacts against the SSOT format matrix; an empty or partial build tree is a failure that names the formats that produced nothing. |
 
-<!-- derived from the AI-hint headers of 75 file(s) matching tools/*.py -->
+<!-- derived from the AI-hint headers of 79 file(s) matching tools/*.py -->
 <!-- /MIOS-GEN:index:tools/*.py -->
 
 ## Libraries (`usr/lib/mios`)
@@ -525,6 +532,8 @@ is generated, its generator is here.
 | `usr/lib/mios/agent-pipe/mios_pipe/access/sandbox.py` | WS-A13 risk-tier dispatch-sandbox profile resolver. Pure-stdlib core that maps a verb's permission tier (read|write|interactive) to a Sandb... |
 | `usr/lib/mios/agent-pipe/mios_pipe/access/seccomp.py` | task_210 seccomp filter builder for the risk-tier dispatch sandbox. |
 | `usr/lib/mios/agent-pipe/mios_pipe/access/secset.py` | WS-A14 SSOT-derived security sets. Pure-stdlib resolver that derives the agent-pipe's high-privilege verb set (the taint-firewall + HITL gat... |
+| `usr/lib/mios/agent-pipe/mios_pipe/account_identity.py` | Versioned account identity from the shared login database. The kernel names the caller; a local cache is never the authority. |
+| `usr/lib/mios/agent-pipe/mios_pipe/agent_apps_launch.py` | Optional GUI sidecar launcher catalog. Reads [agent_cli.desktop_apps] when present; never builds an image or opens a display. |
 | `usr/lib/mios/agent-pipe/mios_pipe/approvals.py` | ADR-0033 D2/D3 in the Portal: approval requests of sign-ins (opened by pam_mios_approve.so or the Portal's own second step, shown on the person's unlocked MiOS desktops by ApprovalPrompt.qml,... |
 | `usr/lib/mios/agent-pipe/mios_pipe/auth.py` | Extracted module for auth.py. |
 | `usr/lib/mios/agent-pipe/mios_pipe/context/__init__.py` | context manager package |
@@ -542,6 +551,7 @@ is generated, its generator is here.
 | `usr/lib/mios/agent-pipe/mios_pipe/db.py` | Extracted module for db.py. |
 | `usr/lib/mios/agent-pipe/mios_pipe/dbwrite.py` | Database writer layer extracted from server.py. |
 | `usr/lib/mios/agent-pipe/mios_pipe/devices.py` | Signs a phone or computer in to the Portal without a password: it shows a number, and the person enters that number where they are already signed in, or on the MiOS machine itself. Their list of... |
+| `usr/lib/mios/agent-pipe/mios_pipe/dock_catalog.py` | Account-gated discovery of remotely hosted cluster services and [remote.apps] from the canonical SSOT catalog. |
 | `usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py` | The dock's pinned apps, one ordered list per person in the login database the machines share, so every machine's dock shows the same ones. GET and PUT /portal/dock-pins for the desktop session on... |
 | `usr/lib/mios/agent-pipe/mios_pipe/errors.py` | Typed exception tree + spanned operator diagnostics for SSOT config failures (task_1749). |
 | `usr/lib/mios/agent-pipe/mios_pipe/federation/__init__.py` | federation manager package |
@@ -942,6 +952,7 @@ is generated, its generator is here.
 | `usr/lib/mios/cli/formatter.py` | Dynamic TTY / Rich / JSON / YAML output formatter and adaptive CLI engine (task_457). |
 | `usr/lib/mios/cli/plugin_loader.py` | Dynamic plugin loader and subcommand discovery for MiOS CLI (task_458). |
 | `usr/lib/mios/crawl4ai/mios-crawl4ai-service.py` | FastAPI service providing a persistent crawl4ai/camoufox backend that converts URLs to LLM-ready markdown by maintaining w... |
+| `usr/lib/mios/desktop_inventory.py` | Generative desktop inventory from XDG entries and source/RPM/Flatpak provenance. User-installed apps stay loose; system folders are categories, never a hardcoded app list. |
 | `usr/lib/mios/gateway-agent/__init__.py` | MiOS system and orchestration module providing init capabilities. |
 | `usr/lib/mios/gateway-agent/mcp_client.py` | MiOS system and orchestration module providing mcp client capabilities. |
 | `usr/lib/mios/gateway-agent/server.py` | MiOS system and orchestration module providing server capabilities. |
@@ -960,12 +971,12 @@ is generated, its generator is here.
 | `usr/lib/mios/mios_db_ssot_export.py` | Pure DB-to-TOML projection contract for WS-VECTOR V5 (task_225) -- config_kv rows are the SSOT, mios.toml is a stamped, deterministic, drift-checkable generated export. |
 | `usr/lib/mios/mios_env.py` | Shared environment helper for stripping empty MIOS_* environment variables. |
 | `usr/lib/mios/mios_fleet_peers.py` | Shared declarative MiOS peer eligibility for AI lane discovery; never grants access or proves human ownership. |
-| `usr/lib/mios/mios_kb_common.py` | The ONE implementation of helpers the knowledge/skills/A2A/finetune libexec tools each used to copy: embed call, PG row fetch, OWUI admin user id, A2A artifact text, finetune config (WS-DEDUP... |
 | `usr/lib/mios/mios_mcp_federation.py` | Caller-owned MCP federation. An [mcp.servers.<id>] declared ONLY in the caller's own SSOT tier (~/.config/mios/mios.toml + its mios.d/) runs as the caller and is re-exported by the per-user MiOS MCP... |
 | `usr/lib/mios/mios_mcp_wire.py` | Pure MCP 2026-07-28 wire helpers for mios-mcp-server: structured tool output, Server Cards, local registry, elicitation gate. |
 | `usr/lib/mios/mios_oscontrol_client.py` | Shared layered SSOT endpoint and fail-closed HTTP verdict contract for Windows OS-control clients. |
 | `usr/lib/mios/mios_owui_accounts.py` | Open WebUI's accounts are the MiOS accounts: who they are (the people in PostgreSQL and the owner), their address and role in Open WebUI, the plan that makes Open WebUI follow them, and Open WebUI's... |
 | `usr/lib/mios/mios_people.py` | The people of MiOS as mios.toml declares them ([users.<name>], checked against [accounts.people]) and the plan that makes the login database (the account table) follow them on this machine. No... |
+| `usr/lib/mios/mios_public_web.py` | Keeps the web readers (web_extract, crawl, web_scrape) on the public web: a page, a search result or a prompt can name an address inside this machine or its networks, and it is refused, also when a... |
 | `usr/lib/mios/mios_sign_in.py` | ADR-0033 D2: the second factor of every MiOS sign-in, built from [security.sign_in]. It checks the settings, renders the PAM substack mios-second-factor and switches the listed services' stacks to it... |
 | `usr/lib/mios/mios_theme_bridge.py` | bridge.* tokens for mios-dotfiles-render (registry surfaces theme-bridge-json, theme-bridge-css); the geometry is the |
 | `usr/lib/mios/mios_toml.py` | The single shared Python resolver for the layered mios.toml SSOT -- the Python peer of tools/lib/userenv.sh. |
@@ -976,6 +987,7 @@ is generated, its generator is here.
 | `usr/lib/mios/mios_tools/models.py` | pydantic v2 models for the mios.toml sections tools consume; a renamed or mistyped key is an error, not a silent default. |
 | `usr/lib/mios/mios_translate.py` | Pure Python translation engine for loop.v1 events, Responses items, and cross-harness frame normalization. |
 | `usr/lib/mios/mios_tui_design.py` | Shared Tmux-OS design tokens for every MiOS TUI (monitor, agent views, launcher, selectors, dashboards): adaptive title bars, powerline separators, rounded borders, focus cues, review dots, spacing... |
+| `usr/lib/mios/service_families.py` | Minimal Fedora service families: each daemon stays its own unit or Quadlet, with auth, fault isolation, and versioned OCI/RPM sources. |
 | `usr/lib/mios/test_mios_callers.py` | Tests mios_callers: an account that is not allowed gets 401 from MiOS-MCP, the desktop control server and agent-pipe whatever it sends, an allowed one works, and a session stays with its account. The... |
 | `usr/lib/mios/test_mios_comments.py` | Unit tests for the comment lexer and classifier -- one fixture per classifier rule so every rule is proven to fire, plus lexer tests f... |
 | `usr/lib/mios/test_mios_owner_password.py` | Tests for mios-owner-password: a locked owner login takes the login database's hash, a set password is never changed, a missing or wrong owner row waits, the hash only travels on stdin; and the build... |
@@ -983,7 +995,7 @@ is generated, its generator is here.
 | `usr/lib/mios/test_mios_people.py` | Tests that the people of MiOS come from mios.toml (SSOT ADDS USERS): [users.<name>] is checked against [accounts.people], the login database follows it (added, updated, switched off, never deleted,... |
 | `usr/lib/mios/test_mios_userdb_render.py` | Tests that mios-userdb-render makes the people of the login database resolve through nss-systemd: records written only when [accounts].apply names "userdb", never the owner, a local name, a service... |
 
-<!-- derived from the AI-hint headers of 554 file(s) matching usr/lib/mios/*.py -->
+<!-- derived from the AI-hint headers of 559 file(s) matching usr/lib/mios/*.py -->
 <!-- /MIOS-GEN:index:usr/lib/mios/*.py -->
 
 ## Cross-refs

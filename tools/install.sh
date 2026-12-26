@@ -38,8 +38,13 @@ find_on_volume() {
 REPO_MP="/mnt/mios-repo"
 REPO_DEV="$(blkid -L "MiOS-Repo" 2>/dev/null || true)"
 if [[ -n "$REPO_DEV" ]]; then
-    mkdir -p /mnt/mios-repo
-    mount "$REPO_DEV" /mnt/mios-repo 2>/dev/null || true
+    _repo_mp="$(findmnt -rn -o TARGET --source "$REPO_DEV" 2>/dev/null | head -1 || true)"
+    if [[ -n "$_repo_mp" ]]; then
+        REPO_MP="${_repo_mp%/}"
+    else
+        mkdir -p /mnt/mios-repo
+        mount "$REPO_DEV" /mnt/mios-repo 2>/dev/null || true
+    fi
 else
     found="$(find_on_volume "MiOS-Repo")"
     if [[ -n "$found" ]]; then
@@ -71,9 +76,29 @@ for path in sys.argv[2:]:
 PY
 }
 
+# One [field.sysrescue] key from the SSOT the stick carries, then this checkout's,
+# then the host's. Prints nothing when none has it.
+ssot_field_sysrescue() {
+    command -v python3 >/dev/null 2>&1 || return 0
+    python3 - "$1" "$REPO_MP/mios.toml" \
+        "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/usr/share/mios/mios.toml" \
+        /usr/share/mios/mios.toml <<'PY' 2>/dev/null || true
+import sys, tomllib
+for path in sys.argv[2:]:
+    try:
+        with open(path, 'rb') as stream:
+            value = tomllib.load(stream)['field']['sysrescue'][sys.argv[1]]
+    except Exception:
+        continue
+    if isinstance(value, str) and value.strip():
+        print(value.strip())
+        break
+PY
+}
+
 # The stager writes the archive into MiOS-Data at [field.data_partition].image_archive.
 # MIOS_DATA_MP names an already-mounted MiOS-Data; otherwise its label is mounted, else
-# the <label>/ directory on a one-drive volume is used.
+# the <label>/ directory on a one-drive volume is used (including probing [field.sysrescue].ar_source_label).
 resolve_archive() {
     local rel label data_dev data_mp="${MIOS_DATA_MP:-}"
     rel="$(ssot_field_data image_archive)"
@@ -84,11 +109,36 @@ resolve_archive() {
             data_dev=""
             [[ -n "$label" ]] && data_dev="$(blkid -L "$label" 2>/dev/null || true)"
             if [[ -n "$data_dev" ]]; then
-                mkdir -p /mnt/mios-data
-                mount -o ro "$data_dev" /mnt/mios-data 2>/dev/null || true
-                data_mp=/mnt/mios-data
+                _data_mp="$(findmnt -rn -o TARGET --source "$data_dev" 2>/dev/null | head -1 || true)"
+                if [[ -n "$_data_mp" ]]; then
+                    data_mp="${_data_mp%/}"
+                else
+                    mkdir -p /mnt/mios-data
+                    mount -o ro "$data_dev" /mnt/mios-data 2>/dev/null || true
+                    data_mp=/mnt/mios-data
+                fi
             elif [[ -n "$label" ]]; then
                 data_mp="$(find_on_volume "$label")"
+                if [[ -z "$data_mp" && -z "${MIOS_USB_MP:-}" ]]; then
+                    local ar_label ar_dev="" ar_mp=""
+                    ar_label="$(ssot_field_sysrescue ar_source_label)"
+                    [[ -n "$ar_label" ]] && ar_dev="$(blkid -L "$ar_label" 2>/dev/null || true)"
+                    if [[ -n "$ar_dev" ]]; then
+                        ar_mp="$(findmnt -rn -o TARGET --source "$ar_dev" 2>/dev/null | head -1 || true)"
+                        if [[ -z "$ar_mp" ]]; then
+                            ar_mp="/mnt/mios-usb"
+                            mkdir -p "$ar_mp"
+                            if ! mount -o ro "$ar_dev" "$ar_mp" 2>/dev/null; then
+                                ar_mp=""
+                            fi
+                        fi
+                        if [[ -n "$ar_mp" ]]; then
+                            MIOS_USB_MP="${ar_mp%/}"
+                            export MIOS_USB_MP
+                            data_mp="$(find_on_volume "$label")"
+                        fi
+                    fi
+                fi
             fi
         fi
         if [[ -n "$data_mp" && -f "$data_mp/$rel" ]]; then

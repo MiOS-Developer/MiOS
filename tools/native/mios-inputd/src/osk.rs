@@ -284,6 +284,7 @@ pub struct ImState {
     pub hint: u32,
     /// The number of done events: the serial a commit names.
     pub serial: u32,
+    pub activation_generation: u32,
     pending_active: Option<bool>,
     pending_purpose: u32,
     pending_hint: u32,
@@ -296,6 +297,7 @@ impl Default for ImState {
             purpose: 0,
             hint: 0,
             serial: 0,
+            activation_generation: 0,
             pending_active: None,
             pending_purpose: 0,
             pending_hint: 0,
@@ -323,6 +325,7 @@ impl ImState {
         self.serial = self.serial.wrapping_add(1);
         if let Some(a) = self.pending_active.take() {
             self.active = a;
+            if a { self.activation_generation = self.activation_generation.wrapping_add(1); }
         }
         (self.purpose, self.hint) = if self.active {
             (self.pending_purpose, self.pending_hint)
@@ -334,6 +337,7 @@ impl ImState {
         *self = Self {
             available: false,
             serial: self.serial,
+            activation_generation: self.activation_generation,
             ..Self::default()
         };
     }
@@ -374,23 +378,27 @@ pub fn committable(text: &str) -> bool {
 pub struct Routing {
     pub im: ImState,
     pub visible: bool,
+    /// Shell explicitly requests navigation for a verified manual/accessibility target.
+    pub navigation: bool,
     pub local: bool,
     pub physical_keyboard: Option<bool>,
 }
 impl Routing {
     pub fn routed(&self) -> bool {
-        self.im.available && self.im.active && self.visible && self.local
+        self.visible && self.local && ((self.im.available && self.im.active) || self.navigation)
     }
     pub fn state_json(&self) -> serde_json::Value {
         serde_json::json!({
             "type": "state",
             "available": self.im.available,
             "active": self.im.active,
+            "activation_generation": self.im.activation_generation,
             "purpose": if self.im.active { purpose_name(self.im.purpose) } else { "none" },
             "sensitive": self.im.sensitive(),
             "physical_keyboard": self.physical_keyboard,
             "local": self.local,
             "visible": self.visible,
+            "navigation": self.navigation,
             "routed": self.routed(),
         })
     }
@@ -658,6 +666,8 @@ struct Msg {
     commit: Option<String>,
     #[serde(default)]
     visible: Option<bool>,
+    #[serde(default)]
+    navigation: Option<bool>,
 }
 
 /// The bridge. It exits 0 when its keyboard closes stdin (the shell stopped it) or on SIGTERM/SIGINT/SIGHUP.
@@ -717,6 +727,7 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
                     }
                     wl.im_state = ImState {
                         serial: 0,
+                        activation_generation: wl.im_state.activation_generation,
                         ..ImState::default()
                     };
                     wl.im = Some(m.get_input_method(&wl_seat, &qh, ()));
@@ -790,6 +801,10 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
                     };
                     if let Some(v) = msg.visible {
                         routing.visible = v;
+                        if !v { routing.navigation = false; }
+                    }
+                    if let Some(v) = msg.navigation {
+                        routing.navigation = v && routing.visible;
                     }
                     if let (Some(text), Some(im)) = (msg.commit, wl.im.as_ref()) {
                         if wl.im_state.available && wl.im_state.active && committable(&text) {
@@ -1007,6 +1022,7 @@ mod tests {
         let r = Routing {
             im: s,
             visible: true,
+            navigation: false,
             local: true,
             physical_keyboard: Some(false),
         };
@@ -1021,6 +1037,7 @@ mod tests {
         let full = Routing {
             im: im.clone(),
             visible: true,
+            navigation: false,
             local: true,
             physical_keyboard: Some(true),
         };
@@ -1036,6 +1053,11 @@ mod tests {
         assert_eq!(j["type"], "state");
         assert_eq!(j["purpose"], "normal");
         assert_eq!(j["routed"], true);
+        let manual = Routing { im: ImState::default(), navigation: true, ..full.clone() };
+        assert!(manual.routed());
+        assert!(!Routing { local: false, ..manual.clone() }.routed());
+        assert!(!Routing { visible: false, ..manual.clone() }.routed());
+        assert!(!Routing { navigation: false, ..manual }.routed());
     }
 
     #[test]

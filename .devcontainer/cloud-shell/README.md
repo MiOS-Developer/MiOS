@@ -328,6 +328,24 @@ mode to repeat readiness checks. A saved cloud filesystem does not imply that
 background services or containers survived a restart. No credentials are added
 to images or automatically read from the private `.secrets` repository.
 
+## Hosted agent sandbox without containers
+
+Some hosted agents run each conversation in a fresh provider-managed Linux
+sandbox. They accept a setup command but no custom image, so the MiOS
+devcontainer cannot be used there. [`.agents/environment.json`](../../.agents/environment.json)
+names that command: [`agent-environment.sh`](agent-environment.sh) installs the
+build packages with apt or dnf, the Rust toolchain that `rust-toolchain.toml`
+pins with the `[build.native.linux]` target, and the crates of `src/mios-rs`.
+
+| Command | What it does |
+|---|---|
+| `agent-environment.sh install` | Prepares the sandbox, then runs `check`. Safe to repeat. |
+| `agent-environment.sh check` | Fails unless every tool is present; prints the CPUs, memory and disk it has. |
+| `agent-environment.sh gen` | Also builds the native tools that `tools/sync-generated.sh` runs. The first build takes minutes. |
+
+It is a source environment only: Rust and script work, tests and pull requests.
+It holds no credentials, joins no mesh, and builds or boots no MiOS image.
+
 ## Google Cloud Shell Editor with the shared service base
 
 Open the checkout with `cloudshell workspace "$HOME/MiOS"`. In its terminal

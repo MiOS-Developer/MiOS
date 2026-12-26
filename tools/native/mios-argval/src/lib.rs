@@ -40,7 +40,7 @@ pub fn arg_with_synonyms(synonyms: &Value, tool: &str, canonical: &str, args: &V
 
 /// `_validate_enum_args`: `None` when every supplied arg is allowed, else the reject message.
 pub fn validate_enum_args(catalog: &Value, synonyms: &Value, tool: &str, args: &Value) -> Option<String> {
-    if args.as_object().map_or(true, |m| m.is_empty()) {
+    if args.as_object().is_none_or(|m| m.is_empty()) {
         return None;
     }
     let params = catalog.get(tool)?.get("params")?.as_object()?;

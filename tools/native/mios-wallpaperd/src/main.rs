@@ -470,7 +470,9 @@ fn wallpaper_url(data: &toml::Value, windows: bool) -> Result<String, String> {
     query.push(format!("mode={mode}"));
     if !windows {
         if let Some(raw) = config.get("hdr_exposure") {
-            let exposure = raw.as_float().or_else(|| raw.as_integer().map(|n| n as f64))
+            let exposure = raw
+                .as_float()
+                .or_else(|| raw.as_integer().map(|n| n as f64))
                 .filter(|n| n.is_finite() && (0.5..=4.0).contains(n))
                 .ok_or("Wallpaper hdr_exposure must be a finite number in 0.5..=4.0")?;
             query.push(format!("hdrExposure={exposure}"));
@@ -529,6 +531,12 @@ fn motion_query(config: &toml::Value) -> Result<Vec<String>, String> {
         format!("n={}", fmt(num(motion, "emitters", 1.0, 24.0)?.round())),
         format!("nsim={}", fmt(num(native, "sim_scale", 0.02, 2.0)?)),
     ];
+    if native.get("remote_fps").is_some() {
+        q.push(format!(
+            "rfps={}",
+            fmt(num(native, "remote_fps", 0.0, 240.0)?)
+        ));
+    }
     let weights = motion
         .get("weights")
         .and_then(toml::Value::as_array)
@@ -608,7 +616,9 @@ fn select_hdr_runner(
     if !native || config.get("hdr_policy").and_then(toml::Value::as_str) != Some("auto") {
         return None;
     }
-    let runner = config.get("linux_hdr_runner").and_then(toml::Value::as_str)?;
+    let runner = config
+        .get("linux_hdr_runner")
+        .and_then(toml::Value::as_str)?;
     (runner.starts_with('/') && exists(runner)).then_some(runner)
 }
 
@@ -729,7 +739,9 @@ fn linux_main() -> Result<(), String> {
                 eprintln!("[mios-wallpaperd] Failed to spawn wallpaper process: {e}");
                 if runner != legacy_runner {
                     runner = legacy_runner;
-                    eprintln!("[mios-wallpaperd] Native HDR host unavailable; using legacy SDR runner");
+                    eprintln!(
+                        "[mios-wallpaperd] Native HDR host unavailable; using legacy SDR runner"
+                    );
                     continue;
                 }
                 std::thread::sleep(Duration::from_secs(backoff_secs));
@@ -810,7 +822,8 @@ mod shared_wallpaper_tests {
     use super::*;
     #[test]
     fn optional_hdr_runner_never_replaces_web_or_missing_and_off_policy() {
-        let mut cfg: toml::Value = toml::from_str("hdr_policy='auto'\nlinux_hdr_runner='/owned/hdr'\n").unwrap();
+        let mut cfg: toml::Value =
+            toml::from_str("hdr_policy='auto'\nlinux_hdr_runner='/owned/hdr'\n").unwrap();
         assert_eq!(select_hdr_runner(&cfg, true, |_| true), Some("/owned/hdr"));
         assert_eq!(select_hdr_runner(&cfg, false, |_| true), None);
         assert_eq!(select_hdr_runner(&cfg, true, |_| false), None);
@@ -884,13 +897,17 @@ mod shared_wallpaper_tests {
             .as_table_mut()
             .expect("[theme.wallpaper] table")
             .insert("hdr_exposure".into(), toml::Value::Float(2.0));
-        assert!(wallpaper_url(&doc, false).unwrap().contains("hdrExposure=2"));
+        assert!(wallpaper_url(&doc, false)
+            .unwrap()
+            .contains("hdrExposure=2"));
         assert!(!wallpaper_url(&doc, true).unwrap().contains("hdrExposure"));
         doc["theme"]["wallpaper"]
             .as_table_mut()
             .expect("[theme.wallpaper] table")
             .insert("hdr_exposure".into(), toml::Value::Float(4.01));
-        assert!(wallpaper_url(&doc, false).unwrap_err().contains("hdr_exposure"));
+        assert!(wallpaper_url(&doc, false)
+            .unwrap_err()
+            .contains("hdr_exposure"));
     }
     #[test]
     fn motion_contract_is_shared_and_validated() {
@@ -918,6 +935,25 @@ mod shared_wallpaper_tests {
                 "{key} missing from {windows}"
             );
         }
+        assert!(!linux.contains("rfps="));
+        let mut remote = fixture();
+        remote["theme"]["wallpaper"]["native"]
+            .as_table_mut()
+            .unwrap()
+            .insert("remote_fps".into(), toml::Value::Integer(2));
+        assert!(wallpaper_url(&remote, false).unwrap().contains("&rfps=2"));
+        remote["theme"]["wallpaper"]["native"]
+            .as_table_mut()
+            .unwrap()
+            .insert("remote_fps".into(), toml::Value::Integer(0));
+        assert!(wallpaper_url(&remote, false).unwrap().contains("&rfps=0"));
+        remote["theme"]["wallpaper"]["native"]
+            .as_table_mut()
+            .unwrap()
+            .insert("remote_fps".into(), toml::Value::Integer(-1));
+        assert!(wallpaper_url(&remote, false)
+            .unwrap_err()
+            .contains("remote_fps"));
         // Negative controls: a missing table, a short weight list, an out-of-range value, too many emitters.
         let mut doc = fixture();
         doc["theme"]["wallpaper"]

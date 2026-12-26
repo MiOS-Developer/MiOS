@@ -104,6 +104,7 @@ without sending RFB SetDesktopSize.
 For a private software-capture site, the generator now automatically sets
 `encodings = "raw"` and `"disable-display-resize" = true` only when
 `[remote.vnc]` explicitly has `mode = "own"` and `capture_dmabuf = false`.
+A host that sets either key in `[guacamole.sessions.mios.parameters]` keeps its own value.
 Only the local loopback `mios` VNC mapping receives the fallback. Other
 MiOS nodes, shared screens, GNOME, and SSH keep their settings. Nothing
 changes TLS, PAM, or browser compression. On upgrade, remove any earlier

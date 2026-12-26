@@ -104,7 +104,7 @@ This section links back to the authoritative [Attribution Registry (credits.md)]
 MiOS splits LLM inference across separate functional lanes to match the host hardware resources:
 
 1. **Light Lane (`mios-llm-light`)**: Running llama.cpp with a llama-swap proxy on the `llm_light` port for everyday chat, code assistance, and embeddings.
-2. **Heavy Lane (`mios-llm-heavy` / `mios-llm-heavy-alt`)**: Running vLLM (port key `vllm`) or SGLang (port key `sglang`) for large reasoning models, gated off by default.
+2. **Heavy Lane (`mios-llm-heavy`)**: The one gated heavy GPU lane on port key `llm_heavy` (`8520`); `[ai].heavy_engine` selects its engine (`"auto"` default using `llama.cpp`, with `"llamacpp"`, `"llamacpp-vulkan"`, `"vllm"`, and `"sglang"` options).
 
 #### Citation & Attribution References
 

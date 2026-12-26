@@ -823,10 +823,12 @@
     "_a2a_task_record",
     "_a2a_text_from_message",
     "_a2a_verify_principal",
+    "_account_identity",
     "_aci_normalize",
     "_action_domain_verbs",
     "_action_hash",
     "_admit",
+    "_agent_apps_launch",
     "_agent_binding",
     "_agent_card_signature",
     "_agent_contract",
@@ -957,6 +959,7 @@
     "_dispatch_priority",
     "_dispatch_sandbox_profile",
     "_dispatch_toml",
+    "_dock_catalog",
     "_dock_pins",
     "_drift_baseline",
     "_drift_live_window",
@@ -1507,6 +1510,7 @@
     "random",
     "re",
     "read_resource",
+    "redact_log_handlers",
     "refine_intent",
     "reflect_on_step_failure",
     "register_inference_throttle_callback",
@@ -1547,6 +1551,6 @@
   ],
   "counts": {
     "routes": 147,
-    "provided": 1395
+    "provided": 1399
   }
 }

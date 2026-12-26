@@ -62,6 +62,7 @@ mod node_mesh_test {
             input_data: b"temperature=22.4".to_vec(),
             signature: None,
             public_key: None,
+            priority: None,
         };
 
         let result = engine.execute_task(&task_payload);
@@ -98,6 +99,7 @@ mod node_mesh_test {
             input_data: Vec::new(),
             signature: Some(signature.to_bytes().to_vec()),
             public_key: Some(verifying_key.to_bytes().to_vec()),
+            priority: None,
         };
 
         let valid_result = engine.execute_task(&valid_payload);
@@ -116,6 +118,7 @@ mod node_mesh_test {
             input_data: Vec::new(),
             signature: Some(signature.to_bytes().to_vec()),
             public_key: Some(verifying_key.to_bytes().to_vec()),
+            priority: None,
         };
 
         let invalid_result = engine.execute_task(&invalid_payload);

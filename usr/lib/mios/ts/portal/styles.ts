@@ -214,6 +214,7 @@ function homeSheet(phone: number, style: Style | undefined, glass: string): stri
 html,body{height:100%}
 html{background:var(--c-page);overscroll-behavior:none}
 :root[data-embed]{background:transparent;overscroll-behavior:auto}
+:root[data-mios-native-backdrop="true"],:root[data-mios-native-backdrop="true"] body{background:transparent;background-image:none}
 :where(:root){--mh-g-edge:0 0 transparent}
 :root{--mios-native-backdrop-contract:1;--mh-viewport:100vh;--mh-safe-top:env(safe-area-inset-top,0px);--mh-safe-bottom:env(safe-area-inset-bottom,0px);--mh-safe-left:env(safe-area-inset-left,0px);--mh-safe-right:env(safe-area-inset-right,0px)}
 @supports(height:100dvh){:root{--mh-viewport:100dvh}}
@@ -229,12 +230,11 @@ color:var(--c-text);font:var(--mh-fs-base)/var(--mh-line-height) var(--mh-font-s
 #mh-living-wallpaper{position:fixed;inset:0;width:100%;height:100%;border:0;z-index:0;pointer-events:none;opacity:0}
 #mh-living-wallpaper[data-ready]{opacity:1}
 :root[data-embed] body{background:none}
-:root[data-mios-native-backdrop="true"],:root[data-mios-native-backdrop="true"] body{background:transparent}
 :root[data-mios-native-backdrop="true"] #mh-living-wallpaper,:root[data-embed] #mh-living-wallpaper{display:none}
 @media (prefers-reduced-motion:reduce),(prefers-reduced-transparency:reduce),(forced-colors:active){
 #mh-living-wallpaper{display:none}}
 @media (prefers-reduced-motion:reduce){
-:root[data-mios-native-backdrop="true"] body{background:var(--mh-backdrop)}}
+:root[data-mios-native-backdrop="true"],:root[data-mios-native-backdrop="true"] body{background:transparent;background-image:none}}
 @media (prefers-reduced-transparency:reduce){
 :root:not([data-embed]),:root:not([data-embed]) body{background:var(--c-page)}}
 @media (forced-colors:active){
@@ -447,6 +447,14 @@ background:color-mix(in srgb,var(--c-page) var(--mh-solid-mix),transparent);line
 .mh-toast{position:fixed;left:50%;bottom:calc(var(--mh-sp-9) + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:90;opacity:0;pointer-events:none;
 background:var(--mh-raised);border:1px solid var(--mh-line);border-radius:var(--mh-pill);padding:var(--mh-sp-5) var(--mh-sp-9);font-size:var(--mh-fs-md);box-shadow:var(--mh-g-edge,0 0 transparent),var(--mh-elevation)}
 .mh-toast.open{opacity:1}
+/* Another machine's desktop over the whole page: below its bar until that machine answers, then edge to edge. The
+   padding is the safe area, which app.ts also tells the frame. */
+.mh-over{position:fixed;inset:0 0 auto;height:var(--mh-viewport);box-sizing:border-box;z-index:98;display:flex;flex-direction:column;overflow:hidden;color:var(--c-text);background:var(--c-page);padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.mh-over iframe{flex:1;min-height:0;width:100%;border:0;display:block;background:var(--c-page)}
+.mh-over[data-ready] iframe{position:absolute;inset:0;height:100%}
+.mh-over-bar{display:flex;align-items:center;gap:var(--mh-sp-4);margin:var(--mh-sp-3);padding:var(--mh-sp-4) var(--mh-sp-6);background:var(--mh-raised);border:1px solid var(--mh-line);border-radius:var(--mh-rad-in)}
+.mh-over-bar p{flex:1;min-width:0;margin:0}
+.mh-over[data-ready] .mh-over-bar{display:none}
 .mh-main:has([data-framed]:not([hidden])) .mh-foot{display:none}
 .mh-foot{color:var(--mh-dim);font-size:var(--mh-fs-sm);margin-top:var(--mh-sp-10)}
 .mh-file{flex:1;padding-left:var(--mh-sp-5)}

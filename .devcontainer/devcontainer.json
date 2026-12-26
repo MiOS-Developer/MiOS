@@ -156,7 +156,17 @@
         "terminal.integrated.allowChords": false,
         "terminal.integrated.allowMnemonics": false,
         "terminal.integrated.commandsToSkipShell": [
-          "-workbench.action.toggleSidebarVisibility"
+          "-workbench.action.toggleSidebarVisibility",
+          "mios.home",
+          "mios.terminal",
+          "mios.newTerminal",
+          "runCommands",
+          "workbench.action.terminal.toggleTerminal",
+          "workbench.action.showCommands",
+          "workbench.action.quickOpen",
+          "workbench.action.findInFiles",
+          "workbench.view.explorer",
+          "workbench.view.scm"
         ],
         "npm.autoDetect": "off",
         "task.autoDetect": "off",
@@ -194,7 +204,8 @@
           "**/.git/objects/**": true
         },
         "dev.containers.dockerPath": "podman",
-        "dev.containers.dockerComposePath": "podman-compose"
+        "dev.containers.dockerComposePath": "podman-compose",
+        "mios.startInTerminal": false
       }
     },
     "devloop": {
