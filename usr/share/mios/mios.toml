@@ -29749,6 +29749,135 @@ hash_seed = "4242"
 tz = "Asia/Kolkata"
 lang = "POSIX"
 hash_seed = "random"
+[tests.dispatch_golden]
+# Characterization golden for agent-pipe verb dispatch (task_2172): the
+# parity oracle for any replacement dispatcher. Each case maps verb + args to
+# the exact argv (shlex-split) the dispatcher emits, or reject = true when it
+# returns None. Adversarial args must arrive as ONE inert argv token. Read by
+# usr/lib/mios/agent-pipe/test_mios_dispatch.py.
+# Files that must contain no eval/exec/os.system on the dispatch path:
+no_eval_files = ["usr/lib/mios/agent-pipe/mios_pipe/routing/dispatch_cmd.py", "usr/lib/mios/agent-pipe/mios_pipe/context/template.py"]
+
+[[tests.dispatch_golden.case]]
+verb = "web_search"
+args = { query = "hello world" }
+argv = ["mios-web-search", "-n", "5", "--fanout", "2", "hello world"]
+
+[[tests.dispatch_golden.case]]
+verb = "web_search"
+args = { query = "a; rm -rf /" }
+argv = ["mios-web-search", "-n", "5", "--fanout", "2", "a; rm -rf /"]
+
+[[tests.dispatch_golden.case]]
+verb = "web_search"
+args = { query = "$(id) `id` && reboot" }
+argv = ["mios-web-search", "-n", "5", "--fanout", "2", "$(id) `id` && reboot"]
+
+[[tests.dispatch_golden.case]]
+verb = "open_url"
+args = { url = "https://x.test" }
+argv = ["mios-open-url", "https://x.test"]
+
+[[tests.dispatch_golden.case]]
+verb = "open_url"
+args = { url = "$(id)" }
+argv = ["mios-open-url", "$(id)"]
+
+[[tests.dispatch_golden.case]]
+verb = "pc_key"
+args = { key = "Enter" }
+argv = ["mios-pc-control", "key", "Enter"]
+
+[[tests.dispatch_golden.case]]
+verb = "pc_key"
+args = { key = "Ctrl+S" }
+argv = ["mios-pc-control", "key-combo", "Ctrl+S"]
+
+[[tests.dispatch_golden.case]]
+verb = "pc_key"
+args = { key = "; id" }
+argv = ["mios-pc-control", "key", "; id"]
+
+[[tests.dispatch_golden.case]]
+verb = "pc_click"
+args = { x = 10, y = 20, button = "right" }
+argv = ["mios-pc-control", "click", "10", "20", "right"]
+
+[[tests.dispatch_golden.case]]
+verb = "pc_click"
+args = { x = 1, y = 2, button = "evil;id" }
+argv = ["mios-pc-control", "click", "1", "2", "left"]
+
+[[tests.dispatch_golden.case]]
+verb = "text_insert"
+args = { path = "p", line = 3, content = "c" }
+argv = ["echo", "Yw==", "|", "base64", "-d", "|", "mios-text-edit", "insert", "p", "--line", "3", "--content", "-"]
+
+[[tests.dispatch_golden.case]]
+verb = "text_create"
+args = { path = "a;b", content = "x" }
+argv = ["echo", "eA==", "|", "base64", "-d", "|", "mios-text-edit", "create", "a;b", "--content", "-"]
+
+[[tests.dispatch_golden.case]]
+verb = "pkg"
+args = { action = "bogus" }
+reject = true
+
+[[tests.dispatch_golden.case]]
+verb = "pkg"
+args = { action = "search", backend = "apt", query = "x" }
+reject = true
+
+[[tests.dispatch_golden.case]]
+verb = "pkg"
+args = { action = "search", backend = "flatpak", query = "`id`" }
+argv = ["mios-flatpak", "search", "`id`", "-n", "10"]
+
+[[tests.dispatch_golden.case]]
+verb = "open_app"
+args = { name = "mios-apps" }
+reject = true
+
+[[tests.dispatch_golden.case]]
+verb = "open_app"
+args = { name = "epiphany; id" }
+argv = ["MIOS_EXECUTION_SESSION=", "MIOS_LAUNCH_POSITION=default", "mios-launch", "epiphany; id"]
+
+[[tests.dispatch_golden.case]]
+verb = "open_app"
+args = { name = "$(id)" }
+argv = ["MIOS_EXECUTION_SESSION=", "MIOS_LAUNCH_POSITION=default", "mios-launch", "$(id)"]
+
+[[tests.dispatch_golden.case]]
+verb = "open_app"
+args = { name = "/usr/bin/foo.desktop" }
+argv = ["MIOS_EXECUTION_SESSION=", "MIOS_LAUNCH_POSITION=default", "mios-launch", "foo"]
+
+[[tests.dispatch_golden.case]]
+verb = "window_op"
+args = { op = "resize", width = 0, height = 5 }
+reject = true
+
+[[tests.dispatch_golden.case]]
+verb = "powershell_run"
+args = { script = "" }
+reject = true
+
+[[tests.dispatch_golden.case]]
+verb = "system_status"
+args = {  }
+argv = ["mios-system-status"]
+
+[[tests.dispatch_golden.case]]
+verb = "no_such_verb"
+args = {  }
+reject = true
+
+[[tests.dispatch_golden.case]]
+verb = "no_such_verb;id"
+args = {  }
+reject = true
+
 [tests.registration]
 # tools/check-registrations.py (pre-commit via .githooks/, and check_registrations
 # in the drift gate): a gate rewritten away by a concurrent writer leaves its tool
