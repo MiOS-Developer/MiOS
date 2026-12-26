@@ -74,6 +74,9 @@ _start_oci_authenticator() {
     _oci_authenticator_pid=$!
     if ! gdbus wait --session --timeout 15 org.flatpak.Authenticator.Oci ||
         ! kill -0 "$_oci_authenticator_pid" 2>/dev/null; then
+        kill "$_oci_authenticator_pid" 2>/dev/null || true
+        wait "$_oci_authenticator_pid" 2>/dev/null || true
+        _oci_authenticator_pid=""
         mios_err "OCI authenticator did not register on the private session bus"
         return 1
     fi
@@ -117,7 +120,6 @@ _ensure_remote() {
     fi
     # A remote the SSOT names is used even where the host shipped it disabled (WSL's fedora).
     flatpak remote-modify --system --enable -- "$remote"
-
 }
 
 # A bare preseed ID is ambiguous on a rolling remote with several runtime
@@ -167,10 +169,14 @@ if [[ -n "$PRESEED" ]]; then
             mios_warn "[runtime] $_r remote setup failed; application install will decide"
             continue
         fi
-        _rt_remotes="$(flatpak remote-list --system --show-disabled --columns=name,url)"
+        if ! _rt_remotes="$(flatpak remote-list --system --show-disabled --columns=name,url)"; then
+            mios_warn "[runtime] $_r remote lookup failed; application install will decide"
+            continue
+        fi
         _rt_url="$(awk -v r="$_rt_remote" '$1==r{print $2}' <<< "$_rt_remotes")"
-        if [[ "$_rt_url" == oci+* ]]; then
-            _start_oci_authenticator
+        if [[ "$_rt_url" == oci+* ]] && ! _start_oci_authenticator; then
+            mios_warn "[runtime] $_r OCI setup failed; application install will decide"
+            continue
         fi
         if [[ "$_rt_ref" == */* ]]; then
             _actual_refs="$_rt_ref"
