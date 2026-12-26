@@ -74,6 +74,9 @@ _start_oci_authenticator() {
     _oci_authenticator_pid=$!
     if ! gdbus wait --session --timeout 15 org.flatpak.Authenticator.Oci ||
         ! kill -0 "$_oci_authenticator_pid" 2>/dev/null; then
+        kill "$_oci_authenticator_pid" 2>/dev/null || true
+        wait "$_oci_authenticator_pid" 2>/dev/null || true
+        _oci_authenticator_pid=""
         mios_err "OCI authenticator did not register on the private session bus"
         return 1
     fi
@@ -91,6 +94,61 @@ if printf '%s\n' "$_proc_user_opts" | grep -Eq '(^|,)ro(,|$)'; then
     mount -o remount,bind,rw /proc/sys/user
 fi
 
+# Runtime preseed and app installs share the same remote setup. In particular
+# a fresh image may not yet have the Fedora OCI remote at preseed time.
+_ensure_remote() {
+    local remote="$1" ref="$2" _known_remotes
+    _known_remotes="$(flatpak remote-list --system --show-disabled --columns=name)" || return 1
+    if ! printf '%s\n' "$_known_remotes" | grep -Fxq -- "$remote"; then
+        case "$remote" in
+            flathub)
+                flatpak remote-add --system --if-not-exists flathub \
+                    https://dl.flathub.org/repo/flathub.flatpakrepo || return 1 ;;
+            flathub-beta)
+                flatpak remote-add --system --if-not-exists flathub-beta \
+                    https://flathub.org/beta-repo/flathub-beta.flatpakrepo || return 1 ;;
+            gnome-nightly)
+                flatpak remote-add --system --if-not-exists gnome-nightly \
+                    https://nightly.gnome.org/gnome-nightly.flatpakrepo || return 1 ;;
+            fedora)
+                flatpak remote-add --system --if-not-exists fedora \
+                    oci+https://registry.fedoraproject.org || return 1 ;;
+            *)
+                mios_err "Unknown remote '$remote' for $ref"
+                return 1 ;;
+        esac
+    fi
+    # A remote the SSOT names is used even where the host shipped it disabled (WSL's fedora).
+    flatpak remote-modify --system --enable -- "$remote"
+}
+
+# A bare preseed ID is ambiguous on a rolling remote with several runtime
+# branches. Resolve the runtime the selected app actually declares, not the
+# host's Fedora version: the remote can publish apps on a different branch.
+_preseed_actual_refs() {
+    local requested_remote="$1" requested_id="$2" raw ref remote app actual
+    local -a refs
+    IFS=',' read -ra refs <<< "$FLATPAK_LIST"
+    for raw in "${refs[@]}"; do
+        ref="$(echo "$raw" | xargs)"
+        [[ -z "$ref" || "$ref" == \#* ]] && continue
+        remote=flathub; app="$ref"
+        if [[ "$ref" == *:* ]]; then remote="${ref%%:*}"; app="${ref#*:}"; fi
+        [[ "$remote" == "$requested_remote" ]] || continue
+        # Vendored bundles are installed directly; don't query an unrelated
+        # online app's runtime when its selected install is an offline payload.
+        [[ ! -f "${MIOS_SHARE_DIR}/vendored/${app}.flatpak" ]] || continue
+        if ! actual="$(flatpak remote-info --system --show-runtime "$remote" "$app")"; then
+            mios_warn "[runtime] $remote:$app runtime metadata unavailable; application install will decide" >&2
+            continue
+        fi
+        actual="${actual#runtime/}"
+        if [[ "$actual" == "$requested_id/"* && "$actual" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            printf 'runtime/%s\n' "$actual"
+        fi
+    done | sort -u
+}
+
 mios_log "Selected refs: ${FLATPAK_LIST}"
 mios_log "System-wide install"
 
@@ -106,15 +164,35 @@ if [[ -n "$PRESEED" ]]; then
     IFS=',' read -ra _RT <<< "$PRESEED"
     for _r in "${_RT[@]}"; do
         _r="$(echo "$_r" | xargs)"; [[ "$_r" == *:* ]] || continue
-        mios_log "[runtime] Installing ${_r#*:} once from ${_r%%:*}"
-        flatpak remote-modify --system --enable -- "${_r%%:*}" 2>/dev/null || true
-        _rt_remotes="$(flatpak remote-list --system --show-disabled --columns=name,url)"
-        _rt_url="$(awk -v r="${_r%%:*}" '$1==r{print $2}' <<< "$_rt_remotes")"
-        if [[ "$_rt_url" == oci+* ]]; then
-            _start_oci_authenticator
+        _rt_remote="${_r%%:*}"; _rt_ref="${_r#*:}"
+        if ! _ensure_remote "$_rt_remote" "$_r"; then
+            mios_warn "[runtime] $_r remote setup failed; application install will decide"
+            continue
         fi
-        flatpak install --system --noninteractive --assumeyes --or-update "${_r%%:*}" "${_r#*:}" ||
-            mios_warn "[runtime] ${_r} install returned non-zero"
+        if ! _rt_remotes="$(flatpak remote-list --system --show-disabled --columns=name,url)"; then
+            mios_warn "[runtime] $_r remote lookup failed; application install will decide"
+            continue
+        fi
+        _rt_url="$(awk -v r="$_rt_remote" '$1==r{print $2}' <<< "$_rt_remotes")"
+        if [[ "$_rt_url" == oci+* ]] && ! _start_oci_authenticator; then
+            mios_warn "[runtime] $_r OCI setup failed; application install will decide"
+            continue
+        fi
+        if [[ "$_rt_ref" == */* ]]; then
+            _actual_refs="$_rt_ref"
+        else
+            _actual_refs="$(_preseed_actual_refs "$_rt_remote" "$_rt_ref")"
+        fi
+        if [[ -z "$_actual_refs" ]]; then
+            mios_log "[runtime] No selected online application declares $_r; skipping optional preseed"
+            continue
+        fi
+        while IFS= read -r _actual_ref; do
+            [[ -n "$_actual_ref" ]] || continue
+            mios_log "[runtime] Installing $_actual_ref once from $_rt_remote"
+            flatpak install --system --noninteractive --assumeyes --or-update "$_rt_remote" "$_actual_ref" ||
+                mios_warn "[runtime] $_rt_remote:$_actual_ref install returned non-zero"
+        done <<< "$_actual_refs"
     done
 fi
 IFS=',' read -ra REFS <<< "$FLATPAK_LIST"
@@ -137,28 +215,7 @@ for raw in "${REFS[@]}"; do
             ;;
     esac
 
-    _known_remotes="$(flatpak remote-list --system --show-disabled --columns=name)"
-    if ! printf '%s\n' "$_known_remotes" | grep -Fxq -- "$remote"; then
-        case "$remote" in
-            flathub)
-                flatpak remote-add --system --if-not-exists flathub \
-                    https://dl.flathub.org/repo/flathub.flatpakrepo ;;
-            flathub-beta)
-                flatpak remote-add --system --if-not-exists flathub-beta \
-                    https://flathub.org/beta-repo/flathub-beta.flatpakrepo ;;
-            gnome-nightly)
-                flatpak remote-add --system --if-not-exists gnome-nightly \
-                    https://nightly.gnome.org/gnome-nightly.flatpakrepo ;;
-            fedora)
-                flatpak remote-add --system --if-not-exists fedora \
-                    oci+https://registry.fedoraproject.org ;;
-            *)
-                mios_err "Unknown remote '$remote' for $ref"
-                exit 1 ;;
-        esac
-    fi
-    # A remote the SSOT names is used even where the host shipped it disabled (WSL's fedora).
-    flatpak remote-modify --system --enable -- "$remote"
+    _ensure_remote "$remote" "$ref"
 
     local_flatpak=""
     if [ -f "${MIOS_SHARE_DIR}/vendored/${app}.flatpak" ]; then

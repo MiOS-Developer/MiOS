@@ -46,6 +46,9 @@ mios_err() { echo "ERROR $*"; }
 mios_skip() { echo "SKIP $*"; }
 export MIOS_DESKTOP_FLATPAKS=org.example.ResolverDefault
 EOF
+# This fixture never applies extra data. Leave the host sysctl mounts untouched.
+printf '#!/bin/sh\necho rw\n' > "$TMP/bin/findmnt"
+chmod +x "$TMP/bin/findmnt"
 cat > "$TMP/bin/flatpak" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -53,14 +56,29 @@ printf '%s\n' "$*" >> "$MIOS_TEST_FLATPAK_LOG"
 case "$1" in
     remote-list)
         if [[ "$*" == *'--columns=name,url'* ]]; then
-            printf 'flathub\thttps://example.invalid/flathub\nfedora\toci+https://example.invalid/fedora\n'
+            printf 'flathub\thttps://example.invalid/flathub\n'
+            [[ -z "${MIOS_TEST_REMOTE:-}" || -f "$MIOS_TEST_REMOTE" ]] && printf 'fedora\toci+https://example.invalid/fedora\n'
         else
-            printf 'flathub\nfedora\n'
+            echo flathub
+            [[ -z "${MIOS_TEST_REMOTE:-}" || -f "$MIOS_TEST_REMOTE" ]] && echo fedora
         fi
         exit 0 ;;
-    remote-modify) exit 0 ;;
-    remote-add) exit "${MIOS_TEST_REMOTE_RC:-0}" ;;
+    remote-modify)
+        if [[ "$*" == *'-- fedora'* && -n "${MIOS_TEST_REMOTE:-}" ]]; then
+            [[ -f "$MIOS_TEST_REMOTE" && "${MIOS_TEST_ENABLE_FAIL:-0}" == 0 ]] || exit 8
+        fi ;;
+    remote-add)
+        if [[ -n "${MIOS_TEST_REMOTE:-}" ]]; then
+            [[ "$*" == *'fedora oci+https://registry.fedoraproject.org'* ]] || exit 6
+            touch "$MIOS_TEST_REMOTE"
+        fi
+        exit "${MIOS_TEST_REMOTE_RC:-0}" ;;
+    remote-info)
+        [[ -f "$MIOS_TEST_REMOTE" && "${MIOS_TEST_METADATA_FAIL:-0}" == 0 ]] || exit 9
+        [[ "$*" == *'--show-runtime fedora org.gnome.'* ]] || exit 10
+        printf 'org.fedoraproject.Platform/x86_64/%s\n' "$MIOS_TEST_BRANCH" ;;
     install)
+        [[ "${*: -1}" != org.fedoraproject.Platform ]] || exit 11
         # The real daemon must answer without DISPLAY; a dummy address is insufficient.
         dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames >/dev/null
         if [[ "$*" == *'fedora org.gnome.Epiphany'* ]] &&
@@ -159,6 +177,47 @@ if MIOS_DESKTOP_FLATPAKS=gnome-nightly:org.gnome.Nautilus.Devel MIOS_TEST_REMOTE
     echo 'FAIL remote setup error returned success' >&2; exit 1
 fi
 echo 'PASS remote creation failure propagates'
+# Regression: a fresh system lacks the Fedora OCI remote, and the provider
+# advertises multiple branches. Preseed must add/enable first, use the actual
+# selected application's runtime, and never turn optional failure into fake
+# required-application success.
+(
+    p="$TMP"
+    export MIOS_TEST_REMOTE="$TMP/fedora-added" MIOS_DESKTOP_RUNTIME_PRESEED=fedora:org.fedoraproject.Platform
+    : > "$p/calls"
+    export MIOS_DESKTOP_FLATPAKS=fedora:org.gnome.Epiphany,fedora:org.gnome.Other
+    export MIOS_TEST_BRANCH=f45
+    bash "$p/automation/61-flatpak-bake.sh" >"$p/success" 2>&1
+    grep -Fq 'OK 2 refs installed, 0 failed' "$p/success"
+    test "$(grep -Fc 'install --system --noninteractive --assumeyes --or-update fedora runtime/org.fedoraproject.Platform/x86_64/f45' "$p/calls")" = 1
+    test "$(grep -n 'remote-add.*fedora' "$p/calls" | head -1 | cut -d: -f1)" -lt "$(grep -n 'remote-info.*fedora' "$p/calls" | head -1 | cut -d: -f1)"
+    echo 'PASS fresh remote setup, exact declared runtime and deduplicated preseed'
+    : > "$p/calls"
+    MIOS_TEST_BRANCH=f46 bash "$p/automation/61-flatpak-bake.sh" >"$p/rolling" 2>&1
+    grep -Fq 'fedora runtime/org.fedoraproject.Platform/x86_64/f46' "$p/calls"
+    test 0 = "$(grep -Fc '/f45' "$p/calls")"
+    echo 'PASS rolling provider branch is discovered rather than hard-coded'
+    : > "$p/calls"
+    MIOS_TEST_METADATA_FAIL=1 bash "$p/automation/61-flatpak-bake.sh" >"$p/metadata" 2>&1
+    grep -Fq 'runtime metadata unavailable; application install will decide' "$p/metadata"
+    test 0 = "$(grep -Fc 'install --system --noninteractive --assumeyes --or-update fedora runtime/' "$p/calls")"
+    grep -Fq 'OK 2 refs installed, 0 failed' "$p/metadata"
+    echo 'PASS unavailable runtime metadata defers to required application install'
+    MIOS_TEST_FAILED_APP=runtime/ bash "$p/automation/61-flatpak-bake.sh" >"$p/runtime-fail" 2>&1
+    grep -Fq 'install returned non-zero' "$p/runtime-fail"
+    grep -Fq 'OK 2 refs installed, 0 failed' "$p/runtime-fail"
+    echo 'PASS optional runtime install failure remains warning only'
+    if MIOS_TEST_FAILED_APP=org.gnome. bash "$p/automation/61-flatpak-bake.sh" >"$p/app-fail" 2>&1; then
+        echo 'FAIL required app returned success' >&2; exit 1
+    fi
+    grep -Fq 'ERROR 0 refs installed, 2 failed' "$p/app-fail"
+    echo 'PASS required application failure still fails stage'
+    if MIOS_TEST_ENABLE_FAIL=1 bash "$p/automation/61-flatpak-bake.sh" >"$p/enable-fail" 2>&1; then
+        echo 'FAIL required remote enable failure returned success' >&2; exit 1
+    fi
+    grep -Fq 'remote setup failed; application install will decide' "$p/enable-fail"
+    echo 'PASS remote enable failure never bypassed'
+)
 mkdir -p "$TMP/share/vendored directory"
 export MIOS_SHARE_DIR="$TMP/share/vendored directory"
 mkdir -p "$MIOS_SHARE_DIR/vendored"
@@ -168,10 +227,12 @@ echo 'PASS local bundle path with spaces installs through quoted argv'
 export MIOS_TEST_BROWSER_LOG="$TMP/browser-argv"
 export HERMES_BROWSER_PROFILE_DIR="$TMP/profile" HERMES_BROWSER_LOG="$TMP/browser.log"
 unset HERMES_BROWSER_APP_ID MIOS_CHROME_FLATPAK_ID
-bash "$ROOT/usr/libexec/mios/mios-hermes-browser" start >/dev/null
+# Capture the browser arguments at the wrapper boundary in the checkout.
+sed 's|/usr/libexec/mios/mios-flatpak-run |flatpak run |' "$ROOT/usr/libexec/mios/mios-hermes-browser" > "$TMP/browser"
+bash "$TMP/browser" start >/dev/null
 grep -Fxq com.google.ChromeDev "$TMP/browser-argv"
 grep -Fxq -- '--remote-debugging-address=127.0.0.1' "$TMP/browser-argv"
-HERMES_BROWSER_APP_ID=org.chromium.Chromium bash "$ROOT/usr/libexec/mios/mios-hermes-browser" start >/dev/null
+HERMES_BROWSER_APP_ID=org.chromium.Chromium bash "$TMP/browser" start >/dev/null
 grep -Fxq org.chromium.Chromium "$TMP/browser-argv"
 echo 'PASS Chrome Dev CDP default and explicit browser override'
 python3 - "$ROOT" <<'PY'
