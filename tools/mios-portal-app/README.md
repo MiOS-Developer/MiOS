@@ -51,6 +51,25 @@ gradle wrapper --gradle-version 8.7
 # then sign with apksigner using your keystore.
 ```
 
+## Optional mobile app-only Portal browser package
+
+To build a standalone mobile browser APK without registering a HOME launcher
+role, system keyboard IME, or launcher/wallpaper permissions, set
+`-PmiosAppOnly=true`:
+
+```bash
+./gradlew -PmiosAppOnly=true assembleRelease
+```
+
+This package uses the distinct `io.mios.portal.app` application ID (preserving
+the default `io.mios.portal` MiOS Home + Portal package and the
+`io.mios.portal.tv` TV package). It removes `HomeLauncherActivity`,
+`MiOSKeyboardService`, `QUERY_ALL_PACKAGES`, and `SET_WALLPAPER`, keeps a
+single standard mobile `LAUNCHER` entry for `MainActivity`, and hides the
+`MiOS Home` launcher action in Tools. `-PmiosAppOnly=true` and
+`-PmiosTvBrowser=true` are mutually exclusive. Use the ordinary release signing
+flow before device installation.
+
 ## Optional browser-only Android TV package
 
 To build a separate browser app for a TV, set `-PmiosTvBrowser=true`:
