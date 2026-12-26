@@ -176,6 +176,11 @@ def _scope_names() -> frozenset:
 
 _VERIFIED_WORKSPACE = None
 _ANCESTRY_STDIO_ENABLED = False
+_MCP_HTTP = False
+
+
+def _native_ancestry_worker_context():
+    return mios_worker_launch._native_ancestry_worker_context(globals(), allow_slot=True)
 
 
 def _workspace_witness():
@@ -184,6 +189,12 @@ def _workspace_witness():
         binding = mios_worker_launch._find_worker(globals())
         if binding is not None:
             root = Path(binding[1]["worktree"])
+            if root.resolve() != root or not Path.cwd().is_relative_to(root):
+                return None
+            return "workspace_worker"
+        slot_ctx = mios_worker_launch._find_slot_worker_context(globals())
+        if slot_ctx is not None:
+            root = Path(slot_ctx["worktree"])
             if root.resolve() != root or not Path.cwd().is_relative_to(root):
                 return None
             return "workspace_worker"
@@ -196,8 +207,9 @@ def _workspace_witness():
 
 
 def _bind_workspace_stdio(http):
-    global _VERIFIED_WORKSPACE, _ANCESTRY_STDIO_ENABLED
+    global _VERIFIED_WORKSPACE, _ANCESTRY_STDIO_ENABLED, _MCP_HTTP
     _VERIFIED_WORKSPACE = None
+    _MCP_HTTP = bool(http)
     # Only the ordinary canonical local MCP command can recover stripped
     # head ancestry. Explicit terminal-only/worker/catalogue or other scoped
     # entrances retain their narrower existing contract.
@@ -209,8 +221,12 @@ def _bind_workspace_stdio(http):
         implied = "workspace_worker" if os.environ.get("MIOS_WORKER_LAUNCH_ID") else "workspace_" + role
         if implied not in _CLI_SCOPES:
             _CLI_SCOPES.append(implied)
-    if not set(_active_scopes()) & {"workspace_head", "workspace_worker"} and not os.environ.get("TMUX_PANE"):
-        if _native_ancestry_head_context() is None:
+    if (
+        not set(_active_scopes()) & {"workspace_head", "workspace_worker"}
+        and not os.environ.get("TMUX_PANE")
+        and not os.environ.get("MIOS_TMUX_UI_PANE")
+    ):
+        if _native_ancestry_head_context() is None and _native_ancestry_worker_context() is None:
             return
     _VERIFIED_WORKSPACE = _workspace_witness()
     if _VERIFIED_WORKSPACE and _VERIFIED_WORKSPACE not in _CLI_SCOPES:
