@@ -94,27 +94,38 @@ VIRTIO_VENDORED="$(virtio_artifact_value vendored 2>/dev/null || true)"
 [[ "$VIRTIO_SHA256" =~ ^[0-9a-f]{64}$ ]] \
     || die "MIOS-PIN-MISSING: [build.artifacts.virtio_win] requires a valid 64-hex sha256 in mios.toml"
 
-VIRTIO_DEST="${MIOS_SHARE_DIR}/virtio/virtio-win.iso"
-mkdir -p "${MIOS_SHARE_DIR}/virtio"
-VIRTIO_TMP="$(mktemp "${MIOS_SHARE_DIR}/virtio/.virtio-win.iso.XXXXXX")"
-if [[ -n "$VIRTIO_VENDORED" && -f "$VIRTIO_VENDORED" ]]; then
-    cp -f -- "$VIRTIO_VENDORED" "$VIRTIO_TMP" || { rm -f -- "$VIRTIO_TMP"; exit 1; }
-    VIRTIO_GOT="$(sha256sum "$VIRTIO_TMP" | awk '{print $1}')"
-    if [[ "$VIRTIO_GOT" != "$VIRTIO_SHA256" ]]; then
-        rm -f -- "$VIRTIO_TMP"
-        mios_ul_integrity_fail "virtio-win.iso: vendored ${VIRTIO_VENDORED} sha256 ${VIRTIO_GOT} != [build.artifacts.virtio_win] ${VIRTIO_SHA256}"
-    fi
+VIRTIO_DIR="${MIOS_SHARE_DIR}/virtio"
+VIRTIO_DEST="${VIRTIO_DIR}/virtio-win.iso"
+mkdir -p "$VIRTIO_DIR"
+VIRTIO_TMP=""
+_cleanup_virtio_tmp() {
+    local rc=$?
+    [[ -n "${VIRTIO_TMP:-}" ]] && rm -f -- "$VIRTIO_TMP"
+    VIRTIO_TMP=""
+    return "$rc"
+}
+trap _cleanup_virtio_tmp EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+VIRTIO_TMP="$(mktemp "${VIRTIO_DIR}/.virtio-win.iso.XXXXXX")"
+if [[ -n "$VIRTIO_VENDORED" ]]; then
+    [[ -f "$VIRTIO_VENDORED" && -r "$VIRTIO_VENDORED" ]] \
+        || die "virtio-win.iso: configured [build.artifacts.virtio_win].vendored is missing or unreadable: ${VIRTIO_VENDORED}"
+    cp -f -- "$VIRTIO_VENDORED" "$VIRTIO_TMP"
+    VIRTIO_GOT="$(sha256sum -- "$VIRTIO_TMP" | awk '{print $1}')" \
+        || die "virtio-win.iso: failed to compute sha256 for vendored ${VIRTIO_VENDORED}"
+    [[ "$VIRTIO_GOT" == "$VIRTIO_SHA256" ]] \
+        || mios_ul_integrity_fail "virtio-win.iso: vendored ${VIRTIO_VENDORED} sha256 ${VIRTIO_GOT} != [build.artifacts.virtio_win] ${VIRTIO_SHA256}"
     VIRTIO_PROMOTE_MSG="VirtIO-Win ISO verified from vendored copy (${VIRTIO_GOT:0:16}...)"
 else
-    mios_fetch_verified "$VIRTIO_URL" "$VIRTIO_TMP" "$VIRTIO_SHA256" "virtio-win.iso" || {
-        rc=$?
-        rm -f -- "$VIRTIO_TMP"
-        exit "$rc"
-    }
+    mios_fetch_verified "$VIRTIO_URL" "$VIRTIO_TMP" "$VIRTIO_SHA256" "virtio-win.iso"
     VIRTIO_PROMOTE_MSG="VirtIO-Win ISO fetched and verified (${VIRTIO_SHA256:0:16}...)"
 fi
-chmod 0644 "$VIRTIO_TMP" || { rm -f -- "$VIRTIO_TMP"; exit 1; }
-mv -f -T -- "$VIRTIO_TMP" "$VIRTIO_DEST" || { rm -f -- "$VIRTIO_TMP"; exit 1; }
+chmod 0644 -- "$VIRTIO_TMP"
+mv -f -T -- "$VIRTIO_TMP" "$VIRTIO_DEST"
+VIRTIO_TMP=""
+trap - EXIT INT TERM
 mios_ok "$VIRTIO_PROMOTE_MSG"
 
 mios_ok "Virtualization stack ready"

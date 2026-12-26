@@ -24,13 +24,16 @@
 use clap::Subcommand;
 use sha2::{Digest, Sha256};
 use std::ffi::{CStr, CString};
-use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::io::{Read, Seek, SeekFrom, Write};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use toml::Value;
 
 const MANIFEST_SUFFIX: &str = ".manifest.json";
+const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 
 #[derive(Subcommand, Debug)]
 pub enum StatefulBackupCommand {
@@ -189,6 +192,17 @@ impl Config {
         for (name, table) in stateful {
             if !table.is_table() {
                 continue;
+            }
+            if name.is_empty()
+                || name == "."
+                || name == ".."
+                || name.contains('/')
+                || name.contains('\\')
+                || name.contains('\0')
+            {
+                return Err(format!(
+                    "[k3s.stateful.{name:?}]: service name must be a single path component"
+                ));
             }
             let field = |key: &str| {
                 table
@@ -542,11 +556,16 @@ fn chown_path(path: &Path, uid: libc::uid_t, gid: libc::gid_t) -> Result<(), Str
     Ok(())
 }
 
-fn is_traversable_by(path: &Path, account: &DeliveryAccount) -> Result<bool, String> {
+fn ensure_real_dir(path: &Path) -> Result<std::fs::Metadata, String> {
     let meta = std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if !meta.file_type().is_dir() {
         return Err(format!("{}: not a real directory", path.display()));
     }
+    Ok(meta)
+}
+
+fn is_traversable_by(path: &Path, account: &DeliveryAccount) -> Result<bool, String> {
+    let meta = ensure_real_dir(path)?;
     let mode = meta.mode();
     let ok = (meta.uid() == account.uid && (mode & 0o100) != 0)
         || (meta.gid() == account.gid && (mode & 0o010) != 0)
@@ -583,10 +602,9 @@ fn verify_trusted_outgoing_parent(
             .parent()
             .ok_or_else(|| format!("{} has no parent store directory", outgoing.display()))?;
         for dir in [store_dir, outgoing] {
-            let meta =
-                std::fs::symlink_metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let meta = ensure_real_dir(dir)?;
             let mode = meta.mode();
-            if !meta.file_type().is_dir() || meta.uid() != 0 {
+            if meta.uid() != 0 {
                 return Err(format!(
                     "{} must be a root-owned real directory (mode 0711) before staging",
                     dir.display()
@@ -636,8 +654,22 @@ struct Manifest {
     sha256: String,
 }
 
-fn digest(path: &Path) -> Result<(u64, String), String> {
-    let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+fn open_regular_nofollow(path: &Path) -> Result<std::fs::File, String> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.file_type().is_file() {
+        return Err(format!("{}: not a regular file", path.display()));
+    }
+    Ok(file)
+}
+
+fn digest_file(file: &mut std::fs::File, path: &Path) -> Result<(u64, String), String> {
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 1 << 16];
     let mut size = 0u64;
@@ -659,14 +691,37 @@ fn digest(path: &Path) -> Result<(u64, String), String> {
     Ok((size, hex))
 }
 
+fn digest(path: &Path) -> Result<(u64, String), String> {
+    let mut file = open_regular_nofollow(path)?;
+    digest_file(&mut file, path)
+}
+
+fn is_valid_stamp(stamp: &str) -> bool {
+    let bytes = stamp.as_bytes();
+    bytes.len() == 16
+        && bytes[8] == b'T'
+        && bytes[15] == b'Z'
+        && bytes[..8].iter().all(u8::is_ascii_digit)
+        && bytes[9..15].iter().all(u8::is_ascii_digit)
+}
+
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let partial = path.with_extension("partial");
-    let mut file =
-        std::fs::File::create(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
+    let partial = path.with_extension(format!("partial.{}", std::process::id()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&partial)
         .map_err(|e| format!("{}: {e}", partial.display()))?;
-    std::fs::rename(&partial, path).map_err(|e| format!("{}: {e}", path.display()))
+    let write_res = file.write_all(bytes).and_then(|()| file.sync_all());
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&partial);
+        return Err(format!("{}: {e}", partial.display()));
+    }
+    if let Err(e) = std::fs::rename(&partial, path) {
+        let _ = std::fs::remove_file(&partial);
+        return Err(format!("{}: {e}", path.display()));
+    }
+    Ok(())
 }
 
 /// Archive `source` into `directory` as `<stamp>.tar` plus its manifest; returns the archive.
@@ -676,6 +731,12 @@ pub fn snapshot(
     directory: &Path,
     stamp: &str,
 ) -> Result<PathBuf, String> {
+    if !is_valid_stamp(stamp) {
+        return Err(format!(
+            "{}: stamp {stamp:?} is not a valid UTC snapshot stamp",
+            service.name
+        ));
+    }
     if !source.is_dir() {
         return Err(format!(
             "{}: backup_source {} is not a directory",
@@ -686,9 +747,12 @@ pub fn snapshot(
     std::fs::create_dir_all(directory).map_err(|e| format!("{}: {e}", directory.display()))?;
     let name = format!("{stamp}.tar");
     let archive = directory.join(&name);
-    let partial = directory.join(format!("{name}.partial"));
-    let file =
-        std::fs::File::create(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
+    let partial = directory.join(format!("{name}.partial.{}", std::process::id()));
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&partial)
+        .map_err(|e| format!("{}: {e}", partial.display()))?;
     let mut builder = tar::Builder::new(file);
     builder.follow_symlinks(false);
     builder
@@ -714,6 +778,17 @@ pub fn snapshot(
 /// Archives in `store` that have a manifest, newest first (stamps sort by time).
 fn snapshots(store: &Path) -> Result<Vec<PathBuf>, String> {
     let mut found = Vec::new();
+    match std::fs::symlink_metadata(store) {
+        Ok(meta) if meta.file_type().is_dir() => {}
+        Ok(_) => {
+            return Err(format!(
+                "{}: store is not a real directory",
+                store.display()
+            ))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(found),
+        Err(error) => return Err(format!("{}: {error}", store.display())),
+    }
     let entries = match std::fs::read_dir(store) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(found),
@@ -723,7 +798,11 @@ fn snapshots(store: &Path) -> Result<Vec<PathBuf>, String> {
         let path = entry.map_err(|e| e.to_string())?.path();
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if let Some(archive) = name.strip_suffix(MANIFEST_SUFFIX) {
-            found.push(store.join(archive));
+            if let Some(stamp) = archive.strip_suffix(".tar") {
+                if is_valid_stamp(stamp) {
+                    found.push(store.join(archive));
+                }
+            }
         }
     }
     found.sort();
@@ -731,18 +810,36 @@ fn snapshots(store: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(found)
 }
 
-/// A snapshot is good only if its manifest parses, names this service and archive, and the
-/// archive on disk has the recorded size and digest.
-pub fn verify(service: &Service, archive: &Path) -> Result<(), String> {
+/// Open and verify a snapshot in one step, returning the verified archive descriptor rewound
+/// to offset 0 so callers can unpack the exact descriptor that was verified (no reopen race).
+fn verify_open(service: &Service, archive: &Path) -> Result<std::fs::File, String> {
     let name = archive.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let Some(stamp) = name.strip_suffix(".tar") else {
+        return Err("archive name is not a valid snapshot".into());
+    };
+    if !is_valid_stamp(stamp) || name.contains('/') {
+        return Err("archive stamp is not a valid UTC snapshot stamp".into());
+    }
     let manifest_path = archive.with_file_name(format!("{name}{MANIFEST_SUFFIX}"));
-    let raw = std::fs::read(&manifest_path).map_err(|e| format!("manifest unreadable: {e}"))?;
+    let manifest_file =
+        open_regular_nofollow(&manifest_path).map_err(|e| format!("manifest unreadable: {e}"))?;
+    let mut raw = Vec::new();
+    manifest_file
+        .take(MAX_MANIFEST_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("manifest unreadable: {e}"))?;
+    if raw.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(format!("manifest exceeds {MAX_MANIFEST_BYTES} byte limit"));
+    }
     let manifest: Manifest =
         serde_json::from_slice(&raw).map_err(|e| format!("manifest is not valid: {e}"))?;
     if manifest.service != service.name || manifest.archive != name {
         return Err("manifest belongs to another snapshot".into());
     }
-    let (size, sha256) = digest(archive).map_err(|e| format!("archive unreadable: {e}"))?;
+    let mut archive_file =
+        open_regular_nofollow(archive).map_err(|e| format!("archive unreadable: {e}"))?;
+    let (size, sha256) =
+        digest_file(&mut archive_file, archive).map_err(|e| format!("archive unreadable: {e}"))?;
     if size != manifest.size {
         return Err(format!(
             "archive is {size} bytes, manifest records {}",
@@ -752,7 +849,16 @@ pub fn verify(service: &Service, archive: &Path) -> Result<(), String> {
     if sha256 != manifest.sha256 {
         return Err("archive digest differs from the manifest".into());
     }
-    Ok(())
+    archive_file
+        .seek(SeekFrom::Start(0))
+        .map_err(|e| format!("archive seek failed: {e}"))?;
+    Ok(archive_file)
+}
+
+/// A snapshot is good only if its manifest parses, names this service and archive, and the
+/// archive on disk has the recorded size and digest.
+pub fn verify(service: &Service, archive: &Path) -> Result<(), String> {
+    verify_open(service, archive).map(|_| ())
 }
 
 /// What a restore did: the snapshot used, and each newer snapshot it refused and why.
@@ -767,29 +873,40 @@ pub struct Restored {
 /// failure leaves the destination as it was.
 pub fn restore(service: &Service, store: &Path, into: &Path) -> Result<Restored, String> {
     let name = &service.name;
-    if into.exists()
-        && std::fs::read_dir(into)
-            .map_err(|e| format!("{}: {e}", into.display()))?
-            .next()
-            .is_some()
-    {
-        return Err(format!(
-            "{name}: {} is not empty; a restore never overwrites existing state",
-            into.display()
-        ));
+    match std::fs::symlink_metadata(into) {
+        Ok(meta) if meta.file_type().is_dir() => {
+            if std::fs::read_dir(into)
+                .map_err(|e| format!("{}: {e}", into.display()))?
+                .next()
+                .is_some()
+            {
+                return Err(format!(
+                    "{name}: {} is not empty; a restore never overwrites existing state",
+                    into.display()
+                ));
+            }
+        }
+        Ok(_) => {
+            return Err(format!(
+                "{name}: {} exists and is not a real directory; refusing to overwrite",
+                into.display()
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("{}: {error}", into.display())),
     }
     let mut refused = Vec::new();
     let mut chosen = None;
     for archive in snapshots(store)? {
-        match verify(service, &archive) {
-            Ok(()) => {
-                chosen = Some(archive);
+        match verify_open(service, &archive) {
+            Ok(file) => {
+                chosen = Some((archive, file));
                 break;
             }
             Err(reason) => refused.push((archive, reason)),
         }
     }
-    let Some(archive) = chosen else {
+    let Some((archive, file)) = chosen else {
         let detail: Vec<String> = refused
             .iter()
             .map(|(path, reason)| format!("{}: {reason}", path.display()))
@@ -813,10 +930,11 @@ pub fn restore(service: &Service, store: &Path, into: &Path) -> Result<Restored,
         into.file_name().and_then(|n| n.to_str()).unwrap_or(name),
         std::process::id()
     ));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&staging)
+        .map_err(|e| format!("{}: {e}", staging.display()))?;
     let unpack = || -> Result<(), String> {
-        std::fs::create_dir(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
-        let file =
-            std::fs::File::open(&archive).map_err(|e| format!("{}: {e}", archive.display()))?;
         let mut reader = tar::Archive::new(file);
         reader.set_preserve_permissions(true);
         reader.set_preserve_mtime(true);
@@ -825,8 +943,18 @@ pub fn restore(service: &Service, store: &Path, into: &Path) -> Result<Restored,
         reader
             .unpack(&staging)
             .map_err(|e| format!("{name}: unpacking {}: {e}", archive.display()))?;
-        if into.exists() {
-            std::fs::remove_dir(into).map_err(|e| format!("{}: {e}", into.display()))?;
+        match std::fs::symlink_metadata(into) {
+            Ok(meta) if meta.file_type().is_dir() => {
+                std::fs::remove_dir(into).map_err(|e| format!("{}: {e}", into.display()))?;
+            }
+            Ok(_) => {
+                return Err(format!(
+                    "{name}: {} is not a real directory; refusing to overwrite",
+                    into.display()
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{}: {error}", into.display())),
         }
         std::fs::rename(&staging, into).map_err(|e| format!("{}: {e}", into.display()))
     };
@@ -838,7 +966,8 @@ pub fn restore(service: &Service, store: &Path, into: &Path) -> Result<Restored,
 }
 
 /// Remove verified snapshots beyond `keep`, and unverifiable ones older than the newest
-/// good one. With no good snapshot nothing is removed. Returns the removed archives.
+/// good one. With no good snapshot nothing is removed. Unowned/orphan files without a
+/// manifest are never deleted. Returns the removed archives.
 pub fn prune(service: &Service, store: &Path) -> Result<Vec<PathBuf>, String> {
     let mut good = 0usize;
     let mut doomed = Vec::new();

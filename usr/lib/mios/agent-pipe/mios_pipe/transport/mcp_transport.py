@@ -50,10 +50,8 @@ def _mcp_render_headers(values: dict) -> dict:
     """Expand environment-backed values without persisting the expanded secret."""
     result = {}
     for key, value in (values or {}).items():
-        rendered = str(value)
-        for variable in _MCP_ENV_RE.findall(rendered):
-            rendered = rendered.replace("${" + variable + "}", env_str(variable, ""))
-        result[key] = rendered
+        result[key] = _MCP_ENV_RE.sub(
+            lambda match: env_str(match.group(1), ""), str(value))
     return result
 
 
