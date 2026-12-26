@@ -617,8 +617,8 @@ def claim_review(workers, state):
 
 def release_context(native, cwd, workers, review=None, sampled=None):
     try:
-        root, primary = native._refill_roots({"head_worktree": cwd})
-        state = native._fleet_registry_state(root, primary=primary, issues=[])
+        root = native._fleet_registry({"head_worktree": cwd})
+        state = native._fleet_registry_state(root, head=cwd, issues=[])
         if review is not None:
             review.update(claim_review(workers, state))
         if sampled is not None:
@@ -681,26 +681,17 @@ def compact_checks(checks):
 def review_snapshot(key, workers, relay, registry, now):
     """Private decision inputs only. Never infer acceptance or pair a worker with a task."""
     eligible, tasks = registry
-    reports, sent, pending_mail = {}, {}, set()
+    reports, sent, pending_mail, replies = {}, {}, set(), {}
     for msg in relay["messages"]:
         src, dst = msg["from"], msg["to"]
         if dst in workers and msg["status"] == "queued":
             pending_mail.add(dst)
         if src == key and dst in workers:
             sent[dst] = max(sent.get(dst, 0), msg["created"])
-        if (dst == key and src in workers and not msg["message_id"].startswith(("startup-", "attached-"))
-                and msg["created"] >= reports.get(src, {}).get("created", 0)):
-            reports[src] = msg
-    # FIFO on the first unanswered report. New evidence must not send a
-    # waiting worker to the back of the line. The head retains all decisions.
-    first = {}
-    for msg in relay["messages"]:
-        worker = msg["from"]
-        if (worker in workers and msg["to"] == key
-                and not msg["message_id"].startswith(("startup-", "attached-"))
-                and msg["created"] >= sent.get(worker, 0)
-                and msg["created"] > workers.changed.get(worker, 0)):
-            first[worker] = min(first.get(worker, msg["created"]), msg["created"])
+        if src in workers and dst == key and not msg["message_id"].startswith(("startup-", "attached-")):
+            replies.setdefault(src, []).append(msg["created"])
+            if msg["created"] >= reports.get(src, {}).get("created", 0):
+                reports[src] = msg
     waiting, completed = [], []
     for worker, (pane, kind, _, _, original) in workers.items():
         current = workers.current.get(worker, original)
@@ -723,7 +714,8 @@ def review_snapshot(key, workers, relay, registry, now):
         waiting.append(dict(pane=pane, worker_id=worker, launch_id=workers.launches[worker],
                             from_task_id=current, report_id=report["message_id"],
                             acknowledged=report["status"] == "received",
-                            waiting_since=first[worker], checkout=workers.checkout.get(worker)))
+                            waiting_since=min(stamp for stamp in replies[worker] if stamp >= sent.get(worker, 0)
+                                              and stamp > workers.changed.get(worker, 0)), checkout=workers.checkout.get(worker)))
     waiting.sort(key=lambda item: (item["waiting_since"], item["worker_id"]))
     candidates = [tasks[t["id"]] for t in eligible if not t.get("owner")
                   and t["id"] in tasks and tasks[t["id"]].get("status") == "pending"
@@ -763,11 +755,10 @@ def refresh_review(key, workers, cwd, state, last, now, head_pane=None):
     native = API["mios_worker_launch"]
     tmp = None
     try:
-        root, primary = native._refill_roots({"head_worktree": cwd})
-        issues = []
-        registry = native._fleet_registry_state(root, primary=primary, issues=issues)
+        root, issues = native._fleet_registry({"head_worktree": cwd}), []
+        registry = native._fleet_registry_state(root, head=cwd, issues=issues)
         snapshot = review_snapshot(key, workers, state, registry, now)
-        snapshot.update(claim_blockers=issues, registry=str(root / "tasks.jsonl"))
+        snapshot.update(claim_blockers=issues, registry=str(Path(cwd) / "tasks.jsonl"))
         if issues and issues != last.get("review:" + key, {}).get("claim_blockers"):
             print("workspace refill claims held", key, *issues, flush=True)
         try:
@@ -1134,7 +1125,7 @@ def recovery_prompt(workers, ready, inbox, checks, rotation=""):
     panes = ",".join(blocked[:12]) + (f" +{len(blocked)-12}" if len(blocked) > 12 else "")
     scope = f" Blocked {panes}." if panes else ""
     return (f"MiOS MCP: {inbox} mail, {checks} checks.{rotation}{scope} Run /usr/libexec/mios/mios-mcp-server --worker-recovery. "
-            "Send eligible batches via mios_agent_plan. Review outputs, then --worker-next --brief; refill cheapest roadmap via --worker-refill only proposed rows. Keep claims disjoint. "
+            "Review --worker-next --brief and claim blockers. Use confirmed mios_agent_plan refill for a reviewed report and owned successor. Verify native goal readback. "
             "Only reply with new resolutions. Verify edits. Honor pauses and current scope.")
 
 
