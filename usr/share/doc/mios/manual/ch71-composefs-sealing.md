@@ -101,9 +101,12 @@ The validator recognizes both standard and specification magic identifiers:
 
 #### Overview
 
-The build pipeline script `automation/77-composefs-verity.sh` configures composefs verity during bake:
+The build pipeline script `automation/77-composefs-verity.sh` (a toggle shim
+over `miosd seal-composefs` when `[security].composefs_native` is true)
+configures composefs verity during bake:
 1. **prepare-root.conf Configuration**:
-   Configures `/usr/lib/ostree/prepare-root.conf` and `/etc/ostree/prepare-root.conf`:
+   Writes `/usr/lib/ostree/prepare-root.conf` from `[security].composefs_mode`
+   (default `verity`; rendered via `[dotfiles.registry.prepare-root]`):
    ```ini
    [composefs]
    enabled = verity
@@ -114,19 +117,16 @@ The build pipeline script `automation/77-composefs-verity.sh` configures compose
    [etc]
    transient = false
    ```
-2. **Descriptor Generation & Verification**:
-   Invokes `mkcomposefs` to render the rootfs descriptor and computes its fs-verity root digest. Runs `mios-composefs-validator` to guarantee structural integrity.
-3. **Kernel Command-Line Sealing**:
-   Generates `usr/lib/bootc/kargs.d/50-composefs.toml`:
-   ```toml
-   # AI-hint: Boot-time composefs fs-verity root filesystem sealing (task_471)
-   # AI-doc: usr/share/doc/mios/manual/ch71-composefs-sealing.md
-   kargs = [
-     "ostree.composefs=1",
-     "ostree.composefs.digest=<COMPUTED_DIGEST>",
-   ]
-   match-architectures = ["x86_64"]
-   ```
+   When `mode = verity` and `[security].mask_systemd_remount_fs` is true, it
+   also masks `systemd-remount-fs.service` under `/etc/systemd/system` on
+   ostree/container roots. `--check` verifies the sealed posture via `miosd
+   seal-composefs --check`.
+2. **Static kargs drop-in**:
+   `usr/lib/bootc/kargs.d/50-composefs.toml` is a static `kargs.d` drop-in (not
+   generated or rewritten by `automation/77-composefs-verity.sh`). Runtime
+   fs-verity verification in `mios-boot-chain-verify` measures the booted
+   `.ostree.cfs` and its backing objects against the deployed OSTree commit's
+   `ostree.composefs.digest.v0` metadata.
 
 #### Failure Modes and Diagnostics
 
@@ -134,7 +134,6 @@ The build pipeline script `automation/77-composefs-verity.sh` configures compose
 |---|---|---|
 | `EIO: Input/output error` on boot | Physical block tampering or bit-rot in `.cfs` descriptor | Re-deploy via `bootc switch` or boot previous ostree deployment |
 | `Invalid magic header (0x...)` | Truncated image or non-composefs format file | Run `mios-composefs-validator inspect` to check header bytes |
-| `Descriptor digest mismatch` | Descriptor regenerated without updating `50-composefs.toml` | Re-run `automation/77-composefs-verity.sh` to synchronize digest |
 
 #### Guidelines & Best Practices
 

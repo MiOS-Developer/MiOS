@@ -17460,6 +17460,7 @@ pkgs = [
     "hyprlang-devel",
     "hyprutils-devel",
     "hyprwayland-scanner-devel",
+    "hyprtoolkit-devel",  # XDPH v1.5.0 unconditionally configures hyprland-share-picker
 ]
 
 [packages.quickshell-build]
@@ -24910,7 +24911,7 @@ RestartSec = "10s"
 TimeoutStartSec = "180s"
 
 [containers.mios-login-db.Unit]
-After = "network-online.target"
+After = "network-online.target mios-webtools-firstboot.service"
 ConditionPathExists = "/var/lib/mios/login/crt"
 ConditionVirtualization = [
   "|!container",
@@ -28226,6 +28227,18 @@ list = [
 shim_max_lines = 15
 retired = []
 libexec_bash_ceiling = 159   # shrink-only: bash/sh-shebang executables under usr/libexec/mios (check_libexec_bash_ratchet)
+# task_2185 check_shim_delegates (mios-gate shim-delegates): an optional `crate` makes the ported
+# shim's exec line name that crate's binary, and the crate a resolved workspace member with a src entry point.
+[langx.ported.vfio-check]
+toggle = "use_native_vfio"
+fixture = "tests/test-task-1681-port-vfio-config-vfio.py"
+bash = "usr/libexec/mios/vfio-check.sh"
+crate = "miosd"
+[langx.ported.vfio-toggle]
+toggle = "use_native_vfio"
+fixture = "tests/test-task-1681-port-vfio-config-vfio.py"
+bash = "usr/libexec/mios/vfio-toggle.sh"
+crate = "miosd"
 # [template_validation] -- golden compiler fail-closed allowlist (task 1916)
 # mios-template-compile validates every registered template type; a type with no
 # validator fails unless listed here with the reason it cannot be validated. A
@@ -28368,15 +28381,15 @@ retired = [
 # fails the check. The digest freezes their identity -- number, opaque id and slice set (mios-task check names
 # the current digest) -- so a swap that keeps the count, a renumbered task or a stripped slice fails too.
 migrated = 3484
-migrated_sha256 = "79095e90f04be59d34652719fbf564da8580bc1c259962631c717ff26e860a75"
+migrated_sha256 = "a758abeb31adb1d2d55eec4fd954744ee6da31d10b775484aaddcd97848624b2"
 # Frozen history: every byte of these lists, as last merged and with every old task id rewritten to its typed
 # id by `mios-task migrate-ids`, lives in the records' provenance.sources and rebuilds to this digest
 # (`mios-task source <source>`). Git history keeps the bytes from before the rewrite.
 frozen = [
   { source = "MiOS:.devloop/tasks.jsonl",                                   bytes =   235424, sha256 = "ca0b0d53f73d07856d05d58dd0e22260bd2f8febdf30ef75e0a5a6551ee78bab" },
-  { source = "MiOS:AGY-TASKS.md",                                           bytes =  3035112, sha256 = "e363167bcb1761b219300a2bc60784f13362d260f78a5fec310181de8da07a00" },
+  { source = "MiOS:AGY-TASKS.md",                                           bytes =  3035121, sha256 = "388e07bc32fa370c3e3d0cd4ede38da5770b6938eeb7534397e0d45a2eb06056" },
   { source = "MiOS:ROADMAP.md",                                             bytes =   163127, sha256 = "1101fc7357b17c03ceec30cf703083528a178fc3ef0610344c435760c0bfc6fd" },
-  { source = "MiOS:TASKS.md",                                               bytes =  1690331, sha256 = "4e1d3c5451c2b579d1e3ead2ba04416ac2426598317c2c3be226ee58354d4153" },
+  { source = "MiOS:TASKS.md",                                               bytes =  1690306, sha256 = "0e8d2e2b541ba64efa89235a0f6968ae4ac34f3fb1817b16fbd4ffdc35b1bcc7" },
   { source = "MiOS:usr/share/mios/agents/TASKS.md",                         bytes =    36434, sha256 = "fe2a952a4558da9315194ddb1c3e95e277bbd966f81ae17c8d2889990a330a2e" },
   { source = "MiOS:usr/share/mios/docs/MIOS-GEMINI-TASKS-2026-06-22.md",    bytes =     6836, sha256 = "7736164fa292d72026dfa3321e16144f11c62e9e315e9037563d14e1affaae24" },
   { source = "MiOS:usr/share/mios/docs/MIOS-GEMINI-TASKS-R2-2026-06-22.md", bytes =     5291, sha256 = "ab70c6a65372a739b86b00e81733005e945ca986b6c7f2e20a71fd8565db16c8" },
@@ -29748,6 +29761,135 @@ hash_seed = "4242"
 tz = "Asia/Kolkata"
 lang = "POSIX"
 hash_seed = "random"
+[tests.dispatch_golden]
+# Characterization golden for agent-pipe verb dispatch (task_2172): the
+# parity oracle for any replacement dispatcher. Each case maps verb + args to
+# the exact argv (shlex-split) the dispatcher emits, or reject = true when it
+# returns None. Adversarial args must arrive as ONE inert argv token. Read by
+# usr/lib/mios/agent-pipe/test_mios_dispatch.py.
+# Files that must contain no eval/exec/os.system on the dispatch path:
+no_eval_files = ["usr/lib/mios/agent-pipe/mios_pipe/routing/dispatch_cmd.py", "usr/lib/mios/agent-pipe/mios_pipe/context/template.py"]
+
+[[tests.dispatch_golden.case]]
+verb = "web_search"
+args = { query = "hello world" }
+argv = ["mios-web-search", "-n", "5", "--fanout", "2", "hello world"]
+
+[[tests.dispatch_golden.case]]
+verb = "web_search"
+args = { query = "a; rm -rf /" }
+argv = ["mios-web-search", "-n", "5", "--fanout", "2", "a; rm -rf /"]
+
+[[tests.dispatch_golden.case]]
+verb = "web_search"
+args = { query = "$(id) `id` && reboot" }
+argv = ["mios-web-search", "-n", "5", "--fanout", "2", "$(id) `id` && reboot"]
+
+[[tests.dispatch_golden.case]]
+verb = "open_url"
+args = { url = "https://x.test" }
+argv = ["mios-open-url", "https://x.test"]
+
+[[tests.dispatch_golden.case]]
+verb = "open_url"
+args = { url = "$(id)" }
+argv = ["mios-open-url", "$(id)"]
+
+[[tests.dispatch_golden.case]]
+verb = "pc_key"
+args = { key = "Enter" }
+argv = ["mios-pc-control", "key", "Enter"]
+
+[[tests.dispatch_golden.case]]
+verb = "pc_key"
+args = { key = "Ctrl+S" }
+argv = ["mios-pc-control", "key-combo", "Ctrl+S"]
+
+[[tests.dispatch_golden.case]]
+verb = "pc_key"
+args = { key = "; id" }
+argv = ["mios-pc-control", "key", "; id"]
+
+[[tests.dispatch_golden.case]]
+verb = "pc_click"
+args = { x = 10, y = 20, button = "right" }
+argv = ["mios-pc-control", "click", "10", "20", "right"]
+
+[[tests.dispatch_golden.case]]
+verb = "pc_click"
+args = { x = 1, y = 2, button = "evil;id" }
+argv = ["mios-pc-control", "click", "1", "2", "left"]
+
+[[tests.dispatch_golden.case]]
+verb = "text_insert"
+args = { path = "p", line = 3, content = "c" }
+argv = ["echo", "Yw==", "|", "base64", "-d", "|", "mios-text-edit", "insert", "p", "--line", "3", "--content", "-"]
+
+[[tests.dispatch_golden.case]]
+verb = "text_create"
+args = { path = "a;b", content = "x" }
+argv = ["echo", "eA==", "|", "base64", "-d", "|", "mios-text-edit", "create", "a;b", "--content", "-"]
+
+[[tests.dispatch_golden.case]]
+verb = "pkg"
+args = { action = "bogus" }
+reject = true
+
+[[tests.dispatch_golden.case]]
+verb = "pkg"
+args = { action = "search", backend = "apt", query = "x" }
+reject = true
+
+[[tests.dispatch_golden.case]]
+verb = "pkg"
+args = { action = "search", backend = "flatpak", query = "`id`" }
+argv = ["mios-flatpak", "search", "`id`", "-n", "10"]
+
+[[tests.dispatch_golden.case]]
+verb = "open_app"
+args = { name = "mios-apps" }
+reject = true
+
+[[tests.dispatch_golden.case]]
+verb = "open_app"
+args = { name = "epiphany; id" }
+argv = ["MIOS_EXECUTION_SESSION=", "MIOS_LAUNCH_POSITION=default", "mios-launch", "epiphany; id"]
+
+[[tests.dispatch_golden.case]]
+verb = "open_app"
+args = { name = "$(id)" }
+argv = ["MIOS_EXECUTION_SESSION=", "MIOS_LAUNCH_POSITION=default", "mios-launch", "$(id)"]
+
+[[tests.dispatch_golden.case]]
+verb = "open_app"
+args = { name = "/usr/bin/foo.desktop" }
+argv = ["MIOS_EXECUTION_SESSION=", "MIOS_LAUNCH_POSITION=default", "mios-launch", "foo"]
+
+[[tests.dispatch_golden.case]]
+verb = "window_op"
+args = { op = "resize", width = 0, height = 5 }
+reject = true
+
+[[tests.dispatch_golden.case]]
+verb = "powershell_run"
+args = { script = "" }
+reject = true
+
+[[tests.dispatch_golden.case]]
+verb = "system_status"
+args = {  }
+argv = ["mios-system-status"]
+
+[[tests.dispatch_golden.case]]
+verb = "no_such_verb"
+args = {  }
+reject = true
+
+[[tests.dispatch_golden.case]]
+verb = "no_such_verb;id"
+args = {  }
+reject = true
+
 [tests.registration]
 # tools/check-registrations.py (pre-commit via .githooks/, and check_registrations
 # in the drift gate): a gate rewritten away by a concurrent writer leaves its tool
@@ -30081,6 +30223,8 @@ unit = [
     "tests/test-webrtc-screen-stream.py",
     "tests/test-pipewire-aec.py",
     "tests/test-audio-sharing.py",
+  "tests/test-task-2028-reimplement-mios-sync-theme.py",
+  "tests/test-strangler-control.sh",
     "tests/test-workspace-supervision.py",
     "tests/test-workspace-dispatch.py",
     "tests/test-workspace-peer.py",
@@ -30155,6 +30299,7 @@ unit = [
     "tests/test-looking-glass.py",
     "tests/test-windows-driver-pack.py",
     "tests/test-wallpaper-service.py",
+    "tests/wallpaper/test-hdr-gradient.py",
     "tests/test-agent-pipe-scheduling.py",
     "tests/test-speculative-decoding-config.py",
     "tests/test-shm-kv.py",
@@ -32361,6 +32506,12 @@ windows_html_path = "C:/Windows/Web/MiOS/living-wallpaper.html"
 # motion as the HTML); "web" = the HTML itself in QtWebEngine, one Chromium page per output (WebHost.qml).
 renderer = "native"
 linux_runner = "/usr/lib64/qt6/bin/qml"
+# Native HDR is selected only when the owned helper is present; it negotiates
+# each output independently and falls back to SDR on incomplete metadata.
+hdr_policy = "auto" # auto | off
+# HDR only: linear diffuse exposure, independent of SDR desktop brightness; range 0.5..4.0.
+hdr_exposure = 2.0
+linux_hdr_runner = "/usr/libexec/mios/mios-wallpaper-hdr-host"
 linux_host = "/usr/share/mios/wallpaper/Host.qml"
 linux_web_host = "/usr/share/mios/wallpaper/WebHost.qml"
 # Simulation steps per second (URL query fps; the HTML's FPS): the look's REFERENCE rate. One step advects by

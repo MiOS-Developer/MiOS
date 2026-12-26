@@ -17763,6 +17763,14 @@ build.phases.list  MIOS_BUILD_PHASES_LIST
 langx.shim_max_lines  MIOS_LANGX_SHIM_MAX_LINES
 langx.retired  MIOS_LANGX_RETIRED
 langx.libexec_bash_ceiling  MIOS_LANGX_LIBEXEC_BASH_CEILING
+langx.ported.vfio-check.toggle  MIOS_LANGX_PORTED_VFIO_CHECK_TOGGLE
+langx.ported.vfio-check.fixture  MIOS_LANGX_PORTED_VFIO_CHECK_FIXTURE
+langx.ported.vfio-check.bash  MIOS_LANGX_PORTED_VFIO_CHECK_BASH
+langx.ported.vfio-check.crate  MIOS_LANGX_PORTED_VFIO_CHECK_CRATE
+langx.ported.vfio-toggle.toggle  MIOS_LANGX_PORTED_VFIO_TOGGLE_TOGGLE
+langx.ported.vfio-toggle.fixture  MIOS_LANGX_PORTED_VFIO_TOGGLE_FIXTURE
+langx.ported.vfio-toggle.bash  MIOS_LANGX_PORTED_VFIO_TOGGLE_BASH
+langx.ported.vfio-toggle.crate  MIOS_LANGX_PORTED_VFIO_TOGGLE_CRATE
 template_validation.unvalidated.pam  MIOS_TEMPLATE_VALIDATION_UNVALIDATED_PAM
 template_validation.unvalidated.theme-surface  MIOS_TEMPLATE_VALIDATION_UNVALIDATED_THEME_SURFACE
 templates.placeholders.name  MIOS_TEMPLATES_PLACEHOLDERS_NAME
@@ -18314,6 +18322,8 @@ determinism.forbidden_modules  MIOS_DETERMINISM_FORBIDDEN_MODULES
 determinism.env_allowed_prefixes  MIOS_DETERMINISM_ENV_ALLOWED_PREFIXES
 determinism.env_allowed_names  MIOS_DETERMINISM_ENV_ALLOWED_NAMES
 determinism.matrix  MIOS_DETERMINISM_MATRIX
+tests.dispatch_golden.no_eval_files  MIOS_TESTS_DISPATCH_GOLDEN_NO_EVAL_FILES
+tests.dispatch_golden.case  MIOS_TESTS_DISPATCH_GOLDEN_CASE
 tests.registration.gate  MIOS_TESTS_REGISTRATION_GATE
 tests.registration.harness  MIOS_TESTS_REGISTRATION_HARNESS
 tests.registration.tool_globs  MIOS_TESTS_REGISTRATION_TOOL_GLOBS
@@ -18949,6 +18959,9 @@ theme.wallpaper.html_path  MIOS_THEME_WALLPAPER_HTML_PATH
 theme.wallpaper.windows_html_path  MIOS_THEME_WALLPAPER_WINDOWS_HTML_PATH
 theme.wallpaper.renderer  MIOS_THEME_WALLPAPER_RENDERER
 theme.wallpaper.linux_runner  MIOS_THEME_WALLPAPER_LINUX_RUNNER
+theme.wallpaper.hdr_policy  MIOS_THEME_WALLPAPER_HDR_POLICY
+theme.wallpaper.hdr_exposure  MIOS_THEME_WALLPAPER_HDR_EXPOSURE
+theme.wallpaper.linux_hdr_runner  MIOS_THEME_WALLPAPER_LINUX_HDR_RUNNER
 theme.wallpaper.linux_host  MIOS_THEME_WALLPAPER_LINUX_HOST
 theme.wallpaper.linux_web_host  MIOS_THEME_WALLPAPER_LINUX_WEB_HOST
 theme.wallpaper.framerate  MIOS_THEME_WALLPAPER_FRAMERATE
