@@ -5301,7 +5301,6 @@ grandfathered = [
   "usr/libexec/mios/mios-build-driver",
   "usr/libexec/mios/mios-cache-clear",
   "usr/libexec/mios/mios-coderun-session",
-  "usr/libexec/mios/mios-doctor",
   "usr/libexec/mios/mios-env-probe",
   "usr/libexec/mios/mios-find",
   "usr/libexec/mios/mios-flatpak",

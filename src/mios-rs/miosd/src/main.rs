@@ -17,6 +17,8 @@ mod compositor;
 mod console_session;
 #[cfg(target_os = "linux")]
 mod desktop;
+#[cfg(target_os = "linux")]
+mod doctor;
 mod env;
 mod summary;
 mod drift;
@@ -1268,6 +1270,9 @@ enum Commands {
         #[arg(long = "qdir")]
         qdirs: Vec<String>,
     },
+    /// Diagnose local workstation services and configuration
+    #[cfg(target_os = "linux")]
+    Doctor,
     /// Run native greenboot health check validation
     Greenboot,
     /// Security features on this running host: what is in force, container isolation, settings watch, GPU memory wipe
@@ -3165,6 +3170,8 @@ async fn main() {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
+        Commands::Doctor => std::process::exit(doctor::run()),
         Commands::Greenboot => {
             if let Err(e) = run_greenboot() {
                 eprintln!("[greenboot] Health check error: {}", e);
