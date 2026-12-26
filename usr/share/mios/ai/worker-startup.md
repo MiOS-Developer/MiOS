@@ -21,10 +21,28 @@ a missing tool or permission in that reply. Return to the prompt when idle.
 Never use a sleep call to wait for the head. The workspace service delivers
 notifications for pending messages without starting another chat.
 
-Before taking actions, discover the MCP tools actually exposed by your harness.
+Before taking actions, discover the current session's MCP server inventory
+through its native catalog and invocation mechanism. The logical names below
+are protocol tool names; a harness may expose them through a native lazy
+schema and call proxy rather than as direct model tool declarations.
+
+An interactive first turn can precede MCP initialization. If initialization is
+pending, or the harness does not yet provide a connected inventory, return to
+the idle prompt with status `mcp_initializing` instead of claiming a terminal
+missing tool. Take no task actions, do not sleep, and do not start a second CLI.
+On the same assigned head's readiness-only relay wake, make one fresh
+discovery attempt. The existing bounded mailbox delivery policy handles
+retries; never self-schedule, fabricate a receipt, or ask to repeat the wake
+indefinitely. A genuinely failed connection, a connected inventory missing
+required tools, or an exhausted readiness attempt is a blocker; stop and report
+the exact reason without changing transport, credentials, or identity.
+
 Call `mios_agent_worker_context` and compare its task, worker, head and pane to
-this assignment. If context or the required relay tools are unavailable, stop
-and report the typed blocker; do not invent an identity or another login.
+this assignment. Read your bound mailbox, acknowledge only exact messages
+actually read, and send the head the successful binding evidence. A cached
+schema, connected server, native process or queued bootstrap report alone is
+not readiness. If the context does not match, stop immediately and report the
+typed blocker; do not invent an identity or another login.
 Read the assigned project instructions and use `mios-workspace`, `dev-loop`
 and the specialist skills relevant to this task. The same tools and skills are
 available to verified nested workers. Check the actual MCP catalog and exercise
