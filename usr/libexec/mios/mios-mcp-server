@@ -5801,13 +5801,17 @@ def main() -> int:
         # The exception is this launch's own worker pane: the controller marked it
         # with this launch id, or the shell wrapper that tagged it named it.
         owns_pane_tags = False
+        pane_workspace_head = ""
         if ui:
             os.environ["MIOS_TMUX_UI_SOCKET"] = ui["socket"]
             os.environ["MIOS_TMUX_UI_PANE"] = ui["pane"]
-            pane_role, _, pane_launch = subprocess.run(
+            pane_meta = subprocess.run(
                 ["tmux", "-S", ui["socket"], "display-message", "-p", "-t", ui["pane"],
-                 "#{@mios-agent-role}|#{@mios-worker-launch-id}"],
-                capture_output=True, text=True, check=True, timeout=3).stdout.strip().partition("|")
+                 "#{@mios-agent-role}|#{@mios-worker-launch-id}|#{@mios-workspace-head}"],
+                capture_output=True, text=True, check=True, timeout=3).stdout.strip().split("|", 2)
+            pane_role = pane_meta[0] if len(pane_meta) > 0 else ""
+            pane_launch = pane_meta[1] if len(pane_meta) > 1 else ""
+            pane_workspace_head = pane_meta[2] if len(pane_meta) > 2 else ""
             owns_pane_tags = not pane_role or wrapper_pane == ui["pane"] or (
                 bool(pane_launch) and pane_launch == os.environ.get("MIOS_WORKER_LAUNCH_ID"))
         if owns_pane_tags:
@@ -5825,7 +5829,19 @@ def main() -> int:
                 _verify_deploy_folder_trust(name, canon_cwd)
             if not inspection:
                 _project_agent_clients()
-            is_head = os.environ.get("MIOS_AGENT_ROLE") == "head"
+            # A replacement CLI launched directly inside an untagged designated
+            # workspace head pane restores @mios-agent-role=head; nested launches
+            # (owns_pane_tags=False), explicit workers, and headless runs do not.
+            designated_head_pane = bool(ui and owns_pane_tags and pane_workspace_head == ui["pane"])
+            is_head = (
+                os.environ.get("MIOS_AGENT_ROLE") == "head"
+                or (
+                    designated_head_pane
+                    and not os.environ.get("MIOS_AGENT_ROLE")
+                    and not os.environ.get("MIOS_WORKER_LAUNCH_ID")
+                    and not _is_headless_invocation(name, sys.argv[3:])
+                )
+            )
             head_cfg = {}
             head_args = []
             if not inspection and is_head:
