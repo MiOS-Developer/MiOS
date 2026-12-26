@@ -3695,70 +3695,90 @@ fn run_render_repos(
             "render-repos: --fedora-version is empty; pass mios.toml [versions].fedora".into(),
         );
     }
+    use mios_resolver::layers::{merge_layer_files, resolve_layer_paths};
+    use std::fmt::Write as _;
+
     let ver = fedora_version;
-    let vendored = std::path::Path::new(vendored_dir).exists() && !online;
-
-    let content = if vendored {
-        format!(
-            r#"[fedora-{ver}]
-name=Fedora {ver} - $basearch
-baseurl=file:///usr/share/mios/vendored/rpms/fedora-{ver}/$basearch
-enabled=1
-repo_gpgcheck=0
-type=rpm
-gpgcheck=1
-gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-{ver}-x86_64
-skip_if_unavailable=True
-priority=95
-
-[fedora-{ver}-updates]
-name=Fedora {ver} Updates - $basearch
-baseurl=file:///usr/share/mios/vendored/rpms/updates-released-f{ver}/$basearch
-enabled=1
-repo_gpgcheck=0
-type=rpm
-gpgcheck=1
-gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-{ver}-x86_64
-skip_if_unavailable=True
-priority=95
-"#,
-            ver = ver
-        )
-    } else {
-        format!(
-            r#"[fedora-{ver}]
-name=Fedora {ver} - $basearch
-metalink=https://mirrors.fedoraproject.org/metalink?repo=fedora-{ver}&arch=$basearch
-enabled=1
-repo_gpgcheck=0
-type=rpm
-gpgcheck=1
-gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-{ver}-x86_64
-skip_if_unavailable=True
-priority=95
-timeout=10
-minrate=1k
-max_parallel_downloads=10
-ip_resolve=4
-
-[fedora-{ver}-updates]
-name=Fedora {ver} Updates - $basearch
-metalink=https://mirrors.fedoraproject.org/metalink?repo=updates-released-f{ver}&arch=$basearch
-enabled=1
-repo_gpgcheck=0
-type=rpm
-gpgcheck=1
-gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-{ver}-x86_64
-skip_if_unavailable=True
-priority=95
-timeout=10
-minrate=1k
-max_parallel_downloads=10
-ip_resolve=4
-"#,
-            ver = ver
-        )
-    };
+    if !ver.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("render-repos: expected a numeric Fedora release".into());
+    }
+    let vendored = !online && std::path::Path::new(vendored_dir).exists();
+    // Only local files, even if the runtime database is authoritative.
+    let doc = merge_layer_files(&resolve_layer_paths(None))?;
+    let repos = doc.get("repos").ok_or("render-repos: missing [repos]")?;
+    let mut content = String::new();
+    for (section, suffix, mirror) in [
+        ("fedora", "", format!("fedora-{ver}")),
+        (
+            "fedora-updates",
+            "-updates",
+            format!("updates-released-f{ver}"),
+        ),
+    ] {
+        let repo = repos
+            .get(section)
+            .ok_or_else(|| format!("missing [repos.{section}]"))?;
+        let invalid =
+            |key: &str| format!("render-repos: missing or invalid [repos.{section}].{key}");
+        let string = |key: &str| {
+            repo.get(key)
+                .and_then(toml::Value::as_str)
+                .filter(|s| !s.trim().is_empty() && !s.contains(['\r', '\n', '\0']))
+                .map(|s| s.replace("{ver}", ver))
+                .ok_or_else(|| invalid(key))
+        };
+        let flag = |key: &str| {
+            repo.get(key)
+                .and_then(toml::Value::as_bool)
+                .ok_or_else(|| invalid(key))
+        };
+        let number = |key: &str| {
+            repo.get(key)
+                .and_then(toml::Value::as_integer)
+                .ok_or_else(|| invalid(key))
+        };
+        let key = string("gpgkey")?;
+        if !key.starts_with("file:///") || key.contains(char::is_whitespace) {
+            return Err(invalid("gpgkey").into());
+        }
+        if !content.is_empty() {
+            content.push('\n');
+        }
+        writeln!(content, "[fedora-{ver}{suffix}]")?;
+        writeln!(content, "name={}", string("name")?)?;
+        if vendored {
+            // --vendored-dir probes availability. The installed URL stays canonical.
+            writeln!(
+                content,
+                "baseurl=file:///usr/share/mios/vendored/rpms/{mirror}/$basearch"
+            )?;
+        } else {
+            writeln!(content, "metalink={}", string("metalink")?)?;
+        }
+        writeln!(content, "enabled={}", u8::from(flag("enabled")?))?;
+        writeln!(
+            content,
+            "repo_gpgcheck={}",
+            u8::from(flag("repo_gpgcheck")?)
+        )?;
+        writeln!(content, "type={}", string("repo_type")?)?;
+        writeln!(content, "gpgcheck={}", u8::from(flag("gpgcheck")?))?;
+        writeln!(content, "gpgkey={key}")?;
+        let skip = if flag("skip_if_unavailable")? {
+            "True"
+        } else {
+            "False"
+        };
+        writeln!(content, "skip_if_unavailable={skip}")?;
+        writeln!(content, "priority={}", number("priority")?)?;
+        if !vendored {
+            writeln!(content, "timeout={}", number("timeout")?)?;
+            writeln!(content, "minrate={}", string("minrate")?)?;
+            for field in ["max_parallel_downloads", "ip_resolve"] {
+                writeln!(content, "{field}={}", number(field)?)?;
+            }
+        }
+    }
 
     let target_file = match output_path {
         Some(p) => p.to_string(),
