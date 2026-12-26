@@ -12,7 +12,7 @@ max_restarts bound spawning. The MCP SDK is imported lazily.
 """
 
 from __future__ import annotations
-import asyncio, hashlib, ipaddress, json, os, re, shutil, sys, time
+import asyncio, hashlib, ipaddress, json, os, re, shutil, stat, sys, time
 from dataclasses import dataclass, field
 import mios_toml
 
@@ -636,10 +636,14 @@ _PEER_HEAD_RE, _PEER_HOST_RE = re.compile(r"head-[\w.-]{1,123}"), re.compile(r"[
 
 
 def _private_json(path, max_bytes):
-    info = path.lstat()
-    if path.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > max_bytes:
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > max_bytes:
+            return None
+        data = stream.read(max_bytes + 1)
+    if len(data) > max_bytes:
         return None
-    row = json.loads(path.read_text())
+    row = json.loads(data)
     return row if isinstance(row, dict) else None
 
 
