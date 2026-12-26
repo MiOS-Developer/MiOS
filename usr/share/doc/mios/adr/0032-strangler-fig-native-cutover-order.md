@@ -1,5 +1,18 @@
 <!-- AI-hint: ADR-0032 declaring the strangler-fig control plane (per-phase MIOS_NATIVE toggle) and the dependency-ordered cutover sequence for porting build phases from bash to static Rust binaries.
      AI-related: automation/lib/common.sh, automation/build.sh, tests/test-strangler-control.sh, usr/share/doc/mios/adr/0021-rust-static-binary-consolidation.md -->
+---
+adr: 0032
+title: Strangler-Fig Native Cutover Control Plane & Order
+status: accepted
+date: 2026-12-25
+deciders: [operator, ai-pair]
+tags: [rust, strangler-fig, build-phases, cutover]
+laws: [14]
+ssot_keys: []
+related_ws: []
+supersedes: []
+superseded_by: []
+---
 # ADR-0032: Strangler-Fig Native Cutover Control Plane & Order
 
 - **Status:** Accepted

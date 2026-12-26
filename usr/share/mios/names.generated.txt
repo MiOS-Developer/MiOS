@@ -12603,6 +12603,7 @@ desktop.topbar.visibility.app_menu  MIOS_DESKTOP_TOPBAR_VISIBILITY_APP_MENU
 desktop.topbar.visibility.workspaces  MIOS_DESKTOP_TOPBAR_VISIBILITY_WORKSPACES
 desktop.topbar.visibility.network  MIOS_DESKTOP_TOPBAR_VISIBILITY_NETWORK
 desktop.topbar.visibility.sound  MIOS_DESKTOP_TOPBAR_VISIBILITY_SOUND
+desktop.topbar.visibility.brightness  MIOS_DESKTOP_TOPBAR_VISIBILITY_BRIGHTNESS
 desktop.topbar.visibility.batteries  MIOS_DESKTOP_TOPBAR_VISIBILITY_BATTERIES
 desktop.topbar.visibility.sysmon  MIOS_DESKTOP_TOPBAR_VISIBILITY_SYSMON
 desktop.topbar.visibility.date  MIOS_DESKTOP_TOPBAR_VISIBILITY_DATE

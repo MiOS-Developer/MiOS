@@ -15,6 +15,7 @@ QS.PanelWindow {
     required property QtObject theme
     required property Item trigger
     property bool open: false
+    property bool passive: false   // an informational shade must never capture pointer input
     property string align: "center"
     property real panelWidth: Glass.bar
     property real panelHeight: Glass.bar
@@ -85,7 +86,7 @@ QS.PanelWindow {
     // from the bar, the trigger lost its hover, the popup closed, the trigger got the pointer back and opened it
     // again -- the popup showed and hid over and over under a still cursor.
     mask: QS.Region {
-        item: emerge.glass
+        item: mp.passive ? null : emerge.glass
         QS.Region {
             intersection: QS.Intersection.Subtract
             x: mp.fromScreenRect.x - mp.activeBox.x; y: mp.fromScreenRect.y - mp.activeBox.y

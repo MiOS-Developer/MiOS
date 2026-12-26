@@ -21055,7 +21055,8 @@ power_profiles = [
 app_menu   = true
 workspaces = false
 network    = false
-sound      = false
+sound      = true
+brightness = true
 batteries  = true
 sysmon     = false
 date       = false
@@ -21244,7 +21245,7 @@ app_menu             = true             # right dot opens the focused app's expo
 # the island_hold leaves have run, so it never runs under a tab.
 island_motion        = "fadeIn"                   # [desktop.hyprland] animations leaf the island moves on (the curve the tabs rise on)
 island_date_format   = "d MMM"                    # the island's date, shorter than [desktop.topbar].date_format to fit between the tabs
-island_yield         = ["workspaces", "fps", "date", "sound", "notifications"]   # island items that give way, in this order, where the room between the tabs is too small for all
+island_yield         = ["workspaces", "fps", "date", "sound", "brightness", "notifications"]   # island items that give way, in this order, where the room between the tabs is too small for all
 island_hold          = ["windowsOut", "fadeOut"]  # leaves that must have run (a closing window and its tabs melting) before it widens
 # Left-dot window controls, in order. {address} is the target window (0x...), validated by the shell.
 window_controls = [
