@@ -1346,7 +1346,15 @@ def project_relay_rows(api, rows):
         tool["description"] += " Or prepare a list of continue, answer or launch jobs, then confirm its returned ID once for serial dispatch."
         schema = tool["inputSchema"]
         schema.pop("required")
-        schema["oneOf"] = [{"required":[name]} for name in ("plan","prepare","confirm")]
+        tool["description"] += (" Set rolling to an approved, disjoint production queue of exact {task,objective} pairs, "
+                                "optionally scoped by worker. For a reserved local successor include worker, launch_id, "
+                                "from_task_id, report_id and reviewed main revision. Empty list stops. "
+                                "No new launches. Read mios_agent_next for receipts.")
+        schema["oneOf"] = [{"required":[name]} for name in ("plan","prepare","confirm","rolling")]
+        schema["properties"]["rolling"] = {"type":"array","maxItems":64,"items":{
+            "type":"object","required":["task","objective"],"additionalProperties":False,
+            "properties":{k:{"type":"string","minLength":1,"maxLength":512} for k in
+                          ("task","worker","objective","launch_id","from_task_id","report_id","revision")}}}
         jobs = json.loads(json.dumps(schema["properties"]["plan"]))
         jobs["items"]["required"].append("action")
         jobs["items"]["properties"]["action"] = {"type":"string","enum":["continue","answer","launch"]}
@@ -1373,16 +1381,21 @@ def project_relay_rows(api, rows):
                 row["description"] = "Read your own queued messages with no arguments. Empty messages means connected with no unread mail."
         result.append(row)
     return result
-def peer_rosters(directory, head=None):
+def peer_rosters(directory, head=None, *, issues=None):
+    """Only inspection may collect errors. Admission requires every reservation."""
     records = []
     for path in Path(directory).glob("peer-*-members.json"):
-        if path.is_symlink() or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o077:
-            continue
         try:
-            raw = path.read_text()
-            record = json.loads(raw)
-        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-            raise Blocked(f"peer_roster_invalid:{path.name}") from exc
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                    raise ValueError("unsafe roster")
+                record = json.load(stream)
+        except (OSError, ValueError, UnicodeError) as exc:
+            if issues is None:
+                raise Blocked(f"peer_roster_invalid:{path.name}") from exc
+            issues.append(f"peer_roster_invalid:{path.name}")
+            continue
         valid = (
             isinstance(record, dict)
             and isinstance(record.get("head"), str) and bool(record["head"])
@@ -1398,7 +1411,10 @@ def peer_rosters(directory, head=None):
                     for agent, task in record.get("members", {}).items())
         )
         if not valid:
-            raise Blocked(f"peer_roster_invalid:{path.name}")
+            if issues is None:
+                raise Blocked(f"peer_roster_invalid:{path.name}")
+            issues.append(f"peer_roster_invalid:{path.name}")
+            continue
         if head and record.get("head") != head:
             continue
         if record["members"].get(record["peer"]) == "head":
@@ -1478,13 +1494,18 @@ def exclude_peer_claims(eligible, rows, rosters):
 def _claim_index(rows):
     """Resolve numeric task aliases only when they identify one canonical claim."""
     result = dict(rows)
+    ambiguous = set()
     for claim in rows.values():
         number = claim.get("number")
         if type(number) is int:
             key = f"task_{number}"
             if key in result and result[key] != claim:
-                raise Blocked("ambiguous_task_alias")
-            result[key] = claim
+                # Independently appended rows may share a number. Keep both
+                # canonical IDs and make the ambiguous numeric alias unusable.
+                ambiguous.add(key)
+                result.pop(key)
+            elif key not in ambiguous:
+                result[key] = claim
     return result
 def _recovery_entry(row, claim, reason, inbox):
     """Plan only. The verified MCP head rechecks every row at dispatch."""
@@ -1559,8 +1580,8 @@ def _dispatch_one(api, binding, revision, job):
     ctx = _head_context(api)
     ledger = _ledger(api)
     w, key = job["worker"], job["task"]
-    root = _fleet_registry(ctx)
-    _, tasks = _fleet_registry_state(root)
+    root, primary = _refill_roots(ctx)
+    _, tasks = _fleet_registry_state(root, primary=primary)
     task = _claim_index(tasks).get(key, {})
     if task.get("owner") != w or task.get("status") not in ("pending", "in_progress"):
         raise Blocked("claim_changed")
@@ -1627,9 +1648,9 @@ def _repair_proposal(row, inbox, old):
 def repair_dispatch(api, old):
     """Verified sender previews a replacement, then binds it after MCP delivery."""
     ctx = _head_context(api)
-    root = _fleet_registry(ctx)
+    root, primary = _refill_roots(ctx)
     ledger = _ledger(api)
-    tasks = _claim_index(_fleet_registry_state(root)[1])
+    tasks = _claim_index(_fleet_registry_state(root, primary=primary)[1])
     matches = []
     for path in ledger.root.glob("*.json"):
         if HEX.fullmatch(path.stem):
@@ -1678,7 +1699,11 @@ def head_plan(api, args):
         seen.update((item["worker"], item["id"]))
     ctx = _head_context(api)
     ledger = _ledger(api)
-    tasks = _claim_index(_fleet_registry_state(_fleet_registry(ctx))[1])
+    root, primary = _refill_roots(ctx)
+    # Continue only an exact existing live binding. This path cannot claim,
+    # switch tasks or create a launch, even during peer transport loss.
+    tasks = _claim_index(_fleet_registry_state(root, primary=primary, issues=[])[1])
+    peers = list(peer_rosters(ledger.root.parent, issues=[]))
     launches = {}
     for file in ledger.root.glob("*.json"):
         if HEX.fullmatch(file.stem):
@@ -1701,6 +1726,8 @@ def head_plan(api, args):
             if (not row or not _matches_head(row, ctx) or row["worker_id"] != worker or (row.get("current_task_id") or row["task_id"]) != task
                     or claim.get("owner") != worker or claim.get("status") not in ("pending","in_progress")):
                 raise Blocked("claim_changed")
+            if not exclude_peer_claims([claim], tasks, peers):
+                raise Blocked("peer_claim")
             inbox = [m for m in state["messages"] if m["to"] == worker]
             reason = _worker_refill_blocker(row, state["agents"].get(worker, {}), claim, inbox, now)
             if reason:
@@ -1793,14 +1820,27 @@ def relay_call(api, name, args, *, external_local_stdio=False):
     if name == "mios_agent_next":
         if not _bound_head(api) or args:
             raise Blocked("verified_head_required")
-        return worker_next(api, brief=True)
+        page = worker_next(api, brief=True)
+        with _ROLL_LOCK:
+            run = _ROLLING.get(_bound_head(api))
+            if run:
+                page["rolling"] = _rolling_status(run)
+        return page
     if name == "mios_agent_plan":
+        if set(args) == {"rolling"}:
+            return _set_rolling(api, args["rolling"])
         return head_plan(api, args) if set(args) == {"plan"} else dispatch_run(api, args)
     binding = _find_worker(api)
     if binding is None and name in WORKER_MAIL | {"mios_agent_register", "mios_agent_unregister"}:
         head = _bound_head(api)
         if head:
-            return _head_mail(api, head, name, args)
+            receipt = _head_mail(api, head, name, args)
+            if name in ("mios_agent_receive", "mios_agent_ack"):
+                _advance_rolling(api, head)
+            elif name == "mios_agent_unregister":
+                with _ROLL_LOCK:
+                    _ROLLING.pop(head, None)
+            return receipt
     if binding is None or name in WORKER_READ:
         head_list = binding is None and name == "mios_agent_list" and api.get("_VERIFIED_WORKSPACE") == "workspace_head"
         if head_list:
@@ -1936,12 +1976,11 @@ def _fleet_plan(manifest, node):
                              "task": brief, "revision": release, "worktree": wt})
     return {"state": "ready", "run_id": run, "node": node, "release": release, "assignments": assigned}
 
-def _review_release_witness(row, ctx, task, relay, now):
+def _review_release_witness(row, ctx, task, relay, now, *, approved=None):
     """A bound receipt is releasable only after actual review found on main.
 
-    A delivery ACK or a prose report is never approval. The bound typed review
-    revision must be in the same repository's protected main and the canonical
-    task must be completed; the worker must still be idle and its checkout clean.
+    A registered head may separately approve a landed slice of an open
+    task for a preowned successor. An ACK by itself never releases work.
     Return the precise receipt or a conservative reason, without claiming work.
     """
     interactive = row.get("execution") == "interactive"
@@ -1952,7 +1991,9 @@ def _review_release_witness(row, ctx, task, relay, now):
     if (row.get("paused") or agent.get("paused") or agent.get("closed")
             or agent.get("expires", 0) <= now or agent.get("parent_agent_id") != row["head_id"]):
         return None, "lease_unavailable"
-    if task.get("status") != "completed" or task.get("owner") not in (None, "", worker):
+    if ((task.get("status") != "completed" and not (approved and "revision" in approved
+            and task.get("status") in ("pending","in_progress") and task.get("owner") == worker))
+            or task.get("owner") not in (None, "", worker)):
         return None, "review_task_not_completed"
     if _goal_dispatch_mode(row) == "unsupported":
         return None, "unsupported_goal_protocol"
@@ -1971,6 +2012,13 @@ def _review_release_witness(row, ctx, task, relay, now):
           or row.get("native_goal") != "complete"):
         return None, "adapter_unverified"
     reviews = _review_requests(row, agent, relay["messages"], now)
+    if approved:
+        reports = [m for m in relay["messages"] if m["from"] == worker and m["to"] == row["head_id"]
+                   and not m["message_id"].startswith(("attached-", "startup-"))]
+        if not reports or reports[-1]["message_id"] != approved["report_id"]:
+            return None, "rolling_report_changed"
+        reviews = [dict(receipt_id=approved["report_id"], delivery=reports[-1]["status"],
+                        revision=approved.get("revision", "HEAD"))]
     if not reviews:
         return None, "no_bound_review_receipt"
     # A later head assignment or worker report invalidates the old evidence.
@@ -2004,6 +2052,8 @@ def _review_release_witness(row, ctx, task, relay, now):
             return None, "review_checkout_dirty"
         # Require exact retained commit ancestry, not an unverified title,
         # squash resemblance, an ACK, or local-only source.
+        if approved and git("merge-base", "--is-ancestor", "HEAD", "refs/remotes/origin/main").returncode:
+            return None, "review_checkout_not_landed"
         for ref in ("HEAD", "refs/remotes/origin/main"):
             if git("merge-base", "--is-ancestor", latest["revision"], ref).returncode:
                 return None, "review_revision_not_landed"
@@ -2054,7 +2104,8 @@ def _handoff_check(row, ctx, item, registry, relay, now, *, allow_claim=False):
         raise Blocked("handoff_claim_unavailable")
     if task.get("owner") == worker and row.get("handoff_digest") == digest(item) and current == target:
         return False
-    if row.get("native_goal") not in (None, "complete"):
+    if (row.get("native_goal") not in (None, "complete") or
+            tasks.get(current, {}).get("status") in ("blocked", "ownership_conflict")):
         raise Blocked("handoff_prior_goal_unresolved")
     if current != item["from_task_id"] or current == target:
         raise Blocked("handoff_prior_changed")
@@ -2140,11 +2191,11 @@ def _handoff_goal_verified(row, evidence):
             and intent.get("task_id") == row.get("current_task_id") and intent.get("thread_id") == row.get("resume_chat")
             and intent.get("state") == "verified")
 
-def worker_next(api, *, brief=False, recovery=False):
+def worker_next(api, *, brief=False, recovery=False, rolling=None):
     """Return current canonical task options and head-owned worker identities, never saved mappings."""
     ctx = _head_context(api)
     ctx["_dispatch_data"] = _config(api)
-    root = _fleet_registry(ctx)
+    root, primary = _refill_roots(ctx)
     ledger = _ledger(api)
     state = json.loads((ledger.root.parent / "state.json").read_text())
     head = state["agents"].get(ctx["head_id"], {})
@@ -2153,17 +2204,19 @@ def worker_next(api, *, brief=False, recovery=False):
     cli, start = process_identity(head["runtime_pid"])
     if start != head["runtime_start"] or not descendant(os.getpid(),cli):
         raise Blocked("handoff_head_changed")
-    eligible, rows = _fleet_registry_state(root)
+    issues = []
+    eligible, rows = _fleet_registry_state(root, primary=primary, issues=issues, rolling=rolling)
     rows = _claim_index(rows)
     recovery_rows = []
     released = set()
-    all_rosters = list(peer_rosters(ledger.root.parent)) if recovery else []
+    all_rosters = list(peer_rosters(ledger.root.parent)) if recovery and not issues else []
     current_peer_tasks = {task for peer in all_rosters if peer.get("head") in (None, ctx["head_id"])
                           for task in peer["members"].values()}
     workers = []
     continuations = []
     dispatch_attention = []
     review_requests = []
+    verified_goals = []
     interactive_review = []
     release_blockers = []
     refill_blockers = []
@@ -2274,6 +2327,9 @@ def worker_next(api, *, brief=False, recovery=False):
                                for r in witnessed_reviews)
         # Expose an exact pending receipt even if its unread mail also blocks refill.
         evidence = _handoff_delivery(row, inbox)
+        if evidence and _handoff_goal_verified(row, evidence):
+            verified_goals.append(dict(worker=w, task=active, message_id=evidence["message_id"],
+                                       native_goal=row.get("native_goal"), verified=True))
         if recovery:
             why = blocker
             claim = rows.get(active, {})
@@ -2326,6 +2382,7 @@ def worker_next(api, *, brief=False, recovery=False):
                             acknowledged=report["status"] == "received", waiting_since=min(m["created"] for m in replies),
                             dispatch_mode=_goal_dispatch_mode(row), owned=[t["id"] for t in eligible if t.get("owner") == w and t["id"] != active]))
     if recovery:
+        admission = issues
         batches, issues, seen = [], [], set()
         for item in sorted(recovery_rows, key=lambda r: r.get("worker") or ""):
             if "reason" in item:
@@ -2335,7 +2392,8 @@ def worker_next(api, *, brief=False, recovery=False):
                 if not batches or len(batches[-1]["plan"]) == 64:
                     batches.append({"plan": []})
                 batches[-1]["plan"].append(item)
-        return {"head": ctx["head_id"], "batches": batches, "review": issues,
+        return {"head": ctx["head_id"], "batches": [] if admission else batches,
+                "claim_blockers": admission, "review": issues,
                 "dispatch_attention": dispatch_attention,
                 "review_requests": review_requests[:32]}
     workers.sort(key=lambda r:(r["waiting_since"],r["worker_id"]))
@@ -2350,14 +2408,17 @@ def worker_next(api, *, brief=False, recovery=False):
     summary = dict(tracked_launches=len(refill_blockers) + len(workers), running_reported=running_reported,
                    blocked=len(refill_blockers) - running_reported, reports_to_review=len(workers) - reports_acknowledged,
                    reports_acknowledged=reports_acknowledged)
-    readiness = dict(counts=blocker_counts, workers=refill_blockers[:32],
+    readiness = dict(claim_blockers=issues, counts=blocker_counts, workers=refill_blockers[:32],
                      truncated=len(refill_blockers)>32, summary=summary)
+    readiness["verified_goals"] = verified_goals[:32]
     readiness["review_request_count"] = len(review_requests)
     readiness["review_requests"] = review_requests[:3 if brief else 32]
     readiness["interactive_review"] = interactive_review[:3 if brief else 32]
     readiness["release_blockers"] = release_blockers[:3 if brief else 32]
     # The normal auto-head compact query must carry its already-admitted
     # exact refill rows, not only candidate task numbers or review telemetry.
+    if rolling is not None:
+        return _rolling_pairs(workers, released, eligible, rows, rolling), issues
     proposals = _propose_refill(workers, released, free)
     if brief:
         readiness["workers"] = readiness["workers"][:3]
@@ -2376,6 +2437,97 @@ def worker_next(api, *, brief=False, recovery=False):
                 dispatch_attention=dispatch_attention, readiness=readiness,
                 candidates=[{k:t.get(k) for k in ("id","number","priority","size","title","workstream","goal","epic")} for t in free[:len(workers)]])
 
+_ROLL_LOCK = threading.RLock()
+_ROLLING = {}
+
+
+def _rolling_status(run):
+    return dict(pending=list(run["jobs"]), receipts=list(run["receipts"]), blockers=run["blockers"])
+
+
+def _set_rolling(api, jobs):
+    """Authorize one bounded queue, local to this registered head generation."""
+    binding = _bound_head(api)
+    if not binding:
+        raise Blocked("verified_head_required")
+    if not isinstance(jobs, list) or len(jobs) > 64:
+        raise Blocked("invalid_rolling_plan")
+    approved = {}
+    release = {"task","objective","worker","launch_id","from_task_id","report_id","revision"}
+    for job in jobs:
+        if (not isinstance(job, dict) or set(job) not in ({"task","objective"}, {"task","objective","worker"}, release)
+                or any(not isinstance(v, str) or not v.strip() or len(v)>512 for v in job.values())
+                or not re.fullmatch(r"task_[0-9A-HJKMNP-TV-Z]{26}", job["task"])
+                or job["task"] in approved or job["objective"].lstrip().startswith("/")
+                or ("revision" in job and (not REVIEW_REVISION.fullmatch(job["revision"])
+                    or not HEX.fullmatch(job["launch_id"]) or not ID.fullmatch(job["report_id"])
+                    or not ID.fullmatch(job["from_task_id"])))
+                or ("worker" in job and not ID.fullmatch(job["worker"]))):
+            raise Blocked("invalid_rolling_job")
+        approved[job["task"]] = dict(job)
+    with _ROLL_LOCK:
+        with _HEAD_LOCK:
+            if not _HEAD_LEASES.get(binding):
+                raise Blocked("head_registration_required")
+        if not jobs:
+            _ROLLING.pop(binding, None)
+            return {"state":"stopped"}
+        if _ROLLING.get(binding, {}).get("jobs"):
+            raise Blocked("rolling_already_enabled")
+        run = _ROLLING[binding] = dict(jobs=approved, receipts=[], blockers=[])
+        _advance_rolling(api, binding)
+        return _rolling_status(run)
+
+
+def _advance_rolling(api, binding):
+    # Drive on authorized plan, receipt and ACK events in the authenticated
+    # head. The workspace service never takes a lease or writes to a pane.
+    with _ROLL_LOCK:
+        run = _ROLLING.get(binding)
+        if not run or not run["jobs"]:
+            return
+        try:
+            pairs, run["blockers"] = worker_next(api, rolling=run["jobs"])
+            for item in pairs:
+                task = item["task_id"]
+                job = run["jobs"][task]
+                result = handoff(api, [item], claim="revision" not in job, rolling=(binding, job))[0]
+                if "blocker" in result:
+                    run["blockers"].append(result["blocker"])
+                    continue
+                del run["jobs"][task]
+                run["receipts"].append(result)
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
+            run["blockers"] = [getattr(exc, "code", "rolling_reconcile_required")]
+            if not isinstance(exc, Blocked):
+                run["jobs"].clear()  # uncertain delivery requires explicit reconciliation
+
+
+def _rolling_pairs(workers, released, eligible, rows, approved):
+    # FIFO for acknowledged completions, registry cost order for disjoint work.
+    jobs = {r["id"]: rows[r["id"]] for r in eligible if r["id"] in approved}
+    pairs = []
+    for worker in workers:
+        who = worker["worker_id"]
+        if worker["dispatch_mode"] != "exact" or not worker["acknowledged"]:
+            continue
+        for task, claim in jobs.items():
+            job = approved[task]
+            if "revision" in job:
+                if claim.get("owner") != who or any(job[k] != worker[k] for k in ("launch_id","from_task_id","report_id")):
+                    continue
+            elif who not in released:
+                continue
+            if (job.get("worker", who) != who or claim.get("owner") not in (None, "", who)
+                    or claim["status"] != "pending" or task == worker["from_task_id"]
+                    or any(k != task for k in worker["owned"])):
+                continue
+            pairs.append({k: worker[k] for k in ("worker_id", "launch_id", "from_task_id", "report_id")} | {"task_id": task})
+            del jobs[task]
+            break
+    return pairs
+
+
 def _propose_refill(workers, released, free):
     """Review-only rows for --worker-refill. Never claim a task in a read."""
     ready = (w for w in workers if w["worker_id"] in released and not w["owned"])
@@ -2383,18 +2535,20 @@ def _propose_refill(workers, released, free):
     return [dict(worker_id=w["worker_id"], launch_id=w["launch_id"], from_task_id=w["from_task_id"],
                  report_id=w["report_id"], task_id=t["id"]) for w, t in zip(ready, jobs)]
 
-def handoff(api, items, *, claim=False):
-    """Head-only local CLI. Never send a message or mutate launch identity."""
+def handoff(api, items, *, claim=False, rolling=None):
+    """Only an authorized in-process head queue can also send a bound goal."""
     if not isinstance(items, list) or not items:
         raise Blocked("invalid_handoff_batch")
     ctx = _head_context(api)
     ctx["_dispatch_data"] = _config(api)
-    root = _fleet_registry(ctx)
+    root, primary = _refill_roots(ctx)
     ledger = _ledger(api)
     def revision():
-        return tuple((s.st_ino, s.st_mtime_ns) for s in ((root / name).stat() for name in ("tasks.jsonl", "TASKS.md")))
+        return tuple((s.st_ino, s.st_mtime_ns) for base in dict.fromkeys((root, primary))
+                     for s in ((base / name).stat() for name in ("tasks.jsonl", "TASKS.md")))
     baseline = revision()
-    registry = _fleet_registry_state(root)
+    reservation = {rolling[1]["task"]: rolling[1]} if rolling and "revision" in rolling[1] and not claim else None
+    registry = _fleet_registry_state(root, primary=primary, issues=[] if reservation else None, rolling=reservation)
     results = []
     for item in items:
         try:
@@ -2415,13 +2569,55 @@ def handoff(api, items, *, claim=False):
                         or process_identity(row["bootstrap_pid"])[1] != row["bootstrap_start"]
                         or not descendant(row["cli_pid"], row["bootstrap_pid"])):
                     raise Blocked("handoff_worker_changed")
+                if rolling and change:
+                    binding, job = rolling
+                    objective = job["objective"]
+                    current = item["from_task_id"]
+                    if (_bound_head(api) != binding or row["execution"] != "headless" or _goal_dispatch_mode(row) != "exact"
+                            or not row.get("resume_chat") or (row.get("goal_task_id") or current) != current or row.get("blocker")):
+                        raise Blocked("rolling_release_unverified")
+                    proof, why = _review_release_witness(row, ctx, registry[1][current], state, now,
+                                                       approved=dict(job, report_id=item["report_id"]))
+                    if not proof:
+                        raise Blocked(why)
+                    for path in ledger.root.glob("*.json"):
+                        if not HEX.fullmatch(path.stem) or path.stem == row["launch_id"]:
+                            continue
+                        other = ledger._read(path.stem)
+                        if other and other.get("state") not in ("exited", "blocked") and (
+                                (other.get("current_task_id") or other.get("task_id")) == item["task_id"]
+                                or other.get("worker_id") == row["worker_id"]):
+                            raise Blocked("rolling_launch_conflict")
+                    tasks = registry[1]
+                    if job["task"] != item["task_id"] or (reservation and not _local_reservation(job, tasks)):
+                        raise Blocked("rolling_reservation_changed")
+                    keys = [tasks[item["task_id"]], tasks[item["from_task_id"]]]
+                    peers = list(peer_rosters(ledger.root.parent, issues=[] if reservation else None))
+                    if len(exclude_peer_claims(keys, tasks, peers)) != len(keys):
+                        raise Blocked("peer_claim")
                 if revision() != baseline:
                     raise Blocked("handoff_registry_changed")
                 needs_claim = change and claim and not registry[1][item["task_id"]].get("owner")
                 if change and not needs_claim:
                     row.update(current_task_id=item["task_id"], handoff_at=now, handoff_digest=digest(item), updated=time.time_ns())
                     _bind_dispatch_mode(row)
+                    if rolling:
+                        row["handoff_source"] = "owned_reservation" if reservation else "approved_queue"
+                        row["handoff_report_id"] = item["report_id"]
+                        row["handoff_from_task_id"] = item["from_task_id"]
+                        row["handoff_review_revision"] = job.get("revision")
+                        mid = row["handoff_message_id"]
+                        if any(m["message_id"] == mid for m in state["messages"]):
+                            raise Blocked("existing_receipt")
                     ledger._write(row)
+                    if rolling:
+                        # Publish the binding before mail can wake the adapter.
+                        # Never replay a write of uncertain outcome.
+                        reply = _head_mail(api, binding, "mios_agent_send", dict(to=row["worker_id"],
+                            message_id=mid, message="/goal " + item["task_id"] + " " + objective))
+                        if reply.get("message_id") != mid or reply.get("status") not in ("queued", "received"):
+                            raise Blocked("rolling_delivery_unconfirmed")
+                        state = json.loads((ledger.root.parent / "state.json").read_text())
                 if not needs_claim:
                     result = {"worker_id": row["worker_id"], "current_task_id": row["current_task_id"],
                               "duplicate": not change, "dispatch_mode": "exact" if row.get("handoff_message_id") else "legacy"}
@@ -2433,11 +2629,11 @@ def handoff(api, items, *, claim=False):
             # Run native compare-and-set outside the launch lock. Recheck the
             # entire live binding, owner and lease after each successful claim.
             _fleet_task(root, "claim", item["task_id"], item["worker_id"], "--exact")
-            result = handoff(api, [item])[0]
+            result = handoff(api, [item], rolling=rolling)[0]
             result["claimed_task_id"] = item["task_id"]
             results.append(result)
             baseline = revision()
-            registry = _fleet_registry_state(root)
+            registry = _fleet_registry_state(root, primary=primary)
         except Blocked as exc:
             results.append({"blocker": exc.code})
     return results
@@ -2471,9 +2667,14 @@ def _roadmap_cost(task):
     size = {"S": 0, "M": 1, "L": 2, "XL": 3}.get(task.get("size"), 4)
     return (not linked, size, task.get("priority") or "Z")
 
-def _fleet_registry_state(root):
-    # mios-task applies overrides, dependency edges, priority and non-epic filtering.
-    eligible = json.loads(_fleet_task(root, "next", "--json", "--limit", "5000"))
+def _refill_roots(ctx):
+    # Verify the same owned Git common directory before trusting any head rows.
+    primary = _fleet_registry(ctx)
+    head = Path(ctx["head_worktree"])
+    return (head if (head / "tasks.jsonl").is_file() else primary), primary
+
+
+def _registry_rows(root):
     # next intentionally omits completed and claimed-in-progress records. Read
     # the same canonical evidence and operator overrides for receipt reconciliation.
     with (root / "tasks.jsonl").open(encoding="utf-8") as stream:
@@ -2488,11 +2689,62 @@ def _fleet_registry_state(root):
             key = override.pop("id")
             row = rows[key] if key in rows else by_number[key]
             row.update(override)
+    return rows
+
+
+def _local_reservation(job, rows):
+    """A reviewed slice can advance only to an existing same-owner reservation."""
+    if not job or "revision" not in job:
+        return False
+    prior, target = rows.get(job["from_task_id"], {}), rows.get(job["task"], {})
+    return (prior.get("id") != target.get("id")
+            and prior.get("owner") == target.get("owner") == job["worker"]
+            and prior.get("status") in ("completed", "pending", "in_progress")
+            and target.get("status") == "pending")
+
+
+def _fleet_registry_state(root, *, primary=None, issues=None, rolling=None):
+    # The active head owns its live ledger. Keep reservations from the shared
+    # checkout even when it predates the head or has divergent task numbers.
+    rows = _registry_rows(root)
+    # Capture ownership before consulting any secondary checkout. Never splice
+    # two unrelated owners or ledger snapshots into a local transition.
+    local = {key: job for key, job in (rolling or {}).items() if _local_reservation(job, rows)}
+    excluded = set()
+    if primary is not None and primary != root:
+        for key, old in _registry_rows(primary).items():
+            if key not in rows:
+                rows[key] = old  # receipt lookup only, never an admission source
+                excluded.add(key)
+                continue
+            task = rows[key]
+            if old.get("owner") and task.get("owner") and old["owner"] != task["owner"]:
+                task.update(status="ownership_conflict", owner="")
+                excluded.add(key)
+            elif old.get("owner") and not task.get("owner"):
+                task["owner"] = old["owner"]
+                excluded.add(key)
+            if old.get("status") in ("paused", "blocked", "suspended", "cancelled", "canceled"):
+                task["status"] = old["status"]
+                excluded.add(key)
+            if old.get("status") != "pending":
+                excluded.add(key)
     import mios_toml
     cfg = mios_toml.load_merged()["mcp"]["agents"]
     directory = os.environ.get("MIOS_AGENT_RELAY_STATE") or (
         Path(os.environ.get("XDG_STATE_HOME") or Path.home()/".local/state") / cfg["state_directory"])
-    ready = exclude_peer_claims(eligible, rows, peer_rosters(directory))
+    peers = list(peer_rosters(directory, issues=issues))
+    if issues and not local:
+        return [], rows
+    # Rank only tasks admitted by the owning native ledger and dependency gates.
+    eligible = json.loads(_fleet_task(root, "next", "--json", "--limit", "5000"))
+    if issues:
+        # No claimable global work under uncertainty. Both IDs must already
+        # belong to this worker, with a witnessed head release and no known peer.
+        eligible = [t for t in eligible if t["id"] in local and _local_reservation(local[t["id"]], rows)
+                    and t.get("owner") == local[t["id"]]["worker"]
+                    and exclude_peer_claims([rows[local[t["id"]]["from_task_id"]]], rows, peers)]
+    ready = exclude_peer_claims([t for t in eligible if t["id"] not in excluded], rows, peers)
     # Rank only eligible work, using full records after operator overrides.
     ready.sort(key=lambda item: _roadmap_cost(rows.get(item["id"], item)))
     return ready, rows
@@ -4077,8 +4329,13 @@ def head_goal(row, mail):
     """Only the newest queued instruction from this binding may change its goal."""
     messages = [m for m in mail if m.get("from") == row["head_id"] and m.get("to") == row["worker_id"] and m.get("status") == "queued"]
     if row.get("handoff_message_id"):
-        messages = [m for m in messages if m.get("message_id") == row["handoff_message_id"]]
-        if len(messages) != 1:
+        exact = [m for m in messages if m.get("message_id") == row["handoff_message_id"]]
+        if exact:
+            if len(exact) != 1:
+                return None
+            messages = exact
+        elif (row.get("goal_ack_id") != row["handoff_message_id"]
+              or row.get("goal_task_id") != row.get("current_task_id")):
             return None
     if not messages or row.get("paused"):
         return None
@@ -4087,7 +4344,7 @@ def head_goal(row, mail):
     prefix = "/goal " + task + " "
     text = msg.get("message","")
     if (not text.startswith(prefix) or not text[len(prefix):].strip()
-            or (not row.get("handoff_message_id") and msg["message_id"] == row.get("goal_message_id"))
+            or (msg["message_id"] != row.get("handoff_message_id") and msg["message_id"] == row.get("goal_message_id"))
             or msg.get("created",0) < row.get("handoff_at",0)):
         return None
     return msg["message_id"], task, text[len(prefix):].strip()
@@ -4191,7 +4448,9 @@ class PaneServer:
         evidence = self.tool(SELF)
         if any(evidence.get(k)!=self.row[k] for k in ("launch_id","task_id","worker_id","pane")):
             raise Blocked("headless_mcp_binding_mismatch")
-        self.handoff_capable = evidence.get("current_task_id") == self.row.get("current_task_id", self.row["task_id"])
+        self.handoff_capable = evidence.get("current_task_id") == (self.row.get("current_task_id") or self.row["task_id"])
+        if self.row.get("current_task_id") and not self.handoff_capable:
+            raise Blocked("headless_current_task_mismatch")
         print("MiOS · Codex headless · MCP verified",flush=True)
 
     @staticmethod
@@ -4207,11 +4466,14 @@ class PaneServer:
         if current:
             if current.get("threadId") != self.thread:
                 raise Blocked("worker_goal_thread_mismatch")
-            if not replace or current["status"] in ("paused","blocked","usageLimited","budgetLimited"):
+            if current.get("status") in ("paused","blocked","usageLimited","budgetLimited"):
                 return current["status"]
         objective = self.goal_objective(task_id, brief)
-        if current and current.get("objective") == objective and current["status"] == "active":
-            return "active"
+        if current:
+            if current.get("objective") == objective and current.get("status") in ("active", "complete"):
+                return current["status"]
+            if not replace or current.get("status") != "complete":
+                raise Blocked("worker_goal_reconciliation_required")
         self.rpc("thread/goal/set", threadId=self.thread, objective=objective, status="active", origin="user")
         actual = self.rpc("thread/goal/get", threadId=self.thread).get("goal") or {}
         if (actual.get("threadId"), actual.get("objective"), actual.get("status")) != (self.thread, objective, "active"):
@@ -4279,6 +4541,7 @@ class PaneServer:
         receipt = self.tool("mios_agent_ack", message_id=mid)
         if receipt.get("status") != "received" or receipt.get("message_id") != mid:
             raise Blocked("worker_goal_ack_unverified")
+        self.record_status(ledger, goal_ack_id=mid)
         print("MiOS exact /goal", task, status, flush=True)
 
     def apply_assignment(self, ledger, mail):
@@ -4413,17 +4676,20 @@ class PaneServer:
                       goal_dispatch_protocol=GOAL_DISPATCH_PROTOCOL, goal_dispatch_pid=self.child.pid, blocker=None)
         receipt = self.tool("mios_agent_send", to=self.row["head_id"], message_id="attached-" + digest([launch, self.thread, self.child.pid])[:44],
                             message=canonical({"event": "headless_attached", "task_id": self.row["task_id"],
+                                               "current_task_id": self.row.get("current_task_id") or self.row["task_id"],
                                                "resumed": bool(self.row.get("resume_chat")), "mcp_verified": True}))
         if receipt.get("status") not in ("queued","received"):
             raise Blocked("headless_relay_unverified")
-        print("Relay connected ·",self.row["task_id"],flush=True)
+        current = self.row.get("current_task_id") or self.row["task_id"]
+        print("Relay connected ·",current,flush=True)
         if not self.row.get("resume_chat"):
             brief = Path("/usr/share/mios/ai/worker-startup.md").read_text(encoding="utf-8")
             self.turn(worker_prompt(dict(self.row,prompt_template=["{prompt}"]),brief)[0])
-        if not self.row.get("resume_chat") or self.row.get("initialize_goal"):
+        if (not self.row.get("resume_chat") or self.row.get("initialize_goal")) and not self.row.get("handoff_message_id"):
             try:
-                status = self.ensure_goal(self.row.get("current_task_id") or self.row["task_id"], self.row["task"])
-                self.record_status(ledger, native_goal=status)
+                status = self.ensure_goal(current, self.row["task"])
+                fields = {"goal_task_id":current} if status in ("active", "complete") else {}
+                self.record_status(ledger, native_goal=status, **fields)
                 print("MiOS · native goal", status, flush=True)
             except Blocked as exc:
                 self.record_status(ledger, native_goal=exc.code)

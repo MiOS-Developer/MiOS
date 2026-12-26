@@ -617,8 +617,8 @@ def claim_review(workers, state):
 
 def release_context(native, cwd, workers, review=None, sampled=None):
     try:
-        root = native._fleet_registry({"head_worktree": cwd})
-        state = native._fleet_registry_state(root)
+        root, primary = native._refill_roots({"head_worktree": cwd})
+        state = native._fleet_registry_state(root, primary=primary, issues=[])
         if review is not None:
             review.update(claim_review(workers, state))
         if sampled is not None:
@@ -763,9 +763,13 @@ def refresh_review(key, workers, cwd, state, last, now, head_pane=None):
     native = API["mios_worker_launch"]
     tmp = None
     try:
-        root = native._fleet_registry({"head_worktree": cwd})
-        registry = native._fleet_registry_state(root)
+        root, primary = native._refill_roots({"head_worktree": cwd})
+        issues = []
+        registry = native._fleet_registry_state(root, primary=primary, issues=issues)
         snapshot = review_snapshot(key, workers, state, registry, now)
+        snapshot.update(claim_blockers=issues, registry=str(root / "tasks.jsonl"))
+        if issues and issues != last.get("review:" + key, {}).get("claim_blockers"):
+            print("workspace refill claims held", key, *issues, flush=True)
         try:
             sync_titles(head_pane, workers, registry[1], state)
         except (OSError, subprocess.SubprocessError):
@@ -777,8 +781,9 @@ def refresh_review(key, workers, cwd, state, last, now, head_pane=None):
         tmp.replace(target)
         last["review:" + key] = snapshot
         return snapshot
-    except (OSError, ValueError, KeyError, TypeError, IndexError, native.Blocked):
-        print("workspace refill sample unavailable", flush=True)
+    except (OSError, ValueError, KeyError, TypeError, IndexError, native.Blocked) as exc:
+        last.pop("review:" + key, None)
+        print("workspace refill sample unavailable", key, getattr(exc, "code", type(exc).__name__), flush=True)
     finally:
         if tmp:
             tmp.unlink(missing_ok=True)
