@@ -1100,12 +1100,23 @@ check_internal_ports_distinct() {
     if out="$(python3 - "$ROOT/usr/share/mios/mios.toml" <<'PY' 2>&1
 import sys, tomllib
 ports = tomllib.load(open(sys.argv[1], 'rb')).get('ports', {})
-pairs = ports.get('internal_pairs')
 bad = []
-if not isinstance(pairs, dict) or not pairs:
-    bad.append("[ports.internal_pairs] is missing or empty in mios.toml")
+if not isinstance(ports, dict):
+    bad.append("[ports] is missing or not a table in mios.toml")
+    pairs = None
 else:
-    for internal, published in sorted(pairs.items()):
+    pairs = ports.get('internal_pairs')
+if not isinstance(pairs, dict) or not pairs:
+    if not bad:
+        bad.append("[ports.internal_pairs] is missing or empty in mios.toml")
+else:
+    for internal, published in sorted(pairs.items(), key=lambda kv: str(kv[0])):
+        if not isinstance(internal, str) or not internal.strip():
+            bad.append(f"[ports.internal_pairs] has invalid internal key {internal!r}: expected nonempty string")
+            continue
+        if not isinstance(published, str) or not published.strip():
+            bad.append(f"[ports.internal_pairs].{internal} has invalid published sibling {published!r}: expected nonempty string")
+            continue
         if published not in ports:
             bad.append(f"[ports].{published} (published sibling of {internal}) is not defined")
         elif internal in ports and ports[internal] == ports[published]:
