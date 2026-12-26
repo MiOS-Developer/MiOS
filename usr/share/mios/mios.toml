@@ -30197,6 +30197,7 @@ unit = [
     "tests/test-build-inputs.sh",
     "tests/test-flatpak-bake.sh",
     "tests/test-image-equivalence.sh",
+    "tests/test_image_equivalence_wiring.py",
     "tests/test-bootc-rollback-recovery.sh",
     "tests/test-vscode-custom-css.sh",
     "tests/test-machine-os-mirror.py",

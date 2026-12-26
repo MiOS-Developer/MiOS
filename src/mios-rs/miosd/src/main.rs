@@ -908,6 +908,17 @@ enum Commands {
         #[arg(long, default_value = "/")]
         root: std::path::PathBuf,
     },
+    /// Run the native 99-postcheck fitness-function invariant suite
+    Postcheck {
+        #[arg(long, default_value = "/")]
+        root: std::path::PathBuf,
+        #[arg(long = "check")]
+        checks: Vec<String>,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        list: bool,
+    },
     /// Check every installed SSOT native artifact without requiring Cargo
     NativeRuntimeCheck {
         #[arg(long, default_value = "/")]
@@ -2906,6 +2917,57 @@ async fn main() {
                 std::process::exit(1);
             }
         },
+        Commands::Postcheck {
+            root,
+            checks,
+            json,
+            list,
+        } => {
+            if *list {
+                for spec in mios_build::postcheck::INVARIANTS {
+                    println!("{}\t{}", spec.id, spec.summary);
+                }
+            } else {
+                match mios_build::postcheck::run(root, checks) {
+                    Ok(report) => {
+                        if *json {
+                            match serde_json::to_string_pretty(&report) {
+                                Ok(s) => println!("{s}"),
+                                Err(e) => {
+                                    eprintln!("[miosd] postcheck json error: {e}");
+                                    std::process::exit(1);
+                                }
+                            }
+                        } else {
+                            for r in &report.results {
+                                let tag = match r.status {
+                                    mios_build::postcheck::CheckStatus::Pass => "PASS",
+                                    mios_build::postcheck::CheckStatus::Fail => "FAIL",
+                                    mios_build::postcheck::CheckStatus::Warn => "WARN",
+                                    mios_build::postcheck::CheckStatus::Skip => "SKIP",
+                                };
+                                if r.status == mios_build::postcheck::CheckStatus::Fail {
+                                    eprintln!("[miosd] postcheck [{tag}] {}: {}", r.id, r.detail);
+                                } else {
+                                    println!("[miosd] postcheck [{tag}] {}: {}", r.id, r.detail);
+                                }
+                            }
+                            println!(
+                                "[miosd] postcheck summary: {} passed, {} failed, {} warned, {} skipped",
+                                report.passed, report.failed, report.warned, report.skipped
+                            );
+                        }
+                        if !report.is_ok() {
+                            std::process::exit(1);
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("[miosd] postcheck: {error}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+        }
         Commands::NativeRuntimeCheck {
             root,
             platform,
