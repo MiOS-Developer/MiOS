@@ -3473,7 +3473,7 @@ def _is_opencode_v2_banner(version: str) -> bool:
     return bool(re.fullmatch(r"\s*(?:opencode\s+)?v?2\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?\s*", version))
 
 
-def _agy_mcp_entry(entry, previous):
+def _agy_mcp_entry(entry, previous, head=False):
     """Make core bound coordination tools eager using AGY's native MCP schema.
 
     Retain explicit server/tool visibility and per-tool settings. Eager loading
@@ -3481,7 +3481,7 @@ def _agy_mcp_entry(entry, previous):
     """
     if not isinstance(previous, dict):
         raise ValueError("Invalid Antigravity mios-control server settings")
-    result = mios_worker_launch.agy_mcp_entry(entry["command"])
+    result = mios_worker_launch.agy_mcp_entry(entry["command"], head=head)
     for key in ("disabled", "enabledTools", "disabledTools", "timeoutSeconds"):
         if key in previous:
             result[key] = previous[key]
@@ -3493,12 +3493,12 @@ def _agy_mcp_entry(entry, previous):
         policy = tools.get(name, {})
         if not isinstance(policy, dict):
             raise ValueError("Invalid Antigravity coordination tool settings")
-        tools[name] = {**policy, **declaration}
+        tools[name] = {**declaration, **policy}
     result["tools"] = tools
     return result
 
 
-def _project_agent_clients(home=None):
+def _project_agent_clients(home=None, *, agy_head=False):
     """Refresh only our server entry in the caller's client files, without credentials."""
     cfg = mios_toml.load_merged()["mcp"]
     home = Path(home or Path.home())
@@ -3529,7 +3529,7 @@ def _project_agent_clients(home=None):
         data = json.loads(prior) if prior.strip() else {}  # an empty client file is a fresh one
         servers = data.setdefault(key, {})
         if relative in (".gemini/config/mcp_config.json", ".gemini/antigravity-cli/mcp_config.json"):
-            value = _agy_mcp_entry(value, servers.get("mios-control", {}))
+            value = _agy_mcp_entry(value, servers.get("mios-control", {}), agy_head)
         servers["mios-control"] = value
         if relative == ".claude.json":
             env = data.setdefault("env", {})
@@ -5932,8 +5932,6 @@ def main() -> int:
             ):
                 canon_cwd = _verify_deploy_folder(os.getcwd())
                 _verify_deploy_folder_trust(name, canon_cwd)
-            if not inspection:
-                _project_agent_clients()
             # A replacement CLI launched directly inside an untagged designated
             # workspace head pane restores @mios-agent-role=head; nested launches
             # (owns_pane_tags=False), explicit workers, and headless runs do not.
@@ -5956,7 +5954,7 @@ def main() -> int:
                     head_args, head_env = _head_brief_args(name, head_cfg, sys.argv[3:])
                     os.environ.update(head_env)
                 try:
-                    head_wt, head_rev, wt_created = mios_worker_launch.ensure_head_worktree(name, data=merged_cfg)
+                    head_wt, head_rev, wt_created = mios_worker_launch.ensure_head_worktree(name, data=merged_cfg, latest=True)
                     os.chdir(head_wt)
                     os.environ["PWD"] = head_wt
                     os.environ["MIOS_HEAD_WORKTREE"] = head_wt
@@ -5964,10 +5962,12 @@ def main() -> int:
                     if wt_created:
                         sys.stderr.write(f"[mios-workspace] created head worktree {head_wt} ({head_rev[:8]})\n")
                 except Exception as exc:
-                    sys.stderr.write(f"[mios-workspace] warning: head worktree setup skipped ({exc})\n")
+                    raise RuntimeError(f"Cannot establish verified MiOS head checkout from origin/main: {exc}") from exc
                 if owns_pane_tags:
                     subprocess.run(["tmux", "-S", ui["socket"], "set-option", "-p", "-t", ui["pane"],
-                                    "@mios-agent-role", "head"], check=False, timeout=3)
+                                    "@mios-agent-role", "head"], check=True, timeout=3)
+            if not inspection:
+                _project_agent_clients(agy_head=name == "agy" and is_head and designated_head_pane)
             if row.get("kind") == "cloud":
                 cmd_name = row.get("launch_template", "").split()[0] if row.get("launch_template") else ""
                 base = row["name"].replace("-cloud", "")

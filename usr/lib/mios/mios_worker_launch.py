@@ -445,44 +445,38 @@ def _find_owned_base_repo(data=None, home=None):
         subprocess.run(["git", "-C", str(base), "-c", "user.name=MiOS Workspace", "-c", "user.email=workspace@mios.local",
                         "commit", "-q", "--allow-empty", "-m", "Initialize MiOS workspace base"], check=True, timeout=10)
         return base.resolve()
-def ensure_head_worktree(agent_name, *, data=None, cwd=None, home=None):
-    """Ensure a workspace head runs inside an owned Git worktree.
-
-    If cwd is already an owned Git repository root, keep it unchanged.
-    Otherwise (e.g., spawned from / or non-git $HOME via the selector),
-    create a fresh detached Git worktree under [mcp.tmux.workspace.worktrees].root.
-    """
+def _detached_worktree(base, root, name, revision):
+    root.mkdir(parents=True, mode=0o700, exist_ok=True)
+    target = root / f"{name}-{secrets.token_hex(3)}"
+    subprocess.run(["git","-C",str(base),"worktree","add","-q","--detach",str(target),revision], check=True, timeout=30)
+    path = str(target.resolve())
+    if worktree_identity(path) != (revision, worktree_identity(str(base))[1]):
+        raise Blocked("worktree_revision_or_ownership_mismatch")
+    return path
+def ensure_head_worktree(agent_name, *, data=None, cwd=None, home=None, latest=False):
+    """Keep an explicit owned checkout. Pin fresh selector worktrees to verified main."""
     current = str(Path(cwd if cwd is not None else os.getcwd()).resolve())
     try:
-        rev, _ = worktree_identity(current)
-        return current, rev, False
+        return current, worktree_identity(current)[0], False
     except Blocked:
         pass
-    home_dir = Path(home) if home is not None else Path(pwd.getpwuid(os.getuid()).pw_dir)
-    base = _find_owned_base_repo(data=data, home=home_dir)
-    wt_root, _, _ = _worktree_settings(data, home_dir)
-    wt_root.mkdir(parents=True, mode=0o700, exist_ok=True)
-    safe_agent = re.sub(r"[^a-z0-9-]+", "-", str(agent_name or "head").lower()).strip("-") or "head"
-    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
-    target = wt_root / f"head-{safe_agent}-{stamp}-{secrets.token_hex(3)}"
-    subprocess.run(["git", "-C", str(base), "worktree", "add", "-q", "--detach", str(target), "HEAD"], check=True, timeout=30)
-    resolved = str(target.resolve())
-    rev, _ = worktree_identity(resolved)
-    return resolved, rev, True
+    home = Path(home or pwd.getpwuid(os.getuid()).pw_dir)
+    base = _find_owned_base_repo(data=data, home=home)
+    git = ["git", "-C", str(base)]
+    if latest:
+        subprocess.run(git + ["fetch","--no-tags","--no-recurse-submodules","origin","refs/heads/main:refs/remotes/origin/main"],
+                       env={**os.environ,"GIT_TERMINAL_PROMPT":"0"}, check=True, timeout=45)
+    ref = "refs/remotes/origin/main" if latest else "HEAD"
+    rev = subprocess.check_output(git + ["rev-parse","--verify",ref+"^{commit}"], text=True, timeout=5).strip()
+    agent = re.sub(r"[^a-z0-9-]+", "-", str(agent_name or "head").lower()).strip("-") or "head"
+    name = "head-" + agent + time.strftime("-%Y%m%d-%H%M%S", time.gmtime())
+    return _detached_worktree(base, _worktree_settings(data, home)[0], name, rev), rev, True
 def ensure_worker_worktree(head_worktree, worker_id, revision, *, data, home=None):
-    """Create a fresh isolated sibling Git worktree for a spawned worker."""
-    head_rev, _ = worktree_identity(head_worktree)
-    if revision != head_rev:
+    if revision != worktree_identity(head_worktree)[0]:
         raise Blocked("worktree_revision_or_ownership_mismatch")
-    home_dir = Path(home) if home is not None else Path(pwd.getpwuid(os.getuid()).pw_dir)
-    wt_root, _, _ = _worktree_settings(data, home_dir)
-    wt_root.mkdir(parents=True, mode=0o700, exist_ok=True)
-    safe_worker = re.sub(r"[^a-z0-9-]+", "-", str(worker_id or "worker").lower()).strip("-") or "worker"
-    target = wt_root / f"worker-{safe_worker}-{secrets.token_hex(3)}"
-    subprocess.run(["git", "-C", str(head_worktree), "worktree", "add", "-q", "--detach", str(target), revision], check=True, timeout=30)
-    resolved = str(target.resolve())
-    worktree_identity(resolved)
-    return resolved
+    root = _worktree_settings(data, Path(home or pwd.getpwuid(os.getuid()).pw_dir))[0]
+    worker = re.sub(r"[^a-z0-9-]+", "-", str(worker_id or "worker").lower()).strip("-") or "worker"
+    return _detached_worktree(head_worktree, root, "worker-" + worker, revision)
 def worker_prompt_templates(data):
     workspace = data["mcp"]["tmux"]["workspace"]
     inherited = workspace["head"].get("prompt_args", {})
@@ -698,12 +692,13 @@ MODEL_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@/+-]{0,63}\Z")
 RELEASE_SETTLE_S = 3.0
 WORKER_MAIL = frozenset(("mios_agent_send", "mios_agent_receive", "mios_agent_ack"))
 
-def agy_mcp_entry(python):
-    """Canonical stdio declaration for the tracked plugin and home projector."""
+def agy_mcp_entry(python, *, head=False):
+    """Declaration hints only. The server independently witnesses each role."""
     if not isinstance(python, str) or not python.startswith("/") or "\x00" in python:
         raise ValueError("invalid [mcp].python")
+    names = WORKER_MAIL | ({CONTEXT, "mios_agent_register", "mios_agent_list", "mios_workspace_slots", *HEAD_ONLY_TOOLS} if head else {SELF})
     return {"command": python, "args": ["/usr/libexec/mios/mios-mcp-server"],
-            "tools": {name: {"eager": True} for name in sorted(WORKER_MAIL | {SELF})}}
+            "tools": {name: {"eager": True} for name in sorted(names)}}
 
 WORKER_READ = frozenset(("mios_agent_list", "mios_agent_observe", "mios_agent_probe"))
 # Listed only for a session that witnessed the workspace head (project_relay_rows).

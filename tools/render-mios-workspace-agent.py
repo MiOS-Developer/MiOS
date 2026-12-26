@@ -182,7 +182,7 @@ def generated(text):
 
 
 def project_plugin(root, check):
-    """Use the same bound tool declarations as the runtime client projector."""
+    """The native user configuration owns stdio. Avoid starting a second server from the plugin."""
     vendor = root / "usr/share/mios/mios.toml"
     if not vendor.exists() and root != Path(__file__).resolve().parents[1]:
         # Role-only exports have no system configuration or runtime.
@@ -194,7 +194,7 @@ def project_plugin(root, check):
     path = root / ".agents/plugins/mios-mcp/mcp_config.json"
     if path.resolve() != path:
         raise ValueError(f"refusing symlinked path: {path.relative_to(root)}")
-    expected = json.dumps({"mcpServers": {"mios-control": entry}}, indent=2) + "\n"
+    expected = json.dumps({"mcpServers": {}}, indent=2) + "\n"
     prior = path.read_text(encoding="utf-8") if path.exists() else None
     if prior == expected:
         return
