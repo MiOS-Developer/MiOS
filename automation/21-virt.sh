@@ -103,17 +103,18 @@ if [[ -n "$VIRTIO_VENDORED" && -f "$VIRTIO_VENDORED" ]]; then
         rm -f -- "$VIRTIO_TMP"
         mios_ul_integrity_fail "virtio-win.iso: vendored ${VIRTIO_VENDORED} sha256 ${VIRTIO_GOT} != [build.pins.virtio_win] ${VIRTIO_SHA256}"
     fi
-    mv -f -- "$VIRTIO_TMP" "$VIRTIO_DEST"
-    mios_ok "VirtIO-Win ISO verified from vendored copy (${VIRTIO_GOT:0:16}...)"
+    VIRTIO_PROMOTE_MSG="VirtIO-Win ISO verified from vendored copy (${VIRTIO_GOT:0:16}...)"
 else
     mios_fetch_verified "$VIRTIO_URL" "$VIRTIO_TMP" "$VIRTIO_SHA256" "virtio-win.iso" || {
         rc=$?
         rm -f -- "$VIRTIO_TMP"
         exit "$rc"
     }
-    mv -f -- "$VIRTIO_TMP" "$VIRTIO_DEST"
-    mios_ok "VirtIO-Win ISO fetched and verified (${VIRTIO_SHA256:0:16}...)"
+    VIRTIO_PROMOTE_MSG="VirtIO-Win ISO fetched and verified (${VIRTIO_SHA256:0:16}...)"
 fi
+chmod 0644 "$VIRTIO_TMP" || { rm -f -- "$VIRTIO_TMP"; exit 1; }
+mv -f -T -- "$VIRTIO_TMP" "$VIRTIO_DEST" || { rm -f -- "$VIRTIO_TMP"; exit 1; }
+mios_ok "$VIRTIO_PROMOTE_MSG"
 
 mios_ok "Virtualization stack ready"
 
