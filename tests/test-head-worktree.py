@@ -1032,6 +1032,14 @@ class RuntimeProfileTests(unittest.TestCase):
 
 class FleetHandoffTests(unittest.TestCase):
     def setUp(self):
+        manifest_root = tempfile.TemporaryDirectory()
+        self.addCleanup(manifest_root.cleanup)
+        for isolate in (patch.object(launcher, "FLEET_DIR", Path(manifest_root.name)),
+                        patch.object(launcher, "_FLEET_RUN", None),
+                        patch.dict(launcher._FLEET_RUNS, clear=True),
+                        patch.dict(launcher._FLEET_LAST_RUNS, clear=True)):
+            isolate.start()
+            self.addCleanup(isolate.stop)
         self.nodes = ["node-a", "node-b"]
         self.release = "a" * 40
         self.tasks = [{"id": f"task-{i}", "node": self.nodes[i % 2], "title": f"Task {i}",
