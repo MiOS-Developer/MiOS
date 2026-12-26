@@ -8,7 +8,6 @@ for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib/packages.sh"
 source "${SCRIPT_DIR}/lib/common.sh"
-source "${SCRIPT_DIR}/lib/mios-toml-scalar.sh"
 source "${SCRIPT_DIR}/lib/upstream-latest.sh"
 
 mios_log "Install KVM/QEMU/Libvirt"
@@ -79,13 +78,13 @@ mios_log "Install Waydroid"
 install_packages "android"
 
 mios_log "Install pinned VirtIO-Win ISO"
-VIRTIO_URL="$(mios_toml_scalar "build.pins.virtio_win.assets.noarch" "url")"
-[[ -n "$VIRTIO_URL" ]] || VIRTIO_URL="$(mios_toml_scalar "build.pins.virtio_win" "url")"
-VIRTIO_SHA256="$(mios_toml_scalar "build.pins.virtio_win.assets.noarch" "sha256")"
-[[ -n "$VIRTIO_SHA256" ]] || VIRTIO_SHA256="$(mios_toml_scalar "build.pins.virtio_win" "sha256")"
+VIRTIO_URL="$(_mios_pin_get virtio_win url noarch)"
+[[ -n "$VIRTIO_URL" ]] || VIRTIO_URL="$(_mios_pin_get virtio_win url)"
+VIRTIO_SHA256="$(_mios_pin_get virtio_win sha256 noarch)"
+[[ -n "$VIRTIO_SHA256" ]] || VIRTIO_SHA256="$(_mios_pin_get virtio_win sha256)"
 VIRTIO_SHA256="${VIRTIO_SHA256,,}"
-VIRTIO_VENDORED="$(mios_toml_scalar "build.pins.virtio_win.assets.noarch" "vendored")"
-[[ -n "$VIRTIO_VENDORED" ]] || VIRTIO_VENDORED="$(mios_toml_scalar "build.pins.virtio_win" "vendored")"
+VIRTIO_VENDORED="$(_mios_pin_get virtio_win vendored noarch)"
+[[ -n "$VIRTIO_VENDORED" ]] || VIRTIO_VENDORED="$(_mios_pin_get virtio_win vendored)"
 
 [[ -n "$VIRTIO_URL" && "$VIRTIO_URL" == https://* ]] \
     || die "MIOS-PIN-MISSING: [build.pins.virtio_win] requires a pinned https:// url in mios.toml"
