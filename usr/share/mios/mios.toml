@@ -30081,6 +30081,7 @@ unit = [
     "tests/test-webrtc-screen-stream.py",
     "tests/test-pipewire-aec.py",
     "tests/test-audio-sharing.py",
+  "tests/test-strangler-control.sh",
     "tests/test-workspace-supervision.py",
     "tests/test-workspace-dispatch.py",
     "tests/test-workspace-peer.py",
