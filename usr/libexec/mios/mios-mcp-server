@@ -3481,7 +3481,7 @@ def _agy_mcp_entry(entry, previous):
     """
     if not isinstance(previous, dict):
         raise ValueError("Invalid Antigravity mios-control server settings")
-    result = dict(entry)
+    result = mios_worker_launch.agy_mcp_entry(entry["command"])
     for key in ("disabled", "enabledTools", "disabledTools", "timeoutSeconds"):
         if key in previous:
             result[key] = previous[key]
@@ -3489,11 +3489,11 @@ def _agy_mcp_entry(entry, previous):
     if not isinstance(tools, dict):
         raise ValueError("Invalid Antigravity mios-control tool settings")
     tools = dict(tools)
-    for name in sorted(mios_worker_launch.WORKER_MAIL | {mios_worker_launch.SELF}):
+    for name, declaration in result["tools"].items():
         policy = tools.get(name, {})
         if not isinstance(policy, dict):
             raise ValueError("Invalid Antigravity coordination tool settings")
-        tools[name] = {**policy, "eager": True}
+        tools[name] = {**policy, **declaration}
     result["tools"] = tools
     return result
 

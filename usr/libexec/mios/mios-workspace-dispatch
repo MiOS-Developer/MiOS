@@ -892,10 +892,31 @@ def wake_owner(pane, head_pane, is_head):
     return ("mode" if fields[2] != "0" else ""), int(fields[6])
 
 
+def _idle_frame(pane, frame):
+    """Remove only the coloured AGY placeholder under a witnessed empty cursor."""
+    hint = ("\x1b[94m>\x1b[39m \x1b[90mAuto mode: edits & safe commands "
+            "auto-approved (shift+tab to cycle)\x1b[39m")
+    if hint not in frame:
+        return frame
+    lines = frame.split("\n")
+    meta = tm("display-message", "-pt", pane,
+              "#{@mios-agent-kind}|#{cursor_x}|#{cursor_y}|#{pane_width}|#{pane_height}|#{cursor_flag}").strip().split("|")
+    if (len(meta) != 6 or meta[:2] != ["agy", "2"] or meta[5] != "1"
+            or not all(s.isdecimal() for s in meta[2:5])):
+        return frame
+    y, width, height = map(int, meta[2:5])
+    if (1 <= y == height - 3 and y + 2 < len(lines) and lines[y] == hint
+            and all(screen_text(lines[j]) == "─" * width for j in (y - 1, y + 1))
+            and screen_text(lines[y + 2]).startswith("? for shortcuts")):
+        lines[y] = "> "
+    return "\n".join(lines)
+
+
 def wake_capture(pane):
     """The pane as (all text, typed text): a client's dim suggestion is on screen but was not typed."""
     full, typed, dim = [], [], False
-    for part in re.split(r"(\x1b\[[0-9;:]*[A-Za-z])", tm("capture-pane", "-ept", pane)):
+    frame = _idle_frame(pane, tm("capture-pane", "-ept", pane))
+    for part in re.split(r"(\x1b\[[0-9;:]*[A-Za-z])", frame):
         if not part.startswith("\x1b["):
             part = part.replace("\u00a0", " ")
             full.append(part)

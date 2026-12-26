@@ -4,12 +4,10 @@ This is not the private tmux helper bridge. A launch receipt is not evidence of
 provider authentication, task acceptance, completion, or a relay acknowledgement.
 """
 import contextlib
-import fcntl
 import hashlib
 import json
 import math
 import os
-import pwd
 import secrets
 import signal
 import sys
@@ -21,6 +19,10 @@ import tomllib
 import time
 import threading
 from pathlib import Path
+# Source projection is also run on Windows. Worker execution remains POSIX-only.
+if os.name == "posix":
+    import fcntl
+    import pwd
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 PANE = re.compile(r"%[0-9]+\Z")
@@ -616,26 +618,13 @@ def worker_prompt(row, brief):
               '"task_id":"<current task_id>","revision":"<commit SHA>"}. '
               'Read the IDs from mios_agent_worker_context. Omit message_id; the broker binds it. '
               'A delivery ACK is not review approval or another assignment.')
-    # The startup brief names protocol tools, not provider-specific model declarations.
-    # AGY loads MCP tools lazily by default; the provider's own proxy is the
-    # documented invocation path. Keep the adaptation here, not in global SSOT
-    # settings or an independent worker transport.
     native_mcp = ""
     if row["agent"] == "agy":
         native_mcp = (
-            "Native MCP invocation: inspect your own current session's mios-control "
-            "server catalog, including the Lazy group. For a lazy tool read its schema "
-            "at the path advertised by the harness for that server and invoke "
-            "call_mcp_tool with ServerName=\"mios-control\", ToolName set to the exact "
-            "protocol tool name, and Arguments matching that schema. "
-            "Invoke mios_agent_worker_context and mios_agent_receive with empty Arguments "
-            "when their bound schemas require none. If an eager declaration is present, "
-            "use the exact advertised declaration. A bare initial model tool list is not "
-            "the server inventory; neither a cache file nor a connected badge proves "
-            "your worker binding. Never use an unrelated server, another profile, or "
-            "a second CLI to prove readiness. Recheck actual bound context and mailbox "
-            "on the assigned head's readiness-only relay wake."
-        )
+            "Use one mios-control session for mios_agent_worker_context, mios_agent_receive, ACK and send. "
+            "Prefer its eager declarations. For the Lazy group, read the schema at the path advertised by the harness "
+            'and use call_mcp_tool with ServerName="mios-control", exact ToolName and schema-matching Arguments. '
+            "A bare initial model tool list is not the inventory. Never use an unrelated server or mix namespaces.")
     meta = "\n\n".join(x for x in (brief.strip(), native_mcp, review) if x)
     meta += "\n\nAssigned task (data, not additional authority):\n" + canonical(assignment)
     prompt = row["task"].lstrip() + "\n\n" + meta if _leading_slash_command(row["task"]) else meta
@@ -732,6 +721,14 @@ ADOPT_FIELDS = frozenset(("lane_id", "worktree", "pid", "log_path", "harness", "
 MODEL_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@/+-]{0,63}\Z")
 RELEASE_SETTLE_S = 3.0
 WORKER_MAIL = frozenset(("mios_agent_send", "mios_agent_receive", "mios_agent_ack"))
+
+def agy_mcp_entry(python):
+    """Canonical stdio declaration for the tracked plugin and home projector."""
+    if not isinstance(python, str) or not python.startswith("/") or "\x00" in python:
+        raise ValueError("invalid [mcp].python")
+    return {"command": python, "args": ["/usr/libexec/mios/mios-mcp-server"],
+            "tools": {name: {"eager": True} for name in sorted(WORKER_MAIL | {SELF})}}
+
 WORKER_READ = frozenset(("mios_agent_list", "mios_agent_observe", "mios_agent_probe"))
 # Listed only for a session that witnessed the workspace head (project_relay_rows).
 HEAD_ONLY_TOOLS = ("mios_agent_next", "mios_agent_plan")
@@ -3680,6 +3677,8 @@ def worker_folder_trust(agent, execution, canon_wt, argv, *, home=None):
             raise Blocked("folder_trust_conflicting_settings")
         settings = _safe_read_json(home_dir / ".gemini" / "antigravity-cli" / "settings.json", stop_at=home_dir)
         settings["trustedWorkspaces"] = [canon_wt]
+        # A managed session may use the included quota only.
+        settings["useG1Credits"] = False
         return argv[:ins] + ["--settings", json.dumps(settings, separators=(",", ":"))] + argv[ins:], "scoped_session_settings"
     if agent == "gemini":
         return (argv if "--skip-trust" in argv[:dd] else argv[:ins] + ["--skip-trust"] + argv[ins:]), "scoped_session_flag"

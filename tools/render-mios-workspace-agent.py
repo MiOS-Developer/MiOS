@@ -6,6 +6,8 @@ routing section of usr/share/mios/ai/system.md (ROUTING_POINTER lines expand to 
 """
 import argparse
 import json
+import runpy
+import tomllib
 from pathlib import Path
 
 AGENT = "mios-workspace"
@@ -179,6 +181,35 @@ def generated(text):
     return any(mark in text for mark in (MARK, SUBAGENTS_MARK, "Generated from " + ROLE_DIR.as_posix() + "/"))
 
 
+def project_plugin(root, check):
+    """Use the same bound tool declarations as the runtime client projector."""
+    vendor = root / "usr/share/mios/mios.toml"
+    if not vendor.exists() and root != Path(__file__).resolve().parents[1]:
+        # Role-only exports have no system configuration or runtime.
+        return
+    with vendor.open("rb") as stream:
+        python = tomllib.load(stream)["mcp"]["python"]
+    launcher = Path(__file__).resolve().parents[1] / "usr/lib/mios/mios_worker_launch.py"
+    entry = runpy.run_path(str(launcher))["agy_mcp_entry"](python)
+    path = root / ".agents/plugins/mios-mcp/mcp_config.json"
+    if path.resolve() != path:
+        raise ValueError(f"refusing symlinked path: {path.relative_to(root)}")
+    expected = json.dumps({"mcpServers": {"mios-control": entry}}, indent=2) + "\n"
+    prior = path.read_text(encoding="utf-8") if path.exists() else None
+    if prior == expected:
+        return
+    if check:
+        raise ValueError(f"outdated asset: {path.relative_to(root)}")
+    # Only migrate the original transport or a known generated declaration.
+    # An operator's deny list, other servers or custom tool policies must survive.
+    if prior is not None:
+        legacy = {k: v for k, v in entry.items() if k != "tools"}
+        if json.loads(prior) not in ({"mcpServers": {"mios-control": value}} for value in (legacy, entry)):
+            raise ValueError(f"refusing to overwrite an operator asset: {path.relative_to(root)}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(expected, encoding="utf-8", newline="\n")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
@@ -209,6 +240,10 @@ def main():
             ap.error(f"outdated asset: {path.relative_to(root)}")
         if existing not in (None, expected) and not generated(existing):
             ap.error(f"refusing to overwrite an operator asset: {path.relative_to(root)}")
+    try:
+        project_plugin(root, args.check)
+    except (KeyError, ValueError) as error:
+        ap.error(str(error))
     if not args.check:
         for path in stale:
             path.unlink()

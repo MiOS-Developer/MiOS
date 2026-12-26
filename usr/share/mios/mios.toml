@@ -8317,6 +8317,8 @@ gemini = "type"
 copilot = "type"
 opencode = "type"
 agy = "type"
+cursor-agent = "type"
+grok = "type"
 
 # miosd head-feed (user unit mios-head-feed.service): keeps the workspace head fed.
 # When the head pane has been quiet for dispatch.head_interval_s with an EMPTY
