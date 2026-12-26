@@ -541,13 +541,14 @@ QS.PanelWindow {
     readonly property int volumePct: sink && sink.audio ? Math.round(sink.audio.volume * 100) : -1
     readonly property bool volumeMuted: !!(sink && sink.audio && sink.audio.muted)
     property string levelOsdKind: ""
+    property string levelShadeKind: "" // retain content while the glass melts out
     readonly property bool volumeOsd: levelOsdKind === "volume"
     readonly property bool brightnessOsd: levelOsdKind === "brightness"
     property string brightnessSeenKind: ""
     property real brightnessSeenPercent: -1
     readonly property real levelFraction: {
-        if (volumeOsd) return volumeMuted ? 0 : Math.max(0, Math.min(1, volumePct / (volumeMax * 100)))
-        if (brightnessOsd && brightness && typeof brightness.fraction === "number")
+        if (levelShadeKind === "volume") return volumeMuted ? 0 : Math.max(0, Math.min(1, volumePct / (volumeMax * 100)))
+        if (levelShadeKind === "brightness" && brightness && typeof brightness.fraction === "number")
             return Math.max(0, Math.min(1, brightness.fraction))
         return 0
     }
@@ -555,7 +556,7 @@ QS.PanelWindow {
     property string volumeSeenSink: ""
     property real volumeWheelAcc: 0
     Timer { id: volumeOsdHide; interval: Math.max(1, pill.volumeOsdMs); onTriggered: pill.levelOsdKind = "" }
-    function showLevelOsd(kind) { if (volumeOsdMs > 0) { levelOsdKind = kind; volumeOsdHide.restart() } }
+    function showLevelOsd(kind) { if (volumeOsdMs > 0) { levelShadeKind = kind; levelOsdKind = kind; volumeOsdHide.restart() } }
     function showVolumeOsd() { showLevelOsd("volume") }
     function volumeChanged() {
         const id = sink ? String(sink.id) : ""
@@ -851,9 +852,9 @@ QS.PanelWindow {
                     id: levelIcon
                     x: Glass.panelPad
                     anchors.verticalCenter: parent.verticalCenter
-                    text: pill.volumeOsd ? pill.volumeIcon(pill.volumePct, pill.volumeMuted) : "\u{f00e0}"
-                    color: pill.volumeOsd && pill.volumeMuted ? pill.theme.muted : pill.theme.fg
-                    Accessible.name: pill.volumeOsd ? "Output volume" : "Display brightness"
+                    text: pill.levelShadeKind === "volume" ? pill.volumeIcon(pill.volumePct, pill.volumeMuted) : "\u{f00e0}"
+                    color: pill.levelShadeKind === "volume" && pill.volumeMuted ? pill.theme.muted : pill.theme.fg
+                    Accessible.name: pill.levelShadeKind === "volume" ? "Output volume" : "Display brightness"
                 }
                 GlassSurface {
                     anchors.left: levelIcon.right
@@ -866,7 +867,7 @@ QS.PanelWindow {
                     GlassSurface {
                         height: parent.height
                         width: parent.width * pill.levelFraction
-                        color: pill.volumeOsd && pill.volumeMuted ? pill.theme.muted : pill.theme.accent
+                        color: pill.levelShadeKind === "volume" && pill.volumeMuted ? pill.theme.muted : pill.theme.accent
                     }
                 }
             }
