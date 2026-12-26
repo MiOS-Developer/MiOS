@@ -32,7 +32,8 @@ PUBLIC_FIELDS = ("launch_id", "request_id", "generation", "head_id", "worker_id"
                  "execution", "headless_status", "folder_trust", "remote_control", "peer_wake_status",
                  "interactive_mcp_evidence", "interactive_mcp_observed_ns",
                  # Adopted external lanes (read-only viewer tiles, never counted as workers).
-                 "adopted", "viewer", "counted", "lane_state", "lane_pid", "model", "caption", "log_path")
+                 "adopted", "viewer", "counted", "lane_state", "lane_pid", "model", "caption", "log_path",
+                 "prior_generation", "stale")
 RECEIPT_STATES = ("dispatching", "admitted", "bootstrapping", "bootstrap_registered",
                   "cli_started", "viewing", "exited", "blocked", "outcome_unknown")
 # Set by the native waiter's launch only: its launcher may exec the CLI instead of waiting on it.
@@ -185,9 +186,24 @@ class Ledger:
             if prior["request_fingerprint"] != digest({k: v for k, v in args.items() if k != "head_token"}):
                 raise Blocked("request_id_conflict")
             return prior
-    def reserve(self, payload):
-        launch_id = digest([payload["head_id"], payload["request_id"]])
-        fingerprint = digest(payload)
+    def _archive(self, launch_id, row=None):
+        archive_dir = self.root / "archive"
+        archive_dir.mkdir(mode=0o700, exist_ok=True)
+        checked_directory(archive_dir, private=True)
+        os.replace(self._path(launch_id), archive_dir / (launch_id + ".json"))
+        if not (row and row.get("resume_chat")):
+            (self.root / (launch_id + ".lease")).unlink(missing_ok=True)
+        for directory in (archive_dir, self.root):
+            dfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
+
+    def reserve(self, payload, *, tmux_probe=None, proc_probe=None):
+        clean_payload = {k: v for k, v in payload.items() if k != "recovered_worktree"}
+        launch_id = digest([clean_payload["head_id"], clean_payload["request_id"]])
+        fingerprint = digest(clean_payload)
         with self.locked():
             prior = self._read(launch_id)
             if prior:
@@ -195,16 +211,62 @@ class Ledger:
                     raise Blocked("request_id_conflict")
                 return prior, False
             paths = list(self.root.glob("*.json"))
-            if len(paths) >= self.capacity:
-                raise Blocked("receipt_capacity_reached")
+            collisions = []
+            reclaimable_all = []
             for path in paths:
                 row = self._read(path.stem)
-                if row and (row["worker_id"] == payload["worker_id"] or row["worktree"] == payload["worktree"]):
+                if not row:
+                    continue
+                is_colliding = (row["worker_id"] == clean_payload["worker_id"] or row["worktree"] == clean_payload["worktree"])
+                can_reclaim = _receipt_is_reclaimable(row, clean_payload, tmux_probe=tmux_probe, proc_probe=proc_probe)
+                if is_colliding:
+                    collisions.append((row, can_reclaim))
+                if can_reclaim:
+                    reclaimable_all.append(row)
+            reclaimable_ids = {r["launch_id"] for r in reclaimable_all}
+            for _, can_reclaim in collisions:
+                if not can_reclaim:
+                    if len(paths) - len(reclaimable_ids) >= self.capacity:
+                        raise Blocked("receipt_capacity_reached")
                     raise Blocked("worker_or_worktree_already_reserved")
-            row = {**payload, "launch_id": launch_id, "fingerprint": fingerprint, "state": "dispatching",
-                   "provider_auth": "unverified", "relay_status": "not_requested", "created": time.time_ns()}
+            archived_ids = set()
+            for row, _ in collisions:
+                self._archive(row["launch_id"], row)
+                archived_ids.add(row["launch_id"])
+            recovered_worktree = any(
+                old_row.get("adopted") is not True
+                and old_row.get("folder_trust") != "blocked"
+                and not str(old_row.get("blocker") or "").startswith("folder_trust_")
+                and (
+                    old_row.get("state") in {"cli_started", "exited"}
+                    or (old_row.get("state") == "outcome_unknown" and type(old_row.get("cli_pid")) is int)
+                )
+                and old_row.get("generation") and clean_payload.get("generation")
+                and old_row["generation"] != clean_payload["generation"]
+                and isinstance(old_row.get("worktree"), str)
+                and old_row.get("worktree") == clean_payload.get("worktree")
+                and os.path.lexists(old_row["worktree"])
+                and _same_workspace_lineage(old_row, clean_payload)
+                for old_row, _ in collisions
+            )
+            remaining_count = len(paths) - len(archived_ids)
+            if remaining_count >= self.capacity:
+                candidates = [r for r in reclaimable_all if r["launch_id"] not in archived_ids]
+                candidates.sort(key=lambda r: (r.get("updated") or r.get("created") or 0, r["launch_id"]))
+                for row in candidates:
+                    if remaining_count < self.capacity:
+                        break
+                    self._archive(row["launch_id"], row)
+                    archived_ids.add(row["launch_id"])
+                    remaining_count -= 1
+            if remaining_count >= self.capacity:
+                raise Blocked("receipt_capacity_reached")
+            row = {**clean_payload, "launch_id": launch_id, "fingerprint": fingerprint, "state": "dispatching",
+                   "provider_auth": "unverified", "relay_status": "not_requested", "created": time.time_ns(),
+                   **({"recovered_worktree": True} if recovered_worktree else {})}
             self._write(row)
             return row, True
+
     def update(self, launch_id, allowed, **fields):
         with self.locked():
             row = self._read(launch_id)
@@ -244,6 +306,106 @@ class Ledger:
     def remove_lease(self, launch_id):
         self._path(launch_id)
         (self.root / (launch_id + ".lease")).unlink(missing_ok=True)
+
+def _receipt_is_reclaimable(row, payload, *, tmux_probe=None, proc_probe=None):
+    """True only for proven-dead/terminal prior-generation receipts (never same-generation)."""
+    if not isinstance(row, dict) or not isinstance(payload, dict):
+        return False
+    row_gen = row.get("generation")
+    pay_gen = payload.get("generation")
+    if not row_gen or not pay_gen or row_gen == pay_gen:
+        return False
+    row_profile = row.get("profile")
+    pay_profile = payload.get("profile")
+    if row_profile is not None:
+        if not isinstance(row_profile, dict) or not isinstance(pay_profile, dict):
+            return False
+        r_home = row_profile.get("HOME")
+        p_home = pay_profile.get("HOME")
+        if not r_home or not p_home:
+            return False
+        try:
+            if Path(r_home).resolve() != Path(p_home).resolve():
+                return False
+        except OSError:
+            return False
+
+    probe_proc = proc_probe or process_identity
+    pid_specs = (("bootstrap_pid", "bootstrap_start"), ("cli_pid", "cli_start"),
+                 ("viewer_pid", "viewer_start"), ("lane_pid", "lane_start"))
+    checked_pids = 0
+    for pid_key, start_key in pid_specs:
+        pid = row.get(pid_key)
+        if pid is None:
+            continue
+        if type(pid) is not int or pid <= 0:
+            return False
+        checked_pids += 1
+        try:
+            _, actual_start = probe_proc(pid)
+        except Blocked as exc:
+            if exc.code == "process_exited":
+                continue
+            return False
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        except (PermissionError, OSError, ValueError, IndexError, TypeError):
+            return False
+        recorded_start = row.get(start_key)
+        if recorded_start is not None and actual_start != recorded_start:
+            continue
+        return False
+
+    state = row.get("state")
+    if state in {"exited", "blocked"}:
+        sock = row.get("socket")
+        if sock and (tmux_probe is not None or os.path.exists(sock)):
+            try:
+                raw_lines = (tmux_probe(sock) if tmux_probe is not None
+                             else _tmux({"socket": sock}, "list-panes", "-a", "-F", "#{pane_id}|#{pane_dead}|#{@mios-worker-launch-id}"))
+                lines = raw_lines.splitlines() if isinstance(raw_lines, str) else list(raw_lines)
+                for line in lines:
+                    parts = line.split("|")
+                    if len(parts) == 3 and parts[2] == row.get("launch_id") and parts[1] != "1":
+                        return False
+            except (OSError, subprocess.SubprocessError, Blocked):
+                pass
+        return True
+
+    if state not in {"dispatching", "admitted", "bootstrapping", "bootstrap_registered",
+                     "cli_started", "viewing", "outcome_unknown"}:
+        return False
+
+    sock = row.get("socket")
+    if not isinstance(sock, str) or not sock or not os.path.isabs(sock):
+        return False
+
+    tmux_ok = False
+    try:
+        raw_lines = (tmux_probe(sock) if tmux_probe is not None
+                     else _tmux({"socket": sock}, "list-panes", "-a", "-F", "#{pane_id}|#{pane_dead}|#{@mios-worker-launch-id}"))
+        lines = raw_lines.splitlines() if isinstance(raw_lines, str) else list(raw_lines)
+        tmux_ok = True
+        for line in lines:
+            parts = line.split("|")
+            if len(parts) != 3:
+                continue
+            p_id, p_dead, p_launch = parts
+            if p_dead != "1" and p_launch == row.get("launch_id"):
+                return False
+            if row.get("pane") and p_id == row["pane"] and p_dead != "1" and p_launch == row.get("launch_id"):
+                return False
+    except (OSError, subprocess.SubprocessError, Blocked):
+        tmux_ok = False
+
+    if not tmux_ok and (state == "dispatching" or checked_pids == 0):
+        return False
+    if state == "dispatching" and checked_pids == 0:
+        created = row.get("created")
+        if type(created) is not int or (time.time_ns() - created) <= 60_000_000_000:
+            return False
+    return True
+
 def worktree_identity(directory):
     path = Path(directory)
     if not path.is_absolute() or path.resolve() != path or not path.is_dir():
@@ -598,6 +760,8 @@ def worker_receipt_schema():
             "description": "Historical successful interactive MCP context, inbox read and head-send receipt for this exact CLI; not current availability, ACK, task acceptance or provider authentication."},
         "interactive_mcp_observed_ns": {"type": "integer", "minimum": 1, "description": "Timestamp of the observed MCP sequence."},
         "duplicate": {"type": "boolean", "description": "Existing receipt returned; launch was not replayed."},
+        "prior_generation": {"type": "boolean"},
+        "stale": {"type": "boolean"},
     })
     return {"type": "object", "properties": properties, "required": ["state"], "additionalProperties": False}
 def tool_rows():
@@ -724,6 +888,81 @@ def _head_context(api, *, require_worktree=True):
             "profile": profile(), "head_worktree": head_worktree, "worktree_blocker": worktree_blocker}
 def _matches_head(row, ctx):
     return all(row.get(k) == ctx.get(k) for k in ("head_id", "head_pane", "socket", "window", "session", "generation"))
+
+def _base_head_id(head_id, generation=None):
+    if not isinstance(head_id, str) or not head_id:
+        return None
+    if generation:
+        suffix = _generation_head_id("", generation)
+        if suffix:
+            return head_id[:-len(suffix)] if head_id.endswith(suffix) else None
+        return head_id
+    return re.sub(r"-[0-9a-f]{8}\Z", "", head_id)
+
+
+def _same_workspace_lineage(row, ctx, account_home=None):
+    """Verify prior-generation receipt belongs to the same account, socket, base head ID, and Git repo."""
+    if not isinstance(row, dict) or not isinstance(ctx, dict):
+        return False
+    if account_home is None:
+        account_home = pwd.getpwuid(os.getuid()).pw_dir
+    row_socket = row.get("socket")
+    ctx_socket = ctx.get("socket")
+    if not isinstance(row_socket, str) or not isinstance(ctx_socket, str) or not row_socket or row_socket != ctx_socket:
+        return False
+    row_head = row.get("head_id")
+    ctx_head = ctx.get("head_id")
+    if not isinstance(row_head, str) or not isinstance(ctx_head, str) or not row_head or not ctx_head:
+        return False
+
+    base_row = _base_head_id(row_head, row.get("generation"))
+    base_ctx = _base_head_id(ctx_head, ctx.get("generation"))
+    if not base_row or base_row != base_ctx:
+        return False
+    if "profile" in row and row["profile"] is not None:
+        if not isinstance(row["profile"], dict) or not isinstance(ctx.get("profile"), dict):
+            return False
+        expected = dict(row["profile"])
+        actual = dict(ctx["profile"])
+        if expected.get("XDG_RUNTIME_DIR") and _local_runtime(expected["XDG_RUNTIME_DIR"]):
+            expected["XDG_RUNTIME_DIR"] = ""
+        if actual.get("XDG_RUNTIME_DIR") and _local_runtime(actual["XDG_RUNTIME_DIR"]):
+            actual["XDG_RUNTIME_DIR"] = ""
+        try:
+            check_profile(expected, actual, account_home)
+        except Blocked:
+            return False
+    head_wt = ctx.get("head_worktree")
+    row_wt = row.get("worktree")
+    row_head_wt = row.get("head_worktree")
+    row_commons = []
+    for candidate in (row_wt, row_head_wt):
+        if isinstance(candidate, str) and candidate and os.path.lexists(candidate):
+            try:
+                _, common = worktree_identity(candidate)
+            except Blocked:
+                return False
+            row_commons.append(common)
+    if head_wt is not None:
+        try:
+            _, head_common = worktree_identity(head_wt)
+        except Blocked:
+            return False
+        if any(common != head_common for common in row_commons):
+            return False
+    else:
+        if len(set(row_commons)) > 1:
+            return False
+        ctx_wt = ctx.get("worktree")
+        if isinstance(ctx_wt, str) and ctx_wt and os.path.lexists(ctx_wt):
+            try:
+                _, ctx_common = worktree_identity(ctx_wt)
+            except Blocked:
+                return False
+            if any(common != ctx_common for common in row_commons):
+                return False
+    return True
+
 def _provider_preflight(row):
     # Only a positively declared API-key-only contract may turn missing env
     # names into a login blocker. Existing required_credentials metadata alone
@@ -773,34 +1012,202 @@ def _worker_window_allowed(ui, row):
         return True
     head_num = str(row.get("head_pane", "")).lstrip("%")
     return bool(head_num.isdigit() and ui.get("session") == f"mios-workspace-{head_num}")
+def _owned_worktree_for_cwd():
+    cwd = Path.cwd().resolve()
+    try:
+        rev, _ = worktree_identity(str(cwd))
+        return str(cwd), rev
+    except Blocked as exc:
+        if exc.code != "worktree_root_required":
+            raise
+        try:
+            top = subprocess.check_output(
+                ["git", "-C", str(cwd), "rev-parse", "--show-toplevel"],
+                text=True, stderr=subprocess.DEVNULL, timeout=3,
+            ).strip()
+        except (OSError, subprocess.SubprocessError):
+            raise Blocked("worktree_unverified") from None
+        if not top:
+            raise Blocked("worktree_unverified") from None
+        top_path = Path(top).resolve()
+        if not cwd.is_relative_to(top_path):
+            raise Blocked("worktree_unverified")
+        rev, _ = worktree_identity(str(top_path))
+        return str(top_path), rev
+
+
+def _native_ancestry_worker_context(api, *, allow_slot=False):
+    """Recover a stripped local stdio worker tmux binding from same-UID /proc ancestry."""
+    if api.get("_MCP_HTTP"):
+        return None
+    if "_ANCESTRY_STDIO_ENABLED" in api and not api["_ANCESTRY_STDIO_ENABLED"]:
+        if "workspace_worker" not in (api.get("_CLI_SCOPES") or ()):
+            return None
+    if any(name in os.environ for name in ("TMUX", "TMUX_PANE", "MIOS_TMUX_UI_SOCKET", "MIOS_TMUX_UI_PANE", "TMUXOS_HELPER")):
+        return None
+    if os.environ.get("MIOS_AGENT_ROLE") not in (None, "", "worker"):
+        return None
+    marker = os.environ.get("MIOS_WORKER_LAUNCH_ID", "")
+    if marker and not HEX.fullmatch(marker):
+        return None
+    uid = os.getuid()
+    chain = {}
+    current = os.getpid()
+    while current > 1 and current not in chain and len(chain) < 128:
+        try:
+            parent, start = process_identity(current)
+        except (Blocked, OSError, RuntimeError, ValueError, IndexError):
+            break
+        chain[current] = (parent, start)
+        current = parent
+    if len(chain) < 3:
+        return None
+    ordered = list(chain)
+    try:
+        socket_name = api["mios_toml"].load_merged()["keybindings"]["socket_name"]
+    except (KeyError, OSError, ValueError, TypeError):
+        return None
+    if not isinstance(socket_name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", socket_name):
+        return None
+    sockets = (
+        Path(f"/run/user/{uid}/tmux-{uid}/{socket_name}"),
+        Path(f"/run/mios-tmux/{socket_name}"),
+        Path(f"/tmp/tmux-{uid}/{socket_name}"),
+    )
+    fmt = ("#{pane_id}|#{pane_pid}|#{pid}|#{pane_dead}|#{@mios-workspace-head}"
+           "|#{@mios-worker-launch-id}|#{@mios-workspace-worker}|#{@mios-mcp-owner}"
+           "|#{@mios-workspace-slot}|#{@mios-agent-role}")
+    candidates = []
+    seen_paths = set()
+    for path in sockets:
+        try:
+            node, parent = path.lstat(), path.parent.lstat()
+            if (path.resolve() != path or not stat.S_ISSOCK(node.st_mode)
+                    or node.st_uid != uid or parent.st_uid != uid or parent.st_mode & 0o077):
+                continue
+            key = str(path)
+            if key in seen_paths:
+                continue
+            seen_paths.add(key)
+            rows = _tmux({"socket": key}, "list-panes", "-a", "-F", fmt).splitlines()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+        for line in rows:
+            fields = line.split("|")
+            if len(fields) != 10:
+                continue
+            pane, process, server, dead, head_tag, launch_tag, worker_head, owner, slot, role = fields
+            if (not PANE.fullmatch(pane) or dead != "0" or head_tag == pane
+                    or not process.isdigit() or not server.isdigit()):
+                continue
+            pane_pid, server_pid = int(process), int(server)
+            if not (pane_pid in chain and server_pid in chain
+                    and 0 < ordered.index(pane_pid) < ordered.index(server_pid)):
+                continue
+            is_ledger = bool(HEX.fullmatch(launch_tag) and PANE.fullmatch(worker_head) and owner == launch_tag)
+            is_slot = bool(allow_slot and not launch_tag and PANE.fullmatch(worker_head)
+                           and role == "worker" and slot.isdigit() and owner)
+            if marker and launch_tag != marker:
+                continue
+            if is_ledger or is_slot:
+                candidates.append((key, pane, server, launch_tag, line))
+    if len(candidates) != 1:
+        return None
+    sock_path, pane, server, launch_tag, line = candidates[0]
+    try:
+        ui = api["_human_tmux_context"](sock_path, pane)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if not ui or ui.get("pane") != pane or ui.get("tmux", "").rsplit(",", 2)[1] != server:
+        return None
+    try:
+        if any(process_identity(pid) != value for pid, value in chain.items()):
+            return None
+        current_line = _tmux(ui, "display-message", "-p", "-t", pane, fmt).strip()
+        if current_line != line:
+            return None
+        if any(process_identity(pid) != value for pid, value in chain.items()):
+            return None
+        _owned_worktree_for_cwd()
+        if HEX.fullmatch(launch_tag):
+            row = _ledger(api).get(launch_tag)
+            if not row or not Path.cwd().resolve().is_relative_to(Path(row["worktree"]).resolve()):
+                return None
+            worktree_identity(row["worktree"])
+    except (Blocked, OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return None
+    return ui
+
+
+def _resolve_worker_ui(api, *, allow_slot=False):
+    marker = os.environ.get("MIOS_WORKER_LAUNCH_ID", "")
+    is_worker_role = os.environ.get("MIOS_AGENT_ROLE") == "worker"
+    tmux_env = os.environ.get("TMUX", "")
+    tmux_pane = os.environ.get("TMUX_PANE", "")
+    ui_sock = os.environ.get("MIOS_TMUX_UI_SOCKET", "")
+    ui_pane = os.environ.get("MIOS_TMUX_UI_PANE", "")
+    if tmux_env and tmux_pane:
+        pane = tmux_pane
+        socket = tmux_env.rsplit(",", 2)[0]
+        if not PANE.fullmatch(pane) or not os.path.isabs(socket):
+            if marker or is_worker_role:
+                raise Blocked("worker_context_unavailable")
+            return None, False
+        return (socket, pane), True
+    if ui_sock and ui_pane:
+        if not PANE.fullmatch(ui_pane) or not os.path.isabs(ui_sock):
+            if marker or is_worker_role:
+                raise Blocked("worker_context_unavailable")
+            return None, False
+        return (ui_sock, ui_pane), False
+    ui = _native_ancestry_worker_context(api, allow_slot=allow_slot)
+    if ui:
+        return ui, False
+    if marker or is_worker_role:
+        raise Blocked("worker_context_unavailable")
+    return None, False
+
+
 def _find_worker(api):
     """Resolve from witnessed pane metadata, not a caller-selected receipt ID."""
     marker = os.environ.get("MIOS_WORKER_LAUNCH_ID", "")
-    if not os.environ.get("TMUX") or not os.environ.get("TMUX_PANE"):
-        if marker or os.environ.get("MIOS_AGENT_ROLE") == "worker":
-            raise Blocked("worker_context_unavailable")
+    resolved, use_ambient = _resolve_worker_ui(api, allow_slot=True)
+    if resolved is None:
         return None
-    # Do not change behavior for ordinary terminal clients with no launch tag.
-    pane = os.environ["TMUX_PANE"]
-    socket = os.environ["TMUX"].rsplit(",", 2)[0]
-    if not PANE.fullmatch(pane) or not os.path.isabs(socket):
-        if marker:
-            raise Blocked("worker_context_unavailable")
-        return None
-    try:
-        candidate = api["_human_tmux_context"](socket, pane)
+    if isinstance(resolved, dict):
+        candidate = resolved
+        pane = candidate["pane"]
+    else:
+        socket, pane = resolved
+        try:
+            candidate = api["_human_tmux_context"](socket, pane)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            if marker or os.environ.get("MIOS_AGENT_ROLE") == "worker":
+                raise Blocked("worker_context_unavailable") from None
+            return None
         if not candidate:
-            raise Blocked("worker_context_unavailable")
+            if marker or os.environ.get("MIOS_AGENT_ROLE") == "worker":
+                raise Blocked("worker_context_unavailable")
+            return None
+    try:
         tag = _tmux(candidate, "display-message", "-p", "-t", pane, "#{@mios-worker-launch-id}")
     except (OSError, ValueError, subprocess.SubprocessError):
         if marker or os.environ.get("MIOS_AGENT_ROLE") == "worker":
             raise Blocked("worker_context_unavailable") from None
         return None
-    if not tag and not marker and os.environ.get("MIOS_AGENT_ROLE") != "worker":
+    if not tag and not marker:
         return None
     if not HEX.fullmatch(tag) or (marker and marker != tag):
         raise Blocked("worker_binding_changed")
-    ui = _ambient(api)
+    if use_ambient:
+        ui = _ambient(api)
+    else:
+        ui = candidate
+        if ui.get("pane") != pane:
+            raise Blocked("visible_workspace_required")
+        pid = _tmux(ui, "display-message", "-p", "-t", pane, "#{pane_pid}")
+        if not pid.isdigit() or not descendant(os.getpid(), int(pid)):
+            raise Blocked("pane_process_not_owned")
     ledger = _ledger(api)
     row = ledger.get(tag)
     if not row or row.get("pane") != pane or row["socket"] != ui["socket"] or not _worker_window_allowed(ui, row):
@@ -813,6 +1220,59 @@ def _find_worker(api):
     if process_identity(row["bootstrap_pid"])[1] != row["bootstrap_start"] or not descendant(os.getpid(), row["bootstrap_pid"]):
         raise Blocked("worker_process_changed")
     return ledger, row
+
+
+def _find_slot_worker_context(api):
+    """Read-only context for nested_workflow slot workers without a Ledger receipt."""
+    if os.environ.get("MIOS_WORKER_LAUNCH_ID"):
+        return None
+    try:
+        resolved, use_ambient = _resolve_worker_ui(api, allow_slot=True)
+    except Blocked:
+        return None
+    if resolved is None:
+        return None
+    try:
+        if isinstance(resolved, dict):
+            ui = resolved
+            pane = ui["pane"]
+        else:
+            socket, pane = resolved
+            ui = _ambient(api) if use_ambient else api["_human_tmux_context"](socket, pane)
+            if not ui or ui.get("pane") != pane:
+                return None
+        fmt = "#{pane_dead}|#{pane_pid}|#{@mios-workspace-head}|#{@mios-workspace-worker}|#{@mios-workspace-slot}|#{@mios-agent-role}|#{@mios-workspace-task-id}|#{@mios-mcp-owner}|#{@mios-worker-launch-id}"
+        fields = _tmux(ui, "display-message", "-p", "-t", pane, fmt).split("|")
+        if len(fields) != 9:
+            return None
+        dead, pane_pid, head_tag, worker_head, slot, role, task_tag, owner, launch_tag = fields
+        if (dead != "0" or head_tag == pane or launch_tag
+                or not pane_pid.isdigit() or not descendant(os.getpid(), int(pane_pid))
+                or not PANE.fullmatch(worker_head) or not owner
+                or not (slot.isdigit() or role == "worker")):
+            return None
+        if task_tag and not ID.fullmatch(task_tag):
+            return None
+        worktree_root, revision = _owned_worktree_for_cwd()
+    except (Blocked, OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return None
+    result = {
+        "source": "nested_workflow",
+        "head_pane": worker_head,
+        "pane": pane,
+        "worktree": worktree_root,
+        "revision": revision,
+    }
+    if slot.isdigit():
+        result["slot"] = int(slot)
+    if task_tag:
+        result["task_id"] = task_tag
+        result["current_task_id"] = task_tag
+    wid = os.environ.get("MIOS_WORKER_AGENT_ID", "")
+    if wid and ID.fullmatch(wid):
+        result["worker_id"] = wid
+    return result
+
 # Never put a head credential in the conversation. The original MCP process
 # survives model compaction. The binding is scoped to the witnessed generation.
 _HEAD_LEASES = {}
@@ -1010,8 +1470,8 @@ def _claim_index(rows):
     return result
 def _recovery_entry(row, claim, reason, inbox):
     """Plan only. The verified MCP head rechecks every row at dispatch."""
-    worker = row["worker_id"]
-    task = row.get("current_task_id") or row["task_id"]
+    worker = row.get("worker_id")
+    task = row.get("current_task_id") or row.get("task_id")
     goal = row.get("native_goal")
     status = row.get("checkout_status")
     if not reason:
@@ -1311,7 +1771,7 @@ def _observe_interactive_mcp(api, binding, name, response):
     except (OSError, ValueError, KeyError, TypeError, IndexError):
         # Optional diagnostic. Never replay a send or fail a valid tool call.
         return
-def relay_call(api, name, args):
+def relay_call(api, name, args, *, external_local_stdio=False):
     if name == "mios_agent_next":
         if not _bound_head(api) or args:
             raise Blocked("verified_head_required")
@@ -1328,7 +1788,10 @@ def relay_call(api, name, args):
         if head_list:
             online_only, limit = list_bounds(args)
             args = {k: v for k, v in args.items() if k not in LIST_ARGS}
-        data = api["_agent_relay_call"](name, args)
+        if external_local_stdio and name == "mios_agent_register":
+            data = api["_agent_relay_call"](name, args, external_local_stdio=True)
+        else:
+            data = api["_agent_relay_call"](name, args)
         if head_list:
             return head_list_page(data.get("agents", []), online_only, limit)
         if name == "mios_agent_list" and api.get("_VERIFIED_WORKSPACE") in ("workspace_head", "workspace_worker"):
@@ -1455,6 +1918,97 @@ def _fleet_plan(manifest, node):
                              "task": brief, "revision": release, "worktree": wt})
     return {"state": "ready", "run_id": run, "node": node, "release": release, "assignments": assigned}
 
+def _review_release_witness(row, ctx, task, relay, now):
+    """A bound receipt is releasable only after actual review found on main.
+
+    A delivery ACK or a prose report is never approval. The bound typed review
+    revision must be in the same repository's protected main and the canonical
+    task must be completed; the worker must still be idle and its checkout clean.
+    Return the precise receipt or a conservative reason, without claiming work.
+    """
+    interactive = row.get("execution") == "interactive"
+    if row.get("execution") not in ("interactive", "headless") or row.get("state") != "cli_started":
+        return None, "adapter_not_started"
+    worker = row["worker_id"]
+    agent = relay["agents"].get(worker, {})
+    if (row.get("paused") or agent.get("paused") or agent.get("closed")
+            or agent.get("expires", 0) <= now or agent.get("parent_agent_id") != row["head_id"]):
+        return None, "lease_unavailable"
+    if task.get("status") != "completed" or task.get("owner") not in (None, "", worker):
+        return None, "review_task_not_completed"
+    if _goal_dispatch_mode(row) == "unsupported":
+        return None, "unsupported_goal_protocol"
+    if row.get("native_goal") not in (None, "complete") or any(
+            m["to"] == worker and m["status"] == "queued" for m in relay["messages"]):
+        return None, "handoff_prior_goal_unresolved"
+    pid, start = row.get("cli_pid"), row.get("cli_start")
+    if type(pid) is not int or type(start) is not int:
+        return None, "adapter_unverified"
+    if interactive:
+        if (row.get("interactive_mcp_evidence") != "context_receive_send_observed"
+                or row.get("interactive_mcp_cli") != [pid, start, row.get("generation")]):
+            return None, "adapter_unverified"
+    elif (not row.get("mcp_verified") or row.get("verified_reviewer_pid") != pid
+          or row.get("handoff_capable_pid") != pid or row.get("headless_status") != "waiting"
+          or row.get("native_goal") != "complete"):
+        return None, "adapter_unverified"
+    reviews = _review_requests(row, agent, relay["messages"], now)
+    if not reviews:
+        return None, "no_bound_review_receipt"
+    # A later head assignment or worker report invalidates the old evidence.
+    last_assignment = max((m["created"] for m in relay["messages"]
+                           if m["from"] == row["head_id"] and m["to"] == worker
+                           and (m.get("message", "").lstrip().startswith("/goal ")
+                                or m["message_id"] == row.get("handoff_message_id"))), default=0)
+    reported = {m["message_id"]: m["created"] for m in relay["messages"]
+                if m["from"] == worker and m["to"] == row["head_id"]
+                and m["status"] in {"queued", "received"}}
+    reviews = [r for r in reviews if reported.get(r["receipt_id"], 0) >= last_assignment]
+    if not reviews:
+        return None, "review_receipt_superseded"
+    latest = max(reviews, key=lambda r: reported[r["receipt_id"]])
+    if latest["delivery"] != "received":
+        return None, "review_receipt_not_acknowledged"
+    try:
+        if process_identity(pid)[1] != start or not descendant(pid, row["bootstrap_pid"]):
+            return None, "handoff_worker_changed"
+        worktree = row["worktree"]
+        _, common = worktree_identity(worktree)
+        _, head_common = worktree_identity(ctx["head_worktree"])
+        if common != head_common:
+            return None, "review_repository_mismatch"
+        def git(*args):
+            return subprocess.run(["git", "-C", worktree, *args], text=True,
+                                  capture_output=True, timeout=5,
+                                  env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
+        status = git("status", "--porcelain", "--untracked-files=normal")
+        if status.returncode or status.stdout.strip():
+            return None, "review_checkout_dirty"
+        # Require exact retained commit ancestry, not an unverified title,
+        # squash resemblance, an ACK, or local-only source.
+        for ref in ("HEAD", "refs/remotes/origin/main"):
+            if git("merge-base", "--is-ancestor", latest["revision"], ref).returncode:
+                return None, "review_revision_not_landed"
+        if interactive:
+            # Reuse the canonical typed-wake idle and pane-ownership guards.
+            # This read-only witness uses the exact bound socket, never types.
+            guards = ctx.get("_interactive_idle_guards")
+            if guards is None:
+                import runpy
+                script = Path(__file__).resolve().parents[2] / "libexec/mios/mios-workspace-dispatch"
+                guards = runpy.run_path(str(script))
+                guards["configure"](ctx["_dispatch_data"])
+                guards["wake_owner"].__globals__["tm"] = lambda *a: _tmux(ctx["ui"], *a)
+                ctx["_interactive_idle_guards"] = guards
+            if guards["wake_owner"](row["pane"], ctx["head_pane"], False)[0]:
+                return None, "handoff_worker_changed"
+            if guards["wake_blocker"](*guards["wake_capture"](row["pane"])):
+                return None, "interactive_not_idle"
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return None, "interactive_review_unverified"
+    return latest | {"outcome": "review_verified_on_main"}, None
+
+
 def _handoff_check(row, ctx, item, registry, relay, now, *, allow_claim=False):
     """Validate one explicit, reviewed transition. A claim alone is not dispatch."""
     fields = {"launch_id", "worker_id", "from_task_id", "task_id", "report_id"}
@@ -1486,7 +2040,13 @@ def _handoff_check(row, ctx, item, registry, relay, now, *, allow_claim=False):
         raise Blocked("handoff_prior_goal_unresolved")
     if current != item["from_task_id"] or current == target:
         raise Blocked("handoff_prior_changed")
-    if (row.get("state") != "cli_started" or row.get("headless_status") != "waiting" or row.get("execution") != "headless"
+    interactive = row.get("execution") == "interactive"
+    typed_review = item["report_id"].startswith("review-")
+    if interactive or typed_review:
+        witnessed, why = _review_release_witness(row, ctx, tasks.get(current, {}), relay, now)
+        if not witnessed or item["report_id"] != witnessed["receipt_id"]:
+            raise Blocked(why or "handoff_report_required")
+    elif (row.get("state") != "cli_started" or row.get("headless_status") != "waiting" or row.get("execution") != "headless"
             or not row.get("mcp_verified") or row.get("verified_reviewer_pid") != row.get("cli_pid") or row.get("handoff_capable_pid") != row.get("cli_pid")):
         raise Blocked("handoff_worker_not_idle")
     if any(m["to"] == worker and m["status"] == "queued" for m in relay["messages"]):
@@ -1495,7 +2055,7 @@ def _handoff_check(row, ctx, item, registry, relay, now, *, allow_claim=False):
     if evidence and not _handoff_goal_verified(row, evidence):
         raise Blocked("handoff_goal_unverified")
     report = item["report_id"]
-    if (report.startswith(("attached-", "startup-", "review-")) or not any(
+    if not interactive and not typed_review and (report.startswith(("attached-", "startup-", "review-")) or not any(
             m["from"] == worker and m["to"] == head and m["message_id"] == report
             and m["status"] == "received" and m["created"] > row.get("handoff_at", 0)
             for m in relay["messages"])):
@@ -1565,6 +2125,7 @@ def _handoff_goal_verified(row, evidence):
 def worker_next(api, *, brief=False, recovery=False):
     """Return current canonical task options and head-owned worker identities, never saved mappings."""
     ctx = _head_context(api)
+    ctx["_dispatch_data"] = _config(api)
     root = _fleet_registry(ctx)
     ledger = _ledger(api)
     state = json.loads((ledger.root.parent / "state.json").read_text())
@@ -1578,13 +2139,15 @@ def worker_next(api, *, brief=False, recovery=False):
     rows = _claim_index(rows)
     recovery_rows = []
     released = set()
-    peer_tasks = {task for peer in peer_rosters(ledger.root.parent, ctx["head_id"])
-                  for task in peer["members"].values()} if recovery else set()
+    all_rosters = list(peer_rosters(ledger.root.parent)) if recovery else []
+    current_peer_tasks = {task for peer in all_rosters if peer.get("head") in (None, ctx["head_id"])
+                          for task in peer["members"].values()}
     workers = []
     continuations = []
     dispatch_attention = []
     review_requests = []
     interactive_review = []
+    release_blockers = []
     refill_blockers = []
     blocker_counts = {}
     now = time.time()
@@ -1596,30 +2159,110 @@ def worker_next(api, *, brief=False, recovery=False):
         messages_by_worker.setdefault(message["to"], []).append(message)
         if message["to"] == ctx["head_id"]:
             replies_by_worker.setdefault(message["from"], []).append(message)
+    account_home = pwd.getpwuid(os.getuid()).pw_dir
     for file in ledger.root.glob("*.json"):
         if not HEX.fullmatch(file.stem):
             continue
         row = ledger._read(file.stem)
         # Adopted viewer tiles are not workers: no refill, no target accounting.
-        if not row or not _matches_head(row,ctx) or row.get("adopted") is True:
+        if not row or row.get("adopted") is True:
+            continue
+        if not _matches_head(row, ctx):
+            if recovery and _same_workspace_lineage(row, ctx, account_home):
+                worker_id = row.get("worker_id")
+                active = row.get("current_task_id") or row.get("task_id")
+                claim = rows.get(active, {})
+                row_peer_tasks = {task for peer in all_rosters
+                                  if peer.get("head") in (None, ctx["head_id"], row.get("head_id"))
+                                  for task in peer["members"].values()}
+                dead = _receipt_is_reclaimable(row, {"generation": ctx.get("generation"), "profile": ctx.get("profile")})
+                if {active, claim.get("id"), f"task_{claim.get('number')}"} & row_peer_tasks:
+                    reason = "peer_claim"
+                elif not dead:
+                    reason = "prior_generation_live"
+                elif not worker_id or claim.get("owner") != worker_id or claim.get("status") not in ("pending", "in_progress"):
+                    reason = "review_claim"
+                else:
+                    reason = "prior_generation_recovery"
+                entry = _recovery_entry(row, claim, reason, [])
+                entry["prior_generation"] = True
+                entry["launch_id"] = row.get("launch_id") or file.stem
+                entry["generation"] = row.get("generation")
+                entry["head_id"] = row.get("head_id")
+                entry["state"] = row.get("state")
+                entry["agent"] = row.get("agent")
+                entry["execution"] = row.get("execution")
+                wt = row.get("worktree")
+                entry["worktree"] = wt
+                entry["revision"] = row.get("checkpoint_revision") or row.get("revision")
+                entry["resume_chat"] = row.get("resume_chat")
+                entry["claim_owner"] = claim.get("owner")
+                entry["claim_status"] = claim.get("status")
+                agent_rec = state["agents"].get(worker_id, {}) if isinstance(state.get("agents"), dict) and worker_id else {}
+                if not isinstance(agent_rec, dict):
+                    agent_rec = {}
+                entry["lease_active"] = bool(
+                    agent_rec
+                    and not agent_rec.get("closed")
+                    and not agent_rec.get("paused")
+                    and type(agent_rec.get("expires")) in (int, float)
+                    and agent_rec["expires"] > now
+                    and agent_rec.get("parent_agent_id") == row.get("head_id")
+                )
+                if not isinstance(wt, str) or not wt or not os.path.lexists(wt):
+                    entry["worktree_missing"] = True
+                    entry["worktree_dirty"] = None
+                else:
+                    try:
+                        wt_rev, _ = worktree_identity(wt)
+                    except Blocked as exc:
+                        if not os.path.isdir(wt):
+                            entry["worktree_missing"] = True
+                        entry["worktree_blocker"] = exc.code
+                        entry["worktree_dirty"] = None
+                    else:
+                        entry["worktree_revision"] = wt_rev
+                        try:
+                            proc = subprocess.run(
+                                ["git", "-C", wt, "status", "--porcelain", "--untracked-files=normal"],
+                                env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+                                check=True, capture_output=True, text=True, timeout=5,
+                            )
+                            entry["worktree_dirty"] = bool(proc.stdout.strip())
+                        except (OSError, subprocess.SubprocessError):
+                            entry["worktree_dirty"] = None
+                recovery_rows.append(entry)
             continue
         w = row["worker_id"]
         active = row.get("current_task_id") or row["task_id"]
         witnessed_reviews = _review_requests(row, state["agents"].get(w, {}),
                                               replies_by_worker.get(w, []), now)
-        review_requests.extend(witnessed_reviews)
+        interactive_witness = None
+        interactive_why = None
         if row.get("execution") == "interactive" and row.get("state") == "cli_started":
+            interactive_witness, interactive_why = _review_release_witness(row, ctx, rows.get(active, {}), state, now)
             interactive_review.append(dict(worker_id=w, task_id=active,
-                status=("review_outcome_unrecorded" if witnessed_reviews else "no_bound_review_receipt")))
+                status=("review_verified_on_main" if interactive_witness else interactive_why)))
         inbox = messages_by_worker.get(w, [])
-        blocker = _worker_refill_blocker(row, state["agents"].get(w, {}), rows.get(active, {}), inbox, now)
+        blocker = (interactive_why if row.get("execution") == "interactive" and row.get("state") == "cli_started"
+                   else _worker_refill_blocker(row, state["agents"].get(w, {}), rows.get(active, {}), inbox, now))
+        verified_review = interactive_witness
+        # A completed headless adapter may lack the old checkout label.
+        # Fresh exact reviewed-main/clean-checkout proof is stronger, and
+        # never overrides the verified adapter/review-PID gate above.
+        if not verified_review and not blocker and row.get("execution") == "headless" and witnessed_reviews:
+            verified_review, _ = _review_release_witness(row, ctx, rows.get(active, {}), state, now)
+        review_requests.extend(verified_review if verified_review and r["receipt_id"] == verified_review["receipt_id"] else r
+                               for r in witnessed_reviews)
         # Expose an exact pending receipt even if its unread mail also blocks refill.
         evidence = _handoff_delivery(row, inbox)
         if recovery:
             why = blocker
             claim = rows.get(active, {})
-            if {active, claim.get("id"), "task_" + str(claim.get("number"))} & peer_tasks:
+            if {active, claim.get("id"), f"task_{claim.get('number')}"} & current_peer_tasks:
                 why = "peer_claim"
+            elif verified_review and not why:
+                why = "review_verified_refill_ready"
             if evidence and not _handoff_goal_verified(row, evidence):
                 why = "review_handoff"
             recovery_rows.append(_recovery_entry(row, rows.get(active, {}), why, inbox))
@@ -1633,6 +2276,14 @@ def worker_next(api, *, brief=False, recovery=False):
             note(w, active, blocker)
             continue
         claim = rows.get(active, {})
+        if verified_review:
+            released.add(w)
+            report_id = verified_review["receipt_id"]
+            report = next(m for m in replies_by_worker.get(w, []) if m["message_id"] == report_id and m["status"] == "received")
+            workers.append(dict(launch_id=file.stem, worker_id=w, from_task_id=active,
+                                report_id=report_id, acknowledged=True, waiting_since=report["created"],
+                                dispatch_mode=_goal_dispatch_mode(row), owned=[t["id"] for t in eligible if t.get("owner") == w and t["id"] != active]))
+            continue
         if (claim.get("owner") == w and claim.get("status") in ("pending", "in_progress")
                 and row.get("checkout_status") in ("current", "updated") and row.get("native_goal") != "complete"):
             continuations.append([w, active, claim.get("number")])
@@ -1644,16 +2295,21 @@ def worker_next(api, *, brief=False, recovery=False):
             note(w, active, "no_recent_worker_report")
             continue
         report = max(replies, key=lambda m: m["created"])
-        if (row.get("native_goal") == "complete" and report["status"] == "received"
-                and claim.get("status") == "completed" and row.get("checkout_status") in ("current", "updated")
-                and row.get("verified_reviewer_pid") == row.get("cli_pid")):
-            released.add(w)
+        if row.get("native_goal") == "complete":
+            reason = ("completion_report_unacknowledged" if report["status"] != "received" else
+                      "review_task_not_completed" if claim.get("status") != "completed" else
+                      "review_checkout" if row.get("checkout_status") not in ("current", "updated") else
+                      "reviewer_unverified" if row.get("verified_reviewer_pid") != row.get("cli_pid") else None)
+            if reason:
+                release_blockers.append(dict(worker_id=w, task_id=active, reason=reason))
+            else:
+                released.add(w)
         workers.append(dict(launch_id=file.stem, worker_id=w, from_task_id=active, report_id=report["message_id"],
                             acknowledged=report["status"] == "received", waiting_since=min(m["created"] for m in replies),
                             dispatch_mode=_goal_dispatch_mode(row), owned=[t["id"] for t in eligible if t.get("owner") == w and t["id"] != active]))
     if recovery:
         batches, issues, seen = [], [], set()
-        for item in sorted(recovery_rows, key=lambda r: r["worker"]):
+        for item in sorted(recovery_rows, key=lambda r: r.get("worker") or ""):
             if "reason" in item:
                 issues.append(item)
             elif item["worker"] not in seen:
@@ -1681,6 +2337,10 @@ def worker_next(api, *, brief=False, recovery=False):
     readiness["review_request_count"] = len(review_requests)
     readiness["review_requests"] = review_requests[:3 if brief else 32]
     readiness["interactive_review"] = interactive_review[:3 if brief else 32]
+    readiness["release_blockers"] = release_blockers[:3 if brief else 32]
+    # The normal auto-head compact query must carry its already-admitted
+    # exact refill rows, not only candidate task numbers or review telemetry.
+    proposals = _propose_refill(workers, released, free)
     if brief:
         readiness["workers"] = readiness["workers"][:3]
         readiness["truncated"] = len(refill_blockers) > 3
@@ -1692,8 +2352,9 @@ def worker_next(api, *, brief=False, recovery=False):
                     continuation_count=len(continuations), dispatch_attention=dispatch_attention, readiness=readiness,
                     columns=["worker_id","current_number","acknowledged","other_eligible_numbers"],
                     waiting=[[w["worker_id"],number(w["from_task_id"]),w["acknowledged"],[number(k) for k in w["owned"]]] for w in workers],
-                    candidates=[t.get("number") for t in free[:len(workers)]])
-    return dict(registry=str(root/"tasks.jsonl"), waiting=workers, available=len(free), proposed_refill=_propose_refill(workers, released, free),
+                    candidates=[t.get("number") for t in free[:len(workers)]],
+                    proposed_refill=proposals[:8])
+    return dict(registry=str(root/"tasks.jsonl"), waiting=workers, available=len(free), proposed_refill=proposals,
                 dispatch_attention=dispatch_attention, readiness=readiness,
                 candidates=[{k:t.get(k) for k in ("id","number","priority","size","title","workstream","goal","epic")} for t in free[:len(workers)]])
 
@@ -1709,6 +2370,7 @@ def handoff(api, items, *, claim=False):
     if not isinstance(items, list) or not items:
         raise Blocked("invalid_handoff_batch")
     ctx = _head_context(api)
+    ctx["_dispatch_data"] = _config(api)
     root = _fleet_registry(ctx)
     ledger = _ledger(api)
     def revision():
@@ -2179,6 +2841,8 @@ def _fleet_workflow(api, ctx, args=None, run_id=None):
                 row = ledger._read(path.stem)
                 if row and row["worker_id"] in assignments:
                     if args and row["worker_id"] == args["worker_id"]:
+                        if _receipt_is_reclaimable(row, {**args, "generation": ctx.get("generation"), "profile": ctx.get("profile")}):
+                            continue
                         raise Blocked("fleet_assignment_already_reserved")
                     receipts.append(row)
         retired = _fleet_retired_receipts(ctx, receipts, ledger.root.parent)
@@ -2222,8 +2886,20 @@ def _stop_worker(api, ctx, args):
         return _release_viewer(api, ctx, ledger, args["launch_id"], args["request_id"])
     with ledger.locked():
         row = ledger._read(args["launch_id"])
-        if not row or not _matches_head(row, ctx):
+        if not row:
             raise Blocked("receipt_not_in_workspace")
+        if not _matches_head(row, ctx):
+            if not _same_workspace_lineage(row, ctx, pwd.getpwuid(os.getuid()).pw_dir):
+                raise Blocked("receipt_not_in_workspace")
+            if row.get("adopted") is True:
+                raise Blocked("receipt_changed")
+            if prior := row.get("stop"):
+                if prior["request_id"] != args["request_id"]:
+                    raise Blocked("stop_already_recorded")
+                return {"launch_id": row["launch_id"], **prior, "duplicate": True}
+            if _receipt_is_reclaimable(row, {"generation": ctx.get("generation"), "profile": ctx.get("profile")}):
+                return {"launch_id": row["launch_id"], "request_id": args["request_id"], "state": "target_exited_before_signal"}
+            raise Blocked("worker_stop_identity_unverified")
         if row.get("adopted") is True:
             raise Blocked("receipt_changed")
         if prior := row.get("stop"):
@@ -2585,10 +3261,13 @@ def call(api, name, args):
             if args:
                 raise Blocked("invalid_worker_context_arguments")
             binding = _find_worker(api)
-            if binding is None:
-                raise Blocked("worker_context_unavailable")
-            _observe_interactive_mcp(api, binding, SELF, None)
-            return public(binding[1])
+            if binding is not None:
+                _observe_interactive_mcp(api, binding, SELF, None)
+                return public(binding[1])
+            slot_ctx = _find_slot_worker_context(api)
+            if slot_ctx is not None:
+                return slot_ctx
+            raise Blocked("worker_context_unavailable")
         if name == ADOPT:
             # Witnessed head only: refuse a worker pane or an unwitnessed session first.
             if _find_worker(api) is not None:
@@ -2648,8 +3327,18 @@ def call(api, name, args):
                 raise Blocked("invalid_status_arguments")
             ledger = _ledger(api)
             row = ledger.get(args["launch_id"])
-            if row is None or not _matches_head(row, ctx):
+            if row is None:
                 raise Blocked("receipt_not_in_workspace")
+            if not _matches_head(row, ctx):
+                if not _same_workspace_lineage(row, ctx, pwd.getpwuid(os.getuid()).pw_dir):
+                    raise Blocked("receipt_not_in_workspace")
+                result = adopted_status(ledger, row) if row.get("adopted") is True else public(row)
+                worktree_missing = not (isinstance(row.get("worktree"), str) and row["worktree"] and Path(row["worktree"]).is_dir())
+                stale = (worktree_missing or row.get("state") in {"exited", "blocked", "outcome_unknown"}
+                         or _receipt_is_reclaimable(row, {"generation": ctx.get("generation"), "profile": ctx.get("profile")}))
+                result["prior_generation"] = True
+                result["stale"] = bool(stale)
+                return result
             return adopted_status(ledger, row) if row.get("adopted") is True else public(row)
         if name != LAUNCH:
             raise Blocked("unknown_worker_tool")
@@ -3124,7 +3813,7 @@ def bootstrap(api, argv):
         if execution not in ("interactive","headless") or (execution=="headless" and row["agent"]!="codex"):
             raise Blocked("unsupported_worker_execution")
         row = ledger.update(launch_id, {"bootstrap_registered"}, execution=execution)
-        verify_trusted_worktree(ledger, row, config, require_clean=not row.get("resume_chat"))
+        verify_trusted_worktree(ledger, row, config, require_clean=not (row.get("resume_chat") or row.get("recovered_worktree")))
         args = ["app-server","--listen","stdio://"] if execution=="headless" else worker_prompt(row, brief)
         command = [sys.executable, os.path.abspath(api["__file__"]), "--launch-agent", row["agent"], *args]
         # The waiter clears the pane tags and settles the receipt, so the launcher can become the CLI itself.
@@ -3229,7 +3918,7 @@ def run_cli(api, argv, *, held=False):
     if headless and argv[-3:] != ["app-server","--listen","stdio://"]:
         raise Blocked("invalid_headless_command")
     try:
-        canon_wt, _ = verify_trusted_worktree(ledger, row, _config(api), require_clean=not row.get("resume_chat"))
+        canon_wt, _ = verify_trusted_worktree(ledger, row, _config(api), require_clean=not (row.get("resume_chat") or row.get("recovered_worktree")))
         argv, folder_trust = worker_folder_trust(row["agent"], "headless" if headless else "interactive", canon_wt, argv)
     except Blocked as exc:
         ledger.update(row["launch_id"], {"bootstrap_registered"}, state="blocked", blocker=exc.code, folder_trust="blocked")

@@ -1,13 +1,13 @@
 #!/bin/bash
 # AI-hint: Android USB tether link: status classifies attached handsets as NCM (ok) or RNDIS-only (degraded); setup_host addresses the NCM interface; every id, name and address comes from [edge.android_tether].
 # AI-related: usr/share/mios/mios.toml, usr/lib/udev/rules.d/99-mios-ncm.rules, tests/test-task-3153-usb-cdc-ncm-gadget.py
-# AI-functions: cfg_load, find_link, cmd_status, cmd_setup_host
-# Usage: mios-tether-android {status|setup_host} [--dry-run]
-# Exit: 0 ok, 1 no handset, 2 degraded (RNDIS-only), 64 usage, 65 SSOT missing.
-# Env: MIOS_TOML (SSOT path), MIOS_SYSFS (default /sys), MIOS_IP (default ip).
+# AI-functions: cfg_load, find_link, cmd_status, cmd_setup_host, cmd_probe_adb
+# Usage: mios-tether-android {status|setup_host|probe_adb <serial>} [--dry-run]
+# Exit: 0 ok, 1 no handset / adb_only / unknown, 2 degraded (RNDIS-only), 64 usage, 65 SSOT missing.
+# Env: MIOS_TOML (SSOT path), MIOS_SYSFS (default /sys), MIOS_IP (default ip), MIOS_ADB (default adb).
 # Gadget-side switching (rndis.gs4 -> ncm, UDC unbind by writing "none") is the
 # handset's business and is never assumed here: an RNDIS-only handset is reported.
-set -eu
+set -euo pipefail
 
 # Layers, lowest first (vendor, host, user); MIOS_TOML replaces them all.
 if [ -n "${MIOS_TOML:-}" ]; then
@@ -17,6 +17,7 @@ else
 fi
 SYSFS="${MIOS_SYSFS:-/sys}"
 IP="${MIOS_IP:-ip}"
+ADB="${MIOS_ADB:-adb}"
 
 cfg_load() {
     out="$(python3 -I - $TOMLS <<'PY'
@@ -89,11 +90,49 @@ cmd_setup_host() {
     echo "state=ok protocol=ncm link=$IFACE host=$HOST_ADDR/$PREFIX node=$NODE_ADDR"
 }
 
+cmd_probe_adb() {
+    local serial="${1:-}"
+    if [[ -z "$serial" || "$serial" == -* || "$serial" == *[[:space:]]* ]]; then
+        echo "usage: mios-tether-android probe_adb <serial>" >&2
+        exit 64
+    fi
+    local out model usb_cfg usb_state
+    local -a adb_cmd
+    read -r -a adb_cmd <<<"$ADB"
+    out="$("${adb_cmd[@]}" -s "$serial" shell 'printf "%s\n%s\n%s\n" "$(getprop ro.product.model)" "$(getprop sys.usb.config)" "$(getprop sys.usb.state)"' 2>/dev/null | tr -d '\r')" || {
+        echo "state=unreachable serial=$serial"
+        return 1
+    }
+    model="$(printf '%s\n' "$out" | sed -n '1p')"
+    usb_cfg="$(printf '%s\n' "$out" | sed -n '2p')"
+    usb_state="$(printf '%s\n' "$out" | sed -n '3p')"
+    # sys.usb.config is requested state. Only sys.usb.state confirms activation.
+    if [ -z "$usb_state" ]; then
+        echo "state=unknown protocol=none serial=$serial model=$model usb_config=$usb_cfg usb_state="
+        return 1
+    fi
+    case ",$usb_state," in
+        *,ncm,*)
+            echo "state=ok protocol=ncm serial=$serial model=$model usb_config=$usb_cfg usb_state=$usb_state"
+            return 0
+            ;;
+        *,rndis,*)
+            echo "state=degraded protocol=rndis serial=$serial model=$model usb_config=$usb_cfg usb_state=$usb_state reason=rndis-only-handset"
+            return 2
+            ;;
+        *)
+            echo "state=adb_only protocol=none serial=$serial model=$model usb_config=$usb_cfg usb_state=$usb_state"
+            return 1
+            ;;
+    esac
+}
+
 VERB="${1:-}"; DRY=0
 [ "${2:-}" = "--dry-run" ] && DRY=1
 cfg_load
 case "$VERB" in
     status) cmd_status ;;
     setup_host) cmd_setup_host ;;
-    *) echo "usage: mios-tether-android {status|setup_host} [--dry-run]" >&2; exit 64 ;;
+    probe_adb) cmd_probe_adb "${2:-}" ;;
+    *) echo "usage: mios-tether-android {status|setup_host|probe_adb <serial>} [--dry-run]" >&2; exit 64 ;;
 esac

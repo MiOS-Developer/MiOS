@@ -545,7 +545,8 @@ QS.PanelWindow {
     readonly property bool volumeOsd: levelOsdKind === "volume"
     readonly property bool brightnessOsd: levelOsdKind === "brightness"
     property string brightnessSeenKind: ""
-    property real brightnessSeenPercent: -1
+    property real brightnessSeenRaw: NaN
+    property real brightnessSeenFraction: NaN
     readonly property real levelFraction: {
         if (levelShadeKind === "volume") return volumeMuted ? 0 : Math.max(0, Math.min(1, volumePct / (volumeMax * 100)))
         if (levelShadeKind === "brightness" && brightness && typeof brightness.fraction === "number")
@@ -571,13 +572,16 @@ QS.PanelWindow {
     }
     readonly property var brightness: screen && typeof shellState.brightnessFor === "function" ? shellState.brightnessFor(screen.name) : null
     onBrightnessChanged: {
-        const oldKind = brightnessSeenKind, oldPercent = brightnessSeenPercent
+        const oldKind = brightnessSeenKind, oldRaw = brightnessSeenRaw, oldFraction = brightnessSeenFraction
         brightnessSeenKind = brightness ? brightness.kind : ""
-        brightnessSeenPercent = brightness ? brightness.percent : -1
-        if (brightness && typeof brightness.fraction === "number" && brightness.kind === oldKind && oldPercent !== brightness.percent)
+        brightnessSeenRaw = brightness && typeof brightness.raw === "number" ? brightness.raw : NaN
+        brightnessSeenFraction = brightness && typeof brightness.fraction === "number" ? brightness.fraction : NaN
+        if (brightness && typeof brightness.fraction === "number" && brightness.kind === oldKind
+                && isFinite(oldRaw) && isFinite(oldFraction)
+                && (oldRaw !== brightnessSeenRaw || oldFraction !== brightnessSeenFraction))
             showLevelOsd("brightness")
     }
-    readonly property string brightnessText: brightness === null ? "" : "\u{f00e0} " + (brightness.kind === "sdr" ? "SDR " : "") + brightness.percent + "%"
+    readonly property string brightnessText: brightness === null ? "" : "\u{f00e0} " + brightness.mode + " " + brightness.percent + "%"
     readonly property string volumeText: volumePct < 0 ? "" : volumeIcon(volumePct, volumeMuted) + " " + (volumeMuted ? "muted" : volumePct + "%")
     // One wheel event (angleDelta.y, 120 per notch); returns the new level in percent, -1 when nothing changed.
     function volumeWheel(deltaY) {
@@ -715,7 +719,7 @@ QS.PanelWindow {
                     id: brightnessGlyph
                     visible: pill.shown("brightness") && pill.brightness !== null && pill.fits("brightness")
                     text: pill.brightnessText
-                    Accessible.name: pill.brightness === null ? "Brightness unavailable" : (pill.brightness.kind === "sdr" ? "SDR brightness in HDR mode, " : "Hardware display brightness, ") + pill.brightness.percent + "%"
+                    Accessible.name: pill.brightness === null ? "Brightness unavailable" : pill.brightness.mode + " display brightness, " + pill.brightness.percent + "%"
                 }
                 Row {
                     id: batteryItems
@@ -1077,7 +1081,7 @@ QS.PanelWindow {
                                     volume: { percent: pill.volumePct, muted: pill.volumeMuted, osd: pill.volumeOsd, text: pill.volumeText,
                                               chip: levelShade.open, sound_item: soundGlyph.visible, scroll: pill.volumeScroll,
                                               step_pct: pill.volumeStepPct, osd_ms: pill.volumeOsdMs, sink: pill.sink ? String(pill.sink.name) : "" },
-                                    brightness: { value: pill.brightness, text: pill.brightnessText, item: brightnessGlyph.visible, osd: pill.brightnessOsd },
+                                    brightness: { value: pill.brightness, raw: pill.brightness ? pill.brightness.raw : null, text: pill.brightnessText, item: brightnessGlyph.visible, osd: pill.brightnessOsd },
                                     level_shade: {kind: pill.levelOsdKind, fraction: pill.levelFraction, open: levelShade.open,
                                                   progress: levelShade.progress, rect: levelShade.toScreenRect },
                                     batteries_rect: batteriesPanel.toScreenRect,

@@ -6,6 +6,7 @@ import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Services.Notifications
 import "." as MiOS
+import "Brightness.js" as Brightness
 
 QS.ShellRoot {
     id: shellRoot
@@ -241,15 +242,7 @@ QS.ShellRoot {
         function brightnessFor(name) {
             for (const output of displayOutputs) {
                 if (output.name !== name || output.disabled) continue
-                const hdr = output.hdr
-                const range = output.hdr_sdr_range
-                if (hdr && typeof hdr.sdr_brightness === "number" && isFinite(hdr.sdr_brightness)) {
-                    const fraction = range && isFinite(range.min) && isFinite(range.max) && range.max > range.min
-                        ? (hdr.sdr_brightness - range.min) / (range.max - range.min) : null
-                    return {kind: "sdr", percent: Math.round(hdr.sdr_brightness * 100), fraction: fraction}
-                }
-                if (typeof output.backlight_percent === "number" && isFinite(output.backlight_percent))
-                    return {kind: "backlight", percent: output.backlight_percent, fraction: output.backlight_percent / 100}
+                return Brightness.normalizeOutput(output)
             }
             return null
         }
