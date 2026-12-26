@@ -1700,6 +1700,7 @@ mcp.conformance.endpoints  MIOS_MCP_CONFORMANCE_ENDPOINTS
 mcp.agents.enabled  MIOS_MCP_AGENTS_ENABLED
 mcp.agents.binary  MIOS_MCP_AGENTS_BINARY
 mcp.agents.state_directory  MIOS_MCP_AGENTS_STATE_DIRECTORY
+mcp.agents.external_registration_kinds  MIOS_MCP_AGENTS_EXTERNAL_REGISTRATION_KINDS
 mcp.agents.lease_s  MIOS_MCP_AGENTS_LEASE_S
 mcp.agents.queue_offline  MIOS_MCP_AGENTS_QUEUE_OFFLINE
 mcp.agents.mailbox_retention_s  MIOS_MCP_AGENTS_MAILBOX_RETENTION_S
@@ -2213,6 +2214,8 @@ mcp.tmux.workspace.dispatch.wake.gemini  MIOS_MCP_TMUX_WORKSPACE_DISPATCH_WAKE_G
 mcp.tmux.workspace.dispatch.wake.copilot  MIOS_MCP_TMUX_WORKSPACE_DISPATCH_WAKE_COPILOT
 mcp.tmux.workspace.dispatch.wake.opencode  MIOS_MCP_TMUX_WORKSPACE_DISPATCH_WAKE_OPENCODE
 mcp.tmux.workspace.dispatch.wake.agy  MIOS_MCP_TMUX_WORKSPACE_DISPATCH_WAKE_AGY
+mcp.tmux.workspace.dispatch.wake.cursor-agent  MIOS_MCP_TMUX_WORKSPACE_DISPATCH_WAKE_CURSOR_AGENT
+mcp.tmux.workspace.dispatch.wake.grok  MIOS_MCP_TMUX_WORKSPACE_DISPATCH_WAKE_GROK
 mcp.tmux.workspace.feed.enabled  MIOS_MCP_TMUX_WORKSPACE_FEED_ENABLED
 mcp.tmux.workspace.feed.socket_name  MIOS_MCP_TMUX_WORKSPACE_FEED_SOCKET_NAME
 mcp.tmux.workspace.feed.target_agents  MIOS_MCP_TMUX_WORKSPACE_FEED_TARGET_AGENTS
@@ -11652,6 +11655,8 @@ build.host_gpu_drivers.amd  MIOS_BUILD_HOST_GPU_DRIVERS_AMD
 build.host_gpu_drivers.intel  MIOS_BUILD_HOST_GPU_DRIVERS_INTEL
 build.host_gpu_drivers.mios_signed  MIOS_BUILD_HOST_GPU_DRIVERS_MIOS_SIGNED
 build.artifacts.output_dir  MIOS_BUILD_ARTIFACTS_OUTPUT_DIR
+build.artifacts.virtio_win.url  MIOS_BUILD_ARTIFACTS_VIRTIO_WIN_URL
+build.artifacts.virtio_win.sha256  MIOS_BUILD_ARTIFACTS_VIRTIO_WIN_SHA256
 vm.win11.name  MIOS_VM_WIN11_NAME
 vm.win11.memory_kib  MIOS_VM_WIN11_MEMORY_KIB
 vm.win11.vcpus  MIOS_VM_WIN11_VCPUS
@@ -18680,6 +18685,9 @@ spec.coverage.not_applicable.mios-xbox.theme.prompt.ascii  MIOS_SPEC_COVERAGE_NO
 spec.coverage.not_applicable.mios-xbox.theme.wallpaper.linux_runner  MIOS_SPEC_COVERAGE_NOT_APPLICABLE_MIOS_XBOX_THEME_WALLPAPER_LINUX_RUNNER
 spec.coverage.not_applicable.mios-xbox.theme.wallpaper.linux_host  MIOS_SPEC_COVERAGE_NOT_APPLICABLE_MIOS_XBOX_THEME_WALLPAPER_LINUX_HOST
 spec.coverage.not_applicable.mios-xbox.theme.wallpaper.linux_web_host  MIOS_SPEC_COVERAGE_NOT_APPLICABLE_MIOS_XBOX_THEME_WALLPAPER_LINUX_WEB_HOST
+spec.coverage.not_applicable.mios-xbox.theme.wallpaper.hdr_policy  MIOS_SPEC_COVERAGE_NOT_APPLICABLE_MIOS_XBOX_THEME_WALLPAPER_HDR_POLICY
+spec.coverage.not_applicable.mios-xbox.theme.wallpaper.hdr_exposure  MIOS_SPEC_COVERAGE_NOT_APPLICABLE_MIOS_XBOX_THEME_WALLPAPER_HDR_EXPOSURE
+spec.coverage.not_applicable.mios-xbox.theme.wallpaper.linux_hdr_runner  MIOS_SPEC_COVERAGE_NOT_APPLICABLE_MIOS_XBOX_THEME_WALLPAPER_LINUX_HDR_RUNNER
 spec.coverage.not_applicable.mios-xbox.windows.xbox.research  MIOS_SPEC_COVERAGE_NOT_APPLICABLE_MIOS_XBOX_WINDOWS_XBOX_RESEARCH
 spec.coverage.not_applicable.mios-xbox.branding.wallpaper  MIOS_SPEC_COVERAGE_NOT_APPLICABLE_MIOS_XBOX_BRANDING_WALLPAPER
 spec.coverage.not_applicable.mios-xbox.branding.wallpaper_style  MIOS_SPEC_COVERAGE_NOT_APPLICABLE_MIOS_XBOX_BRANDING_WALLPAPER_STYLE

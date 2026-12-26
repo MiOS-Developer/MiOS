@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 15181 keys.
+Registry total: 15189 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -94,13 +94,13 @@ Registry total: 15181 keys.
 | `mios` | 3 | `MIOS_MIOS_` |
 | `agent_passport` | 1 | `MIOS_AGENT_PASSPORT_` |
 | `repos` | 41 | `MIOS_REPOS_` |
-| `build` | 209 | `MIOS_BUILD_` |
+| `build` | 211 | `MIOS_BUILD_` |
 | `ai_tag` | 3 | `MIOS_AI_TAG_` |
 | `aihints` | 3 | `MIOS_AIHINTS_` |
 | `selfimprove` | 15 | `MIOS_SELFIMPROVE_` |
 | `shared_login` | 26 | `MIOS_SHARED_LOGIN_` |
 | `portal` | 85 | `MIOS_PORTAL_` |
-| `mcp` | 201 | `MIOS_MCP_` |
+| `mcp` | 204 | `MIOS_MCP_` |
 | `settings_page` | 12 | `MIOS_SETTINGS_PAGE_` |
 | `auth` | 6 | `MIOS_AUTH_` |
 | `autounattend` | 14 | `MIOS_AUTOUNATTEND_` |
@@ -276,7 +276,7 @@ Registry total: 15181 keys.
 | `atlas` | 8 | `MIOS_ATLAS_` |
 | `variants` | 67 | `MIOS_VARIANTS_` |
 | `ps5` | 30 | `MIOS_PS5_` |
-| `spec` | 94 | `MIOS_SPEC_` |
+| `spec` | 97 | `MIOS_SPEC_` |
 | `profiles` | 26 | `MIOS_PROFILES_` |
 | `rust` | 110 | `MIOS_RUST_` |
 | `tools` | 3 | `MIOS_TOOLS_` |
