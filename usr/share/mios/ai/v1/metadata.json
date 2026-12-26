@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5938,
-  "total_metadata_entries": 4471,
-  "total_hints": 4465,
-  "total_functions_indexed": 3645,
-  "total_related_links": 9974,
+  "total_files_scanned": 5951,
+  "total_metadata_entries": 4474,
+  "total_hints": 4468,
+  "total_functions_indexed": 3647,
+  "total_related_links": 9978,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -24090,6 +24090,21 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-wallpaperd/focused-hdr-tests.sh",
+      "hint": "Focused native runner for mios-wallpaperd HDR policy tests excluded from default workspace CI.",
+      "related": [
+        "tools/native/mios-wallpaperd/src/main.rs",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "main",
+        "run_filter"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tools/native/mios-wallpaperd/src/main.rs",
       "hint": "Main entry point for mios-wallpaperd wallpaper daemon on Windows.",
       "related": [],
@@ -25771,6 +25786,15 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/bench_mios_mcp_transport.py",
+      "hint": "Measure warm MCP adapter latency or compare read-only Python and Rust stdio replies.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": "usr/lib/mios/agent-pipe/context_compactor.py",
@@ -56855,6 +56879,18 @@
       "functions": [],
       "doc": null,
       "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/wallpaper/shaders/ocean-present-hdr.frag",
+      "hint": "Native (Qt RHI) port of the PRES pass of usr/share/mios/branding/living-wallpaper.html -- the calm-ocean",
+      "related": [
+        "usr/share/mios/wallpaper/MeshGradient.qml",
+        "usr/share/mios/wallpaper/shaders/ocean-sim.frag"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
       "has_shebang": false
     },
     {
