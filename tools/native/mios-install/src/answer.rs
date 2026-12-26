@@ -383,10 +383,10 @@ pub fn plan_encrypt(var_systemd: &Path, out: &Path, name: &str) -> Vec<String> {
 }
 
 /// Runs one command with the given standard input.
-type Runner = dyn Fn(&[String], &[u8]) -> Result<(), String>;
+type Runner<'a> = dyn Fn(&[String], &[u8]) -> Result<(), String> + 'a;
 
 fn encrypt_one(
-    runner: &Runner,
+    runner: &Runner<'_>,
     var_systemd: &Path,
     dir: &Path,
     name: &str,
@@ -436,7 +436,7 @@ pub fn run_with_stdin(cmd: &[String], input: &[u8]) -> Result<(), String> {
 pub fn write_credentials(
     root: &Path,
     a: &Answer,
-    runner: &Runner,
+    runner: &Runner<'_>,
 ) -> Result<Vec<String>, String> {
     use std::os::unix::fs::PermissionsExt;
     let (deploy, var) = find_deployment(root)?;

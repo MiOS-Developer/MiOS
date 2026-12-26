@@ -3,69 +3,26 @@
 # AI-functions: load_config, tier_paths, caller_servers, Federation
 """Caller-owned MCP federation for the per-user MiOS MCP front door.
 
-Ownership rule (the whole design):
-
-* A server id declared by a SYSTEM tier (vendor ``/usr/share/mios/mios.toml``,
-  ``/usr/lib/mios/mios.d``, host ``/etc/mios/mios.toml`` and its ``mios.d``)
-  belongs to the shared agent-pipe service. The front door never spawns it,
-  even when the user tier tweaks one of its keys.
-* A server id declared ONLY by the caller's own tier belongs to the caller.
-  The shared service cannot see it (it runs as another user under
-  ``ProtectHome=yes``), so the caller's front door runs it as the caller and
-  re-exports its tools under ``<namespace><tool>``.
-
-The child receives the MCP SDK's minimal default environment plus the
-declared ``env`` table: never the front door's own environment (relay
-pointers, endpoints, tokens). Its stderr goes to a private per-server log
-under ``$XDG_STATE_HOME/<[mcp.federation].log_directory>``. Federation is
-never offered over the HTTP front door unless ``serve_http`` says so.
-
-Spawn budget (one front door per agent session must never become a process
-storm): with ``catalog_cache`` a member's tool catalog is cached (0600, keyed
-by a fingerprint of its declaration) so a new front door lists the tools
-WITHOUT starting the server; the server starts on the first call only. A
-started member stops after ``idle_stop_s`` without calls. Failed starts back
-off exponentially from ``restart_backoff_s`` and stop for good (until the
-front door restarts) after ``max_restarts`` consecutive failures. No timer,
-watcher or loop runs per member: every start is caused by a list or a call.
-
-The MCP SDK is imported lazily, so configuration parsing is usable (and
-unit-testable) from any Python; running members needs the SDK 2.x the front
-door already requires.
+System-tier [mcp.servers.<id>] declarations (/usr/share/mios, /etc/mios) belong
+to shared agent-pipe; caller-only declarations run as the caller (stdio, minimal
+default env + declared env, 0600 logs under $XDG_STATE_HOME/<log_directory>) and
+re-export as <namespace><tool> (HTTP only if serve_http). Catalog caching (0600,
+keyed by declaration fingerprint), idle_stop_s, and exponential backoff up to
+max_restarts bound spawning. The MCP SDK is imported lazily.
 """
 
 from __future__ import annotations
-
-import asyncio
-import hashlib
-import ipaddress
-import json
-import os
-import re
-import shutil
-import sys
-import time
+import asyncio, hashlib, ipaddress, json, os, re, shutil, stat, sys, time
 from dataclasses import dataclass, field
-
 import mios_toml
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
 _NAMESPACE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,31}")
-# The strictest common client rule (OpenAI/Anthropic function names).
 _TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
-
 _BOOL_KEYS = ("enabled", "serve_http", "catalog_cache")
-# key -> (minimum, maximum); seconds or counts, all required in SSOT.
-_NUMBER_KEYS = {
-    "startup_timeout_s": (1, 600),
-    "call_timeout_s": (1, 3600),
-    "restart_backoff_s": (0, 3600),
-    "max_tools_per_server": (1, 1024),
-    "idle_stop_s": (0, 86400),
-    "max_restarts": (1, 100),
-}
-_INTEGRAL = {"max_tools_per_server", "max_restarts"}
-_BACKOFF_CAP_S = 3600
+_NUMBER_KEYS = {"startup_timeout_s": (1, 600), "call_timeout_s": (1, 3600), "restart_backoff_s": (0, 3600),
+                "max_tools_per_server": (1, 1024), "idle_stop_s": (0, 86400), "max_restarts": (1, 100)}
+_INTEGRAL, _BACKOFF_CAP_S = {"max_tools_per_server", "max_restarts"}, 3600
 
 
 def load_config(merged: dict) -> dict:
@@ -136,32 +93,21 @@ def discover_tailnet_upstreams(port: int = 8770, status_json: str | dict | None 
     """Discover online MiOS Blade MCP gateways from `tailscale status --json`."""
     import subprocess
 
-    data: dict = {}
-    if isinstance(status_json, dict):
-        data = status_json
-    elif isinstance(status_json, str):
-        try:
+    try:
+        if isinstance(status_json, dict):
+            data = status_json
+        elif isinstance(status_json, str):
             data = json.loads(status_json) if status_json.strip() else {}
-        except Exception:
-            data = {}
-    else:
-        try:
-            proc = subprocess.run(
-                ["tailscale", "status", "--json"],
-                capture_output=True, text=True, timeout=5, check=False,
-            )
-            if proc.returncode == 0 and proc.stdout.strip():
-                data = json.loads(proc.stdout)
-        except Exception:
-            data = {}
-    if not isinstance(data, dict):
+        else:
+            proc = subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True, timeout=5, check=False)
+            data = json.loads(proc.stdout) if proc.returncode == 0 and proc.stdout.strip() else {}
+    except Exception:
+        data = {}
+    if not isinstance(data, dict) or not isinstance(data.get("Peer"), dict):
         return []
     upstreams: list[dict] = []
     seen_urls: set[str] = set()
-    peers = data.get("Peer") or {}
-    if not isinstance(peers, dict):
-        return []
-    for peer in peers.values():
+    for peer in data["Peer"].values():
         if not isinstance(peer, dict) or not peer.get("Online"):
             continue
         raw_name = str(peer.get("HostName") or peer.get("DNSName") or "blade").split(".")[0]
@@ -171,21 +117,14 @@ def discover_tailnet_upstreams(port: int = 8770, status_json: str | dict | None 
         for ip in (peer.get("TailscaleIPs") or []):
             if not isinstance(ip, str) or not ip.strip():
                 continue
-            candidate = f"http://{ip.strip()}:{int(port)}/mcp"
             try:
-                validated = validate_upstream_url(candidate, allow_private=False)
+                validated = validate_upstream_url(f"http://{ip.strip()}:{int(port)}/mcp", allow_private=False)
             except ValueError:
                 continue
             if validated in seen_urls:
                 continue
             seen_urls.add(validated)
-            upstreams.append({
-                "id": slug,
-                "name": slug,
-                "ip": ip.strip(),
-                "url": validated,
-                "namespace": f"remote__{slug}__",
-            })
+            upstreams.append({"id": slug, "name": slug, "ip": ip.strip(), "url": validated, "namespace": f"remote__{slug}__"})
             break
     return upstreams
 
@@ -195,24 +134,18 @@ def _http_jsonrpc(url: str, method: str, params: dict | None = None,
     """Invoke a JSON-RPC 2.0 method on a remote MiOS-MCP HTTP endpoint."""
     import urllib.request
 
-    payload = json.dumps({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": method,
-        "params": params or {},
-    }).encode("utf-8")
+    payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}).encode("utf-8")
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     bearer = os.environ.get("MIOS_MCP_REMOTE_BEARER_TOKEN", "").strip()
     if bearer:
         headers["Authorization"] = f"Bearer {bearer}"
     req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
-    open_fn = opener if opener is not None else urllib.request.urlopen
-    with open_fn(req, timeout=timeout_s) as resp:
+    with (opener if opener is not None else urllib.request.urlopen)(req, timeout=timeout_s) as resp:
         raw = resp.read()
         data = json.loads(raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw)
     if not isinstance(data, dict):
         raise ValueError("Invalid JSON-RPC response from upstream")
-    if "error" in data and data["error"]:
+    if data.get("error"):
         raise RuntimeError(str(data["error"]))
     return data.get("result") or {}
 
@@ -269,12 +202,7 @@ def call_federated_tool(full_name: str, arguments: dict | None = None,
     if target is None or not target.get("url"):
         raise LookupError(f"Unknown or offline federated peer: {peer_slug!r}")
     url = validate_upstream_url(str(target["url"]), allow_private=allow_private)
-    return _http_jsonrpc(
-        url,
-        "tools/call",
-        {"name": upstream_tool, "arguments": arguments or {}},
-        opener=opener,
-    )
+    return _http_jsonrpc(url, "tools/call", {"name": upstream_tool, "arguments": arguments or {}}, opener=opener)
 
 
 def _servers(paths) -> dict:
@@ -700,67 +628,118 @@ class Federation:
 
 
 
+_PEER_STATUS_STATES = frozenset(("waiting_local_head", "waiting_peer_head", "transport_error", "reconnecting", "ready"))
+_PEER_STATUS_REASONS = frozenset(("local_head_missing", "local_head_ambiguous", "local_head_family_mismatch",
+    "peer_head_missing", "ssh_auth_or_connect_failed", "native_ssh_unverified",
+    "peer_identity_mismatch", "workspace_rotated", "connected"))
+_PEER_HEAD_RE, _PEER_HOST_RE = re.compile(r"head-[\w.-]{1,123}"), re.compile(r"[a-zA-Z0-9.-]{0,128}")
+
+
+def _private_json(path, max_bytes):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > max_bytes:
+            return None
+        data = stream.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        return None
+    row = json.loads(data)
+    return row if isinstance(row, dict) else None
+
+
+def _load_peer_statuses(root, now):
+    """Read private (0600), sanitized peer transport status receipts; fail closed on invalid files."""
+    statuses = {}
+    for path in root.glob("peer-status-*.json"):
+        try:
+            row = _private_json(path, 65536)
+            if not row or row.get("schema") != "mios.workspace.peer_status.v1":
+                continue
+            lf, lh, pf, ph = row["local_family"], row["local_head"], row["peer_family"], row["peer_head"]
+            if not all(isinstance(k, str) and _PEER_HEAD_RE.fullmatch(k) for k in (lf, lh, pf, ph)):
+                continue
+            gw = "peer-status-" + hashlib.sha256(pf.encode()).hexdigest()[:16]
+            sampled, state, reason = row.get("sampled"), row.get("state"), row.get("reason")
+            transport, host, port = row.get("transport"), row.get("destination_host", ""), row.get("port", 0)
+            if (row.get("gateway") != gw or path.name != gw + ".json" or type(sampled) is not int or sampled > now + 2
+                    or state not in _PEER_STATUS_STATES or reason not in _PEER_STATUS_REASONS
+                    or transport not in ("openssh", "tailscale-ssh")
+                    or not isinstance(host, str) or not _PEER_HOST_RE.fullmatch(host)
+                    or type(port) is not int or not 0 <= port <= 65535):
+                continue
+            if pf not in statuses or statuses[pf]["sampled"] < sampled:
+                statuses[pf] = dict(local_family=lf, local_head=lh, peer_family=pf, peer_head=ph, state=state,
+                                    reason=reason, transport=transport, destination_host=host, port=port, sampled=sampled)
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    return statuses
+
+
 def workspace_inventory(frame, directory, now=None):
     """Merge authenticated, short-lived workspace rosters without importing remote capabilities."""
     import socket
     from pathlib import Path
-    now = time.time() if now is None else now
-    root = Path(directory)
-    latest = {}
+    now, root, latest = time.time() if now is None else now, Path(directory), {}
     for path in root.glob("peer-*-members.json"):
         try:
-            info = path.lstat()
-            if path.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > 2**20:
+            row = _private_json(path, 2**20)
+            if not row:
                 continue
-            row = json.loads(path.read_text())
             head, peer = row["head"], row["peer"]
-            if not all(isinstance(k, str) and re.fullmatch(r"head-[\w.-]{1,123}", k) for k in (head, peer)):
+            if not all(isinstance(k, str) and _PEER_HEAD_RE.fullmatch(k) for k in (head, peer)):
                 continue
-            gateway = "peer-" + hashlib.sha256(peer.encode()).hexdigest()[:16]
-            if row["gateway"] != gateway or path.name != gateway+"-members.json":
+            gw = "peer-" + hashlib.sha256(peer.encode()).hexdigest()[:16]
+            if row["gateway"] != gw or path.name != gw + "-members.json" or type(row["sampled"]) is not int or row["sampled"] > now + 2:
                 continue
             key = re.sub(r"-[a-z0-9]{8}$", "", peer)
-            if type(row["sampled"]) is not int or row["sampled"] > now + 2:
-                continue
             if key not in latest or latest[key]["sampled"] < row["sampled"]:
                 latest[key] = row
         except (OSError, ValueError, TypeError, KeyError):
             continue
-    result = dict(frame)
-    # The long-lived observer may already contain the previous workspace sample.
-    # Rebuild those rows from current receipts so a dropped peer cannot stay green.
-    def independent(row):
-        return not str(row.get("source", "")).startswith("workspace/")
+    statuses, result = _load_peer_statuses(root, now), dict(frame)
+    # Rebuild workspace rows from current receipts so a dropped peer cannot stay green.
+    independent = lambda r: not str(r.get("source", "")).startswith("workspace/")
     agents = {a["agent_id"]: dict(a) for a in frame.get("agents", []) if a.get("agent_id") and independent(a)}
     sources = [a for a in frame.get("sources", []) if independent(a)]
     errors = [a for a in frame.get("errors", []) if independent(a)]
-    live = {key for key, a in agents.items() if a.get("online") is True and not a.get("stale")}
-    members = {}
-    partial = not latest
-    workspace_peer_status = "unverified"
-    if not latest:
+    live = {k for k, a in agents.items() if a.get("online") is True and not a.get("stale")}
+    members, partial, workspace_peer_status = {}, not latest, "unverified"
+    if not latest and not statuses:
         sources.append(dict(source="workspace/peer-link", kind="mcp", state="unavailable"))
         errors.append(dict(source="workspace/peer-link", error="no verified workspace peer receipt"))
-    for row in latest.values():
-        source = "workspace/" + row["peer"]
-        ready = (0 <= now - row["sampled"] <= 20 and row["head"] in live
-                 and isinstance(row.get("members"), dict) and row["members"].get(row["peer"]) == "head")
-        sources.append(dict(source=source, kind="mcp", state="ready" if ready else "unavailable"))
+    for key, row in latest.items():
+        source, age_s = "workspace/" + row["peer"], max(0, int(now - row["sampled"]))
+        fresh, local_online = 0 <= now - row["sampled"] <= 20, row["head"] in live
+        remote_ok = isinstance(row.get("members"), dict) and row["members"].get(row["peer"]) == "head"
+        ready = fresh and local_online and remote_ok
+        reasons = [r for ok, r in ((local_online, "local_head_offline"), (fresh, "receipt_stale"), (remote_ok, "peer_head_missing")) if not ok]
+        src = dict(source=source, kind="mcp", state="ready" if ready else "unavailable",
+                   reason="ready" if ready else reasons[0], reasons=reasons, age_s=age_s,
+                   local_head=row["head"], local_head_online=local_online)
+        st, transport_note = statuses.get(key), ""
+        if st is not None and 0 <= now - st["sampled"] <= 120:
+            src.update(transport_state=st["state"], transport_reason=st["reason"], transport=st["transport"],
+                       port=st["port"], configured_peer_head=st["peer_head"])
+            if st["destination_host"]:
+                src["destination_host"] = st["destination_host"]
+            if not ready:
+                ep = f" on {st['destination_host']}:{st['port']}" if st["destination_host"] else ""
+                transport_note = f"; transport: {st['reason']}{ep}"
+        sources.append(src)
         if not ready:
             partial = True
-            errors.append(dict(source=source, error="workspace peer stale or disconnected"))
+            detail = "; ".join(f"receipt_stale {age_s}s" if r == "receipt_stale" else r for r in reasons) + transport_note
+            errors.append(dict(source=source, error=f"workspace peer stale or disconnected ({detail})"))
             continue
         for local in (True, False):
             head = row["head" if local else "peer"]
-            roster = row.get("local_members" if local else "members", {})
-            turns = row.get("local_turns" if local else "turns", {})
+            roster, turns = row.get("local_members" if local else "members", {}), row.get("local_turns" if local else "turns", {})
             node = socket.gethostname() if local else row.get("node") or head
             if not isinstance(roster, dict) or not isinstance(turns, dict) or not isinstance(node, str):
                 partial = True
                 continue
             for who, task in roster.items():
-                if (not re.fullmatch(r"[\w.-]{1,128}", who) or not isinstance(task, str)
-                        or len(task) > 180 or (local and who not in live)):
+                if not re.fullmatch(r"[\w.-]{1,128}", who) or not isinstance(task, str) or len(task) > 180 or (local and who not in live):
                     continue
                 if not local and (who in live or who in members):
                     continue
@@ -771,10 +750,24 @@ def workspace_inventory(frame, directory, now=None):
                 meta = dict(node=node[:128], workspace_role=role, task_id=task, turn=turn,
                             parent_agent_id=head if role == "worker" else "", workspace_local=local)
                 if not local:
-                    agents[who] = dict(agent_id=who, online=True, label=task if role=="worker" else who,
+                    agents[who] = dict(agent_id=who, online=True, label=task if role == "worker" else who,
                                        source=source, kind="agent", pending=0)
                 agents[who].update(meta)
                 members[who] = agents[who]
+    # Surface configured peers with transport status only (never ready without verified members.json).
+    for key, st in statuses.items():
+        if key in latest:
+            continue
+        partial, age_s, source = True, max(0, int(now - st["sampled"])), "workspace/" + st["peer_head"]
+        reason = "status_stale" if not (0 <= now - st["sampled"] <= 120) else ("unverified_members_receipt" if st["state"] == "ready" else st["reason"])
+        src = dict(source=source, kind="mcp", state="unavailable", reason=reason, age_s=age_s,
+                   local_head=st["local_head"], local_head_online=st["local_head"] in live,
+                   transport_state=st["state"], transport_reason=st["reason"], transport=st["transport"], port=st["port"])
+        if st["destination_host"]:
+            src["destination_host"] = st["destination_host"]
+        sources.append(src)
+        ep = f" on {st['destination_host']}:{st['port']}" if st["destination_host"] else ""
+        errors.append(dict(source=source, error=f"workspace peer unavailable ({reason}{ep})"))
     children = [r for r in frame.get("subagents", []) if independent(r) and r.get("agent_id") not in members]
     children.extend(dict(a) for a in members.values() if a["workspace_role"] == "worker")
     if latest:

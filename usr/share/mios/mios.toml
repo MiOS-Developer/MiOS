@@ -17460,6 +17460,7 @@ pkgs = [
     "hyprlang-devel",
     "hyprutils-devel",
     "hyprwayland-scanner-devel",
+    "hyprtoolkit-devel",  # XDPH v1.5.0 unconditionally configures hyprland-share-picker
 ]
 
 [packages.quickshell-build]
@@ -24910,7 +24911,7 @@ RestartSec = "10s"
 TimeoutStartSec = "180s"
 
 [containers.mios-login-db.Unit]
-After = "network-online.target"
+After = "network-online.target mios-webtools-firstboot.service"
 ConditionPathExists = "/var/lib/mios/login/crt"
 ConditionVirtualization = [
   "|!container",
@@ -29748,6 +29749,135 @@ hash_seed = "4242"
 tz = "Asia/Kolkata"
 lang = "POSIX"
 hash_seed = "random"
+[tests.dispatch_golden]
+# Characterization golden for agent-pipe verb dispatch (task_2172): the
+# parity oracle for any replacement dispatcher. Each case maps verb + args to
+# the exact argv (shlex-split) the dispatcher emits, or reject = true when it
+# returns None. Adversarial args must arrive as ONE inert argv token. Read by
+# usr/lib/mios/agent-pipe/test_mios_dispatch.py.
+# Files that must contain no eval/exec/os.system on the dispatch path:
+no_eval_files = ["usr/lib/mios/agent-pipe/mios_pipe/routing/dispatch_cmd.py", "usr/lib/mios/agent-pipe/mios_pipe/context/template.py"]
+
+[[tests.dispatch_golden.case]]
+verb = "web_search"
+args = { query = "hello world" }
+argv = ["mios-web-search", "-n", "5", "--fanout", "2", "hello world"]
+
+[[tests.dispatch_golden.case]]
+verb = "web_search"
+args = { query = "a; rm -rf /" }
+argv = ["mios-web-search", "-n", "5", "--fanout", "2", "a; rm -rf /"]
+
+[[tests.dispatch_golden.case]]
+verb = "web_search"
+args = { query = "$(id) `id` && reboot" }
+argv = ["mios-web-search", "-n", "5", "--fanout", "2", "$(id) `id` && reboot"]
+
+[[tests.dispatch_golden.case]]
+verb = "open_url"
+args = { url = "https://x.test" }
+argv = ["mios-open-url", "https://x.test"]
+
+[[tests.dispatch_golden.case]]
+verb = "open_url"
+args = { url = "$(id)" }
+argv = ["mios-open-url", "$(id)"]
+
+[[tests.dispatch_golden.case]]
+verb = "pc_key"
+args = { key = "Enter" }
+argv = ["mios-pc-control", "key", "Enter"]
+
+[[tests.dispatch_golden.case]]
+verb = "pc_key"
+args = { key = "Ctrl+S" }
+argv = ["mios-pc-control", "key-combo", "Ctrl+S"]
+
+[[tests.dispatch_golden.case]]
+verb = "pc_key"
+args = { key = "; id" }
+argv = ["mios-pc-control", "key", "; id"]
+
+[[tests.dispatch_golden.case]]
+verb = "pc_click"
+args = { x = 10, y = 20, button = "right" }
+argv = ["mios-pc-control", "click", "10", "20", "right"]
+
+[[tests.dispatch_golden.case]]
+verb = "pc_click"
+args = { x = 1, y = 2, button = "evil;id" }
+argv = ["mios-pc-control", "click", "1", "2", "left"]
+
+[[tests.dispatch_golden.case]]
+verb = "text_insert"
+args = { path = "p", line = 3, content = "c" }
+argv = ["echo", "Yw==", "|", "base64", "-d", "|", "mios-text-edit", "insert", "p", "--line", "3", "--content", "-"]
+
+[[tests.dispatch_golden.case]]
+verb = "text_create"
+args = { path = "a;b", content = "x" }
+argv = ["echo", "eA==", "|", "base64", "-d", "|", "mios-text-edit", "create", "a;b", "--content", "-"]
+
+[[tests.dispatch_golden.case]]
+verb = "pkg"
+args = { action = "bogus" }
+reject = true
+
+[[tests.dispatch_golden.case]]
+verb = "pkg"
+args = { action = "search", backend = "apt", query = "x" }
+reject = true
+
+[[tests.dispatch_golden.case]]
+verb = "pkg"
+args = { action = "search", backend = "flatpak", query = "`id`" }
+argv = ["mios-flatpak", "search", "`id`", "-n", "10"]
+
+[[tests.dispatch_golden.case]]
+verb = "open_app"
+args = { name = "mios-apps" }
+reject = true
+
+[[tests.dispatch_golden.case]]
+verb = "open_app"
+args = { name = "epiphany; id" }
+argv = ["MIOS_EXECUTION_SESSION=", "MIOS_LAUNCH_POSITION=default", "mios-launch", "epiphany; id"]
+
+[[tests.dispatch_golden.case]]
+verb = "open_app"
+args = { name = "$(id)" }
+argv = ["MIOS_EXECUTION_SESSION=", "MIOS_LAUNCH_POSITION=default", "mios-launch", "$(id)"]
+
+[[tests.dispatch_golden.case]]
+verb = "open_app"
+args = { name = "/usr/bin/foo.desktop" }
+argv = ["MIOS_EXECUTION_SESSION=", "MIOS_LAUNCH_POSITION=default", "mios-launch", "foo"]
+
+[[tests.dispatch_golden.case]]
+verb = "window_op"
+args = { op = "resize", width = 0, height = 5 }
+reject = true
+
+[[tests.dispatch_golden.case]]
+verb = "powershell_run"
+args = { script = "" }
+reject = true
+
+[[tests.dispatch_golden.case]]
+verb = "system_status"
+args = {  }
+argv = ["mios-system-status"]
+
+[[tests.dispatch_golden.case]]
+verb = "no_such_verb"
+args = {  }
+reject = true
+
+[[tests.dispatch_golden.case]]
+verb = "no_such_verb;id"
+args = {  }
+reject = true
+
 [tests.registration]
 # tools/check-registrations.py (pre-commit via .githooks/, and check_registrations
 # in the drift gate): a gate rewritten away by a concurrent writer leaves its tool
@@ -30081,6 +30211,8 @@ unit = [
     "tests/test-webrtc-screen-stream.py",
     "tests/test-pipewire-aec.py",
     "tests/test-audio-sharing.py",
+  "tests/test-task-2028-reimplement-mios-sync-theme.py",
+  "tests/test-strangler-control.sh",
     "tests/test-workspace-supervision.py",
     "tests/test-workspace-dispatch.py",
     "tests/test-workspace-peer.py",
@@ -30784,6 +30916,168 @@ unit = [
     "usr/lib/mios/test_mios_userdb_render.py",
     "usr/libexec/mios/build/test_mios_rechunk.py",
     "usr/libexec/mios/test_config_history.py",
+    "tests/test-at-prompt-route.py",
+    "tests/test-dock-pane-keys.py",
+    "tests/test-ide-ssh.py",
+    "tests/test-ios-portal-themes.py",
+    "tests/test-lane11-workspace-grid.py",
+    "tests/test-lane12-hud-file.py",
+    "tests/test-lane12-waiting-states.py",
+    "tests/test-launch-agent-pane-tags.py",
+    "tests/test-portal-glass-ssot-parity.py",
+    "tests/test-portal-r08-green.py",
+    "tests/test-postcheck-sbom-publish.py",
+    "tests/test-shared-address-ha-coverage.py",
+    "tests/test-task-1005-fold-tests-subject-modules.py",
+    "tests/test-task-1007-fold-agent-pipe-modules.py",
+    "tests/test-task-1008-fold-usr-libexec-mios.py",
+    "tests/test-task-1009-finish-tools-were-gates.py",
+    "tests/test-task-1625-port-packages-sh-awk.py",
+    "tests/test-task-1630-give-greenboot-real-required.py",
+    "tests/test-task-1631-port-oscap-severity-gate.py",
+    "tests/test-task-1638-collapse-law-checks-duplicated.py",
+    "tests/test-task-1639-build-record-replay-host.py",
+    "tests/test-task-1644-port-composefs-verity-miosd.py",
+    "tests/test-task-1677-port-mcp-server-runner.py",
+    "tests/test-task-1684-port-tune-performance-sh.py",
+    "tests/test-task-1685-port-flatpaks-manage-sh.py",
+    "tests/test-task-1692-fapolicyd-native-trust.py",
+    "tests/test-task-1693-preserve-ai-hint-discoverability.py",
+    "tests/test-task-1698-port-security-enrollment-tools.py",
+    "tests/test-task-1699-port-eight-tool-mios.py",
+    "tests/test-task-1703-regenerate-ai-manifest-catalog.py",
+    "tests/test-task-1705-co-port-build-observability.py",
+    "tests/test-task-1715-replace-sourcefileloader-dynamic-import.py",
+    "tests/test-task-1717-introduce-pydantic-v2-typed.py",
+    "tests/test-task-1722-port-generate-egress-firewall.py",
+    "tests/test-task-1724-extend-line-module-ceiling.py",
+    "tests/test-task-1726-prove-shell-python-mios.py",
+    "tests/test-task-1732-route-tool-through-shared.py",
+    "tests/test-task-1733-give-migrated-rust-projectors.py",
+    "tests/test-task-1757-wire-clippy-warnings-rustfmt.py",
+    "tests/test-task-1760-derive-dci-act-schema.py",
+    "tests/test-task-1769-split-federation-a2a-extract.py",
+    "tests/test-task-1774-type-federation-mcp-http.py",
+    "tests/test-task-1778-split-routing-dag-exec.py",
+    "tests/test-task-1780-delete-global-os-environ.py",
+    "tests/test-task-1787-type-golden-identity-cluster.py",
+    "tests/test-task-1810-proptest-differential-gate-proving.py",
+    "tests/test-task-1888-unify-template-placeholder-vocabulary.py",
+    "tests/test-task-1890-capture-golden-master-fixtures.py",
+    "tests/test-task-1891-capture-golden-cli-snapshots.py",
+    "tests/test-task-1905-grandfather-list-monotonic-never.py",
+    "tests/test-task-1906-emit-miette-style-spanned.py",
+    "tests/test-task-1909-generative-end-end-conformance.py",
+    "tests/test-task-1910-td-doc-metric-re.py",
+    "tests/test-task-1912-template-walk.py",
+    "tests/test-task-1916-extend-golden-compiler-validate.py",
+    "tests/test-task-1920-reconcile-law-enforced-name.py",
+    "tests/test-task-1921-gate-generated-true-templates.py",
+    "tests/test-task-1922-just-template-gate-run.py",
+    "tests/test-task-1952-port-windows-computer-use.py",
+    "tests/test-task-1964-define-units-typed-ssot.py",
+    "tests/test-task-1965-bake-deny-default-sandbox.py",
+    "tests/test-task-1976-generate-pgvector-backup-embed.py",
+    "tests/test-task-1978-model-drop-conf-override.py",
+    "tests/test-task-1979-generate-oneshot-infra-tail.py",
+    "tests/test-task-1980-gate-privileged-root-service.py",
+    "tests/test-task-1981-run-mios-unit-gen.py",
+    "tests/test-task-1984-oxidizr-style-migration-toggle.py",
+    "tests/test-task-1989-document-units-ssot-surface.py",
+    "tests/test-task-1992-generate-system-user-preset.py",
+    "tests/test-task-1996-unit-condition-roundtrip.py",
+    "tests/test-task-1998-model-templated-instance-units.py",
+    "tests/test-task-2000-retire-deploy-time-render.py",
+    "tests/test-task-2002-detect-after-requires-wants.py",
+    "tests/test-task-2003-generator-emit-environmentfile-backs.py",
+    "tests/test-task-2004-bind-generated-user-group.py",
+    "tests/test-task-2006-gate-generated-pods-project.py",
+    "tests/test-task-2008-capture-golden-master-trycmd.py",
+    "tests/test-task-2014-port-render-capture-verbs.py",
+    "tests/test-task-2015-port-json-merge-kind.py",
+    "tests/test-task-2016-port-ini-merge-ssh.py",
+    "tests/test-task-2017-port-live-home-apply.py",
+    "tests/test-task-2029-check-projector-coverage-prove.py",
+    "tests/test-task-2036-hex-literal-leak-gate.py",
+    "tests/test-task-2042-determinism-gate-render-twice.py",
+    "tests/test-task-2045-cargo-build-test-clippy.py",
+    "tests/test-task-2055-differential-proptest-harness-running.py",
+    "tests/test-task-2057-give-mios-resolve-miette.py",
+    "tests/test-task-2059-expand-rust-mios-version.py",
+    "tests/test-task-2064-compile-forbid-new-value.py",
+    "tests/test-task-2069-write-compiled-resolver-adr.py",
+    "tests/test-task-2070-build-three-set-namespace.py",
+    "tests/test-task-2071-reconcile-divergent-alias-derivation.py",
+    "tests/test-task-2073-powershell-env-snapshot-leg.py",
+    "tests/test-task-2093-float-remaining-loopback-host.py",
+    "tests/test-task-2103-check-internal-ports-distinct.py",
+    "tests/test-task-2116-generate-nohc-allowlist-bare.py",
+    "tests/test-task-212-uishell-login-popup.py",
+    "tests/test-task-2132-stand-up-trycmd-insta.py",
+    "tests/test-task-2133-systemd-sandbox-fitness-function.py",
+    "tests/test-task-2143-port-mios-oscap-gate.py",
+    "tests/test-task-2145-initialize-cargo-vet-trusted.py",
+    "tests/test-task-2146-rpm-gpg-enforced.py",
+    "tests/test-task-2152-fold-three-duplicate-mok.py",
+    "tests/test-task-2155-non-empty-sbom-fail.py",
+    "tests/test-task-2162-cargo-deny-supply-chain.py",
+    "tests/test-task-2166-userenv-projection-golden.py",
+    "tests/test-task-2167-capture-goldenfile-master-full.py",
+    "tests/test-task-2174-proptest-round-trip-typed.py",
+    "tests/test-task-2175-proptest-ssot-walk-determinism.py",
+    "tests/test-task-2177-ruff-lint-gate-plus.py",
+    "tests/test-task-2184-land-candidate-law-thin.py",
+    "tests/test-task-2186-check-native-workspace-gated.py",
+    "tests/test-task-2187-mirror-test-lint-gate.py",
+    "tests/test-task-2191-check-pending-snapshots-single.py",
+    "tests/test-task-2200-characterization-golden-locking-mios.py",
+    "tests/test-task-2267-invert-powershell-rust-ratio.py",
+    "tests/test-task-2268-fold-libexec-verbs-automation.py",
+    "tests/test-task-2343-prove-nineteen-re-registered.py",
+    "tests/test-task-2346-stop-concurrent-writers-silently.py",
+    "tests/test-task-2391-audit-remaining-gate-heredocs.py",
+    "tests/test-task-2399-gate-own-runner-has.py",
+    "tests/test-task-2400-generator-check-mode-must.py",
+    "tests/test-task-2403-suites-run-nowhere-cannot.py",
+    "tests/test-task-2418-unit-gate-reports-own.py",
+    "tests/test-task-2419-units-values-are-literals.py",
+    "tests/test-task-2421-privileged-units-are-declared.py",
+    "tests/test-task-2426-roadmap-unit-count.py",
+    "tests/test-task-2429-text-mode-writes-across.py",
+    "tests/test-task-2441-temp-fixtures-are-left.py",
+    "tests/test-task-2476-iso-source-gate.py",
+    "tests/test-task-2488-theme-surfaces-are-projected.py",
+    "tests/test-task-272-seat-floor.py",
+    "tests/test-task-276-doc-near-duplicates.py",
+    "tests/test-task-281-router-plane-keys.py",
+    "tests/test-task-3159-consult-policy-arbiter-default.py",
+    "tests/test-task-3416-conform-mcp-transport-negotiation.py",
+    "tests/test-task-3479-shared-helper-per-duplicated.py",
+    "tests/test-task-3488-create-adr-rust-categories.py",
+    "tests/test-task-3529-script-product-path-registered.py",
+    "tests/test-task-3532-law-projection-names-consumer.py",
+    "tests/test-task-3542-hyper-blocker-ship-mios.py",
+    "tests/test-task-3549-q9-qcow2-build-qcow2.py",
+    "tests/test-task-3560-identity-answer-fixes.py",
+    "tests/test-task-3575-delete-hand-rolled-unsigned.py",
+    "tests/test-task-3577-tier-write-fixes.py",
+    "tests/test-task-3579-opt-booted-devcontainer-profile.py",
+    "tests/test-task-3588-native-bootstrap-sync-names.py",
+    "tests/test-task-3594-gate-hygiene-dead-python.py",
+    "tests/test-task-3601-m7-f1-l1-admin.py",
+    "tests/test-task-3620-m7-f10-m7-design.py",
+    "tests/test-task-3654-m9-f1-systemd-units.py",
+    "tests/test-task-3655-m9-f1-quadlets-desktop.py",
+    "tests/test-task-3656-m9-f1-tmpfiles-sysusers.py",
+    "tests/test-task-3663-m9-f2-root-dotfiles.py",
+    "tests/test-task-3703-integrate-verify-mios-mons.py",
+    "tests/test-task-3705-verify-mios-mons-terminal.py",
+    "tests/test-task-3795-portal-status-spec-writer.py",
+    "tests/test-task-3801-finish-github-organisation-rename.py",
+    "tests/test-task-932-mini-hypervisor-plane-blade.py",
+    "tests/test-task-945-inert-tables.py",
+    "tests/test-task-963-build-disk-floor-measured.py",
+    "tests/test-workspace-adopt.py",
 ]
 # Fitness functions over the whole tree. Slowest, so they run last.
 gate = [
@@ -31250,12 +31544,23 @@ theme                  = { images = "all" }
 "theme.wallpaper"      = { images = ["mios", "mios-dev", "mios-field", "mios-xbox", "mios-xbox-arm"] }
 "theme.web"            = { images = ["mios", "mios-dev", "mios-field"] }
 "theme.windows"        = { images = ["mios-xbox", "mios-xbox-arm"] }
+"theme.wsl_bridge"     = { images = ["mios", "mios-dev"] }
+"theme.surface_gate"   = { images = ["mios", "mios-dev", "mios-field"] }
+"theme.palette"        = { images = ["mios", "mios-dev", "mios-metal", "mios-field"] }
+"theme.palettes"       = { images = ["mios", "mios-dev", "mios-metal", "mios-field"] }
+"theme.portal_style"   = { images = ["mios", "mios-dev", "mios-field"] }
+"theme.matugen"        = { images = ["mios", "mios-dev", "mios-field"] }
 branding               = { images = "all" }
 "branding.dashboard"   = { images = ["mios", "mios-dev", "mios-field", "mios-xbox", "mios-xbox-arm"] }
 "branding.windows"     = { images = ["mios-xbox", "mios-xbox-arm"] }
 "windows.xbox"         = { images = ["mios-xbox", "mios-xbox-arm"] }
 
 [spec.coverage.not_applicable.mios-xbox]
+"colors.canvas"                   = "semantic light/dark canvas role consumed by Linux portal, GTK, and Qt theme renderers"
+"colors.ink"                      = "semantic dark-ink role consumed by Linux portal, GTK, and Qt pastel controls"
+"colors.primary_surface"          = "semantic seafoam surface role consumed by Linux portal, GTK, and Qt theme renderers"
+"theme.palette_name"              = "selects a Linux [theme.palettes.<name>] overlay; Windows reads [colors] directly"
+"theme.wallpaper.edge_mobile_fps" = "frame-rate cap for deployment.device_class edge or mobile on Linux wallpaper hosts"
 "theme.cursor_linux.size"           = "the Windows build sizes cursors with [theme.cursor_windows].base_size; [spec.parity] keeps the two equal"
 "theme.font.url"                    = "a Linux build download; Windows images install the vendored, sha256-pinned native_archive"
 "theme.font.vercel_repo"            = "a Linux build download; Windows images install the vendored, sha256-pinned native_archive"
