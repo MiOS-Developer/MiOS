@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5946,
-  "total_metadata_entries": 4468,
-  "total_hints": 4462,
+  "total_files_scanned": 5947,
+  "total_metadata_entries": 4469,
+  "total_hints": 4463,
   "total_functions_indexed": 3647,
-  "total_related_links": 9963,
+  "total_related_links": 9966,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -5353,6 +5353,19 @@
         "automation/lint-shell.sh",
         "usr/share/mios/mios.toml",
         "src/mios-rs/miosd/src/drift/security.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-gate/src/shim_delegates.rs",
+      "hint": "Verify the executable of each crate-backed shim against Cargo's workspace binary targets.",
+      "related": [
+        "automation/98-drift-checks.sh",
+        "usr/share/mios/mios.toml [langx.ported]",
+        "tests/test-drift-gate.py"
       ],
       "functions": [],
       "doc": null,

@@ -17763,6 +17763,14 @@ build.phases.list  MIOS_BUILD_PHASES_LIST
 langx.shim_max_lines  MIOS_LANGX_SHIM_MAX_LINES
 langx.retired  MIOS_LANGX_RETIRED
 langx.libexec_bash_ceiling  MIOS_LANGX_LIBEXEC_BASH_CEILING
+langx.ported.vfio-check.toggle  MIOS_LANGX_PORTED_VFIO_CHECK_TOGGLE
+langx.ported.vfio-check.fixture  MIOS_LANGX_PORTED_VFIO_CHECK_FIXTURE
+langx.ported.vfio-check.bash  MIOS_LANGX_PORTED_VFIO_CHECK_BASH
+langx.ported.vfio-check.crate  MIOS_LANGX_PORTED_VFIO_CHECK_CRATE
+langx.ported.vfio-toggle.toggle  MIOS_LANGX_PORTED_VFIO_TOGGLE_TOGGLE
+langx.ported.vfio-toggle.fixture  MIOS_LANGX_PORTED_VFIO_TOGGLE_FIXTURE
+langx.ported.vfio-toggle.bash  MIOS_LANGX_PORTED_VFIO_TOGGLE_BASH
+langx.ported.vfio-toggle.crate  MIOS_LANGX_PORTED_VFIO_TOGGLE_CRATE
 template_validation.unvalidated.pam  MIOS_TEMPLATE_VALIDATION_UNVALIDATED_PAM
 template_validation.unvalidated.theme-surface  MIOS_TEMPLATE_VALIDATION_UNVALIDATED_THEME_SURFACE
 templates.placeholders.name  MIOS_TEMPLATES_PLACEHOLDERS_NAME
