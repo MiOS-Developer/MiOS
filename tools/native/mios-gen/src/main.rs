@@ -1382,6 +1382,14 @@ enum Commands {
         check: Option<PathBuf>,
     },
 
+    /// Review-only native greeter Hyprglass projection from vendor+host SSOT.
+    /// Prints a scoped Lua fragment; does not launch or activate a compositor.
+    #[command(name = "render-greeter-native-glass")]
+    RenderGreeterNativeGlass {
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+
     /// Renders Fastfetch system banner JSONC configuration from host/AI metadata
     #[command(name = "render-fastfetch", aliases = ["fastfetch", "fastfetch-gen"])]
     RenderFastfetch {
@@ -3915,6 +3923,13 @@ fn main() -> ExitCode {
                 },
             )
         }
+        Commands::RenderGreeterNativeGlass { root } => (
+            "render-greeter-native-glass",
+            "review-only",
+            greeter::native_glass_review(&resolve_root(root))
+                .map(|text| print!("{text}"))
+                .map_err(|msg| (msg, 1)),
+        ),
         Commands::RenderFastfetch {
             root,
             check,

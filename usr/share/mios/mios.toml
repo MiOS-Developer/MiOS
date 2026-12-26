@@ -21334,6 +21334,17 @@ prompt_padding      = 1                                     # tuigreet --prompt-
 greet_align         = "center"                              # tuigreet --greet-align
 time_format         = "%a %d %b  %H:%M"                     # tuigreet --time-format (shown with --time)
 
+# Native Hyprland greeter glass review projection (host opt-in, absent/false by default).
+# This does NOT change the active Cage backend or start a compositor. The paired
+# signed compositor/plugin ABI and actual native layer/input proof are required
+# before the separate launcher can be admitted. Uncomment in an isolated review
+# host tier for `mios-gen render-greeter-native-glass` (stdout only):
+# [desktop.greeter.native_hyprland]
+# enabled = false
+# card_namespace = "mios-greeter-card"
+# dock_namespace = "mios-greeter-dock"
+# background_namespace = "mios-greeter-backdrop"
+#
 # The text greeter hosted on a GPU's own display (hardware profiles with greeter_display = "compositor"):
 # `mios-gen hyprland-greeter` runs launcher --client terminal: cage (WLR_DRM_DEVICES = that GPU's card only) runs this
 # terminal, which runs the same tuigreet argv as the VT greeter. The launcher falls back to the VT greeter when cage,
