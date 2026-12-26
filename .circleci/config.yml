@@ -17,6 +17,10 @@ parameters:
     type: boolean
     default: false
 
+  run_displays:
+    type: boolean
+    default: false
+
 jobs:
   source-preflight:
     docker:
@@ -80,7 +84,7 @@ jobs:
     parameters:
       component:
         type: enum
-        enum: [mios-toml-get, mios-resolver]
+        enum: [mios-toml-get, mios-resolver, mios-displays]
         default: mios-toml-get
     environment:
       MIOS_COMPONENT: << parameters.component >>
@@ -149,3 +153,18 @@ workflows:
           component: mios-resolver
           requires:
             - resolver-source-gates
+
+  manual-native-displays:
+    when: << pipeline.parameters.run_displays >>
+    jobs:
+      - approve-displays:
+          type: approval
+      - source-preflight:
+          name: displays-source-gates
+          requires:
+            - approve-displays
+      - native-toml-get:
+          name: native-displays
+          component: mios-displays
+          requires:
+            - displays-source-gates
