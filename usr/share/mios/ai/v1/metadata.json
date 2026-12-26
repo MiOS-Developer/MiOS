@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5928,
-  "total_metadata_entries": 4462,
-  "total_hints": 4456,
-  "total_functions_indexed": 3645,
-  "total_related_links": 9937,
+  "total_files_scanned": 5945,
+  "total_metadata_entries": 4467,
+  "total_hints": 4461,
+  "total_functions_indexed": 3647,
+  "total_related_links": 9951,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -980,7 +980,7 @@
     },
     {
       "path": "README.md",
-      "hint": "Repository entry point for the MiOS system FHS overlay, its SSOT, image build pipeline, local AI interface, deployment shapes, and documented scope. AI-related: /usr/share/mios/mios.toml, /usr/libexec/mios/mios-build-driver, /usr/share/mios/ai/system.md, mios-bootstrap, MiOS-DEV.",
+      "hint": "Product overview and documentation entry point for the MiOS system FHS overlay, declarative SSOT, local AI runtime, deployment shapes, and supported entrypoints. AI-related: /usr/share/mios/mios.toml, /usr/share/doc/mios/manual/thesis.md, /usr/share/mios/ai/INDEX.md, mios-bootstrap.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -6218,6 +6218,20 @@
       "related": [
         "usr/share/mios/mios.toml",
         "usr/libexec/mios/mios-dotfiles-render"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/dotfiles/sync_theme.rs",
+      "hint": "`miosd dotfiles sync [--apply-home] [--check] [--bridge-only]` -- the global theme refresh orchestration",
+      "related": [
+        "usr/libexec/mios/mios-sync-theme",
+        "usr/libexec/mios/mios-dotfiles-render",
+        "usr/libexec/mios/mios-theme-render",
+        "usr/libexec/mios/mios-generate-icons"
       ],
       "functions": [],
       "doc": null,
@@ -14541,6 +14555,18 @@
       "path": "tests/test-storage.py",
       "hint": "Storage test suite: remote backup, storage bench, Ceph heal/CephFS quota/cockpit, container GC LRU, ledger sync, OPAL LUKS, SMART evacuation, scrubd, adversarial challenger 2.",
       "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-strangler-control.sh",
+      "hint": "Positive and negative tests for the strangler-fig MIOS_NATIVE per-phase control plane in automation/lib/common.sh (task_1641, ADR-0032).",
+      "related": [
+        "automation/lib/common.sh",
+        "usr/share/doc/mios/adr/0032-strangler-fig-native-cutover-order.md"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -24027,6 +24053,21 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-wallpaperd/focused-hdr-tests.sh",
+      "hint": "Focused native runner for mios-wallpaperd HDR policy tests excluded from default workspace CI.",
+      "related": [
+        "tools/native/mios-wallpaperd/src/main.rs",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "main",
+        "run_filter"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": "tools/native/mios-wallpaperd/src/main.rs",
@@ -47422,6 +47463,20 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/doc/mios/adr/0032-strangler-fig-native-cutover-order.md",
+      "hint": "ADR-0032 declaring the strangler-fig control plane (per-phase MIOS_NATIVE toggle) and the dependency-ordered cutover sequence for porting build phases from bash to static Rust binaries.",
+      "related": [
+        "automation/lib/common.sh",
+        "automation/build.sh",
+        "tests/test-strangler-control.sh",
+        "usr/share/doc/mios/adr/0021-rust-static-binary-consolidation.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/doc/mios/adr/0032-strangler-fig-native-cutover.md",
       "hint": "ADR-0032 declares the cutover order for porting build phases and libexec tools to native miosd, and the per-phase MIOS_NATIVE toggle that runs native and bash side by side.",
       "related": [
@@ -56728,6 +56783,18 @@
       "functions": [],
       "doc": null,
       "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/wallpaper/shaders/ocean-present-hdr.frag",
+      "hint": "Native (Qt RHI) port of the PRES pass of usr/share/mios/branding/living-wallpaper.html -- the calm-ocean",
+      "related": [
+        "usr/share/mios/wallpaper/MeshGradient.qml",
+        "usr/share/mios/wallpaper/shaders/ocean-sim.frag"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
       "has_shebang": false
     },
     {

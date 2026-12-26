@@ -18949,6 +18949,9 @@ theme.wallpaper.html_path  MIOS_THEME_WALLPAPER_HTML_PATH
 theme.wallpaper.windows_html_path  MIOS_THEME_WALLPAPER_WINDOWS_HTML_PATH
 theme.wallpaper.renderer  MIOS_THEME_WALLPAPER_RENDERER
 theme.wallpaper.linux_runner  MIOS_THEME_WALLPAPER_LINUX_RUNNER
+theme.wallpaper.hdr_policy  MIOS_THEME_WALLPAPER_HDR_POLICY
+theme.wallpaper.hdr_exposure  MIOS_THEME_WALLPAPER_HDR_EXPOSURE
+theme.wallpaper.linux_hdr_runner  MIOS_THEME_WALLPAPER_LINUX_HDR_RUNNER
 theme.wallpaper.linux_host  MIOS_THEME_WALLPAPER_LINUX_HOST
 theme.wallpaper.linux_web_host  MIOS_THEME_WALLPAPER_LINUX_WEB_HOST
 theme.wallpaper.framerate  MIOS_THEME_WALLPAPER_FRAMERATE

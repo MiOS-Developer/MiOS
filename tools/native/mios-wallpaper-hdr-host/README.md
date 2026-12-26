@@ -1,11 +1,11 @@
 # Native HDR living wallpaper integration candidate
-Status: source only, uncompiled/uninstalled. Do not replace the working wallpaper until actual canary proves the intended path. Original proof source commit 290586196b and verified Wayland log demonstrate a black 8x8 10-bit PQ surface (not a visible HDR wallpaper). Cleanup generation10 removed only helper.
+The existing native living wallpaper scene can use this per-output HDR carrier when an actual PQ format and complete output description are admitted. The legacy QML runner stays available for SDR fallback. Qt 6.12.1 canaries on B550 and PS5 verified an actual 10-bit PQ surface and native wallpaper activation; this is not a claim of fleet rollout or calibrated physical display luminance. Rebuild against the exact deployment Qt private ABI and follow the release gates below.
 
 ## Layout
 - HdrWallpaperHost.cpp adds a native Qt Quick launcher bridge (per-window BT.2100 PQ preparation; real RHI format observation; SDR surface recreation).
 - HdrOutputMetadata.cpp/.h queries exact wl_output on a separate bounded Wayland connection. Requires complete ready parametric PQ output description, reference and target max/min luminance. Reject ambiguity, ICC-only/unsupported descriptions, missing advertised BT2020/PQ, hotplug/description change during query, missing peak, timeout and non-HDR. This is conservative and may fallback on a legitimately capable compositor reporting unnamed equivalent primaries.
-- CMakeLists-production.txt generates the protocol C files from installed wayland-protocols XML using wayland-scanner. Copy to the CMakeLists name in isolated source directory before building.
-- Host-hdr.qml and MeshGradient-hdr.qml are exact-main-derived candidates. Use them as Host.qml / MeshGradient.qml in an isolated copied wallpaper resource directory alongside untouched simulation and SDR shader QSB and new PQ QSB. Legacy QML runner without bridge continues SDR.
+- CMakeLists.txt generates the protocol C files from the installed wayland-protocols XML using wayland-scanner. The Quickshell bake stage builds and installs the owned carrier against the image’s Qt private RHI ABI.
+- The shared Host.qml and MeshGradient.qml in usr/share/mios/wallpaper use the HDR bridge only when it is available. The simulation and SDR shader remain unchanged. The separately compiled HDR presentation QSB is enabled after admission; the legacy QML runner continues SDR.
 - HDR shader only draws after actual RHI format and output admission; pending hides scene; reject recreates SDR native surface before offering SDR pixels.
 - Revalidate output metadata asynchronously; mismatch triggers SDR fallback. If app is still HDR-capable later, recreate through deliberate re-admission, not in-place relabeling.
 
