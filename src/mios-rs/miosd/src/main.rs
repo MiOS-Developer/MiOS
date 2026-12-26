@@ -4223,9 +4223,10 @@ fn parent_dir(recipe: &str) -> Result<String, Box<dyn std::error::Error>> {
 }
 
 /// The IDE's two local images, in order ([ide]): the devcontainer -- the deployed tree's
-/// [build.images.devcontainer] recipe FROM [image].ref (the FULL MiOS image), tagged as that
-/// target's tag_key names -- and the IDE layer ([ide].containerfile) FROM it, rebuilt whenever
-/// the devcontainer is newer. Both are required: a host that cannot build them reports why.
+/// [build.images.devcontainer] recipe FROM the core image (`ide_base`: the one image every
+/// devcontainer, Codespace and cloud environment runs), tagged [ide].devcontainer_tag -- and
+/// the IDE layer ([ide].containerfile) FROM it, rebuilt whenever the devcontainer is newer.
+/// Both are required: a host that cannot build them reports why.
 /// The IDE's base: the image at `[ide].base_local_key` (the local core-profile build) when
 /// `present` finds it in the store, else the registry ref at `[ide].base_ref_key`. Returns the
 /// ref and whether it is local (a local base newer than the devcontainer stage rebuilds it).
