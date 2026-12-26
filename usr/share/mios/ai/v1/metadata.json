@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5945,
-  "total_metadata_entries": 4467,
-  "total_hints": 4461,
+  "total_files_scanned": 5946,
+  "total_metadata_entries": 4468,
+  "total_hints": 4462,
   "total_functions_indexed": 3647,
-  "total_related_links": 9951,
+  "total_related_links": 9963,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -3276,6 +3276,28 @@
         "usr/share/mios/mios.toml",
         "src/mios-rdp-server",
         "usr/lib/systemd/user/mios-shell.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "docs/design/mios-distributed-resource-fabric.md",
+      "hint": "Canonical L0-L3 architecture design specification for MiOS as a distributed Linux resource fabric (local, localhost, remote), covering CephFS vs fenced RBD locality, gateway vs OSD locality, K3s rescheduling vs Pacemaker VM/session migration, Q12 local-compute + storage-toward-session placement, pressure-aware remote I/O offload, per-account graftable sessions, ADR-0017/0018/0031/0033 reconciliations, and phased 3-blade to 5-blade adoption.",
+      "related": [
+        "docs/design/mios-field-hypervisor.md",
+        "usr/share/doc/mios/manual/sovereign-hypervisor.md",
+        "usr/share/doc/mios/adr/0016-blade-node-topology.md",
+        "usr/share/doc/mios/adr/0017-blade-workload-mobility.md",
+        "usr/share/doc/mios/adr/0018-shutdown-diff-snapshotting-and-boot-cycle-accrual.md",
+        "usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md",
+        "usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md",
+        "usr/share/doc/mios/manual/ch24-cephfs-local-storage-cluster.md",
+        "usr/share/doc/mios/manual/ch66-v5-authority-inversion-and-cephfs-tiering.md",
+        "usr/share/doc/mios/manual/ch73-cephfs-user-subvolumes.md",
+        "usr/share/doc/mios/concepts/aios-engineering-blueprint.md",
+        "usr/share/doc/mios/concepts/architecture.md"
       ],
       "functions": [],
       "doc": null,
@@ -52601,7 +52623,7 @@
     },
     {
       "path": "usr/share/mios/ai/INDEX.md",
-      "hint": "The primary architectural specification and API-surface map for MiOS as a whole system: how an immutable bootc/OCI Fedora workstation is also a local, self-replicating agentic AI OS. Defines the OpenAI-compatible routing (agent-pipe, port key agent_pipe; MiOS-Hermes, port key hermes; prefilter, port key prefilter), the function-named inference lanes (mios-llm-light, port key llm_light, primary + embeddings; mios-llm-heavy vLLM, port key vllm; mios-llm-heavy-alt SGLang, port key sglang), the PostgreSQL+pgvector agent datastore (port key pgvector), the eight Architectural Laws, and the layered mios.toml SSOT.",
+      "hint": "The primary architectural specification and API-surface map for MiOS as a whole system: how an immutable bootc/OCI Fedora workstation is also a local, self-replicating agentic AI OS. Defines the OpenAI-compatible routing (agent-pipe, port key agent_pipe; MiOS-Hermes, port key hermes; prefilter, port key prefilter), the function-named inference lanes (mios-llm-light, port key llm_light, primary + embeddings; mios-llm-heavy, port key llm_heavy, [ai].heavy_engine), the PostgreSQL+pgvector agent datastore (port key pgvector), the eight Architectural Laws, and the layered mios.toml SSOT.",
       "related": [
         "/usr/share/mios/llamacpp/llama-swap.yaml",
         "/usr/share/mios/postgres/schema-init.sql",
@@ -53076,7 +53098,7 @@
     },
     {
       "path": "usr/share/mios/docs/agents/PC-CONTROL-LOCAL.md",
-      "hint": "Explains MiOS's local-only, vision-grounded desktop-automation lane (the \"Computer Use\" capability) \u2014 how screenshot-capture (mios-pc-control / mios-computer-use) is bridged to UI click-coordinates by a local grounding VLM (qwen3-vl:4b on the mios-llm-light lane, or UI-TARS on the gated mios-llm-heavy vLLM lane) and orchestrated by Hermes + opencode, with no cloud APIs. Use to understand how PC/desktop control fits the whole MiOS agent stack.",
+      "hint": "Explains MiOS's local-only, vision-grounded desktop-automation lane (the \"Computer Use\" capability) \u2014 how screenshot-capture (mios-pc-control / mios-computer-use) is bridged to UI click-coordinates by a local grounding VLM (qwen3-vl:4b on the mios-llm-light lane) and orchestrated by Hermes + opencode, with no cloud APIs. Use to understand how PC/desktop control fits the whole MiOS agent stack.",
       "related": [
         "/usr/libexec/mios/mios-pc-control",
         "/usr/libexec/mios/mios-pc-vision",
@@ -53088,7 +53110,7 @@
         "mios-pc-vision",
         "mios-computer-use",
         "mios-llm-light",
-        "mios-llm-heavy-alt",
+        "mios-llm-heavy",
         "mios-hermes-browser",
         "mios-opencode-gateway"
       ],

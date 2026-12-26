@@ -18314,6 +18314,8 @@ determinism.forbidden_modules  MIOS_DETERMINISM_FORBIDDEN_MODULES
 determinism.env_allowed_prefixes  MIOS_DETERMINISM_ENV_ALLOWED_PREFIXES
 determinism.env_allowed_names  MIOS_DETERMINISM_ENV_ALLOWED_NAMES
 determinism.matrix  MIOS_DETERMINISM_MATRIX
+tests.dispatch_golden.no_eval_files  MIOS_TESTS_DISPATCH_GOLDEN_NO_EVAL_FILES
+tests.dispatch_golden.case  MIOS_TESTS_DISPATCH_GOLDEN_CASE
 tests.registration.gate  MIOS_TESTS_REGISTRATION_GATE
 tests.registration.harness  MIOS_TESTS_REGISTRATION_HARNESS
 tests.registration.tool_globs  MIOS_TESTS_REGISTRATION_TOOL_GLOBS
