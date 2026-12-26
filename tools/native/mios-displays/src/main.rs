@@ -341,7 +341,7 @@ fn rule_json(r: &Rule) -> Value {
 }
 
 fn rule_from_json(v: &Value) -> Option<Rule> {
-    let hdr = v
+    let hdr: Option<model::HdrMapping> = v
         .get("hdr")
         .and_then(|h| serde_json::from_value(h.clone()).ok());
     Some(Rule {
