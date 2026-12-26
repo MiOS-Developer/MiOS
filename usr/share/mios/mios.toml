@@ -30489,6 +30489,7 @@ unit = [
     "tests/test-mios-gpu-driver.py",
     "tests/test-mios-portal-build.sh",
     "tests/test-android-portal-themes.py",
+    "tests/test-android-app-only-browser.py",
     "tests/test-android-tv-browser.py",
     "tests/test-android-portal-cold-home.py",
     "tests/test-mios-rdp-bridge.py",

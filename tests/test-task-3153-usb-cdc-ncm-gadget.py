@@ -64,17 +64,37 @@ class TetherTest(unittest.TestCase):
         self.assertEqual(run("bogus").returncode, 64)
 
     def test_no_literals_in_script(self):
-        src = open(SCRIPT).read()
+        with open(SCRIPT) as f:
+            src = f.read()
         self.assertIsNone(re.search(r"192\.168\.|usb0|4ee[0-9a-f]|\b\d+\.\d+\.\d+\.\d+\b", src))
 
     def test_udev_rule(self):
-        rule = open(RULES).read()
+        with open(RULES) as f:
+            rule = f.read()
         body = "\n".join(l for l in rule.splitlines() if not l.startswith("#"))
         self.assertIn("4eeb", body); self.assertIn("4eec", body)
         self.assertNotIn("4ee3", rule)
         ids = {i.split(":")[1] for i in table()["ncm_product_ids"]}
         self.assertEqual(ids, set(re.search(r'idProduct\}=="([^"]+)"', body).group(1).split("|")))
         self.assertFalse(os.path.exists(os.path.join(ROOT, "etc/udev/rules.d/99-mios-ncm.rules")))
+
+    def test_probe_adb_classifies_ncm_rndis_and_adb_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            for tag, state_out, expect_rc, expect_text in (
+                ("ncm", "Pixel 7 Pro\nncm,adb\nncm,adb\n", 0, "state=ok protocol=ncm"),
+                ("rndis", "Pixel 7 Pro\nrndis,adb\nrndis,adb\n", 2, "state=degraded protocol=rndis"),
+                ("adb", "Pixel 7 Pro\nadb\nadb\n", 1, "state=adb_only protocol=none"),
+            ):
+                fake_adb = os.path.join(d, f"fake-adb-{tag}")
+                with open(fake_adb, "w") as f:
+                    f.write(f"#!/bin/sh\nprintf '{state_out}'\n")
+                os.chmod(fake_adb, 0o755)
+                env = dict(os.environ, MIOS_ADB=f"sh {fake_adb}")
+                r = subprocess.run(["bash", SCRIPT, "probe_adb", "TEST-SERIAL"], env=env, capture_output=True, text=True)
+                self.assertEqual(r.returncode, expect_rc, r.stdout + r.stderr)
+                self.assertIn(expect_text, r.stdout)
+        r_missing = subprocess.run(["bash", SCRIPT, "probe_adb"], capture_output=True, text=True)
+        self.assertEqual(r_missing.returncode, 64)
 
 
 if __name__ == "__main__":
