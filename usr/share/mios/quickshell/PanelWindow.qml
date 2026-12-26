@@ -430,7 +430,8 @@ QS.PanelWindow {
     onRevealChanged: if (reveal) reveal.topSurface = pill
     Component.onDestruction: if (reveal && reveal.topSurface === pill) reveal.topSurface = null
     // islandShown: the top row's reveal, or a notification growing out of the island (EdgeReveal.qml).
-    visible: (!overFullscreen || reveal.islandShown) && !reserveRebuild
+    // Volume feedback must reveal the actual island over fullscreen without reserving desktop space.
+    visible: (!overFullscreen || reveal.islandShown || volumeOsd) && !reserveRebuild
     color: "transparent"
     // Input: desktop, the row; mobile, the pill and the shell-drawn tabs only -- the compositor's tabs under this
     // transparent surface must receive their own taps (hyprbars ignores input under a layer surface).
@@ -531,8 +532,8 @@ QS.PanelWindow {
     // ---- scroll volume ([desktop.topbar] volume_scroll*, volume_osd_ms) ------------------------------------------------
     // The wheel anywhere on the island steps the default sink's volume (one step per wheel notch; high-resolution
     // wheels and touchpads accumulate to a notch). Every volume or mute change -- the wheel, a media key, another app --
-    // shows the level as a percentage chip in the island for volume_osd_ms, also when the sound item is hidden
-    // ([desktop.topbar.visibility] sound = false); while the sound item is shown its own percentage carries it.
+    // shows a distinct percentage chip in the island for volume_osd_ms, whether or not the persistent
+    // sound item is shown; the island itself is revealed over a fullscreen window while the chip is active.
     readonly property bool volumeScroll: bar.volume_scroll !== false
     readonly property real volumeStepPct: bar.volume_scroll_step_pct > 0 ? bar.volume_scroll_step_pct : 5
     readonly property real volumeMax: (bar.volume_max_pct > 0 ? bar.volume_max_pct : 100) / 100
@@ -782,12 +783,12 @@ QS.PanelWindow {
                 }
 
             }
-            // The scroll-volume percentage: a chip of the island's own glass centred over the row, shown for
-            // volume_osd_ms after every volume or mute change while the sound item (which carries the level itself)
-            // is hidden or the island is too narrow for it (mobile). Above the row so a crowded row never hides it.
+            // Distinct button feedback even with the persistent sound glyph visible: use the same island glass
+            // and timer for all volume/mute events, including system keys and controllers. Above the row,
+            // so a crowded row cannot hide the chip.
             GlassSurface {
                 id: volumeChip
-                visible: pill.volumeOsd && pill.volumePct >= 0 && (!soundGlyph.visible || pill.mobile)
+                visible: pill.volumeOsd && pill.volumePct >= 0
                 anchors.centerIn: parent
                 height: Glass.control   // a chip inside the bar: concentric with the island (inset all round)
                 width: Math.min(parent.width - 2 * Glass.inset, volumeChipText.implicitWidth + 2 * Glass.inset)
@@ -795,7 +796,7 @@ QS.PanelWindow {
                 Glyph {
                     id: volumeChipText
                     anchors.centerIn: parent
-                    text: pill.volumeText
+                    text: "Volume " + pill.volumeText
                     font.bold: true
                     color: pill.theme.fg
                     Accessible.name: "Volume " + (pill.volumeMuted ? "muted" : pill.volumePct + "%")
