@@ -34817,8 +34817,8 @@ WantedBy = 'multi-user.target'
 
 [units."hermes-worker-firstboot.service".Unit]
 comment = "# AI-hint: Oneshot that seeds the non-thin Hermes WORKER config (/var/lib/mios/hermes-worker/config.yaml) from the vendor template before hermes-worker.service starts.\n# AI-doc: usr/share/doc/mios/manual/system.md"
-Description = "'MiOS' Hermes-Worker first-boot config seed (:8643 non-thin worker)"
-Documentation = 'https://github.com/mios-dev/MiOS'
+Description = "MiOS Hermes-Worker first-boot config seed"
+Documentation = 'https://github.com/mios-developer/MiOS'
 After = 'local-fs.target systemd-tmpfiles-setup.service'
 Before = 'hermes-worker.service multi-user.target'
 ConditionPathExists = '/usr/libexec/mios/hermes-worker-firstboot'
