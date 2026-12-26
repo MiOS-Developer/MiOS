@@ -8,12 +8,22 @@ KeyboardLayout {
     id: keys
     loginOnly: true
     required property var field
-    signal navigate(string key)
+    signal fieldNavigation(string key)
     required property string devicesPath
     signal cancelRequested()
 
     property bool manual: false
     property bool expanded: true
+    // The desktop's controller highlight does not require a text field to
+    // surrender its target. Cage has no desktop OSK bridge, so with no
+    // physical keyboard the greeter's own grid takes keyboard focus while
+    // continuing to edit only the selected local login field.
+    property bool deviceScanReady: false
+    property bool physicalKeyboardPresent: false
+    readonly property bool controllerFocusMode: expanded && deviceScanReady && !physicalKeyboardPresent
+    // Same highlight/activation property as the authenticated dock's
+    // VirtualKeyboard. No desktop bridge is opened in the greeter.
+    navActive: controllerFocusMode && activeFocus
     visible: expanded
     onCharacter: (value, xkbKey) => edit(value)
     onBackspace: edit("Backspace")
@@ -28,7 +38,7 @@ KeyboardLayout {
             if (key === "Left") field.input.cursorPosition = Math.max(0, field.input.cursorPosition - 1)
             else field.input.cursorPosition = Math.min(field.input.length, field.input.cursorPosition + 1)
         } else {
-            navigate(key)
+            fieldNavigation(key)
             if (keepGrid && keys.visible && keys.enabled)
                 Qt.callLater(() => keys.forceActiveFocus())
         }
@@ -38,9 +48,15 @@ KeyboardLayout {
         shiftActive = false
         capsActive = false
         symbolsActive = false
+        ctrlActive = false
+        altActive = false
+        superActive = false
     }
     onFieldChanged: resetModifiers()
-    onExpandedChanged: resetModifiers()
+    onExpandedChanged: {
+        resetModifiers()
+        if (expanded) home()
+    }
 
     function toggle() {
         manual = true
@@ -69,8 +85,16 @@ KeyboardLayout {
         path: keys.devicesPath
         printErrors: false
         preload: true
-        onLoaded: if (!keys.manual) keys.expanded = !keys.hasKeyboard(text())
-        onLoadFailed: if (!keys.manual) keys.expanded = true
+        onLoaded: {
+            keys.physicalKeyboardPresent = keys.hasKeyboard(text())
+            keys.deviceScanReady = true
+            if (!keys.manual) keys.expanded = !keys.physicalKeyboardPresent
+        }
+        onLoadFailed: {
+            keys.physicalKeyboardPresent = false
+            keys.deviceScanReady = true
+            if (!keys.manual) keys.expanded = true
+        }
     }
     Timer {
         interval: 3000
