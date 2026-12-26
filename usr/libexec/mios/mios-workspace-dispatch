@@ -688,12 +688,17 @@ def review_snapshot(key, workers, relay, registry, now):
     for worker, (pane, kind, _, _, original) in workers.items():
         current = workers.current.get(worker, original)
         report = reports.get(worker)
-        if (kind != "headless-waiting" or worker not in workers.launches or worker in pending_mail
+        # Interactive completion is reviewed from bound receipts, not a
+        # headless adapter status. This snapshot never grants a claim.
+        if (kind != "headless-waiting" and WAKE.get(kind) != "type") or (
+                worker not in workers.launches or worker in pending_mail
                 or relay["agents"].get(worker, {}).get("paused") or relay["agents"][key].get("paused")
                 or tasks.get(current, {}).get("status") in ("paused", "suspended")
                 or workers.activity.get(worker) == "parked"):
             continue
-        if workers.activity.get(worker) == "done":
+        if (workers.activity.get(worker) == "done" or
+                (report and report["status"] == "received" and
+                 tasks.get(current, {}).get("status") == "completed")):
             completed.append((worker, current, workers.launches[worker]))
         if (not report or report["created"] <= workers.changed.get(worker, 0)
                 or report["created"] < sent.get(worker, 0)):
@@ -718,12 +723,13 @@ def roadmap_hint(snapshot):
     # Only numeric identifiers from the registry enter a head prompt.
     numbers = [str(t["number"]) for t in snapshot["candidates"]
                if type(t.get("number")) is int and t["number"] > 0][:24]
-    if not numbers:
-        return "", ""
-    hint = " Roadmap shortlist " + ",".join(numbers) + ". Recheck --worker-next, review and release before --worker-refill and MCP /goal."
-    if not snapshot["completed"]:
+    hint = (" Roadmap shortlist " + ", ".join(numbers) + ". Recheck --worker-next, review and release before --worker-refill and MCP /goal.") if numbers else ""
+    # ACK is not review approval; a bound report needs review even without
+    # a ready task. Only a state change can consume this notification.
+    reports = [(w["worker_id"], w["from_task_id"], w["report_id"]) for w in snapshot.get("waiting", [])]
+    if not reports and (not numbers or not snapshot["completed"]):
         return "", hint
-    payload = [snapshot["head"], snapshot["completed"], numbers]
+    payload = [snapshot["head"], snapshot["completed"], reports, numbers]
     return "rotation:" + hashlib.sha256(json.dumps(payload).encode()).hexdigest(), hint
 
 
@@ -731,8 +737,11 @@ def refresh_review(key, workers, cwd, state, last, now, head_pane=None):
     # Refresh during compaction and backpressure. No queue mutation or extra prompts.
     import tempfile
     tag = "sample:" + key
-    if not workers or not isinstance(workers, Roster) or now - last.get(tag, -HEAD_INTERVAL) < HEAD_INTERVAL:
+    if not workers or not isinstance(workers, Roster):
         return
+    if now - last.get(tag, -HEAD_INTERVAL) < HEAD_INTERVAL:
+        cached = last.get("review:" + key)
+        return cached if cached and cached["expires"] > now else None
     last[tag] = now
     native = API["mios_worker_launch"]
     tmp = None
@@ -749,6 +758,7 @@ def refresh_review(key, workers, cwd, state, last, now, head_pane=None):
             tmp = Path(out.name)
             json.dump(snapshot, out, separators=(",", ":"))
         tmp.replace(target)
+        last["review:" + key] = snapshot
         return snapshot
     except (OSError, ValueError, KeyError, TypeError, IndexError, native.Blocked):
         print("workspace refill sample unavailable", flush=True)
@@ -969,7 +979,10 @@ def deliver_typed(dest, details, head_pane, is_head, ids, text, interval, last, 
     if dry:
         print("would wake", pane, len(ids), WAKE.get(kind, "none"))
         return False
-    entry = last.setdefault(tag, dict(count=0, at=0, first=now, reason="", flagged=False))
+    # A new receipt/rotation is not an exhausted old wake attempt.
+    fingerprint = tuple(sorted(ids))
+    if entry is None or entry.get("ids") != fingerprint:
+        entry = last[tag] = dict(count=0, at=0, first=now, reason="", flagged=False, ids=fingerprint)
     spent = entry["count"] >= WAKE_ATTEMPTS
     rested = now - entry["at"] >= WAKE_RETRY
     reason = ("no-method" if WAKE.get(kind) != "type" else "unanswered" if spent and rested
@@ -1078,8 +1091,13 @@ def dispatch(state, seen, last, dry=False):
             lost = {tag: p for tag, p in lost.items() if tag not in seen}
             if WAKE.get(kind) != "queue":
                 try:
-                    text = WAKE_TEXT + (UNDELIVERABLE_TEXT.format(panes=",".join(sorted(lost.values()))) if lost else "")
-                    if deliver_typed(dest, details, head[0], is_head, ids + sorted(lost), text, interval, last, now, dry):
+                    # The typed head must see completed/review-ready work
+                    # even after inbox ACK clears the original message.
+                    review_ids = [rotation] if is_head and rotation else []
+                    text = WAKE_TEXT + (" Review/refill via --worker-next." if review_ids else "")
+                    if lost:
+                        text += UNDELIVERABLE_TEXT.format(panes=",".join(sorted(lost.values())))
+                    if deliver_typed(dest, details, head[0], is_head, ids + sorted(lost) + review_ids, text, interval, last, now, dry):
                         seen.update(lost)
                 except (OSError, ValueError, subprocess.SubprocessError):
                     print("workspace wake deferred", pane, flush=True)
