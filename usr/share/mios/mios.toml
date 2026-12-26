@@ -404,7 +404,7 @@ unresolved = [
 # [ssot_tables] -- Shrink-only register: top-level SSOT tables no code reads.
 # ----------------------------------------------------------------------------
 [ssot_tables]
-doc = "A top-level table nothing reads is dead SSOT: it looks operator-tunable and is not, and every edit to it is silently ignored. The gate demands ACCESS-SHAPED evidence of consumption -- a direct index of the parsed SSOT, a toml-get lookup, a quoted dotted path naming a real key, the [dotfiles.registry] manifest, or a resolver-projected MIOS_<TABLE>_* variable derived from the table's own keys appearing in a hand-written consumer -- because name-appearance was measured and rejected: any doc sentence or word collision kept a dead table alive (task_940, and the task_941 measurement that closed the text-search direction). Projection surfaces are NOT consumption: the generated globals twins render every table and seed-db-config mirrors nearly every table into config_kv wholesale, so crediting either would make the gate vacuous again. Each entry here is a table whose consumption is currently broken, accepted deliberately while its wiring lands: browser (family/flags reach no browser launcher; MIOS_BROWSER_AI_* belongs to [browser_ai]), hwcaps (ld_so_hwcaps_autoselect and native_rebuild reach no consumer; the rebuild script they describe is absent), preflight (the Windows preflight reads none of its thresholds), repos (its repo definitions feed no dnf/bootc surface). Draining an entry: wire a real consumer or delete the table, then lower max_unconsumed. Gate: check_no_inert_ssot_tables."
+doc = "A top-level table nothing reads is dead SSOT: it looks operator-tunable and is not, and every edit to it is silently ignored. The gate demands ACCESS-SHAPED evidence of consumption -- a direct index of the parsed SSOT, a toml-get lookup, a quoted dotted path naming a real key, the [dotfiles.registry] manifest, or a resolver-projected MIOS_<TABLE>_* variable derived from the table's own keys appearing in a hand-written consumer -- because name-appearance was measured and rejected: any doc sentence or word collision kept a dead table alive (task_940, and the task_941 measurement that closed the text-search direction). Projection surfaces are NOT consumption: the generated globals twins render every table and seed-db-config mirrors nearly every table into config_kv wholesale, so crediting either would make the gate vacuous again. Each entry here is a table whose consumption is currently broken, accepted deliberately while its wiring lands: browser (family/flags reach no browser launcher; MIOS_BROWSER_AI_* belongs to [browser_ai]), hwcaps (ld_so_hwcaps_autoselect and native_rebuild reach no consumer; the rebuild script they describe is absent), preflight (the Windows preflight reads none of its thresholds). Draining an entry: wire a real consumer or delete the table, then lower max_unconsumed. Gate: check_no_inert_ssot_tables."
 max_unconsumed = 14
 unconsumed = [
   "boot_trust",                        # read only by tests/test-task-3412-prove-boot-trust-persistent.py
@@ -21055,7 +21055,8 @@ power_profiles = [
 app_menu   = true
 workspaces = false
 network    = false
-sound      = false
+sound      = true
+brightness = true
 batteries  = true
 sysmon     = false
 date       = false
@@ -21244,7 +21245,7 @@ app_menu             = true             # right dot opens the focused app's expo
 # the island_hold leaves have run, so it never runs under a tab.
 island_motion        = "fadeIn"                   # [desktop.hyprland] animations leaf the island moves on (the curve the tabs rise on)
 island_date_format   = "d MMM"                    # the island's date, shorter than [desktop.topbar].date_format to fit between the tabs
-island_yield         = ["workspaces", "fps", "date", "sound", "notifications"]   # island items that give way, in this order, where the room between the tabs is too small for all
+island_yield         = ["workspaces", "fps", "date", "sound", "brightness", "notifications"]   # island items that give way, in this order, where the room between the tabs is too small for all
 island_hold          = ["windowsOut", "fadeOut"]  # leaves that must have run (a closing window and its tabs melting) before it widens
 # Left-dot window controls, in order. {address} is the target window (0x...), validated by the shell.
 window_controls = [

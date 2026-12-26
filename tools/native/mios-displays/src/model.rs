@@ -4,6 +4,9 @@
 
 use serde_json::Value;
 
+pub const HDR_SDR_BRIGHTNESS_MIN: f64 = 0.5;
+pub const HDR_SDR_BRIGHTNESS_MAX: f64 = 2.0;
+
 /// Current compositor HDR mapping; these are read back, not EDID overrides.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HdrMapping {
@@ -185,6 +188,7 @@ impl Monitor {
             "modes": self.modes().iter().map(Mode::render).collect::<Vec<_>>(),
             "physical_mm": [self.physical_w_mm, self.physical_h_mm],
             "hdr": self.hdr,
+            "hdr_sdr_range": self.hdr.as_ref().map(|_| serde_json::json!({ "min": HDR_SDR_BRIGHTNESS_MIN, "max": HDR_SDR_BRIGHTNESS_MAX })),
         })
     }
 }
@@ -371,7 +375,7 @@ impl Change {
             rule.disabled = d;
         }
         if let Some(b) = self.sdr_brightness {
-            if !b.is_finite() || !(0.5..=2.0).contains(&b) {
+            if !b.is_finite() || !(HDR_SDR_BRIGHTNESS_MIN..=HDR_SDR_BRIGHTNESS_MAX).contains(&b) {
                 return Err("HDR SDR brightness must be between 0.5 and 2.0".into());
             }
             if rule.disabled {
