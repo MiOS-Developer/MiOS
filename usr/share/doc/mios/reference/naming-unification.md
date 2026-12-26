@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 15143 keys.
+Registry total: 15168 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -190,7 +190,7 @@ Registry total: 15143 keys.
 | `appearance` | 6 | `MIOS_APPEARANCE_` |
 | `graphics` | 5 | `MIOS_GRAPHICS_` |
 | `ai` | 99 | `MIOS_AI_` |
-| `desktop` | 1295 | `MIOS_DESKTOP_` |
+| `desktop` | 1296 | `MIOS_DESKTOP_` |
 | `image` | 32 | `MIOS_IMAGE_` |
 | `install` | 4 | `MIOS_INSTALL_` |
 | `bootc_install` | 6 | `MIOS_BOOTC_INSTALL_` |
@@ -224,7 +224,7 @@ Registry total: 15143 keys.
 | `host` | 36 | `MIOS_HOST_` |
 | `wsl2` | 58 | `MIOS_WSL2_` |
 | `terminal` | 127 | `MIOS_TERMINAL_` |
-| `theme` | 558 | `MIOS_THEME_` |
+| `theme` | 561 | `MIOS_THEME_` |
 | `branding` | 27 | `MIOS_BRANDING_` |
 | `btop` | 61 | `MIOS_BTOP_` |
 | `dashboard` | 9 | `MIOS_DASHBOARD_` |
@@ -259,7 +259,7 @@ Registry total: 15143 keys.
 | `kargs` | 9 | `MIOS_KARGS_` |
 | `testing` | 29 | `MIOS_TESTING_` |
 | `pipeline` | 26 | `MIOS_PIPELINE_` |
-| `langx` | 3 | `MIOS_LANGX_` |
+| `langx` | 11 | `MIOS_LANGX_` |
 | `template_validation` | 2 | `MIOS_TEMPLATE_VALIDATION_` |
 | `template_gate` | 3 | `MIOS_TEMPLATE_GATE_` |
 | `resolver` | 4 | `MIOS_RESOLVER_` |
@@ -270,13 +270,13 @@ Registry total: 15143 keys.
 | `legibility` | 67 | `MIOS_LEGIBILITY_` |
 | `eval` | 5 | `MIOS_EVAL_` |
 | `ci` | 146 | `MIOS_CI_` |
-| `tests` | 13 | `MIOS_TESTS_` |
+| `tests` | 15 | `MIOS_TESTS_` |
 | `determinism` | 7 | `MIOS_DETERMINISM_` |
 | `layers` | 36 | `MIOS_LAYERS_` |
 | `atlas` | 8 | `MIOS_ATLAS_` |
 | `variants` | 67 | `MIOS_VARIANTS_` |
 | `ps5` | 30 | `MIOS_PS5_` |
-| `spec` | 83 | `MIOS_SPEC_` |
+| `spec` | 94 | `MIOS_SPEC_` |
 | `profiles` | 15 | `MIOS_PROFILES_` |
 | `rust` | 110 | `MIOS_RUST_` |
 | `tools` | 3 | `MIOS_TOOLS_` |

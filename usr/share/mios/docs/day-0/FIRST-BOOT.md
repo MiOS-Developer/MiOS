@@ -48,7 +48,7 @@ it, and what to do if a step fails.
      hermes-agent and agent-pipe).
    - Provisions the llama.cpp **GGUF models** under
      `/usr/share/mios/llamacpp/models` (normally baked by
-     `automation/38-llamacpp-prep.sh`; otherwise fetched from Hugging Face).
+     `automation/73-model-prep.sh`; otherwise fetched from Hugging Face).
    - Writes `/var/lib/mios/.ai-firstboot-done` **only** when both the venv and
      the GGUFs are present, so a network-less first boot simply retries next time.
 5. The **AI plane** comes up (host services + Quadlets, all wanted by
@@ -58,7 +58,7 @@ it, and what to do if a step fails.
      auto-swap + KV-cache paging. It serves the everyday models, the
      `mios-opencode` coder model, **and embeddings** (`nomic-embed-text`,
      OpenAI-compat `/v1/embeddings`).
-   - `mios-pgvector.service` (:5432) — PostgreSQL + pgvector, the unified
+   - `mios-pgvector.service` (:8600) — PostgreSQL + pgvector, the unified
      agent-plane datastore. On **first** init it runs
      `/usr/share/mios/postgres/schema-init.sql` (idempotent DDL incl.
      `CREATE EXTENSION vector`), creating the `agent_memory`, `event`,
@@ -71,13 +71,14 @@ it, and what to do if a step fails.
    - `mios-agent-pipe.service` (port key `agent_pipe`) — the orchestrator (router + refine +
      council/swarm fan-out + critic/polish) that fronts Hermes for every
      gateway; depends on `hermes-agent` and `mios-pgvector`.
-   - The heavy lanes `mios-llm-heavy.service` (port key `vllm`, vLLM) and
-     `mios-llm-heavy-alt.service` (port key `sglang`, SGLang) stay **gated/off-by-default** (VRAM)
+   - The heavy lane `mios-llm-heavy.service` (port key `llm_heavy`, `8520`;
+     `[ai].heavy_engine` default `"auto"` using `llama.cpp`, with
+     `"llamacpp"` or `"llamacpp-vulkan"` pins) stays **gated/off-by-default** (VRAM)
      until enabled in `mios.toml` and reachable.
 6. **Cockpit** lands on **:9090** over TLS with the platform CA.
 
 > Inference engines are named by **function**, not by upstream tool:
-> `mios-llm-light` / `mios-llm-heavy` / `mios-llm-heavy-alt`. `mios-llm-light`
+> `mios-llm-light` / `mios-llm-heavy`. `mios-llm-light`
 > (`ghcr.io/mostlygeek/llama-swap`) and the OpenAI/Ollama-compatible API are
 > legitimate upstream references; only the MiOS *unit identity* is `mios-llm-*`.
 > There is no longer an `ollama`, `qdrant`, or the legacy datastore service — inference and
@@ -101,7 +102,7 @@ curl -s "http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1/embeddings" -d '{"model":"n
 ```
 
 Expect: the git-backed root present (`test -d /.git`), pgvector accepting
-connections on :5432, `mios-llm-light` serving its model map, and the
+connections on :8600, `mios-llm-light` serving its model map, and the
 agent-pipe/Hermes pair answering on the unified endpoint.
 
 ## First-boot ordering diagram
@@ -120,7 +121,7 @@ systemd-firstboot.service
         │
         └──► AI plane (Quadlets + host services)
                 ├──► mios-llm-light.service    (port key `llm_light` — primary inference + embeddings)
-                ├──► mios-pgvector.service     (:5432  — schema init on first run)
+                ├──► mios-pgvector.service     (:8600  — schema init on first run)
                 ├──► hermes-agent.service      (port key `hermes` — OpenAI gateway)
                 └──► mios-agent-pipe.service   (port key `agent_pipe` — orchestrator, fronts Hermes)
 ```

@@ -435,6 +435,7 @@ is generated, its generator is here.
 <!-- MIOS-GEN:index:usr/lib/mios/*.py -->
 | File | What it is |
 |---|---|
+| `usr/lib/mios/agent-pipe/bench_mios_mcp_transport.py` | Measure warm MCP adapter latency or compare read-only Python and Rust stdio replies. |
 | `usr/lib/mios/agent-pipe/context_compactor.py` | Hierarchical semantic context compactor and invariant pinning manager in agent-pipe (task_619, task_620). |
 | `usr/lib/mios/agent-pipe/council.py` | Multi-agent 3-peer council swarm and weighted Byzantine consensus engine in agent-pipe (task_599, task_600). |
 | `usr/lib/mios/agent-pipe/macaroon_auth.py` | Ephemeral HMAC Macaroon minter and attenuated caveat verifier in agent-pipe (task_667, task_668). |
@@ -995,7 +996,7 @@ is generated, its generator is here.
 | `usr/lib/mios/test_mios_people.py` | Tests that the people of MiOS come from mios.toml (SSOT ADDS USERS): [users.<name>] is checked against [accounts.people], the login database follows it (added, updated, switched off, never deleted,... |
 | `usr/lib/mios/test_mios_userdb_render.py` | Tests that mios-userdb-render makes the people of the login database resolve through nss-systemd: records written only when [accounts].apply names "userdb", never the owner, a local name, a service... |
 
-<!-- derived from the AI-hint headers of 559 file(s) matching usr/lib/mios/*.py -->
+<!-- derived from the AI-hint headers of 560 file(s) matching usr/lib/mios/*.py -->
 <!-- /MIOS-GEN:index:usr/lib/mios/*.py -->
 
 ## Cross-refs

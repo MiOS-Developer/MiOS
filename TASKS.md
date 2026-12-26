@@ -65,9 +65,9 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1813 |
+| pending | 1811 |
 | in_progress | 82 |
-| completed | 1933 |
+| completed | 1935 |
 | incomplete | 20 |
 | cancelled | 25 |
 | total | 3873 |
@@ -851,7 +851,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_710` Automated out-of-tree module compilation, MOK signature verification, and cache test suite -- completed · P2 · size S · depends_on task_2942
 - `task_947` PREFLIGHT-01: three of [preflight]'s five thresholds are a spec for checks that were never written -- completed · P2 · size M · depends_on task_962
 - `task_949` HWCAPS-01: build the glibc-hwcaps rebuild stage [hwcaps] specifies -- pending · P3 · size M · depends_on task_940
-- `task_950` REPOS-01: offline-first repo rendering restates [repos] in three places instead of reading it -- pending · P2 · size M · depends_on task_962
+- `task_950` REPOS-01: offline-first repo rendering restates [repos] in three places instead of reading it -- completed · owner mios-repo-projection · P2 · size M · depends_on task_962
 - `task_963` PFDISK-01: the build-disk floor is measured with a rounding-up tool -- pending · P3 · size S
 - `task_968` PYSYNTAX-01: the globals renderer did not parse, and the gate blamed the output -- completed · P1 · size S
 - `task_971` UKICMD-01: a swallowed parse error deletes kernel arguments, and --check certifies the result -- completed · P0 · size M
@@ -2588,7 +2588,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_1665` Port the greenboot AI-plane required health check to a static Rust binary -- pending · P2 · size M · depends_on task_1653
 - `task_1666` Port the remaining greenboot required.d/wanted.d checks into the shared Rust greenboot crate -- pending · P2 · size M · depends_on task_1665
 - `task_1667` Port mios-db to a Rust shared-state CLI with out-of-band SQL binding -- pending · P2 · size L · depends_on task_1653
-- `task_1668` Port mios-doctor to a miosd doctor health-probe subcommand -- pending · P2 · size L · depends_on task_1653
+- `task_1668` Port mios-doctor to a miosd doctor health-probe subcommand -- completed · owner mios-doctor-probes · P2 · size L · depends_on task_1653
 - `task_1669` Absorb mios-ssot-regen orchestration into a miosd ssot-regen subcommand with real exit aggregation -- pending · P2 · size S
 - `task_1670` Port hermes-worker-firstboot to a small idempotent Rust unit binary (the firstboot port template) -- pending · P2 · size S · depends_on task_1654
 - `task_1671` Port libvirtd-firstboot to Rust on the firstboot-crate template -- pending · P2 · size M · depends_on task_1670

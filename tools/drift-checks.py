@@ -2893,6 +2893,7 @@ def check_verb_backends() -> int:
 
 def check_dag_integrity() -> int:
     import os, sys, re
+    from collections import defaultdict
     root = os.environ.get("MIOS_DRIFT_ROOT", ".")
     violations = []
 
@@ -2901,28 +2902,72 @@ def check_dag_integrity() -> int:
         os.path.join(root, "usr/share/containers/systemd"),
     ]
 
+    # Directed ordering graph: A -> B means A must run before B
+    # (B has After=A, or A has Before=B).
+    edges = defaultdict(set)
+    units = set()
+
     for d in _scan(root, *scan_dirs):
         for f in os.listdir(d):
             fpath = os.path.join(d, f)
-            if not os.path.isfile(fpath) or not f.endswith((".service", ".container", ".pod")):
+            if not os.path.isfile(fpath) or not f.endswith((".service", ".container", ".pod", ".target", ".socket")):
                 continue
+            if f.endswith(".container"):
+                unit_name = f[:-10] + ".service"
+            elif f.endswith(".pod"):
+                unit_name = f[:-4] + "-pod.service"
+            else:
+                unit_name = f
+            units.add(unit_name)
             try:
                 with open(fpath, "r", encoding="utf-8", errors="ignore") as fh:
                     content = fh.read()
 
                 after_requires_targets = []
                 for line in content.splitlines():
-                    m = re.match(r"^[ \t]*(After|Requires)[ \t]*=[ \t]*(.*)$", line, re.IGNORECASE)
+                    m = re.match(r"^[ \t]*(After|Before|Requires)[ \t]*=[ \t]*(.*)$", line, re.IGNORECASE)
                     if m:
-                        after_requires_targets.extend(m.group(2).split())
+                        key = m.group(1).lower()
+                        vals = m.group(2).split()
+                        if key in ("after", "requires"):
+                            after_requires_targets.extend(vals)
+                        if key == "after":
+                            for v in vals:
+                                edges[v].add(unit_name)
+                        elif key == "before":
+                            for v in vals:
+                                edges[unit_name].add(v)
 
-                is_local_img = "Image=localhost/" in content
-                is_webtools_pod = f == "mios-webtools.pod"
-                if is_local_img or is_webtools_pod:
-                    if "mios-webtools-firstboot.service" not in after_requires_targets:
-                        violations.append(f"{f} uses local image/pod but lacks 'After=... mios-webtools-firstboot.service'")
+                if f.endswith((".service", ".container", ".pod")):
+                    is_local_img = "Image=localhost/" in content
+                    is_webtools_pod = f == "mios-webtools.pod"
+                    if is_local_img or is_webtools_pod:
+                        if "mios-webtools-firstboot.service" not in after_requires_targets:
+                            violations.append(f"{f} uses local image/pod but lacks 'After=... mios-webtools-firstboot.service'")
             except OSError:
                 pass
+
+    # Verify the ordering graph is acyclic (a true DAG).
+    color = defaultdict(int)  # 0=white, 1=gray, 2=black
+    reported_cycles = set()
+
+    def _dfs(u: str, path: list[str]) -> None:
+        color[u] = 1
+        for v in sorted(edges.get(u, ())):
+            if color[v] == 1:
+                idx = path.index(v)
+                cyc = path[idx:] + [v]
+                sig = " -> ".join(cyc)
+                if sig not in reported_cycles:
+                    reported_cycles.add(sig)
+                    violations.append(f"systemd ordering cycle detected: {sig}")
+            elif color[v] == 0:
+                _dfs(v, path + [v])
+        color[u] = 2
+
+    for u in sorted(units | set(edges.keys())):
+        if color[u] == 0:
+            _dfs(u, [u])
 
     if violations:
         for v in sorted(violations):

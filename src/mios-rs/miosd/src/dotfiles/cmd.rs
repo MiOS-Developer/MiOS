@@ -169,7 +169,7 @@ fn run_engine(verb: &str, names: &[String]) -> (i32, String) {
     }
 }
 
-const USAGE: &str = "usage: miosd dotfiles <status|diff|sync> [surface...]\n  status        list surfaces + which apply here + up-to-date/would-change\n  diff [names]  preview what sync WOULD write to your HOME (writes nothing)\n  sync [names]  apply the SSOT dotfiles to your HOME (backup-safe, HOME-scoped)\n  sync --bridge-only  regenerate only the /etc/mios/theme bridge (boot oneshot)\n";
+const USAGE: &str = "usage: miosd dotfiles <status|diff|sync> [surface...]\n  status        list surfaces + which apply here + up-to-date/would-change\n  diff [names]  preview what sync WOULD write to your HOME (writes nothing)\n  sync [names]  apply the SSOT dotfiles to your HOME (backup-safe, HOME-scoped)\n  sync --bridge-only  regenerate only the /etc/mios/theme bridge (boot oneshot)\n  sync --apply-home|--check|--global  global theme refresh: bridge, surfaces, optional HOME apply, icons (task 2028)\n";
 
 /// Entry point. Returns the process exit code; unknown subcommand is 2 so callers can fall back.
 pub fn run(args: &[String]) -> i32 {
@@ -185,8 +185,8 @@ pub fn run(args: &[String]) -> i32 {
         }
         "status" | "diff" => dry(cmd == "status", &rest),
         "sync" | "apply" => {
-            if rest.iter().any(|a| a == "--bridge-only") {
-                return bridge_only();
+            if super::sync_theme::selects(&rest) {
+                return super::sync_theme::run(&rest, &mut std::io::stdout(), &mut std::io::stderr());
             }
             sync(&rest)
         }
@@ -248,21 +248,6 @@ fn sync(names: &[String]) -> i32 {
         eprintln!("[miosd dotfiles] one or more surfaces were REFUSED by the engine's HOME-scope backstop -- left untouched");
     }
     rc_for(rc, refused)
-}
-
-/// Theme bridge for the boot oneshot. The bridge writer is still the helper script; its exit status is
-/// passed through so the unit's degrade-open fallback and `SuccessExitStatus=0 1` behave as before.
-fn bridge_only() -> i32 {
-    let helper = std::env::var_os("MIOS_SYNC_THEME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root().join("usr/libexec/mios/mios-sync-theme"));
-    match Command::new(&helper).arg("--bridge-only").status() {
-        Ok(s) => s.code().unwrap_or(1),
-        Err(e) => {
-            eprintln!("[miosd dotfiles] cannot run {}: {e}", helper.display());
-            127
-        }
-    }
 }
 
 #[cfg(test)]

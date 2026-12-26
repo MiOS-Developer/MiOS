@@ -369,8 +369,41 @@ fn restore(p: &Value) -> Result<Vec<Monitor>, String> {
 
 // ---- commands ---------------------------------------------------------------------------------
 
+// Report actual hardware brightness only when the kernel links exactly one backlight
+// to exactly one matching DRM connector. Do not guess that a laptop panel's backlight
+// belongs to an external, duplicated, remote, or otherwise unidentified output.
+fn hardware_brightness(output: &str) -> Option<u64> {
+    let suffix = format!("-{output}");
+    let connectors: Vec<PathBuf> = fs::read_dir("/sys/class/drm").ok()?.flatten()
+        .filter(|entry| entry.file_name().to_str().is_some_and(|name|
+            name.starts_with("card") && name.ends_with(&suffix)))
+        .filter_map(|entry| entry.path().canonicalize().ok())
+        .collect();
+    let [connector] = connectors.as_slice() else { return None };
+    let devices: Vec<PathBuf> = fs::read_dir("/sys/class/backlight").ok()?.flatten()
+        .filter_map(|entry| entry.path().canonicalize().ok())
+        .filter(|path| path.starts_with(connector))
+        .collect();
+    let [device] = devices.as_slice() else { return None };
+    let read = |key: &str| -> Option<u64> {
+        fs::read_to_string(device.join(key)).ok()?.trim().parse().ok()
+    };
+    let max = read("max_brightness")?;
+    let actual = read("actual_brightness")?;
+    if max == 0 || actual > max { return None }
+    Some(((actual as f64 / max as f64) * 100.0).round() as u64)
+}
+
 fn monitors_json(ms: &[Monitor]) -> Value {
-    Value::Array(ms.iter().map(Monitor::to_json).collect())
+    Value::Array(ms.iter().map(|monitor| {
+        let mut value = monitor.to_json();
+        if !monitor.disabled {
+            if let Some(percent) = hardware_brightness(&monitor.name) {
+                value["backlight_percent"] = json!(percent);
+            }
+        }
+        value
+    }).collect())
 }
 
 fn cmd_list() -> Result<Value, String> {

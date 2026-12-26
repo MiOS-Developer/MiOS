@@ -14,15 +14,17 @@ VENTOY_SECTORS=65536  # Ventoy's own partition has this fixed size
 DATA_GUID=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7
 MEMTEST_PATH="Live_Operating_Systems/Memtest86+.efi"
 TARGET_COPY=/root/mios-field-drive   # where install-mios.sh copies MiOS on the new machine
+DRY_RUN=0
 
 usage() {
     cat <<USAGE
-Usage: ${0##*/} COMMAND ...
+Usage: ${0##*/} [--dry-run] COMMAND ...
 
   memtest IMAGE [FILE...]    Small image that starts Memtest86+ on a UEFI machine (Secure
                              Boot off). FILE... is copied next to it, for example
                              instructions. Memtest86+ saves its reports there too.
-  build IMAGE [DIR...]       The field drive: Ventoy, the start entries in mios.toml
+  build [--dry-run] IMAGE [DIR...]
+                             The field drive: Ventoy, the start entries in mios.toml
                              [field.image.files.*], the memory test and MiOS. The content
                              of each DIR is copied to the drive.
   verify DIR                 Check a mounted data partition holds every required path.
@@ -93,29 +95,75 @@ cmd_memtest() { # IMAGE [FILE...]
 entries() { sed -n 's/^\[field\.image\.files\.\([a-z0-9_]*\)\].*/\1/p' "$_MIOS_REPO_ROOT/mios.toml"; }
 
 menu_json() { # DIR -- Ventoy's settings for the files that are in DIR
-    local n titles=()
+    local d="$1" n p seen="" titles=() auto_pairs=() repl_uefi=() repl_legacy=()
     for n in $(entries); do
-        titles+=("/$(setting "field.image.files.$n" path)" "$(setting "field.image.files.$n" title)")
+        p="/$(setting "field.image.files.$n" path)"
+        titles+=("$p" "$(setting "field.image.files.$n" title)")
+        seen+="|$p|"
     done
+    if [[ -s "$d/Live_Operating_Systems/MiOS.iso" && "$seen" != *"|/Live_Operating_Systems/MiOS.iso|"* ]]; then
+        titles+=("/Live_Operating_Systems/MiOS.iso" "Install MiOS (Immutable bootc Workstation & Agentic AI OS)")
+        seen+="|/Live_Operating_Systems/MiOS.iso|"
+    fi
+    if [[ -s "$d/Live_Operating_Systems/MiOS-Xbox.iso" && "$seen" != *"|/Live_Operating_Systems/MiOS-Xbox.iso|"* ]]; then
+        titles+=("/Live_Operating_Systems/MiOS-Xbox.iso" "Deploy MiOS-Xbox (Windows Gaming Edition - CompactOS)")
+        seen+="|/Live_Operating_Systems/MiOS-Xbox.iso|"
+    fi
+    if [[ -s "$d/Live_Operating_Systems/Mini_Windows/MiOS_PE.wim" && "$seen" != *"|/Live_Operating_Systems/Mini_Windows/MiOS_PE.wim|"* ]]; then
+        titles+=("/Live_Operating_Systems/Mini_Windows/MiOS_PE.wim" "MiOS-PE Mini Windows (Live Rescue & DISM Imaging Suite)")
+        seen+="|/Live_Operating_Systems/Mini_Windows/MiOS_PE.wim|"
+    fi
     titles+=("/$MEMTEST_PATH" "Memory test (Memtest86+, Secure Boot off)")
+    if [[ -s "$d/Live_Operating_Systems/MiOS.iso" && -s "$d/ventoy/mios-oci-install.ks" ]]; then
+        auto_pairs+=("/Live_Operating_Systems/MiOS.iso" "/ventoy/mios-oci-install.ks")
+    fi
+    if [[ -s "$d/Live_Operating_Systems/Fedora-Server.iso" && -s "$d/ventoy/mios-kickstart.cfg" ]]; then
+        auto_pairs+=("/Live_Operating_Systems/Fedora-Server.iso" "/ventoy/mios-kickstart.cfg")
+    fi
+    if [[ -s "$d/Live_Operating_Systems/SystemRescue/SystemRescue.iso" && -s "$d/ventoy/sysrescue_grub.cfg" ]]; then
+        repl_uefi+=("/Live_Operating_Systems/SystemRescue/SystemRescue.iso" "/boot/grub/grubsrcd.cfg" "/ventoy/sysrescue_grub.cfg")
+    fi
+    if [[ -s "$d/Live_Operating_Systems/SystemRescue/SystemRescue.iso" && -s "$d/ventoy/sysrescue_syslinux.cfg" ]]; then
+        repl_legacy+=("/Live_Operating_Systems/SystemRescue/SystemRescue.iso" "/sysresccd/boot/syslinux/sysresccd_sys.cfg" "/ventoy/sysrescue_syslinux.cfg")
+    fi
+    local theme_file="" ventoy_color=""
+    if [[ -s "$d/ventoy/theme/uefi/theme.txt" ]]; then
+        theme_file="/ventoy/theme/uefi/theme.txt"
+        ventoy_color="$(mios_ssot_value colors warning '#D4A98F')"
+    fi
     # shellcheck disable=SC2016  # jq variables
-    jq -n --arg theme "$([[ -f "$1/ventoy/theme/uefi/theme.txt" ]] && echo /ventoy/theme/uefi/theme.txt)" '
-        {control: [{VTOY_DEFAULT_MENU_MODE: "0"}, {VTOY_WIN11_BYPASS_CHECK: "1"}],
-         menu_alias: [$ARGS.positional as $a | range(0; $a | length; 2) | {image: $a[.], alias: $a[. + 1]}]}
-        + if $theme == "" then {} else {theme: {file: $theme}} end' --args "${titles[@]}"
+    jq -n \
+        --arg theme "$theme_file" \
+        --arg vcolor "$ventoy_color" \
+        --argjson auto "$(jq -n '$ARGS.positional as $a | [range(0; $a | length; 2) | {image: $a[.], template: $a[. + 1]}]' --args "${auto_pairs[@]}")" \
+        --argjson ruefi "$(jq -n '$ARGS.positional as $a | [range(0; $a | length; 3) | {iso: $a[.], org: $a[. + 1], new: $a[. + 2]}]' --args "${repl_uefi[@]}")" \
+        --argjson rleg "$(jq -n '$ARGS.positional as $a | [range(0; $a | length; 3) | {iso: $a[.], org: $a[. + 1], new: $a[. + 2]}]' --args "${repl_legacy[@]}")" \
+        '{control: [{VTOY_DEFAULT_MENU_MODE: "0"},
+                    {VTOY_TREE_VIEW_MENU_STYLE: "1"},
+                    {VTOY_DEFAULT_SEARCH_ROOT: "/Live_Operating_Systems"},
+                    {VTOY_WIN11_BYPASS_CHECK: "1"},
+                    {VTOY_LINUX_REMOUNT: "1"},
+                    {VTOY_SECONDARY_BOOT_MENU: "1"}],
+          menu_alias: [$ARGS.positional as $a | range(0; $a | length; 2) | {image: $a[.], alias: $a[. + 1]}]}
+         + (if $theme == "" then {} else {theme: {file: $theme, ventoy_color: $vcolor}} end)
+         + (if ($auto | length) == 0 then {} else {auto_install: $auto} end)
+         + (if ($ruefi | length) == 0 then {} else {conf_replace_uefi: $ruefi} end)
+         + (if ($rleg | length) == 0 then {} else {conf_replace_legacy: $rleg} end)' \
+        --args "${titles[@]}"
 }
 
 cmd_verify() { # DIR -- the mounted data partition: every required path is there, and ventoy.json names only files that exist
     [[ -d "${1:-}" ]] || { usage >&2; exit 2; }
     need jq
-    local d="$1" n p missing=() want=()
-    want+=($(setting field.image.verify required_paths) "$MEMTEST_PATH")
+    local d="$1" n p missing=() want=() req_paths=()
+    read -r -a req_paths <<< "$(setting field.image.verify required_paths)"
+    want+=("${req_paths[@]}" "$MEMTEST_PATH")
     for n in $(entries); do want+=("$(setting "field.image.files.$n" path)"); done
     for p in "${want[@]}"; do [[ -s "$d/$p" ]] || missing+=("$p"); done
     if [[ -s "$d/ventoy/ventoy.json" ]]; then
         jq -e . "$d/ventoy/ventoy.json" >/dev/null 2>&1 || missing+=("ventoy/ventoy.json (not valid JSON)")
         while IFS= read -r p; do [[ -s "$d$p" ]] || missing+=("${p#/} (named in ventoy.json)"); done \
-            < <(jq -r '(.menu_alias[]?.image), (.theme.file // empty)' "$d/ventoy/ventoy.json" 2>/dev/null)
+            < <(jq -r '(.menu_alias[]?.image), (.theme.file // empty), (.conf_replace_uefi[]?.new), (.conf_replace_legacy[]?.new), (.auto_install[]?.template)' "$d/ventoy/ventoy.json" 2>/dev/null)
         for n in $(entries); do
             jq -e --arg i "/$(setting "field.image.files.$n" path)" 'any(.menu_alias[]?; .image == $i)' "$d/ventoy/ventoy.json" >/dev/null 2>&1 \
                 || missing+=("ventoy.json has no menu entry for $n")
@@ -127,7 +175,7 @@ cmd_verify() { # DIR -- the mounted data partition: every required path is there
 
 # Runs in a private user and mount namespace, where an ordinary user may mount the NTFS file.
 cmd_fill() { # PARTITION_FILE MEMTEST_EFI [DIR...]
-    local part="$1" efi="$2" mnt n d
+    local part="$1" efi="$2" mnt n d repo_label data_label
     shift 2
     mnt="$(mktemp -d)"
     ntfs-3g -o big_writes "$part" "$mnt"
@@ -140,38 +188,73 @@ cmd_fill() { # PARTITION_FILE MEMTEST_EFI [DIR...]
         cp "$CACHE/files/$n" "$d"
         cmp "$CACHE/files/$n" "$d" || die "$n was not written correctly"
     done
-    mkdir -p "$mnt/$(dirname "$MEMTEST_PATH")" "$mnt/ventoy"
+    mkdir -p "$mnt/$(dirname "$MEMTEST_PATH")" "$mnt/ventoy" "$mnt/autorun"
     cp "$efi" "$mnt/$MEMTEST_PATH"
     bash "$SELF/field-glass.sh" "$ROOT/usr/share/mios/ventoy/autorun" "$mnt"
+    if [[ -f "$ROOT/usr/share/mios/ventoy/autorun/01-sysrescue-firstboot.sh" && ! -s "$mnt/autorun/01-sysrescue-firstboot.sh" ]]; then
+        install -Dm0755 "$ROOT/usr/share/mios/ventoy/autorun/01-sysrescue-firstboot.sh" "$mnt/autorun/01-sysrescue-firstboot.sh"
+    fi
+    if [[ -f "$ROOT/field/loopback.cfg" && ! -s "$mnt/ventoy/ventoy_grub.cfg" ]]; then
+        repo_label="$(setting field.repo_partition label)"
+        data_label="$(setting field.data_partition label)"
+        sed -e "s/@@REPO_LABEL@@/${repo_label}/g" -e "s/@@DATA_LABEL@@/${data_label}/g" \
+            "$ROOT/field/loopback.cfg" > "$mnt/ventoy/ventoy_grub.cfg"
+    fi
+    if [[ -f "$ROOT/usr/share/mios/ventoy/mios-oci-install.ks" && ! -s "$mnt/ventoy/mios-oci-install.ks" ]]; then
+        install -Dm0644 "$ROOT/usr/share/mios/ventoy/mios-oci-install.ks" "$mnt/ventoy/mios-oci-install.ks"
+    fi
+    if [[ -f "$ROOT/usr/share/mios/ventoy/mios-kickstart.cfg" && ! -s "$mnt/ventoy/mios-kickstart.cfg" ]]; then
+        install -Dm0644 "$ROOT/usr/share/mios/ventoy/mios-kickstart.cfg" "$mnt/ventoy/mios-kickstart.cfg"
+    fi
     menu_json "$mnt" > "$mnt/ventoy/ventoy.json"
     cmd_verify "$mnt"
     df -h --output=used,avail "$mnt" | tail -1
 }
 
-cmd_build() { # IMAGE [DIR...]
+cmd_build() { # [--dry-run] IMAGE [DIR...]
+    while [[ "${1:-}" == --dry-run ]]; do DRY_RUN=1; shift; done
     (( $# >= 1 )) || { usage >&2; exit 2; }
     need sfdisk mkntfs mkfs.vfat mcopy jq curl tar xzcat unshare ntfs-3g
-    local img="$1" efi n v vt p1 p1_end p3 total part
+    local img="$1" efi n v vt p1 p1_end p3 total part ar_label repo_label size_mb repo_mb
     shift
+    size_mb="$(setting field.image size_mb)"
+    repo_mb="$(setting field.image repo_mb)"
+    ar_label="$(setting field.sysrescue ar_source_label)"
+    repo_label="$(setting field.repo_partition label)"
+    v="$(setting field.image ventoy_version)"
+    total=$(( size_mb * 2048 ))
+    p3=$(( total - START - repo_mb * 2048 ))
+    p1_end=$(( p3 - VENTOY_SECTORS ))
+    p1=$(( p1_end - START ))
+    (( p1 > 0 && p3 > p1_end && total > p3 + START )) || die "invalid [field.image] geometry: size_mb=$size_mb repo_mb=$repo_mb"
+    if (( DRY_RUN )); then
+        local _e=() _req
+        _req="$(setting field.image.verify required_paths)"
+        for n in $(entries); do
+            _e+=("$n=$(setting "field.image.files.$n" path)")
+        done
+        log_info "[dry-run] build $img (${size_mb} MiB, ${total} sectors, sparse; no disk/image written)"
+        log_info "[dry-run] p1 start=$START size=$p1 label=$ar_label (NTFS Ventoy data)"
+        log_info "[dry-run] p2 start=$p1_end size=$VENTOY_SECTORS name=VTOYEFI (Ventoy $v)"
+        log_info "[dry-run] p3 start=$p3 size=$(( total - START - p3 )) label=$repo_label (${repo_mb} MiB FAT32)"
+        log_info "[dry-run] memtest=$MEMTEST_PATH entries=[${_e[*]}] required=[$_req]"
+        log_ok "[dry-run] build plan verified"
+        return 0
+    fi
     efi="$(memtest_efi)" || exit 1
     for n in $(entries); do
         fetch "$(setting "field.image.files.$n" url)" "$(setting "field.image.files.$n" sha256)" "$CACHE/files/$n"
     done
-    v="$(setting field.image ventoy_version)"
     fetch "$(setting field.image ventoy_url)/v$v/ventoy-$v-linux.tar.gz" "$(setting field.image ventoy_sha256)" "$CACHE/ventoy-$v.tar.gz"
     tar -xzf "$CACHE/ventoy-$v.tar.gz" -C "$CACHE"
     vt="$CACHE/ventoy-$v"
 
-    total=$(( $(setting field.image size_mb) * 2048 ))
-    p3=$(( total - START - $(setting field.image repo_mb) * 2048 ))
-    p1_end=$(( p3 - VENTOY_SECTORS ))
-    p1=$(( p1_end - START ))
     rm -f "$img"; truncate -s $(( total * 512 )) "$img"
     sfdisk -q "$img" <<TABLE
 label: gpt
 start=$START, size=$p1, type=$DATA_GUID, name="Ventoy"
 start=$p1_end, size=$VENTOY_SECTORS, type=$DATA_GUID, name="VTOYEFI", attrs="GUID:63"
-start=$p3, size=$(( total - START - p3 )), type=$DATA_GUID, name="$(setting field.repo_partition label)"
+start=$p3, size=$(( total - START - p3 )), type=$DATA_GUID, name="$repo_label"
 TABLE
     # The same writes as Ventoy's own installer (VentoyWorker.sh) makes on a GPT drive.
     put() { dd of="$img" conv=notrunc status=none "$@"; }
@@ -186,17 +269,17 @@ TABLE
     part="$img.part"; rm -f "$part"
     # The boot sector records where the partition starts and the drive's geometry.
     truncate -s $(( p1 * 512 )) "$part"
-    mkntfs -q -F -f -c 65536 -p "$START" -H 255 -S 63 -s 512 -L "$(setting field.sysrescue ar_source_label)" "$part" 2>/dev/null
+    mkntfs -q -F -f -c 65536 -p "$START" -H 255 -S 63 -s 512 -L "$ar_label" "$part"
     log_info "copying the files"
     unshare --user --map-root-user --map-auto --mount bash "$SELF/${0##*/}" _fill "$part" "$efi" "$@"
     dd if="$part" of="$img" bs=1M seek=$(( START * 512 )) oflag=seek_bytes conv=notrunc,sparse status=none
     rm -f "$part"
 
     part="$img.part"; truncate -s $(( (total - START - p3) * 512 )) "$part"
-    mkfs.vfat -F 32 -n "$(setting field.repo_partition label)" "$part" >/dev/null 2>&1
+    mkfs.vfat -F 32 -n "$repo_label" "$part" >/dev/null 2>&1
     dd if="$part" of="$img" bs=1M seek=$(( p3 * 512 )) oflag=seek_bytes conv=notrunc,sparse status=none
     rm -f "$part"
-    cmd_mios "$img"
+    cmd_mios "$img" "$ROOT" "${MIOS_BOOTSTRAP_REPO:-$(setting bootstrap bootstrap_repo)}"
     log_ok "$img is ready"
 }
 
@@ -274,12 +357,14 @@ exec bash @@COPY@@/mios-bootstrap/installation/mios-install.sh fedora
 INSTALLER
 }
 
+while [[ "${1:-}" == --dry-run ]]; do DRY_RUN=1; shift; done
 case "${1:-}" in
     memtest) shift; cmd_memtest "$@" ;;
     build)   shift; cmd_build "$@" ;;
     mios)    shift; cmd_mios "$@" ;;
     verify)  shift; cmd_verify "$@" ;;
     _fill)   shift; cmd_fill "$@" ;;
+    _menu)   shift; menu_json "$@" ;;
     -h|--help) usage ;;
     *) usage >&2; exit 2 ;;
 esac

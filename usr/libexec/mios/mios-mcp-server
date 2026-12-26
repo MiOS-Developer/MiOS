@@ -176,6 +176,11 @@ def _scope_names() -> frozenset:
 
 _VERIFIED_WORKSPACE = None
 _ANCESTRY_STDIO_ENABLED = False
+_MCP_HTTP = False
+
+
+def _native_ancestry_worker_context():
+    return mios_worker_launch._native_ancestry_worker_context(globals(), allow_slot=True)
 
 
 def _workspace_witness():
@@ -184,6 +189,12 @@ def _workspace_witness():
         binding = mios_worker_launch._find_worker(globals())
         if binding is not None:
             root = Path(binding[1]["worktree"])
+            if root.resolve() != root or not Path.cwd().is_relative_to(root):
+                return None
+            return "workspace_worker"
+        slot_ctx = mios_worker_launch._find_slot_worker_context(globals())
+        if slot_ctx is not None:
+            root = Path(slot_ctx["worktree"])
             if root.resolve() != root or not Path.cwd().is_relative_to(root):
                 return None
             return "workspace_worker"
@@ -196,8 +207,9 @@ def _workspace_witness():
 
 
 def _bind_workspace_stdio(http):
-    global _VERIFIED_WORKSPACE, _ANCESTRY_STDIO_ENABLED
+    global _VERIFIED_WORKSPACE, _ANCESTRY_STDIO_ENABLED, _MCP_HTTP
     _VERIFIED_WORKSPACE = None
+    _MCP_HTTP = bool(http)
     # Only the ordinary canonical local MCP command can recover stripped
     # head ancestry. Explicit terminal-only/worker/catalogue or other scoped
     # entrances retain their narrower existing contract.
@@ -209,8 +221,12 @@ def _bind_workspace_stdio(http):
         implied = "workspace_worker" if os.environ.get("MIOS_WORKER_LAUNCH_ID") else "workspace_" + role
         if implied not in _CLI_SCOPES:
             _CLI_SCOPES.append(implied)
-    if not set(_active_scopes()) & {"workspace_head", "workspace_worker"} and not os.environ.get("TMUX_PANE"):
-        if _native_ancestry_head_context() is None:
+    if (
+        not set(_active_scopes()) & {"workspace_head", "workspace_worker"}
+        and not os.environ.get("TMUX_PANE")
+        and not os.environ.get("MIOS_TMUX_UI_PANE")
+    ):
+        if _native_ancestry_head_context() is None and _native_ancestry_worker_context() is None:
             return
     _VERIFIED_WORKSPACE = _workspace_witness()
     if _VERIFIED_WORKSPACE and _VERIFIED_WORKSPACE not in _CLI_SCOPES:
@@ -3396,6 +3412,31 @@ def _is_opencode_v2_banner(version: str) -> bool:
     return bool(re.fullmatch(r"\s*(?:opencode\s+)?v?2\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?\s*", version))
 
 
+def _agy_mcp_entry(entry, previous):
+    """Make core bound coordination tools eager using AGY's native MCP schema.
+
+    Retain explicit server/tool visibility and per-tool settings. Eager loading
+    affects declaration, not approval, identity, or relay authentication.
+    """
+    if not isinstance(previous, dict):
+        raise ValueError("Invalid Antigravity mios-control server settings")
+    result = dict(entry)
+    for key in ("disabled", "enabledTools", "disabledTools", "timeoutSeconds"):
+        if key in previous:
+            result[key] = previous[key]
+    tools = previous.get("tools", {})
+    if not isinstance(tools, dict):
+        raise ValueError("Invalid Antigravity mios-control tool settings")
+    tools = dict(tools)
+    for name in sorted(mios_worker_launch.WORKER_MAIL | {mios_worker_launch.SELF}):
+        policy = tools.get(name, {})
+        if not isinstance(policy, dict):
+            raise ValueError("Invalid Antigravity coordination tool settings")
+        tools[name] = {**policy, "eager": True}
+    result["tools"] = tools
+    return result
+
+
 def _project_agent_clients(home=None):
     """Refresh only our server entry in the caller's client files, without credentials."""
     cfg = mios_toml.load_merged()["mcp"]
@@ -3425,7 +3466,10 @@ def _project_agent_clients(home=None):
         path = home / relative
         prior = path.read_text() if path.exists() else ""
         data = json.loads(prior) if prior.strip() else {}  # an empty client file is a fresh one
-        data.setdefault(key, {})["mios-control"] = value
+        servers = data.setdefault(key, {})
+        if relative in (".gemini/config/mcp_config.json", ".gemini/antigravity-cli/mcp_config.json"):
+            value = _agy_mcp_entry(value, servers.get("mios-control", {}))
+        servers["mios-control"] = value
         if relative == ".claude.json":
             env = data.setdefault("env", {})
             env["OPENAI_BASE_URL"] = endpoint
@@ -5801,13 +5845,17 @@ def main() -> int:
         # The exception is this launch's own worker pane: the controller marked it
         # with this launch id, or the shell wrapper that tagged it named it.
         owns_pane_tags = False
+        pane_workspace_head = ""
         if ui:
             os.environ["MIOS_TMUX_UI_SOCKET"] = ui["socket"]
             os.environ["MIOS_TMUX_UI_PANE"] = ui["pane"]
-            pane_role, _, pane_launch = subprocess.run(
+            pane_meta = subprocess.run(
                 ["tmux", "-S", ui["socket"], "display-message", "-p", "-t", ui["pane"],
-                 "#{@mios-agent-role}|#{@mios-worker-launch-id}"],
-                capture_output=True, text=True, check=True, timeout=3).stdout.strip().partition("|")
+                 "#{@mios-agent-role}|#{@mios-worker-launch-id}|#{@mios-workspace-head}"],
+                capture_output=True, text=True, check=True, timeout=3).stdout.strip().split("|", 2)
+            pane_role = pane_meta[0] if len(pane_meta) > 0 else ""
+            pane_launch = pane_meta[1] if len(pane_meta) > 1 else ""
+            pane_workspace_head = pane_meta[2] if len(pane_meta) > 2 else ""
             owns_pane_tags = not pane_role or wrapper_pane == ui["pane"] or (
                 bool(pane_launch) and pane_launch == os.environ.get("MIOS_WORKER_LAUNCH_ID"))
         if owns_pane_tags:
@@ -5825,7 +5873,19 @@ def main() -> int:
                 _verify_deploy_folder_trust(name, canon_cwd)
             if not inspection:
                 _project_agent_clients()
-            is_head = os.environ.get("MIOS_AGENT_ROLE") == "head"
+            # A replacement CLI launched directly inside an untagged designated
+            # workspace head pane restores @mios-agent-role=head; nested launches
+            # (owns_pane_tags=False), explicit workers, and headless runs do not.
+            designated_head_pane = bool(ui and owns_pane_tags and pane_workspace_head == ui["pane"])
+            is_head = (
+                os.environ.get("MIOS_AGENT_ROLE") == "head"
+                or (
+                    designated_head_pane
+                    and not os.environ.get("MIOS_AGENT_ROLE")
+                    and not os.environ.get("MIOS_WORKER_LAUNCH_ID")
+                    and not _is_headless_invocation(name, sys.argv[3:])
+                )
+            )
             head_cfg = {}
             head_args = []
             if not inspection and is_head:

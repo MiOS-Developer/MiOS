@@ -43,10 +43,10 @@ are all in scope. Design ahead of hardware is legitimate here; presenting a
 | | Measured | Source and scope |
 |---|---:|---|
 | Deployment coverage | **Unmeasured** | MiOS-DEV VM and WSL record prior use. The deploy-plane gate checks installer configuration and version alignment. |
-| Tracked files | 5,928 | Git index entries. |
+| Tracked files | 5,947 | Git index entries. |
 | Tracked size | 392 MiB | Indexed Git blob sizes, rounded to MiB. |
-| Shell / Python / PowerShell / Rust | 83k / 516k / 48k / 475k lines | Indexed `.sh`, `.py`, `.ps1`, and `.rs` blobs. Totals are rounded to thousands. |
-| Drift checks | 314 | Direct `check_*` calls in the drift gate's `main`. Falsifiability coverage is **unmeasured** here. |
+| Shell / Python / PowerShell / Rust | 84k / 519k / 48k / 476k lines | Indexed `.sh`, `.py`, `.ps1`, and `.rs` blobs. Totals are rounded to thousands. |
+| Drift checks | 315 | Direct `check_*` calls in the drift gate's `main`. Falsifiability coverage is **unmeasured** here. |
 | Units reproducing from SSOT | 357 faithful of 397 | System and session units and drop-ins compared by `mios-unit-gen`. 37 drifted, 3 undeclared, 1 declared but missing. |
 <!-- ROADMAP_METRICS_END -->
 
@@ -561,6 +561,8 @@ acceptance: |
 - **Accept:** A deliberately failing required service queues the previous deployment, records a rollback event, and preserves a separately restorable copy of post-upgrade `/etc` edits; a healthy service leaves the active deployment unchanged. Report uptime from observation, never as a 100% guarantee.
 - **Deps:** `task_3214`.
 
+**L0–L3 fabric supplement ([mios-distributed-resource-fabric.md](docs/design/mios-distributed-resource-fabric.md) §8.2, Q13–Q17 & Q25):** Keep account-scoped writable overlays separated from the immutable OS, keep `mios-diff-snapshot` within its `<=3s` pre-poweroff metadata/git bound (ADR-0018) distinct from the `<30s` full account-overlay/session checkpoint SLO, and preserve both sides of any automatic merge conflict for explicit owner resolution (never silent last-writer-wins).
+
 # AI-Plane & Orchestration
 
 ## WS-DEPRED — AI-plane dependency reduction (Hermes→agent-pipe collapse + sidecar consolidations)
@@ -883,6 +885,8 @@ acceptance: |
 - **Files:** `usr/libexec/mios/mios-cephfs-provision`, `usr/lib/pam.d/mios-cephfs-auth`, `usr/share/mios/mios.toml`.
 - **Accept:** User logins automatically provision and mount secure CephFS home volumes with dedicated cryptographic keys.
 - **Deps:** none.
+
+**L0–L3 fabric supplement ([mios-distributed-resource-fabric.md](docs/design/mios-distributed-resource-fabric.md) §§2, 8.2, 8.5, Q12/Q18–Q20/Q32–Q33/Q38–Q43):** Keep private account containers encrypted and separate from system Git; surface interim `VAULT-0` RAID0 non-redundancy explicitly while offloading Blade roots; gate live Blade root reclamation (`<90%` / `>75 GiB` free) on sustained PSI (`full avg10<2 avg60<5`), voter health, and SHA-256 readback before deletion under a dedicated reclamation anchor (not completed `task_90`).
 
 # Security & Identity
 
@@ -1259,6 +1263,8 @@ data once a peer exists). Both are accepted, not fixed. This workstream fixes th
   `task_3163` (make hardware-facing capabilities unclaimable by a guest), `task_3164` (k3s role
   from SSOT, `K3S_URL` for joiners, token to `secrets.env`), `task_3165` (fail closed on
   unfenced multi-node Pacemaker, reading the live nodelist, as a Rust static binary).
+
+**L0–L3 fabric supplement ([mios-distributed-resource-fabric.md](docs/design/mios-distributed-resource-fabric.md) §§1–6, 8, Q1–Q12/Q21–Q36/Q44–Q50):** Preserve host-plane `cephadm` (`task_933`, never guest-plane Rook-Ceph per ADR-0031), Pacemaker+Corosync L2 VM ownership (ADR-0017 §1), non-routed admin vs Blade meshes, Q12 local-compute + storage-toward-session placement (reporting `gateway_node` vs `primary_data_node` separately), target revision to ADR-0033 D5 for shared-blade per-user revocation vs single-user host shutdown, isolated desktop CPU/disk I/O budgets protecting etcd WAL fsync (`<10ms` p99, `task_934`), per-user/per-app/per-device peripheral audit controls, and Gate #3 portable-session canary acceptance on `task_2736`/`task_2737`.
 
 ## WS-NODE-ANDROID — Android edge micro-node over CDC-NCM USB tethering
 <!--
@@ -1656,3 +1662,27 @@ Converges compute, storage, networking, and virtualization into an immutable, se
 - **Tasks:** `task_918`, `task_919`.
 - **Files:** `usr/lib/mios/ai/tensor_pipeline.py`, `tests/test-tensor-pipeline-rpc.py`.
 - **Status:** done.
+
+## L0–L3 fabric decision traceability
+
+[Approved decisions and open details](docs/design/mios-distributed-resource-fabric.md) supplement existing workstreams. Keep the operational checkpoints here.
+
+> Provenance (ephemeral review-host transcript, not a tracked repo path): `/var/tmp/mios-fabric-review.G0pj6Wx1/requirements.md` (SHA-256 `2d87f9d59e3d31c3616c42069cd1c86f690c2a3b9e704fe5f09a299feb9b1731`).
+
+### Review-host evidence from 25 December 2026
+
+The observations, paths, candidate patches and test counts below are historical. Recheck source, disk usage, voter health and file ownership before acting. Paths alone never authorize deletion. The current session migration suite runs six cases.
+
+1. **Build Collisions (`#3530`, `#3557`, `#3524`, `#3547`, `#3544`, `#3554`):** Candidate patch (ephemeral review-host path, not a tracked repo file: `/tmp/mios-build-collision-review.PVORPzxU/build-workspace-admission.patch`, SHA-256 `efa42d9f36d4b0d3b110e470162fe9dcb32c4ba4f882d7e18ef57679b541c4d5`, base `c081fd23`, `11/11` tests, not landed) covers local workspace lock + private context; follow-up requires shared tags, atomic CAS publication, global array writer lease, and resource gate.
+2. **Safe Blade Disk Reclamation (`WS-DURA` / `WS-MINI` `task_933`; historical storage refs `#88` [`in_progress`, `STRG-05` CephFS cache/readahead tuning] & `#90` [`completed`, `STRG-07` `mios-xdg-cephfs.sh`] — track live B550 reclamation under a dedicated storage-reclamation task rather than overloading completed `#90`):** B550 root `97%` (`26 GiB` free), VAULT `3.3 TiB` free (shared with X570 iSCSI and live IDE). Archive only verified inactive candidates (e.g., `/var/tmp/container_images_storage3117317250/1`, `/var/tmp/container_images_oci2056189124`) after sustained PSI `full avg10<2 avg60<5` and both voters/transport healthy, using bounded staged copy + digest/readback before deletion. Target `<90%` root and `>75 GiB` free.
+3. **Portable Sessions (`#2736`, `#2737`):** `7/7` synthetic contract tests exist; fix `restore_windows` no-op (`usr/libexec/mios/user/session_migrate.py:172`) and cross-node `migrate_session` missing destination receipt (`usr/libexec/mios/user/session_migrate.py:305`) in source first, then run a 2-blade isolated canary proving real authenticated transport, frames, dual input, live original app, explicit relaunch/migration, revocation, and restore.
+
+### Decision mapping (Q1–Q50)
+
+| Decisions | Canonical Workstreams / ADRs | Task Anchors Supplemented |
+|---|---|---|
+| **Q1–Q11, Q31** (Dock suitcase, remote views, concurrent multi-canvas input, invited nested sessions, remote logout/idle, offline HUD) | `WS-MINI`, `WS-DOTFILES`, `ADR-0017`, `ADR-0033` D1 | `task_2736`, `task_2737` (Gate #3 canary after fixing `session_migrate.py:172,305`) |
+| **Q12, Q32–Q37** (Local compute + storage-toward-session, seamless relocation consent, CPU/disk I/O isolation, voter WAL `<10ms`) | `WS-MINI`, `WS-SCHED`, `ADR-0017`, `ADR-0031` | `task_933`, `task_934` |
+| **Q13–Q20, Q38–Q43** (Writable per-account overlay, `<=3s` shutdown diff vs `<30s` user checkpoint, preserve-both conflicts, encrypted portable container, interim non-redundant `VAULT-0`) | `WS-DIFFCYCLE`, `WS-DURA`, `WS-NODE-ANDROID`, `ADR-0018`, `ADR-0028`, `ch73` | `task_3211`–`task_3215`, `task_3238`, `task_933` (Gate #2 dedicated reclamation anchor; do not reuse completed `task_90`) |
+| **Q21–Q30, Q44–Q49** (Physical authority key, `ADR-0033` D5 single-user vs shared-blade revocation, Panic Mode opt-in, multi-seat, transit encryption, mesh peripheral permissions & audit) | `ADR-0033` D4–D8, `WS-BLADE`, `WS-VFIO` | `task_2736`, `task_3246`, `task_475` |
+| **Q50** (Three parallel acceptance gates) | `WS-BUILD` / `WS-CI` / `WS-DEPLOY`, `WS-DURA` / `WS-MINI`, `WS-USER` | Gate 1: `task_3524`, `task_3530`, `task_3544`, `task_3547`, `task_3554`, `task_3557`; Gate 2: `WS-DURA`/`task_933`; Gate 3: `task_2736`, `task_2737` |
