@@ -1325,12 +1325,10 @@ fn candidate_ssh_ports(c: &Config, node: &Node) -> Vec<u16> {
     if let Some(port) = node.ssh_port.or_else(|| peer.and_then(|p| p.ssh_port)) {
         return vec![port];
     }
-    let mut ports = Vec::new();
-    if let Ok(primary) = u16::try_from(c.ssh_port) {
-        if primary > 0 {
-            ports.push(primary);
-        }
-    }
+    let Ok(primary @ 1..) = u16::try_from(c.ssh_port) else {
+        return Vec::new();
+    };
+    let mut ports = vec![primary];
     if let Some(standard) = c.guest_ssh_port {
         if standard > 0 && !ports.contains(&standard) {
             ports.push(standard);
@@ -1352,15 +1350,28 @@ fn ssh_trust_failure(stderr: &str) -> bool {
         || lower.contains("dns spoofing")
 }
 
-/// Whether a failed ssh attempt on the primary port may fall back to the standard SSH transport
-/// (`[ports].ssh_wsl`). Only auth denial after host-key verification succeeded, or TCP connection
-/// refusal (nothing listening on the primary port), may try the fallback; trust failures never do.
-fn ssh_should_try_fallback(stderr: &str) -> bool {
-    if ssh_trust_failure(stderr) {
-        return false;
+/// OpenSSH exits with 255 for a transport failure. Never retry arbitrary diagnostics
+/// from the remote inventory program or local key files on another port.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SshRetry {
+    AuthDenied,
+    Refused,
+}
+
+fn ssh_retry(status: Option<i32>, stderr: &str) -> Option<SshRetry> {
+    if status != Some(255) || ssh_trust_failure(stderr) {
+        return None;
     }
-    let lower = stderr.to_ascii_lowercase();
-    lower.contains("permission denied") || lower.contains("connection refused")
+    let line = stderr.lines().last()?.trim();
+    if let Some((target, methods)) = line.split_once(": Permission denied (") {
+        if target.contains('@') && methods.ends_with(").") {
+            return Some(SshRetry::AuthDenied);
+        }
+    }
+    if line.starts_with("ssh: connect to host ") && line.ends_with(": Connection refused") {
+        return Some(SshRetry::Refused);
+    }
+    None
 }
 
 fn remote_sessions(c: &Config, node: &Node, deadline: Instant) -> Result<PeerInventory, String> {
@@ -1451,20 +1462,16 @@ where
             .unwrap_or("unreachable")
             .trim()
             .to_owned();
-        if ssh_trust_failure(&error) {
-            return Err(last_line);
-        }
-        let lower = error.to_ascii_lowercase();
-        let can_fallback = ssh_should_try_fallback(&error);
+        let retry = ssh_retry(out.status.code(), &error);
         if idx == 0 {
-            first_error = Some(last_line.clone());
-            first_was_auth = lower.contains("permission denied");
-            if !can_fallback || ports.len() == 1 {
+            if retry.is_none() || ports.len() == 1 {
                 return Err(last_line);
             }
+            first_error = Some(last_line);
+            first_was_auth = retry == Some(SshRetry::AuthDenied);
             continue;
         }
-        if first_was_auth && lower.contains("connection refused") {
+        if first_was_auth && retry == Some(SshRetry::Refused) {
             return Err(first_error.unwrap_or(last_line));
         }
         return Err(last_line);
@@ -8493,6 +8500,26 @@ mod tests {
         let standard = c.guest_ssh_port.unwrap();
         let f = Fleet::new();
         let node = f.host(&f.name("blade", 2), 2, &["blade"]);
+
+        // A remote program's exit or a local file error is not an SSH transport failure.
+        for (code, diagnostic) in [
+            (126, "inventory: Permission denied"),
+            (1, "tmux: Connection refused"),
+            (255, "Load key /home/u/.ssh/id: Permission denied"),
+            (255, "banner: connection refused by policy"),
+        ] {
+            let _ = remote_sessions_with(
+                &c,
+                &node,
+                Instant::now() + Duration::from_secs(5),
+                |args, _, _| {
+                    assert_eq!(at_of(args, "-p").unwrap(), primary.to_string());
+                    Ok(fake_output(code, b"", diagnostic.as_bytes()))
+                },
+            )
+            .err()
+            .expect("non-transport error");
+        }
 
         // 1. Unknown host key under StrictHostKeyChecking=yes on primary: fail closed, no retry.
         for trust_stderr in [
