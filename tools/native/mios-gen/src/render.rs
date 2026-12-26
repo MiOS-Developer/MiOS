@@ -3616,6 +3616,20 @@ pub mod render_hyprland {
         lua(at(value, path)?)
     }
 
+    /// The Lua dispatcher of one [desktop.hyprland].bindings entry (`hl.dsp.<dispatcher>(<args>)`).
+    pub(crate) fn bind_dispatcher(bind: &Value) -> Result<String, String> {
+        let dispatcher = at(bind, "dispatcher")?
+            .as_str()
+            .ok_or("Invalid dispatcher")?;
+        if dispatcher.split('.').any(|part| {
+            part.is_empty() || !part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        }) {
+            return Err("Invalid dispatcher identifier".into());
+        }
+        let args = bind.get("args").map(lua).transpose()?.unwrap_or_default();
+        Ok(format!("hl.dsp.{dispatcher}({args})"))
+    }
+
     /// [desktop.hyprland.mios-appmenu]: the compositor side of the global application menus (the KDE appmenu
     /// protocol, read by `miosd appmenu serve`). Its own section, so a plugin that fails to load costs only the
     /// per-window binding (miosd falls back to bus discovery). Disabled or absent: nothing.
@@ -3917,17 +3931,12 @@ pub mod render_hyprland {
         let mut out = std::collections::BTreeSet::new();
         let h = at(data, "desktop.hyprland")?;
         let main = string_value(h, "main_modifier")?;
-        for key in ["Q", "Return"] {
-            out.insert(key_combo(&format!("{main} + {key}")));
-        }
-        for key in h
-            .get("launcher_keys")
-            .and_then(Value::as_array)
+        // The registry rows the bind sites realise: terminal, dock and (below, beside toggle_key) the room toggle.
+        for key in crate::global_bindings::site_keys(data, crate::global_bindings::TERMINAL_ROW)?
             .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
+            .chain(crate::global_bindings::drawer_keys(data)?)
         {
-            out.insert(key_combo(&format!("{main} + {key}")));
+            out.insert(key_combo(&key));
         }
         if let (Some(modifier), Some(actions)) = (
             data.get("keybindings")
@@ -3978,13 +3987,18 @@ pub mod render_hyprland {
                 out.insert(key_combo(key));
             }
         }
-        if let Some(key) = h
+        if let Some(room) = h
             .get("hypr3d")
             .filter(|p| p.get("enabled").and_then(Value::as_bool) == Some(true))
-            .and_then(|p| p.get("toggle_key"))
-            .and_then(Value::as_str)
         {
-            out.insert(key_combo(key));
+            let toggle_key = room.get("toggle_key").and_then(Value::as_str);
+            for key in crate::global_bindings::room_keys(data, toggle_key)?
+                .iter()
+                .map(String::as_str)
+                .chain(toggle_key)
+            {
+                out.insert(key_combo(key));
+            }
         }
         Ok(out)
     }
@@ -4411,7 +4425,9 @@ pub mod render_hyprland {
             // (vrr = 0 for a capture output) still needs mode/position/scale: take them from the
             // catch-all [desktop.hyprland.monitor] rule.
             if let Some(base) = h.get("monitor").and_then(Value::as_table) {
-                for key in ["mode", "position", "scale"] {
+                for key in ["mode", "position", "scale", "transform", "vrr", "bitdepth", "cm",
+                            "sdrbrightness", "sdrsaturation", "sdr_eotf",
+                            "sdr_min_luminance", "sdr_max_luminance"] {
                     if !spec.contains_key(key) {
                         if let Some(v) = base.get(key) {
                             spec.insert(key.into(), v.clone());
@@ -4426,6 +4442,33 @@ pub mod render_hyprland {
         }
         Ok((rules, primary))
     }
+
+    const MONITOR_PROFILE_HELPERS: &str = r#"-- All runtime monitor rule changes pass through the same cached, resolved profile.
+-- Geometry callers cannot add new color overrides. Full-rule callers are the validated
+-- native display apply/revert path; cache changes only after compositor acceptance.
+local function mios_copy_monitor_spec(t)
+ local copy = {}
+ for k,v in pairs(t or {}) do copy[k] = v end
+ return copy
+end
+function MIOS_APPLY_MONITOR_RULE(change)
+ if type(change) ~= "table" or type(change.output) ~= "string" or change.output == "" then
+  error("MiOS monitor rule requires a named output")
+ end
+ local merged = mios_copy_monitor_spec(mios_monitor_profiles[change.output] or mios_monitor_base)
+ for k,v in pairs(change) do merged[k] = v end
+ merged.output = change.output
+ local result = hl.monitor(merged)
+ mios_monitor_profiles[change.output] = mios_copy_monitor_spec(merged)
+ return result
+end
+function MIOS_APPLY_MONITOR_GEOMETRY(change)
+ if type(change) ~= "table" then error("MiOS monitor geometry requires a table") end
+ local allowed = {output=true, mode=true, position=true, scale=true, transform=true}
+ for k,_ in pairs(change) do if not allowed[k] then error("not a monitor geometry key: "..k) end end
+ return MIOS_APPLY_MONITOR_RULE(change)
+end
+"#;
 
     /// Chunk preamble. `mios_section` runs one optional section (a compositor plugin) under pcall:
     /// a plugin that fails to load or rejects its config is logged to stderr and recorded in
@@ -4622,6 +4665,15 @@ end
         for rule in &monitor_rules {
             out += &format!("hl.monitor({})\n", lua(rule)?);
         }
+        // Preserve named-output color and pacing profiles when automatic scale,
+        // refresh-rate or explicit displays edits rebuild a monitor rule.
+        out += &format!("local mios_monitor_base = {}\nlocal mios_monitor_profiles = {{}}\n",
+            lua(at(h, "monitor")?)?);
+        for rule in &monitor_rules {
+            let name = rule.get("output").and_then(Value::as_str).ok_or("monitor rule has no output")?;
+            out += &format!("mios_monitor_profiles[{}] = {}\n", lua(&Value::String(name.into()))?, lua(rule)?);
+        }
+        out += MONITOR_PROFILE_HELPERS;
         // [desktop.framerate] (miosd framerate): the tier's rates for the sections below (hyprglass) and the
         // compositor cap; after the monitor rules, so a mode miosd switched an output to survives a reload.
         if let Some(policy) = &rate_policy {
@@ -4711,40 +4763,33 @@ end
             .iter()
             .find(|a| a.get("id").and_then(Value::as_str) == Some("terminal"))
             .ok_or("Missing terminal action")?;
-        for key in ["Q", "Return"] {
-            let fallback = format!(
-                "{} + {key}",
-                at(h, "main_modifier")?.as_str().ok_or("modifier missing")?
-            );
-            let chord = if key == "Return" {
-                crate::global_bindings::key(data, "terminal", &fallback)
+        // The registry rows drive these binds: every chord of the row (chord, also, mouse) runs the same command.
+        let row_flags = |id: &str| {
+            let release = crate::global_bindings::row(data, id)
+                .and_then(|r| r.get("trigger"))
+                .and_then(Value::as_str)
+                == Some("release");
+            if release {
+                ", {[\"release\"] = true}"
             } else {
-                fallback
-            };
+                ""
+            }
+        };
+        for chord in crate::global_bindings::site_keys(data, crate::global_bindings::TERMINAL_ROW)?
+        {
             out += &format!(
-                "hl.bind({}, hl.dsp.exec_cmd({}))\n",
+                "hl.bind({}, hl.dsp.exec_cmd({}){})\n",
                 lua(&Value::String(chord))?,
-                string(terminal, "desktop_command")?
+                string(terminal, "desktop_command")?,
+                row_flags(crate::global_bindings::TERMINAL_ROW)
             );
         }
-        for key in at(h, "launcher_keys")?
-            .as_array()
-            .ok_or("launcher_keys must be an array")?
-        {
-            let key = key.as_str().ok_or("launcher key missing")?;
-            let fallback = format!(
-                "{} + {key}",
-                at(h, "main_modifier")?.as_str().ok_or("modifier missing")?
-            );
-            let chord = if key.eq_ignore_ascii_case("space") {
-                crate::global_bindings::key(data, "app-drawer", &fallback)
-            } else {
-                fallback
-            };
+        for chord in crate::global_bindings::drawer_keys(data)? {
             out += &format!(
-                "hl.bind({}, hl.dsp.exec_cmd({}))\n",
+                "hl.bind({}, hl.dsp.exec_cmd({}){})\n",
                 lua(&Value::String(chord))?,
-                string(h, "launcher")?
+                string(h, "launcher")?,
+                row_flags(crate::global_bindings::DRAWER_ROW)
             );
         }
         for action in actions {
@@ -4761,33 +4806,32 @@ end
                 string(action, "desktop_command")?
             );
         }
-        for bind in at(h, "bindings")?
-            .as_array()
-            .ok_or("bindings must be an array")?
-        {
-            let dispatcher = at(bind, "dispatcher")?
-                .as_str()
-                .ok_or("Invalid dispatcher")?;
-            if dispatcher.split('.').any(|part| {
-                part.is_empty() || !part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-            }) {
-                return Err("Invalid dispatcher identifier".into());
-            }
-            let args = bind.get("args").map(lua).transpose()?.unwrap_or_default();
+        // The compositor table, joined to the registry by what each entry runs: an entry that realises a row is bound
+        // on that row's columns (global_bindings::table_binds).
+        let (mut taken, mut done) = crate::global_bindings::site_claims(data)?;
+        for bind in crate::global_bindings::table_binds(
+            data,
+            at(h, "bindings")?
+                .as_array()
+                .ok_or("bindings must be an array")?,
+            &bind_dispatcher,
+            &mut taken,
+            &mut done,
+        )? {
+            let dispatcher = bind_dispatcher(bind.entry)?;
             let flags = bind
+                .entry
                 .get("flags")
                 .map(lua)
                 .transpose()?
                 .map(|s| format!(", {s}"))
                 .unwrap_or_default();
-            out += &format!(
-                "hl.bind({}, hl.dsp.{dispatcher}({args}){flags})\n",
-                lua(&Value::String(crate::global_bindings::key(
-                    data,
-                    crate::global_bindings::bind_global_id(bind),
-                    at(bind, "key")?.as_str().ok_or("invalid bind key")?
-                )))?
-            );
+            for key in bind.keys {
+                out += &format!(
+                    "hl.bind({}, {dispatcher}{flags})\n",
+                    lua(&Value::String(key))?
+                );
+            }
         }
         // [desktop.screenshot] (mios-shot): keybinds, no-animation layer rules, screencopy permissions.
         out += &screenshot_lua(data)?;
@@ -5338,8 +5382,9 @@ end
             plugin.insert("mios_wobbly".into(), Value::Table(cfg));
             let mut table = toml::map::Map::new();
             table.insert("plugin".into(), Value::Table(plugin));
+            // hl.plugin.mios_lamp is the only Lua namespace mios-wobbly.so registers.
             out += &format!(
-                "mios_section(\"mios-wobbly\", function()\nhl.plugin.load({})\npcall(hl.config, {})\nhl.window_rule({{[\"name\"] = \"mios-wobbly\", [\"match\"] = {{[\"class\"] = \".*\"}}, [\"tag\"] = \"+{tag}\"}})\n",
+                "mios_section(\"mios-wobbly\", function()\nhl.plugin.load({})\nif hl.plugin.mios_lamp then\n pcall(hl.config, {})\nelse\n mios_plugin_missing(\"mios-wobbly\")\nend\nhl.window_rule({{[\"name\"] = \"mios-wobbly\", [\"match\"] = {{[\"class\"] = \".*\"}}, [\"tag\"] = \"+{tag}\"}})\n",
                 string(wob, "path")?,
                 lua(&Value::Table(table))?
             );
@@ -5485,7 +5530,7 @@ do
     position = string.format("%dx%d", tonumber(m.x) or 0, tonumber(m.y) or 0)}
    timers[name] = hl.timer(function()
     timers[name] = nil
-    local oka, e = pcall(hl.monitor, spec)
+    local oka, e = pcall(MIOS_APPLY_MONITOR_GEOMETRY, spec)
     if not oka and io and io.stderr then io.stderr:write("MiOS: scale policy: " .. tostring(e) .. "\n") end
    end, {timeout = 1, type = "oneshot"})
   end
@@ -5664,6 +5709,7 @@ end
             }
         };
         let fx = remote_effects(data, t)?;
+        status_area(t)?;
         int("notch_gap_px", 0, 256)?;
         int("shoulder_dot_px", 2, 128)?;
         flag("app_menu")?;
@@ -5752,6 +5798,41 @@ end
             .replace("@@EXPLICIT@@", &lua(&Value::Table(explicit))?)
             .replace("@@POLICY_FN@@\n", &policy_fn);
         Ok(format!("{MOBILE_BEGIN}\n{body}{MOBILE_END}\n"))
+    }
+
+    /// [desktop.mobile.status_area]: read by the shell only (Mobile.qml), validated here like the rest of the table.
+    fn status_area(mobile: &toml::map::Map<String, Value>) -> Result<(), String> {
+        let Some(a) = mobile.get("status_area") else {
+            return Ok(());
+        };
+        const CTX: &str = "desktop.mobile.status_area";
+        let a = a.as_table().ok_or(format!("{CTX} must be a table"))?;
+        a.get("enabled")
+            .and_then(Value::as_bool)
+            .ok_or(format!("{CTX}.enabled must be a boolean"))?;
+        let number = |k: &str, lo: f64, hi: f64| {
+            a.get(k)
+                .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
+                .filter(|v| (lo..=hi).contains(v))
+                .ok_or(format!("{CTX}.{k} must be a number in {lo}..={hi}"))
+        };
+        let min = number("min_aspect", 1.0, 4.0)?;
+        if number("keyboard_max_aspect", 1.0, 4.0)? > min {
+            return Err(format!("{CTX}.keyboard_max_aspect must not exceed min_aspect"));
+        }
+        number("height_per_width", 0.0, 0.5)?;
+        for (k, allowed) in [("applies_to", Some(["local", "remote"])), ("hide", None)] {
+            let ok = a.get(k).and_then(Value::as_array).is_some_and(|l| {
+                l.iter().all(|v| {
+                    v.as_str()
+                        .is_some_and(|s| !s.is_empty() && allowed.is_none_or(|x| x.contains(&s)))
+                })
+            });
+            if !ok {
+                return Err(format!("{CTX}.{k} has an unknown entry"));
+            }
+        }
+        Ok(())
     }
 
     /// Preset keys of [desktop.mobile.remote_effects].overrides: only knobs that make the remote glass
@@ -6533,6 +6614,29 @@ report("again")
         }
 
         #[test]
+        fn the_phones_status_area_is_validated() {
+            let base = "enabled = true\napplies_to = [\"remote\"]\nmin_aspect = 2.0\nkeyboard_max_aspect = 1.6\nheight_per_width = 0.127\nhide = [\"clock\"]\n";
+            let check = |body: &str| {
+                let t: toml::map::Map<String, Value> =
+                    toml::from_str(&format!("[status_area]\n{body}")).unwrap();
+                status_area(&t)
+            };
+            assert_eq!(status_area(&toml::map::Map::new()), Ok(()));
+            assert_eq!(check(base), Ok(()));
+            for (good, bad, names) in [
+                ("[\"remote\"]", "[\"phone\"]", "applies_to"),
+                ("keyboard_max_aspect = 1.6", "keyboard_max_aspect = 2.5", "keyboard_max_aspect"),
+                ("0.127", "0.9", "height_per_width"),
+                ("min_aspect = 2.0\n", "", "min_aspect"),
+                ("[\"clock\"]", "[1]", "hide"),
+                ("enabled = true", "enabled = 1", "enabled"),
+            ] {
+                let e = check(&base.replacen(good, bad, 1)).unwrap_err();
+                assert!(e.contains(names), "{bad}: {e}");
+            }
+        }
+
+        #[test]
         fn mobile_windows_inherit_the_global_decoration() {
             let chunk = mobile_profile(&vendor()).unwrap();
             // Negative (regression guard): no mobile rule may square windows off or strip their border/glass.
@@ -7154,11 +7258,16 @@ report("again")
                         .any(|c| c == std::path::Component::ParentDir)
             })
             .ok_or("desktop.hyprland.hypr3d.path must be an absolute FHS path")?;
-        let key = table
-            .get("toggle_key")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
-            .ok_or("desktop.hyprland.hypr3d.toggle_key must be a nonempty key chord")?;
+        // toggle_key is the pre-registry spelling of the room chord: optional, unbound here, and the bind itself only
+        // for a host array that has no room row.
+        let key = match table.get("toggle_key") {
+            None => None,
+            Some(v) => Some(
+                v.as_str()
+                    .filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
+                    .ok_or("desktop.hyprland.hypr3d.toggle_key must be a nonempty key chord")?,
+            ),
+        };
         let config = table
             .get("config")
             .filter(|v| v.is_table())
@@ -7234,10 +7343,23 @@ report("again")
                 }
             }
         }
-        Ok(format!(
-            "mios_section(\"hypr3d\", function()\n hl.unbind({})\n hl.bind({}, hl.dsp.exec_cmd(\"/usr/bin/mios-gen hyprland-3d-toggle\"))\nend)\n",
-            lua(&Value::String(key.into()))?, lua(&Value::String(crate::global_bindings::key(data,"hypr3d-toggle",key)))?,
-        ))
+        // The room row drives the bind: its chords (chord, also, mouse) run its action's own argv.
+        let keys = crate::global_bindings::room_keys(data, key)?;
+        let command = lua(&Value::String(crate::global_bindings::room_command(data)?))?;
+        let mut out = String::from("mios_section(\"hypr3d\", function()\n");
+        let mut unbound = std::collections::BTreeSet::new();
+        for k in key.into_iter().chain(keys.iter().map(String::as_str)) {
+            if unbound.insert(k) {
+                out += &format!(" hl.unbind({})\n", lua(&Value::String(k.into()))?);
+            }
+        }
+        for k in &keys {
+            out += &format!(
+                " hl.bind({}, hl.dsp.exec_cmd({command}))\n",
+                lua(&Value::String(k.clone()))?
+            );
+        }
+        Ok(out + "end)\n")
     }
 
     // ---- desktop frame rate ([desktop.framerate], miosd framerate) ------------------------------------------------
@@ -7296,7 +7418,7 @@ report("again")
         seed.insert("wallpaper_paced".into(), Value::Boolean(false));
         seed.insert("source".into(), Value::String("login".into()));
         let mut out = format!(
-            "local mios_rate = {seed}\nmios_section(\"framerate\", function()\n local excluded = {prefixes}\n local function local_output(name)\n  for _, p in ipairs(excluded) do if name:sub(1, #p) == p then return false end end\n  return true\n end\n local runtime = os.getenv(\"XDG_RUNTIME_DIR\")\n local f = runtime and io.open(runtime .. {state}, \"r\")\n local s = \"\"\n if f then s = f:read(\"*a\") or \"\" f:close() end\n local pid = s:match('\"pid\"%s*:%s*(%d+)')\n local c = pid and io.open(\"/proc/\" .. pid .. \"/comm\", \"r\")\n local comm = \"\"\n if c then comm = c:read(\"*l\") or \"\" c:close() end\n local function n(k) return tonumber(s:match('\"' .. k .. '\"%s*:%s*(%d+)')) end\n local tier = s:match('\"tier\"%s*:%s*\"([%w%-]+)\"')\n if comm == \"miosd\" and tier and n(\"desktop_hz\") and n(\"cap_hz\") and n(\"glass_fps\") and n(\"wallpaper_fps\") then\n  mios_rate = {{tier = tier, desktop_hz = n(\"desktop_hz\"), cap_hz = n(\"cap_hz\"), glass_fps = n(\"glass_fps\"), wallpaper_fps = n(\"wallpaper_fps\"), wallpaper_paced = s:match('\"wallpaper_paced\"%s*:%s*true') ~= nil, source = \"state\"}}\n  for name, mode in s:gmatch('\"mode%.([%w%-_%.]+)\"%s*:%s*\"([^\"]+)\"') do\n   local ok = mode:match('^%d+x%d+@[%d%.]+$') or mode:match('^modeline [%d%. ]+ [%+%-]hsync [%+%-]vsync$')\n   local m = ok and local_output(name) and hl.get_monitor(name)\n   if m then hl.monitor({{output = name, mode = mode, position = m.x .. \"x\" .. m.y, scale = m.scale, transform = m.transform}}) end\n  end\n elseif mios_rate.cap_hz == 0 then\n  local max = 0\n  for _, m in ipairs(hl.get_monitors() or {{}}) do\n   if local_output(m.name) then\n    for _, mode in ipairs(m.available_modes or {{}}) do max = math.max(max, math.floor(mode.refresh_rate + 0.5)) end\n   end\n  end\n  mios_rate.desktop_hz = max\n  mios_rate.glass_fps = math.floor(max / {gdiv})\n  mios_rate.wallpaper_fps = math.floor(max / {wdiv})\n end\n mios_state.framerate = mios_rate\nend)\n",
+            "local mios_rate = {seed}\nmios_section(\"framerate\", function()\n local excluded = {prefixes}\n local function local_output(name)\n  for _, p in ipairs(excluded) do if name:sub(1, #p) == p then return false end end\n  return true\n end\n local runtime = os.getenv(\"XDG_RUNTIME_DIR\")\n local f = runtime and io.open(runtime .. {state}, \"r\")\n local s = \"\"\n if f then s = f:read(\"*a\") or \"\" f:close() end\n local pid = s:match('\"pid\"%s*:%s*(%d+)')\n local c = pid and io.open(\"/proc/\" .. pid .. \"/comm\", \"r\")\n local comm = \"\"\n if c then comm = c:read(\"*l\") or \"\" c:close() end\n local function n(k) return tonumber(s:match('\"' .. k .. '\"%s*:%s*(%d+)')) end\n local tier = s:match('\"tier\"%s*:%s*\"([%w%-]+)\"')\n if comm == \"miosd\" and tier and n(\"desktop_hz\") and n(\"cap_hz\") and n(\"glass_fps\") and n(\"wallpaper_fps\") then\n  mios_rate = {{tier = tier, desktop_hz = n(\"desktop_hz\"), cap_hz = n(\"cap_hz\"), glass_fps = n(\"glass_fps\"), wallpaper_fps = n(\"wallpaper_fps\"), wallpaper_paced = s:match('\"wallpaper_paced\"%s*:%s*true') ~= nil, source = \"state\"}}\n  for name, mode in s:gmatch('\"mode%.([%w%-_%.]+)\"%s*:%s*\"([^\"]+)\"') do\n   local ok = mode:match('^%d+x%d+@[%d%.]+$') or mode:match('^modeline [%d%. ]+ [%+%-]hsync [%+%-]vsync$')\n   local m = ok and local_output(name) and hl.get_monitor(name)\n   if m then MIOS_APPLY_MONITOR_GEOMETRY({{output = name, mode = mode, position = m.x .. \"x\" .. m.y, scale = m.scale, transform = m.transform}}) end\n  end\n elseif mios_rate.cap_hz == 0 then\n  local max = 0\n  for _, m in ipairs(hl.get_monitors() or {{}}) do\n   if local_output(m.name) then\n    for _, mode in ipairs(m.available_modes or {{}}) do max = math.max(max, math.floor(mode.refresh_rate + 0.5)) end\n   end\n  end\n  mios_rate.desktop_hz = max\n  mios_rate.glass_fps = math.floor(max / {gdiv})\n  mios_rate.wallpaper_fps = math.floor(max / {wdiv})\n end\n mios_state.framerate = mios_rate\nend)\n",
             seed = lua(&Value::Table(seed))?,
             prefixes = lua(&prefixes)?,
             state = lua(&Value::String(format!("/{}", policy.state_file)))?,
@@ -7330,10 +7452,12 @@ report("again")
                 "mios_pacing".into(),
                 Value::Table(pacing_config(p, &policy.pacing_plugin)?),
             );
+            let name = lua(&Value::String(policy.pacing_plugin.clone()))?;
             out += &format!(
-                "mios_section({}, function()\nhl.plugin.load({})\nhl.config({{[\"plugin\"] = {}}})\nhl.config({{[\"plugin\"] = {{[\"mios_pacing\"] = {{[\"max_fps\"] = mios_rate.cap_hz, [\"exclude_prefixes\"] = {}, [\"wallpaper_fps\"] = (mios_rate.wallpaper_paced and mios_rate.wallpaper_fps or 0)}}}}}})\nend)\n",
-                lua(&Value::String(policy.pacing_plugin.clone()))?,
+                "mios_section({}, function()\nhl.plugin.load({})\nif not hl.plugin.mios_pacing then mios_plugin_missing({}) return end\nhl.config({{[\"plugin\"] = {}}})\nhl.config({{[\"plugin\"] = {{[\"mios_pacing\"] = {{[\"max_fps\"] = mios_rate.cap_hz, [\"exclude_prefixes\"] = {}, [\"wallpaper_fps\"] = (mios_rate.wallpaper_paced and mios_rate.wallpaper_fps or 0)}}}}}})\nend)\n",
+                name,
                 lua(&Value::String(path.into()))?,
+                name,
                 lua(&Value::Table(statics))?,
                 lua(&Value::String(policy.exclude_prefixes.join(",")))?,
             );
@@ -8556,10 +8680,26 @@ local function mios_section(name, fn)
  if not pcall(fn) then failures = failures + 1 end
 end
 "#;
+            // The row binds its keyboard chord and its mouse column (Super + Shift + middle click): one handle each,
+            // re-bound, never doubled, when the section runs again.
             let script = preamble.to_owned() + &chunk + &chunk
-                + "assert(bindings == 2 and failures == 0)\nassert(bound['SUPER + F12'].command == '/usr/bin/mios-gen hyprland-3d-toggle')\nio.write('desktop survives')";
+                + "assert(bindings == 4 and failures == 0)\nassert(bound['SUPER + F12'].command == '/usr/bin/mios-gen hyprland-3d-toggle')\nassert(bound['SUPER + SHIFT + mouse:274'].command == '/usr/bin/mios-gen hyprland-3d-toggle')\nlocal n = 0 for _ in pairs(bound) do n = n + 1 end assert(n == 2)\nio.write('desktop survives')";
             let (ok, out) = run_lua(&script, &[]);
             assert!(ok && out == "desktop survives", "{out}");
+            // Negative control: `mouse = "none"` leaves the keyboard chord alone.
+            let mut unbound = real_ssot();
+            let row = unbound["keybindings"]["global"]["bindings"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| row.get("id").and_then(Value::as_str) == Some("hypr3d-toggle"))
+                .unwrap();
+            row["mouse"] = Value::String("none".into());
+            let chunk = hypr3d_profile(&unbound).unwrap();
+            let script = preamble.to_owned() + &chunk
+                + "assert(bindings == 1 and failures == 0)\nassert(bound['SUPER + F12'] and not bound['SUPER + SHIFT + mouse:274'])\nio.write('keyboard only')";
+            let (ok, out) = run_lua(&script, &[]);
+            assert!(ok && out == "keyboard only", "{out}");
         }
 
         #[test]
@@ -8574,7 +8714,10 @@ end
                 ("config", Value::String("bad".into())),
             ] {
                 let mut bad = real_ssot();
-                bad["desktop"]["hyprland"]["hypr3d"][key] = value;
+                bad["desktop"]["hyprland"]["hypr3d"]
+                    .as_table_mut()
+                    .unwrap()
+                    .insert(key.into(), value);
                 assert!(hypr3d_profile(&bad).is_err(), "accepted invalid {key}");
             }
         }
@@ -9155,6 +9298,107 @@ for _, c in ipairs(execs) do print("exec " .. c) end
             assert!(!out.contains("minimal session"), "{out}");
         }
 
+        /// Runs `chunk` under a stub `hl` whose plugin table holds only `loaded`, and whose hl.config raises, as
+        /// the compositor does, for the options of a plugin outside it. Returns settings, errors and the log.
+        fn plugin_settings(chunk: &str, loaded: &str) -> String {
+            const STUB: &str = r#"
+local function auto()
+ return setmetatable({}, { __index = function(t, k) local v = auto() rawset(t, k, v) return v end, __call = function() return auto() end })
+end
+MIOS_SESSION = {}
+hl = auto()
+hl.plugin = { load = function() end }
+for name in os.getenv("LOADED"):gmatch("%S+") do hl.plugin[name] = {} end
+hl.get_monitors = function() return {} end
+local owner = { mios_wobbly = "mios_lamp" }
+hl.config = function(t)
+ for name in pairs(t.plugin or {}) do
+  if name == "mios_pacing" or name == "mios_wobbly" then
+   if not rawget(hl.plugin, owner[name] or name) then print("config error " .. name) error("unknown config key plugin:" .. name) end
+   print("set " .. name)
+  end
+ end
+end
+hl.window_rule = function(r) if r.name == "mios-wobbly" then print("rule " .. r.name) end return auto() end
+dofile(os.getenv("CHUNK"))
+for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
+"#;
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("chunk.lua");
+            fs::write(&path, chunk).unwrap();
+            let (ok, out) = run_lua(
+                STUB,
+                &[
+                    ("CHUNK", path.to_str().unwrap()),
+                    ("LOADED", loaded),
+                    ("XDG_RUNTIME_DIR", dir.path().to_str().unwrap()),
+                ],
+            );
+            assert!(ok, "projection raised under the stub: {out}");
+            out
+        }
+
+        #[test]
+        fn missing_pacing_or_wobbly_plugin_is_reported_and_its_settings_skipped() {
+            let chunk = project(&real_ssot()).unwrap();
+            let missing = |name: &str| format!("enabled {name} feature unavailable");
+            let on = plugin_settings(&chunk, "mios_pacing mios_lamp");
+            assert_eq!(on.matches("set mios_pacing").count(), 2, "{on}");
+            assert_eq!(on.matches("set mios_wobbly").count(), 1, "{on}");
+            assert!(!on.contains(&missing("mios-pacing")) && !on.contains(&missing("mios-wobbly")));
+            // Each plugin is gated on its own: the other one keeps its settings.
+            for (loaded, gone, key, kept) in [
+                ("mios_lamp", "mios-pacing", "mios_pacing", "mios_wobbly"),
+                ("mios_pacing", "mios-wobbly", "mios_wobbly", "mios_pacing"),
+            ] {
+                let off = plugin_settings(&chunk, loaded);
+                assert_eq!(off.matches(&missing(gone)).count(), 1, "{off}");
+                assert!(!off.contains(&format!("set {key}")), "{off}");
+                assert!(off.contains(&format!("set {kept}")), "{off}");
+                assert!(
+                    !off.contains("config error") && !off.contains("section failed"),
+                    "{off}"
+                );
+                assert!(off.contains("rule mios-wobbly"), "{off}");
+            }
+            // Negative control: without the guards the same stub reports both config errors.
+            let unguarded = chunk
+                .replace("if not hl.plugin.mios_pacing then", "if false then")
+                .replacen(
+                    "if hl.plugin.mios_lamp then\n pcall",
+                    "if true then\n pcall",
+                    1,
+                );
+            let bad = plugin_settings(&unguarded, "");
+            for key in ["mios_pacing", "mios_wobbly"] {
+                assert!(bad.contains(&format!("config error {key}")), "{bad}");
+            }
+            assert!(bad.contains("mios-pacing section failed"), "{bad}");
+        }
+
+        #[test]
+        fn plugin_gates_name_a_namespace_the_plugin_registers() {
+            // A gate on a namespace the plugin never registers would switch its settings off for good.
+            let plugins = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../usr/share/mios/hyprland/plugins");
+            let chunk = project(&real_ssot()).unwrap();
+            for (section, source) in [
+                ("mios-pacing", "mios-pacing/main.cpp"),
+                ("mios-wobbly", "mios-wobbly/lamp.cpp"),
+            ] {
+                let body = chunk
+                    .split_once(&format!("mios_section(\"{section}\""))
+                    .unwrap()
+                    .1;
+                let gate = body.split_once("hl.plugin.load(").unwrap().1;
+                let gate = gate.split_once("hl.plugin.").unwrap().1;
+                let ns = gate.split_once(' ').unwrap().0;
+                let cpp = fs::read_to_string(plugins.join(source)).unwrap();
+                assert!(cpp.contains("HyprlandAPI::addLuaFunction("));
+                assert!(cpp.contains(&format!(", \"{ns}\", \"")), "{section}: {ns}");
+            }
+        }
+
         /// Runs a full projection under a stub `hl` that records every window rule (sorted key=value list, nested
         /// tables in braces) and every exec bind (key + command), plus any mios_section error.
         fn record_rules(data: &Value) -> String {
@@ -9352,7 +9596,10 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
             );
             // every start passes over the config once without plugins: nothing to announce on screen
             for name in ["hyprbars", "windowshade"] {
-                assert!(!out.contains(&format!("Hyprland {name} section failed")), "{out}");
+                assert!(
+                    !out.contains(&format!("Hyprland {name} section failed")),
+                    "{out}"
+                );
             }
             assert!(!out.contains("unknown window-rule field"), "{out}");
             assert!(
@@ -9621,6 +9868,27 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
             }
         }
         #[test]
+        fn named_monitor_inherits_color_policy_and_runtime_geometry_uses_shared_helper() {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../usr/share/mios/mios.toml");
+            let mut data: Value = fs::read_to_string(path).unwrap().parse().unwrap();
+            let hypr = data["desktop"]["hyprland"].as_table_mut().unwrap();
+            let monitor = hypr.get_mut("monitor").and_then(Value::as_table_mut).unwrap();
+            monitor.insert("cm".into(), Value::String("hdr".into()));
+            monitor.insert("bitdepth".into(), Value::Integer(10));
+            monitor.insert("sdrbrightness".into(), Value::Float(2.0));
+            monitor.insert("vrr".into(), Value::Integer(0));
+            let layer: Value = toml::from_str("[monitors.HDMI-A-1]\nscale = 1.25\n").unwrap();
+            hypr.insert("monitors".into(), layer["monitors"].clone());
+            let rendered = project(&data).unwrap();
+            let rule = rendered.lines().find(|l| l.starts_with("hl.monitor(") && l.contains("[\"output\"] = \"HDMI-A-1\"")).unwrap();
+            for field in ["[\"cm\"] = \"hdr\"", "[\"bitdepth\"] = 10", "[\"sdrbrightness\"] = 2", "[\"vrr\"] = 0"] {
+                assert!(rule.contains(field), "{rule}");
+            }
+            assert!(rendered.contains("function MIOS_APPLY_MONITOR_GEOMETRY"));
+            assert!(rendered.contains("if m then MIOS_APPLY_MONITOR_GEOMETRY"));
+            assert!(rendered.contains("pcall(MIOS_APPLY_MONITOR_GEOMETRY, spec)"));
+        }
+        #[test]
         fn animation_leaves_project_and_reject_bad_leaves() {
             let path =
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../usr/share/mios/mios.toml");
@@ -9697,6 +9965,201 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
                     "{bad}"
                 );
             }
+        }
+
+        /// The terminal, dock, compositor-table and room binds are the registry rows' columns (chord, also, mouse):
+        /// no chord of theirs is a literal in the renderer. Negative control: each column edit moves its bind.
+        #[test]
+        fn registry_rows_drive_the_terminal_dock_table_and_room_binds() {
+            let binds = |d: &Value| -> Vec<String> {
+                project(d)
+                    .unwrap()
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| l.starts_with("hl.bind("))
+                    .map(str::to_owned)
+                    .collect()
+            };
+            let on = |b: &[String], key: &str, runs: &str| {
+                b.iter()
+                    .filter(|l| l.starts_with(&format!("hl.bind(\"{key}\", ")) && l.contains(runs))
+                    .count()
+            };
+            let base = binds(&real_ssot());
+            for (key, runs) in [
+                ("SUPER + Return", "mios-terminal"),
+                ("SUPER + Q", "mios-terminal"),
+                ("SUPER + Space", "call drawer toggle"),
+                ("SUPER + R", "call drawer toggle"),
+                ("SUPER + C", "hl.dsp.window.close()"),
+                ("SUPER + V", "miosd placement toggle"),
+                ("SUPER + F11", "\"fullscreen\""),
+                ("SUPER + Escape", "call keymap toggle"),
+                ("SUPER + F12", "/usr/bin/mios-gen hyprland-3d-toggle"),
+            ] {
+                assert_eq!(on(&base, key, runs), 1, "{key}: {base:#?}");
+            }
+            let mut d = real_ssot();
+            let rows = d["keybindings"]["global"]["bindings"]
+                .as_array_mut()
+                .unwrap();
+            let mut set = |id: &str, column: &str, value: &str| {
+                let v: Value = toml::from_str(&format!("v = {value}")).unwrap();
+                rows.iter_mut()
+                    .find(|r| r["id"].as_str() == Some(id))
+                    .unwrap()
+                    .as_table_mut()
+                    .unwrap()
+                    .insert(column.into(), v["v"].clone());
+            };
+            set("terminal", "also", "[]");
+            set("app-drawer", "chord", "\"SUPER+d\"");
+            set(
+                "app-drawer",
+                "mouse",
+                "{ chord = \"SUPER+mouse:274\", passthrough = [\"vm-passthrough\"] }",
+            );
+            set("close-window", "chord", "\"SUPER+x\"");
+            set("hypr3d-toggle", "chord", "\"SUPER+F9\"");
+            set("keymap", "chord", "\"none\"");
+            // The rows alone decide (the vendor SSOT sets neither pre-registry key): the old chords are unbound.
+            let moved = binds(&d);
+            for (key, count) in [
+                ("SUPER + Space", 0),
+                ("SUPER + SPACE", 0),
+                ("SUPER + D", 1),
+                ("SUPER + R", 1),
+                ("SUPER + F12", 0),
+                ("SUPER + F9", 1),
+            ] {
+                assert_eq!(on(&moved, key, ""), count, "{key}: {moved:#?}");
+            }
+            // A tier that still sets [desktop.hyprland].launcher_keys or hypr3d.toggle_key binds what a row does not
+            // cover (never a dead knob; keybind-collisions reports it), so the remapped row's chord sits beside them.
+            let legacy: Value =
+                toml::from_str("launcher_keys = [\"SPACE\", \"R\"]\ntoggle_key = \"SUPER + F12\"").unwrap();
+            d["desktop"]["hyprland"]
+                .as_table_mut()
+                .unwrap()
+                .insert("launcher_keys".into(), legacy["launcher_keys"].clone());
+            d["desktop"]["hyprland"]["hypr3d"]
+                .as_table_mut()
+                .unwrap()
+                .insert("toggle_key".into(), legacy["toggle_key"].clone());
+            let moved = binds(&d);
+            for (key, runs, count) in [
+                ("SUPER + Return", "mios-terminal", 1),
+                ("SUPER + Q", "mios-terminal", 0),
+                ("SUPER + SPACE", "call drawer toggle", 1),
+                ("SUPER + D", "call drawer toggle", 1),
+                ("SUPER + R", "call drawer toggle", 1),
+                ("SUPER + mouse:274", "call drawer toggle", 1),
+                ("SUPER + C", "", 0),
+                ("SUPER + X", "hl.dsp.window.close()", 1),
+                ("SUPER + F12", "/usr/bin/mios-gen hyprland-3d-toggle", 1),
+                ("SUPER + F9", "/usr/bin/mios-gen hyprland-3d-toggle", 1),
+                ("SUPER + Escape", "", 0),
+            ] {
+                assert_eq!(on(&moved, key, runs), count, "{key}: {moved:#?}");
+            }
+            // With those keys agreeing with the rows the rows alone decide again.
+            d["desktop"]["hyprland"]["launcher_keys"] = Value::Array(vec![]);
+            d["desktop"]["hyprland"]["hypr3d"]["toggle_key"] = Value::String("SUPER + F9".into());
+            let moved = binds(&d);
+            for (key, count) in [
+                ("SUPER + SPACE", 0),
+                ("SUPER + D", 1),
+                ("SUPER + R", 1),
+                ("SUPER + F12", 0),
+                ("SUPER + F9", 1),
+            ] {
+                assert_eq!(on(&moved, key, ""), count, "{key}: {moved:#?}");
+            }
+            // the room command is the row action's argv, not a literal of this renderer
+            d["keybindings"]["global"]["action_argv"]["mios:hyprland-3d-toggle"] =
+                Value::Array(vec!["/usr/bin/mios-gen".into(), "room".into()]);
+            assert_eq!(
+                on(&binds(&d), "SUPER + F9", "\"/usr/bin/mios-gen room\""),
+                1
+            );
+        }
+
+        /// The vendor gesture set (Kabu 2026-12-22) in the whole projection: the mouse column is a compositor bind at
+        /// the row's bind site, the touchpad column one hl.gesture, "none" neither, and no device rule keeps any
+        /// touchpad out (a controller's own touchpad and mios-inputd's `mios-vctl-touchpad-*` get the same gestures).
+        #[test]
+        fn the_gesture_set_is_projected_from_the_registry_rows() {
+            let lines = |d: &Value| -> Vec<String> {
+                project(d)
+                    .unwrap()
+                    .lines()
+                    .map(|l| l.trim().to_owned())
+                    .collect()
+            };
+            let count = |l: &[String], starts: &str, has: &str| {
+                l.iter()
+                    .filter(|l| l.starts_with(starts) && l.contains(has))
+                    .count()
+            };
+            let base = lines(&real_ssot());
+            let gesture = "mios_native_hl.gesture({";
+            for (starts, has) in [
+                ("hl.bind(\"SUPER + mouse:274\", ", "call drawer toggle"),
+                (
+                    "hl.bind(\"SUPER + SHIFT + mouse:274\", ",
+                    "/usr/bin/mios-gen hyprland-3d-toggle",
+                ),
+                ("mios_native_hl.gesture({fingers=4,direction=\"up\",action={finish=", "gesture(\"touchpad:swipe:4:up\")"),
+                ("mios_native_hl.gesture({fingers=4,direction=\"down\",action={finish=", "gesture(\"touchpad:swipe:4:down\")"),
+                ("mios_native_hl.gesture({fingers=3,direction=\"left\",action={finish=", "gesture(\"touchpad:swipe:3:left\")"),
+                ("mios_native_hl.gesture({fingers=3,direction=\"right\",action={finish=", "gesture(\"touchpad:swipe:3:right\")"),
+                ("gestures[\"touchpad:swipe:4:up\"]=", "mios-inputd dispatch 'quickshell:drawer-toggle'"),
+                ("gestures[\"touch:edge:bottom:up\"]=", "mios-inputd dispatch 'quickshell:drawer-toggle'"),
+                ("gestures[\"touchpad:swipe:4:down\"]=", "mios-inputd dispatch 'mios:hyprland-3d-toggle'"),
+                ("gestures[\"touchpad:swipe:3:left\"]=", "mios-inputd dispatch 'hypr:workspace e-1'"),
+                ("gestures[\"touchpad:swipe:3:right\"]=", "mios-inputd dispatch 'hypr:workspace e+1'"),
+            ] {
+                assert_eq!(count(&base, starts, has), 1, "{starts} ... {has}");
+            }
+            assert_eq!(count(&base, gesture, ""), 4, "one hl.gesture per touchpad column");
+            assert_eq!(count(&base, "gestures[\"", ""), 5);
+            // every gesture is registered after the handle policy is live (a refused gesture cannot take it down)
+            let at = |needle: &str| base.iter().position(|l| l.starts_with(needle)).unwrap();
+            assert!(at("MIOS_INPUT_POLICY=") < at(gesture) && at("refresh()") < at(gesture));
+            // no device exclusion: the only device rule is the controller's virtual keyboard layout, and the
+            // compositor's gesture and touchpad settings disable nothing
+            let devices: Vec<&String> = base.iter().filter(|l| l.contains("hl.device(")).collect();
+            assert_eq!(devices.len(), 1, "{devices:#?}");
+            assert!(devices[0].contains("mios-vctl-keyboard") && !devices[0].contains("enabled"));
+            let all = base.join("\n");
+            for banned in ["mios-vctl-touchpad", "DualSense", "Wireless Controller Touchpad", "workspace_swipe"] {
+                assert!(!all.contains(banned), "{banned}");
+            }
+            // negative controls: "none" in a column removes exactly that bind or gesture
+            let mut d = real_ssot();
+            let rows = d["keybindings"]["global"]["bindings"]
+                .as_array_mut()
+                .unwrap();
+            let mut unbind = |id: &str, column: &str| {
+                rows.iter_mut()
+                    .find(|r| r["id"].as_str() == Some(id))
+                    .unwrap()
+                    .as_table_mut()
+                    .unwrap()
+                    .insert(column.into(), Value::String("none".into()));
+            };
+            unbind("app-drawer", "mouse");
+            unbind("hypr3d-toggle", "touchpad");
+            unbind("workspace-next", "touchpad");
+            unbind("app-drawer", "touch");
+            let off = lines(&d);
+            assert_eq!(count(&off, "hl.bind(\"SUPER + mouse:274\", ", ""), 0);
+            assert_eq!(count(&off, "hl.bind(\"SUPER + SHIFT + mouse:274\", ", ""), 1);
+            assert_eq!(count(&off, gesture, ""), 2);
+            assert_eq!(count(&off, gesture, "fingers=4,direction=\"down\""), 0);
+            assert_eq!(count(&off, gesture, "fingers=3,direction=\"right\""), 0);
+            assert_eq!(count(&off, gesture, "fingers=4,direction=\"up\""), 1);
+            assert_eq!(count(&off, "gestures[\"touch:edge:bottom:up\"]=", ""), 0);
         }
 
         #[test]

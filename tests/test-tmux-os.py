@@ -19,6 +19,7 @@ import re
 import secrets
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -437,6 +438,36 @@ elif kind == "tmux" and "has-session" in args:
         calls = self.run_entry("--desktop")
         self.assertEqual([row[1] for row in calls if row[0] == "native"], [["desktop"]])
 
+    def test_only_a_live_compositor_instance_replaces_the_server_global(self):
+        # The human server outlives a Hyprland login. A launcher whose instance still has its command socket
+        # hands the server that instance; an exited instance or a launcher without one (SSH, VT) changes nothing.
+        live, gone = "mios-route-live_1_1", "mios-route-gone_1_1"
+        for name in (live, gone):
+            (self.root / "hypr" / name).mkdir(parents=True)
+        listener = socket.socket(socket.AF_UNIX)
+        self.addCleanup(listener.close)
+        listener.bind(str(self.root / "hypr" / live / ".socket.sock"))
+        (self.root / "hypr" / gone / ".socket2.sock").touch()  # all an exited instance leaves behind
+
+        def adopted(**env):
+            return [row[1][2:] for row in self.run_entry("--session", "kept", **env)
+                    if row[0] == "tmux" and "HYPRLAND_INSTANCE_SIGNATURE" in row[1]]
+
+        def check():
+            self.assertEqual(adopted(HYPRLAND_INSTANCE_SIGNATURE=live),
+                             [["set-environment", "-g", "HYPRLAND_INSTANCE_SIGNATURE", live]])
+
+        check()
+        self.assertEqual(adopted(HYPRLAND_INSTANCE_SIGNATURE=gone), [])
+        self.assertEqual(adopted(), [])
+        # Planted failure: the same entry without the refresh fails the same check.
+        source = self.entry.read_text()
+        planted = source.replace("set-environment -g HYPRLAND_INSTANCE_SIGNATURE", "set-environment -g MIOS_PLANTED_STALE")
+        self.assertNotEqual(planted, source)
+        self.entry.write_text(planted)
+        with self.assertRaises(AssertionError):
+            check()
+
     def test_noninteractive_profile_never_executes_selector(self):
         source = (ROOT / "etc/profile.d/50-mios.sh").read_text()
         start = source.index("# Snippet: zz-mios-motd.sh")
@@ -808,6 +839,51 @@ enabled = false
         wait(lambda: len(h.clients()) >= 2, timeout=20)
         time.sleep(1.0)
         self.assertEqual(h.I("display", "-p", "-t", f"={base}:", "#{window_name}"), "third")
+
+    # ---- T7b: the server outlives a desktop login; a later desktop entry gives new panes the live compositor ----
+    def test_t7b_later_desktop_entry_gives_new_panes_the_live_compositor_instance(self):
+        old, new = "mios-test-old_1_1", "mios-test-new_1_1"
+
+        def relogin(tag, planted=False):
+            """A server started under one Hyprland instance, which exits; then a terminal of the next one enters."""
+            h = self.harness(tag)
+            run, terminal = h.dir / "xdg", TERMINAL
+            if planted:
+                terminal = h.dir / "mios-terminal"
+                terminal.write_text(TERMINAL.read_text().replace("set-environment -g HYPRLAND_INSTANCE_SIGNATURE", "set-environment -g MIOS_PLANTED_STALE"))
+                terminal.chmod(0o700)
+                self.assertNotEqual(terminal.read_text(), TERMINAL.read_text())
+            for name in (old, new):
+                (run / "hypr" / name).mkdir(parents=True)
+                listener = socket.socket(socket.AF_UNIX)
+                self.addCleanup(listener.close)
+                listener.bind(str(run / "hypr" / name / ".socket.sock"))
+
+            def enter(n, instance):
+                var = f"HYPRLAND_INSTANCE_SIGNATURE={instance}" if instance else ""
+                where = ("new-session", "-d", "-s", "v", "-x", "100", "-y", "30") if n == 1 else ("new-window", "-t", "=v:")
+                h.O(*where, "-n", f"entry{n}", f"env -u TMUX -u TMUX_PANE -u HYPRLAND_INSTANCE_SIGNATURE XDG_RUNTIME_DIR={run} {var} {terminal} --session env; sleep 30")
+                self.assertTrue(wait(lambda: len(h.clients()) >= n, timeout=30), f"entry {n} never attached")
+
+            def new_pane_sees():
+                # Opened by a command with no attached client and no desktop variables, as the workspace service does.
+                out = h.dir / f"seen-{secrets.token_hex(4)}"
+                h.I("new-window", "-d", "-t", "=env:", f'printf %s "${{HYPRLAND_INSTANCE_SIGNATURE-unset}}" > {out}; sleep 30')
+                return wait(lambda: out.is_file() and out.read_text())
+
+            enter(1, old)
+            self.assertEqual(new_pane_sees(), old)
+            (run / "hypr" / old / ".socket.sock").unlink()
+            enter(2, new)
+            self.assertEqual(new_pane_sees(), new)
+            return enter, new_pane_sees
+
+        enter, new_pane_sees = relogin("t7b")
+        enter(3, "")  # an SSH client has no compositor; attaching must not take the instance away from new panes
+        self.assertEqual(new_pane_sees(), new)
+        # Planted failure: without the refresh the same scenario keeps the exited instance and fails on it.
+        with self.assertRaisesRegex(AssertionError, f"'{old}' != '{new}'"):
+            relogin("t7b-planted", planted=True)
 
     # ---- T8: workspace layout never wrecks a floating pane ----
     @unittest.skipUnless(RELAY.is_file(), "the lane's built mios-agent-relay is required")

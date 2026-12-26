@@ -332,6 +332,17 @@ pub fn merge_settings(source: &Json, target: Option<&str>) -> Result<Option<Stri
             added = true;
         }
     }
+    // The generated IDE commands must reach the editor even with terminal focus.
+    // Preserve a user's explicit negative entry and all existing unrelated values.
+    let capture = "terminal.integrated.commandsToSkipShell";
+    if let (Some(required), Some(existing)) = (src.get(capture).and_then(Json::as_array), obj.get_mut(capture).and_then(Json::as_array_mut)) {
+        for item in required.iter().filter_map(Json::as_str).filter(|v| !v.starts_with('-')) {
+            if !existing.iter().any(|v| v.as_str() == Some(item) || v.as_str() == Some(&format!("-{item}"))) {
+                existing.push(Json::String(item.to_owned()));
+                added = true;
+            }
+        }
+    }
     if !added {
         return Ok(None);
     }
@@ -340,7 +351,7 @@ pub fn merge_settings(source: &Json, target: Option<&str>) -> Result<Option<Stri
         .map_err(|e| e.to_string())
 }
 
-/// Add every SSOT keybinding whose key is absent; the operator's own rows stay.
+/// Add every SSOT keybinding whose key (case-insensitive) is absent; the operator's own rows stay.
 pub fn merge_keybindings(source: &str, target: Option<&str>) -> Result<Option<String>, String> {
     let src: Json = serde_json::from_str(source).map_err(|e| format!("SSOT keybindings: {e}"))?;
     let src = src
@@ -358,14 +369,14 @@ pub fn merge_keybindings(source: &str, target: Option<&str>) -> Result<Option<St
         .ok_or("the IDE keybindings.json is not a JSON array; left as it is")?;
     let mut seen: std::collections::BTreeSet<String> = rows
         .iter()
-        .filter_map(|row| row.get("key").and_then(Json::as_str).map(str::to_owned))
+        .filter_map(|row| row.get("key").and_then(Json::as_str).map(str::to_lowercase))
         .collect();
     let mut added = false;
     for row in src {
         let Some(key) = row.get("key").and_then(Json::as_str) else {
             continue;
         };
-        if seen.insert(key.to_owned()) {
+        if seen.insert(key.to_lowercase()) {
             rows.push(row.clone());
             added = true;
         }
@@ -378,23 +389,21 @@ pub fn merge_keybindings(source: &str, target: Option<&str>) -> Result<Option<St
         .map_err(|e| e.to_string())
 }
 
-/// Install the first-party MiOS workspace extension into the IDE data dir.
-fn seed_workspace_extension(root: &Path, data: &Path) -> io::Result<usize> {
-    let src = root.join("usr/share/mios/extensions/mios-workspace");
-    if !src.join("package.json").is_file() {
-        return Ok(0);
+/// Install the versioned, source-owned workspace extension in code-server's
+/// actual data directory, not the operator's unrelated home or skel.
+fn seed_workspace_extension(root: &Path, data: &Path) -> Result<usize, String> {
+    let source = root.join("usr/share/mios/extensions/mios-workspace");
+    if !source.is_dir() { return Ok(0); }
+    let manifest: Json = serde_json::from_str(&fs::read_to_string(source.join("package.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    if manifest["publisher"] != "mios" || manifest["name"] != "mios-workspace" {
+        return Err("unexpected MiOS workspace extension identity".into());
     }
-    let dst = data.join("extensions/mios.mios-workspace-1.0.0");
-    fs::create_dir_all(&dst)?;
-    let mut copied = 0;
-    for name in ["package.json", "extension.js", "home.html"] {
-        let from = src.join(name);
-        if from.is_file() {
-            fs::copy(&from, dst.join(name))?;
-            copied += 1;
-        }
+    let version = manifest["version"].as_str().filter(|v| !v.is_empty() && v.split('.').count() == 3 && v.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))).ok_or("invalid MiOS workspace extension version")?;
+    let target = data.join("extensions").join(format!("mios.mios-workspace-{version}"));
+    if fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err("workspace extension target is a symlink".into());
     }
-    Ok(copied)
+    copy_missing(&source, &target).map_err(|e| e.to_string())
 }
 
 /// Copy every file under `src` that `dst` lacks (directories made as needed); links are skipped.
@@ -946,6 +955,22 @@ clone_timeout_s = 5
     }
 
     #[test]
+    fn keybinding_merge_keeps_operator_remaps_and_adds_missing_shortcuts() {
+        let source = r#"[{"key":"ctrl+alt+t","command":"mios.terminal"},{"key":"ctrl+alt+p","command":"workbench.action.showCommands"}]"#;
+        let old = r#"[{"key":"CTRL+ALT+T","command":"mine"}]"#;
+        let merged = merge_keybindings(source,Some(old)).unwrap().unwrap();
+        let rows: Json = serde_json::from_str(&merged).unwrap();
+        assert_eq!(rows[0]["command"], "mine");
+        assert_eq!(rows[1]["command"], "workbench.action.showCommands");
+        assert!(merge_keybindings(source,Some(&merged)).unwrap().is_none());
+        assert!(merge_keybindings(source,Some("not JSON")).is_err());
+        let caps = json!({"terminal.integrated.commandsToSkipShell":["mios.terminal","runCommands"]});
+        let old= r#"{"terminal.integrated.commandsToSkipShell":["-mios.terminal","mine"]}"#;
+        let merged:Json=serde_json::from_str(&merge_settings(&caps,Some(old)).unwrap().unwrap()).unwrap();
+        assert_eq!(merged["terminal.integrated.commandsToSkipShell"],json!(["-mios.terminal","mine","runCommands"]));
+    }
+
+    #[test]
     fn prepare_needs_the_closed_socket_directory_and_seeds_the_ssot_settings() {
         use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
@@ -962,6 +987,10 @@ clone_timeout_s = 5
             r#"[{"key":"ctrl+b t","command":"workbench.action.terminal.toggleTerminal"}]"#,
         )
         .unwrap();
+        let extension = root.join("usr/share/mios/extensions/mios-workspace");
+        fs::create_dir_all(&extension).unwrap();
+        fs::write(extension.join("package.json"), r#"{"publisher":"mios","name":"mios-workspace","version":"1.0.1"}"#).unwrap();
+        fs::write(extension.join("extension.js"), "exports.activate = () => {}").unwrap();
         let mut ide = rooted(d.path());
         ide.web_dir = d.path().join("web");
         ide.repos.clear();
@@ -980,6 +1009,11 @@ clone_timeout_s = 5
         assert!(fs::read_to_string(user.join("keybindings.json"))
             .unwrap()
             .contains("ctrl+b t"));
+        let installed = ide.data_dir().join("extensions/mios.mios-workspace-1.0.1");
+        assert!(installed.join("extension.js").is_file());
+        fs::write(installed.join("extension.js"), "existing user copy").unwrap();
+        assert_eq!(seed_workspace_extension(&root, &ide.data_dir()).unwrap(), 0);
+        assert_eq!(fs::read_to_string(installed.join("extension.js")).unwrap(), "existing user copy");
         assert!(ide.system_mount.is_dir(), "the deployed root's mountpoint");
         fs::create_dir_all(&ide.web_dir).unwrap();
         let mode = |m| fs::set_permissions(&ide.web_dir, fs::Permissions::from_mode(m)).unwrap();

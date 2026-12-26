@@ -792,8 +792,8 @@
     {
       "path": "context/AGENTS.md",
       "source": "/AGENTS.md",
-      "sha256": "7d781c586b0f57ce66435670a9c7145f6e0d6d2234edff8fc7bbcfa50ec39b3f",
-      "bytes": 26453,
+      "sha256": "ae7aedea93be4a264f64b8ed1edba2effd871726e17a8f95528e71ddfd4c6045",
+      "bytes": 26594,
       "kind": "context"
     },
     {
@@ -806,8 +806,8 @@
     {
       "path": "context/usr/share/doc/mios/mcp-tmux.md",
       "source": "/usr/share/doc/mios/mcp-tmux.md",
-      "sha256": "da5311c90c953334e6a77ba1f275b4ff1e3eae5356706024e3294b40dabf0de1",
-      "bytes": 29743,
+      "sha256": "f69b7e274eac9799d2a1815ad7f687c15582c892380fb9359b5721a457ff3935",
+      "bytes": 31505,
       "kind": "context"
     },
     {

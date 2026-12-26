@@ -171,8 +171,8 @@ enforce — but the brick-capable flips stay commented/`false` until the
 procedure above passes on the actual image.
 
 This is consistent with how the rest of MiOS treats brick-capable choices: the
-heavy inference lanes (`mios-llm-heavy`, `mios-llm-heavy-alt`) are likewise gated
-in `mios.toml` and stay inert until explicitly enabled, and `composefs_mode`
+heavy inference lane (`mios-llm-heavy`, port key `llm_heavy`) is likewise gated
+in `mios.toml` and stays inert until explicitly enabled, and `composefs_mode`
 defaults to `"verity"` only where the underlying filesystem supports it. WS-7
 extends that discipline to the boot path itself — the layer where a wrong flip
 is unrecoverable rather than merely degraded.

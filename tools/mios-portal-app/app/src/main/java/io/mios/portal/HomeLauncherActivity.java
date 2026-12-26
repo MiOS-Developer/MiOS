@@ -874,6 +874,9 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
         if (portalPanel != null || root == null) return;
         portalPanel = new LauncherPortalPanel(this, prefs, tokens, root, this, this::openUrlInPortal,
                 () -> backdropView.isLive());
+        // The first-draw callback can attach after onResume has already run.
+        // Inherit its current state before any first-swipe load can be scheduled.
+        portalPanel.setHostResumed(resumed);
         root.addView(portalPanel, matchParent());
     }
 
@@ -2906,6 +2909,7 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
     MiOSThemeTokens getTokensForTest() { return tokens; }
     MiOSBackdropView getBackdropViewForTest() { return backdropView; }
     View getHeaderPillForTest() { return headerPill; }
+    View getHomeScrollForTest() { return homeScroll; }
     View getDefaultHomeBannerForTest() { return defaultHomeBanner; }
     View getBottomDockForTest() { return bottomDock; }
     ViewGroup getDockRowForTest() { return dockRow; }

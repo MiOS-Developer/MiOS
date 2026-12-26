@@ -4,6 +4,7 @@
 
 import html
 import json
+import re
 from typing import Any, Awaitable, Callable, Optional
 
 from fastapi import APIRouter, Request
@@ -22,8 +23,9 @@ def configure(*, dispatch: Optional[Callable[..., Awaitable[dict]]] = None,
 
 def _sse(event: str, data: str) -> str:
     """One SSE frame: a named event + one `data:` line per line of the HTML
-    fragment (multi-line data is legal only as repeated data: lines)."""
-    body = "\n".join("data: " + ln for ln in data.split("\n"))
+    fragment (multi-line data is legal only as repeated data: lines). A carriage
+    return ends a line too, so a search result could forge an event with one."""
+    body = "\n".join("data: " + ln for ln in re.split(r"\r\n|\r|\n", data))
     return f"event: {event}\n{body}\n\n"
 
 def _li(title: str, url: str, snippet: str = "") -> str:

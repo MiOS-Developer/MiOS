@@ -12,7 +12,7 @@
 > network, execution, and hardware threats while the desktop, the VMs, and the
 > always-on local agent plane are all live.
 >
-> Configured by `automation/33-firewall.sh`, `automation/12-virt.sh` (CrowdSec
+> Configured by `automation/45-firewall.sh`, `automation/21-virt.sh` (CrowdSec
 > sovereign mode, ~lines 46-59), and shipped via `etc/fapolicyd/fapolicyd.rules`.
 > All three packages are declared in `mios.toml` under the `[packages.security]`
 > set — no hard-coded `dnf install`.
@@ -29,7 +29,7 @@ cloud, exactly like the rest of the system, which is fully offline-capable.
 - MiOS uses **sovereign/offline mode** — no telemetry to crowdsec.net,
   no community blocklists pulled. The Central API (`online_client`) is disabled
   in `/etc/crowdsec/config.yaml` (the only `/etc/` location, not `/usr/lib/`,
-  because CrowdSec's upstream contract requires it there). `automation/12-virt.sh`
+  because CrowdSec's upstream contract requires it there). `automation/21-virt.sh`
   comments out `online_client:` at build time so decisions stay local-only;
   RE2 is the default regex engine.
 - Bouncer: `crowdsec-firewall-bouncer-nftables`, integrated with firewalld

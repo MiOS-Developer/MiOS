@@ -109,5 +109,154 @@
         "RIGHTCTRL+f1"
       ]
     }
+  ],
+  "$comment_device_cases": "Device-column vectors (mios_resolver::keybindings normalize_device_chord / normalize_controller_binding). expect = canonical value, null = the unbind word \"none\"; no expect = must be rejected.",
+  "device_cases": [
+    {
+      "device": "mouse",
+      "input": "none",
+      "expect": null
+    },
+    {
+      "device": "mouse",
+      "input": "ctrl + super + mouse:274",
+      "expect": "SUPER+CTRL+mouse:274"
+    },
+    {
+      "device": "mouse",
+      "input": "SUPER+SHIFT+mouse:274",
+      "expect": "SUPER+SHIFT+mouse:274"
+    },
+    {
+      "device": "mouse",
+      "input": "SUPER_CTRL+mouse_up",
+      "expect": "SUPER+CTRL+mouse_up"
+    },
+    {
+      "device": "mouse",
+      "input": ""
+    },
+    {
+      "device": "mouse",
+      "input": "SUPER+a"
+    },
+    {
+      "device": "mouse",
+      "input": "SUPER+mouse:280"
+    },
+    {
+      "device": "mouse",
+      "input": "SUPER+mouse_wheel"
+    },
+    {
+      "device": "mouse",
+      "input": "touch:tap:3"
+    },
+    {
+      "device": "touch",
+      "input": "none",
+      "expect": null
+    },
+    {
+      "device": "touch",
+      "input": "touch:edge:bottom:up",
+      "expect": "touch:edge:bottom:up"
+    },
+    {
+      "device": "touch",
+      "input": "touch:swipe:3:down",
+      "expect": "touch:swipe:3:down"
+    },
+    {
+      "device": "touch",
+      "input": "SUPER+touch:tap:3",
+      "expect": "SUPER+touch:tap:3"
+    },
+    {
+      "device": "touch",
+      "input": "touch:edge:bottom:down"
+    },
+    {
+      "device": "touch",
+      "input": "touch:swipe:2:up"
+    },
+    {
+      "device": "touch",
+      "input": "touchpad:swipe:3:up"
+    },
+    {
+      "device": "touchpad",
+      "input": "touchpad:swipe:4:up",
+      "expect": "touchpad:swipe:4:up"
+    },
+    {
+      "device": "touchpad",
+      "input": "touchpad:pinch:2:in",
+      "expect": "touchpad:pinch:2:in"
+    },
+    {
+      "device": "touchpad",
+      "input": "touchpad:swipe:2:up"
+    },
+    {
+      "device": "touchpad",
+      "input": "touch:tap:3"
+    },
+    {
+      "device": "controller",
+      "input": "none",
+      "expect": null
+    },
+    {
+      "device": "controller",
+      "input": "guide:tap",
+      "expect": "guide:tap"
+    },
+    {
+      "device": "controller",
+      "input": "guide:double",
+      "expect": "guide:double"
+    },
+    {
+      "device": "controller",
+      "input": "guide:hold",
+      "expect": "guide:hold"
+    },
+    {
+      "device": "controller",
+      "input": "guide:BTN_A",
+      "expect": "guide:BTN_SOUTH"
+    },
+    {
+      "device": "controller",
+      "input": "guide:LS_UP",
+      "expect": "guide:LS_UP"
+    },
+    {
+      "device": "controller",
+      "input": "BTN_SELECT:hold",
+      "expect": "BTN_SELECT:hold"
+    },
+    {
+      "device": "controller",
+      "input": "BTN_THUMBR+BTN_THUMBL",
+      "expect": "BTN_THUMBL+BTN_THUMBR"
+    },
+    {
+      "device": "controller",
+      "input": "guide:triple"
+    },
+    {
+      "device": "controller",
+      "input": "BTN_SELECT:double"
+    },
+    {
+      "device": "controller",
+      "input": "LS_UP"
+    },
+    {
+      "device": "controller",
+      "input": ""
+    }
   ]
 }

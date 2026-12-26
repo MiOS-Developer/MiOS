@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+# AI-hint: Read-only XDG desktop inventory joined to MiOS image/SSOT provenance; emits metadata only.
+import argparse
+import configparser
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+from collections import deque
+import tomllib
+
+VENDOR = Path("/usr/share/mios/mios.toml")
+RECEIPT = Path("/usr/share/mios/desktop-bundle-inventory.json")
+ID_RE = re.compile(r"[A-Za-z0-9_.+@-]{1,200}\.desktop$")
+
+def split(value):
+    return {s for s in str(value or "").split(";") if s}
+
+def read_desktop(path):
+    try:
+        if path.stat().st_size > 262144: return None
+        parser = configparser.ConfigParser(interpolation=None, strict=False, delimiters=("=",))
+        parser.optionxform = str
+        parser.read_string(path.read_text(encoding="utf-8"))
+        return parser["Desktop Entry"]
+    except (OSError, UnicodeError, configparser.Error, KeyError):
+        return None
+
+def visible(entry, desktop):
+    if entry is None or entry.get("Type","Application") != "Application": return False
+    if entry.get("Hidden","false").lower()=="true" or entry.get("NoDisplay","false").lower()=="true": return False
+    only, excluded = split(entry.get("OnlyShowIn")), split(entry.get("NotShowIn"))
+    return (not only or bool(only & desktop)) and not bool(excluded & desktop)
+
+def desktop_paths(dirs):
+    seen=set()
+    for directory in dirs:
+        try: paths=sorted(directory.glob("applications/**/*.desktop"))
+        except OSError: continue
+        for path in paths:
+            desktop_id=str(path.relative_to(directory/"applications")).replace("/","-")
+            if not ID_RE.fullmatch(desktop_id) or desktop_id in seen: continue
+            seen.add(desktop_id)
+            yield desktop_id,path
+
+def package_owners(path, ts):
+    if ts is None: return []
+    try: return sorted({str(h["name"]) for h in ts.dbMatch("basenames",str(path)) if str(path) in h["filenames"]})
+    except (OSError, RuntimeError, KeyError, TypeError): return []
+
+def runtime_dirs():
+    home=Path(os.environ.get("XDG_DATA_HOME") or str(Path.home()/".local/share"))
+    names=(os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    return list(dict.fromkeys([home,*[Path(p) for p in names if p.startswith("/")]]))
+
+def sources(config):
+    declared={}
+    for section, data in config.get("packages",{}).items():
+        if isinstance(data,dict) and data.get("enable",True):
+            for pkg in data.get("pkgs",[]):
+                if isinstance(pkg,str): declared.setdefault(pkg,set()).add(section)
+    desktop=config.get("desktop",{})
+    flatpaks={x.split(":")[-1] for x in desktop.get("flatpaks",[]) if isinstance(x,str)}
+    flatpaks.update(x["id"] for x in desktop.get("apps",[]) if isinstance(x,dict) and isinstance(x.get("id"),str))
+    return declared,flatpaks,set(desktop.get("launchers",{}))
+
+def read_receipt(path):
+    try:
+        p=json.loads(path.read_text())
+        if p.get("schema_version")!=1: return {}
+        return p
+    except (OSError, ValueError, AttributeError): return {}
+
+def source_receipt(source):
+    result={"schema_version":1,"source_files":{},"rpm_packages":[],"flatpak_ids":[]}
+    for desktop_id,path in desktop_paths([source/"usr/share"]):
+        if path.is_file() and not path.is_symlink():
+            result["source_files"][desktop_id]=hashlib.sha256(path.read_bytes()).hexdigest()
+    # Literal build-stage desktop heredocs are source-owned artifacts too; hash bytes,
+    # never evaluate shell or infer IDs from names. Clean image capture handles generated variants.
+    heredoc=re.compile(r"""(?m)^install[^
+]*["'](?:\$DESTDIR)?/usr/share/applications/([A-Za-z0-9_.+@-]+\.desktop)["'][^
+]*<<'([A-Za-z0-9_]+)'
+""")
+    for script in (source/"automation").glob("*.sh"):
+        try: code=script.read_text()
+        except OSError: continue
+        for match in heredoc.finditer(code):
+            boundary=re.search(r"(?m)^"+re.escape(match.group(2))+r"$",code[match.end():])
+            if boundary:
+                data=code[match.end():match.end()+boundary.start()].encode()
+                result["source_files"][match.group(1)]=hashlib.sha256(data).hexdigest()
+    return result
+
+def capture(source, ts):
+    result=source_receipt(source)
+    owners=set()
+    for desktop_id,path in desktop_paths([Path("/usr/share"),Path("/usr/local/share")]):
+        found=package_owners(path,ts); owners.update(found)
+        if not found and not path.is_symlink() and path.is_file():
+            result["source_files"][desktop_id]=hashlib.sha256(path.read_bytes()).hexdigest()
+    result["rpm_packages"]=sorted(owners)
+    result["flatpak_ids"]=sorted({id.removesuffix(".desktop") for id,path in desktop_paths([Path("/var/lib/flatpak/exports/share")]) if path.is_file()})
+    return result
+
+def resolved_declared(declared, ts):
+    if ts is None: return declared
+    roots={name:set(roles) for name,roles in declared.items()}
+    # Some distros deliver a declared capability under a different exact package name.
+    for name, roles in declared.items():
+        try:
+            providers={str(h["name"]) for h in ts.dbMatch("providename",name)}
+            if len(providers)==1: roots.setdefault(next(iter(providers)),set()).update(roles)
+        except (RuntimeError,KeyError): pass
+    return roots
+
+def dependency_roles(owner, roots, ts):
+    if owner in roots: return roots[owner]
+    if ts is None: return set()
+    import rpm
+    pending=deque([(owner,0)]);visited=set(); result=set()
+    # Reverse hard/recommended dependency paths through a unique installed provider.
+    # No fuzzy names and no blanket "installed on this host" classification.
+    while pending and len(visited)<160:
+        package,depth=pending.popleft()
+        if package in visited: continue
+        visited.add(package)
+        if package in roots: result.update(roots[package]);continue
+        if depth>=8:continue
+        try: headers=list(ts.dbMatch("name",package))
+        except (RuntimeError,KeyError): continue
+        capabilities={package}
+        for header in headers:
+            capabilities.update(c for c in header["providename"] if isinstance(c,str) and not c.startswith("rpmlib("))
+        for capability in sorted(capabilities):
+            try:
+                providers={str(h["name"]) for h in ts.dbMatch("providename",capability)}
+                if providers!={package}: continue
+                for tag in ("requirename",rpm.RPMTAG_RECOMMENDNAME):
+                    for h in ts.dbMatch(tag,capability):
+                        parent=str(h["name"])
+                        if parent!=package and parent not in visited: pending.append((parent,depth+1))
+            except (RuntimeError,KeyError,ValueError): continue
+    return result
+
+def inventory(config, receipt, dirs, desktop, ts):
+    declared,flatpaks,native=sources(config)
+    roots=resolved_declared(declared,ts)
+    # Explicit removed/disabled packages do not become bundled from a weak dependency.
+    excluded={p for data in config.get("packages",{}).values() if isinstance(data,dict) and data.get("enable") is False
+        for p in data.get("pkgs",[]) if isinstance(p,str)} - set(roots)
+    dependency_cache={}
+    built_rpms=set(receipt.get("rpm_packages",[]))
+    built_flatpaks=set(receipt.get("flatpak_ids",[]))
+    native_files=receipt.get("source_files",{})
+    result={}
+    for desktop_id,path in desktop_paths(dirs):
+        entry=read_desktop(path)
+        is_visible=visible(entry,desktop)
+        cats=sorted(split(entry.get("Categories"))) if entry else []
+        groups=set(); bundled=False; provenance="operator-or-unclassified"
+        if entry:
+            flatpak=entry.get("X-Flatpak","")
+            # A Flatpak's own exported desktop ID, not a generic category or display name.
+            if flatpak and flatpak==desktop_id.removesuffix(".desktop") and "/flatpak/exports/share/applications/" in str(path):
+                bundled=flatpak in flatpaks or flatpak in built_flatpaks
+                if bundled: provenance="bundled-flatpak"
+            elif path.is_relative_to(Path("/usr/share/applications")) or path.is_relative_to(Path("/usr/local/share/applications")):
+                owners=package_owners(path,ts)
+                for owner in owners:
+                    if owner in excluded: continue
+                    if owner not in dependency_cache: dependency_cache[owner]=dependency_roles(owner,roots,ts)
+                    groups.update(dependency_cache[owner])
+                if groups or (built_rpms-excluded).intersection(owners):
+                    bundled=True; provenance="bundled-rpm"
+                elif desktop_id.removesuffix(".desktop") in native and path.is_relative_to(Path("/usr/share/applications")):
+                    bundled=True; provenance="ssot-launcher"
+                elif desktop_id in native_files and path.is_relative_to(Path("/usr/share/applications")) and not path.is_symlink():
+                    try: bundled=hashlib.sha256(path.read_bytes()).hexdigest()==native_files[desktop_id]
+                    except OSError: pass
+                    if bundled: provenance="source-overlay"
+        result[desktop_id.removesuffix(".desktop").lower()]={"visible":is_visible,"bundled":bundled,"categories":cats,"package_roles":sorted(groups),"provenance":provenance}
+    return {"schema_version":1,"entries":result}
+
+def atomic(path,data):
+    path.parent.mkdir(parents=True,exist_ok=True)
+    fd,temp=tempfile.mkstemp(prefix="."+path.name+".",dir=path.parent)
+    try:
+        with os.fdopen(fd,"w") as f: json.dump(data,f,sort_keys=True,separators=(",",":"));f.write("\n")
+        os.chmod(temp,0o644)
+        os.replace(temp,path)
+    finally:
+        if os.path.exists(temp):os.unlink(temp)
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--source-root",type=Path)
+    parser.add_argument("--source-receipt",action="store_true")
+    parser.add_argument("--capture-bundle",action="store_true")
+    parser.add_argument("--receipt",type=Path,default=RECEIPT)
+    parser.add_argument("--config",type=Path,default=VENDOR)
+    args=parser.parse_args()
+    try:
+        import rpm
+        ts=rpm.TransactionSet()
+    except ImportError: ts=None
+    if args.source_receipt or args.capture_bundle:
+        if not args.source_root: parser.error("source root required")
+        if args.capture_bundle and ts is None: parser.error("RPM database unavailable")
+        report=capture(args.source_root,ts) if args.capture_bundle else source_receipt(args.source_root)
+        atomic(args.receipt,report)
+        return
+    config=tomllib.loads(args.config.read_text())
+    print(json.dumps(inventory(config,read_receipt(args.receipt),runtime_dirs(),set(os.environ.get("XDG_CURRENT_DESKTOP","").split(":")),ts),separators=(",",":")))
+
+if __name__=="__main__": main()

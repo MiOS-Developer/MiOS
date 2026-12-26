@@ -11,6 +11,18 @@ This document is derived directly from `usr/share/mios/mios.toml`.
 | `mios a2a_delegate` |  |  |
 | `mios agent_route` |  |  |
 | `mios ai` | windows | Open Open WebUI (rich LLM interface) in your browser |
+| `mios android_connect` |  |  |
+| `mios android_devices` |  |  |
+| `mios android_install` |  |  |
+| `mios android_key` |  |  |
+| `mios android_logs` |  |  |
+| `mios android_open` |  |  |
+| `mios android_screenshot` |  |  |
+| `mios android_shell` |  |  |
+| `mios android_swipe` |  |  |
+| `mios android_tap` |  |  |
+| `mios android_type` |  |  |
+| `mios android_ui` |  |  |
 | `mios app_search` |  |  |
 | `mios apps` |  |  |
 | `mios assess` | dev_vm | Comprehensive system capability report |
@@ -151,5 +163,5 @@ This document is derived directly from `usr/share/mios/mios.toml`.
 | `mios winget_upgrade` |  |  |
 | `mios xbox` | dev_vm | Xbox VM Secure Boot / XML repair |
 
-<!-- derived from usr/share/mios/mios.toml [verbs] (143 verb(s)) -->
+<!-- derived from usr/share/mios/mios.toml [verbs] (155 verb(s)) -->
 <!-- /MIOS-GEN:verbs -->
