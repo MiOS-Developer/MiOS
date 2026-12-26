@@ -31054,6 +31054,7 @@ unit = [
     "tests/test-task-2004-bind-generated-user-group.py",
     "tests/test-task-2006-gate-generated-pods-project.py",
     "tests/test-task-2008-capture-golden-master-trycmd.py",
+    "tests/test-task-2013-port-check-verb-drift.py",
     "tests/test-task-2014-port-render-capture-verbs.py",
     "tests/test-task-2015-port-json-merge-kind.py",
     "tests/test-task-2016-port-ini-merge-ssh.py",
