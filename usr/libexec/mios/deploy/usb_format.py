@@ -21,6 +21,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -144,7 +145,7 @@ class UsbFormatEngine:
                     if d.get("rm") in (1, True, "1"):
                         is_removable = True
                     for child in d.get("children", []):
-                        partitions.append(f"/dev/{child.get('NAME')}")
+                        partitions.append(f"/dev/{child['name']}")
             except Exception:
                 pass
 
@@ -155,7 +156,7 @@ class UsbFormatEngine:
                 if res.returncode == 0:
                     size_bytes = int(res.stdout.strip())
             except Exception:
-                size_bytes = 32 * 1024 * 1024 * 1024  # Default fallback
+                raise ValueError("Could not determine the target capacity")
 
         size_gb = round(size_bytes / (1024 * 1024 * 1024), 2)
         return DeviceInfo(
@@ -191,7 +192,6 @@ class UsbFormatEngine:
         repo_sectors = (self.repo_size_mb * 1024 * 1024) // SECTOR_SIZE
         # Align repo end to 1MB boundary
         repo_end = repo_start + repo_sectors - 1
-        repo_end = (repo_end // ALIGNMENT_SECTORS) * ALIGNMENT_SECTORS - 1
 
         data_start = repo_end + 1
         # Reserve last 34 sectors for secondary GPT table
@@ -234,89 +234,44 @@ class UsbFormatEngine:
         """Execute or simulate the partition and formatting commands."""
         commands_run: List[str] = []
         has_data = len(layout) > 1
-        part1_dev = f"{self.target_dev}1" if not self.target_dev.startswith("/dev/nvme") else f"{self.target_dev}p1"
-        part2_dev = f"{self.target_dev}2" if not self.target_dev.startswith("/dev/nvme") else f"{self.target_dev}p2"
-
-        # Construct sgdisk commands for GPT creation + Hybrid MBR
-        cmd_wipe = f"wipefs -a {self.target_dev}"
+        prefix = self.target_dev + ("p" if self.target_dev[-1].isdigit() else "")
+        # Generate the preview and execution from the same partition list.
+        gpt = ["sgdisk", "--clear"]
+        for part in layout:
+            idx = part.index
+            gpt.extend([
+                "-n", f"{idx}:{part.start_sector}:{part.end_sector}",
+                "-t", f"{idx}:{'ef00' if idx == 1 else '0700'}",
+                "-c", f"{idx}:{part.name}",
+            ])
+        gpt.extend(["-h", ":".join(str(p.index) for p in layout), self.target_dev])
+        commands = [
+            ["wipefs", "-a", self.target_dev],
+            gpt,
+            ["mkfs.vfat", "-F32", "-n", layout[0].label, prefix + "1"],
+        ]
         if has_data:
-            cmd_gpt = (
-                f"sgdisk -Z {self.target_dev} "
-                f"-n 1:{layout[0].start_sector}:{layout[0].end_sector} -t 1:ef00 -c 1:'{layout[0].name}' "
-                f"-n 2:{layout[1].start_sector}:{layout[1].end_sector} -t 2:0700 -c 2:'{layout[1].name}' "
-                f"-h 1:2"
-            )
-            sgdisk_argv = [
-                "sgdisk",
-                "-Z",
-                self.target_dev,
-                "-n", f"1:{layout[0].start_sector}:{layout[0].end_sector}",
-                "-t", "1:ef00",
-                "-c", f"1:{layout[0].name}",
-                "-n", f"2:{layout[1].start_sector}:{layout[1].end_sector}",
-                "-t", "2:0700",
-                "-c", f"2:{layout[1].name}",
-                "-h", "1:2",
-            ]
-        else:
-            cmd_gpt = (
-                f"sgdisk -Z {self.target_dev} "
-                f"-n 1:{layout[0].start_sector}:{layout[0].end_sector} -t 1:ef00 -c 1:'{layout[0].name}' "
-                f"-h 1"
-            )
-            sgdisk_argv = [
-                "sgdisk",
-                "-Z",
-                self.target_dev,
-                "-n", f"1:{layout[0].start_sector}:{layout[0].end_sector}",
-                "-t", "1:ef00",
-                "-c", f"1:{layout[0].name}",
-                "-h", "1",
-            ]
-        cmd_mkfs_repo = f"mkfs.vfat -F32 -n '{layout[0].label}' {part1_dev}"
-        planned_commands = [cmd_wipe, cmd_gpt, cmd_mkfs_repo]
-        cmd_mkfs_data: Optional[str] = None
-        if has_data:
-            cmd_mkfs_data = (
-                f"mkfs.exfat -n '{layout[1].label}' {part2_dev}"
+            commands.append(
+                ["mkfs.exfat", "-n", layout[1].label, prefix + "2"]
                 if self.fs_data == "exfat"
-                else f"mkfs.ext4 -F -L '{layout[1].label}' {part2_dev}"
+                else ["mkfs.ext4", "-F", "-L", layout[1].label, prefix + "2"]
             )
-            planned_commands.append(cmd_mkfs_data)
-
+        planned_commands = [shlex.join(cmd) for cmd in commands]
         if not self.mock and not self.dry_run:
-            # Run unmount if partitions are mounted
-            for p in dev.partitions:
-                try:
-                    subprocess.run(["umount", p], capture_output=True)
-                except Exception:
-                    pass
-
-            # Wipe partition table
-            if shutil.which("wipefs"):
-                subprocess.run(["wipefs", "-a", self.target_dev], check=True)
-                commands_run.append(cmd_wipe)
-
-            # Partition using sgdisk or parted
-            if shutil.which("sgdisk"):
-                subprocess.run(sgdisk_argv, check=True)
-                commands_run.append(cmd_gpt)
-
-            # Format FAT32 repo
-            if shutil.which("mkfs.vfat"):
-                subprocess.run(["mkfs.vfat", "-F32", "-n", layout[0].label, part1_dev], check=True)
-                commands_run.append(cmd_mkfs_repo)
-
-            # Format exFAT / ext4 data
-            if has_data and cmd_mkfs_data is not None:
-                if self.fs_data == "exfat" and shutil.which("mkfs.exfat"):
-                    subprocess.run(["mkfs.exfat", "-n", layout[1].label, part2_dev], check=True)
-                    commands_run.append(cmd_mkfs_data)
-                elif shutil.which("mkfs.ext4"):
-                    subprocess.run(["mkfs.ext4", "-F", "-L", layout[1].label, part2_dev], check=True)
-                    commands_run.append(cmd_mkfs_data)
-        else:
-            commands_run = planned_commands
+            # No partial format when a required tool is absent. Never substitute
+            # another filesystem or unmount a volume behind the operator's back.
+            for tool in ["lsblk", *(cmd[0] for cmd in commands)]:
+                if not shutil.which(tool):
+                    raise FileNotFoundError(f"Required tool missing: {tool}")
+            mounts = subprocess.run(
+                ["lsblk", "-nro", "MOUNTPOINTS", self.target_dev],
+                capture_output=True, text=True, check=True,
+            )
+            if mounts.stdout.strip():
+                raise ValueError("Target or a child volume is mounted")
+            for cmd in commands:
+                subprocess.run(cmd, check=True)
+                commands_run.append(shlex.join(cmd))
 
         return {
             "status": "success",

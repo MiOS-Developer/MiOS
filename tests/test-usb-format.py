@@ -155,6 +155,9 @@ class TestUsbFormat(unittest.TestCase):
         self.assertEqual([p.name for p in small_layout], ["MiOS-Repo"])
         small_res = engine.execute_format(small_dev, small_layout)
         self.assertTrue(small_res["data_partition_skipped"])
+        self.assertEqual(small_res["commands_executed"], [])
+        self.assertNotIn("-n 2:", small_res["commands_planned"][1])
+        self.assertIn("-h 1 ", small_res["commands_planned"][1])
         self.assertFalse(any("mkfs.exfat" in c or "mkfs.ext4" in c for c in small_res["commands_planned"]))
 
 FIELD_IMAGE = os.path.join(_ROOT, "installation", "field-image.sh")
