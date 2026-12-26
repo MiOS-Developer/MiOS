@@ -164,16 +164,20 @@ async def guacamole_token(merged: Json, user: str, password: str, timeout: float
 
 # Pure functions of the page (no DOM), so test_mios_portal_app.py runs them under node.
 # fit: the frame's CSS size for a w x h CSS px canvas at dpr, capped to maxW x maxH device px (0 = no limit), then
-# scaled UNIFORMLY back up and centred: never stretched, whatever the rotation.
+# scaled UNIFORMLY back up and centred: never stretched, whatever the rotation. A capped size is even in both
+# directions: a desktop can only draw at scale 2 when both divide by 2, so 735 px wide would leave its apps at 1.5.
 _FIT_JS = """function fit(w,h,dpr,maxW,maxH){
   var s=1;
   if(maxW>0&&w*dpr>maxW)s=Math.min(s,maxW/(w*dpr));
   if(maxH>0&&h*dpr>maxH)s=Math.min(s,maxH/(h*dpr));
-  var width=Math.max(1,Math.floor(w*s)),height=Math.max(1,Math.floor(h*s)),scale=Math.min(w/width,h/height);
+  var step=s<1?2:1,width=Math.max(1,step*Math.floor(w*s/step)),height=Math.max(1,step*Math.floor(h*s/step)),scale=Math.max(w/width,h/height);
   return {width:width,height:height,scale:scale,left:(w-width*scale)/2,top:(h-height*scale)/2,pixels:[Math.round(width*dpr),Math.round(height*dpr)]};
 }
 function canvasSize(cw,ch,iw,ih,vv,lastW,lastH){
   var w=cw||iw,h=ch||ih;
+  // While the phone turns, page and visual viewport change one after the other. Their widths differ then, and the
+  // smaller of each side would make a square desktop: go by the page until both agree.
+  if(vv&&vv.scale===1&&Math.abs(vv.width-w)>2)return {w:w,h:h};
   if(vv&&vv.scale===1){if(vv.width>0)w=Math.min(w,Math.floor(vv.width));if(vv.height>0)h=Math.min(h,Math.floor(vv.height));}
   else if(vv&&vv.scale>0&&lastW>0&&lastH>0){w=lastW;h=lastH;}
   return {w:w,h:h};
@@ -224,6 +228,7 @@ _STAGE_JS = """function stageOf(s){
   var bad={CLIENT_ERROR:"The desktop refused the connection.",TUNNEL_ERROR:"The connection to the desktop was lost.",DISCONNECTED:"The desktop disconnected."};
   if(s.found&&bad[s.state])return {stage:"tunnel",fail:true,text:bad[s.state]};
   if(s.found&&s.drawn)return {stage:"ok",fail:false,text:""};
+  if(s.asks)return {stage:"prompt",fail:false,text:""};
   if(s.login)return {stage:"sign-in",fail:true,text:"The Portal could not sign you in to the desktop stream."};
   if(s.ms<s.limit)return {stage:!s.loaded?"page":!s.found?"client":"first-frame",fail:false,text:""};
   if(!s.loaded)return {stage:"page",fail:true,text:"The desktop stream did not load."};
@@ -270,6 +275,9 @@ _PAGE_CSS = (
     "left:calc(var(--mios-view-x,0px) + var(--mios-safe-left,env(safe-area-inset-left)) + var(--mh-sp-3))}"
     "body[data-wide] #bar[data-place=top-center]{left:calc(var(--mios-view-x,0px) + var(--mios-visible-width,100vw) / 2);transform:translateX(-50%)}"
     "#bar.hide>:not(#handle){display:none}#bar.hide #handle{opacity:var(--mh-fold-opacity)}"
+    # On a phone the folded handle leaves the desktop's own top bar free: it waits at the right edge, halfway down.
+    "body:not([data-wide]) #bar.hide{top:calc(var(--mios-view-y,0px) + var(--mios-visible-height,100vh) / 2 - var(--mh-touch) / 2);left:auto;"
+    "right:calc(var(--mios-safe-right,env(safe-area-inset-right)) + var(--mh-sp-1))}"
     "@media (prefers-reduced-motion: no-preference){#bar #handle{transition:opacity var(--mh-motion)}}"
     "#bar a,#bar button{all:unset;cursor:pointer;min-width:var(--mh-row);height:var(--mh-row);padding:0 var(--mh-sp-5);border-radius:var(--mh-pill);box-sizing:border-box;"
     "display:flex;align-items:center;justify-content:center;white-space:nowrap;background:var(--mh-raised);box-shadow:var(--mh-g-edge);"
@@ -305,7 +313,7 @@ _PAGE_CSS = (
 _PAGE_JS = """
 var cfg=JSON.parse(document.getElementById("cfg").textContent),$=function(id){return document.getElementById(id);},
     f=$("stream"),view=$("view"),state=$("state"),kbd=$("kbd"),raf=0,last="",lastW=0,lastH=0,lastX=0,lastY=0,lastRemote="",asked=Date.now(),loaded=false,done=false,
-    onReady=function(){},onFit=function(){},onRemote=function(){};
+    onReady=function(){},onFit=function(){},onRemote=function(){},onFrame=function(){};
 function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v);}catch(e){return null;}}
 // The glass' frost is in device pixels, as the desktop and the Portal home draw it (--mh-device-px, set on each fit).
 // The canvas is the whole screen (100dvh in a tab, 100lvh as a Home Screen app) less a docked glass keyboard; the frame
@@ -327,6 +335,7 @@ function size(){raf=0;
   document.documentElement.style.setProperty("--mios-view-x",origin.x+"px");
   document.documentElement.style.setProperty("--mios-view-y",origin.y+"px");
   document.documentElement.style.setProperty("--mios-visible-width",w+"px");
+  document.documentElement.style.setProperty("--mios-visible-height",h+"px");
   f.style.width=r.width+"px";f.style.height=r.height+"px";f.style.left=(origin.x+r.left)+"px";f.style.top=(origin.y+r.top)+"px";
   f.style.transform=r.scale===1?"":"scale("+r.scale+")";
   f.setAttribute("data-pixels",r.pixels.join("x"));onFit();nudgeFrame();}
@@ -345,7 +354,9 @@ function guac(){return findGuac(f.contentWindow);}
 function look(){var g=guac(),d=null,login=false,remote="";
   try{login=!!f.contentWindow.document.querySelector(".login-ui input[type=password], .login-ui .login-fields");}catch(e){}
   try{d=g&&g.managed.client.getDisplay();if(d)remote=d.getWidth()+"x"+d.getHeight();}catch(e){d=null;}
-  return {loaded:loaded,login:login&&!g,found:!!g,state:g&&g.managed.clientState?g.managed.clientState.connectionState:"",
+  // The machine asks for its own user name or password in Guacamole's form: the wait for the first picture starts after it.
+  var asks=!!(g&&g.managed.requiredParameters);if(asks)asked=Date.now();
+  return {loaded:loaded,login:login&&!g,asks:asks,found:!!g,state:g&&g.managed.clientState?g.managed.clientState.connectionState:"",
           drawn:painted(d),remote:remote,ms:Date.now()-asked,limit:cfg.firstFrameS*1000};}
 // A size alone is not a picture: Guacamole's layers start transparent, so only a painted pixel counts (a black desktop
 // is opaque black, still a picture). The layer is sampled small, through a canvas of this page (same origin).
@@ -355,16 +366,21 @@ function painted(d){try{if(!d||!(d.getWidth()>0&&d.getHeight()>0))return false;
   var x=probe.getContext("2d");x.clearRect(0,0,24,24);x.drawImage(c,0,0,24,24);
   var p=x.getImageData(0,0,24,24).data;for(var i=3;i<p.length;i+=4)if(p[i])return true;}catch(e){}
   return false;}
-var watch=setInterval(function(){var sample=look(),st=stageOf(sample);document.body.setAttribute("data-stage",st.stage);
+setInterval(function(){var sample=look(),st=stageOf(sample);document.body.setAttribute("data-stage",st.stage);
   if(st.stage==="ok"){
     if(sample.remote!==lastRemote){lastRemote=sample.remote;later();nudgeFrame();onRemote();}
-    if(!done){done=true;show("",false);onReady();}return;}
-  if(st.fail){show(st.text,true);if(st.stage!=="tunnel")clearInterval(watch);}},250);
+    if(!state.hidden)show("",false);
+    if(!done){done=true;onReady();}onFrame();return;}
+  if(st.fail)show(st.text,true);else if(st.stage==="prompt"&&!state.hidden)show("",false);},250);
 f.addEventListener("load",function(){loaded=true;lastRemote="";later();nudgeFrame();});
 // A pinch is the desktop's own (touchpad mode zooms the picture): the phone must not zoom the page around it, which would
 // push the toolbar off the screen. Safari's gesture events do that; other browsers have none.
 function holdPage(d){try{["gesturestart","gesturechange"].forEach(function(n){d.addEventListener(n,function(e){e.preventDefault();},{passive:false});});}catch(e){}}
-if(!cfg.embed){holdPage(document);f.addEventListener("load",function(){holdPage(f.contentDocument);});}
+// Safari also zooms the page to a focused field smaller than this size, and stays zoomed.
+// Guacamole's tab with other open connections would cover the bottom corner.
+function bigFields(d){try{var s=d.createElement("style");s.textContent="input,textarea,select{font-size:"+
+  getComputedStyle(document.documentElement).getPropertyValue("--mh-fs-lg")+"!important}.client-panel{display:none!important}";d.head.appendChild(s);}catch(e){}}
+if(!cfg.embed){holdPage(document);f.addEventListener("load",function(){holdPage(f.contentDocument);bigFields(f.contentDocument);});}
 f.src=cfg.src;
 // Reconnect: a fresh page asks for a fresh sign-in; it happens by itself when the network returns or the app comes back
 // and the connection has ended.
@@ -425,7 +441,8 @@ function apply(g){try{g.scope.$applyAsync();}catch(e){}}
 // Guacamole sends the iframe's current viewport size itself. Observe the actual remote
 // display aspect; the fixed software-capture profile may decline any resize. Do not claim
 // adaptive resolution unless the reported frame really matches the viewport.
-var fillDisplay=false,layoutChoice=false;
+// On a phone the desktop has no bars even while the machine keeps another shape: it fills, and the pointer scrolls it.
+var fillByDefault=installed&&phone,fillDisplay=fillByDefault,layoutChoice=fillByDefault;
 function updateDisplayLayout(){
   var g=guac(),client=g&&g.managed&&g.managed.client;if(!client)return;
   try{
@@ -438,7 +455,7 @@ function updateDisplayLayout(){
     document.body.setAttribute("data-display-adaptive",cfg.adaptiveDisplay&&resolution?"confirmed":cfg.adaptiveDisplay?"pending":"unverified");
     if(layoutChoice){
       if(setGuacLayout(props,geometry,fillDisplay)){apply(g);if(!fillDisplay)layoutChoice=false;}
-      else {props.autoFit=true;apply(g);fillDisplay=false;layoutChoice=false;}
+      else {props.autoFit=true;apply(g);if(!fillByDefault){fillDisplay=false;layoutChoice=false;}}
     }
     $("layout").textContent=fillDisplay?"Fit entire desktop":"Fill screen (crop)";
     $("layout").setAttribute("aria-pressed",String(fillDisplay));
@@ -447,7 +464,9 @@ function updateDisplayLayout(){
   }catch(e){}
 }
 onRemote=updateDisplayLayout;
-var priorFit=onFit;onFit=function(){priorFit();updateDisplayLayout();};
+// Guacamole goes back to fitting by itself when it lays the desktop out again; a chosen fill stays.
+onFrame=function(){if(!fillDisplay)return;var g=guac();if(g&&g.managed.clientProperties&&g.managed.clientProperties.autoFit)updateDisplayLayout();};
+var priorFit=onFit;onFit=function(){priorFit();updateDisplayLayout();if(fillDisplay)setTimeout(updateDisplayLayout,300);};
 $("layout").addEventListener("click",function(){fillDisplay=!fillDisplay;layoutChoice=true;menus("");updateDisplayLayout();});
 // Touchpad: the finger moves the pointer, tap clicks, two fingers scroll, pinch zooms. Direct: the finger is the pointer,
 // press and hold is the right click. Both are Guacamole's own touch handling; the choice is kept on this device.
@@ -717,6 +736,8 @@ function mount(container,o){o=o||{};
     active={b:b,p:ev.pointerId};b.classList.add("down");eng.down(b.getAttribute("data-k"));});
   function finish(ev){if(!active||ev.pointerId!==active.p)return;active.b.classList.remove("down");active=null;eng.up();}
   el.addEventListener("pointerup",finish);el.addEventListener("pointercancel",finish);el.addEventListener("lostpointercapture",finish,true);
+  // The rest of a tap must not reach what lies under a keyboard that has just closed: the stream would take the focus.
+  el.addEventListener("touchend",function(ev){if(ev.cancelable)ev.preventDefault();},{passive:false});
   el.addEventListener("contextmenu",function(ev){ev.preventDefault();});
   el.addEventListener("dblclick",function(ev){ev.preventDefault();});
   function onResize(){if(!el.hidden)layout();}

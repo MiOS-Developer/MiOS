@@ -2340,6 +2340,24 @@ check_version_ssot() {
         _violation "version SSOT: mios.toml [meta].mios_version is empty/unparseable"
         return
     fi
+    # task_2059: the Rust port covers VERSION, Containerfiles, os-release and Cargo manifests; the bash body below is the fallback.
+    local _vc_bin="" _vc_rust=0
+    if grep -qE '^use_rust_version_check[[:space:]]*=[[:space:]]*true' "$toml" 2>/dev/null; then
+        _vc_bin="$(native_bin mios-version-check "${MIOS_VERSION_CHECK_BIN:-}")" || _vc_bin=""
+        if [[ -n "$_vc_bin" ]]; then
+            _vc_rust=1
+            local _vc_out="" _vc_rc=0
+            _vc_out="$(MIOS_DRIFT_ROOT="$ROOT" "$_vc_bin" 2>&1 >/dev/null)" || _vc_rc=$?
+            bad+="$(grep -E '^    ' <<<"$_vc_out" || true)"
+            # 0 is clean and 1 is drift with its lines. Anything else (not runnable, crashed, or 1 with
+            # no line) is a check that did not happen, which must not read as a pass.
+            if (( _vc_rc > 1 )) || { (( _vc_rc == 1 )) && [[ -z "$bad" ]]; }; then
+                bad+="    mios-version-check ($_vc_bin) exited $_vc_rc without a verdict, so the version surfaces were NOT checked"
+            fi
+            [[ -n "$bad" ]] && bad+=$'\n'
+        fi
+    fi
+    if (( ! _vc_rust )); then
     [[ "$vfile" != "$ssot" ]] && bad+="    VERSION file = [$vfile], expected [$ssot]"$'\n'
 
     local _cf _cv
@@ -2376,6 +2394,7 @@ check_version_ssot() {
     fi
 
     bad+="$(_cargo_manifest_version_drift "$ROOT" "$ssot")"
+    fi
 
     # Ported to the native gate (ADR-0021), beside doc_refs. No python fallback:
     # certifying a program other than the one that runs is itself the defect.
@@ -5403,6 +5422,7 @@ main() {
     _run_check check_resolver_twin_equivalence
     _run_check check_resolver_differential_proptest
     _run_check check_langx_shim_retirement
+    _run_check check_shim_delegates
     _run_check check_template_conformance
     _run_check check_doc_metric_derivation
     _run_check check_template_registry
@@ -6576,6 +6596,12 @@ _run_py_check() {
     echo "[98-drift-checks]   $out"
 }
 
+check_shim_delegates() {
+    local bin
+    if ! bin="$(_gate_bin)" || ! "$bin" shim-delegates --root "$ROOT"; then
+        _violation "check_shim_delegates failed (requires mios-gate and cargo metadata)"
+    fi
+}
 check_tasks_status_parity() { _run_py_check check_tasks_status_parity "tools/check-tasks.py status-parity"; }
 check_agy_tasks() { _run_py_check check_agy_tasks "tools/check-tasks.py agy"; }
 check_mios_toml_integrity() { _run_py_check check_mios_toml_integrity "tools/check-ssot.py toml-integrity"; }

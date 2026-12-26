@@ -63,6 +63,36 @@ fn or_default<'a>(env: &'a BTreeMap<String, String>, name: &str, default: &'a st
         .unwrap_or(default)
 }
 
+/// userenv.sh's off-box guard ([pgvector].offbox_require_password /
+/// default_passwords): a bind off the loopback address needs a [pgvector].pass
+/// that is set and not one of the stock values, else it stays on loopback.
+/// Matching is the bash test's: the comma list becomes space-separated words
+/// and the password must equal one of them. MIOS_PGVECTOR_PASS is read from the
+/// same environment the shell would see, so a secret the resolver withholds
+/// reads as unset there too.
+fn offbox_guard(env: &BTreeMap<String, String>, bind: String) -> String {
+    let loopback = or_default(env, "MIOS_NETWORK_LOOPBACK", "127.0.0.1");
+    if bind == loopback {
+        return bind;
+    }
+    match or_default(env, "MIOS_PGVECTOR_OFFBOX_REQUIRE_PASSWORD", "true") {
+        "false" | "False" | "FALSE" | "0" | "no" | "off" => bind,
+        _ => {
+            let pw = env.get("MIOS_PGVECTOR_PASS").map(String::as_str).unwrap_or("");
+            let stock = env
+                .get("MIOS_PGVECTOR_DEFAULT_PASSWORDS")
+                .map(String::as_str)
+                .unwrap_or("")
+                .replace(',', " ");
+            if pw.is_empty() || format!(" {stock} ").contains(&format!(" {pw} ")) {
+                loopback.to_string()
+            } else {
+                bind
+            }
+        }
+    }
+}
+
 /// The exported MIOS_* environment after `source userenv.sh`, values raw.
 pub fn snapshot(root: &Path, vendor: &Path) -> Result<BTreeMap<String, String>, String> {
     if !vendor.is_file() {
@@ -102,6 +132,7 @@ pub fn snapshot(root: &Path, vendor: &Path) -> Result<BTreeMap<String, String>, 
         _ => or_default(&env, "MIOS_NETWORK_LOOPBACK", "127.0.0.1"),
     }
     .to_string();
+    let bind = offbox_guard(&env, bind);
     env.insert("MIOS_PG_BIND_ADDR".into(), bind);
     env.retain(|name, _| name.starts_with("MIOS_"));
     Ok(env)
@@ -196,9 +227,29 @@ mod tests {
 
     #[test]
     fn pg_bind_follows_userenv_sh() {
-        let open =
-            tree("[pgvector]\nlisten_loopback = false\n[network]\nbind_all = \"10.0.0.1\"\n");
+        let open = tree(
+            "[pgvector]\nlisten_loopback = false\npass = \"fixture-not-stock\"\n\
+             default_passwords = [\"\", \"postgres\"]\n[network]\nbind_all = \"10.0.0.1\"\n",
+        );
         assert!(run(open.path(), None, None, None)
+            .unwrap()
+            .contains("MIOS_PG_BIND_ADDR=10.0.0.1\n"));
+        // The off-box guard: no pass, or a stock one, keeps the bind on loopback...
+        for pass in ["", "pass = \"postgres\"\n"] {
+            let refused = tree(&format!(
+                "[pgvector]\nlisten_loopback = false\n{pass}default_passwords = [\"\", \"postgres\"]\n\
+                 [network]\nbind_all = \"10.0.0.1\"\nloopback = \"127.0.0.9\"\n"
+            ));
+            assert!(run(refused.path(), None, None, None)
+                .unwrap()
+                .contains("MIOS_PG_BIND_ADDR=127.0.0.9\n"));
+        }
+        // ...unless the operator waives the requirement.
+        let waived = tree(
+            "[pgvector]\nlisten_loopback = false\noffbox_require_password = false\n\
+             [network]\nbind_all = \"10.0.0.1\"\n",
+        );
+        assert!(run(waived.path(), None, None, None)
             .unwrap()
             .contains("MIOS_PG_BIND_ADDR=10.0.0.1\n"));
         let closed = tree("[pgvector]\nlisten_loopback = true\n");

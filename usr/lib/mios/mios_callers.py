@@ -1,6 +1,6 @@
 # AI-hint: The one check of who on this machine may use the MiOS tools: the kernel says which account owns the caller's socket, [security.local_callers] names the services and PostgreSQL the people.
 # AI-related: /usr/share/mios/mios.toml [security.local_callers], /usr/libexec/mios/mios-mcp-server, /usr/libexec/mios/mios-computer-use-server, /usr/lib/mios/agent-pipe/server.py, /usr/libexec/mios/mios-mcp-gateway, /usr/lib/mios/test_mios_callers.py
-# AI-functions: owner, _diag_owner, _proc_owner, acts_for_people, may_use_tools, counted_as, while_allowed, without, Seal, LocalCallers
+# AI-functions: owner, _diag_owner, _proc_owner, acts_for_people, may_use_tools, counted_as, while_allowed, without, passed_on, Seal, LocalCallers
 """Which account on this machine is calling, and whether it may use the MiOS tools.
 
 A tool runs with the operator's rights, so a loopback port is no sign-in. The answer comes from the kernel
@@ -32,6 +32,11 @@ OWN_UID = os.geteuid()      # it can already do everything this process can
 RECHECK_S = ANSWER_S = 2    # an open request asks again this often and waits this long for the answer: never 5 seconds
 PORTAL_WAIT_S = 6           # [security.local_callers].portal_wait_s when unset: how long a restarting Portal gets to answer
 unanswered = contextvars.ContextVar("mios_unanswered", default=None)   # a list: what did not answer for this caller
+
+
+def passed_on():
+    """The header for a request made on this caller's behalf: whoever answers it holds back the same."""
+    return {WITHOUT: without.get()} if without.get() else {}
 
 
 def _diag_owner(family, wanted):
@@ -270,6 +275,9 @@ class LocalCallers:
         self.app, self.open_paths, self.seal = app, frozenset(open_paths), Seal()
 
     async def __call__(self, scope, receive, send):
+        held = [value.decode("latin-1") for name, value in scope.get("headers", ()) if name == WITHOUT.encode()]
+        if held:        # also from another machine
+            without.set(",".join(held))
         # mios_tailnet: the Portal's own wrapper around this one has signed the request in. No header can set it.
         if scope["type"] == "lifespan" or scope.get("mios_tailnet") or scope["path"] in self.open_paths:
             return await self.app(scope, receive, send)
@@ -285,8 +293,6 @@ class LocalCallers:
         uid, started = found[0], []
         headers = []
         for name, value in scope["headers"]:
-            if name == WITHOUT.encode():
-                without.set(value.decode("latin-1"))
             if name == b"mcp-session-id":
                 value = self.seal.open(value.decode("latin-1"), uid).encode()
                 if not value:

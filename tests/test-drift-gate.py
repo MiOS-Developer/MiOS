@@ -101,6 +101,13 @@ def _section_task_1686():
             self.addCleanup(shutil.rmtree, d, True)
             os.makedirs(os.path.join(d, "usr/share/mios"))
             txt = open(TOML).read()
+            # Mirror existing golden fixtures in the isolated tree before injecting foo.
+            import tomllib
+            for entry in tomllib.loads(txt)["langx"].get("ported", {}).values():
+                fixture = entry["fixture"]
+                dest = os.path.join(d, fixture)
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                shutil.copyfile(os.path.join(REPO, fixture), dest)
             if retired is not None:
                 txt = txt.replace("retired = []", "retired = %s" % retired, 1)
             open(os.path.join(d, "usr/share/mios/mios.toml"), "w").write(txt + extra)
@@ -147,9 +154,94 @@ def _section_task_1686():
             self.assertNotEqual(rc, 0, out)
 
         def test_gate_registered(self):
-            self.assertRegex(open(GATE).read(), r"(?m)^    check_langx_shim_retirement$")
+            self.assertRegex(open(GATE).read(), r"(?m)^    _run_check check_langx_shim_retirement$")
     return [v for v in locals().values() if isinstance(v, type) and issubclass(v, unittest.TestCase)]
 _adopt("task_1686", _section_task_1686())
+
+
+def _section_task_2185():
+    import os
+    import subprocess
+    import tempfile
+    import unittest
+
+    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    GATE = os.path.join(ROOT, "automation", "98-drift-checks.sh")
+    GOOD = '#!/usr/bin/env bash\nexec "${MIOS_FOO_BIN:-/usr/libexec/mios/mios-foo}" "$@"\n'
+
+
+    def run(root):
+        env = dict(os.environ, MIOS_DRIFT_CHECK_ROOT=root, MIOS_DRIFT_CHECK_SOFT="0",
+                   MIOS_GATE_BIN=os.getenv("MIOS_GATE_BIN", os.path.join(ROOT, "src/mios-rs/target/debug/mios-gate")))
+        return subprocess.run(["bash", GATE, "check_shim_delegates"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+
+
+    def scaffold(root, shim, members='"mios-foo"', crate="mios-foo", src=True):
+        def w(rel, txt):
+            p = os.path.join(root, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as f:
+                f.write(txt)
+        w("usr/share/mios/mios.toml", '[langx.ported.foo]\ntoggle = "t"\nfixture = "x"\n'
+          'bash = "usr/libexec/mios/foo"\ncrate = "%s"\n' % crate)
+        w("tools/native/Cargo.toml", "[workspace]\nmembers = [%s]\n" % members)
+        w("tools/native/mios-foo/Cargo.toml", '[package]\nname = "mios-foo"\n')
+        if members == '"other"':
+            w("tools/native/other/Cargo.toml", '[package]\nname="other"\n')
+            w("tools/native/other/src/main.rs", "fn main(){}")
+        if not src:
+            w("tools/native/mios-foo/src/lib.rs", "")
+        if src:
+            w("tools/native/mios-foo/src/main.rs", "fn main(){}\n")
+        if shim is not None:
+            w("usr/libexec/mios/foo", shim)
+
+
+    class T(unittest.TestCase):
+        def check(self, ok, needle="", shim=GOOD, **kw):
+            with tempfile.TemporaryDirectory() as d:
+                scaffold(d, shim, **kw)
+                r = run(d)
+                self.assertEqual(r.returncode == 0, ok, r.stdout)
+                self.assertIn(needle, r.stdout)
+
+        def test_thin_shim_passes(self):
+            self.check(True, "1 ported")
+
+        def test_bare_name_passes(self):
+            self.check(True, shim='#!/usr/bin/env bash\nexec mios-foo "$@"\n')
+
+        def test_no_exec_fails(self):
+            self.check(False, "no `exec` line", shim='#!/usr/bin/env bash\n/usr/libexec/mios/mios-foo "$@"\n')
+
+        def test_other_binary_fails(self):
+            self.check(False, "no `exec` line", shim="#!/usr/bin/env bash\nexec /usr/bin/true\n")
+
+            self.check(False, "no `exec` line", shim="exec /usr/bin/not-mios-foo\n")
+            self.check(False, "no `exec` line", shim="exec true\nexec mios-foo\n")
+
+        def test_comment_does_not_count(self):
+            self.check(False, "no `exec` line", shim="#!/usr/bin/env bash\n# exec mios-foo\nexec /usr/bin/true\n")
+
+        def test_not_member_fails(self):
+            self.check(False, "not a workspace member", members='"other"')
+
+        def test_no_src_fails(self):
+            self.check(False, "matching binary target", src=False)
+
+        def test_missing_shim_fails(self):
+            self.check(False, "is missing", shim=None)
+
+        def test_real_tree_passes(self):
+            r = run(ROOT)
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertIn("2 ported", r.stdout)
+
+        def test_gate_registered(self):
+            with open(os.path.join(ROOT, "automation", "98-drift-checks.sh")) as f:
+                self.assertIn("\n    _run_check check_shim_delegates\n", f.read())
+    return [T]
+_adopt("task_2185", _section_task_2185())
 
 
 # ---- cases moved unchanged from tests/test-task-1694-migrate-systemd-execstart-references.py ----
