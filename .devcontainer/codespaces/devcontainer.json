@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/devcontainers/spec/main/schemas/devContainer.schema.json",
   "name": "MiOS Fedora Codespace (source overlay)",
-  "image": "ghcr.io/mios-developer/mios-base@sha256:662d1d32a40cfe07e1ab837260eb6f0b256d617f08247a71680d4f4a16196dc8",
+  "image": "ghcr.io/mios-developer/mios:core",
   "updateRemoteUserUID": false,
   "init": true,
   "containerEnv": {
@@ -188,7 +188,10 @@
           "MiOS TmuxOS": {
             "path": "/usr/sbin/runuser",
             "args": [
-              "-u", "user", "--", "/usr/libexec/mios/mios-terminal",
+              "-u",
+              "user",
+              "--",
+              "/usr/libexec/mios/mios-terminal",
               "--action",
               "terminal"
             ],

@@ -571,13 +571,12 @@ jobs:
               cosign sign --yes "$tag"
           done <<< "${{ steps.meta.outputs.tags }}"
 
-  # The core profile of the SAME pipeline run ([profiles.core], the floor every
+  # The core image of the SAME pipeline run ([profiles.core], the floor every
   # profile contains): the root Containerfile with MIOS_PROFILES_DEFAULT set to
   # it and no bound images (ruling Q1: only the full image bakes them). Published
-  # as [image].core_ref beside [image].ref; a cloud host whose container store
-  # cannot hold the full image runs this one (.devcontainer/cloud-shell/bootstrap.sh
-  # preflight, [deployment.cloud].core_min_free_gb). Design:
-  # docs/research/spike-core-image-profile-cloud.md.
+  # as [image].core_ref beside [image].ref. It is the one image every devcontainer,
+  # Codespace, cloud environment and the IDE run; the full image is it plus the
+  # desktop, the apps and the users ([profiles.full.adds]).
   build-core:
     needs: [drift-gate, portal-artifact]
     if: ${{ !cancelled() && needs.drift-gate.result == 'success' && needs.portal-artifact.result == 'success' }}

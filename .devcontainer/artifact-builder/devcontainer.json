@@ -5,7 +5,8 @@
     "dockerfile": "../Containerfile",
     "context": "..",
     "args": {
-      "MIOS_IDENTITY_USERNAME": "user"
+      "MIOS_IDENTITY_USERNAME": "user",
+      "MIOS_IMAGE_REF": "ghcr.io/mios-developer/mios:core"
     }
   },
   "privileged": true,

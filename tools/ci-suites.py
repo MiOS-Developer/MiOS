@@ -17,40 +17,28 @@ try:
 except ModuleNotFoundError:  # pragma: no cover
     import tomli as tomllib  # type: ignore
 
-# Scanned for coverage. Anything a runner could reasonably be expected to
-# execute, so a dead suite has to be declared dead rather than merely ignored.
-#
-# The two fitness-function stages are named because leaving them out was not a
-# gap, it was a hole: deleting "automation/98-drift-checks.sh" from
-# [ci.tiers].gate raised no violation here, the gate tier stayed non-empty so
-# run-suites.sh's zero-suite guard never fired either, and the entire drift gate
-# stopped running while both reported green.
+# Include both fitness stages explicitly. A nonempty gate tier alone cannot
+# detect removal of the drift gate from the registry.
 TRACKED = ("tests/test-*.sh", "tests/test-*.py", "tests/*.sh", "tests/**/*.sh",
            "automation/lint-*.sh", "automation/97-*.sh", "automation/98-*.sh")
-# Known still outside TRACKED, so still able to fall out of CI unnoticed:
-# automation/test_*.sh, automation/tests/*.sh, automation/lib/test_*.sh,
-# usr/lib/mios/**, usr/libexec/mios/test_*.py and usr/share/mios/tests/*.sh --
-# 19 tracked suites at last count. Widening to them is a registry change, not a
-# reader change: each has to land in a tier or in [ci.exempt] first.
+# Additional paths need a tier or an explicit exemption before widening TRACKED.
 
 def _root() -> str:
     return os.environ.get("MIOS_DRIFT_ROOT") or os.environ.get("MIOS_ROOT") or os.getcwd()
 
+def _manifest(root: str) -> dict:
+    with Path(root, "usr/share/mios/mios.toml").open("rb") as fh:
+        return tomllib.load(fh)
+
 def _load(root: str) -> dict:
-    with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
-        return tomllib.load(fh).get("ci") or {}
+    return _manifest(root).get("ci") or {}
 
 def _load_packages(root: str) -> dict:
-    with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
-        return tomllib.load(fh).get("packages") or {}
+    return _manifest(root).get("packages") or {}
 
 
 def _cpu_minimum(root: str) -> int:
-    with open(Path(root, "usr/share/mios/mios.toml"), "rb") as source:
-        data = tomllib.load(source)
-    bootstrap = data.get("bootstrap")
-    vm = bootstrap.get("dev_vm") if isinstance(bootstrap, dict) else None
-    minimum = vm.get("minimum_cpus") if isinstance(vm, dict) else None
+    minimum = _ssot_at(_manifest(root), "bootstrap.dev_vm.minimum_cpus")
     if type(minimum) is not int or minimum < 4:
         raise ValueError("bootstrap.dev_vm.minimum_cpus must be an integer of at least four")
     return minimum
@@ -588,11 +576,7 @@ def cmd_check(root: str, ci: dict) -> int:
               file=sys.stderr)
     return 1 if viol else 0
 
-# The dev container IS the MiOS image plus container wiring, so anything that
-# would make it a different image is refused: a second stage, a FROM other than
-# the ARG, an ARG default other than [image].ref, a file brought in from the
-# build context, or a RUN that installs a package, toolchain or payload. A
-# component the devcontainer lacks belongs in the OS pipeline instead.
+# The caller supplies the IDE's core image. Only container wiring belongs here.
 DEV_CONTAINERFILE = ".devcontainer/Containerfile"
 _DEV_INSTALL = re.compile(
     r"\b(?:dnf5?|microdnf|yum|apt-get|apt|apk|zypper|rpm-ostree|flatpak)\s+(?:-\S+\s+)*"
@@ -605,15 +589,13 @@ _DEV_INSTALL = re.compile(
     r"|\bmios-mcp-server\b|\b[0-9]{2}-[a-z0-9-]+\.sh\b")
 
 
-def devcontainer_violations(text: str, image_ref: str) -> list:
-    """Every way `text` (a dev Containerfile) stops being [image].ref plus wiring."""
+def devcontainer_violations(text: str) -> list:
+    """Every way `text` (a dev Containerfile) stops being the caller's base plus wiring."""
     logical, buf = [], ""
     for raw in text.splitlines():
         line = raw.strip()
-        if not buf and (not line or line.startswith("#")):
+        if line.startswith("#") or (not buf and not line):
             continue
-        if buf and line.startswith("#"):
-            continue  # a comment inside a continued instruction
         if line.endswith("\\"):
             buf += line[:-1] + " "
             continue
@@ -629,18 +611,27 @@ def devcontainer_violations(text: str, image_ref: str) -> list:
         viol.append(f"devcontainer {logical[froms[0]]!r} is not FROM ${{MIOS_IMAGE_REF}}")
     first = froms[0] if froms else len(logical)
     args = [ln for ln in logical[:first] if re.match(r"ARG\s+MIOS_IMAGE_REF(?:=|\s|$)", ln, re.I)]
-    default = args[0].split("=", 1)[1].strip().strip("'\"") if args and "=" in args[0] else None
-    if default != image_ref:
-        viol.append(f"devcontainer ARG MIOS_IMAGE_REF default {default!r} differs from [image].ref {image_ref!r}")
+    if not args:
+        viol.append("devcontainer declares no ARG MIOS_IMAGE_REF before FROM")
+    for ln in args:
+        if "=" in ln:
+            default = ln.split("=", 1)[1].strip().strip("'\"")
+            viol.append(f"devcontainer ARG MIOS_IMAGE_REF carries the default {default!r}. The caller supplies the core image.")
     for ln in logical:
         op = ln.split(None, 1)[0].upper()
         if op in ("COPY", "ADD"):
             viol.append(f"devcontainer brings files into the image ({ln[:60]!r}); it adds only wiring")
-        elif op == "RUN":
-            hit = _DEV_INSTALL.search(ln)
-            if hit:
-                viol.append(f"devcontainer RUN installs {hit.group(0)!r}; install it in the OS image pipeline")
+        elif op == "RUN" and (hit := _DEV_INSTALL.search(ln)):
+            viol.append(f"devcontainer RUN installs {hit.group(0)!r}. Install it in the OS image pipeline.")
     return viol
+
+
+def _ssot_at(data: dict, dotted):
+    """The value at a dotted SSOT key, or None."""
+    node = data
+    for part in str(dotted or "").split("."):
+        node = node.get(part) if isinstance(node, dict) else None
+    return node
 
 
 def image_repository(ref: str) -> str:
@@ -651,14 +642,7 @@ def image_repository(ref: str) -> str:
 
 
 def image_release_violations(image: dict, dev_default=None) -> list:
-    """[image].ref, and the dev Containerfile's ARG default, must pull a released image.
-
-    During a registry migration [image].name is the publication target and may
-    not exist yet; a consumer pointed at it fails before any step runs (the dev
-    container dies at FROM and opens in a recovery container). [image].released
-    records which repositories are published and verified, so moving the
-    consumer to a new owner is an explicit, reviewed SSOT edit.
-    """
+    """Require published image references even while the publication target moves."""
     released = image.get("released")
     if not isinstance(released, list) or not released or not all(isinstance(r, str) and r for r in released):
         return ["[image].released must list the published, verified repositories -- an absent"
@@ -666,7 +650,7 @@ def image_release_violations(image: dict, dev_default=None) -> list:
     viol = []
     target = image.get("name")
     for label, ref in (("[image].ref", image.get("ref")),
-                       (f"{DEV_CONTAINERFILE} ARG MIOS_IMAGE_REF default", dev_default)):
+                       (f"{DEV_CONTAINERFILE} MIOS_IMAGE_REF", dev_default)):
         if ref is None and label != "[image].ref":
             continue
         repo = image_repository(ref or "")
@@ -674,40 +658,50 @@ def image_release_violations(image: dict, dev_default=None) -> list:
             continue
         why = (f"it is the publication target [image].name {target!r}, which is not yet released"
                if repo == target else "that repository is not in [image].released")
-        viol.append(f"{label} {ref!r} does not pull a released image: {why}; consume a"
-                    f" repository in [image].released {released!r} until the new image is"
-                    f" published and verified")
+        viol.append(f"{label} {ref!r} does not pull a released image: {why}. Choose from [image].released {released!r}.")
     return viol
 
 
 def devcontainer_arg_default(text: str):
     """The dev Containerfile's `ARG MIOS_IMAGE_REF=` default, or None."""
-    for raw in text.splitlines():
-        m = re.match(r"\s*ARG\s+MIOS_IMAGE_REF=(\S+)", raw, re.I)
-        if m:
-            return m.group(1).strip("'\"")
-    return None
+    match = re.search(r"^[ \t]*ARG[ \t]+MIOS_IMAGE_REF=(\S+)", text, re.I | re.M)
+    return match.group(1).strip("'\"") if match else None
 
 
 def devcontainer_check(root: str) -> list:
-    """The repo's dev Containerfile against the SSOT, and the local build's layering."""
-    with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
-        data = tomllib.load(fh)
-    ref = (data.get("image") or {}).get("ref")
-    if not ref:
-        return ["[image].ref is empty -- the dev container has no image to be"]
+    """The repo's dev Containerfile and every devcontainer.json against the SSOT core image."""
+    data = _manifest(root)
+    ide = data.get("ide") or {}
+    ref_key, local_key = ide.get("base_ref_key"), ide.get("base_local_key")
+    core_ref = _ssot_at(data, ref_key)
+    if not core_ref or not _ssot_at(data, local_key):
+        return ["[ide].base_ref_key / base_local_key do not resolve -- the dev container has no core image to be"]
     path = os.path.join(root, DEV_CONTAINERFILE)
     if not os.path.isfile(path):
         return [f"{DEV_CONTAINERFILE} is missing"]
-    text = Path(path).read_text(encoding="utf-8")
-    viol = devcontainer_violations(text, ref)
-    viol.extend(image_release_violations(data.get("image") or {}, devcontainer_arg_default(text)))
-    images = (data.get("build") or {}).get("images") or {}
-    dev_arg = ((images.get("devcontainer") or {}).get("build_args") or {}).get("MIOS_IMAGE_REF")
-    if dev_arg != "build.images.os" or not (images.get("os") or {}).get("tag_key"):
-        viol.append(f"[build.images.devcontainer].build_args.MIOS_IMAGE_REF {dev_arg!r} does not name the"
-                    f" os target (build.images.os, which carries its tag): a local dev build would not"
-                    f" layer on the image it built")
+    viol = devcontainer_violations(Path(path).read_text(encoding="utf-8"))
+    viol.extend(image_release_violations(data.get("image") or {}, core_ref))
+    dev_arg = _ssot_at(data, "build.images.devcontainer.build_args.MIOS_IMAGE_REF")
+    if dev_arg != local_key:
+        viol.append(f"[build.images.devcontainer].build_args.MIOS_IMAGE_REF {dev_arg!r} would not layer on the core image"
+                    f" selected by [ide].base_local_key = {local_key!r}")
+    dot = data.get("dotfiles") or {}
+    dc = dot.get("devcontainer") or {}
+    if dc.get("image_key") != ref_key:
+        viol.append(f"[dotfiles.devcontainer].image_key {dc.get('image_key')!r} is not the core image"
+                    f" reference ([ide].base_ref_key = {ref_key!r})")
+    built = [r for r in (dot.get("vscode") or {}).get("client_portable_surfaces") or []
+             if os.path.basename(r) == "devcontainer.json"]
+    for rel, kind in [(r, "build") for r in built] + [(r, "image") for r in dc.get("image_surfaces") or []]:
+        try:
+            doc = json.loads(Path(root, rel).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            viol.append(f"{rel} cannot be read as JSON ({type(exc).__name__})")
+            continue
+        where = "build.args.MIOS_IMAGE_REF" if kind == "build" else "image"
+        have = _ssot_at(doc, where)
+        if have != core_ref:
+            viol.append(f"{rel} {where} {have!r} is not the core image {core_ref!r} ({ref_key})")
     return viol
 
 
@@ -803,8 +797,7 @@ def suite_timeout(ci: dict):
 def cmd_tag_plan(root: str, date: str = "") -> int:
     """Print the image tags CI publishes, from [image.streams]; fail if a stream is missing."""
     import datetime
-    with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
-        st = ((tomllib.load(fh).get("image") or {}).get("streams")) or {}
+    st = _ssot_at(_manifest(root), "image.streams") or {}
     missing = [k for k in ("testing", "stable", "dated") if not isinstance(st.get(k), dict) or not st[k].get("tag")]
     if missing:
         print(f"[image.streams] lacks {', '.join(missing)}: the tag plan needs testing, stable and dated streams", file=sys.stderr)

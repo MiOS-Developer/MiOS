@@ -292,6 +292,10 @@ struct DcOwned {
     forward_ports: Value,
     container_env: Vec<(String, String)>,
     identity_user: Value,
+    /// The image every devcontainer.json runs ([dotfiles.devcontainer].image_key), when the
+    /// SSOT names one: build.args.MIOS_IMAGE_REF, and `image` in `image_surfaces`.
+    image_ref: Option<Value>,
+    image_surfaces: Vec<String>,
     host_requirements: Value,
     workspace_folder: Value,
     workspace_mount: Value,
@@ -414,6 +418,39 @@ fn devcontainer_projection(ssot: &Ssot) -> Result<DcOwned, Fatal> {
             ),
         );
     }
+    // Optional: a tree whose SSOT names no image key keeps its own reference.
+    let image_ref = match dc.get("image_key") {
+        None => None,
+        Some(key) => {
+            let resolved = key
+                .as_str()
+                .and_then(|k| k.rsplit_once('.'))
+                .and_then(|(section, name)| ssot.section(section).get(name).cloned())
+                .filter(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()));
+            match resolved {
+                Some(v) => Some(to_json(&v)),
+                None => {
+                    return fatal(
+                        EXIT_BAD_POLICY,
+                        format!(
+                            "mios.toml [dotfiles.devcontainer].image_key {} does not name a non-empty string key",
+                            repr(&to_json(key))
+                        ),
+                    )
+                }
+            }
+        }
+    };
+    let image_surfaces = match dc.get("image_surfaces") {
+        None => Vec::new(),
+        Some(_) => name_list(&dc, "image_surfaces", "devcontainer.json paths")?,
+    };
+    if image_ref.is_none() && !image_surfaces.is_empty() {
+        return fatal(
+            EXIT_BAD_POLICY,
+            "mios.toml [dotfiles.devcontainer].image_surfaces needs image_key: there is no image to write",
+        );
+    }
     let host = dc.get("host_requirements").and_then(|v| v.as_table());
     let host_ok = host.is_some_and(|h| {
         let mut names: Vec<&str> = h.keys().map(String::as_str).collect();
@@ -448,6 +485,8 @@ fn devcontainer_projection(ssot: &Ssot) -> Result<DcOwned, Fatal> {
         forward_ports: Value::Array(ports),
         container_env,
         identity_user: to_json(user.unwrap()),
+        image_ref,
+        image_surfaces,
         host_requirements: Value::Object(host_requirements),
         workspace_folder: to_json(ws.get("root").unwrap()),
         workspace_mount: Value::String(format!(
@@ -886,10 +925,27 @@ fn project_json_merges(
                 ));
                 owned_stale = true;
             }
+            if let Some(want) = &dc.image_ref {
+                let have = build_args
+                    .get("MIOS_IMAGE_REF")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                if !py_eq(&have, want) {
+                    reasons.push(format!(
+                        "build.args.MIOS_IMAGE_REF {} differs from the [dotfiles.devcontainer].image_key projection {}",
+                        repr(&have),
+                        repr(want)
+                    ));
+                    owned_stale = true;
+                }
+            }
             if owned_stale {
                 // dict(build, args=dict(build_args, MIOS_IDENTITY_USERNAME=...)): existing keys keep their place.
                 let mut args = build_args;
                 args.insert("MIOS_IDENTITY_USERNAME".into(), dc.identity_user.clone());
+                if let Some(want) = &dc.image_ref {
+                    args.insert("MIOS_IMAGE_REF".into(), want.clone());
+                }
                 let mut build = build;
                 build.insert("args".into(), Value::Object(args));
                 top.insert("build".into(), Value::Object(build));
@@ -942,6 +998,52 @@ fn project_json_merges(
                 .unwrap()
                 .insert(last[0].to_string(), Value::Object(expected));
             write_atomic(&dst, &(dumps(&doc) + "\n"))?;
+        }
+    }
+    Ok(drift)
+}
+
+/// The devcontainer.json files that run an image directly (no build): `image` is the
+/// [dotfiles.devcontainer].image_key value and nothing else of theirs is owned.
+fn project_image_surfaces(ctx: &Ctx, dc: &DcOwned) -> Result<Drift, Fatal> {
+    let mut drift = Drift::new();
+    let Some(want) = &dc.image_ref else {
+        return Ok(drift);
+    };
+    for rel in &dc.image_surfaces {
+        let dst = ctx.root.join(rel);
+        let label = format!("{}/{rel}", base_name(&ctx.root));
+        if !dst.is_file() {
+            drift.push((
+                label,
+                "image surface named by [dotfiles.devcontainer].image_surfaces is missing".into(),
+            ));
+            continue;
+        }
+        let mut doc = read_json(&dst)?;
+        let top = doc
+            .as_object_mut()
+            .ok_or_else(|| Fatal(1, format!("{}: not an object", dst.display())))?;
+        if top.contains_key("build") {
+            return fatal(
+                EXIT_BAD_POLICY,
+                format!("{rel} has a build object: an image surface runs the image unchanged"),
+            );
+        }
+        let have = top.get("image").cloned().unwrap_or(Value::Null);
+        if !py_eq(&have, want) {
+            drift.push((
+                label,
+                format!(
+                    "image {} differs from the [dotfiles.devcontainer].image_key projection {}",
+                    repr(&have),
+                    repr(want)
+                ),
+            ));
+            if !ctx.check {
+                top.insert("image".into(), want.clone());
+                write_atomic(&dst, &(dumps(&doc) + "\n"))?;
+            }
         }
     }
     Ok(drift)
@@ -1161,6 +1263,7 @@ fn sync(ctx: &Ctx) -> Result<Drift, Fatal> {
         }
     }
     drift.extend(project_json_merges(ctx, &pol, &vscode_ssot, &dc)?);
+    drift.extend(project_image_surfaces(ctx, &dc)?);
     Ok(drift)
 }
 

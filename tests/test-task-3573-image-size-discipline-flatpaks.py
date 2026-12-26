@@ -25,8 +25,9 @@ def check(t):
         v.append("flatpak.min_flatpak unparsable")
     tc = t.get("build", {}).get("toolchain", {})
     profs = tc.get("profiles")
-    if profs != ["dev"]:
-        v.append("build.toolchain.profiles must be exactly ['dev'] (toolchain/cargo only in dev)")
+    floor = [k for k, p in t.get("profiles", {}).items() if isinstance(p, dict) and p.get("floor") is True]
+    if len(floor) != 1 or profs != floor:
+        v.append(f"build.toolchain.profiles must be exactly the floor profile {floor} (the one core image carries the toolchain)")
     return v
 
 
@@ -48,9 +49,13 @@ class Task3573(unittest.TestCase):
         t["flatpak"]["min_flatpak"] = "1.16"
         self.assertTrue(check(t))
 
-    def test_negative_toolchain_in_core(self):
+    def test_negative_toolchain_outside_the_floor(self):
         t = tomllib.loads(TOML.read_text())
-        t["build"]["toolchain"]["profiles"] = ["dev", "core"]
+        floor = next(k for k, p in t["profiles"].items() if isinstance(p, dict) and p.get("floor") is True)
+        other = next(k for k, p in t["profiles"].items() if isinstance(p, dict) and k != floor)
+        t["build"]["toolchain"]["profiles"] = [other]
+        self.assertTrue(any("toolchain" in x for x in check(t)))
+        t["build"]["toolchain"]["profiles"] = [floor, other]
         self.assertTrue(any("toolchain" in x for x in check(t)))
         del t["build"]["toolchain"]["profiles"]
         self.assertTrue(check(t))
