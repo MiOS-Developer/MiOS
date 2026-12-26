@@ -1,8 +1,8 @@
 {
   "format": "openai_strict_schema_v1",
   "total_files_scanned": 5947,
-  "total_metadata_entries": 4469,
-  "total_hints": 4463,
+  "total_metadata_entries": 4470,
+  "total_hints": 4464,
   "total_functions_indexed": 3647,
   "total_related_links": 9966,
   "entries": [
@@ -25786,6 +25786,15 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/bench_mios_mcp_transport.py",
+      "hint": "Measure warm MCP adapter latency or compare read-only Python and Rust stdio replies.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": "usr/lib/mios/agent-pipe/context_compactor.py",
