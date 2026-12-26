@@ -7,6 +7,7 @@ import QtQuick.Controls as Controls
 import Quickshell as QS
 import Quickshell.Io
 import "." as MiOS
+import "../quickshell/Brightness.js" as Brightness
 
 QS.ShellRoot {
     id: root
@@ -466,27 +467,33 @@ QS.ShellRoot {
                     Label { text: "Brightness"; color: theme.subtle }
                     ColumnLayout {
                         Layout.fillWidth: true
+                        readonly property var hdrBrightness: displayGrid.m && displayGrid.m.hdr
+                            ? Brightness.normalizeHdr(root.value(root.selected, "sdr_brightness"), displayGrid.m.hdr_sdr_range)
+                            : null
                         RowLayout {
                             Layout.fillWidth: true
-                            visible: !!displayGrid.m.hdr
+                            visible: parent.hdrBrightness !== null
                             Controls.Slider {
                                 id: brightnessSlider
                                 Layout.fillWidth: true
-                                from: 0.5; to: 2.0; stepSize: 0.05
+                                from: 0; to: 100; stepSize: 1
                                 enabled: !root.busy && !root.pending && !root.value(root.selected, "disabled")
-                                value: root.value(root.selected, "sdr_brightness") || 1
-                                onMoved: root.edit(root.selected, "sdr_brightness", Math.round(value * 100) / 100)
-                                Accessible.name: "HDR SDR brightness"
+                                value: parent.parent.hdrBrightness ? parent.parent.hdrBrightness.percent : 0
+                                onMoved: {
+                                    const nextRaw = Brightness.percentToRaw(value, displayGrid.m.hdr_sdr_range)
+                                    if (nextRaw !== null) root.edit(root.selected, "sdr_brightness", nextRaw)
+                                }
+                                Accessible.name: "HDR display brightness"
                             }
-                            Label { text: Math.round(brightnessSlider.value * 100) + "%" }
+                            Label { text: Math.round(brightnessSlider.value) + "%" }
                         }
                         Label {
                             Layout.fillWidth: true
                             wrapMode: Text.Wrap
                             font.pixelSize: theme.smallFontSize
                             color: theme.subtle
-                            text: root.selectedMonitor && root.selectedMonitor.hdr
-                                ? "SDR content brightness in HDR mode. Apply to preview, then Keep and Save."
+                            text: parent.hdrBrightness !== null
+                                ? "HDR display brightness. Apply to preview, then Keep and Save."
                                 : "Brightness unavailable for this output; use its hardware controls."
                         }
                     }
