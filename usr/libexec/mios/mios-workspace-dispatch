@@ -921,6 +921,22 @@ def wake_typed(screen, text):
     return len(ours) == 1 and not any(p.search(line) for line in lines for p in IDLE_PROMPT)
 
 
+def submit_witnessed_draft(pane, head_pane, is_head, text, captured=None):
+    """Submit only the exact own text in the still-idle, still-owned pane."""
+    for check in range(2):
+        if wake_owner(pane, head_pane, is_head)[0]:
+            return False
+        screen, typed = captured if check == 0 and captured is not None else wake_capture(pane)
+        if not wake_typed(typed, text):
+            return False
+        # The only nonempty text is ours. Removing exactly that text must
+        # leave the same idle input shape, with no modal or busy marker.
+        if wake_blocker(screen, typed.replace(text, "", 1)):
+            return False
+    tm("send-keys", "-t", pane, "Enter")
+    return True
+
+
 def typed_wake(pane, head_pane, is_head, text, event):
     """Type the fixed wake into an idle pane of this head. Returns (status, reason)."""
     def blocked():
@@ -941,11 +957,9 @@ def typed_wake(pane, head_pane, is_head, text, event):
         time.sleep(.15)
         screen, typed = wake_capture(pane)
         if wake_typed(typed, text):
-            # Enter submits only our own witnessed line in a pane that is still ours.
-            if wake_owner(pane, head_pane, is_head)[0] or not wake_typed(wake_capture(pane)[1], text):
-                break
-            tm("send-keys", "-t", pane, "Enter")
-            return "wake-submitted", ""
+            if submit_witnessed_draft(pane, head_pane, is_head, text, (screen, typed)):
+                return "wake-submitted", ""
+            break
         if wake_blocker(screen, typed):
             break
     return "wake-unverified", "input-changed"
@@ -964,7 +978,7 @@ def undeliverable(key, workers, last):
 
 def deliver_typed(dest, details, head_pane, is_head, ids, text, interval, last, now, dry):
     """Wake a recipient that has no queue command. True once the wake was submitted."""
-    pane, kind, _, _, task = details
+    pane, kind, pid, _, task = details
     tag = "typed:" + dest
     entry = last.get(tag)
     event = dict(at=now, recipient=dest, task=task, pane=pane, receipts=ids, health=False,
@@ -981,8 +995,42 @@ def deliver_typed(dest, details, head_pane, is_head, ids, text, interval, last, 
         return False
     # A new receipt/rotation is not an exhausted old wake attempt.
     fingerprint = tuple(sorted(ids))
-    if entry is None or entry.get("ids") != fingerprint:
+    if entry and entry.get("draft") and set(entry.get("ids") or ()).issubset(fingerprint):
+        # Additional queued evidence must not erase our still-valid draft.
+        entry["ids"] = fingerprint
+    elif entry is None or entry.get("ids") != fingerprint:
         entry = last[tag] = dict(count=0, at=0, first=now, reason="", flagged=False, ids=fingerprint)
+    draft = entry.get("draft")
+    text_hash = hashlib.sha256(text.encode()).hexdigest()
+    if draft:
+        # Terminal rendering can lag well beyond the initial 1.2s witness
+        # window. Never type twice. Retry only the identical, witnessed
+        # pending draft of this same recipient generation, pane and task.
+        exact_binding = (draft.get("pane") == pane and draft.get("task") == task
+                         and draft.get("recipient") == dest and now - draft["at"] < DELIVERABLE)
+        modern = draft.get("pid") == pid and draft.get("text_hash") == text_hash
+        # Compatibility for the immediate previous journal format: an
+        # unverified attempt necessarily followed send-keys, and a single
+        # rotation on this verified head is a deterministic fixed wake.
+        prior_ids = draft.get("ids") or ()
+        legacy = (is_head and draft.get("pid") is None and draft.get("text_hash") is None
+                  and len(prior_ids) == 1 and prior_ids[0].startswith("rotation:")
+                  and prior_ids[0] in ids)
+        if exact_binding and (modern or legacy) and WAKE.get(kind) == "type":
+            if submit_witnessed_draft(pane, head_pane, is_head, text):
+                entry.pop("draft", None)
+                entry.update(at=now, reason="")
+                last[dest] = now
+                record(dict(event, status="wake-submitted", attempts=entry["count"], delayed=True))
+                return True
+            # Still awaiting full rendering, or user/agent changed input.
+            # Do not type again while there may be an unsubmitted draft.
+            if wake_owner(pane, head_pane, is_head)[0] or wake_blocker(*wake_capture(pane)):
+                return False
+        elif exact_binding:
+            # A different payload or process is not our draft.
+            return False
+        entry.pop("draft", None)
     spent = entry["count"] >= WAKE_ATTEMPTS
     rested = now - entry["at"] >= WAKE_RETRY
     reason = ("no-method" if WAKE.get(kind) != "type" else "unanswered" if spent and rested
@@ -1002,7 +1050,12 @@ def deliver_typed(dest, details, head_pane, is_head, ids, text, interval, last, 
         return False
     entry.update(count=entry["count"] + 1, at=now, reason=reason)
     last[dest] = now
-    record(dict(event, status=status, attempts=entry["count"], **({"reason": reason} if reason else {})))
+    proof = {}
+    if status == "wake-unverified" and reason == "input-changed":
+        proof = dict(draft_pid=pid, draft_text_hash=hashlib.sha256(text.encode()).hexdigest())
+        entry["draft"] = dict(pane=pane, task=task, recipient=dest, at=now, ids=fingerprint,
+                              pid=pid, text_hash=proof["draft_text_hash"])
+    record(dict(event, status=status, attempts=entry["count"], **proof, **({"reason": reason} if reason else {})))
     return status == "wake-submitted"
 
 
@@ -1244,8 +1297,14 @@ def main():
                             entry = last[typed] = dict(count=0, at=0, first=stamp, reason="", flagged=False, ids=fingerprint)
                         if status == "undeliverable":
                             entry["flagged"] = True
+                        elif status == "wake-unverified":
+                            entry.update(count=entry["count"] + 1, at=stamp, reason=e.get("reason", ""))
+                            if e.get("reason") == "input-changed" and valid_ids:
+                                entry["draft"] = dict(pane=e.get("pane"), task=e.get("task"), recipient=recipient,
+                                                      at=stamp, ids=fingerprint, pid=e.get("draft_pid"), text_hash=e.get("draft_text_hash"))
                         else:
-                            entry.update(count=entry["count"] + 1, at=stamp)
+                            entry.pop("draft", None)
+                            entry.update(count=entry["count"] + (0 if e.get("delayed") is True else 1), at=stamp)
                     elif status == "wake-cleared":
                         last.pop(typed, None)
                     if status == "queued" and valid_ids:
