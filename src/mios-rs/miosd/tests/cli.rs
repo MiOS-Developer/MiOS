@@ -1,5 +1,5 @@
 // AI-hint: trycmd fixtures pinning the `miosd drift-check` PASS/FAIL contract (task 2168).
-// AI-related: src/drift/mod.rs, tests/cmd/*.trycmd
+// AI-related: src/drift/mod.rs
 
 #[test]
 fn drift_check_cli_contract() {

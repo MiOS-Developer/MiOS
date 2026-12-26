@@ -20,13 +20,45 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+_AGENT_PIPE_DIR = os.path.dirname(os.path.abspath(__file__))
+if _AGENT_PIPE_DIR not in sys.path:
+    sys.path.insert(0, _AGENT_PIPE_DIR)
+
+from mios_pipe.access.sandbox import (  # noqa: E402
+    argv_contains_secret,
+    credential_fd_handoff,
+    enforce_cloexec_boundary,
+    is_cloexec,
+    redact_secret_text,
+    sanitize_child_env,
+)
 
 DEFAULT_MEMORY_MAX = "4G"
 DEFAULT_CPU_QUOTA = "200%"
 DEFAULT_TASKS_MAX = 256
 DEFAULT_TIMEOUT_SECS = 120
 DEFAULT_SUBAGENT_BASE_DIR = "/var/lib/mios/subagents"
+_FORBIDDEN_SYSTEM_PREFIXES = (
+    "/etc",
+    "/usr",
+    "/boot",
+    "/sys",
+    "/proc",
+    "/root",
+    "C:\\Windows",
+    "C:\\Program Files",
+)
+
+
+def _is_forbidden_system_path(norm_path: str) -> bool:
+    for forbidden in _FORBIDDEN_SYSTEM_PREFIXES:
+        abs_forbidden = os.path.abspath(forbidden)
+        if norm_path == abs_forbidden or norm_path.startswith(abs_forbidden + os.sep):
+            return True
+    return False
+
 
 def validate_workspace_path(path: str, workspace_root: str) -> Tuple[bool, str]:
     """
@@ -35,21 +67,25 @@ def validate_workspace_path(path: str, workspace_root: str) -> Tuple[bool, str]:
     """
     norm_ws = os.path.abspath(os.path.normpath(workspace_root))
     norm_path = os.path.abspath(os.path.normpath(path))
+    real_ws = os.path.realpath(norm_ws)
+    real_path = os.path.realpath(norm_path)
 
-    # Check for prefix containment
-    try:
-        common = os.path.commonpath([norm_ws, norm_path])
-        if common != norm_ws:
-            return False, f"Path traversal escape detected: '{path}' outside workspace '{workspace_root}'"
-    except ValueError:
-        # e.g. different drive letters on Windows
-        return False, f"Path resides on a different volume than workspace: '{path}'"
+    if _is_forbidden_system_path(norm_ws) or _is_forbidden_system_path(real_ws):
+        return False, f"Direct write to system path forbidden: '{norm_ws}'"
+
+    # Check both lexical and symlink-resolved containment.
+    for ws_ref, target_ref in ((norm_ws, norm_path), (real_ws, real_path)):
+        try:
+            common = os.path.commonpath([ws_ref, target_ref])
+            if common != ws_ref:
+                return False, f"Path traversal escape detected: '{path}' outside workspace '{workspace_root}'"
+        except ValueError:
+            # e.g. different drive letters on Windows
+            return False, f"Path resides on a different volume than workspace: '{path}'"
 
     # Check for disallowed absolute system targets
-    forbidden_prefixes = ["/etc", "/usr", "/boot", "/sys", "/proc", "/root", "C:\\Windows", "C:\\Program Files"]
-    for forbidden in forbidden_prefixes:
-        if norm_path.startswith(os.path.abspath(forbidden)):
-            return False, f"Direct write to system path forbidden: '{norm_path}'"
+    if _is_forbidden_system_path(norm_path) or _is_forbidden_system_path(real_path):
+        return False, f"Direct write to system path forbidden: '{real_path}'"
 
     return True, "Path within permitted workspace boundary"
 
@@ -86,6 +122,7 @@ class SubagentSandbox:
             "--unshare-all",
             "--die-with-parent",
             "--new-session",
+            "--cap-drop", "ALL",
             "--proc", "/proc",
             "--dev", "/dev",
             "--tmpfs", "/tmp",
@@ -132,14 +169,57 @@ class SubagentSandbox:
         self,
         command: List[str] | str,
         env_vars: Optional[Dict[str, str]] = None,
+        *,
+        credential_payload: Optional[bytes | str] = None,
+        credential_fd_env: str = "MIOS_CREDENTIAL_FD",
+        allow_env_keys: Sequence[str] = (),
+        pass_fds: Sequence[int] = (),
+        force_direct: bool = False,
     ) -> Dict[str, Any]:
-        """Execute a subagent command within the cgroup-governed Bubblewrap sandbox."""
-        cmd_list = [command] if isinstance(command, str) else command
+        """Execute a subagent command within the cgroup-governed Bubblewrap sandbox.
+
+        Enforces workspace-path validation, strips ambient secret environment
+        variables, rejects key material on argv, enforces FD_CLOEXEC across
+        non-passed descriptors, hands off optional credentials strictly via an
+        unlinked pass_fds descriptor, and scrubs secrets from returned outputs.
+        """
+        cmd_list = [command] if isinstance(command, str) else list(command)
         if not cmd_list:
             return {
                 "success": False,
                 "status": "empty_command",
                 "error": "No command provided for sandbox execution",
+            }
+
+        ws_ok, ws_msg = validate_workspace_path(self.workspace_dir, self.workspace_dir)
+        if not ws_ok:
+            return {
+                "success": False,
+                "status": "path_denied",
+                "exit_code": 126,
+                "stdout": "",
+                "stderr": ws_msg,
+                "workspace": self.workspace_dir,
+            }
+
+        secrets: List[str] = []
+        if credential_payload is not None:
+            sec_str = (
+                credential_payload.decode("utf-8", errors="ignore")
+                if isinstance(credential_payload, (bytes, bytearray))
+                else str(credential_payload)
+            )
+            if sec_str:
+                secrets.append(sec_str)
+
+        if argv_contains_secret(cmd_list, secrets):
+            return {
+                "success": False,
+                "status": "credential_argv_denied",
+                "exit_code": 126,
+                "stdout": "",
+                "stderr": "Credential material is forbidden on child command lines; use credential_payload FD handoff",
+                "workspace": self.workspace_dir,
             }
 
         # Build command pipeline
@@ -193,41 +273,64 @@ class SubagentSandbox:
         # Real Linux environment execution
         try:
             start_time = time.time()
-            exec_env = os.environ.copy()
-            if env_vars:
-                exec_env.update(env_vars)
-
-            # Check if bwrap and systemd-run are available, fallback to direct execution in ws if not
-            has_bwrap = bool(shutil.which("bwrap"))
-            has_systemd_run = bool(shutil.which("systemd-run"))
-
-            if has_bwrap and has_systemd_run:
-                target_cmd = full_cmd
-            elif has_bwrap:
-                target_cmd = bwrap_args
-            else:
-                target_cmd = cmd_list
-
-            proc = subprocess.run(
-                target_cmd,
-                cwd=self.workspace_dir if os.path.exists(self.workspace_dir) else None,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=self.timeout_secs,
-                env=exec_env,
+            exec_env = sanitize_child_env(
+                os.environ,
+                extra=env_vars,
+                allow_keys=allow_env_keys,
+                scrub_extra=True,
             )
-            duration_ms = (time.time() - start_time) * 1000.0
 
-            return {
-                "success": proc.returncode == 0,
-                "status": "completed" if proc.returncode == 0 else "failed",
-                "exit_code": proc.returncode,
-                "stdout": proc.stdout,
-                "stderr": proc.stderr,
-                "workspace": self.workspace_dir,
-                "duration_ms": round(duration_ms, 2),
-            }
+            def _run_with_fds(effective_pass_fds: Tuple[int, ...]) -> Dict[str, Any]:
+                enforce_cloexec_boundary(pass_fds=effective_pass_fds)
+
+                # Check if bwrap and systemd-run are available; when pass_fds is
+                # active, skip systemd-run D-Bus wrapping so explicit FDs reach
+                # the child deterministically.
+                has_bwrap = (not force_direct) and bool(shutil.which("bwrap"))
+                has_systemd_run = (
+                    (not force_direct)
+                    and not effective_pass_fds
+                    and bool(shutil.which("systemd-run"))
+                )
+
+                if has_bwrap and has_systemd_run:
+                    target_cmd = full_cmd
+                elif has_bwrap:
+                    target_cmd = bwrap_args
+                else:
+                    target_cmd = cmd_list
+
+                proc = subprocess.run(
+                    target_cmd,
+                    cwd=self.workspace_dir if os.path.exists(self.workspace_dir) else None,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=self.timeout_secs,
+                    env=exec_env,
+                    close_fds=True,
+                    pass_fds=effective_pass_fds,
+                )
+                duration_ms = (time.time() - start_time) * 1000.0
+                return {
+                    "success": proc.returncode == 0,
+                    "status": "completed" if proc.returncode == 0 else "failed",
+                    "exit_code": proc.returncode,
+                    "stdout": redact_secret_text(proc.stdout, secrets),
+                    "stderr": redact_secret_text(proc.stderr, secrets),
+                    "workspace": self.workspace_dir,
+                    "duration_ms": round(duration_ms, 2),
+                }
+
+            if credential_payload is not None:
+                with credential_fd_handoff(credential_payload) as cred_fd:
+                    if not is_cloexec(cred_fd):
+                        raise RuntimeError("Credential descriptor missing FD_CLOEXEC in parent")
+                    exec_env[credential_fd_env] = str(cred_fd)
+                    effective = tuple(sorted({int(fd) for fd in pass_fds} | {cred_fd}))
+                    return _run_with_fds(effective)
+            effective = tuple(sorted({int(fd) for fd in pass_fds}))
+            return _run_with_fds(effective)
         except subprocess.TimeoutExpired:
             return {
                 "success": False,
@@ -243,7 +346,7 @@ class SubagentSandbox:
                 "status": "error",
                 "exit_code": -1,
                 "stdout": "",
-                "stderr": str(exc),
+                "stderr": redact_secret_text(str(exc), secrets),
                 "workspace": self.workspace_dir,
             }
 

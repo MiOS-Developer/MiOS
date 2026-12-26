@@ -29,11 +29,41 @@ for p in wayvnc neatvnc aml; do
     mios_log "wayvnc-upstream: $p HEAD resolves to ${SHA[$p]}"
 done
 
+# This stage builds natively. A checkout can carry another CPU's executable,
+# and binfmt_misc can make its --version succeed under emulation. Compare the
+# actual ELF class, byte order and machine with the build interpreter instead.
+wayvnc_native_digest() {
+    python3 -I - "$1" <<'PYELF'
+import hashlib, sys
+
+def identity(stream):
+    head = stream.read(64)
+    if len(head) != 64 or head[:4] != b"\x7fELF" or head[4] not in (1, 2) or head[5] not in (1, 2) or head[6] != 1:
+        raise SystemExit(1)
+    if int.from_bytes(head[16:18], "little" if head[5] == 1 else "big") not in (2, 3):
+        raise SystemExit(1)
+    return head[4:6], head[18:20]
+
+with open(sys.executable, "rb") as native, open(sys.argv[1], "rb") as binary:
+    if identity(binary) != identity(native):
+        raise SystemExit(1)
+    binary.seek(0)
+    print(hashlib.file_digest(binary, "sha256").hexdigest())
+PYELF
+}
+
 if [[ -x "$OUT_DIR/wayvnc" && -r "$OUT_DIR/build.json" ]] \
-   && python3 -I - "$OUT_DIR/build.json" "${SHA[wayvnc]}" "${SHA[neatvnc]}" "${SHA[aml]}" "$PATCH_SHA" <<'PY'
-import json, sys
-d = json.load(open(sys.argv[1]))
-sys.exit(0 if [d[p]["commit"] for p in ("wayvnc", "neatvnc", "aml")] + [d.get("patch")] == sys.argv[2:6] else 1)
+   && digest="$(wayvnc_native_digest "$OUT_DIR/wayvnc")" \
+   && python3 -I - "$OUT_DIR/build.json" "${SHA[wayvnc]}" "${SHA[neatvnc]}" "${SHA[aml]}" "$PATCH_SHA" "$digest" <<'PY'
+import json, platform, sys
+try:
+    with open(sys.argv[1]) as f:
+        d = json.load(f)
+    match = (d.get("arch") == platform.machine() and
+             [d[p]["commit"] for p in ("wayvnc", "neatvnc", "aml")] + [d.get("patch"), d.get("sha256")] == sys.argv[2:])
+except (OSError, ValueError, KeyError, AttributeError, TypeError):
+    match = False
+sys.exit(0 if match else 1)
 PY
 then
     mios_ok "wayvnc-upstream already built from ${SHA[wayvnc]:0:12} (neatvnc ${SHA[neatvnc]:0:12}, aml ${SHA[aml]:0:12})"
@@ -45,7 +75,11 @@ MISSING=""
 for tool in meson ninja gcc git pkg-config; do
     command -v "$tool" >/dev/null 2>&1 || MISSING="${MISSING}${tool} "
 done
-[[ -z "$MISSING" ]] || { mios_skip "missing toolchain: $MISSING"; exit 0; }
+if [[ -n "$MISSING" ]]; then
+    [[ ! -e "$OUT_DIR/wayvnc" ]] || die "wayvnc-upstream: cannot replace an unverified cached executable without $MISSING"
+    mios_skip "missing toolchain: $MISSING"
+    exit 0
+fi
 
 cd /
 rm -rf "$BUILD_DIR"
@@ -64,16 +98,18 @@ fetch aml "$BUILD_DIR/wayvnc/subprojects/aml"
 
 cd "$BUILD_DIR/wayvnc"
 # Without it the first connection to a desktop that was not running keeps that desktop's size until the client resizes.
-git apply "$PATCH" || mios_log "wayvnc-upstream: $PATCH no longer applies to ${SHA[wayvnc]:0:12}; built without it"
+git apply "$PATCH" || die "wayvnc-upstream: $PATCH no longer applies to ${SHA[wayvnc]:0:12}"
 # neatvnc/aml as static subprojects: the binary depends only on Fedora's system libraries.
 meson setup build --buildtype=release --prefix=/usr/libexec/mios/wayvnc \
     -Ddefault_library=static -Dman-pages=disabled -Dtests=false \
     -Dneatvnc:examples=false -Dneatvnc:benchmarks=false -Dneatvnc:tests=false
 ninja -C build -j"${WAYVNC_JOBS:-$(nproc)}" wayvnc
+digest="$(wayvnc_native_digest ./build/wayvnc)" || die "wayvnc-upstream: built file is not a native executable"
 VERSION="$(./build/wayvnc --version 2>&1 | head -1)"
 [[ -n "$VERSION" ]] || die "wayvnc-upstream: built binary does not run"
-if ldd ./build/wayvnc | grep -Eq 'libneatvnc|libaml|not found'; then
-    die "wayvnc-upstream: binary still links neatvnc/aml dynamically or misses a library: $(ldd ./build/wayvnc | grep -E 'libneatvnc|libaml|not found')"
+_ldd_out="$(ldd ./build/wayvnc)"
+if printf '%s\n' "$_ldd_out" | grep -Eq 'libneatvnc|libaml|not found'; then
+    die "wayvnc-upstream: binary still links neatvnc/aml dynamically or misses a library: $(printf '%s\n' "$_ldd_out" | grep -E 'libneatvnc|libaml|not found')"
 fi
 
 install -d -m 0755 "$OUT_DIR"
@@ -81,9 +117,11 @@ install -m 0755 ./build/wayvnc "$OUT_DIR/wayvnc.new"
 mv -f "$OUT_DIR/wayvnc.new" "$OUT_DIR/wayvnc"
 # Build output, not SSOT: the commits this binary was built from.
 python3 -I - "$OUT_DIR/build.json" "$VERSION" <<PY
-import json, os, sys, time
+import json, os, platform, sys, time
 rec = {
     "version": sys.argv[2],
+    "arch": platform.machine(),
+    "sha256": "$digest",
     "built_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     "wayvnc": {"repo": "${REPO[wayvnc]}", "commit": "${SHA[wayvnc]}"},
     "neatvnc": {"repo": "${REPO[neatvnc]}", "commit": "${SHA[neatvnc]}"},

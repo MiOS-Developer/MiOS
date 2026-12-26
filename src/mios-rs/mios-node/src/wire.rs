@@ -186,6 +186,8 @@ pub mod protocol {
         pub input_data: Vec<u8>,
         pub signature: Option<Vec<u8>>, // Ed25519 signature for Tier 2 native binaries
         pub public_key: Option<Vec<u8>>, // Ed25519 public key
+        #[serde(default)]
+        pub priority: Option<u8>, // Optional TaskPriority (0=Critical..3=Low); absent defaults to Normal
     }
 
     #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -59,12 +59,20 @@ def _pg_mirror(table: str, fields: dict, *, rls_owner: Optional[str] = None) -> 
     except Exception:
         pass
 
+def redacted(table: str, fields: dict) -> dict:
+    """Redact before hashing and signing, or a row that held a secret fails verification."""
+    try:
+        return mios_pg.redact_row(table, fields)
+    except Exception:  # noqa: BLE001 -- the write itself redacts again and refuses on failure
+        return fields
+
 def _db_create(table: str, fields: dict, *,
                now_fields: tuple = (),
                extra: str = "",
                passport_sign: bool = True,
                _mirror: bool = True) -> str:
     """Build `CREATE <table> SET ...` with time::now() for datetime fields."""
+    fields = redacted(table, fields)
     if table == "event":
         if _current_trace_id:
             _tid = _current_trace_id()
@@ -100,6 +108,12 @@ def _db_create(table: str, fields: dict, *,
     return sql + ";"
 
 SESSION_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,200}")    # what a conversation key may hold (mios_dispatch)
+
+
+def session_literal(session_id) -> str:
+    """The session for a SurrealDB statement: as it is when it can only be a name, else as a string."""
+    text = str(session_id)
+    return text if SESSION_KEY.fullmatch(text) else json.dumps(text)
 
 
 def tool_call_sql(db_create, row: dict, session_id) -> str:

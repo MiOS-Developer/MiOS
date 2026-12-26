@@ -26,8 +26,17 @@ fn tree(
     for g in on_disk {
         fs::write(dir.join(g), "#!/usr/bin/env python3\n").unwrap();
     }
+    // The sync-derived half of the scope: one step, one arm that does its work
+    // in the dispatcher itself, registered like any other generator.
+    fs::create_dir_all(dir.join("gen")).unwrap();
+    fs::write(
+        dir.join("gen/main.rs"),
+        "enum Commands {\n    Inline,\n}\nfn main() { if let Commands::Inline = c {} }\n",
+    )
+    .unwrap();
     let body: String = defined_checks
         .iter()
+        .chain(["check_sync"].iter())
         .map(|c| format!("{c}() {{\n    true\n}}\n"))
         .collect();
     fs::write(
@@ -53,8 +62,11 @@ fn tree(
     fs::write(
         dir.join("usr/share/mios/mios.toml"),
         format!(
-            "[laws.projection_registry]\nsurfaces = [\n{rows}]\n\
-             generator_globs = [{gl}]\nexempt = [\n{ex}]\nmax_exempt = {max_exempt}\n"
+            "[laws.projection_registry]\nsurfaces = [\n{rows}  \
+             {{ generator = \"gen/main.rs\", check = \"check_sync\", output = \"usr/share/s\" }},\n]\n\
+             generator_globs = [{gl}]\nexempt = [\n{ex}]\nmax_exempt = {max_exempt}\n\
+             sync_tool = \"gen\"\nsync_dispatch = \"gen/main.rs\"\n\
+             [[generation.sync.steps]]\nid = \"s\"\ncalls = [{{ tool = \"gen\", args = [\"inline\"] }}]\n"
         ),
     )
     .unwrap();
@@ -90,7 +102,8 @@ fn a_fully_registered_tree_is_clean() {
     );
     let (code, text) = run(d.path());
     assert_eq!(code, 0, "{text}");
-    assert!(text.contains("2 generator(s) in scope"), "{text}");
+    // The two globbed generators and the fixture's sync dispatcher.
+    assert!(text.contains("3 generator(s) in scope"), "{text}");
 }
 
 #[test]
@@ -323,4 +336,64 @@ fn an_absent_max_exempt_cannot_run() {
     let (code, text) = run(d.path());
     assert_eq!(code, 2, "{text}");
     assert!(text.contains("max_exempt"), "{text}");
+}
+
+/// A row whose `self_check` names a native tool: the binary takes the tool's
+/// path from MIOS_PROJECTION_TOOLS, lists the tools it needs, and a tool the
+/// drift script could not resolve is a violation, never a pass.
+#[test]
+fn self_checks_resolve_tools_from_the_drift_script() {
+    let d = tempfile::tempdir().unwrap();
+    fs::create_dir_all(d.path().join("usr/share/mios")).unwrap();
+    fs::write(
+        d.path().join("usr/share/mios/mios.toml"),
+        "[laws.projection_registry]\n\
+         surfaces = [\n  { generator = \"g\", check = \"check_projection_self_checks\", output = \"o\", \
+         self_check = { tool = \"fake-gen\", args = [\"--root\", \"{root}\", \"--check\"] } },\n]\n",
+    )
+    .unwrap();
+
+    let listed = Command::new(bin())
+        .args(["projection-self-checks", "--list-tools", "--root"])
+        .arg(d.path())
+        .output()
+        .unwrap();
+    assert_eq!(listed.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&listed.stdout), "fake-gen\n");
+
+    let gate = |tools: &str| {
+        let out = Command::new(bin())
+            .args(["projection-self-checks", "--root"])
+            .arg(d.path())
+            .env("MIOS_PROJECTION_TOOLS", tools)
+            .output()
+            .unwrap();
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).to_string()
+                + &String::from_utf8_lossy(&out.stderr),
+        )
+    };
+    let (code, text) = gate("");
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("tool 'fake-gen' is not built"), "{text}");
+
+    for (exit, want) in [("0", 0), ("1", 1)] {
+        let tool = d.path().join(format!("fake-gen-{exit}"));
+        fs::write(
+            &tool,
+            format!("#!/bin/sh\necho 'output is stale' >&2\nexit {exit}\n"),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let (code, text) = gate(&format!("fake-gen={}", tool.display()));
+        assert_eq!(code, want, "{text}");
+        if want == 1 {
+            assert!(text.contains("exit 1: output is stale"), "{text}");
+        }
+    }
 }

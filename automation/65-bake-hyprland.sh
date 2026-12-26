@@ -188,6 +188,116 @@ if (( _hl_rc == 0 )); then
 fi
 rm -rf -- "$_hl_rpms"
 
+# Rebuild xdg-desktop-portal-hyprland with the PipeWire reconnect patch
+# ([desktop.hyprland.xdph]). A live host keeps the running portal binary.
+_xdph_bake() {
+    local url version patch binary tag build before after body
+    # shellcheck source=/dev/null
+    source "${SCRIPT_DIR}/lib/common.sh"
+    url="${MIOS_DESKTOP_HYPRLAND_XDPH_SOURCE_REPOSITORY:-}"
+    version="${MIOS_DESKTOP_HYPRLAND_XDPH_VERSION:-}"
+    patch="${MIOS_DESKTOP_HYPRLAND_XDPH_PATCH:-}"
+    binary="${MIOS_DESKTOP_HYPRLAND_XDPH_BINARY:-}"
+    [[ -n "$url" && -n "$version" && -n "$patch" && -n "$binary" ]] \
+        || { mios_err "xdph bake: [desktop.hyprland.xdph] is missing source_repository, version, patch or binary"; return 1; }
+    [[ "$patch" = /* ]] || patch="${_rpm_source_root}/${patch}"
+    [[ -f "$patch" ]] || { mios_err "xdph bake: reconnect patch is missing: $patch"; return 1; }
+    if [[ ! -x "$binary" ]] && ! rpm -q --quiet xdg-desktop-portal-hyprland; then
+        mios_log "xdph bake: portal backend is not installed; skip"
+        return 0
+    fi
+    tag="v${version#v}"
+    before="$(mktemp)"
+    rpm -qa --qf '%{NAME}\n' | sort -u > "$before" && [[ -s "$before" ]] || return 1
+    install_packages "xdph-build" || { mios_err "xdph bake: builder packages did not install"; rm -f -- "$before"; return 1; }
+    # v1.5.0 configures its share-picker unconditionally. The compositor RPM
+    # cleanup may legitimately have removed its build-only SDK, and the
+    # category installer can skip unavailable packages. Prove the upstream
+    # pkg-config constraints before fetching or configuring the source.
+    pkg-config --print-errors --exists 'hyprtoolkit >= 0.6.0' \
+        || { mios_err "xdph bake: hyprtoolkit SDK unavailable or too old"; rm -f -- "$before"; return 1; }
+    # Fedora ships hyprwayland-scanner-devel without proxy() support required by
+    # XDPH WorkspaceTracker.cpp and it conflicts on /usr/bin/hyprwayland-scanner
+    # with nett00n-hyprland's hyprwayland-scanner; swap it before compile.
+    local _hws_ver=""
+    if rpm -q --quiet hyprwayland-scanner-devel; then
+        dnf -y remove --noautoremove hyprwayland-scanner-devel || true
+        dnf -y install --allowerasing hyprwayland-scanner || true
+    fi
+    if ! pkg-config --exists hyprwayland-scanner; then
+        _hws_ver="$(rpm -q --qf '%{VERSION}' hyprwayland-scanner 2>/dev/null || true)"
+        [[ -x /usr/bin/hyprwayland-scanner && -n "$_hws_ver" ]] \
+            || { mios_err "xdph bake: hyprwayland-scanner unavailable"; rm -f -- "$before"; return 1; }
+    fi
+    build="$(mktemp -d)"
+    local _pc_path="${PKG_CONFIG_PATH:-}"
+    if [[ -n "$_hws_ver" ]]; then
+        mkdir -p "$build/pkgconfig"
+        printf 'Name: hyprwayland-scanner\nDescription: Hyprland wayland scanner\nVersion: %s\n' "$_hws_ver" \
+            > "$build/pkgconfig/hyprwayland-scanner.pc"
+        _pc_path="$build/pkgconfig${_pc_path:+:$_pc_path}"
+        PKG_CONFIG_PATH="$_pc_path" pkg-config --print-errors --exists hyprwayland-scanner \
+            || { mios_err "xdph bake: hyprwayland-scanner pkg-config synthesis failed"; rm -rf -- "$build"; rm -f -- "$before"; return 1; }
+    fi
+    git clone --branch "$tag" --depth 1 --recurse-submodules "$url" "$build/src" \
+        || { mios_err "xdph bake: clone of ${url} ${tag} failed"; rm -rf -- "$build"; rm -f -- "$before"; return 1; }
+    body="$build/reconnect.patch"
+    grep -v '^#' "$patch" > "$body"
+    git -C "$build/src" apply --verbose "$body" \
+        || { mios_err "xdph bake: reconnect patch no longer applies to ${tag}"; rm -rf -- "$build"; rm -f -- "$before"; return 1; }
+    PKG_CONFIG_PATH="$_pc_path" cmake -S "$build/src" -B "$build/out" -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DSYSTEMD_SERVICES=OFF \
+        && cmake --build "$build/out" --parallel "$(nproc)" \
+        || { mios_err "xdph bake: compile of ${tag} failed"; rm -rf -- "$build"; rm -f -- "$before"; return 1; }
+    install -D -m 0755 "$build/out/xdg-desktop-portal-hyprland" "$binary" \
+        || { mios_err "xdph bake: could not install $binary"; rm -rf -- "$build"; rm -f -- "$before"; return 1; }
+    grep -aFq 'PipeWire reconnect failed after a stale portal backend' "$binary" \
+        || { mios_err "xdph bake: installed binary is missing the reconnect fix"; rm -rf -- "$build"; rm -f -- "$before"; return 1; }
+    local picker="${MIOS_DESKTOP_HYPRLAND_XDPH_STOCK_PICKER:-hyprland-share-picker}" picker_out=""
+    [[ "$picker" = /* ]] || picker="/usr/bin/${picker}"
+    for _pc in "$build/out/hyprland-share-picker/hyprland-share-picker" "$build/out/hyprland-share-picker"; do
+        if [[ -f "$_pc" ]]; then picker_out="$_pc"; break; fi
+    done
+    [[ -n "$picker_out" ]] \
+        || { mios_err "xdph bake: rebuilt hyprland-share-picker artifact missing from build output"; rm -rf -- "$build"; rm -f -- "$before"; return 1; }
+    install -D -m 0755 "$picker_out" "$picker" \
+        || { mios_err "xdph bake: could not install $picker"; rm -rf -- "$build"; rm -f -- "$before"; return 1; }
+    after="$(mktemp)"
+    rpm -qa --qf '%{NAME}\n' | sort -u > "$after" && [[ -s "$after" ]] || { rm -rf -- "$build"; rm -f -- "$before" "$after"; return 1; }
+    mapfile -t added < <(comm -13 "$before" "$after")
+    # Remove only build-only SDKs (-devel/-static/-headers) so newly pulled
+    # runtime libraries (such as hyprtoolkit) remain for the installed daemon
+    # and share-picker.
+    local -a remove_sdk=()
+    local _pkg
+    for _pkg in "${added[@]}"; do
+        case "$_pkg" in
+            *-devel|*-static|*-headers) remove_sdk+=("$_pkg") ;;
+        esac
+    done
+    if ((${#remove_sdk[@]})); then
+        dnf -y remove --noautoremove "${remove_sdk[@]}" || { mios_err "xdph bake: builder SDK packages not removed"; rm -rf -- "$build"; rm -f -- "$before" "$after"; return 1; }
+    fi
+    rm -rf -- "$build"
+    # Post-cleanup runtime closure gate: both rebuilt daemon and share-picker
+    # must remain executable with zero missing shared libraries under a clean loader env.
+    local _bin _ldd_out
+    for _bin in "$binary" "$picker"; do
+        [[ -x "$_bin" ]] || { mios_err "xdph bake: post-cleanup binary not executable: $_bin"; rm -f -- "$before" "$after"; return 1; }
+        _ldd_out="$(unset LD_LIBRARY_PATH; ldd "$_bin" 2>&1)" || { mios_err "xdph bake: ldd failed on $_bin: $_ldd_out"; rm -f -- "$before" "$after"; return 1; }
+        if printf '%s\n' "$_ldd_out" | grep -q 'not found'; then
+            mios_err "xdph bake: runtime closure broken for $_bin: $(printf '%s\n' "$_ldd_out" | grep 'not found')"
+            rm -f -- "$before" "$after"; return 1
+        fi
+    done
+    rm -f -- "$before" "$after"
+    mios_ok "xdph ${tag}: installed PipeWire reconnect rebuild at ${binary} and picker at ${picker}"
+}
+if [[ "${MIOS_LIVE_APPLY:-0}" == 1 ]]; then
+    mios_warn "xdph not rebuilt on a live host; keeping the installed portal backend"
+else
+    _xdph_bake || { mios_err "xdph PipeWire reconnect rebuild failed"; exit 1; }
+fi
+
 # The fallback and remote greeters share an owned GNU/NSS RPM. A stock distro
 # upgrade must not quietly replace the login-name/display-name correction.
 _tg_root="$(cd "${SCRIPT_DIR}/.." && pwd)"

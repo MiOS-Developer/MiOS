@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import os
 import importlib.util
+import json
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -406,6 +408,29 @@ class TestChallenge3IpAddressHeuristics(HardcodeLintAdversarialTestBase):
         with open(p, "w", encoding="utf-8") as f:
             f.write('arr = [8080]\nx = arr[8080]\n')
         self.assertParity([self.tmpdir], "Bracketed port array index exempt")
+
+    def test_localhost_allowlist_requires_complete_port(self):
+        """Exercise the shipped allowlist, which both linters load from the scan root."""
+        config_dir = os.path.join(self.tmpdir, "usr", "share", "mios")
+        os.makedirs(config_dir)
+        # The config is scanned too. Keep unrelated dated comments out of the fixture.
+        with open(_SSOT_PATH, "rb") as f:
+            patterns = tomllib.load(f)["security"]["nohc_allowlist"]["exempt_patterns"]
+        with open(os.path.join(config_dir, "mios.toml"), "w", encoding="utf-8") as f:
+            f.write("[security.nohc_allowlist]\nexempt_patterns = " + json.dumps(patterns) + "\n")
+        endpoint = os.path.join(self.tmpdir, "endpoint.py")
+        for port, expected in ((80, 0), (8001, 1), (443, 0), (4430, 1)):
+            with self.subTest(port=port):
+                url = f"http://localhost:{port}/api"
+                # Both scanners can mask a missing digit guard in the allowlist.
+                self.assertEqual(any(re.search(p, url) for p in patterns), expected == 0, url)
+                with open(endpoint, "w", encoding="utf-8") as f:
+                    f.write(f'URL = "{url}"\n')
+                for result in self.assertParity([self.tmpdir], f"localhost:{port}"):
+                    self.assertEqual(result.returncode, expected, result.stderr)
+                    if expected:
+                        self.assertIn("HARDCODED-PORT/IP", result.stderr)
+                        self.assertIn("endpoint.py", result.stderr)
 
     def test_raw_port_colon_syntax_flagged(self):
         """:8080 raw port syntax is flagged."""

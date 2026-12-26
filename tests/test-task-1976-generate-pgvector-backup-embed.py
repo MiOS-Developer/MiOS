@@ -33,10 +33,10 @@ def ssot_values(unit, section, key):
 class PgvectorUnits(unittest.TestCase):
     def test_port_floated_in_file_and_ssot(self):
         text = (UNITS / "mios-pgvector-backup.service").read_text()
-        self.assertIn("MIOS_PORTS_PGVECTOR=${MIOS_PORT_PGVECTOR}", text)
+        self.assertIn("MIOS_PORTS_PGVECTOR=${MIOS_PORTS_PGVECTOR}", text)
         self.assertNotRegex(text, r"MIOS_PORTS_PGVECTOR=\d")
         env = ssot_values("mios-pgvector-backup.service", "Service", "Environment")
-        self.assertIn("MIOS_PORTS_PGVECTOR=${MIOS_PORT_PGVECTOR}", env)
+        self.assertIn("MIOS_PORTS_PGVECTOR=${MIOS_PORTS_PGVECTOR}", env)
         self.assertFalse([e for e in env if re.match(r"MIOS_PORTS_PGVECTOR=\d", e)])
 
     def test_backup_confined(self):

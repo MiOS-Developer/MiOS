@@ -18,7 +18,7 @@ was `Seccomp: 0`. The filesystem and the network were jailed; the **syscall
 surface was not**. `mount`, `ptrace`, `keyctl`, `bpf`, `init_module` and
 `perf_event_open` were all reachable from inside a jail that read as strict.
 
-#### <a name="62_no_libseccomp"></a>62.No libseccomp: A Filter in 31 Instructions
+#### <a name="62_no_libseccomp"></a>62.No libseccomp: A Filter in 32 Instructions
 
 `bwrap --seccomp FD` wants a compiled classic-BPF program, which normally means
 linking libseccomp. It does not have to. The program the sandbox needs is small
@@ -28,6 +28,7 @@ and entirely regular:
 ld  [4]                  ; seccomp_data.arch
 jeq AUDIT_ARCH_X86_64  ->  next  else  DENY
 ld  [0]                  ; seccomp_data.nr
+jge 0x40000000         ->  DENY  (x32 call numbers)
 jeq <denied nr>        ->  DENY  (once per denied syscall)
 ...
 ret ALLOW
@@ -69,7 +70,8 @@ script already did for a missing `bwrap`. Confining a verb with no filter is
 not a degraded success; it is a silent downgrade of a security control.
 
 The program's own arch check follows the same rule: a mismatch jumps to DENY,
-never to ALLOW. Letting a mismatched personality through is the classic
+never to ALLOW, and so does an x32 call number, which carries the x86_64 arch
+word. Letting a mismatched personality through is the classic
 32-on-64 seccomp bypass, and the test asserts the jump target directly rather
 than trusting the shape.
 
@@ -117,3 +119,50 @@ the `mios-sandbox-exec` prefix. The real flag set, from
 `--share-net` re-adds the network only for tiers with `network = true`.
 `tests/test-task-253-sandbox-one-argv.py` fails if a second hand-written flag
 list reappears or this block drifts from `--print-argv`.
+
+#### <a name="62_landlock_cred_handoff"></a>62.Landlock, Seccomp, and Credential Handoff Boundaries for Tool Children
+
+Tool and subagent children inherit three layered boundaries before user code runs:
+
+1. **Mount / Path Confinement (Bubblewrap + Landlock posture).**
+   Bubblewrap mounts the host root read-only and binds only the designated
+   ephemeral workspace writable; `SubagentSandbox` additionally enforces
+   `validate_workspace_path()` across both lexical and symlink-resolved
+   (`realpath`) targets so traversal (`../`), symlinks escaping the workspace,
+   and forbidden system prefixes (`/etc`, `/usr`, `/boot`, `/sys`, `/proc`,
+   `/root`) fail closed before spawn. Where the running kernel advertises the
+   Linux Landlock LSM (`landlock_create_ruleset` ABI probe in
+   `mios_pipe.access.sandbox.landlock_abi_version()`), path confinement layers
+   directly on top of the kernel's Landlock ruleset support; when a nested
+   container or kernel omits Landlock, path validation and the read-only mount
+   namespace remain mandatory rather than degrading to unrestricted writes.
+2. **Syscall Surface (cBPF Seccomp Floor).**
+   The baseline denylist in `mios_pipe.access.seccomp.BASELINE_DENY` blocks
+   privilege, namespace, module, and kernel-keyring syscalls (`ptrace`,
+   `mount`, `umount2`, `pivot_root`, `chroot`, `init_module`, `finit_module`,
+   `delete_module`, `kexec_load`, `kexec_file_load`, `bpf`, `perf_event_open`,
+   `add_key`, `keyctl`, `request_key`, `setns`, `userfaultfd`,
+   `open_by_handle_at`, `name_to_handle_at`). Blocking `add_key`, `keyctl`,
+   and `request_key` prevents a confined tool child from querying host kernel
+   keyrings even inside an unprivileged user namespace.
+3. **Credential Handoff, `FD_CLOEXEC` vs `pass_fds`, and Log Hygiene.**
+   * **Descriptors:** Parent descriptors default to `FD_CLOEXEC`, and child
+     spawners pass `close_fds=True` explicitly (`enforce_cloexec_boundary()` in
+     `mios_pipe.access.sandbox`; `_close_extra_fds()` in `mios-sandbox-exec`).
+     Only explicitly authorized descriptors cross `exec` via `pass_fds`: fd `9`
+     for the unlinked seccomp filter, or an anonymous `memfd_create`
+     (`MFD_CLOEXEC`) credential descriptor yielded by
+     `credential_fd_handoff()`, whose numeric FD (never its value) is exposed
+     via `MIOS_CREDENTIAL_FD` and wiped/closed in the parent immediately on
+     exit.
+   * **Environment:** `sanitize_child_env()` (and `_scrub_secret_env()` in
+     `mios-sandbox-exec`) strips ambient secret variables (`*_PASSWORD`,
+     `*_TOKEN`, `*_SECRET`, `*_API_KEY`, `*_PRIVATE_KEY`, `*_HASH`,
+     `PGPASSWORD`, `MIOS_AI_KEY`, `SSH_AUTH_SOCK`, credentialed URLs, and
+     `Bearer`/`Basic` values) before launching tool, MCP stdio, conductor, or
+     subagent children.
+   * **Command Lines and Journals:** Key material is forbidden on `argv`
+     (`argv_contains_secret()` fails closed in `SubagentSandbox.execute()`) and
+     redacted before writing to `/var/log/mios/ai/sandbox.log` (`_redact_cmd`)
+     or returning captured child `stdout`/`stderr`/errors
+     (`redact_secret_text()`).

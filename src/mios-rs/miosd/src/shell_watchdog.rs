@@ -5,10 +5,12 @@
 // waits, nothing logged); the mouse still moved, the HUD was dead, and nothing noticed because the process never
 // exited. It came back only when mios-shell was restarted by hand.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Output;
 use std::time::Duration;
 
 use clap::Subcommand;
+use tokio::process::Command;
 use toml::Value;
 use zbus::Connection;
 
@@ -77,6 +79,8 @@ pub enum Probe {
     Missed,
     /// Nothing to judge: no shell running, or the name belongs to another notification daemon (not ours to restart).
     NotOurs,
+    /// No reliable observation was possible; neither evidence of health nor a miss.
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,7 +89,7 @@ pub enum Action {
     Restart,
 }
 
-/// Counts misses in a row; `failures` of them restart the shell and start the count again.
+/// Counts consecutive confirmed misses; inconclusive observations break the run.
 #[derive(Clone, Debug)]
 pub struct Watch {
     failures: u32,
@@ -104,7 +108,7 @@ impl Watch {
     }
     pub fn observe(&mut self, probe: Probe) -> Action {
         match probe {
-            Probe::Answered | Probe::NotOurs => {
+            Probe::Answered | Probe::NotOurs | Probe::Unknown => {
                 self.misses = 0;
                 Action::Wait
             }
@@ -125,29 +129,154 @@ fn log(msg: &str) {
     eprintln!("[miosd shell-watchdog] {msg}");
 }
 
-fn main_pid(unit: &str) -> u32 {
-    std::process::Command::new("systemctl")
-        .args(["--user", "show", "-p", "MainPID", "--value", unit])
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|s| s.trim().parse().ok())
-        .unwrap_or(0)
+#[derive(Clone, Debug, PartialEq)]
+struct UnitState {
+    main_pid: u32,
+    active_state: String,
 }
 
-async fn probe(conn: &Connection, cfg: &Config) -> Probe {
-    let pid = main_pid(&cfg.unit);
-    if pid == 0 {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum MissKind {
+    Hung,
+    Dead,
+}
+
+fn parse_unit_state(output: &str) -> UnitState {
+    let mut main_pid = 0;
+    let mut active_state = String::new();
+    for line in output.lines() {
+        if let Some(v) = line.strip_prefix("MainPID=") {
+            main_pid = v.trim().parse().unwrap_or(0);
+        } else if let Some(v) = line.strip_prefix("ActiveState=") {
+            active_state = v.trim().to_owned();
+        }
+    }
+    UnitState { main_pid, active_state }
+}
+
+// Dropping a timed-out wait also terminates the child, so a wedged manager
+// cannot park this loop or leave a new systemctl process behind on every poll.
+async fn bounded_output(mut command: Command, timeout: Duration) -> Option<Output> {
+    command.kill_on_drop(true);
+    tokio::time::timeout(timeout, command.output())
+        .await
+        .ok()?
+        .ok()
+}
+
+async fn systemctl(args: &[&str], timeout: Duration) -> Option<Output> {
+    let mut command = Command::new("systemctl");
+    command.arg("--user").args(args);
+    bounded_output(command, timeout).await
+}
+
+async fn unit_state(unit: &str, timeout: Duration) -> Option<UnitState> {
+    let out = systemctl(
+        &["show", "-p", "MainPID", "-p", "ActiveState", unit],
+        timeout,
+    )
+    .await?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?;
+    let state = parse_unit_state(&text);
+    (!state.active_state.is_empty()).then_some(state)
+}
+
+#[cfg(unix)]
+fn is_unix_socket(path: &Path) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    std::fs::metadata(path).is_ok_and(|m| m.file_type().is_socket())
+}
+
+#[cfg(not(unix))]
+fn is_unix_socket(_path: &Path) -> bool {
+    false
+}
+
+fn compositor_socket_exists(runtime_dir: &Path, wayland_display: &str) -> bool {
+    if wayland_display.is_empty() {
+        return false;
+    }
+    let candidate = if Path::new(wayland_display).is_absolute() {
+        PathBuf::from(wayland_display)
+    } else {
+        runtime_dir.join(wayland_display)
+    };
+    is_unix_socket(&candidate)
+}
+
+async fn compositor_alive(timeout: Duration) -> Option<bool> {
+    let Some(display) = std::env::var("WAYLAND_DISPLAY")
+        .ok()
+        .filter(|s| !s.is_empty())
+    else {
+        return Some(false);
+    };
+    let uid = unsafe { libc::geteuid() };
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(format!("/run/user/{uid}")));
+    if !compositor_socket_exists(&runtime, &display) {
+        return Some(false);
+    }
+    let mut command = Command::new("pgrep");
+    command.args(["-u", &uid.to_string(), "-x", "Hyprland"]);
+    match bounded_output(command, timeout).await?.status.code() {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
+}
+
+fn decide_dead_shell_probe(
+    active_state: &str,
+    compositor_alive: bool,
+    notifications_owned: bool,
+) -> Probe {
+    if matches!(active_state, "activating" | "deactivating" | "reloading") {
         return Probe::NotOurs;
     }
+    if notifications_owned || !compositor_alive {
+        return Probe::NotOurs;
+    }
+    Probe::Missed
+}
+
+fn classify_owner(result: zbus::fdo::Result<u32>) -> Result<Option<u32>, ()> {
+    match result {
+        Ok(pid) => Ok(Some(pid)),
+        Err(zbus::fdo::Error::NameHasNoOwner(_)) => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
+async fn notifications_owner(conn: &Connection, timeout: Duration) -> Result<Option<u32>, ()> {
     let owner = async {
-        let dbus = zbus::fdo::DBusProxy::new(conn).await.ok()?;
-        let name = zbus::names::BusName::try_from("org.freedesktop.Notifications").ok()?;
-        dbus.get_connection_unix_process_id(name).await.ok()
+        let dbus = zbus::fdo::DBusProxy::new(conn).await.map_err(|_| ())?;
+        let name = zbus::names::BusName::try_from("org.freedesktop.Notifications").map_err(|_| ())?;
+        classify_owner(dbus.get_connection_unix_process_id(name).await)
     };
-    match tokio::time::timeout(cfg.timeout, owner).await {
-        Ok(Some(owner)) if owner == pid => {}
-        _ => return Probe::NotOurs,
+    tokio::time::timeout(timeout, owner).await.map_err(|_| ())?
+}
+
+async fn probe(conn: &Connection, cfg: &Config) -> (Probe, Option<MissKind>) {
+    let Some(state) = unit_state(&cfg.unit, cfg.timeout).await else {
+        return (Probe::Unknown, None);
+    };
+    let Ok(owner) = notifications_owner(conn, cfg.timeout).await else {
+        return (Probe::Unknown, None);
+    };
+    if state.main_pid == 0 {
+        let Some(compositor) = compositor_alive(cfg.timeout).await else {
+            return (Probe::Unknown, None);
+        };
+        let p = decide_dead_shell_probe(&state.active_state, compositor, owner.is_some());
+        return (p, (p == Probe::Missed).then_some(MissKind::Dead));
+    }
+    if owner != Some(state.main_pid) {
+        return (Probe::NotOurs, None);
     }
     let call = conn.call_method(
         Some("org.freedesktop.Notifications"),
@@ -157,8 +286,9 @@ async fn probe(conn: &Connection, cfg: &Config) -> Probe {
         &(),
     );
     match tokio::time::timeout(cfg.timeout, call).await {
-        Ok(Ok(_)) => Probe::Answered,
-        _ => Probe::Missed,
+        Ok(Ok(_)) => (Probe::Answered, None),
+        Ok(Err(_)) => (Probe::Unknown, None),
+        Err(_) => (Probe::Missed, Some(MissKind::Hung)),
     }
 }
 
@@ -179,21 +309,40 @@ async fn serve(cfg: Config) -> Result<(), String> {
     ));
     let mut watch = Watch::new(cfg.failures);
     loop {
-        let p = probe(&conn, &cfg).await;
+        let (p, kind) = probe(&conn, &cfg).await;
         if p == Probe::Missed {
-            log(&format!(
-                "the shell did not answer within {} s ({}/{})",
-                cfg.timeout.as_secs(),
-                watch.misses() + 1,
-                cfg.failures
-            ));
+            match kind {
+                Some(MissKind::Dead) => log(&format!(
+                    "the shell is not running while compositor is alive ({}/{})",
+                    watch.misses() + 1,
+                    cfg.failures
+                )),
+                _ => log(&format!(
+                    "the shell did not answer within {} s ({}/{})",
+                    cfg.timeout.as_secs(),
+                    watch.misses() + 1,
+                    cfg.failures
+                )),
+            }
         }
         if watch.observe(p) == Action::Restart {
-            log(&format!("the shell is hung: restarting {}", cfg.unit));
-            let ok = std::process::Command::new("systemctl")
-                .args(["--user", "restart", &cfg.unit])
-                .status()
-                .is_ok_and(|s| s.success());
+            let reason = if kind == Some(MissKind::Dead) {
+                "dead"
+            } else {
+                "hung"
+            };
+            log(&format!("the shell is {reason}: restarting {}", cfg.unit));
+            let reset = systemctl(&["reset-failed", &cfg.unit], cfg.timeout)
+                .await
+                .is_some_and(|out| out.status.success());
+            if !reset {
+                log(&format!("could not reset failure state for {}", cfg.unit));
+            }
+            // Wait for the manager to accept the job, not for the shell to start.
+            // Pending activation is handled by the next state observation.
+            let ok = systemctl(&["restart", "--no-block", &cfg.unit], cfg.timeout)
+                .await
+                .is_some_and(|out| out.status.success());
             if !ok {
                 log(&format!("restart of {} failed", cfg.unit));
             }
@@ -222,6 +371,42 @@ pub async fn run(cmd: &ShellWatchdogCommand) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_observation_breaks_the_run_of_confirmed_misses() {
+        let mut watch = Watch::new(2);
+        assert_eq!(watch.observe(Probe::Missed), Action::Wait);
+        assert_eq!(watch.observe(Probe::Unknown), Action::Wait);
+        assert_eq!(watch.misses(), 0);
+        assert_eq!(watch.observe(Probe::Missed), Action::Wait);
+        assert_eq!(watch.observe(Probe::Missed), Action::Restart);
+        assert_eq!(watch.observe(Probe::Unknown), Action::Wait);
+        assert_eq!(watch.misses(), 0);
+    }
+
+    #[test]
+    fn only_a_positive_no_owner_response_counts_as_no_notifications_daemon() {
+        use zbus::fdo::Error;
+        assert_eq!(classify_owner(Ok(42)), Ok(Some(42)));
+        assert_eq!(classify_owner(Err(Error::NameHasNoOwner("".into()))), Ok(None));
+        assert_eq!(classify_owner(Err(Error::NoReply("".into()))), Err(()));
+        assert_eq!(classify_owner(Err(Error::AccessDenied("".into()))), Err(()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn command_wait_is_bounded() {
+        let mut slow = Command::new("/bin/sh");
+        slow.args(["-c", "exec sleep 10"]);
+        assert!(bounded_output(slow, Duration::from_millis(100))
+            .await
+            .is_none());
+        let mut quick = Command::new("/bin/sh");
+        quick.args(["-c", "printf ready"]);
+        let result = bounded_output(quick, Duration::from_secs(2)).await.unwrap();
+        assert!(result.status.success());
+        assert_eq!(result.stdout, b"ready");
+    }
 
     #[test]
     fn restarts_only_after_failures_misses_in_a_row() {
@@ -268,5 +453,44 @@ mod tests {
             let doc: Value = toml::from_str(bad).unwrap();
             assert!(Config::from_ssot(&doc).is_err(), "{bad}");
         }
+    }
+    #[test]
+    fn parses_unit_state_regardless_of_line_order() {
+        let s = parse_unit_state("ActiveState=inactive\nMainPID=0\n");
+        assert_eq!(s.main_pid, 0);
+        assert_eq!(s.active_state, "inactive");
+        let s2 = parse_unit_state("MainPID=4242\nActiveState=active\n");
+        assert_eq!(s2.main_pid, 4242);
+        assert_eq!(s2.active_state, "active");
+        let s3 = parse_unit_state("");
+        assert_eq!(s3.main_pid, 0);
+        assert_eq!(s3.active_state, "");
+    }
+
+    #[test]
+    fn dead_shell_recovery_decision_respects_transitions_and_ownership() {
+        assert_eq!(decide_dead_shell_probe("inactive", true, false), Probe::Missed);
+        assert_eq!(decide_dead_shell_probe("failed", true, false), Probe::Missed);
+        assert_eq!(decide_dead_shell_probe("active", true, false), Probe::Missed);
+        for busy in ["activating", "deactivating", "reloading"] {
+            assert_eq!(decide_dead_shell_probe(busy, true, false), Probe::NotOurs, "{busy}");
+        }
+        assert_eq!(decide_dead_shell_probe("inactive", false, false), Probe::NotOurs);
+        assert_eq!(decide_dead_shell_probe("inactive", true, true), Probe::NotOurs);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compositor_socket_exists_checks_real_unix_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!compositor_socket_exists(dir.path(), ""));
+        assert!(!compositor_socket_exists(dir.path(), "wayland-1"));
+        let sock_path = dir.path().join("wayland-1");
+        let _listener = std::os::unix::net::UnixListener::bind(&sock_path).unwrap();
+        assert!(compositor_socket_exists(dir.path(), "wayland-1"));
+        assert!(compositor_socket_exists(Path::new("/nonexistent"), sock_path.to_str().unwrap()));
+        let plain = dir.path().join("plain");
+        std::fs::write(&plain, b"").unwrap();
+        assert!(!compositor_socket_exists(dir.path(), "plain"));
     }
 }

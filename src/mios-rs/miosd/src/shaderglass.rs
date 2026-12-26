@@ -238,6 +238,8 @@ pub struct WineCfg {
     pub prefix: String,
     pub driver: Driver,
     pub d3d: D3d,
+    /// Presentation ceiling for this overlay alone, not an output mode or game cap.
+    pub max_fps: u32,
     pub gpu: Gpu,
     pub debug: String,
     pub dll_overrides: String,
@@ -539,6 +541,13 @@ impl Config {
                     "dxvk" => D3d::Dxvk,
                     _ => D3d::Wined3d,
                 },
+                max_fps: w
+                    .v
+                    .get("max_fps")
+                    .and_then(Value::as_integer)
+                    .filter(|n| (15..=60).contains(n))
+                    .ok_or_else(|| w.err("max_fps", "an integer in 15..=60"))?
+                    as u32,
                 gpu: match enum_of(&w, "gpu", &["compositor", "any"])?.as_str() {
                     "compositor" => Gpu::Compositor,
                     _ => Gpu::Any,
@@ -760,6 +769,16 @@ fn f_profile(p: &Section) -> Result<Vec<(String, String)>, String> {
             .as_str()
             .filter(|s| !s.chars().any(char::is_control))
             .ok_or(format!("desktop.shaderglass.profile.{k} must be a string"))?;
+        let v = if k == "FrameSkip" {
+            match v {
+                "0" => "2", // old invalid MiOS mnemonic; upstream ignored it
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "10" | "12" | "14" | "16"
+                | "18" | "20" => v,
+                _ => return Err(p.err(k, "a ShaderGlass frame-skip mnemonic")),
+            }
+        } else {
+            v
+        };
         out.push((k.clone(), v.to_owned()));
     }
     // ProfileVersion first, as ShaderGlass writes it.
@@ -1387,10 +1406,15 @@ fn ensure_portal_backend() {
     }
 }
 
+// Initial capture/relaunch must have an actual mappable render target. Existing
+// pane visibility and Hypr3D room capture are managed separately by the follower.
+fn can_begin_capture(w: &Win) -> bool {
+    w.mapped && !w.hidden && w.rect.w > 0.0 && w.rect.h > 0.0
+}
+
 fn attach(cfg: &Config, window: Option<&str>, setup: bool) -> Result<String, String> {
     require_enabled(cfg)?;
     require_installed(cfg)?;
-    ensure_portal_backend();
     let hypr = Hypr::connect()?;
     let t = resolve_window(&hypr, window)?;
     let target = t
@@ -1403,9 +1427,10 @@ fn attach(cfg: &Config, window: Option<&str>, setup: bool) -> Result<String, Str
             "{target} is a ShaderGlass window: a pane never captures itself (detach it instead)"
         ));
     }
-    if t.get("mapped").and_then(Json::as_bool) != Some(true) {
-        return Err(format!("{target} is not mapped"));
+    if !Win::from_json(&t).as_ref().is_some_and(can_begin_capture) {
+        return Err(format!("{target} is not a visible, mapped capture target"));
     }
+    ensure_portal_backend();
     if wine::ensure_prefix(cfg)? {
         eprintln!(
             "[miosd shaderglass] created the Wine prefix {}",
@@ -1553,6 +1578,11 @@ fn status(cfg: &Config) -> Json {
         "unit": unit_name(cfg),
         "supervisor": control(&json!({"cmd": "status"})).ok(),
         "prefix": wine::prefix_dir(cfg),
+        "presentation_budget": {
+            "configured_max_fps": cfg.wine.max_fps,
+            "provider": if cfg.wine.d3d == D3d::Dxvk { "dxvk" } else { "unsupported-wined3d" },
+            "capture_rate_limited": false,
+        },
         "state": open_store(cfg).to_status(),
     })
 }
@@ -1748,10 +1778,72 @@ impl WindowIdentity {
             stable_id: window.stable_id.clone(),
         }
     }
+    fn can_resume(&self) -> bool {
+        self.pid > 0 && !matches!(self.stable_id.as_str(), "" | "0" | "null")
+    }
     fn matches(&self, window: &Win) -> bool {
         self.address == window.address
             && self.pid == window.pid
             && (self.stable_id.is_empty() || self.stable_id == window.stable_id)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum TargetState {
+    Live,
+    Remapped,
+    Waiting,
+    Gone,
+}
+
+// XWayland unmaps emit closewindow and can disappear from clients entirely.
+// Only a native, stable identity may span that gap. Never extend the deadline
+// on repeated notifications, compositor reloads, or an unmapped snapshot.
+fn observe_target(
+    id: &WindowIdentity,
+    target: Option<&Win>,
+    missing: &mut Option<Instant>,
+    now: Instant,
+) -> TargetState {
+    if missing.is_some_and(|at| now.saturating_duration_since(at) >= CLOSE_GRACE)
+        || target.is_some_and(|w| !id.matches(w))
+    {
+        return TargetState::Gone;
+    }
+    let mapped = target.is_some_and(|w| w.mapped);
+    if (missing.is_some() || !mapped) && !id.can_resume() {
+        return TargetState::Gone;
+    }
+    if mapped {
+        if missing.take().is_some() {
+            TargetState::Remapped
+        } else {
+            TargetState::Live
+        }
+    } else {
+        missing.get_or_insert(now);
+        TargetState::Waiting
+    }
+}
+
+fn clear_capture_files(f: &Path) -> Result<(), String> {
+    for path in [f, &f.with_extension("frame")] {
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+    }
+    Ok(())
+}
+
+// Older patched WineCap reports only successful portal selection. New builds
+// publish an explicit pending/valid bit before asking the portal for a source.
+fn capture_ready(selected: &Path) -> bool {
+    match std::fs::read(selected.with_extension("frame")) {
+        Ok(bytes) => bytes == b"1",
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => picker::selection_completed(selected),
+        Err(_) => false,
     }
 }
 
@@ -1823,6 +1915,8 @@ struct Pane {
     window: Option<String>,
     launched: Instant,
     setup: bool,
+    missing_since: Option<Instant>,
+    refreshing_since: Option<Instant>,
     follower: Follower,
     token_file: Option<PathBuf>,
     token_seed: Option<(u64, u64)>,
@@ -2300,7 +2394,11 @@ impl Supervisor {
                 Some(target.as_str()),
             )
         } else {
-            follow::passthrough_lua(a, &tag, true)
+            format!(
+                "{}; {}",
+                follow::passthrough_lua(a, &tag, true),
+                follow::actions_lua(a, &target, &[follow::Action::Hide])
+            )
         };
         let layer = self
             .client(a)
@@ -2327,7 +2425,11 @@ impl Supervisor {
                 p.window = None;
                 p.closing.get_or_insert_with(Instant::now);
             } else if p.target == a && close {
-                to_close.push(i);
+                if p.window.is_some() && p.target_identity.can_resume() {
+                    p.missing_since.get_or_insert_with(Instant::now);
+                } else {
+                    to_close.push(i);
+                }
             }
         }
         for (target, identity) in unbind {
@@ -2346,6 +2448,15 @@ impl Supervisor {
         self.write_state();
     }
 
+    fn awaiting_frame(&self, i: usize) -> bool {
+        self.cfg.winecap.source != WinecapSource::Release
+            && !self.cfg.winecap.patches.is_empty()
+            && self.panes[i]
+                .selected_file
+                .as_deref()
+                .is_some_and(|f| !capture_ready(f))
+    }
+
     fn close_pane(&mut self, i: usize) {
         self.close_pane_with(i, false);
     }
@@ -2362,7 +2473,14 @@ impl Supervisor {
         if !kill && self.panes[i].window.is_some() && self.cfg.state.persist {
             let _ = self.save_pane(i);
         }
-        let w = self.panes[i].window.clone();
+        let w = self.panes[i].window.clone().filter(|a| {
+            self.client(a).and_then(Win::from_json).is_some_and(|pane| {
+                self.panes[i]
+                    .pane_identity
+                    .as_ref()
+                    .is_some_and(|id| id.matches(&pane))
+            })
+        });
         let target = self.panes[i].target.clone();
         let target_alive = self
             .client(&target)
@@ -2583,7 +2701,9 @@ impl Supervisor {
             ) {
                 Ok(true) => self.panes[i].request = None,
                 Ok(false) => {
-                    if p.launched.elapsed() >= self.cfg.capture.request_ttl {
+                    if p.refreshing_since.unwrap_or(p.launched).elapsed()
+                        >= self.cfg.capture.request_ttl
+                    {
                         self.log(&format!("{}: capture selection did not complete before request expiry; stopping pane", p.target));
                         self.close_pane_with(i, true);
                     }
@@ -2620,6 +2740,17 @@ impl Supervisor {
         // Resolved per launch (before any request file is written): an update installed while the supervisor
         // runs takes the next pane.
         let tree = require_installed(&self.cfg)?;
+        self.refresh_clients()?;
+        let target = identity.address.as_str();
+        if !self
+            .client(target)
+            .and_then(Win::from_json)
+            .is_some_and(|w| identity.matches(&w) && can_begin_capture(&w))
+        {
+            return Err(
+                "the queued target window changed or is hidden before capture launch".into(),
+            );
+        }
         if self.cfg.capture.picker == PickerMode::Mios && primary_session() {
             match sync_portal_config(&self.cfg) {
                 Ok(true) => self.log(&format!(
@@ -2631,14 +2762,15 @@ impl Supervisor {
             }
         }
         ensure_portal_backend();
+        // Portal recovery can take time: recheck the actual target before
+        // writing a one-shot picker request or starting a Wine child.
         self.refresh_clients()?;
-        let target = identity.address.as_str();
         if !self
             .client(target)
             .and_then(Win::from_json)
-            .is_some_and(|w| identity.matches(&w))
+            .is_some_and(|w| identity.matches(&w) && can_begin_capture(&w))
         {
-            return Err("the queued target window changed before capture launch".into());
+            return Err("the target changed or became hidden during portal setup".into());
         }
         let class = self
             .client(target)
@@ -2685,16 +2817,13 @@ impl Supervisor {
         // A stale selection file from an earlier process of this pane would retire the new request before its pick.
         let selected_file = {
             let f = panes_dir.join(format!("{id}.selected"));
-            match std::fs::remove_file(&f) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(format!("{}: {e}", f.display())),
-            }
+            clear_capture_files(&f)?;
             Some(f)
         };
         let request = if self.cfg.capture.picker == PickerMode::Mios {
             let req = picker::Request {
                 target: target.to_owned(),
+                identity: None,
                 expires_ms: picker::now_ms() + self.cfg.capture.request_ttl.as_millis() as u64,
                 supervisor_pid: std::process::id(),
             };
@@ -2724,12 +2853,10 @@ impl Supervisor {
             c.cleanup();
             Some(c)
         };
-        let (set, remove) = wine::env(&self.cfg, token_file.as_deref());
-        let mut cmd = Command::new(&self.cfg.wine.binary);
+        let mut cmd = wine::command(&self.cfg.wine.binary, &self.cfg, token_file.as_deref());
         cmd.arg(tree.dir.join(&self.cfg.exe))
             .args(&self.cfg.launch_args)
             .args(profile_arg.iter())
-            .envs(set)
             .current_dir(wine::prefix_dir(&self.cfg))
             .stdin(Stdio::null());
         if let Some(sf) = &size_file {
@@ -2739,10 +2866,8 @@ impl Supervisor {
             cmd.env("MIOS_WINECAP_COMMAND_FILE", &c.file);
         }
         if let Some(rf) = &selected_file {
-            cmd.env("MIOS_WINECAP_SELECTED_FILE", rf);
-        }
-        for k in remove {
-            cmd.env_remove(k);
+            cmd.env("MIOS_WINECAP_SELECTED_FILE", rf)
+                .env("MIOS_WINECAP_FRAME_FILE", rf.with_extension("frame"));
         }
         let child = match cmd.spawn() {
             Ok(c) => c,
@@ -2779,6 +2904,8 @@ impl Supervisor {
             window: None,
             launched: Instant::now(),
             setup,
+            missing_since: None,
+            refreshing_since: None,
             follower: Follower::new(),
             token_file,
             token_seed,
@@ -2929,7 +3056,11 @@ impl Supervisor {
 
     /// Save the restore token WineCap wrote, drop the pane's files.
     fn finish(&mut self, p: Pane) {
-        if let Some(pane) = &p.window {
+        if let Some(pane) = p.window.as_ref().filter(|a| {
+            self.client(a)
+                .and_then(Win::from_json)
+                .is_some_and(|w| p.pane_identity.as_ref().is_some_and(|id| id.matches(&w)))
+        }) {
             let target_alive = self
                 .client(&p.target)
                 .and_then(Win::from_json)
@@ -2943,7 +3074,9 @@ impl Supervisor {
             let _ = std::fs::remove_file(s);
         }
         if let Some(r) = &p.selected_file {
-            let _ = std::fs::remove_file(r);
+            if let Err(e) = clear_capture_files(r) {
+                self.log(&e);
+            }
         }
         if let Some(c) = &p.command {
             c.cleanup();
@@ -3029,6 +3162,37 @@ impl Supervisor {
         self.hypr3d
     }
 
+    // A remapped XWayland window may retain its native identity but lose the
+    // portal stream. Renew only the capture, never the pane or its focus.
+    fn refresh_capture(&mut self, i: usize, now: Instant) -> Result<(), String> {
+        let p = &mut self.panes[i];
+        let id = &p.target_identity;
+        let selected = p.selected_file.as_deref().ok_or("missing selection path")?;
+        if self.cfg.capture.picker != PickerMode::Mios
+            || !id.can_resume()
+            || !selected.with_extension("frame").is_file()
+            || !capture_ready(selected)
+        {
+            return Err("no renewable MiOS stream".into());
+        }
+        let cmd = p.command.as_mut().ok_or("no WineCap command channel")?;
+        // The ACK is sent from the stream thread after retiring the old
+        // PipeWire source and invalidating the frame flag.
+        std::fs::remove_file(selected).map_err(|e| e.to_string())?;
+        let req = picker::Request {
+            target: id.address.clone(),
+            identity: Some((id.pid, id.stable_id.clone())),
+            supervisor_pid: std::process::id(),
+            expires_ms: picker::now_ms() + self.cfg.capture.request_ttl.as_millis() as u64,
+        };
+        p.token_seed = p.token_file.as_deref().and_then(picker::token_generation);
+        p.request = Some(picker::write_request(&runtime_root()?, &req)?);
+        p.refreshing_since = Some(now);
+        cmd.run("recapture", self.cfg.state.save_timeout)?;
+        p.follower.reset();
+        Ok(())
+    }
+
     /// Follow every mapped pane; returns the delay until the next tick.
     fn tick(&mut self) -> Duration {
         let now = Instant::now();
@@ -3085,16 +3249,74 @@ impl Supervisor {
         for &i in &live {
             let w = self.panes[i].window.clone().unwrap_or_default();
             let target_addr = self.panes[i].target.clone();
-            let target = self
-                .client(&target_addr)
-                .and_then(Win::from_json)
-                .filter(|t| self.panes[i].target_identity.matches(t));
+            let target = self.client(&target_addr).and_then(Win::from_json);
             let pane = self.client(&w).and_then(Win::from_json).filter(|w| {
                 self.panes[i]
                     .pane_identity
                     .as_ref()
                     .is_some_and(|id| id.matches(w))
             });
+            let Some(owned) = pane.as_ref() else {
+                // No dispatch (including layer repair or tag removal) to a reused pane address.
+                self.panes[i].window = None;
+                gone.push(i);
+                continue;
+            };
+            let p = &mut self.panes[i];
+            let gap = p.missing_since;
+            match observe_target(
+                &p.target_identity,
+                target.as_ref(),
+                &mut p.missing_since,
+                now,
+            ) {
+                TargetState::Gone => {
+                    if self.cfg.follow.close_with_target {
+                        self.close_pane_with(i, self.awaiting_frame(i));
+                    } else {
+                        gone.push(i);
+                    }
+                    continue;
+                }
+                TargetState::Waiting => {
+                    let step = p.follower.wait_hidden(&self.cfg.follow, owned);
+                    if !step.actions.is_empty() {
+                        evals.push(follow::actions_lua(&w, &target_addr, &step.actions));
+                    }
+                    continue;
+                }
+                TargetState::Remapped => {
+                    // Preserve launch_next's single outstanding selection.
+                    if self.panes.iter().any(|p| p.request.is_some()) {
+                        let p = &mut self.panes[i];
+                        p.missing_since = gap;
+                        let step = p.follower.wait_hidden(&self.cfg.follow, owned);
+                        if !step.actions.is_empty() {
+                            evals.push(follow::actions_lua(&w, &target_addr, &step.actions));
+                        }
+                        continue;
+                    }
+                    if let Err(e) = self.refresh_capture(i, now) {
+                        self.log(&format!("{target_addr}: recapture failed: {e}"));
+                        self.close_pane_with(i, true);
+                        continue;
+                    }
+                }
+                TargetState::Live => {}
+            }
+            let p = &mut self.panes[i];
+            if let Some(start) = p.refreshing_since {
+                if p.selected_file.as_deref().is_some_and(capture_ready) {
+                    p.refreshing_since = None;
+                } else if now.saturating_duration_since(start) >= self.cfg.capture.request_ttl {
+                    self.close_pane_with(i, true);
+                    continue;
+                }
+            }
+            if !owned.mapped {
+                p.follower.reset();
+                continue;
+            }
             match self
                 .client(&w)
                 .map(|c| pane_layer_lua(&w, c))
@@ -3113,6 +3335,8 @@ impl Supervisor {
                 }
                 None => self.panes[i].layer_sent = 0,
             }
+            let pending = self.panes[i].refreshing_since.is_some()
+                || (!self.panes[i].setup && self.awaiting_frame(i));
             let dragging = self.panes[i].setup && pointer_down;
             self.panes[i].follower.set_dragging(dragging);
             let step = self.panes[i].follower.step(
@@ -3120,7 +3344,7 @@ impl Supervisor {
                 target.as_ref(),
                 pane.as_ref(),
                 &self.mons,
-                suppressed,
+                suppressed || pending,
                 now,
             );
             if !step.actions.is_empty() {
@@ -3432,9 +3656,151 @@ fn tempfile_dir() -> Result<PathBuf, String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn transient_target_loss_preserves_only_the_original_client() {
+        use TargetState::*;
+        let t = Instant::now();
+        let mut w = Win::from_json(&json!({
+            "address":"0x123", "pid":11, "stableId":"42",
+            "at":[0,0], "size":[800,600], "mapped":true
+        }))
+        .unwrap();
+        let id = WindowIdentity::from_window(&w);
+        let mut gap = None;
+        assert_eq!(observe_target(&id, None, &mut gap, t), Waiting);
+        assert_eq!(
+            observe_target(&id, Some(&w), &mut gap, t + Duration::from_secs(1)),
+            Remapped
+        );
+        assert_eq!(
+            observe_target(&id, Some(&w), &mut gap, t),
+            Live,
+            "only one renewal"
+        );
+        assert!(gap.is_none());
+        w.mapped = false;
+        assert_eq!(observe_target(&id, Some(&w), &mut gap, t), Waiting);
+        assert_eq!(observe_target(&id, None, &mut gap, t + CLOSE_GRACE), Gone);
+        w.mapped = true;
+        assert_eq!(
+            observe_target(&id, Some(&w), &mut gap, t + CLOSE_GRACE),
+            Gone
+        );
+        w.stable_id = "43".into();
+        assert_eq!(observe_target(&id, Some(&w), &mut Some(t), t), Gone);
+        w.stable_id = "42".into();
+        w.pid += 1;
+        assert_eq!(observe_target(&id, Some(&w), &mut Some(t), t), Gone);
+        w.stable_id.clear();
+        assert_eq!(
+            observe_target(&WindowIdentity::from_window(&w), None, &mut None, t),
+            Gone
+        );
+    }
+
+    #[test]
+    fn capture_pending_cancel_invalid_and_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let selected = dir.path().join("pane.selected");
+        let frame = selected.with_extension("frame");
+        assert!(!capture_ready(&selected));
+        std::fs::write(&selected, "42").unwrap();
+        assert!(capture_ready(&selected), "older WineCap selection");
+        std::fs::write(&frame, "0").unwrap();
+        assert!(!capture_ready(&selected));
+        for (data, valid) in [("1", true), ("0", false), ("bogus", false), ("1", true)] {
+            std::fs::write(&frame, data).unwrap();
+            assert_eq!(capture_ready(&selected), valid);
+        }
+        clear_capture_files(&selected).unwrap();
+        assert!(!frame.exists() && !selected.exists());
+        assert!(
+            !capture_ready(&selected),
+            "reused path cannot inherit readiness"
+        );
+        clear_capture_files(&selected).unwrap();
+    }
+
     fn vendor() -> Value {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../usr/share/mios/mios.toml");
         std::fs::read_to_string(path).unwrap().parse().unwrap()
+    }
+
+    #[test]
+    fn shaderglass_overlay_budget_and_hidden_capture_admission() {
+        let mut source = vendor();
+        let cfg = Config::from_ssot(&source).unwrap();
+        assert_eq!(cfg.wine.max_fps, 30);
+        assert!(
+            cfg.profile
+                .iter()
+                .any(|(k, v)| k == "FrameSkip" && v == "2")
+        );
+        let wine = &mut source["desktop"]["shaderglass"]["wine"];
+        wine["max_fps"] = Value::Integer(60);
+        let cfg = Config::from_ssot(&source).unwrap();
+        assert_eq!(cfg.wine.max_fps, 60);
+        let child = wine::command("/bin/sh", &cfg, None);
+        assert!(child.get_envs().any(|(k, v)| k == "DXVK_CONFIG"
+            && v == Some(std::ffi::OsStr::new("dxgi.maxFrameRate = 60"))));
+        assert!(
+            child
+                .get_envs()
+                .any(|(k, v)| k == "DXVK_FRAME_RATE" && v == Some(std::ffi::OsStr::new("60")))
+        );
+        source["desktop"]["shaderglass"]["wine"]["d3d"] = Value::String("wined3d".into());
+        let cfg = Config::from_ssot(&source).unwrap();
+        let child = wine::command("/bin/sh", &cfg, None);
+        assert!(
+            child
+                .get_envs()
+                .any(|(k, v)| k == "DXVK_CONFIG" && v.is_none())
+        );
+        assert!(
+            child
+                .get_envs()
+                .any(|(k, v)| k == "DXVK_FRAME_RATE" && v.is_none())
+        );
+        for bad in [
+            Value::Integer(0),
+            Value::Integer(61),
+            Value::Float(30.5),
+            Value::String("30".into()),
+        ] {
+            source["desktop"]["shaderglass"]["wine"]["max_fps"] = bad;
+            assert!(Config::from_ssot(&source).unwrap_err().contains("max_fps"));
+        }
+        source["desktop"]["shaderglass"]["wine"]["max_fps"] = Value::Integer(30);
+        for mnemonic in ["0", "1", "2", "12"] {
+            source["desktop"]["shaderglass"]["profile"]["FrameSkip"] =
+                Value::String(mnemonic.into());
+            let cfg = Config::from_ssot(&source).unwrap();
+            let expected = if mnemonic == "0" { "2" } else { mnemonic };
+            assert!(
+                cfg.profile
+                    .iter()
+                    .any(|(k, v)| k == "FrameSkip" && v == expected)
+            );
+        }
+        source["desktop"]["shaderglass"]["profile"]["FrameSkip"] = Value::String("11".into());
+        assert!(
+            Config::from_ssot(&source)
+                .unwrap_err()
+                .contains("FrameSkip")
+        );
+        let mut win = Win::from_json(
+            &json!({"address":"0x123","pid":11,"at":[0,0],"size":[800,600],"mapped":true}),
+        )
+        .unwrap();
+        assert!(can_begin_capture(&win));
+        win.hidden = true;
+        assert!(!can_begin_capture(&win));
+        win.hidden = false;
+        win.mapped = false;
+        assert!(!can_begin_capture(&win));
+        win.mapped = true;
+        win.rect.w = 0.0;
+        assert!(!can_begin_capture(&win));
     }
 
     #[test]

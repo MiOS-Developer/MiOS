@@ -333,7 +333,7 @@ When large multi-gigabyte models are packaged into standard `.tar.gz` container 
   2. **`zstd:chunked` (OCI Chunked Compression):**
      Developed by Red Hat and container teams, `zstd:chunked` compresses tar archives in independent chunks with an embedded metadata index. Container engines (e.g., Podman with `composefs`) can fetch and extract only the requested byte ranges or mount the compressed archive directly.
   3. **`composefs` (Content-Addressable File Verification & Deduplication):**
-     Natively integrated in Fedora/CentOS bootc and MiOS (`automation/93-composefs-seal.sh`). Composefs uses EROFS images referencing an underlying content-addressed store. Multiple OCI model images sharing common base weights or tokenizer configs share the exact same underlying disk blocks without file duplication.
+     Natively integrated in Fedora/CentOS bootc and MiOS (`automation/77-composefs-verity.sh`). Composefs uses EROFS images referencing an underlying content-addressed store. Multiple OCI model images sharing common base weights or tokenizer configs share the exact same underlying disk blocks without file duplication.
 
 ---
 

@@ -499,8 +499,14 @@ def get_sys_info():
 
 def get_telemetry():
     if not TEXTUAL_AVAILABLE: return 0, 0, 0, 0, "0.00"
-    cpu = psutil.cpu_percent(interval=None)
-    ram = psutil.virtual_memory().percent
+    try:
+        cpu = psutil.cpu_percent(interval=None)
+    except (OSError, ValueError, AttributeError, psutil.Error):
+        cpu = 0
+    try:
+        ram = psutil.virtual_memory().percent
+    except (OSError, ValueError, AttributeError, psutil.Error):
+        ram = 0
     c_pct = m_pct = 0
     try:
         c_pct = psutil.disk_usage('C:\\' if IS_WINDOWS else '/').percent
@@ -1378,7 +1384,12 @@ if TEXTUAL_AVAILABLE:
         def action_tab_build(self): self._activate_tab("tab-tasks" if self.desktop_panel else "tab-build")
         def action_tab_flash(self): self._activate_tab("tab-input" if self.desktop_panel else "tab-flash")
         def action_tab_ai(self): self._activate_tab("tab-agents")
-        def action_tab_clients(self): self._activate_tab("tab-agents" if self.desktop_panel else "tab-clients")
+        def action_tab_clients(self):
+            if self.desktop_panel:
+                return self._activate_tab("tab-agents")
+            if self._current_active_tab() != "tab-clients":
+                self._activate_tab("tab-clients")
+            self.query_one(ClientView).refresh_installations(_monitor_request)
         def action_tab_agents(self): self._activate_tab("tab-global" if self.desktop_panel else "tab-agents")
 
         def cycle_view(self, step):
@@ -1508,19 +1519,15 @@ if TEXTUAL_AVAILABLE:
                     self.agent_inventory.states["federation"] = "unavailable"
             self.dark = True
             self.console.push_theme(_rich_theme)
-            custom_theme = Theme(
-                name="mios-ssot",
-                primary=SSOT['subtle'],
-                secondary=SSOT['accent'],
-                warning=SSOT['warning'],
-                error=SSOT['error'],
-                success=SSOT['success'],
-                accent=SSOT['accent'],
-                background=SSOT['bg'],
-                surface=SSOT['surface'],
-                panel=SSOT['surface'],
-            )
+            lt = _ds.tokens(scheme="light")
+            custom_theme = Theme(name="mios-ssot", primary=SSOT['subtle'], secondary=SSOT['accent'], warning=SSOT['warning'],
+                                 error=SSOT['error'], success=SSOT['success'], accent=SSOT['accent'],
+                                 background=SSOT['bg'], surface=SSOT['surface'], panel=SSOT['surface'])
+            light_theme = Theme(name="mios-ssot-light", dark=False, primary=lt['subtle'], secondary=lt['accent'], warning=lt['warning'],
+                                error=lt['error'], success=lt['success'], accent=lt['accent'],
+                                background=lt['bg'], surface=lt['panel'], panel=lt['panel'])
             self.register_theme(custom_theme)
+            self.register_theme(light_theme)
             self.theme = "mios-ssot"
 
             if self.client_chooser:
@@ -2622,6 +2629,9 @@ if TEXTUAL_AVAILABLE:
 
         def action_toggle_dark(self) -> None:
             self.dark = not self.dark
+            self.theme = "mios-ssot" if self.dark else "mios-ssot-light"
+            for view in self.query(AgentView):
+                view.set_theme_mode(self.dark)
 
         async def on_unmount(self) -> None:
             self._snapshot_closing = True
@@ -2915,6 +2925,14 @@ async def run_workspace_monitor(request, binary, system=False, tab=None):
     return await child.wait()
 
 
+def _monitor_request():
+    """Read the server's executable checks without starting a CLI or observation stream."""
+    cmd = [monitor_config().get("mcp", {}).get("python", "python3"), "/usr/libexec/mios/mios-mcp-server", "--monitor-request"]
+    if IS_WINDOWS:
+        cmd = ["wsl.exe", "-d", "podman-MiOS-DEV", "-u", "mios", "--", "python3", *cmd[1:]]
+    return json.loads(subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15, check=True).stdout)
+
+
 def _run_monitor_app(**kwargs):
     # Textual installs process-wide handlers in the driver constructor. Restore
     # the caller's handlers even when run/initialization fails, before another
@@ -2927,6 +2945,40 @@ def _run_monitor_app(**kwargs):
     finally:
         for number, handler in previous.items():
             signal.signal(number, handler)
+
+
+def _launch_workspace_head(selected):
+    """Keep the child on the real terminal and let the operator read a failed launch before redraw."""
+    command = ["/usr/bin/mios", "agent", selected]
+    env = {**os.environ, "MIOS_AGENT_ROLE": "head"}
+    if IS_WINDOWS:
+        command = ["wsl.exe", "-d", "podman-MiOS-DEV", "-u", "mios", "--", "/usr/bin/env",
+                   "MIOS_AGENT_ROLE=head", *command]
+
+    while True:
+        try:
+            # Inherit all three streams. Capturing output breaks interactive login,
+            # and replaying a captured error can leak sign-in URLs or credentials.
+            status = subprocess.run(command, check=False, env=env).returncode
+        except KeyboardInterrupt:
+            return
+        except OSError as exc:
+            message = f"Could not start {selected} ({type(exc).__name__})."
+        else:
+            if status in (0, 130, -signal.SIGINT):
+                return
+            message = (f"{selected} exited with status {status}." if status > 0
+                       else f"{selected} stopped on signal {-status}.")
+
+        print(message, file=sys.stderr, flush=True)
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            return
+        try:
+            retry = input("R then Enter to retry, or Enter to return to the client list. ")
+        except (KeyboardInterrupt, EOFError, OSError):
+            return
+        if retry.strip().lower() not in ("r", "retry"):
+            return
 
 
 def main():
@@ -3008,12 +3060,7 @@ def main():
         sys.stdin = sys.__stdin__ = open(0, "r", encoding="utf-8", closefd=False)
     else:
         try:
-            data = monitor_config()
-            cmd = [data.get("mcp", {}).get("python", "python3"), "/usr/libexec/mios/mios-mcp-server", "--monitor-request"]
-            if IS_WINDOWS:
-                cmd = ["wsl.exe", "-d", "podman-MiOS-DEV", "-u", "mios", "--", "python3", "/usr/libexec/mios/mios-mcp-server", "--monitor-request"]
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=True)
-            request = json.loads(result.stdout)
+            request = _monitor_request()
         except Exception:
             try:
                 data = monitor_config()
@@ -3033,10 +3080,10 @@ def main():
             and request.get("observation_command") and request.get("observation_request")):
         try:
             rc = asyncio.run(run_workspace_monitor(request, native, system, native_tab))
-            if rc == 0:
-                return
-            print(f"MiOS native monitor exited ({rc})", file=sys.stderr)
-            return
+            if rc != 64:  # Older mios-controls rejects --workspace-monitor with EX_USAGE. Use Textual then.
+                if rc:
+                    print(f"MiOS native monitor exited ({rc})", file=sys.stderr)
+                return rc
         except (OSError, ImportError, ValueError, KeyError):
             pass  # Keep the existing terminal frontend usable on mixed-version installs.
     while True:
@@ -3045,14 +3092,8 @@ def main():
                                     ansi_color=TRANSPARENT_TERMINAL)
         if not selected:
             break
-        # The client chooser picks the workspace HEAD: [mcp.tmux.workspace.head]
-        # turns whichever CLI was chosen into the orchestrator of the agents tile.
-        if IS_WINDOWS:
-            subprocess.run(["wsl.exe", "-d", "podman-MiOS-DEV", "-u", "mios", "--", "/usr/bin/env",
-                            "MIOS_AGENT_ROLE=head", "/usr/bin/mios", "agent", selected], check=False)
-        else:
-            subprocess.run(["/usr/bin/mios", "agent", selected], check=False,
-                           env={**os.environ, "MIOS_AGENT_ROLE": "head"})
+        _launch_workspace_head(selected)
+
 
 if __name__ == '__main__':
     sys.exit(main())

@@ -38,7 +38,9 @@ class PortalR08Green(unittest.TestCase):
         r = run(["node", "--no-warnings", "usr/lib/mios/ts/portal/bundle.ts", "--root", str(ROOT), "--check"])
         out = r.stdout + r.stderr
         self.assertEqual(r.returncode, 0, out)
-        self.assertEqual(len(re.findall(r"matches its sources", out)), 2, out)
+        self.assertEqual(len(re.findall(r"matches its sources", out)), 3, out)
+        for target in ("home.js", "mios.html", "status.js"):
+            self.assertIn(target, out)
 
     # negative cases for the wrapper's own parsing
     def test_counts_parser_rejects_failures_and_garbage(self):

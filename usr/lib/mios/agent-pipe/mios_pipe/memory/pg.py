@@ -50,12 +50,57 @@ def _redact_targets(sql: str) -> list[str]:
 def _redact_fail_closed() -> bool:
     return bool(_redact_cfg().get("fail_closed", True))
 
+_UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
+
+def storable(value: Any) -> Any:
+    """The value with U+FFFD for each character PostgreSQL refuses in text and JSON (NUL, half a surrogate pair), also
+    inside a string that holds JSON. A caller chooses what a tool's arguments hold, so one such character would keep
+    that call out of the audit log."""
+    if isinstance(value, dict):
+        return {storable(k): storable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)([storable(v) for v in value])
+    if not isinstance(value, str):
+        return value
+    if value.lstrip()[:1] in ("{", "[") and ("\\u0000" in value or "\\ud" in value.lower()):
+        try:
+            data = json.loads(value)
+            clean = storable(data)
+            if clean != data:
+                return json.dumps(clean, default=str)
+        except (ValueError, RecursionError):
+            pass
+    return _UNSTORABLE.sub("\ufffd", value)
+
+def redact_row(table: str, fields: dict[str, Any]) -> dict[str, Any]:
+    """The row as it will be stored. Writers call this before they hash or sign a row,
+    so the audit chain and the passport cover what the database really holds."""
+    fields = storable(fields)
+    cfg = _redact_cfg()
+    if not cfg.get("enable", True) or table.lower() not in cfg.get("tables", []):
+        return fields
+    from mios_pipe.redact import redact_value
+    return {k: redact_value(v) for k, v in fields.items()}
+
 def _pg_skip() -> bool:
     return time.monotonic() < _pg_down_until
 
 def _pg_mark_down() -> None:
     global _pg_down_until
     _pg_down_until = time.monotonic() + _PG_BACKOFF_S
+
+def _pg_failed(exc: Exception) -> None:
+    """Pause the database only when it does not answer. A statement it refused says nothing about the next one: pausing
+    then let one bad call keep everybody's events out of the log for _PG_BACKOFF_S."""
+    try:
+        from psycopg import DataError, IntegrityError, NotSupportedError, ProgrammingError
+        refused: tuple = (DataError, IntegrityError, NotSupportedError, ProgrammingError, UnicodeError)
+    except ImportError:
+        refused = (UnicodeError,)
+    if isinstance(exc, refused):
+        log.warning("PostgreSQL refused a statement (%s)", type(exc).__name__)
+    else:
+        _pg_mark_down()
 
 def rid_to_pg_id(rid: Any) -> "Optional[int]":
     if rid is None:
@@ -478,27 +523,15 @@ async def execute(sql: str, params: Optional[Any] = None,
     if _pg_skip():
         return None
 
+    if params:
+        params = storable(params)
     if params and _redact_targets(sql):
         try:
-            from mios_pipe.redact import redact
+            from mios_pipe.redact import redact_value
             if isinstance(params, dict):
-                new_params = {}
-                for k, v in params.items():
-                    if isinstance(v, str):
-                        redacted_val, _ = redact(v)
-                        new_params[k] = redacted_val
-                    else:
-                        new_params[k] = v
-                params = new_params
+                params = {k: redact_value(v) if isinstance(v, str) else v for k, v in params.items()}
             elif isinstance(params, (list, tuple)):
-                new_params_list = []
-                for v in params:
-                    if isinstance(v, str):
-                        redacted_val, _ = redact(v)
-                        new_params_list.append(redacted_val)
-                    else:
-                        new_params_list.append(v)
-                params = type(params)(new_params_list)
+                params = type(params)([redact_value(v) if isinstance(v, str) else v for v in params])
         except Exception as e:  # noqa: BLE001
             if _redact_fail_closed():
                 log.error("redact failed for %s; refusing the write (fail_closed): %s",
@@ -524,8 +557,8 @@ async def execute(sql: str, params: Optional[Any] = None,
                 if fetch:
                     return await cur.fetchall()
                 return True
-    except Exception:  # noqa: BLE001 -- degrade-open
-        _pg_mark_down()
+    except Exception as exc:  # noqa: BLE001 -- degrade-open
+        _pg_failed(exc)
         return None
 
 _COLS_CACHE: dict[str, set[str]] = {}
@@ -642,8 +675,8 @@ async def recall(qvec: Any, *, table: str = "knowledge", k: int = 3,
             rows = await rerank_candidates(query_text, rows, table)
 
         return rows[:k]
-    except Exception:  # noqa: BLE001 -- degrade-open
-        _pg_mark_down()
+    except Exception as exc:  # noqa: BLE001 -- degrade-open
+        _pg_failed(exc)
         return []
 
 

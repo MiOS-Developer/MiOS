@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Standalone assert-script unit test for mios_cua (WS-8 perceive->act->verify computer-use loop core). Pure stdlib, no server.py/VLM/pytest.
+# AI-hint: Stdlib unit tests for mios_cua (WS-8 perceive-act-verify computer-use core).
+# AI-related: usr/lib/mios/agent-pipe/mios_cua.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Unit tests for mios_cua (WS-8)."""
 import asyncio

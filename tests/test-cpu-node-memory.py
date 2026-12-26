@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Asserts the mios-cpu-node inference unit carries cgroup memory bounds from SSOT [llamacpp].cpu_node_memory_high/_max (percent of RAM, High below Max, Max below the whole box), so one CPU inference node cannot starve a small Blade into a freeze; its model file, context window and symmetric K/V type are expanded at start from the lane's model tier (read after install.env), and every tier row's KV meets the tool-safe floor.
-# AI-related: usr/share/mios/mios.toml, usr/share/containers/systemd/mios-cpu-node.container
+# AI-related: usr/share/mios/mios.toml
 # AI-doc: usr/share/doc/mios/manual/tests.md
 import re
 import sys

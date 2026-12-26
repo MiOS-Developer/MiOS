@@ -440,23 +440,34 @@ fn primary_proof(root: &Path, apply: bool) -> Result<Value, String> {
             json!({"schema":1,"engine":"llamacpp","backend":backend,"endpoint":endpoint,"endpoint_aliases":[format!("http://localhost:{port}/v1")],"model":model,"captured_unix_s":captured,"expires_unix_s":captured+ep.primary_receipt_max_age_s,"container_id":item.get("Id").and_then(Value::as_str).ok_or("missing container identity")?,"image_id":image_id,"process_id":pid,"executable_sha256":executable,"source_commit":source,"actual_native_device":device,"native_gpu_layers":load.layers,"native_gpu_buffer_bytes":load.buffer_bytes}),
         )
     })();
+    finalize_primary_proof(root, &data, &ep, apply, result)
+}
+
+fn finalize_primary_proof(
+    root: &Path,
+    data: &toml::Value,
+    ep: &EnginePolicy,
+    apply: bool,
+    result: Result<Value, String>,
+) -> Result<Value, String> {
     if apply {
         // The heavy lane serves the signed copy to the other machines, and nothing else from this folder.
         let shared = data
             .get("llamacpp")
             .and_then(|v| v.get("heavy_proof_dir"))
             .and_then(toml::Value::as_str)
-            .map(|folder| Path::new(folder).join("primary.json"))
+            .map(|folder| rooted(root, &Path::new(folder).join("primary.json")))
             .ok_or("missing llamacpp.heavy_proof_dir")?;
+        let receipt = rooted(root, &ep.primary_receipt_file);
         match &result {
             Ok(value) => {
-                sharing::publicly_readable_json(&ep.primary_receipt_file, value)?;
-                if let Err(reason) = sharing::publish_primary(&data, &shared, value) {
+                sharing::publicly_readable_json(&receipt, value)?;
+                if let Err(reason) = sharing::publish_primary(data, &shared, value) {
                     eprintln!("the other machines get no proof: {reason}");
                 }
             }
             Err(_) => {
-                for file in [&ep.primary_receipt_file, &shared] {
+                for file in [&receipt, &shared] {
                     match fs::remove_file(file) {
                         Ok(()) => {}
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -557,8 +568,11 @@ fn capabilities(root: &Path, facts: Option<&Path>) -> Result<Value, String> {
     engine_policy(&policy, &facts)
 }
 
+/// Parsed `[llamacpp.distributed]` engine policy. Intentionally omits `deny_unknown_fields`:
+/// `[llamacpp.distributed]` is a shared SSOT table that also carries sibling subtables owned
+/// by other units (such as `rpc_workers` and `vulkan`); required fields remain mandatory and
+/// validated by `Policy::validate`, while unknown sibling keys must not break proof units.
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Policy {
     pub engine: String,
     pub source_url: String,
@@ -595,6 +609,15 @@ pub struct Policy {
     #[serde(default)]
     #[cfg_attr(not(test), allow(dead_code))]
     pub give_way_lanes: Vec<String>,
+    /// [llamacpp.distributed.rpc_workers] and [llamacpp.distributed.vulkan]: the per-lane RPC workers and the Vulkan
+    /// probe, read by the worker units. Part of the table so the table parses as a whole; the policy itself
+    /// does not use them.
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub rpc_workers: Value,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub vulkan: Value,
     #[serde(skip)]
     pub native_vram_reserve_mib: u64,
 }
@@ -2065,6 +2088,13 @@ pub fn run(action: Action) -> Result<Value, String> {
         Action::SharedProof { apply, .. } => return sharing::produce(&root, *apply),
         Action::SharedPrepare { apply, .. } => return sharing::prepare(&root, *apply),
         Action::WorkerSession { .. } => return sharing::session(&root),
+        Action::PrimaryProof { apply, .. } => return primary_proof(&root, *apply),
+        Action::PrimaryAdmission { .. } => {
+            let data =
+                mios_resolver::resolve_merged(Some(&root), false).map_err(|e| e.to_string())?;
+            return Ok(json!({"state":"admitted","primary_engine":primary_engine(&data)?}));
+        }
+        Action::Capabilities { facts, .. } => return capabilities(&root, facts.as_deref()),
         _ => {}
     }
     let (p, rpc_port, http_port, models) = Policy::load(&root)?;
@@ -2073,14 +2103,10 @@ pub fn run(action: Action) -> Result<Value, String> {
         | Action::VerifyShared { .. }
         | Action::SharedProof { .. }
         | Action::SharedPrepare { .. }
-        | Action::WorkerSession { .. } => unreachable!(),
-        Action::PrimaryProof { apply, .. } => primary_proof(&root, apply),
-        Action::PrimaryAdmission { .. } => {
-            let data =
-                mios_resolver::resolve_merged(Some(&root), false).map_err(|e| e.to_string())?;
-            Ok(json!({"state":"admitted","primary_engine":primary_engine(&data)?}))
-        }
-        Action::Capabilities { facts, .. } => capabilities(&root, facts.as_deref()),
+        | Action::WorkerSession { .. }
+        | Action::PrimaryProof { .. }
+        | Action::PrimaryAdmission { .. }
+        | Action::Capabilities { .. } => unreachable!(),
         Action::BuildInputs { .. } => Ok(
             json!({"source_url":p.source_url,"source_commit":p.source_commit,"build_base":p.build_base,"image":p.image,"build_jobs":p.build_jobs,"artifact_dir":p.artifact_dir}),
         ),
@@ -2168,6 +2194,36 @@ mod tests {
     fn the_vendor_table_is_read_with_the_lanes_that_give_way() {
         // [llamacpp.distributed].give_way_lanes is MiOS AI's; the engine's own settings still read the whole table.
         assert_eq!(policy().give_way_lanes, ["cpu"]);
+    }
+    #[test]
+    fn policy_accepts_sibling_subtables_and_rejects_missing_or_invalid_required_fields() {
+        let mut data: toml::Value = include_str!("../../../../usr/share/mios/mios.toml")
+            .parse()
+            .unwrap();
+        let dist = data["llamacpp"]["distributed"].as_table_mut().unwrap();
+        // Positive control: vendor rpc_workers/vulkan plus a future sibling subtable still parse and validate.
+        dist.insert(
+            "future_lane".into(),
+            toml::Value::Table(toml::map::Map::from_iter([(
+                "backend".into(),
+                toml::Value::String("vulkan".into()),
+            )])),
+        );
+        let parsed: Policy = toml::Value::Table(dist.clone()).try_into().unwrap();
+        parsed.validate().unwrap();
+
+        // Planted negative control 1: invalid engine is rejected by Policy::validate.
+        let mut bad_engine = dist.clone();
+        bad_engine.insert("engine".into(), toml::Value::String("vllm".into()));
+        let bad: Policy = toml::Value::Table(bad_engine).try_into().unwrap();
+        assert!(bad.validate().is_err());
+
+        // Planted negative control 2: missing required field still fails deserialization.
+        let mut missing_commit = dist.clone();
+        missing_commit.remove("source_commit");
+        assert!(toml::Value::Table(missing_commit)
+            .try_into::<Policy>()
+            .is_err());
     }
     pub(super) fn fixture() -> (tempfile::TempDir, Policy, Facts) {
         let root = tempfile::tempdir().unwrap();
@@ -2670,6 +2726,120 @@ mod primary_policy_tests {
                 .unwrap();
             assert_eq!(primary_engine(&data).unwrap(), engine);
         }
+    }
+    #[test]
+    fn primary_proof_and_admission_bypass_upfront_distributed_policy_load() {
+        let root = tempfile::tempdir().unwrap();
+        let ssot = root.path().join("usr/share/mios/mios.toml");
+        fs::create_dir_all(ssot.parent().unwrap()).unwrap();
+        // Planted broken [llamacpp.distributed] (missing required fields + invalid engine).
+        fs::write(
+            &ssot,
+            "[ai]\nheavy_engine = \"auto\"\n[llamacpp.distributed]\nengine = \"broken\"\n",
+        )
+        .unwrap();
+
+        // Positive control 1: PrimaryAdmission succeeds without loading Policy.
+        let admitted = run(Action::PrimaryAdmission {
+            root: Some(root.path().to_path_buf()),
+        })
+        .unwrap();
+        assert_eq!(admitted["state"], "admitted");
+        assert_eq!(admitted["primary_engine"], "auto");
+
+        // Positive control 2: PrimaryProof dispatches into primary_proof (hitting its live-root guard)
+        // rather than failing upfront in Policy::load before primary_proof can invalidate receipts.
+        let proof_err = run(Action::PrimaryProof {
+            root: Some(root.path().to_path_buf()),
+            apply: true,
+        })
+        .unwrap_err();
+        assert!(
+            proof_err.contains("requires the live root"),
+            "unexpected error: {proof_err}"
+        );
+
+        // Planted negative control: retired heavy_engine is still refused by PrimaryAdmission.
+        fs::write(
+            &ssot,
+            "[ai]\nheavy_engine = \"vllm\"\n[llamacpp.distributed]\nengine = \"broken\"\n",
+        )
+        .unwrap();
+        let retired_err = run(Action::PrimaryAdmission {
+            root: Some(root.path().to_path_buf()),
+        })
+        .unwrap_err();
+        assert!(
+            retired_err.contains("migrate"),
+            "unexpected error: {retired_err}"
+        );
+    }
+    #[test]
+    fn primary_proof_apply_invalidates_stale_receipts_and_check_mode_fails_closed() {
+        let root = tempfile::tempdir().unwrap();
+        let ep = EnginePolicy {
+            primary: "llamacpp".into(),
+            supplementary: "sglang".into(),
+            supplementary_min_local_gpus: 2,
+            primary_receipt_file: "/run/mios/inference/primary-heavy.json".into(),
+            primary_receipt_max_age_s: 120,
+            primary_probe_interval_s: 30,
+        };
+        let data: toml::Value = "[llamacpp]\nheavy_proof_dir = \"/run/mios/inference/mesh\"\n"
+            .parse()
+            .unwrap();
+        let receipt = rooted(root.path(), &ep.primary_receipt_file);
+        let shared = rooted(
+            root.path(),
+            Path::new("/run/mios/inference/mesh/primary.json"),
+        );
+        fs::create_dir_all(shared.parent().unwrap()).unwrap();
+        fs::write(&receipt, r#"{"stale":true}"#).unwrap();
+        fs::write(&shared, r#"{"stale":true}"#).unwrap();
+
+        // Planted negative control: check mode (apply=false) fails closed and preserves files.
+        let err = finalize_primary_proof(
+            root.path(),
+            &data,
+            &ep,
+            false,
+            Err("no independently admitted native primary GPU backend".into()),
+        )
+        .unwrap_err();
+        assert!(err.contains("no independently admitted"));
+        assert!(receipt.exists());
+        assert!(shared.exists());
+
+        // Positive control 1: apply mode invalidates both stale receipts and exits Ok/unverified
+        // so the 30s oneshot timer never loops in systemd failed state.
+        let report = finalize_primary_proof(
+            root.path(),
+            &data,
+            &ep,
+            true,
+            Err("no independently admitted native primary GPU backend".into()),
+        )
+        .unwrap();
+        assert_eq!(report["state"], "unverified");
+        assert_eq!(report["receipt_invalidated"], true);
+        assert!(report["reason"]
+            .as_str()
+            .unwrap()
+            .contains("no independently admitted"));
+        assert!(!receipt.exists());
+        assert!(!shared.exists());
+
+        // Positive control 2: idempotent when receipts are already absent.
+        let second = finalize_primary_proof(
+            root.path(),
+            &data,
+            &ep,
+            true,
+            Err("primary container is not running".into()),
+        )
+        .unwrap();
+        assert_eq!(second["state"], "unverified");
+        assert_eq!(second["receipt_invalidated"], true);
     }
 }
 

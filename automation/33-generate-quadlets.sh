@@ -15,9 +15,22 @@ generate_quadlets() {
 
     mios_log "Generating Quadlets with native mios-gen from ${TOML_FILE}"
 
-    TARGET_DIR="/usr/share/containers/systemd"
+    TARGET_DIR="${MIOS_QUADLET_DEPLOY_ROOT:-}/usr/share/containers/systemd"
+    if [[ -n "${MIOS_QUADLET_DEPLOY_ROOT:-}" && ! -w "$TARGET_DIR" ]]; then
+        mios_err "Quadlet deployment directory is not writable: $TARGET_DIR"
+        exit 1
+    fi
     if [[ -w "$TARGET_DIR" ]]; then
         OUT_DIR="$TARGET_DIR"
+        # ucore-hci ships cockpit-ws.container (quay.io/cockpit/ws, --privileged, no User=). MiOS
+        # runs Cockpit natively from [packages.cockpit] and core has none, so the Quadlet is dropped
+        # rather than allowlisted in [security.privileged_quadlets].root (99-postcheck
+        # UNPRIVILEGED-QUADLETS). It goes here because every profile runs this phase, and before
+        # bake-plan, whose mios-bake-plan discovers every Quadlet in this directory and refuses an
+        # image missing from [build.bake].core; the core profile runs no bake-plan phase at all.
+        # Its bound-image link goes with it: a link without a Quadlet fails 99-postcheck BOUND-IMAGES.
+        mios_log "Removing the base image's privileged Cockpit container"
+        rm -f "$TARGET_DIR/cockpit-ws.container" "${MIOS_QUADLET_DEPLOY_ROOT:-}/usr/lib/bootc/bound-images.d/cockpit-ws.container"
     fi
 
     # Absolute path, never `command -v`: miosd installs to /usr/libexec/mios, which
@@ -41,6 +54,11 @@ generate_quadlets() {
 # MIOS_UNIT_GEN_BIN keep their meaning.
 generate_units() {
     UNIT_ROOT="${MIOS_ROOT:-$ROOT}"
+    if [[ -z "${MIOS_UNIT_DEST:-}" && -z "${MIOS_ROOT:-}" && -n "${CTX:-}" && "$ROOT" == "$CTX" \
+          && "$ROOT" != "/" && ( -f /run/.containerenv || -n "${container:-}" ) \
+          && -w /usr/lib/systemd/system ]]; then
+        UNIT_ROOT="/"
+    fi
     REF="${MIOS_UNIT_REF:-${SCRIPT_DIR}/../tools/mios-unit-ref.py}"
     DEST="${MIOS_UNIT_DEST:-${UNIT_ROOT}/usr/lib/systemd/system}"
 

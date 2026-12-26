@@ -1,5 +1,5 @@
 <!-- AI-hint: Operator guide to the Guacamole connections MiOS renders from mios.toml [guacamole]: which mesh hosts and session types get a connection, the secrets.env keys guacd signs in with server-side, the stable connection id and client URL form the session selector links to, and how to check a render. -->
-<!-- AI-related: usr/share/mios/mios.toml, usr/share/containers/systemd/mios-guacamole.container, tools/native/mios-gen/src/guacamole.rs, tools/native/mios-service-core/src/tailnet.rs -->
+<!-- AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/guacamole.rs, tools/native/mios-service-core/src/tailnet.rs -->
 
 # Guacamole connections
 

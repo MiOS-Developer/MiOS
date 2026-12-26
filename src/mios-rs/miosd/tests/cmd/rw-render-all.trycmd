@@ -1,5 +1,17 @@
 ```console
 $ mios-dotfiles-render render
+[mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
+[mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
+[mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
+[mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
+[mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
+[mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
+[mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
+[mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
+[mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
+[mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
+[mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
+[mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
 [mios-dotfiles-render] rendered wslconfig -> usr/share/mios/wsl/wslconfig
 [mios-dotfiles-render] rendered btop -> etc/btop/themes/mios.theme
 [mios-dotfiles-render] rendered prepare-root -> usr/lib/ostree/prepare-root.conf
@@ -12,19 +24,7 @@ $ mios-dotfiles-render render
 [mios-dotfiles-render] rendered web -> usr/share/mios/theme/mios-web.css
 [mios-dotfiles-render] rendered gecko-chrome -> usr/share/mios/theme/gecko-userChrome.css
 [mios-dotfiles-render] rendered cockpit -> etc/cockpit/cockpit.conf
-[mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
 [mios-dotfiles-render] rendered theme-bridge-json -> etc/mios/theme/theme.json
-[mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
-[mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
-[mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
-[mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
-[mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
-[mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
-[mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
-[mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
-[mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
-[mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
-[mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
 [mios-dotfiles-render] rendered theme-bridge-css -> etc/mios/theme/mios-theme.css
 [mios-dotfiles-render] rendered portal-surfer -> src/mios-portal/surfer.json
 [mios-dotfiles-render] rendered portal-mozconfig-common -> src/mios-portal/configs/common/mozconfig

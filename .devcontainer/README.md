@@ -72,7 +72,7 @@ gh codespace create --repo MiOS-Developer/MiOS --branch "$MIOS_PROFILE_BRANCH" \
 
 This profile runs on Fedora and applies the checked-out MiOS root overlay on
 each start, builds the matching native TmuxOS programs, and installs OpenCode.
-Open `/workspaces/MiOS/mios.code-workspace` for the existing MiOS multi-root
+Open `/workspaces/mios.code-workspace` for the existing MiOS multi-root
 IDE. The hook restores missing sibling checkouts only and never updates or
 duplicates an existing one. It reports an inaccessible sibling instead of
 overwriting the workspace. The integrated terminal starts a fresh IDE client

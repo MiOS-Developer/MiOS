@@ -22,13 +22,13 @@ SPACING = {"pad_x": 1, "pad_y": 0, "gap": 1, "title_min": 12, "narrow_cols": 80,
 
 
 def mode(env=None):
-    """MIOS_TUI_GLYPHS=nerd|unicode|ascii wins; else NO_UNICODE/dumb/linux console -> ascii; non-UTF-8 -> ascii;
+    """MIOS_TUI_GLYPHS=nerd|unicode|ascii wins; else MIOS_ASCII=1/NO_UNICODE/dumb/linux console -> ascii; non-UTF-8 -> ascii;
     MIOS_NERD_FONT=1 (or Windows Terminal/WSL with it set) -> nerd; default unicode (safe without a patched font)."""
     e = os.environ if env is None else env
     forced = (e.get("MIOS_TUI_GLYPHS") or "").lower()
     if forced in _GLYPHS:
         return forced
-    if e.get("NO_UNICODE") or e.get("TERM") in ("linux", "dumb", "vt100", "vt220"):
+    if e.get("MIOS_ASCII") == "1" or e.get("NO_UNICODE") or e.get("TERM") in ("linux", "dumb", "vt100", "vt220"):
         return "ascii"
     loc = (e.get("LC_ALL") or e.get("LC_CTYPE") or e.get("LANG") or "").upper()
     if loc and "UTF" not in loc:
@@ -57,18 +57,43 @@ def _clip(s, n, ell):
     return out + ell
 
 
-def tokens(palette=None):
-    """Colour tokens: accent=focused border/title, subtle=idle border, ok/warn/err=review dot states."""
-    if palette is None:
+_SCHEME_DEFAULTS = {
+    "dark": {"bg": "#363450", "fg": "#E7DFD3", "accent": "#82B2A3", "subtle": "#A6A1A5", "muted": "#948E8E",
+             "ok": "#82B2A3", "success": "#82B2A3", "warn": "#E0C080", "warning": "#E0C080", "err": "#D0707A", "error": "#D0707A", "panel": "#425780"},
+    "light": {"bg": "#E0E0E0", "fg": "#282262", "accent": "#39687B", "subtle": "#6B656D", "muted": "#734F39",
+              "ok": "#3E6357", "success": "#3E6357", "warn": "#795038", "warning": "#795038", "err": "#8F4650", "error": "#8F4650", "panel": "#D4D4D8"},
+}
+
+
+def tokens(palette=None, scheme=None, data=None):
+    """Colour tokens: shared light/dark SSOT palette (accent=focused border/title, subtle/muted=idle, ok/warn/err=status)."""
+    resolved = (scheme if scheme in ("light", "dark") else palette["scheme"] if isinstance(palette, dict) and palette.get("scheme") in ("light", "dark")
+                else "light" if palette is None and (os.environ.get("MIOS_THEME_MODE") or "").lower() == "light" else "dark")
+    defaults, cfg, base = _SCHEME_DEFAULTS[resolved], data, dict(palette) if palette is not None else {}
+    if palette is None or (cfg is None and scheme in ("light", "dark")):
         try:
-            from mios_toml import colors
-            palette = colors()
+            from mios_toml import colors, load_merged
+            cfg = load_merged() if cfg is None else cfg
+            if palette is None:
+                base = dict(colors(data=cfg))
         except Exception:
-            palette = {}
-    g = palette.get
-    return {"bg": g("bg", "#363450"), "fg": g("fg", "#E7DFD3"), "accent": g("accent", "#82B2A3"),
-            "subtle": g("subtle", "#A6A1A5"), "ok": g("success", "#82B2A3"), "warn": g("warning", "#E0C080"),
-            "err": g("error", "#D0707A"), "panel": g("panel", "#425780")}
+            cfg = cfg or {}
+    overrides = ((cfg.get("theme") or {}).get("palette") or {}).get(resolved) if isinstance(cfg, dict) and (palette is None or scheme in ("light", "dark")) else None
+    if isinstance(overrides, dict):
+        base.update({k: v for k, v in overrides.items() if isinstance(v, str) and not v.startswith("colors.")})
+        base.update({k: base[v[7:]] for k, v in overrides.items() if isinstance(v, str) and v.startswith("colors.") and v[7:] in base})
+        if resolved == "light":
+            for role, ansi in (("success", "ansi_2_green"), ("warning", "ansi_3_yellow"), ("error", "ansi_1_red"), ("subtle", "ansi_8_bright_black")):
+                if role not in overrides and ansi in base:
+                    base[role] = base[ansi]
+            if "panel" not in overrides and "canvas" in base:
+                base["panel"] = base["canvas"]
+    g = base.get
+    ok, warn, err = g("ok") or g("success") or defaults["ok"], g("warn") or g("warning") or defaults["warn"], g("err") or g("error") or defaults["err"]
+    return {"bg": g("bg", defaults["bg"]), "fg": g("fg", defaults["fg"]), "accent": g("accent", defaults["accent"]),
+            "subtle": g("subtle", defaults["subtle"]), "muted": g("muted") or g("subtle") or defaults["muted"],
+            "ok": ok, "success": g("success", ok), "warn": warn, "warning": g("warning", warn), "err": err, "error": g("error", err),
+            "panel": g("panel", g("surface", defaults["panel"])), "scheme": resolved}
 
 
 def review_dot(state, m=None):

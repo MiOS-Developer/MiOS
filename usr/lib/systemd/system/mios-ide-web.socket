@@ -1,0 +1,14 @@
+# AI-hint: The IDE's port ([ports].code_server), served by the Portal's process: it asks for the MiOS sign-in of an administrator and passes the request on to code-server's private socket ([ide].web_dir).
+# AI-related: /usr/lib/systemd/system/mios-agent-pipe.service, /usr/lib/mios/agent-pipe/mios_pipe/auth.py (TailnetSignIn doors), /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py (doors), /usr/share/containers/systemd/users/mios-ide.container, /usr/share/mios/mios.toml [ide]
+[Unit]
+Description='MiOS' IDE address behind the MiOS sign-in
+Documentation=file:///usr/share/doc/mios/guides/ide.md
+ConditionPathExists=/etc/mios/blade.d/service-plane
+
+[Socket]
+ListenStream=${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_CODE_SERVER:-8900}
+Backlog=128
+Service=mios-agent-pipe.service
+
+[Install]
+WantedBy=sockets.target

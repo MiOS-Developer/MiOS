@@ -1,6 +1,6 @@
 # AI-hint: The people in PostgreSQL and what each of them may reach. mios-account-sync reads them and keeps a signed copy for the Tailscale rules, image builds and while PostgreSQL is down.
 # AI-related: usr/libexec/mios/mios-account-sync, usr/libexec/mios/mios-tailscale-sync, usr/libexec/mios/mios-ai-firstboot, account (pgvector table)
-# AI-functions: _meta, from_database, save, load, people, image_list
+# AI-functions: _meta, _shared_links, _shared_rows, from_database, save, load, people, image_list
 """The people in PostgreSQL and what each of them may reach. Nobody else has access.
 
 A person is an enabled row of the `account` table with a password, a service or a Tailscale login, or one that
@@ -39,14 +39,64 @@ def _meta(row: dict) -> dict:
     return row["meta"] if isinstance(row.get("meta"), dict) else {}
 
 
+def _shared_links(folder: str | None = None) -> list[str]:
+    """Connection texts of the shared login database [shared_login], this machine's own copy first, or [] when the
+    machines share none or this program cannot read the machine's key (only root can)."""
+    import mios_db_login
+    folder = folder or mios_db_login.SHARED
+    try:
+        view = mios_toml.derive_ports(mios_toml.base_view())
+    except Exception:  # noqa: BLE001 -- a broken layer must not take anyone's access away
+        return []
+    links = mios_db_login.shared(view, folder)
+    if not links or not os.access(os.path.join(folder, "key"), os.R_OK):
+        return []
+    me = (view.get("shared_login") or {}).get("machine")
+    order = sorted(links, key=lambda name: name != me)       # sorted() is stable: the others keep their order
+    return [f"{links[name]} sslkey={folder}/key connect_timeout=3" for name in order]
+
+
+def _shared_rows(links: list[str]) -> list | None:
+    """The account rows of the first server of the shared login database that answers. A copy answers as well as the
+    one in charge: it reads, it does not save. None when none answers."""
+    try:
+        import psycopg2
+    except ImportError:
+        return None
+    for link in links:
+        try:
+            conn = psycopg2.connect(link)
+        except psycopg2.Error:
+            continue
+        try:
+            with conn.cursor() as cur:
+                cur.execute(SQL)
+                rows = cur.fetchone()[0]
+            return json.loads(rows) if isinstance(rows, str) else rows
+        except psycopg2.Error:
+            continue
+        finally:
+            conn.close()
+    return None
+
+
 def from_database() -> list[dict] | None:
     """The rows of the people, or None while PostgreSQL does not answer or does not know the owner
-    yet: a database that is being set up must not take anyone's access away."""
-    try:
-        done = subprocess.run([PG_QUERY, SQL], capture_output=True, text=True, timeout=15)
-        rows = json.loads(done.stdout) if done.returncode == 0 else []
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return None
+    yet: a database that is being set up must not take anyone's access away.
+
+    When the machines share a login database [shared_login], the people live there: every machine reads them from its
+    own copy (then the other machines'), so a copy machine knows everyone its local pgvector never saw."""
+    links = _shared_links()
+    if links:
+        rows = _shared_rows(links)
+        if rows is None:
+            return None
+    else:
+        try:
+            done = subprocess.run([PG_QUERY, SQL], capture_output=True, text=True, timeout=15)
+            rows = json.loads(done.stdout) if done.returncode == 0 else []
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return None
     if not any(row.get("uid") == OWNER_UID for row in rows):
         return None
     return [row for row in rows if row.get("password_hash") or _meta(row).get("services") or _meta(row).get("tailscale")

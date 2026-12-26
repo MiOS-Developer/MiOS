@@ -1,5 +1,6 @@
-# AI-hint: Routing-PRECEDENCE gate for the extracted chat-completions router-brain
-# AI-related: ./mios_chat.py, ./server.py, ./test_server_import.py
+# AI-hint: Routing-precedence unit tests for mios_chat.chat_completions_logic (refactor R12).
+# AI-related: usr/lib/mios/agent-pipe/mios_chat.py, usr/lib/mios/agent-pipe/server.py, usr/lib/mios/agent-pipe/test_server_import.py
+# AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 # AI-functions: _install_stubs, _resolve_toml, _apply, _run, main
 """Routing-precedence gate for mios_chat.chat_completions_logic (refactor R12)."""
 

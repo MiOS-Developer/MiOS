@@ -1571,7 +1571,12 @@ class NativeOverlayClosureTests(unittest.TestCase):
     """Verify the native catalog before protecting its exact tar members."""
 
     def setUp(self):
-        self.binary = os.environ.get("MIOS_MIOSD_BIN") or shutil.which("miosd")
+        musl_binary = os.path.join(
+            _ROOT, "src", "mios-rs", "target", "x86_64-unknown-linux-musl", "release", "miosd"
+        )
+        self.binary = os.environ.get("MIOS_MIOSD_BIN") or (
+            musl_binary if os.path.isfile(musl_binary) else shutil.which("miosd")
+        )
         self.assertTrue(self.binary, "current miosd is required for overlay verification")
         self.temp = tempfile.TemporaryDirectory(prefix="mios-native-overlay-")
         self.addCleanup(self.temp.cleanup)
@@ -1623,6 +1628,27 @@ class NativeOverlayClosureTests(unittest.TestCase):
             self.binary, "native-overlay-paths", "--root", str(self.source),
             "--installed-root", str(self.image), "--arch", "x86_64",
         ]
+
+    @unittest.skipUnless(sys.platform == "linux", "miosd musl artifact is a Linux target")
+    def test_miosd_static_musl_runs_without_host_runtime(self):
+        """The positive artifact starts with no host tools; an ELF with PT_INTERP is the negative control."""
+        info = ElfInspector.parse(self.binary)
+        self.assertTrue(info["is_static"], info)
+        self.assertIsNone(info["interp"], info)
+        clean = subprocess.run(
+            [self.binary, "--help"],
+            env={"HOME": self.temp.name, "PATH": ""},
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+        self.assertTrue(clean.stdout.strip(), "miosd help did not run without host tools on PATH")
+
+        dynamic = os.path.join(self.temp.name, "dynamic-control")
+        with open(dynamic, "wb") as stream:
+            stream.write(ElfInspector.build_synthetic_elf64(has_interp=True))
+        self.assertFalse(ElfInspector.parse(dynamic)["is_static"], "dynamic negative control was accepted")
 
     def run_verifier(self):
         env = os.environ.copy()

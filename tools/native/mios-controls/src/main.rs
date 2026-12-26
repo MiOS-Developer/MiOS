@@ -76,13 +76,18 @@ const USAGE: &str = "Usage: mios-controls [--root DIR] [VERB]
                             draw keyboard | mouse | controller | bindings | devices as text
   devices [--json]          connected keyboards, mice and controllers (read-only, nothing is opened)
   profile DEVICE [--json]   one device (index or name part) and everything bound on it
-  set ID [--chord C] [--action A] [--contexts a,b] [--passthrough a,b] [--bypass C] [--tier N] [--apply]
-  add ID --chord C --action A [--tier N] [--contexts a,b] [--passthrough a,b] [--apply]
+  set ID [--chord C] [--action A] [--contexts a,b] [--passthrough a,b] [--bypass C] [--tier N] [--COLUMN V] [--apply]
+  add ID --chord C --action A [--tier N] [--contexts a,b] [--passthrough a,b] [--COLUMN V] [--apply]
+                            COLUMN = a device column of the row (\"none\" unbinds; an unknown token is refused):
+                            label | also | mouse | touch | touchpad (each with .bypass .passthrough .contexts) |
+                            controller | console.tmux | console.native | console.plain |
+                            remote.rdp_touch | remote.portal_web | remote.android | remote.windows
   remove ID [--apply]
   pad BUTTON ACTION [--apply]   Guide + BUTTON system-layer action
   room BUTTON ACTION [--apply]  Hypr3D room action (\"none\" unbinds; TAP,HOLD for a tap/hold pair)
   rebind REF --to INPUT [--layer L] [--apply]
-                            move a use: REF = global:ID | bypass:ID | guide:BTN | room:BTN | tmux:KEY | table:PATH#N;
+                            move a use: REF = global:ID | bypass:ID | also:ID | mouse:ID | guide:BTN | room:BTN |
+                            tmux:KEY | table:PATH#N;
                             INPUT = key:x | mouse:276 | pad:BTN_WEST | a chord such as SUPER+SHIFT+x
   restore-defaults [--apply]    drop your binding overrides
   export FILE                   write the binding map alone to a new private file
@@ -158,7 +163,12 @@ fn list_value(v: &str) -> Value {
     )
 }
 
-fn edit_binding(b: &mut toml::Table, a: &Args, sep: &str) -> Result<(), String> {
+fn edit_binding(
+    b: &mut toml::Table,
+    a: &Args,
+    sep: &str,
+    namespaces: &[String],
+) -> Result<(), String> {
     for key in ["chord", "bypass"] {
         if let Some(v) = opt(a, key) {
             if v.is_empty() && key == "bypass" {
@@ -188,12 +198,40 @@ fn edit_binding(b: &mut toml::Table, a: &Args, sep: &str) -> Result<(), String> 
             Value::Integer(v.parse().map_err(|_| "--tier must be an integer")?),
         );
     }
+    // the device columns, in table order (a device's chord before its bypass/passthrough/contexts)
+    for col in model::COLUMNS {
+        if let Some(v) = opt(a, col) {
+            model::set_column(b, col, v, sep, namespaces)?;
+        }
+    }
     Ok(())
+}
+
+/// An option of an editing verb this tool does not know (a misspelt column must not be dropped silently).
+fn unknown_option(a: &Args) -> Option<&str> {
+    const OPTS: &[&str] = &[
+        "chord",
+        "bypass",
+        "action",
+        "contexts",
+        "passthrough",
+        "tier",
+    ];
+    a.opts
+        .iter()
+        .map(|(k, _)| k.as_str())
+        .find(|k| !OPTS.contains(k) && !model::COLUMNS.contains(k))
 }
 
 /// Validate a draft, print what it would write, and apply it when asked and clean.
 fn finish(layers: &Layers, draft: &Draft, apply: bool) -> Result<ExitCode, String> {
     let merged = layers.effective();
+    // a Guide-layer, room or action change takes each row's `controller` column with it
+    let mut draft = draft.clone();
+    for note in model::reconcile_controller(&mut draft, &Draft::from_merged(&merged), &merged) {
+        println!("{note}");
+    }
+    let draft = &draft;
     let validator = validate::Validator::from_ssot(&merged);
     let doc = layers.user_doc_for(draft)?;
     let text = doc.to_string();
@@ -383,6 +421,7 @@ fn run(a: Args) -> Result<ExitCode, String> {
         .and_then(Value::as_str)
         .unwrap_or(" ")
         .to_owned();
+    let namespaces = model::action_namespaces(&merged);
     let mut draft = Draft::from_merged(&merged);
     let need = |n: usize| -> Result<(), String> {
         if a.pos.len() < n {
@@ -426,6 +465,10 @@ fn run(a: Args) -> Result<ExitCode, String> {
                         field(b, "chord"),
                         field(b, "action")
                     );
+                    // the row's other bound columns (alternate chords, mouse, touch, touchpad, controller, console)
+                    for (c, v) in model::bound_columns(b) {
+                        println!("{:<26}    {c:<22} {v}", "");
+                    }
                 }
                 for (k, v) in &draft.system_layer {
                     println!("{:<26} Guide+{k} {v}", "controller.system_layer");
@@ -631,10 +674,17 @@ fn run(a: Args) -> Result<ExitCode, String> {
         Some("check") => {
             let o = validate::Validator::from_ssot(&merged).run(&layers, &layers.user_text)?;
             println!("{}", o.summary);
+            let mut findings = 0;
             for f in &o.findings {
-                println!("FINDING: {f}");
+                if o.stale_columns.contains(f) {
+                    // the pad follows the controller tables; the row's column is the text that went stale
+                    println!("NOTE: {f}");
+                } else {
+                    findings += 1;
+                    println!("FINDING: {f}");
+                }
             }
-            Ok(if o.findings.is_empty() {
+            Ok(if findings == 0 {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(1)
@@ -645,7 +695,10 @@ fn run(a: Args) -> Result<ExitCode, String> {
             let i = draft
                 .index(&a.pos[0])
                 .ok_or_else(|| format!("no binding {}", a.pos[0]))?;
-            edit_binding(&mut draft.bindings[i], &a, &sep)?;
+            if let Some(o) = unknown_option(&a) {
+                return Err(format!("set: unknown option --{o}\n{USAGE}"));
+            }
+            edit_binding(&mut draft.bindings[i], &a, &sep, &namespaces)?;
             finish(&layers, &draft, a.apply)
         }
         Some("add") => {
@@ -667,7 +720,12 @@ fn run(a: Args) -> Result<ExitCode, String> {
             let mut b = toml::Table::new();
             b.insert("id".into(), Value::String(id.clone()));
             b.insert("tier".into(), Value::Integer(1));
-            edit_binding(&mut b, &a, &sep)?;
+            if let Some(o) = unknown_option(&a) {
+                return Err(format!("add: unknown option --{o}\n{USAGE}"));
+            }
+            edit_binding(&mut b, &a, &sep, &namespaces)?;
+            // a new row leaves every device it did not name unbound (the gate's coverage rule)
+            model::fill_unbound_columns(&mut b);
             draft.bindings.push(b);
             finish(&layers, &draft, a.apply)
         }

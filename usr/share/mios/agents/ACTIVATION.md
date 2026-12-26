@@ -23,7 +23,7 @@ What moved, and how nothing was lost:
 | Before (mios-agents) | After |
 |---|---|
 | code-server on `127.0.0.1:[ports].code_server` | `mios-ide` on the same bind and port |
-| login: `/var/lib/mios/agents/.config/code-server/config.yaml` | `/var/lib/mios/ide/.config/code-server/config.yaml` (`[paths].var_ide_dir`); a generated login while the operator credential is the published default (`sudo mios ide credentials --show`) |
+| login: `/var/lib/mios/agents/.config/code-server/config.yaml` | the MiOS sign-in, administrators only (`/usr/share/doc/mios/guides/ide.md`) |
 | code-server settings, keybindings, snippets, extensions under `/var/lib/mios/agents/.local/share/code-server` | imported ONCE, copy-only, into the IDE home at its first start (`miosd ide prepare`); the old copy is left in place |
 | the war room (tmux, the agent CLIs, mios-a2o) | unchanged in `mios-agents`, whose main process is now the war room's tmux server (`tmux -D`); the full devcontainer image carries the same CLIs, so the IDE terminal runs them too |
 

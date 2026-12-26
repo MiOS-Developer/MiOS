@@ -499,3 +499,23 @@ Each ruling is binding. "+" is the positive test (must pass); "-" is the planted
 - Do not delete legacy files without first proving they are unreferenced. "Dead" files have proven load-bearing before.
 - Changes to shared SSOT surfaces must update both `mios.git` and `mios-bootstrap.git` (Law 15).
 - Do not weaken a gate to make it pass. Honest red beats lying green.
+
+## Goal, 2026-12-19: shared addresses, k3s availability, one core image
+
+Operator objective (verbatim): make every MiOS service highly available on k3s and reachable at one
+shared svc: address across the mesh, built from one fully featured MiOS core image that is also the
+devcontainer and the IDE. All work lands on main through reviewed PRs.
+
+The machine-readable state is `.devloop/goal_state.json`. The design is
+`docs/design/doc-k3s-fleet-conversion.md` (ADR-0031).
+
+| ID | Condition | Tasks |
+|----|-----------|-------|
+| HA-SC-1 | Every `[tailscale.services]` name declares how it stays available (k3s replicas, pinned with restore, or one instance per Blade) and a gate fails on a name that declares none. | 3828 |
+| HA-SC-2 | Every k3s-class name renders deterministically from `mios.toml` with replicas spread across nodes; no generated manifest is hand-kept. | 3810, 3829, 3814, 3589, 2006 |
+| HA-SC-3 | Each shared name has one publisher; the k3s front door takes a name only when the per-node serve is off. | 3813 |
+| HA-SC-4 | The cluster forms from `[k3s.cluster]`: three servers on three SSD Blades, one server below that. | 3812 |
+| HA-SC-5 | There is one core image. The devcontainer, the Codespace profile and the IDE all run it; the full MiOS OCI image is built from it and adds only desktop, apps and users; k3s workloads with no upstream image run it with a per-service Exec. | 3830, 3811, 3579 |
+
+Each condition closes on a positive control on the real tree and a planted negative that fails. Live
+failover proof needs a separate operator-approved window and is not part of this node's work.

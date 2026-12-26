@@ -306,6 +306,30 @@ ok "no render node, a non-encoder vendor or no vendor list proves nothing"
     || die "an unknown proof must withhold, never pass"
 ok "only the capabilities [blade.hardware_caps] names are withheld, and an unknown proof fails closed"
 
+# --- [blade].node_kind: the marker hardware-role units wait for ---------------
+export SSOT_BARE_KINDS="blade edge" SSOT_BARE_METAL_MARKER="/etc/mios/negprobe.d/marker"
+_marker="${FIXTURE}/etc/negprobe.d/marker"
+marked() { (export VIRT="$1" SSOT_NODE_KIND="$2" MIOS_ETC_DIR="${FIXTURE}/etc"; _node_kind_marker; [[ -e "$_marker" ]]); }
+marked none blade || die "a bare-metal blade must get the bare-metal marker"
+marked none edge || die "a bare-metal edge must get the bare-metal marker"
+for v in kvm wsl microsoft container None ""; do
+    ! marked "$v" blade || die "a hosted guest (${v:-unknown}) set to blade must lose the bare-metal marker"
+done
+! marked none node || die "the hosted kind must not get the marker, even on bare metal"
+! marked none "" || die "an unset node kind must not get the marker"
+! (export SSOT_BARE_KINDS=""; marked none "") || die "no kind and no bare-metal kinds must not match"
+! (export SSOT_BARE_METAL_MARKER=""; marked none blade) || die "with no [blade].bare_metal_marker nothing may be written"
+[[ ! -e "${BLADE_D}/marker" && ! -e "${BLADE_D}/bare-metal" ]] || die "the marker is not a capability and must stay out of blade.d"
+grep -q '^if _node_kind_marker; then$' "$SCRIPT" || die "role-apply no longer writes the bare-metal marker"
+_q_kind="$(MIOS_USR_DIR="${ROOT}/usr/lib/mios" MIOS_TOML_ROOT="$ROOT" MIOS_VENDOR_TOML="${ROOT}/usr/share/mios/mios.toml" \
+    MIOS_HOST_TOML="${FIXTURE}/none.toml" MIOS_HOST_TOML_D="${FIXTURE}/none.d" MIOS_USER_TOML="${FIXTURE}/none.toml" \
+    MIOS_USER_TOML_D="${FIXTURE}/none.d" XDG_CONFIG_HOME="${FIXTURE}/xdg" _ssot_query)"
+grep -qx 'SSOT_NODE_KIND=node' <<<"$_q_kind" || die "the vendor node kind must be the hosted one, got: $(grep NODE_KIND <<<"$_q_kind")"
+grep -qx "SSOT_BARE_METAL_MARKER=$(python3 -c 'import sys,tomllib;print(tomllib.load(open(sys.argv[1],"rb"))["blade"]["bare_metal_marker"])' "${ROOT}/usr/share/mios/mios.toml")" <<<"$_q_kind" \
+    || die "the marker path must come from [blade].bare_metal_marker, got: $(grep BARE_METAL <<<"$_q_kind")"
+grep -qx "SSOT_BARE_KINDS='blade edge'" <<<"$_q_kind" || die "bare-metal kinds must come from [blade.shapes], got: $(grep BARE_KINDS <<<"$_q_kind")"
+ok "the bare-metal marker needs a bare-metal node kind AND bare metal; the vendor default is hosted"
+
 # role-apply filters the archetype's capabilities AND FEATURES through it, and
 # its bare-metal verdict is the single word systemd-detect-virt prints.
 grep -qF 'CAPS="$(_proven_caps $CAPS)"' "$SCRIPT" || die "role-apply no longer withholds archetype capabilities"
@@ -561,4 +585,4 @@ usermod() { printf '%s\n' "$*"; }
 unset -f usermod
 ok "only the uid 1000 login is put in wheel and the device groups"
 
-log "PASS: ${PASS}/42 assertions"
+log "PASS: ${PASS}/43 assertions"

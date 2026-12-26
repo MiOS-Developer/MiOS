@@ -1,6 +1,6 @@
 // AI-hint: Dock "model provisioning" tile (FBM-04). Reads the first-boot provisioner's state files -- progress
 // /var/lib/mios/.models-firstboot-progress ("Parsing config..." | "<i>/<n>\n<model>" | "Complete" | "Incomplete: a, b") and the
-// completion sentinel /var/lib/mios/.models-firstboot-done -- and renders progress / complete / failed. Hidden when neither
+// completion sentinel /var/lib/mios/.models-firstboot-done-v2 -- and renders progress / complete / failed. Hidden when neither
 // file exists (nothing was ever provisioned), and after a run this tile watched finishes it shows "ready" for linger_ms and then
 // hides; a stale "Complete" found at startup never shows. A later run (progress or failed again) shows the tile again. Colors come
 // only from Theme.qml and every label/glyph/timing from SSOT [desktop.dock.model_provision] (mios-toml-get --section, the way
@@ -15,7 +15,7 @@ Item {
     id: tile
     required property QtObject theme
     property string progressPath: "/var/lib/mios/.models-firstboot-progress"
-    property string sentinelPath: "/var/lib/mios/.models-firstboot-done"
+    property string sentinelPath: "/var/lib/mios/.models-firstboot-done-v2"
     property string raw: ""
     property bool sentinel: false
     property var cfg: ({})

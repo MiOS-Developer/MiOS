@@ -30,7 +30,8 @@ import mios_quarantine       # the CaMeL dual-context quarantine gate (stricter 
 import mios_hitl             # the unified HITL verdict resolver (mios_hitl.decide)
 from mios_jsonsalvage import loads_lenient as _loads_lenient
 import mios_scratchpad
-from mios_firewall import _classify_verb_taint, _session_is_tainted, _is_external_url
+from mios_firewall import (_classify_verb_taint, _session_is_tainted, _is_external_url,
+                           note_untrusted, read_untrusted)
 from mios_policy import (
     _hitl_block_reason,
     _HITL_ARBITER_URL,
@@ -488,6 +489,16 @@ async def _dispatch_mios_verb_live(
     finally:
         _dispatch_inflight.pop(key, None)
 
+def _conversation_of(session_id: "Optional[str]") -> str:
+    """The chat's own tool calls name no session, so the conversation key stands in for it."""
+    return session_id or (_conv_key_var.get() if _conv_key_var is not None else "") or ""
+
+async def _read_untrusted_before(session_id: "Optional[str]") -> bool:
+    scope = _conversation_of(session_id)
+    if not scope:
+        return False
+    return bool(read_untrusted(scope)) or (await _session_is_tainted(scope))[0]
+
 def _emit_ro2_event(tool: str, args: dict, session_id: "Optional[str]",
                     verdict: "mios_ruleof2.RuleOfTwoVerdict", *, blocked: bool) -> None:
     try:
@@ -513,9 +524,7 @@ async def _rule_of_two_gate(tool: str, args: dict, *,
         if mode == mios_ruleof2.MODE_OFF:
             return None
         vmeta = _VERB_CATALOG.get(tool) or {}
-        a_tainted = False
-        if session_id:
-            a_tainted, _chain = await _session_is_tainted(session_id)
+        a_tainted = await _read_untrusted_before(session_id)
         verdict = mios_ruleof2.evaluate(
             session_tainted=a_tainted,
             permission_tier=vmeta.get("permission"),
@@ -537,7 +546,7 @@ async def _rule_of_two_gate(tool: str, args: dict, *,
             return None  # approved -> downgraded -> proceed
         _ah = _pending_hash(tool, args or {})
         try:
-            _hitl_record_pending(tool, args or {}, _ah, session_id)
+            _hitl_record_pending(tool, args or {}, _ah, _conversation_of(session_id))
         except Exception:  # noqa: BLE001 -- recording is best-effort; the block still holds
             pass
         _emit_ro2_event(tool, args, session_id, verdict, blocked=True)
@@ -574,9 +583,8 @@ async def _quarantine_gate(tool: str, args: dict, *,
         if mode == mios_quarantine.MODE_OFF:
             return None
         vmeta = _VERB_CATALOG.get(tool) or {}
-        a_tainted = False
+        a_tainted = await _read_untrusted_before(session_id)
         if session_id:
-            a_tainted, _chain = await _session_is_tainted(session_id)
             if not a_tainted and mios_scratchpad.SQLITE_VEC_ENABLE:
                 scratchpad_dir = os.environ.get("MIOS_CONVERGE_MEMORY_SCRATCHPAD_DIR", "/tmp")
                 if mios_scratchpad.has_tainted(session_id, scratchpad_dir):
@@ -608,7 +616,7 @@ async def _quarantine_gate(tool: str, args: dict, *,
             return None  # approved -> downgraded -> proceed
         _ah = _pending_hash(tool, args or {})
         try:
-            _hitl_record_pending(tool, args or {}, _ah, session_id)
+            _hitl_record_pending(tool, args or {}, _ah, _conversation_of(session_id))
         except Exception:  # noqa: BLE001 -- recording is best-effort; the block still holds
             pass
         _emit_quarantine_event(tool, args, session_id, verdict, blocked=True)
@@ -623,6 +631,8 @@ async def _dispatch_mios_verb_inner(
     session_id: Optional[str] = None,
 ) -> dict:
     res = await _dispatch_mios_verb_inner_raw(tool, args, session_id=session_id)
+    if res.get("tainted") and not res.get("firewall_blocked"):
+        note_untrusted(_conversation_of(session_id), res.get("taint_reason") or tool)
     try:
         verdict = "allow"
         if res.get("firewall_blocked") or "firewall_block" in str(res.get("stderr") or ""):
@@ -777,7 +787,13 @@ async def _dispatch_mios_verb_inner_raw(
     try:
         _sbx_profile = _dispatch_sandbox_profile(tool)
         cmd, _sbx_ws = _sandbox_wrap_cmd(tool, cmd, _sbx_profile, session_id=session_id)
-    except Exception:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001
+        if SANDBOX_ENFORCE:
+            return {
+                "success": False, "tool": tool, "args": args,
+                "output": "", "stderr": f"sandbox: could not confine this tool: {e}",
+                "exit_code": 126, "latency_ms": 0,
+            }
         _sbx_profile, _sbx_ws = mios_sandbox.resolve_profile(""), None
     t0 = time.time()
     try:

@@ -1,5 +1,5 @@
 # AI-hint: The people of MiOS as mios.toml declares them ([users.<name>], checked against [accounts.people]) and the plan that makes the login database (the account table) follow them on this machine. No password is ever part of it.
-# AI-related: usr/libexec/mios/mios-people, usr/share/mios/mios.toml [accounts.people] [users], usr/lib/mios/mios_access.py, usr/libexec/mios/mios-account-sync, usr/lib/mios/mios_owui_accounts.py, usr/lib/mios/test_mios_people.py
+# AI-related: usr/libexec/mios/mios-people, usr/share/mios/mios.toml, usr/lib/mios/mios_access.py, usr/libexec/mios/mios-account-sync, usr/lib/mios/mios_owui_accounts.py, usr/lib/mios/test_mios_people.py
 # AI-functions: settings, this_machine, declared, for_machine, row_for, plan, made, others, describe, statements
 """The people of MiOS come from mios.toml (the owner, 5 December 13:05: "SSOT ADDS USERS").
 

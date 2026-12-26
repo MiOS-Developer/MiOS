@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from desktop.topbar and theme.shell.dock_pinned. -->
+<resources>
+    <bool name="mios_launcher_show_network">false</bool>
+    <bool name="mios_launcher_show_batteries">true</bool>
+    <bool name="mios_launcher_show_clock">true</bool>
+    <bool name="mios_launcher_show_date">false</bool>
+    <bool name="mios_launcher_show_notifications">true</bool>
+    <bool name="mios_launcher_show_power">true</bool>
+    <bool name="mios_launcher_clock_24h">true</bool>
+    <bool name="mios_launcher_show_seconds">false</bool>
+    <string name="mios_launcher_date_format" translatable="false">EEE d MMM</string>
+    <string-array name="mios_launcher_desktop_dock" translatable="false">
+        <item>mios-terminal</item>
+        <item>mios-portal</item>
+        <item>mios-ai</item>
+        <item>org.gnome.Nautilus.Devel</item>
+        <item>org.gnome.Software</item>
+    </string-array>
+</resources>

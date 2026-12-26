@@ -737,6 +737,7 @@ window.MIOS_SSOT = {
         ],
         "package_sections": [
           "hyprland",
+          "xdph-build",
           "quickshell-build",
           "shaderglass",
           "gnome-flatpak-runtime",
@@ -772,6 +773,7 @@ window.MIOS_SSOT = {
           "desktop": {
             "sections": [
               "hyprland",
+              "xdph-build",
               "quickshell-build",
               "shaderglass",
               "gnome-flatpak-runtime",
@@ -1503,7 +1505,8 @@ window.MIOS_SSOT = {
         "mios-ttyd-powershell",
         "mios-gdm-remote",
         "mios-selkies",
-        "mios-llm-igpu"
+        "mios-llm-igpu",
+        "mios-keys"
       ]
     },
     "k3s": {
@@ -1514,6 +1517,11 @@ window.MIOS_SSOT = {
         "flannel_iface": "tailscale0",
         "tls_san": [],
         "etcd_snapshot_retention": 14,
+        "etcd_heartbeat_ms": 500,
+        "etcd_election_ms": 5000,
+        "lease_duration_s": 60,
+        "lease_renew_s": 40,
+        "lease_retry_s": 10,
         "storage_classes": [
           "nvme",
           "ssd",
@@ -1526,6 +1534,7 @@ window.MIOS_SSOT = {
         ],
         "unlisted_storage": "ssd",
         "servers": 3,
+        "etcd_member_dir": "/var/lib/rancher/k3s/server/db/etcd/member",
         "storage": {}
       },
       "manifests": {
@@ -1543,6 +1552,7 @@ window.MIOS_SSOT = {
           "data": "replicate",
           "memory_mib": 512,
           "image_key": "",
+          "not_rendered": "the Portal is agent-pipe's second listener, and [k3s.venv_images.services.agent-pipe] declares its image without building it",
           "port_key": "portal_tailnet",
           "tailscale_service": "portal"
         },
@@ -1557,36 +1567,42 @@ window.MIOS_SSOT = {
           "listen_env": "PORT",
           "tailscale_service": "open-webui"
         },
-        "code-server": {
+        "guacamole": {
           "class": "K",
           "replicas": 2,
           "data": "replicate",
-          "memory_mib": 2048,
+          "memory_mib": 1024,
           "image_key": "",
-          "port_key": "code_server",
-          "tailscale_service": "code-server"
+          "not_rendered": "nobody could sign in: its database is not in the cluster, its sessions and their logins are written on each host by `mios-gen render-guacamole` and need a secret, and guacd has to run beside it as a second container",
+          "port_key": "guacamole_web",
+          "tailscale_service": "guacamole"
         },
-        "ttyd": {
+        "agent-share": {
           "class": "K",
           "replicas": 2,
           "data": "replicate",
           "memory_mib": 128,
           "image_key": "",
-          "port_key": "ttyd_bash",
-          "tailscale_service": "ttyd"
+          "not_rendered": "the share folder ([paths].srv_agent_share_dir) is node-local, so replicas would each serve their own node's copy: it needs shared storage or a single-holder declaration; its server is a host unit with no image and refuses any bind that is not loopback",
+          "port_key": "agent_share",
+          "tailscale_service": "agent-share"
         }
       },
       "stateful": {
         "replicate_min_good_nodes": 3,
         "block_storage": "",
+        "store_dir": "/var/lib/mios/stateful-backups",
+        "transport": "rsync-ssh",
         "pgvector": {
           "service": "pgvector",
           "data": "pin",
           "on_drain": "restore",
           "state_path": "/var/lib/mios/pgvector",
+          "backup_source": "/var/lib/mios/backups/pgvector",
           "backup_schedule": "*-*-* 03:15:00",
           "backup_keep": 7,
           "backup_target": "other-blade",
+          "backup_peer": "",
           "replicated_by": "streaming-standby"
         },
         "forge": {
@@ -1594,9 +1610,11 @@ window.MIOS_SSOT = {
           "data": "pin",
           "on_drain": "restore",
           "state_path": "/srv/mios/forge",
+          "backup_source": "/srv/mios/forge",
           "backup_schedule": "*-*-* 03:45:00",
           "backup_keep": 7,
           "backup_target": "other-blade",
+          "backup_peer": "",
           "replicated_by": "git-mirror"
         }
       },
@@ -1763,6 +1781,17 @@ window.MIOS_SSOT = {
               "/portal/device",
               "/portal/devices",
               "/portal/desktop",
+              "/portal/home/wallpaper",
+              "/portal/second-factor",
+              "post:/portal/second-factor",
+              "/portal/second-step",
+              "post:/portal/second-step",
+              "/portal/approvals",
+              "post:/portal/approvals/answer",
+              "post:/portal/approvals/open",
+              "post:/portal/approvals/wait",
+              "post:/portal/approvals/connected",
+              "post:/portal/sign-in/second-factor",
               "ws:/v1/events/ws",
               "ws:/portal/term/0",
               "ws:/portal/proxy/0/0"
@@ -1787,12 +1816,16 @@ window.MIOS_SSOT = {
             "proto": "tcp",
             "upstream": "forge_ssh"
           },
+          "ide_ssh": {
+            "enabled": false,
+            "proto": "tcp",
+            "upstream": "ide_ssh"
+          },
           "code_server": {
             "enabled": true,
             "path": "/",
             "upstream": "code_server",
-            "require_auth": true,
-            "credential": "code_server"
+            "require_auth": true
           },
           "ttyd_bash": {
             "enabled": false,
@@ -2044,6 +2077,7 @@ window.MIOS_SSOT = {
       "open_webui_tailnet": 8240,
       "code_server": 8900,
       "devpod_agent": 8910,
+      "ide_ssh": 8920,
       "k3s_api": 8450,
       "guacamole_web": 8220,
       "ceph_dashboard": 8460,
@@ -2278,9 +2312,10 @@ window.MIOS_SSOT = {
           "stride": 10,
           "members": [
             "code_server",
-            "devpod_agent"
+            "devpod_agent",
+            "ide_ssh"
           ],
-          "doc": "Developer surfaces served to a browser."
+          "doc": "Developer surfaces: the IDE in a browser, the DevPod agent, and ssh into the IDE container for an editor app ([ide.ssh])."
         },
         "sidecar": {
           "base": 8560,
@@ -2664,7 +2699,7 @@ window.MIOS_SSOT = {
         "dock_fullscreen_reveal": true,
         "drawer_full_pane": true,
         "drawer_pane_margin_px": 48,
-        "drawer_fill_opacity_pct": 55,
+        "drawer_fill_opacity_pct": 75,
         "glass_states": {
           "focused_pct": 22,
           "tiled_pct": 22,

@@ -1,5 +1,5 @@
 # AI-hint: Cargo manifest for mios-ssh-ca -- the MiOS user SSH CA signer (init, pubkey, tailnet-only certificate issuance) and the mesh SSH trust provisioner (mesh-identity).
-# AI-related: tools/native/Cargo.toml, usr/share/mios/mios.toml [ssh.ca] [ssh.mesh], usr/lib/systemd/system/mios-ssh-ca.service, usr/lib/systemd/system/mios-ssh-mesh-identity.service
+# AI-related: tools/native/Cargo.toml, usr/share/mios/mios.toml, usr/lib/systemd/system/mios-ssh-ca.service, usr/lib/systemd/system/mios-ssh-mesh-identity.service
 
 [package]
 name = "mios-ssh-ca"

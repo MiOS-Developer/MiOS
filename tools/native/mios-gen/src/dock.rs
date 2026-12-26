@@ -5,9 +5,17 @@
 //            sessions in the registry and this session's parent (relaunch: the app restarts there, carrying only what
 //            it saves itself), the SSOT Looking Glass VMs (their desktop streams into a local window; nothing moves
 //            into a VM) and waypipe remotes (only when waypipe is installed and [desktop.dock.targets].waypipe_hosts
-//            lists hosts). A live Wayland client handoff between compositors is reported unsupported with the reason.
+//            lists hosts) and the other MiOS machines on the tailnet ([desktop.dock.targets].mesh: a Flatpak app
+//            closes here and opens on that machine's own desktop, over Tailscale SSH; for a Windows machine, on the
+//            desktop of the MiOS guest it hosts, over the forwarded SSH port the session selector uses). A live
+//            Wayland client handoff between compositors is reported unsupported with the reason.
 //   move     Performs one move and verifies it (the window is on the target output, or a new client of the app mapped
 //            in the target compositor); anything else fails with the reason -- a move is never reported unverified.
+//   receive  The other half of a move between machines, run on the receiving one: opens one installed Flatpak app on
+//            this account's running desktop and waits for its window (--check: only says whether it could; without
+//            --app, whether a desktop is running here at all).
+//   mesh-probe  Asks every other machine that question and keeps the answers for `targets`, which starts it when they
+//            are older than [desktop.dock.targets].mesh_probe_s: a machine without a desktop is offered no apps.
 //   osk      Runs the Phosh on-screen keyboard (stevia) nested in the expanded dock: a small Wayland proxy between the
 //            keyboard and the compositor rewrites its layer surface (full-width, TOP, exclusive) to the dock's own rect
 //            (width x height, bottom margin over the dock bar, centred like the dock, the dock's layer and namespace so
@@ -39,7 +47,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(unix)]
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 type Toml = toml::Value;
 
@@ -156,6 +164,7 @@ pub fn targets_json(
     monitors: &Json,
     sessions: &[Json],
     parent: Option<&Json>,
+    machines: &[Machine],
 ) -> Json {
     let rdp = s(data, "remote.rdp.virtual_output", "HEADLESS-MIOS-RDP");
     let local_label = s(data, "desktop.dock.targets.local_label", "This desktop");
@@ -206,6 +215,16 @@ pub fn targets_json(
             }));
         }
     }
+    // Before the VMs, so a narrow dock shows the machines without scrolling; the ones that take no apps come last.
+    let (ready, none): (Vec<_>, Vec<_>) = machines.iter().partition(|m| m.refusal.is_none());
+    for m in ready.into_iter().chain(none) {
+        let mv = match &m.refusal {
+            Some(why) => json!({"method": "none", "live_state": false, "note": format!("Apps cannot open there: {why}")}),
+            None => json!({"method": "mesh-relaunch", "live_state": false,
+                     "note": "The app closes here and opens on that machine's desktop. Only a Flatpak app installed there moves; its files stay on this machine unless the app syncs them."}),
+        };
+        out.push(json!({"id": format!("mesh:{}", m.peer.name), "kind": "mesh", "label": m.peer.name, "guest": m.peer.guest, "available": true, "move": mv}));
+    }
     if get(data, "vm.looking_glass.enabled")
         .and_then(Toml::as_bool)
         .unwrap_or(false)
@@ -234,6 +253,7 @@ pub fn targets_json(
         "methods": {
             "monitor-move": {"supported": true},
             "relaunch": {"supported": true},
+            "mesh-relaunch": {"supported": true},
             "waypipe": {"supported": waypipe, "reason": if waypipe { "" } else { "waypipe is not installed" }},
             "wayland-handoff": {"supported": false, "reason": "A live Wayland client cannot be moved between compositors: its surfaces, buffers and protocol objects belong to one display connection, and only toolkits that rebuild all of them on a new connection (Qt 6.6+ with QT_WAYLAND_RECONNECT, for a compositor restart) survive a switch. No reconnecting proxy for arbitrary apps is shipped; MiOS relaunches instead."},
             "vm-stream": {"supported": true},
@@ -255,7 +275,8 @@ pub fn targets(root: &Path, address: Option<&str>) -> Result<Json, String> {
         .into_iter()
         .map(|(_, j)| j)
         .collect();
-    let mut v = targets_json(&data, &me, &monitors, &sessions, desc.as_ref());
+    let machines = mesh_state(root, &data, &me.runtime);
+    let mut v = targets_json(&data, &me, &monitors, &sessions, desc.as_ref(), &machines);
     // With a window: how THIS app would move to each target (migrate / stream / live), shown by the dock per chip.
     if let Some(a) = address {
         let clients = me.json("clients")?;
@@ -266,7 +287,8 @@ pub fn targets(root: &Path, address: Option<&str>) -> Result<Json, String> {
             let how = match t["move"]["method"].as_str().unwrap_or("none") {
                 "monitor-move" => "live",
                 "relaunch" | "waypipe-relaunch" if p.migrate => "migrate",
-                "relaunch" | "waypipe-relaunch" => "stream-unavailable",
+                "mesh-relaunch" if p.kind == "flatpak" => "migrate",
+                "relaunch" | "waypipe-relaunch" | "mesh-relaunch" => "stream-unavailable",
                 _ => {
                     if t.get("stream").is_some() {
                         "stream-only"
@@ -326,10 +348,17 @@ pub fn classify(
             migrate: true,
         };
     }
-    if cgroup.contains("app-flatpak-") {
+    if let Some(scope) = cgroup.split("app-flatpak-").nth(1) {
+        // app-flatpak-<id>-<number>.scope: the id, not the window class, is what `flatpak run` takes.
+        let id = scope
+            .split('/')
+            .next()
+            .and_then(|u| u.trim_end().strip_suffix(".scope"))
+            .and_then(|u| u.rsplit_once('-'))
+            .map_or_else(|| class.to_owned(), |(id, _)| id.replace("\\x2d", "-"));
         return AppPolicy {
             kind: "flatpak",
-            app_id: class.to_owned(),
+            app_id: id,
             migrate: true,
         };
     }
@@ -473,8 +502,468 @@ pub fn move_window(
                 thread::sleep(Duration::from_millis(100));
             }
         }
+        "mesh-relaunch" => {
+            let peer = Peer {
+                name: target.trim_start_matches("mesh:").to_owned(),
+                guest: t["guest"].as_str().map(str::to_owned),
+            };
+            let machine = &peer.name;
+            let pid = win["pid"].as_u64().filter(|p| *p > 1).ok_or("window has no process")?;
+            let class = win["class"].as_str().unwrap_or_default();
+            let policy = policy_for(&data, pid, class);
+            if policy.kind != "flatpak" || !flatpak_id_ok(&policy.app_id) {
+                return Err(format!("{class} is not a Flatpak app: only those can move to another machine"));
+            }
+            let others = clients.as_array().into_iter().flatten()
+                .filter(|c| c["address"] != address)
+                .filter(|c| c["pid"].as_u64().is_some_and(|p| policy_for(&data, p, c["class"].as_str().unwrap_or_default()) == policy)).count();
+            if others > 0 {
+                return Err(format!("{} has {others} more window(s) open here: close them first, then move it", policy.app_id));
+            }
+            if dry_run {
+                return Ok(json!({"target": target, "method": method, "dry_run": true, "argv": mesh_argv(&data, &peer, Some(&policy.app_id), false)?, "close_source": true}));
+            }
+            // Ask first: nothing closes here unless the app can open there.
+            mesh_receive(&data, &peer, Some(&policy.app_id), true)?;
+            me.eval(&format!("hl.dispatch(hl.dsp.window.close({{window = {}}}))", lua_str(&format!("address:{address}"))))?;
+            let until = Instant::now() + Duration::from_millis(n(&data, "desktop.dock.targets.close_timeout_ms", 5000) as u64);
+            while find_client(&me.json("clients")?, address).is_some() {
+                if Instant::now() > until {
+                    return Err(format!("{} did not close here (it may be asking to save), so it was not opened on {machine}", policy.app_id));
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            match mesh_receive(&data, &peer, Some(&policy.app_id), false) {
+                Ok(got) => Ok(json!({"target": target, "method": method, "moved": true, "live_state": false, "machine": machine, "address": got["address"], "class": got["class"]})),
+                Err(why) => Err(match open_flatpak(&policy.app_id, None) {
+                    Ok(_) => format!("{why}; opened {} here again", policy.app_id),
+                    Err(e) => format!("{why}; opening {} here again failed too: {e}", policy.app_id),
+                }),
+            }
+        }
         "waypipe-relaunch" => Err("waypipe moves are listed but not performed by this build: start the app on the host with `waypipe ssh <host> <app>`".into()),
         _ => Err(format!("{target}: {}", t["move"]["note"].as_str().unwrap_or("this target cannot receive windows"))),
+    }
+}
+
+// ---- moves between machines ----------------------------------------------------------------------------------------
+/// Another MiOS machine by its tailnet name. `guest` is set for a Windows machine: the name its MiOS guest's SSH host
+/// key is trusted under ("<host>" + [guacamole].guest_suffix, as in the session selector), because the guest has no
+/// tailnet address of its own and is reached on the port its host forwards.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Peer {
+    name: String,
+    guest: Option<String>,
+}
+/// The other MiOS machines a window can go to: online Linux peers carrying a [tailscale.services] host tag, and online
+/// Windows peers tagged as the host of a MiOS guest. A WSL guest runs no tailscaled of its own, so it offers none.
+fn mesh_machines(data: &Toml) -> Vec<Peer> {
+    use mios_service_core::tailnet::{Settings, Source, View, WSL_INTEROP};
+    let on = get(data, "desktop.dock.targets.mesh").and_then(Toml::as_bool) == Some(true);
+    if !on || Path::new(WSL_INTEROP).exists() {
+        return Vec::new();
+    }
+    match Settings::from_doc(data, false) {
+        Ok(set) if set.source == Source::Tailscaled => {
+            let view = View::discover(&set);
+            let peers: Vec<Json> = view.peers().into_iter().cloned().collect();
+            machines_of(
+                &peers,
+                &strs(data, "tailscale.services.host_tags"),
+                &guest_tags(data),
+                s(data, "guacamole.guest_suffix", ""),
+            )
+        }
+        _ => Vec::new(),
+    }
+}
+/// The tags of the [[remote.sessions.roles]] a guest holds behind its host (reach_via).
+fn guest_tags(data: &Toml) -> Vec<String> {
+    let text = |r: &Toml, k: &str| r.get(k).and_then(Toml::as_str).map(str::to_owned);
+    get(data, "remote.sessions.roles")
+        .and_then(Toml::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|r| strs(r, "reach_via").iter().any(|v| v == "windows"))
+        .flat_map(|r| {
+            let mut tags = strs(r, "tailscale_tags");
+            tags.extend(text(r, "tailscale_tag"));
+            tags
+        })
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+fn machines_of(
+    peers: &[Json],
+    host_tags: &[String],
+    guest_tags: &[String],
+    guest_suffix: &str,
+) -> Vec<Peer> {
+    let tagged = |p: &Json, tags: &[String]| {
+        let has = p["Tags"].as_array().into_iter().flatten();
+        has.filter_map(Json::as_str)
+            .any(|t| tags.iter().any(|h| h == t))
+    };
+    let mut out: Vec<Peer> = peers
+        .iter()
+        .filter(|p| p["Online"] == true && tagged(p, host_tags))
+        .filter_map(|p| {
+            let name = p["DNSName"].as_str()?.split('.').next()?.to_owned();
+            let guest = match p["OS"].as_str()? {
+                "linux" => None,
+                "windows" if !guest_suffix.is_empty() && tagged(p, guest_tags) => {
+                    Some(format!("{name}{guest_suffix}"))
+                }
+                _ => return None,
+            };
+            let ok = machine_ok(&name) && guest.as_deref().is_none_or(machine_ok);
+            ok.then_some(Peer { name, guest })
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+/// Another machine the dock offers, and why no app can open there as far as the last answer goes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Machine {
+    peer: Peer,
+    refusal: Option<String>,
+}
+fn now_s() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+/// {"asked": when, "refused": {machine: reason}}: what `dock mesh-probe` last heard, per login session.
+fn mesh_answers(runtime: &Path) -> PathBuf {
+    runtime.join("mios/dock-mesh.json")
+}
+fn write_answers(path: &Path, v: &Json) -> Result<(), String> {
+    let tmp = path.with_extension(format!("{}.new", std::process::id()));
+    fs::create_dir_all(path.parent().unwrap_or(Path::new("/")))
+        .and_then(|()| fs::write(&tmp, v.to_string()))
+        .and_then(|()| fs::rename(&tmp, path))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+/// The machines with their last answers. A machine nobody has asked yet is offered (a move asks it first anyway), and
+/// answers older than [desktop.dock.targets].mesh_probe_s are asked for again without the dock waiting for them.
+fn mesh_state(root: &Path, data: &Toml, runtime: &Path) -> Vec<Machine> {
+    let peers = mesh_machines(data);
+    if peers.is_empty() {
+        return Vec::new();
+    }
+    let path = mesh_answers(runtime);
+    let mut last: Json = fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_else(|| json!({"refused": {}}));
+    let every = n(data, "desktop.dock.targets.mesh_probe_s", 60).max(1) as u64;
+    if now_s().abs_diff(last["asked"].as_u64().unwrap_or(0)) >= every {
+        last["asked"] = json!(now_s());
+        // Recorded before the start, so the next poll does not start a second one.
+        if write_answers(&path, &last).is_ok() {
+            if let Ok(exe) = env::current_exe() {
+                let mut cmd = Command::new(exe);
+                cmd.args(["dock", "mesh-probe", "--root"])
+                    .arg(root)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                let _ = own_process_group(&mut cmd).and_then(|()| cmd.spawn().map_err(|e| e.to_string()));
+            }
+        }
+    }
+    with_answers(peers, &last)
+}
+fn with_answers(peers: Vec<Peer>, last: &Json) -> Vec<Machine> {
+    peers
+        .into_iter()
+        .map(|peer| Machine {
+            refusal: last["refused"][&peer.name].as_str().map(str::to_owned),
+            peer,
+        })
+        .collect()
+}
+/// Ask every machine whether a desktop is running there, all at once, and keep the answers.
+pub fn mesh_probe(root: &Path) -> Result<Json, String> {
+    let data = ssot(root)?;
+    let runtime =
+        PathBuf::from(env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR missing")?);
+    let refused: serde_json::Map<String, Json> = thread::scope(|scope| {
+        let asked: Vec<_> = mesh_machines(&data)
+            .into_iter()
+            .map(|m| {
+                let data = &data;
+                scope.spawn(move || {
+                    let why = mesh_receive(data, &m, None, true).err()?;
+                    Some((m.name, json!(why)))
+                })
+            })
+            .collect();
+        asked
+            .into_iter()
+            .filter_map(|t| t.join().ok().flatten())
+            .collect()
+    });
+    let v = json!({"asked": now_s(), "refused": refused});
+    write_answers(&mesh_answers(&runtime), &v)?;
+    Ok(v)
+}
+fn machine_ok(m: &str) -> bool {
+    !m.is_empty()
+        && !m.starts_with('-')
+        && m.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+/// A Flatpak application id, and nothing a shell or an option parser reads as anything else (it goes over SSH).
+fn flatpak_id_ok(id: &str) -> bool {
+    id.contains('.')
+        && id.starts_with(|c: char| c.is_ascii_alphabetic())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+/// `mios-gen dock receive` on the other machine, as this account ([terminal.sessions].ssh_user when set). Tailscale SSH
+/// proves both machines and the tailnet policy decides who may sign in, so no key or password is involved. A Windows
+/// machine's guest is reached with this account's mesh identity instead, and only under a host key already trusted.
+fn mesh_argv(data: &Toml, peer: &Peer, app: Option<&str>, check: bool) -> Result<Vec<String>, String> {
+    let user = match s(data, "terminal.sessions.ssh_user", "") {
+        "" => env::var("USER").unwrap_or_default(),
+        u => u.to_owned(),
+    };
+    let machine = &peer.name;
+    if !machine_ok(machine)
+        || !peer.guest.as_deref().is_none_or(machine_ok)
+        || !app.map_or(check, flatpak_id_ok)
+        || user.is_empty()
+        || user.starts_with('-')
+        || !user
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(format!("cannot ask {user}@{machine} to open {:?}", app.unwrap_or_default()));
+    }
+    let mut v: Vec<String> = match &peer.guest {
+        None => ["tailscale", "ssh"].map(str::to_owned).into(),
+        Some(alias) => {
+            let port = n(data, "ports.ssh_wsl", 0);
+            if !(1..=65535).contains(&port) {
+                return Err("[ports].ssh_wsl is no usable port".into());
+            }
+            let mut v: Vec<String> = ["ssh", "-p"].map(str::to_owned).into();
+            v.push(port.to_string());
+            let identity = s(data, "terminal.sessions.mesh_identity_file", "");
+            if !identity.is_empty() {
+                // ssh expands the "~/" of -i itself.
+                v.extend(["-i".to_owned(), identity.to_owned()]);
+            }
+            let mut opts = vec![
+                "BatchMode=yes".to_owned(),
+                format!("ConnectTimeout={}", n(data, "terminal.sessions.ssh_timeout_s", 3)),
+                "StrictHostKeyChecking=yes".to_owned(),
+                format!("HostKeyAlias={alias}"),
+            ];
+            let known = s(data, "terminal.sessions.known_hosts_file", "");
+            if !known.is_empty() {
+                opts.push(format!("GlobalKnownHostsFile={known}"));
+            }
+            v.extend(opts.into_iter().flat_map(|o| ["-o".to_owned(), o]));
+            v
+        }
+    };
+    v.push(format!("{user}@{machine}"));
+    v.extend(["mios-gen", "dock", "receive"].map(str::to_owned));
+    v.extend(app.iter().flat_map(|a| ["--app".to_owned(), (*a).to_owned()]));
+    if check {
+        v.push("--check".into());
+    }
+    Ok(v)
+}
+#[cfg(unix)]
+fn mesh_receive(data: &Toml, peer: &Peer, app: Option<&str>, check: bool) -> Result<Json, String> {
+    use mios_service_core::tailnet::{run_bounded, Invocation};
+    let machine = &peer.name;
+    let wait = n(data, "desktop.dock.targets.mesh_timeout_ms", 10000)
+        + if check {
+            0
+        } else {
+            n(data, "desktop.dock.targets.relaunch_timeout_ms", 15000)
+        };
+    let inv = Invocation {
+        argv: mesh_argv(data, peer, app, check)?,
+        run_as: None,
+    };
+    let out = run_bounded(&inv, Instant::now() + Duration::from_millis(wait.max(0) as u64))
+        .map_err(|e| format!("{machine}: {e}"))?;
+    if out.status.success() {
+        return serde_json::from_slice(&out.stdout)
+            .map_err(|e| format!("{machine} gave no receipt: {e}"));
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    if app.is_none() && err.contains("--app <APP>") {
+        // It takes apps but predates the question without one; the move asks again with the app.
+        return Ok(json!({"ready": true}));
+    }
+    Err(if err.contains("unrecognized subcommand") {
+        format!("{machine} runs an older MiOS that cannot receive windows yet")
+    } else {
+        let last = err.lines().rev().find(|l| !l.trim().is_empty());
+        format!("{machine}: {}", last.unwrap_or("no answer").trim())
+    })
+}
+#[cfg(not(unix))]
+fn mesh_receive(_: &Toml, peer: &Peer, _: Option<&str>, _: bool) -> Result<Json, String> {
+    Err(format!("{}: moving a window there needs a Unix host", peer.name))
+}
+
+/// Start a Flatpak app as a unit of this account's session manager: it gets the desktop's own environment and outlives
+/// the SSH call or dock that asked for it. `on` names the desktop where the session manager does not (a WSL guest's).
+/// Returns the name of the unit the app runs in.
+fn open_flatpak(app: &str, on: Option<&Instance>) -> Result<String, String> {
+    let started = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let unit = format!("mios-dock-open-{}-{started}.service", std::process::id());
+    let mut cmd = Command::new("systemd-run");
+    cmd.args(["--user", "--collect", "--quiet", "--slice=app.slice"])
+        .arg(format!("--unit={unit}"));
+    if let Some(me) = on {
+        let socket = me.wayland.file_name().unwrap_or_default().to_string_lossy();
+        cmd.arg(format!("--setenv=WAYLAND_DISPLAY={socket}"))
+            .arg(format!("--setenv=HYPRLAND_INSTANCE_SIGNATURE={}", me.signature));
+    }
+    let out = cmd
+        .arg("--")
+        .args(["/usr/libexec/mios/mios-flatpak-run", app])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("systemd-run: {e}"))?;
+    if out.status.success() {
+        Ok(unit)
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+    }
+}
+
+/// The app has ended: its unit is gone, and no older copy of it runs that it could have handed the request to.
+fn app_ended(app: &str, unit_active: bool, flatpak_ps: Option<&str>) -> bool {
+    !unit_active && flatpak_ps.is_some_and(|ps| !ps.lines().any(|l| l.trim() == app))
+}
+
+/// Anything that cannot be asked counts as still running, so the caller falls back to its own time limit.
+fn flatpak_ended(app: &str, unit: &str) -> bool {
+    let active = Command::new("systemctl")
+        .args(["--user", "is-active", "--quiet", unit])
+        .status()
+        .map_or(true, |s| s.success());
+    if active {
+        return false;
+    }
+    let ps = Command::new("flatpak")
+        .args(["ps", "--columns=application"])
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    app_ended(app, active, ps.as_deref())
+}
+
+/// The desktop the session manager names; an SSH login has none of its own in its environment.
+fn desktop_here() -> Result<Instance, String> {
+    let out = Command::new("systemctl")
+        .args(["--user", "show-environment"])
+        .output()
+        .map_err(|e| format!("systemctl: {e}"))?;
+    let env_text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let var = |k: &str| {
+        env_text
+            .lines()
+            .find_map(|l| l.strip_prefix(k)?.strip_prefix('='))
+            .map(str::to_owned)
+    };
+    let none = "no MiOS desktop is running for this account";
+    let runtime = PathBuf::from(
+        var("XDG_RUNTIME_DIR")
+            .or_else(|| env::var("XDG_RUNTIME_DIR").ok())
+            .ok_or(none)?,
+    );
+    // A WSL guest's desktop runs on a virtual screen and keeps its names out of the session manager: WSLg holds those.
+    let (signature, socket) = var("HYPRLAND_INSTANCE_SIGNATURE")
+        .zip(var("WAYLAND_DISPLAY"))
+        .or_else(|| mios_service_core::remote_avail::live_instance(&runtime, Path::new("/proc")))
+        .ok_or(none)?;
+    let me = Instance {
+        wayland: runtime.join(socket),
+        signature,
+        runtime,
+    };
+    me.json("monitors").map_err(|e| format!("{none} ({e})"))?;
+    Ok(me)
+}
+
+pub fn receive(root: &Path, app: Option<&str>, check: bool) -> Result<Json, String> {
+    if let Some(app) = app.filter(|a| !flatpak_id_ok(a)) {
+        return Err(format!("{app:?} is not a Flatpak application id"));
+    }
+    let data = ssot(root)?;
+    if get(&data, "desktop.dock.targets.mesh").and_then(Toml::as_bool) != Some(true) {
+        return Err("this machine does not take windows from others ([desktop.dock.targets].mesh)".into());
+    }
+    let me = desktop_here()?;
+    let Some(app) = app else {
+        return if check {
+            Ok(json!({"ready": true}))
+        } else {
+            Err("--app is needed to open one".into())
+        };
+    };
+    let known = Command::new("flatpak")
+        .args(["info", "--show-ref", app])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("flatpak: {e}"))?;
+    if !known.status.success() {
+        return Err(format!("{app} is not installed here"));
+    }
+    if check {
+        return Ok(json!({"app": app, "ready": true}));
+    }
+    let clients = || -> Result<Vec<Json>, String> {
+        Ok(me.json("clients")?.as_array().cloned().unwrap_or_default())
+    };
+    let before: HashSet<String> = clients()?
+        .iter()
+        .filter_map(|c| c["address"].as_str().map(str::to_owned))
+        .collect();
+    let unit = open_flatpak(app, Some(&me))?;
+    let deadline = Instant::now()
+        + Duration::from_millis(n(&data, "desktop.dock.targets.relaunch_timeout_ms", 15000) as u64);
+    let mut ended = false;
+    loop {
+        // By the app's own id, not the window class: many apps name their windows differently.
+        if let Some(c) = clients()?.into_iter().find(|c| {
+            c["address"].as_str().is_some_and(|a| !before.contains(a))
+                && policy_for(
+                    &data,
+                    c["pid"].as_u64().unwrap_or(0),
+                    c["class"].as_str().unwrap_or_default(),
+                )
+                .app_id
+                    == app
+        }) {
+            return Ok(json!({"app": app, "address": c["address"], "class": c["class"]}));
+        }
+        // Said only after one more look at the windows.
+        if ended {
+            return Err(format!("{app} closed or crashed before it showed a window"));
+        }
+        if Instant::now() > deadline {
+            return Err(format!("{app} started but showed no window in time"));
+        }
+        ended = flatpak_ended(app, &unit);
+        thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -863,6 +1352,16 @@ mod tests {
     }
 
     #[test]
+    fn a_crashed_app_is_told_from_one_that_is_still_starting() {
+        let app = "org.example.App";
+        assert!(app_ended(app, false, Some("")));
+        assert!(app_ended(app, false, Some("org.example.App.Devel\n")));
+        assert!(!app_ended(app, true, Some("")));
+        assert!(!app_ended(app, false, Some("org.other.App\norg.example.App\n")));
+        assert!(!app_ended(app, false, None));
+    }
+
+    #[test]
     fn layer_surface_lands_in_the_dock() {
         let mut t = Tracker::default();
         let r = rect();
@@ -937,6 +1436,13 @@ mod tests {
             (f.kind, f.migrate, f.app_id.as_str()),
             ("flatpak", true, "org.gnome.Calculator")
         );
+        let c = classify(
+            "0::/user.slice/app.slice/app-flatpak-com.google.ChromeDev-4567.scope\n",
+            None,
+            "google-chrome-unstable",
+            &none,
+        );
+        assert_eq!((c.kind, c.app_id.as_str()), ("flatpak", "com.google.ChromeDev"));
         assert_eq!(
             classify("0::/machine.slice/libpod-abc.scope", None, "x", &none).kind,
             "container"
@@ -955,6 +1461,13 @@ mod tests {
         assert_eq!((n.kind, n.migrate), ("native", false));
     }
 
+    fn linux(name: &str) -> Peer {
+        Peer {
+            name: name.into(),
+            guest: None,
+        }
+    }
+
     #[test]
     fn targets_report_honest_capabilities() {
         let data: Toml = toml::from_str(
@@ -971,7 +1484,17 @@ mod tests {
             json!({"instance": "sig-me", "state": "running"}),
             json!({"instance": "sig-n", "state": "running", "seat": "dockhud", "user": "dockhud", "runtime": "/run/x/n", "wayland_display": "wayland-1"}),
         ];
-        let v = targets_json(&data, &me, &mons, &sessions, None);
+        let v = targets_json(
+            &data,
+            &me,
+            &mons,
+            &sessions,
+            None,
+            &with_answers(
+                vec![linux("mios-vm"), linux("mios-b")],
+                &json!({"refused": {"mios-vm": "mios-vm: no MiOS desktop is running for this account"}}),
+            ),
+        );
         let ts = v["targets"].as_array().unwrap();
         let by = |id: &str| ts.iter().find(|t| t["id"] == id).cloned().unwrap();
         assert_eq!(by("output:DP-1")["move"]["method"], "monitor-move");
@@ -984,7 +1507,74 @@ mod tests {
         );
         assert_eq!(by("vm:vm-a")["move"]["method"], "none");
         assert_eq!(v["methods"]["wayland-handoff"]["supported"], false);
+        assert_eq!(by("mesh:mios-b")["move"]["method"], "mesh-relaunch");
+        assert_eq!(by("mesh:mios-b")["move"]["live_state"], false);
+        // a machine that said it has no desktop keeps its button but takes no apps
+        assert_eq!(by("mesh:mios-vm")["move"]["method"], "none");
+        assert!(by("mesh:mios-vm")["move"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("no MiOS desktop"));
+        let at = |id: &str| ts.iter().position(|t| t["id"] == id).unwrap();
+        assert!(at("mesh:mios-b") < at("mesh:mios-vm") && at("mesh:mios-vm") < at("vm:vm-a"));
         // waypipe is offered only as available as the binary is
         assert_eq!(by("waypipe:node2")["available"], which("waypipe"));
+    }
+
+    #[test]
+    fn only_online_tagged_machines_with_a_mios_desktop_are_offered() {
+        let peer = |dns: &str, os: &str, online: bool, tags: Json| json!({"DNSName": dns, "OS": os, "Online": online, "Tags": tags});
+        let blade = json!(["tag:mios-blade"]);
+        let peers = [
+            peer("mios-ps5.tail.ts.net.", "linux", true, blade.clone()),
+            peer("mios-off.tail.ts.net.", "linux", false, blade.clone()),
+            peer("mios-win.tail.ts.net.", "windows", true, blade.clone()),
+            peer("mios-host.tail.ts.net.", "windows", true, json!(["tag:mios-dev"])),
+            peer("phone.tail.ts.net.", "linux", true, Json::Null),
+            peer("cloud.tail.ts.net.", "linux", true, json!(["tag:mios"])),
+            peer("-oProxyCommand=x.tail.ts.net.", "linux", true, blade),
+        ];
+        let data: Toml = toml::from_str("[[remote.sessions.roles]]\nid = \"blade\"\ntailscale_tag = \"tag:mios-blade\"\n[[remote.sessions.roles]]\nid = \"dev\"\ntailscale_tag = \"tag:mios-dev\"\nreach_via = [\"windows\"]\n").unwrap();
+        let guests = guest_tags(&data);
+        assert_eq!(guests, ["tag:mios-dev"]);
+        let hosts = ["tag:mios-blade".to_owned(), "tag:mios-dev".to_owned()];
+        // a Windows machine is offered for the MiOS guest it hosts, never for itself
+        let host = Peer {
+            name: "mios-host".into(),
+            guest: Some("mios-host-dev".into()),
+        };
+        assert_eq!(machines_of(&peers, &hosts, &guests, "-dev"), [host, linux("mios-ps5")]);
+        assert_eq!(machines_of(&peers, &hosts, &guests, ""), [linux("mios-ps5")]);
+        assert!(machines_of(&peers, &[], &guests, "-dev").is_empty());
+    }
+
+    #[test]
+    fn a_machine_is_asked_only_for_a_plain_flatpak_id() {
+        let data: Toml = toml::from_str("[ports]\nssh_wsl = 22\n[terminal.sessions]\nssh_user = \"user\"\nmesh_identity_file = \"~/.ssh/k\"\nknown_hosts_file = \"/etc/ssh/known\"\n").unwrap();
+        let ps5 = linux("mios-ps5");
+        assert_eq!(
+            mesh_argv(&data, &ps5, Some("org.gnome.Loupe"), true).unwrap().join(" "),
+            "tailscale ssh user@mios-ps5 mios-gen dock receive --app org.gnome.Loupe --check"
+        );
+        for bad in ["org.x;reboot", "org.x $(id)", "--root=.x", "loupe", ""] {
+            assert!(mesh_argv(&data, &ps5, Some(bad), false).is_err(), "{bad}");
+        }
+        assert!(mesh_argv(&data, &linux("-oProxyCommand"), Some("org.gnome.Loupe"), false).is_err());
+        assert_eq!(
+            mesh_argv(&data, &ps5, None, true).unwrap().join(" "),
+            "tailscale ssh user@mios-ps5 mios-gen dock receive --check"
+        );
+        assert!(mesh_argv(&data, &ps5, None, false).is_err());
+        // a Windows machine's guest: its forwarded port, this account's mesh key, and only a host key already trusted
+        let mut host = Peer {
+            name: "mios-host".into(),
+            guest: Some("mios-host-dev".into()),
+        };
+        assert_eq!(
+            mesh_argv(&data, &host, Some("org.gnome.Loupe"), false).unwrap().join(" "),
+            "ssh -p 22 -i ~/.ssh/k -o BatchMode=yes -o ConnectTimeout=3 -o StrictHostKeyChecking=yes -o HostKeyAlias=mios-host-dev -o GlobalKnownHostsFile=/etc/ssh/known user@mios-host mios-gen dock receive --app org.gnome.Loupe"
+        );
+        host.guest = Some("x y".into());
+        assert!(mesh_argv(&data, &host, None, true).is_err());
     }
 }

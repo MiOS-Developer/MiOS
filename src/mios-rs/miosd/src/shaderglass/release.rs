@@ -1,5 +1,5 @@
 // AI-hint: miosd shaderglass release: host install (newest release vs GitHub's sha256, WineCap via rootless podman, staged tree swapped into update_dir) and the image bake (the [build.pins] release, WineCap by make, GPL-3 source beside it).
-// AI-related: src/mios-rs/miosd/src/shaderglass.rs, src/mios-rs/miosd/src/shaderglass/zip.rs, usr/share/mios/shaderglass/winecap-build/Containerfile, usr/share/mios/shaderglass/patches/, usr/share/mios/mios.toml [desktop.shaderglass] [build.pins.shaderglass], automation/65-bake-hyprland.sh
+// AI-related: src/mios-rs/miosd/src/shaderglass.rs, src/mios-rs/miosd/src/shaderglass/zip.rs, usr/share/mios/shaderglass/winecap-build/Containerfile, usr/share/mios/shaderglass/patches/, usr/share/mios/mios.toml, automation/65-bake-hyprland.sh
 //! Two steps, so root never runs the network or the builder: `install` (as the desktop user) resolves,
 //! downloads, verifies, extracts, builds WineCap and stages the complete tree with its INSTALLED.json;
 //! it then installs the stage when it can write update_dir (or --dest), else prints the root step,

@@ -23,7 +23,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "usr/lib/mios"))
-from mios_agent_tui import monitor_services, service_strip, AgentView, InventoryDetails, SystemSummary, clean, peer_name, sync_rows
+from mios_agent_tui import monitor_services, service_strip, AgentView, InventoryDetails, SystemSummary, clean, peer_name, sync_rows, workspace_labels
 from textual.app import App
 from textual.events import MouseScrollDown
 from textual.widgets import Button, DataTable, Input, Static, TabbedContent
@@ -336,6 +336,61 @@ class TestAgentTui(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
         self.assertEqual(app.return_value, "codex")
 
+    async def test_f1_rechecks_client_installation_and_preserves_selection(self):
+        initial = [dict(row, installed=row["name"] != "codex") for row in CLIENTS]
+        current = [dict(row, installed=row["name"] != "claude") for row in reversed(CLIENTS)]
+        current.append({"name": "outside", "installed": True})
+        for lean in (False, True):
+            with self.subTest(lean=lean), patch.object(monitor, "_monitor_request", return_value={"agents": current}) as probe:
+                app = monitor.MiosMonitorApp(client_chooser=lean, ui_mode="clients", collectors=False,
+                                             ui_request={"agents": initial})
+                async with app.run_test(size=(35, 12)) as pilot:
+                    await pilot.pause()
+                    table = app.query_one("#client-table", DataTable)
+                    table.move_cursor(row=1)
+                    field = app.query_one("#client-input", Input)
+                    field.value = "codex"
+                    self.assertEqual(table.get_row("codex")[2].plain, "Missing")
+                    if not lean:
+                        await pilot.press("f3")
+                    probe.assert_not_called()
+                    await pilot.press("f1")
+                    await app.workers.wait_for_complete()
+                    await pilot.pause()
+                    probe.assert_called_once()
+                    self.assertEqual(field.value, "codex")
+                    self.assertEqual(table.cursor_row, 1)
+                    self.assertEqual(table.get_row_at(1)[1].plain, "codex")
+                    self.assertEqual(table.get_row("codex")[2].plain, "MCP")
+                    self.assertEqual(table.get_row("claude")[2].plain, "Missing")
+                    self.assertEqual(table.row_count, len(initial))
+                    await pilot.press("enter")
+                    self.assertEqual(app.return_value, "codex")
+
+    async def test_f1_coalesces_and_keeps_last_inventory_on_failure(self):
+        entered, release = threading.Event(), threading.Event()
+        def slow_probe():
+            entered.set()
+            release.wait(4)
+            raise OSError("probe unavailable")
+
+        with patch.object(monitor, "_monitor_request", side_effect=slow_probe) as probe:
+            app = monitor.MiosMonitorApp(client_chooser=True, ui_request={"agents": CLIENTS})
+            async with app.run_test(size=(35, 12)) as pilot:
+                await pilot.pause()
+                await pilot.press("f1")
+                try:
+                    self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                    await pilot.press("f1", "c")
+                    self.assertEqual(app.query_one("#client-input", Input).value, "c")
+                    probe.assert_called_once()
+                finally:
+                    release.set()
+                await app.workers.wait_for_complete()
+                self.assertIn("failed", str(app.query_one("#client-status", Static).render()))
+                self.assertEqual(app.query_one(DataTable).get_row("codex")[2].plain, "MCP")
+                self.assertFalse(app.query_one(monitor.ClientView).probing)
+
     async def test_keyboard_table_selection(self):
         app = self.app()
         async with app.run_test(size=(35, 19)) as pilot:
@@ -344,7 +399,8 @@ class TestAgentTui(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
         self.assertEqual(app.return_value, "codex")
 
-    async def test_views_share_one_app_and_resize_without_restarting(self):
+    @patch.object(monitor, "_monitor_request", return_value={"agents": CLIENTS})
+    async def test_views_share_one_app_and_resize_without_restarting(self, _probe):
         with patch.object(monitor, "get_services", return_value=[("agent-pipe", 0, True)]), patch.object(monitor, "get_telemetry", return_value=(10, 20, 30, 0, "1.0")):
             app = self.app()
             async with app.run_test(size=(35, 19)) as pilot:
@@ -387,6 +443,47 @@ class TestAgentTui(unittest.IsolatedAsyncioTestCase):
                 await pilot.press(*(["down"] * len(CLIENTS)), "enter")
                 await pilot.pause()
             self.assertEqual(app.return_value, "aider", "last client stays reachable in the short viewport")
+
+    async def test_native_peer_mail_receipts_render_only_as_compact_secondary_detail(self):
+        data = copy.deepcopy(SNAPSHOT)
+        data["agents"] = [{"agent_id": "worker-native", "label": "Native registration",
+                           "online": True, "pending": 1}]
+        app = self.app(mode="agents", observer=lambda: copy.deepcopy(data))
+        async with app.run_test(size=(35, 19)) as pilot:
+            await pilot.pause()
+            view = app.query_one(AgentView)
+            view.set_scope("agents")
+            with tempfile.TemporaryDirectory() as root:
+                launch = "a" * 64
+                path = Path(root) / "worker-launches" / (launch + ".json")
+                path.parent.mkdir()
+                for status, expected in (
+                    (None, None),
+                    ("submitted", "Peer mail: turn submitted"),
+                    ("terminal_unacked", "Peer mail: still unacked"),
+                    ("terminal_not_in_queue", "Peer mail: no longer queued"),
+                    ("arbitrary unsafe text", None),
+                    (["terminal_unacked"], None),
+                ):
+                    with self.subTest(status=status):
+                        receipt = dict(launch_id=launch, pane="%9", worker_id="worker-native",
+                                       task_id="T-1", state="cli_started", headless_status="waiting")
+                        if status is not None:
+                            receipt["peer_wake_status"] = status
+                        path.write_text(json.dumps(receipt), encoding="utf-8")
+                        with patch("mios_agent_tui.subprocess.run", return_value=SimpleNamespace(
+                                stdout=f"%9\t{launch}\t\tExisting task title\n")):
+                            view.worker_labels = workspace_labels(root)
+                        view.render_snapshot(copy.deepcopy(data))
+                        item = next(r for r in view.inventory.values() if r["cells"][0] == "Existing task title")
+                        self.assertEqual(item["cells"], ("Existing task title", "Online", "Agent"))
+                        self.assertEqual(item["work"], "waiting")
+                        self.assertNotIn("arbitrary unsafe text", item["detail"])
+                        if expected:
+                            self.assertTrue(item["detail"].startswith(expected))
+                            self.assertIn(expected, str(app.query_one("#agent-detail", Static).render()))
+                        else:
+                            self.assertNotIn("Peer mail:", item["detail"])
 
     async def test_poll_preserves_cursor_and_failure_is_visible(self):
         app = self.app(mode="agents")
@@ -1042,7 +1139,8 @@ class TestDesktopPanel(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(collect.call_count, 1)
             app.collectors_enabled = False
 
-    async def test_lean_chooser_mounts_only_clients_without_collectors_across_input_and_resize(self):
+    @patch.object(monitor, "_monitor_request", return_value={"agents": CLIENTS})
+    async def test_lean_chooser_mounts_only_clients_without_collectors_across_input_and_resize(self, _probe):
         with patch.object(monitor, "start_status_collectors") as status, \
              patch.object(monitor.MiosMonitorApp, "observe_agents", side_effect=AssertionError("chooser observed agents")) as observe, \
              patch.object(monitor.MiosMonitorApp, "_start_snapshot", side_effect=AssertionError("chooser started collector")) as collect:

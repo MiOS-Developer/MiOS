@@ -71,3 +71,7 @@ enable mios-workspace-peer.service
 # sessions --list) to /run/mios/status for the Terminals and Desktops sections.
 # ConditionGroup=mios-ai on both units keeps it inert for every other login.
 enable mios-portal-sessions.timer
+
+# ssh into the IDE container ([ide.ssh]): a new sign-in path, off by default.
+# The operator turns on [ide.ssh].enabled, then enables this socket.
+disable mios-ide-ssh.socket

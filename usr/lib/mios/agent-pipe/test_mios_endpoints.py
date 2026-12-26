@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Standalone assert-script unit test for mios_endpoints (refactor R-wave leaf extraction). Pure stdlib, no server.py/DB/pytest.
+# AI-hint: Stdlib unit tests for mios_endpoints (refactor R-wave leaf extraction).
+# AI-related: usr/lib/mios/agent-pipe/mios_endpoints.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Unit tests for mios_endpoints (refactor R-wave leaf)."""
 
@@ -113,12 +114,66 @@ def t_reallocated_hints():
     finally:
         importlib.reload(e)
 
+
+def t_unexpanded_placeholders_and_cpu_batch_hints():
+    config = importlib.import_module(e._toml_section.__module__)
+    ports = {
+        "llm_igpu": 42001,
+        "llm_heavy": 42002,
+        "cpu_node": 42003,
+        "llm_light": 42004,
+    }
+    dispatch = {
+        "no_tool_choice_hints": "llm_igpu",
+        "kv_paging_hints": "llm_igpu",
+        "parallel_tools_hints": "llm_heavy",
+    }
+    try:
+        with patch.dict(os.environ), \
+                patch.object(config, "_DISPATCH_TOML", dispatch), \
+                patch.object(config, "_toml_section", return_value=ports):
+            # Positive control: unexpanded systemd Environment= placeholders are ignored
+            # so SSOT [dispatch]/[ports] values resolve instead of matching literal '${...}'.
+            os.environ["MIOS_NO_TOOL_CHOICE_HINTS"] = "${MIOS_PORTS_IGPU:-11436}"
+            os.environ["MIOS_KV_PAGING_HINTS"] = "${MIOS_PORTS_IGPU:-11436},${MIOS_PORTS_WIN_LLM_LIGHT}"
+            os.environ["MIOS_CPU_LANE_HINTS"] = "${MIOS_CPU_LANE_HINTS}"
+            os.environ["MIOS_BATCH_NATIVE_HINTS"] = "${MIOS_BATCH_NATIVE_HINTS}"
+            os.environ.pop("MIOS_PARALLEL_TOOLS_HINTS", None)
+            importlib.reload(e)
+
+            check("unexpanded env: no_tool_choice resolves [ports].llm_igpu",
+                  e._NO_TOOL_CHOICE_HINTS == ("42001",), str(e._NO_TOOL_CHOICE_HINTS))
+            check("unexpanded env: kv_paging resolves [ports].llm_igpu",
+                  e._KV_PAGING_HINTS == ("42001",), str(e._KV_PAGING_HINTS))
+            check("unexpanded env: cpu_lane defaults to [ports] cpu_node,llm_igpu (no 8458/8450)",
+                  e._CPU_LANE_HINTS == ("42003", "42001"), str(e._CPU_LANE_HINTS))
+            check("unexpanded env: batch_native defaults to [ports] llm_heavy,llm_light",
+                  e._BATCH_NATIVE_HINTS == ("42002", "42004"), str(e._BATCH_NATIVE_HINTS))
+
+            # Planted negative controls: stale 11436/8458/8450 and literal '${...}' never match.
+            check("negative: stale 11436 does not match tool_choice opt-out",
+                  e._endpoint_supports_tool_choice("http://h:11436/v1", {}) is True)
+            check("negative: literal placeholder does not match kv_paging",
+                  e._endpoint_is_llamacpp("http://h:${MIOS_PORTS_IGPU:-11436}/v1", {}) is False)
+            check("negative: retired 8458/8450 absent from _CPU_LANE_HINTS",
+                  "8458" not in e._CPU_LANE_HINTS and "8450" not in e._CPU_LANE_HINTS)
+
+            # Positive control: stack_id shift applies to [ports] keys.
+            shifted = {**ports, "stack_id": 1}
+            with patch.object(e, "_toml_section", return_value=shifted):
+                got = e._port_hints("cpu_node,llm_igpu")
+                check("stack_id: [ports] keys shift by stack_id*10000",
+                      got == ("52003", "52001"), str(got))
+    finally:
+        importlib.reload(e)
+
 def main():
     t_binding_api()
     t_tool_choice()
     t_parallel()
     t_is_llamacpp()
     t_reallocated_hints()
+    t_unexpanded_placeholders_and_cpu_batch_hints()
     print(f"\n{'ok' if _fails == 0 else str(_fails) + ' FAILED'}")
     return 1 if _fails else 0
 

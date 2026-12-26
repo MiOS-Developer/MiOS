@@ -1,5 +1,5 @@
 # AI-hint: Law 8 consumer leg -- runs the validator each [laws.projection_registry] row names on that row's rendered output; driven only by the SSOT tables.
-# AI-related: usr/share/mios/mios.toml [laws.projection_registry.consumers], tools/drift-checks.py check_projection_registry
+# AI-related: usr/share/mios/mios.toml, tools/drift-checks.py
 """Run each registry row's consumer validator and return findings naming the row."""
 import glob
 import json
@@ -28,6 +28,43 @@ def _enum_walk(node, key, allowed, where, out, skip=()):
             _enum_walk(child, key, allowed, where, out, skip)
 
 
+def _ini_error(path, unique):
+    """First syntax error of a section/key=value file (wsl.conf, systemd units), or None.
+
+    Comments start with # or ;, a trailing backslash continues a value. `unique` also
+    rejects a repeated section or key, which systemd allows and wsl.conf does not.
+    """
+    with open(path, encoding="utf-8") as f:
+        lines = f.read().split("\n")
+    section, seen, continued = None, set(), False
+    for n, raw in enumerate(lines, 1):
+        line = raw.strip()
+        if continued:
+            continued = line.endswith("\\")
+            continue
+        if not line or line[0] in "#;":
+            continue
+        if line.startswith("["):
+            if not line.endswith("]") or not line[1:-1].strip() or "[" in line[1:-1] or "]" in line[1:-1]:
+                return f"line {n}: malformed section header {line!r}"
+            section = line[1:-1]
+            if unique and ("", section) in seen:
+                return f"line {n}: section [{section}] is repeated"
+            seen.add(("", section))
+            continue
+        key, eq, _value = line.partition("=")
+        key = key.strip()
+        if not eq or not key or any(c.isspace() for c in key):
+            return f"line {n}: neither a section, a comment nor key=value: {line!r}"
+        if section is None:
+            return f"line {n}: {key!r} is assigned before any [section]"
+        if unique and (section, key) in seen:
+            return f"line {n}: {key!r} is repeated in [{section}]"
+        seen.add((section, key))
+        continued = line.endswith("\\")
+    return None
+
+
 def _run_one(root, spec, path):
     """Return (error_or_None, skipped_reason_or_None) for one consumer on one path."""
     kind = spec.get("kind", "")
@@ -47,6 +84,23 @@ def _run_one(root, spec, path):
                 _enum_walk(doc, key, set(allowed), rel, bad, spec.get("skip", []))
             if bad:
                 return "; ".join(bad), None
+        elif kind == "parse-yaml":
+            # Kubernetes manifests: every document parses and says what it is. The API
+            # server is the real consumer and a gate never reaches one, so this is the
+            # part of its reading that needs no cluster.
+            import yaml
+            with open(path, encoding="utf-8") as f:
+                docs = [d for d in yaml.safe_load_all(f) if d is not None]
+            if not docs:
+                return f"{rel}: no YAML document", None
+            for i, d in enumerate(docs):
+                missing = [k for k in spec.get("require", []) if not (isinstance(d, dict) and d.get(k))]
+                if missing:
+                    return f"{rel}: document {i + 1} has no {', '.join(missing)}", None
+        elif kind == "parse-ini":
+            err = _ini_error(path, spec.get("unique", False))
+            if err:
+                return f"{rel}: {err}", None
         elif kind == "html-json-block":
             # A page that carries its data as <script type="application/json"> blocks or as
             # <script data-ssot> `window.X = <JSON>;` blocks: each must parse, and at least one
@@ -107,6 +161,16 @@ def check(root, registry):
         paths = s.get("consumer_paths", [])
         if not paths:
             findings.append(f"consumer: row '{key}' (consumer '{name}') lists no consumer_paths")
+            continue
+        if spec.get("kind") == "empty-set":
+            # An assertion, not an exemption: the row projects nothing today, and the
+            # first file that appears fails here until the row names what reads it.
+            for pat in paths:
+                for f in _files(root, pat):
+                    findings.append(
+                        f"consumer: row '{key}' is declared empty but {os.path.relpath(f, root)} exists"
+                        " -- name the consumer that reads it"
+                    )
             continue
         for pat in paths:
             files = _files(root, pat)

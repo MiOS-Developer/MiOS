@@ -2,7 +2,7 @@
 # AI-hint: task_281 follow-up: [routing].prefilter_conversational_bypass_mode is live on the
 # request path (refine -> ensure_action_route -> Kernel.handle -> Router.route), not only in
 # the unused classify_intent. Child interpreters use the real config layer and real modules.
-# AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/router.py, classify.py, refine.py;
+# AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/router.py, usr/lib/mios/agent-pipe/mios_pipe/routing/classify.py, refine.py;
 #             usr/lib/mios/agent-pipe/mios_pipe/kernel/config.py; tests/test-task-281-router-plane-keys.py.
 """Run as `python3 tests/test-task-281-bypass-live.py`; stdlib only, offline.
 

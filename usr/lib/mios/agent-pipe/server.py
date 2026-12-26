@@ -16,7 +16,7 @@ import json
 import logging
 import collections.abc
 import os
-from mios_pipe.kernel.config import env_str   # noqa: E402
+from mios_pipe.kernel.config import agent_pipe_port, env_str   # noqa: E402
 
 import random
 import re
@@ -39,6 +39,8 @@ logging.basicConfig(
     format="[mios-agent-pipe] %(asctime)s %(levelname)s %(message)s",
     stream=sys.stdout,
 )
+from mios_pipe.redact import redact_log_handlers  # noqa: E402
+redact_log_handlers()
 log = logging.getLogger("mios-agent-pipe")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -723,11 +725,10 @@ _configure_authn(
     agent_auth_by_hostport=_AGENT_AUTH_BY_HOSTPORT,
 )
 
-# Law 5/7: :8000 was the RETIRED SurrealDB lane, and this value is pushed into
-# mios_pipe/db.py via _configure_db(db_url=...) -- so the stale literal here
-# OVERRODE db.py's already-correct SSOT resolution. Resolve the same way it does.
-_DB_PORT = env_str("MIOS_PORTS_PGVECTOR", "8600")
-DB_URL = env_str("MIOS_DB_URL", "http://localhost:%s" % _DB_PORT)
+# Law 5/7: resolve DB_URL from the shared SSOT [ports].pgvector helper in
+# mios_pipe/db.py (no retired SurrealDB port or hardcoded port literal).
+from mios_pipe.db import resolve_db_url as _resolve_db_url   # noqa: E402
+DB_URL = _resolve_db_url()
 DB_USER = env_str("MIOS_DB_USER", "root")
 DB_PASS = env_str("MIOS_DB_PASS", "root")
 DB_NS = env_str("MIOS_DB_NS", "mios")
@@ -900,7 +901,7 @@ async def lifespan(app):
 
         # Law 5: the legacy hermes port is RETIRED. [ai].endpoint is
         # "http://localhost:${MIOS_PORTS_AGENT_PIPE}/v1" -- mirror that resolution.
-        _pipe_port = env_str("MIOS_PORTS_AGENT_PIPE", "8700")
+        _pipe_port = str(agent_pipe_port())
         ai_endpoint = env_str(
             "MIOS_AI_ENDPOINT", "http://localhost:%s/v1" % _pipe_port)
         ai_model = env_str("MIOS_AI_MODEL", "granite4.1:8b")
@@ -1300,10 +1301,20 @@ _configure_vram_scheduler(
 
 _OFFLOAD_ENGINES = ("cpu", "igpu", "accelerator")  # local light lanes, off the dGPU
 
-_CPU_LANE_HINTS = tuple(h.strip() for h in env_str(
-    "MIOS_CPU_LANE_HINTS",
-    str(_DISPATCH_TOML.get("cpu_lane_hints", "8458,8450"))).split(",")
-    if h.strip())
+from mios_endpoints import (  # noqa: E402
+    _binding_api,
+    _NO_TOOL_CHOICE_API,
+    _NO_TOOL_CHOICE_HINTS,
+    _endpoint_supports_tool_choice,
+    _PARALLEL_TOOLS_HINTS,
+    _endpoint_supports_parallel_tools,
+    _LLAMACPP_API,
+    _KV_PAGING_HINTS,
+    _CPU_LANE_HINTS,
+    _BATCH_NATIVE_HINTS,
+    _endpoint_is_llamacpp,
+)
+
 _CPU_LANE_MICRO_MODEL = (env_str("MIOS_CPU_LANE_MICRO_MODEL")
                          or str(_DISPATCH_TOML.get("cpu_lane_micro_model", "granite4.1:8b")))  # qwen3:1.7b retired
 
@@ -1315,9 +1326,8 @@ def _cap_cpu_lane_model(ep: str, model: str) -> str:
     return model
 
 def _is_slow_lane_ep(ep: str) -> bool:
-    """True for a CPU/iGPU light-lane endpoint (same _CPU_LANE_HINTS the model-cap
-    uses): local CPU :11435, the remote potato CPU (…:11435) and the Windows iGPU
-    :11436 all match; the dGPU and remote GPU lanes do not."""
+    """True for a CPU/iGPU light-lane endpoint (same SSOT _CPU_LANE_HINTS the
+    model-cap uses): local/remote CPU and iGPU lanes match; dGPU lanes do not."""
     return bool(ep) and any(h and h in ep for h in _CPU_LANE_HINTS)
 
 def _agent_binding(cfg: dict, engine: Optional[str] = None) -> tuple:
@@ -1339,18 +1349,6 @@ def _agent_binding(cfg: dict, engine: Optional[str] = None) -> tuple:
 DISPATCH_OFFLOAD_CPU = str(env_str("MIOS_DISPATCH_OFFLOAD_CPU")
                           or _DISPATCH_TOML.get("offload_cpu", "false")
                           ).strip().lower() in {"1", "true", "yes"}
-
-from mios_endpoints import (  # noqa: E402
-    _binding_api,
-    _NO_TOOL_CHOICE_API,
-    _NO_TOOL_CHOICE_HINTS,
-    _endpoint_supports_tool_choice,
-    _PARALLEL_TOOLS_HINTS,
-    _endpoint_supports_parallel_tools,
-    _LLAMACPP_API,
-    _KV_PAGING_HINTS,
-    _endpoint_is_llamacpp,
-)
 
 KV_PAGING_ENABLE = (
     str(env_str("MIOS_KV_PAGING")
@@ -1391,9 +1389,7 @@ BATCH_ENABLE = (
     .strip().lower() not in {"false", "0", "no", "off", ""})
 BATCH_INTERVAL_S = _dispatch_num("MIOS_BATCH_INTERVAL_S", "batch_interval_s", 0.05, cast=float)
 BATCH_MAX_SIZE = _dispatch_num("MIOS_BATCH_MAX_SIZE", "batch_max_size", 8)
-BATCH_NATIVE_HINTS = [h.strip() for h in str(
-    env_str("MIOS_BATCH_NATIVE_HINTS")
-    or _DISPATCH_TOML.get("batch_native_hints", "")).split(",") if h.strip()]
+BATCH_NATIVE_HINTS = list(_BATCH_NATIVE_HINTS)
 _configure_httpclient(batch_enable=BATCH_ENABLE, batch_interval_s=BATCH_INTERVAL_S,
                       batch_max_size=BATCH_MAX_SIZE, batch_native_hints=BATCH_NATIVE_HINTS)
 SMARTROUTE_ENABLE = str(env_str("MIOS_SMARTROUTE_ENABLE", "")).strip().lower() \
@@ -4456,6 +4452,14 @@ _configure_auth(
 app.include_router(_signin_router)
 from mios_pipe.devices import device_router as _device_router  # noqa: E402
 app.include_router(_device_router)
+from mios_pipe import dock_pins as _dock_pins  # noqa: E402
+app.include_router(_dock_pins.router)
+from mios_pipe import account_identity as _account_identity  # noqa: E402
+app.include_router(_account_identity.router)
+from mios_pipe import dock_catalog as _dock_catalog  # noqa: E402
+app.include_router(_dock_catalog.router)
+from mios_pipe import agent_apps_launch as _agent_apps_launch  # noqa: E402
+app.include_router(_agent_apps_launch.router)
 app.middleware("http")(_usage_completeness_mw)
 app.middleware("http")(_inbound_auth_mw)
 
@@ -4641,7 +4645,18 @@ from mios_chat import chat_router, responses_api, chat_completions   # noqa: E40
 # tool-harness turn fans out across all live [nodes.*] endpoints -- local lanes and
 # other Blades -- streams their reasoning to the Thinking pane, then streams the tool
 # model live. Bounds are the native loop's SSOT council knobs ([dispatch]).
-from mios_native_loop import COUNCIL_REVIEW_TIMEOUT_S, COUNCIL_REVIEW_MAX_TOKENS, COUNCIL_SETTLE_S   # noqa: E402
+from mios_native_loop import (COUNCIL_REVIEW_TIMEOUT_S, COUNCIL_REVIEW_MAX_TOKENS, COUNCIL_SETTLE_S,   # noqa: E402
+                              COUNCIL_THINKING_MAX_TOKENS, COUNCIL_QUIET_S, COUNCIL_TALK_MAX_S)
+
+
+def _council_read_tools() -> list:
+    """The catalogue's read-only verbs as OpenAI tools, for every lane that thinks along."""
+    from mios_pipe.routing import toolcatalogue as _toolcat
+    reads = {verb: row for verb, row in (_VERB_CATALOG or {}).items()
+             if isinstance(row, dict) and row.get("permission") == "read" and not row.get("hidden")}
+    return _toolcat.catalogue_tools(reads, _verb_to_openai_tool)
+
+
 sys.modules["mios_fanout"].configure_tools_council(
     enabled=COUNCIL_DEFAULT, live=_live_agent_names, stream=_call_agent_stream,
     client=_get_client, tool_backend=_pick_tool_backend, inner=_client_tools_complete,
@@ -4651,6 +4666,10 @@ sys.modules["mios_fanout"].configure_tools_council(
     prune=getattr(sys.modules["mios_vision"], "_prune_request_to_context_budget", None),
     tool_ctx=getattr(sys.modules["mios_vision"], "_tool_ctx", None),
     timeout_s=COUNCIL_REVIEW_TIMEOUT_S, max_tokens=COUNCIL_REVIEW_MAX_TOKENS, settle_s=COUNCIL_SETTLE_S,
+    thinking_max_tokens=COUNCIL_THINKING_MAX_TOKENS,
+    quiet_s=COUNCIL_QUIET_S, talk_max_s=COUNCIL_TALK_MAX_S,
+    read_tools=(_council_read_tools if _dispatch_num("MIOS_DISPATCH_COUNCIL_TOOLS", "council_tools", False,
+                cast=lambda value: str(value).lower() in ("1", "true")) else None),
     beside=_dispatch_num("MIOS_DISPATCH_COUNCIL_BESIDE_ANSWER", "council_beside_answer", False,
                          cast=lambda value: str(value).lower() in ("1", "true")))
 sys.modules["mios_chat"]._client_tools_complete = sys.modules["mios_fanout"].tools_council_complete
@@ -5026,8 +5045,9 @@ def main() -> int:
 
     tailnet = ((_toml_section("remote") or {}).get("rdp") or {}).get("tailscale_cidrs")
     from mios_callers import LocalCallers
-    served = _TailnetSignIn(LocalCallers(app, {"/portal/session"}), local_port=PORT, tailnet=tailnet)
     from mios_pipe.routing import portal_person
+    served = _TailnetSignIn(LocalCallers(app, {"/portal/session", _dock_pins.PATH, _dock_pins.IDENTITY_PATH, _dock_pins.CATALOG_PATH, _dock_pins.AGENT_APPS_PATH}), local_port=PORT, tailnet=tailnet,
+                            doors=portal_person.doors())
     person = portal_person.person_mode()
     if person:      # a person's Portal (mios-portal-person@.service): only its own unix socket, only its own account
         if not inherited_sockets or any(s.family != _socket.AF_UNIX for s in inherited_sockets):
@@ -5064,6 +5084,7 @@ def main() -> int:
                 proxy_headers=False,    # TailnetSignIn reads them
                 http=http_cls,
                 log_level="info",
+                log_config=None,    # through the root handler, which redacts
                 access_log=False,
                 **ws_ping,
             )
@@ -5077,6 +5098,7 @@ def main() -> int:
             port=PORT,
             http=http_cls,
             log_level="info",
+            log_config=None,    # through the root handler, which redacts
             access_log=False,
             **ws_ping,
         )
@@ -5099,6 +5121,7 @@ def main() -> int:
                     uds=uds_path,
                     http=http_cls,
                     log_level="info",
+                    log_config=None,    # through the root handler, which redacts
                     access_log=False,
                     **ws_ping,
                 )

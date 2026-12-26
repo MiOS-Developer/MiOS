@@ -139,8 +139,17 @@ _TERMINAL_SCRIPT = r"""(function() {
   var term = new Terminal({ cursorBlink: true, __SIZE__allowTransparency: true, theme: __THEME__ });
   var fitAddon = new FitAddon.FitAddon();
   term.loadAddon(fitAddon);
-  term.open(document.getElementById("term"));
-  fitAddon.fit();
+  var pane = document.getElementById("term"), viewport = window.visualViewport;
+  var osk = null, glassHeight = 0, ready = false;
+  term.open(pane);
+  function fitTerminal() {
+    if (viewport && viewport.scale !== 1) return; // pinch zoom leaves the remote grid alone
+    var height = window.innerHeight;
+    if (viewport && viewport.height > 0) height = Math.min(height, Math.floor(viewport.height));
+    if (height > 0) pane.style.height = Math.max(1, height - glassHeight) + "px";
+    fitAddon.fit();
+  }
+  fitTerminal();
   var enc = new TextEncoder();
   var dec = new TextDecoder();
   var proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -210,6 +219,7 @@ _TERMINAL_SCRIPT = r"""(function() {
       send(JSON.stringify({ AuthToken: "", columns: term.cols, rows: term.rows }));
     }
     had = true;
+    ready = true;
     term.focus();
   }
   function connect() {
@@ -218,6 +228,7 @@ _TERMINAL_SCRIPT = r"""(function() {
     opened = false;
     var sock = new WebSocket(cfg ? base + "?resume=" + encodeURIComponent(stored()) : base, ["tty"]);
     ws = sock;
+    ready = false;
     sock.binaryType = "arraybuffer";
     sock.onopen = function() {
       if (ws !== sock) return;
@@ -225,6 +236,7 @@ _TERMINAL_SCRIPT = r"""(function() {
       lastSeen = Date.now();
       if (!cfg) {
         send(JSON.stringify({ AuthToken: "", columns: term.cols, rows: term.rows }));
+        ready = true;
         term.focus();
       }
     };
@@ -267,10 +279,57 @@ _TERMINAL_SCRIPT = r"""(function() {
     document.addEventListener("visibilitychange", function() { if (document.visibilityState === "visible") check(false); });
     window.addEventListener("online", function() { check(true); });
   }
+  // A phone keyboard must not start ttyd before its hello. Give named and modified
+  // keys to xterm so cursor/application modes and function keys use its normal encoding.
+  function input(d) { if (ready) send("0" + d); }
+  term.onData(input);
+  term.onResize(function() { if (ready) size(term.cols, term.rows); });
+  window.addEventListener("resize", fitTerminal);
+  if (viewport) viewport.addEventListener("resize", fitTerminal);
+  var keys = window.MiosOsk;
+  if (keys && keys.mobile && keys.mobile(window) && term.textarea) {
+    var K = keys.KEYSYMS, held = {}, names = {};
+    Object.keys(K).forEach(function(id) { names[K[id]] = id; });
+    var codes = { Esc:27, Tab:9, Enter:13, Bksp:8, Del:46, Ins:45, Home:36, End:35, PgUp:33,
+                  PgDn:34, Left:37, Up:38, Right:39, Down:40, Space:32, PrtSc:44, Menu:93 };
+    for (var n=1; n<=12; n++) codes["F"+n] = 111+n;
+    function terminalKey(k, down) {
+      var id = names[k];
+      if (keys.MODIFIERS.indexOf(id) >= 0) { held[id] = down; return; }
+      if (!down || !ready) return;
+      var ch = id === "Space" ? " " : id || String.fromCodePoint(k & 0xffffff);
+      if ((!id || id === "Space") && !held.Ctrl && !held.Alt && !held.Super) { input(ch); return; }
+      var code = codes[id] || ch.toUpperCase().charCodeAt(0);
+      var opts = { key:ch, keyCode:code, which:code, ctrlKey:!!held.Ctrl, altKey:!!held.Alt,
+                   shiftKey:!!held.Shift, metaKey:!!held.Super, bubbles:true, cancelable:true };
+      term.textarea.dispatchEvent(new KeyboardEvent("keydown", opts));
+      term.textarea.dispatchEvent(new KeyboardEvent("keyup", opts));
+    }
+    var device = false;
+    function showGlass() {
+      device = false;
+      term.textarea.inputMode = "none";
+      osk.show();
+    }
+    osk = keys.mount(document.body, {
+      send:terminalKey,
+      onLayout:function(o) { glassHeight = o.docked ? o.height : 0; fitTerminal(); },
+      onAction:function(action) {
+        if (action === "device") {
+          device = true;
+          osk.hide();
+          term.blur();
+          term.textarea.inputMode = "text";
+          term.focus();
+        }
+      }
+    });
+    showGlass();
+    pane.addEventListener("pointerdown", function() {
+      if (!device && !osk.visible()) showGlass();
+    });
+  }
   connect();
-  term.onData(function(d) { send("0" + d); });
-  term.onResize(function() { size(term.cols, term.rows); });
-  window.addEventListener("resize", function() { fitAddon.fit(); });
 })();"""
 
 
@@ -343,6 +402,7 @@ def render_terminal_html(port: int, title: str, palette: dict | None = None, gla
 <div id="closed" class="mios-glass" role="status" hidden><span id="closed-text">Disconnected</span><button type="button" id="reconnect">Reconnect</button></div>
 <script src="/portal/xterm.js"></script>
 <script src="/portal/addon-fit.js"></script>
+<script src="/portal/osk.js"></script>
 <script>
 __SCRIPT__
 </script></body></html>"""
@@ -403,6 +463,13 @@ def _rewrite_set_cookie(raw_cookie: str, port: int, req_scheme: str) -> str:
     return "; ".join(out)
 
 
+# Guacamole 1.6.0 decodes pictures with the browser's ImageDecoder where there is one (Safari since 27.3), never closes
+# the decoded frames and has no handler for a failed decode. Its display draws in order, so one picture that never
+# arrives freezes the desktop while taps still reach it. Without ImageDecoder it decodes with plain images, as it does in
+# every older Safari, and a failed one is skipped. Upstream closes the frames after 1.6.0 (Display.js drawStream).
+_GUAC_PLAIN_IMAGES = "<script>try{window.ImageDecoder=undefined;}catch(e){}</script>"
+
+
 def _rewrite_html(text: str, port: int, path: str = "/") -> str:
     """Root-relative links into the proxy, and the page's <base> kept on its own folder: an app under a path (Guacamole
     at /guacamole/) loads its CSS and scripts by relative name, so a base at the proxy root asks for /1.guacamole.css,
@@ -429,6 +496,8 @@ def _rewrite_html(text: str, port: int, path: str = "/") -> str:
         text,
         flags=re.IGNORECASE,
     )
+    if folder.startswith("/guacamole/"):
+        text = re.sub(r"(<head\b[^>]*>)", lambda m: m.group(1) + _GUAC_PLAIN_IMAGES, text, count=1, flags=re.IGNORECASE)
     return text
 
 
@@ -524,13 +593,78 @@ async def proxy_search(request: Request, *, verify: Any = _PROBE_VERIFY_TLS) -> 
     return await proxy_http(request, sp, "search", {sp: {"port": sp, "local": f"http://127.0.0.1:{sp}/"}}, verify=verify)
 
 
+_GUAC_SIZE = re.compile(r"(?:^|(?<=;))4\.size,[^;]*;")
+_GUAC_FIRST_PICTURE = re.compile(r"(?:^|;)3\.img,\d+\.\d+,\d+\.\d+,1\.0,")
+
+
+class GuacSizeHold:
+    """Keep the browser's size requests from guacd until the desktop has drawn its first picture.
+
+    guacd 1.6.0 uses its VNC connection in the size handler without checking that it exists yet, so a size sent while
+    it still waits for the sign-in ends the connection's process (SIGSEGV). The last held size is sent afterwards."""
+
+    def __init__(self) -> None:
+        self.ready = False
+        self.held = ""
+
+    def from_browser(self, message: Any) -> Any:
+        if self.ready or not isinstance(message, str):
+            return message
+        sizes = _GUAC_SIZE.findall(message)
+        if not sizes:
+            return message
+        self.held = sizes[-1]
+        return _GUAC_SIZE.sub("", message)
+
+    def from_desktop(self, message: Any) -> str:
+        """The size to send now: set once, with the message that carries the first picture."""
+        if self.ready or not isinstance(message, str) or not _GUAC_FIRST_PICTURE.search(message):
+            return ""
+        self.ready = True
+        return self.held
+
+
 async def bridge_ws(ws: WebSocket, upstream: Any, *, encode_text: bool = False,
-                    trace_desktop: bool = False) -> None:
+                    trace_desktop: bool = False, size_hold: GuacSizeHold | None = None) -> None:
     """Bridge frames and optionally log the close direction, without payloads."""
 
     started = time.monotonic()
     frames = [0, 0]
     last = [started, started]
+    payload_units = [0, 0]
+    slowest_write_seconds = [0.0, 0.0]
+    pending_since: list[float | None] = [None, None]
+    # A frame ends with a sync instruction; the browser answers it once the frame is drawn. Desktop syncs without
+    # browser syncs mean a frozen picture, whatever the other counters say.
+    syncs = [0, 0]
+    last_sync = [started, started]
+
+    # Backpressure counters: only touched when trace_desktop is on, so the
+    # untraced hot path does no extra clock reads or bookkeeping per frame.
+    def start_write(direction: int) -> None:
+        if trace_desktop:
+            pending_since[direction] = time.monotonic()
+
+    def finish_write(direction: int, message: Any) -> None:
+        if not trace_desktop:
+            return
+        size = len(message)
+        now = time.monotonic()
+        if isinstance(message, str) and (found := message.count("4.sync,")):
+            syncs[direction] += found
+            last_sync[direction] = now
+        began = pending_since[direction]
+        pending_since[direction] = None
+        frames[direction] += 1
+        payload_units[direction] += size
+        last[direction] = now
+        if began is not None:
+            slowest_write_seconds[direction] = max(slowest_write_seconds[direction], now - began)
+
+    def write_age_ms(direction: int, now: float) -> float:
+        began = pending_since[direction]
+        return 0.0 if began is None else 1000 * (now - began)
+
     first_close: tuple[str, int | str | None, float] | None = None
 
     def note_close(side: str, reason: int | str | None) -> None:
@@ -541,8 +675,15 @@ async def bridge_ws(ws: WebSocket, upstream: Any, *, encode_text: bool = False,
         first_close = (side, reason, now)
         log.info(
             "Guacamole tunnel ended: first=%s status=%s elapsed=%.1fs "
-            "browser_frames=%d desktop_frames=%d browser_idle=%.1fs desktop_idle=%.1fs",
+            "browser_frames=%d desktop_frames=%d browser_idle=%.1fs desktop_idle=%.1fs "
+            "browser_payload_units=%d desktop_payload_units=%d "
+            "to_desktop_max_write_ms=%.1f to_browser_max_write_ms=%.1f "
+            "to_desktop_pending_ms=%.1f to_browser_pending_ms=%.1f "
+            "browser_syncs=%d desktop_syncs=%d browser_sync_idle=%.1fs desktop_sync_idle=%.1fs",
             side, reason, now - started, *frames, now - last[0], now - last[1],
+            *payload_units, *(1000 * seconds for seconds in slowest_write_seconds),
+            write_age_ms(0, now), write_age_ms(1, now),
+            *syncs, now - last_sync[0], now - last_sync[1],
         )
 
     async def client_to_up():
@@ -556,15 +697,16 @@ async def bridge_ws(ws: WebSocket, upstream: Any, *, encode_text: bool = False,
                 d = m.get("bytes")
                 if d is None and m.get("text") is not None:
                     d = m["text"].encode("utf-8") if encode_text else m["text"]
+                if d is not None and size_hold is not None:
+                    d = size_hold.from_browser(d) or None
                 if d is not None:
+                    start_write(0)
                     try:
                         await upstream.send(d)
                     except Exception as exc:
                         note_close("desktop-write", type(exc).__name__)
                         break
-                    if trace_desktop:
-                        frames[0] += 1
-                        last[0] = time.monotonic()
+                    finish_write(0, d)
         except Exception as exc:
             note_close("browser-read", type(exc).__name__)
         finally:
@@ -576,6 +718,7 @@ async def bridge_ws(ws: WebSocket, upstream: Any, *, encode_text: bool = False,
     async def up_to_client():
         try:
             async for msg in upstream:
+                start_write(1)
                 try:
                     if isinstance(msg, (bytes, bytearray)):
                         await ws.send_bytes(bytes(msg))
@@ -584,9 +727,9 @@ async def bridge_ws(ws: WebSocket, upstream: Any, *, encode_text: bool = False,
                 except Exception as exc:
                     note_close("browser-write", type(exc).__name__)
                     break
-                if trace_desktop:
-                    frames[1] += 1
-                    last[1] = time.monotonic()
+                finish_write(1, msg)
+                if size_hold is not None and (size := size_hold.from_desktop(msg)):
+                    await upstream.send(size)
             code = getattr(upstream, "close_code", None)
             note_close("desktop", code if isinstance(code, int) else None)
         except Exception as exc:
@@ -655,7 +798,8 @@ async def proxy_ws(
         except Exception:
             pass
         return
-    await bridge_ws(ws, upstream, trace_desktop=norm_path == "/guacamole/websocket-tunnel")
+    guac = norm_path == "/guacamole/websocket-tunnel"
+    await bridge_ws(ws, upstream, trace_desktop=guac, size_hold=GuacSizeHold() if guac else None)
 
 
 def render_v1_chat_html(fg: str, bg: str, cursor: str, model: str, glass: str = "") -> str:

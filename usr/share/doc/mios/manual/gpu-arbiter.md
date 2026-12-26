@@ -1,12 +1,12 @@
 <!-- AI-hint: Dynamic GPU Arbiter manual: state machine, vLLM sleep mode coordination, sysfs driver binding, and QMP device hotplug between AI workloads and gaming guest. -->
-<!-- AI-related: usr/libexec/mios/gpu_arbiter.py, usr/share/containers/systemd/mios-llm-heavy.container, usr/share/mios/mios.toml, /run/mios/gpu-state -->
+<!-- AI-related: usr/libexec/mios/gpu_arbiter.py, usr/share/mios/mios.toml, /run/mios/gpu-state -->
 
 # Dynamic GPU Arbiter (`gpu_arbiter.py`)
 
 ## 1. Overview & Architectural Problem
 
 On bare-metal MiOS workstations and blades equipped with a single discrete high-performance GPU (e.g. NVIDIA RTX), the operator requires two mutually exclusive workloads:
-1. **Heavy Local AI Inference**: vLLM (`mios-llm-heavy`) running large reasoning models with extensive KV-cache VRAM allocation.
+1. **Heavy Local AI Inference**: `mios-llm-heavy` on port `8520` (`llm_heavy`), running the engine selected by `[ai].heavy_engine` (`"auto"` default using `llama.cpp`, or `"llamacpp"`, `"llamacpp-vulkan"`, `"vllm"`, `"sglang"`).
 2. **High-Performance Windows Gaming**: A dedicated virtual machine (`mios-xbox`) requiring direct, bare-metal GPU performance with Looking Glass frame capture.
 
 Per Invariant 4, GPU fractioning (`mdevctl`/vGPU) cannot run on a driver-free host without proprietary out-of-tree host drivers. The Dynamic GPU Arbiter solves this by arbitrating the physical GPU functions via runtime driver rebinding and QEMU QMP hotplug, eliminating host reboots.
@@ -25,18 +25,18 @@ The arbiter (`usr/libexec/mios/gpu_arbiter.py`) implements a strict 4-state fini
       │                                                                           │ release_gpu
       │                        ┌──────────────┐      qmp device_del               │
       └─────────────────────── │ RESTORING_AI │ <─────────────────────────────────┘
-           vllm /wake_up       └──────────────┘
+         wake_up / unpause     └──────────────┘
 ```
 
 ### State 1: `AI_EXCLUSIVE`
 - Discrete GPU functions (`0000:01:00.0` VGA, `0000:01:00.1` Audio) are bound to the host `nvidia` kernel driver.
-- vLLM container (`mios-llm-heavy`) is running and active on `http://127.0.0.1:8520`.
+- The `mios-llm-heavy` container is running and active on `http://127.0.0.1:8520`.
 - State file `/run/mios/gpu-state` indicates `held_by: "ai"`.
 
 ### State 2: `DRAINING_SLEEP`
 - Triggered by gaming guest activation or operator request (`gpu_arbiter.py request-gaming`).
-- The arbiter sends `POST /sleep` to vLLM on port 8520 to flush and release GPU VRAM allocations.
-- Fallback: If vLLM sleep is unresponsive, executes `podman pause mios-llm-heavy`.
+- When `heavy_engine = "vllm"`, the arbiter sends `POST /sleep` to port `8520` to flush and release GPU VRAM allocations.
+- Fallback (and for `llama.cpp` engines without `/sleep`): executes `podman pause mios-llm-heavy`.
 - Unbinds device addresses from `/sys/bus/pci/drivers/nvidia/unbind`.
 - Binds device addresses to `/sys/bus/pci/drivers/vfio-pci/bind`.
 
@@ -51,7 +51,7 @@ The arbiter (`usr/libexec/mios/gpu_arbiter.py`) implements a strict 4-state fini
 - Triggered on gaming guest shutdown or release request (`gpu_arbiter.py release-gaming`).
 - Executes QMP `device_del` for `gpu_audio` and `gpu_vga`.
 - Unbinds from `vfio-pci` and rebinds to `nvidia`.
-- Sends `POST /wake_up` to vLLM to reload model weights, or executes `podman unpause mios-llm-heavy`.
+- Sends `POST /wake_up` (when `heavy_engine = "vllm"`) to reload model weights, or executes `podman unpause mios-llm-heavy`.
 - Returns to `AI_EXCLUSIVE`.
 
 ## 3. Configuration & State Publishing

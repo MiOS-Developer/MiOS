@@ -67,7 +67,7 @@ jobs:
           dnf install -y --setopt=install_weak_deps=False git-core python3
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           # check_legacy_archive (ADR-0030 Decision 7) replays first-parent history
           # from [legibility.archive].since; a shallow clone fails it, never skips it.
@@ -161,7 +161,8 @@ jobs:
         run: |
           set -euo pipefail
           native_root="${RUNNER_TEMP:?}/mios-native"
-          MIOS_NATIVE_INSTALL_ROOT="$native_root" bash ./automation/55-native-build.sh
+          MIOS_NATIVE_BOOTSTRAP_TARGET=x86_64-unknown-linux-musl \
+            MIOS_NATIVE_INSTALL_ROOT="$native_root" bash ./automation/55-native-build.sh
           printf '%s\n' "${CARGO_HOME:-$HOME/.cargo}/bin" "$native_root/usr/libexec/mios" "$native_root/usr/bin" >> "$GITHUB_PATH"
           export PATH="$native_root/usr/bin:$native_root/usr/libexec/mios:${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
           # Host fixture paths remain part of the existing daemon unit suites.
@@ -231,15 +232,29 @@ jobs:
           export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
           cd ./src/mios-rs
           cargo fmt --all --check
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
           cd ../../tools/native
           cargo fmt --all --check
-          cargo clippy --workspace --exclude mios-wallpaperd --all-targets -- -D warnings
-          cargo test --workspace --exclude mios-wallpaperd
+          cargo clippy --workspace --exclude mios-wallpaperd --all-targets --locked -- -D warnings
+          cargo test --workspace --exclude mios-wallpaperd --locked
+
+      - name: Cache RustSec advisory database
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cargo/advisory-db
+          key: rustsec-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            rustsec-${{ runner.os }}-
+
+      - name: Audit committed Rust lockfiles
+        run: bash ./tools/mios-rust-audit.sh
 
       - name: Drift-gate tier
         run: bash ./tests/run-suites.sh gate
+
+      - name: Drift-gate negative self-tests
+        run: bash ./tests/drift-gate-negatives.sh
 
   # Portal is an off-image product. Both full-image consumers use this same
   # successful, current-source artifact, including the smoke result and overlay.
@@ -255,10 +270,10 @@ jobs:
       MIOS_VENDOR_TOML: ${{ github.workspace }}/usr/share/mios/mios.toml
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Reclaim runner disk
-        uses: jlumbroso/free-disk-space@main
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
           tool-cache: true
           android: true
@@ -285,7 +300,7 @@ jobs:
           mios_ci_build_portal . "$RUNNER_TEMP/mios-portal-build"
 
       - name: Publish the verified Portal build context
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mios-portal-build-context
           path: .staged-portal/
@@ -305,12 +320,12 @@ jobs:
       id-token: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Reclaim runner disk
         # The bake stages sixteen or more bound images and needs roughly 30 GB
         # beyond what the runner ships free.
-        uses: jlumbroso/free-disk-space@main
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
           tool-cache: true
           android: true
@@ -346,7 +361,7 @@ jobs:
         run: echo "$GH_TOKEN" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       - name: Download the verified Portal build context
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: mios-portal-build-context
           path: .staged-portal
@@ -371,7 +386,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Restore the bake cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ steps.bake_cache.outputs.host }}
           key: ${{ steps.bake_cache.outputs.prefix }}${{ github.run_id }}
@@ -481,6 +496,18 @@ jobs:
           source ./tools/lib/ci-runtime.sh
           mios_ci_verify_devcontainer_account . localhost/mios:latest "$RUNNER_TEMP/mios-devcontainer-account"
 
+      - name: Verify SBOM artifacts before publishing the image
+        if: env.PUBLISH == 'true' && github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d "$RUNNER_TEMP/mios-sbom-publish.XXXXXX")"
+          mkdir -p "$root/usr/share/mios/artifacts"
+          container="$(sudo podman create localhost/mios:latest)"
+          trap 'sudo podman rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          sudo podman cp "$container:/usr/share/mios/artifacts/sbom" "$root/usr/share/mios/artifacts/"
+          PUBLISH=true bash -c 'source "$1"; mios_postcheck_sbom_publish "$2"' \
+              _ automation/99-postcheck.sh "$root"
+
       - name: Resolve the registry tags
         id: meta
         if: env.PUBLISH == 'true' && github.event_name != 'pull_request'
@@ -520,7 +547,7 @@ jobs:
 
       - name: Install cosign
         if: env.PUBLISH == 'true' && github.event_name != 'pull_request'
-        uses: sigstore/cosign-installer@v3
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
         with:
           # v2.x writes the legacy `.sig` attachment containers-image/rpm-ostree policy reads;
           # v3 emits a referrers bundle it cannot. Must equal [security.sigstore].ci_cosign_release.
@@ -563,10 +590,10 @@ jobs:
       id-token: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Reclaim runner disk
-        uses: jlumbroso/free-disk-space@main
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
           tool-cache: true
           android: true
@@ -611,7 +638,7 @@ jobs:
 
       - name: Download the verified Portal build context
         # The ctx stage COPYs it for every profile; the portal phase itself is outside core.
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: mios-portal-build-context
           path: .staged-portal
@@ -659,6 +686,18 @@ jobs:
           echo "profile recorded: ${recorded}"
           sudo podman image inspect "localhost/mios:${{ steps.core.outputs.core_tag }}" --format 'core image size: {{.Size}} bytes'
 
+      - name: Verify SBOM artifacts before publishing the core image
+        if: env.PUBLISH == 'true' && github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d "$RUNNER_TEMP/mios-core-sbom-publish.XXXXXX")"
+          mkdir -p "$root/usr/share/mios/artifacts"
+          container="$(sudo podman create "localhost/mios:${{ steps.core.outputs.core_tag }}")"
+          trap 'sudo podman rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          sudo podman cp "$container:/usr/share/mios/artifacts/sbom" "$root/usr/share/mios/artifacts/"
+          PUBLISH=true bash -c 'source "$1"; mios_postcheck_sbom_publish "$2"' \
+              _ automation/99-postcheck.sh "$root"
+
       - name: Resolve the registry tags
         id: meta
         if: env.PUBLISH == 'true' && github.event_name != 'pull_request'
@@ -696,7 +735,7 @@ jobs:
 
       - name: Install cosign
         if: env.PUBLISH == 'true' && github.event_name != 'pull_request'
-        uses: sigstore/cosign-installer@v3
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
         with:
           # v2.x writes the legacy `.sig` attachment containers-image/rpm-ostree policy reads;
           # v3 emits a referrers bundle it cannot. Must equal [security.sigstore].ci_cosign_release.
@@ -733,10 +772,10 @@ jobs:
       MIOS_VENDOR_TOML: ${{ github.workspace }}/usr/share/mios/mios.toml
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Reclaim runner disk
-        uses: jlumbroso/free-disk-space@main
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
           tool-cache: true
           android: true
@@ -757,7 +796,7 @@ jobs:
           echo "$GH_TOKEN" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       - name: Download the verified Portal build context
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: mios-portal-build-context
           path: .staged-portal
@@ -793,7 +832,7 @@ jobs:
         # The newest cache of this branch, else of the base branch. A cold cache restores
         # nothing and every bake compiles from source.
         id: bake_cache_restore
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ steps.bake_cache.outputs.host }}
           key: ${{ steps.bake_cache.outputs.prefix }}${{ github.run_id }}
@@ -872,7 +911,7 @@ jobs:
 
       - name: Store the bake cache
         if: always() && steps.bake_cache_list.outputs.store == 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ steps.bake_cache.outputs.host }}
           key: ${{ steps.bake_cache_list.outputs.key }}
@@ -891,7 +930,7 @@ jobs:
       formats: ${{ steps.plan.outputs.formats }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Read the opted-in disk formats
         id: plan
@@ -920,10 +959,10 @@ jobs:
       MIOS_VENDOR_TOML: ${{ github.workspace }}/usr/share/mios/mios.toml
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Free the runner disk for the image and the disk
-        uses: jlumbroso/free-disk-space@main
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
           tool-cache: true
           android: true
@@ -947,10 +986,28 @@ jobs:
           sudo chmod 0666 /dev/kvm
 
       - name: Build miosd
-        run: cargo build --locked --release --manifest-path ./src/mios-rs/Cargo.toml -p miosd
+        shell: bash
+        run: |
+          set -euo pipefail
+          target=x86_64-unknown-linux-musl
+          rustup target add "$target"
+          dependency_tree="$(cargo tree --locked --manifest-path ./src/mios-rs/Cargo.toml -p miosd --target "$target")"
+          if grep -E '(^|[[:space:]])(openssl|openssl-sys|native-tls|hyper-tls) v' <<<"$dependency_tree"; then
+            echo "::error::miosd must not pull an OpenSSL/native-tls backend" >&2
+            exit 1
+          fi
+          cargo build --locked --release --manifest-path ./src/mios-rs/Cargo.toml --target "$target" -p miosd
+          binary="./src/mios-rs/target/${target}/release/miosd"
+          ldd_out="$(ldd "$binary" 2>&1 || true)"
+          [[ "$ldd_out" == *"statically linked"* || "$ldd_out" == *"not a dynamic executable"* ]] \
+            || { echo "::error::miosd is dynamically linked: $ldd_out" >&2; exit 1; }
+          env -i "$binary" --help >/dev/null
+          firstboot_root="$(mktemp -d "${RUNNER_TEMP:?}/miosd-firstboot.XXXXXX")"
+          sudo install -D -m 0755 "$binary" "$firstboot_root/usr/libexec/mios/miosd"
+          sudo chroot "$firstboot_root" /usr/libexec/mios/miosd --help >/dev/null
 
       - name: Download the verified Portal build context
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: mios-portal-build-context
           path: .staged-portal
@@ -998,7 +1055,7 @@ jobs:
       - name: Build the ${{ matrix.format }} disk
         run: |
           set -euo pipefail
-          sudo -E ./src/mios-rs/target/release/miosd artifact-build "${{ matrix.format }}" \
+          sudo -E ./src/mios-rs/target/x86_64-unknown-linux-musl/release/miosd artifact-build "${{ matrix.format }}" \
               --root . --output "/mnt/artifacts/${{ matrix.format }}"
           ls -la "/mnt/artifacts/${{ matrix.format }}"
 
@@ -1007,13 +1064,13 @@ jobs:
           set -euo pipefail
           disk="$(find "/mnt/artifacts/${{ matrix.format }}" -maxdepth 2 -type f -name "*.${{ matrix.format }}" | head -n 1)"
           [[ -n "$disk" ]] || { echo "::error::no .${{ matrix.format }} disk was built" >&2; exit 1; }
-          ./src/mios-rs/target/release/miosd artifact-boot-test "${{ matrix.format }}" --root . \
+          ./src/mios-rs/target/x86_64-unknown-linux-musl/release/miosd artifact-boot-test "${{ matrix.format }}" --root . \
               --disk "$disk" --identity "${RUNNER_TEMP}/boot-key" \
               --serial-log "${RUNNER_TEMP}/boot-serial.log"
 
       - name: Keep the boot evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: boot-serial-${{ matrix.format }}
           path: ${{ runner.temp }}/boot-serial.log

@@ -425,12 +425,13 @@ pub mod tmux_theme {
         #![forbid(unsafe_code)]
 
         use super::{is_remote_terminal, TmuxThemeEngine};
-        use std::env;
         use std::fs;
         use std::io::Write;
-        use std::path::{Path, PathBuf};
-        use std::process::Command;
+        use std::path::Path;
+        #[cfg(unix)]
+        use std::{env, path::PathBuf, process::Command};
 
+        #[cfg(unix)]
         fn env_nonempty(key: &str) -> Option<String> {
             env::var(key).ok().filter(|v| !v.trim().is_empty())
         }

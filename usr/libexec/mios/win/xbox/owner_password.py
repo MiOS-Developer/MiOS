@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: MiOS-Xbox join step for images that bake no password. The owner types their real password once at a MiOS host; it goes to the ADMIN account only, over the WinRM command's stdin (never in script text, arguments or output). The non-admin desktop account that AutoLogon signs in gets its own random password made on the guest itself, kept only as Winlogon's LSA secret (no DefaultPassword registry value), so the unattended credential is device-local and never the owner's. Success needs both: the admin signs in with the new password, and the guest proves AutoLogon's LSA secret signs the desktop account in. A run that stopped halfway is repaired by running it again.
-# AI-related: usr/libexec/mios/win/xbox/owner_password_canary.py, usr/libexec/mios/win/xbox/render_spec.py (ONE_OFF_REF), usr/libexec/mios/win/xbox/probe.py (WinRM settings, credentials), usr/share/mios/mios.toml [windows.xbox.users], [windows.xbox.probe], [accounts].owner_password_min_length, tests/test-mios-xbox-owner-password.py
+# AI-related: usr/libexec/mios/win/xbox/owner_password_canary.py, usr/libexec/mios/win/xbox/render_spec.py, usr/libexec/mios/win/xbox/probe.py, credentials), usr/share/mios/mios.toml, [windows.xbox.probe], [accounts].owner_password_min_length, tests/test-mios-xbox-owner-password.py
 # AI-functions: accounts_to_set, guest_script, verify_script, run_ps_input, connect, set_password, verify, ask, main
 """Gives a MiOS-Xbox guest the owner's own admin password (the join step of an image that bakes none).
 

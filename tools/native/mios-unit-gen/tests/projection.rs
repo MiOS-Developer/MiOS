@@ -38,6 +38,127 @@ fn test_declared_units_render_or_are_registered() {
 }
 
 #[test]
+fn path_units_are_byte_identical_and_drift_or_unregistered_units_are_reported() {
+    const PATH_UNITS: [&str; 5] = [
+        "hermes-worker.path",
+        "mios-additionalimagestores-perms.path",
+        "mios-bootc-switch.path",
+        "mios-libexec-perms.path",
+        "mios-wsl-flatpak-export-sync.path",
+    ];
+    let source_root = root();
+    let source = ssot();
+    let generated = mios_unit_gen::project_units(&source).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    write_fixture(temp.path(), "usr/share/mios/mios.toml", &source);
+    for name in PATH_UNITS {
+        let expected = generated
+            .get(name)
+            .unwrap_or_else(|| panic!("{name} missing from projection"));
+        let shipped = fs::read(source_root.join("usr/lib/systemd/system").join(name)).unwrap();
+        assert_eq!(
+            shipped.as_slice(),
+            expected.as_bytes(),
+            "{name} is byte-identical to its [units.*.Path] projection"
+        );
+        write_fixture(
+            temp.path(),
+            &format!("usr/lib/systemd/system/{name}"),
+            expected,
+        );
+    }
+    let clean = project(temp.path()).unwrap();
+    for name in PATH_UNITS {
+        assert!(
+            clean.faithful.iter().any(|p| p == name),
+            "{name}: {clean:?}"
+        );
+    }
+
+    let drifted = "mios-bootc-switch.path";
+    let path = temp.path().join("usr/lib/systemd/system").join(drifted);
+    let mut body = fs::read_to_string(&path).unwrap();
+    body.push_str("# planted drift\n");
+    fs::write(&path, body).unwrap();
+    let result = project(temp.path()).unwrap();
+    assert!(result.drifted.iter().any(|p| p == drifted), "{result:?}");
+
+    write_fixture(
+        temp.path(),
+        "usr/lib/systemd/system/mios-negtest-unregistered.path",
+        "[Path]\nPathExists=/tmp/mios-negtest\n",
+    );
+    let result = project(temp.path()).unwrap();
+    assert!(
+        result
+            .undeclared
+            .iter()
+            .any(|p| p == "mios-negtest-unregistered.path"),
+        "unregistered .path unit was not rejected: {result:?}"
+    );
+}
+
+#[test]
+fn mount_units_are_byte_identical_to_ssot_projection() {
+    const MOUNT_UNITS: [&str; 4] = [
+        "var-home.mount",
+        "var-lib-containers.mount",
+        "var-lib-machines.mount",
+        "var-lib-nfs-rpc_pipefs.mount",
+    ];
+    let generated = mios_unit_gen::project_units(&ssot()).unwrap();
+    for name in MOUNT_UNITS {
+        let expected = generated
+            .get(name)
+            .unwrap_or_else(|| panic!("{name} missing from [units.*.Mount] projection"));
+        let shipped = fs::read(root().join("usr/lib/systemd/system").join(name)).unwrap();
+        assert_eq!(
+            shipped.as_slice(),
+            expected.as_bytes(),
+            "{name} is not byte-identical to its generated unit"
+        );
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    write_fixture(temp.path(), "usr/share/mios/mios.toml", &ssot());
+    for name in MOUNT_UNITS {
+        let shipped = root().join("usr/lib/systemd/system").join(name);
+        let target = temp.path().join("usr/lib/systemd/system").join(name);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::copy(shipped, target).unwrap();
+    }
+    let clean = project(temp.path()).unwrap();
+    for name in MOUNT_UNITS {
+        assert!(
+            clean.faithful.iter().any(|p| p == name),
+            "{name}: {clean:?}"
+        );
+    }
+
+    let drifted = "var-lib-machines.mount";
+    let path = temp.path().join("usr/lib/systemd/system").join(drifted);
+    let mut body = fs::read_to_string(&path).unwrap();
+    body.push_str("# planted mount drift\n");
+    fs::write(&path, body).unwrap();
+    let result = project(temp.path()).unwrap();
+    assert!(result.drifted.iter().any(|p| p == drifted), "{result:?}");
+
+    write_fixture(
+        temp.path(),
+        "usr/lib/systemd/system/mios-negtest-unregistered.mount",
+        "[Mount]\nWhat=/tmp/mios-negtest\nWhere=/mnt/mios-negtest\nType=tmpfs\n",
+    );
+    let result = project(temp.path()).unwrap();
+    assert!(
+        result
+            .undeclared
+            .iter()
+            .any(|p| p == "mios-negtest-unregistered.mount"),
+        "unregistered .mount unit was not rejected: {result:?}"
+    );
+}
+
+#[test]
 fn test_the_register_only_shrinks() {
     let p = project(&root()).expect("projection runs");
     let register = drift_register(&ssot()).expect("register parses");
@@ -204,6 +325,29 @@ fn capability_projection_preserves_selectors_tolerations_and_and_rules() {
         "zed rule score=100 mios-cap-gpu-serving eq true and mios-cap-service-plane eq true"
     ));
     assert!(!rules.contains("location empty"));
+}
+
+#[test]
+fn hardware_role_units_get_both_start_conditions_on_the_unit_itself() {
+    // The marker path is the SSOT key, wherever it points.
+    let roles = "[blade.hardware_roles]\nmios-hostapd = \"radio\"\n";
+    let out = render_blade_dropins(&format!("[blade]\nbare_metal_marker = \"/etc/x/marker\"\n{roles}")).unwrap();
+    let dropin = &out["usr/lib/systemd/system/mios-hostapd.service.d/50-blade-hardware-role.conf"];
+    assert!(dropin.contains("[Unit]\nConditionPathExists=/etc/x/marker\nConditionVirtualization=no\n"));
+    for marker in ["", "bare_metal_marker = \"relative/marker\"\n", "bare_metal_marker = \"/a b\"\n"] {
+        assert!(render_blade_dropins(&format!("[blade]\n{marker}{roles}")).is_err(), "accepted {marker:?}");
+    }
+    // The marker is not a capability: nothing lands under the capability markers.
+    assert!(!dropin.contains("/etc/mios/blade.d/"));
+    assert_eq!(render_blade_dropins("[blade.requires]\nx = \"controller\"\n").unwrap().keys()
+        .filter(|k| k.contains("hardware-role")).count(), 0);
+    for input in [
+        "[blade]\nbare_metal_marker = \"/m\"\n[blade.hardware_roles]\nx = [\"radio\", \"wan-gateway\"]",
+        "[blade]\nbare_metal_marker = \"/m\"\n[blade.hardware_roles]\nx = []",
+        "[blade]\nbare_metal_marker = \"/m\"\n[blade.hardware_roles]\n\"../x\" = \"radio\"",
+    ] {
+        assert!(render_blade_dropins(input).is_err(), "accepted {input:?}");
+    }
 }
 
 #[test]
@@ -1282,9 +1426,23 @@ fn cockpit_is_one_native_proxy_with_both_configured_listeners() {
         doc["network"]["loopback"] = toml::Value::String("127.0.0.2".into());
         let units = mios_unit_gen::render_units(&toml::to_string(&doc).unwrap()).unwrap();
         let socket = &units["mios-cockpit-link.socket"];
-        assert!(socket.contains(&format!("ListenStream=0.0.0.0:{}", 18110 + stack * 10000)));
-        assert!(socket.contains(&format!("ListenStream=0.0.0.0:{}", 18120 + stack * 10000)));
+        let listeners: String = socket
+            .lines()
+            .filter(|line| line.starts_with("ListenStream="))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let expected_listeners = format!(
+            "ListenStream=0.0.0.0:{}\nListenStream=0.0.0.0:{}\n",
+            18110 + stack * 10000,
+            18120 + stack * 10000
+        );
+        assert_eq!(listeners.as_bytes(), expected_listeners.as_bytes());
         assert_eq!(socket.matches("ListenStream=").count(), 2);
+        let cockpit_dropin = &units["cockpit.socket.d/listen.conf"];
+        assert_eq!(
+            cockpit_dropin.as_bytes(),
+            b"[Socket]\nListenStream=\nListenStream=0.0.0.0:19090\nFreeBind=yes\nReusePort=yes\n"
+        );
         let service = &units["mios-cockpit-link.service"];
         assert!(
             service.contains("ExecStart=/usr/lib/systemd/systemd-socket-proxyd 127.0.0.2:19090")

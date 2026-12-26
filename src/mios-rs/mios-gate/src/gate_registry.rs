@@ -13,7 +13,7 @@ fn inspect(root: &Path) -> Result<Report, String> {
         .map_err(|e| format!("cannot read automation/98-drift-checks.sh: {e}"))?;
     let definition = Regex::new(r"^(check_[a-z0-9_]+)\s*\(\)\s*\{").map_err(|e| e.to_string())?;
     let call =
-        Regex::new(r"^\s*(check_[a-z0-9_]+)\s*($|#|;|\|\||&&)").map_err(|e| e.to_string())?;
+        Regex::new(r"^[ \t]*(?:_run_check[ \t]+)?(check_[a-z0-9_]+)[ \t]*($|#|;|\|\||&&)").map_err(|e| e.to_string())?;
     let function = Regex::new(r"^[a-zA-Z_][a-zA-Z0-9_]*\s*\(\)\s*\{").map_err(|e| e.to_string())?;
     let mut definitions = BTreeMap::<String, usize>::new();
     let mut calls = BTreeMap::<String, usize>::new();
@@ -124,7 +124,7 @@ mod tests {
     use super::*;
     use std::fs;
 
-    const SOURCE: &str = "check_alpha() { :; }\nmain() {\n    check_alpha\n    check_beta || return 1\n}\ncheck_beta() { :; }\n_alias() {\n    check_alpha\n}\n";
+    const SOURCE: &str = "check_alpha() { :; }\nmain() {\n    _run_check check_alpha\n    check_beta || return 1\n}\ncheck_beta() { :; }\n_alias() {\n    check_alpha\n}\n";
 
     fn fixture(source: &str) -> tempfile::TempDir {
         let tree = tempfile::tempdir().unwrap();
@@ -167,17 +167,17 @@ mod tests {
     fn missing_repeated_and_undefined_registrations_are_distinct() {
         for (source, expected) in [
             (
-                SOURCE.replace("    check_alpha\n", ""),
+                SOURCE.replace("    _run_check check_alpha\n", ""),
                 "not registered in main(): check_alpha",
             ),
             (
-                SOURCE.replacen("    check_alpha\n", "    check_alpha\n    check_alpha\n", 1),
+                SOURCE.replacen("    _run_check check_alpha\n", "    _run_check check_alpha\n    _run_check check_alpha\n", 1),
                 "duplicate registration, check called multiple times in main(): check_alpha",
             ),
             (
                 SOURCE.replacen(
-                    "    check_alpha\n",
-                    "    check_unknown\n    check_alpha\n",
+                    "    _run_check check_alpha\n",
+                    "    _run_check check_unknown\n    _run_check check_alpha\n",
                     1,
                 ),
                 "main() calls undefined check: check_unknown",

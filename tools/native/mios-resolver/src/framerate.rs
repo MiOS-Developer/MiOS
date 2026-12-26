@@ -74,6 +74,7 @@ pub struct Gaming {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Policy {
+    pub visual_rate_cap: Option<u32>,
     pub enabled: bool,
     pub unlocked: bool,
     pub debounce_ms: u64,
@@ -160,6 +161,26 @@ fn rel_path(t: &Value, key: &str) -> Result<String, String> {
                 "[desktop.framerate] {key} must be a relative path of [A-Za-z0-9._/-] without .."
             )
         })
+}
+
+/// The wallpaper and glass budget applies to deployment classes, including landscape mobile sessions.
+/// Other machines retain their tier settings even on a portrait monitor.
+pub fn visual_rate_cap(doc: &Value) -> Result<Option<u32>, String> {
+    if !matches!(
+        get(doc, "deployment.device_class").and_then(Value::as_str),
+        Some("edge" | "mobile")
+    ) {
+        return Ok(None);
+    }
+    let cap = match get(doc, "theme.wallpaper.edge_mobile_fps") {
+        None => 15,
+        Some(v) => v
+            .as_integer()
+            .filter(|v| (15..=30).contains(v))
+            .ok_or("[theme.wallpaper] edge_mobile_fps must be an integer in 15..=30")?
+            as u32,
+    };
+    Ok(Some(cap))
 }
 
 impl Policy {
@@ -325,6 +346,7 @@ impl Policy {
             game_class,
         };
         Ok(Some(Policy {
+            visual_rate_cap: visual_rate_cap(doc)?,
             enabled: boolean(t, "enabled")?,
             unlocked: boolean(t, "unlocked")?,
             debounce_ms: int(t, "debounce_ms", 0, 60_000)?,
@@ -394,8 +416,9 @@ impl Policy {
             tier: tier.to_owned(),
             desktop_hz: desktop,
             cap_hz: t.desktop_hz,
-            glass_fps: desktop / t.glass_divisor,
-            wallpaper_fps: desktop / t.wallpaper_divisor,
+            glass_fps: (desktop / t.glass_divisor).min(self.visual_rate_cap.unwrap_or(u32::MAX)),
+            wallpaper_fps: (desktop / t.wallpaper_divisor)
+                .min(self.visual_rate_cap.unwrap_or(u32::MAX)),
         }
     }
 
@@ -680,6 +703,32 @@ desktop_hz = 60
 glass_divisor = 3
 wallpaper_divisor = 2
 "#;
+
+    #[test]
+    fn edge_mobile_wallpaper_and_glass_budget() {
+        for class in ["mobile", "edge"] {
+            let mut doc: Value = format!("{VENDOR}\n[deployment]\ndevice_class = '{class}'\n[theme.wallpaper]\nedge_mobile_fps = 15\n").parse().unwrap();
+            let p = Policy::from_ssot(&doc).unwrap().unwrap();
+            assert_eq!(triple(&p.rates("gaming", Some(120))), (120, 15, 15));
+            assert_eq!(p.rates("unlocked", Some(144)).wallpaper_fps, 15);
+            assert_eq!(p.rates("gaming", Some(20)).wallpaper_fps, 10);
+            assert_eq!(p.rates("unlocked", None).wallpaper_fps, 0);
+            doc["theme"]["wallpaper"]["edge_mobile_fps"] = Value::Integer(30);
+            assert_eq!(
+                Policy::from_ssot(&doc)
+                    .unwrap()
+                    .unwrap()
+                    .rates("gaming", Some(120))
+                    .wallpaper_fps,
+                30
+            );
+            for n in [14, 31] {
+                doc["theme"]["wallpaper"]["edge_mobile_fps"] = Value::Integer(n);
+                assert!(Policy::from_ssot(&doc).is_err());
+            }
+        }
+        assert_eq!(policy().rates("unlocked", Some(144)).wallpaper_fps, 144);
+    }
 
     fn policy() -> Policy {
         Policy::from_ssot(&VENDOR.parse::<Value>().unwrap())

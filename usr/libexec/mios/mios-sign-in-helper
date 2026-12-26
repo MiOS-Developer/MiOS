@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+# AI-hint: ADR-0033 D2/D3, the owner's choice of 5 December 04:50: the small root helper for sign-ins that run as the person (hyprlock, wayvnc). pam_mios_approve.so asks it on mios-sign-in-helper.socket; it answers only for the caller's own account (the kernel says which), only with that account's right password, checks a code against PAM's root-only code file, and relays approvals to the Portal's root-only socket. One connection, one answer; systemd starts it per connection.
+# AI-related: usr/lib/mios/pam/pam_mios_approve.c, usr/lib/mios/mios_sign_in.py, usr/lib/systemd/system/mios-sign-in-helper.socket, usr/lib/systemd/system/mios-sign-in-helper@.service, usr/lib/mios/agent-pipe/mios_pipe/approvals.py, tests/test-sign-in-helper.py
+# AI-functions: answer, check_code, password_ok, relay, serve, main
+"""mios-sign-in-helper: what a lock screen or VNC server running as the person cannot do itself.
+
+hyprlock and wayvnc run as the person, so they can read neither the root-only code file (/etc/mios/sign-in/totp/<name>)
+nor reach the Portal's root-only socket. pam_mios_approve.so asks this helper instead, like pam_unix asks unix_chkpwd:
+
+  POST /code                      service, password, code    "ok" or "no <why>"
+  POST /portal/approvals/open     service, password, ...     the Portal's answer, for the caller's own account
+  POST /portal/approvals/wait     id                         the Portal's answer
+
+Rules: the account is the one the kernel names for the connection (SO_PEERCRED), never one the caller writes; system
+accounts and root get nothing; the service must be a listed one that runs as the person ([security.sign_in].services);
+every question but `wait` needs that account's right password first, so the helper never tells anyone who does not know
+it whether a code is right or opens a prompt on the owner's screens; attempts are limited as the code file says
+(RATE_LIMIT), a code opens once (its time step must be newer than the last one used here). Nothing is logged that holds
+a password or a code."""
+from __future__ import annotations
+
+import base64
+import contextlib
+import fcntl
+import hashlib
+import hmac
+import json
+import os
+import pwd
+import re
+import socket
+import struct
+import sys
+import time
+import urllib.parse
+
+for _lib in (os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios")),
+             "/usr/lib/mios"):
+    if os.path.isfile(os.path.join(_lib, "mios_sign_in.py")):
+        sys.path.insert(0, _lib)
+        break
+
+import mios_sign_in  # noqa: E402
+
+STATE_DIR = "/var/lib/mios/sign-in-helper"      # root 0700: the last code used and recent attempts, per account
+SHADOW = "/etc/shadow"
+MAX_BODY = 8192
+FAIL_DELAY_S = 2.0                              # as pam_faildelay: a wrong password costs time
+ASK_S = 10
+
+
+def _boot_clock():
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def _boot_id():
+    try:
+        with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+@contextlib.contextmanager
+def _state(state_dir, name):
+    """The account's state file, locked: {"boot": id, "tries"/"asks": [boot clock], "last": time step}."""
+    os.makedirs(state_dir, mode=0o700, exist_ok=True)
+    fd = os.open(os.path.join(state_dir, f"{name}.json"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            data = json.loads(fh.read() or "{}")
+        except ValueError:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        if data.get("boot") != _boot_id():        # the boot clock starts again: earlier attempts are gone
+            data = {"last": data.get("last", -1)}
+        data["boot"] = _boot_id()
+        yield data
+        fh.seek(0)
+        fh.truncate()
+        json.dump(data, fh)
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def _code_file(totp_dir, name):
+    """(secret, step_s, window, (attempts, per_s)) from PAM's code file of the account, or None."""
+    try:
+        fd = os.open(os.path.join(totp_dir, name), os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    with os.fdopen(fd, encoding="utf-8") as fh:
+        lines = fh.read().splitlines()
+    if not lines or not re.fullmatch(r"[A-Z2-7]{16,128}", lines[0]):
+        return None
+    step, window, limit = 30, 3, (3, 30)
+    for line in lines[1:]:
+        if m := re.fullmatch(r'" STEP_SIZE (\d+)', line):
+            step = int(m.group(1))
+        elif m := re.fullmatch(r'" WINDOW_SIZE (\d+)', line):
+            window = int(m.group(1))
+        elif m := re.match(r'" RATE_LIMIT (\d+) (\d+)', line):
+            limit = (int(m.group(1)), int(m.group(2)))
+    return lines[0], max(step, 1), max(window, 1), limit
+
+
+def _code_at(secret, counter):
+    h = hmac.new(base64.b32decode(secret), struct.pack(">Q", counter), hashlib.sha1).digest()
+    o = h[-1] & 15
+    return f"{(struct.unpack('>I', h[o:o + 4])[0] & 0x7FFFFFFF) % 1000000:06d}"
+
+
+def password_ok(name, password, shadow=SHADOW):
+    """The account's own password, checked against the shadow file as unix_chkpwd does. A locked account never."""
+    import mios_credentials
+    if not password:
+        return False
+    try:
+        with open(shadow, encoding="utf-8", errors="replace") as fh:
+            have = next((ln.split(":")[1] for ln in fh if ln.split(":")[0] == name and ln.count(":") >= 2), "")
+    except OSError:
+        return False
+    return have.startswith("$") and mios_credentials.crypt_accepts(password, have)
+
+
+def _limited(data, limit, kind="tries"):
+    """Whether this attempt is one too many; it counts either way. Codes and approvals are counted apart."""
+    now = _boot_clock()
+    attempts, per_s = limit
+    data[kind] = [t for t in data.get(kind, []) if isinstance(t, (int, float)) and now - per_s < t <= now]
+    over = len(data[kind]) >= attempts
+    data[kind].append(now)
+    return over
+
+
+def check_code(name, password, code, *, totp_dir, state_dir, shadow=SHADOW, now=None, delay=FAIL_DELAY_S):
+    """"ok", or "no <why>". The password first: without it nothing says whether a code is right."""
+    found = _code_file(totp_dir, name)
+    if found is None:
+        return "no code app set up for this account here"
+    secret, step_s, window, limit = found
+    with _state(state_dir, name) as data:
+        if _limited(data, limit):
+            return "no too many attempts; wait a little"
+        if not password_ok(name, password, shadow):
+            time.sleep(delay)
+            return "no wrong password"
+        code = re.sub(r"\s", "", code or "")
+        if not re.fullmatch(r"\d{6}", code):
+            return "no not a code"
+        step = int((time.time() if now is None else now) // step_s)
+        half = window // 2
+        for counter in range(step - half, step + half + 1):
+            if hmac.compare_digest(_code_at(secret, counter), code):
+                if counter <= int(data.get("last", -1)):
+                    return "no that code was used already"
+                data["last"] = counter
+                return "ok"
+        return "no wrong code"
+
+
+def relay(root_socket, path, form, wait_s):
+    """One question to the Portal's root-only socket; its first line, or "" without an answer."""
+    import http.client
+
+    class Unix(http.client.HTTPConnection):
+        def connect(self):
+            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.sock.settimeout(wait_s)
+            self.sock.connect(root_socket)
+    conn = Unix("localhost", timeout=wait_s)
+    try:
+        conn.request("POST", path, urllib.parse.urlencode(form),
+                     {"Content-Type": "application/x-www-form-urlencoded", "Accept": "text/plain"})
+        got = conn.getresponse()
+        text = got.read(65536).decode("utf-8", "replace")
+        return text.splitlines()[0] if got.status == 200 and text else ""
+    except (OSError, ValueError, http.client.HTTPException):
+        return ""
+    finally:
+        conn.close()
+
+
+def person_services(settings):
+    """The listed services that run as the person; the helper answers for these alone."""
+    if settings is None or settings["mode"] == "off":
+        return []
+    return [x for x in settings["pam_services"] if mios_sign_in.PAM_SERVICES[x]["as_person"]]
+
+
+def answer(uid, path, form, *, settings, totp_dir=mios_sign_in.TOTP_DIR, state_dir=STATE_DIR, shadow=SHADOW,
+           root_socket=mios_sign_in.SOCKET, delay=FAIL_DELAY_S):
+    """The helper's answer to one question of the account `uid`."""
+    try:
+        name = pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return "refused no account"
+    if uid < 1000:
+        return "refused not a person's account"
+    if path == "/portal/approvals/wait":
+        if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", form.get("id", "")):
+            return "refused not a request"
+        timeout = settings["approval_timeout_s"] if settings else 0
+        return relay(root_socket, path, {"id": form["id"]}, timeout + ASK_S) or "unavailable"
+    if form.get("service") not in person_services(settings):
+        return "refused not a sign-in of yours that the helper serves"
+    if path == "/code":
+        return check_code(name, form.get("password", ""), form.get("code", ""), totp_dir=totp_dir,
+                          state_dir=state_dir, shadow=shadow, delay=delay)
+    if path == "/portal/approvals/open":
+        with _state(state_dir, name) as data:
+            over = _limited(data, (settings["approval_max_pending"] * 2, settings["approval_timeout_s"]), "asks")
+        if over:
+            return "refused too many sign-ins are waiting"
+        if not password_ok(name, form.get("password", ""), shadow):
+            time.sleep(delay)
+            return "refused wrong password"
+        asked = {"user": name, "service": form["service"], "rhost": form.get("rhost", ""), "tty": form.get("tty", ""),
+                 "numbers": "0" if form.get("numbers") == "0" else "1"}
+        return relay(root_socket, path, asked, ASK_S) or "refused the Portal does not answer"
+    return "refused nothing asked"
+
+
+def _recv(conn, size, deadline):
+    """At most `size` bytes before the deadline; b"" when it passed. A caller that sends a byte now and then must not
+    keep one of the socket's few connections (MaxConnections) from a lock screen."""
+    left = deadline - time.monotonic()
+    if left <= 0:
+        return b""
+    conn.settimeout(left)
+    try:
+        return conn.recv(size)
+    except (TimeoutError, socket.timeout):
+        return b""
+
+
+def _read_request(conn, wait_s=ASK_S):
+    """(path, form) of one HTTP POST that arrived whole within wait_s, or None."""
+    deadline = time.monotonic() + wait_s
+    raw = b""
+    while b"\r\n\r\n" not in raw:
+        chunk = _recv(conn, 4096, deadline)
+        if not chunk or len(raw) > 16384:
+            return None
+        raw += chunk
+    head, _, body = raw.partition(b"\r\n\r\n")
+    lines = head.decode("latin-1").split("\r\n")
+    parts = lines[0].split(" ")
+    if len(parts) != 3 or parts[0] != "POST":
+        return None
+    length = 0
+    for line in lines[1:]:
+        key, _, value = line.partition(":")
+        if key.strip().lower() == "content-length" and value.strip().isdigit():
+            length = int(value.strip())
+    if length > MAX_BODY:
+        return None
+    while len(body) < length:
+        chunk = _recv(conn, length - len(body), deadline)
+        if not chunk:
+            return None
+        body += chunk
+    return parts[1], dict(urllib.parse.parse_qsl(body[:length].decode("utf-8", "replace"), keep_blank_values=True))
+
+
+def serve(conn, settings, **paths):
+    """Answer the one question on this connection."""
+    uid = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))[1]
+    asked = _read_request(conn)
+    text = "refused not understood" if asked is None else answer(uid, *asked, settings=settings, **paths)
+    raw = (text + "\n").encode()
+    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: "
+                 + str(len(raw)).encode() + b"\r\n\r\n" + raw)
+
+
+def main():
+    if os.geteuid() != 0:
+        sys.exit("mios-sign-in-helper: only systemd starts it, as root (mios-sign-in-helper.socket)")
+    import mios_toml
+    try:
+        settings = mios_sign_in.settings(mios_toml.base_view())
+    except (mios_toml.LayerError, mios_sign_in.SignInError):
+        settings = None             # every question is refused
+    conn = socket.socket(fileno=os.dup(0))
+    try:
+        serve(conn, settings)
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    main()

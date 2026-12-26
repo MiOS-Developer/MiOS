@@ -1,0 +1,11 @@
+# AI-hint: Writes the security report five minutes after boot and then hourly.
+# AI-related: mios-security-report.service
+[Unit]
+Description='MiOS': hourly security report
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1h
+
+[Install]
+WantedBy=timers.target

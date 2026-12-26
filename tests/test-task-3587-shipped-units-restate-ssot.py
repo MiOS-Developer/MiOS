@@ -24,7 +24,17 @@ def agents_problems(text, model):
 
 
 def socket_header_ports(text):
-    return [l for l in text.splitlines() if l.startswith("#") and re.search(r"\bport\s+\d{2,5}\b", l, re.I)]
+    return [
+        l
+        for l in text.splitlines()
+        if l.startswith("#") and re.search(r"(?:\bports?\s+\d{2,5}\b|:\d{4,5}\b)", l, re.I)
+    ]
+
+
+def socket_header_problems(text):
+    header = "\n".join(line for line in text.splitlines() if line.startswith("#"))
+    required = ("[ports].cockpit", "[ports].cockpit_link")
+    return [f"header omits {key}" for key in required if key not in header]
 
 
 class Task3587(unittest.TestCase):
@@ -44,14 +54,26 @@ class Task3587(unittest.TestCase):
 
     def test_socket_header_names_no_port_number(self):
         self.assertEqual(socket_header_ports(SOCK.read_text()), [])
+        self.assertEqual(socket_header_problems(SOCK.read_text()), [])
+        self.assertIn("cockpit", self.ssot["ports"])
         self.assertIn("cockpit_link", self.ssot["ports"])
 
     def test_negatives(self):
         good = UNIT.read_text()
         bad = good.replace("[Service]\n", '[Service]\nEnvironment="MIOS_FRONTIER_LANE_B_MODEL=%s"\n' % self.model, 1)
-        self.assertIn("literal Environment= supply", agents_problems(bad, self.model))
+        bad_problems = agents_problems(bad, self.model)
+        self.assertIn("literal model name", bad_problems)
+        self.assertIn("literal Environment= supply", bad_problems)
         self.assertIn("no SSOT read", agents_problems(good.replace("lane_b_model", "x"), self.model))
+        self.assertIn(
+            "read value not loaded",
+            agents_problems(good.replace("EnvironmentFile=-/run/mios-agents-frontier.env", ""), self.model),
+        )
         self.assertTrue(socket_header_ports("# AI-hint: listens on port 8091\n"))
+        self.assertTrue(socket_header_ports("# AI-hint: listens on :8120\n"))
+        header_missing = socket_header_problems("# Cockpit listeners use canonical ports\n")
+        self.assertIn("header omits [ports].cockpit", header_missing)
+        self.assertIn("header omits [ports].cockpit_link", header_missing)
 
 
 if __name__ == "__main__":

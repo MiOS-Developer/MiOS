@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Standalone assert-script unit test for mios_interop (WS-11 3-projection: the A2A skill shape). Pure stdlib, no server.py/DB/pytest.
+# AI-hint: Stdlib unit tests for mios_interop (WS-11 A2A skill 3-projection helpers).
+# AI-related: usr/lib/mios/agent-pipe/mios_interop.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Unit tests for mios_interop (WS-11)."""
 

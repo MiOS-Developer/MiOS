@@ -336,7 +336,7 @@ pub fn geometry(cfg: &Config, m: &MonitorBox) -> Geometry {
         .unwrap_or(m.reserved);
     let uw = (m.w - rl - rr).max(1.0);
     let uh = (m.h - rt - rb).max(1.0);
-    let ppm = (m.width_mm > 0.0).then(|| m.w / m.width_mm);
+    let ppm = (m.width_mm > 0.0).then_some(m.w / m.width_mm);
     let (w, h) = size_for(cfg, uw, uh, ppm);
     Geometry {
         x: (m.x + rl + (uw - w) / 2.0).round() as i64,
@@ -1084,7 +1084,9 @@ pub struct X11 {
     ids: HashMap<String, u32>,
 }
 
-const X11_ATOMS: [&str; 7] = [
+const X11_ATOMS: [&str; 9] = [
+    "UTF8_STRING",
+    "_NET_WM_STATE_FULLSCREEN",
     "_NET_CLIENT_LIST",
     "_NET_WM_PID",
     "_NET_WM_NAME",
@@ -1255,6 +1257,83 @@ impl X11 {
             atoms["_NET_WM_STATE_MODAL"],
             atoms["_NET_WM_WINDOW_TYPE_NORMAL"],
         ))
+    }
+
+    /// Strict, uncached identity check for the Forza stack fix. The ordinary placement
+    /// scorer deliberately tolerates incomplete hints; it must not authorize lowering.
+    fn forza_windows(&mut self, pair: &ForzaPair) -> Option<(u32, u32)> {
+        use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, MapState};
+        self.connect()?;
+        let (c, root, a) = self.conn.as_ref()?;
+        let atom: u32 = AtomEnum::ATOM.into();
+        let string: u32 = AtomEnum::STRING.into();
+        let window: u32 = AtomEnum::WINDOW.into();
+        let prop = |win, name, kind, format| {
+            let r = c
+                .get_property(false, win, name, AtomEnum::ANY, 0, 1024)
+                .ok()?
+                .reply()
+                .ok()?;
+            if r.type_ == 0 && r.format == 0 && r.bytes_after == 0 && r.value.is_empty() {
+                return Some(None);
+            }
+            (r.type_ == kind && r.format == format && r.bytes_after == 0).then_some(Some(r))
+        };
+        let list = prop(*root, a["_NET_CLIENT_LIST"], window, 32)??;
+        let mut main = None;
+        let mut companion = None;
+        for xid in list.value32()? {
+            let Some(class) = prop(xid, AtomEnum::WM_CLASS.into(), string, 8)? else {
+                continue;
+            };
+            if !class
+                .value
+                .split(|b| *b == 0)
+                .any(|v| v == FORZA_CLASS.as_bytes())
+            {
+                continue;
+            }
+            if class.value != b"steam_app_2483190\0steam_app_2483190\0" {
+                return None;
+            }
+            let pid = prop(xid, a["_NET_WM_PID"], AtomEnum::CARDINAL.into(), 32)??;
+            let pid = pid.value32()?.collect::<Vec<_>>();
+            if pid.len() != 1 {
+                return None;
+            }
+            if pid[0] != pair.pid {
+                continue;
+            }
+            let attrs = c.get_window_attributes(xid).ok()?.reply().ok()?;
+            if attrs.map_state != MapState::VIEWABLE || attrs.override_redirect {
+                return None;
+            }
+            let modern = prop(xid, a["_NET_WM_NAME"], a["UTF8_STRING"], 8)??;
+            let legacy = prop(xid, AtomEnum::WM_NAME.into(), string, 8)??;
+            let (slot, is_main) = match (modern.value.as_slice(), legacy.value.as_slice()) {
+                (b"Forza Horizon 6", b"Forza Horizon 6") => (&mut main, true),
+                (b"", b"") => (&mut companion, false),
+                _ => return None,
+            };
+            if prop(xid, AtomEnum::WM_TRANSIENT_FOR.into(), window, 32)?.is_some() {
+                return None;
+            }
+            let types = prop(xid, a["_NET_WM_WINDOW_TYPE"], atom, 32)??;
+            let state = prop(xid, a["_NET_WM_STATE"], atom, 32)??;
+            let state = state.value32()?.collect::<Vec<_>>();
+            if !forza_x11_role(
+                &types.value32()?.collect::<Vec<_>>(),
+                &state,
+                is_main,
+                a["_NET_WM_WINDOW_TYPE_NORMAL"],
+                a["_NET_WM_STATE_MODAL"],
+                a["_NET_WM_STATE_FULLSCREEN"],
+            ) || slot.replace(xid).is_some()
+            {
+                return None;
+            }
+        }
+        Some((main?, companion?))
     }
 
     pub fn forget(&mut self, address: &str) {
@@ -1531,8 +1610,112 @@ fn record_attempt(
     done
 }
 
+const FORZA_CLASS: &str = "steam_app_2483190";
+const FORZA_TITLE: &str = "Forza Horizon 6";
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ForzaPair {
+    main: String,
+    companion: String,
+    pid: u32,
+}
+
+fn forza_pair(clients: &[Json]) -> Option<ForzaPair> {
+    let candidate = |c: &&Json| c.get("class").and_then(Json::as_str) == Some(FORZA_CLASS);
+    let mut games = clients.iter().filter(candidate);
+    let a = games.next()?;
+    let b = games.next()?;
+    if games.next().is_some() {
+        return None;
+    }
+    let (main, companion) = if a.get("title").and_then(Json::as_str) == Some(FORZA_TITLE) {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    for window in [main, companion] {
+        for (key, expected) in [
+            ("mapped", true),
+            ("hidden", false),
+            ("xwayland", true),
+            ("floating", true),
+        ] {
+            if window.get(key).and_then(Json::as_bool) != Some(expected) {
+                return None;
+            }
+        }
+        if window.get("initialClass").and_then(Json::as_str) != Some(FORZA_CLASS) {
+            return None;
+        }
+    }
+    for (window, title, mode) in [(main, FORZA_TITLE, 2), (companion, "", 0)] {
+        if window.get("title").and_then(Json::as_str) != Some(title)
+            || window.get("initialTitle").and_then(Json::as_str) != Some(title)
+            || window.get("fullscreen").and_then(Json::as_i64) != Some(mode)
+            || window.get("fullscreenClient").and_then(Json::as_i64) != Some(mode)
+        {
+            return None;
+        }
+    }
+    let id = |c: &Json, key| c.get(key)?.as_i64();
+    let workspace = |c: &Json| c.get("workspace")?.get("id")?.as_i64();
+    let g = geom_of(main)?;
+    let pid = u32::try_from(id(main, "pid")?)
+        .ok()
+        .filter(|pid| *pid != 0)?;
+    if id(companion, "pid")? != i64::from(pid)
+        || id(main, "monitor")? < 0
+        || id(main, "monitor")? != id(companion, "monitor")?
+        || workspace(main)? <= 0
+        || workspace(main)? != workspace(companion)?
+        || g.2 <= 0.0
+        || g.3 <= 0.0
+        || geom_of(companion)? != g
+    {
+        return None;
+    }
+    fn address(c: &Json) -> Option<String> {
+        let value = c.get("address")?.as_str()?;
+        let digits = value.strip_prefix("0x")?;
+        u64::from_str_radix(digits, 16).ok().filter(|v| *v != 0)?;
+        Some(value.to_owned())
+    }
+    let pair = ForzaPair {
+        main: address(main)?,
+        companion: address(companion)?,
+        pid,
+    };
+    (pair.main != pair.companion).then_some(pair)
+}
+
+fn forza_lower_lua(address: &str) -> String {
+    format!(
+        "hl.dispatch(hl.dsp.window.alter_zorder({{mode='bottom',window={}}}))",
+        lua_str(&format!("address:{address}"))
+    )
+}
+
+fn forza_x11_role(
+    types: &[u32],
+    states: &[u32],
+    is_main: bool,
+    normal: u32,
+    modal: u32,
+    fullscreen: u32,
+) -> bool {
+    types == [normal]
+        && !states.contains(&modal)
+        && if is_main {
+            states.contains(&fullscreen)
+        } else {
+            states.is_empty()
+        }
+}
+
 struct Server {
     cfg: Config,
+    forza_lowered: Option<(ForzaPair, (u32, u32))>,
+    forza_next_check: Instant,
     class_filter: Option<Regex>,
     hypr: Hypr,
     tracked: HashMap<String, Track>,
@@ -2134,7 +2317,59 @@ impl Server {
         Ok(())
     }
 
+    fn lower_forza_companion(&mut self) -> Result<(), String> {
+        if self.class_filter.is_some() || Instant::now() < self.forza_next_check {
+            return Ok(());
+        }
+        self.forza_next_check = Instant::now() + Duration::from_secs(1);
+        let clients = self.clients()?;
+        if self.forza_lowered.as_ref().is_some_and(|(pair, _)| {
+            ![&pair.main, &pair.companion].iter().all(|address| {
+                clients
+                    .iter()
+                    .any(|c| c.get("address").and_then(Json::as_str) == Some(address.as_str()))
+            })
+        }) {
+            self.forza_lowered = None;
+        }
+        let Some(pair) = forza_pair(&clients) else {
+            return Ok(());
+        };
+        let is_active =
+            |c: &Json| c.get("address").and_then(Json::as_str) == Some(pair.main.as_str());
+        if !is_active(&self.hypr.json("activewindow")?) {
+            return Ok(());
+        }
+        let Some(xids) = self.x11.forza_windows(&pair) else {
+            return Ok(());
+        };
+        if self
+            .forza_lowered
+            .as_ref()
+            .is_some_and(|last| last.0 == pair && last.1 == xids)
+        {
+            return Ok(());
+        }
+        if forza_pair(&self.clients()?).as_ref() != Some(&pair)
+            || !is_active(&self.hypr.json("activewindow")?)
+        {
+            return Ok(());
+        }
+        self.hypr.eval(&forza_lower_lua(&pair.companion))?;
+        self.log(&format!(
+            "{}: lowered verified Forza companion",
+            pair.companion
+        ));
+        self.forza_lowered = Some((pair, xids));
+        Ok(())
+    }
+
     fn tick(&mut self) -> Result<(), String> {
+        if self.cfg.enabled {
+            if let Err(e) = self.lower_forza_companion() {
+                self.log(&format!("Forza stacking: {e}"));
+            }
+        }
         if let Err(e) = self.remote_due() {
             self.log(&format!("remote displays: {e}"));
         }
@@ -2302,6 +2537,8 @@ fn serve(cfg: Config, class_filter: Option<String>) -> Result<(), String> {
         class_filter,
         hypr: Hypr::connect()?,
         tracked: HashMap::new(),
+        forza_lowered: None,
+        forza_next_check: Instant::now(),
         games: HashMap::new(),
         x11: X11::new(),
         pending: HashMap::new(),
@@ -2359,6 +2596,8 @@ fn serve(cfg: Config, class_filter: Option<String>) -> Result<(), String> {
                     srv.tracked.clear();
                     srv.pending.clear();
                     srv.games.clear();
+                    srv.forza_lowered = None;
+                    srv.forza_next_check = Instant::now();
                     srv.x11 = X11::new();
                     if srv.cfg.enabled {
                         let _ = srv.adopt();
@@ -3657,6 +3896,66 @@ candidate_tag = "mios-place-game-candidate"
             None,
             "ordinary windows keep the general path"
         );
+    }
+
+    #[test]
+    fn forza_lowering_requires_the_unique_exact_fullscreen_stack() {
+        let windows = [
+            serde_json::json!({"address": "0x1", "class": FORZA_CLASS, "initialClass": FORZA_CLASS,
+                "title": FORZA_TITLE, "initialTitle": FORZA_TITLE, "pid": 7,
+                "at": [0, 0], "size": [1536, 864], "monitor": 0, "workspace": {"id": 1},
+                "fullscreen": 2, "fullscreenClient": 2, "mapped": true, "hidden": false,
+                "floating": true, "xwayland": true}),
+            serde_json::json!({"address": "0x2", "class": FORZA_CLASS, "initialClass": FORZA_CLASS,
+                "title": "", "initialTitle": "", "pid": 7,
+                "at": [0, 0], "size": [1536, 864], "monitor": 0, "workspace": {"id": 1},
+                "fullscreen": 0, "fullscreenClient": 0, "mapped": true, "hidden": false,
+                "floating": true, "xwayland": true}),
+        ];
+        let pair = forza_pair(&windows).unwrap();
+        assert_eq!(pair.main, "0x1");
+        assert_eq!(pair.companion, "0x2");
+        assert_eq!(
+            forza_lower_lua(&pair.companion),
+            "hl.dispatch(hl.dsp.window.alter_zorder({mode='bottom',window='address:0x2'}))"
+        );
+        let mut ambiguous = windows.to_vec();
+        ambiguous.push(windows[1].clone());
+        assert!(forza_pair(&ambiguous).is_none());
+        ambiguous[2]["class"] = serde_json::json!("shaderglass");
+        assert_eq!(forza_pair(&ambiguous), Some(pair));
+        for (key, value) in [
+            ("size", serde_json::json!([934, 674])),
+            ("pid", serde_json::json!(8)),
+            ("title", serde_json::json!("Sign in")),
+            ("initialTitle", serde_json::json!("Sign in")),
+            ("initialClass", Json::Null),
+            ("fullscreenClient", serde_json::json!(2)),
+            ("workspace", serde_json::json!({"id": 2})),
+            ("hidden", serde_json::json!(true)),
+            ("xwayland", serde_json::json!(false)),
+            ("address", serde_json::json!("0x1")),
+        ] {
+            let mut changed = windows.clone();
+            changed[1][key] = value;
+            assert!(forza_pair(&changed).is_none(), "{key} must block lowering");
+        }
+    }
+
+    #[test]
+    fn forza_requires_explicit_normal_nonmodal_x11_roles() {
+        assert!(forza_x11_role(&[1], &[3, 4], true, 1, 2, 3));
+        assert!(forza_x11_role(&[1], &[], false, 1, 2, 3));
+        assert!(!forza_x11_role(&[1], &[2], false, 1, 2, 3));
+        assert!(!forza_x11_role(&[1], &[3, 2], true, 1, 2, 3));
+        assert!(!forza_x11_role(&[], &[], false, 1, 2, 3));
+        assert!(!forza_x11_role(&[1, 7], &[], false, 1, 2, 3));
+        assert!(!forza_x11_role(&[1], &[7], false, 1, 2, 3));
+        assert!(!forza_x11_role(&[1], &[], true, 1, 2, 3));
+        let lua = forza_lower_lua("0x2");
+        assert!(lua.contains("alter_zorder"));
+        assert!(!lua.contains("focus"));
+        assert!(!lua.contains("dsp.focus"));
     }
 
     #[test]

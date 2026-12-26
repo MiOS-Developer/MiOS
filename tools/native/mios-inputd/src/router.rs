@@ -236,6 +236,9 @@ struct GuidePending {
     at: u64,
     elapsed: f64,
     single: GuideSingle,
+    /// The second press came inside the window: the first tap waits for that press's release (a double tap is two
+    /// clicks whose second press, not release, falls in the window), or for it to turn into a hold or a chord.
+    second: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GlobalGesture {
@@ -362,6 +365,11 @@ pub struct Router {
     /// Guide + a toggle-chord button: the system-layer action waits for the release, so Guide+L3+R3 fires neither.
     guide_thumb: Option<u16>,
     guide_thumb_cancel: bool,
+    /// The held Guide drove a controller-touchpad gesture (guide_used): its release replays nothing to a captured app.
+    guide_gesture: bool,
+    /// A Guide press that began alone (press time, held ms on the tick clock): released after capture_hold_ms with no
+    /// other button, stick flick or touchpad contact meanwhile, it is the long press (guide_hold_action).
+    guide_long: Option<(u64, f64)>,
     #[cfg(test)]
     pub(crate) mutant_room_forward: bool,
 }
@@ -421,6 +429,8 @@ impl Router {
             shell_cursor: None,
             guide_thumb: None,
             guide_thumb_cancel: false,
+            guide_gesture: false,
+            guide_long: None,
             #[cfg(test)]
             mutant_room_forward: false,
         }
@@ -522,6 +532,7 @@ impl Router {
         }
         self.shell_overlay = open;
         self.guide_clean = None;
+        self.guide_long = None;
         self.guide_single = None;
         self.guide_tap = None;
         self.pending_guide = false;
@@ -576,6 +587,7 @@ impl Router {
             self.escape_elapsed = 0.0;
             self.escape_fired = false;
             self.guide_clean = None;
+            self.guide_long = None;
             self.guide_single = None;
             // P8: an app verified for the previous window never applies to the next one.
             self.app = None;
@@ -628,6 +640,7 @@ impl Router {
         if self.tmux != tmux {
             self.cancel_global_gestures();
             self.guide_clean = None;
+            self.guide_long = None;
             self.guide_single = None;
         }
         self.tmux = tmux;
@@ -646,6 +659,7 @@ impl Router {
         if self.app != app {
             self.cancel_global_gestures();
             self.guide_clean = None;
+            self.guide_long = None;
             self.guide_single = None;
             self.app = app;
             out.extend(self.nav_flush());
@@ -691,6 +705,7 @@ impl Router {
         if self.context != context {
             self.cancel_global_gestures();
             self.guide_clean = None;
+            self.guide_long = None;
             self.guide_single = None;
         }
         let previous = std::mem::replace(&mut self.context, context.into());
@@ -727,6 +742,7 @@ impl Router {
         self.global_pending.clear();
         self.global_chord = None;
         self.guide_clean = None;
+        self.guide_long = None;
         self.guide_single = None;
         self.shell_cursor = None;
         let mut o = self.release_outputs();
@@ -892,6 +908,7 @@ impl Router {
         self.escape_elapsed = 0.0;
         self.escape_fired = false;
         self.guide_clean = None;
+        self.guide_long = None;
         self.guide_single = None;
         let room = self.room();
         let out = self.release_outputs();
@@ -1328,6 +1345,24 @@ impl Router {
             && !self.global.controller.guide_double_press_action.is_empty()
             && self.global.controller.guide_double_press_action != "none"
     }
+    /// Guide was held alone for capture_hold_ms (on the event clock, or the tick clock in the live loop) and nothing
+    /// cancelled it: its release fires guide_hold_action in every context a double tap works in (a VT translates it
+    /// through nav.console_actions, where 3D mode is "none").
+    fn guide_hold_due(&self, now: u64) -> bool {
+        let hold = self.global.controller.capture_hold_ms;
+        self.global.enabled
+            && self.global.controller.enabled
+            && !self.repairing
+            && !self.legacy_console()
+            && !matches!(
+                self.global.controller.guide_hold_action.as_str(),
+                "" | "none"
+            )
+            && self.pressed.contains(&button_code(&self.global.controller.guide_button).unwrap())
+            && self.guide_long.is_some_and(|(at, held)| {
+                now.saturating_sub(at) >= hold || held >= hold as f64
+            })
+    }
     fn deliver_guide_single(&mut self, single: GuideSingle, out: &mut Output) {
         match single {
             GuideSingle::Action(action) => self.fire(&action, out),
@@ -1346,12 +1381,17 @@ impl Router {
                 && elapsed < self.global.controller.capture_hold_ms as f64
         });
         if !self.guide_double_enabled() || !clean || self.repairing {
+            // A first tap held for this press is a tap of its own, ahead of this one.
+            if let Some(pending) = self.guide_single.take_if(|p| p.second) {
+                self.deliver_guide_single(pending.single, out);
+            }
             self.deliver_guide_single(single, out);
             return;
         }
         if self.guide_single.take().is_some_and(|pending| {
-            now.saturating_sub(pending.at) < self.global.controller.guide_double_press_ms
-                && pending.elapsed < self.global.controller.guide_double_press_ms as f64
+            pending.second
+                || (now.saturating_sub(pending.at) < self.global.controller.guide_double_press_ms
+                    && pending.elapsed < self.global.controller.guide_double_press_ms as f64)
         }) {
             out.actions
                 .push(self.global.controller.guide_double_press_action.clone());
@@ -1360,6 +1400,7 @@ impl Router {
                 at: now,
                 elapsed: 0.0,
                 single,
+                second: false,
             });
         }
     }
@@ -1390,8 +1431,12 @@ impl Router {
             self.guide_clean = None;
             self.guide_single = None;
         }
+        if self.repairing || (e.kind == EV_SYN && e.code == SYN_DROPPED) {
+            self.guide_long = None;
+        }
         if self.guide_single.as_ref().is_some_and(|pending| {
-            now.saturating_sub(pending.at) >= self.global.controller.guide_double_press_ms
+            !pending.second
+                && now.saturating_sub(pending.at) >= self.global.controller.guide_double_press_ms
         }) {
             let pending = self.guide_single.take().unwrap();
             self.deliver_guide_single(pending.single, &mut out);
@@ -1399,17 +1444,54 @@ impl Router {
         let guide = button_code(&self.global.controller.guide_button).unwrap();
         if self.repairing {
             self.guide_clean = None;
+            self.guide_long = None;
             self.guide_single = None;
         }
         if e.kind == EV_KEY && e.code == guide && e.value == 1 && !self.pressed.contains(&guide) {
+            self.guide_gesture = false;
             self.guide_clean = self.pressed.is_empty().then_some((now, 0.0));
+            self.guide_long = self.guide_clean;
+            // A pending first tap is still inside its window here (the check above delivered a late one).
+            if let Some(pending) = &mut self.guide_single {
+                pending.second = self.guide_clean.is_some();
+            }
         } else if (e.kind == EV_KEY && e.code != guide && e.value != 0) || self.guide_motion(e) {
             self.guide_clean = None;
-            self.guide_single = None;
+            self.guide_long = None;
+            // A chord or a flick cancels a first tap still inside its window; one already past it, held only for a
+            // second press, was a whole tap and is delivered.
+            if let Some(pending) = self.guide_single.take() {
+                if pending.second
+                    && now.saturating_sub(pending.at) >= self.global.controller.guide_double_press_ms
+                {
+                    self.deliver_guide_single(pending.single, &mut out);
+                }
+            }
+        }
+        // The long press is its action alone: never a tap, half a double tap, or a Guide handed to a captured app.
+        let long = e.kind == EV_KEY && e.code == guide && e.value == 0 && self.guide_hold_due(now);
+        if long {
+            self.guide_tap = None;
+            self.guide_clean = None;
+            self.guide_gesture = true;
+            // A first tap held for this press: the press became a hold, so that tap stands on its own.
+            if let Some(pending) = self.guide_single.take() {
+                self.deliver_guide_single(pending.single, &mut out);
+            }
         }
         out.extend(self.event_inner(e, now));
+        if long {
+            out.actions
+                .push(self.global.controller.guide_hold_action.clone());
+        }
         if e.kind == EV_KEY && e.code == guide && e.value == 0 {
             self.guide_clean = None;
+            self.guide_long = None;
+            // A second press that ended without finishing the pair (a hold, a gesture): the first tap stands on its
+            // own, and the window's timeout delivers it.
+            if let Some(pending) = &mut self.guide_single {
+                pending.second = false;
+            }
         }
         out
     }
@@ -1659,7 +1741,7 @@ impl Router {
                             };
                             self.finish_guide_single(single, now, &mut o);
                         }
-                    } else {
+                    } else if !std::mem::take(&mut self.guide_gesture) {
                         self.finish_guide_single(GuideSingle::Raw(guide), now, &mut o);
                     }
                     return o;
@@ -2061,16 +2143,24 @@ impl Router {
                 o.extend(self.ownership_failed());
             }
         }
+        if let Some((_, held)) = &mut self.guide_long {
+            *held += dt * 1000.0;
+        }
         if let Some((_, elapsed)) = &mut self.guide_clean {
             *elapsed += dt * 1000.0;
             if *elapsed >= self.global.controller.capture_hold_ms as f64 {
                 self.guide_clean = None;
-                self.guide_single = None;
+                // A first tap held for this press: the press became a hold, so that tap stands on its own (below).
+                if let Some(pending) = &mut self.guide_single {
+                    pending.second = false;
+                }
             }
         }
         if let Some(pending) = &mut self.guide_single {
             pending.elapsed += dt * 1000.0;
-            if pending.elapsed >= self.global.controller.guide_double_press_ms as f64 {
+            if !pending.second
+                && pending.elapsed >= self.global.controller.guide_double_press_ms as f64
+            {
                 let pending = self.guide_single.take().unwrap();
                 self.deliver_guide_single(pending.single, &mut o);
             }
@@ -2283,6 +2373,22 @@ impl Router {
         !self.shell_overlay
             && !self.legacy_console()
             && self.button(&self.global.controller.guide_button)
+    }
+    /// Guide is physically held on this pad.
+    pub fn guide_held(&self) -> bool {
+        self.button(&self.global.controller.guide_button)
+    }
+    /// The held Guide drove a gesture outside this router (the controller touchpad's Guide gestures, touchpad.rs): its
+    /// release is then neither a Guide tap nor the second tap of a double tap, and a captured app is not handed it.
+    pub fn guide_used(&mut self) {
+        self.guide_tap = None;
+        self.guide_clean = None;
+        // A first tap held for this press stands on its own; the window's timeout delivers it.
+        if let Some(pending) = &mut self.guide_single {
+            pending.second = false;
+        }
+        self.guide_long = None;
+        self.guide_gesture = true;
     }
     /// The Guide system layer is live: Guide held, a compositor runs, and no captured app owns Guide (unless the SSOT
     /// sets captured_system_layer). Its actions come from [controller.system_layer], keyed by button or LS_*/RS_*.
@@ -4355,11 +4461,12 @@ mod held_parity {
             key(&mut r, GUIDE, 0, 1100).actions.is_empty(),
             "NEGATIVE: Guide+South never also opens the drawer"
         );
-        // a long Guide hold is not a tap
+        // a long Guide hold is not a tap: it is the vendor long press (3D mode), and only that
         key(&mut r, GUIDE, 1, 3000);
-        assert!(
-            key(&mut r, GUIDE, 0, 3600).actions.is_empty(),
-            "NEGATIVE: held past capture_hold_ms"
+        assert_eq!(
+            key(&mut r, GUIDE, 0, 3600).actions,
+            ["mios:hyprland-3d-toggle"],
+            "NEGATIVE: held past capture_hold_ms never opens the drawer"
         );
     }
     #[test]
@@ -5979,6 +6086,239 @@ mod guide_dock_contract {
                 "{context}: no delayed first menu"
             );
         }
+    }
+    /// A double tap counts the gap from the first release to the second PRESS, as a double click does: a second tap
+    /// pressed inside guide_double_press_ms but released after it is still a double tap (PS5, Dec 22: one of three
+    /// double taps fell apart into two taps). A second press after the window, or one that becomes a hold or a chord
+    /// after the window, leaves the first tap on its own and never a double.
+    #[test]
+    fn a_double_tap_counts_to_the_second_press_not_its_release() {
+        const SOUTH: u16 = 0x130;
+        const ROOM: &str = "mios:hyprland-3d-toggle";
+        let room = |o: &Output| o.actions.iter().filter(|a| *a == ROOM).count();
+        for context in ["desktop-2d", "terminal", "desktop-3d", "app-capture"] {
+            let make = || {
+                let mut r = router(context);
+                r.global.controller.captured_system_layer = false;
+                r.global.controller.guide_double_press_action = ROOM.into();
+                r
+            };
+            let window = make().global.controller.guide_double_press_ms;
+            let mut lone = make();
+            let mut alone = tap(&mut lone, GUIDE, 100);
+            alone.extend(wait(&mut lone, 600));
+            // Event clock: second press 270 ms after the first release, its release 390 ms after it.
+            let mut r = make();
+            let mut out = key(&mut r, GUIDE, 1, 100);
+            out.extend(key(&mut r, GUIDE, 0, 130));
+            out.extend(key(&mut r, GUIDE, 1, 130 + window - 30));
+            out.extend(key(&mut r, GUIDE, 0, 130 + window + 90));
+            out.extend(wait(&mut r, 600));
+            assert_eq!(out.actions, [ROOM], "{context}: event clock");
+            assert!(
+                !out.app.iter().any(|e| e.kind == EV_KEY && e.code == GUIDE),
+                "{context}: a double tap reaches no captured app"
+            );
+            // Tick clock (the live loop): the event clock stands still, the ticks pass the window mid-press.
+            let mut r = make();
+            let mut out = key(&mut r, GUIDE, 1, 100);
+            out.extend(key(&mut r, GUIDE, 0, 100));
+            out.extend(wait(&mut r, window - 30));
+            out.extend(key(&mut r, GUIDE, 1, 100));
+            out.extend(wait(&mut r, 150));
+            out.extend(key(&mut r, GUIDE, 0, 100));
+            out.extend(wait(&mut r, 600));
+            assert_eq!(out.actions, [ROOM], "{context}: tick clock");
+            // Control: the second press 1 ms after the window is two plain taps.
+            let mut r = make();
+            let mut out = key(&mut r, GUIDE, 1, 100);
+            out.extend(key(&mut r, GUIDE, 0, 130));
+            out.extend(key(&mut r, GUIDE, 1, 130 + window + 1));
+            out.extend(key(&mut r, GUIDE, 0, 130 + window + 40));
+            out.extend(wait(&mut r, 600));
+            assert_eq!(room(&out), 0, "{context}: late second press: {:?}", out.actions);
+            let twice: Vec<String> = alone.actions.iter().chain(&alone.actions).cloned().collect();
+            assert_eq!(out.actions, twice, "{context}: two separate taps");
+            // NEGATIVE: a second press in the window that becomes a hold leaves the first tap on its own.
+            let mut r = make();
+            let mut out = key(&mut r, GUIDE, 1, 100);
+            out.extend(key(&mut r, GUIDE, 0, 100));
+            out.extend(wait(&mut r, window - 30));
+            out.extend(key(&mut r, GUIDE, 1, 100));
+            out.extend(wait(&mut r, 700));
+            out.extend(key(&mut r, GUIDE, 0, 100));
+            out.extend(wait(&mut r, 600));
+            assert_eq!(room(&out), 0, "{context}: second press held: {:?}", out.actions);
+            assert_eq!(out.actions, alone.actions, "{context}: the first tap still happens");
+            // NEGATIVE: Guide + South on the second press after the window: the first tap, then the chord, no double.
+            let mut r = make();
+            let mut out = key(&mut r, GUIDE, 1, 100);
+            out.extend(key(&mut r, GUIDE, 0, 130));
+            out.extend(key(&mut r, GUIDE, 1, 130 + window - 30));
+            out.extend(key(&mut r, SOUTH, 1, 130 + window + 20));
+            out.extend(key(&mut r, SOUTH, 0, 130 + window + 40));
+            out.extend(key(&mut r, GUIDE, 0, 130 + window + 60));
+            out.extend(wait(&mut r, 600));
+            assert_eq!(room(&out), 0, "{context}: chord: {:?}", out.actions);
+            assert!(
+                out.actions.starts_with(&alone.actions),
+                "{context}: the first tap comes first: {:?}",
+                out.actions
+            );
+        }
+    }
+    /// Kabu 2026-12-22: Guide held alone past capture_hold_ms, then released, toggles 3D mode in every graphical
+    /// context, a captured app included (which is then not handed that Guide), on the tick clock and on the event
+    /// clock. A short tap, Guide + a button, a stick flick or a touchpad contact during the hold never fires it, nor
+    /// does an unset action or a VT without console actions.
+    #[test]
+    fn a_long_guide_press_alone_is_the_hold_action_and_nothing_else() {
+        const SOUTH: u16 = 0x130;
+        const ROOM: &str = "mios:hyprland-3d-toggle";
+        let make = |context: &str| {
+            let mut r = router(context);
+            r.global.controller.captured_system_layer = false;
+            r.global.controller.guide_hold_action = ROOM.into();
+            r
+        };
+        let room = |o: &Output| o.actions.iter().filter(|a| *a == ROOM).count();
+        let guide_to_app = |o: &Output| o.app.iter().any(|e| e.kind == EV_KEY && e.code == GUIDE);
+        for context in ["desktop-2d", "terminal", "desktop-3d", "app-capture"] {
+            let h = make(context).global.controller.capture_hold_ms;
+            // The live loop: only the ticks measure the hold (the event clock stands still).
+            let mut r = make(context);
+            let mut out = key(&mut r, GUIDE, 1, 100);
+            out.extend(wait(&mut r, h + 50));
+            out.extend(key(&mut r, GUIDE, 0, 100));
+            out.extend(wait(&mut r, 600));
+            assert_eq!(out.actions, [ROOM], "{context}: tick clock");
+            assert!(!guide_to_app(&out), "{context}: the long press is not handed to a captured app");
+            // A replay without ticks: the event clock measures it.
+            let mut r = make(context);
+            let mut out = key(&mut r, GUIDE, 1, 100);
+            out.extend(key(&mut r, GUIDE, 0, 100 + h));
+            out.extend(wait(&mut r, 600));
+            assert_eq!(out.actions, [ROOM], "{context}: event clock");
+            // Control: 1 ms short of the hold is a tap, whatever the tap does here, and never 3D mode.
+            let mut r = make(context);
+            let mut out = key(&mut r, GUIDE, 1, 100);
+            out.extend(key(&mut r, GUIDE, 0, 100 + h - 1));
+            out.extend(wait(&mut r, 600));
+            assert_eq!(room(&out), 0, "{context}: a tap is not a long press: {:?}", out.actions);
+            let mut lone = make(context);
+            let mut alone = tap(&mut lone, GUIDE, 100);
+            alone.extend(wait(&mut lone, 600));
+            assert_eq!(out.actions, alone.actions, "{context}: the short press is the plain tap");
+            // NEGATIVE: Guide + a button is the system layer (or the app's chord), never 3D mode on the release.
+            let mut r = make(context);
+            let mut out = key(&mut r, GUIDE, 1, 100);
+            out.extend(key(&mut r, SOUTH, 1, 150));
+            out.extend(key(&mut r, SOUTH, 0, 200));
+            out.extend(wait(&mut r, h + 50));
+            out.extend(key(&mut r, GUIDE, 0, 200 + h));
+            out.extend(wait(&mut r, 600));
+            assert_eq!(room(&out), 0, "{context}: Guide + South: {:?}", out.actions);
+            // NEGATIVE: a controller-touchpad contact during the hold (the gesture mirror).
+            let mut r = make(context);
+            let mut out = key(&mut r, GUIDE, 1, 100);
+            out.extend(wait(&mut r, 100));
+            r.guide_used();
+            out.extend(wait(&mut r, h));
+            out.extend(key(&mut r, GUIDE, 0, 200 + h));
+            out.extend(wait(&mut r, 600));
+            assert_eq!(room(&out), 0, "{context}: touchpad gesture: {:?}", out.actions);
+            assert!(!guide_to_app(&out), "{context}: a gesture's Guide is not replayed");
+            // NEGATIVE: a stick flick during the hold.
+            let mut r = make(context);
+            let mut out = key(&mut r, GUIDE, 1, 100);
+            for (v, at) in [(32767, 150), (0, 180)] {
+                out.extend(r.event(Event::new(EV_ABS, 0, v), at));
+                out.extend(r.event(Event::new(EV_SYN, SYN_REPORT, 0), at));
+            }
+            out.extend(wait(&mut r, h + 50));
+            out.extend(key(&mut r, GUIDE, 0, 200 + h));
+            out.extend(wait(&mut r, 600));
+            assert_eq!(room(&out), 0, "{context}: stick flick: {:?}", out.actions);
+            // After a cancelled hold, the next lone hold is a long press again.
+            let mut out = key(&mut r, GUIDE, 1, 5000);
+            out.extend(key(&mut r, GUIDE, 0, 5000 + h));
+            out.extend(wait(&mut r, 600));
+            assert_eq!(out.actions, [ROOM], "{context}: re-armed");
+        }
+        // Off: an unset or "none" action leaves the long release as it was.
+        for off in ["", "none"] {
+            let mut r = make("desktop-2d");
+            r.global.controller.guide_hold_action = off.into();
+            let mut out = key(&mut r, GUIDE, 1, 100);
+            out.extend(key(&mut r, GUIDE, 0, 1100));
+            out.extend(wait(&mut r, 600));
+            assert!(out.actions.is_empty(), "{off:?}: {:?}", out.actions);
+        }
+        // A VT without console actions gets nothing.
+        let mut vt = make("console");
+        vt.global.controller.nav.console_actions.clear();
+        let mut out = key(&mut vt, GUIDE, 1, 100);
+        out.extend(key(&mut vt, GUIDE, 0, 1100));
+        out.extend(wait(&mut vt, 600));
+        assert_eq!(room(&out), 0, "VT: {:?}", out.actions);
+    }
+    #[test]
+    fn a_guide_press_used_for_a_touchpad_gesture_is_never_a_tap_or_half_a_double() {
+        // Kabu 2026-12-22: Guide held + the controller's touchpad drives the 3- and 4-finger gestures (touchpad.rs).
+        // That Guide press must not also open the dock, finish a double tap or reach a captured app.
+        for context in ["desktop-2d", "terminal", "desktop-3d", "app-capture"] {
+            let run = |used: bool| {
+                let mut r = router(context);
+                r.global.controller.captured_system_layer = false;
+                r.global.controller.guide_double_press_action = "mios:hyprland-3d-toggle".into();
+                let mut out = tap(&mut r, GUIDE, 100);
+                out.extend(key(&mut r, GUIDE, 1, 180));
+                assert!(r.guide_held(), "{context}");
+                if used {
+                    r.guide_used();
+                }
+                out.extend(key(&mut r, GUIDE, 0, 210));
+                assert!(!r.guide_held(), "{context}");
+                out.extend(wait(&mut r, 600));
+                out
+            };
+            let mut lone = router(context);
+            lone.global.controller.captured_system_layer = false;
+            lone.global.controller.guide_double_press_action = "mios:hyprland-3d-toggle".into();
+            let mut alone = tap(&mut lone, GUIDE, 100);
+            alone.extend(wait(&mut lone, 600));
+            let used = run(true);
+            assert_eq!(used.actions, alone.actions, "{context}: only the first tap's own action");
+            // A Guide press also gives a captured app the axes' rest frame; only Guide itself must not be replayed.
+            let guide_keys = |o: &Output| -> Vec<Event> {
+                o.app.iter().filter(|e| e.kind == EV_KEY && e.code == GUIDE).copied().collect()
+            };
+            assert_eq!(guide_keys(&used), guide_keys(&alone), "{context}: a captured app gets only the first tap");
+            // Control: the same two presses without the gesture are a double tap.
+            let double = run(false);
+            assert_eq!(double.actions, ["mios:hyprland-3d-toggle"], "{context}");
+        }
+        // A gesture on a lone Guide press: nothing at all, and the next press is a fresh tap again.
+        let mut desk = router("desktop-2d");
+        let mut out = key(&mut desk, GUIDE, 1, 100);
+        desk.guide_used();
+        out.extend(key(&mut desk, GUIDE, 0, 130));
+        out.extend(wait(&mut desk, 600));
+        assert!(out.actions.is_empty(), "{:?}", out.actions);
+        assert!(!out.app.iter().any(|e| e.kind == EV_KEY && e.code == GUIDE), "{:?}", out.app);
+        let mut next = tap(&mut desk, GUIDE, 2000);
+        next.extend(wait(&mut desk, 600));
+        assert_eq!(next.actions, ["quickshell:drawer-toggle"]);
+        let mut raw = router("app-capture");
+        raw.global.controller.captured_system_layer = false;
+        let mut out = key(&mut raw, GUIDE, 1, 100);
+        raw.guide_used();
+        out.extend(key(&mut raw, GUIDE, 0, 130));
+        out.extend(wait(&mut raw, 600));
+        assert!(!out.app.iter().any(|e| e.kind == EV_KEY && e.code == GUIDE), "{:?}", out.app);
+        let mut next = tap(&mut raw, GUIDE, 2000);
+        next.extend(wait(&mut raw, 600));
+        assert!(next.app.iter().any(|e| e.kind == EV_KEY && e.code == GUIDE), "the next lone tap reaches the app again");
     }
     #[test]
     fn one_guide_tap_preserves_its_delayed_nav_action_and_raw_pulse() {

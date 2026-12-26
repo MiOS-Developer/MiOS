@@ -39,6 +39,7 @@ _TOML = os.path.join(_ROOT, "usr", "share", "mios", "mios.toml")
 _SEED_DB = os.path.join(_HERE, "seed-db-config.py")
 _RUNNER = os.path.join(_HERE, "mios-forgejo-runner-firstboot.sh")
 _AI_FIRSTBOOT = os.path.join(_HERE, "mios-ai-firstboot")
+_GIT_ROOT_INIT = os.path.join(_HERE, "git-root-init.sh")
 _ORDERING = {
     "mios-ai-firstboot.service": "mios-pgvector.service",
     "mios-forgejo-runner-firstboot.service": "mios-forge-firstboot.service",
@@ -438,17 +439,32 @@ def check_seed_section_coverage(script: str, toml: str = _TOML) -> list[str]:
 
 
 class TestSeedSectionCoverage(unittest.TestCase):
-    """[shared_login], [k3s] and [ide] were SSOT sections the seeder never reached."""
+    """Catch vendor sections and rows lost on the database round trip."""
 
     def test_positive_repo_ssot(self) -> None:
         self.assertEqual(check_seed_section_coverage(_SEED_DB), [])
+
+    def test_game_offload_is_seeded_as_vendor_config(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("seed_game_offload", _SEED_DB)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with open(_TOML, "rb") as fh:
+            data = tomllib.load(fh)
+        rows = [json.loads(value) for scope, key, value in module.config_kv_rows(data)
+                if (scope, key) == ("gaming", "offload")]
+        self.assertEqual(rows, [data["gaming"]["offload"]])
 
     def test_negative_ide_dropped(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             planted = os.path.join(d, "seed-db-config.py")
             src = _read(_SEED_DB)
-            self.assertIn(", 'ide'\n", src)
-            _write(planted, src.replace(", 'ide'\n", "\n"))
+            # Drop the 'ide' entry wherever it sits in _CANONICAL_SECTIONS: sections added
+            # after it (#808 appended 'layers', 'atlas') must not break the plant.
+            dropped, n = re.subn(r"'ide',\s*|,\s*'ide'(?=\s*\n)", "", src, count=1)
+            self.assertEqual(n, 1, "seed-db-config.py lists 'ide' in _CANONICAL_SECTIONS")
+            _write(planted, dropped)
             self.assertIn("Section 'ide' is not handled by seed-db-config.py",
                           check_seed_section_coverage(planted))
 
@@ -626,7 +642,48 @@ class TestForgeFirstbootContract(unittest.TestCase):
         for name,body in {"logger":"exit 0", "systemctl":'printf "%s\\n" "$*" >> "$FIXTURE_CALLS"',"podman":'printf "%s\\n" "$FIXTURE_TOKEN"'}.items():
             p=self.bin/name;p.write_text("#!/bin/bash\n"+body+"\n");p.chmod(0o755)
         self.script=_read(os.path.join(_HERE,"forge-firstboot.sh")).replace("/usr/libexec/mios/mios-credential",str(cred)).replace("/var/lib/mios/forge/.firstboot-done",str(self.sentinel)).replace("/etc/mios/forge",str(self.base/"forge")).replace("-g mios-forge","-g root")
-        self.env=_clean_env(PATH=str(self.bin)+":/usr/bin:/bin",FIXTURE_CALLS=str(self.calls),FIXTURE_TOKEN=self.token)
+        # Use the actual admission function; only its inputs and Podman are synthetic.
+        self.data=self.base/"database";self.data.mkdir()
+        self.db=self.data/"forgejo.db";self.db.write_bytes(b"synthetic pre-existing database")
+        self.receipt=self.base/"forge-build.json"
+        forge_patch=Path(_ROOT)/"usr/share/mios/forge/password-stdin.patch"
+        patch_sha=hashlib.sha256(forge_patch.read_bytes()).hexdigest()
+        source_ref="v17.0.2";source_commit="1"*40;image_digest="sha256:"+"a"*64
+        self.receipt.write_text(json.dumps(dict(
+            source_ref=source_ref,source_commit=source_commit,base_image="example.invalid/forge:17.0.2",
+            base_digest="sha256:"+"b"*64,builder_image="example.invalid/go:alpine",
+            builder_digest="sha256:"+"c"*64,patch_sha256=patch_sha,image_digest=image_digest,
+            stdin_password=1,
+        )))
+        self.fixture_image=self.base/"inspect.json"
+        self.fixture_image.write_text(json.dumps([{"Digest":image_digest,"Labels":{
+            "org.mios.forge.source-ref":source_ref,"org.mios.forge.source-commit":source_commit,
+            "org.mios.forge.patch-sha256":patch_sha,"org.mios.forge.stdin-password":"1",
+        }}]))
+        (self.bin/"podman").write_text("""#!/bin/bash
+case "$1 $2" in
+  'image exists') test "$3" = localhost/mios-forge:latest ;;
+  'image inspect') test "$3" = localhost/mios-forge:latest && cat "$FIXTURE_IMAGE" ;;
+  'exec -e') printf '%s\\n' "$FIXTURE_TOKEN" ;;
+  *) exit 99 ;;
+esac
+""")
+        shared_data=self.bin/"shared-data"
+        shared_data.write_text("""#!/bin/bash
+[[ "$#" == 2 && "$1 $2" == 'admit-forge forge' ]] || exit 99
+source "$FIXTURE_SHARED_DATA"
+DIR="$FIXTURE_FORGE_DB_DIR"
+SHARED=false
+admit_forge
+""")
+        shared_data.chmod(0o755)
+        self.env=_clean_env(
+            PATH=str(self.bin)+":/usr/bin:/bin",FIXTURE_CALLS=str(self.calls),FIXTURE_TOKEN=self.token,
+            FIXTURE_IMAGE=str(self.fixture_image),FIXTURE_FORGE_DB_DIR=str(self.data),
+            FIXTURE_SHARED_DATA=os.path.join(_HERE,"mios-shared-data"),
+            MIOS_SHARED_DATA_BIN=str(shared_data),MIOS_PODMAN_BIN=str(self.bin/"podman"),
+            MIOS_FORGE_BUILD_RECEIPT=str(self.receipt),MIOS_FORGE_PATCH=str(forge_patch),
+        )
     def tearDown(self):self.temp.cleanup()
     def run_script(self):return subprocess.run(["bash","-c",self.script],capture_output=True,text=True,timeout=15,env=self.env)
     def test_verified_bootstrap_private_runner_and_nonblocking_activation(self):
@@ -636,6 +693,32 @@ class TestForgeFirstbootContract(unittest.TestCase):
         self.assertEqual(self.calls.read_text().splitlines(),["start --no-block mios-forgejo-runner.service","start --no-block mios-git-root-init.service"])
         previous=self.runner.read_bytes();self.sentinel.unlink();self.env["FIXTURE_TOKEN"]="invalid"
         self.assertEqual(self.run_script().returncode,0);self.assertEqual(self.runner.read_bytes(),previous)
+    def test_incomplete_admission_never_registers_or_marks_complete(self):
+        image=self.fixture_image.read_bytes()
+        receipt=self.receipt.read_bytes()
+        database=self.db.read_bytes()
+        for failure, expected in (
+            ("receipt", "Forge build receipt missing or unsafe"),
+            ("image", "Forge image provenance mismatch"),
+            ("database", "Forge storage or pre-existing database is not ready"),
+        ):
+            with self.subTest(failure=failure):
+                self.receipt.write_bytes(receipt)
+                self.fixture_image.write_bytes(image)
+                self.db.write_bytes(database)
+                if failure=="receipt":
+                    self.receipt.unlink()
+                elif failure=="image":
+                    self.fixture_image.write_text(json.dumps([{"Digest":"sha256:"+"d"*64,"Labels":{}}]))
+                else:
+                    self.db.unlink()
+                result=self.run_script()
+                self.assertNotEqual(result.returncode,0)
+                self.assertIn(expected,result.stderr)
+                self.assertFalse(self.sentinel.exists())
+                self.assertFalse(self.runner.exists())
+                self.assertFalse(self.calls.exists())
+
     def test_failed_credentials_never_register_or_mark_complete(self):
         self.env["FIXTURE_CRED_FAIL"]="1";result=self.run_script()
         self.assertNotEqual(result.returncode,0);self.assertFalse(self.sentinel.exists());self.assertFalse(self.runner.exists());self.assertFalse(self.calls.exists())
@@ -647,10 +730,11 @@ class TestForgeFirstbootContract(unittest.TestCase):
 
 
 class TestForgeBuildProvenance(unittest.TestCase):
-    def run_recipe(self, version="17.0.2", source="v17.0.2", digest="sha256:"+"a"*64):
+    def run_recipe(self, version="17.0.2", source="v17.0.2", digest="sha256:"+"a"*64,
+                   built_digest="sha256:"+"b"*64, built_commit="1"*40):
         text=_read(os.path.join(_HERE,"57-mios-sys-build.sh"))
         body=text.split("# Resolve latest stable once;",1)[1].split("# Update bound-images SBOM",1)[0]
-        # Stop at the end of the scoped build call, before unrelated image inspection.
+        # Exercise the scoped build and its post-build provenance checks, not unrelated images.
         body=body.split('SBOM_DIR=',1)[0]
         body=body.split("\n",1)[1]
         body=body.replace("/usr/bin/mios-bake-plan","fixture_latest").replace("sha256sum /usr/share/mios/forge/password-stdin.patch","sha256sum "+os.path.join(_ROOT,"usr/share/mios/forge/password-stdin.patch"))
@@ -660,6 +744,17 @@ fixture_latest() { if [[ "$1" == latest-git ]]; then printf '%s\n' "$TEST_REF"; 
 skopeo() { if [[ "$*" == *org.opencontainers.image.version* ]]; then printf '%s\n' "$TEST_VERSION"; else printf '%s\n' "$TEST_DIGEST"; fi; }
 git() { printf '%s\trefs/tags/%s\n' 1111111111111111111111111111111111111111 "$TEST_REF"; }
 build_image_with_retry() { printf 'BUILD'; printf ' <%s>' "$@"; printf '\n'; }
+CONF=/fixture/containers-storage.conf
+_podman_local() {
+    [[ "$CONTAINERS_STORAGE_CONF" == "$CONF" && "$1 $2" == 'image inspect' &&
+       "$3" == localhost/mios-forge:latest && "$4" == --format ]] || return 99
+    case "$5" in
+      '{{.Digest}}') printf '%s\n' "$TEST_BUILT_DIGEST" ;;
+      '{{json .Labels}}')
+        printf '{"org.mios.forge.source-ref":"%s","org.mios.forge.source-commit":"%s","org.mios.forge.patch-sha256":"%s","org.mios.forge.stdin-password":"1"}\n'             "$TEST_REF" "$TEST_BUILT_COMMIT" "$TEST_PATCH_SHA" ;;
+      *) return 99 ;;
+    esac
+}
 _forge_source=https://example.invalid/forge.git
 _forge_base=example.invalid/forge:latest
 _forge_builder=example.invalid/go:alpine
@@ -668,15 +763,217 @@ _forge_jobs=1
 _forge_memory=2g
 _forge_go_memory=1400MiB
 """
-        return subprocess.run(["bash","-c",pre+body],capture_output=True,text=True,timeout=10,env=_clean_env(TEST_REF=source,TEST_VERSION=version,TEST_DIGEST=digest))
+        patch_sha=hashlib.sha256((Path(_ROOT)/"usr/share/mios/forge/password-stdin.patch").read_bytes()).hexdigest()
+        return subprocess.run(
+            ["bash","-c",pre+body],capture_output=True,text=True,timeout=10,
+            env=_clean_env(TEST_REF=source,TEST_VERSION=version,TEST_DIGEST=digest,
+                           TEST_BUILT_DIGEST=built_digest,TEST_BUILT_COMMIT=built_commit,
+                           TEST_PATCH_SHA=patch_sha),
+        )
     def test_matching_release_builds_with_immutable_inputs_and_limits(self):
         result=self.run_recipe();self.assertEqual(result.returncode,0,result.stderr)
         for required in ("BUILD <localhost/mios-forge:latest>","@sha256:"+"a"*64,"SOURCE_REF=v17.0.2","SOURCE_COMMIT="+"1"*40,"--cpu-quota=100000","--memory=2g","GO_MEMORY_LIMIT=1400MiB"):
             self.assertIn(required,result.stdout)
+    def test_unverified_built_image_is_rejected(self):
+        for kwargs, error in (
+            ({"built_digest":"latest"},"Forge image digest is invalid"),
+            ({"built_commit":"2"*40},"Forge image provenance labels mismatch"),
+        ):
+            with self.subTest(kwargs=kwargs):
+                result=self.run_recipe(**kwargs)
+                self.assertNotEqual(result.returncode,0)
+                self.assertIn("BUILD",result.stdout)
+                self.assertIn(error,result.stdout)
+
     def test_mismatched_or_nonstable_release_and_invalid_digest_never_build(self):
         for kwargs in ({"version":"17.0.1"},{"source":"v18.0.0-rc1"},{"digest":"latest"}):
             with self.subTest(kwargs=kwargs):
                 result=self.run_recipe(**kwargs);self.assertNotEqual(result.returncode,0);self.assertNotIn("BUILD",result.stdout)
+
+
+class TestGitRootInitForgeUrlResolution(unittest.TestCase):
+    """Two-sided controls for git-root-init.sh PYURL SSOT resolution and mios_toml._tier_dirs."""
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory(prefix="mios-git-root-url-fixture-")
+        self.base = Path(self.temp.name)
+        self.absent = self.base / "absent"
+        self.absent.mkdir()
+
+    def tearDown(self) -> None:
+        self.temp.cleanup()
+
+    def _pyurl_block(self) -> str:
+        text = _read(_GIT_ROOT_INIT)
+        return text[text.index("_mios_lib="):text.index('\npython3 - "$root"')]
+
+    def _hermetic_env(
+        self,
+        root: str | Path,
+        *,
+        home: str | None = None,
+        xdg_config_home: str | None = "",
+        host_toml: str | Path | None = None,
+        resolver_native: str | None = "0",
+        **extra: str,
+    ) -> dict[str, str]:
+        env = _clean_env(
+            MIOS_TOML_ROOT=str(root),
+            MIOS_DB_AUTHORITATIVE="0",
+            MIOS_HOST_TOML=str(host_toml if host_toml is not None else self.absent / "host.toml"),
+            MIOS_HOST_TOML_D=str(self.absent / "host.d"),
+            MIOS_USER_TOML=str(self.absent / "user.toml"),
+            MIOS_USER_TOML_D=str(self.absent / "user.d"),
+            **extra,
+        )
+        if home is None:
+            env.pop("HOME", None)
+        else:
+            env["HOME"] = home
+        if xdg_config_home is None:
+            env.pop("XDG_CONFIG_HOME", None)
+        else:
+            env["XDG_CONFIG_HOME"] = xdg_config_home
+        if resolver_native is not None:
+            env["MIOS_RESOLVER_NATIVE"] = resolver_native
+        return env
+
+    def _run_pyurl(
+        self,
+        env: dict[str, str],
+        *,
+        block: str | None = None,
+        arg0: str = _GIT_ROOT_INIT,
+    ) -> subprocess.CompletedProcess:
+        snippet = "set -euo pipefail\n" + (block if block is not None else self._pyurl_block()) + '\nprintf "%s\\n" "$forge_url"\n'
+        return subprocess.run(
+            ["/bin/bash", "-c", snippet, arg0],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            env=env,
+        )
+
+    def _make_scratch_root(self, name: str, vendor_toml: str) -> Path:
+        root = self.base / name
+        vendor = root / "usr" / "share" / "mios" / "mios.toml"
+        vendor.parent.mkdir(parents=True, exist_ok=True)
+        vendor.write_text(vendor_toml, encoding="utf-8")
+        return root
+
+    def test_pyurl_resolves_forge_url_under_minimal_systemd_env(self) -> None:
+        scratch_root = self._make_scratch_root(
+            "vendor-valid",
+            '[ports.categories.forge]\nbase = 8400\nstride = 10\nmembers = ["forge_http"]\n'
+            '[urls]\nforge = "http://localhost:${MIOS_PORTS_FORGE_HTTP}"\n',
+        )
+        for label, root in (("repo", _ROOT), ("scratch", scratch_root)):
+            for native in ("0", None):
+                with self.subTest(root=label, resolver_native=native):
+                    res = self._run_pyurl(self._hermetic_env(root, home=None, xdg_config_home="", resolver_native=native))
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    self.assertEqual(res.stdout, "http://localhost:8400\n")
+
+    def test_host_tier_override_propagates_through_pyurl(self) -> None:
+        host_port = self.base / "host-port.toml"
+        host_port.write_text('[ports.categories.forge]\nbase = 8500\nstride = 10\nmembers = ["forge_http"]\n', encoding="utf-8")
+        host_url = self.base / "host-url.toml"
+        host_url.write_text('[urls]\nforge = "http://127.0.0.1:8600"\n', encoding="utf-8")
+        for host_toml, expected in ((host_port, "http://localhost:8500\n"), (host_url, "http://127.0.0.1:8600\n")):
+            for native in ("0", None):
+                with self.subTest(host_toml=host_toml.name, resolver_native=native):
+                    res = self._run_pyurl(self._hermetic_env(_ROOT, host_toml=host_toml, resolver_native=native))
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    self.assertEqual(res.stdout, expected)
+
+    def test_tier_dirs_respects_environ_home_empty_xdg_and_toml_root(self) -> None:
+        env = _clean_env()
+        env.pop("HOME", None)
+        env["XDG_CONFIG_HOME"] = ""
+        probe = (
+            "import json, sys\n"
+            f"sys.path.insert(0, {_LIB!r})\n"
+            "import mios_toml\n"
+            "cases = {\n"
+            "  'custom_home': mios_toml._tier_dirs(environ={'HOME': '/tmp/custom-home', 'XDG_CONFIG_HOME': ''}),\n"
+            "  'empty_home': mios_toml._tier_dirs(environ={'HOME': '', 'XDG_CONFIG_HOME': ''}),\n"
+            "  'toml_root': mios_toml._tier_dirs(environ={'MIOS_TOML_ROOT': '/scratch/root'}),\n"
+            "  'explicit_host': mios_toml._tier_dirs(environ={'MIOS_TOML_ROOT': '/scratch/root', 'MIOS_HOST_TOML': '/explicit/host.toml'}),\n"
+            "}\n"
+            "print(json.dumps(cases))\n"
+        )
+        res = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=15, env=env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        cases = json.loads(res.stdout)
+        self.assertEqual(cases["custom_home"][4], "/tmp/custom-home/.config/mios/mios.toml")
+        self.assertEqual(cases["empty_home"][4], "/.config/mios/mios.toml")
+        self.assertNotEqual(cases["empty_home"][4], "mios/mios.toml")
+        self.assertEqual(cases["toml_root"][0], "/scratch/root/usr/share/mios/mios.toml")
+        self.assertEqual(cases["toml_root"][2], "/scratch/root/etc/mios/mios.toml")
+        self.assertEqual(cases["explicit_host"][2], "/explicit/host.toml")
+
+    def test_pyurl_fails_closed_on_missing_empty_or_unresolved_forge_url(self) -> None:
+        bad_roots = {
+            "missing": "[ports]\nforge_http = 8400\n[urls]\n",
+            "empty": '[urls]\nforge = ""\n',
+            "unresolved": '[urls]\nforge = "http://localhost:${MIOS_PORTS_UNSET}"\n',
+        }
+        for label, content in bad_roots.items():
+            root = self._make_scratch_root(f"bad-{label}", content)
+            for native in ("0", None):
+                with self.subTest(case=label, resolver_native=native):
+                    res = self._run_pyurl(self._hermetic_env(root, resolver_native=native))
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertIn("[git-root-init] FAILED:", res.stderr)
+                    self.assertIn("MIOS_URLS_FORGE does not resolve from the layered mios.toml SSOT", res.stderr)
+                    self.assertNotIn("Traceback", res.stdout + res.stderr)
+
+    def test_pyurl_fails_closed_on_value_error_and_import_error_without_traceback(self) -> None:
+        for native in ("0", None):
+            with self.subTest(case="conflicting_aliases", resolver_native=native):
+                env = self._hermetic_env(
+                    _ROOT,
+                    resolver_native=native,
+                    MIOS_PORT_FORGE_HTTP="8401",
+                    MIOS_FORGE_HTTP_PORT="8402",
+                )
+                res = self._run_pyurl(env)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("[git-root-init] FAILED:", res.stderr)
+                self.assertNotIn("Traceback", res.stdout + res.stderr)
+
+        bad_env_host = self.base / "host-bad-env.toml"
+        bad_env_host.write_text('env = "bad"\n', encoding="utf-8")
+        for native in ("0", None):
+            with self.subTest(case="non_table_env", resolver_native=native):
+                env = self._hermetic_env(
+                    _ROOT,
+                    host_toml=bad_env_host,
+                    resolver_native=native,
+                    MIOS_PORT_FORGE_HTTP="8401",
+                )
+                res = self._run_pyurl(env)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("[git-root-init] FAILED: SSOT env must be a table", res.stderr)
+                self.assertNotIn("Traceback", res.stdout + res.stderr)
+
+        isolated_block = self._pyurl_block().replace("/usr/lib/mios", str(self.absent / "no-lib"))
+        isolated_script = self.base / "isolated" / "libexec" / "mios" / "git-root-init.sh"
+        isolated_script.parent.mkdir(parents=True, exist_ok=True)
+        isolated_script.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+        res = self._run_pyurl(self._hermetic_env(_ROOT), block=isolated_block, arg0=str(isolated_script))
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("[git-root-init] FAILED:", res.stderr)
+        self.assertNotIn("Traceback", res.stdout + res.stderr)
+
+        shadow_lib = self.base / "shadow-lib"
+        shadow_lib.mkdir()
+        (shadow_lib / "mios_toml.py").write_text('raise ImportError("shadowed mios_toml")\n', encoding="utf-8")
+        res = self._run_pyurl(self._hermetic_env(_ROOT, MIOS_LIB=str(shadow_lib), PYTHONPATH=str(shadow_lib)))
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("[git-root-init] FAILED: shadowed mios_toml", res.stderr)
+        self.assertNotIn("Traceback", res.stdout + res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

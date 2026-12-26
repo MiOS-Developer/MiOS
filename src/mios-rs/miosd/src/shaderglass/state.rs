@@ -403,7 +403,7 @@ pub struct Command {
 
 /// The verbs WineCap knows: ShaderGlass' "Set as default", IDM_SHADER_NEXT, and the menu shown / hidden
 /// (IDM_TOGGLEMENU only when its state differs: setup mode and the menu never drift apart, unlike a key).
-pub const VERBS: &[&str] = &["save", "next", "menu-on", "menu-off"];
+pub const VERBS: &[&str] = &["save", "next", "menu-on", "menu-off", "recapture"];
 
 /// Whether ShaderGlass' menu bar is shown, from the detail of an answer ("menu=1"); None from an older answer.
 pub fn menu_shown(detail: &str) -> Option<bool> {

@@ -18,6 +18,7 @@ from typing import Any, AsyncGenerator, Optional
 import httpx
 from fastapi.responses import JSONResponse, StreamingResponse
 
+import mios_public_web
 from mios_sse import _sse_chunk, _sse_done
 from mios_toolexec import _format_tool_error
 from mios_jsonsalvage import loads_lenient as _loads_lenient
@@ -178,7 +179,7 @@ async def _vision_inline_remote_images(messages: list) -> bool:
             if not _url.startswith(("http://", "https://")):
                 continue
             try:
-                r = await client.get(_url, follow_redirects=True, headers=_hdrs, timeout=_to)
+                r, _inside = await mios_public_web.get_following(client, _url, headers=_hdrs, timeout=_to)
                 _ct = (r.headers.get("content-type") or "").lower()
                 _data = r.content
                 if not _ct.startswith("image/"):
@@ -186,8 +187,10 @@ async def _vision_inline_remote_images(messages: list) -> bool:
                     if not _media:
                         ok = False
                         continue
-                    r2 = await client.get(_media, follow_redirects=True,
-                                          headers=_hdrs, timeout=_to)
+                    _media = str(r.url.join(_media))
+                    if not _inside:         # a public page may not name a picture inside
+                        await asyncio.to_thread(mios_public_web.check, _media)
+                    r2, _ = await mios_public_web.get_following(client, _media, headers=_hdrs, timeout=_to)
                     _data = r2.content
                 if not _data or len(_data) > _VISION_MAX_BYTES:
                     ok = False

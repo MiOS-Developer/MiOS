@@ -128,7 +128,7 @@ tty0 itself becomes the comms layer — no display manager — routed to the mes
 
 **Dual-mode routing + the `@`-prefix SSOT toggle.** A bash **`command_not_found_handle()`** intercepts unrecognized/`@`-prefixed lines and forwards them to the agent pipe — a readline-level router with no separate shell (bash is already on the blade → near-zero surface). `mios.toml [prompt].at_prefix` decides whether only `@…` routes to AI or the whole line does. Because `command_not_found_handle` fires only for non-commands, the **`@`-prefix toggle is what routes arbitrary NL** (not just not-found lines). **[ble.sh](https://github.com/akinomyoga/ble.sh)** (BSD-3-Clause) offers richer `ble-bind -x` widgets but overrides builtins and is heavier — **reserve it for the workload tread; the minimal blade uses plain `command_not_found_handle`.**
 
-**The `/v1` client.** **[aichat](https://github.com/sigoden/aichat)** (Apache-2.0 OR MIT) — a single Rust binary (minimal blade footprint) — is what tty0 pipes input to; its `api_base` points at **MiOS-Hermes :8642 `/v1`** reached over the mesh, and its config is an SSOT-projectable dotfile. **Keep it a client:** `aichat --serve` defaults to `127.0.0.1:8000` — never expose it raw; reach Hermes via the mesh name. (**[simonw/llm](https://github.com/simonw/llm)**, Apache-2.0, is a *watch* Python-based backup for scripted `mios-*` verbs — workload-tread, not the hot path.)
+**The `/v1` client.** **[aichat](https://github.com/sigoden/aichat)** (Apache-2.0 OR MIT) — a single Rust binary (minimal blade footprint) — is what tty0 pipes input to; its `api_base` points at **MiOS-Hermes (port key `hermes`, `:8720`) `/v1`** reached over the mesh, and its config is an SSOT-projectable dotfile. **Keep it a client:** `aichat --serve` defaults to `127.0.0.1:8000` — never expose it raw; reach Hermes via the mesh name. (**[simonw/llm](https://github.com/simonw/llm)**, Apache-2.0, is a *watch* Python-based backup for scripted `mios-*` verbs — workload-tread, not the hot path.)
 
 **Name-stable reach across traversal.** **`tailscale serve`** over Headscale reverse-proxies Hermes' local `/v1` onto the tailnet under a stable MagicDNS name with auto-TLS, so **the prompt survives container failover and VM live-migration because the name follows the workload across blades** (verify the Headscale version supports the `serve`/MagicDNS features used — parity can lag).
 
@@ -157,7 +157,7 @@ tty0 itself becomes the comms layer — no display manager — routed to the mes
 | Fencing (no IPMI) | **SBD** *(watch)* | Diskless watchdog fencing for heterogeneous blades | softdog mode; prevents double-run of teleported VM |
 | Console auto-login | **agetty** (`--autologin`/`--login-program`) | tty0 becomes the interface, no DM; pure upstream | `getty@tty0` drop-in, SSOT-projected |
 | NL/legacy router | **bash `command_not_found_handle`** (ble.sh on tread) | Readline-level dual-mode; `@`-prefix SSOT toggle | `[prompt].at_prefix`; near-zero surface |
-| `/v1` prompt client | **aichat** | Single Rust binary → Hermes `/v1` over mesh | `api_base`→:8642; keep it a client, never `--serve` raw |
+| `/v1` prompt client | **aichat** | Single Rust binary → Hermes `/v1` over mesh | `api_base`→port key `hermes` (`:8720`); keep it a client, never `--serve` raw |
 | Name-stable reach | **tailscale serve** over Headscale | MagicDNS name follows workload across failover/teleport | Reverse-proxy Hermes `/v1` onto tailnet |
 
 ---

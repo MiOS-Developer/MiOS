@@ -1,6 +1,6 @@
 // AI-hint: SSOT projectors for the AI repository and tool manifests and for the agent-pipe module-boundary manifest (ADR-0021 gen category).
 // AI-doc: usr/share/doc/mios/manual/tools.md
-// AI-related: automation/manifest.json, tools/manifest.json, specs/manifest.json, usr/share/mios/pipe-boundaries.manifest.json, automation/98-drift-checks.sh, tests/drift-gate-negatives.sh
+// AI-related: automation/manifest.json, tools/manifest.json, specs/manifest.json, automation/98-drift-checks.sh, tests/drift-gate-negatives.sh
 
 pub mod ai_manifest {
     use flate2::read::GzDecoder;

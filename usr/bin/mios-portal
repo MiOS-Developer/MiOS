@@ -4,6 +4,7 @@
 # If the Gecko binary is absent, falls back to the legacy QML host (usr/share/mios/portal/Host.qml) in
 # the Qt runtime. Single-instance aware: a second launch without arguments focuses the existing window;
 # a launch with a URL opens it in the running browser. `mios-portal --url` prints the resolved Portal URL and exits.
+# `mios-portal --desktops MACHINE` opens that machine's remote desktops page (the dock's machine chips).
 # `mios-portal --login` (mios-portal-home.service) asks the compositor to open the Portal home when
 # [desktop.portal].start_on_login is true, so a MiOS desktop signs in to a full Portal session.
 # AI-related: usr/share/mios/portal/Host.qml, usr/share/applications/mios-portal.desktop,
@@ -50,14 +51,26 @@ case "$gecko_home_url" in https://*) default_url="$gecko_home_url" ;; esac
 app_id="$gecko_binary"
 [ -n "$app_id" ] || app_id="$entry_startup_wm_class"
 
+launch_home=0
 case "${1-}" in
     --url) printf '%s\n' "$default_url"; exit 0 ;;
     --login)
         # mios-portal-home.service at sign-in: the compositor starts the Portal home, so the Portal belongs to the
         # session and not to the one-shot unit. [desktop.portal].start_on_login = false keeps it closed.
+        # Repair only a legacy GLib registration of MiOS Portal that targets
+        # its internal Gecko binary. Never change a different browser choice.
+        if [ -x /usr/libexec/mios/mios-portal-repair-xdg ]; then
+            /usr/libexec/mios/mios-portal-repair-xdg "$gecko_install_dir/firefox-bin" "$entry_title" || :
+        fi
         [ "$(mios-toml-get desktop.portal start_on_login)" = true ] || exit 0
         exec hyprctl -q eval "hl.dispatch(hl.dsp.exec_cmd('$0'))" ;;
-    "") target_url="$default_url" ;;
+    "") target_url="$default_url"; launch_home=1 ;;
+    --desktops)
+        # The page of one machine in the Portal: #/@<machine>/desktops (portal home.js routeHref).
+        case "${2-}" in
+            ""|-*|*[!A-Za-z0-9-]*) echo "mios-portal: --desktops needs a machine name" >&2; exit 2 ;;
+        esac
+        target_url="$default_url#/@$2/desktops"; shift 2 ;;
     http://*|https://*|file://*|about:*) target_url="$1"; shift ;;
     -*) target_url="" ;;
     *) target_url="$1"; shift ;;
@@ -82,13 +95,15 @@ mkdir -p "$run_dir"
 if [ -x "$gecko_bin" ] && { [ -n "${MIOS_PORTAL_BIN:-}" ] || [ -f "${MIOS_PORTAL_PREFIX:-}${gecko_install_dir}/libxul.so" ]; }; then
     exec 9>"$run_dir/lock"
     if ! flock --nonblock 9; then
-        if [ -z "${1-}" ] && [ "$target_url" = "$default_url" ]; then
+        if [ "$launch_home" = 1 ]; then
             hyprctl eval "hl.dispatch(hl.dsp.focus({window='class:^($app_id)\$'}))" >/dev/null 2>&1 || true
             exit 0
         fi
     fi
 
     mkdir -p "$profile_dir"
+    # Gecko registers the wrapper, not its internal firefox-bin, with GNOME/GIO.
+    export MOZ_APP_LAUNCHER=/usr/bin/mios-portal
     export MOZ_APP_REMOTINGNAME="$app_id"
     export MOZ_ENABLE_WAYLAND=1
     export MOZ_CRASHREPORTER_DISABLE=1
@@ -142,14 +157,30 @@ if [ -x "$portal_runner" ] && [ -f "$portal_host_qml" ] && [ -d /usr/lib64/qt6/q
         "url=${target_url:-$default_url}" \
         "title=$entry_title" \
         "width=$portal_width" \
+        "mobile_breakpoint=$(mios-toml-get desktop.mobile breakpoint_px)" \
         "height=$portal_height" \
         "page_opacity_pct=$web_page_opacity_pct" \
         "surface_opacity_pct=$portal_surface_opacity_pct"
 fi
 
-# Fallback path: System browser (xdg-open)
-if command -v xdg-open >/dev/null 2>&1; then
-    exec xdg-open "$target_url"
+# MiOS Portal is itself the shipped XDG browser. Avoid self-dispatch when the
+# runtime is missing; still allow an explicitly selected alternative browser.
+# The inherited guard also covers unknown XDG backends and BROWSER wrappers.
+if [ -n "$target_url" ] && [ "${MIOS_PORTAL_XDG_FALLBACK:-0}" != 1 ] &&
+   command -v xdg-open >/dev/null 2>&1; then
+    case "$target_url" in
+        http://*) mime=x-scheme-handler/http ;;
+        https://*) mime=x-scheme-handler/https ;;
+        *) mime= ;;
+    esac
+    handler=
+    if [ -n "$mime" ] && command -v xdg-mime >/dev/null 2>&1; then
+        handler=$(xdg-mime query default "$mime" 2>/dev/null) || handler=
+    fi
+    if [ "$handler" != "$portal_launcher.desktop" ]; then
+        export MIOS_PORTAL_XDG_FALLBACK=1
+        exec xdg-open "$target_url"
+    fi
 fi
 
 echo "mios-portal: No viable browser runtime found for '$target_url'" >&2

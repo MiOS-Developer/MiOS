@@ -10,6 +10,8 @@ expression: "std::fs::read_to_string(u).unwrap()"
 After=network-online.target mios-cdi-detect.service
 Description='MiOS' Whisper Streaming STT Engine (whisper.cpp)
 Documentation=https://github.com/ggml-org/whisper.cpp
+StartLimitBurst=5
+StartLimitIntervalSec=900
 Wants=network-online.target
 
 [Container]

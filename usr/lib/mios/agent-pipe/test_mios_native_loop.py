@@ -1910,6 +1910,47 @@ def _run_cpu_lane_budget_and_compact_tool_surface():
     print("CPU lane compact tool surface and secondary_loop budget: OK")
 
 
+
+def _run_talking_council_lane_is_not_cut():
+    """Past its window a council lane that is still saying words thinks on; a silent one stops at the
+    window, and council_talk_max_s still ends an endless talker."""
+    from mios_pipe.routing import native_loop as nl
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        heard = {}
+
+        async def talker(n):
+            for _ in range(n):
+                heard[asyncio.current_task()] = loop.time()
+                await asyncio.sleep(0.05)
+            return "done"
+
+        async def silent():
+            await asyncio.sleep(30)
+
+        start = loop.time()
+        talking = asyncio.create_task(talker(10))       # 0.5 s of words
+        quiet = asyncio.create_task(silent())
+        left = await nl._while_talking({talking, quiet}, heard, until=start + 0.2,
+                                       quiet_s=0.15, end_s=start + 5)
+        assert talking.done() and talking.result() == "done", "a lane still talking was cut off"
+        assert left == {quiet}, left
+        took = loop.time() - start
+        assert 0.4 <= took < 1.5, took
+        quiet.cancel()
+
+        start = loop.time()
+        endless = asyncio.create_task(talker(10_000))
+        left = await nl._while_talking({endless}, heard, until=start + 0.1, quiet_s=0.15, end_s=start + 0.4)
+        took = loop.time() - start
+        assert left == {endless} and 0.35 <= took < 1.0, (left, took)
+        endless.cancel()
+
+    asyncio.run(scenario())
+    print("council: a lane still talking is never cut; silent lanes and talk_max still end: OK")
+
+
 if __name__ == "__main__":
     _run_progress_and_completion_contract()
     _run_all_folded_native_loop_suites()
@@ -1923,6 +1964,7 @@ if __name__ == "__main__":
     _run_parallel_council_dispatch_contract()
     _run_real_incremental_council_stream_contract()
     _run_failed_backend_skips_council_wait()
+    _run_talking_council_lane_is_not_cut()
     _run_explicit_delegate_binding_contract()
     _run_council_request_cancellation_contract()
     _run_council_httpx_dispatch_contract()

@@ -282,6 +282,33 @@ class TestCodeServerBake(unittest.TestCase):
         r = self.bake("verify")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+    def test_remote_fonts_use_same_origin_static_assets_and_verify_bytes(self):
+        tool = _load_tool()
+        from unittest.mock import patch
+        faces = []
+        for weight in (400, 700):
+            path = os.path.join(self.tmp, f"face-{weight}.otf")
+            Path(path).write_bytes(b"OTTO" + bytes(str(weight), "ascii"))
+            faces.append((path, weight))
+        with patch.object(tool, "WEB_FONT_FACES", faces):
+            tool.bake_workbench(self.html, self.css, 0, 0)
+            html = _read(self.html)
+            self.assertNotIn("data:font", html)
+            self.assertEqual(html.count("as=\"font\""), 2)
+            for source, weight in faces:
+                data = Path(source).read_bytes()
+                name = f"mios-geist-mono-nerd-{weight}-{hashlib.sha256(data).hexdigest()}.otf"
+                self.assertIn(tool.WEB_FONT_URL + name, html)
+                self.assertEqual(Path(self.tmp, name).read_bytes(), data)
+                self.assertIn(f"font-weight:{weight}", html)
+            self.assertEqual(tool.verify_workbench(self.html, self.css, 0, 0), [])
+            os.unlink(os.path.join(self.tmp, name))
+            self.assertTrue(any("static font missing" in e for e in tool.verify_workbench(self.html, self.css, 0, 0)))
+            tool.bake_workbench(self.html, self.css, 0, 0)
+            self.assertEqual(tool.verify_workbench(self.html, self.css, 0, 0), [])
+            Path(self.tmp, name).write_bytes(b"tampered")
+            self.assertTrue(any("static font missing or differs" in e for e in tool.verify_workbench(self.html, self.css, 0, 0)))
+
     def test_value_is_the_flag_not_a_literal(self):
         self.assertEqual(self.bake(sb="3", pm="2").returncode, 0)
         js = _read(self.js)
@@ -855,6 +882,43 @@ class TestDevImageWiring(unittest.TestCase):
                 self.assertNotEqual(text, cf, name)
                 self.assertNotEqual(self.ci.devcontainer_violations(text), [], name)
 
+    def test_dev_image_pulls_a_released_repository(self):
+        """[image].ref and the Containerfile default name a published, verified repository."""
+        with open(TOML, "rb") as f:
+            image = tomllib.load(f)["image"]
+        default = self.ci.devcontainer_arg_default(_read(DEV_CF))
+        self.assertIsNone(default)
+        self.assertEqual(self.ci.image_release_violations(image, image["core_ref"]), [])
+        self.assertIn(self.ci.image_repository(image["ref"]), image["released"])
+        self.assertEqual(self.ci.image_release_violations(image, default), [])
+
+    def test_unreleased_consumer_mutants_fail(self):
+        """A consumer on a not-yet-released publication target fails before a build tries it."""
+        with open(TOML, "rb") as f:
+            image = tomllib.load(f)["image"]
+        # The pre-release state of a registry migration: the target is not recorded yet.
+        image = {**image, "released": [r for r in image["released"] if r != image["name"]]
+                 or ["ghcr.io/example-released/mios"]}
+        target = image["name"] + ":" + image["tag"]
+        mutants = {
+            "ref on the publication target": ({**image, "ref": target}, None),
+            "Containerfile default on the publication target": (image, target),
+            "a digest-pinned publication target": ({**image, "ref": image["name"] + "@sha256:" + "0" * 64}, None),
+            "no release record": ({k: v for k, v in image.items() if k != "released"}, None),
+            "an empty release record": ({**image, "released": []}, None),
+            "a release record that is not a list": ({**image, "released": image["name"]}, None),
+        }
+        for name, (img, default) in mutants.items():
+            with self.subTest(name):
+                self.assertNotEqual(self.ci.image_release_violations(img, default), [], name)
+        cf = _read(DEV_CF).replace("ARG MIOS_IMAGE_REF\n", "ARG MIOS_IMAGE_REF=ghcr.io/example/mios:0.1\n")
+        self.assertNotEqual(cf, _read(DEV_CF))
+        self.assertEqual(self.ci.devcontainer_arg_default(cf), "ghcr.io/example/mios:0.1")
+        # Recording the target as released is what lets the consumer move: the gate
+        # reads the record, it does not ban the owner.
+        moved = {**image, "ref": target, "released": image["released"] + [image["name"]]}
+        self.assertEqual(self.ci.image_release_violations(moved, target), [])
+
     def test_setup_verify_is_fatal_and_install_is_reported(self):
         sh = _read(os.path.join(ROOT, ".devcontainer/setup-devcontainer.sh"))
         verify = [ln for ln in sh.splitlines() if '"$VSCODE_CSS_TOOL" verify' in ln]
@@ -952,13 +1016,31 @@ class TestOsImageProvides(unittest.TestCase):
                     out = subprocess.run(["sh", "-c", probe], capture_output=True, text=True, env=env).stdout.strip()
                     self.assertEqual(out, want)
 
-    def test_agent_catalog_is_devcontainer_only(self):
+    def test_core_bakes_the_agent_catalog_without_hermes(self):
+        # The IDE is the core image plus account wiring: the tools phase, which the core profile
+        # runs, bakes the agent CLIs; the hermes-agent phase (not a core phase) keeps Hermes.
         install = "mios-mcp-server --agent-cli --install"
+        tools = _read(os.path.join(ROOT, "automation/59-tools.sh"))
+        self.assertIn(install, tools)
+        self.assertIn('_in_build_profile "agent_cli"', tools)
         self.assertNotIn(install, _read(AGENT_PHASE))
         self.assertNotIn(install, _read(os.path.join(ROOT, "usr/share/mios/base/Containerfile")))
-        self.assertIn(install, _read(os.path.join(ROOT, "usr/libexec/mios/mios-dev-agents")))
+        with open(os.path.join(ROOT, "usr/share/mios/mios.toml"), "rb") as f:
+            ssot = tomllib.load(f)
+        core = ssot["profiles"]["core"]
+        self.assertIn("tools", core["phases"])
+        self.assertNotIn("hermes-agent", core["phases"])
+        self.assertTrue({"agent_cli", "agent_cli_build"} <= set(core["package_sections"]))
+        hermes = next(t for t in ssot["agent_cli"]["tools"] if t["name"] == "hermes")
+        self.assertTrue(hermes.get("system_owned"), "the CLI installer leaves Hermes to its own phase")
+        # The devcontainer still provisions on a base without the catalog, and skips a baked one.
+        dev = _read(os.path.join(ROOT, "usr/libexec/mios/mios-dev-agents"))
+        self.assertIn(install, dev)
+        self.assertRegex(dev, r'if \[\[ ! -x "\$prefix/npm/bin/codex"')
         for path in (DEV_CF, os.path.join(ROOT, ".devcontainer/codespaces/startup.sh")):
             self.assertIn("mios-dev-agents", _read(path))
+        # Download caches never stay in the layer.
+        self.assertIn('rm -rf -- "$_ac_prefix/cache" /root/.npm', tools)
 
     def test_an_older_npm_install_no_longer_hides_the_trusted_cli(self):
         loader = importlib.machinery.SourceFileLoader("mios_mcp_wrappers", os.path.join(ROOT, "usr/libexec/mios/mios-mcp-server"))

@@ -32,7 +32,7 @@ class ManifestTypes(unittest.TestCase):
 
 class Wiring(unittest.TestCase):
     def test_inventory_uses_typed_validator(self):
-        src = (PIPE / "mios_mcp.py").read_text()
+        src = (PIPE / "mios_pipe/transport/mcp_gateway.py").read_text()
         self.assertIn("validate_tool_manifest(tool)", src)
 
     def test_http_caps_not_on_ceiling_allowlist(self):

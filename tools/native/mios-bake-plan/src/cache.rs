@@ -1116,6 +1116,7 @@ pkgs = ["mesa-libgbm-devel"]
         #[cfg(unix)]
         {
             set_mode(&out.join("usr/bin/quickshell"), 0o755).unwrap();
+            set_mode(&out.join("usr/lib64/qt6/qml/Quickshell/qmldir"), 0o644).unwrap();
             make_symlink("quickshell", &out.join("usr/bin/qs")).unwrap();
         }
         out

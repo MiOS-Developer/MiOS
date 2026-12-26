@@ -3,15 +3,16 @@
 // inbound/external/notifications/systems): top to bottom
 //   search      filters the apps and the windows
 //   targets     where windows can go: this compositor's outputs (local and the RDP remote display), nested sessions,
-//               the host session, VMs -- each chip says how a move really happens ("moves live", "relaunches",
+//               the host session, VMs, the other MiOS machines on the tailnet -- each chip says how a move really happens ("moves live", "relaunches",
 //               "streams only"), from `mios-gen dock targets` (tools/native/mios-gen/src/dock.rs); never a fake move
 //   windows     previews of every window, minimized ones included (DockPreview.qml: flat, edge to edge, capture-safe);
 //               select one, then pick a target (or drag the preview onto a chip) to move it
 //   panes       the Apps | Services | Swarm | Terminals chips: in the Tab cycle, Left/Right move, Return or Space activates,
-//               Escape returns focus to the app grid
+//               Down goes to the app grid; Escape closes here as everywhere in the dock (the controller's Guide tap is
+//               Escape while the dock has the keyboard, and it left the dock open from the chips: PS5, Dec 22)
 //   apps        the installed apps, labels on up to label_lines lines shrunk to fit, the full name in a tooltip on
 //               hover and on keyboard/controller focus
-//   keyboard    the slot the Phosh on-screen keyboard (stevia, `mios-gen dock osk`) is placed into, shown by the
+//   keyboard    the MiOS glass keyboard (VirtualKeyboard, the layout the Portal Android app ports), shown by the
 //               keyboard toggle; the choice is remembered per output in the user state file
 // Keyboard and controller (mios-inputd delivers pads as keys / `quickshell ipc call dock ...`): Tab / Shift+Tab move
 // between sections, arrows inside one, Return activates, Menu or "m" opens the move picker for the selected window,
@@ -29,7 +30,9 @@ FocusScope {
     required property QtObject theme
     required property var dockRoot          // Sidebar.qml scope: launch(), applications, screen, shellState
     property bool open: false
+    readonly property var keyboardTarget: search.activeFocus ? search : null
     property bool oskShown: false
+    property bool dockKeyboardVisible: false
     signal oskToggled()
     signal closeRequested()
 
@@ -41,12 +44,67 @@ FocusScope {
     readonly property var paneItem: portalPaneLoader.item        // the live Services/Swarm view, if one is showing
     readonly property int paneFocusIndex: paneRow.activeFocus ? paneRow.currentIndex : -1
     readonly property QtObject portalData: PortalSession.portal   // the shell's single Portal client, shared by every output
-    readonly property var loginWindow: loginPopup.promptWindow    // the Portal sign-in prompt while it shows, else null
+    readonly property var loginWindow: PortalLogin.promptWindow    // the Portal sign-in prompt while it shows, else null
+    property string openFolder: ""
+    property string folderReturnId: ""
+    property string selectedAppId: ""
+    property bool modelRefreshing: false
+    readonly property var appRows: open ? DockLamp.appGridRows(dockRoot.applications, dockRoot.starredApplications, query, openFolder) : []
+    function selectStable(id) {
+        modelRefreshing = true
+        selectedAppId = id || ""
+        Qt.callLater(() => {
+            const index = appRows.findIndex(entry => entry.id === selectedAppId)
+            appGrid.currentIndex = index
+            if (index >= 0) appGrid.positionViewAtIndex(index, GridView.Contain)
+            else selectedAppId = ""
+            modelRefreshing = false
+        })
+    }
+    onAppRowsChanged: {
+        if (openFolder && !query && !appRows.some(r => r.folderBack)) {
+            openFolder = ""; selectStable(folderReturnId); return
+        }
+        selectStable(selectedAppId)
+    }
+    function leaveFolder() {
+        openFolder = ""
+        selectStable(folderReturnId)
+    }
+    function activateSelected() {
+        if (modelRefreshing || appGrid.currentIndex < 0) return
+        const row = appRows[appGrid.currentIndex]
+        if (row && row.id === selectedAppId) activateApp(row,null)
+    }
+    function activateApp(row, rect) {
+        if (!row || !appRows.some(entry => entry.id === row.id)) return
+        if (row.folderBack) { leaveFolder(); return }
+        if (row.folder) {
+            folderReturnId = row.id
+            openFolder = row.folderId
+            selectStable(row.apps.length ? row.apps[0].id : "mios-folder-back")
+            return
+        }
+        if (row.agentApp && !row.agentNative) {
+            ex.status = row.agentReason || "Container launch not admitted"
+            return
+        }
+        ex.dockRoot.launch(row.agentNative || row, rect)
+    }
+    function closeOrBack() {
+        if (openFolder && !query) leaveFolder()
+        else closeRequested()
+    }
     property var selectedWindow: null
     property string status: ""
     property string pane: "apps"             // apps | services | swarm (Terminals launches the real emulator, no pane)
     readonly property bool portalPane: pane === "services" || pane === "swarm"
     property bool dragging: false            // a preview is being dragged onto a target chip
+    // Height left for the window previews once search, targets, status, the tabs and one row of apps have theirs. On a
+    // short output with the keyboard open the preview strip shrinks first (and hides below half its height), so the tabs
+    // never end up under the keyboard.
+    readonly property real previewRoom: col.height - searchRow.height - paneRow.height - theme.appTile - 3 * gap
+        - (targetRow.visible ? targetRow.height + gap : 0) - (statusLine.visible ? statusLine.height + gap : 0)
 
     // ---- windows: every Hyprland window of this session, minimized (special workspaces) included ---------------------
     readonly property var windows: {
@@ -73,7 +131,7 @@ FocusScope {
         if (open && visible) (section === 4 ? paneRow : [search, targetRow, windowRow, appGrid][section]).forceActiveFocus()
     }
     onOpenChanged: if (open) {
-        Hyprland.refreshToplevels(); targetsProc.refresh(); search.text = ""; section = 0
+        Hyprland.refreshToplevels(); targetsProc.refresh(); search.text = ""; openFolder = ""; selectedAppId = ""; section = 0; Qt.callLater(() => appGrid.positionViewAtBeginning())
         Qt.callLater(ex.focusSection)
     }
     onVisibleChanged: if (visible && open) Qt.callLater(ex.focusSection)
@@ -95,8 +153,8 @@ FocusScope {
     Timer { interval: DockConfig.targetsPollMs; running: ex.open && DockConfig.targetsEnabled; repeat: true; onTriggered: targetsProc.refresh() }
     function methodLabel(t) {
         const m = t && t.move ? t.move.method : "none"
-        return m === "monitor-move" ? "moves live" : m === "relaunch" ? "relaunches" : m === "waypipe-relaunch" ? "relaunches remotely"
-             : (t && t.stream) ? "streams only" : "unavailable"
+        return m === "monitor-move" ? "moves live" : m === "relaunch" ? "relaunches" : m === "mesh-relaunch" ? "opens there" : m === "waypipe-relaunch" ? "relaunches remotely"
+             : (t && t.kind === "mesh") ? "Portal only" : (t && t.stream) ? "streams only" : "unavailable"
     }
     Process {
         id: moveProc
@@ -111,6 +169,13 @@ FocusScope {
     }
     function moveTo(t) {
         if (!t || moveProc.running) return
+        const machine = String(t.id).startsWith("mesh:") ? String(t.id).slice(5) : ""
+        if (!ex.selectedWindow && machine) {
+            ex.status = "Opening the desktops of " + t.label
+            QS.Quickshell.execDetached(["mios-portal", "--desktops", machine])
+            ex.closeRequested()
+            return
+        }
         if (!ex.selectedWindow) { ex.status = "Select a window first"; return }
         if (!t.move || t.move.method === "none" || t.available === false) { ex.status = t.label + ": " + ((t.move && t.move.note) || "cannot receive windows"); return }
         moveProc.label = t.label
@@ -119,7 +184,7 @@ FocusScope {
         moveProc.running = true
     }
 
-    Keys.onEscapePressed: ex.closeRequested()
+    Keys.onEscapePressed: ex.closeOrBack()
     Keys.onTabPressed: ex.section = ex.stepSection(1)
     Keys.onBacktabPressed: ex.section = ex.stepSection(-1)
     onSectionChanged: Qt.callLater(ex.focusSection)
@@ -132,6 +197,7 @@ FocusScope {
 
         // search + keyboard toggle
         Item {
+            id: searchRow
             width: parent.width
             height: ex.theme.appIcon
             TextInput {
@@ -154,7 +220,7 @@ FocusScope {
                     font: search.font
                 }
                 Keys.onDownPressed: ex.section = 1
-                onAccepted: if (appGrid.count > 0) ex.dockRoot.launch(appGrid.model[0], null)
+                onAccepted: if (appGrid.count > 0) ex.activateApp(appGrid.model[0], null)
             }
             Item {
                 id: oskToggle
@@ -166,7 +232,7 @@ FocusScope {
                 GlassSurface {
                     anchors.fill: parent
                     radius: Glass.cornerFor(height)
-                    color: ex.oskShown ? ex.theme.withAlpha(ex.theme.accent, ex.theme.selectionOpacity)
+                    color: (ex.oskShown || ex.dockKeyboardVisible) ? ex.theme.withAlpha(ex.theme.accent, ex.theme.selectionOpacity)
                          : oskHit.containsMouse ? ex.theme.withAlpha(ex.theme.accent, ex.theme.hoverOpacity) : "transparent"
                 }
                 Text {
@@ -233,9 +299,9 @@ FocusScope {
         // windows: previews, minimized ones included; edge to edge, no frames
         ListView {
             id: windowRow
-            visible: ex.windows.length > 0
+            visible: ex.windows.length > 0 && ex.previewRoom >= DockConfig.previewHeight / 2
             width: parent.width
-            height: visible ? DockConfig.previewHeight : 0
+            height: visible ? Math.min(DockConfig.previewHeight, ex.previewRoom) : 0
             orientation: ListView.Horizontal
             spacing: ex.gap
             clip: !ex.dragging
@@ -299,6 +365,7 @@ FocusScope {
         }
 
         Text {
+            id: statusLine
             visible: ex.status !== ""
             width: parent.width
             text: ex.status
@@ -325,7 +392,6 @@ FocusScope {
             Keys.onReturnPressed: activate(panes[currentIndex].id)
             Keys.onEnterPressed: activate(panes[currentIndex].id)
             Keys.onSpacePressed: activate(panes[currentIndex].id)
-            Keys.onEscapePressed: ex.section = 3
             Keys.onUpPressed: ex.section = 2
             Keys.onDownPressed: ex.section = 3
             Row {
@@ -365,7 +431,6 @@ FocusScope {
                 }
             }
         }
-        PortalLoginPopup { id: loginPopup; portal: portalData; hostActive: ex.open; screen: ex.dockRoot ? ex.dockRoot.screen : null }
         Loader {
             id: portalPaneLoader
             width: parent.width
@@ -383,20 +448,22 @@ FocusScope {
             visible: !ex.portalPane
             width: Math.max(ex.theme.appTile, Math.floor(parent.width / ex.theme.appTile) * ex.theme.appTile)
             anchors.horizontalCenter: parent.horizontalCenter
-            height: ex.portalPane ? 0 : Math.max(0, col.height - y)
+            // Whole rows only: a row cut at the bottom edge showed labels sliced through above the keyboard (PS5, Dec 22).
+            // Scrolling, by keys or by a flick, stops on a row.
+            height: ex.portalPane ? 0 : Math.floor(Math.max(0, col.height - y) / cellHeight) * cellHeight
             cellWidth: ex.theme.appTile
             cellHeight: ex.theme.appTile
+            snapMode: GridView.SnapToRow
             clip: true
             keyNavigationEnabled: true
-            model: {
-                if (!ex.open) return []
-                const starred = ex.dockRoot.starredApplications || []
-                const rest = (ex.dockRoot.applications || []).filter(e => !starred.some(s => s.id === e.id))
-                return starred.concat(rest).filter(e => !ex.query
-                    || (e.name + " " + e.genericName + " " + (e.keywords || []).join(" ")).toLowerCase().indexOf(ex.query) >= 0)
+            model: ex.appRows
+            onCurrentIndexChanged: {
+                if (!ex.modelRefreshing) ex.selectedAppId = currentIndex >= 0 && currentIndex < ex.appRows.length ? ex.appRows[currentIndex].id : ""
             }
-            Keys.onReturnPressed: ex.dockRoot.launch(model[currentIndex], null)
-            Keys.onEnterPressed: ex.dockRoot.launch(model[currentIndex], null)
+            Keys.onReturnPressed: ex.activateSelected()
+            Keys.onEnterPressed: ex.activateSelected()
+            Keys.onSpacePressed: ex.activateSelected()
+            Keys.onPressed: event => { if (event.key === Qt.Key_Backspace && ex.openFolder && !ex.query) { ex.closeOrBack(); event.accepted = true } }
             Keys.onUpPressed: event => { if (currentIndex < Math.floor(width / cellWidth)) ex.section = 4; else moveCurrentIndexUp() }
             delegate: Item {
                 id: tile
@@ -405,7 +472,7 @@ FocusScope {
                 width: appGrid.cellWidth
                 height: appGrid.cellHeight
                 readonly property bool focused: appGrid.activeFocus && appGrid.currentIndex === index
-                readonly property bool starred: DockLamp.isStarred(modelData)
+                readonly property bool starred: !modelData.folder && !modelData.folderBack && DockLamp.isStarred(modelData)
                 readonly property bool labelTruncated: label.truncated
                 readonly property real labelPixelSize: label.fontInfo.pixelSize
                 readonly property int labelLines: label.lineCount
@@ -422,8 +489,34 @@ FocusScope {
                     anchors.horizontalCenter: parent.horizontalCenter
                     width: ex.theme.appIcon
                     height: width
-                    source: QS.Quickshell.iconPath(tile.modelData.icon, true)
+                    source: tile.modelData.folder ? "" : DockLamp.iconSource(tile.modelData)
+                    opacity: (tile.modelData.meshService && tile.modelData.meshState !== "online") ? 0.45 : (tile.modelData.agentApp && !tile.modelData.agentNative ? 0.85 : 1)
                     fillMode: Image.PreserveAspectFit
+                }
+                GlassSurface {
+                    id: folderPreview
+                    visible: !!tile.modelData.folder
+                    anchors.fill: tileIcon
+                    radius: Glass.cornerFor(Math.min(width,height))
+                    color: ex.theme.withAlpha(ex.theme.accent, ex.theme.hoverOpacity)
+                    Grid {
+                        anchors.fill: parent
+                        anchors.margins: Glass.hairline
+                        columns: DockConfig.folderPreviewColumns
+                        rowSpacing: Glass.hairline
+                        columnSpacing: Glass.hairline
+                        readonly property real miniSize: Math.max(1, (width - (columns - 1) * columnSpacing) / columns)
+                        Repeater {
+                            model: tile.modelData.folder ? tile.modelData.apps.slice(0, DockConfig.folderPreviewColumns * DockConfig.folderPreviewColumns) : []
+                            delegate: Image {
+                                required property var modelData
+                                width: parent.miniSize
+                                height: width
+                                source: DockLamp.iconSource(modelData)
+                                fillMode: Image.PreserveAspectFit
+                            }
+                        }
+                    }
                 }
                 Text {
                     visible: tile.starred
@@ -443,7 +536,7 @@ FocusScope {
                     anchors.bottom: parent.bottom
                     anchors.leftMargin: Glass.hairline * 2
                     anchors.rightMargin: Glass.hairline * 2
-                    text: tile.modelData.name
+                    text: tile.modelData.folder ? tile.modelData.name + " (" + tile.modelData.apps.length + ")" : tile.modelData.agentApp ? tile.modelData.name + (tile.modelData.agentNative ? " · Native" : " · Preview") : tile.modelData.name
                     textFormat: Text.PlainText
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignTop
@@ -462,12 +555,12 @@ FocusScope {
                     hoverEnabled: true
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
                     onClicked: mouse => {
-                        if (mouse.button === Qt.RightButton) { ex.dockRoot.openAppMenu(tile.modelData, tile); return }
+                        if (mouse.button === Qt.RightButton) { if (!tile.modelData.folder && !tile.modelData.folderBack && (!tile.modelData.agentApp || tile.modelData.agentNative)) ex.dockRoot.openAppMenu(tile.modelData.agentNative || tile.modelData, tile); return }
                         const pt = tile.mapToItem(null, 0, 0)
                         const winLeft = Math.round(ex.screen ? (ex.screen.width - ex.width) / 2 : 0)
                         const winTop = Math.round(ex.screen ? (ex.screen.height - ex.height - Glass.gap) : 0)
                         const rect = [winLeft + pt.x, winTop + pt.y, Math.round(tile.width), Math.round(tile.height)]
-                        ex.dockRoot.launch(tile.modelData, rect)
+                        ex.activateApp(tile.modelData, rect)
                     }
                 }
                 Timer { id: tipDelay; interval: DockConfig.tooltipDelay; running: tileHit.containsMouse || tile.focused; onTriggered: tip.show(tile) }
@@ -498,7 +591,7 @@ FocusScope {
             id: tipText
             anchors.centerIn: parent
             width: Math.min(implicitWidth, ex.width - 2 * ex.gap)
-            text: tip.owner ? tip.owner.modelData.name : ""
+            text: tip.owner ? tip.owner.modelData.name + (tip.owner.modelData.agentApp ? "\n" + (tip.owner.modelData.agentNative ? "Native launch available; " : "") + tip.owner.modelData.agentReason : "") : ""
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
             color: ex.theme.fg

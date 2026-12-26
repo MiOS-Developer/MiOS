@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use thiserror::Error;
 
+pub mod diagnostics;
+
 pub mod validator {
     use serde::{Deserialize, Serialize};
     use std::collections::HashMap;
@@ -339,6 +341,31 @@ pub mod validator {
                                     errors.push(ValidationError::InvalidType {
                                         field,
                                         expected: "array of nonempty strings".into(),
+                                        got: val.type_str().into(),
+                                    });
+                                }
+                                continue;
+                            }
+                            "internal_pairs" => {
+                                // The internal listener is optional. Its published sibling must exist.
+                                let valid = val.as_table().is_some_and(|pairs| {
+                                    !pairs.is_empty()
+                                        && pairs.iter().all(|(internal, published)| {
+                                            internal.ends_with("_internal")
+                                                && published.as_str().is_some_and(|name| {
+                                                    name != internal
+                                                        && ports_table
+                                                            .get(name)
+                                                            .is_some_and(toml::Value::is_integer)
+                                                })
+                                        })
+                                });
+                                if !valid {
+                                    errors.push(ValidationError::InvalidType {
+                                        field,
+                                        expected:
+                                            "table mapping internal ports to published port keys"
+                                                .into(),
                                         got: val.type_str().into(),
                                     });
                                 }
@@ -755,6 +782,19 @@ max_automation_phases = 50
                 ("stack_id", toml::Value::Integer(i64::MAX)),
                 ("stale_fallbacks", toml::Value::Integer(0)),
                 ("unbound", toml::Value::Array(vec![toml::Value::Integer(2)])),
+                ("internal_pairs", toml::Value::Integer(8720)),
+                ("internal_pairs", toml::Value::Table(Default::default())),
+                (
+                    "internal_pairs",
+                    toml::Value::Table(
+                        [(
+                            "x_internal".into(),
+                            toml::Value::String("missing_service".into()),
+                        )]
+                        .into_iter()
+                        .collect(),
+                    ),
+                ),
                 ("categories", toml::Value::String("invalid".into())),
                 (
                     "categories",

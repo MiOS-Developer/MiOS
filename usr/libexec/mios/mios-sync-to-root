@@ -20,13 +20,13 @@ command -v rsync >/dev/null 2>&1 || die "Rsync not found on PATH"
 command -v git   >/dev/null 2>&1 || die "Git not found on PATH"
 
 SRC="${MIOS_FRONTIER_WORKSPACE:-${MIOS_A2O_WORK:-}}"
-if [ -z "$SRC" ] || [ ! -d "$SRC/.git" ]; then
+if [ -z "$SRC" ] || [ ! -e "$SRC/.git" ]; then
     SRC=""
     for _c in /mnt/mios-root "${HOME:-/root}/MiOS" /var/lib/mios/agents/MiOS; do
-        [ -d "$_c/.git" ] && { SRC="$_c"; break; }
+        [ -e "$_c/.git" ] && { SRC="$_c"; break; }
     done
 fi
-[ -n "$SRC" ] && [ -d "$SRC/.git" ] || die "No code-server workspace repo found"
+[ -n "$SRC" ] && [ -e "$SRC/.git" ] || die "No code-server workspace repo found"
 SRC="$(cd "$SRC" && pwd -P)"
 DEST_ABS="$(cd "$DEST" 2>/dev/null && pwd -P)" || die "Target root '$DEST' does not exist"
 [ "$SRC" != "$DEST_ABS" ] || die "SRC and DEST are the same path"
@@ -42,8 +42,17 @@ if [ -e /run/ostree-booted ] && [ ! -w "$DEST_ABS/usr" ]; then
 fi
 [ -w "$DEST_ABS/usr" ] || die "$DEST_ABS/usr is not writable"
 
-mapfile -d '' -t FILES < <(git -c safe.directory="$SRC" -C "$SRC" ls-files -z -c -o --exclude-standard)
-[ "${#FILES[@]}" -gt 0 ] || die "Git ls-files produced no files in $SRC"
+# Scan only tracked index entries (task_3690): never pass -o/--others, or
+# untracked host/installed artifacts under vendor-whitelisted paths get synced.
+FILES=()
+_git_ls_tmp="$(mktemp)" || die "Cannot allocate tracked-file listing"
+if ! git -c safe.directory="$SRC" -C "$SRC" ls-files -z --cached >"$_git_ls_tmp"; then
+    rm -f -- "$_git_ls_tmp"
+    die "Git ls-files failed in $SRC"
+fi
+mapfile -d '' -t FILES <"$_git_ls_tmp"
+rm -f -- "$_git_ls_tmp"
+[ "${#FILES[@]}" -gt 0 ] || die "Git ls-files produced no tracked files in $SRC"
 
 # Git tracks files, not the ownership or modes of their parent directories.
 # Never project the checkout user's UID or directory metadata onto a running OS.
@@ -56,7 +65,7 @@ fi
 [ "$MODE" = apply ] || RSYNC+=(--dry-run --itemize-changes)
 if [ "$PRUNE" = 1 ]; then
     RSYNC+=(--delete-missing-args)
-    log "PRUNE=1: files absent from SRC's git-visible set will be removed from DEST"
+    log "PRUNE=1: files absent from SRC's tracked set will be removed from DEST"
 fi
 
 # systemd does not expand shell defaults. Run the same native renderer as
@@ -118,7 +127,7 @@ rc=$?
 
 if [ "$rc" -eq 0 ]; then
     if [ "$MODE" = apply ]; then
-        log "OK: applied ${#FILES[@]} git-visible file to $DEST_ABS. Restart affected services / mios-sync-env if config changed"
+        log "OK: applied ${#FILES[@]} tracked file(s) to $DEST_ABS. Restart affected services / mios-sync-env if config changed"
     else
         log "OK: dry-run complete. Re-run 'mios-sync-to-root apply' to make it live"
     fi

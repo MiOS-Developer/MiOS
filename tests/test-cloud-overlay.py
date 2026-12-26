@@ -155,7 +155,7 @@ class Harness(unittest.TestCase):
             f"https://huggingface.co/{MODEL_REPO}/resolve/{MODEL_COMMIT}/{MODEL_FILE}",
             MODEL_COMMIT, self.digest])
         self.assertTrue(os.path.isfile(os.path.join(self.models, ".ready")))
-        self.assertTrue(os.path.isfile(os.path.join(self.state, ".models-firstboot-done")))
+        self.assertTrue(os.path.isfile(os.path.join(self.state, ".models-firstboot-done-v2")))
 
     def stub(self, name, body=""):
         _write(os.path.join(self.bin, name), STUB + body, 0o755)
@@ -323,7 +323,7 @@ class TestFirstbootPulls(Harness):
         self.assertEqual(0, r.returncode, r.stderr)
         for pulled in ("curl ", "venv-python3", "pull docker.io"):
             self.assertNotIn(pulled, calls)
-        for name in (".ai-firstboot-done", ".models-firstboot-done"):
+        for name in (".ai-firstboot-done", ".models-firstboot-done-v2"):
             self.assertFalse(os.path.exists(os.path.join(self.state, name)),
                              "a skipped run must not retire the unit")
         self.assertFalse(os.path.exists(os.path.join(self.models, ".ready")))
@@ -347,7 +347,7 @@ class TestFirstbootPulls(Harness):
 
     def test_models_and_bound_images_both_ways(self):
         for rel, pulled, marker in (
-            ("usr/libexec/mios/mios-models-firstboot", f"/resolve/{MODEL_COMMIT}/{MODEL_FILE}", ".models-firstboot-done"),
+            ("usr/libexec/mios/mios-models-firstboot", f"/resolve/{MODEL_COMMIT}/{MODEL_FILE}", ".models-firstboot-done-v2"),
             ("usr/libexec/mios/mios-bound-images-firstboot", "podman pull docker.io/example/bound", ".bound-images-firstboot-done"),
         ):
             with self.subTest(rel=rel):
@@ -380,7 +380,7 @@ class TestFirstbootPulls(Harness):
         self.assertFalse(os.path.exists(os.path.join(self.models, MODEL_FILE)))
         self.assertFalse(os.path.exists(os.path.join(self.models, MODEL_FILE + ".part")))
         self.assertFalse(os.path.exists(os.path.join(self.models, ".ready")))
-        self.assertFalse(os.path.exists(os.path.join(self.state, ".models-firstboot-done")))
+        self.assertFalse(os.path.exists(os.path.join(self.state, ".models-firstboot-done-v2")))
 
     def test_unpublished_model_digest_refuses_blob_download(self):
         self.serve_model(published_digest="")
@@ -389,7 +389,7 @@ class TestFirstbootPulls(Harness):
         self.assertIn("upstream digest unavailable", r.stdout)
         self.assertNotIn(f"/resolve/{MODEL_COMMIT}/", self.calls())
         self.assertFalse(os.path.exists(os.path.join(self.models, ".ready")))
-        self.assertFalse(os.path.exists(os.path.join(self.state, ".models-firstboot-done")))
+        self.assertFalse(os.path.exists(os.path.join(self.state, ".models-firstboot-done-v2")))
 
     def test_ai_orchestrator_preserves_failed_model_readiness(self):
         self.serve_model(payload=b"corrupted transport payload")
@@ -607,7 +607,7 @@ class TestFlatpakInstall(Harness):
 
 @unittest.skipIf(os.name == "nt", "POSIX shell")
 class TestCloudScripts(unittest.TestCase):
-    SCRIPTS = [".devcontainer/cloud-shell/" + n for n in ("bootstrap.sh", "claude-code-cloud.sh", "codex-cloud.sh")]
+    SCRIPTS = [".devcontainer/cloud-shell/" + n for n in ("bootstrap.sh", "claude-code-cloud.sh", "codex-cloud.sh", "agent-environment.sh")]
 
     def test_scripts_parse(self):
         for rel in self.SCRIPTS:
@@ -624,6 +624,22 @@ class TestCloudScripts(unittest.TestCase):
             with self.subTest(rel):
                 self.assertNotIn(ref, text, "the image ref comes from [image].ref")
                 self.assertNotIn("machine-os", text, "every cloud path runs the MiOS image, never the CI harness")
+
+    def test_agent_environment_runs_the_versioned_script(self):
+        with open(os.path.join(ROOT, ".agents/environment.json"), encoding="utf-8") as fh:
+            install = json.load(fh)["install"].split()
+        self.assertEqual(["bash", ".devcontainer/cloud-shell/agent-environment.sh", "install"], install)
+        r = subprocess.run(["bash", os.path.join(ROOT, install[1]), "no-such-mode"], capture_output=True, text=True)
+        self.assertEqual(2, r.returncode, r.stderr)
+
+    def test_agent_environment_check_fails_without_its_tools(self):
+        with tempfile.TemporaryDirectory(prefix="agent-env-") as home:
+            for tool in ("dirname", "readlink"):
+                os.symlink(shutil.which(tool), os.path.join(home, tool))
+            r = subprocess.run([shutil.which("bash"), os.path.join(ROOT, ".devcontainer/cloud-shell/agent-environment.sh"), "check"],
+                               env={"HOME": home, "PATH": home}, capture_output=True, text=True)
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("missing: cargo", r.stderr)
 
     FULL_LINE = "min_free_gb   = 80"
     CORE_LINE = "core_min_free_gb = 25"

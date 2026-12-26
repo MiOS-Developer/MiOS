@@ -16,6 +16,10 @@ superseded_by: []
 
 # ADR-0032: Strangler-fig cutover order and the per-phase MIOS_NATIVE toggle
 
+## Status
+
+Proposed, 2026-12-17.
+
 ## Context
 
 Phase ports to native code have no agreed order and no A/B switch, so a regression is diagnosed only by reverting the commit.
@@ -35,6 +39,10 @@ Phase ports to native code have no agreed order and no A/B switch, so a regressi
 | renderers | host-tool-sandbox | queued |
 | postcheck | renderers | queued |
 | orchestrator | postcheck | queued |
+
+## Rationale
+
+The toggle is the A/B switch the Context says is missing: a regression is diagnosed by running the same phase both ways, not by reverting the commit. The fixed order means a port never lands on a stage that is not there yet.
 
 ## Consequences
 

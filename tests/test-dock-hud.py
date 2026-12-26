@@ -66,7 +66,7 @@ def config_fallbacks_match_ssot(ref=None):
                 "label_lines", "label_min_font_px", "tooltip_delay_ms"]:
         if str(fb("table", key)) != str(d[key]).lower():
             p.append(f"{key}: fallback {fb('table', key)} != SSOT {d[key]}")
-    for sub, keys in {"previews": ["enabled", "include", "height_px", "live", "max"], "osk": ["enabled", "show", "height_px"],
+    for sub, keys in {"previews": ["enabled", "include", "height_px", "live", "max"], "osk": ["enabled", "show", "height_px", "auto"],
                       "targets": ["enabled", "poll_ms"]}.items():
         for key in keys:
             if str(fb(sub, key)) != str(d[sub][key]).lower():
@@ -124,6 +124,22 @@ def previews_capture_safe_and_flat(ref=None):
     return p
 
 
+def foreign_compact_fallback_stays_out_of_native_property_batch(ref=None):
+    dock = read(f"{QS}/Sidebar.qml", ref)
+    popup = read(f"{QS}/DockPopup.qml", ref)
+    start = dock.find("property var dockApps:")
+    model = dock[start:dock.find("readonly property var minimizedTiles:", start)]
+    errors = []
+    if not all(t in model for t in ("ToplevelManager.toplevels.values", "t.appId && !root.isToplevelMinimized",
+                                    "runtimeOnly: true", "if (looked) add(looked)")) or "MIOS_DOCK_SYNTH_UNPINNED" in model:
+        errors.append("missing always-on runtime tile for unknown foreign toplevels")
+    if "Hyprland.toplevels.values" in model or "windowInfo(" in model or "execute: function" in model:
+        errors.append("compact fallback adds a native property dependency or a synthetic launcher")
+    if "menuEntry && menuEntry.runtimeOnly ?" not in popup or "!modelData.runtimeOnly && DockLamp.isPinned" not in dock:
+        errors.append("runtime-only app can be pinned without a desktop entry")
+    return errors
+
+
 def labels_fit_and_tooltip(ref=None):
     ex = read(f"{QS}/DockExpanded.qml", ref)
     if not ex:
@@ -152,10 +168,24 @@ def osk_toggle_user_tier(ref=None):
     p = []
     if "mios/dock-state.json" not in sb or "XDG_STATE_HOME" not in sb:
         p.append("keyboard toggle not persisted in the user state file")
-    if '"dock", "osk"' not in sb:
-        p.append("keyboard not launched through mios-gen dock osk")
-    if "dock.expanded" not in sb[sb.find("id: oskProc"):sb.find("id: oskProc") + 600]:
-        p.append("keyboard not tied to the expanded dock")
+    # The dock and the text-field keyboard are the MiOS glass keyboard (KeyboardLayout.qml); Stevia is not started.
+    if '"dock", "osk"' in sb or "sm.puri.OSK0" in sb:
+        p.append("the dock still starts the Stevia keyboard")
+    # The text-field keyboard is the dock's own (Kabu 2026-12-21: "the dock is everything"): it opens in the dock, which
+    # keeps its glass and reserves the keyboard's height; there is no second keyboard surface beside the dock.
+    bridge = read(f"{QS}/OskBridge.qml", ref)
+    config = read(f"{QS}/Config.qml", ref)
+    if "imBridge: root.oskBridge" not in sb or "keyboardSeat: ((root.mobile && !root.fullscreen) || root.fieldKeyboard)" not in sb:
+        p.append("the text-field keyboard is not the dock's glass keyboard")
+    if "zoneFor(reserveNone, compactHeight" not in sb or "(root.autohide && !keyboardOpen)" not in sb:
+        p.append("the open keyboard does not reserve its height, so tiled windows do not make room")
+    if '"osk", "serve"' not in bridge or "commit:" not in bridge:
+        p.append("the text-field keyboard does not type through the input-method bridge")
+    # Inside MiOS.Sidebar a bare `oskBridge` names the dock's own property, so the bridge goes through the alias.
+    if "oskBridge: shellRoot.fieldBridge" not in config or "alias fieldBridge: oskBridge" not in config:
+        p.append("the docks do not get the input-method bridge (a bare oskBridge: oskBridge binds the dock's own property)")
+    if 'target: "osk"' not in config or "fieldKeyboard: shellRoot.oskShown" not in config or "MiOS.Osk " in config:
+        p.append("no manual toggle (quickshell ipc call osk toggle), the docks do not get the keyboard, or a separate keyboard panel is back")
     return p
 
 
@@ -222,8 +252,9 @@ def dock_capture_feedback_and_keyboard(ref=None):
     sidebar = read(f"{QS}/Sidebar.qml", ref)
     required = ["id: captureGlow", "mask: QS.Region { width: 0; height: 0 }",
                 "WlrLayershell.keyboardFocus: WlrKeyboardFocus.None", "exclusionMode: QS.ExclusionMode.Ignore",
-                "function visibleWindowRects(monitor, viewportWidth, viewportHeight)", "ConicalGradient {",
-                "angle: captureGlow.phase", "ShapePath.OddEvenFill", "Shape.CurveRenderer",
+                "function visibleWindowRects(monitor, viewportWidth, viewportHeight)", "MiOS.CaptureGlow {",
+                "WlrLayershell.layer: WlrLayer.Top", "phase: captureGlow.phase / 360",
+                "paletteStops: captureGlow.glowPalette", "x: modelData.x - bloomWidth", "y: modelData.y - bloomWidth",
                 "running: captureGlow.visible", "border_glow", "settings.width_px", "settings.period_ms",
                 "id: outputScope", "screen: outputScope.modelData", "Hyprland.monitorFor(outputScope.modelData)",
                 "workspaceState.isRemoteOutput(outputScope.outputName)", "/^HEADLESS[-_]/i"]
@@ -253,15 +284,17 @@ const windows=[valid,
  {...valid,address:'hidden',hidden:true},{...valid,address:'unmapped',mapped:false},
  {...valid,address:'special',workspace:{name:'special:minimized'}},
  {...valid,address:'keyboard',class:'phosh-osk-stevia'},{...valid,address:'shell',class:'quickshell'},
+ {...valid,address:'native-shell',class:'org.quickshell'},
  {...valid,address:'outside',at:[10000,20000]},{...valid,address:'zero',size:[0,10]},
  {...valid,address:'bad',size:['invalid',10]}].map(lastIpcObject=>({lastIpcObject}));
 const monitor={x:100,y:200,activeWorkspace:{toplevels:{values:windows}}};
 const result=JSON.parse(JSON.stringify(visible(monitor,1920,1080)));
 assert.deepStrictEqual(result,[{address:'0x1',x:10,y:20,width:200,height:100}]);
 assert.deepStrictEqual(Array.from(visible(null,1920,1080)),[]);
-const ctx=vm.createContext({expanded:true,root:{oskWanted:true},WlrKeyboardFocus:{Exclusive:'exclusive',None:'none'}});
+const ctx=vm.createContext({expanded:true,expandedPanel:{loginWindow:null},root:{oskWanted:true},WlrKeyboardFocus:{Exclusive:'exclusive',None:'none'}});
 assert.equal(vm.runInContext(FOCUS,ctx),'exclusive');
-ctx.expanded=false;assert.equal(vm.runInContext(FOCUS,ctx),'none');
+ctx.expandedPanel.loginWindow={};assert.equal(vm.runInContext(FOCUS,ctx),'none');
+ctx.expandedPanel.loginWindow=null;ctx.expanded=false;assert.equal(vm.runInContext(FOCUS,ctx),'none');
 """.replace("METHOD", json.dumps(config[start:end])).replace("FOCUS", json.dumps(focus.group(1)))
     result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
     if result.returncode:
@@ -344,6 +377,7 @@ const methods=METHODS;
 let now=100, callbacks=[],commands=[],killed=0,expiryRestarts=0;
 const ctx=vm.createContext({
  feedbackSettings:{enabled:true,color:'#F35C15',width_px:4,period_ms:2400},feedbackLeaseMs:1000,
+ feedbackPalette:['#F35C15','#1A407F'],feedbackBloom:24,feedbackShadowAlpha:28,
  feedbackDesired:'',feedbackQueued:'',feedbackPending:'',feedbackBusy:false,feedbackConfirmed:false,
  feedbackRoom:false,feedbackSequence:0,feedbackAcceptedAt:0,feedbackNow:0,
  Date:{now:()=>now},Qt:{callLater(fn){callbacks.push(fn);}},feedbackExpiry:{restart(){expiryRestarts++;}},
@@ -392,6 +426,8 @@ assert.equal(ctx.feedbackReply(reply('flat')+'\n'+reply('room'),ctx.feedbackSequ
 assert.equal(ctx.feedbackReply('x'.repeat(8193),ctx.feedbackSequence),'','unbounded reply rejected');
 const valid=ctx.feedbackSpec(open('HDMI-"quoted\\output'));
 assert.equal(valid.active,true);assert.equal(valid.lease_ms,1000);
+assert.deepStrictEqual(Array.from(valid.palette),["#F35C15","#1A407F"]);
+assert.equal(valid.bloom_px,24);assert.equal(valid.shadow_alpha_pct,28);
 for(const bad of ['', 'bad\noutput', 'bad\0output'])assert.equal(ctx.feedbackSpec(open(bad)).active,false);
 for(const [key,bad] of [['width_px',0],['width_px',33],['width_px',NaN],['period_ms',99],['period_ms',20001],['period_ms',100.5],['color','red'],['color','#12345']]){
  const old=ctx.feedbackSettings[key];ctx.feedbackSettings[key]=bad;
@@ -413,7 +449,7 @@ console.log(JSON.stringify({query,off,output:valid.output}));
     if not lua:
         return ["native feedback Lua verification requires a Lua interpreter"]
     cases = [
-        ("native room", "hl={plugin={hypr3d={dock_capture_feedback=function(c) assert(c.active and c.output==OUTPUT and c.width_px==4 and c.period_ms==2400 and c.lease_ms==1000);return true end}}}", output["query"], "7:room"),
+        ("native room", "hl={plugin={hypr3d={dock_capture_feedback=function(c) assert(c.active and c.output==OUTPUT and c.width_px==4 and c.period_ms==2400 and c.lease_ms==1000 and c.palette[1]=='#F35C15' and c.bloom_px==24 and c.shadow_alpha_pct==28);return true end}}}", output["query"], "7:room"),
         ("native 2D", "hl={plugin={hypr3d={dock_capture_feedback=function(c)return false end}}}", output["query"], "7:flat"),
         ("absent plugin", "hl={plugin={}}", output["query"], "7:flat"),
         ("old plugin 2D", "hl={plugin={hypr3d={active=function()return false end}}}", output["query"], "7:flat"),
@@ -434,7 +470,7 @@ console.log(JSON.stringify({query,off,output:valid.output}));
 
 
 CONTRACTS = [grows_upward_at_bar_width, config_fallbacks_match_ssot, configurator_has_every_scalar, previews_capture_safe_and_flat,
-             labels_fit_and_tooltip, remote_item_in_topbar_not_dock, osk_toggle_user_tier, shell_input_state_and_focus, dock_capture_feedback_and_keyboard, shell_input_attachment_lifecycle, native_room_capture_feedback]
+             foreign_compact_fallback_stays_out_of_native_property_batch, labels_fit_and_tooltip, remote_item_in_topbar_not_dock, osk_toggle_user_tier, shell_input_state_and_focus, dock_capture_feedback_and_keyboard, shell_input_attachment_lifecycle, native_room_capture_feedback]
 
 
 class Positive(unittest.TestCase):

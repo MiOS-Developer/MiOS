@@ -98,6 +98,28 @@ class TestMeshLanes(unittest.TestCase):
         del self.status["Peer"]["a"]
         self.assertEqual(self.nodes({}, previous=first), {})
 
+    def test_a_single_model_lane_of_another_tier_joins_with_its_own_model(self):
+        cpu = next(port for port, node in lanes.lane_templates(self.config).values() if node["lane"] == "cpu"
+                   and "/" not in node["model"] and node["model"] != self.config["ai"]["micro_model"])
+        endpoint = f"http://100.64.0.2:{cpu}/v1"
+        nodes = self.nodes({endpoint: ["another-tier-model"]})
+        self.assertEqual(["another-tier-model"], [n["model"] for n in nodes.values() if n["endpoint"] == endpoint])
+
+    def test_every_local_lane_the_tailnet_reaches_is_a_template_without_a_list(self):
+        self.assertEqual([], self.config["tailscale"]["ai_lanes"]["nodes"], "the vendor list is derived")
+        reachable = set(self.config["firewall"]["open_ports"])
+        ports = {key: value for key, value in self.config["ports"].items()}
+        expected = set()
+        for name, node in self.config["nodes"].items():
+            found = __import__("re").search(r":\$\{MIOS_PORTS_(\w+)\}/", str(node.get("endpoint", "")))
+            if found and node.get("model") and found[1].lower() in reachable and found[1].lower() in ports:
+                expected.add(name.removeprefix("local-"))
+        self.assertEqual(expected, set(lanes.lane_templates(self.config)))
+        self.assertTrue(expected, "at least one lane is reachable")
+        # A lane whose port the tailnet firewall keeps closed is never probed on another machine.
+        self.config["firewall"]["open_ports"] = []
+        self.assertEqual({}, lanes.lane_templates(self.config))
+
     def test_a_lane_the_owner_wrote_down_is_left_to_that_file(self):
         self.assertEqual(self.nodes({"http://100.64.0.2:8520/v1": ["mios-heavy"]}, others=["http://100.64.0.2:8520/v1"]), {})
 

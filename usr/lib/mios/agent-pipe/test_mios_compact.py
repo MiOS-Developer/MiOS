@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Standalone assert-script unit test for mios_compact (WS-A5 rolling-summary compaction planner). Pure stdlib, no server.py/DB/pytest.
+# AI-hint: Stdlib unit tests for mios_compact (WS-A5 rolling-summary compaction planner).
+# AI-related: usr/lib/mios/agent-pipe/mios_compact.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Unit tests for mios_compact (WS-A5)."""
 

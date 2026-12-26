@@ -142,6 +142,19 @@ pub fn project_headless(data: &Value) -> Result<String, String> {
         .ok_or("desktop.nested.targets.headless.output must be a plain HEADLESS-* name")?;
     let (width, height) = (number(n, "width")?, number(n, "height")?);
     let mut d = data.clone();
+    // The display takes the size of the remote client, and with client_scale also the policy's scale for that screen.
+    let client_scale = t
+        .get("client_scale")
+        .and_then(Value::as_bool)
+        .ok_or("desktop.nested.targets.headless.client_scale must be a boolean")?;
+    if let Some(sc) = d
+        .get_mut("desktop")
+        .and_then(|v| v.get_mut("scaling"))
+        .and_then(Value::as_table_mut)
+    {
+        let origins = if client_scale { vec![Value::String("remote".into())] } else { vec![] };
+        sc.insert("apply_to".into(), Value::Array(origins));
+    }
     let h = d
         .get_mut("desktop")
         .and_then(|v| v.get_mut("hyprland"))
@@ -862,13 +875,10 @@ pub fn user_patch(
     Ok(patch)
 }
 
-/// Keep the private headless seat in the standard desktop layout even for a
-/// portrait client. Touch-only clients cannot hover to reveal window controls.
+/// Touch clients cannot hover. Leave the per-output mobile layout policy intact.
 fn apply_headless_window_controls(patch: &mut Value, target: &str, seat: &str) {
     if target == "headless" && seat == "remote" {
         let desktop = toml::toml! {
-            [mobile]
-            enabled = false
             [hyprland.hyprbars.config]
             reveal_on = "always"
         };
@@ -887,7 +897,7 @@ fn window_controls_reveal_on_headless_desktop_only() {
     apply_headless_window_controls(&mut p, "headless", "other");
     assert_eq!(p, baseline);
     apply_headless_window_controls(&mut p, "headless", "remote");
-    assert_eq!(p["desktop"]["mobile"]["enabled"].as_bool(), Some(false));
+    assert!(p["desktop"].get("mobile").is_none());
     assert_eq!(
         p["desktop"]["hyprland"]["hyprbars"]["config"]["reveal_on"].as_str(),
         Some("always")

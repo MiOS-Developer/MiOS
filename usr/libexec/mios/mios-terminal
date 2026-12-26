@@ -116,7 +116,13 @@ case "${1:-}" in
             fi
             [[ "$_mios_session_program" == /* && -x "$_mios_session_program" ]] \
                 || { printf 'mios-terminal: native session program is unavailable\n' >&2; exit 64; }
-            if [[ -z "$_test_dir" && -n "${SSH_CONNECTION:-}" && -n "${SSH_TTY:-}" && -t 0 && -t 1 ]]; then
+            # The native broker witnesses the login PTY, so it can only serve a
+            # transport that hands that PTY to the account (OpenSSH). Tailscale
+            # SSH keeps it root-owned: the broker refuses it and the client is
+            # left at a sign-in screen it can never pass. The transport already
+            # authenticated this account (and `ssh host cmd` never reaches this
+            # profile entry), so such a login takes the account's own default.
+            if [[ -z "$_test_dir" && -n "${SSH_CONNECTION:-}" && -n "${SSH_TTY:-}" && -t 0 && -t 1 && -O /dev/stdin ]]; then
                 exec "$_mios_session_program" desktop login --root /
             fi
             # The selector and desktop are explicit apps. Neither may override
@@ -257,6 +263,12 @@ fi
 "$_mios_tmux" -L "${_mios_terminal_config[0]}" source-file "$_mios_runtime/tmux.conf"
 "$_mios_tmux" -L "${_mios_terminal_config[0]}" set-environment -g MIOS_OMP_THEME "$MIOS_OMP_THEME"
 "$_mios_tmux" -L "${_mios_terminal_config[0]}" set-environment -g MIOS_THEME_PROJECTED 1
+# The server outlives the compositor it was started under, so its panes would keep addressing a Hyprland that has
+# exited. Adopt this launcher's instance while its command socket exists; an SSH or VT launcher has none and changes
+# nothing. Global on purpose: update-environment is per session and unsets the name when a client lacks it.
+if [[ -S "${XDG_RUNTIME_DIR:-}/hypr/${HYPRLAND_INSTANCE_SIGNATURE:-}/.socket.sock" ]]; then
+    "$_mios_tmux" -L "${_mios_terminal_config[0]}" set-environment -g HYPRLAND_INSTANCE_SIGNATURE "$HYPRLAND_INSTANCE_SIGNATURE"
+fi
 "$_mios_tmux" -L "${_mios_terminal_config[0]}" set-option -g default-command '/bin/bash --noprofile --rcfile /usr/share/mios/tmux/mios-bashrc'
 if [[ "$_mios_action" == agents ]]; then
     _mios_view=$(_mios_observer_window "${_mios_terminal_config[1]}" -L "${_mios_terminal_config[0]}")

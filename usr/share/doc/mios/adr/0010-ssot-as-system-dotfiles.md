@@ -1,5 +1,5 @@
-<!-- AI-hint: mios.toml IS the cross-platform system dotfiles-as-code. One SSOT + a [dotfiles.registry.<surface>] map + the generalized mios-theme-render/mios-dotfiles-render engine project EVERY declared dotfile to its real per-platform path (Linux/FHS, Windows+Registry, WSL), drift-gated both sides (Law 8), layered vendor<host<user (Law 1/13), one canonical name per surface (Law 9), no literals (Law 7). Generalizes the LANDED palette+btop projection (mios-theme-render + check 25) to the whole dotfile surface. Read before adding any dotfile, config file, or Install-MiOS* path. -->
-<!-- AI-related: usr/libexec/mios/mios-theme-render, usr/libexec/mios/mios-sync-theme, usr/lib/mios/mios_toml.py, tools/lib/userenv.sh, automation/98-drift-checks.sh (check 25), usr/share/mios/mios.toml ([colors] [theme] [appearance] [terminal] [identity] [btop]), usr/share/mios/theme/templates/, Get-MiOS.ps1, usr/share/doc/mios/adr/0005-sovereign-run-off-m-drive.md, usr/share/doc/mios/adr/0008-mios-cat-unified-entry-and-minification.md, usr/share/doc/mios/adr/0009-unified-config-surface.md -->
+<!-- AI-hint: mios.toml IS the cross-platform system dotfiles-as-code. One SSOT + a [dotfiles.registry.<surface>] map + the miosd dotfiles dispatcher/projector project EVERY declared dotfile to its real per-platform path (Linux/FHS, Windows+Registry, WSL), drift-gated both sides (Law 8), layered vendor<host<user (Law 1/13), one canonical name per surface (Law 9), no literals (Law 7). The legacy Python projector is a transition fallback governed by [migration].use_rust_projector and [migration].rust_surfaces; miosd is the authority. -->
+<!-- AI-related: /usr/libexec/mios/miosd dotfiles, usr/libexec/mios/mios-dotfiles-render (Python transition backend), usr/libexec/mios/mios-sync-theme, usr/lib/mios/mios_toml.py, tools/lib/userenv.sh, automation/98-drift-checks.sh (check 25), usr/share/mios/mios.toml ([colors] [theme] [appearance] [terminal] [identity] [btop] [migration]), usr/share/mios/theme/templates/, Get-MiOS.ps1, usr/share/doc/mios/adr/0005-sovereign-run-off-m-drive.md, usr/share/doc/mios/adr/0008-mios-cat-unified-entry-and-minification.md, usr/share/doc/mios/adr/0009-unified-config-surface.md -->
 ---
 adr: 0010
 title: SSOT-as-system-dotfiles — one mios.toml projects every dotfile on every platform
@@ -24,14 +24,18 @@ greenfield. Honest DONE-vs-PLANNED split is in Consequences: the palette and the
 `[btop]` settings surface are **DONE** (projected + drift-gated this session);
 the SSOT `[dotfiles.registry.*]` map and the live-HOME `apply`/`diff` verbs
 **landed 2026-07-17** as a byte-preserving transcription of the 8 existing
-surfaces — `mios-theme-render` now reads its surface map from `mios.toml`
-(fail-loud, exit 3, on an empty registry) and check 25 stays green; the
+surfaces — the initial Python compatibility projector read its surface map from
+`mios.toml` (fail-loud, exit 3, on an empty registry) and check 25 stayed green.
+Task 2043 made `miosd dotfiles` the authoritative dispatch/projector path; the
+Python renderer remains a migration fallback selected by `[migration]`; the
 per-surface `kind` axis + the `json-merge` mode **landed 2026-07-17** (the
 `vscode-colors` proof surface splices a MiOS-owned subtree into a foreign
-settings.json, foreign keys preserved). The `mios-dotfiles-render` fork
-(arbitrary-key `@MIOS:<section>.<key>@` tokens; the `ini-merge`/`registry`
-kinds), the Windows runtime gate, and the new `[shell]`/`[editor]`/`[git]`/`[ssh]`
-content domains remain **PLANNED** (WS-DOTFILES / task_248). This ADR builds on ADR-0009
+settings.json, foreign keys preserved). The Python `mios-dotfiles-render`
+transition backend now carries the arbitrary-key tokens and merge kinds; `miosd
+dotfiles` is the authoritative dispatch/projector, with `[migration]` toggles
+controlling the byte-compatible cutover. The Windows runtime gate and the new
+`[shell]`/`[editor]`/`[git]`/`[ssh]` content domains remain **PLANNED**
+(WS-DOTFILES / task_248). This ADR builds on ADR-0009
 (the Portal is the surface that edits `mios.toml`) and carries across every
 deployment via ADR-0005 (M: VHDX) and ADR-0008 (MiOS-Repo shadow-config).
 
@@ -40,17 +44,18 @@ deployment via ADR-0005 (M: VHDX) and ADR-0008 (MiOS-Repo shadow-config).
 MiOS has already *proved* the operator-defined-SSOT-projection pattern for the
 dotfile domain, end to end, for the theme and now the `btop` config:
 
-- `[colors]` (`usr/share/mios/mios.toml` L8537) and `[theme]` (L8923) are rendered
-  by `usr/libexec/mios/mios-theme-render` through a `SURFACES` registry into
+- `[colors]` (`usr/share/mios/mios.toml` L8537) and `[theme]` (L8923) were first
+  rendered by the Python compatibility projector through a `SURFACES` registry into
   concrete artifacts (the btop theme, oh-my-posh, quickshell, fastfetch, the
   app-shell CSS, the terminal OSC fallbacks).
-- The engine is refreshed globally by `usr/libexec/mios/mios-sync-theme` (the one
+- The projection is exposed by `miosd dotfiles` and refreshed globally by
+  `usr/libexec/mios/mios-sync-theme` (the one
   Linux global refresh), resolved through the layered vendor `/usr` < host `/etc`
   < user `~/.config` twin (`usr/lib/mios/mios_toml.py` + `tools/lib/userenv.sh`),
   and CI-gated by `check_theme_projection` — **drift-check 25**
   (`automation/98-drift-checks.sh` L1449) — which regenerates in-memory and
   byte-diffs the committed artifact (exit 1 on drift).
-- **Landed this session:** `mios-theme-render` gained a **settings-surface**
+- **Landed initially in the Python compatibility backend:** `mios-theme-render` gained a **settings-surface**
   concept — a surface whose registry entry carries a *third* element naming a
   `mios.toml` section. The `[btop]` section (L9137, ~60 keys) now derives the
   **whole** `etc/btop/btop.conf` via `@MIOS:btop_<key>@` tokens the same way the
@@ -100,10 +105,16 @@ and `btop` already are. Concretely:
    `user.email` reference `[identity]`, never re-stored**, Law 9), and `[ssh]`
    (host blocks + a `secret_ref` indirection; **raw keys never live in the SSOT**).
 
-4. **One engine, one contract, widened.** Generalize `mios-theme-render` (kept as a
-   back-compat alias projecting the color+btop subset so check 25 keeps passing)
-   into `mios-dotfiles-render`: registry read from `mios_toml.load_merged()`;
-   arbitrary-key `@MIOS:<section>.<key>@` tokens (not just palette hex);
+4. **One authoritative command, one contract, widened.** `miosd dotfiles` owns the
+   Rust dispatch and projector contract for the registry, arbitrary-key
+   `@MIOS:<section>.<key>@` tokens (not just palette hex), format-aware merge, and
+   per-platform target resolution. The Python `mios-dotfiles-render` is retained
+   only as the byte-compatible transition backend: `[migration].use_rust_projector`
+   routes every surface to miosd, while `[migration].rust_surfaces` routes a call
+   naming only listed surfaces; `MIOS_USE_RUST_PROJECTOR` is the runtime override.
+   A missing Rust binary falls back to the Python implementation during this
+   migration, but does not change the authority or contract.
+   The registry is read from the layered SSOT (`mios_toml.load_merged()`);
    format-aware `merge` that splices the MiOS-owned block into existing JSON/TOML/
    INI while preserving foreign keys (WT/VS Code must never be clobbered);
    per-platform target resolution (`%LOCALAPPDATA%`/`$XDG_CONFIG_HOME`, WSL host
@@ -186,15 +197,15 @@ Positive:
 - The Windows resolver becomes a gated third twin (Law 13), closing a real hole.
 
 DONE vs PLANNED (honest):
-- **DONE this session:** the palette projects to 6 surfaces via `mios-theme-render`
+- **DONE initially:** the Python compatibility projector rendered the palette to 6 surfaces
   + drift-check 25; the `[btop]` settings surface (~60 keys) derives the whole
   `etc/btop/btop.conf` (unified Linux+Windows) and check 25 auto-extended and is
   proven green — the landed proof of concept for this ADR.
 - **DONE 2026-07-17 (byte-preserving transcription):** the SSOT
   `[dotfiles.registry.*]` map now expresses all 8 current surfaces (btop,
   oh-my-posh, quickshell, fastfetch, app-shell, term-osc, btop-conf, gitconfig);
-  `mios-theme-render` reads its surface map from that namespace instead of a
-  hardcoded Python dict (`_load_surfaces()`, element-for-element equal, so
+  the Python compatibility renderer reads its surface map from that namespace instead of
+  a hardcoded Python dict (`_load_surfaces()`, element-for-element equal, so
   render/check/capture output is byte-identical and check 25 stays green),
   fail-loud (exit 3) on an empty/absent registry; and the additive live-HOME
   `apply`/`diff` verbs write a rendered surface to its per-platform
@@ -203,6 +214,12 @@ DONE vs PLANNED (honest):
   resolves outside HOME / through a symlink / with an unexpanded variable. The map
   is now operator-editable via the Portal (ADR-0009); adding a surface is a
   `mios.toml` edit, not a code change.
+- **DONE task_2043:** `miosd dotfiles` is the authoritative Rust dispatch/projector;
+  `[migration].use_rust_projector = true` selects it for all surfaces, and
+  `[migration].rust_surfaces` selects a named subset while the global toggle is
+  false. The shipped transition defaults remain `false` and `[]`; the legacy
+  Python path remains only as a byte-compatible migration/rollback backend, not
+  as the authority.
 - **DONE 2026-07-17 (`kind` axis + `json-merge` mode):** each
   `[dotfiles.registry.<surface>]` may declare an optional `kind`
   (`template`|`json-merge`|`ini-merge`|`registry`|`skip`; ABSENT ⇒ `template`, so
@@ -263,8 +280,8 @@ DONE vs PLANNED (honest):
   from the `ansi_0..15` slots) + `profiles.defaults.colorScheme`; its
   `fixture.base` carries a FOREIGN `"Campbell"` scheme and foreign top-level keys
   (`copyOnSelect`, `launchMode`, `profiles.list`) that all survive the merge.
-- **PLANNED (WS-DOTFILES / task_248):** the `mios-dotfiles-render` fork + the
-  `check 25 → check_dotfiles_projection` rename (deliberately NOT done here —
+- **PLANNED (WS-DOTFILES / task_248):** the remaining `check 25 →
+  check_dotfiles_projection` rename (deliberately NOT done here —
   larger, higher-risk, out of scope for the byte-preserving transcription);
   arbitrary-key `@MIOS:<section>.<key>@` tokens; the `registry`/`skip` merge
   kinds; the Windows `Test-MiOSProjection` runtime gate and `Get-MiOS.ps1`
@@ -287,18 +304,13 @@ Costs:
   /`[btop]`/`[gitconfig]` stay the content the registry *references* (Law 9).
   **[PLANNED]** filling the `[shell]`/`[editor]`/`[git]`(→`[identity]`)/`[ssh]`
   (`secret_ref`) stubs with content.
-- `usr/libexec/mios/mios-theme-render` — the reference projector (palette + the
-  `[btop]` settings surface, LANDED). **[DONE 2026-07-17]** its surface map is now
-  loaded from `mios.toml [dotfiles.registry.*]` (`_load_surfaces()`, fail-loud on
-  empty), and it gained the additive live-HOME `apply`/`diff` verbs (backup +
-  HOME-scope/symlink/unresolved-var refusals). **[DONE 2026-07-17]** the per-surface
-  `kind` axis (`_KINDS` dispatch) + the `json-merge` derive/apply (string-aware
-  JSONC parse, deep-merge preserving foreign keys, `fixture.base`/`fixture.expected`
-  offline gate) with the `vscode-colors` proof surface. **[PLANNED]** the
-  `mios-dotfiles-render` fork (arbitrary-key tokens; the `ini-merge`/`registry`
-  kinds); this file stays the back-compat alias for the color+btop+settings subset.
-- `usr/libexec/mios/mios-sync-theme` — the one Linux global refresh; extended to
-  call `mios-dotfiles-render render` after the theme bridge.
+- `src/mios-rs/miosd/src/dotfiles/` + `/usr/libexec/mios/miosd dotfiles` — the
+  authoritative Rust dispatch/projector. `[migration].use_rust_projector` selects
+  it globally; `[migration].rust_surfaces` selects named surface calls during
+  cutover. `usr/libexec/mios/mios-dotfiles-render` remains the byte-compatible
+  Python fallback while the migration proceeds.
+- `usr/libexec/mios/mios-sync-theme` — compatibility Linux global refresh and
+  bridge entry; its projector calls honor the migration selection described above.
 - `usr/lib/mios/mios_toml.py` + `tools/lib/userenv.sh` — the layered resolver, fed
   to the engine unchanged; the Windows `Get-MiosTomlValue` becomes a gated third
   twin (Law 13).
@@ -320,9 +332,10 @@ Costs:
 - ADR-0009 (Unified config surface) — the Portal is the surface that edits
   `mios.toml`, including the `[dotfiles.registry.*]` map:
   `0009-unified-config-surface.md`.
-- LANDED proof: `usr/libexec/mios/mios-theme-render` (settings-surface concept +
-  `[btop]` projection), gated by `automation/98-drift-checks.sh` `check_theme_projection`
-  (check 25, auto-extended); SSOT `usr/share/mios/mios.toml [btop]` (L9137).
+- LANDED proof: `miosd dotfiles` (Rust projector/dispatcher), with the transition
+  policy in `usr/share/mios/mios.toml [migration]` and the byte-parity gate in
+  `automation/98-drift-checks.sh` `check_theme_projection` (check 25); SSOT
+  `usr/share/mios/mios.toml [btop]` (L9137).
 - Lineage: chezmoi (<https://www.chezmoi.io/>) render+copy discipline; NixOS
   home-manager declarative generations; the XDG Base Directory Spec; bootc/ostree
   3-way `/etc` merge.

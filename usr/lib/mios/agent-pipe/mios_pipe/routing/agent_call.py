@@ -11,7 +11,8 @@ import logging
 import time
 from typing import Optional
 
-from mios_config import _AUTH_HOSTPORTS, _DISPATCH_TOML, _toml_section
+import mios_callers
+from mios_config import _AUTH_HOSTPORTS, _DISPATCH_TOML, _HERMES_WORKER_ENDPOINT, _toml_section
 import os
 from mios_pipe.kernel.config import env_str   # noqa: E402
 KV_SLOTS_DIR = (env_str("MIOS_KV_SLOTS_DIR", "")
@@ -402,7 +403,7 @@ async def _call_agent_complete(name, cfg, body, headers, client,
         _engine = _agent_offload_engine(cfg) if prefer_cpu else None
         _ep, _adm_model = _agent_binding(cfg, _engine)
 
-        big_model = _host_threshold_val("big_ram_model", "mistral-magistral-small-2509")
+        big_model = _host_threshold_val("big_ram_model", "mios-heavy")
         is_heavy = (_adm_model == big_model or (_engine in ("vllm", "sglang") or (isinstance(_ep, str) and f":{env_str('MIOS_PORTS_LLM_HEAVY', '8520')}" in _ep)))
         if is_heavy:
             cpu_load = _get_cpu_load()
@@ -534,14 +535,23 @@ async def _call_agent_complete_inner(name: str, cfg: dict, body: dict,
 
 READ_ONLY = {"X-MiOS-Read-Only": "1"}  # for a helper agent with tools of its own (the opencode gateway)
 
+def _helper_binding(cfg: dict, engine) -> tuple:
+    """Where a helper agent is reached: nowhere, when this caller may not have everything done for
+    it and the agent is Hermes. Hermes has MiOS tools of its own and never hears of the limit."""
+    ep, model = _agent_binding(cfg, engine)
+    hermes = _HERMES_WORKER_ENDPOINT.split("://")[-1].split("/")[0]
+    if mios_callers.without.get() and str(ep or "").split("://")[-1].split("/")[0] == hermes:
+        return "", model
+    return ep, model
+
 async def _call_agent_complete_inner_orig(name: str, cfg: dict, body: dict,
                                headers: dict, client,
                                *, prefer_cpu: bool = True,
                                _failover_depth: int = 0) -> tuple:
     _dispatch_agent_var.set(name)  # WS-A9: scope the dispatching agent for the PDP gate
-    headers = {**(headers or {}), **READ_ONLY}
+    headers = {**(headers or {}), **READ_ONLY, **mios_callers.passed_on()}
     _eng = _agent_offload_engine(cfg) if prefer_cpu else None
-    ep, _mdl = _agent_binding(cfg, _eng)
+    ep, _mdl = _helper_binding(cfg, _eng)
     async def _try_failover(reason: str) -> tuple:
         if _failover_depth >= 3:
             return name, ""
@@ -569,6 +579,7 @@ async def _call_agent_complete_inner_orig(name: str, cfg: dict, body: dict,
         nb = dict(body)
         nb["stream"] = False
         nb.pop("_allow_write", None)
+        nb.pop("_keep_thinking", None)
         nb.pop("num_ctx", None)
         if not nb.get("max_tokens"):
             _np = (nb.get("options") or {}).get("num_predict")
@@ -693,9 +704,9 @@ async def _call_agent_stream_inner_orig(name: str, cfg: dict, body: dict,
                                    *, prefer_cpu: bool = True) -> tuple:
     from mios_sse import collect_chat_stream, ChatStreamError, visible_thinking_payload
     _dispatch_agent_var.set(name)
-    headers = {**(headers or {}), **READ_ONLY}
+    headers = {**(headers or {}), **READ_ONLY, **mios_callers.passed_on()}
     engine = _agent_offload_engine(cfg) if prefer_cpu else None
-    ep, served_model = _agent_binding(cfg, engine)
+    ep, served_model = _helper_binding(cfg, engine)
     lane = str(cfg.get("_stream_lane") or cfg.get("lane") or engine or "")
 
     async def publish(tag, value):
@@ -723,6 +734,7 @@ async def _call_agent_stream_inner_orig(name: str, cfg: dict, body: dict,
         payload = dict(body)
         payload["stream"] = True
         payload.pop("_allow_write", None)
+        keep_thinking = payload.pop("_keep_thinking", False) is True
         payload.pop("num_ctx", None)
         if not payload.get("max_tokens"):
             limit = (payload.get("options") or {}).get("num_predict")
@@ -742,7 +754,7 @@ async def _call_agent_stream_inner_orig(name: str, cfg: dict, body: dict,
                 body["tools"], timeout, progress, session_id=session,
                 terminal_response=terminal, on_delta=delta,
                 max_tokens=payload.get("max_tokens"),
-                chat_template_kwargs=payload["chat_template_kwargs"])
+                chat_template_kwargs=payload["chat_template_kwargs"], keep_thinking=keep_thinking)
             if terminal.get("_backend_failed"):
                 raise ChatStreamError("tool_stream_failed")
         outgoing = dict(headers or {})

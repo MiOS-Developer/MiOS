@@ -60,14 +60,85 @@ fi
 
 LOG="${MIOS_SANDBOX_LOG:-/var/log/mios/ai/sandbox.log}"
 mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
+_redact_cmd() {
+    local out=() skip_next=0 arg flag
+    for arg in "$@"; do
+        if [ "$skip_next" -eq 1 ]; then
+            out+=( "[REDACTED]" )
+            skip_next=0
+            continue
+        fi
+        case "$arg" in
+            --password|--passwd|--passphrase|--token|--api-key|--apikey|--secret|--private-key|--credential|--auth-token|--bearer|--authorization)
+                out+=( "$arg" )
+                skip_next=1
+                continue
+                ;;
+            --password=*|--passwd=*|--passphrase=*|--token=*|--api-key=*|--apikey=*|--secret=*|--private-key=*|--credential=*|--auth-token=*|--bearer=*|--authorization=*)
+                flag="${arg%%=*}"
+                out+=( "${flag}=[REDACTED]" )
+                continue
+                ;;
+        esac
+        # A whole command line passed to `bash -c` is one argument.
+        [[ "$arg" == *--*[[:space:]=]* ]] && arg="$(sed -E 's/(--(password|passwd|passphrase|token|api-?key|secret|private-key|credential|auth-token|bearer|authorization)[=[:space:]]+)('"'[^']*'"'|[^[:space:]]+)/\1[REDACTED]/g' <<<"$arg")"
+        if [[ "$arg" =~ ^([a-zA-Z][a-zA-Z0-9+.-]*://[^/:@[:space:]]+:)([^/@[:space:]]+)(@.*)$ ]]; then
+            arg="${BASH_REMATCH[1]}[REDACTED]${BASH_REMATCH[3]}"
+        elif [[ "$arg" =~ (^|[[:space:]])([Bb]earer|[Bb]asic)[[:space:]]+([^[:space:]]+) ]]; then
+            arg="${arg/${BASH_REMATCH[3]}/[REDACTED]}"
+        fi
+        out+=( "$arg" )
+    done
+    printf '%s' "${out[*]}"
+}
 _log() {
     { printf '%s level=%s net=%s ws=%s cmd=%s\n' \
         "$(date -Is 2>/dev/null)" "$LEVEL" "$ALLOW_NET" "$WORKSPACE" "$*" \
         >>"$LOG"; } >/dev/null 2>&1 || true
 }
-_log "$@" || true
+_log "$(_redact_cmd "$@")" || true
+
+_scrub_secret_env() {
+    local var val
+    while IFS= read -r var; do
+        [ -n "$var" ] || continue
+        case "$var" in
+            MIOS_CREDENTIAL_FD|MIOS_SANDBOX_PASS_FDS) continue ;;
+        esac
+        if [[ "$var" =~ (^|_)(PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|AUTH_?KEY|SIGNING_?KEY|SESSION_?KEY|ENCRYPTION_?KEY|MASTER_?KEY|CREDENTIAL|CREDENTIALS|AUTH_?TOKEN|BEARER|COOKIE|PASSWORD_?HASH|API_?SECRET|CLIENT_?SECRET)($|_) ]] \
+           || [[ "$var" =~ ^(AUTHORIZATION|PGPASSWORD|MIOS_AI_KEY|SSH_AUTH_SOCK)$ ]]; then
+            unset "$var" 2>/dev/null || true
+            continue
+        fi
+        val="${!var-}"
+        if [[ "$val" =~ [a-zA-Z][a-zA-Z0-9+.-]*://[^/:@[:space:]]+:[^/@[:space:]]+@ ]] \
+           || [[ "$val" =~ (^|[[:space:]])([Bb]earer|[Bb]asic)[[:space:]]+[^[:space:]]+ ]] \
+           || [[ "$val" == *"BEGIN "*"PRIVATE KEY"* ]]; then
+            unset "$var" 2>/dev/null || true
+        fi
+    done < <(compgen -e)
+}
+
+_close_extra_fds() {
+    local p fd keep=",0,1,2,9,"
+    if [ -n "${MIOS_SANDBOX_PASS_FDS:-}" ]; then
+        keep="${keep}${MIOS_SANDBOX_PASS_FDS},"
+    fi
+    for p in /proc/self/fd/*; do
+        fd="${p##*/}"
+        case "$fd" in
+            ""|*[!0-9]*) continue ;;
+        esac
+        case "$keep" in
+            *,"$fd",*) continue ;;
+        esac
+        exec {fd}>&- 2>/dev/null || true
+    done
+}
 
 if [ "$LEVEL" = "observe" ]; then
+    _scrub_secret_env
+    _close_extra_fds
     exec timeout "$TIMEOUT" "$@"
 fi
 
@@ -113,6 +184,9 @@ _seccomp_arm() {
 if [ "$LEVEL" = "enforce" ]; then
     _seccomp_arm || true
 fi
+
+_scrub_secret_env
+_close_extra_fds
 
 run_bwrap() { bwrap "${BWRAP_ARGS[@]}" -- timeout "$TIMEOUT" "$@"; }
 

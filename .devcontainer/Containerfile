@@ -67,6 +67,10 @@ RUN set -euo pipefail; \
     chage -I -1 -E -1 -M -1 -d -1 "$user"; \
     install -d -m 0755 /etc/sudoers.d; \
     install -d -m 0755 -o "$user" -g "$(id -gn "$user")" /workspaces; \
+    /usr/bin/miosd workspace code-workspace; \
+    wsdir="$(/usr/libexec/mios/mios-toml-get workspace root)"; \
+    wsfile="$(/usr/libexec/mios/mios-toml-get workspace code_workspace)"; \
+    chown "$user:$(id -gn "$user")" "$wsdir/$wsfile"; \
     printf '%s ALL=(ALL:ALL) NOPASSWD: ALL\n' "$user" > /etc/sudoers.d/90-mios-devcontainer; \
     chmod 0440 /etc/sudoers.d/90-mios-devcontainer; \
     visudo -cf /etc/sudoers.d/90-mios-devcontainer; \

@@ -4,6 +4,9 @@
 
 #![warn(clippy::unwrap_used, clippy::panic, clippy::todo)]
 
+mod android;
+#[cfg(target_os = "linux")]
+mod agent_apps;
 #[cfg(target_os = "linux")]
 mod appmenu;
 mod build_log_copy;
@@ -19,18 +22,25 @@ mod summary;
 mod drift;
 mod healthcheck;
 mod enable_wants;
+#[cfg(target_os = "linux")]
 mod seal_composefs;
+#[cfg(target_os = "linux")]
+mod security;
 #[cfg(target_os = "linux")]
 mod framerate;
 #[cfg(target_os = "linux")]
 mod fetch_verify;
+#[cfg(target_os = "linux")]
 mod head_feed;
+#[cfg(target_os = "linux")]
 mod render_cdi;
+#[cfg(target_os = "linux")]
 mod root_tree;
 mod selinux;
 mod ssot_regen;
 #[cfg(target_os = "linux")]
 mod headless;
+#[cfg(target_os = "linux")]
 mod portal_spec;
 #[cfg(target_os = "linux")]
 mod ide;
@@ -38,6 +48,7 @@ mod ide;
 mod launcher;
 #[cfg(target_os = "linux")]
 mod placement;
+mod stateful_backup;
 mod render_small;
 #[cfg(target_os = "linux")]
 mod vfio;
@@ -523,6 +534,15 @@ enum Commands {
         /// sync only: regenerate just the /etc/mios/theme bridge
         #[arg(long)]
         bridge_only: bool,
+        /// sync only: global theme refresh, also apply the SSOT dotfiles to HOME (task 2028)
+        #[arg(long)]
+        apply_home: bool,
+        /// sync only: select the global theme refresh (task 2028)
+        #[arg(long)]
+        global: bool,
+        /// sync only: global theme refresh preview, writes nothing (task 2028)
+        #[arg(long)]
+        check: bool,
         /// Repo/system root for the native render|capture verbs (task 2014)
         #[arg(long, default_value = ".")]
         root: String,
@@ -579,7 +599,13 @@ enum Commands {
         exit_code: i32,
     },
     /// Render CDI specs and GPU unit wiring from [gpu.cdi] / [gpu.render_cdi] (automation 23, 25, 26, 27)
+    #[cfg(target_os = "linux")]
     RenderCdi(render_cdi::RenderCdiArgs),
+    /// Off-Blade backup and restore of pinned stateful services ([k3s.stateful])
+    StatefulBackup {
+        #[command(subcommand)]
+        action: stateful_backup::StatefulBackupCommand,
+    },
     /// Float-first window placement on Hyprland ([desktop.hyprland.placement])
     #[cfg(target_os = "linux")]
     Placement {
@@ -595,6 +621,7 @@ enum Commands {
     /// Render the build-time SELinux policy from [selinux]
     RenderSelinux(selinux::RenderSelinuxArgs),
     /// Verify what a network-fetch bake pulled against its pinned ref or checksum and record it in the SBOM
+    #[cfg(target_os = "linux")]
     FetchVerify {
         #[command(subcommand)]
         action: fetch_verify::FetchVerifyCommand,
@@ -608,6 +635,7 @@ enum Commands {
     /// One-screen system overview (`mios summary`)
     Summary,
     /// Seal composefs/fs-verity (prepare-root.conf) or verify it with --check ([security].composefs_mode)
+    #[cfg(target_os = "linux")]
     SealComposefs(seal_composefs::SealComposefsArgs),
     /// Keep the MiOS AI workspace head fed when it idles ([mcp.tmux.workspace.feed])
     #[cfg(target_os = "linux")]
@@ -746,6 +774,8 @@ enum Commands {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Drive an Android phone over ADB ([android.adb]). Exit: 3 no phone, 4 unauthorized, 5 offline, 6 several phones, 7 not one element, 124 timeout, 127 no adb
+    Android(android::AndroidArgs),
     /// System-wide CPU isolation and latency tuning ([tune]): `--dry-run` prints the mutation plan, `--apply` performs it with checked writes
     #[cfg(target_os = "linux")]
     Tune {
@@ -769,6 +799,12 @@ enum Commands {
         role_target: String,
         #[arg(long, default_value = "/")]
         root: String,
+    },
+    /// Optional graphical agent app catalog, broker preflight and disposable canary
+    #[cfg(target_os = "linux")]
+    AgentApps {
+        #[command(subcommand)]
+        action: agent_apps::AgentAppsCommand,
     },
     /// The tmux-os launcher: one organised popup for apps, TUIs, running instances and the tmux-os actions ([keybindings.tmux.launcher])
     #[cfg(target_os = "linux")]
@@ -1222,6 +1258,12 @@ enum Commands {
     },
     /// Run native greenboot health check validation
     Greenboot,
+    /// Security features on this running host: what is in force, container isolation, settings watch, GPU memory wipe
+    #[cfg(target_os = "linux")]
+    Security {
+        #[command(subcommand)]
+        action: security::SecurityAction,
+    },
     /// Boot-health SLA for greenboot wanted.d (warn-only): core Quadlets active, Hermes answering on /v1
     Healthcheck,
     /// Run native Tokio async supervisor daemon (telemetry, theme, backup, watchdog, state.json)
@@ -2126,6 +2168,14 @@ async fn main() {
             .get(1)
             .map(|s| s.as_str())
             .unwrap_or("/usr/share/mios/mios.toml");
+        // Additive: span diagnostics (line + help) go to stderr; stdout and the
+        // exit code stay the validator report's. An unreadable file falls through
+        // to validate_file's own report.
+        if let Ok(source) = std::fs::read_to_string(path) {
+            for d in mios_config::diagnostics::diagnose_str(path, &source) {
+                eprintln!("{:?}", miette::Report::new(d));
+            }
+        }
         let report = mios_config::MiosValidator::validate_file(path);
         println!("{}", report.format_human());
         std::process::exit(if report.is_valid { 0 } else { 1 });
@@ -2193,6 +2243,9 @@ async fn main() {
             names,
             dry_run,
             bridge_only,
+            apply_home,
+            global,
+            check,
             root,
         } => {
             if matches!(verb.as_str(), "status" | "sync") {
@@ -2200,6 +2253,15 @@ async fn main() {
                 a.extend(names.iter().cloned());
                 if *bridge_only {
                     a.push("--bridge-only".to_string());
+                }
+                if *global {
+                    a.push("--global".to_string());
+                }
+                if *apply_home {
+                    a.push("--apply-home".to_string());
+                }
+                if *check {
+                    a.push("--check".to_string());
                 }
                 std::process::exit(miosd::dotfiles::cmd::run(&a));
             }
@@ -2479,6 +2541,12 @@ async fn main() {
                 }
             }
         }
+        Commands::StatefulBackup { action } => {
+            if let Err(error) = stateful_backup::run(action) {
+                eprintln!("[miosd] stateful-backup: {error}");
+                std::process::exit(1);
+            }
+        }
         #[cfg(target_os = "linux")]
         Commands::Placement { action } => {
             if let Err(error) = placement::run(action) {
@@ -2493,6 +2561,7 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+        #[cfg(target_os = "linux")]
         Commands::RenderCdi(args) => {
             if let Err(error) = render_cdi::run(args.clone()) {
                 eprintln!("[miosd] render-cdi: {error}");
@@ -2505,6 +2574,7 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+        #[cfg(target_os = "linux")]
         Commands::FetchVerify { action } => {
             if let Err(error) = fetch_verify::run(action) {
                 eprintln!("[miosd] fetch-verify: {error}");
@@ -2512,7 +2582,9 @@ async fn main() {
             }
         }
         Commands::Summary => std::process::exit(summary::run()),
+        Commands::Android(args) => std::process::exit(android::run(args)),
         Commands::Env { arg } => std::process::exit(env::run(arg.clone())),
+        #[cfg(target_os = "linux")]
         Commands::SealComposefs(args) => {
             if let Err(error) = seal_composefs::run(args) {
                 eprintln!("[miosd] seal-composefs: {error}");
@@ -2697,6 +2769,13 @@ async fn main() {
                 "{}",
                 headless::boot_target(std::path::Path::new(root), role_target)
             );
+        }
+        #[cfg(target_os = "linux")]
+        Commands::AgentApps { action } => {
+            if let Err(error) = agent_apps::run(action) {
+                eprintln!("[miosd] agent-apps: {error}");
+                std::process::exit(1);
+            }
         }
         #[cfg(target_os = "linux")]
         Commands::Launcher { action } => {
@@ -3029,6 +3108,14 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+        #[cfg(target_os = "linux")]
+        Commands::Security { action } => match security::run(action) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                eprintln!("[security] {e}");
+                std::process::exit(1);
+            }
+        },
         Commands::Healthcheck => {
             if let Err(e) = healthcheck::run() {
                 eprintln!("[healthcheck] {e}");
@@ -3910,6 +3997,22 @@ fn run_harden(root: &str) -> Result<(), Box<dyn std::error::Error>> {
         println!("[miosd] fapolicyd trust = file,rpmdb in {cfg}");
     }
 
+    #[cfg(target_os = "linux")]
+    {
+        // An unreadable setting must not switch blocking on.
+        let observe = mios_resolver::resolve_merged(Some(std::path::Path::new(root)), false)
+            .ok()
+            .and_then(|doc| {
+                doc.get("security")?
+                    .get("fapolicyd_observe")?
+                    .get("enable")?
+                    .as_bool()
+            })
+            .unwrap_or(true);
+        security::program_list::setup(std::path::Path::new(root), observe)
+            .map_err(|e| format!("harden: {e}"))?;
+    }
+
     let wants_dir = at("/usr/lib/systemd/system/multi-user.target.wants");
     let wants_dir = wants_dir.as_path();
     std::fs::create_dir_all(wants_dir)
@@ -4010,9 +4113,11 @@ fn code_server_bake_args(get: SsotGet) -> Result<Vec<String>, Box<dyn std::error
 }
 
 /// What the code-server bake copies in: newer than the IDE image, it triggers a rebuild.
-const CODE_SERVER_BAKE_SOURCES: [&str; 2] = [
+const CODE_SERVER_BAKE_SOURCES: [&str; 4] = [
     "/usr/share/mios/themes/code-server-terminal.css",
     "/usr/libexec/mios/mios-vscode-custom-css",
+    "/usr/libexec/mios/mios-ide-native-preflight",
+    "/usr/share/mios/mios.toml",
 ];
 
 fn parent_dir(recipe: &str) -> Result<String, Box<dyn std::error::Error>> {
@@ -4356,6 +4461,37 @@ fn run_build_if_missing(spec: &str) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// A build context copied to disk for one build. A rootless build mounts an overlay on its context,
+/// and the kernel refuses that ("invalid argument") when the context is in /usr of a bootc host,
+/// which is an overlay itself.
+struct StagedContext(std::path::PathBuf);
+
+impl StagedContext {
+    fn new(source: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        let nanos = std::time::UNIX_EPOCH.elapsed()?.as_nanos();
+        let base = std::env::var_os("TMPDIR").map_or_else(|| "/var/tmp".into(), std::path::PathBuf::from);
+        let dir = base.join(format!("mios-build-{}-{nanos}", std::process::id()));
+        // create_dir refuses a path that is already there, also a planted link.
+        std::fs::create_dir(&dir)?;
+        let staged = Self(dir);
+        let copied = std::process::Command::new("cp")
+            .arg("-a")
+            .arg(format!("{source}/."))
+            .arg(&staged.0)
+            .status()?;
+        if !copied.success() {
+            return Err(format!("cannot copy build context {source}: {copied}").into());
+        }
+        Ok(staged)
+    }
+}
+
+impl Drop for StagedContext {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn build_local_image(
     spec: &str,
     build: &LocalImageBuild,
@@ -4412,6 +4548,7 @@ fn build_local_image(
     }
     if !present || stale.is_some() {
         println!("[miosd] building {img} from {cf}...");
+        let context = StagedContext::new(&build.context)?;
         let status = std::process::Command::new(podman)
             .arg("build")
             .arg("--network=host")
@@ -4420,9 +4557,20 @@ fn build_local_image(
             .arg(img)
             .arg("-f")
             .arg(cf)
-            .arg(&build.context)
+            .arg(&context.0)
             .status()?;
+        drop(context);
         if !status.success() {
+            if present {
+                // A stale-but-working image stays in service: failing here made the
+                // unit's Restart=on-failure rebuild it forever (X570, Dec 19: a
+                // crawl4ai rebuild failed with 125 every few minutes and held the
+                // memory the GPU inference lane needed). Only a MISSING image is fatal.
+                eprintln!(
+                    "[miosd] WARN: rebuild of {img} failed ({status}); keeping the existing image"
+                );
+                return Ok(());
+            }
             return Err(format!("failed to build {img}: {status}").into());
         }
         let verified = std::process::Command::new(podman)
@@ -4607,6 +4755,24 @@ fi
         };
         let err = ide_builds(&get, &|_| false).unwrap_err().to_string();
         assert!(err.contains("is not a dotted key"), "{err}");
+    }
+
+    #[test]
+    fn a_build_gets_a_copy_of_its_context_that_is_gone_afterwards() {
+        let f = Fixture::new();
+        let b = f.build("localhost/staged:latest");
+        build_local_image("staged", &b, &f.runtime).unwrap();
+        let calls = f.calls();
+        let context = calls
+            .lines()
+            .find(|l| l.starts_with("build "))
+            .and_then(|l| l.rsplit(' ').next())
+            .unwrap();
+        assert_ne!(context, b.context);
+        assert!(context.contains("mios-build-"), "{context}");
+        assert!(!std::path::Path::new(context).exists());
+        let staged = StagedContext::new(&b.context).unwrap();
+        assert!(staged.0.join("Containerfile").is_file());
     }
 
     #[test]
@@ -4893,6 +5059,21 @@ fi
         .unwrap_err()
         .to_string();
         assert!(error.contains("failed to build"), "{error}");
+    }
+
+    #[test]
+    fn failed_rebuild_keeps_the_existing_image() {
+        let f = Fixture::new();
+        std::fs::write(f.root.path().join("cache"), "localhost/mios-test:latest\n").unwrap();
+        f.mark("stale");
+        f.mark("build-error");
+        build_local_image(
+            "webtools",
+            &f.build("localhost/mios-test:latest"),
+            &f.runtime,
+        )
+        .unwrap();
+        assert!(f.calls().lines().any(|line| line.starts_with("build ")));
     }
 
     #[test]
@@ -5381,8 +5562,12 @@ fn firewall_ports_plan(env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Vec<S
             .collect()
     };
     let list = |key: &str| -> Vec<String> { split(env(key).unwrap_or_default()) };
-    let digits =
-        |v: &String| !v.is_empty() && v.len() <= 5 && v.bytes().all(|c| c.is_ascii_digit());
+    let valid_port = |v: &String| {
+        !v.is_empty()
+            && v.len() <= 5
+            && v.bytes().all(|c| c.is_ascii_digit())
+            && v.parse::<u16>().is_ok_and(|p| p >= 1)
+    };
     let open_tcp = split(env("MIOS_FIREWALL_OPEN_PORTS").ok_or_else(|| {
         "firewall-ports: MIOS_FIREWALL_OPEN_PORTS is not set: the [firewall] projection is absent \
          (was the mios.toml shell projection loaded?)"
@@ -5411,9 +5596,9 @@ fn firewall_ports_plan(env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Vec<S
                         "firewall-ports: {var} key {key:?} has no [ports] entry ({port_var} is not set)"
                     ))
                 }
-                Some(v) if !digits(&v) => {
+                Some(v) if !valid_port(&v) => {
                     return Err(format!(
-                        "firewall-ports: {var} key {key:?} resolves to non-numeric {port_var}={v:?}"
+                        "firewall-ports: {var} key {key:?} resolves to invalid port {port_var}={v:?} (expected 1..=65535)"
                     ))
                 }
                 Some(v) => v,
@@ -5449,7 +5634,7 @@ fn firewall_ports_plan(env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Vec<S
             ]);
         }
     }
-    if let Some(dns) = env("MIOS_PORTS_ADGUARD_DNS").filter(digits) {
+    if let Some(dns) = env("MIOS_PORTS_ADGUARD_DNS").filter(valid_port) {
         plan.push(vec![
             "--zone=public".to_owned(),
             format!("--add-port={dns}/tcp"),
@@ -5813,6 +5998,118 @@ mod firewall_ports_tests {
                 ]
             ]
         );
+    }
+
+    #[test]
+    fn invalid_tcp_and_udp_port_values_are_rejected() {
+        let bad_ports = [
+            "0", "00000", "65536", "70000", "99999", "100000", "", "81x0", "-1", "+80", " 80",
+        ];
+        for (var, key, port_var) in [
+            ("MIOS_FIREWALL_OPEN_PORTS", "cockpit", "MIOS_PORTS_COCKPIT"),
+            ("MIOS_FIREWALL_OPEN_UDP_PORTS", "node", "MIOS_PORTS_NODE"),
+        ] {
+            for bad in bad_ports {
+                let e = with(port_var, Some(bad)).unwrap_err();
+                assert!(
+                    e.contains(var)
+                        && e.contains(key)
+                        && e.contains(port_var)
+                        && e.contains(&format!("{bad:?}")),
+                    "expected error naming {var}, {key}, {port_var}, {bad:?}; got: {e}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_ports_reject_before_invoking_backend_shim() {
+        for (port_var, bad) in [
+            ("MIOS_PORTS_COCKPIT", "0"),
+            ("MIOS_PORTS_COCKPIT", "65536"),
+            ("MIOS_PORTS_COCKPIT", "abc"),
+            ("MIOS_PORTS_NODE", "0"),
+            ("MIOS_PORTS_NODE", "65536"),
+            ("MIOS_PORTS_NODE", "abc"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = shim(dir.path(), "ssh samba", 0);
+            let mut env = fixture_env();
+            env.insert(port_var.to_owned(), bad.to_owned());
+            let err = run_firewall_ports_with(&bin, &|k: &str| env.get(k).cloned()).unwrap_err();
+            assert!(err.to_string().contains(port_var), "{err}");
+            assert!(
+                !dir.path().join("log").exists(),
+                "backend shim must not be invoked when {port_var}={bad:?} is invalid"
+            );
+        }
+    }
+
+    #[test]
+    fn boundary_valid_ports_1_and_65535_are_accepted_for_tcp_and_udp() {
+        let mut pairs: Vec<(&str, &str)> = FIXTURE
+            .iter()
+            .copied()
+            .filter(|(k, _)| {
+                !matches!(
+                    *k,
+                    "MIOS_PORTS_SSH" | "MIOS_PORTS_COCKPIT" | "MIOS_PORTS_NODE"
+                )
+            })
+            .collect();
+        pairs.extend([
+            ("MIOS_PORTS_SSH", "1"),
+            ("MIOS_PORTS_COCKPIT", "65535"),
+            ("MIOS_PORTS_NODE", "1"),
+        ]);
+        let p = plan(&pairs);
+        assert!(p.contains(&vec![
+            "--service=mios-services".to_owned(),
+            "--add-port=1/tcp".to_owned(),
+        ]));
+        assert!(p.contains(&vec![
+            "--service=mios-services".to_owned(),
+            "--add-port=65535/tcp".to_owned(),
+        ]));
+        assert!(p.contains(&vec![
+            "--service=mios-services".to_owned(),
+            "--add-port=1/udp".to_owned(),
+        ]));
+
+        let p_udp_max = with("MIOS_PORTS_NODE", Some("65535")).expect("65535/udp valid");
+        assert!(p_udp_max.contains(&vec![
+            "--service=mios-services".to_owned(),
+            "--add-port=65535/udp".to_owned(),
+        ]));
+    }
+
+    #[test]
+    fn adguard_dns_rejects_invalid_ports_and_accepts_boundaries() {
+        for bad in [
+            "0", "00000", "65536", "99999", "", "abc", "-1", "+53", " 53",
+        ] {
+            let p = with("MIOS_PORTS_ADGUARD_DNS", Some(bad)).expect("adguard dns filter");
+            let emitted = p.iter().any(|a| {
+                a.iter().any(|x| x == "--zone=public")
+                    && a.iter().any(|x| x.starts_with("--add-port="))
+            });
+            assert!(
+                !emitted,
+                "invalid MIOS_PORTS_ADGUARD_DNS={bad:?} must not emit zone port rule: {p:?}"
+            );
+        }
+
+        for good in ["1", "65535"] {
+            let p = with("MIOS_PORTS_ADGUARD_DNS", Some(good)).expect("valid adguard boundary");
+            assert!(p.contains(&vec![
+                "--zone=public".to_owned(),
+                format!("--add-port={good}/tcp"),
+            ]));
+            assert!(p.contains(&vec![
+                "--zone=public".to_owned(),
+                format!("--add-port={good}/udp"),
+            ]));
+        }
     }
 }
 

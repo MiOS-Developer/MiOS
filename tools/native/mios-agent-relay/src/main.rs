@@ -1,6 +1,8 @@
 // AI-hint: Transactional caller-owned agent mailboxes with leases, idempotent sends and recipient receipts.
 // AI-related: usr/libexec/mios/mios-mcp-server, usr/share/mios/mios.toml [mcp.agents]
 // AI-functions: main, dispatch
+#[cfg(target_os = "linux")]
+mod hold;
 mod status_segment;
 mod supervision;
 mod wake_subscriber;
@@ -1593,14 +1595,17 @@ fn dispatch_relay(
         return Err("invalid agent lease token".into());
     }
     if action == "register" {
-        // Presence expiry is not permission to steal a mailbox. Preserve both
-        // ends of pending messages and every identity the coordinator lease
-        // names; retire only unreferenced dormant identities.
+        // Keep live registrations, fresh unread mail, and every identity the
+        // coordinator lease names. Expired registrations with only mail older
+        // than mailbox_retention_s may be reclaimed on a new registration.
         let protected: std::collections::HashSet<String> = state["messages"]
             .as_array()
             .unwrap()
             .iter()
-            .filter(|m| m["status"] == "queued")
+            .filter(|m| {
+                m["status"] == "queued"
+                    && m["created"].as_u64().unwrap_or(0).saturating_add(retention) > now
+            })
             .flat_map(|m| [m["from"].as_str(), m["to"].as_str()])
             .flatten()
             .map(str::to_owned)
@@ -1613,7 +1618,7 @@ fn dispatch_relay(
             .filter(|(other, a)| {
                 other.as_str() != id
                     && !protected.contains(other.as_str())
-                    && a["expires"].as_u64().unwrap_or(0).saturating_add(retention) <= now
+                    && a["expires"].as_u64().unwrap_or(0) <= now
             })
             .map(|(other, _)| other.clone())
             .collect();
@@ -1625,6 +1630,9 @@ fn dispatch_relay(
                 .iter()
                 .any(|other| m["from"] == *other || m["to"] == *other)
         });
+        if !fit_state_budget(state, state_budget(cfg)) {
+            return Err("relay_registry_full: retained relay state exceeds max_state_bytes".into());
+        }
         let agents = state["agents"].as_object_mut().unwrap();
         if let Some(prior) = agents.get(id) {
             if prior["token_hash"] != digest(token)
@@ -1668,6 +1676,9 @@ fn dispatch_relay(
         metadata["expires"] = json!(now + ttl);
         metadata.as_object_mut().unwrap().remove("closed");
         agents.insert(id.into(), metadata);
+        if !fit_state_budget(state, state_budget(cfg)) {
+            return Err("relay_registry_full: retained relay state exceeds max_state_bytes".into());
+        }
         return Ok(json!({"agent_id":id,"expires":now+ttl}));
     }
     let agent = &state["agents"][id];
@@ -1998,6 +2009,15 @@ fn workspace_borders(config: &Value, compact: bool) -> Result<Vec<(&'static str,
     Ok(result)
 }
 
+/// Rows the tmux status line takes from the terminal (`status` = off | on | 2..5).
+fn workspace_status_rows(status: &str) -> usize {
+    match status.trim() {
+        "on" => 1,
+        n => n.parse::<usize>().ok().filter(|n| (2..=5).contains(n)).unwrap_or(0),
+    }
+}
+
+/// `h` is the terminal height in rows (window rows plus status rows).
 fn workspace_compact(config: &Value, w: usize, h: usize) -> Result<bool, String> {
     // Cell capacity is independent of the client transport and aspect ratio.
     // Use the portrait ratio only to classify a viewport that is already compact.
@@ -4061,13 +4081,18 @@ fn workspace(request: &Value) -> Result<Value, String> {
         "-p",
         "-t",
         window,
-        "#{window_width}|#{window_height}",
+        "#{window_width}|#{window_height}|#{status}",
     ])?;
-    let (sw, sh) = size
-        .split_once(['\t', '|'])
-        .unwrap_or((fields[3], fields[4]));
+    let mut parts = size.split(['\t', '|']);
+    let sw = parts.next().filter(|v| !v.is_empty()).unwrap_or(fields[3]);
+    let sh = parts.next().filter(|v| !v.is_empty()).unwrap_or(fields[4]);
     let w = sw.parse::<usize>().map_err(|e| e.to_string())?;
     let h = sh.parse::<usize>().map_err(|e| e.to_string())?;
+    // The desktop thresholds are terminal sizes ([mcp.tmux.workspace]
+    // desktop_min_rows), but the window is the terminal minus the status
+    // line(s): a full-screen 160x40 terminal gives a 160x39 window and fell
+    // back to the compact layout. Classify on the terminal rows.
+    let terminal_h = h + workspace_status_rows(parts.next().unwrap_or(""));
     // The observer pane can exit or be closed by the operator. Every later step
     // joins/breaks it, so a dead id made each window-resized hook fail with
     // "can't find pane". Rebuild it in this head's storage session.
@@ -4517,7 +4542,7 @@ fn workspace(request: &Value) -> Result<Value, String> {
     let forced_compact = view == "compact"
         || (view != "workers" && config["remote_compact"] == true
             && workspace_remote_viewer(socket, fields[0], w)?);
-    let tight = workspace_compact(config, w, h)?
+    let tight = workspace_compact(config, w, terminal_h)?
         || workspace_left_width(config, w)? < workspace_number(config, "resource_min_columns", 20, 200)?
         || h < workspace_number(config, "minimum_head_rows", 3, 40)?
             + workspace_number(config, "resource_min_rows", 3, 40)? + 1;
@@ -5120,6 +5145,10 @@ fn main() {
         status_segment::main(&args);
         return;
     }
+    #[cfg(target_os = "linux")]
+    if args.len() >= 2 && matches!(args[1].as_str(), "--hold" | "--hold-version") {
+        hold::main(&args);
+    }
     if args.len() >= 3 && args[1] == "--supervise" {
         supervision::cli_main(&args);
     }
@@ -5663,39 +5692,77 @@ mod tests {
         assert_eq!(queued["recipient_online"], false);
         let mut third = request("register", "third");
         assert!(
-            dispatch(&mut state, &third, 300)
+            dispatch(&mut state, &third, 200)
                 .unwrap_err()
                 .contains("full")
         );
         third["config"]["max_agents"] = json!(3);
-        dispatch(&mut state, &third, 300).unwrap();
+        dispatch(&mut state, &third, 200).unwrap();
         assert!(state["agents"]["worker"].is_object());
         let mut imposter = request("register", "worker");
         imposter["token"] = json!("DEVLOOP-PLANTED-IMPERSONATION-00000");
         assert!(
-            dispatch(&mut state, &imposter, 301)
+            dispatch(&mut state, &imposter, 201)
                 .unwrap_err()
                 .contains("another lease")
         );
         imposter["action"] = json!("receive");
         assert!(
-            dispatch(&mut state, &imposter, 301)
+            dispatch(&mut state, &imposter, 201)
                 .unwrap_err()
                 .contains("invalid lease")
         );
-        let inbox = dispatch(&mut state, &request("receive", "worker"), 302).unwrap();
+        let inbox = dispatch(&mut state, &request("receive", "worker"), 202).unwrap();
         assert_eq!(inbox["messages"][0]["message_id"], "offline-task");
         assert_eq!(inbox["messages"][0]["status"], "queued");
         let mut ack = request("ack", "worker");
         ack["message_id"] = json!("offline-task");
         assert_eq!(
-            dispatch(&mut state, &ack, 303).unwrap()["status"],
+            dispatch(&mut state, &ack, 203).unwrap()["status"],
             "received"
         );
         dispatch(&mut state, &third, 600).unwrap();
         assert!(!state["agents"]["worker"].is_object());
         assert!(!state["agents"]["head"].is_object());
         assert!(state["messages"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn registration_evicts_expired_stale_mail_but_preserves_fresh_unread_mail() {
+        let mut state = json!({"agents":{},"messages":[]});
+        dispatch(&mut state, &request("register", "head"), 1).unwrap();
+        dispatch(&mut state, &request("register", "worker"), 1).unwrap();
+        let mut send = request("send", "head");
+        send["to"] = json!("worker");
+        send["message"] = json!("unread");
+        send["message_id"] = json!("retention-check");
+        dispatch(&mut state, &send, 2).unwrap();
+        let newcomer = request("register", "newcomer");
+        assert!(dispatch(&mut state, &newcomer, 100).unwrap_err().contains("full"));
+        assert!(state["agents"]["worker"].is_object());
+        assert_eq!(state["messages"].as_array().unwrap().len(), 1);
+
+        state["agents"]["worker"]["expires"] = json!(1);
+        state["agents"]["head"]["expires"] = json!(1);
+        let mut newcomer = newcomer;
+        newcomer["config"]["max_state_bytes"] = json!(2048);
+        assert_eq!(dispatch(&mut state, &newcomer, 300).unwrap()["agent_id"], "newcomer");
+        assert!(!state["agents"]["worker"].is_object());
+        assert!(state["messages"].as_array().unwrap().is_empty());
+        assert!(saved_size(&state) <= state_budget(&newcomer["config"]));
+    }
+
+    #[test]
+    fn registration_refuses_to_exceed_state_budget_after_new_record() {
+        let mut state = json!({"agents":{},"messages":[]});
+        let first = request("register", "head");
+        dispatch(&mut state, &first, 1).unwrap();
+        let budget = saved_size(&state);
+        let mut second = request("register", "worker");
+        second["config"]["max_state_bytes"] = json!(budget);
+        let error = dispatch(&mut state, &second, 2).unwrap_err();
+        assert!(error.contains("relay_registry_full"), "{error}");
+        assert!(saved_size(&state) > budget);
     }
     #[test]
     fn planted_misrouting_and_lease_impersonation_fail() {
@@ -6455,6 +6522,33 @@ mod responsive_workspace {
     }
 
     #[test]
+    fn full_screen_desktop_terminal_counts_its_status_line() {
+        // PS5 4K TV at scale 2.5: the terminal is 160x40 and tmux leaves a
+        // 160x39 window under one status line. That terminal is a desktop.
+        let cfg = config();
+        assert_eq!(workspace_status_rows("on"), 1);
+        assert_eq!(workspace_status_rows("off"), 0);
+        assert_eq!(workspace_status_rows("2"), 2);
+        assert_eq!(workspace_status_rows(""), 0);
+        assert_eq!(workspace_status_rows("9"), 0);
+        assert!(workspace_compact(&cfg, 160, 39).unwrap(), "window rows alone stay compact");
+        assert!(!workspace_compact(&cfg, 160, 39 + workspace_status_rows("on")).unwrap());
+        // The other side: one row short of the terminal threshold stays compact.
+        assert!(workspace_compact(&cfg, 160, 38 + workspace_status_rows("on")).unwrap());
+        let workers = vec!["%3".into(), "%4".into(), "%5".into(), "%6".into()];
+        let layout =
+            workspace_layout(&cfg, 160, 39, "%0", &workers, Some("%1"), Some("%2")).unwrap();
+        let order = workspace_layout_order(&layout);
+        assert_eq!(order.len(), 7, "{layout}");
+        // Desktop: chat (%0) above processes (%2) in the left column.
+        let left = workspace_golden(&cfg, 159, false).unwrap();
+        assert!(layout.contains(&format!("{left}x39,0,0[")), "{layout}");
+        let column = &layout[layout.find(&format!("{left}x39,0,0[")).unwrap()..];
+        let column = &column[..column.find(']').unwrap()];
+        assert!(column.contains(",0,0,0,") && column.ends_with(",2"), "{layout}");
+    }
+
+    #[test]
     fn desktop_has_chat_above_processes_and_agents_to_the_right() {
         let cfg = config();
         let workers = vec!["%3".into(), "%4".into(), "%5".into(), "%6".into()];
@@ -6565,6 +6659,39 @@ mod tmuxos_layout_tests {
         }
         assert!(workspace_grid(WorkspaceRect { x: 0, y: 0, w: 11, h: 7 },
             &["%1".into()], 12).is_err());
+    }
+
+    #[test]
+    fn vendor_desktop_fits_fullscreen_160_by_40_client_after_status_row() {
+        let vendor = include_str!("../../../../usr/share/mios/mios.toml")
+            .parse::<toml::Value>()
+            .unwrap();
+        let cfg = serde_json::to_value(&vendor["mcp"]["tmux"]["workspace"]).unwrap();
+        let (w, h) = (160, 39);
+        assert!(!workspace_compact(&cfg, w, h).unwrap());
+        assert!(!workspace_compact(&cfg, 192, 48).unwrap());
+        assert!(workspace_compact(&cfg, w, h - 1).unwrap());
+        assert!(workspace_compact(&cfg, w - 1, h).unwrap());
+        assert_eq!(vendor["btop"]["shown_boxes"].as_str(), Some("proc"));
+        for (w, h) in [(w, h), (166, 41), (192, 48)] {
+            let workers: Vec<_> = (3..9).map(|n| format!("%{n}")).collect();
+            assert_eq!(
+                workspace_worker_capacity(&cfg, w, h, &workers, false).unwrap(),
+                workers.len()
+            );
+            let layout = workspace_layout(&cfg, w, h, "%0", &workers, Some("%1"), Some("%2"))
+                .unwrap();
+            let cells = leaves(&layout);
+            let pane = |id: &str| cells.iter().find(|p| p.0 == id).unwrap();
+            assert!(pane("%0").4 >= cfg["minimum_head_rows"].as_u64().unwrap() as usize);
+            assert!(pane("%1").4 >= cfg["layout"]["monitor_min_rows"].as_u64().unwrap() as usize);
+            assert!(pane("%2").3 >= cfg["resource_min_columns"].as_u64().unwrap() as usize);
+            assert!(pane("%2").4 >= 16, "{w}x{h}: btop process box does not fit");
+            for id in &workers {
+                assert!(pane(id).3 >= cfg["worker_min_columns"].as_u64().unwrap() as usize);
+                assert!(pane(id).4 >= cfg["worker_min_rows"].as_u64().unwrap() as usize);
+            }
+        }
     }
 
     // Parse a tmux custom layout into (pane, x, y, w, h) leaves.

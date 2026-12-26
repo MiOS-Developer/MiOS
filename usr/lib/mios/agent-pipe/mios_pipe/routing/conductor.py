@@ -138,8 +138,13 @@ async def _reap(proc: Any) -> None:
 async def _run_exec(argv: list[str], timeout: float) -> dict[str, Any]:
     if argv[0] not in _allowed_exec_commands():
         return {"success": False, "output": "", "error": f"command {argv[0]!r} is not allowlisted"}
+    from mios_pipe.access.sandbox import redact_secret_text, sanitize_child_env
     proc = await asyncio.create_subprocess_exec(
-        *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        *argv,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        close_fds=True,
+        env=sanitize_child_env(os.environ),
     )
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout) if timeout > 0 else await proc.communicate()
@@ -149,7 +154,7 @@ async def _run_exec(argv: list[str], timeout: float) -> dict[str, Any]:
     return {
         "success": proc.returncode == 0,
         "output": _decode(stdout),
-        "error": _decode(stderr),
+        "error": redact_secret_text(_decode(stderr)),
         "returncode": proc.returncode,
     }
 

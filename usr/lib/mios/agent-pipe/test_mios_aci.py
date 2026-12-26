@@ -1,4 +1,5 @@
-# AI-hint: Standalone unit test for the mios_aci.normalize_output function to verify that ACI output truncation, labeling, and head/tail preservation logic corre...
+# AI-hint: Stdlib unit tests for mios_aci.normalize_output (ACI truncation and labeling).
+# AI-related: usr/lib/mios/agent-pipe/mios_aci.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Standalone unit test for mios_aci.normalize_output (WS-5 ACI normalizer).
 

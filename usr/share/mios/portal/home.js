@@ -1,4 +1,4 @@
-/* AI-hint: GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,mesh.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */
+/* AI-hint: GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,desktops.ts,view.ts,styles.ts,application-glyphs-generated.ts,render.ts,mesh.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */
 (function () {
 "use strict";
 const MIOS_VENDOR_STYLE = {"side_width_rem":16,"side_min_rem":12,"side_max_rem":28,"top_height_rem":3.5,"top_compact_rem":2.75,"content_max_px":1920,"gap_px":16,"card_min_px":300,"card_wide_min_px":400,"chart_min_px":220,"tile_min_rem":17,"drawer_width_rem":20,"drawer_max_vw":86,"menu_width_rem":15,"switcher_width_rem":21,"label_width_rem":7,"home_width_rem":46,"home_top_dvh":9,"home_top_short_dvh":2,"prose_ch":68,"measure_ch":75,"settings_nav_rem":14,"settings_body_rem":62,"field_width_rem":21,"input_min_rem":12,"input_max_rem":34,"popover_max_dvh":75,"pane_max_dvh":55,"frame_dvh":52,"frame_max_px":520,"frame_min_px":420,"frame_chrome_px":130,"framed_chrome_px":78,"qr_px":240,"qr_join_px":280,"qr_max_vw":75,"login_width_px":360,"short_at_px":520,"split_at_px":560,"settings_at_px":840,"narrow_at_px":360,"font_sans":"-apple-system,\"Segoe UI\",system-ui,Roboto,sans-serif","font_mono":"ui-monospace,\"Cascadia Code\",Consolas,monospace","line_height":1.5,"line_height_tight":1.2,"fs_xs_px":12,"fs_sm_px":12.5,"fs_note_px":13.5,"fs_md_px":14,"fs_base_px":15,"fs_lg_px":16,"fs_xl_px":17,"fs_2xl_px":21,"fs_h1_px":26,"fs_hero_px":30,"fs_icon_px":20,"fs_brand_px":18,"fluid_vw":1.2,"sp_px":[2,4,6,8,10,12,14,16,18,24,28,36],"touch_px":44,"field_px":40,"control_px":38,"row_px":36,"compact_px":30,"hero_px":48,"pill_px":999,"radius_px":20,"inset_px":6,"focus_px":2,"meter_px":8,"chart_px":76,"dot_px":9,"avatar_px":56,"switch_width_px":46,"switch_height_px":26,"check_px":18,"swatch_px":14,"terminal_font_px":13,"shadow_y_px":14,"shadow_blur_px":36,"motion_ms":200,"fold_opacity_pct":35,"fill_boost_pct":12,"solid_mix_pct":34,"hover_mix_pct":9,"dim_mix_pct":74,"active_mix_pct":26,"scrollbar_mix_pct":30,"down_mix_pct":45,"scrim_mix_pct":62,"primary_mix_pct":84,"primary_hover_mix_pct":70,"area_mix_pct":14,"off_opacity_pct":75,"link_mix_pct":62,"bad_mix_pct":50,"warn_mix_pct":74,"glow_mix_pct":13,"shade_mix_pct":60,"light_ok_mix_pct":82,"light_bad_mix_pct":78,"light_warn_mix_pct":58,"light_glow_mix_pct":14,"light_shade_mix_pct":16,"light_page_pct":94,"light_page_chroma":0.6,"light_tint_pct":99.5,"light_tint_chroma":0.2,"backdrop_panel_mix_pct":30,"backdrop_fade_pct":64,"backdrop_glows":["60rem 30rem at 12% -8%","54rem 34rem at 100% 0%"],"stat_min_px":150,"spark_px":28,"desk_tile_px":360,"desk_tile_min_px":220,"desk_tile_max_px":960,"desk_aspect":"16 / 9","osk_label_fluid":2.6,"warn_at_pct":90,"bad_at_pct":95};
@@ -371,11 +371,43 @@ function deviceFrameHref(viewer        , here                                   
   return viewer;
 }
 
+const DEVICE_FRAME_ALLOW = "autoplay; fullscreen; encrypted-media; picture-in-picture";
+
+const NANOKVM_VIDEO_MODES = ["direct", "h264", "mjpeg", "webrtc"]         ;
+
+function nanokvmVideoMode(mode        )         {
+  const want = String(mode || "").toLowerCase();
+  return (NANOKVM_VIDEO_MODES                     ).includes(want) ? want : "direct";
+}
+
+function nanokvmStreamPath(mode        )         {
+  const m = nanokvmVideoMode(mode);
+  if (m === "mjpeg") return "/api/stream/mjpeg";
+  if (m === "webrtc") return "/api/stream/h264/webrtc";
+  return "/api/stream/h264/direct";
+}
+
+function nanokvmCaptureMode(mode        , allowed                      )          {
+  const want = String(mode || "").replace(/Hz$/i, "").replace(/@(\d+(?:\.\d+)?)$/, (_, n) => "@" + String(Math.round(Number(n))));
+  const list = allowed && allowed.length ? allowed : ["1920x1080@60", "2560x1440@60"];
+  return list.some((m) => {
+    if (want === m) return true;
+    const [res, hz] = m.split("@");
+    const [wantRes, wantHz] = want.split("@");
+    return wantRes === res && Number.isFinite(Number(wantHz)) && Math.abs(Number(wantHz) - Number(hz)) < 1;
+  });
+}
+
 function frameHref(portal        , page        , here                                        , suffix        )         {
   const tail = "." + bareDns(suffix).toLowerCase();
   const m = /^https:\/\/([A-Za-z0-9.-]+)(?::[0-9]+)?\/$/.exec(portal);
   if (!m || tail === "." || here.protocol !== "https:" || !here.hostname.toLowerCase().endsWith(tail) || !m[1].toLowerCase().endsWith(tail)) return "";
   return portal + routeHref("", page);
+}
+
+function peerDesktopHref(link        , here                                        , suffix        )         {
+  const m = /^(https:\/\/[A-Za-z0-9.-]+\/)#\/@[A-Za-z0-9-]+\/desktops$/.exec(link);
+  return m && frameHref(m[1], "desktops", here, suffix) ? m[1] + "portal/desktop?own=1" : "";
 }
 
 function portalJoinHref(ssot      , suffix        , here                                    , live                        )         {
@@ -755,6 +787,19 @@ function pageOf(nav           , portKey        )         {
   return owner ? owner.id : "apps";
 }
 
+function sharedServiceLabel(ssot               , routeId        )         {
+  if (!routeId) return "";
+  const items = ssot.services.items || {};
+  const catalog = ssot.cluster;
+  const placed = new Set        ();
+  if (catalog) {
+    for (const w of Object.values(catalog.workloads || {})) if (w.tailscale_service) placed.add(w.tailscale_service);
+    for (const name of Object.keys(catalog.per_blade || {})) placed.add(name);
+  }
+  const names = Object.keys(items).filter((label) => (items[label].routes || []).includes(routeId));
+  return names.find((label) => placed.has(label)) || names[0] || "";
+}
+
 function appOff(f       , port        , ok                , unit                )         {
   if (ok !== false) return "";
   if (unit && unit.reason) return unit.reason;
@@ -798,6 +843,11 @@ function appGroups(f       )             {
     const probe = f.probes.apps[s.portKey];
     const unit = unitRow(f, s.portKey) || (s.routeId ? unitRow(f, s.routeId) : null) || (s.urlKey ? unitRow(f, s.urlKey) : null);
     const labels = ssot.home.labels;
+    const shared = links[0] && links[0].via === "service"
+      ? (sharedServiceLabel(ssot, s.routeId) || (/^https:\/\/([a-z0-9-]+)\./.exec(links[0].href) || [])[1] || "")
+      : "";
+    const sharedProbe = shared && f.probes.services ? f.probes.services[shared] : undefined;
+    const live = sharedProbe || probe;
     tiles.push({
       id: s.portKey,
       label: labels[s.portKey] || labels[s.routeId] || labels[s.urlKey] || titleCase(s.routeId || s.urlKey || s.portKey),
@@ -806,11 +856,11 @@ function appGroups(f       )             {
       primary: links[0],
       alternates: links.slice(1),
       requireAuth: Boolean(s.routeId && ssot.serve.routes[s.routeId] && ssot.serve.routes[s.routeId].require_auth),
-      tone: probe ? (probe.ok ? "ok" : "bad") : "muted",
-      ms: probe ? probe.ms : null,
+      tone: live ? (live.ok ? "ok" : "bad") : "muted",
+      ms: live ? live.ms : null,
       unit,
       page: pageOf(ssot.home.nav, s.portKey),
-      off: appOff(f, ssot.ports[s.portKey], probe ? probe.ok : null, unit),
+      off: appOff(f, ssot.ports[s.portKey], live ? live.ok : null, sharedProbe && sharedProbe.ok ? null : unit),
     });
   }
   const order = Object.keys(ssot.port_categories).concat(["other"]);
@@ -1059,6 +1109,11 @@ function glassLook(look            , edgePass        , edgeWidth        )       
   const size = real(look.bevel_size, 0, 64, 0);
   const width = real(edgeWidth, 0, 256, 0) || size;
   const spec = (real(look.specular_angle, 0, 360, 0) + 180) % 360;
+  const lightAngle = spec * Math.PI / 180;
+  const lightX = Math.sin(lightAngle), lightY = Math.cos(lightAngle);
+  const rimX = Math.round(50 - 50 * lightX), rimY = Math.round(50 + 50 * lightY);
+  const rimDepth = Math.round(width * 3 * 1e3) / 1e3;
+  const rimAxes = Math.abs(lightY) >= Math.abs(lightX) ? `66% ${rimDepth}px` : `${rimDepth}px 66%`;
   const turn = (real(look.bevel_angle, 0, 360, 0) * Math.PI) / 180;
   const off = (v        ) => Math.round(v * (size / 4) * 1e3) / 1e3 + 0;
   const dx = off(-Math.sin(turn)), dy = off(Math.cos(turn)), soft = Math.round((size / 2) * 1e3) / 1e3;
@@ -1068,7 +1123,7 @@ function glassLook(look            , edgePass        , edgeWidth        )       
   const streak = pigment({ name: look.bevel && look.bevel.name, alpha: real(look.specular_strength, 0, 4, 0) }, gain, "fg");
   return `--mh-g-filter:blur(calc(${frost} * var(--mh-device-px,1px))) saturate(${real(look.saturation, 0, 4, 1)}) brightness(${real(look.brightness, 0, 4, 1)}) contrast(${real(look.contrast, 0, 4, 1)});` +
     `--mh-g-tint:${pigment(look.tint, 1, "bg")};` +
-    `--mh-g-spec:linear-gradient(${spec}deg,${streak},transparent ${width}px);` +
+    `--mh-g-spec:linear-gradient(${spec}deg,${streak},transparent ${width}px),radial-gradient(ellipse ${rimAxes} at ${rimX}% ${rimY}%,${rim},transparent);` +
     `--mh-g-edge:inset ${dx}px ${dy}px ${soft}px ${lit},inset ${-dx + 0}px ${-dy + 0}px ${soft}px ${shade},inset 0 0 ${width}px ${rim}`;
 }
 
@@ -1080,7 +1135,7 @@ function glassSurfaces(css        )           {
   return out;
 }
 
-const ACCESS_CSS = `@media (prefers-reduced-transparency:reduce){:root{--mh-glass:var(--mh-solid);--mh-fill-tint:var(--mh-solid);--mh-raised:var(--mh-solid);--mh-backdrop:var(--c-page)}
+const ACCESS_CSS = `@media (prefers-reduced-transparency:reduce){:root{--mh-glass:var(--mh-solid);--mh-fill-tint:var(--mh-solid);--mh-raised:var(--mh-solid);--mh-backdrop:var(--c-page);--mh-g-edge:0 0 transparent}
 *,::before,::after{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}}
 @media (forced-colors:active){:root{--mh-glass:Canvas;--mh-solid:Canvas;--mh-line:CanvasText;--mh-hover:Canvas;--mh-raised:Canvas;--mh-backdrop:Canvas}
 *,::before,::after{-webkit-backdrop-filter:none!important;backdrop-filter:none!important;box-shadow:none!important}
@@ -1096,6 +1151,8 @@ function glassCss(glass        , style        )         {
   const rad = bounded(gRad          , 0, 4096, 20), inset = bounded(gInset          , 0, 24, 6);
   const fill = bounded(gFill          , 0, 100, 22), line = bounded(gLine          , 0, 100, 14);
   const page = bounded(glass?.page, 0, 100, 62);
+  const dock = bounded(glass?.dock_height, 0, 128, 56), margin = bounded(glass?.edge_margin, 0, 64, 8);
+  const corner = Math.round(Math.log2(real(glass?.corner_power, 2, 10, 2)) * 1e4) / 1e4;
   const dark = glass && glass.dark, light = (glass && glass.light) || dark;
   const desk = dark && light
     ? `:root{${glassLook(dark, glass .edge_pass          , glass .edge_width          )};
@@ -1106,7 +1163,7 @@ function glassCss(glass        , style        )         {
 ` : "";
   return `
 :root{color-scheme:dark;${styleVars(style)}--mh-rad:${rad}px;--mh-inset:${inset}px;--mh-fill:${fill}%;--mh-outline:${line}%;--mh-page-alpha:${page}%;
---mh-radius:var(--mh-rad);--mh-rad-in:max(0px,calc(var(--mh-rad) - var(--mh-inset)));
+--mh-dock-height:${dock}px;--mh-edge-margin:${margin}px;--mh-corner-k:${corner};--mh-radius:var(--mh-rad);--mh-rad-in:max(0px,calc(var(--mh-rad) - var(--mh-inset)));
 --c-page:var(--bg);--c-text:var(--fg);--c-tint:var(--panel);--c-link:color-mix(in srgb,var(--accent) var(--mh-link-mix),var(--fg));
 --c-ok:var(--ok2,var(--ok));--c-bad:color-mix(in srgb,var(--bad) var(--mh-bad-mix),var(--fg));--c-warn:color-mix(in srgb,var(--warn) var(--mh-warn-mix),var(--fg));
 --c-glow:color-mix(in srgb,var(--accent) var(--mh-glow-mix),transparent);--c-shade:color-mix(in srgb,var(--bg) var(--mh-shade-mix),transparent)}
@@ -1120,6 +1177,7 @@ function glassCss(glass        , style        )         {
 --mh-dim:color-mix(in srgb,var(--c-text) var(--mh-dim-mix),var(--c-page));--mh-shadow:var(--c-shade);
 --mh-elevation:0 var(--mh-shadow-y) var(--mh-shadow-blur) var(--mh-shadow)}
 .mios-glass{background:var(--mh-glass);color:var(--c-text);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}
+@supports (corner-shape:superellipse(1)){:where(.mios-glass,.mh-top,.mh-ask-row,.mh-ask-row .mh-btn,.mh-drop,.mh-side,.mh-card,.mh-wrap,.mh-banner,.mh-frame){corner-shape:superellipse(var(--mh-corner-k))}}
 ${desk}${ACCESS_CSS}`;
 }
 
@@ -1139,8 +1197,9 @@ function homeSheet(phone        , style                   , glass        )      
 html,body{height:100%}
 html{background:var(--c-page);overscroll-behavior:none}
 :root[data-embed]{background:transparent;overscroll-behavior:auto}
+:root[data-mios-native-backdrop="true"],:root[data-mios-native-backdrop="true"] body{background:transparent;background-image:none}
 :where(:root){--mh-g-edge:0 0 transparent}
-:root{--mh-viewport:100vh;--mh-safe-top:env(safe-area-inset-top,0px);--mh-safe-bottom:env(safe-area-inset-bottom,0px);--mh-safe-left:env(safe-area-inset-left,0px);--mh-safe-right:env(safe-area-inset-right,0px)}
+:root{--mios-native-backdrop-contract:1;--mh-viewport:100vh;--mh-safe-top:env(safe-area-inset-top,0px);--mh-safe-bottom:env(safe-area-inset-bottom,0px);--mh-safe-left:env(safe-area-inset-left,0px);--mh-safe-right:env(safe-area-inset-right,0px)}
 @supports(height:100dvh){:root{--mh-viewport:100dvh}}
 @media(display-mode:standalone),(display-mode:fullscreen){
 @supports(height:100lvh){:root:not([data-embed]){--mh-viewport:100lvh}}
@@ -1149,7 +1208,20 @@ html{background:var(--c-page);overscroll-behavior:none}
 ::placeholder{color:var(--mh-dim);opacity:1}
 body{margin:0;background:var(--mh-backdrop);
 color:var(--c-text);font:var(--mh-fs-base)/var(--mh-line-height) var(--mh-font-sans);-webkit-text-size-adjust:100%}
+/* Wallpaper is a noninteractive scene behind content, not a frosted or opaque page panel. */
+#mh-root{position:relative;z-index:1}
+#mh-living-wallpaper{position:fixed;inset:0;width:100%;height:100%;border:0;z-index:0;pointer-events:none;opacity:0}
+#mh-living-wallpaper[data-ready]{opacity:1}
 :root[data-embed] body{background:none}
+:root[data-mios-native-backdrop="true"] #mh-living-wallpaper,:root[data-embed] #mh-living-wallpaper{display:none}
+@media (prefers-reduced-motion:reduce),(prefers-reduced-transparency:reduce),(forced-colors:active){
+#mh-living-wallpaper{display:none}}
+@media (prefers-reduced-motion:reduce){
+:root[data-mios-native-backdrop="true"],:root[data-mios-native-backdrop="true"] body{background:transparent;background-image:none}}
+@media (prefers-reduced-transparency:reduce){
+:root:not([data-embed]),:root:not([data-embed]) body{background:var(--c-page)}}
+@media (forced-colors:active){
+:root:not([data-embed]),:root:not([data-embed]) body{background:Canvas}}
 h1,h2,h3,p{margin:0}
 a{color:var(--c-link);text-decoration:none}
 a:hover{text-decoration:underline}
@@ -1162,19 +1234,30 @@ grid-template-areas:"top top" "side main";height:var(--mh-viewport)}
 .mh-shell[data-nav-hidden="true"],.mh-shell[data-embed="true"]{grid-template-columns:minmax(0,1fr);grid-template-areas:"top" "main"}
 .mh-shell[data-nav-hidden="true"] .mh-side,.mh-shell[data-embed="true"] :is(.mh-top,.mh-side,.mh-scrim,.mh-page-head){display:none}
 .mh-shell[data-embed="true"]{--mh-shell-gap:0px;grid-template-rows:0 minmax(0,1fr)}
+.mh-shell[data-portal-dock]{grid-template-rows:auto minmax(0,1fr) auto;grid-template-areas:"top top" "side main" "dock dock"}
+.mh-shell[data-portal-dock][data-nav-hidden="true"]{grid-template-areas:"top" "main" "dock"}
+.mh-shell[data-portal-dock][data-embed="true"]{grid-template-rows:0 minmax(0,1fr);grid-template-areas:"top" "main"}
+.mh-shell[data-embed="true"] .mh-portal-dock,:root[data-mios-native-dock="true"] .mh-portal-dock{display:none}
+[data-native-menu]{display:contents}
+:root[data-mios-native-dock="true"] .mh-shell[data-portal-dock]:not([data-embed="true"]){grid-template-rows:auto minmax(0,1fr);grid-template-areas:"top top" "side main"}
+:root[data-mios-native-dock="true"] .mh-shell[data-portal-dock][data-nav-hidden="true"]:not([data-embed="true"]){grid-template-areas:"top" "main"}
+.mh-portal-dock{grid-area:dock;justify-self:center;display:flex;align-items:center;gap:var(--mh-inset);padding:var(--mh-inset);max-width:calc(100% - 2 * var(--mh-edge-margin));min-height:var(--mh-dock-height);border-radius:var(--mh-rad);background:var(--mh-glass);margin:var(--mh-edge-margin) max(var(--mh-edge-margin),var(--mh-safe-right)) calc(var(--mh-edge-margin) + env(safe-area-inset-bottom)) max(var(--mh-edge-margin),var(--mh-safe-left))}
+.mh-portal-dock :is(a,button){display:inline-flex;align-items:center;justify-content:center;min-height:max(44px,var(--mh-touch));min-width:max(44px,var(--mh-touch));padding:0 var(--mh-sp-5);background:transparent;color:var(--c-text);font:inherit;font-size:var(--mh-fs-sm);border:0;border-radius:var(--mh-rad-in);cursor:pointer}
+.mh-portal-dock svg,[data-native-menu] .mh-burger svg{width:var(--mh-fs-icon);height:var(--mh-fs-icon);pointer-events:none}
+.mh-portal-dock :is(a,button):hover{background:var(--mh-hover);text-decoration:none}
 .mh-skip{position:fixed;left:var(--mh-sp-6);top:0;transform:translateY(-200%);z-index:99;padding:var(--mh-sp-5) var(--mh-sp-7);background:var(--mh-raised);border-radius:var(--mh-rad-in)}
 .mh-skip:focus{transform:translateY(var(--mh-sp-4))}
+.mh-top,.mh-ask-row,.mh-card{background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}
 .mh-top{grid-area:top;display:flex;align-items:center;gap:var(--mh-sp-4);min-height:calc(var(--mh-top-height) + var(--mh-safe-top));padding:env(safe-area-inset-top) calc(var(--mh-sp-6) + var(--mh-safe-right)) 0 calc(var(--mh-sp-4) + var(--mh-safe-left));
-margin:var(--mh-shell-gap) var(--mh-shell-gap) 0;border:1px solid var(--mh-line);border-radius:var(--mh-rad);background:var(--mh-glass);min-width:0;position:relative;z-index:60}
+margin:var(--mh-shell-gap) var(--mh-shell-gap) 0;min-width:0;position:relative;z-index:60}
 .mh-brand{font-weight:700;font-size:var(--mh-fs-brand);color:var(--c-text);white-space:nowrap;padding-right:var(--mh-sp-4)}
 .mh-brand b{color:var(--accent)}
 .mh-spacer{flex:1}
-.mh-burger{display:inline-flex;align-items:center;justify-content:center;min-width:var(--mh-touch);min-height:var(--mh-touch);background:transparent;border:0;border-radius:var(--mh-pill);color:var(--c-text);font-size:var(--mh-fs-icon);cursor:pointer}
-.mh-burger::before{content:"";width:var(--mh-fs-icon);height:var(--mh-sp-7);border-block:var(--mh-focus) solid currentColor;
-background:linear-gradient(currentColor,currentColor) center/100% var(--mh-focus) no-repeat}
+[data-native-menu] .mh-burger{display:inline-flex;align-items:center;justify-content:center;min-width:max(44px,var(--mh-touch));min-height:max(44px,var(--mh-touch));background:transparent;border:0;border-radius:var(--mh-pill);color:var(--c-text);font-size:var(--mh-fs-icon);cursor:pointer}
+
 .mh-caret{flex:none;width:var(--mh-sp-3);height:var(--mh-sp-3);border-right:var(--mh-focus) solid currentColor;border-bottom:var(--mh-focus) solid currentColor;transform:rotate(45deg)}
 .mh-menu[open]>summary .mh-caret{transform:rotate(225deg)}
-.mh-burger:hover,.mh-menu>summary:hover,.mh-menu[open]>summary{background:var(--mh-hover)}
+[data-native-menu] .mh-burger:hover,.mh-menu>summary:hover,.mh-menu[open]>summary{background:var(--mh-hover)}
 .mh-menu{position:relative;min-width:0}
 .mh-menu>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:var(--mh-sp-4);min-height:var(--mh-touch);padding:0 var(--mh-sp-6);border-radius:var(--mh-pill)}
 .mh-menu>summary::-webkit-details-marker,.mh-hostcard>summary::-webkit-details-marker{display:none}
@@ -1221,7 +1304,7 @@ padding:var(--mh-pad-top) calc(var(--mh-pad-side) + var(--mh-safe-right)) calc(v
 .mh-grid.wide{grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--mh-card-wide-min)),1fr));align-items:stretch}
 .mh-grid+.mh-section,.mh-actions+.mh-grid{margin-top:var(--mh-sp-10)}
 .mh-actions+:is(.mh-grid,.mh-hostcard){margin-top:var(--mh-sp-7);align-items:start}
-.mh-card{background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:var(--mh-sp-8) var(--mh-sp-9);min-width:0;container:card/inline-size}
+.mh-card{padding:var(--mh-sp-8) var(--mh-sp-9);min-width:0;container:card/inline-size}
 .mh-card.full{grid-column:1/-1}
 .mh-card>h2{font-size:var(--mh-fs-xl);font-weight:600;margin:0 0 var(--mh-sp-6)}
 .mh-card.down{border-color:color-mix(in srgb,var(--c-bad) var(--mh-down-mix),var(--mh-line))}
@@ -1316,6 +1399,9 @@ background:color-mix(in srgb,var(--c-page) var(--mh-solid-mix),transparent);line
 .mh-frame.tall iframe{height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-shell-gap) - var(--mh-frame-chrome));min-height:var(--mh-frame-min)}
 .mh-page[data-framed] [data-peer-frame]{border:0;border-radius:0;background:none;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;margin:0 calc(-1 * var(--mh-pad-x)) calc(-1 * var(--mh-pad-bottom))}
 .mh-page[data-framed] iframe{height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-shell-gap) - var(--mh-framed-chrome))}
+/* A phone session leaves room for the frame controls while typing, even in a standalone PWA. */
+:root[data-visual-fit] .mh-frame.tall iframe{min-height:0}
+:root[data-visual-fit] .mh-frame[data-term] iframe{max-height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-shell-gap) - var(--mh-frame-chrome))}
 .mh-dock{display:grid;gap:var(--mh-gap)}
 .mh-dock-bar{display:flex;align-items:center;gap:var(--mh-sp-5);padding:var(--mh-sp-4) var(--mh-sp-7);font-size:var(--mh-fs-note);border-bottom:1px solid var(--mh-line)}
 .mh-card pre{white-space:pre-wrap;max-height:var(--mh-pane-max);overflow:auto;background:var(--mh-hover);padding:var(--mh-sp-6) var(--mh-sp-7);border-radius:var(--mh-rad-in);margin:var(--mh-sp-6) 0 0}
@@ -1325,10 +1411,11 @@ background:color-mix(in srgb,var(--c-page) var(--mh-solid-mix),transparent);line
 .mh-home{max-width:var(--mh-home-width);margin:0 auto;padding-top:var(--mh-home-top);display:grid;grid-template-columns:minmax(0,1fr);gap:var(--mh-sp-9)}
 .mh-home h1{font-size:clamp(var(--mh-fs-2xl),calc(var(--mh-fs-xl) + var(--mh-fluid) * 2),var(--mh-fs-hero));font-weight:600;line-height:var(--mh-line-height-tight);text-align:center;text-wrap:balance}
 .mh-ask{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--mh-sp-7);justify-items:center}
-.mh-ask-row{display:flex;gap:var(--mh-sp-4);width:100%;padding:var(--mh-sp-4);border:1px solid var(--mh-line);border-radius:var(--mh-pill);background:var(--mh-raised);box-shadow:var(--mh-g-edge,0 0 transparent),var(--mh-elevation)}
+.mh-ask-row{display:flex;align-items:center;gap:var(--mh-inset);width:100%;padding:var(--mh-inset)}
 .mh-ask-row:focus-within{border-color:var(--c-link)}
-.mh-ask-row input{flex:1;min-width:0;min-height:var(--mh-hero);padding:0 var(--mh-sp-9);border:0;background:transparent;color:var(--c-text);font:inherit;font-size:var(--mh-fs-brand);outline:none}
-.mh-ask-row .mh-btn{min-height:var(--mh-hero);padding:0 var(--mh-sp-10);font-size:var(--mh-fs-lg)}
+.mh-ask-row input{flex:1;min-width:0;min-height:max(var(--mh-hero),var(--mh-touch));padding:0 var(--mh-sp-9);border:0;background:transparent;color:var(--c-text);font:inherit;font-size:var(--mh-fs-brand);outline:none}
+.mh-ask-row input::placeholder{color:var(--mh-dim);opacity:1}
+.mh-ask-row .mh-btn{min-height:max(var(--mh-hero),var(--mh-touch));border-radius:var(--mh-rad-in);padding:0 var(--mh-sp-10);font-size:var(--mh-fs-lg)}
 .mh-chips{display:flex;flex-wrap:wrap;gap:var(--mh-sp-4)}
 .mh-chip{display:inline-flex;align-items:center;min-height:var(--mh-field);padding:0 var(--mh-sp-8);border-radius:var(--mh-pill);border:1px solid var(--mh-line);background:var(--mh-glass);color:var(--c-text);font-size:var(--mh-fs-md)}
 .mh-chip.off{color:var(--mh-dim)}
@@ -1343,6 +1430,14 @@ background:color-mix(in srgb,var(--c-page) var(--mh-solid-mix),transparent);line
 .mh-toast{position:fixed;left:50%;bottom:calc(var(--mh-sp-9) + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:90;opacity:0;pointer-events:none;
 background:var(--mh-raised);border:1px solid var(--mh-line);border-radius:var(--mh-pill);padding:var(--mh-sp-5) var(--mh-sp-9);font-size:var(--mh-fs-md);box-shadow:var(--mh-g-edge,0 0 transparent),var(--mh-elevation)}
 .mh-toast.open{opacity:1}
+/* Another machine's desktop over the whole page: below its bar until that machine answers, then edge to edge. The
+   padding is the safe area, which app.ts also tells the frame. */
+.mh-over{position:fixed;inset:0 0 auto;height:var(--mh-viewport);box-sizing:border-box;z-index:98;display:flex;flex-direction:column;overflow:hidden;color:var(--c-text);background:var(--c-page);padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.mh-over iframe{flex:1;min-height:0;width:100%;border:0;display:block;background:var(--c-page)}
+.mh-over[data-ready] iframe{position:absolute;inset:0;height:100%}
+.mh-over-bar{display:flex;align-items:center;gap:var(--mh-sp-4);margin:var(--mh-sp-3);padding:var(--mh-sp-4) var(--mh-sp-6);background:var(--mh-raised);border:1px solid var(--mh-line);border-radius:var(--mh-rad-in)}
+.mh-over-bar p{flex:1;min-width:0;margin:0}
+.mh-over[data-ready] .mh-over-bar{display:none}
 .mh-main:has([data-framed]:not([hidden])) .mh-foot{display:none}
 .mh-foot{color:var(--mh-dim);font-size:var(--mh-fs-sm);margin-top:var(--mh-sp-10)}
 .mh-file{flex:1;padding-left:var(--mh-sp-5)}
@@ -1477,8 +1572,10 @@ ${short === undefined ? "" : `@media (max-height:${short}px) and (orientation:la
 .mh-frame.tall iframe{min-height:0}
 }\n`}@media (max-width:${phone}px){
 .mh-shell{grid-template-columns:minmax(0,1fr);grid-template-areas:"top" "main"}
+.mh-shell[data-portal-dock]:not([data-embed="true"]){grid-template-areas:"top" "main" "dock"}
+:root[data-mios-native-dock="true"] .mh-shell[data-portal-dock]:not([data-embed="true"]){grid-template-areas:"top" "main"}
 .mh-top{padding-left:calc(var(--mh-sp-2) + var(--mh-safe-left));padding-right:calc(var(--mh-sp-3) + var(--mh-safe-right));gap:var(--mh-sp-1)}
-.mh-burger{display:inline-flex}
+[data-native-menu] .mh-burger{display:inline-flex}
 .mh-brand{display:none}
 .mh-hostswitch{flex:1;position:static}
 .mh-hostswitch .mh-drop{max-width:100%}
@@ -1494,10 +1591,36 @@ transform:translateX(-100%);visibility:hidden;background:var(--mh-raised);box-sh
 .mh-grid{grid-template-columns:minmax(0,1fr)}
 .mh-nav-link,.mh-btn,.mh-drop>a,.mh-drop>button,.mh-pin,.mh-seg :is(button,span){min-height:var(--mh-touch)}
 .mh-home{padding-top:var(--mh-home-top-short);gap:var(--mh-sp-7)}
-.mh-ask-row .mh-btn{padding:0 var(--mh-sp-9)}
+.mh-ask-row input{padding:0 var(--mh-sp-5)}
+.mh-ask-row .mh-btn{padding:0 var(--mh-sp-7)}
 }
 `;
 }
+
+// ---- application-glyphs-generated.ts
+const GLYPHS = {
+  "back": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M15 5L8 12L15 19\"/></svg>",
+  "camera": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M4 6H8L10 4H14L16 6H20A2 2 0 0 1 22 8V18A2 2 0 0 1 20 20H4A2 2 0 0 1 2 18V8A2 2 0 0 1 4 6Z\"/><path d=\"M16 13A4 4 0 1 1 8 13A4 4 0 0 1 16 13Z\"/></svg>",
+  "camera-off": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 3L21 21\"/><path d=\"M2 9V18A2 2 0 0 0 4 20H17\"/><path d=\"M7 6H8L10 4H14L16 6H20A2 2 0 0 1 22 8V17\"/><path d=\"M15.5 14.5A4 4 0 0 0 10.5 9.5\"/><path d=\"M8 13A4 4 0 0 0 12 17\"/></svg>",
+  "capture-photo": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M21 12A9 9 0 1 1 3 12A9 9 0 0 1 21 12Z\"/><path d=\"M17 12A5 5 0 1 1 7 12A5 5 0 0 1 17 12Z\"/></svg>",
+  "close": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M6 6L18 18 M18 6L6 18\"/></svg>",
+  "fill": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15\"/><path d=\"M8 8L3 3 M16 8L21 3 M16 16L21 21 M8 16L3 21\"/></svg>",
+  "forward": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M9 5L16 12L9 19\"/></svg>",
+  "frame": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15\"/><path d=\"M8 8H16V16H8Z\"/></svg>",
+  "home": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 10L12 3L21 10 M5 9V20H10V14H14V20H19V9\"/></svg>",
+  "menu": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M4 6H20 M4 12H20 M4 18H20\"/></svg>",
+  "mic": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M9 6A3 3 0 0 1 15 6V12A3 3 0 0 1 9 12Z\"/><path d=\"M5 11V12A7 7 0 0 0 19 12V11 M12 19V22 M9 22H15\"/></svg>",
+  "mic-off": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 3L21 21\"/><path d=\"M9 9V12A3 3 0 0 0 13 14.8 M9.5 4.4A3 3 0 0 1 15 6V10\"/><path d=\"M5 11V12A7 7 0 0 0 16.4 17.4 M19 11V12 M12 19V22 M9 22H15\"/></svg>",
+  "record": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M21 12A9 9 0 1 1 3 12A9 9 0 0 1 21 12Z\"/><path d=\"M14 12A2 2 0 1 1 10 12A2 2 0 0 1 14 12Z\"/></svg>",
+  "reload": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M19 8A8 8 0 1 0 20 14 M19 4V8H15\"/></svg>",
+  "search": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M16.5 10.5A6 6 0 1 1 4.5 10.5A6 6 0 0 1 16.5 10.5Z M15 15L20 20\"/></svg>",
+  "settings": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 6H9 M13 6H21 M3 12H14 M18 12H21 M3 18H6 M10 18H21\"/><path d=\"M9 4V8H13V4Z M14 10V14H18V10Z M6 16V20H10V16Z\"/></svg>",
+  "stop": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M7 5H17A2 2 0 0 1 19 7V17A2 2 0 0 1 17 19H7A2 2 0 0 1 5 17V7A2 2 0 0 1 7 5Z\"/></svg>",
+  "switch-lens": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M4 8H8L10 6H14L16 8H19A2 2 0 0 1 21 10V17A2 2 0 0 1 19 19H5A2 2 0 0 1 3 17V10A2 2 0 0 1 4 8Z\"/><path d=\"M9 12A3.4 3.4 0 0 1 15 12L16.5 10.5 M15 10.5H16.5V12\"/><path d=\"M15 15A3.4 3.4 0 0 1 9 15L7.5 16.5 M9 16.5H7.5V15\"/></svg>",
+  "tabs": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M8 4H19A1 1 0 0 1 20 5V16 M4 8H15A1 1 0 0 1 16 9V20H4Z\"/></svg>"
+};
+
+function applicationGlyph(name                  )         { return GLYPHS[name]; }
 
 // ---- render.ts
 function esc(value         )         {
@@ -1653,13 +1776,16 @@ function renderHostTitle(view      , place       )         {
   return dot(t.tone) + '<span class="mh-hostname"><b>' + esc(t.name) + "</b><small>" + esc(t.sub) + '</small></span><span class="mh-caret" aria-hidden="true"></span>';
 }
 
+function dockContext(page        )                                        {
+  return page === "home" ? { search: "Search", showHome: false } : { search: "Find", showHome: true };
+}
+
 function renderShell(view      , place       )         {
   const pages = view.nav.map((n, i) => '<section class="mh-page" data-page="' + esc(n.id) + '"' + (n.id === place.page ? "" : " hidden") + ">" +
     (i ? '<header class="mh-page-head"><h1 tabindex="-1">' + esc(n.label) + '</h1><span class="mh-head" data-head="' + esc(n.id) + '"></span></header>' : "") +
     (n.id === "logs" ? persistent(n.id) : "") + '<div data-slot="' + esc(n.id) + '"></div>' + (n.id === "logs" ? "" : persistent(n.id)) + "</section>").join("");
-  return '<div class="mh-shell" data-nav-open="false" data-nav-hidden="false"><a class="mh-skip" href="#mh-main" data-act="skip">Skip to the page</a>' +
-    '<header class="mh-top">' +
-    '<button class="mh-burger" type="button" data-act="nav-toggle" aria-label="Navigation" aria-expanded="false" aria-controls="mh-side"></button>' +
+  return '<div class="mh-shell" data-portal-dock data-nav-open="false" data-nav-hidden="false"><a class="mh-skip" href="#mh-main" data-act="skip">Skip to the page</a>' +
+    '<header class="mh-top"><span data-native-menu></span>' +
     '<a class="mh-brand" href="' + esc(routeHref(place.host, view.nav.length ? view.nav[0].id : "")) + '">' + esc(view.title).replace(/OS$/, "<b>OS</b>") + "</a>" +
     '<details class="mh-menu mh-hostswitch"><summary data-host-title>' + renderHostTitle(view, place) + "</summary>" +
     '<div class="mh-drop"><h2>Show the pages of</h2><ul class="mh-hostlist">' + renderHostList(view, place) + "</ul></div></details>" +
@@ -1680,6 +1806,12 @@ function renderShell(view      , place       )         {
     '<section class="mh-page" data-page="@peer" hidden><header class="mh-page-head"><h1 tabindex="-1" data-peer-title></h1><span class="mh-head" data-peer-head></span></header>' +
     '<div data-peer-state></div><div class="mh-frame" data-peer-frame hidden></div></section>' +
     '<div class="mh-foot" data-foot></div></main>' +
+    '<nav class="mh-portal-dock mios-glass" aria-label="Portal quick actions">' +
+    '<button class="mh-burger" type="button" data-act="nav-toggle" aria-label="Navigation" aria-expanded="false" aria-controls="mh-side" title="Navigation">' + applicationGlyph("menu") + "</button>" +
+    '<button type="button" data-act="dock-find" aria-label="' + dockContext(place.page).search +
+    '" title="' + dockContext(place.page).search + '">' + applicationGlyph("search") + '</button>' +
+    '<a data-dock-home aria-label="Home" title="Home" href="' + esc(routeHref(place.host, view.nav[0]?.id || "home")) + '"' +
+    (dockContext(place.page).showHome ? '' : ' hidden') + '>' + applicationGlyph("home") + '</a></nav>' +
     '<div class="mh-toast" data-toast role="status"></div></div>';
 }
 
@@ -1939,28 +2071,26 @@ function renderTerminals(view      )         {
     renderSection("Sessions on all machines", nodes, "tmux-os sessions the global selector lists on each machine; attach from that machine's web terminal or SSH.");
 }
 
-function desktopHost(h         , open         )         {
-  return '<details class="mh-card mh-hostcard' + (h.online ? "" : " off") + '" data-desktop-host="' + esc(h.name) + '"' + (open ? " open" : "") + ">" +
-    "<summary><h3>" + dot(h.online ? "ok" : "muted") + '<span class="mh-t">' + esc(h.label) + "</span>" + badge(h.kind === "windows" ? "Windows" : h.kind === "device" ? "NanoKVM" : h.self ? "this machine" : "MiOS") + "</h3>" +
-    '<div class="mh-meta"><span>' + esc(h.dns || h.address || "") + "</span></div></summary>" +
-    '<div data-desktop-slot="' + esc(h.name) + '"><p class="mh-empty" data-state="loading">' + (open ? "Loading sessions..." : "Open to list its sessions.") + "</p></div></details>";
+function desktopHost(h         )         {
+  return '<div class="mh-card mh-hostcard' + (h.online ? "" : " off") + '" data-desktop-host="' + esc(h.name) + '">' +
+    "<h3>" + dot(h.online ? "ok" : "muted") + '<span class="mh-t">' + esc(h.label) + "</span>" + badge(h.kind === "windows" ? "Windows" : h.kind === "device" ? "NanoKVM" : h.self ? "this machine" : "MiOS") + "</h3>" +
+    (h.online ? '<div data-desktop-slot="' + esc(h.name) + '"><p class="mh-empty" data-state="loading">Loading desktop...</p></div>' :
+      '<p class="mh-empty" data-state="off">Offline</p>') + "</div>";
 }
 
-function renderDesktops(view      )         {
+function renderDesktops(view      , selected = "")         {
   if (!view.ready) return renderState("loading", "Loading desktops...");
   const d = view.desktops;
+  const hosts = selected ? d.hosts.filter((h) => h.name === findHost(view, selected)?.name) : d.hosts;
   const sys = d.systems.length || d.nested.length
     ? '<div class="mh-grid">' + d.systems.map((s) => '<div class="mh-card' + (s.ready ? "" : " off") + '"><h3>' + dot(s.ready ? "ok" : "muted") + '<span class="mh-t">' + esc(s.label) + "</span></h3>" +
         '<div class="mh-meta">' + (s.remote ? badge("remote") : badge("local")) + (s.operator ? badge("operator") : "") + "</div>" + (s.error ? '<div class="mh-warning">' + esc(s.error) + "</div>" : "") + "</div>").join("") +
       d.nested.map((n) => '<div class="mh-card"><h3>' + dot("ok") + '<span class="mh-t">' + esc(n.seat) + "</span>" + badge(n.user) + "</h3>" + kv("Target", n.target) + kv("Sessions", n.sessions.map((s) => s.name).join(", ")) + "</div>").join("") + "</div>"
     : renderState("empty", "No desktop session is listed on this machine.");
   const note = d.remote_sessions ? "" : '<div class="mh-banner info">The [remote.sessions] catalogue is not on this host: Windows hosts still offer their live console stream and RDP options.</div>';
-  return note + renderSection("Open a desktop", '<div class="mh-actions" data-delivery></div><div class="mh-grid wide">' + d.hosts.map((h) => desktopHost(h, h.self)).join("") + "</div>",
-    "Each opens in its default app (Remote Desktop, Moonlight, Steam) or in the browser. The other machine asks for the password.") +
-    renderSection("Sessions on this machine", sys) +
-    (view.join ? renderSection("Join from another device", renderJoin(view.join),
-      "Every phone, tablet and computer opens the Portal by this one address, whichever machine serves it.") : "") +
-    placed(view, "desktops", "Desktop gateway");
+  return note + renderSection("Open a desktop", '<div class="mh-grid wide">' + hosts.map(desktopHost).join("") + "</div>",
+    "Open your desktop in the browser. Other machines may ask you to sign in on their own Portal.") +
+    '<details><summary>Session details</summary>' + renderSection("Sessions on this machine", sys) + placed(view, "desktops", "Desktop gateway") + "</details>";
 }
 
 function renderJoin(join        )         {
@@ -1986,6 +2116,32 @@ function renderDesktopOptions(options                 , state        , detail   
       (o.note ? '<div class="mh-kv">' + esc(o.note) + "</div>" : "") + (o.warning ? '<div class="mh-warning">' + esc(o.warning) + "</div>" : "") +
       '<div class="mh-actions">' + acts + "</div>" + renderAddresses(o.addresses) + "</div>";
   }).join("");
+}
+
+function renderDesktopLaunch(options                 , state        , detail        , ide           )         {
+  if (state !== "ok") return '<p class="mh-empty">' + esc(detail || state) + "</p>";
+  if (options.length && options.every((o) => o.id.startsWith("nanokvm:"))) return renderDesktopOptions(options, state, detail);
+  const primary = options.filter((o) => !o.warning && (o.id === "mios:guacamole-browser" || o.id === "windows:guacamole-browser"))
+    .flatMap((o) => o.actions.filter((a) => a.kind === "browser" &&
+      (/^\/portal\/desktop\?c=[A-Za-z0-9%._~-]{1,1600}$/.test(a.href) ||
+       (a.label === "Open on host Portal" && /^https:\/\/[^\s/#]+\/#\/@[A-Za-z0-9-]+\/desktops$/.test(a.href)))));
+  const chosen = primary.length === 1 ? primary[0] : null;
+  const candidates = new Set(primary);
+  const seen = new Set        ();
+  const other = options.map((o) => ({ ...o, isDefault: false, addresses: [],
+    actions: o.actions.filter((a) => {
+      if (candidates.has(a)) return false;
+      const key = JSON.stringify([o.id, a.kind, a.href, a.file, a.filename]);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }) })).filter((o) => o.actions.length > 0);
+  const local = !!chosen && chosen.href.startsWith("/");
+  const launch = chosen ? '<div class="mh-actions"><a class="mh-btn primary" href="' + esc(chosen.href) +
+      (local ? '" data-act="desktop-launch">Open desktop' : '" target="_top" rel="noopener" data-act="desktop-over">Open desktop') + "</a></div>" :
+      '<p class="mh-empty">Fullscreen browser desktop unavailable' + (primary.length > 1 ? ': ambiguous connection inventory' : '') + '.</p>';
+  const extra = renderDesktopOptions(other, state, detail) + renderIdeTiles(ide);
+  return launch + (other.length || ide.length ? '<details data-desktop-other><summary>Other connection options</summary>' + extra + "</details>" : "");
 }
 
 function renderAddresses(addresses                  , codes = true)         {
@@ -2024,12 +2180,13 @@ function renderPeer(view      , place       , frame        )         {
   if (!h.online) return renderState("off", h.label + " is off.", "It is switched off or out of reach. Its pages come back when it does.", back);
   if (h.kind === "device" && frame) return "";
   if (h.kind === "windows" || h.kind === "device") {
-    return place.page === "desktops" ? '<div class="mh-actions" data-delivery></div>' + desktopHost(h, true)
+    return place.page === "desktops" ? desktopHost(h)
       : renderState("off", label + " is not available on " + h.label + ".", h.kind === "device" ? "It is a NanoKVM, without a MiOS Portal of its own."
         : "It runs Windows, without a MiOS Portal of its own.", anchor(routeHref(h.name, "desktops"), "Remote desktops", "mh-btn primary") + back);
   }
   const ways = anchor(h.terminal, "Terminal", "mh-btn") + anchor(h.ssh, "SSH", "mh-btn");
   if (h.portalUp === false) return renderState("off", "The Portal on " + h.label + " does not answer.", "The machine is on. Sign in to it another way, or wait until its Portal is back.", ways + back);
+  if (place.page === "desktops") return desktopHost(h);
   if (frame) return "";
   return renderState("empty", h.label + " opens in its own tab.", "Its pages can be shown here when both Portals are opened by their tailnet name over https.",
     anchor(h.portal ? h.portal + routeHref("", place.page) : "", "Open " + label, "mh-btn primary") + ways);
@@ -3142,9 +3299,13 @@ function withPart(m               , f              , row        , part        , 
   const r = list[row];
   const like = partLike(f, r, part);
   const spare = f.words.more?.includes(part) || (!(part in (f.words.entry || {})) && tables(f.value).some((x) => !(part in x)));
+  const either = typeof (f.words.entry || {})[part] === "string" && tables(f.value).some((x) => isTable(x[part]));
+  const braced = either && typeof raw === "string" && raw.trim().startsWith("{");
   if (typeof raw === "boolean") r[part] = raw;
   else if (raw === "" && isSecret(m, f.path.concat(part), r[part])) return list;
   else if (raw.trim() === "" && (spare || r[part] === undefined)) delete r[part];
+  else if (braced) r[part] = readControl({ ...f, words: { key: part }, kind: "raw" }, raw, like)             ;
+  else if (either) r[part] = raw.trim();
   else if (like === undefined || typeof like === "string") r[part] = raw;
   else if (isNames(like)) r[part] = raw.split(",").map((x) => x.trim()).filter(Boolean);
   else r[part] = readControl({ ...f, words: { key: part }, kind: like instanceof TomlNum ? (/[.eE]/.test(like.raw) ? "number" : "whole") : "raw" }, raw, like)             ;
@@ -3437,7 +3598,7 @@ function mountSettings(box             , store               , say              
 // ---- app.ts
 const RENDERERS                                                   = {
   overview: renderOverview, services: renderServices, storage: renderStorage, network: renderNetwork, logs: renderTracing, accounts: renderAccounts,
-  updates: renderUpdates, files: renderFiles, models: renderModels, apps: renderApps, terminals: renderTerminals, desktops: renderDesktops,
+  updates: renderUpdates, files: renderFiles, models: renderModels, apps: renderApps, terminals: renderTerminals, desktops: (v) => renderDesktops(v),
 };
 const FOCUSABLE = "a[href],button,summary,select,input,[tabindex]";
 const RECENT_MAX = 8;
@@ -3505,14 +3666,111 @@ function setStyle(boot      , px        )       {
   if (el.textContent !== css) el.textContent = css;
 }
 
+const WALLPAPER_PREFS = ["(prefers-reduced-motion: reduce)", "(prefers-reduced-transparency: reduce)", "(forced-colors: active)"];
+const WALLPAPER_IDLE_GRACE_MS = 250;
+const WALLPAPER_FIRST_DRAW_MS = 4000;
+let wallpaperIdleReady = false;
+let wallpaperDrawTimer = 0;
+const wallpaperFailures = new Set        ();
+
+function mobileWallpaperBrowser()          {
+  const nav = navigator                                                        ;
+  const hint = nav.userAgentData?.mobile;
+  return typeof hint === "boolean" ? hint : /\b(?:Android|iPhone|iPad|iPod)\b/i.test(nav.userAgent);
+}
+
+function stopWallpaper(frame                          , failed = false)       {
+  if (!frame) return;
+  if (failed) wallpaperFailures.add(frame.getAttribute("src") || "");
+  window.clearTimeout(wallpaperDrawTimer);
+  wallpaperDrawTimer = 0;
+  frame.remove();
+}
+
+function syncWallpaper(boot      )       {
+  const root = document.documentElement;
+  let frame = q("#mh-living-wallpaper")                            ;
+  const params = boot.wallpaper;
+  if (!wallpaperIdleReady || embedded || document.hidden || !mobileWallpaperBrowser() || root.dataset.miosNativeBackdrop === "true" ||
+      WALLPAPER_PREFS.some((pref) => matchMedia(pref).matches) || !params || !params.a0) {
+    stopWallpaper(frame);
+    return;
+  }
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) if (key !== "mobileFps" && key !== "nativeSim") query.set(key, String(value));
+  query.set("fps", String(Math.min(30, Number(params.fps), Number(params.mobileFps))));
+  query.set("dpr", String(Math.min(1, Number(params.dpr))));
+  query.set("sim", String(Math.min(0.25, Number(params.sim), Number(params.nativeSim))));
+  query.set("intro", "0");
+  query.set("portal", "1");
+  query.set("mode", root.getAttribute("data-theme") === "light" ? "light" : "dark");
+  const src = "/portal/home/wallpaper?" + query.toString();
+  if (frame?.getAttribute("src") === src) return;
+  stopWallpaper(frame);
+  if (wallpaperFailures.has(src)) return;
+  frame = document.createElement("iframe");
+  frame.id = "mh-living-wallpaper";
+  frame.title = "MiOS living wallpaper";
+  frame.tabIndex = -1;
+  frame.setAttribute("aria-hidden", "true");
+  frame.sandbox.add("allow-scripts");
+  frame.referrerPolicy = "no-referrer";
+  frame.setAttribute("src", src);
+  document.body.prepend(frame);
+  const pending = frame;
+  wallpaperDrawTimer = window.setTimeout(() => {
+    if (pending.isConnected && !pending.hasAttribute("data-ready")) stopWallpaper(pending, true);
+  }, WALLPAPER_FIRST_DRAW_MS);
+}
+
+function watchWallpaper(boot      )       {
+  if (embedded) return;
+  window.addEventListener("message", (event) => {
+    const frame = q("#mh-living-wallpaper")                            ;
+    if (!frame || event.source !== frame.contentWindow || event.origin !== "null") return;
+    if (event.data?.miosWallpaper === "ready") {
+      window.clearTimeout(wallpaperDrawTimer);
+      wallpaperDrawTimer = 0;
+      frame.setAttribute("data-ready", "");
+    }
+    if (event.data?.miosWallpaper === "lost") stopWallpaper(frame, true);
+  });
+  const sync = () => syncWallpaper(boot);
+  new MutationObserver(sync).observe(document.documentElement, { attributes: true, attributeFilter: ["data-mios-native-backdrop"] });
+  document.addEventListener("visibilitychange", sync);
+  const queue = () => window.setTimeout(() => {
+    const start = () => { wallpaperIdleReady = true; sync(); };
+    if ("requestIdleCallback" in window) window.requestIdleCallback(start, { timeout: 500 });
+    else start();
+  }, WALLPAPER_IDLE_GRACE_MS);
+  if (document.readyState === "complete") queue();
+  else window.addEventListener("load", queue, { once: true });
+  for (const pref of WALLPAPER_PREFS) matchMedia(pref).addEventListener?.("change", sync);
+}
+
 function setMode(boot      , given = "")       {
   const mode = given || (embedded ? "auto" : store("mode") || boot.mode || "dark");
   const light = mode === "light" || (mode === "auto" && window.matchMedia("(prefers-color-scheme:light)").matches);
   document.documentElement.setAttribute("data-theme", light ? "light" : "dark");
   document.querySelectorAll("[data-act=mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.getAttribute("data-value") === mode)));
-  q("meta[name=theme-color]")?.setAttribute("content", getComputedStyle(document.body).backgroundColor);
+  q("meta[name=theme-color]")?.setAttribute("content", getComputedStyle(document.documentElement).getPropertyValue("--c-page").trim());
+  syncWallpaper(boot);
   document.querySelectorAll("[data-home-chat] iframe").forEach((f) => tintChat(f                     ));
   document.querySelectorAll("[data-peer-frame] iframe").forEach((f) => tellPeer(f                     ));
+}
+
+function fitSessionFrames()       {
+  const vv = window.visualViewport;
+  if (!vv || vv.scale !== 1 || vv.height <= 0) return;
+  const root = document.documentElement;
+  const reduced = vv.height < window.innerHeight;
+  if (reduced) root.style.setProperty("--mh-viewport", Math.floor(vv.height) + "px");
+  else root.style.removeProperty("--mh-viewport");
+  root.toggleAttribute("data-visual-fit", reduced);
+  const active = document.activeElement;
+  if (reduced && active instanceof HTMLIFrameElement && active.closest(".mh-frame")) {
+    active.scrollIntoView({ block: "nearest" });
+  }
 }
 
 function tellPeer(f                   )       {
@@ -3537,12 +3795,26 @@ function setDrawer(s           , open         )       {
   shell.setAttribute("data-nav-hidden", String(next.navHidden));
   burger.setAttribute("aria-expanded", String(open));
   main.inert = next.pageInert;
+  const dock = q(".mh-portal-dock");
+  if (dock) dock.inert = next.pageInert;
   if (phone && open) side.querySelector             (".mh-nav a")?.focus();
   else if (phone && was) burger.focus();
 }
 
 function navShown(s           )          {
   return isPhone(s) ? q(".mh-shell")?.getAttribute("data-nav-open") === "true" : store("nav") !== "hidden";
+}
+
+function syncDockPresentation()       {
+  const menu = q("[data-act=nav-toggle]");
+  const dock = q(".mh-portal-dock");
+  const topSlot = q("[data-native-menu]");
+  if (!menu || !dock || !topSlot) return;
+  const target = document.documentElement.dataset.miosNativeDock === "true" ? topSlot : dock;
+  if (menu.parentElement === target) return;
+  const focused = document.activeElement === menu;
+  target.prepend(menu);
+  if (focused) menu.focus();
 }
 
 function peerOf(s           )                                       {
@@ -3562,6 +3834,17 @@ function renderChrome(s           )       {
   paint(q("[data-host-title]"), renderHostTitle(s.view, s.place));
   paint(q(".mh-hostlist"), renderHostList(s.view, s.place));
   paint(q('[data-head="' + s.place.page + '"]'), renderHead(s.view, s.place));
+  const context = dockContext(s.place.page);
+  const home = q("[data-dock-home]");
+  if (home) {
+    home.hidden = !context.showHome;
+    home.setAttribute("href", routeHref(s.place.host, s.view.nav[0]?.id || "home"));
+  }
+  const search = q("[data-act=dock-find]");
+  if (search) {
+    search.setAttribute("aria-label", context.search);
+    search.title = context.search;
+  }
   const item = s.view.nav.find((n) => n.id === s.place.page);
   const host = s.place.host ? findHost(s.view, s.place.host) : undefined;
   document.title = [item ? item.label : "", host ? host.label : "", s.view.title].filter(Boolean).join(" - ");
@@ -3580,8 +3863,10 @@ function renderPage(s           )       {
   const fn = RENDERERS[id];
   if (!slot || !(fn || all)) return;
   const open = new Set(Array.from(slot.querySelectorAll("details[open]"), (d) => d.getAttribute("data-desktop-host") ?? d.getAttribute("data-destination")));
+  const desktopExpanded = new Set(Array.from(slot.querySelectorAll("details[data-desktop-other][open]"),
+    (d) => d.closest("[data-desktop-slot]")?.getAttribute("data-desktop-slot")));
   const focusedDestination = document.activeElement?.closest             ("summary")?.parentElement?.dataset.destination;
-  paint(slot, id === "overview" ? overviewHtml(s, all) : all ? renderMachines(s.view, id) : fn(s.view, s.samples));
+  paint(slot, id === "overview" ? overviewHtml(s, all) : all ? renderMachines(s.view, id) : id === "desktops" ? renderDesktops(s.view, s.place.host) : fn(s.view, s.samples));
   if (id === "overview") {
     fillConfig(s);
     slot.querySelectorAll                    ("details[data-destination]").forEach((d) => {
@@ -3595,8 +3880,8 @@ function renderPage(s           )       {
   if (id === "models") fillSwarm(s);
   if (id === "apps") { fillServices(s); fillAppSearch(); }
   if (id === "desktops") {
-    slot.querySelectorAll("details[data-desktop-host]").forEach((d) => {
-      if (open.has(d.getAttribute("data-desktop-host"))) d.setAttribute("open", "");
+    slot.querySelectorAll             ("[data-desktop-host] [data-desktop-slot]").forEach((d) => {
+      if (desktopExpanded.has(d.getAttribute("data-desktop-slot"))) d.dataset.desktopExpanded = "1";
     });
     loadOpenDesktops(s);
   }
@@ -3655,8 +3940,17 @@ function selfLive(s           )       {
 }
 
 function loadOpenDesktops(s           )       {
-  renderDelivery(s);
-  document.querySelectorAll(".mh-page:not([hidden]) details[data-desktop-host][open]").forEach((d) => void loadDesktops(s, d.getAttribute("data-desktop-host") || ""));
+  const cards = Array.from(document.querySelectorAll(".mh-page:not([hidden]) [data-desktop-host] [data-desktop-slot]"));
+  void (async () => {
+    for (const slot of cards) {
+      if (!slot.isConnected) return;
+      await loadDesktops(s, slot.getAttribute("data-desktop-slot") || "");
+    }
+  })();
+}
+
+function peerUsesFrame(host         , page        )          {
+  return host.online && !(host.kind === "mios" && page === "desktops");
 }
 
 function showPeer(s           )       {
@@ -3665,7 +3959,7 @@ function showPeer(s           )       {
   if (!peer || !box) return;
   const host = peer.host;
   const label = (s.view.nav.find((n) => n.id === s.place.page) || { label: "" }).label;
-  const src = !host || !host.online ? ""
+  const src = !host || !peerUsesFrame(host, s.place.page) ? ""
     : host.kind === "device" ? deviceFrameHref(host.portal, window.location, s.view.suffix)
     : host.portalUp !== false && host.kind === "mios" ? frameHref(host.portal, s.place.page, window.location, s.view.suffix) : "";
   const title = q("[data-peer-title]");
@@ -3675,13 +3969,21 @@ function showPeer(s           )       {
   paint(q("[data-peer-state]"), why);
   box.hidden = Boolean(why);
   q('.mh-page[data-page="@peer"]')?.toggleAttribute("data-framed", !why);
-  if (why) { loadOpenDesktops(s); return; }
+  if (why) {
+    if (s.place.page === "desktops" && host?.kind === "mios") box.querySelector("iframe")?.remove();
+    loadOpenDesktops(s);
+    return;
+  }
   let f = box.querySelector("iframe");
   if (!f) {
     f = document.createElement("iframe");
     box.appendChild(f);
   }
   f.title = label + " on " + (host ? host.label : "");
+  if (host && host.kind === "device") {
+    f.setAttribute("allow", DEVICE_FRAME_ALLOW);
+    f.setAttribute("allowfullscreen", "");
+  }
   if (f.getAttribute("src") !== src) f.src = src;
 }
 
@@ -4010,7 +4312,16 @@ function paintDesktops(s           , host        )       {
   const facts = s.desktops[host];
   if (!slot || !facts) return;
   const dv = desktopOptions(facts, s.view.join);
-  slot.innerHTML = renderIdeTiles(ideTiles(facts)) + renderDesktopOptions(filterDelivery(dv, s.delivery), dv.state, dv.detail);
+  const launch = !!slot.closest("[data-desktop-host]");
+  if (launch && facts.host.toLowerCase() !== host.toLowerCase()) {
+    slot.innerHTML = renderState("error", "Desktop inventory does not match this machine.");
+    return;
+  }
+  const expanded = slot.dataset.desktopExpanded === "1" || !!slot.querySelector("details[data-desktop-other][open]");
+  delete slot.dataset.desktopExpanded;
+  slot.innerHTML = launch ? renderDesktopLaunch(dv.options, dv.state, dv.detail, ideTiles(facts)) :
+    renderIdeTiles(ideTiles(facts)) + renderDesktopOptions(filterDelivery(dv, s.delivery), dv.state, dv.detail);
+  if (expanded) slot.querySelector("details[data-desktop-other]")?.setAttribute("open", "");
 }
 
 function copyText(text        )          {
@@ -4049,12 +4360,98 @@ async function fetchDesktops(s           , host        )                   {
 async function loadDesktops(s           , host        )                {
   if (s.pending[host]) return;
   if (await fetchDesktops(s, host)) {
-    renderDelivery(s);
     paintDesktops(s, host);
     return;
   }
   const slot = desktopSlot(host);
-  if (slot) slot.innerHTML = renderState("error", "The desktop sessions could not be listed.", "Close this card and open it again to try once more.");
+  if (slot) slot.innerHTML = renderState("error", "The desktop sessions could not be listed.", "Return to this page to try once more.");
+}
+
+function desktopNavigation(win        , href        )          {
+  if (!PORTAL_DESKTOP.test(href)) return false;
+  try {
+    const top = win.top;
+    if (!top || top.location.origin !== win.location.origin) return false;
+    top.location.assign(href);
+    return true;
+  } catch (_e) { return false; }
+}
+
+const DESK_WAIT_MS = 15000;
+const DESK_RETRIES = 2;
+let closeDesk                                   = null;
+
+function openPeerDesktop(src        , link        )       {
+  if (closeDesk) return;
+  const origin = new URL(src).origin;
+  const name = new URL(src).hostname.split(".")[0];
+  const opener = document.activeElement                      ;
+  const shell = q(".mh-shell");
+  const layer = document.createElement("div");
+  layer.className = "mh-over";
+  layer.setAttribute("role", "dialog");
+  layer.setAttribute("aria-label", name + " desktop");
+  layer.innerHTML = '<div class="mh-over-bar"><p role="status">Opening ' + esc(name) + '…</p><button type="button" class="mh-btn">Close</button></div>' +
+    '<iframe title="' + esc(name) + ' desktop" allow="clipboard-read; clipboard-write; fullscreen; keyboard-map; microphone; autoplay" allowfullscreen></iframe>';
+  const frame = layer.querySelector("iframe")                     ;
+  const close = layer.querySelector("button")                     ;
+  const viewport = q("meta[name=viewport]");
+  const normal = viewport?.getAttribute("content") || "";
+  viewport?.setAttribute("content", normal + ", maximum-scale=1");
+  let asked = 0;
+  const wait = window.setTimeout(() => {
+    const p = layer.querySelector("p");
+    if (p) p.innerHTML = "If " + esc(name) + ' shows no sign-in or desktop here, <a href="' + esc(link) + '" target="_top" rel="noopener">open its own Portal</a>.';
+  }, DESK_WAIT_MS);
+  const fit = ()       => {
+    const vv = window.visualViewport;
+    const pad = getComputedStyle(layer);
+    const areas = parseFloat(pad.paddingTop) + parseFloat(pad.paddingBottom);
+    layer.removeAttribute("style");
+    if (vv && vv.scale === 1 && vv.height > 0 && vv.height < layer.offsetHeight - areas - 1) {
+      layer.style.top = vv.offsetTop + "px";
+      layer.style.height = vv.height + "px";
+    }
+    if (!layer.hasAttribute("data-ready")) return;
+    frame.contentWindow?.postMessage({ mios: "insets", top: parseFloat(pad.paddingTop), right: parseFloat(pad.paddingRight),
+      bottom: layer.style.height ? 0 : parseFloat(pad.paddingBottom), left: parseFloat(pad.paddingLeft) }, origin);
+  };
+  const heard = (e              )       => {
+    if (e.source !== frame.contentWindow || e.origin !== origin) return;
+    const what = (e.data                            )?.mios;
+    if (what === "desktop-ready") { window.clearTimeout(wait); layer.setAttribute("data-ready", ""); fit(); frame.focus(); }
+    else if (what === "desktop-close") closeDesk?.(true);
+    else if (what === "ready" && asked < DESK_RETRIES) { asked += 1; frame.src = src; }
+  };
+  const gone = ()       => closeDesk?.(false);
+  const key = (e               )       => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeDesk?.(true); } };
+  closeDesk = (back) => {
+    closeDesk = null;
+    window.clearTimeout(wait);
+    window.removeEventListener("message", heard);
+    window.removeEventListener("popstate", gone);
+    window.removeEventListener("resize", fit);
+    window.visualViewport?.removeEventListener("resize", fit);
+    window.visualViewport?.removeEventListener("scroll", fit);
+    layer.remove();
+    viewport?.setAttribute("content", normal);
+    if (shell) shell.inert = false;
+    if (back && (window.history.state                                 )?.miosDesk) window.history.back();
+    opener?.focus();
+  };
+  close.addEventListener("click", () => closeDesk?.(true));
+  layer.addEventListener("keydown", key);
+  window.addEventListener("message", heard);
+  window.addEventListener("resize", fit);
+  window.visualViewport?.addEventListener("resize", fit);
+  window.visualViewport?.addEventListener("scroll", fit);
+  window.history.pushState({ miosDesk: true }, "");
+  window.addEventListener("popstate", gone);
+  if (shell) shell.inert = true;
+  frame.src = src;
+  document.body.append(layer);
+  fit();
+  close.focus();
 }
 
 function confirmed(el         )          {
@@ -4076,6 +4473,14 @@ function wire(s           )       {
     const act = t.closest("[data-act]");
     const name = act ? act.getAttribute("data-act") : "";
     const value = (act && act.getAttribute("data-value")) || "";
+    if (name === "dock-find") {
+      if (s.place.page === "home") askForm()?.input.focus();
+      else {
+        setDrawer(s, true);
+        q("[data-act=nav-filter]")?.focus();
+      }
+      return;
+    }
     if (name === "nav-toggle") { setDrawer(s, !navShown(s)); return; }
     if (name === "copy") { toast(copyText(value) ? "Copied" : "Copy refused: select the text instead", true); return; }
     if (name === "nav-close") { setDrawer(s, false); return; }
@@ -4106,6 +4511,17 @@ function wire(s           )       {
     if (name === "term-embed" && act) { e.preventDefault(); embedTerminal(act.getAttribute("data-src") || "", act.getAttribute("data-title") || "Terminal"); return; }
     if (name === "term-close" && act) { act.closest(".mh-frame")?.remove(); return; }
     if (name === "rdp-file" && act) { if (confirmed(act)) downloadRdp(act.getAttribute("data-file") || "", act.getAttribute("data-name") || ""); return; }
+    if (name === "desktop-launch" && act) {
+      if (desktopNavigation(window, act.getAttribute("href") || "")) e.preventDefault();
+      else act.setAttribute("target", "_top");   // framed by another machine's page: leave its frame, which may not show a desktop
+      return;
+    }
+    if (name === "desktop-over" && act) {
+      const link = act.getAttribute("href") || "";
+      const src = embedded ? "" : peerDesktopHref(link, window.location, s.view.suffix);
+      if (src && !e.ctrlKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); openPeerDesktop(src, link); }
+      return;
+    }
     if (name === "launch" && act) { if (!confirmed(act)) e.preventDefault(); return; }
     if (name === "delivery") {
       s.delivery = store("delivery", value || "both");
@@ -4200,7 +4616,10 @@ function wire(s           )       {
     if (e.key === "Enter" && (e.target           ).getAttribute("data-act") === "nav-filter") q(".mh-nav a")?.click();
   });
   if (!embedded) window.matchMedia("(prefers-color-scheme:light)").addEventListener("change", () => setMode(s.boot));
+  window.visualViewport?.addEventListener("resize", fitSessionFrames);
+  fitSessionFrames();
   window.addEventListener("resize", () => {
+    fitSessionFrames();
     const main = q("#mh-main");
     if (main && !isPhone(s)) main.inert = false;
   });
@@ -4267,7 +4686,10 @@ function bootPortalHome()       {
   setStyle(boot, boot.phone_max_px);
   root.innerHTML = renderShell(view, place);
   if (embedded) [document.documentElement, q(".mh-shell")].forEach((el) => el?.setAttribute("data-embed", "true"));
+  syncDockPresentation();
+  new MutationObserver(syncDockPresentation).observe(document.documentElement, { attributes: true, attributeFilter: ["data-mios-native-dock"] });
   wire(s);
+  watchWallpaper(boot);
   setMode(boot);
   if (!isPhone(s)) setDrawer(s, navShown(s));
   if (window.location.pathname === "/") window.history.replaceState(null, "", routeHref(place.host, place.page, place.item));

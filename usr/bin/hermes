@@ -1,40 +1,4 @@
-#!/usr/bin/env bash
-# AI-hint: Thin wrapper for the Hermes-Agent CLI located in the system venv; provides interactive chat, gateway status, and kanban commands by proxying to the native hermes binary at /usr/lib/mios/agents/.venv/bin/hermes.
-# AI-related: /usr/lib/mios/agents/.venv/bin/hermes., /usr/lib/mios/agents/.venv, /usr/lib/mios/agents/.venv/bin/hermes, mios-hermes, mios-hermes-firstboot, hermes-agent.service
-set -euo pipefail
-
-HERMES_BIN=/usr/lib/mios/agents/.venv/bin/hermes
-if [[ ! -x "$HERMES_BIN" ]]; then
-    echo "Hermes: direct install not found at $HERMES_BIN" >&2
-    echo "  the Hermes-Agent host install hasn't run" >&2
-    echo "" >&2
-    exit 127
-fi
-
-# Hermes's own web tools read SEARXNG_URL / FIRECRAWL_API_URL. hermes-worker.service
-# sets them; an interactive `hermes` (the MiOS-Hermes TUI) did not, so its
-# web_search failed with "Web tools are not configured". Fill only unset values,
-# from the layered SSOT ([urls], [network].loopback, [ports]); install.env is not
-# readable by the operator.
-_mios_lib="$(cd "$(dirname "$(readlink -f "$0")")/../lib/mios" 2>/dev/null && pwd || true)"
-if [[ -n "$_mios_lib" && -r "$_mios_lib/mios_toml.py" ]] \
-   && [[ -z "${SEARXNG_URL:-}" || -z "${FIRECRAWL_API_URL:-}" || -z "${MIOS_CRAWL_SERVICE_URL:-}" ]]; then
-    while IFS='=' read -r _k _v; do
-        if [[ -n "$_k" && -n "$_v" && -z "${!_k:-}" ]]; then
-            export "${_k}=${_v}"
-        fi
-    done < <(MIOS_LIB="$_mios_lib" python3 -c '
-import os, sys
-sys.path.insert(0, os.environ["MIOS_LIB"])
-import mios_toml
-x = mios_toml.resolved_export
-lo = x("MIOS_NETWORK_LOOPBACK")
-for k, v in (("SEARXNG_URL", x("MIOS_URLS_SEARXNG")),
-             ("FIRECRAWL_API_URL", "http://%s:%s" % (lo, x("MIOS_PORTS_FIRECRAWL")) if lo else ""),
-             ("MIOS_CRAWL_SERVICE_URL", "http://%s:%s" % (lo, x("MIOS_PORTS_CRAWL4AI")) if lo else "")):
-    if v.startswith("http") and not v.endswith(":"):
-        print("%s=%s" % (k, v))
-' 2>/dev/null || true)
-fi
-
-exec "$HERMES_BIN" "$@"
+#!/bin/sh
+# AI-hint: Compatibility entry point for the Hermes agent CLI; command and layered web-tool setup live in the MiOS verb dispatcher.
+# AI-related: usr/bin/mios, usr/share/mios/mios.toml [verbs], [agent_cli]
+exec /usr/bin/mios hermes "$@"

@@ -17,6 +17,32 @@ fi
 
 log() { printf '[57-mios-sys-build] %s\n' "$*"; }
 
+_write_forge_receipt() {
+    local path="$1"; shift
+    python3 - "$path" "$@" <<'PYRECEIPTFORGE'
+import json,os,re,sys,tempfile
+path,ref,commit,base,base_digest,builder,builder_digest,patch,digest=sys.argv[1:]
+hex64=r"[0-9a-f]{64}"
+if not re.fullmatch(r"v?[0-9]+(?:\.[0-9]+)*",ref) or not re.fullmatch(r"[0-9a-f]{40}",commit): raise SystemExit("invalid Forge source provenance")
+if not base or not builder or not all(re.fullmatch("sha256:"+hex64,v) for v in (base_digest,builder_digest,digest)) or not re.fullmatch(hex64,patch): raise SystemExit("invalid Forge image provenance")
+payload={"source_ref":ref,"source_commit":commit,"base_image":base,"base_digest":base_digest,"builder_image":builder,"builder_digest":builder_digest,"patch_sha256":patch,"image_digest":digest,"stdin_password":1}
+directory=os.path.dirname(os.path.abspath(path)); os.makedirs(directory,mode=0o755,exist_ok=True)
+fd,tmp=tempfile.mkstemp(prefix=".forge-build.",dir=directory,text=True)
+try:
+    with os.fdopen(fd,"w",encoding="utf-8") as stream: json.dump(payload,stream,sort_keys=True,indent=2); stream.write("\n"); stream.flush(); os.fsync(stream.fileno())
+    os.chmod(tmp,0o644); os.replace(tmp,path)
+finally:
+    if os.path.exists(tmp): os.unlink(tmp)
+PYRECEIPTFORGE
+}
+
+if [[ "${1:-}" == --write-forge-receipt ]]; then
+    [[ "$#" == 10 ]] || { log "ERROR: receipt writer expects path and eight provenance values"; exit 2; }
+    shift
+    _write_forge_receipt "$@"
+    exit 0
+fi
+
 # A login shell may point podman at the socket of the running system (CONTAINER_HOST). That podman has no --root, and
 # the build and the prune below would run in the live image store.
 _podman_local() {
@@ -164,6 +190,18 @@ build_image_with_retry() {
     log "Image $target_tag verified successfully"
 }
 
+# Validate the requested sandbox inputs before mutating the export store.
+if [[ "${1:-}" == --coderun-sandbox ]]; then
+    [[ "$#" == 3 && -d "$2" && ! -L "$2" ]] || {
+        log "ERROR: sandbox bake expects a real source directory and tool shim"; exit 2;
+    }
+    for sandbox_input in "$2/Dockerfile" "$2/exec-init.c" "$3"; do
+        [[ -f "$sandbox_input" && ! -L "$sandbox_input" ]] || {
+            log "ERROR: sandbox bake inputs must be regular files, not symlinks"; exit 2;
+        }
+    done
+fi
+
 log "Building localhost/mios-base"
 build_image_with_retry "localhost/mios-base:latest" "/usr/share/mios/base" \
   --build-arg MIOS_BASE_IMAGE="$BASE" \
@@ -171,9 +209,17 @@ build_image_with_retry "localhost/mios-base:latest" "/usr/share/mios/base" \
   --build-arg "MIOS_AGENT_CLI_BUILD_PACKAGES=${MIOS_AGENT_CLI_BUILD_PACKAGES:?SSOT packages.agent_cli_build unresolved}" \
   --build-context mios=/
 
-if [[ "${1:-}" == "--base-only" ]]; then
-    exit 0
-fi
+case "${1:-}" in
+    --base-only)
+        exit 0 ;;
+    --coderun-sandbox)
+        sandbox_ctx="$(mktemp -d "$SCRATCH/tmp/coderun-context.XXXXXXXX")"
+        trap 'rm -rf -- "$sandbox_ctx"' EXIT
+        install -m 0644 -- "$2/Dockerfile" "$2/exec-init.c" "$sandbox_ctx/"
+        install -m 0644 -- "$3" "$sandbox_ctx/mios_tools.py"
+        build_image_with_retry "localhost/mios-coderun-sandbox:latest" "$sandbox_ctx" --pull=missing
+        exit 0 ;;
+esac
 
 log "Building localhost/mios-sys"
 build_image_with_retry "localhost/mios-sys" "/usr/share/mios/sys" \
@@ -262,6 +308,18 @@ build_image_with_retry "$_forge_image" "/usr/share/mios/forge" \
   --build-arg "PATCH_SHA256=$_forge_patch_sha" --build-arg "BUILD_JOBS=$_forge_jobs" \
   --build-arg "GO_MEMORY_LIMIT=$_forge_go_memory"
 
+# Reject a successful build that did not retain the exact source and patch provenance.
+_forge_digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect "$_forge_image" --format '{{.Digest}}')"
+[[ "$_forge_digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { log "ERROR: Forge image digest is invalid"; exit 1; }
+_forge_labels="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect "$_forge_image" --format '{{json .Labels}}')"
+python3 - "$_forge_labels" "$_forge_ref" "$_forge_commit" "$_forge_patch_sha" <<'PYVERIFYFORGE' || { log "ERROR: Forge image provenance labels mismatch"; exit 1; }
+import json,sys
+l=json.loads(sys.argv[1])
+assert l.get("org.mios.forge.source-ref")==sys.argv[2]
+assert l.get("org.mios.forge.source-commit")==sys.argv[3]
+assert l.get("org.mios.forge.patch-sha256")==sys.argv[4]
+assert l.get("org.mios.forge.stdin-password")=="1"
+PYVERIFYFORGE
 SBOM_DIR="${SBOM_DIR:-/usr/share/mios/artifacts/sbom}"
 # Validate every local producer output before changing any SBOM or provenance file.
 _sbom_images=("localhost/mios-base:latest" "localhost/mios-sys:latest" "localhost/mios-cuda:latest"
@@ -311,11 +369,8 @@ awk -F '\t' -v OFS='\t' -v fresh="$_sbom_fresh" '
 chmod 0644 "$_sbom_tmp"
 mv -f -- "$_sbom_tmp" "$SBOM_DIR/bound-images.tsv"
 rm -f -- "$_sbom_updates"
-python3 - "$SBOM_DIR/forge-build.json" "$_forge_ref" "$_forge_commit" "$_forge_base" "$_forge_base_digest" "$_forge_builder" "$_forge_builder_digest" "$_forge_patch_sha" "$_forge_digest" <<'PYFORGE'
-import json, sys
-keys=("source_ref","source_commit","base_image","base_digest","builder_image","builder_digest","patch_sha256","image_digest")
-with open(sys.argv[1],"w",encoding="utf-8") as stream:json.dump(dict(zip(keys,sys.argv[2:])),stream,indent=2)
-PYFORGE
+_forge_receipt="${MIOS_FORGE_BUILD_RECEIPT:-$SBOM_DIR/forge-build.json}"
+_write_forge_receipt "$_forge_receipt" "$_forge_ref" "$_forge_commit" "$_forge_base" "$_forge_base_digest" "$_forge_builder" "$_forge_builder_digest" "$_forge_patch_sha" "$_forge_digest"
 install -m 0644 "$_native_dir/manifest.json" "$SBOM_DIR/llamacpp-native-build.json"
 
 log "Pruning build-stage images from ${STORE}"

@@ -28,10 +28,12 @@ _CANONICAL_SECTIONS = {
     'install', 'sbom', 'vfio', 'cat', 'git_pre_commit', 'templates_parity', 'template_exclude',
     'template_script_rules', 'template_registry', 'langx', 'template_validation', 'template_gate', 'hostshim',
     'namespace_census', 'eval', 'determinism', 'tools', 'user_preset', 'mons_install', 'mons_persistence',
-    'windows_quadlets', 'testlib', 'repro_gate', 'namespace_bijection', 'verify_snapshot', 'edge',
+    'windows_quadlets', 'testlib', 'repro_gate', 'namespace_bijection', 'verify_snapshot', 'edge', 'android',
     'security_enroll', 'typing', 'cli_contract', 'materialize', 'env_alias_guard', 'supply_chain',
     'snapshots', 'projector_coverage', 'selinux', 'presets', 'devcontainer', 'scripts',
-    'monitor', 'shared_login', 'k3s', 'ps5', 'ide', 'layers', 'atlas'
+    'monitor', 'shared_login', 'k3s', 'ps5', 'ide', 'layers', 'atlas',
+    # GameMode vendor policy must round-trip; per-session state and peer overlays are not vendor rows.
+    'gaming',
 }
 
 def _typed_config():

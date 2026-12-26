@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# AI-hint: Stdlib assert-test for mios_dag_exec (refactor R8 DAG execution wave).
-# AI-related: ./mios_dag_exec.py
-# AI-functions: test
+# AI-hint: Offline unit tests for mios_dag_exec (refactor R8 DAG execution wave).
+# AI-related: usr/lib/mios/agent-pipe/mios_dag_exec.py
+# AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Offline assert-script for mios_dag_exec. Run: python test_mios_dag_exec.py"""
 import asyncio
 

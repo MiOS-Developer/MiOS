@@ -35,8 +35,10 @@ gate instead of dropping out of the list.
 | `docs/design/doc-peer-os-landscape.md` | Minimal/Immutable Container-Host + AI-OS Peer Landscape for MiOS. |
 | `docs/design/doc-postgresos-accounts.md` | DB-Driven Cross-Platform Account Architecture for MiOS ("PostgresOS"). |
 | `docs/design/doc-rust-static-port.md` | doc-rust-static-port.md — The engineering plan that implements ADR-0021: converting the entire script corpus (bash / PowerShell / Python) into static Rust binaries, per role and function, in verified... |
+| `docs/design/doc-service-families.md` | Design for minimal Fedora service families: isolated units, auth, and versioned OCI/RPM sources. Not a single privileged mega-container. |
 | `docs/design/doc-tmux-os-integration.md` | Tmux-as-OS: the dual-tier tmux topology, 'mios ai' dispatch as it actually runs, and milestone M8 -- one ratatui tmux desktop, a miosd applet, in every MiOS image, replacing today's monitors and TUIs. |
 | `docs/design/doc-unified-pipeline.md` | doc-unified-pipeline.md — The Unified MiOS Pipeline (ADR-0012). git=$ROOT unification (doc-git-root-unification.md) · **North star:** one number, one pipeline, curated shared templates, terse logs,... |
+| `docs/design/doc-worker-remote-control.md` | How a MiOS owner opts supported new workspace workers into the provider's Remote Control from the host mios.toml override, and what the workspace still owns. |
 | `docs/design/impl-db-accounts.md` | DESIGN. |
 | `docs/design/impl-mios-cat-live-boot.md` | MiOS-Cat: Flash-Tonight Deliverables. All findings confirmed on disk. Synthesis below. |
 | `docs/design/mios-desktop-continuation-handoff.md` | Operator-requested engineering handoff for live desktop ownership, HUD/session resilience, remote delivery and Controls/Tmux work. Read current state before repeating a deployment. |
@@ -52,7 +54,7 @@ gate instead of dropping out of the list.
 | `docs/design/w10-live-boot/_design.md` | W10 Design — MiOS-Cat Live-USB-to-AI-Chat (bootc-live-squashfs). Grounded against: `C:\MiOS\docs\agy\impl-mios-cat-live-boot.md` (prior WinPE-stopgap research), `C:\mios-bootstrap\cat\MiOS-Cat.bat`... |
 | `docs/design/w10-live-boot/_landing.md` | W10 — MiOS-Cat Live-Chat: Flash-Tonight Landing Plan. |
 
-<!-- derived from the AI-hint headers of 33 file(s) matching docs/design/*.md -->
+<!-- derived from the AI-hint headers of 35 file(s) matching docs/design/*.md -->
 <!-- /MIOS-GEN:index-strict:docs/design/*.md -->
 
 > Renamed from `docs/agy/`. The old name was an agent's name, and Law 5

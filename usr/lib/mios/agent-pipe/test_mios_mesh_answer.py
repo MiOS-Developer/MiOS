@@ -120,6 +120,163 @@ class MeshAnswerTests(unittest.IsolatedAsyncioTestCase):
                     [{"role": "user", "content": "capital?"}], "Sydney.", ["Canberra"], client))
 
 
+    async def test_a_processor_checks_the_answer_only_against_what_a_lane_looked_up(self):
+        # All lanes are processors (b550, Dec 19): the answer said 146 moons, a lane's web search
+        # found 293, and both were printed. The check runs on a processor when a lane looked it up.
+        async def floor_lane():
+            return FLOOR, "small"
+        posted = []
+        def reply(request):
+            posted.append(request.url.host)
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(
+                {"gap": True, "addition": "Saturn has 293 confirmed moons."})}}]})
+        with mock.patch.object(mesh_answer, "_fastest", floor_lane):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+                args = ([{"role": "user", "content": "moons?"}], "Saturn, 146.", ["Saturn has 293."], client)
+                self.assertEqual("", await mesh_answer.addition(*args))
+                self.assertEqual([], posted)
+                self.assertEqual("Saturn has 293 confirmed moons.",
+                                 await mesh_answer.addition(*args, evidence="Saturn has 293."))
+                self.assertEqual(["floor.invalid"], posted)
+
+
+class HandoffTests(unittest.IsolatedAsyncioTestCase):
+    """A busy machine that writes no word gives the answer to the machine that already thinks along with words."""
+    BUSY, IDLE = "http://busy.invalid/v1", "http://idle.invalid/v1"
+
+    def setUp(self):
+        self.requests = []
+        with open(pathlib.Path(__file__).resolve().parents[4] / "usr/share/mios/mios.toml", "rb") as handle:
+            self.handoff_s = tomllib.load(handle)["dispatch"]["answer_handoff_s"]
+        registry = {"node:idle": {"endpoint": self.IDLE, "model": "peer-model", "lane": "cpu"}}
+
+        async def first(*_args, **_kwargs):
+            return self.BUSY, "local-model"
+
+        async def after(_tried):
+            return None
+
+        async def council(_messages, emit_event=None, **_kwargs):
+            who = sse.ParticipantStream("c", "node:idle", model="peer-model", lane="cpu", stage="council",
+                                        endpoint=self.IDLE)
+            for kind, text in (("start", None), ("content", "Light"), ("done", None)):
+                await emit_event(who.event(kind, text=text))
+            return []
+        for patch in (
+                mock.patch.multiple(lanes, _pick_inference_backend=first, _pick_tool_backend_alternative=after,
+                                    _inference_headers=lambda url: {}, _is_remote_endpoint=lambda url: True,
+                                    is_cpu_node_endpoint=lambda url: False),
+                mock.patch.multiple(fanout, _AGENT_REGISTRY=registry, tools_council=council),
+                mock.patch.dict(fanout._TC, {"binding": None}),
+                mock.patch.object(mesh_answer, "ADDITIONS", False),
+                mock.patch.object(mesh_answer, "HANDOFF_S", self.handoff_s / 100),
+                mock.patch.object(mesh_answer, "drain_stream_task",
+                                  functools.partial(sse.drain_stream_task, keepalive_s=0.05))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    async def ask(self, busy):
+        def respond(request):
+            body = json.loads(request.content)
+            self.requests.append((request.url.host, body["model"]))
+            return busy() if request.url.host == "busy.invalid" else words("Light ", "scatters.")
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            response = await mesh_answer.respond(
+                {"messages": [{"role": "user", "content": "q"}], "stream": False}, client, chat_id="c", model="MiOS AI")
+            return json.loads(response.body)
+
+    def test_the_handoff_time_is_in_the_ssot(self):
+        self.assertGreater(self.handoff_s, 0)
+
+    async def test_a_busy_machine_gives_the_answer_away(self):
+        class Silent(httpx.AsyncByteStream):      # a machine too busy to say a word
+            async def __aiter__(self):
+                await asyncio.sleep(3600)
+                yield b""
+        body = await asyncio.wait_for(self.ask(lambda: httpx.Response(200, stream=Silent())), 10)
+        self.assertEqual("Light scatters.", body["choices"][0]["message"]["content"])
+        self.assertEqual([("busy.invalid", "local-model"), ("idle.invalid", "peer-model")], self.requests)
+
+    async def test_a_machine_that_fails_without_a_word_gives_the_answer_away(self):
+        body = await asyncio.wait_for(self.ask(lambda: words(finish="stop")), 10)
+        self.assertEqual("Light scatters.", body["choices"][0]["message"]["content"])
+
+    async def test_a_machine_that_speaks_keeps_the_answer(self):
+        body = await asyncio.wait_for(self.ask(lambda: words("Rayleigh.")), 10)
+        self.assertEqual("Rayleigh.", body["choices"][0]["message"]["content"])
+        self.assertEqual([("busy.invalid", "local-model")], self.requests)
+
+    async def test_a_machine_that_began_and_then_pauses_keeps_the_answer(self):
+        # Live Dec 19: "The" then a long pause, and a second answer was spliced on ("TheSunlight ...").
+        pause = self.handoff_s / 100 * 3
+
+        class Slow(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                for text in ("The ", "sky."):
+                    yield ("data: " + json.dumps({"choices": [
+                        {"index": 0, "delta": {"content": text}, "finish_reason": None}]}) + "\n\n").encode()
+                    await asyncio.sleep(pause)
+                yield ("data: " + json.dumps({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+                       + "\n\ndata: [DONE]\n\n").encode()
+        body = await asyncio.wait_for(self.ask(lambda: httpx.Response(200, stream=Slow())), 10)
+        self.assertEqual("The sky.", body["choices"][0]["message"]["content"])
+        self.assertEqual([("busy.invalid", "local-model")], self.requests)
+
+
+class ThinkingRoomTests(unittest.IsolatedAsyncioTestCase):
+    """A lane that thinks gets room for its thinking on top of its reply, so the thinking is not cut off."""
+
+    async def asked(self, template, read_tools=None):
+        with open(pathlib.Path(__file__).resolve().parents[4] / "usr/share/mios/mios.toml", "rb") as handle:
+            dispatch = tomllib.load(handle)["dispatch"]
+        bodies = []
+        registry = {"node:peer": {"endpoint": "http://peer.invalid/v1", "model": "m", "lane": "cpu",
+                                  "chat_template_kwargs": template}}
+
+        async def live():
+            return set(registry)
+
+        async def stream(name, cfg, body, headers, client, q, prefer_cpu=False):
+            bodies.append(body)
+            return name, "ok"
+
+        async def client():
+            return None
+        with mock.patch.object(fanout, "_AGENT_REGISTRY", registry), mock.patch.dict(fanout._TC, {
+                "enabled": True, "live": live, "stream": stream, "client": client, "tool_backend": None,
+                "binding": None, "beside": True, "max_tokens": dispatch["council_review_max_tokens"],
+                "thinking_max_tokens": dispatch["council_thinking_max_tokens"], "timeout_s": 5,
+                "read_tools": read_tools}):
+            async def sink(_event):
+                return None
+            await fanout.tools_council([{"role": "user", "content": "q"}], emit_event=sink)
+        self.body = bodies[0]
+        return bodies[0]["max_tokens"], dispatch
+
+    async def test_thinking_has_room_of_its_own(self):
+        tokens, dispatch = await self.asked({})
+        self.assertGreater(dispatch["council_thinking_max_tokens"], 0)
+        self.assertEqual(dispatch["council_review_max_tokens"] + dispatch["council_thinking_max_tokens"], tokens)
+
+    async def test_a_lane_that_does_not_think_gets_its_reply_budget(self):
+        tokens, dispatch = await self.asked({"enable_thinking": False})
+        self.assertEqual(dispatch["council_review_max_tokens"], tokens)
+
+
+    async def test_every_lane_may_look_things_up_but_not_change_them(self):
+        lookup = {"type": "function", "function": {"name": "web_search", "parameters": {"type": "object"}}}
+        await self.asked({}, read_tools=lambda: [lookup])
+        self.assertEqual(([lookup], "auto", True),
+                         (self.body["tools"], self.body["tool_choice"], self.body["_keep_thinking"]))
+        await self.asked({})
+        self.assertEqual("none", self.body["tool_choice"])
+        self.assertNotIn("tools", self.body)
+
+    def test_lanes_look_things_up_by_default(self):
+        with open(pathlib.Path(__file__).resolve().parents[4] / "usr/share/mios/mios.toml", "rb") as handle:
+            self.assertIs(True, tomllib.load(handle)["dispatch"]["council_tools"])
+
+
 class CouncilLaneTests(unittest.IsolatedAsyncioTestCase):
     NODES = {"node:card": ("gpu", "http://peer.invalid:1/v1", "one"), "node:beside": ("cpu", "http://peer.invalid:2/v1", "one"),
              "node:here": ("cpu", "http://localhost:3/v1", "two")}
@@ -141,6 +298,19 @@ class CouncilLaneTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_every_other_lane_thinks_along(self):
         self.assertEqual({"node:beside", "node:here"}, await self.lanes("http://peer.invalid:1/v1", True))
+
+    async def test_the_lane_that_writes_never_also_thinks_along(self):
+        # Live Dec 19 (b550): the answer's one-slot lane also thought along and kept the answer waiting.
+        registry = {name: {"lane": lane, "endpoint": url, "model": "m", "blade": blade}
+                    for name, (lane, url, blade) in self.NODES.items()}
+
+        async def live():
+            return set(registry)
+        with mock.patch.multiple(fanout, _AGENT_REGISTRY=registry, COUNCIL_MAX_DEFAULT=8), \
+                mock.patch.dict(fanout._TC, {"enabled": True, "live": live, "tool_backend": None, "binding": None,
+                                             "beside": True}):
+            lanes_now = {name for name, _cfg in await fanout.council_lanes(("http://127.0.0.1:3/v1", "other"))}
+        self.assertEqual({"node:card", "node:beside"}, lanes_now)
 
     async def test_the_machine_that_answers_is_left_alone(self):
         self.assertEqual({"node:here"}, await self.lanes("http://peer.invalid:1/v1", False))

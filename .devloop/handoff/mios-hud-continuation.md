@@ -36,7 +36,7 @@ Live Codespace, physical input, full image and R4 acceptance remain open.
 <!-- AI-hint: Historical source-stage receipt; current summary above supersedes earlier unrun or branch-pickup notes. -->
 
 <!-- AI-hint: Finite HUD source recovery, tall-tile budget repair and pending native verification. -->
-<!-- AI-related: tools/native/mios-mons/src/hud.rs, handoff.md, tasks.jsonl task_3778/task_3779 -->
+<!-- AI-related: tools/native/mios-mons/src/hud.rs, handoff.md, tasks.jsonl -->
 # HUD continuation milestone
 
 Lane: `mios-hud-continuation`. Base: main
