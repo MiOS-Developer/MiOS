@@ -17,6 +17,31 @@ for _arg in "$@"; do
     esac
 done
 
+# task_2028: the orchestration is `miosd dotfiles sync`; this script is the thin shim plus the bash fallback.
+# Gate: MIOS_NATIVE_SYNC_THEME, else [migration].use_native_sync_theme (user > host > vendor), default on.
+_native="${MIOS_NATIVE_SYNC_THEME:-}"
+if [[ -z "$_native" ]]; then
+    for _t in "${MIOS_USER_TOML:-${HOME:-/nonexistent}/.config/mios/mios.toml}" \
+              "${MIOS_HOST_TOML:-/etc/mios/mios.toml}" \
+              "${MIOS_VENDOR_TOML:-/usr/share/mios/mios.toml}"; do
+        [[ -r "$_t" ]] || continue
+        _v="$(sed -n '/^\[migration\]/,/^\[/{s/^use_native_sync_theme[[:space:]]*=[[:space:]]*\([a-z]*\).*/\1/p}' "$_t" | head -n1)"
+        [[ -z "$_v" ]] || { _native="$_v"; break; }
+    done
+fi
+if [[ "${_native:-true}" != "false" && "${_native:-true}" != "0" ]] && command -v miosd >/dev/null 2>&1; then
+    _flags=()
+    for _arg in "$@"; do
+        case "$_arg" in --bridge-only|--check|--apply-home) _flags+=("$_arg") ;; esac
+    done
+    export MIOS_SYNC_THEME_LIBEXEC="${MIOS_SYNC_THEME_LIBEXEC:-$(dirname "$0")}"
+    miosd dotfiles sync --global ${_flags[@]+"${_flags[@]}"} && exit 0 || _rc=$?
+    # 2 = this miosd predates the subcommand (clap usage error); 126 = present but the host refuses to
+    # run it; 127 = gone between the lookup and the call: degrade open to bash.
+    [[ "$_rc" == 2 || "$_rc" == 126 || "$_rc" == 127 ]] || exit "$_rc"
+    echo "[mios-sync-theme] miosd unavailable (rc=$_rc); using the bash path" >&2
+fi
+
 command -v python3 >/dev/null 2>&1 || {
     echo "[mios-sync-theme] python3 not found" >&2
     exit 1
