@@ -262,24 +262,16 @@ def load_config(data: Dict[str, Any], profile: str = "mios-xbox") -> Dict[str, A
     winfsp_up = _dig(xb, "guest_tools", "winfsp", "upstream") or ""
     m = re.fullmatch(r"https://github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?/?", str(winfsp_up))
     cfg: Dict[str, Any] = {
-        "profile": profile,
-        "uup_provider": src.get("provider"),
-        "uup_channel": src.get("channel") or ed.get("uup_channel"),
-        "uup_arch": src.get("arch") or ed.get("uup_arch"),
-        "uup_edition": src.get("edition"),
-        "uup_lang": _lang_tag(lang) if lang else None,
-        "virtio_iso": _dig(xb, "drivers", "virtio_win", "upstream"),
-        "qemu_ga_dir": _dig(xb, "guest_tools", "qemu_ga", "upstream"),
-        "qemu_ga_msi": _dig(xb, "guest_tools", "qemu_ga", "package"),
+        "profile": profile, "uup_provider": src.get("provider"), "uup_edition": src.get("edition"),
+        "uup_channel": src.get("channel") or ed.get("uup_channel"), "uup_arch": src.get("arch") or ed.get("uup_arch"),
+        "uup_lang": _lang_tag(lang) if lang else None, "virtio_iso": _dig(xb, "drivers", "virtio_win", "upstream"),
+        "qemu_ga_dir": _dig(xb, "guest_tools", "qemu_ga", "upstream"), "qemu_ga_msi": _dig(xb, "guest_tools", "qemu_ga", "package"),
         "virtio_gt_msi": _dig(xb, "guest_tools", "virtio_win_guest_tools", "file"),
         "virtio_bundle": _dig(xb, "guest_tools", "virtio_win_guest_tools", "bundle"),
-        "winfsp_repo": m.group(1) if m else None,
-        "winfsp_asset": _dig(xb, "guest_tools", "winfsp", "asset"),
+        "winfsp_repo": m.group(1) if m else None, "winfsp_asset": _dig(xb, "guest_tools", "winfsp", "asset"),
         "webview2_fwlink": _dig(xb, "baked", "webview2", "upstream"),
-        "converter_upstream": _dig(xb, "build", "converter", "upstream"),
-        "converter_subdir": _dig(xb, "build", "converter", "subdir"),
-        "converter_channel": _dig(xb, "build", "converter", "channel"),
-        "converter_entry": _dig(xb, "build", "converter", "entry"),
+        "converter_upstream": _dig(xb, "build", "converter", "upstream"), "converter_subdir": _dig(xb, "build", "converter", "subdir"),
+        "converter_channel": _dig(xb, "build", "converter", "channel"), "converter_entry": _dig(xb, "build", "converter", "entry"),
     }
     for tool in SHELL_TOOLS:
         mt = _GITHUB_REPO.fullmatch(str(_dig(xb, "shell", tool, "upstream") or ""))
@@ -749,6 +741,13 @@ def _resolve_lg(cfg: Dict[str, Any], http: Any, kind: str, sleep: Callable[[floa
         ids = sorted(set(re.findall(rf"/artifact/(B\d+[\w.]*-\d+-([0-9a-f]{{7,40}}))/{kind}", page)))
         match = [aid for aid, h in ids if commit.startswith(h) or h.startswith(commit)]
         if not match:
+            row_matches: list[str] = []
+            for row in re.findall(r"<tr\b[^>]*>.*?</tr>", page, re.IGNORECASE | re.DOTALL):
+                commits = re.findall(r"https://github\.com/gnif/LookingGlass/commit/([0-9a-f]{7,40})", row, re.IGNORECASE)
+                if any(commit.startswith(h.lower()) or h.lower().startswith(commit) for h in commits):
+                    row_matches.extend(re.findall(rf"/artifact/([^/\"'<>]+)/{re.escape(kind)}", row))
+            match = sorted(set(row_matches))
+        if not match:
             raise ResolveError(f"no Looking Glass {kind} build for client commit {commit[:12]} on {base}")
         aid = match[0]
     else:
@@ -868,19 +867,27 @@ def resolve_webview2(cfg: Dict[str, Any], http: Any, sleep: Callable[[float], No
     }
 
 
-def resolve_github_asset(cfg: Dict[str, Any], http: Any, tool: str,
-                         sleep: Callable[[float], None] = time.sleep, observed_ok: bool = False) -> Dict[str, Any]:
+def resolve_github_asset(cfg: Dict[str, Any], http: Any, tool: str, sleep: Callable[[float], None] = time.sleep,
+                         observed_ok: bool = False, fallback_releases: bool = False) -> Dict[str, Any]:
     """A MiOS shell tool (xbox-bm-39): the newest GitHub release's ONE asset matching the SSOT glob, anchored by the
     sha256 digest GitHub publishes for every release asset. A draft/prerelease, zero or several matching assets, or an
     asset without a sha256 digest aborts the resolve -- unless observed_ok: then the sha256 is observed at download."""
-    api = str(cfg["github_api"]).rstrip("/")
-    repo = str(cfg[f"{tool}_repo"]).strip("/")
+    api, repo = str(cfg["github_api"]).rstrip("/"), str(cfg[f"{tool}_repo"]).strip("/")
     rel = _fetch(http, f"{api}/repos/{repo}/releases/latest", sleep=sleep).json()
     if rel.get("draft") or rel.get("prerelease"):
         raise ResolveError(f"{repo} releases/latest returned a draft/prerelease")
-    tag = str(rel.get("tag_name") or "")
-    glob = str(cfg[f"{tool}_asset"])
+    tag, glob = str(rel.get("tag_name") or ""), str(cfg[f"{tool}_asset"])
     assets = [a for a in rel.get("assets") or [] if fnmatch.fnmatchcase(str(a.get("name", "")), glob)]
+    if fallback_releases and tag and not assets:
+        rels = _fetch(http, f"{api}/repos/{repo}/releases?per_page=20", sleep=sleep).json()
+        for cand in rels if isinstance(rels, list) else []:
+            if cand.get("draft") or cand.get("prerelease"):
+                continue
+            cand_tag = str(cand.get("tag_name") or "")
+            cand_assets = [a for a in cand.get("assets") or [] if fnmatch.fnmatchcase(str(a.get("name", "")), glob)]
+            if cand_tag and len(cand_assets) == 1 and str(cand_assets[0].get("digest") or "").startswith("sha256:"):
+                rel, tag, assets = cand, cand_tag, cand_assets
+                break
     if not tag or len(assets) != 1:
         raise ResolveError(f"{repo} latest release {tag!r}: expected exactly one {glob} asset, got {len(assets)}")
     a = assets[0]
@@ -907,7 +914,7 @@ def resolve_github_asset(cfg: Dict[str, Any], http: Any, tool: str,
 
 def _shell_resolver(tool: str) -> Callable[..., Dict[str, Any]]:
     def fn(cfg: Dict[str, Any], http: Any, sleep: Callable[[float], None] = time.sleep) -> Dict[str, Any]:
-        return resolve_github_asset(cfg, http, tool, sleep=sleep)
+        return resolve_github_asset(cfg, http, tool, sleep=sleep, fallback_releases=(tool == "pwsh"))
     fn.__name__ = f"resolve_{tool}"
     return fn
 
@@ -918,16 +925,10 @@ def resolve_cursor_windows(cfg: Dict[str, Any], http: Any, sleep: Callable[[floa
 
 
 RESOLVERS: Dict[str, Callable[..., Dict[str, Any]]] = {
-    "windows_uup": resolve_uup,
-    "virtio_win": resolve_virtio,
-    "qemu_ga": resolve_qemu_ga,
-    "looking_glass_host": resolve_lg_host,
-    "looking_glass_idd": resolve_lg_idd,
-    "winfsp": resolve_winfsp,
-    "webview2": resolve_webview2,
-    "uup_converter": resolve_converter,
-    **{tool: _shell_resolver(tool) for tool in SHELL_TOOLS},
-    "cursor_windows": resolve_cursor_windows,
+    "windows_uup": resolve_uup, "virtio_win": resolve_virtio, "qemu_ga": resolve_qemu_ga,
+    "looking_glass_host": resolve_lg_host, "looking_glass_idd": resolve_lg_idd, "winfsp": resolve_winfsp,
+    "webview2": resolve_webview2, "uup_converter": resolve_converter,
+    **{tool: _shell_resolver(tool) for tool in SHELL_TOOLS}, "cursor_windows": resolve_cursor_windows,
 }
 
 
@@ -941,9 +942,8 @@ def resolve_all(cfg: Dict[str, Any], http: Any, sleep: Callable[[float], None] =
         except ResolveError as e:
             raise ResolveError(f"[{name}] {e}") from None
     return {
-        "schema": SCHEMA,
+        "schema": SCHEMA, "profile": cfg["profile"],
         "generated_at": _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "profile": cfg["profile"],
         "inputs": {k: cfg[k] for k in ("uup_channel", "uup_ring", "uup_arch", "uup_edition", "uup_lang")},
         "policy": "latest-at-build; no pins; resolver failure aborts; versions recorded only here",
         "artifacts": arts,

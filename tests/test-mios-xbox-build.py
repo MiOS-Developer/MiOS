@@ -307,7 +307,10 @@ class TestPayload(unittest.TestCase):
                          self.doc["users"]["builtin_administrator"]["password"])
         self.assertEqual(root.findtext(f".//{UNS}ComputerName"), self.doc["users"]["computer_name"])
         self.assertEqual(root.findtext(f".//{UNS}TimeZone"), self.doc["region"]["timezone"])
-        self.assertEqual(root.findtext(f".//{UNS}StartupToGamingHome"), "true")
+        self.assertEqual(
+            root.findtext(f".//{UNS}StartupToGamingHome"),
+            str(bool(self.doc["spec"]["xbox"]["start_on_startup"])).lower(),
+        )
         self.assertEqual(oct(os.stat(os.path.join(self.pay, "autounattend.xml")).st_mode & 0o777), "0o600")
 
     def test_no_credential_outside_the_answer_file(self):
