@@ -499,6 +499,7 @@ enable mios-primary-inference-proof.timer
 disable mios-primary-inference-proof.service
 disable mios-shared-inference-proof.timer
 disable mios-shared-inference-proof.service
+enable mios-rdp-access.service
 # Reconcile [remote.rdp] policy; disabled RDP closes stale openings as well.
 enable mios-rdp-firewall.service
 # GNOME remote login ([remote.gnome]): generates its RDP sign-in when unset, then serves.
@@ -511,6 +512,8 @@ enable mios-vnc-firewall.service
 enable mios-wsl-kms.service
 # Reconcile [streaming.hosts.*]: tailnet-only on a stream-host Blade, closed elsewhere.
 enable mios-stream-firewall.service
+enable mios-rdp-cert.timer
+disable mios-rdp-cert.service
 # Claim an unclaimed Sunshine's API login ([remote.sunshine]); inert where no Sunshine is reached.
 # The timer starts the service; enabling the service only carries the timer (Also=).
 enable mios-sunshine-login.timer

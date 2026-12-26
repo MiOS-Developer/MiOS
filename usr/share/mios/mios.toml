@@ -187,6 +187,8 @@ legacy_root = [
   "mios-primary-inference-proof.service",
   "mios-pstore.service",
   "mios-ras-check.service",
+  "mios-rdp-access.service",
+  "mios-rdp-cert.service",
   "mios-rdp-firewall.service",
   "mios-rdp-gnome.service",
   "mios-rdp-priv@.service",
@@ -1244,6 +1246,48 @@ RemainAfterExit = "yes"
 ExecStart = "/usr/libexec/mios/mios-rdp firewall"
 [units."mios-rdp-firewall.service".Install]
 WantedBy = "multi-user.target"
+
+[units."mios-rdp-access.service".Unit]
+comment = "# AI-hint: Oneshot running `mios-rdp access` at every boot: creates the RDP sign-in group and sets its members to the people [remote.rdp] admits. It has no firewalld condition, so a machine without firewalld still admits its operator.\n# AI-related: /usr/libexec/mios/mios-rdp, /usr/share/mios/mios.toml, mios-rdp-priv.socket"
+Description = "MiOS RDP sign-in group ([remote.rdp])"
+Documentation = "file:///usr/libexec/mios/mios-rdp"
+[units."mios-rdp-access.service".Service]
+Type = "oneshot"
+RemainAfterExit = "yes"
+ExecStart = "/usr/libexec/mios/mios-rdp access"
+ProtectKernelModules = "yes"
+ProtectControlGroups = "yes"
+[units."mios-rdp-access.service".Install]
+WantedBy = "multi-user.target"
+
+[units."mios-rdp-cert.service".Unit]
+comment = "# AI-hint: Oneshot running `mios-rdp cert-renew`: installs the publicly trusted certificate of this machine's tailnet name into [remote.rdp].cert_dir once fewer than cert_renew_days remain; the native RDP server picks it up without a restart.\n# AI-related: /usr/libexec/mios/mios-rdp, /usr/share/mios/mios.toml, mios-rdp-cert.timer, tailscaled.service"
+Description = "MiOS RDP certificate enrollment and renewal ([remote.rdp].cert_tailnet)"
+Documentation = "file:///usr/libexec/mios/mios-rdp"
+After = ["network-online.target", "tailscaled.service"]
+Wants = "network-online.target"
+[units."mios-rdp-cert.service".Service]
+Type = "oneshot"
+ExecStart = "/usr/libexec/mios/mios-rdp cert-renew"
+TimeoutStartSec = "5min"
+UMask = "0077"
+ProtectSystem = "full"
+ProtectKernelModules = "yes"
+ProtectControlGroups = "yes"
+
+[units."mios-rdp-cert.service".Install]
+comment = "# No WantedBy: started only by mios-rdp-cert.timer (WantedBy=timers.target); never enabled on its own."
+
+[units."mios-rdp-cert.timer".Unit]
+comment = "# AI-hint: Daily check of the RDP certificate; renews once fewer than [remote.rdp].cert_renew_days remain.\n# AI-related: /usr/lib/systemd/system/mios-rdp-cert.service, /usr/share/mios/mios.toml"
+Description = "MiOS RDP certificate renewal schedule"
+[units."mios-rdp-cert.timer".Timer]
+OnBootSec = "5min"
+OnCalendar = "daily"
+RandomizedDelaySec = "1h"
+Persistent = "true"
+[units."mios-rdp-cert.timer".Install]
+WantedBy = "timers.target"
 
 [units."mios-rdp-gnome.service".Unit]
 comment = "# AI-hint: Provisions GNOME remote login over RDP ([remote.gnome]) at every boot: generates the GNOME Remote Desktop handshake credentials into the root-only secrets.env when unset (never printed; `mios-rdp gnome credentials` shows them), hands them, the host TLS cert and [ports].rdp_gnome to the system daemon, records the secret-free provisioning stamp, then starts it with the remote-login-only GDM (mios-gdm-remote.service). Runs on bare metal, VMs and a WSL guest (MiOS-DEV); never in an OCI container."
@@ -13299,6 +13343,8 @@ security_layer      = "tls"         # xrdp security_layer: "tls" refuses legacy 
 tls_protocols       = "TLSv1.2, TLSv1.3"
 cert_dir            = "/var/lib/mios-rdp"   # self-signed host cert + key, generated on first start, never baked into the image (outside the git-tracked /var/lib/mios)
 cert_days           = 397           # Apple clients refuse a certificate that is valid for more than 825 days
+cert_tailnet        = true          # mios-rdp-cert.timer replaces it with the publicly trusted certificate of this machine's tailnet name, where the tailnet issues them (the name then appears in public certificate logs); false = keep the self-signed one
+cert_renew_days     = 30            # renew once fewer days than this remain
 keyboard_layout     = "us"          # wayvnc -k <layout>[-<variant>]
 mode                = "own"         # "own" = the person's MiOS desktop without a screen, in the client's size | "mirror" = share a live output
 # In a shared live session (mirror, a WSL guest) Hyprland has ONE pointer and ONE keyboard focus; wayvnc injects the remote client's
@@ -13335,8 +13381,8 @@ small_screen_px     = 1300          # short side below this counts as a phone/ta
 small_screen_scale  = 2.0
 max_scale           = 3.0
 size_align          = 0             # 0 = exact client size. With output_scale, e.g. 8 rounds sizes down to unlock fractional scales for odd sizes like 572x1081 (the client letterboxes the few pixels)
-server              = "xrdp"        # xrdp provides interactive server-side login. The native EGFX AVC420 server requires the client to supply credentials; `sudo mios-rdp switch native|xrdp` overrides this key until reboot.
-native_binary       = "auto"        # "auto" = /usr/libexec/mios/rdp-native/mios-rdp-server (automation/71-bake-rdp-server.sh) when installed, else xrdp serves; or an absolute path
+server              = "native"      # the MiOS server: the client supplies the credentials (PAM). Nothing takes over when it cannot run: the port stays closed. "xrdp" (interactive server-side login) only when set here; `sudo mios-rdp switch native|xrdp` overrides this key until reboot.
+native_binary       = "auto"        # "auto" = /usr/libexec/mios/rdp-native/mios-rdp-server (automation/71-bake-rdp-server.sh); or an absolute path
 
 [remote.rdp.native]
 codec               = "avc420"      # EGFX codec: AVC420 (H.264 4:2:0, the ceiling of Windows App on iOS/Android); avc444v2 is Phase 8
@@ -13366,6 +13412,7 @@ keepalive_seconds   = 5             # TCP keepalive idle (2 s interval, 3 probes
 tcp_send_buffer_kib = 128           # bounded RDP-only kernel send buffer; Linux doubles this for accounting; 0 keeps autotuning
 tcp_notsent_lowat_kib = 16          # RDP-only unsent-byte backpressure threshold; 0 keeps the kernel default
 udp_transport       = false         # RDP-UDP (Shortpath): a NEW opening; stays false until the operator approves
+tls_refresh_minutes = 60            # read the certificate again this often: a renewed one serves new connections without a restart (0 = only at start)
 log_negotiation     = true          # log the EGFX capability sets, negotiated version, codecs, DISP layouts, RDPEI version
 bitmap_hz           = 15            # frames/s of the classic bitmap path for clients without EGFX/AVC420
 bitmap_damage_threshold = 3         # per RGB channel vs last transmitted bitmap; 0 = exact; 0..16 suppresses tiny background noise without altering desktop rendering
@@ -15133,7 +15180,7 @@ masked = [
   "mios-webtools-pod.service", "mios-webtools-redis.service", "mios-webtools-crawl4ai.service",
   "mios-webtools-firecrawl-api.service", "mios-webtools-firecrawl-worker.service", "mios-webtools-firstboot.service",
   # desktop and remote access
-  "mios-guacd.service", "mios-guacamole.service", "mios-rdp-firewall.service", "mios-vnc-firewall.service",
+  "mios-guacd.service", "mios-guacamole.service", "mios-rdp-access.service", "mios-rdp-cert.timer", "mios-rdp-firewall.service", "mios-vnc-firewall.service",
   "mios-stream-firewall.service", "mios-sunshine-login.timer", "mios-compositor.service", "mios-sync-theme.service",
   "mios-console-theme.service", "mios-dashboard-issue.service", "mios-dashboard-issue.timer",
   # infrastructure services an edge node does not host
@@ -16176,8 +16223,8 @@ window_rules = [
   # this rule only keeps miosd placement from re-tiling it when dragged).
   { name = "mios-looking-glass", match = { class = "^(looking-glass-client)$" }, float = true, center = true },
 ]
-startup = ["if [ \"${MIOS_HEADLESS_REMOTE_SESSION:-0}\" = 1 ]; then systemctl --user set-environment \"MIOS_REMOTE_WAYLAND_DISPLAY=$WAYLAND_DISPLAY\" \"MIOS_REMOTE_HYPRLAND_INSTANCE_SIGNATURE=$HYPRLAND_INSTANCE_SIGNATURE\" && systemctl --user start mios-desktop.target; else dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP QT_QPA_PLATFORMTHEME MIOS_THEME_BRIDGE GTK_MODULES XDG_SESSION_DESKTOP XDG_SESSION_TYPE AQ_DRM_DEVICES WLR_DRM_DEVICES DRI_PRIME MIOS_DESKTOP_HARDWARE_PROFILE && { systemctl --user reset-failed mios-shell.service 2>/dev/null; systemctl --user restart mios-desktop.target; }; fi"]
-shutdown = ["if [ \"${MIOS_HEADLESS_REMOTE_SESSION:-0}\" = 1 ]; then systemctl --user unset-environment MIOS_REMOTE_WAYLAND_DISPLAY MIOS_REMOTE_HYPRLAND_INSTANCE_SIGNATURE; systemctl --user stop mios-vnc.service mios-desktop.target; else systemctl --user stop mios-desktop.target graphical-session.target; fi"]
+startup = ["if [ \"${MIOS_HEADLESS_REMOTE_SESSION:-0}\" = 1 ]; then systemctl --user set-environment \"MIOS_REMOTE_WAYLAND_DISPLAY=$WAYLAND_DISPLAY\" \"MIOS_REMOTE_HYPRLAND_INSTANCE_SIGNATURE=$HYPRLAND_INSTANCE_SIGNATURE\" && systemctl --user start mios-desktop.target && { if systemd-detect-virt 2>/dev/null | grep -qx wsl; then systemctl --user start mios-rdp-native.service; fi; }; else dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP QT_QPA_PLATFORMTHEME MIOS_THEME_BRIDGE GTK_MODULES XDG_SESSION_DESKTOP XDG_SESSION_TYPE AQ_DRM_DEVICES WLR_DRM_DEVICES DRI_PRIME MIOS_DESKTOP_HARDWARE_PROFILE && { systemctl --user reset-failed mios-shell.service 2>/dev/null; systemctl --user restart mios-desktop.target; }; fi"]
+shutdown = ["if [ \"${MIOS_HEADLESS_REMOTE_SESSION:-0}\" = 1 ]; then systemctl --user unset-environment MIOS_REMOTE_WAYLAND_DISPLAY MIOS_REMOTE_HYPRLAND_INSTANCE_SIGNATURE; systemctl --user stop mios-vnc.service; if systemd-detect-virt 2>/dev/null | grep -qx wsl; then systemctl --user stop mios-rdp-native.service; fi; systemctl --user stop mios-desktop.target; else systemctl --user stop mios-desktop.target graphical-session.target; fi"]
 bindings = [
   { key = "SUPER + Super_L", dispatcher = "exec_cmd", args = "quickshell ipc --path /usr/share/mios/quickshell/Config.qml --any-display call search toggle", flags = { release = true } , label = "Global search" },
   { key = "SUPER + Super_R", dispatcher = "exec_cmd", args = "quickshell ipc --path /usr/share/mios/quickshell/Config.qml --any-display call search toggle", flags = { release = true } , label = "Global search" },
@@ -33163,7 +33210,7 @@ TimeoutStopSec = 15
 WantedBy = "default.target"
 
 [user_units."mios-rdp-native-failed.service".Unit]
-Description = "MiOS native RDP server crash-looped: hand [ports].rdp back to xrdp (until reboot or mios-rdp switch native)"
+Description = "MiOS native RDP failure (fail closed; no automatic fallback listener)"
 Documentation = "file:///usr/libexec/mios/mios-rdp"
 [user_units."mios-rdp-native-failed.service".Service]
 Type = "oneshot"
@@ -40615,6 +40662,15 @@ enable = true
 [units."mios-primary-inference-proof.timer"]
 enable = true
 
+[units."mios-rdp-access.service"]
+enable = true
+
+[units."mios-rdp-cert.timer"]
+enable = true
+
+[units."mios-rdp-cert.service"]
+enable = false
+
 [units."mios-rdp-firewall.service"]
 enable = true
 preset_comment = '''
@@ -40915,7 +40971,7 @@ order = [
   "mios-registry.service",
   "mios-edge-vm-tuning.service",
   "mios-secret-init.service",
-  "mios-self-heal.service",
+  "mios-self-heal.service", "mios-sign-in.socket", "mios-sign-in-helper.socket",
   "mios-ssh-ca.service",
   "mios-ssh-host-cert.service",
   "mios-ssh-mesh-identity.service",
@@ -41027,12 +41083,15 @@ order = [
   "mios-primary-inference-proof.service",
   "mios-shared-inference-proof.timer",
   "mios-shared-inference-proof.service",
+  "mios-rdp-access.service",
   "mios-rdp-firewall.service",
   "mios-rdp-gnome.service",
   "mios-gdm-remote.service",
   "mios-vnc-firewall.service",
   "mios-wsl-kms.service",
   "mios-stream-firewall.service",
+  "mios-rdp-cert.timer",
+  "mios-rdp-cert.service",
   "mios-sunshine-login.timer",
   "mios-sunshine-login.service",
   "mios-enforcer.service",

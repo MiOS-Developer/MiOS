@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 15192 keys.
+Registry total: 15195 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -180,7 +180,7 @@ Registry total: 15192 keys.
 | `offline` | 3 | `MIOS_OFFLINE_` |
 | `llamacpp` | 283 | `MIOS_LLAMACPP_` |
 | `enhanced_session` | 4 | `MIOS_ENHANCED_SESSION_` |
-| `remote` | 282 | `MIOS_REMOTE_` |
+| `remote` | 285 | `MIOS_REMOTE_` |
 | `windows` | 2206 | `MIOS_WINDOWS_` |
 | `containers` | 828 | `MIOS_CONTAINERS_` |
 | `nanokvm` | 59 | `MIOS_NANOKVM_` |

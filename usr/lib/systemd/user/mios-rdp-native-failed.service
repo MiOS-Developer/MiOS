@@ -1,5 +1,5 @@
 [Unit]
-Description=MiOS native RDP server crash-looped: hand [ports].rdp back to xrdp (until reboot or mios-rdp switch native)
+Description=MiOS native RDP failure (fail closed; no automatic fallback listener)
 Documentation=file:///usr/libexec/mios/mios-rdp
 
 [Service]
