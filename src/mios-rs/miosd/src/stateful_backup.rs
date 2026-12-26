@@ -343,7 +343,7 @@ impl Config {
     ) -> Vec<String> {
         vec![
             "rsync".into(),
-            "--archive".into(),
+            "-rlt".into(),
             "--partial".into(),
             "--mkpath".into(),
             "--rsh".into(),
@@ -578,13 +578,26 @@ fn verify_trusted_outgoing_parent(
 ) -> Result<(), String> {
     verify_ancestors_traversable(outgoing, account)?;
     if euid == 0 {
-        let meta = std::fs::symlink_metadata(outgoing)
-            .map_err(|e| format!("{}: {e}", outgoing.display()))?;
-        if !meta.file_type().is_dir() || meta.uid() != 0 {
-            return Err(format!(
-                "{} must be a root-owned directory (mode 0711) before staging",
-                outgoing.display()
-            ));
+        let store_dir = outgoing
+            .parent()
+            .ok_or_else(|| format!("{} has no parent store directory", outgoing.display()))?;
+        for dir in [store_dir, outgoing] {
+            let meta =
+                std::fs::symlink_metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let mode = meta.mode();
+            if !meta.file_type().is_dir() || meta.uid() != 0 {
+                return Err(format!(
+                    "{} must be a root-owned real directory (mode 0711) before staging",
+                    dir.display()
+                ));
+            }
+            if (mode & 0o022) != 0 {
+                return Err(format!(
+                    "{} must not be group- or world-writable (mode {:04o})",
+                    dir.display(),
+                    mode & 0o7777
+                ));
+            }
         }
     }
     Ok(())
