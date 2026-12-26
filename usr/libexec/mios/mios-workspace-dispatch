@@ -1219,22 +1219,40 @@ def main():
         if JOURNAL.exists():
             with JOURNAL.open() as f:
                 for line in f:
-                    e = json.loads(line)
-                    if e["status"] == "wake-attempt":
-                        last["wake:" + e["recipient"]] = e["at"]
-                    typed = "typed:" + e["recipient"]
-                    if e["status"] in ("wake-submitted", "wake-unverified") and e.get("method") == "type":
-                        entry = last.setdefault(typed, dict(count=0, at=0, first=e["at"], reason="", flagged=False))
-                        entry.update(count=entry["count"] + 1, at=e["at"])
-                    elif e["status"] == "undeliverable":
-                        last.setdefault(typed, dict(count=0, at=0, first=e["at"], reason="", flagged=False))["flagged"] = True
-                    elif e["status"] == "wake-cleared":
+                    try:
+                        e = json.loads(line)
+                    except ValueError:
+                        # An interrupted append is not a delivery receipt.
+                        continue
+                    if not isinstance(e, dict):
+                        continue
+                    recipient, stamp, status = e.get("recipient"), e.get("at"), e.get("status")
+                    # The journal also contains older routine-tool/pane audit
+                    # events without a recipient. Preserve them on disk, but
+                    # replay only actual timestamped delivery records.
+                    if not isinstance(recipient, str) or not recipient or type(stamp) not in (int, float):
+                        continue
+                    if status == "wake-attempt":
+                        last["wake:" + recipient] = stamp
+                    typed = "typed:" + recipient
+                    receipts = e.get("receipts")
+                    valid_ids = isinstance(receipts, list) and all(isinstance(i, str) for i in receipts)
+                    if status in ("wake-submitted", "wake-unverified", "undeliverable") and (e.get("method") == "type" or status == "undeliverable"):
+                        fingerprint = tuple(sorted(receipts)) if valid_ids else None
+                        entry = last.get(typed)
+                        if entry is None or (fingerprint is not None and entry.get("ids") != fingerprint):
+                            entry = last[typed] = dict(count=0, at=0, first=stamp, reason="", flagged=False, ids=fingerprint)
+                        if status == "undeliverable":
+                            entry["flagged"] = True
+                        else:
+                            entry.update(count=entry["count"] + 1, at=stamp)
+                    elif status == "wake-cleared":
                         last.pop(typed, None)
-                    if e["status"] == "queued":
-                        seen.update(e["receipts"])
-                        last[e["recipient"]] = e["at"]
-                        if e["health"]:
-                            last["health:"+e["recipient"]] = e["at"]
+                    if status == "queued" and valid_ids:
+                        seen.update(receipts)
+                        last[recipient] = stamp
+                        if e.get("health") is True:
+                            last["health:" + recipient] = stamp
         if not args.check:
             print(f"workspace cadence poll={POLL}s head={HEAD_INTERVAL}s worker={WORKER_INTERVAL}s "
                   f"busy={BUSY_INTERVAL}s health={PERIOD}s", flush=True)
