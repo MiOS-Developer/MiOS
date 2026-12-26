@@ -1,0 +1,13 @@
+# AI-hint: Daily check of the RDP certificate; renews once fewer than [remote.rdp].cert_renew_days remain.
+# AI-related: /usr/lib/systemd/system/mios-rdp-cert.service, /usr/share/mios/mios.toml
+[Unit]
+Description=MiOS RDP certificate renewal schedule
+
+[Timer]
+OnBootSec=5min
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
