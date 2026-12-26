@@ -161,6 +161,7 @@ if [[ -z "${MIOS_DESKTOP_RUNTIME_PRESEED+x}" && -r /tmp/build/mios.toml ]]; then
         /tmp/build/mios.toml | grep -oE '"[^"]+"' | tr -d '"' | tr '\n' ',' | sed 's/,*$//')"
 fi
 if [[ -n "$PRESEED" ]]; then
+    declare -A _preseeded=()
     IFS=',' read -ra _RT <<< "$PRESEED"
     for _r in "${_RT[@]}"; do
         _r="$(echo "$_r" | xargs)"; [[ "$_r" == *:* ]] || continue
@@ -189,6 +190,9 @@ if [[ -n "$PRESEED" ]]; then
         fi
         while IFS= read -r _actual_ref; do
             [[ -n "$_actual_ref" ]] || continue
+            _runtime_key="$_rt_remote:$_actual_ref"
+            [[ -z ${_preseeded[$_runtime_key]+x} ]] || continue
+            _preseeded[$_runtime_key]=1
             mios_log "[runtime] Installing $_actual_ref once from $_rt_remote"
             flatpak install --system --noninteractive --assumeyes --or-update "$_rt_remote" "$_actual_ref" ||
                 mios_warn "[runtime] $_rt_remote:$_actual_ref install returned non-zero"
