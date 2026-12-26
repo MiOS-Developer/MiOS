@@ -338,6 +338,8 @@ class Roster(dict):
         self.activity = {}
         self.head = None
         self.briefs = {}
+        self.renewal_expires = None
+        self.renewal_only = False
 
     def bind(self, r, state, key):
         self.head = key
@@ -376,11 +378,27 @@ def recipients(state, dry=False):
             continue
         key = native._generation_head_id(env["MIOS_HEAD_RELAY_ID"], ctx["generation"])
         entry = state["agents"].get(key, {})
-        if entry.get("expires", 0) <= time.time() or entry.get("closed"):
+        expires = entry.get("expires", 0)
+        if type(expires) not in (int, float) or expires <= 0 or entry.get("closed"):
             continue
-        mcp = entry["runtime_pid"]
-        cli, start = native.process_identity(mcp)
-        if start != entry["runtime_start"] or not native.descendant(mcp, int(pid)):
+        try:
+            mcp = entry["runtime_pid"]
+            cli, start = native.process_identity(mcp)
+            if start != entry["runtime_start"] or not native.descendant(mcp, int(pid)):
+                continue
+            head = (p, kind, cli, os.readlink(f"/proc/{cli}/cwd"), "head")
+        except (OSError, KeyError, ValueError, TypeError, native.Blocked):
+            continue
+        now = time.time()
+        # Wake early enough for the existing bounded retry policy. After expiry
+        # this is strictly a local re-registration candidate, not live presence,
+        # an inbox recipient, a roster, or authority to release/dispatch work.
+        workers = Roster()
+        if expires <= now + max(PERIOD, HEAD_INTERVAL + WAKE_ATTEMPTS * WAKE_RETRY):
+            workers.renewal_expires = expires
+        if expires <= now:
+            workers.renewal_only = True
+            yield key, workers, head
             continue
         if not dry and not tm("show-options", "-pqv", "-t", p, "@mios-pane-header-agent-nerd").strip():
             fmt = tm("show-options", "-gqv", "@mios-pane-header-agent-nerd").strip()
@@ -389,7 +407,6 @@ def recipients(state, dry=False):
             if 0 < start < end:
                 tm("set-option", "-p", "-t", p, "@mios-pane-header-agent-nerd",
                    fmt[:start] + "MiOS Head · Orchestrator" + fmt[end:])
-        workers = Roster()
         for wp, wr, wk, bp, wd, _, launch, parent, owner in panes:
             if wr not in ("worker", "") or wd != "0" or parent != p or launch != owner or not re.fullmatch("[0-9a-f]{64}", launch):
                 continue
@@ -416,7 +433,7 @@ def recipients(state, dry=False):
                 retile(ui, workers)
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
                 print("workspace resize deferred", p, flush=True)
-        yield key, workers, (p, kind, cli, os.readlink(f"/proc/{cli}/cwd"), "head")
+        yield key, workers, head
 
 
 def slot_summary(snapshot, pane, workers):
@@ -1114,11 +1131,84 @@ def tui_landed(after, msg):
     return msg.lower() in bottom or tail in bottom or re.sub(r"\s+", "", tail) in re.sub(r"\s+", "", bottom)
 
 
+LEASE_WAKE_TEXT = "Renew the same bound head via mios_agent_register; no new identity."
+
+
+def renewal_witness(key, head, state):
+    """No lease authority here: re-witness only the original local native head."""
+    pane, kind, pid, cwd, _ = head
+    entry = state["agents"].get(key, {})
+    current = read(STATE / "state.json")["agents"].get(key)
+    if entry.get("closed") or entry.get("paused") or current != entry:
+        return False
+    native = API["mios_worker_launch"]
+    ui = API["_human_tmux_context"](tm("display-message", "-pt", pane, "#{socket_path}").strip(), pane)
+    ctx = API["_workspace_call"]("launch-context", ui)
+    cfg = API["mios_toml"].load_merged()["mcp"]["tmux"]["workspace"]["head"]
+    _, env = API["_head_brief_args"]("", cfg, ["context"])
+    if (not ctx.get("managed") or ctx["head"] != pane or ctx["window"] != ui["window"]
+            or native._generation_head_id(env["MIOS_HEAD_RELAY_ID"], ctx["generation"]) != key):
+        return False
+    cli, start = native.process_identity(entry["runtime_pid"])
+    return (cli == pid and start == entry["runtime_start"]
+            and os.readlink(f"/proc/{cli}/cwd") == cwd
+            and pane_ok(pane, "head", kind, entry["runtime_pid"]))
+
+
+def wake_head_renewal(key, head, expires, state, seen, last, now, dry):
+    """Ask the existing native client to renew its own bound registration."""
+    pane, kind, pid, cwd, task = head
+    if dry:
+        print("would renew owned head", pane)
+        return False
+    tag = "lease-renew:" + hashlib.sha256(json.dumps([key, expires]).encode()).hexdigest()
+    try:
+        if not renewal_witness(key, head, state):
+            return False
+        if WAKE.get(kind) == "type":
+            return deliver_typed(key, head, pane, True, [tag], LEASE_WAKE_TEXT,
+                                 HEAD_INTERVAL, last, now, False)
+        if WAKE.get(kind) != "queue" or now - last.get(key, 0) < max(HEAD_INTERVAL, WAKE_RETRY):
+            return False
+        # A queue receipt is an attempt, not evidence of renewed registration.
+        # Retry only if the old expiry is still observed and no turn is pending.
+        attempt = next((f"{tag}:{n}" for n in range(WAKE_ATTEMPTS) if f"{tag}:{n}" not in seen), None)
+        if attempt is None:
+            return False
+        thread = chat(pid, cwd)
+        if (not thread or wake_owner(pane, pane, True)[0]
+                or not idle(tm("capture-pane", "-ept", pane)) or queue_busy(thread)):
+            return False
+        exe = Path(f"/proc/{pid}/exe").resolve(strict=True)
+        if exe.name != kind or exe.stat().st_uid != 0 or not exe.is_relative_to("/usr/lib/mios/agent-cli"):
+            return False
+        if (not renewal_witness(key, head, state) or chat(pid, cwd) != thread
+                or not idle(tm("capture-pane", "-ept", pane)) or queue_busy(thread)):
+            return False
+        event = dict(at=now, recipient=key, task=task, pane=pane, receipts=[attempt], health=False,
+                     template="head-lease-renewal", method="queue")
+        record(dict(event, status="attempt"))
+        last[key] = now
+        seen.add(attempt)  # a timeout or interrupted sender is not a retry grant
+        ok = subprocess.run([str(exe), "queue", "--thread", thread, "--message", LEASE_WAKE_TEXT],
+                            capture_output=True, timeout=10, cwd=cwd).returncode == 0
+        record(dict(event, status="queued" if ok else "failed"))
+        return ok
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, API["mios_worker_launch"].Blocked):
+        print("workspace head renewal deferred", pane, flush=True)
+        return False
+
+
 def dispatch(state, seen, last, dry=False):
     now = int(time.time())
     for key, workers, head in recipients(state, dry):
         if state["agents"].get(key, {}).get("paused"):
             continue
+        renew_due = isinstance(workers, Roster) and workers.renewal_expires is not None
+        if renew_due:
+            wake_head_renewal(key, head, workers.renewal_expires, state, seen, last, now, dry)
+            if workers.renewal_only:
+                continue
         snapshot, rotation, shortlist = None, "", ""
         if not dry:
             snapshot = refresh_review(key, workers, head[3], state, last, now, head[0])
@@ -1133,6 +1223,10 @@ def dispatch(state, seen, last, dry=False):
         for dest, details in {key: head, **workers}.items():
             pane, kind, pid, cwd, task = details
             is_head = dest == key
+            # Until the old expiry changes, keep the lease-only attempt state;
+            # a normal empty-inbox wake would otherwise clear its typed retry.
+            if is_head and renew_due:
+                continue
             sources = set(workers) | operators if is_head else {key}
             inbox = pending(state["messages"], dest, sources)
             ids = sorted(hashlib.sha256(json.dumps([dest, m["from"], m["message_id"]]).encode()).hexdigest() for m in inbox)
@@ -1307,7 +1401,8 @@ def main():
                             entry.update(count=entry["count"] + (0 if e.get("delayed") is True else 1), at=stamp)
                     elif status == "wake-cleared":
                         last.pop(typed, None)
-                    if status == "queued" and valid_ids:
+                    if valid_ids and (status == "queued" or
+                                      status in ("attempt", "failed") and e.get("template") == "head-lease-renewal"):
                         seen.update(receipts)
                         last[recipient] = stamp
                         if e.get("health") is True:
