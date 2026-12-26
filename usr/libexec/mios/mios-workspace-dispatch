@@ -1038,7 +1038,7 @@ def recovery_prompt(workers, ready, inbox, checks, rotation=""):
     panes = ",".join(blocked[:12]) + (f" +{len(blocked)-12}" if len(blocked) > 12 else "")
     scope = f" Blocked {panes}." if panes else ""
     return (f"MiOS MCP: {inbox} mail, {checks} checks.{rotation}{scope} Run /usr/libexec/mios/mios-mcp-server --worker-recovery. "
-            "Send eligible batches via mios_agent_plan. Review outputs, refill cheapest roadmap tasks, coordinate disjoint ownership. "
+            "Send eligible batches via mios_agent_plan. Review outputs, then --worker-next --brief; refill cheapest roadmap via --worker-refill only proposed rows. Keep claims disjoint. "
             "Only reply with new resolutions. Verify edits. Honor pauses and current scope.")
 
 

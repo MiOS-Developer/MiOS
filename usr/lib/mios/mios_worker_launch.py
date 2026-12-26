@@ -1918,15 +1918,16 @@ def _fleet_plan(manifest, node):
                              "task": brief, "revision": release, "worktree": wt})
     return {"state": "ready", "run_id": run, "node": node, "release": release, "assignments": assigned}
 
-def _interactive_release_witness(row, ctx, task, relay, now):
-    """An interactive receipt is releasable only after actual review found on main.
+def _review_release_witness(row, ctx, task, relay, now):
+    """A bound receipt is releasable only after actual review found on main.
 
     A delivery ACK or a prose report is never approval. The bound typed review
     revision must be in the same repository's protected main and the canonical
     task must be completed; the worker must still be idle and its checkout clean.
     Return the precise receipt or a conservative reason, without claiming work.
     """
-    if row.get("execution") != "interactive" or row.get("state") != "cli_started":
+    interactive = row.get("execution") == "interactive"
+    if row.get("execution") not in ("interactive", "headless") or row.get("state") != "cli_started":
         return None, "adapter_not_started"
     worker = row["worker_id"]
     agent = relay["agents"].get(worker, {})
@@ -1941,9 +1942,15 @@ def _interactive_release_witness(row, ctx, task, relay, now):
             m["to"] == worker and m["status"] == "queued" for m in relay["messages"]):
         return None, "handoff_prior_goal_unresolved"
     pid, start = row.get("cli_pid"), row.get("cli_start")
-    if (type(pid) is not int or type(start) is not int
-            or row.get("interactive_mcp_evidence") != "context_receive_send_observed"
-            or row.get("interactive_mcp_cli") != [pid, start, row.get("generation")]):
+    if type(pid) is not int or type(start) is not int:
+        return None, "adapter_unverified"
+    if interactive:
+        if (row.get("interactive_mcp_evidence") != "context_receive_send_observed"
+                or row.get("interactive_mcp_cli") != [pid, start, row.get("generation")]):
+            return None, "adapter_unverified"
+    elif (not row.get("mcp_verified") or row.get("verified_reviewer_pid") != pid
+          or row.get("handoff_capable_pid") != pid or row.get("headless_status") != "waiting"
+          or row.get("native_goal") != "complete"):
         return None, "adapter_unverified"
     reviews = _review_requests(row, agent, relay["messages"], now)
     if not reviews:
@@ -1982,20 +1989,21 @@ def _interactive_release_witness(row, ctx, task, relay, now):
         for ref in ("HEAD", "refs/remotes/origin/main"):
             if git("merge-base", "--is-ancestor", latest["revision"], ref).returncode:
                 return None, "review_revision_not_landed"
-        # Reuse the canonical typed-wake idle and pane-ownership guards.
-        # This read-only witness uses the exact bound socket, never types.
-        guards = ctx.get("_interactive_idle_guards")
-        if guards is None:
-            import runpy
-            script = Path(__file__).resolve().parents[2] / "libexec/mios/mios-workspace-dispatch"
-            guards = runpy.run_path(str(script))
-            guards["configure"](ctx["_dispatch_data"])
-            guards["wake_owner"].__globals__["tm"] = lambda *a: _tmux(ctx["ui"], *a)
-            ctx["_interactive_idle_guards"] = guards
-        if guards["wake_owner"](row["pane"], ctx["head_pane"], False)[0]:
-            return None, "handoff_worker_changed"
-        if guards["wake_blocker"](*guards["wake_capture"](row["pane"])):
-            return None, "interactive_not_idle"
+        if interactive:
+            # Reuse the canonical typed-wake idle and pane-ownership guards.
+            # This read-only witness uses the exact bound socket, never types.
+            guards = ctx.get("_interactive_idle_guards")
+            if guards is None:
+                import runpy
+                script = Path(__file__).resolve().parents[2] / "libexec/mios/mios-workspace-dispatch"
+                guards = runpy.run_path(str(script))
+                guards["configure"](ctx["_dispatch_data"])
+                guards["wake_owner"].__globals__["tm"] = lambda *a: _tmux(ctx["ui"], *a)
+                ctx["_interactive_idle_guards"] = guards
+            if guards["wake_owner"](row["pane"], ctx["head_pane"], False)[0]:
+                return None, "handoff_worker_changed"
+            if guards["wake_blocker"](*guards["wake_capture"](row["pane"])):
+                return None, "interactive_not_idle"
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return None, "interactive_review_unverified"
     return latest | {"outcome": "review_verified_on_main"}, None
@@ -2033,8 +2041,9 @@ def _handoff_check(row, ctx, item, registry, relay, now, *, allow_claim=False):
     if current != item["from_task_id"] or current == target:
         raise Blocked("handoff_prior_changed")
     interactive = row.get("execution") == "interactive"
-    if interactive:
-        witnessed, why = _interactive_release_witness(row, ctx, tasks.get(current, {}), relay, now)
+    typed_review = item["report_id"].startswith("review-")
+    if interactive or typed_review:
+        witnessed, why = _review_release_witness(row, ctx, tasks.get(current, {}), relay, now)
         if not witnessed or item["report_id"] != witnessed["receipt_id"]:
             raise Blocked(why or "handoff_report_required")
     elif (row.get("state") != "cli_started" or row.get("headless_status") != "waiting" or row.get("execution") != "headless"
@@ -2046,7 +2055,7 @@ def _handoff_check(row, ctx, item, registry, relay, now, *, allow_claim=False):
     if evidence and not _handoff_goal_verified(row, evidence):
         raise Blocked("handoff_goal_unverified")
     report = item["report_id"]
-    if not interactive and (report.startswith(("attached-", "startup-", "review-")) or not any(
+    if not interactive and not typed_review and (report.startswith(("attached-", "startup-", "review-")) or not any(
             m["from"] == worker and m["to"] == head and m["message_id"] == report
             and m["status"] == "received" and m["created"] > row.get("handoff_at", 0)
             for m in relay["messages"])):
@@ -2138,6 +2147,7 @@ def worker_next(api, *, brief=False, recovery=False):
     dispatch_attention = []
     review_requests = []
     interactive_review = []
+    release_blockers = []
     refill_blockers = []
     blocker_counts = {}
     now = time.time()
@@ -2230,14 +2240,20 @@ def worker_next(api, *, brief=False, recovery=False):
         interactive_witness = None
         interactive_why = None
         if row.get("execution") == "interactive" and row.get("state") == "cli_started":
-            interactive_witness, interactive_why = _interactive_release_witness(row, ctx, rows.get(active, {}), state, now)
+            interactive_witness, interactive_why = _review_release_witness(row, ctx, rows.get(active, {}), state, now)
             interactive_review.append(dict(worker_id=w, task_id=active,
                 status=("review_verified_on_main" if interactive_witness else interactive_why)))
-        review_requests.extend(interactive_witness if interactive_witness and r["receipt_id"] == interactive_witness["receipt_id"] else r
-                               for r in witnessed_reviews)
         inbox = messages_by_worker.get(w, [])
         blocker = (interactive_why if row.get("execution") == "interactive" and row.get("state") == "cli_started"
                    else _worker_refill_blocker(row, state["agents"].get(w, {}), rows.get(active, {}), inbox, now))
+        verified_review = interactive_witness
+        # A completed headless adapter may lack the old checkout label.
+        # Fresh exact reviewed-main/clean-checkout proof is stronger, and
+        # never overrides the verified adapter/review-PID gate above.
+        if not verified_review and not blocker and row.get("execution") == "headless" and witnessed_reviews:
+            verified_review, _ = _review_release_witness(row, ctx, rows.get(active, {}), state, now)
+        review_requests.extend(verified_review if verified_review and r["receipt_id"] == verified_review["receipt_id"] else r
+                               for r in witnessed_reviews)
         # Expose an exact pending receipt even if its unread mail also blocks refill.
         evidence = _handoff_delivery(row, inbox)
         if recovery:
@@ -2245,6 +2261,8 @@ def worker_next(api, *, brief=False, recovery=False):
             claim = rows.get(active, {})
             if {active, claim.get("id"), f"task_{claim.get('number')}"} & current_peer_tasks:
                 why = "peer_claim"
+            elif verified_review and not why:
+                why = "review_verified_refill_ready"
             if evidence and not _handoff_goal_verified(row, evidence):
                 why = "review_handoff"
             recovery_rows.append(_recovery_entry(row, rows.get(active, {}), why, inbox))
@@ -2258,9 +2276,9 @@ def worker_next(api, *, brief=False, recovery=False):
             note(w, active, blocker)
             continue
         claim = rows.get(active, {})
-        if interactive_witness:
+        if verified_review:
             released.add(w)
-            report_id = interactive_witness["receipt_id"]
+            report_id = verified_review["receipt_id"]
             report = next(m for m in replies_by_worker.get(w, []) if m["message_id"] == report_id and m["status"] == "received")
             workers.append(dict(launch_id=file.stem, worker_id=w, from_task_id=active,
                                 report_id=report_id, acknowledged=True, waiting_since=report["created"],
@@ -2277,10 +2295,15 @@ def worker_next(api, *, brief=False, recovery=False):
             note(w, active, "no_recent_worker_report")
             continue
         report = max(replies, key=lambda m: m["created"])
-        if (row.get("native_goal") == "complete" and report["status"] == "received"
-                and claim.get("status") == "completed" and row.get("checkout_status") in ("current", "updated")
-                and row.get("verified_reviewer_pid") == row.get("cli_pid")):
-            released.add(w)
+        if row.get("native_goal") == "complete":
+            reason = ("completion_report_unacknowledged" if report["status"] != "received" else
+                      "review_task_not_completed" if claim.get("status") != "completed" else
+                      "review_checkout" if row.get("checkout_status") not in ("current", "updated") else
+                      "reviewer_unverified" if row.get("verified_reviewer_pid") != row.get("cli_pid") else None)
+            if reason:
+                release_blockers.append(dict(worker_id=w, task_id=active, reason=reason))
+            else:
+                released.add(w)
         workers.append(dict(launch_id=file.stem, worker_id=w, from_task_id=active, report_id=report["message_id"],
                             acknowledged=report["status"] == "received", waiting_since=min(m["created"] for m in replies),
                             dispatch_mode=_goal_dispatch_mode(row), owned=[t["id"] for t in eligible if t.get("owner") == w and t["id"] != active]))
@@ -2314,6 +2337,10 @@ def worker_next(api, *, brief=False, recovery=False):
     readiness["review_request_count"] = len(review_requests)
     readiness["review_requests"] = review_requests[:3 if brief else 32]
     readiness["interactive_review"] = interactive_review[:3 if brief else 32]
+    readiness["release_blockers"] = release_blockers[:3 if brief else 32]
+    # The normal auto-head compact query must carry its already-admitted
+    # exact refill rows, not only candidate task numbers or review telemetry.
+    proposals = _propose_refill(workers, released, free)
     if brief:
         readiness["workers"] = readiness["workers"][:3]
         readiness["truncated"] = len(refill_blockers) > 3
@@ -2325,8 +2352,9 @@ def worker_next(api, *, brief=False, recovery=False):
                     continuation_count=len(continuations), dispatch_attention=dispatch_attention, readiness=readiness,
                     columns=["worker_id","current_number","acknowledged","other_eligible_numbers"],
                     waiting=[[w["worker_id"],number(w["from_task_id"]),w["acknowledged"],[number(k) for k in w["owned"]]] for w in workers],
-                    candidates=[t.get("number") for t in free[:len(workers)]])
-    return dict(registry=str(root/"tasks.jsonl"), waiting=workers, available=len(free), proposed_refill=_propose_refill(workers, released, free),
+                    candidates=[t.get("number") for t in free[:len(workers)]],
+                    proposed_refill=proposals[:8])
+    return dict(registry=str(root/"tasks.jsonl"), waiting=workers, available=len(free), proposed_refill=proposals,
                 dispatch_attention=dispatch_attention, readiness=readiness,
                 candidates=[{k:t.get(k) for k in ("id","number","priority","size","title","workstream","goal","epic")} for t in free[:len(workers)]])
 
