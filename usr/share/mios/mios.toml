@@ -4755,6 +4755,8 @@ exec     = []
 [k3s.stateful]
 replicate_min_good_nodes = 3
 block_storage            = ""
+# 50-mios.conf keeps this parent and .outgoing root-owned. The mesh login
+# receives each service's snapshots in its own private subdirectory.
 store_dir                = "/var/lib/mios/stateful-backups"
 transport                = "rsync-ssh"
 
@@ -18894,12 +18896,6 @@ version    = "1.3.2"
 name   = "ShaderGlass-{version}-win-x64.zip"   # an x86-64 Windows program under Wine: no other architecture bakes it
 sha256 = "d6ccda733179ae4fca040815e2e6e570a690bd7454321190cff75f74b20dd98d"
 
-# Pinned VirtIO-Win ISO for automation/21-virt.sh (non-GitHub direct download).
-# Digest from Fedora virtio-win-0.1.302-1.noarch.rpm RPM header FILEDIGESTS with header SHA checked (not a full RPM payload verification).
-[build.pins.virtio_win.assets.noarch]
-url    = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.302-1/virtio-win-0.1.302.iso"
-sha256 = "303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d"
-
 [build.bake]
 runner_disk_budget_gb = 40
 # Read-only bootc image store for logically bound Quadlets only.
@@ -19035,6 +19031,14 @@ mios_signed = ["nvidia", "nvidia_modeset", "nvidia_uvm", "nvidia_drm"]
 
 [build.artifacts]
 output_dir = "build"
+
+# Phase 21 consumes a Fedora archive directly. The release refresh tool manages
+# only GitHub assets under [build.pins]. The Xbox resolver tracks its own channel.
+# ISO digest from virtio-win-0.1.302-1.noarch.rpm FILEDIGESTS, with the header
+# SHA-256 checked against the RPM signature header.
+[build.artifacts.virtio_win]
+url    = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.302-1/virtio-win-0.1.302.iso"
+sha256 = "303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d"
 
 [vm.win11]
 name = "win11-guest"
@@ -35209,7 +35213,7 @@ WantedBy = 'timers.target'
 comment = "# AI-hint: Sends a snapshot of the pgvector dump directory to another Blade and prunes the snapshots this Blade received ([k3s.stateful.pgvector]); writes nothing on a node with no other Blade.\n# AI-related: usr/lib/systemd/system/mios-stateful-backup-pgvector.timer, src/mios-rs/miosd/src/stateful_backup.rs, usr/share/mios/mios.toml\n\n"
 Description = 'MiOS off-Blade backup of pgvector state'
 Documentation = 'file:///usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md'
-After = 'network-online.target mios-backup-pgvector.service'
+After = 'network-online.target mios-ssh-mesh-identity.service mios-pgvector-backup.service'
 Wants = 'network-online.target'
 
 [units."mios-stateful-backup-pgvector.service".Service]
@@ -35240,7 +35244,7 @@ WantedBy = 'timers.target'
 comment = "# AI-hint: Sends a snapshot of the forge state directory to another Blade and prunes the snapshots this Blade received ([k3s.stateful.forge]); writes nothing on a node with no other Blade.\n# AI-related: usr/lib/systemd/system/mios-stateful-backup-forge.timer, src/mios-rs/miosd/src/stateful_backup.rs, usr/share/mios/mios.toml\n\n"
 Description = 'MiOS off-Blade backup of forge state'
 Documentation = 'file:///usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md'
-After = 'network-online.target'
+After = 'network-online.target mios-ssh-mesh-identity.service'
 Wants = 'network-online.target'
 
 [units."mios-stateful-backup-forge.service".Service]
