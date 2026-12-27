@@ -39,7 +39,7 @@ def execute_backup(
     mock: bool = False,
     container: str = DEFAULT_PG_CONTAINER,
 ) -> str:
-    os.makedirs(output_dir, exist_ok=True)
+    if not os.path.isdir(output_dir): raise RuntimeError("backup directory is not provisioned by tmpfiles")
     filename = generate_backup_filename(db_name)
     target_path = os.path.join(output_dir, filename)
 
