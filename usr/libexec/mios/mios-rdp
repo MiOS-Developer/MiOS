@@ -1064,10 +1064,13 @@ advertised_apps = {}
 for app in (remote.get("remote_apps") or []):
     if isinstance(app, dict) and rail_id_ok.fullmatch(str(app.get("id", ""))) and safe_rdp_val(app.get("program")) and safe_rdp_val(app.get("name")):
         advertised_apps[str(app["id"])] = {"id": str(app["id"]), "program": app["program"].strip(), "name": app["name"].strip()}
-attach_existing_window = bool(remote.get("rail_attach_existing_window", False))
+# Strict boolean parsing (never bool("false") == True) and fail-closed provider/consumer readiness.
+provider_rail_ready = remote.get("rail_provider_ready") is True
+portal_rail_ready = remote.get("rail_portal_consumer_ready") is True
+attach_existing_window = False
 if e.get("RAIL_WINDOW"):
-    if not attach_existing_window:
-        sys.exit("windows-sessions: capability_unsupported: provider cannot attach an existing Windows window via RAIL (no whole-desktop fallback)")
+    # Never fall through to a whole-desktop RDP file when existing-window attach is requested.
+    sys.exit("windows-sessions: capability_unsupported: provider cannot attach an existing Windows window via RAIL (no whole-desktop fallback)")
 if e.get("RDP_ID"):
     pick = [o for o in opts if o["id"] == e["RDP_ID"] and o["transport"] == "rdp"]
     if not pick:
@@ -1083,6 +1086,8 @@ if e.get("RDP_ID"):
         "dynamic resolution:i:1",
     ]
     if e.get("RAIL_APP"):
+        if not (provider_rail_ready and portal_rail_ready):
+            sys.exit("windows-sessions: capability_unsupported: RAIL provider/Portal consumer is not active (no whole-desktop fallback)")
         req_app = e["RAIL_APP"]
         if not rail_id_ok.fullmatch(req_app) or req_app not in advertised_apps:
             sys.exit("windows-sessions: capability_unsupported: RemoteApp %r is not advertised in [windows.remote].remote_apps (no whole-desktop fallback)" % req_app)
@@ -1096,11 +1101,22 @@ if e.get("RDP_ID"):
         ])
     print("\n".join(lines))
 else:
-    if e.get("RAIL_APP") and e["RAIL_APP"] not in advertised_apps:
-        sys.exit("windows-sessions: capability_unsupported: RemoteApp %r is not advertised in [windows.remote].remote_apps" % e["RAIL_APP"])
+    if e.get("RAIL_APP"):
+        if not (provider_rail_ready and portal_rail_ready):
+            sys.exit("windows-sessions: capability_unsupported: RAIL provider/Portal consumer is not active (no whole-desktop fallback)")
+        if not rail_id_ok.fullmatch(e["RAIL_APP"]) or e["RAIL_APP"] not in advertised_apps:
+            sys.exit("windows-sessions: capability_unsupported: RemoteApp %r is not advertised in [windows.remote].remote_apps" % e["RAIL_APP"])
+    rail_supported = bool(advertised_apps) and provider_rail_ready and portal_rail_ready
     print(json.dumps({
         "host": host, "console_user": console, "probed": probed,
-        "rail": {"supported": bool(advertised_apps), "attach_existing_window": attach_existing_window, "advertised_apps": list(advertised_apps.values())},
+        "rail": {
+            "supported": rail_supported,
+            "provider_ready": provider_rail_ready,
+            "portal_consumer_ready": portal_rail_ready,
+            "attach_existing_window": attach_existing_window,
+            "advertised_apps": list(advertised_apps.values()),
+            "reason": "" if rail_supported else "capability_unsupported: RAIL provider or Portal/Dock consumer not active",
+        },
         "options": opts,
     }, indent=1))
 '
