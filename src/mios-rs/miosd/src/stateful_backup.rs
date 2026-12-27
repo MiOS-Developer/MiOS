@@ -1104,7 +1104,7 @@ pub fn run(command: &StatefulBackupCommand) -> Result<(), String> {
                 .env("USER", &account.login)
                 .env("LOGNAME", &account.login);
             if euid == 0 {
-                cmd.uid(account.uid).gid(account.gid);
+                cmd.uid(account.uid).gid(account.gid).groups(&[]);
             }
             let status = cmd
                 .status()
