@@ -2162,15 +2162,12 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
                 vmInstalled ? tokens.ok : tokens.textSecondary);
 
         boolean tsInstalled = isPackageInstalled(LauncherModel.TAILSCALE_PACKAGE);
+        // Android reports VPN transport even when another app owns the tunnel.
+        // An installed client is the only Tailscale-specific state we can assert here.
         heroTailscaleIcon.setImageDrawable(LauncherIcons.glyph(
-                LauncherIcons.Glyph.TAILSCALE, vpnActive ? tokens.ok : (tsInstalled ? tokens.info : tokens.textSecondary)));
-        if (vpnActive) {
-            styleBadge(heroTailscaleBadge, getString(R.string.launcher_badge_active), tokens.ok);
-        } else if (tsInstalled) {
-            styleBadge(heroTailscaleBadge, getString(R.string.launcher_badge_standby), tokens.info);
-        } else {
-            styleBadge(heroTailscaleBadge, getString(R.string.launcher_badge_missing), tokens.textSecondary);
-        }
+                LauncherIcons.Glyph.TAILSCALE, tsInstalled ? tokens.info : tokens.textSecondary));
+        styleBadge(heroTailscaleBadge, getString(tsInstalled ? R.string.launcher_badge_installed
+                : R.string.launcher_badge_missing), tsInstalled ? tokens.info : tokens.textSecondary);
     }
 
     private void styleBadge(TextView badge, String text, int color) {
@@ -2386,7 +2383,7 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
 
     private void updateQuickControlState() {
         boolean isDefault = isMiOSDefaultHome();
-        String netLabel = vpnActive ? getString(R.string.launcher_mesh_active)
+        String netLabel = vpnActive ? getString(R.string.launcher_status_vpn)
                 : ((wifiConnected || cellConnected) ? getString(R.string.launcher_mesh_standby)
                 : getString(R.string.launcher_mesh_offline));
         quickSummary.setText(netLabel + " · "

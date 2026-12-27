@@ -40,6 +40,11 @@
     <string name="action_cancel">Cancel</string>
     <string name="omnibox_title">Navigate</string>
     <string name="tools_title">MiOS AI Mode</string>
+    <string name="tools_tailscale_boot">Tailscale at startup</string>
+    <string name="vpn_setup_steps">In Android VPN settings, tap the gear beside Tailscale and enable Always-on VPN. Leave “Block connections without VPN” unchanged. Choosing Tailscale replaces the current VPN for this profile.\n\nCheck that Android shows Tailscale as connected and always on, then return and retry Portal Home.</string>
+    <string name="vpn_open_settings">VPN settings</string>
+    <string name="vpn_manual_settings">Open Settings → Network &amp; internet → VPN.</string>
+    <string name="vpn_offline_hint">Check the connection in Tools → Tailscale at startup, then retry Portal Home.</string>
     <string name="tools_terminal_beside">Open Terminal beside Portal</string>
     <string name="tools_ai_chat">AI Mode</string>
     <string name="tools_bookmark_add">Bookmark page</string>

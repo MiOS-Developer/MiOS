@@ -2,6 +2,7 @@ package io.mios.portal;
 
 import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.res.Configuration;
@@ -18,6 +19,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.util.SparseArray;
@@ -178,6 +180,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private TextView toolsDoneBtn, toolsForwardBtn, toolsReloadBtn, toolsSettingsBtn;
     private TextView toolsLauncherBtn;
     private TextView toolsTerminalBtn;
+    private TextView toolsVpnBtn;
     private TextView toolsHomeBtn;
     private TextView toolsAiChatBtn;
     private TextView toolsBookmarkToggleBtn;
@@ -1423,6 +1426,11 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         toolsTerminalBtn.setVisibility(View.GONE);
         body.addView(toolsTerminalBtn, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        toolsVpnBtn = makePillButton(getString(R.string.tools_tailscale_boot), v -> showVpnSetup());
+        toolsVpnBtn.setVisibility(BuildConfig.MIOS_APP_ONLY || BuildConfig.MIOS_TV_BROWSER
+                ? View.GONE : View.VISIBLE);
+        body.addView(toolsVpnBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         body.addView(toolsBookmarksHeading);
         body.addView(toolsBookmarksContainer);
         body.addView(toolsHistoryHeading);
@@ -1784,6 +1792,10 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         stylePill(toolsDoneBtn, MiOSGlassDrawable.Variant.STANDARD, tokens.textPrimary);
         stylePill(toolsLauncherBtn, MiOSGlassDrawable.Variant.SUBTLE, tokens.textPrimary);
         stylePill(toolsTerminalBtn, MiOSGlassDrawable.Variant.STANDARD, tokens.textPrimary);
+        stylePill(toolsVpnBtn, MiOSGlassDrawable.Variant.SUBTLE, tokens.textPrimary);
+        LinearLayout.LayoutParams vpnLp = (LinearLayout.LayoutParams) toolsVpnBtn.getLayoutParams();
+        vpnLp.topMargin = edge;
+        toolsVpnBtn.setLayoutParams(vpnLp);
         LinearLayout.LayoutParams launcherToolLp = (LinearLayout.LayoutParams) toolsLauncherBtn.getLayoutParams();
         launcherToolLp.width = ViewGroup.LayoutParams.MATCH_PARENT;
         launcherToolLp.topMargin = edge;
@@ -2518,7 +2530,12 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                     isTls ? BrowserChromeIcons.Kind.WARNING : BrowserChromeIcons.Kind.ERROR,
                     isTls ? tokens.warn : tokens.error));
             errorTitle.setText(active.errorTitle);
-            errorDetail.setText(active.errorDetail);
+            boolean meshOffline = active.errorKind == TabModel.ErrorKind.OFFLINE
+                    && !BuildConfig.MIOS_APP_ONLY && !BuildConfig.MIOS_TV_BROWSER
+                    && PortalUriPolicy.evaluate(active.url, prefs.getPortalOrigin()).isPortal()
+                    && PortalUriPolicy.evaluate(getString(R.string.mesh_portal_url),
+                            prefs.getPortalOrigin()).isPortal();
+            errorDetail.setText(meshOffline ? getString(R.string.vpn_offline_hint) : active.errorDetail);
             errorUrl.setText(active.failedUrl);
             errorUrl.setVisibility(active.failedUrl.isEmpty() ? View.GONE : View.VISIBLE);
         } else {
@@ -2753,6 +2770,23 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         } catch (ActivityNotFoundException | SecurityException e) {
             Toast.makeText(this, R.string.launcher_launch_failed, Toast.LENGTH_SHORT).show();
         }
+    }
+
+    // Only Android Settings can confirm another app's Always-on state. Avoid storing a
+    // local "configured" bit or treating an arbitrary VPN as proof of Portal access.
+    private void showVpnSetup() {
+        if (BuildConfig.MIOS_APP_ONLY || BuildConfig.MIOS_TV_BROWSER) return;
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.tools_tailscale_boot)
+                .setMessage(R.string.vpn_setup_steps)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.vpn_open_settings, (dialog, which) -> {
+                    try {
+                        startActivity(new Intent(Settings.ACTION_VPN_SETTINGS));
+                    } catch (ActivityNotFoundException | SecurityException e) {
+                        Toast.makeText(this, R.string.vpn_manual_settings, Toast.LENGTH_LONG).show();
+                    }
+                }).show();
     }
 
     private void showTools() {
