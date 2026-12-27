@@ -191,7 +191,7 @@ def task_caption(title, number=None):
 
 
 def interactive_witness(r):
-    return (r.get("execution") == "interactive" and type(r.get("cli_pid")) is int and type(r.get("cli_start")) is int and type(r.get("interactive_mcp_observed_ns")) is int and r["interactive_mcp_observed_ns"] > 0 and r.get("interactive_mcp_evidence") == "context_receive_send_observed")
+    return (r.get("execution") == "interactive" and type(r.get("cli_pid")) is int and type(r.get("cli_start")) is int and type(r.get("interactive_mcp_observed_ns")) is int and r["interactive_mcp_observed_ns"] > 0 and r.get("interactive_mcp_evidence") == "context_receive_send_observed" and r.get("interactive_mcp_cli") == [r.get("cli_pid"), r.get("cli_start"), r.get("generation")])
 
 def activity(r):
     if r.get("paused") or r.get("native_goal") == "paused":
