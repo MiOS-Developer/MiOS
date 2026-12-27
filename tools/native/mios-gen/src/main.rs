@@ -983,6 +983,26 @@ enum Commands {
         #[arg(long)]
         check: bool,
     },
+    /// Preview-only RomM / game-offload audit policy, save-path isolation, and launch descriptor surface (no workloads or secrets).
+    #[command(name = "romm-preview", alias = "game-offload-audit")]
+    RommPreview {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Read a bounded [services.romm] JSON policy object from stdin (mutually exclusive with --root).
+        #[arg(long)]
+        stdin_json: bool,
+        /// Action: validate, resolve-save, descriptor, or verify-digest (fail-closed).
+        #[arg(long, default_value = "validate")]
+        action: String,
+        #[arg(long)]
+        mode: Option<String>,
+        #[arg(long)]
+        account_id: Option<String>,
+        #[arg(long)]
+        game_id: Option<String>,
+        #[arg(long)]
+        kind: Option<String>,
+    },
     /// Render the USB mass-storage power rule from [hardware.storage_link].usb_storage_autosuspend.
     #[command(name = "render-usb-storage")]
     RenderUsbStorage {
@@ -3164,6 +3184,71 @@ fn main() -> ExitCode {
                         );
                     })
                     .map_err(|message| (message, 1)),
+            )
+        }
+        Commands::RommPreview {
+            root,
+            stdin_json,
+            action,
+            mode,
+            account_id,
+            game_id,
+            kind,
+        } => {
+            let res = if stdin_json {
+                if root.is_some() {
+                    Err("romm-preview: --stdin-json cannot be combined with --root".to_string())
+                } else {
+                    use std::io::Read;
+                    let limit = (k3s::ROMM_STDIN_JSON_MAX_BYTES + 1) as u64;
+                    let mut buf = Vec::new();
+                    std::io::stdin()
+                        .take(limit)
+                        .read_to_end(&mut buf)
+                        .map_err(|e| format!("failed reading --stdin-json: {e}"))
+                        .and_then(|_| {
+                            if buf.len() > k3s::ROMM_STDIN_JSON_MAX_BYTES {
+                                Err(format!(
+                                    "RomM --stdin-json input exceeds {} byte limit",
+                                    k3s::ROMM_STDIN_JSON_MAX_BYTES
+                                ))
+                            } else {
+                                String::from_utf8(buf)
+                                    .map_err(|e| format!("invalid UTF-8 on --stdin-json: {e}"))
+                            }
+                        })
+                        .and_then(|raw| {
+                            k3s::run_romm_preview_stdin_json(
+                                &raw,
+                                &action,
+                                mode.as_deref(),
+                                account_id.as_deref(),
+                                game_id.as_deref(),
+                                kind.as_deref(),
+                            )
+                        })
+                }
+            } else {
+                let r = resolve_root(root);
+                k3s::run_romm_preview(
+                    &r,
+                    &action,
+                    mode.as_deref(),
+                    account_id.as_deref(),
+                    game_id.as_deref(),
+                    kind.as_deref(),
+                )
+            };
+            (
+                "romm-preview",
+                "preview-only",
+                res.map(|val| {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string())
+                    );
+                })
+                .map_err(|message| (message, 1)),
             )
         }
         Commands::RenderUsbStorage { root, check } => {

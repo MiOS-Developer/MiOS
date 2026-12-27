@@ -425,8 +425,8 @@ jobs:
               host="$(mios_ci_registry_host .)"
               core="$(./usr/libexec/mios/mios-toml-get --vendor image name)@$digest"
               echo "$GITHUB_TOKEN" | cosign login "$host" -u "$GITHUB_ACTOR" --password-stdin
-              cosign verify --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}" \
-                  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" "$core" >/dev/null
+              cosign verify --key usr/share/pki/containers/mios-cosign.pub --insecure-ignore-tlog "$core" >/dev/null \
+                  || cosign verify --key usr/share/pki/containers/mios-cosign-backup.pub --insecure-ignore-tlog "$core" >/dev/null
               sudo podman pull "$core"
               sudo podman tag "$core" "$(./usr/libexec/mios/mios-toml-get --vendor image core_local_tag)"
               BUILD_ARGS+=(--build-arg "CORE_MANIFEST_DIGEST=$digest")
@@ -509,6 +509,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Push the image
+        id: push_full
         if: env.PUBLISH == 'true' && github.event_name != 'pull_request'
         run: |
           set -euo pipefail
@@ -519,9 +520,12 @@ jobs:
           while IFS= read -r tag; do
               [[ -z "$tag" ]] && continue
               sudo podman tag localhost/mios:latest "$tag"
-              sudo podman push "$tag"
+              sudo podman push --digestfile "$RUNNER_TEMP/mios-full.digest" "$tag"
               echo "Pushed: $tag"
           done <<< "${{ steps.meta.outputs.tags }}"
+          digest="$(sudo cat "$RUNNER_TEMP/mios-full.digest")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       - name: Install cosign
         if: env.PUBLISH == 'true' && github.event_name != 'pull_request'
@@ -531,23 +535,26 @@ jobs:
           # v3 emits a referrers bundle it cannot. Must equal [security.sigstore].ci_cosign_release.
           cosign-release: v2.6.4
 
-      - name: Sign every pushed tag
-        # Keyless OIDC, using the job's id-token permission. Signing :latest as
-        # well as v* tags is what makes SECURITY.md's claim that CI signs every
-        # push true.
+      - name: Sign pushed image by digest
+        # Ruling Q4 (task_3536): operator-held key-based cosign by immutable digest.
         if: env.PUBLISH == 'true' && github.event_name != 'pull_request'
         env:
-          COSIGN_EXPERIMENTAL: '1'
+          MIOS_COSIGN_KEY: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.MIOS_COSIGN_KEY || '' }}
+          COSIGN_PASSWORD: ${{ secrets.MIOS_COSIGN_PASSWORD || '' }}
         run: |
           set -euo pipefail
+          [[ -n "${MIOS_COSIGN_KEY:-}" ]] || { echo "::error::MIOS_COSIGN_KEY secret is required (ruling Q4, task_3536)" >&2; exit 1; }
+          digest="${{ steps.push_full.outputs.digest }}"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::Missing or invalid pushed image digest" >&2; exit 1; }
           source ./tools/lib/ci-runtime.sh
           REG_HOST="$(mios_ci_registry_host .)"
+          IMG_NAME="$(./usr/libexec/mios/mios-toml-get --vendor image name)"
+          [[ -n "$IMG_NAME" ]] || { echo "::error::SSOT image.name is empty" >&2; exit 1; }
           echo "${{ secrets.GITHUB_TOKEN }}" | \
               cosign login "${REG_HOST}" -u "${{ github.actor }}" --password-stdin
-          while IFS= read -r tag; do
-              [[ -z "$tag" ]] && continue
-              cosign sign --yes "$tag"
-          done <<< "${{ steps.meta.outputs.tags }}"
+          cosign sign --yes --key env://MIOS_COSIGN_KEY --tlog-upload=false "${IMG_NAME}@${digest}"
+          cosign verify --key usr/share/pki/containers/mios-cosign.pub --insecure-ignore-tlog "${IMG_NAME}@${digest}" >/dev/null \
+              || cosign verify --key usr/share/pki/containers/mios-cosign-backup.pub --insecure-ignore-tlog "${IMG_NAME}@${digest}" >/dev/null
 
   # The core image of the SAME pipeline run ([profiles.core], the floor every
   # profile contains): the root Containerfile with MIOS_PROFILES_DEFAULT set to
@@ -726,20 +733,26 @@ jobs:
         with:
           cosign-release: v2.6.4
 
-      - name: Sign every pushed core tag
+      - name: Sign pushed core image by digest
+        # Ruling Q4 (task_3536): operator-held key-based cosign by immutable digest.
         if: env.PUBLISH == 'true' && github.event_name != 'pull_request'
         env:
-          COSIGN_EXPERIMENTAL: '1'
+          MIOS_COSIGN_KEY: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.MIOS_COSIGN_KEY || '' }}
+          COSIGN_PASSWORD: ${{ secrets.MIOS_COSIGN_PASSWORD || '' }}
         run: |
           set -euo pipefail
+          [[ -n "${MIOS_COSIGN_KEY:-}" ]] || { echo "::error::MIOS_COSIGN_KEY secret is required (ruling Q4, task_3536)" >&2; exit 1; }
+          digest="${{ steps.push_core.outputs.digest }}"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::Missing or invalid pushed core image digest" >&2; exit 1; }
           source ./tools/lib/ci-runtime.sh
           REG_HOST="$(mios_ci_registry_host .)"
+          IMG_NAME="$(./usr/libexec/mios/mios-toml-get --vendor image name)"
+          [[ -n "$IMG_NAME" ]] || { echo "::error::SSOT image.name is empty" >&2; exit 1; }
           echo "${{ secrets.GITHUB_TOKEN }}" | \
               cosign login "${REG_HOST}" -u "${{ github.actor }}" --password-stdin
-          while IFS= read -r tag; do
-              [[ -z "$tag" ]] && continue
-              cosign sign --yes "$tag"
-          done <<< "${{ steps.meta.outputs.tags }}"
+          cosign sign --yes --key env://MIOS_COSIGN_KEY --tlog-upload=false "${IMG_NAME}@${digest}"
+          cosign verify --key usr/share/pki/containers/mios-cosign.pub --insecure-ignore-tlog "${IMG_NAME}@${digest}" >/dev/null \
+              || cosign verify --key usr/share/pki/containers/mios-cosign-backup.pub --insecure-ignore-tlog "${IMG_NAME}@${digest}" >/dev/null
 
   # Builds the image and checks its MiOS components on every push, alongside
   # drift-gate rather than after it, so a red source gate cannot hide whether

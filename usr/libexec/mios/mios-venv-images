@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# AI-hint: K3S-02 (task 3811, ADR-0031) builder and fail-closed per-service image checker for [k3s.venv_images.services.*]. Validates that every declared host venv service has an image reference and a matching build target in usr/share/mios/k3s/venv-services/Containerfile, builds per-service OCI images from the shared venv-base, and diffs /v1/models replies against host units.
+# AI-related: usr/share/mios/mios.toml, usr/share/mios/k3s/venv-services/Containerfile, usr/share/mios/k3s/README.md
+
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+Usage:
+  mios-venv-images check [--root DIR] [--service NAME]
+  mios-venv-images build [--root DIR] [--service NAME] [--dry-run]
+  mios-venv-images verify-v1 --service NAME --host-url URL --image-url URL [--root DIR]
+EOF
+}
+
+CMD="${1:-}"
+if [[ -z "$CMD" || "$CMD" == "-h" || "$CMD" == "--help" ]]; then
+    usage
+    exit 0
+fi
+shift
+
+ROOT="/"
+SERVICE=""
+DRY_RUN=0
+HOST_URL=""
+IMAGE_URL=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --root)
+            ROOT="${2:?--root requires a path}"
+            shift 2
+            ;;
+        --service)
+            SERVICE="${2:?--service requires a service name}"
+            shift 2
+            ;;
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        --host-url)
+            HOST_URL="${2:?--host-url requires a URL}"
+            shift 2
+            ;;
+        --image-url)
+            IMAGE_URL="${2:?--image-url requires a URL}"
+            shift 2
+            ;;
+        *)
+            echo "mios-venv-images: unknown argument: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+TOML_PATH="${ROOT%/}/usr/share/mios/mios.toml"
+CONTAINERFILE="${ROOT%/}/usr/share/mios/k3s/venv-services/Containerfile"
+
+case "$CMD" in
+    check)
+        python3 - "$TOML_PATH" "$CONTAINERFILE" "$SERVICE" <<'PY'
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+toml_path = Path(sys.argv[1])
+cf_path = Path(sys.argv[2])
+only_svc = sys.argv[3]
+
+if not toml_path.is_file():
+    print(f"no image: mios.toml missing at {toml_path}", file=sys.stderr)
+    sys.exit(1)
+
+cfg = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+vi = cfg.get("k3s", {}).get("venv_images")
+if not isinstance(vi, dict):
+    print("no image: k3s.venv_images missing", file=sys.stderr)
+    sys.exit(1)
+
+services = vi.get("services")
+if not isinstance(services, dict) or not services:
+    print("no image: k3s.venv_images.services missing", file=sys.stderr)
+    sys.exit(1)
+
+if not cf_path.is_file():
+    print(f"no image: Containerfile missing at {cf_path}", file=sys.stderr)
+    sys.exit(1)
+
+cf_text = cf_path.read_text(encoding="utf-8")
+targets = set(re.findall(r"(?m)^FROM\s+\S+\s+AS\s+([A-Za-z0-9._-]+)\s*$", cf_text))
+
+names = [only_svc] if only_svc else sorted(services.keys())
+errors = []
+for name in names:
+    if name not in services:
+        errors.append(f"no image: {name}: not declared in [k3s.venv_images.services]")
+        continue
+    svc = services[name]
+    image = svc.get("image", "")
+    if not isinstance(image, str) or not image.strip():
+        errors.append(f"no image: {name}: empty image reference")
+    if name not in targets:
+        errors.append(f"no image: {name}: missing build target in {cf_path}")
+
+if errors:
+    for err in errors:
+        print(err, file=sys.stderr)
+    sys.exit(1)
+
+print(f"[mios-venv-images] check OK: {len(names)} service(s) verified against {cf_path}")
+PY
+        ;;
+
+    build)
+        if [[ ! -f "$CONTAINERFILE" ]]; then
+            echo "no image: Containerfile missing at $CONTAINERFILE" >&2
+            exit 1
+        fi
+        mapfile -t PLAN < <(python3 - "$TOML_PATH" "$SERVICE" <<'PY'
+import sys
+import tomllib
+from pathlib import Path
+
+cfg = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+services = cfg.get("k3s", {}).get("venv_images", {}).get("services", {})
+only_svc = sys.argv[2]
+names = [only_svc] if only_svc else sorted(services.keys())
+for name in names:
+    if name not in services:
+        print(f"no image: {name}: not declared in [k3s.venv_images.services]", file=sys.stderr)
+        sys.exit(1)
+    image = services[name].get("image", "").strip()
+    if not image:
+        print(f"no image: {name}: empty image reference", file=sys.stderr)
+        sys.exit(1)
+    print(f"{name}\t{image}")
+PY
+        )
+        for line in "${PLAN[@]}"; do
+            svc="${line%%$'\t'*}"
+            img="${line#*$'\t'}"
+            if [[ "$DRY_RUN" -eq 1 ]]; then
+                printf 'podman build --target %q -t %q -f %q %q\n' "$svc" "$img" "$CONTAINERFILE" "$ROOT"
+            else
+                podman build --target "$svc" -t "$img" -f "$CONTAINERFILE" "$ROOT"
+            fi
+        done
+        ;;
+
+    verify-v1)
+        if [[ -z "$SERVICE" || -z "$HOST_URL" || -z "$IMAGE_URL" ]]; then
+            echo "mios-venv-images verify-v1 requires --service, --host-url, and --image-url" >&2
+            exit 2
+        fi
+        python3 - "$TOML_PATH" "$SERVICE" "$HOST_URL" "$IMAGE_URL" <<'PY'
+import json
+import sys
+import tomllib
+import urllib.request
+from pathlib import Path
+
+cfg = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+check_path = cfg.get("k3s", {}).get("venv_images", {}).get("check_path", "/v1/models")
+service, host_url, image_url = sys.argv[2], sys.argv[3].rstrip("/"), sys.argv[4].rstrip("/")
+
+def fetch_json(url: str):
+    with urllib.request.urlopen(url, timeout=10) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+host_body = fetch_json(f"{host_url}{check_path}")
+image_body = fetch_json(f"{image_url}{check_path}")
+if host_body != image_body:
+    print(f"[mios-venv-images] verify-v1 MISMATCH for {service} at {check_path}", file=sys.stderr)
+    sys.exit(1)
+print(f"[mios-venv-images] verify-v1 OK for {service} at {check_path}")
+PY
+        ;;
+
+    *)
+        echo "mios-venv-images: unknown subcommand: $CMD" >&2
+        usage >&2
+        exit 2
+        ;;
+esac
