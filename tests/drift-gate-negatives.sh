@@ -4770,6 +4770,30 @@ EOF
     log "check_rust_test_coverage negative test passed"
 }
 
+test_native_workspace_gated() (
+    log "Testing check_native_workspace_gated"
+    local source="$ROOT" fixture workflow
+    fixture="$(mktemp -d)" || die "cannot isolate CI workflow"
+    trap 'rm -rf -- "$fixture"' EXIT
+    mkdir -p "$fixture/.github/workflows" || die "cannot stage workflow"
+    for path in automation src tools; do
+        ln -s "$source/$path" "$fixture/$path" || die "cannot link $path"
+    done
+    workflow="$fixture/.github/workflows/mios-ci.yml"
+    cp -p "$source/.github/workflows/mios-ci.yml" "$workflow" || die "cannot copy workflow"
+    local ROOT="$fixture"
+    _neg_gate check_native_workspace_gated || die "check_native_workspace_gated failed on the original workflow"
+
+    sed -i '0,/^[[:space:]]*cargo test --workspace /s//          cargo check --workspace /' "$workflow"
+    _neg_gate check_native_workspace_gated && die "check_native_workspace_gated passed with a missing workspace test"
+    grep -Fq 'CI workflows run cargo test --workspace 1 time(s) for 2 workspaces' <<<"$_NEG_GATE_OUT" \
+        || die "check_native_workspace_gated failed without naming the missing CI test"
+
+    cp -p "$source/.github/workflows/mios-ci.yml" "$workflow" || die "cannot restore workflow"
+    _neg_gate check_native_workspace_gated || die "check_native_workspace_gated failed after restoring the CI test"
+    log "check_native_workspace_gated negative test passed"
+)
+
 test_ci_suite_coverage() {
     log "Testing check_ci_suite_coverage"
     local toml="${ROOT}/usr/share/mios/mios.toml"
@@ -7936,6 +7960,7 @@ main() {
     _run_test test_neg_gate_harness
     _run_test test_task_schema
 _run_test test_ci_suite_coverage
+    _run_test test_native_workspace_gated
 _run_test test_cargo_manifest_generated
 _run_test test_ai_metadata_fresh
 _run_test test_sync_copies
