@@ -49,6 +49,8 @@ mod ide;
 #[cfg(target_os = "linux")]
 mod launcher;
 #[cfg(target_os = "linux")]
+mod lake;
+#[cfg(target_os = "linux")]
 mod placement;
 mod stateful_backup;
 mod render_small;
@@ -1369,6 +1371,12 @@ enum Commands {
         /// Resolve the SSOT from this checkout's vendor and host tiers instead of the live ones
         #[arg(long)]
         root: Option<String>,
+    },
+    /// Federated pgvector recall through the local Spice.ai SQL engine.
+    #[cfg(target_os = "linux")]
+    Lake {
+        #[command(subcommand)]
+        action: lake::Action,
     },
 }
 
@@ -3609,6 +3617,13 @@ async fn main() {
         Commands::Workspace { action, root } => {
             let root_path = root.as_deref().map(std::path::Path::new);
             std::process::exit(workspace::dispatch(action, root_path));
+        }
+        #[cfg(target_os = "linux")]
+        Commands::Lake { action } => {
+            if let Err(error) = lake::run(action).await {
+                eprintln!("[miosd] lake: {error}");
+                std::process::exit(1);
+            }
         }
     }
 }
