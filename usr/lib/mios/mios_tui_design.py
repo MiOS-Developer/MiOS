@@ -58,27 +58,19 @@ def _clip(s, n, ell, pad=False):
     return out + " " * max(0, n - width(out)) if pad else out
 
 
-_SCHEME_DEFAULTS = {
-    "dark": {"bg": "#363450", "fg": "#E7DFD3", "accent": "#82B2A3", "subtle": "#A6A1A5", "muted": "#948E8E",
-             "ok": "#82B2A3", "success": "#82B2A3", "warn": "#E0C080", "warning": "#E0C080", "err": "#D0707A", "error": "#D0707A", "panel": "#425780"},
-    "light": {"bg": "#E0E0E0", "fg": "#282262", "accent": "#39687B", "subtle": "#6B656D", "muted": "#734F39",
-              "ok": "#3E6357", "success": "#3E6357", "warn": "#795038", "warning": "#795038", "err": "#8F4650", "error": "#8F4650", "panel": "#D4D4D8"},
-}
-
-
 def tokens(palette=None, scheme=None, data=None):
     """Colour tokens: shared light/dark SSOT palette (accent=focused border/title, subtle/muted=idle, ok/warn/err=status)."""
     resolved = (scheme if scheme in ("light", "dark") else palette["scheme"] if isinstance(palette, dict) and palette.get("scheme") in ("light", "dark")
                 else "light" if palette is None and (os.environ.get("MIOS_THEME_MODE") or "").lower() == "light" else "dark")
-    defaults, cfg, base = _SCHEME_DEFAULTS[resolved], data, dict(palette) if palette is not None else {}
-    if palette is None or (cfg is None and scheme in ("light", "dark")):
-        try:
-            from mios_toml import colors, load_merged
-            cfg = load_merged() if cfg is None else cfg
-            if palette is None:
-                base = dict(colors(data=cfg))
-        except Exception:
-            cfg = cfg or {}
+    cfg, base = data, dict(palette) if palette is not None else {}
+    try:
+        from mios_toml import colors, load_merged
+        cfg = load_merged() if cfg is None else cfg
+        shared = dict(colors(data=cfg))
+        shared.update(base)
+        base = shared
+    except Exception:
+        cfg = cfg or {}
     overrides = ((cfg.get("theme") or {}).get("palette") or {}).get(resolved) if isinstance(cfg, dict) and (palette is None or scheme in ("light", "dark")) else None
     if isinstance(overrides, dict):
         base.update({k: v for k, v in overrides.items() if isinstance(v, str) and not v.startswith("colors.")})
@@ -90,11 +82,11 @@ def tokens(palette=None, scheme=None, data=None):
             if "panel" not in overrides and "canvas" in base:
                 base["panel"] = base["canvas"]
     g = base.get
-    ok, warn, err = g("ok") or g("success") or defaults["ok"], g("warn") or g("warning") or defaults["warn"], g("err") or g("error") or defaults["err"]
-    return {"bg": g("bg", defaults["bg"]), "fg": g("fg", defaults["fg"]), "accent": g("accent", defaults["accent"]),
-            "subtle": g("subtle", defaults["subtle"]), "muted": g("muted") or g("subtle") or defaults["muted"],
-            "ok": ok, "success": g("success", ok), "warn": warn, "warning": g("warning", warn), "err": err, "error": g("error", err),
-            "panel": g("panel", g("surface", defaults["panel"])), "scheme": resolved}
+    ok, warn, err = g("ok") or g("success"), g("warn") or g("warning"), g("err") or g("error")
+    return {"bg": g("bg"), "fg": g("fg"), "accent": g("accent"), "subtle": g("subtle"),
+            "muted": g("muted") or g("subtle"), "ok": ok, "success": g("success", ok),
+            "warn": warn, "warning": g("warning", warn), "err": err, "error": g("error", err),
+            "panel": g("panel", g("surface", g("canvas"))), "scheme": resolved}
 
 
 def review_dot(state, m=None):
