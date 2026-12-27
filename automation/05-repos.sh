@@ -49,22 +49,21 @@ fi
 # unmodified Fedora os-release when the RPM database has no answer.
 _base_fver="$(mios_base_release "")"
 if [[ -z "$_base_fver" ]]; then
-    mios_warn "neither the RPM database nor a Fedora os-release names the base's release; using [versions].fedora=${_fver} unchecked"
-elif [[ "$_base_fver" != "$_fver" ]]; then
+    mios_err "cannot resolve the base image release from its system-release RPM or Fedora os-release; refusing to use [versions].fedora"
+    exit 1
+fi
+if [[ "$_base_fver" != "$_fver" ]]; then
     mios_err "the base image is Fedora ${_base_fver} but mios.toml [versions].fedora is ${_fver}; set it to ${_base_fver}"
     exit 1
 fi
 
-# $releasever is pinned to the base's release: the overlaid os-release carries
-# the MiOS project version in VERSION_ID, and PackageKit resolves $releasever
-# from that field. The RPM answer wins; [versions].fedora stands in only when
-# the base named no release and the check above could not run. A live host
-# follows [bootstrap.linux].pin_releasever.
+# $releasever is pinned to the base's release, not the MiOS project VERSION_ID.
+# PackageKit's libdnf reads the same /etc/dnf/vars/releasever file as dnf5.
 if [[ "${MIOS_LIVE_APPLY:-0}" == 1 && "${MIOS_BOOTSTRAP_LINUX_PIN_RELEASEVER:-true}" != true ]]; then
     mios_skip "\$releasever is not pinned ([bootstrap.linux].pin_releasever is off)"
 else
-    mios_pin_releasever "" "${_base_fver:-$_fver}"
-    mios_ok "Pinned dnf \$releasever to ${_base_fver:-$_fver} (/etc/dnf/vars/releasever)"
+    mios_pin_releasever "" "$_base_fver"
+    mios_ok "Pinned dnf \$releasever to ${_base_fver} (/etc/dnf/vars/releasever)"
 fi
 
 mios_log "Import Fedora ${_fver} GPG key"
