@@ -550,6 +550,7 @@ all-bootstrap: build rechunk log-bootstrap
 sbom:
     @echo "[START] Generating SBOM for {{LOCAL}}"
     @mkdir -p artifacts/sbom
+    @if [ "${MIOS_BAKE_REGISTRY_PROOF:-0}" = 1 ]; then MIOS_DRIFT_REQUIRE_TOOLS=1 python3 ./tools/check-bake-registry.py --root "{{justfile_directory()}}" --sbom artifacts/sbom/bake-registry-digests.tsv; fi
     podman run --rm \
         -v ./artifacts/sbom:/out \
         -v /var/lib/containers/storage:/var/lib/containers/storage \

@@ -220,84 +220,110 @@ fn port_alias_stem(key: &str) -> Option<&'static str> {
         })
 }
 
+/// Declarative prefix-family derivation rule for `get_aliases` (task_2047).
+struct PrefixAliasRule {
+    prefix: &'static str,
+    out_prefix: &'static str,
+    overrides: &'static [(&'static str, &'static str)],
+}
+
+const PREFIX_ALIAS_RULES: &[PrefixAliasRule] = &[
+    PrefixAliasRule {
+        prefix: "converge.",
+        out_prefix: "MIOS_CONV_",
+        overrides: &[],
+    },
+    PrefixAliasRule {
+        prefix: "ai.vllm.",
+        out_prefix: "MIOS_VLLM_",
+        overrides: &[("V1_ENGINE", "MIOS_VLLM_USE_V1")],
+    },
+    PrefixAliasRule {
+        prefix: "ai.sglang.",
+        out_prefix: "MIOS_SGLANG_",
+        overrides: &[
+            (
+                "UNIFIED_RADIX_TREE",
+                "MIOS_SGLANG_ENABLE_UNIFIED_RADIX_TREE",
+            ),
+            (
+                "HIERARCHICAL_CACHE",
+                "MIOS_SGLANG_ENABLE_HIERARCHICAL_CACHE",
+            ),
+        ],
+    },
+    PrefixAliasRule {
+        prefix: "portal.",
+        out_prefix: "MIOS_PORTAL_",
+        overrides: &[("PUBLIC_HOST", "MIOS_PUBLIC_HOST")],
+    },
+    PrefixAliasRule {
+        prefix: "a2a.",
+        out_prefix: "MIOS_A2A_",
+        overrides: &[
+            ("DISCOVER_PORT", "MIOS_A2A_DISCOVER_PORT"),
+            ("PUBLIC_DOMAIN", "MIOS_PUBLIC_DOMAIN"),
+        ],
+    },
+];
+
+/// Declarative per-key exact alias derivation table for `get_aliases` (task_2047).
+const EXACT_ALIAS_RULES: &[(&str, &[&str])] = &[
+    ("identity.username", &["MIOS_USER", "MIOS_DEFAULT_USER"]),
+    ("identity.uid", &["MIOS_UID", "MIOS_USER_UID"]),
+    ("identity.fullname", &["MIOS_USER_FULLNAME"]),
+    ("identity.hostname", &["MIOS_HOSTNAME", "MIOS_DEFAULT_HOST"]),
+    ("identity.shell", &["MIOS_USER_SHELL", "MIOS_DEFAULT_SHELL"]),
+    (
+        "identity.groups",
+        &["MIOS_USER_GROUPS", "MIOS_DEFAULT_GROUPS"],
+    ),
+    ("identity.default_password", &["MIOS_DEFAULT_PASSWORD"]),
+    ("accounts.db_backed", &["MIOS_ACCOUNTS_DB_BACKED"]),
+    (
+        "locale.timezone",
+        &["MIOS_TIMEZONE", "MIOS_DEFAULT_TIMEZONE"],
+    ),
+    (
+        "locale.keyboard_layout",
+        &["MIOS_KEYBOARD", "MIOS_DEFAULT_KEYBOARD"],
+    ),
+    ("locale.language", &["MIOS_LOCALE", "MIOS_DEFAULT_LOCALE"]),
+    ("auth.ssh_key_action", &["MIOS_SSH_KEY_ACTION"]),
+    ("auth.password_policy", &["MIOS_PASSWORD_POLICY"]),
+    ("network.firewalld_default_zone", &["MIOS_FIREWALLD_ZONE"]),
+    ("agents.hermes.endpoint", &["MIOS_HERMES_WORKER_ENDPOINT"]),
+];
+
+fn eval_declarative_aliases(dotted_path: &str) -> Option<Vec<String>> {
+    for &(exact, targets) in EXACT_ALIAS_RULES {
+        if dotted_path == exact {
+            return Some(targets.iter().map(|s| (*s).to_string()).collect());
+        }
+    }
+    for rule in PREFIX_ALIAS_RULES {
+        if let Some(rest) = dotted_path.strip_prefix(rule.prefix) {
+            let suffix = if rule.prefix == "converge." {
+                py_key(rest)
+            } else {
+                rest.to_uppercase().replace(['.', '-', '/'], "_")
+            };
+            if let Some((_, mapped)) = rule.overrides.iter().find(|&&(k, _)| k == suffix) {
+                return Some(vec![(*mapped).to_string()]);
+            }
+            return Some(vec![format!("{}{}", rule.out_prefix, suffix)]);
+        }
+    }
+    None
+}
+
 pub fn get_aliases(dotted_path: &str) -> Vec<String> {
+    if let Some(found) = eval_declarative_aliases(dotted_path) {
+        return found;
+    }
     let mut aliases = Vec::new();
 
-    if let Some(rest) = dotted_path.strip_prefix("converge.") {
-        // Boundary compatibility for already installed units; canonical output
-        // always uses the complete capability section name.
-        aliases.push(format!("MIOS_CONV_{}", py_key(rest)));
-    } else if let Some(rest) = dotted_path.strip_prefix("ai.vllm.") {
-        let suffix = rest.to_uppercase().replace(['.', '-', '/'], "_");
-        if suffix == "V1_ENGINE" {
-            aliases.push("MIOS_VLLM_USE_V1".into());
-        } else {
-            aliases.push(format!("MIOS_VLLM_{}", suffix));
-        }
-    } else if let Some(rest) = dotted_path.strip_prefix("ai.sglang.") {
-        let suffix = rest.to_uppercase().replace(['.', '-', '/'], "_");
-        if suffix == "UNIFIED_RADIX_TREE" {
-            aliases.push("MIOS_SGLANG_ENABLE_UNIFIED_RADIX_TREE".into());
-        } else if suffix == "HIERARCHICAL_CACHE" {
-            aliases.push("MIOS_SGLANG_ENABLE_HIERARCHICAL_CACHE".into());
-        } else {
-            aliases.push(format!("MIOS_SGLANG_{}", suffix));
-        }
-    } else if dotted_path == "identity.username" {
-        aliases.push("MIOS_USER".into());
-        aliases.push("MIOS_DEFAULT_USER".into());
-    } else if dotted_path == "identity.uid" {
-        aliases.push("MIOS_UID".into());
-        aliases.push("MIOS_USER_UID".into());
-    } else if dotted_path == "identity.fullname" {
-        aliases.push("MIOS_USER_FULLNAME".into());
-    } else if dotted_path == "identity.hostname" {
-        aliases.push("MIOS_HOSTNAME".into());
-        aliases.push("MIOS_DEFAULT_HOST".into());
-    } else if dotted_path == "identity.shell" {
-        aliases.push("MIOS_USER_SHELL".into());
-        aliases.push("MIOS_DEFAULT_SHELL".into());
-    } else if dotted_path == "identity.groups" {
-        aliases.push("MIOS_USER_GROUPS".into());
-        aliases.push("MIOS_DEFAULT_GROUPS".into());
-    } else if dotted_path == "identity.default_password" {
-        aliases.push("MIOS_DEFAULT_PASSWORD".into());
-    } else if dotted_path == "accounts.db_backed" {
-        aliases.push("MIOS_ACCOUNTS_DB_BACKED".into());
-    } else if dotted_path == "locale.timezone" {
-        aliases.push("MIOS_TIMEZONE".into());
-        aliases.push("MIOS_DEFAULT_TIMEZONE".into());
-    } else if dotted_path == "locale.keyboard_layout" {
-        aliases.push("MIOS_KEYBOARD".into());
-        aliases.push("MIOS_DEFAULT_KEYBOARD".into());
-    } else if dotted_path == "locale.language" {
-        aliases.push("MIOS_LOCALE".into());
-        aliases.push("MIOS_DEFAULT_LOCALE".into());
-    } else if dotted_path == "auth.ssh_key_action" {
-        aliases.push("MIOS_SSH_KEY_ACTION".into());
-    } else if dotted_path == "auth.password_policy" {
-        aliases.push("MIOS_PASSWORD_POLICY".into());
-    } else if dotted_path == "network.firewalld_default_zone" {
-        aliases.push("MIOS_FIREWALLD_ZONE".into());
-    } else if let Some(rest) = dotted_path.strip_prefix("portal.") {
-        let suffix = rest.to_uppercase().replace(['.', '-', '/'], "_");
-        if suffix == "PUBLIC_HOST" {
-            aliases.push("MIOS_PUBLIC_HOST".into());
-        } else {
-            aliases.push(format!("MIOS_PORTAL_{}", suffix));
-        }
-    } else if let Some(rest) = dotted_path.strip_prefix("a2a.") {
-        let name = rest.to_uppercase().replace(['.', '-', '/'], "_");
-        if name == "DISCOVER_PORT" {
-            aliases.push("MIOS_A2A_DISCOVER_PORT".into());
-        } else if name == "PUBLIC_DOMAIN" {
-            aliases.push("MIOS_PUBLIC_DOMAIN".into());
-        } else {
-            aliases.push(format!("MIOS_A2A_{}", name));
-        }
-    } else if dotted_path == "agents.hermes.endpoint" {
-        aliases.push("MIOS_HERMES_WORKER_ENDPOINT".into());
-    } else if dotted_path.starts_with("ai.")
+    if dotted_path.starts_with("ai.")
         && !dotted_path.starts_with("ai.vllm.")
         && !dotted_path.starts_with("ai.sglang.")
     {

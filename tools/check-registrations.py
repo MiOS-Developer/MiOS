@@ -68,6 +68,45 @@ def _active(text):
     return "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
 
 
+def negative_inventory(harness):
+    """Only registered wrappers forwarding a literal check to a two-sided probe count."""
+    covered = set(re.findall(NEG_COVER, harness))
+    invoked = set(re.findall(r"^[ \t]*(?:_run_test[ \t]+)?(test_[a-z0-9_]+)[ \t]*$", harness, re.M))
+    inventory = dict(neg_defined=set(re.findall(r"^(test_[a-z0-9_]+)\(\)", harness, re.M)),
+                     neg_invoked=invoked, neg_covered=covered)
+    # Earlier fixtures embed their own example main().
+    main, _, tail = harness.rpartition("\nmain() {\n")[2].partition("\n}\n")
+    if 'main "$@"' not in tail.splitlines():
+        return inventory
+
+    def body(name, opening="{", end="}"):
+        block = harness.partition(f"\n{name}() {opening}\n")[2].partition("\n" + end)
+        return [line.strip() for line in block[0].splitlines()] if block[1] else []
+
+    def ordered(lines, *prefixes):
+        commands = iter(lines)
+        return all(any(line.startswith(prefix) for line in commands) for prefix in prefixes)
+
+    if '( "$1" ) || rc=$?' not in body("_run_test"):
+        return inventory
+    ssot = ('bash "${ROOT}/automation/98-drift-checks.sh" "$1" 2>&1)"' in body("_neg_gate")
+            and ordered(body("_ssot_plant_case"), 'local check="$1" ', '_neg_gate "$check" || die ',
+                        'sed -i -E "$sedexpr" "$toml"', 'if _neg_gate "$check"; then', 'die ', 'fi',
+                        'cp -p "$backup" "$toml" && ', '_neg_gate "$check" || die '))
+    names = ordered(body("_test_names_registry_readonly", "(", ")"), 'local gate="$1" ',
+                    '_names_fixture_gate() {', 'MIOS_DRIFT_CHECK_ROOT="$fixture" bash "$ROOT/automation/98-drift-checks.sh" "$gate"',
+                    '_names_fixture_gate >/dev/null || die ', 'rm "$fixture/consumer.sh"',
+                    'if output="$(_names_fixture_gate 2>&1)"; then', 'die ', 'fi', 'printf ',
+                    '_names_fixture_gate >/dev/null || die ')
+    for suffix in re.findall(r"^[ \t]*_run_test test_([a-z0-9_]+)[ \t]*$", main, re.M):
+        command = next((s for s in body("test_" + suffix) if s and not s.startswith(("#", "log "))), "")
+        check = "check_" + suffix
+        if ((ssot and command.startswith(f"_ssot_plant_case {check} ")) or
+                (names and command.startswith(f"_test_names_registry_readonly {check} || die "))):
+            covered.add(check)
+    return inventory
+
+
 def snapshot(src, cfg):
     files = set(src.files())
     gate = src.read(cfg["gate"]) or ""
@@ -87,9 +126,7 @@ def snapshot(src, cfg):
         "consumers": consumers,
         "defined": set(re.findall(r"^(check_[a-z0-9_]+)\(\)", gate, re.M)),
         "dispatched": set(re.findall(r"^[ \t]*(?:_run_check[ \t]+)?(check_[a-z0-9_]+)[ \t]*$", body.group(1), re.M)) if body else set(),
-        "neg_defined": set(re.findall(r"^(test_[a-z0-9_]+)\(\)", harness, re.M)),
-        "neg_invoked": set(re.findall(r"^\s*(?:_run_test\s+)?(test_[a-z0-9_]+)\s*$", harness, re.M)),
-        "neg_covered": set(re.findall(NEG_COVER, harness)),
+        **negative_inventory(harness),
         "has_main": body is not None,
     }
 

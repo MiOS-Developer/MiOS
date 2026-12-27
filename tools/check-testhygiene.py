@@ -4,10 +4,10 @@
 """Test-and-fixture hygiene gates. One module, one subcommand per gate."""
 from __future__ import annotations
 
-import sys
-
-
+import ast
 import os
+import re
+import runpy
 import subprocess
 import sys
 
@@ -88,17 +88,9 @@ def lf_main() -> int:
     return 0
 
 
-import ast
-import os
-import subprocess
-import sys
-
 tfc_MARKERS = ("rmtree", "TemporaryDirectory", "addCleanup", "_mkdtemp_cleaned",
            "_cleanup_fixtures")
 tfc_MAKER = "mkdtemp"
-
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from mios_tracked import tracked, GitUnavailable  # noqa: E402
 
 # A file-level cleanup marker proves nothing about any one directory: an rmtree
 # of one says nothing about another. So every mkdtemp() call is also traced on
@@ -353,11 +345,6 @@ def tfc_failsafe_verdict(root, viol) -> int:
     return 0
 
 
-import os
-import re
-import sys
-import tomllib
-
 nr_HARNESS = "tests/drift-gate-negatives.sh"
 nr_GATE = "automation/98-drift-checks.sh"
 nr_TOML = "usr/share/mios/mios.toml"
@@ -369,11 +356,10 @@ def nr_main() -> int:
     except OSError as exc:
         print("%s unreadable: %s" % (nr_HARNESS, exc))
         return 1
-    s_harness = s
-    defined = set(re.findall(r"^(test_[a-z0-9_]+)\(\)", s, re.M))
-    invoked = set(re.findall(r"^\s*_run_test\s+(test_[a-z0-9_]+)\s*$", s, re.M))
-    invoked |= set(re.findall(r"^\s*(test_[a-z0-9_]+)\s*$", s, re.M))
-    orphans = sorted(defined - invoked)
+    module = os.path.join(os.path.dirname(os.path.abspath(__file__)), "check-registrations.py")
+    registry = runpy.run_path(module)["negative_inventory"](s)
+    defined = registry["neg_defined"]
+    orphans = sorted(defined - registry["neg_invoked"])
     if orphans:
         print("negative test(s) defined but never invoked -- coverage that is not:")
         for o in orphans[:15]:
@@ -403,7 +389,7 @@ def nr_main() -> int:
         print("only %d dispatched checks parsed from main() -- the subject list is wrong"
               % len(dispatched))
         return 1
-    uncovered = sorted(set(dispatched) - set(re.findall(r'(?:_neg_gate|\.sh"|"\$[A-Za-z_]\w*")[\s\\]+"?(check_[a-z0-9_]+)\b', s_harness)))
+    uncovered = sorted(set(dispatched) - registry["neg_covered"])
     if len(uncovered) > int(ceiling):
         print("drift checks with no negative test: %d > ceiling %d "
               "(write one, then lower [tests].max_checks_without_negative)"
@@ -428,15 +414,6 @@ says far less than it appears to.
 The ceiling is shrink-only: a crate may be registered as untested with a reason,
 and the count may only fall.
 """
-import os
-import re
-import sys
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover
-    import tomli as tomllib  # type: ignore
-
 rtc_WORKSPACES = ("src/mios-rs", "tools/native")
 rtc_TEST_MARKERS = ("#[test]", "#[tokio::test]", "#[rstest]")
 rtc_PRIMITIVE_WORDS = {"true", "false", "Ok", "Err", "Some", "None", "self", "Self"}
@@ -573,19 +550,6 @@ def rtc_main() -> int:
 
 
 """Gate: no schema table is dead (no reader, no writer, not registered)."""
-
-import os
-import re
-import subprocess
-import sys
-
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from mios_tracked import GitUnavailable  # noqa: E402
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover -- py<3.11
-    import tomli as tomllib  # type: ignore
 
 sc_SCHEMA = "usr/share/mios/postgres/schema-init.sql"
 # Doc, generated and CONFIG surfaces MENTION a table without consuming it. A
@@ -733,16 +697,8 @@ Those gates share this corpus, so a pass means their `except OSError:
 continue` handlers are unreachable. See 20cd4fdf.
 """
 
-import os
-import sys
-
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from mios_tracked import tracked, GitUnavailable  # noqa: E402
-
-
 def tr_scan(root: str):
     """Returns (missing, unreadable) for source nodes, using image-root link semantics."""
-    import re
     mask_path = re.compile(r"(?:^|/)(?:etc|usr/lib)/systemd/(?:system|user)/[^/]+\."
                            r"(?:service|socket|target|timer|path|mount|automount|slice|scope|swap)$")
     missing, unreadable, native_paths = [], [], None
@@ -812,14 +768,6 @@ def tr_main() -> int:
 
 
 """Shrink-only module-size ratchet for the agent-pipe extraction (check 149)."""
-
-import os
-import sys
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover -- py<3.11
-    import tomli as tomllib  # type: ignore
 
 ml_PKG = os.path.join("usr", "lib", "mios", "agent-pipe")
 # Operator ruling: the ceiling governs SUB-MODULES only -- the packages named by
