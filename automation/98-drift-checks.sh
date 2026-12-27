@@ -6907,6 +6907,8 @@ else:
             if not c.get(t, {}).get(k):
                 bad.append("[cat.%s].%s missing" % (t, k))
     ref = c.get("models", "")
+    if ref != "ai.bake_models":
+        bad.append("[cat].models must reference ai.bake_models")
     v = d
     for part in ref.split("."):
         v = v.get(part) if isinstance(v, dict) else None
