@@ -533,6 +533,7 @@ etc/sysctl.d/*
 !/usr/bin/mios-rebuild
 !/usr/bin/mios-update
 !/usr/bin/mios-camera-v4l2
+!/usr/bin/mios-lsfs
 !/usr/bin/iommu-groups
 !/usr/bin/@
 !/usr/bin/hermes
