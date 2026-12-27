@@ -95,7 +95,7 @@ not running, or asks for no login) is logged; only one it already offered fails 
 --policy prints the tagOwners, autoApprovers.services, grants and service definitions
 the SSOT needs, for the operator to review -- this sync never edits tailnet policy.
 
---share-serve --bind ADDR --port N [--root DIR] [--prefix /share/] is the
+--share-serve --bind ADDR --port N [--root DIR] [--prefix /share/] [--pod-network] is the
 read-only agent share mios-agent-share.service runs as a DynamicUser: loopback
 only, never as root, O_NOFOLLOW on every component, and only world-readable,
 singly linked regular files (sandboxed by CSP, never rendered as HTML). The
@@ -1879,8 +1879,8 @@ def _share_listing(fd: int) -> bytes:
     return ("\n".join(names) + "\n").encode("utf-8", "replace")
 
 
-def share_serve(root: str, bind: str, port: int, prefix: str = "/") -> int:
-    """Serve the share read-only on bind:port (loopback only, never as root)."""
+def share_serve(root: str, bind: str, port: int, prefix: str = "/", allow_non_loopback: bool = False) -> int:
+    """Serve the share read-only on bind:port (loopback unless an explicit Pod bind, never as root)."""
     import http.server
     import ipaddress
     import mimetypes
@@ -1894,8 +1894,8 @@ def share_serve(root: str, bind: str, port: int, prefix: str = "/") -> int:
         loop = address.is_loopback
     except ValueError:
         loop = False
-    if not loop or not _port(port):
-        _log("share: --bind must be a loopback address and --port a port")
+    if (not loop and not allow_non_loopback) or not _port(port):
+        _log("share: --bind must be loopback unless the explicit Pod bind is enabled, and --port a port")
         return 2
     root_real = os.path.realpath(root)
     try:
@@ -2071,7 +2071,7 @@ def _arg(name: str, default: str = "") -> str:
     return default
 
 
-_FLAGS = ("--status", "--policy", "--share-serve", "--mesh-only", "--check", "--dry-run")
+_FLAGS = ("--status", "--policy", "--share-serve", "--mesh-only", "--check", "--dry-run", "--pod-network")
 _OPTIONS = ("--socket", "--share-project", "--share-config", "--root", "--prefix", "--bind", "--port")
 
 
@@ -2146,7 +2146,7 @@ def main() -> int:
                 _log(f"share: SSOT unresolved -- not serving: {exc}")
                 return 3
             root, prefix = root or ssot_root, prefix or ssot_prefix
-        return share_serve(root, _arg("--bind"), _port(_arg("--port")), prefix)
+        return share_serve(root, _arg("--bind"), _port(_arg("--port")), prefix, allow_non_loopback="--pod-network" in sys.argv and bool(_arg("--bind")))
     if "--mesh-only" in sys.argv:
         # The node alone, on vendor + host (the mesh takes nothing from the operator tier).
         try:

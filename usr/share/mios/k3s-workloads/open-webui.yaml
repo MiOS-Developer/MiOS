@@ -42,6 +42,7 @@ spec:
         operator: Exists
         effect: NoExecute
         tolerationSeconds: 30
+      securityContext: {}
       containers:
       - name: open-webui
         image: ghcr.io/open-webui/open-webui:main
@@ -57,6 +58,7 @@ spec:
             memory: 2048Mi
           limits:
             memory: 2048Mi
+      volumes: []
 ---
 apiVersion: v1
 kind: Service

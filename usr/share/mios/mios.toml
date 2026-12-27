@@ -4773,8 +4773,6 @@ ledger = "pod-members.tsv"
 mios-adguard                   = "B: DNS must answer before the cluster is healthy; one per Blade"
 mios-pxe-hub                   = "S: one router-core holder per uplink, outside k3s"
 mios-k3s                       = "B: it is the substrate"
-mios-guacamole                 = "K: [k3s.workloads.guacamole] is declared, not rendered yet"
-mios-guacd                     = "K: runs beside guacamole; [k3s.workloads.guacamole] is declared, not rendered yet"
 mios-radosgw                   = "B: storage plane; k3s consumes Ceph and does not host it"
 mios-headscale                 = "S: the control plane of the mesh k3s runs on"
 mios-webtools-redis            = "K: no [k3s.workloads] record yet"
@@ -4825,6 +4823,13 @@ ttyd        = "the login shell of the Blade it runs on, behind that host's own P
 #   listen_env        the Environment entry of that Quadlet that sets its listen port (Open WebUI:
 #                     PORT). It is copied into the Pod with MIOS_PORTS_* expanded, its port is the
 #                     containerPort, and the Quadlet's Exec, if any, becomes the container args.
+#   env               extra workload environment, with MIOS_PORTS_* and MIOS_PATHS_* expanded.
+#   sidecars.<name>   additional Pod containers, each with an image_key, port_key and memory_mib;
+#                     container names also bind their [pods.*] members to the rendered workload.
+#   command / args    explicit entrypoint for a workload with no [containers.*] Quadlet.
+#   host_path         a read-only hostPath mapping, resolved from dotted SSOT keys; use only for
+#                     shared host mounts that already exist on every eligible node.
+#   run_as_user       optional non-root Pod uid from the SSOT.
 #   tailscale_service the [tailscale.services] name that fronts it (recorded as an annotation;
 #                     publishing is the Tailscale operator's job, decision 4).
 [k3s.workloads.portal]
@@ -4853,20 +4858,46 @@ class             = "K"
 replicas          = 2
 data              = "replicate"
 memory_mib        = 1024
-image_key         = ""
-not_rendered      = "nobody could sign in: its database is not in the cluster, its sessions and their logins are written on each host by `mios-gen render-guacamole` and need a secret, and guacd has to run beside it as a second container"
+image_key         = "image.sidecars.guacamole"
+container         = "mios-guacamole"
+listen_env        = "CATALINA_OPTS"
 port_key          = "guacamole_web"
 tailscale_service = "guacamole"
+[k3s.workloads.guacamole.env]
+GUACD_HOSTNAME = "localhost"
+GUACD_PORT     = "${MIOS_PORTS_GUACD}"
+GUACAMOLE_HOME = "/etc/guacamole"
+[k3s.workloads.guacamole.host_path]
+name            = "guacamole-home"
+container       = "guacamole"
+path_key        = "guacamole.runtime_dir"
+host_prefix     = "/run"
+mount_path_key  = "guacamole.template_mount"
+read_only       = true
+[k3s.workloads.guacamole.sidecars.guacd]
+container  = "mios-guacd"
+image_key  = "image.sidecars.guacd"
+port_key   = "guacd"
+memory_mib = 256
+args       = ["-l", "${MIOS_PORTS_GUACD}"]
 
 [k3s.workloads.agent-share]
 class             = "K"
 replicas          = 2
 data              = "replicate"
 memory_mib        = 128
-image_key         = ""
-not_rendered      = "the share folder ([paths].srv_agent_share_dir) is node-local, so replicas would each serve their own node's copy: it needs shared storage or a single-holder declaration; its server is a host unit with no image and refuses any bind that is not loopback"
+image_key         = "image.sidecars.sys"
 port_key          = "agent_share"
 tailscale_service = "agent-share"
+command           = ["/usr/libexec/mios/mios-tailscale-sync"]
+args              = ["--share-serve", "--pod-network", "--bind", "0.0.0.0", "--port", "${MIOS_PORTS_AGENT_SHARE}", "--root", "${MIOS_PATHS_SRV_AGENT_SHARE_DIR}", "--prefix", "/share/"]
+run_as_user       = 1000
+[k3s.workloads.agent-share.host_path]
+name            = "agent-share-data"
+container       = "agent-share"
+path_key        = "paths.srv_agent_share_dir"
+mount_path_key  = "paths.srv_agent_share_dir"
+read_only       = true
 
 # [k3s.venv_images] -- K3S-02 (task 3811, ADR-0031): the host venv services as OCI images, one
 # image per service, all from the one venv base. Each [k3s.venv_images.services.<name>] names the
@@ -17966,7 +17997,7 @@ adguard_ui         = 8050     # AdGuard Home web UI + REST API (3000 is forge_ht
 headscale          = 8085     # Headscale mesh VPN control plane coordinator (HTTP / gRPC)
 opencode_gateway   = 8780     # opencode -> OpenAI /v1 gateway shim (mios-opencode-gateway.service); makes [agents.opencode] a REAL /v1 council peer. LOOPBACK only (127.0.0.1).
 finetune_serve     = 11438   # mios-finetune-serve OpenAI /v1 endpoint (opt-in); mirrors [finetune].serve_port. LOOPBACK only.
-agent_share        = 8790     # mios-agent-share: the read-only inter-agent share (/srv/mios/share), a non-root static server; LOOPBACK only, tailnet via [tailscale.serve.routes.agent_share].
+agent_share        = 8790     # mios-agent-share: the read-only inter-agent share (/var/home/mios/share), a non-root static server; host listener is LOOPBACK, k3s Pods use their Pod network.
 tailnet_https      = 443      # the tailnet HTTPS front door `tailscale serve` listens on (front_door routes of [tailscale.serve.routes.*]); protocol-pinned.
 llm_heavy          = 8520    # Primary native llama.cpp dGPU lane (OpenAI /v1); validated CUDA/Vulkan backend. [nodes.local-heavy].
 llm_distributed    = 8530    # Proof-gated native llama.cpp RPC model sharding; loopback OpenAI /v1.
@@ -18676,7 +18707,7 @@ var_agents_dir           = "${MIOS_VAR_DIR}/agents"            # mios-agents war
 var_ide_dir              = "${MIOS_VAR_DIR}/ide"               # the IDE home ([ide]): code-server config.yaml (the login), user data, extensions, [workspace] checkouts
 var_tailscale_sync_dir   = "${MIOS_VAR_DIR}/tailscale-sync"    # [tailscale.serve] owned-route ledger (serve-owned.json)
 run_operator_toggles     = "/run/mios/operator-toggles.json"   # root's view of the [security.operator_tier] toggles, for the Portal (0644, booleans only)
-srv_agent_share_dir      = "/srv/mios/share"                   # inter-agent share, served read-only by mios-agent-share.service
+srv_agent_share_dir      = "/var/home/mios/share"              # inter-agent share, shared across Blades on CephFS and served read-only
 
 
 # Voidtools Everything CLI -- probed in order; first match wins. WSL
@@ -19766,7 +19797,7 @@ data    = "per-host"
 [tailscale.services.guacamole]
 enabled = true
 routes  = ["guacamole"]
-data    = "per-host"
+data    = "replicated"
 
 [tailscale.services.cockpit]
 enabled = true
@@ -19795,7 +19826,7 @@ partial = true
 [tailscale.services.agent-share]
 enabled = true
 routes  = ["agent_share"]
-data    = "per-host"
+data    = "replicated"
 
 [tailscale.services.rdp-gnome]
 enabled = true
@@ -19832,11 +19863,11 @@ portal      = "k3s-replicas"
 forge       = "pinned-restore"
 open-webui  = "k3s-replicas"
 code-server = "k3s-replicas"
-guacamole   = "per-blade"
+guacamole   = "k3s-replicas"
 cockpit     = "per-blade"
 ttyd        = "k3s-replicas"
 ai          = "per-blade"
-agent-share = "per-blade"
+agent-share = "k3s-replicas"
 rdp-gnome   = "per-blade"
 
 # Replicas in k3s, spread over nodes: a [k3s.workloads] record with more replicas than a drain must leave.

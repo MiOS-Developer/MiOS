@@ -42,20 +42,9 @@ spec:
         operator: Exists
         effect: NoExecute
         tolerationSeconds: '{{k3s_unreachable_s}}'
-      containers:
-      - name: '{{k3s_name}}'
-        image: '{{k3s_image}}'
-        env: '{{k3s_env}}'
-        ports:
-        - name: http
-          containerPort: '{{k3s_listen_port}}'
-          protocol: TCP
-        resources:
-          requests:
-            memory: '{{k3s_memory}}'
-          limits:
-            memory: '{{k3s_memory}}'
-        args: '{{k3s_args}}'
+      securityContext: '{{k3s_security_context}}'
+      containers: '{{k3s_containers}}'
+      volumes: '{{k3s_volumes}}'
 ---
 apiVersion: v1
 kind: Service
