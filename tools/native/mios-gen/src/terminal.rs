@@ -271,13 +271,7 @@ pub mod fastfetch {
         if !toml_path.is_file() {
             return Err(format!("Missing SSOT toml file: {}", toml_path.display()));
         }
-        let doc_val = {
-            let content = fs::read_to_string(&toml_path)
-                .map_err(|e| format!("Failed to read {}: {e}", toml_path.display()))?;
-            let val: toml::Value = toml::from_str(&content)
-                .map_err(|e| format!("Failed to parse {}: {e}", toml_path.display()))?;
-            Some(val)
-        };
+        let doc_val = Some(mios_resolver::tolerant::resolve_tolerant(root)?);
 
         let engine = FastfetchEngine::new(doc_val.as_ref(), logo_type, mock, dry_run)?;
         let jsonc = engine.generate_jsonc(root)?;

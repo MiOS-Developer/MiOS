@@ -20357,6 +20357,9 @@ right_margin        = 0       # 0 = edge-to-edge. Was 1 (slack against WT first-
 
 [terminal.startup]
 auto_attach = true
+verb        = "mini"
+linux       = "mini"
+windows     = "mini"
 
 # Global tmux session selector (miosd sessions): the default entry of every interactive
 # login (desktop terminal, Linux VT, SSH, ttyd) lists [keybindings].socket_name sessions on
