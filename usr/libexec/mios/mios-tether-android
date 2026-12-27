@@ -4,43 +4,80 @@
 # AI-functions: cfg_load, find_link, cmd_status, cmd_setup_host, cmd_probe_adb
 # Usage: mios-tether-android {status|setup_host|probe_adb <serial>} [--dry-run]
 # Exit: 0 ok, 1 no handset / adb_only / unknown, 2 degraded (RNDIS-only), 64 usage, 65 SSOT missing.
-# Env: MIOS_TOML (SSOT path), MIOS_SYSFS (default /sys), MIOS_IP (default ip), MIOS_ADB (default adb).
+# Env: MIOS_TOML (single-file override), MIOS_TOML_ROOT (alternate tree), MIOS_TOML_GET (native getter), MIOS_SYSFS (default /sys), MIOS_IP (default ip), MIOS_ADB (default adb).
 # Gadget-side switching (rndis.gs4 -> ncm, UDC unbind by writing "none") is the
 # handset's business and is never assumed here: an RNDIS-only handset is reported.
 set -euo pipefail
 
-# Layers, lowest first (vendor, host, user); MIOS_TOML replaces them all.
-if [ -n "${MIOS_TOML:-}" ]; then
-    TOMLS="$MIOS_TOML"
-else
-    TOMLS="$(dirname "$(readlink -f "$0")")/../../share/mios/mios.toml /etc/mios/mios.toml $HOME/.config/mios/mios.toml"
+TOML_GET="${MIOS_TOML_GET:-/usr/bin/mios-toml-get}"
+MIOS_TOML_ROOT="${MIOS_TOML_ROOT:-$(cd "$(dirname "$(readlink -f "$0")")/../../.." && pwd)}"
+export MIOS_TOML_ROOT
+if [[ -n "${MIOS_TOML:-}" ]]; then
+    MIOS_VENDOR_TOML_D="${MIOS_VENDOR_TOML_D:-/dev/null/mios.d}"
+    MIOS_HOST_TOML="${MIOS_HOST_TOML:-/dev/null}"
+    MIOS_HOST_TOML_D="${MIOS_HOST_TOML_D:-/dev/null/mios.d}"
+    MIOS_USER_TOML="${MIOS_USER_TOML:-/dev/null}"
+    MIOS_USER_TOML_D="${MIOS_USER_TOML_D:-/dev/null/mios.d}"
+    export MIOS_VENDOR_TOML_D MIOS_HOST_TOML MIOS_HOST_TOML_D MIOS_USER_TOML MIOS_USER_TOML_D
 fi
 SYSFS="${MIOS_SYSFS:-/sys}"
 IP="${MIOS_IP:-ip}"
 ADB="${MIOS_ADB:-adb}"
 
 cfg_load() {
-    out="$(python3 -I - $TOMLS <<'PY'
-import os, sys, tomllib
-t = {}
-for p in sys.argv[1:]:
-    if os.access(p, os.R_OK):
-        t.update(tomllib.load(open(p, "rb")).get("edge", {}).get("android_tether", {}))
-if not all(k in t for k in ("interface", "host_addr", "node_addr", "prefix_len", "protocol_preference", "ncm_product_ids", "rndis_product_ids")):
-    sys.exit(3)
-for k in ("interface", "host_addr", "node_addr", "prefix_len"):
-    print(f"{k}={t[k]}")
-for k in ("protocol_preference", "ncm_product_ids", "rndis_product_ids"):
-    print(f"{k}=" + " ".join(t[k]))
-PY
-)" || { echo "mios-tether-android: [edge.android_tether] missing or incomplete in the SSOT layers" >&2; exit 65; }
+    local out="" raw_pref="" raw_ncm="" raw_rndis="" k v local_proto local_id
+    local -a pref_items=() id_items=()
+    out="$("$TOML_GET" --dump edge.android_tether interface host_addr node_addr prefix_len protocol_preference ncm_product_ids rndis_product_ids)" || {
+        echo "mios-tether-android: cannot read [edge.android_tether] through mios-toml-get" >&2
+        exit 65
+    }
     while IFS='=' read -r k v; do
         case "$k" in
             interface) IFACE="$v" ;; host_addr) HOST_ADDR="$v" ;; node_addr) NODE_ADDR="$v" ;;
-            prefix_len) PREFIX="$v" ;; protocol_preference) PREF="$v" ;;
-            ncm_product_ids) NCM_IDS="$v" ;; rndis_product_ids) RNDIS_IDS="$v" ;;
+            prefix_len) PREFIX="$v" ;; protocol_preference) raw_pref="$v" ;;
+            ncm_product_ids) raw_ncm="$v" ;; rndis_product_ids) raw_rndis="$v" ;;
         esac
     done <<<"$out"
+    json_list "$raw_pref" || { echo "mios-tether-android: invalid protocol_preference in SSOT" >&2; exit 65; }
+    PREF="$REPLY"
+    json_list "$raw_ncm" || { echo "mios-tether-android: invalid ncm_product_ids in SSOT" >&2; exit 65; }
+    NCM_IDS="$REPLY"
+    json_list "$raw_rndis" || { echo "mios-tether-android: invalid rndis_product_ids in SSOT" >&2; exit 65; }
+    RNDIS_IDS="$REPLY"
+    if [[ -z "${IFACE:-}" || -z "${HOST_ADDR:-}" || -z "${NODE_ADDR:-}" ||
+          ! "${PREFIX:-}" =~ ^[0-9]{1,2}$ || -z "$PREF" || -z "$NCM_IDS" || -z "$RNDIS_IDS" ]] ||
+        ! (( 10#$PREFIX >= 1 && 10#$PREFIX <= 32 )); then
+        echo "mios-tether-android: [edge.android_tether] missing or incomplete in the SSOT layers" >&2
+        exit 65
+    fi
+    [[ "$IFACE" =~ ^[[:alnum:]_.-]+$ && "$HOST_ADDR" =~ ^[0-9.]+$ && "$NODE_ADDR" =~ ^[0-9.]+$ ]] || {
+        echo "mios-tether-android: invalid interface or address in SSOT" >&2
+        exit 65
+    }
+    read -r -a pref_items <<<"$PREF"
+    for local_proto in "${pref_items[@]}"; do
+        [[ "$local_proto" == ncm || "$local_proto" == rndis ]] || {
+            echo "mios-tether-android: invalid protocol_preference in SSOT" >&2
+            exit 65
+        }
+    done
+    read -r -a id_items <<<"$NCM_IDS $RNDIS_IDS"
+    for local_id in "${id_items[@]}"; do
+        [[ "$local_id" =~ ^[[:xdigit:]]{4}:[[:xdigit:]]{4}$ ]] || {
+            echo "mios-tether-android: invalid USB product ID in SSOT" >&2
+            exit 65
+        }
+    done
+}
+
+json_list() {
+    local value="$1"
+    [[ "$value" == \[*\] ]] || return 1
+    value="${value#\[}"
+    value="${value%\]}"
+    value="${value//\"/}"
+    REPLY="${value//,/ }"
+    [[ -n "$REPLY" && "$REPLY" != *\\* ]]
 }
 
 in_list() { case " $2 " in *" $1 "*) return 0 ;; esac; return 1; }

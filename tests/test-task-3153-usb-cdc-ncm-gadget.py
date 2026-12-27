@@ -25,7 +25,7 @@ def fake_sysfs(root, vid, pid, iface="usb7"):
 
 
 def run(*args, sysfs=None):
-    env = dict(os.environ, MIOS_TOML=TOML, MIOS_IP="echo")
+    env = dict(os.environ, MIOS_TOML=TOML, MIOS_TOML_GET="/usr/bin/mios-toml-get", MIOS_IP="echo")
     if sysfs:
         env["MIOS_SYSFS"] = sysfs
     return subprocess.run(["bash", SCRIPT, *args], capture_output=True, text=True, env=env)
@@ -67,6 +67,7 @@ class TetherTest(unittest.TestCase):
         with open(SCRIPT) as f:
             src = f.read()
         self.assertIsNone(re.search(r"192\.168\.|usb0|4ee[0-9a-f]|\b\d+\.\d+\.\d+\.\d+\b", src))
+        self.assertIsNone(re.search(r"\bpython(?:3)?\b", src), "network tooling reads SSOT through the native getter")
 
     def test_udev_rule(self):
         with open(RULES) as f:

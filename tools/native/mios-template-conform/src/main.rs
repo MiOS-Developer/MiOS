@@ -18,6 +18,8 @@ const MAX_CHECKED_FILE_BYTES: u64 = 8 * 1024 * 1024;
 struct CompiledTemplate {
     name: String,
     pattern: Regex,
+    /// Explicit match precedence (higher wins; default 0, task_1914).
+    precedence: i64,
     required_header: bool,
     required_markers: Vec<String>,
     required_ordered: Vec<String>,
@@ -159,6 +161,13 @@ fn check_template_registry(
             if !value.is_bool() {
                 return Err(format!(
                     "template '{name}' required_header must be a boolean"
+                ));
+            }
+        }
+        if let Some(value) = config.get("precedence") {
+            if !value.is_integer() {
+                return Err(format!(
+                    "template '{name}' precedence must be an integer (task_1914)"
                 ));
             }
         }
@@ -600,6 +609,10 @@ fn run_conformance(
                 }
             }
         }
+        let precedence = tcfg
+            .get("precedence")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
         let install_exemptions = parse_install_exemptions(tname, &tcfg, &re)?;
         compiled_templates.push(CompiledTemplate {
             shebang_lf: script_rules.0.contains(tname),
@@ -607,12 +620,20 @@ fn run_conformance(
             exec_bit: script_rules.1.contains(tname),
             name: tname.clone(),
             pattern: re,
+            precedence,
             required_header,
             required_markers,
             required_ordered,
             install_exemptions,
         });
     }
+
+    // Task 1914: deterministic match order by descending explicit precedence, then name.
+    compiled_templates.sort_by(|a, b| {
+        b.precedence
+            .cmp(&a.precedence)
+            .then_with(|| a.name.cmp(&b.name))
+    });
 
     if compiled_templates.is_empty() {
         return Err("no template compiled from [templates]".to_string());
@@ -688,8 +709,37 @@ fn run_conformance(
             .unwrap_or(0);
         let head = &content[..head_end];
 
-        for ct in &compiled_templates {
-            if ct.pattern.is_match(&rel_path) {
+        let matched: Vec<&CompiledTemplate> = compiled_templates
+            .iter()
+            .filter(|ct| ct.pattern.is_match(&rel_path))
+            .collect();
+        // Task 1914: detect ambiguous multi-matches among specific templates at equal top precedence.
+        let specific_matched: Vec<&CompiledTemplate> = matched
+            .iter()
+            .copied()
+            .filter(|ct| !ct.required_markers.is_empty())
+            .collect();
+        if specific_matched.len() > 1
+            && specific_matched[0].precedence == specific_matched[1].precedence
+        {
+            let names: Vec<&str> = specific_matched
+                .iter()
+                .take_while(|ct| ct.precedence == specific_matched[0].precedence)
+                .map(|ct| ct.name.as_str())
+                .collect();
+            unconforming.push((
+                rel_path.clone(),
+                format!(
+                    "ambiguous template multi-match at precedence {} ({}); set distinct [templates.<name>].precedence",
+                    specific_matched[0].precedence,
+                    names.join(", ")
+                ),
+            ));
+            continue;
+        }
+
+        for ct in matched {
+            {
                 if ct.required_header && !head.contains("AI-hint:") {
                     let err = diag::missing_header(&rel_path, &content, &ct.name);
                     unconforming.push((rel_path.clone(), err.to_string()));
