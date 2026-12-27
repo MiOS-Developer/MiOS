@@ -265,9 +265,15 @@ const PREFIX_ALIAS_RULES: &[PrefixAliasRule] = &[
             ("PUBLIC_DOMAIN", "MIOS_PUBLIC_DOMAIN"),
         ],
     },
+    PrefixAliasRule {
+        prefix: "llamacpp.",
+        out_prefix: "MIOS_LLAMACPP_",
+        overrides: &[("CPU_NODE_THREADS", "MIOS_CPU_NODE_THREADS")],
+    },
 ];
 
-/// Declarative per-key exact alias derivation table for `get_aliases` (task_2047).
+/// Declarative per-key exact alias derivation table for `get_aliases` (task_2047 / task_2071).
+/// Kept 1:1 with `usr/lib/mios/mios_toml.py::COMPAT_ALIAS_EXACT`.
 const EXACT_ALIAS_RULES: &[(&str, &[&str])] = &[
     ("identity.username", &["MIOS_USER", "MIOS_DEFAULT_USER"]),
     ("identity.uid", &["MIOS_UID", "MIOS_USER_UID"]),
@@ -293,7 +299,24 @@ const EXACT_ALIAS_RULES: &[(&str, &[&str])] = &[
     ("auth.password_policy", &["MIOS_PASSWORD_POLICY"]),
     ("network.firewalld_default_zone", &["MIOS_FIREWALLD_ZONE"]),
     ("agents.hermes.endpoint", &["MIOS_HERMES_WORKER_ENDPOINT"]),
+    ("polish.timeout_seconds", &["MIOS_POLISH_TIMEOUT_S"]),
+    ("refine.timeout_seconds", &["MIOS_REFINE_TIMEOUT_S"]),
+    (
+        "security.fapolicyd_observe.enable",
+        &["MIOS_FAPOLICYD_OBSERVE_ENABLE"],
+    ),
+    ("uki.verity_uki_build", &["MIOS_UKI_VERITY_BUILD"]),
+    ("user.hostname", &["MIOS_HOSTNAME"]),
+    ("user.name", &["MIOS_USER_FULLNAME"]),
+    ("flatpaks.install", &["MIOS_FLATPAKS"]),
+    ("meta.mios_version", &["MIOS_VERSION"]),
+    ("fs_watcher.watch_dirs", &["MIOS_FS_WATCHER_DIRS"]),
 ];
+
+/// Expose the canonical exact-alias table for parity gates (task_2071).
+pub fn exact_alias_rules() -> &'static [(&'static str, &'static [&'static str])] {
+    EXACT_ALIAS_RULES
+}
 
 fn eval_declarative_aliases(dotted_path: &str) -> Option<Vec<String>> {
     for &(exact, targets) in EXACT_ALIAS_RULES {
@@ -426,32 +449,9 @@ pub fn get_aliases(dotted_path: &str) -> Vec<String> {
             .to_uppercase()
             .replace(['.', '-', '/'], "_");
         aliases.push(format!("MIOS_{}", name));
-    } else if dotted_path == "polish.timeout_seconds" {
-        aliases.push("MIOS_POLISH_TIMEOUT_S".into());
-    } else if dotted_path == "refine.timeout_seconds" {
-        aliases.push("MIOS_REFINE_TIMEOUT_S".into());
-    } else if dotted_path == "security.fapolicyd_observe.enable" {
-        aliases.push("MIOS_FAPOLICYD_OBSERVE_ENABLE".into());
-    } else if dotted_path == "uki.verity_uki_build" {
-        aliases.push("MIOS_UKI_VERITY_BUILD".into());
     } else if let Some(rest) = dotted_path.strip_prefix("verity.") {
         let name = rest.to_uppercase();
         aliases.push(format!("MIOS_{}", name));
-    } else if dotted_path == "user.hostname" {
-        aliases.push("MIOS_HOSTNAME".into());
-    } else if dotted_path == "user.name" {
-        aliases.push("MIOS_USER_FULLNAME".into());
-    } else if dotted_path == "flatpaks.install" {
-        aliases.push("MIOS_FLATPAKS".into());
-    } else if let Some(rest) = dotted_path.strip_prefix("llamacpp.") {
-        let name = rest.to_uppercase();
-        if name == "CPU_NODE_THREADS" {
-            aliases.push("MIOS_CPU_NODE_THREADS".into());
-        } else {
-            aliases.push(format!("MIOS_LLAMACPP_{}", name));
-        }
-    } else if dotted_path == "meta.mios_version" {
-        aliases.push("MIOS_VERSION".into());
     } else if let Some(rest) = dotted_path.strip_prefix("network.quadlet.") {
         let name = rest.to_uppercase();
         if name == "CORE_GATEWAY" {
@@ -463,8 +463,6 @@ pub fn get_aliases(dotted_path: &str) -> Vec<String> {
         } else if name == "SUBNET" {
             aliases.push("MIOS_QUADLET_SUBNET".into());
         }
-    } else if dotted_path == "fs_watcher.watch_dirs" {
-        aliases.push("MIOS_FS_WATCHER_DIRS".into());
     } else if dotted_path.starts_with("ports.categories.") {
         // Allocation schema, not a port
     } else if let Some(rest) = dotted_path.strip_prefix("ports.") {
