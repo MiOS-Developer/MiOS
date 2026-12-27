@@ -2166,7 +2166,7 @@ host_guard = true
 host_guard_extra_hosts = ["mios-agent-pipe", "mios-portal"]
 host_guard_suffixes = [".ts.net", ".localhost", ".local"]
 provenance_taint = true
-# Follow-up: promote rule_of_two_mode, quarantine_mode, principal_bind_mode from "audit" to "enforce" after one release.
+# Q17 follow-up reviewed 2026-12-27: keep audit through the first release; then promote the three modes to enforce and update the gate.
 
 # Backend decision (task_3574): ostree + composefs verity (automation/77-composefs-verity.sh)
 # is the sealing mechanism. The former 93-composefs-seal.sh wrote an unverified digest and is gone.

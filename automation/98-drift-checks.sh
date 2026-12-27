@@ -6700,7 +6700,23 @@ check_shim_delegates() {
 }
 check_tasks_status_parity() { _run_py_check check_tasks_status_parity "tools/check-tasks.py status-parity"; }
 check_agy_tasks() { _run_py_check check_agy_tasks "tools/check-tasks.py agy"; }
-check_mios_toml_integrity() { _run_py_check check_mios_toml_integrity "tools/check-ssot.py toml-integrity"; }
+check_mios_toml_integrity() {
+    _run_py_check check_mios_toml_integrity "tools/check-ssot.py toml-integrity"
+    local q17_toml="$ROOT/usr/share/mios/mios.toml"
+    if [[ ! -r "$q17_toml" ]] || ! awk '
+        /^\[/ { security = ($0 == "[security]"); next }
+        !security { next }
+        /^[[:space:]]*rule_of_two_mode[[:space:]]*=[[:space:]]*"audit"[[:space:]]*$/ { rule = 1 }
+        /^[[:space:]]*quarantine_mode[[:space:]]*=[[:space:]]*"audit"[[:space:]]*$/ { quarantine = 1 }
+        /^[[:space:]]*principal_bind_mode[[:space:]]*=[[:space:]]*"audit"[[:space:]]*$/ { principal = 1 }
+        /^[[:space:]]*provenance_taint[[:space:]]*=[[:space:]]*true[[:space:]]*$/ { taint = 1 }
+        END { exit !(rule && quarantine && principal && taint) }
+    ' "$q17_toml"; then
+        _violation "Q17 vendor posture must keep all three prompt-injection modes in audit and provenance_taint=true"
+    else
+        echo "[98-drift-checks]   Q17 prompt-injection controls ship audit-first with provenance taint"
+    fi
+}
 check_privileged_quadlets_minimal() { _run_py_check check_privileged_quadlets_minimal "tools/check-runtime.py privileged-quadlets"; }
 check_container_names() { _run_py_check check_container_names "tools/check-runtime.py container-names"; }
 check_doc_metric_derivation() { _run_py_check check_doc_metric_derivation "tools/check-doc-metrics.py"; }
