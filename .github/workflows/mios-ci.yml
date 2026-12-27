@@ -483,6 +483,7 @@ jobs:
           container="$(sudo podman create localhost/mios:latest)"
           trap 'sudo podman rm -f "$container" >/dev/null 2>&1 || true' EXIT
           sudo podman cp "$container:/usr/share/mios/artifacts/sbom" "$root/usr/share/mios/artifacts/"
+          sudo podman cp "$container:/usr/share/mios/mios.toml" "$root/usr/share/mios/mios.toml"
           PUBLISH=true bash -c 'source "$1"; mios_postcheck_sbom_publish "$2"' \
               _ automation/99-postcheck.sh "$root"
 
@@ -685,6 +686,7 @@ jobs:
           container="$(sudo podman create "localhost/mios:${{ steps.core.outputs.core_tag }}")"
           trap 'sudo podman rm -f "$container" >/dev/null 2>&1 || true' EXIT
           sudo podman cp "$container:/usr/share/mios/artifacts/sbom" "$root/usr/share/mios/artifacts/"
+          sudo podman cp "$container:/usr/share/mios/mios.toml" "$root/usr/share/mios/mios.toml"
           PUBLISH=true bash -c 'source "$1"; mios_postcheck_sbom_publish "$2"' \
               _ automation/99-postcheck.sh "$root"
 
