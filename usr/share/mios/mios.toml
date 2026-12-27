@@ -25158,6 +25158,7 @@ StartLimitIntervalSec = "900"
 StartLimitBurst = "5"
 Description = "'MiOS' web-tools crawl4ai slim engine (Chrome-CDP primary + camoufox fallback)"
 After = "mios-webtools-firstboot.service"
+Requires = "mios-webtools-firstboot.service"
 
 [containers.mios-webtools-firecrawl-api.Container]
 ContainerName = "mios-webtools-firecrawl-api"
@@ -25206,6 +25207,7 @@ StartLimitBurst = "5"
 After = "mios-webtools-redis.service mios-webtools-firstboot.service"
 Description = "'MiOS' web-tools firecrawl API (v1.0.0, self-host no-auth)"
 Wants = "mios-webtools-redis.service"
+Requires = "mios-webtools-firstboot.service"
 
 [containers.mios-webtools-firecrawl-worker.Container]
 ContainerName = "mios-webtools-firecrawl-worker"
@@ -25251,6 +25253,7 @@ StartLimitBurst = "5"
 After = "mios-webtools-redis.service mios-webtools-firstboot.service"
 Description = "'MiOS' web-tools firecrawl worker (Bull queue processor)"
 Wants = "mios-webtools-redis.service"
+Requires = "mios-webtools-firstboot.service"
 
 [containers.mios-webtools-redis.Container]
 AutoUpdate = "registry"
