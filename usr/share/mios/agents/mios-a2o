@@ -469,7 +469,15 @@ cmd_resume(){
     local NAME="" ENGINE="" WORK="" MODEL="" EFFORT="" PROMPT_FILE="" DISPATCH_TS=""
     # shellcheck disable=SC1090
     . "$f"
-    if [ -n "$NAME" ] && [ -f "$PROMPT_FILE" ] && [ ! -f "$STATUS/$NAME.status" ]; then
+    case "$NAME" in ""|*[!A-Za-z0-9._-]*) continue;; esac
+    if [ -f "$STATUS/$NAME.status" ]; then
+      rm -f "$f"
+      continue
+    fi
+    if tmux has-session -t "$S" 2>/dev/null && tmux list-windows -t "$S" -F '#{window_name}' 2>/dev/null | grep -qx "$NAME"; then
+      continue
+    fi
+    if [ -f "$PROMPT_FILE" ]; then
       echo "=== [mios-a2o] resuming checkpointed task '$NAME' ($ENGINE) ==="
       cmd_dispatch "$NAME" "$ENGINE" "$WORK" "$MODEL" "$EFFORT" < "$PROMPT_FILE"
       count=$((count + 1))
