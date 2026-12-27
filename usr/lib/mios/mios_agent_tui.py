@@ -65,9 +65,7 @@ def sync_rows(table, rows, *, ordered=False):
     wanted = {key for key, _ in rows}
     desired_order = [key for key, _ in rows]
     cursor_column = table.cursor_column
-    # Textual's cursor watcher scrolls to the selected row even when
-    # move_cursor(scroll=False) is used. A refresh must retain an offscreen
-    # selection without manufacturing a deferred scroll-to-cursor operation.
+    # Preserve offscreen selection without queuing a cursor scroll.
     table.set_reactive(DataTable.cursor_coordinate, Coordinate(0, cursor_column))
     for key in list(table.rows):
         if key.value not in wanted:
@@ -79,16 +77,14 @@ def sync_rows(table, rows, *, ordered=False):
         if key in table.rows:
             for column, value in zip(columns, values):
                 current = table.get_cell(key, column)
-                # Rich Text equality compares content and spans, so check the
-                # base style and overflow policy when switching row layouts.
+                # Compare Rich Text layout policy when switching row layouts.
                 if current != value or (current.style, current.overflow) != (value.style, value.overflow):
                     table.update_cell(key, column, value)
         else:
             table.add_row(*values, key=key)
 
     if ordered and [row.key.value for row in table.ordered_rows] != desired_order:
-        # Sort the existing keyed rows without clearing geometry or data. Each
-        # first cell is a distinct Text object, including duplicate labels.
+        # Keep keyed geometry/data; duplicate first-cell labels have distinct Text objects.
         first = columns[0]
         rank = {id(table.get_cell(key, first)): index for index, key in enumerate(desired_order)}
         table.sort(first, key=lambda cell: rank[id(cell)])
@@ -117,8 +113,7 @@ def sync_rows(table, rows, *, ordered=False):
     immediate = (table.scroll_x, table.scroll_y, table.cursor_coordinate)
 
     def restore_after_layout():
-        # Dimensions may still describe the previous row set. Do not override
-        # input that moved the cursor or viewport before this layout completed.
+        # Respect cursor or viewport input that precedes this layout update.
         if (table.scroll_x, table.scroll_y, table.cursor_coordinate) == immediate:
             table.scroll_to(x=x, y=y, animate=False, force=True, immediate=True)
 
@@ -131,9 +126,7 @@ def set_table_header(table, show):
         return
     width, height = table.virtual_size
     delta = table.header_height if show else -table.header_height
-    # DataTable.watch_show_header also scrolls the cursor into view. Keep its
-    # geometry/cache updates, while presentation-only changes leave the reader's
-    # independent viewport intact. No deferred restore can overwrite wheel input.
+    # Keep header geometry/cache updates without overriding the reader's viewport input.
     table.set_reactive(DataTable.show_header, show)
     table.virtual_size = Size(width, max(0, height + delta))
     table._clear_caches()
@@ -198,8 +191,7 @@ class ClientView(Vertical):
         yield Static("Arrows + Enter · F1 refresh", id="client-status", markup=False)
 
     def on_resize(self, event):
-        # The list scrolls independently; input stays inside the pane even
-        # while a remote keyboard reduces the usable viewport.
+        # Keep list scrolling independent and input in the pane on narrow viewports.
         self.query_one("#client-intro").display = self.size.height >= 5
         self.query_one("#client-status").display = self.size.height >= 2
 
@@ -297,13 +289,13 @@ class InventoryDetails(ModalScreen):
         self.dismiss()
 
 
-# Only broker-owned receipt enums are displayable. Keep this out of task
-# title/state and never label disappearance from the queue as acknowledgment.
+# Display broker receipt enums only; queue disappearance does not mean acknowledgment.
 PEER_MAIL_DETAIL = {
     "submitted": "Peer mail: turn submitted",
     "terminal_unacked": "Peer mail: still unacked",
     "terminal_not_in_queue": "Peer mail: no longer queued",
 }
+MAIL_GLYPH, TURN_GLYPH = ({"queued": "Q", "received": "R", "unknown": "?"}, {"running": "▶", "waiting": "Ⅱ", "failed": "×", "completed": "✓", "blocked": "!", "paused": "⊘", "resuming": "↻", "interrupted": "↯"})
 
 
 def workspace_labels(directory):
@@ -336,8 +328,9 @@ def workspace_labels(directory):
             if isinstance(worker, str) and label:
                 started = receipt.get("state") == "cli_started"
                 identity = [receipt.get(k) for k in ("cli_pid", "cli_start", "generation")]
-                interactive_mcp = (started and receipt.get("execution") == "interactive" and all(identity)
-                                   and receipt.get("interactive_mcp_cli") == identity
+                interactive_mcp = (started and receipt.get("agent") == "agy" and receipt.get("execution") == "interactive"
+                                   and all(identity) and receipt.get("interactive_mcp_cli") == identity and not receipt.get("paused")
+                                   and not receipt.get("blocker") and not receipt.get("headless_status") and str(receipt.get("native_goal") or "").lower().split("_")[-1] not in ("paused", "blocked", "usagelimited", "budgetlimited")
                                    and receipt.get("interactive_mcp_evidence") == "context_receive_send_observed")
                 labels[worker] = dict(name=clean(label, 48), state="" if interactive_mcp else clean(receipt.get("headless_status") or "unknown", 18),
                                       kind="Worker", task=clean(task), pane=pane, launch=launch,
@@ -450,6 +443,18 @@ def host_sample(root="/"):
 
 def _stale_report(row):
     return row.get("stale", False) is not False
+
+
+def latest_parent_mail(snapshot, row):
+    agent, parent = row.get("agent_id"), row.get("parent_agent_id")
+    if not isinstance(agent, str): return ""
+    if not isinstance(parent, str) or not parent or row.get("online") is not True or _stale_report(row): return "unknown"
+    messages = snapshot.get("messages") if isinstance(snapshot, dict) and not _stale_report(snapshot) else None
+    if not isinstance(messages, list): return "unknown"
+    incoming = [m for m in messages if isinstance(m, dict) and isinstance(m.get("message_id"), str) and m.get("message_id") and m.get("to") == agent and m.get("from") == parent and m.get("status") in ("queued", "received") and type(m.get("created")) is int]
+    latest = max((m["created"] for m in incoming), default=None)
+    current = [m for m in incoming if m["created"] == latest] if latest is not None else []
+    return current[0]["status"] if len(current) == 1 else "unknown"
 
 
 def turn_tally(snapshot, labels=None):
@@ -580,7 +585,7 @@ class InventoryControls(InventoryDetails):
                         yield Button(key.capitalize(), id="pick-" + key)
                 for key in ("relay-count", "worker-count", "receipt", "agent-error"):
                     yield Static(view.query_one("#" + key, Static).render(), markup=False)
-                yield Static("● Online   ○ Offline   ↳ Worker   ▶ Running   Ⅱ Waiting")
+                yield Static("● Online   M MCP observed   Q queued   R received   ? unknown   ○ Offline   ↳ Worker   ▶ Running   Ⅱ Waiting")
                 yield Static("F3 System   F6 Scope   F7 Refresh   Enter Details   Esc Close")
 
     @on(Input.Submitted, "#filter-rows")
@@ -686,10 +691,10 @@ class AgentView(Vertical):
         try:
             if time.monotonic() >= self.service_check:
                 self.service_states = await asyncio.to_thread(monitor_services)
-                if getattr(self.app, "pane_fill", False):
-                    directory = (self.app.ui_request or {}).get("state")
-                    self.worker_labels = await asyncio.to_thread(workspace_labels, directory)
                 self.service_check = time.monotonic() + 10
+            if getattr(self.app, "pane_fill", False):
+                directory = (self.app.ui_request or {}).get("state")
+                self.worker_labels = await asyncio.to_thread(workspace_labels, directory)
             self.host = await asyncio.to_thread(host_sample)
             self.render_snapshot(await asyncio.to_thread(self.observer))
         except Exception:
@@ -704,10 +709,7 @@ class AgentView(Vertical):
     def render_snapshot(self, snapshot):
         self.snapshot = snapshot
         self.render_counts(self.size.width)
-        messages = snapshot.get("messages", [])
-        queued = sum(row.get("status") == "queued" for row in messages)
-        read = sum(row.get("status") == "received" for row in messages)
-        self.query_one("#receipt", Static).update(f"Receipt window: {queued} queued / {read} read")
+        self.query_one("#receipt", Static).update("Per-agent mail: Q queued / R received / ? unknown")
         sources = snapshot.get("sources", [])
         unavailable = sum(row.get("state") not in ("ready", "missing", "unsupported") for row in sources)
         errors = snapshot.get("errors", [])
@@ -727,7 +729,7 @@ class AgentView(Vertical):
         counts = f"Sessions: {sessions} · Subagents: {children} · Panes: {panes}"
         if _design.width(counts) > budget: counts = f"S {sessions} · Sub {children} · P {panes}"
         queued = sum(row.get("status") == "queued" for row in snapshot.get("messages", []))
-        for extra in (f" · {queued} queued", " · F7 refresh"):
+        for extra in (f" · {queued} mail queued", " · F7 refresh"):
             if _design.width(counts + extra) <= budget: counts += extra
         self.query_one("#worker-count", Static).update(_design._clip(counts, budget, glyph_set()["ell"]) if _design.width(counts) > budget else counts)
 
@@ -753,18 +755,21 @@ class AgentView(Vertical):
                 if child: scopes.add("subagents")
                 if row_key in rows: scopes |= rows[row_key]["scopes"]
                 detail = f"{identity} · source: {source} · parent: {parent} · Q:{row.get('pending', 0)} · {row.get('evidence', 'registration' if row.get('agent_id') else 'detected')}"
-                work = ""
+                mail_status = latest_parent_mail(snapshot, row) if row.get("agent_id") else ""
+                detail += f" · Parent mail: {mail_status}" if mail_status else ""
+                work = mcp_status = ""
                 if state == "Online" and row.get("agent_id") in self.worker_labels:
                     detail += f" · registration: {name}"
                     meta = self.worker_labels[row["agent_id"]]
                     name, work = meta["name"], meta["state"]
+                    mcp_status = meta.get("mcp_status") == "MCP observed"
+                    work = "" if work == "running" and not turn_tally({"agents": [row]})["running"] else work
                     status = f"turn: {work}" if work else meta.get("mcp_status", "")
                     detail += f" · {status}" if status else ""
                     if meta.get("peer_mail") in PEER_MAIL_DETAIL.values():
-                        # Put the short secondary detail first so it survives
-                        # the compact Agents detail strip without resizing it.
+                        # Put secondary detail first so compact rows retain it.
                         detail = meta["peer_mail"] + " · " + detail
-                rows[row_key] = {"work": work, "cells": (name, state, kind), "detail": detail, "scopes": scopes, "search": f"{name} {detail}".casefold()}
+                rows[row_key] = {"work": work, "mcp_status": mcp_status, "mail_status": mail_status, "cells": (name, state, kind), "detail": detail, "scopes": scopes, "search": f"{name} {detail}".casefold()}
         self.inventory = rows
         wanted = [(key, row["cells"]) for key, row in rows.items()
                   if (self.scope == "all" or self.scope in row["scopes"]) and (not query or query in row["search"])]
@@ -778,11 +783,10 @@ class AgentView(Vertical):
                                "Empty": ("◇", "muted"), "Ready": ("●", "success")}.get(state, ("?", "warning"))
                 role = {"AGY": "AGY", "Agent": "◉", "Subagent": "↳", "Pane": "▣", "Session": "▤", "Source": "◎"}.get(kind, "·")
                 work = rows[key]["work"]
-                activity = {"running": "▶", "waiting": "Ⅱ", "failed": "×", "completed": "✓",
-                            "blocked": "!", "paused": "⊘", "resuming": "↻",
-                            "interrupted": "↯"}.get(work, "?" if work else " ")
+                activity = (("M" if getattr(self.app, "pane_fill", False) and rows[key]["mcp_status"] and not work else TURN_GLYPH.get(work, "?" if work else " "))
+                           + (MAIL_GLYPH.get(rows[key]["mail_status"], "") if state == "Online" else ""))
                 label = Text(str(name), style=self.palette[tone], overflow="ellipsis")
-                styled.append((key, (label, f" {glyph}{activity} ", role)))
+                styled.append((key, (label, f"{glyph}{activity}", role)))
             wanted = styled
         sync_rows(table, wanted, ordered=True)
         self.show_detail()
@@ -853,15 +857,13 @@ class AgentView(Vertical):
                              "agent-detail", "receipt", "agent-error"):
                 self.query_one("#" + selector).display = False
         if table.columns:
-            # Reserve the scrollbar even before the row count is known.
             available = max(1, width - self.styles.padding.width - 1)
             padding = 0 if compact_rows else 1
-            widths = ((max(1, available - 5), 4, 1) if compact_rows else
+            widths = ((max(1, available - _design.width("●MR") - _design.width("AGY")), _design.width("●MR"), _design.width("AGY")) if compact_rows else
                       (max(8, available - 22), 8, 8))
             columns = list(table.columns.values())
             if table.cell_padding != padding or any(c.width != w for c, w in zip(columns, widths)):
-                # The padding watcher scrolls to the cursor. Resize without
-                # disturbing an independently scrolled inventory.
+                # Resize without disturbing an independently scrolled inventory.
                 table.set_reactive(DataTable.cell_padding, padding)
                 for column, target in zip(columns, widths):
                     column.width = target
@@ -931,9 +933,7 @@ class SystemSummary(Vertical):
         sync_rows(self.query_one("#summary-services", DataTable), [
             (name, (name, "Up" if up else "Down")) for name, _, up in services])
         for table in self.query(DataTable):
-            # Textual 4 rejects CSS max-height:none; its inherited 100% cap
-            # also clips rows inside this outer scroll view. A public numeric
-            # content cap keeps every row available without viewport coupling.
+            # Textual's inherited 100% cap clips this scroll view; a numeric content cap keeps all rows available.
             content_height = sum(row.height for row in table.ordered_rows)
             if table.show_header:
                 content_height += table.header_height
