@@ -27410,6 +27410,7 @@ match = "^usr/share/mios/k3s-workloads/[a-z0-9-]+\\.yaml$"
 comment = "hash"
 required_header = true
 required_markers = ["apiVersion:", "kind:", "metadata:"]
+required_ordered = ["apiVersion:", "kind:", "metadata:"]
 generated = true
 generator = "tools/native/mios-gen/src/k3s.rs"
 generator_check = "mios-gen k3s --root {root} --check"

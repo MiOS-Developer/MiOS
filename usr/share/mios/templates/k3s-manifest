@@ -1,100 +1,11 @@
-# AI-hint: K3s workload objects in apply order. Each placeholder binds a typed YAML value.
-# AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/k3s.rs
----
-apiVersion: apps/v1
-kind: Deployment
+# AI-hint: Generated k3s manifest for {{name}} projected from mios.toml by mios-gen k3s (Law 16, task_3844).
+apiVersion: {{api_version}}
+kind: {{kind}}
 metadata:
-  name: '{{k3s_name}}'
-  namespace: '{{k3s_namespace}}'
+  name: mios-{{name}}
+  namespace: {{namespace}}
   labels:
-    app.kubernetes.io/name: '{{k3s_name}}'
-    app.kubernetes.io/part-of: mios
     app.kubernetes.io/managed-by: mios-gen
-  annotations:
-    mios.dev/class: '{{k3s_class}}'
-    mios.dev/data: '{{k3s_data}}'
-    mios.dev/tailscale-service: '{{k3s_tailnet_service}}'
-spec:
-  replicas: '{{k3s_replicas}}'
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: '{{k3s_name}}'
-  template:
-    metadata:
-      labels:
-        app.kubernetes.io/name: '{{k3s_name}}'
-        app.kubernetes.io/part-of: mios
-        app.kubernetes.io/managed-by: mios-gen
-    spec:
-      topologySpreadConstraints:
-      - maxSkew: 1
-        topologyKey: kubernetes.io/hostname
-        whenUnsatisfiable: '{{k3s_spread}}'
-        labelSelector:
-          matchLabels:
-            app.kubernetes.io/name: '{{k3s_name}}'
-      tolerations:
-      - key: node.kubernetes.io/not-ready
-        operator: Exists
-        effect: NoExecute
-        tolerationSeconds: '{{k3s_not_ready_s}}'
-      - key: node.kubernetes.io/unreachable
-        operator: Exists
-        effect: NoExecute
-        tolerationSeconds: '{{k3s_unreachable_s}}'
-      containers:
-      - name: '{{k3s_name}}'
-        image: '{{k3s_image}}'
-        env: '{{k3s_env}}'
-        ports:
-        - name: http
-          containerPort: '{{k3s_listen_port}}'
-          protocol: TCP
-        resources:
-          requests:
-            memory: '{{k3s_memory}}'
-          limits:
-            memory: '{{k3s_memory}}'
-        args: '{{k3s_args}}'
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: '{{k3s_name}}'
-  namespace: '{{k3s_namespace}}'
-  labels:
-    app.kubernetes.io/name: '{{k3s_name}}'
     app.kubernetes.io/part-of: mios
-    app.kubernetes.io/managed-by: mios-gen
-  annotations:
-    mios.dev/class: '{{k3s_class}}'
-    mios.dev/data: '{{k3s_data}}'
-    mios.dev/tailscale-service: '{{k3s_tailnet_service}}'
 spec:
-  type: ClusterIP
-  selector:
-    app.kubernetes.io/name: '{{k3s_name}}'
-  ports:
-  - name: http
-    port: '{{k3s_port}}'
-    targetPort: http
-    protocol: TCP
----
-apiVersion: policy/v1
-kind: PodDisruptionBudget
-metadata:
-  name: '{{k3s_name}}'
-  namespace: '{{k3s_namespace}}'
-  labels:
-    app.kubernetes.io/name: '{{k3s_name}}'
-    app.kubernetes.io/part-of: mios
-    app.kubernetes.io/managed-by: mios-gen
-  annotations:
-    mios.dev/class: '{{k3s_class}}'
-    mios.dev/data: '{{k3s_data}}'
-    mios.dev/tailscale-service: '{{k3s_tailnet_service}}'
-spec:
-  minAvailable: '{{k3s_min_available}}'
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: '{{k3s_name}}'
+  {}
