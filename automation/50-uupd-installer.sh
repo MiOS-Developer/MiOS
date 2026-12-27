@@ -128,56 +128,76 @@ detect_offline_media() {
 verify_oci_image() {
     local media_path="$1"
     local transport="$2"
+    local skopeo_src=""
 
-    if [[ ! -e "$media_path" && "$transport" != "containers-storage" ]]; then
-        mios_err "Media path does not exist: ${media_path}"
+    case "$transport" in
+        oci)
+            if [[ ! -s "${media_path}/index.json" || ! -f "${media_path}/oci-layout" || ! -d "${media_path}/blobs" ]]; then
+                mios_err "Invalid OCI layout: ${media_path}"
+                return 1
+            fi
+            skopeo_src="oci:${media_path}"
+            ;;
+        oci-archive)
+            if [[ ! -f "$media_path" ]]; then
+                mios_err "OCI archive does not exist: ${media_path}"
+                return 1
+            fi
+            skopeo_src="oci-archive:${media_path}"
+            ;;
+        containers-storage)
+            if [[ -z "$media_path" ]]; then
+                mios_err "Container storage image reference is empty"
+                return 1
+            fi
+            skopeo_src="containers-storage:${media_path}"
+            ;;
+        *)
+            mios_err "Unsupported offline image transport: ${transport}"
+            return 1
+            ;;
+    esac
+
+    if ! command -v skopeo >/dev/null 2>&1; then
+        mios_err "skopeo is required to verify and stage an offline OCI image"
         return 1
     fi
 
     mios_log "Validating image at ${media_path} (transport: ${transport})"
-
-    if command -v skopeo >/dev/null 2>&1; then
-        local skopeo_src=""
-        case "$transport" in
-            oci)
-                skopeo_src="oci:${media_path}"
-                ;;
-            oci-archive)
-                skopeo_src="oci-archive:${media_path}"
-                ;;
-            containers-storage)
-                skopeo_src="containers-storage:${media_path}"
-                ;;
-            *)
-                skopeo_src="${media_path}"
-                ;;
-        esac
-
-        local inspect_out
-        if inspect_out="$(skopeo inspect "$skopeo_src" 2>/dev/null)"; then
-            local img_arch img_os
-            img_arch="$(printf '%s' "$inspect_out" | grep -m1 '"Architecture":' | awk -F'"' '{print $4}' || true)"
-            img_os="$(printf '%s' "$inspect_out" | grep -m1 '"Os":' | awk -F'"' '{print $4}' || true)"
-            local host_arch
-            host_arch="$(uname -m)"
-            [[ "$host_arch" == "x86_64" ]] && host_arch="amd64"
-            [[ "$host_arch" == "aarch64" ]] && host_arch="arm64"
-
-            if [[ -n "$img_os" && "$img_os" != "linux" ]]; then
-                mios_err "Unsupported OS in image: ${img_os} (expected linux)"
-                return 1
-            fi
-            if [[ -n "$img_arch" && "$img_arch" != "$host_arch" && "$img_arch" != "$(uname -m)" ]]; then
-                mios_warn "Image architecture (${img_arch}) diverges from host ($(uname -m))"
-            else
-                mios_ok "Verified image manifest: os=${img_os:-linux} arch=${img_arch:-$(uname -m)}"
-            fi
-        else
-            mios_warn "skopeo inspect returned non-zero; continuing with filesystem-level checks"
-        fi
+    local inspect_out img_os img_arch host_arch
+    if ! inspect_out="$(skopeo inspect --format '{{.Os}} {{.Architecture}}' "$skopeo_src" 2>/dev/null)"; then
+        mios_err "skopeo inspect failed for offline image source"
+        return 1
+    fi
+    read -r img_os img_arch <<< "$inspect_out"
+    if [[ "$img_os" != "linux" || -z "$img_arch" ]]; then
+        mios_err "Offline image must declare linux OS and a non-empty architecture"
+        return 1
     fi
 
+    host_arch="$(uname -m)"
+    case "$host_arch" in
+        x86_64) host_arch="amd64" ;;
+        aarch64) host_arch="arm64" ;;
+    esac
+    if [[ "$img_arch" != "$host_arch" && "$img_arch" != "$(uname -m)" ]]; then
+        mios_err "Image architecture (${img_arch}) does not match host (${host_arch})"
+        return 1
+    fi
+
+    mios_ok "Verified image manifest: os=${img_os} arch=${img_arch}"
+
     return 0
+}
+
+cleanup_offline_oci_stage() {
+    local stage_root="$1"
+    if [[ "$stage_root" == /run/mios-offline-upgrade.* && -d "$stage_root" && ! -L "$stage_root" ]]; then
+        find "$stage_root" -xdev -depth -delete
+    else
+        mios_warn "Refusing to clean unexpected offline OCI staging path: ${stage_root}"
+        return 1
+    fi
 }
 
 stage_offline_image() {
@@ -185,66 +205,65 @@ stage_offline_image() {
     local transport="$2"
     local staging_ref="${3:-localhost/mios:offline-update}"
     local dry_run="${4:-0}"
+    local src_uri=""
 
     if [[ "$dry_run" == "1" ]]; then
-        mios_log "[DRY-RUN] Would stage image from ${media_path} via transport ${transport}"
+        mios_log "[DRY-RUN] Would skopeo-copy ${transport}:${media_path} to a temporary OCI layout and run bootc switch --transport oci"
         return 0
     fi
 
-    install -d -m 0755 /var/lib/mios
-    install -d -m 0755 /var/log
-
     case "$transport" in
-        oci)
-            # Direct OCI layout switch if supported by bootc
-            mios_log "Attempting direct bootc switch from OCI layout: ${media_path}"
-            if bootc switch --transport oci "${media_path}" 2>&1 | tee -a /var/log/mios-offline-upgrade.log; then
-                mios_ok "bootc switch --transport oci succeeded"
-                return 0
-            fi
-            mios_warn "Direct bootc switch --transport oci failed; falling back to containers-storage import"
-            ;&
-        oci-archive|directory|file|*)
-            # Import image to local containers-storage via skopeo copy
-            mios_log "Importing image into containers-storage as ${staging_ref} via skopeo"
-            local src_uri=""
-            if [[ "$transport" == "oci" || ( -d "$media_path" && -f "${media_path}/index.json" ) ]]; then
-                src_uri="oci:${media_path}"
-            elif [[ "$transport" == "oci-archive" || -f "$media_path" ]]; then
-                src_uri="oci-archive:${media_path}"
-            elif [[ "$transport" == "containers-storage" ]]; then
-                src_uri="containers-storage:${media_path}"
-            else
-                src_uri="${media_path}"
-            fi
-
-            if command -v skopeo >/dev/null 2>&1; then
-                if ! skopeo copy "$src_uri" "containers-storage:${staging_ref}" 2>&1 | tee -a /var/log/mios-offline-upgrade.log; then
-                    mios_err "skopeo copy failed to import offline update archive"
-                    return 1
-                fi
-            elif command -v podman >/dev/null 2>&1 && [[ -f "$media_path" ]]; then
-                if ! podman load -i "$media_path" 2>&1 | tee -a /var/log/mios-offline-upgrade.log; then
-                    mios_err "podman load failed to ingest archive"
-                    return 1
-                fi
-            else
-                mios_err "Neither skopeo nor podman available to import offline container image"
-                return 1
-            fi
-
-            mios_ok "Image successfully imported to containers-storage:${staging_ref}"
-            mios_log "Staging new OS deployment via bootc switch"
-            if command -v bootc >/dev/null 2>&1; then
-                if ! bootc switch --transport containers-storage "${staging_ref}" 2>&1 | tee -a /var/log/mios-offline-upgrade.log; then
-                    mios_err "bootc switch failed; system deployment unchanged"
-                    return 1
-                fi
-            else
-                mios_warn "bootc binary not found on host; simulating deployment staging"
-            fi
+        oci) src_uri="oci:${media_path}" ;;
+        oci-archive) src_uri="oci-archive:${media_path}" ;;
+        containers-storage) src_uri="containers-storage:${media_path}" ;;
+        *)
+            mios_err "Unsupported offline image transport: ${transport}"
+            return 1
             ;;
     esac
+    if ! command -v skopeo >/dev/null 2>&1 || ! command -v bootc >/dev/null 2>&1; then
+        mios_err "Both skopeo and bootc are required for an offline atomic upgrade"
+        return 1
+    fi
+
+    local stage_root oci_layout staging_tag
+    stage_root="$(mktemp -d /run/mios-offline-upgrade.XXXXXX)" || {
+        mios_err "Cannot allocate a private OCI staging directory"
+        return 1
+    }
+    oci_layout="${stage_root}/oci"
+    staging_tag="${staging_ref##*:}"
+    if [[ ! "$staging_tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+        mios_err "Invalid OCI staging tag derived from image reference"
+        cleanup_offline_oci_stage "$stage_root" || true
+        return 1
+    fi
+
+    mios_log "Copying ${src_uri} to an isolated OCI layout"
+    if ! skopeo copy "$src_uri" "oci:${oci_layout}:${staging_tag}" 2>&1 | tee -a /var/log/mios-offline-upgrade.log; then
+        mios_err "skopeo copy failed to create the offline OCI staging layout"
+        cleanup_offline_oci_stage "$stage_root" || true
+        return 1
+    fi
+    if [[ ! -s "${oci_layout}/index.json" || ! -f "${oci_layout}/oci-layout" || ! -d "${oci_layout}/blobs" ]]; then
+        mios_err "skopeo copy did not produce a complete OCI layout"
+        cleanup_offline_oci_stage "$stage_root" || true
+        return 1
+    fi
+    if ! verify_oci_image "$oci_layout" oci; then
+        mios_err "Copied OCI layout failed manifest verification"
+        cleanup_offline_oci_stage "$stage_root" || true
+        return 1
+    fi
+
+    mios_log "Staging new OS deployment via bootc switch --transport oci"
+    if ! bootc switch --transport oci "$oci_layout" 2>&1 | tee -a /var/log/mios-offline-upgrade.log; then
+        mios_err "bootc switch failed; current deployment remains active"
+        cleanup_offline_oci_stage "$stage_root" || true
+        return 1
+    fi
+    mios_ok "bootc switch --transport oci succeeded"
+    cleanup_offline_oci_stage "$stage_root" || mios_warn "Temporary OCI staging layout remains at ${stage_root}"
 
     # Record switch in history TSV
     local ts
@@ -331,6 +350,19 @@ apply_reboot_strategy() {
 
     mios_log "Reboot evaluation: update_type=${update_type}, reboot_mode=${reboot_mode}, dry_run=${dry_run}"
 
+    if [[ "$update_type" != "kernel" && "$update_type" != "userspace-only" ]]; then
+        mios_err "Unsupported update classification: ${update_type}"
+        return 1
+    fi
+    if [[ ( "$reboot_mode" == "soft-reboot" || "$reboot_mode" == "force-soft-reboot" ) && "$update_type" != "userspace-only" ]]; then
+        mios_err "Soft-reboot refused for a kernel update; a full reboot is required to load the staged kernel"
+        return 1
+    fi
+    if [[ "$reboot_mode" != "auto" && "$reboot_mode" != "none" && "$reboot_mode" != "stage-only" && "$reboot_mode" != "soft-reboot" && "$reboot_mode" != "force-soft-reboot" && "$reboot_mode" != "reboot" && "$reboot_mode" != "force-reboot" ]]; then
+        mios_err "Unsupported reboot mode: ${reboot_mode}"
+        return 1
+    fi
+
     if [[ "$dry_run" == "1" ]]; then
         if [[ "$update_type" == "userspace-only" && ( "$reboot_mode" == "auto" || "$reboot_mode" == "soft-reboot" ) ]]; then
             mios_ok "[DRY-RUN] Would execute: systemctl soft-reboot (userspace-only, no BIOS/UEFI cycle)"
@@ -351,24 +383,24 @@ apply_reboot_strategy() {
             ;;
         soft-reboot|force-soft-reboot)
             mios_log "Triggering systemctl soft-reboot..."
-            if command -v systemctl >/dev/null 2>&1; then
-                if ! systemctl soft-reboot; then
-                    mios_warn "systemctl soft-reboot failed; falling back to full systemctl reboot"
-                    systemctl reboot
-                fi
-            else
-                mios_warn "systemctl not available; soft-reboot simulated"
+            if ! command -v systemctl >/dev/null 2>&1; then
+                mios_err "systemctl is required to apply the staged userspace update"
+                return 1
+            fi
+            if ! systemctl soft-reboot; then
+                mios_warn "systemctl soft-reboot failed; falling back to full systemctl reboot"
+                systemctl reboot
             fi
             ;;
         reboot|force-reboot)
             mios_log "Triggering full systemctl reboot..."
-            if command -v systemctl >/dev/null 2>&1; then
-                systemctl reboot
-            else
-                mios_warn "systemctl not available; reboot simulated"
+            if ! command -v systemctl >/dev/null 2>&1; then
+                mios_err "systemctl is required to apply the staged kernel update"
+                return 1
             fi
+            systemctl reboot
             ;;
-        auto|*)
+        auto)
             if [[ "$update_type" == "userspace-only" ]]; then
                 mios_ok "Applying non-kernel userspace update via systemctl soft-reboot without full power-cycle/BIOS reboot"
                 if command -v logger >/dev/null 2>&1; then
@@ -380,7 +412,8 @@ apply_reboot_strategy() {
                         systemctl reboot
                     fi
                 else
-                    mios_ok "[OK] systemctl soft-reboot simulated successfully"
+                    mios_err "systemctl is required to apply the staged userspace update"
+                    return 1
                 fi
             else
                 mios_ok "Kernel update detected. Initiating full power-cycle/BIOS reboot."
@@ -390,9 +423,14 @@ apply_reboot_strategy() {
                 if command -v systemctl >/dev/null 2>&1; then
                     systemctl reboot
                 else
-                    mios_ok "[OK] systemctl reboot simulated successfully"
+                    mios_err "systemctl is required to apply the staged kernel update"
+                    return 1
                 fi
             fi
+            ;;
+        *)
+            mios_err "Unsupported reboot mode: ${reboot_mode}"
+            return 1
             ;;
     esac
 }
@@ -514,7 +552,10 @@ EOF
 
     local media_path="${detected_tuple%|*}"
     local detected_transport="${detected_tuple#*|}"
-    local transport="${transport_input:-$detected_transport}"
+    local transport="$detected_transport"
+    if [[ -n "$transport_input" && "$transport_input" != "auto" ]]; then
+        transport="$transport_input"
+    fi
 
     mios_ok "Located offline update source: ${media_path} (transport: ${transport})"
 
