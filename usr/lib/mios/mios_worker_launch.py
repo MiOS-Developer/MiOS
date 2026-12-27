@@ -386,7 +386,7 @@ def _adopt_source_bytes(old,e):
     if e["kind"]=="staged":
         idx=subprocess.check_output(["git","-C",str(old),"ls-files","-s","-z","--",e["path"]],timeout=5).split(b"\0"); mode=idx[0].split(b" ",1)[0] if len([x for x in idx if x])==1 else b""
         if mode not in (b"100644",b"100755"): raise Blocked("adopt_index_entry_invalid")
-        return subprocess.check_output(["git","-C",str(old),"show",":"+e["path"]],timeout=5),int(mode,8)
+        return subprocess.check_output(["git","-C",str(old),"show",":"+e["path"]],timeout=5),stat.S_IMODE(int(mode,8))
     info=src.lstat(); tracked=subprocess.run(["git","-C",str(old),"ls-files","--error-unmatch","--",e["path"]],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5).returncode==0
     if not stat.S_ISREG(info.st_mode) or (e["kind"]=="untracked")==tracked: raise Blocked("adopt_source_kind_changed")
     return src.read_bytes(),stat.S_IMODE(info.st_mode)
@@ -439,9 +439,12 @@ def apply_adopt_sources(m,newpath):
             if e["kind"]=="untracked" and subprocess.run(["git","-C",str(new),"cat-file","-e",f"{m['base_revision']}:{rel}"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5).returncode==0: raise Blocked("adopt_untracked_conflict")
             tmp=dst.with_name("."+dst.name+".adopt-"+secrets.token_hex(6)); fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
             with os.fdopen(fd,"wb") as f: f.write(data); f.flush(); os.fsync(f.fileno())
-            os.chmod(tmp,mode); os.replace(tmp,dst); subprocess.run(["git","-C",str(new),"add","-f","--",rel],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5) if e["kind"]=="staged" else None
-        states={os.fsdecode(x[3:]):x[:2].decode() for x in subprocess.check_output(["git","-C",str(new),"status","--porcelain=v1","-z","--untracked-files=all","--ignored=matching"],timeout=5).split(b"\0") if x}
-        if set(states)!={e["path"] for e in m["_entries"]} or any((states[e["path"]] in ("??","!!") if e["kind"]=="untracked" else states[e["path"]][0]!=" " if e["kind"]=="staged" else states[e["path"]][1]!=" ") for e in m["_entries"]): raise Blocked("adopt_patch_scope_or_kind_changed")
+            os.chmod(tmp,mode); os.replace(tmp,dst)
+            if e["kind"]=="staged": subprocess.run(["git","-C",str(new),"add","-f","--",rel],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5)
+            idx=subprocess.check_output(["git","-C",str(new),"ls-files","-s","-z","--",rel],timeout=5) if e["kind"]=="staged" else b""; meta=idx.split(b"\0")[0].split(b"\t")[0].split() if idx else []
+            if not stat.S_ISREG(dst.lstat().st_mode) or dst.read_bytes()!=e["_bytes"] or stat.S_IMODE(dst.stat().st_mode)!=e["_mode"] or e["kind"]=="staged" and (len(meta)!=3 or int(meta[0],8)&0o777!=e["_mode"] or subprocess.check_output(["git","-C",str(new),"show",":"+rel],timeout=5)!=e["_bytes"]): raise Blocked("adopt_destination_bytes_or_mode_changed")
+        expected={p:{e["kind"] for e in m["_entries"] if e["path"]==p} for p in {e["path"] for e in m["_entries"]}}; states={os.fsdecode(x[3:]):x[:2].decode() for x in subprocess.check_output(["git","-C",str(new),"status","--porcelain=v1","-z","--untracked-files=all","--ignored=matching"],timeout=5).split(b"\0") if x}
+        if {p:( {"untracked"} if f in ("??","!!") else {k for k,v in (("staged",f[0]!=" "),("unstaged",f[1]!=" ")) if v}) for p,f in states.items()}!=expected: raise Blocked("adopt_patch_scope_or_kind_changed")
         _adopt_old_inventory(old,m["_entries"]); return len(m["_entries"])
     except (OSError,subprocess.SubprocessError): raise Blocked("adopt_patch_apply_failed") from None
 def rollback_adopt_worktree(head,path,revision):
@@ -2701,13 +2704,13 @@ def _fleet_retired_receipts(ctx, receipts, relay_dir):
             and type(peer.get("expires", 0)) in (int, float) and peer.get("expires", 0) <= time.time()
             and exited(r.get("cli_pid")) and exited(r.get("bootstrap_pid"))}
 
-def offline_ps5_fence(directory,fence,node,current,oldgen,task,issues,claim,worker):
+def offline_ps5_fence(directory,fence,node,current,oldgen,tasks,issues,claim,worker):
     name,sha,gen=fence.split(":"); root=Path("/var/lib/mios/workspace/fences"); path=root/(Path(name).stem+".json"); rst=root.lstat()
     if root.resolve()!=root or not stat.S_ISDIR(rst.st_mode) or rst.st_uid!=os.getuid() or rst.st_mode&0o077 or gen!=current or not HEX.fullmatch(sha): raise Blocked("offline_ps5_fence_binding_changed")
-    if issues and (issues!=[f"peer_roster_invalid:{name}"] or claim.get("id")!=task or claim.get("owner")!=worker or claim.get("status") not in ("pending","in_progress")): raise Blocked("legacy_recovery_peer_unverified")
+    if issues and (issues!=[f"peer_roster_invalid:{name}"] or claim.get("id")!=tasks[0] or claim.get("owner")!=worker or claim.get("status") not in ("pending","in_progress")): raise Blocked("legacy_recovery_peer_unverified")
     try: fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW); f=os.fdopen(fd,"rb"); st=os.fstat(f.fileno()); raw=f.read(1048577); f.close(); rec=json.loads(raw)
     except (OSError,ValueError,UnicodeDecodeError): raise Blocked("offline_ps5_fence_unavailable") from None
-    if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or stat.S_IMODE(st.st_mode)!=0o600 or len(raw)>1048576 or not isinstance(rec,dict) or set(rec)!={"node","generation","roster_name","roster_sha256","authorized_by","authorized_at","tasks"} or rec.get("node")!=node or rec.get("generation")!=oldgen or rec.get("roster_name")!=name or rec.get("roster_sha256")!=sha or rec.get("authorized_by")!="operator" or type(rec.get("authorized_at")) is not int or rec["authorized_at"]<=0 or not isinstance(rec.get("tasks"),list) or any(not isinstance(x,str) for x in rec["tasks"]) or task not in rec["tasks"]: raise Blocked("offline_ps5_fence_unverified")
+    if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or stat.S_IMODE(st.st_mode)!=0o600 or len(raw)>1048576 or not isinstance(rec,dict) or set(rec)!={"node","generation","roster_name","roster_sha256","authorized_by","authorized_at","tasks"} or rec.get("node")!=node or rec.get("generation")!=oldgen or rec.get("roster_name")!=name or rec.get("roster_sha256")!=sha or rec.get("authorized_by")!="operator" or type(rec.get("authorized_at")) is not int or rec["authorized_at"]<=0 or not isinstance(rec.get("tasks"),list) or any(not isinstance(x,str) for x in rec["tasks"]) or not all(task in rec["tasks"] for task in tasks): raise Blocked("offline_ps5_fence_unverified")
     roster=Path(directory)/name
     try: fd=os.open(roster,os.O_RDONLY|os.O_NOFOLLOW); f=os.fdopen(fd,"rb"); rs=os.fstat(f.fileno()); raw=f.read(1048577); f.close()
     except FileNotFoundError: return rec
@@ -2727,8 +2730,7 @@ def _recover_local(api, ctx, ledger, data, collisions, adoption):
             or old.get("execution")!="headless" or old.get("paused") or old.get("blocker") or old.get("adopted") or not _same_workspace_lineage(old,ctx)
             or os.path.lexists(ledger.root/"archive"/(prior+".json")) or worktree_identity(old["worktree"])[0]!=adoption["old_revision"]
             or prior not in _fleet_retired_receipts(ctx,[old],ledger.root.parent)): raise Blocked("adopt_old_receipt_fence_changed")
-    run=data["task"].removeprefix("recover-local:")
-    manifests=[(src,m,checksum,t) for src,m,checksum,_ in _fleet_manifests() for t in m["tasks"] if t["id"]==key]
+    run=data["task"].removeprefix("recover-local:"); manifests=[(src,m,checksum,t) for src,m,checksum,_ in _fleet_manifests() for t in m["tasks"] if t["id"]==key]
     if len(manifests)!=1 or manifests[0][0]!="legacy" or _fleet_all_active_runs(): raise Blocked("fleet_explicit_start_required")
     _,manifest,_,task=manifests[0]; node=_fleet_identity(api,ctx,manifest)
     if manifest["run_id"]!=run or task["node"]!=node or task.get("worktree","auto")!="auto" or task.get("worker_id",worker)!=worker or task.get("owner") not in (None,"",worker,adoption["new_worker_id"]): raise Blocked("fleet_assignment_mismatch")
@@ -2742,7 +2744,7 @@ def _recover_local(api, ctx, ledger, data, collisions, adoption):
     issues=[]; peers=list(peer_rosters(ledger.root.parent,issues=issues))
     claimset={key:oldclaim,adoption["new_task_id"]:newclaim}
     if len(exclude_peer_claims(list(claimset.values()),claimset,peers))!=len(claimset): raise Blocked("legacy_recovery_claim_changed")
-    offline_ps5_fence(ledger.root.parent,data.get("offline_fence"),node,ctx["generation"],adoption["old_generation"],key,issues,oldclaim,oldclaim.get("owner"))
+    offline_ps5_fence(ledger.root.parent,data.get("offline_fence"),node,ctx["generation"],adoption["old_generation"],(key,adoption["new_task_id"]),issues,oldclaim,oldclaim.get("owner"))
     data.update(adopt_old_task_id=key,adoption_provenance={"generation":old["generation"],"worker_id":worker,"task_id":key,"worktree":old["worktree"],"revision":adoption["old_revision"],"launch_id":prior})
     return {prior}
 
@@ -3355,9 +3357,7 @@ def call(api, name, args):
             launch_args["worktree"]=ensure_worker_worktree(ctx["head_worktree"],launch_args["worker_id"],launch_args["revision"],data=cfg,home=pwd.getpwuid(os.getuid()).pw_dir)
             if recover: created_adopt_worktree=launch_args["worktree"]
         payload=validate_request(launch_args,ctx,catalog,templates,cfg["mcp"]["agents"]["max_message_bytes"],pwd.getpwuid(os.getuid()).pw_dir,auth_check=_provider_preflight)
-        if recover:
-            apply_adopt_sources(adoption,payload["worktree"])
-            payload.update(recovered_worktree=True,adopt_old_task_id=adoption["old_task_id"])
+        if recover: apply_adopt_sources(adoption,payload["worktree"]); payload.update(recovered_worktree=True,adopt_old_task_id=adoption["old_task_id"])
         _native_executable(api, next(r for r in catalog if r["name"] == payload["agent"]))
         payload["request_fingerprint"] = digest({k: v for k, v in args.items() if k != "head_token"})
         if fleet:
