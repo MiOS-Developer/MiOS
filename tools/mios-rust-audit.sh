@@ -15,6 +15,33 @@ PY
 )
 version="${cfg[0]}"; read -r -a args <<<"${cfg[1]}"; locks=("${cfg[@]:2}")
 cargo_bin="${MIOS_CARGO:-cargo}"
+
+# Task 1708: verify tools/native is consolidated into one Cargo workspace with
+# a single committed Cargo.lock, locked metadata, and deny.toml policy.
+_check_native_workspace() {
+  local ws="$root/tools/native"
+  [[ -f "$ws/Cargo.toml" && -f "$ws/Cargo.lock" ]] \
+    || { echo "mios-rust-audit: tools/native must have Cargo.toml and committed Cargo.lock (task_1708)" >&2; return 1; }
+  [[ -f "$ws/deny.toml" ]] \
+    || { echo "mios-rust-audit: tools/native/deny.toml is missing (task_1708)" >&2; return 1; }
+  local stray
+  stray="$(find "$ws" -mindepth 2 -maxdepth 3 -name "Cargo.lock" 2>/dev/null || true)"
+  if [[ -n "$stray" ]]; then
+    printf 'mios-rust-audit: stray member Cargo.lock under tools/native (must use single workspace lock):\n%s\n' "$stray" >&2
+    return 1
+  fi
+  "$cargo_bin" metadata --manifest-path "$ws/Cargo.toml" --locked --no-deps --format-version 1 >/dev/null \
+    || { echo "mios-rust-audit: tools/native Cargo.lock is out of sync with workspace Cargo.toml" >&2; return 1; }
+  if "$cargo_bin" deny --version >/dev/null 2>&1; then
+    "$cargo_bin" deny --manifest-path "$ws/Cargo.toml" check \
+      || { echo "mios-rust-audit: cargo deny check failed for tools/native" >&2; return 1; }
+  fi
+}
+
+if [[ "${1:-}" != "--print" ]]; then
+  _check_native_workspace || exit 1
+fi
+
 if [[ "${1:-}" != "--print" ]] && ! "$cargo_bin" audit --version 2>/dev/null | grep -q " ${version}\$"; then
   "$cargo_bin" install --locked "cargo-audit@${version}"
 fi
