@@ -1395,6 +1395,15 @@ check_config_history() {
         _violation "config-history rollback plan check failed (VECTOR-05) -- see usr/libexec/mios/config-history.py"
     fi
 }
+check_ratchet_ceilings_present() {
+    _need_python || return 0
+    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py ratchet-ceilings-present
+    then
+        echo "[98-drift-checks]   every declared ratchet has a nonnegative ceiling"
+    else
+        _violation "one or more ratchet ceilings are missing or invalid"
+    fi
+}
 check_drift_projection() {
     _need_python || return 0
     if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py drift-projection
@@ -5452,6 +5461,7 @@ main() {
     _run_check check_names_registry
     _run_check check_drift_projection
     _run_check check_config_history
+    _run_check check_ratchet_ceilings_present
     _run_check check_drift_build_catalog
     _run_check check_canonical_bools
     _run_check check_etc_duplicates
