@@ -43,6 +43,7 @@ def render_template(content, name, type_name, description=None, ordinal=None, re
     # (golden-master harness); unset means today.
     date_str = os.environ.get("MIOS_NEW_DATE") or datetime.now().strftime("%Y-%m-%d")
     pascal_name = to_pascal_case(name)
+    defaults = mios_toml.load_merged().get("templates", {}).get(type_name, {}).get("defaults", {})
     
     content = content.replace("{{name}}", name)
     content = content.replace("{{PascalName}}", pascal_name)
@@ -65,9 +66,9 @@ def render_template(content, name, type_name, description=None, ordinal=None, re
         title = slug.strip("-_ ").replace("-", " ").replace("_", " ").capitalize()
         content = content.replace("{{id}}", adr_id)
         content = content.replace("{{title}}", title)
-        content = content.replace("{{status}}", "accepted")
+        content = content.replace("{{status}}", str(defaults.get("status", "accepted")))
     elif type_name == "drift-check":
-        content = content.replace("{{id}}", "99")
+        content = content.replace("{{id}}", str(defaults.get("id", 99)))
         content = content.replace("{{description}}", description if description else "static check for " + name)
     elif type_name == "quadlet":
         content = content.replace("{{image}}", "docker.io/library/" + name + ":latest")
@@ -78,12 +79,12 @@ def render_template(content, name, type_name, description=None, ordinal=None, re
     elif type_name == "roadmap-ws":
         content = content.replace("{{id}}", name.upper())
         content = content.replace("{{title}}", name.replace("-", " ").capitalize())
-        content = content.replace("{{theme}}", "OS-Image & Build")
-        content = content.replace("{{status}}", "proposed")
-        content = content.replace("{{priority}}", "P2")
+        content = content.replace("{{theme}}", str(defaults.get("theme", "OS-Image & Build")))
+        content = content.replace("{{status}}", str(defaults.get("status", "proposed")))
+        content = content.replace("{{priority}}", str(defaults.get("priority", "P2")))
         content = content.replace("{{description}}", description if description else "Description of " + name)
         content = content.replace("{{task_title}}", "Task 1 for " + name)
-        content = content.replace("{{task_id}}", "999")
+        content = content.replace("{{task_id}}", str(defaults.get("task_id", 999)))
         
     if description:
         content = content.replace("{{description}}", description)
@@ -93,13 +94,7 @@ def render_template(content, name, type_name, description=None, ordinal=None, re
     return content
 
 def next_ordinal(dest_dir, width):
-    """The lowest unused ordinal in dest_dir, for a type numbered sequentially.
-
-    Scanning beats a stored counter: the directory listing IS the allocation
-    record, so it cannot drift out of step with the files the way a hand-bumped
-    name_prefix in SSOT did. An unreadable or empty directory yields the first
-    ordinal rather than raising -- scaffolding into a fresh tree is legitimate.
-    """
+    """Return max(existing ordinal)+1; the directory is the allocation record."""
     pat = re.compile(r"^(\d{%d})-" % width)
     used = set()
     try:
@@ -110,10 +105,7 @@ def next_ordinal(dest_dir, width):
         m = pat.match(entry)
         if m:
             used.add(int(m.group(1)))
-    n = 1
-    while n in used:
-        n += 1
-    return n
+    return max(used, default=0) + 1
 
 def get_dest_path(name, type_name, repo_root):
     cfg = mios_toml.load_merged()

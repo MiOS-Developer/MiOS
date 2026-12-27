@@ -27229,12 +27229,12 @@ scaffold = true
 dest_dir = "usr/share/doc/mios/adr"
 # name_prefix on a SEQUENTIAL type is an ordinal seed, not a literal: it supplies
 # the zero-pad width and the first number ever allocated. name_ordinal_next tells
-# the scaffolder to allocate the next FREE ordinal by scanning dest_dir, so two
-# ADRs scaffolded in a row cannot collide on the same number.
+# the scaffolder to allocate max(existing ordinal)+1 by scanning dest_dir.
 name_prefix = "0001-"
 name_ordinal_next = true
 name_suffix = ".md"
 emit = "file"
+defaults = { status = "accepted" }
 
 [templates.drift-check]
 match = "^automation/98-drift-checks\\.sh$"
@@ -27244,6 +27244,7 @@ required_markers = ["check_"]
 generated = false
 scaffold = true
 emit = "stdout"
+defaults = { id = 99 }
 
 [templates.automation-step]
 match = "^automation/\\d{2}-.*\\.sh$"
@@ -27467,6 +27468,7 @@ scaffold = true
 dest_dir = "usr/share/doc/mios/roadmap"
 name_suffix = ".md"
 emit = "file"
+defaults = { theme = "OS-Image & Build", priority = "P2", status = "proposed", task_id = 999 }
 
 [templates.markdown-doc]
 match = "^usr/share/doc/mios/[\\w./-]+\\.md$|^README\\.md$"
