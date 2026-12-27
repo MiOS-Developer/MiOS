@@ -254,6 +254,7 @@ legacy_root = [
 "mios-ceph-bootstrap.service" = "Runs cephadm/ceph bootstrap: creates monitors and OSDs on raw block devices and manages containers as root."
 "mios-freeipa-enroll.service" = "Runs ipa-client-install, which rewrites sssd, krb5 and PAM configuration and the host keytab."
 "mios-hermes-worker.service" = "Agent worker that execs operator-requested system commands under the broker; legacy, pending migration to a confined unit."
+"hermes-worker.service" = "Runs as User=mios-ai with ReadWritePaths=/etc/mios /var/lib/mios and NoNewPrivileges=false to honor the documented operator sudo grant and root-prefixed ExecStartPre=+ home-dir/auth-stub setup."
 "mios-keys.service" = "Locks sessions through logind LockSessions and powers the machine off, and signs presence records with the SSH host key; all three are root-only. USBGuard is asked as the mios-keys group, which may only list and listen."
 "mios-gdm-remote.service" = "GDM authenticates through PAM and starts the greeter and each user session as root, as the stock gdm.service does."
 
