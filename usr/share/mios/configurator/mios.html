@@ -433,6 +433,11 @@ role = "the ONE name you go by on EVERY surface (the `@`/`mios` CLI, OWUI, Disco
 developer = "MiOS"
 [agent_passport]
 principal_mode = "off"
+max_permission = "interactive"
+trust_domain = ""
+scope = ["assist.local", "tools.invoke", "web.search"]
+data_classification = "local-only"
+regions = ["US"]
 [repos.external.hyprland]
 enabled = true
 name = "MiOS compositor and matching vendored SDK (ashbuk COPR)"
@@ -1357,6 +1362,14 @@ fields = [
 { key = "a2a.discover_port", text = "A2A protocol discovery port" },
 { key = "a2a.public_domain", text = "Public domain for the agent passport" },
 { key = "a2a.route_on_card_skills", text = "Route concurrent fan-out on full skills" },
+{ key = "a2a.reasoning_model_tier", label = "Delegation model tier", options = ["light", "standard", "heavy", "adaptive"], text = "Signed capability hint used with measured peer outcomes to select a delegate." },
+{ key = "a2a.reasoning_cost_hint", label = "Relative delegation cost", min = 0.001, text = "Signed relative cost hint; never treated as a quality score." },
+{ key = "a2a.reasoning_capabilities", label = "Delegation capabilities", text = "Capabilities this signed AgentCard offers to peers." },
+{ key = "agent_passport.max_permission", label = "Agent maximum permission", text = "Ceiling included in the signed Agent Passport." },
+{ key = "agent_passport.trust_domain", label = "Agent trust domain", text = "Identity and session boundary; empty inherits the public domain." },
+{ key = "agent_passport.scope", label = "Agent capability scopes", text = "Operations authorized by this signed Agent Passport." },
+{ key = "agent_passport.data_classification", label = "Agent data classification", text = "Classification attached to the agent's signed data-handling profile." },
+{ key = "agent_passport.regions", label = "Agent data regions", text = "Regions declared by the signed data-handling profile." },
 { key = "mcp.protocol_version", text = "MCP revision token declared on the initialize handshake" },
 { key = "mcp.federation.enabled", label = "Run my own MCP servers" },
 { key = "mcp.federation.serve_http", label = "Also offer them over the HTTP front door" },
@@ -3698,6 +3711,9 @@ reasoning_effort = "medium"
 reasoning_style = "balanced"
 reasoning_max_output_tokens = 0
 reasoning_context_window = 0
+reasoning_model_tier = "adaptive"
+reasoning_cost_hint = 1.0
+reasoning_capabilities = ["chat", "tools.invoke"]
 mdns_discovery = false
 mdns_service_type = "_mios-a2a._tcp"
 mdns_advertise = false

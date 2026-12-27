@@ -21,6 +21,7 @@ server state) so both halves of the federation surface share one definition.
 
 from __future__ import annotations
 
+import math
 from typing import Any, Optional
 
 FORMAT_TEXT = "text"
@@ -78,6 +79,31 @@ def _as_nonneg_int(val: Any) -> int:
     return n if n > 0 else 0
 
 
+def _as_nonneg_float(val: Any) -> float:
+    if isinstance(val, bool):
+        return 0.0
+    try:
+        n = float(val)
+    except (TypeError, ValueError):
+        return 0.0
+    return n if math.isfinite(n) and n > 0 else 0.0
+
+
+def _profile_capabilities(val: Any) -> list[str]:
+    if not isinstance(val, (list, tuple)):
+        return []
+    out = []
+    for item in val[:64]:
+        if not isinstance(item, str):
+            continue
+        token = item.strip().lower()
+        if (token and len(token) <= 64
+                and all(c.isalnum() or c in "._:-" for c in token)
+                and token not in out):
+            out.append(token)
+    return out
+
+
 def build_reasoning_profile(cfg: Any) -> dict:
     """Normalise a reasoning profile to its published shape. Unknown effort /
     style tokens fall back to the defaults, budgets that are unset or invalid
@@ -98,6 +124,15 @@ def build_reasoning_profile(cfg: Any) -> dict:
         n = _as_nonneg_int(c.get(src))
         if n and dst not in out:
             out[dst] = n
+    tier = str(c.get("modelTier") or c.get("model_tier") or "").strip().lower()
+    if tier in {"light", "standard", "heavy", "adaptive"}:
+        out["modelTier"] = tier
+    cost = _as_nonneg_float(c.get("costHint", c.get("cost_hint")))
+    if cost:
+        out["costHint"] = cost
+    capabilities = _profile_capabilities(c.get("capabilities"))
+    if capabilities:
+        out["capabilities"] = capabilities
     return out
 
 
@@ -107,8 +142,8 @@ def card_extensions(profile: Any, *, semantic_frame: bool) -> list:
     the operator has it enabled, so its absence IS the legacy/text signal."""
     exts = [{
         "uri": REASONING_PROFILE_EXTENSION_URI,
-        "description": "How this agent reasons (effort, answer style, token "
-                       "budgets), for identity-aware delegation.",
+        "description": "Attested reasoning, model-tier, cost and capability "
+                       "metadata for identity-aware delegation.",
         "required": False,
         "params": build_reasoning_profile(profile),
     }]
@@ -146,6 +181,38 @@ def peer_reasoning_profile(card: Any) -> Optional[dict]:
     if ext is None or not isinstance(ext.get("params"), dict):
         return None
     return build_reasoning_profile(ext["params"])
+
+
+def peer_identity_profile(card: Any, *, attested: bool) -> Optional[dict]:
+    """Return trust metadata only when the whole AgentCard signature verified.
+    An unsigned card may still negotiate text, but cannot set routing policy."""
+    if not attested or not isinstance(card, dict):
+        return None
+    x_mios = card.get("x-mios")
+    identity = x_mios.get("identity") if isinstance(x_mios, dict) else None
+    if not isinstance(identity, dict):
+        return None
+    trust_domain = identity.get("trust_domain")
+    if not isinstance(trust_domain, str) or not trust_domain.strip():
+        return None
+    max_permission = identity.get("max_permission")
+    if not isinstance(max_permission, str) or not max_permission.strip():
+        return None
+    data = identity.get("data_handling")
+    data = data if isinstance(data, dict) else {}
+    classification = data.get("classification")
+    scopes = _profile_capabilities(identity.get("capability_scopes"))
+    return {
+        "trust_domain": trust_domain.strip()[:253],
+        "max_permission": max_permission.strip()[:32],
+        "capability_scopes": scopes,
+        "data_handling": {
+            "classification": (classification.strip()[:64]
+                               if isinstance(classification, str) else ""),
+            "regions": _profile_capabilities(data.get("regions")),
+            "subprocessors": _profile_capabilities(data.get("subprocessors")),
+        },
+    }
 
 
 def peer_formats(card: Any) -> list:

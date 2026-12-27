@@ -2017,6 +2017,13 @@ developer = "MiOS"
 # Read by federation/a2a.py; the shipped manual documents this path. The
 # copy under [security] was inert: emitted by no resolver, read by nothing.
 principal_mode = "off"
+# Signed identity and data-handling boundary published by the AgentCard and
+# Open Agent Passport. Empty trust_domain inherits the configured public domain.
+max_permission = "interactive"
+trust_domain = ""
+scope = ["assist.local", "tools.invoke", "web.search"]
+data_classification = "local-only"
+regions = ["US"]
 # domain          = "mios.example.ts.net"   # public host; defaults to localhost
 # legal_name      = "MiOS"
 # display_name    = "MiOS AI"
@@ -3259,6 +3266,14 @@ fields = [
   { key = "a2a.discover_port", text = "A2A protocol discovery port" },
   { key = "a2a.public_domain", text = "Public domain for the agent passport" },
   { key = "a2a.route_on_card_skills", text = "Route concurrent fan-out on full skills" },
+  { key = "a2a.reasoning_model_tier", label = "Delegation model tier", options = ["light", "standard", "heavy", "adaptive"], text = "Signed capability hint used with measured peer outcomes to select a delegate." },
+  { key = "a2a.reasoning_cost_hint", label = "Relative delegation cost", min = 0.001, text = "Signed relative cost hint; never treated as a quality score." },
+  { key = "a2a.reasoning_capabilities", label = "Delegation capabilities", text = "Capabilities this signed AgentCard offers to peers." },
+  { key = "agent_passport.max_permission", label = "Agent maximum permission", text = "Ceiling included in the signed Agent Passport." },
+  { key = "agent_passport.trust_domain", label = "Agent trust domain", text = "Identity and session boundary; empty inherits the public domain." },
+  { key = "agent_passport.scope", label = "Agent capability scopes", text = "Operations authorized by this signed Agent Passport." },
+  { key = "agent_passport.data_classification", label = "Agent data classification", text = "Classification attached to the agent's signed data-handling profile." },
+  { key = "agent_passport.regions", label = "Agent data regions", text = "Regions declared by the signed data-handling profile." },
   { key = "mcp.protocol_version", text = "MCP revision token declared on the initialize handshake" },
   { key = "mcp.federation.enabled", label = "Run my own MCP servers" },
   { key = "mcp.federation.serve_http", label = "Also offer them over the HTTP front door" },
@@ -7519,6 +7534,11 @@ reasoning_effort = "medium"
 reasoning_style = "balanced"
 reasoning_max_output_tokens = 0
 reasoning_context_window = 0
+# Delegation metadata. cost_hint is a relative estimate; peer claims never
+# replace the caller's measured outcome history when routing.
+reasoning_model_tier = "adaptive" # light|standard|heavy|adaptive
+reasoning_cost_hint = 1.0
+reasoning_capabilities = ["chat", "tools.invoke"]
 
 mdns_discovery     = false              # browse the LAN for A2A peers (default OFF = inert)
 mdns_service_type  = "_mios-a2a._tcp"   # DNS-SD service type shared by advertise + browse
