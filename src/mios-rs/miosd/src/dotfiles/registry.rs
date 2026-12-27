@@ -21,6 +21,7 @@ pub enum SurfaceKind {
     Registry,
     SshMerge,
     ModeSelect,
+    KargsFlatten,
 }
 
 impl SurfaceKind {
@@ -32,6 +33,7 @@ impl SurfaceKind {
             Self::Registry => "registry",
             Self::SshMerge => "ssh-merge",
             Self::ModeSelect => "mode-select",
+            Self::KargsFlatten => "kargs-flatten",
         }
     }
 
@@ -47,8 +49,9 @@ impl SurfaceKind {
             "registry" => Ok(Self::Registry),
             "ssh-merge" => Ok(Self::SshMerge),
             "mode-select" => Ok(Self::ModeSelect),
+            "kargs-flatten" => Ok(Self::KargsFlatten),
             _ => Err(format!(
-                "[dotfiles.registry.{name}] has unknown kind {kind:?}; supported: ini-merge, json-merge, mode-select, registry, ssh-merge, template"
+                "[dotfiles.registry.{name}] has unknown kind {kind:?}; supported: ini-merge, json-merge, kargs-flatten, mode-select, registry, ssh-merge, template"
             )),
         }
     }
