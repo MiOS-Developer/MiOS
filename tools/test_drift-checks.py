@@ -33,28 +33,26 @@ def _load():
 MOD = _load()
 
 def strip_shell_comments(text):
-    """Drop shell comments, keeping a `#` inside quotes, `$#` and `${#x}`.
-    A comment is a `#` that starts a word outside any quote, so an invocation
-    named only in a comment is not an invocation."""
+    """Drop shell comments (# outside quotes) so commented-out invocations are ignored."""
     out, quote = [], None
     for line in text.split("\n"):
         keep = []
         for i, ch in enumerate(line):
             if quote:
-                if ch == quote:
-                    quote = None
-            elif ch in "\"'":
-                quote = ch
-            elif ch == "#" and (i == 0 or line[i - 1] in " \t;&|(" ):
-                break
+                if ch == quote: quote = None
+            elif ch in "\"'": quote = ch
+            elif ch == "#" and (i == 0 or line[i - 1] in " \t;&|(" ): break
             keep.append(ch)
         out.append("".join(keep))
     return "\n".join(out)
 
 def gate_invokes(gate, name):
-    """True when the gate runs `tools/drift-checks.py <name>` outside a comment."""
-    pattern = r'tools/drift-checks\.py["\x27]?\s+' + re.escape(name) + r'(?=[\s"\x27);&|]|$)'
-    return re.search(pattern, strip_shell_comments(gate)) is not None
+    """True when a dispatched check_*() runs `tools/drift-checks.py <name>` outside comments/if-false."""
+    clean = re.sub(r"(?ms)^\s*if\s+false\b.*?^\s*fi\b", "", strip_shell_comments(gate))
+    pat = r'tools/drift-checks\.py["\x27]?\s+' + re.escape(name) + r'(?=[\s"\x27);&|]|$)'
+    dispatched = set(re.findall(r"(?m)^\s*_run_check\s+(check_\w+)\b", clean))
+    return any(m.group(1) in dispatched and re.search(pat, m.group(2))
+               for m in re.finditer(r"(?ms)^(check_\w+)\(\)\s*\{([^\n}]*\}|\n.*?^\})", clean))
 
 
 class TestConfiguredResolver(unittest.TestCase):
