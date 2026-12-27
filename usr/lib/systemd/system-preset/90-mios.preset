@@ -386,6 +386,7 @@ disable mios-portal-person@.service
 disable mios-portal-person@.socket
 enable mios-verify-root.service
 enable mios-verify.service
+enable mios-hw-modules-load.service
 enable mios-vfio-setup.service
 enable mios-vpn-killswitch.service
 enable mios-webtools-firstboot.service

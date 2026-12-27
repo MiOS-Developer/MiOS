@@ -55,11 +55,10 @@ def get_seeded_sections(data: dict) -> list:
     return [k for k in data.keys() if k in _CANONICAL_SECTIONS]
 
 def secret_paths(data: dict) -> set:
-    """Dotted leaves whose canonical name ([^A-Z0-9_] -> _, MIOS_ prefix) is in
-    [security.secret_keys].keys of `data` -- the SSOT's own list, no second copy. Lexical
-    only: the DB round-trip gate withholds mios_toml from this script, so its alias table
-    is out of reach; test_mios_firstboot_seeders holds this equal to mios_toml.secret_projection."""
+    """Dotted leaves in [security.secret_keys].keys or [security.secret_keys].paths."""
     keys = set(_typed_config().secret_key_names(data))
+    sk = ((data.get("security") or {}) if isinstance(data.get("security"), dict) else {}).get("secret_keys")
+    extra_paths = {p for p in (sk.get("paths") or ()) if isinstance(p, str)} if isinstance(sk, dict) else set()
     found, stack = set(), [("", data)]
     while stack:
         prefix, table = stack.pop()
@@ -68,7 +67,7 @@ def secret_paths(data: dict) -> set:
             if isinstance(v, dict):
                 if dotted != "routing.domains":
                     stack.append((dotted, v))
-            elif re.sub(r"^(?!MIOS_)", "MIOS_", re.sub(r"[^A-Z0-9_]", "_", dotted.upper())) in keys:
+            elif dotted in extra_paths or re.sub(r"^(?!MIOS_)", "MIOS_", re.sub(r"[^A-Z0-9_]", "_", dotted.upper())) in keys:
                 found.add(dotted)
     return found
 
