@@ -31584,6 +31584,27 @@ netinst_image_size = "40G"                               # root-image's scratch 
 netinst_port       = 8785                                # mios-ps5 serve
 netinst_bind       = "0.0.0.0"                           # mios-ps5 serve
 
+# Rolling snapshots use only a trusted local adapter to RetroArch MCP stdio.
+# The helper never launches RetroArch; native GET_STATUS omits core/state paths,
+# so capture stays disabled until a producer and its session identity are wired.
+# When enabled, snapshot_dir and its game subdirectories must be private to mios.
+# The RetroArch state path must resolve outside snapshot_dir to protect manual saves.
+# transport accepts mcp-stdio or trusted-fifo; trusted-fifo requires trusted_responder_id.
+[ps5.retroarch.savestate]
+enabled = false
+transport = "mcp-stdio"
+trusted_responder_id = ""
+interval_s = 300
+max_snapshots = 8
+auto_slot = 99
+snapshot_dir = "/var/lib/mios/retroarch/snapshots"
+allow_network_cmd = false
+supported_cores = ["swanstation", "pcsx_rearmed"]
+stdin_fifo = "/run/user/1000/retroarch.stdin"
+response_fifo = "/run/user/1000/retroarch.stdout"
+operation_lock = "/run/user/1000/retroarch.operation.lock"
+retroarch_config = "/var/home/mios/.config/retroarch/retroarch.cfg"
+
 # Spec coverage (mios-spec-01): the images each spec section applies to; spec_coverage.py fails applicable keys an image never reads.
 [spec.coverage]
 images_ref = "variants.entries"   # the image identities
