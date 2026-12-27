@@ -20,8 +20,8 @@ def _env(tmp, active):
     toml = os.path.join(tmp, "m.toml")
     with open(toml, "w") as fh:
         fh.write('[greenboot]\ncritical_services=["alpha"]\n[greenboot.probe]\nalpha={unit="alpha.service"}\n')
-    os.makedirs(os.path.join(tmp, "etc")); open(os.path.join(tmp, "etc/edit.conf"), "w").write("x")
-    os.makedirs(os.path.join(tmp, "diff")); open(os.path.join(tmp, "diff/pending-1"), "w").write("d")
+    os.makedirs(os.path.join(tmp, "etc")); os.makedirs(os.path.join(tmp, "st", "etc-restore")); open(os.path.join(tmp, "etc/edit.conf"), "w").write("x")
+    os.makedirs(os.path.join(tmp, "diff", "quarantine")); open(os.path.join(tmp, "diff/pending-1"), "w").write("d")
     e = dict(os.environ, BASH_ENV=rc, GREENBOOT_FORCE="1", MIOS_GB_STATE_DIR=os.path.join(tmp, "st"),
              MIOS_GB_TOML=toml, MIOS_GB_OVERLAYS=os.path.join(tmp, "none.toml"), MIOS_GB_ETC=os.path.join(tmp, "etc"),
              MIOS_GB_DIFF_DIR=os.path.join(tmp, "diff"))
