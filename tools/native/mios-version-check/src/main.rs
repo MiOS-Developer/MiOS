@@ -31,16 +31,6 @@ fn find_repo_root() -> PathBuf {
     PathBuf::from(".")
 }
 
-fn first_assign(path: &Path, key: &str) -> Option<String> {
-    let content = fs::read_to_string(path).ok()?;
-    content.lines().find_map(|l| {
-        let t = l.trim_start();
-        let rest = t.strip_prefix(key)?;
-        let rest = rest.trim_start().strip_prefix('=')?;
-        Some(rest.trim().to_string())
-    })
-}
-
 fn unquote(v: &str) -> String {
     let v = v.trim();
     let v = v.strip_prefix('"').unwrap_or(v);
