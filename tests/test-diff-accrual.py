@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -19,6 +20,8 @@ sys.path.insert(0, os.path.join(_ROOT, "usr", "libexec", "mios"))
 import importlib.util
 
 _DIFF_TOOL = os.path.join(_ROOT, "usr", "libexec", "mios", "deploy", "diff_accrual.py")
+_MIOS_TOML = os.path.join(_ROOT, "usr", "share", "mios", "mios.toml")
+_PRESET = os.path.join(_ROOT, "usr", "lib", "systemd", "system-preset", "90-mios.preset")
 spec = importlib.util.spec_from_file_location("diff_accrual", _DIFF_TOOL)
 if spec and spec.loader:
     diff_accrual = importlib.util.module_from_spec(spec)
@@ -133,6 +136,21 @@ class TestDiffAccrual(unittest.TestCase):
             high_risk_paths = [x["path"] for x in ledger["high_risk_diffs"]]
             self.assertIn("var/lib/mios/ai/skills/test-skill.md", safe_paths)
             self.assertIn("etc/pam.d/system-auth", high_risk_paths)
+
+    def test_startup_unit_runs_after_local_storage_is_ready(self):
+        with open(_MIOS_TOML, "rb") as f:
+            settings = tomllib.load(f)
+        unit = settings["units"]["mios-diff-accrue.service"]
+        self.assertEqual(settings["diff_accrual"]["snapshot_dir"], "/var/lib/mios/snapshots/boot-diffs")
+        self.assertEqual(settings["diff_accrual"]["ledger_path"], "/var/run/mios/accrued-diffs.json")
+        self.assertEqual(unit["Unit"]["After"], "local-fs.target")
+        self.assertEqual(unit["Unit"]["ConditionPathIsDirectory"], "/var/lib/mios/snapshots/boot-diffs")
+        self.assertIn("mios-diff-accrue accrue", unit["Service"]["ExecStart"])
+        self.assertIn("multi-user.target", unit["Install"]["WantedBy"])
+        with open(_PRESET, encoding="utf-8") as f:
+            preset = f.read()
+        self.assertIn("enable mios-diff-snapshot.service", preset)
+        self.assertIn("enable mios-diff-accrue.service", preset)
 
 def main() -> int:
     suite = unittest.TestLoader().loadTestsFromTestCase(TestDiffAccrual)

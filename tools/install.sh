@@ -35,22 +35,32 @@ find_on_volume() {
     done
 }
 
+REPO_LABEL="${MIOS_FIELD_REPO_PARTITION_LABEL:-MiOS-Repo}"
 REPO_MP="/mnt/mios-repo"
-REPO_DEV="$(blkid -L "MiOS-Repo" 2>/dev/null || true)"
+REPO_PRESENT=0
+REPO_DEV="$(blkid -L "$REPO_LABEL" 2>/dev/null || true)"
 if [[ -n "$REPO_DEV" ]]; then
     _repo_mp="$(findmnt -rn -o TARGET --source "$REPO_DEV" 2>/dev/null | head -1 || true)"
     if [[ -n "$_repo_mp" ]]; then
         REPO_MP="${_repo_mp%/}"
+        REPO_PRESENT=1
     else
         mkdir -p /mnt/mios-repo
-        mount "$REPO_DEV" /mnt/mios-repo 2>/dev/null || true
+        if mount "$REPO_DEV" /mnt/mios-repo 2>/dev/null; then
+            REPO_PRESENT=1
+        fi
     fi
 else
-    found="$(find_on_volume "MiOS-Repo")"
+    found="$(find_on_volume "$REPO_LABEL")"
     if [[ -n "$found" ]]; then
         REPO_MP="$found"
         ONE_DRIVE_ROOT="$(dirname "$found")"
+        REPO_PRESENT=1
     fi
+fi
+if [[ "$REPO_PRESENT" -eq 0 ]]; then
+    # task_3230: degrade open when the MiOS-Repo shadow-config partition is absent.
+    echo "[install] ${REPO_LABEL} shadow-config partition not present; degrading open to checkout/host SSOT" >&2
 fi
 # Media staged before [field.data_partition].image_archive existed carry the archive here.
 LEGACY_ARCHIVE="$REPO_MP/mios-latest.tar"

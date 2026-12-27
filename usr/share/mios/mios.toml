@@ -177,6 +177,7 @@ legacy_root = [
   "mios-people.service",
   "mios-pgvector-backup.service",
   "mios-pgvector-copy.service",
+  "mios-diff-accrue.service",
   "mios-diff-snapshot.service",
   "mios-pgvector-major-upgrade.service",
   "mios-pgvector-optimize.service",
@@ -243,6 +244,7 @@ legacy_root = [
 "mios-userdb-render.service" = "Writes the systemd-userdb records in /etc/userdb that the name service trusts as system accounts; any other owner of that directory could mint an account."
 "mios-sign-in-helper@.service" = "ADR-0033: answers a lock screen or VNC server that runs as the person; it reads PAM's root-only TOTP code file and reaches the Portal's root-only sign-in socket, both root's alone. One answer per connection, only for the caller's own account (SO_PEERCRED) and only after that account's right password; no network, ProtectSystem=strict, capabilities bounded to CAP_DAC_READ_SEARCH. Its socket ships disabled."
 "mios-diff-snapshot.service" = "Reads root-only files under /etc/mios and the root-owned git tree at / during shutdown; it keeps only CAP_DAC_READ_SEARCH and writes only under /var/lib/mios."
+"mios-diff-accrue.service" = "Reads the root-owned mode-0700 boot-diff snapshot store created by mios-diff-snapshot.service and writes the mode-0600 review ledger under /run/mios."
 "k3s.service" = "Kubelet and embedded etcd mount volumes, create network namespaces and manage cgroups; cannot run unprivileged."
 "mios-stateful-backup-pgvector.service" = "Archives the root-owned pgvector dump directory and prunes the root-owned snapshot store under /var/lib/mios; an unprivileged account cannot read either."
 "mios-stateful-backup-forge.service" = "Archives the forge state directory under /srv/mios with its ownership and modes intact, and prunes the root-owned snapshot store; reading every file there needs root."
@@ -2500,6 +2502,7 @@ windows_shared = [
   "mios-browser",
   "mios-comment-lex",
   "mios-drift-runner",
+  "mios-diff-accrue",
   "mios-edge-status",
   "mios-hardcode-lint",
   "mios-render-quadlets",
@@ -2641,7 +2644,7 @@ compat_dirs = []
 
 [build.native.categories.services]
 # Service-facing programs; systemd Type= independently defines their lifecycle.
-binaries = ["mios-agent-relay", "mios-ssh-ca", "mios-open-terminal-shell", "mios-compositor-exec"]
+binaries = ["mios-agent-relay", "mios-ssh-ca", "mios-open-terminal-shell", "mios-compositor-exec", "mios-diff-accrue"]
 install_dir = "/usr/libexec/mios"
 expose_bin = false
 compat_dirs = []
@@ -37290,6 +37293,35 @@ ExecStart = '/usr/libexec/mios/mios-diff-snapshot'
 
 [units."mios-diff-snapshot.service".Install]
 WantedBy = 'halt.target reboot.target poweroff.target shutdown.target'
+
+[diff_accrual]
+snapshot_dir = "/var/lib/mios/snapshots/boot-diffs"
+ledger_path = "/var/run/mios/accrued-diffs.json"
+
+[units."mios-diff-accrue.service".Unit]
+comment = "# AI-hint: Boot-start oneshot that classifies the previous boot's immutable diff snapshots into safe, high-risk and review ledger entries for operator review."
+Description = "'MiOS' startup accrual and risk classification of boot-cycle diffs"
+Documentation = 'file:///usr/share/doc/mios/manual/ch63-diff-snapshotting-boot-accrual-and-hitl-rollin.md'
+After = 'local-fs.target'
+ConditionPathIsDirectory = '/var/lib/mios/snapshots/boot-diffs'
+
+[units."mios-diff-accrue.service".Service]
+Type = 'oneshot'
+ExecStart = '/usr/libexec/mios/mios-diff-accrue accrue'
+TimeoutStartSec = '15s'
+RuntimeDirectory = 'mios'
+RuntimeDirectoryMode = '0755'
+UMask = '0077'
+NoNewPrivileges = 'true'
+PrivateTmp = 'true'
+ProtectSystem = 'strict'
+ProtectHome = 'read-only'
+ReadOnlyPaths = '/var/lib/mios/snapshots/boot-diffs'
+ReadWritePaths = '/run/mios'
+SystemCallFilter = '@system-service'
+
+[units."mios-diff-accrue.service".Install]
+WantedBy = 'multi-user.target'
 
 [units."mios-pgvector-backup.service".Unit]
 comment = "# AI-hint: Unprivileged daily oneshot that pg_dumps the unified agent-plane Postgres+pgvector database to /var/lib/mios/backups over loopback-trust and prunes to the newest MIOS_PGVECTOR_BACKUP_KEEP snapshots; degrade-open so a backup failure...\n# AI-doc: usr/share/doc/mios/manual/system.md"
