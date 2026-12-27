@@ -7,6 +7,7 @@
 #![warn(clippy::unwrap_used, clippy::panic, clippy::todo)]
 
 pub mod cli;
+pub mod credential_reconcile;
 pub mod daemon;
 pub mod dotfiles;
 pub mod drift;
