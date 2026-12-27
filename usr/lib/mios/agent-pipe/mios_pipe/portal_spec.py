@@ -291,7 +291,7 @@ def _atomic_write(path, doc, mode=0o640):
                                suffix=".tmp")
     try:
         os.fchmod(fd, mode)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             json.dump(doc, fh)
             fh.flush()
             os.fsync(fh.fileno())

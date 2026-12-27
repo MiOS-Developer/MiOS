@@ -223,7 +223,7 @@ def main():
                 p.error("refusing unexpected catalog destination")
         fd,temp=tempfile.mkstemp(prefix=".mios-agent-apps-catalog-",dir=runtime)
         try:
-            with os.fdopen(fd,"w") as out:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as out:
                 out.write(blob); out.flush(); os.fsync(out.fileno())
             os.replace(temp,dest)
         finally:
