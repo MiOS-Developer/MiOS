@@ -945,7 +945,7 @@ def wake_blocker(screen, typed):
     lines = raw[-8:]
     cleaned = [re.sub(r"(?i)what would you like", "", ln) if IDLE_HINT_RE.search(ln) else ln for ln in lines]
     check = " ".join(" ".join(raw[:-8] + cleaned).lower().split())
-    if any(marker in check for marker in (*BUSY_MARKERS, *NON_CODEX_BUSY)):
+    if any(marker in check for marker in (*BUSY_MARKERS, *NON_CODEX_BUSY, "submit feedback", "review submission data", "how's the cli experience")):
         return "busy"
     empty = [line for line in wake_lines(typed) if IDLE_HINT_RE.search(line) or any(p.search(line) for p in IDLE_PROMPT)]
     return "" if len(empty) == 1 else "input-not-empty"
@@ -967,9 +967,8 @@ def submit_witnessed_draft(pane, head_pane, is_head, text, captured=None):
         screen, typed = captured if check == 0 and captured is not None else wake_capture(pane)
         if not wake_typed(typed, text):
             return False
-        # The only nonempty text is ours. Removing exactly that text must
-        # leave the same idle input shape, with no modal or busy marker.
-        if wake_blocker(screen, typed.replace(text, "", 1)):
+        # An earlier wake can still be in the transcript. Only strip the last exact draft.
+        if wake_blocker(screen, "".join(typed.rsplit(text, 1))):
             return False
     tm("send-keys", "-t", pane, "Enter")
     return True
