@@ -88,6 +88,7 @@ _PROMPT_REGISTRY = mios_promptver.PromptRegistry()
 import mios_smartroute   # noqa: E402  -- WS-A16 cost/quality SmartRouting (local-first escalation)
 import mios_codemode as _codemode   # noqa: E402  -- WS-2 Code Mode pure helpers
 import mios_pg as _mios_pg   # noqa: E402  -- WS-9 Postgres+pgvector client
+from mios_pg_events import EventBus, AgentEvent, CHANNEL_DOCUMENT_MUTATIONS  # noqa: E402
 import mios_lanes   # noqa: E402  -- WS-1 unified inference-lane resolver
 import mios_a2a_principal as _a2a_pp   # noqa: E402  -- WS-6 signed delegation principal
 import mios_reputation   # noqa: E402  -- #54 zero-trust peer reputation
@@ -784,6 +785,66 @@ if _TOKENIZER_BACKEND not in ("", "heuristic"):
         log.warning("WS-A5: tokenizer_backend=%r unavailable (dep/asset missing) -- "
                     "using the heuristic (offline-safe)", _TOKENIZER_BACKEND)
 
+async def _dispatch_document_mutation(event_id: object) -> None:
+    """Replay a committed document mutation and persist its subscriber decision."""
+    try:
+        event_id = int(event_id)
+    except (TypeError, ValueError):
+        return
+    if event_id < 1:
+        return
+    source_rows = await _mios_pg.execute(
+        "SELECT payload FROM event WHERE id = %(id)s AND kind = 'document_mutation'",
+        {"id": event_id}, fetch=True) or []
+    if not source_rows:
+        return
+    already = await _mios_pg.execute(
+        "SELECT event_id FROM document_mutation_receipt WHERE event_id = %(event_id)s",
+        {"event_id": event_id}, fetch=True) or []
+    if already:
+        return
+    payload = source_rows[0].get("payload") or {}
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (TypeError, ValueError):
+            payload = {}
+    stats = (await _consolidate_memory_sweep_once()
+             if payload.get("table") == "knowledge" and MEMORY_CONSOLIDATE_ENABLED
+             else {"observed": True, "consolidation": "disabled_or_not_applicable"})
+    decision = json.dumps(stats, sort_keys=True, default=str)
+    await _mios_pg.execute(
+        "INSERT INTO document_mutation_receipt (event_id, subscriber, decision) "
+        "VALUES (%(event_id)s, 'agent-pipe-memory-coordinator', %(decision)s::jsonb) "
+        "ON CONFLICT (event_id) DO NOTHING",
+        {"event_id": event_id, "decision": decision}, fetch=False)
+
+
+async def _dispatch_pending_document_mutations() -> None:
+    """Direct fallback replays all durable mutations lacking a receipt."""
+    last_id = 0
+    while True:
+        pending = await _mios_pg.execute(
+            "SELECT e.id FROM event e WHERE e.kind = 'document_mutation' "
+            "AND e.id > %(after)s "
+            "AND NOT EXISTS (SELECT 1 FROM document_mutation_receipt r "
+            "WHERE r.event_id = e.id) "
+            "ORDER BY e.id LIMIT 100", {"after": last_id}, fetch=True) or []
+        if not pending:
+            return
+        for row in pending:
+            try:
+                last_id = max(last_id, int(row.get("id")))
+            except (TypeError, ValueError):
+                continue
+            await _dispatch_document_mutation(last_id)
+
+
+async def _on_document_mutation(event: AgentEvent) -> None:
+    await _dispatch_document_mutation(event.payload.get("event_id"))
+
+
+
 @contextlib.asynccontextmanager
 async def lifespan(app):
     async def _warm():
@@ -859,6 +920,18 @@ async def lifespan(app):
     await _reputation_restore()
     await _council_reputation_restore()
 
+    _document_event_bus = None
+    _document_event_task = None
+    if _PG_PRIMARY:
+        _document_event_bus = EventBus(
+            dsn=_mios_pg.dsn(), channels=(CHANNEL_DOCUMENT_MUTATIONS,),
+            enabled=MEMORY_CONSOLIDATE_ENABLED,
+            direct_fallback=_dispatch_pending_document_mutations)
+        _document_event_bus.subscribe(_on_document_mutation, channel=CHANNEL_DOCUMENT_MUTATIONS)
+        _document_event_task = asyncio.create_task(_document_event_bus.listen())
+        log.info("pgvector document-mutation coordination listener started")
+
+
     async def _flush_loop() -> None:
         while True:
             try:
@@ -927,6 +1000,14 @@ async def lifespan(app):
         log.warning("Linux PSI monitor startup exception: %s", _psi_err)
 
     yield
+
+    if _document_event_bus is not None:
+        _document_event_bus.stop()
+    if _document_event_task is not None:
+        _document_event_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await _document_event_task
+
 
     try:
         _psi_mon = get_psi_monitor()
@@ -2432,7 +2513,7 @@ mios_memory.configure_letta(
     db_fire=_db_fire
 )
 
-from mios_daemons import _kv_gc_sweep_once, _kv_gc_loop, _consolidate_memory_loop   # noqa: E402,F401
+from mios_daemons import _kv_gc_sweep_once, _kv_gc_loop, _consolidate_memory_loop, _consolidate_memory_sweep_once   # noqa: E402,F401
 
 from mios_verity import (   # noqa: E402
     VERITY_FACTCHECK,

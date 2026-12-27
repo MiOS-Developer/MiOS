@@ -1514,18 +1514,31 @@ CREATE INDEX IF NOT EXISTS manifest_leaf_emb_hnsw
 -- Payload intentionally omits args, notes, title, passport, and any secret fields.
 CREATE OR REPLACE FUNCTION mios_notify_table_change() RETURNS TRIGGER AS $$
 DECLARE
-    target_channel text;
-    row_id         text;
-    row_status     text;
-    payload        text;
+    target_channel  text;
+    row_data        jsonb;
+    row_id          text;
+    row_status      text;
+    payload         text;
+    audit_event_id  bigint;
 BEGIN
     target_channel := COALESCE(NULLIF(TG_ARGV[0], ''), 'mios_agent_events');
-    IF (TG_OP = 'DELETE') THEN
-        row_id     := OLD.id::text;
-        row_status := OLD.status::text;
+    IF TG_OP = 'DELETE' THEN
+        row_data := to_jsonb(OLD);
     ELSE
-        row_id     := NEW.id::text;
-        row_status := NEW.status::text;
+        row_data := to_jsonb(NEW);
+    END IF;
+    row_id := row_data ->> 'id';
+    row_status := row_data ->> 'status';
+
+    -- Document mutations get a durable replay row in the same transaction as
+    -- the source write. NOTIFY carries only its row id and safe metadata.
+    IF COALESCE(TG_ARGV[1], '') = 'durable' THEN
+        INSERT INTO event (source, kind, severity, summary, payload)
+        VALUES ('pgvector', 'document_mutation', 'info',
+                TG_TABLE_NAME || ':' || TG_OP,
+                jsonb_build_object('table', TG_TABLE_NAME, 'op', TG_OP,
+                                   'id', row_id, 'status', row_status))
+        RETURNING id INTO audit_event_id;
     END IF;
 
     payload := json_build_object(
@@ -1535,13 +1548,16 @@ BEGIN
         'status', row_status,
         'ts',     to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
     )::text;
+    IF audit_event_id IS NOT NULL THEN
+        payload := (payload::jsonb || jsonb_build_object('event_id', audit_event_id))::text;
+    END IF;
 
     PERFORM pg_notify(target_channel, payload);
     IF target_channel <> 'mios_agent_events' THEN
         PERFORM pg_notify('mios_agent_events', payload);
     END IF;
 
-    IF (TG_OP = 'DELETE') THEN
+    IF TG_OP = 'DELETE' THEN
         RETURN OLD;
     END IF;
     RETURN NEW;
@@ -1557,6 +1573,27 @@ DROP TRIGGER IF EXISTS mios_pending_action_notify_trigger ON pending_action;
 CREATE TRIGGER mios_pending_action_notify_trigger
     AFTER INSERT OR UPDATE OR DELETE ON pending_action
     FOR EACH ROW EXECUTE FUNCTION mios_notify_table_change('mios_pending_action_changed');
+
+-- Durable document-mutation rows let an async subscriber replay after a lost
+-- notification or restart; secret-bearing document fields never enter payloads.
+CREATE TABLE IF NOT EXISTS document_mutation_receipt (
+    event_id    bigint PRIMARY KEY REFERENCES event (id) ON DELETE CASCADE,
+    subscriber  text NOT NULL,
+    decision    jsonb NOT NULL,
+    processed_at timestamptz NOT NULL DEFAULT now()
+);
+
+DROP TRIGGER IF EXISTS mios_knowledge_notify_trigger ON knowledge;
+CREATE TRIGGER mios_knowledge_notify_trigger
+    AFTER INSERT OR UPDATE OF q, answer, sources, emb, tier, satisfied, pinned, owner_user,
+        emb_model, emb_version, valid_from, valid_to OR DELETE ON knowledge
+    FOR EACH ROW EXECUTE FUNCTION mios_notify_table_change('mios_document_mutations', 'durable');
+
+DROP TRIGGER IF EXISTS mios_agent_memory_notify_trigger ON agent_memory;
+CREATE TRIGGER mios_agent_memory_notify_trigger
+    AFTER INSERT OR UPDATE OF fact, scope, mem_key, source, emb, owner_user,
+        emb_model, emb_version, valid_from, valid_to, importance OR DELETE ON agent_memory
+    FOR EACH ROW EXECUTE FUNCTION mios_notify_table_change('mios_document_mutations', 'durable');
 
 -- ===== Consumer manifest (task_941) =====
 -- One line per table that code really reads or writes: `-- consumer: <table> <file>`.
