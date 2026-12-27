@@ -12,26 +12,24 @@ const BEGIN: &str =
 const END: &str = "<!-- END GENERATED: names-registry -->";
 
 /// Section index in first-appearance order, markers included.
+/// Omits stored running totals and per-section key counts (GEN-01 / task_3867)
+/// so concurrent PRs adding SSOT keys do not conflict on count rows.
 pub fn render_block(names: &str) -> String {
-    let mut order: Vec<(&str, usize)> = Vec::new();
-    let mut total = 0usize;
+    let mut order: Vec<&str> = Vec::new();
     for line in names.lines() {
         let mut parts = line.split_whitespace();
         let (Some(path), Some(_), None) = (parts.next(), parts.next(), parts.next()) else {
             continue;
         };
         let section = path.split('.').next().unwrap_or(path);
-        total += 1;
-        match order.iter_mut().find(|(s, _)| *s == section) {
-            Some((_, n)) => *n += 1,
-            None => order.push((section, 1)),
+        if !order.contains(&section) {
+            order.push(section);
         }
     }
-    let mut out = format!("{BEGIN}\n\nRegistry total: {total} keys.\n\n");
-    out.push_str("| Section | Keys | Env prefix |\n|---|---|---|\n");
-    for (section, n) in order {
+    let mut out = format!("{BEGIN}\n\n| Section | Env prefix |\n|---|---|\n");
+    for section in order {
         out.push_str(&format!(
-            "| `{section}` | {n} | `MIOS_{}_` |\n",
+            "| `{section}` | `MIOS_{}_` |\n",
             section.to_uppercase().replace('-', "_")
         ));
     }
@@ -48,7 +46,12 @@ fn span(doc: &str) -> Option<(usize, usize)> {
 /// The document with its generated block replaced; None when it has no markers.
 pub fn splice(doc: &str, names: &str) -> Option<String> {
     let (start, end) = span(doc)?;
-    Some(format!("{}{}{}", &doc[..start], render_block(names), &doc[end..]))
+    Some(format!(
+        "{}{}{}",
+        &doc[..start],
+        render_block(names),
+        &doc[end..]
+    ))
 }
 
 /// True when the committed document already carries the fresh block.
@@ -66,8 +69,9 @@ mod tests {
         let doc = format!("intro\n{BEGIN}\nold\n{END}\ntail\n");
         let fixed = splice(&doc, names).unwrap();
         assert!(is_fresh(&fixed, names));
-        assert!(fixed.contains("| `a` | 2 | `MIOS_A_` |") && fixed.ends_with("tail\n"));
-        assert!(!is_fresh(&fixed.replace("keys.", "keys!"), names));
+        assert!(fixed.contains("| `a` | `MIOS_A_` |") && fixed.ends_with("tail\n"));
+        assert!(!fixed.contains("Registry total:"));
+        assert!(!is_fresh(&fixed.replace("MIOS_A_", "MIOS_X_"), names));
         assert!(!is_fresh("no markers", names));
         assert!(splice("no markers", names).is_none());
     }
