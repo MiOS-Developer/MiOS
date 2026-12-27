@@ -15609,6 +15609,7 @@ pkgs = [
     "qt6-qtwayland",
     "qadwaitadecorations-qt5",
     "adw-gtk3-theme",
+    "matugen",
     # Geist covers Latin only: without these, emoji and Chinese, Japanese and Korean text are boxes.
     "google-noto-color-emoji-fonts",
     "google-noto-sans-cjk-vf-fonts",

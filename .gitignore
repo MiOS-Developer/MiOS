@@ -871,6 +871,8 @@ usr/lib/systemd/system-preset/*
 
 usr/lib/systemd/user/*
 !/usr/lib/systemd/user/mios-*.service
+!/usr/lib/systemd/user/default.target.wants/
+!/usr/lib/systemd/user/default.target.wants/mios-matugen-render.service
 !/usr/lib/systemd/user/mios-*.timer
 !/usr/lib/systemd/user/mios-*.target
 !/usr/lib/systemd/user/mios-*.path
