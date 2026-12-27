@@ -2,25 +2,13 @@
 # AI-related: usr/lib/mios/mios_db_config.py, usr/libexec/mios/materialize-config-toml.py, usr/libexec/mios/seed-db-config.py, usr/share/mios/postgres/schema-init.sql, tests/test-drift-gate.py
 # AI-functions: decode_rows, project, canonical_digest, emit_toml, secret_paths, export, parse_stamp, check_export, assert_fresh
 """DB-SSOT export contract: PostgreSQL ``config_kv`` -> generated ``mios.toml``.
-
-V5 inverts authority. The database rows are the source of truth and the TOML
-file is a *projection* of them. This module is the contract that projection
-must satisfy; it holds no database connection and reads no file, so every
-clause is checkable from rows and text alone:
-
-1. Deterministic -- the same row set yields byte-identical text whatever order
-   the rows arrive in. Nothing time-, host- or locale-dependent is emitted.
-2. Lossless -- parsing the export gives back exactly the projected tree, with
-   JSON types preserved (``1`` is not ``1.0`` is not ``true``). A value TOML
-   cannot carry (JSON ``null``, a non-finite float, an integer beyond i64, a
-   lone surrogate) is refused, never coerced or dropped.
-3. Escaped -- every string and key is a fully escaped TOML basic string; no
-   value can open a table, start a comment or forge the stamp line.
-4. Secret-free -- a ``[security.secret_keys]`` credential is never exported,
-   and with no usable secret policy the export is refused (fail closed).
-5. Drift-evident -- the export carries a stamp of the projection digest, so a
-   file is classifiable as in_sync / stale / divergent / unmanaged / invalid
-   against the live rows, reporting key paths only (never values).
+V5 inverts authority: DB rows are SSOT; TOML is a deterministic, lossless, escaped,
+secret-free, drift-evident projection checkable from rows and text alone:
+1. Deterministic -- identical row sets yield byte-identical text.
+2. Lossless -- JSON types preserved; null/non-finite/out-of-range refused.
+3. Escaped -- every string/key is a fully escaped TOML basic string.
+4. Secret-free -- ``[security.secret_keys]`` credentials are never exported.
+5. Drift-evident -- stamped with projection digest (in_sync/stale/divergent/unmanaged/invalid).
 """
 
 from __future__ import annotations
@@ -43,6 +31,9 @@ except ImportError:  # py < 3.11
 SCHEMA_VERSION = 1
 STAMP_PREFIX = "# mios-db-ssot-export:"
 HEADER_LINES = (
+    "# AI-hint: Generated export of PostgreSQL config_kv; edit the DB and regenerate with mios-db-export.",
+    "# AI-doc: usr/share/doc/mios/reference/everything-db-driven.md",
+    "# AI-related: usr/lib/mios/mios_db_config.py, usr/share/mios/postgres/schema-init.sql",
     "# GENERATED FILE -- DO NOT EDIT. Source of truth: PostgreSQL config_kv (DB-SSOT).",
     "# Change the database and regenerate; a hand edit is detected as drift and overwritten.",
 )
