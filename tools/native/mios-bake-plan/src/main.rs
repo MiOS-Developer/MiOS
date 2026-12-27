@@ -649,18 +649,7 @@ fn main() {
             .any(|tok| !tok.is_empty() && img.contains(tok))
     };
 
-    let mut enabled_map: BTreeMap<String, bool> = BTreeMap::new();
-    if let Some(q) = parsed
-        .get("quadlets")
-        .and_then(|q| q.get("enable"))
-        .and_then(|e| e.as_table())
-    {
-        for (k, v) in q {
-            if let Some(b) = v.as_bool() {
-                enabled_map.insert(k.clone(), b);
-            }
-        }
-    }
+    let enabled_map = mios_resolver::quadlets::enabled_map(&parsed);
 
     let mut sidecars: BTreeMap<String, String> = BTreeMap::new();
     if let Some(sc) = parsed

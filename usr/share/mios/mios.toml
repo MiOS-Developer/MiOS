@@ -13753,12 +13753,12 @@ provided_by = "remote.rdp"
 wsl_live_session = true
 binaries    = ["/usr/sbin/xrdp"]
 
-# Selkies (WebRTC + NVENC) remote-desktop lane (task_193): a-la-carte Quadlet gated by
-# `enabled`. `mode = "auto"` needs no manual switch: the unit's ConditionPathExists on
-# `gpu_device` starts the lane only where an NVIDIA GPU exists; a host without one skips
-# it and keeps the VNC transport below ([remote.vnc], wayvnc) as the desktop path.
+# Selkies (WebRTC + NVENC) remote-desktop lane (task_193): `enabled` controls both
+# Quadlet generation and image baking. `auto` binds ConditionPathExists to `gpu_device`;
+# `always` removes that condition and `off` suppresses the lane. Without an NVIDIA GPU in
+# auto mode, the enabled VNC transport below remains the fallback.
 [remote.selkies]
-enabled     = false                    # a-la-carte gate; true wires mios-selkies.container
+enabled     = false                    # a-la-carte gate; true wires and bakes mios-selkies.container
 mode        = "auto"                   # "auto" = GPU host streams, others fall back to VNC | "always" | "off"
 gpu_device  = "/dev/nvidia0"           # presence of this node selects the NVENC lane
 encoder     = "nvh264enc"              # GStreamer NVENC H.264 encoder

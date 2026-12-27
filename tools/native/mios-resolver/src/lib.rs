@@ -133,6 +133,7 @@ pub mod edid_timing;
 pub mod framerate;
 pub mod palette;
 pub mod ports;
+pub mod quadlets;
 pub mod sigstore;
 pub mod tolerant;
 pub mod terminal_tuis;

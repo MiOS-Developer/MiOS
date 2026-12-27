@@ -3358,7 +3358,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 ### No epic
 
-- `task_193` RDSK-01 Selkies WebRTC + NVENC remote-desktop lane with VNC fallback -- pending · P3 · size L
+- `task_193` RDSK-01 Selkies WebRTC + NVENC remote-desktop lane with VNC fallback -- completed · P3 · size L
 
 ## WS-RELEASE
 

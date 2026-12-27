@@ -84,17 +84,100 @@ pub fn load_ports(doc: &toml::Value) -> BTreeMap<String, toml::Value> {
 }
 
 pub fn load_enabled_quadlets(doc: &toml::Value) -> BTreeMap<String, bool> {
-    let mut map = BTreeMap::new();
-    if let Some(q_tbl) = doc.get("quadlets").and_then(|v| v.as_table()) {
-        if let Some(en_tbl) = q_tbl.get("enable").and_then(|v| v.as_table()) {
-            for (k, v) in en_tbl {
-                if let Some(b) = v.as_bool() {
-                    map.insert(k.clone(), b);
-                }
+    mios_resolver::quadlets::enabled_map(doc)
+}
+
+fn apply_selkies_settings(
+    containers: &mut toml::map::Map<String, toml::Value>,
+    doc: &toml::Value,
+) -> Result<(), String> {
+    let Some(selkies) = doc
+        .get("remote")
+        .and_then(|v| v.get("selkies"))
+        .and_then(toml::Value::as_table)
+    else {
+        return Ok(());
+    };
+    let mode = selkies
+        .get("mode")
+        .and_then(toml::Value::as_str)
+        .ok_or_else(|| "[remote.selkies].mode must be a string".to_string())?;
+    let unit_name = selkies
+        .get("unit")
+        .and_then(toml::Value::as_str)
+        .ok_or_else(|| "[remote.selkies].unit must be a string".to_string())?;
+    let container_name = unit_name
+        .strip_suffix(".service")
+        .ok_or_else(|| "[remote.selkies].unit must end in .service".to_string())?;
+    if container_name.is_empty() {
+        return Err("[remote.selkies].unit must name a Quadlet container".to_string());
+    }
+    let spec = containers.get_mut(container_name).ok_or_else(|| {
+        format!("[remote.selkies].unit {unit_name:?} has no [containers.{container_name}]")
+    })?;
+    {
+        let unit = spec
+            .get_mut("Unit")
+            .and_then(toml::Value::as_table_mut)
+            .ok_or_else(|| format!("[containers.{container_name}.Unit] is missing"))?;
+        match mode {
+            "auto" => {
+                let gpu_device = selkies
+                    .get("gpu_device")
+                    .and_then(toml::Value::as_str)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| {
+                        "[remote.selkies].gpu_device is required for mode=auto".to_string()
+                    })?;
+                unit.insert(
+                    "ConditionPathExists".to_string(),
+                    toml::Value::String(gpu_device.to_string()),
+                );
             }
+            "always" => {
+                unit.remove("ConditionPathExists");
+            }
+            "off" => {}
+            other => return Err(format!("[remote.selkies].mode is invalid: {other:?}")),
         }
     }
-    map
+
+    let container = spec
+        .get_mut("Container")
+        .and_then(toml::Value::as_table_mut)
+        .ok_or_else(|| format!("[containers.{container_name}.Container] is missing"))?;
+    let image = selkies
+        .get("image")
+        .and_then(toml::Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "[remote.selkies].image is required".to_string())?;
+    let encoder = selkies
+        .get("encoder")
+        .and_then(toml::Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "[remote.selkies].encoder is required".to_string())?;
+    let port = selkies
+        .get("port")
+        .and_then(toml::Value::as_integer)
+        .and_then(|value| u16::try_from(value).ok())
+        .filter(|value| *value > 0)
+        .ok_or_else(|| "[remote.selkies].port must be in 1..=65535".to_string())?;
+    container.insert("Image".to_string(), toml::Value::String(image.to_string()));
+    container.insert(
+        "PublishPort".to_string(),
+        toml::Value::String(format!("127.0.0.1:{port}:8080")),
+    );
+    let environment = container
+        .get_mut("Environment")
+        .and_then(toml::Value::as_array_mut)
+        .ok_or_else(|| format!("[containers.{container_name}.Container].Environment is missing"))?;
+    environment.retain(|value| {
+        !value
+            .as_str()
+            .is_some_and(|entry| entry.starts_with("SELKIES_ENCODER="))
+    });
+    environment.push(toml::Value::String(format!("SELKIES_ENCODER={encoder}")));
+    Ok(())
 }
 
 pub fn load_user_scope(doc: &toml::Value) -> BTreeSet<String> {
@@ -1347,6 +1430,7 @@ pub fn run_pod_quadlets(
         .and_then(|v| v.as_table())
         .cloned()
         .unwrap_or_default();
+    apply_selkies_settings(&mut containers, &doc)?;
     let mut networks = doc
         .get("networks")
         .or_else(|| doc.get("network"))
