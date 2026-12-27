@@ -1,5 +1,5 @@
 // AI-hint: `mios-gen k3s` -- renders [k3s.workloads.<name>] (ADR-0031 decisions 3 and 5) into [k3s.manifests].output_dir, one YAML file per stateless K-class workload: a Deployment (topologySpreadConstraints over kubernetes.io/hostname, short not-ready/unreachable tolerationSeconds), a ClusterIP Service and a PodDisruptionBudget. The Service publishes the [ports] value; the container listens where its [containers.<c>] Quadlet makes it listen (the listen_env entry and Exec args, copied with only MIOS_PORTS_* expanded). Vendor tier only, deterministic, no secrets. It also holds the pods to the projection: every [pods.*] member is a [k3s.workloads] container (same image) or is declared in [k3s.pod_projection.not_projected], and a generated ledger of every member's image and ports makes a pod change without re-projection stale. --check regenerates and diffs, names the pod and member that changed, and also fails on an orphaned file. Supersedes the retired generate-k3s-manifests.{sh,ps1} (podman kube generate).
-// AI-related: usr/share/mios/mios.toml, usr/share/mios/k3s-manifests/README.md, usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md, docs/design/doc-k3s-fleet-conversion.md, usr/share/mios/mios.toml [generation.sync] (k3s.workloads; CI diffs the rendered tree)
+// AI-related: usr/share/mios/mios.toml, usr/share/mios/templates/k3s-manifest, usr/share/mios/k3s-manifests/README.md, usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md, docs/design/doc-k3s-fleet-conversion.md, usr/share/mios/mios.toml [generation.sync] (k3s.workloads; CI diffs the rendered tree)
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -349,115 +349,89 @@ pub fn workloads(data: &Value, settings: &Settings) -> Result<Vec<Workload>, Str
     Ok(out)
 }
 
-fn labels(name: &str) -> Json {
-    json!({
-        "app.kubernetes.io/name": name,
-        "app.kubernetes.io/part-of": "mios",
-        "app.kubernetes.io/managed-by": "mios-gen",
-    })
+const MANIFEST: &str = "usr/share/mios/templates/k3s-manifest";
+
+// Parse the shape before inserting data. Command arguments and environment
+// values are opaque strings, even if they contain YAML syntax or {{tokens}}.
+fn bind(node: &mut Json, values: &Json) -> Result<(), String> {
+    match node {
+        Json::String(text) if text.contains("{{") || text.contains("}}") => {
+            let value = text
+                .strip_prefix("{{")
+                .and_then(|s| s.strip_suffix("}}"))
+                .and_then(|key| values.get(key))
+                .ok_or_else(|| format!("{MANIFEST}: unknown or malformed placeholder {text:?}"))?;
+            *node = value.clone();
+        }
+        Json::Array(items) => {
+            for item in items {
+                bind(item, values)?;
+            }
+        }
+        Json::Object(fields) => {
+            // Omitting args preserves the image CMD. An explicit empty list
+            // would change the generated document.
+            if fields.get("args").and_then(Json::as_str) == Some("{{k3s_args}}")
+                && values["k3s_args"].is_null()
+            {
+                fields.remove("args");
+            }
+            for (key, item) in fields {
+                if key.contains("{{") || key.contains("}}") {
+                    return Err(format!("{MANIFEST}: placeholder in mapping key {key:?}"));
+                }
+                bind(item, values)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
-fn metadata(w: &Workload, s: &Settings) -> Json {
-    json!({
-        "name": w.name,
-        "namespace": s.namespace,
-        "labels": labels(&w.name),
-        "annotations": {
-            "mios.dev/class": w.class,
-            "mios.dev/data": w.data,
-            "mios.dev/tailscale-service": format!("svc:{}", w.tailscale_service),
-        },
-    })
-}
+fn render(w: &Workload, s: &Settings, template: &str) -> Result<String, String> {
+    use serde::Deserialize;
 
-/// The three objects of one workload, in apply order.
-pub fn objects(w: &Workload, s: &Settings) -> Result<Vec<Json>, String> {
     let image = w
         .image
         .as_ref()
         .ok_or_else(|| format!("{} has no image and cannot be rendered", w.name))?;
-    let selector = json!({ "app.kubernetes.io/name": w.name });
-    let memory = format!("{}Mi", w.memory_mib);
     let env: Vec<Json> = w
         .env
         .iter()
         .map(|(k, v)| json!({ "name": k, "value": v }))
         .collect();
-    let mut container = json!({
-        "name": w.name,
-        "image": image,
-        "env": env,
-        "ports": [{ "name": "http", "containerPort": w.listen_port, "protocol": "TCP" }],
-        "resources": {
-            "requests": { "memory": memory },
-            "limits": { "memory": memory },
-        },
+    let values = json!({
+        "k3s_name": w.name,
+        "k3s_namespace": s.namespace,
+        "k3s_class": w.class,
+        "k3s_data": w.data,
+        "k3s_tailnet_service": format!("svc:{}", w.tailscale_service),
+        "k3s_replicas": w.replicas,
+        "k3s_spread": s.spread_when_unsatisfiable,
+        "k3s_not_ready_s": s.not_ready_toleration_s,
+        "k3s_unreachable_s": s.unreachable_toleration_s,
+        "k3s_image": image,
+        "k3s_env": env,
+        "k3s_listen_port": w.listen_port,
+        "k3s_memory": format!("{}Mi", w.memory_mib),
+        "k3s_args": (!w.args.is_empty()).then_some(&w.args),
+        "k3s_port": w.port,
+        "k3s_min_available": s.pdb_min_available,
     });
-    if !w.args.is_empty() {
-        container["args"] = json!(w.args);
-    }
-    let deployment = json!({
-        "apiVersion": "apps/v1",
-        "kind": "Deployment",
-        "metadata": metadata(w, s),
-        "spec": {
-            "replicas": w.replicas,
-            "selector": { "matchLabels": selector },
-            "template": {
-                "metadata": { "labels": labels(&w.name) },
-                "spec": {
-                    "topologySpreadConstraints": [{
-                        "maxSkew": 1,
-                        "topologyKey": "kubernetes.io/hostname",
-                        "whenUnsatisfiable": s.spread_when_unsatisfiable,
-                        "labelSelector": { "matchLabels": selector },
-                    }],
-                    "tolerations": [
-                        {
-                            "key": "node.kubernetes.io/not-ready",
-                            "operator": "Exists",
-                            "effect": "NoExecute",
-                            "tolerationSeconds": s.not_ready_toleration_s,
-                        },
-                        {
-                            "key": "node.kubernetes.io/unreachable",
-                            "operator": "Exists",
-                            "effect": "NoExecute",
-                            "tolerationSeconds": s.unreachable_toleration_s,
-                        },
-                    ],
-                    "containers": [container],
-                },
-            },
-        },
-    });
-    let service = json!({
-        "apiVersion": "v1",
-        "kind": "Service",
-        "metadata": metadata(w, s),
-        "spec": {
-            "type": "ClusterIP",
-            "selector": selector,
-            "ports": [{ "name": "http", "port": w.port, "targetPort": "http", "protocol": "TCP" }],
-        },
-    });
-    let pdb = json!({
-        "apiVersion": "policy/v1",
-        "kind": "PodDisruptionBudget",
-        "metadata": metadata(w, s),
-        "spec": {
-            "minAvailable": s.pdb_min_available,
-            "selector": { "matchLabels": selector },
-        },
-    });
-    Ok(vec![deployment, service, pdb])
-}
-
-pub fn render(w: &Workload, s: &Settings) -> Result<String, String> {
     let mut out = String::from(HEADER);
-    for object in objects(w, s)? {
+    let mut expected = ["Deployment", "Service", "PodDisruptionBudget"].into_iter();
+    for document in serde_yaml::Deserializer::from_str(template) {
+        let mut object = Json::deserialize(document).map_err(|e| format!("{MANIFEST}: {e}"))?;
+        let kind = expected.next().ok_or_else(|| format!("{MANIFEST}: extra document"))?;
+        if object["kind"].as_str() != Some(kind) {
+            return Err(format!("{MANIFEST}: expected {kind}"));
+        }
+        bind(&mut object, &values)?;
         out.push_str("---\n");
         out.push_str(&serde_yaml::to_string(&object).map_err(|e| e.to_string())?);
+    }
+    if let Some(kind) = expected.next() {
+        return Err(format!("{MANIFEST}: missing {kind}"));
     }
     Ok(out)
 }
@@ -529,6 +503,17 @@ pub const NAMESPACE_FILE: &str = "00-namespace.yaml";
 
 /// Every file the SSOT renders, keyed by file name.
 pub fn plan(data: &Value) -> Result<(Settings, BTreeMap<String, String>, Outcome), String> {
+    plan_with_template(data, include_str!("../../../../usr/share/mios/templates/k3s-manifest"))
+}
+
+fn plan_with_template(
+    data: &Value,
+    template: &str,
+) -> Result<(Settings, BTreeMap<String, String>, Outcome), String> {
+    let romm_cfg = data.get("services").and_then(|v| v.get("romm"));
+    if let Some(cfg) = romm_cfg {
+        validate_romm_policy(cfg, false)?;
+    }
     let s = settings(data)?;
     let mut files = BTreeMap::new();
     let mut outcome = Outcome::default();
@@ -539,7 +524,19 @@ pub fn plan(data: &Value) -> Result<(Settings, BTreeMap<String, String>, Outcome
             outcome.skipped.push(w.name.clone());
             continue;
         }
-        files.insert(format!("{}.yaml", w.name), render(&w, &s)?);
+        if w.name == "romm" {
+            if let Some(cfg) = romm_cfg {
+                validate_romm_policy(cfg, true)?;
+            } else {
+                return Err(
+                    "k3s workload 'romm' cannot be emitted without verified [services.romm] provenance"
+                        .to_string(),
+                );
+            }
+        }
+        let name = format!("{}.yaml", w.name);
+        let yaml = render(&w, &s, template).map_err(|e| format!("{name}: {e}"))?;
+        files.insert(name, yaml);
         outcome.rendered.push(w.name);
     }
     if !files.is_empty() {
@@ -844,7 +841,18 @@ pub fn run(root: &Path, check: bool) -> Result<Outcome, String> {
 }
 
 pub fn run_with(root: &Path, data: &Value, check: bool) -> Result<Outcome, String> {
-    let (s, files, mut outcome) = plan(data)?;
+    // A source root must read the editable template even with an older binary.
+    // A standalone projection into an empty output root uses the compiled copy.
+    let path = root.join(MANIFEST);
+    let (s, files, mut outcome) = match fs::read_to_string(&path) {
+        Ok(template) => plan_with_template(data, &template)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+            && !root.join("usr/share/mios/mios.toml").exists() =>
+        {
+            plan(data)?
+        }
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
     let dir: PathBuf = root.join(&s.output_dir);
     let present = existing(&dir)?;
     let mut stale = Vec::new();
@@ -899,6 +907,524 @@ pub fn run_with(root: &Path, data: &Value, check: bool) -> Result<Outcome, Strin
         return Err(format!("{} -- run mios-gen k3s", stale.join("; ")));
     }
     Ok(outcome)
+}
+
+pub const ROMM_PLACEHOLDER_DIGEST: &str =
+    "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+pub fn is_romm_placeholder_digest(image: &str) -> bool {
+    image
+        .strip_suffix(ROMM_PLACEHOLDER_DIGEST)
+        .is_some_and(|prefix| prefix.ends_with('@'))
+}
+
+fn valid_romm_digest(image: &str) -> bool {
+    let Some((name, hex)) = image.split_once("@sha256:") else {
+        return false;
+    };
+    !name.is_empty()
+        && !name.chars().any(|c| c == '@' || c.is_whitespace())
+        && hex.len() == 64
+        && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn valid_romm_magicdns(dns: &str) -> bool {
+    if dns.len() > 253 {
+        return false;
+    }
+    let Some(prefix) = dns.strip_suffix(".ts.net") else {
+        return false;
+    };
+    let labels: Vec<&str> = prefix.split('.').collect();
+    labels.len() >= 2
+        && labels.iter().all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && l.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+        })
+}
+
+fn valid_romm_account_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 32
+        && matches!(bytes[0], b'a'..=b'z' | b'0'..=b'9')
+        && bytes[1..]
+            .iter()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+}
+
+fn valid_romm_game_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && !id.contains("..")
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn resolve_abs_path(path: &Path) -> Result<PathBuf, String> {
+    if let Ok(canon) = fs::canonicalize(path) {
+        return Ok(canon);
+    }
+    let mut existing = path.to_path_buf();
+    let mut tail = Vec::new();
+    loop {
+        match fs::symlink_metadata(&existing) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(format!(
+                    "unresolved symlink alias not permitted in path: {}",
+                    existing.display()
+                ));
+            }
+            Ok(_) => break,
+            Err(_) => {
+                if let Some(name) = existing.file_name() {
+                    tail.push(name.to_os_string());
+                }
+                if !existing.pop() {
+                    break;
+                }
+            }
+        }
+    }
+    let mut out = fs::canonicalize(&existing).unwrap_or(existing);
+    for part in tail.into_iter().rev() {
+        if part == "." {
+            continue;
+        }
+        if part == ".." {
+            out.pop();
+        } else {
+            out.push(part);
+        }
+    }
+    Ok(out)
+}
+
+fn require_romm_abs_path(tbl: &toml::Table, key: &str) -> Result<PathBuf, String> {
+    let raw = tbl
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("RomM {key} must be a non-empty absolute path"))?;
+    let p = Path::new(raw);
+    if !p.is_absolute() {
+        return Err(format!("RomM {key} must be an absolute path, got {raw:?}"));
+    }
+    resolve_abs_path(p)
+}
+
+fn validate_romm_modes(tbl: &toml::Table) -> Result<Vec<String>, String> {
+    let arr = tbl
+        .get("modes")
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty())
+        .ok_or_else(|| "RomM modes must be a non-empty list of valid play modes".to_string())?;
+    let mut seen = Vec::with_capacity(arr.len());
+    for item in arr {
+        let mode = item
+            .as_str()
+            .filter(|m| matches!(*m, "native_launch" | "web_stream"))
+            .ok_or_else(|| format!("unsupported RomM mode in SSOT: {item:?}"))?;
+        if seen.iter().any(|m| m == mode) {
+            return Err(format!("duplicate RomM mode in SSOT: {mode:?}"));
+        }
+        seen.push(mode.to_string());
+    }
+    Ok(seen)
+}
+
+pub fn load_romm_ssot(data: &Value) -> Result<&toml::Table, String> {
+    table(data, "services.romm")
+}
+
+pub fn validate_romm_policy(
+    cfg: &Value,
+    require_verified_digest: bool,
+) -> Result<&toml::Table, String> {
+    let tbl = cfg
+        .as_table()
+        .ok_or_else(|| "missing [services.romm] table in mios.toml".to_string())?;
+    let lic = tbl
+        .get("license")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if !matches!(lic, "AGPL-3.0-only" | "AGPL-3.0-or-later") {
+        return Err(format!(
+            "RomM license must be strict AGPL-3.0 (AGPL-3.0-only or AGPL-3.0-or-later), got {lic:?}"
+        ));
+    }
+    let image = tbl.get("image").and_then(Value::as_str).unwrap_or("");
+    if !valid_romm_digest(image) {
+        return Err(format!(
+            "RomM image must be digest-pinned (@sha256:<64-hex>), got {image:?}"
+        ));
+    }
+    if require_verified_digest {
+        if is_romm_placeholder_digest(image) {
+            return Err(
+                "RomM image uses historic placeholder digest; live deployment is blocked"
+                    .to_string(),
+            );
+        }
+        return Err(
+            "RomM image digest is syntactically pinned but unverified: no authoritative image provenance/signature verification contract exists; live deployment is blocked"
+                .to_string(),
+        );
+    }
+    if tbl.get("public_ingress").and_then(Value::as_bool) != Some(false) {
+        return Err("RomM must not expose public_ingress".to_string());
+    }
+    if tbl.get("acl_expansion").and_then(Value::as_bool) != Some(false) {
+        return Err("RomM must not expand tailnet ACLs".to_string());
+    }
+    let dns = tbl
+        .get("tailscale_magicdns")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if !valid_romm_magicdns(&dns) {
+        return Err(format!(
+            "RomM must bind to private Tailscale MagicDNS (<node>.<tailnet>.ts.net), got {dns:?}"
+        ));
+    }
+    if tbl.get("vault_mount_mode").and_then(Value::as_str) != Some("ro") {
+        return Err("RomM Vault collection mount must be strictly read-only ('ro')".to_string());
+    }
+    if tbl.get("topology").and_then(Value::as_str) != Some("k3s-gen-sync") {
+        return Err("RomM must target canonical 'k3s-gen-sync' topology".to_string());
+    }
+    validate_romm_modes(tbl)?;
+    let root = require_romm_abs_path(tbl, "saves_root")?;
+    let vault = require_romm_abs_path(tbl, "vault_mount")?;
+    if root.starts_with(&vault) || vault.starts_with(&root) {
+        return Err("RomM saves_root and vault_mount must be disjoint paths".to_string());
+    }
+    Ok(tbl)
+}
+
+pub fn resolve_romm_user_save_path(
+    cfg: &Value,
+    account_id: &str,
+    game_id: &str,
+    kind: &str,
+) -> Result<PathBuf, String> {
+    let tbl = validate_romm_policy(cfg, false)?;
+    if !valid_romm_account_id(account_id) {
+        return Err(format!("invalid account_id: {account_id:?}"));
+    }
+    if !valid_romm_game_id(game_id) {
+        return Err(format!("invalid game_id: {game_id:?}"));
+    }
+    if !matches!(kind, "saves" | "states") {
+        return Err(format!("invalid save kind: {kind:?}"));
+    }
+    let root = require_romm_abs_path(tbl, "saves_root")?;
+    let vault = require_romm_abs_path(tbl, "vault_mount")?;
+    let account_dir_raw = root.join(account_id);
+    let kind_dir_raw = account_dir_raw.join(kind);
+    let target_raw = kind_dir_raw.join(game_id);
+    for component in [&account_dir_raw, &kind_dir_raw, &target_raw] {
+        if fs::symlink_metadata(component)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            return Err(format!(
+                "symlink alias not permitted in save path: {}",
+                component.display()
+            ));
+        }
+    }
+    let account_dir = resolve_abs_path(&account_dir_raw)?;
+    if account_dir != account_dir_raw {
+        return Err(format!(
+            "account save directory must not alias another path: {}",
+            account_dir_raw.display()
+        ));
+    }
+    let account_kind_dir = resolve_abs_path(&kind_dir_raw)?;
+    if account_kind_dir != kind_dir_raw || !account_kind_dir.starts_with(&account_dir) {
+        return Err(format!(
+            "save kind directory must not alias another path: {}",
+            kind_dir_raw.display()
+        ));
+    }
+    let target = resolve_abs_path(&target_raw)?;
+    if target != target_raw || !target.starts_with(&account_kind_dir) || target == account_kind_dir {
+        return Err(format!(
+            "game save path must not alias another path: {}",
+            target_raw.display()
+        ));
+    }
+    if target.starts_with(&vault) {
+        return Err("user save path must never write into or replace VAULT files".to_string());
+    }
+    Ok(target)
+}
+
+pub fn build_romm_launch_descriptor(
+    cfg: &Value,
+    mode: &str,
+    account_id: &str,
+    game_id: &str,
+) -> Result<Json, String> {
+    let tbl = validate_romm_policy(cfg, false)?;
+    let enabled_modes = validate_romm_modes(tbl)?;
+    if !enabled_modes.iter().any(|m| m == mode) {
+        return Err(format!(
+            "unsupported or disabled RomM play mode: {mode:?} (enabled: {enabled_modes:?})"
+        ));
+    }
+    let vault = require_romm_abs_path(tbl, "vault_mount")?;
+    let save_dir = resolve_romm_user_save_path(cfg, account_id, game_id, "saves")?;
+    let state_dir = resolve_romm_user_save_path(cfg, account_id, game_id, "states")?;
+    let dns = tbl
+        .get("tailscale_magicdns")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    Ok(json!({
+        "mode": mode,
+        "uses_native_launcher": mode == "native_launch",
+        "uses_web_stream": mode == "web_stream",
+        "account_id": account_id,
+        "game_id": game_id,
+        "vault_mount": { "path": vault.to_string_lossy(), "mode": "ro" },
+        "save_dir": save_dir.to_string_lossy(),
+        "state_dir": state_dir.to_string_lossy(),
+        "endpoint": format!("https://{dns}"),
+        "public_ingress": false,
+        "acl_expansion": false,
+        "image_digest_verified": false,
+        "live_deploy_allowed": false,
+    }))
+}
+
+pub const ROMM_STDIN_JSON_MAX_BYTES: usize = 65_536;
+
+struct StrictJson(Json);
+
+impl<'de> serde::Deserialize<'de> for StrictJson {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct StrictVisitor;
+        impl<'de> serde::de::Visitor<'de> for StrictVisitor {
+            type Value = Json;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON value without duplicate object keys")
+            }
+
+            fn visit_bool<E>(self, v: bool) -> Result<Json, E> {
+                Ok(Json::Bool(v))
+            }
+
+            fn visit_i64<E>(self, v: i64) -> Result<Json, E> {
+                Ok(Json::Number(v.into()))
+            }
+
+            fn visit_u64<E>(self, v: u64) -> Result<Json, E> {
+                Ok(Json::Number(v.into()))
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Json, E> {
+                serde_json::Number::from_f64(v)
+                    .map(Json::Number)
+                    .ok_or_else(|| E::custom("non-finite float in RomM JSON policy"))
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Json, E> {
+                Ok(Json::String(v.to_owned()))
+            }
+
+            fn visit_string<E>(self, v: String) -> Result<Json, E> {
+                Ok(Json::String(v))
+            }
+
+            fn visit_unit<E>(self) -> Result<Json, E> {
+                Ok(Json::Null)
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Json, A::Error> {
+                let mut vec = Vec::new();
+                while let Some(StrictJson(elem)) = seq.next_element()? {
+                    vec.push(elem);
+                }
+                Ok(Json::Array(vec))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut access: A,
+            ) -> Result<Json, A::Error> {
+                let mut map = serde_json::Map::new();
+                while let Some((key, StrictJson(val))) = access.next_entry::<String, StrictJson>()? {
+                    if map.contains_key(&key) {
+                        return Err(serde::de::Error::custom(format!(
+                            "duplicate JSON key in RomM policy: {key:?}"
+                        )));
+                    }
+                    map.insert(key, val);
+                }
+                Ok(Json::Object(map))
+            }
+        }
+        deserializer.deserialize_any(StrictVisitor).map(StrictJson)
+    }
+}
+
+fn json_to_toml_value(val: &Json) -> Result<Value, String> {
+    match val {
+        Json::Bool(b) => Ok(Value::Boolean(*b)),
+        Json::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Ok(Value::Integer(i))
+            } else if let Some(f) = n.as_f64() {
+                Ok(Value::Float(f))
+            } else {
+                Err("unsupported numeric value in RomM JSON policy".to_string())
+            }
+        }
+        Json::String(s) => Ok(Value::String(s.clone())),
+        Json::Array(arr) => {
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                out.push(json_to_toml_value(item)?);
+            }
+            Ok(Value::Array(out))
+        }
+        Json::Object(map) => {
+            let mut tbl = toml::Table::new();
+            for (k, v) in map {
+                tbl.insert(k.clone(), json_to_toml_value(v)?);
+            }
+            Ok(Value::Table(tbl))
+        }
+        Json::Null => Err("null values are not permitted in RomM JSON policy".to_string()),
+    }
+}
+
+/// Callable native RomM preview surface using the established vendor SSOT projection.
+/// Preview-only: never emits deployment objects or activates live workloads.
+pub fn run_romm_preview(
+    root: &Path,
+    action: &str,
+    mode: Option<&str>,
+    account_id: Option<&str>,
+    game_id: Option<&str>,
+    kind: Option<&str>,
+) -> Result<Json, String> {
+    let data = mios_resolver::resolve_vendor_projection(root).map_err(|e| e.to_string())?;
+    run_romm_preview_with(&data, action, mode, account_id, game_id, kind)
+}
+
+pub fn run_romm_preview_with(
+    data: &Value,
+    action: &str,
+    mode: Option<&str>,
+    account_id: Option<&str>,
+    game_id: Option<&str>,
+    kind: Option<&str>,
+) -> Result<Json, String> {
+    let romm_cfg = data
+        .get("services")
+        .and_then(|v| v.get("romm"))
+        .ok_or_else(|| "missing [services.romm] in mios.toml".to_string())?;
+    run_romm_preview_cfg(romm_cfg, action, mode, account_id, game_id, kind)
+}
+
+/// Callable native RomM preview surface accepting a bounded JSON policy object on stdin
+/// for compatibility callers. Rejects empty, oversized, or ambiguous wrapper policy objects.
+pub fn run_romm_preview_stdin_json(
+    raw_json: &str,
+    action: &str,
+    mode: Option<&str>,
+    account_id: Option<&str>,
+    game_id: Option<&str>,
+    kind: Option<&str>,
+) -> Result<Json, String> {
+    if raw_json.trim().is_empty() {
+        return Err("RomM --stdin-json input must not be empty".to_string());
+    }
+    if raw_json.len() > ROMM_STDIN_JSON_MAX_BYTES {
+        return Err(format!(
+            "RomM --stdin-json input exceeds {ROMM_STDIN_JSON_MAX_BYTES} byte limit"
+        ));
+    }
+    let StrictJson(parsed) = serde_json::from_str::<StrictJson>(raw_json)
+        .map_err(|e| format!("invalid RomM JSON policy on stdin: {e}"))?;
+    let obj = parsed
+        .as_object()
+        .ok_or_else(|| "RomM --stdin-json policy must be a JSON object".to_string())?;
+    if obj.contains_key("services") {
+        return Err(
+            "ambiguous RomM --stdin-json policy: pass [services.romm] fields directly without a 'services' wrapper"
+                .to_string(),
+        );
+    }
+    let romm_cfg = json_to_toml_value(&parsed)?;
+    run_romm_preview_cfg(&romm_cfg, action, mode, account_id, game_id, kind)
+}
+
+fn run_romm_preview_cfg(
+    romm_cfg: &Value,
+    action: &str,
+    mode: Option<&str>,
+    account_id: Option<&str>,
+    game_id: Option<&str>,
+    kind: Option<&str>,
+) -> Result<Json, String> {
+    match action {
+        "validate" => {
+            let tbl = validate_romm_policy(romm_cfg, false)?;
+            let dns = tbl
+                .get("tailscale_magicdns")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            Ok(json!({
+                "topology": tbl.get("topology").and_then(Value::as_str).unwrap_or(""),
+                "license": tbl.get("license").and_then(Value::as_str).map(str::trim).unwrap_or(""),
+                "endpoint": format!("https://{dns}"),
+                "modes": validate_romm_modes(tbl)?,
+                "vault_mount": {
+                    "path": require_romm_abs_path(tbl, "vault_mount")?.to_string_lossy(),
+                    "mode": "ro",
+                },
+                "saves_root": require_romm_abs_path(tbl, "saves_root")?.to_string_lossy(),
+                "public_ingress": false,
+                "acl_expansion": false,
+                "image_digest_verified": false,
+                "live_deploy_allowed": false,
+            }))
+        }
+        "resolve-save" => {
+            let acct = account_id.ok_or_else(|| "missing --account-id".to_string())?;
+            let game = game_id.ok_or_else(|| "missing --game-id".to_string())?;
+            let k = kind.unwrap_or("saves");
+            let path = resolve_romm_user_save_path(romm_cfg, acct, game, k)?;
+            Ok(json!({ "path": path.to_string_lossy() }))
+        }
+        "descriptor" => {
+            let m = mode.ok_or_else(|| "missing --mode".to_string())?;
+            let acct = account_id.ok_or_else(|| "missing --account-id".to_string())?;
+            let game = game_id.ok_or_else(|| "missing --game-id".to_string())?;
+            build_romm_launch_descriptor(romm_cfg, m, acct, game)
+        }
+        "verify-digest" => {
+            validate_romm_policy(romm_cfg, true)?;
+            unreachable!("validate_romm_policy(..., true) always fails closed without authoritative provenance")
+        }
+        other => Err(format!(
+            "unsupported romm preview action: {other:?} (expected validate, resolve-save, descriptor, or verify-digest)"
+        )),
+    }
 }
 
 #[cfg(test)]

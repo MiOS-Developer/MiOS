@@ -27169,10 +27169,10 @@ check = ["cargo", "clippy", "--quiet", "--", "-D", "warnings"]
 # in mios-bootstrap (sibling checkout, or MIOS_BOOTSTRAP_ROOT); a missing sibling is a SOFT skip.
 # Escape hatch for intentional divergence: list the key or file here AND give a non-empty reason.
 [templates_parity]
-mios_only_keys      = []
+mios_only_keys      = ["k3s-manifest"]
 bootstrap_only_keys = []
-diverged_files      = []
-reason              = ""
+diverged_files      = ["k3s-manifest"]
+reason              = "Only the MiOS system image projects k3s.workloads into cluster manifests. The bootstrap installer does not render these objects."
 
 # [template_exclude] -- shared vendored/generated exclude for every [templates.*] match. A tracked file
 # with any of these directory names in its path is never claimed by a template and is not counted as
@@ -27367,6 +27367,16 @@ scaffold = true
 dest_dir = "usr/share/mios"
 name_suffix = ".toml"
 emit = "file"
+
+[templates.k3s-manifest]
+match = "^usr/share/mios/k3s-workloads/[a-z0-9-]+\\.yaml$"
+comment = "hash"
+required_header = true
+required_markers = ["apiVersion:", "kind:", "metadata:"]
+generated = true
+generator = "tools/native/mios-gen/src/k3s.rs"
+generator_check = "mios-gen k3s --root {root} --check"
+scaffold = false
 
 [templates.yaml]
 match = "^[\\w./-]+\\.yaml$|^[\\w./-]+\\.yml$"
@@ -28346,6 +28356,23 @@ theme-surface = "Surface is a CSS/JSON hybrid with @MIOS:token@ placeholders; mi
 # [templates.placeholders] -- Unified SSOT token vocabulary for scaffolding
 # ----------------------------------------------------------------------------
 [templates.placeholders]
+# Typed workload values supplied by mios-gen k3s. Scaffold defaults are inert.
+k3s_name            = "mock-workload"
+k3s_namespace       = "mock-namespace"
+k3s_class           = "K"
+k3s_data            = "replicate"
+k3s_tailnet_service = "svc:mock-workload"
+k3s_replicas        = "1"
+k3s_spread          = "DoNotSchedule"
+k3s_not_ready_s     = "30"
+k3s_unreachable_s   = "30"
+k3s_image           = "mock-image:latest"
+k3s_env             = "[]"
+k3s_listen_port     = "8080"
+k3s_memory          = "64Mi"
+k3s_args            = "[]"
+k3s_port            = "8080"
+k3s_min_available   = "1"
 name        = "mockname"
 PascalName  = "MockName"
 date        = "2026-07-17"
