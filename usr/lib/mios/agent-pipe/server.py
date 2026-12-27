@@ -1031,6 +1031,7 @@ async def lifespan(app):
     if clients:
         await asyncio.gather(*(c.close() for c in clients),
                              return_exceptions=True)
+    await _reset_httpclient()
 
 app = FastAPI(
     title="MiOS Agent Pipe",
@@ -1246,7 +1247,7 @@ async def ast_review_endpoint(request: Request):
         return JSONResponse(status_code=400, content={"error": "Invalid AST review request"})
 
 from mios_pipe.kernel.httpclient import (   # noqa: E402  -- WS-A6/task_206 chokepoint
-    _batch_request_hook, _get_client, configure as _configure_httpclient)
+    _batch_request_hook, _get_client, configure as _configure_httpclient, reset as _reset_httpclient)
 
 import mios_audit   # noqa: E402
 AUDIT_CHAIN_ENABLE = str(
