@@ -9,7 +9,7 @@ edition.workspace = true
 [dependencies]
 mios-resolver = { path = "../mios-resolver" }
 serde_json.workspace = true
-time = { version = "0.3.55", features = ["formatting"] }
+time = { version = "0.3", features = ["formatting"] }
 
 [dev-dependencies]
 tempfile.workspace = true
