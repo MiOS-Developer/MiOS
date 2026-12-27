@@ -738,63 +738,60 @@ fn run_conformance(
             continue;
         }
 
-        for ct in matched {
-            {
-                if ct.required_header && !head.contains("AI-hint:") {
-                    let err = diag::missing_header(&rel_path, &content, &ct.name);
+        // Templates are sorted by precedence. Only the winner applies to this file.
+        let Some(ct) = matched.first().copied() else {
+            continue;
+        };
+        if ct.required_header && !head.contains("AI-hint:") {
+            let err = diag::missing_header(&rel_path, &content, &ct.name);
+            unconforming.push((rel_path.clone(), err.to_string()));
+            diagnostics.push(err);
+            continue;
+        }
+        if let Some(problem) = script_violation(p, &content, ct) {
+            unconforming.push((rel_path.clone(), problem));
+            continue;
+        }
+        let exempt_install = match ct.install_exemptions.get(&rel_path) {
+            None => false,
+            Some(ruling) => {
+                if content.contains(INSTALL_MARKER) {
+                    let err = diag::stale_exemption(&rel_path, &content, &ct.name, INSTALL_MARKER);
                     unconforming.push((rel_path.clone(), err.to_string()));
                     diagnostics.push(err);
-                    break;
+                    continue;
                 }
-                if let Some(problem) = script_violation(p, &content, ct) {
-                    unconforming.push((rel_path.clone(), problem));
-                    break;
+                if !content.contains(&format!("Ruling {ruling}")) {
+                    let err = diag::exemption_ruling(&rel_path, &content, &ct.name, ruling);
+                    unconforming.push((rel_path.clone(), err.to_string()));
+                    diagnostics.push(err);
+                    continue;
                 }
-                let exempt_install = match ct.install_exemptions.get(&rel_path) {
-                    None => false,
-                    Some(ruling) => {
-                        if content.contains(INSTALL_MARKER) {
-                            let err =
-                                diag::stale_exemption(&rel_path, &content, &ct.name, INSTALL_MARKER);
-                            unconforming.push((rel_path.clone(), err.to_string()));
-                            diagnostics.push(err);
-                            break;
-                        }
-                        if !content.contains(&format!("Ruling {ruling}")) {
-                            let err = diag::exemption_ruling(&rel_path, &content, &ct.name, ruling);
-                            unconforming.push((rel_path.clone(), err.to_string()));
-                            diagnostics.push(err);
-                            break;
-                        }
-                        true
-                    }
-                };
-                let waived = |m: &String| exempt_install && m == INSTALL_MARKER;
-                let mut marker_failed = false;
-                for marker in ct.required_markers.iter().filter(|m| !waived(m)) {
-                    if !content.contains(marker) {
-                        let err = diag::missing_marker(&rel_path, &content, &ct.name, marker);
-                        unconforming.push((rel_path.clone(), err.to_string()));
-                        diagnostics.push(err);
-                        marker_failed = true;
-                        break;
-                    }
-                }
-                if marker_failed {
-                    break;
-                }
-                let mut last_pos = 0;
-                for marker in ct.required_ordered.iter().filter(|m| !waived(m)) {
-                    if let Some(pos) = content[last_pos..].find(marker) {
-                        last_pos += pos + marker.len();
-                    } else {
-                        let err =
-                            diag::ordered_marker(&rel_path, &content, &ct.name, marker, last_pos);
-                        unconforming.push((rel_path.clone(), err.to_string()));
-                        diagnostics.push(err);
-                        break;
-                    }
-                }
+                true
+            }
+        };
+        let waived = |m: &String| exempt_install && m == INSTALL_MARKER;
+        let mut marker_failed = false;
+        for marker in ct.required_markers.iter().filter(|m| !waived(m)) {
+            if !content.contains(marker) {
+                let err = diag::missing_marker(&rel_path, &content, &ct.name, marker);
+                unconforming.push((rel_path.clone(), err.to_string()));
+                diagnostics.push(err);
+                marker_failed = true;
+                break;
+            }
+        }
+        if marker_failed {
+            continue;
+        }
+        let mut last_pos = 0;
+        for marker in ct.required_ordered.iter().filter(|m| !waived(m)) {
+            if let Some(pos) = content[last_pos..].find(marker) {
+                last_pos += pos + marker.len();
+            } else {
+                let err = diag::ordered_marker(&rel_path, &content, &ct.name, marker, last_pos);
+                unconforming.push((rel_path.clone(), err.to_string()));
+                diagnostics.push(err);
                 break;
             }
         }
