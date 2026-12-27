@@ -187,6 +187,58 @@ fn check_template_registry(
                 ));
             }
         }
+        if let Some(generated_val) = config.get("generated") {
+            let is_generated = generated_val
+                .as_bool()
+                .ok_or_else(|| format!("template '{name}' generated must be a boolean"))?;
+            if is_generated {
+                let generator = config
+                    .get("generator")
+                    .and_then(toml::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        format!("generated template '{name}' must declare a non-empty generator path (task_1921)")
+                    })?;
+                if generator.starts_with('/') || generator.split('/').any(|seg| seg == "..") {
+                    return Err(format!(
+                        "generated template '{name}' generator '{generator}' must be a repo-relative path"
+                    ));
+                }
+                let gen_path = root.join(generator);
+                match fs::symlink_metadata(&gen_path) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        return Err(format!(
+                            "generated template '{name}' generator '{generator}' must be a regular file, not a symlink"
+                        ));
+                    }
+                    Ok(meta) if meta.file_type().is_file() => {}
+                    Ok(_) => {
+                        return Err(format!(
+                            "generated template '{name}' generator '{generator}' must be a regular file"
+                        ));
+                    }
+                    Err(err) => {
+                        return Err(format!(
+                            "generated template '{name}' generator '{generator}' is missing or unreadable: {err}"
+                        ));
+                    }
+                }
+                let check_cmd = config
+                    .get("generator_check")
+                    .and_then(toml::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        format!("generated template '{name}' must declare a non-empty generator_check command (task_1921)")
+                    })?;
+                if !check_cmd.split_whitespace().any(|tok| tok == "--check") {
+                    return Err(format!(
+                        "generated template '{name}' generator_check '{check_cmd}' must include --check for byte-reproducibility"
+                    ));
+                }
+            }
+        }
 
         let config_json = serde_json::to_value(config)
             .map_err(|error| format!("template '{name}' serialization error: {error}"))?;
