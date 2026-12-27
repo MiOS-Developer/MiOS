@@ -41515,7 +41515,7 @@ exclude_dirs = ["tests", "test", "fixtures", "__pycache__", "agent-pipe"]
 extensions = [".sh", ".ps1", ".psm1", ".py"]
 shebang_roots = ["usr/bin", "usr/libexec"]
 classes = ["thin-shim", "ai-plane-binding"]
-register_ceiling = 855
+register_ceiling = 854
 
 [[scripts.register]]
 module = "automation"
@@ -42355,7 +42355,6 @@ files = [
   "usr/libexec/mios/virt/iommu_parser.py",
   "usr/libexec/mios/virt/microvm_bridge.py",
   "usr/libexec/mios/virt/microvm_migrate.py",
-  "usr/libexec/mios/virt/microvm_sandbox.py",
   "usr/libexec/mios/virt/mios_microvm.py",
   "usr/libexec/mios/virt/pipewire_bridge.py",
   "usr/libexec/mios/virt/vfio_bind.py",
