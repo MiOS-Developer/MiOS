@@ -52,6 +52,7 @@ _MCP_CLIENT_TOOLS: dict = {}  # injected by reference: "mcp.<sid>.<tool>" -> too
 _MCP_CLIENT_LOCK: asyncio.Lock = asyncio.Lock()
 _mcp_embed_new_tools: Optional[Callable] = None
 _invalidate_worker_cache: Callable = lambda: None
+_elicitation_callback: Optional[Callable] = None
 
 def configure(
     *,
@@ -60,12 +61,12 @@ def configure(
     mcp_client_lock: Optional[asyncio.Lock] = None,
     mcp_embed_new_tools: Optional[Callable] = None,
     invalidate_worker_cache: Optional[Callable] = None,
+    elicitation_callback: Optional[Callable] = None,
 ) -> None:
-    """Inject server.py's runtime dependencies: HTTP client factory, shared MCP-tool
-    registry + lock (by reference so server-side mutation stays visible), the MCP-tool
-    embedder, and worker-surface cache invalidator."""
+    """Inject server.py's runtime dependencies and optional MCP elicitation handler."""
     global _get_client, _MCP_CLIENT_TOOLS, _MCP_CLIENT_LOCK
     global _mcp_embed_new_tools, _invalidate_worker_cache
+    global _elicitation_callback
     if get_client is not None:
         _get_client = get_client
     if mcp_client_tools is not None:
@@ -76,6 +77,8 @@ def configure(
         _mcp_embed_new_tools = mcp_embed_new_tools
     if invalidate_worker_cache is not None:
         _invalidate_worker_cache = invalidate_worker_cache
+    if elicitation_callback is not None:
+        _elicitation_callback = elicitation_callback
 
 # Registry file paths
 _MCP_REGISTRY_PATHS = [
@@ -97,7 +100,7 @@ class McpServerSpec:
     """Declarative specification for an MCP server instance."""
 
     id: str
-    transport: str = "stdio"  # "stdio", "sse", "http"
+    transport: str = "stdio"  # "stdio", "sse", "http", "streamable-http"
     command: Optional[str] = None
     args: List[str] = field(default_factory=list)
     env: Dict[str, str] = field(default_factory=dict)
@@ -384,6 +387,7 @@ async def _mcp_probe_stdio(cfg: dict, state: dict, sid: str) -> None:
             cfg.get("args") or [],
             cfg.get("env") or {},
             cfg.get("cwd"),
+            elicitation_callback=_elicitation_callback,
         )
         cli._mios_scope = scope
         cli._mios_scope_config = copy.deepcopy(cfg)
@@ -449,7 +453,7 @@ async def _mcp_probe_stdio(cfg: dict, state: dict, sid: str) -> None:
     )
 
 async def _mcp_probe_http(cfg: dict, state: dict, sid: str) -> None:
-    """Initialize + tools/list an HTTP/SSE MCP server; register its tools."""
+    """Connect over Streamable HTTP or legacy SSE and register its tools."""
     url = (cfg.get("url") or cfg.get("server_url") or "").rstrip("/")
     if not url:
         state["status"] = "config-error"
@@ -466,7 +470,10 @@ async def _mcp_probe_http(cfg: dict, state: dict, sid: str) -> None:
         state["error"] = "MCP transport scope changed; reconnect before reuse"
         return
     if cli is None:
-        cli = _McpHttpClient(sid, url, headers=headers, transport=transport)
+        cli = _McpHttpClient(
+            sid, url, headers=headers, transport=transport,
+            elicitation_callback=_elicitation_callback,
+        )
         cli._mios_scope = scope
         cli._mios_scope_config = copy.deepcopy(cfg)
         _MCP_HTTP_CLIENTS[sid] = cli
@@ -566,7 +573,10 @@ async def _mcp_probe_server(cfg: dict) -> None:
         await _mcp_probe_http(cfg, state, sid)
     else:
         state["status"] = "unsupported-transport"
-        state["error"] = f"unsupported transport {transport!r} (http/sse/stdio only)"
+        state["error"] = (
+            f"unsupported transport {transport!r} "
+            "(streamable-http/http/sse/stdio only)"
+        )
         log.info("mcp client: %s skipped (%s)", sid, state["error"])
 
 async def _mcp_client_startup() -> None:

@@ -29,11 +29,19 @@ from mios_pipe.kernel.config import env_str
 
 log = logging.getLogger("mios-agent-pipe")
 
-MCP_PROTOCOL_VERSION = str(
+_MCP_CONFIGURED_PROTOCOL_VERSION = (
     env_str("MIOS_MCP_PROTOCOL_VERSION")
     or (_toml_section("mcp") or {}).get("protocol_version")
-    or "2026-07-28"
+)
+MCP_PROTOCOL_VERSION = str(
+    _MCP_CONFIGURED_PROTOCOL_VERSION or "2026-07-28"
 ).strip()
+# Auto-negotiation selects the newest protocol supported by the peer. An
+# operator override pins the SDK to that exact modern revision.
+_MCP_CONNECT_MODE = (
+    str(_MCP_CONFIGURED_PROTOCOL_VERSION).strip()
+    if _MCP_CONFIGURED_PROTOCOL_VERSION else "auto"
+)
 
 _MCP_SANDBOX_CFG = (_toml_section("security") or {}).get("mcp_sandbox") or {}
 if isinstance(_MCP_SANDBOX_CFG, str):
@@ -57,6 +65,11 @@ def _mcp_render_headers(values: dict) -> dict:
 
 def _failure(error: Exception | str) -> dict:
     return {"error": {"code": -32000, "message": str(error)}}
+
+
+async def _decline_elicitation(_context, _params):
+    """Decline peer input requests unless the gateway injects an approved handler."""
+    return types.ElicitResult(action="decline")
 
 
 def _connected_info(client: Client) -> dict:
@@ -107,7 +120,9 @@ async def _transport_request(client, operation, invoke):
                 roundtrip_end = time.monotonic_ns()
                 phases.append(("sdk_roundtrip", roundtrip_end - phase_end))
             depth = "mapping"
-            mapped = result.model_dump(by_alias=True, exclude_none=True)
+            mapped = result.model_dump(
+                by_alias=True, mode="json", exclude_none=True,
+            )
             if enabled:
                 phases.append(("mapping", time.monotonic_ns() - roundtrip_end))
             outcome = "tool_error" if operation == "call" and mapped.get("isError") is True else "returned"
@@ -141,11 +156,12 @@ class _McpHttpClient:
     """Long-lived SDK client for Streamable HTTP or legacy SSE."""
 
     def __init__(self, sid: str, url: str, headers: Optional[dict] = None,
-                 transport: str = "http"):
+                 transport: str = "http", elicitation_callback=None):
         self.sid = sid
         self.url = url.rstrip("/")
         self.headers = dict(headers or {})
         self.transport = transport
+        self.elicitation_callback = elicitation_callback or _decline_elicitation
         self._lock = asyncio.Lock()
         self._sdk: Client | None = None
         self._http_client: httpx2.AsyncClient | None = None
@@ -173,6 +189,8 @@ class _McpHttpClient:
                     target, client_info=types.Implementation(
                         name="mios-agent-pipe", version="2",
                     ),
+                    mode=_MCP_CONNECT_MODE,
+                    elicitation_callback=self.elicitation_callback,
                 )
                 await self._sdk.__aenter__()
                 self._init_result = _connected_info(self._sdk)
@@ -212,12 +230,14 @@ class _McpStdioClient:
     """Long-lived SDK client with the MiOS sandbox gatekeeper retained."""
 
     def __init__(self, sid: str, command: str, args: Optional[list[str]] = None,
-                 env: Optional[dict] = None, cwd: Optional[str] = None):
+                 env: Optional[dict] = None, cwd: Optional[str] = None,
+                 elicitation_callback=None):
         self.sid = sid
         self.command = command
         self.args = list(args or [])
         self.env = dict(env or {})
         self.cwd = cwd
+        self.elicitation_callback = elicitation_callback or _decline_elicitation
         self._lock = asyncio.Lock()
         self._sdk: Client | None = None
         self._inited = False
@@ -248,6 +268,8 @@ class _McpStdioClient:
                     client_info=types.Implementation(
                         name="mios-agent-pipe", version="2",
                     ),
+                    mode=_MCP_CONNECT_MODE,
+                    elicitation_callback=self.elicitation_callback,
                 )
                 await self._sdk.__aenter__()
                 self._init_result = _connected_info(self._sdk)
@@ -315,7 +337,9 @@ async def _mcp_http_rpc(url: str, headers: dict, method: str,
         if method == "ping":
             try:
                 result = await client._sdk.ping()
-                return {"result": result.model_dump(by_alias=True, exclude_none=True)}
+                return {"result": result.model_dump(
+                    by_alias=True, mode="json", exclude_none=True,
+                )}
             except Exception as error:
                 return _failure(error)
         return {"error": {"code": -32601, "message": f"unsupported MCP method: {method}"}}
