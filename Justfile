@@ -465,6 +465,15 @@ qcow2: build
 vhdx: build
     sudo -E {{MIOSD}} artifact-build vhdx --root . --image {{LOCAL}}
 
+# Copy the completed Gen 2 disk to the mounted M: volume for Hyper-V deployment.
+vhdx-m: vhdx
+    @set -eu; mount="$${MIOS_VHDX_MOUNT:-/mnt/m}"; \
+    mountpoint -q "$$mount" || { echo "[FAIL] M: must be mounted at $$mount" >&2; exit 1; }; \
+    dest="$$mount/MiOS-images/mios-{{VERSION}}.vhdx"; mkdir -p "$$mount/MiOS-images"; \
+    cp --reflink=auto build/vhdx/disk.vhdx "$${dest}.tmp"; mv -f "$${dest}.tmp" "$$dest"; \
+    echo "[OK] $$dest"; \
+    echo "[NEXT] New-VM -Name MiOS -Generation 2 -VHDPath 'M:\MiOS-images\mios-{{VERSION}}.vhdx'"
+
 wsl2: build
     @mkdir -p build/wsl2
     @echo "[wsl2] BIB has no"

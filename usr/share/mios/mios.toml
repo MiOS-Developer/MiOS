@@ -23648,8 +23648,9 @@ metadata_pool                   = "cephfs_metadata"
 data_pool_hot                   = "cephfs_data_hot"
 data_pool_bulk                  = "cephfs_data_bulk"
 
-# This machine's part, read by ceph-bootstrap.sh. Nothing starts while osd_volume is empty.
-osd_volume                      = ""     # "<volume group>/<volume>": a new volume Ceph makes from unassigned space
+# This machine's part. Enable only after attaching the dedicated blank OSD disk.
+osd_device                      = "/dev/sdb"  # separate Hyper-V OSD VHDX; must be an empty whole disk
+osd_volume                      = "mios-osd/osd0" # Ceph uses an LV created only on osd_device
 osd_size_gib                    = 100
 copies                          = 1      # of every file, each on another machine; after a change run: ceph-bootstrap.sh copies
 peers                           = []     # IPv4 addresses of the other machines: the firewall opens Ceph to these only
@@ -35627,8 +35628,7 @@ ExecStartPost = '/usr/libexec/mios/mios-gpu-passthrough'
 comment = "# AI-hint: Systemd unit to execute /usr/libexec/mios/ceph-bootstrap.sh script to initialize the Ceph cluster (first boot only).\n# AI-related: /usr/libexec/mios/ceph-bootstrap.sh, podman.socket, network-online.target, multi-user.target"
 Description = "'MiOS' Ceph Cluster Bootstrap"
 Documentation = 'https://docs.ceph.com/en/latest/cephadm/'
-ConditionVirtualization = 'no'
-comment_1 = "# The script writes this file once everything runs; until then it continues where it stopped"
+comment_1 = "# The script checks [storage.cephfs].enable and writes the sentinel only after success."
 ConditionPathExists = '!/var/lib/ceph/.bootstrapped'
 After = 'network-online.target podman.socket'
 Wants = 'network-online.target podman.socket'
