@@ -66,7 +66,7 @@ for _c in "${MIOS_MIOSD_BIN:-}" \
 done
 
 if [ -z "$_miosd" ]; then
-    mios_err "miosd not found -- cannot render ports. Build it: cd src/mios-rs && cargo build --release -p miosd"
+    mios_err "miosd not found -- cannot render ports. Build it: cd src/mios-rs && cargo build --release --locked -p miosd"
     exit 2
 fi
 
