@@ -123,30 +123,42 @@ mios_postcheck_unit_execs() {
 # intentionally degrades open so local and non-publish bakes can continue; the
 # image must carry complete, non-empty provenance before it is pushed.
 mios_postcheck_sbom_publish() {
-    local root="${1:-/}" dir f have_cyclonedx=0 have_spdx=0 name
+    local root="${1:-/}" dir toml f have_cyclonedx=0 have_spdx=0 name
     if [[ "${PUBLISH:-false}" != "true" ]]; then
         mios_skip "PUBLISH=${PUBLISH:-unset} -- SBOM publish gate"
         return 0
     fi
 
+    toml="${root%/}/usr/share/mios/mios.toml"
+    [[ -s "$toml" ]] || die "SBOM publish gate: canonical mios.toml missing or empty: $toml"
+    command -v jq >/dev/null 2>&1 || die "SBOM publish gate: jq is required to validate CycloneDX JSON"
+
     dir="${root%/}/usr/share/mios/artifacts/sbom"
     [[ -d "$dir" ]] || die "SBOM publish gate: artifact directory missing: $dir"
     for f in "$dir"/*.cyclonedx.json; do
-        [[ -s "$f" ]] && have_cyclonedx=1
+        [[ -s "$f" ]] || continue
+        if jq -e '.bomFormat == "CycloneDX" and (.components | type == "array" and length > 0)' "$f" >/dev/null 2>&1; then
+            have_cyclonedx=1
+            break
+        fi
     done
     [[ "$have_cyclonedx" == "1" ]] \
-        || die "SBOM publish gate: missing or empty CycloneDX JSON in $dir"
+        || die "SBOM publish gate: missing, malformed, or empty-components CycloneDX JSON in $dir"
     for f in "$dir"/*.spdx.txt; do
-        [[ -s "$f" ]] && have_spdx=1
+        [[ -s "$f" ]] || continue
+        if grep -q '^SPDXVersion:' "$f"; then
+            have_spdx=1
+            break
+        fi
     done
     [[ "$have_spdx" == "1" ]] \
-        || die "SBOM publish gate: missing or empty SPDX tag-value SBOM in $dir"
+        || die "SBOM publish gate: missing or malformed SPDX tag-value SBOM (SPDXVersion) in $dir"
 
     for name in binaries.tsv bound-images.tsv models.tsv; do
-        [[ -s "$dir/$name" ]] \
+        [[ -s "$dir/$name" ]] && grep -q '[^[:space:]]' "$dir/$name" \
             || die "SBOM publish gate: missing or empty $dir/$name"
     done
-    mios_ok "SBOM publish gate: non-empty CycloneDX, SPDX and three TSVs are present"
+    mios_ok "SBOM publish gate: verified CycloneDX (with components), SPDX (SPDXVersion) and three non-empty TSVs"
 }
 
 # Gate: assert the image carries every component [testing.smoke_components]
