@@ -941,6 +941,15 @@ pub mod native_build {
                         continue;
                     }
                     let alias_path = directory.join(alias_name);
+                    if prefix == root
+                        && std::fs::symlink_metadata(&alias_path)
+                            .is_ok_and(|metadata| metadata.file_type().is_file())
+                    {
+                        // In a source-root install this path may be a tracked
+                        // compatibility shim. Keep it intact; clean deployment
+                        // roots still receive the native alias below.
+                        continue;
+                    }
                     let temporary_link = directory.join(format!(
                         ".{}.link.{}-{}",
                         alias_name,
@@ -1032,6 +1041,40 @@ pub mod native_build {
                 install_verified(root.path(), &artifact, out.path(), "x86_64", &selected).is_err()
             );
             assert_eq!(std::fs::read(installed).unwrap(), bytes);
+        }
+
+        #[test]
+        fn source_root_install_preserves_regular_compatibility_shim() {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(root.path().join("usr/share/mios")).unwrap();
+            std::fs::write(
+                root.path().join("usr/share/mios/mios.toml"),
+                include_str!("../../../../usr/share/mios/mios.toml"),
+            )
+            .unwrap();
+            let selected = crate::NativeTarget {
+                workspace: "tools/native".into(),
+                package: "fixture".into(),
+                binary: "fixture".into(),
+                category: "cli".into(),
+                install_dir: "/usr/bin".into(),
+                expose_bin: false,
+                compat_dirs: vec!["/usr/libexec/mios".into()],
+                named_aliases: vec![],
+                platform: "linux".into(),
+            };
+            let source_shim = root.path().join("usr/libexec/mios/fixture");
+            std::fs::create_dir_all(source_shim.parent().unwrap()).unwrap();
+            let shim_bytes = b"#!/bin/sh\nexec mios-fixture-old \"$@\"\n";
+            std::fs::write(&source_shim, shim_bytes).unwrap();
+            let artifact = root.path().join("fixture");
+            std::fs::write(&artifact, crate::native_catalog_tests::static_pie()).unwrap();
+
+            install_verified(root.path(), &artifact, root.path(), "x86_64", &selected).unwrap();
+
+            assert_eq!(std::fs::read(&source_shim).unwrap(), shim_bytes);
+            assert!(!source_shim.is_symlink());
+            assert!(root.path().join("usr/bin/fixture").is_file());
         }
         #[test]
         fn directory_policy_rejects_traversal_and_symlink_escape() {
