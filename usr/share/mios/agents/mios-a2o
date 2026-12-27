@@ -210,38 +210,54 @@ RUNNER
 }
 
 cmd_a2a_dispatch(){
-  local name="${1:-}" eng="${2:-$ENGINE_DEFAULT}" work="${3:-$WORK_DEFAULT}" model="${4:-}" effort="${5:-}"
-  [ -n "$name" ] || die "Usage: dispatch --a2a <name> [engine] [workdir] [model] [effort]"
+  local lane="${1:-}" name="${2:-}" eng="${3:-$ENGINE_DEFAULT}" work="${4:-$WORK_DEFAULT}" model="${5:-}" effort="${6:-}" role="${7:-}"
+  [ -n "$lane" ] && [ -n "$name" ] || die "Usage: lane --a2a <lane_id> <name>"
+  case "$lane" in *[!A-Za-z0-9._-]*) die "Lane id must be slug [A-Za-z0-9._-]";; esac
   case "$name" in *[!A-Za-z0-9._-]*) die "Task name must be slug [A-Za-z0-9._-]";; esac
   mkdir -p "$PROMPTS" "$STATUS" "$LOGS" "$RUND"
   cat > "$PROMPTS/$name.txt"
   [ -s "$PROMPTS/$name.txt" ] || die "Empty prompt on stdin"
-  printf 'NAME=%s\nENGINE=%s\nWORK=%s\nMODEL=%s\nEFFORT=%s\nPROMPT_FILE=%s\nDISPATCH_TS=%s\n' \
-    "$name" "$eng" "$work" "$model" "$effort" "$PROMPTS/$name.txt" "$(date +%s)" > "$STATUS/$name.resume"
   echo "$eng" > "$STATUS/$name.engine"
   : > "$LOGS/$name.log"
   echo "$ start [$eng:a2a]" > "$STATUS/$name.running"
 
   local a2a_url="${MIOS_A2O_A2A_URL:-http://127.0.0.1:${MIOS_PORT_A2O_A2A:-8643}/a2a}"
+  local handoff_id="mios-a2o-${name}-$(date +%s%N)"
+  local a2a_timeout="${MIOS_A2O_A2A_TIMEOUT:-600}"
   local p_content; p_content="$(cat "$PROMPTS/$name.txt")"
-  local dispatched=0
+  local task_state=""
   if have curl; then
     local payload
-    payload="$(python3 -c "import json, sys; print(json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tasks/send', 'params': {'task_id': sys.argv[1], 'engine': sys.argv[2], 'work': sys.argv[3], 'model': sys.argv[4], 'effort': sys.argv[5], 'prompt': sys.argv[6]}}))" "$name" "$eng" "$work" "$model" "$effort" "$p_content" 2>/dev/null || true)"
+    payload="$(python3 -c "import json,sys; rid,lane,name,engine,work,model,effort,role,prompt=sys.argv[1:]; msg={'messageId':rid,'contextId':'mios-a2o:'+name,'role':'ROLE_USER','parts':[{'text':prompt,'mediaType':'text/plain'}],'metadata':{'mios.a2o.handoff':{'type':'mios.a2o.lane_handoff','version':1,'lane':lane,'name':name,'engine':engine,'workdir':work,'model':model,'effort':effort,'role':role}}}; print(json.dumps({'jsonrpc':'2.0','id':rid,'method':'message/send','params':{'message':msg,'configuration':{'acceptedOutputModes':['text/plain']}}}))" "$handoff_id" "$lane" "$name" "$eng" "$work" "$model" "$effort" "$role" "$p_content" 2>/dev/null || true)"
     if [ -n "$payload" ]; then
       local resp
-      resp="$(curl -s -m 5 -X POST -H "Content-Type: application/json" -d "$payload" "$a2a_url" 2>/dev/null || true)"
-      if [ -n "$resp" ] && [[ "$resp" == *"result"* ]]; then
-        echo "Dispatched over A2A JSON-RPC 2.0 to $a2a_url: task='$name' engine='$eng'"
+      resp="$(curl -sS -m "$a2a_timeout" -X POST -H "Content-Type: application/json" -d "$payload" "$a2a_url" 2>/dev/null || true)"
+      if [ -n "$resp" ]; then
+        task_state="$(python3 -c "import json,sys; r=json.loads(sys.argv[1]); t=(r.get('result') or {}).get('task') if isinstance(r,dict) else None; s=((t or {}).get('status') or {}).get('state') if isinstance(t,dict) else ''; ok=r.get('jsonrpc')=='2.0' and r.get('id')==sys.argv[2] and isinstance(t,dict) and isinstance(t.get('id'),str) and s in ('TASK_STATE_SUBMITTED','TASK_STATE_WORKING','TASK_STATE_COMPLETED','TASK_STATE_FAILED','TASK_STATE_CANCELED','TASK_STATE_REJECTED'); print(s if ok else '')" "$resp" "$handoff_id" 2>/dev/null || true)"
+      fi
+      if [ -n "$task_state" ]; then
         echo "$resp" >> "$LOGS/$name.log"
-        dispatched=1
+        if [ "$task_state" = TASK_STATE_COMPLETED ]; then
+          rm -f "$STATUS/$name.running"
+          echo 0 > "$STATUS/$name.status"
+          echo "A2A task completed: task='$name' engine='$eng' id='$handoff_id'"
+          return 0
+        fi
+        if [[ "$task_state" == TASK_STATE_FAILED || "$task_state" == TASK_STATE_CANCELED || "$task_state" == TASK_STATE_REJECTED ]]; then
+          rm -f "$STATUS/$name.running"
+          echo 1 > "$STATUS/$name.status"
+          echo "A2A task ended in $task_state: task='$name' id='$handoff_id'" >&2
+          return 1
+        fi
+        echo "A2A task accepted in $task_state: task='$name' id='$handoff_id'"
+        return 0
       fi
     fi
   fi
-  if [ "$dispatched" = 0 ]; then
-    echo "A2A endpoint unavailable ($a2a_url); degrading to local tmux dispatch"
-    cmd_dispatch "$name" "$eng" "$work" "$model" "$effort" < "$PROMPTS/$name.txt"
-  fi
+  rm -f "$STATUS/$name.running"
+  echo 1 > "$STATUS/$name.status"
+  echo "Typed A2A handoff failed or returned an invalid Task ($a2a_url); no local tmux dispatch was attempted" >&2
+  return 1
 }
 
 cmd_lane(){
@@ -281,7 +297,7 @@ cmd_lane(){
       ;;
   esac
   if [ "$a2a_mode" = 1 ]; then
-    cmd_a2a_dispatch "$name" "$eng" "$WORK_DEFAULT" "$mdl" "$eff"
+    cmd_a2a_dispatch "$lane" "$name" "$eng" "$WORK_DEFAULT" "$mdl" "$eff" "$role"
   else
     cmd_dispatch "$name" "$eng" "$WORK_DEFAULT" "$mdl" "$eff"
   fi
@@ -495,7 +511,7 @@ case "$sub" in
   help|-h|--help)
     echo "Mios-a2o — ORCHESTRATOR || sub-agents tmux frontier"
     echo "  frontier                             launch the war-room"
-    echo "  lane <a|b> <name>                    dispatch to a sub-agent role; prompt on stdin"
+    echo "  lane [--a2a] <a|b> <name>             dispatch to a sub-agent role; prompt on stdin"
     echo "  dispatch <name> [engine] [workdir] [model] [effort]   run a task in its own window"
     echo "  resume                               resume in-flight checkpointed tasks across restart"
     echo "  follow [name] ["
