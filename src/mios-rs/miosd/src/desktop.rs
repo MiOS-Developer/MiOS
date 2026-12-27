@@ -74,7 +74,7 @@ impl SidebarPolicy {
         if !enabled {
             return Ok(None);
         }
-        let base = "mcp.tmux.workspace";
+        let base = "terminal.desktop.layout.workspace";
         let share = |name: &str| -> Result<f64, String> {
             let key = format!("{base}.layout.{name}");
             at(doc, &key)?
@@ -503,7 +503,7 @@ impl StartConfig {
         if !basename(&socket_name) || !basename(&session_name) {
             return Err("desktop socket_name and session_name must be safe basenames".into());
         }
-        if at(doc, "keybindings.socket_name")
+        if at(doc, "terminal.desktop.namespace")
             .ok()
             .and_then(Value::as_str)
             == Some(socket_name.as_str())
@@ -515,9 +515,9 @@ impl StartConfig {
             );
         }
         let binary = PathBuf::from(string(doc, &format!("{section}.binary"))?);
-        let socket_root = PathBuf::from(string(doc, "terminal.socket_root")?);
+        let socket_root = PathBuf::from(string(doc, "terminal.desktop.socket_root")?);
         if !binary.is_absolute() || !socket_root.is_absolute() {
-            return Err("desktop.binary and terminal.socket_root must be absolute".into());
+            return Err("desktop.binary and terminal.desktop.socket_root must be absolute".into());
         }
         let binary = binary
             .canonicalize()
@@ -3259,7 +3259,7 @@ canvas_help = "Apps: Alt-Space | Window actions: right-click a border"
         let mut doc: Value = include_str!("../../../../usr/share/mios/mios.toml")
             .parse()
             .unwrap();
-        doc["terminal"]["socket_root"] = Value::String(root.path().display().to_string());
+        doc["terminal"]["desktop"]["socket_root"] = Value::String(root.path().display().to_string());
         doc["keybindings"]["tmux"]["desktop"]["binary"] = Value::String("/usr/bin/true".into());
         let mut first = StartConfig::read(root.path(), &doc).unwrap();
         let mut second = StartConfig::read(root.path(), &doc).unwrap();
@@ -3435,7 +3435,7 @@ canvas_help = "Apps: Alt-Space | Window actions: right-click a border"
             .starts_with("tmux-"));
         assert_ne!(cfg.socket, cfg.runtime);
         doc["keybindings"]["tmux"]["desktop"]["socket_name"] =
-            doc["keybindings"]["socket_name"].clone();
+            doc["terminal"]["desktop"]["namespace"].clone();
         assert!(StartConfig::read(root.path(), &doc)
             .unwrap_err()
             .contains("own socket"));
@@ -3767,7 +3767,7 @@ esac
 
         let mut doc = vendor();
         let sock_root_str = sock_root.to_str().unwrap().to_string();
-        doc["terminal"]["socket_root"] = Value::String(sock_root_str);
+        doc["terminal"]["desktop"]["socket_root"] = Value::String(sock_root_str);
         let desktop = doc["keybindings"]["tmux"]["desktop"]
             .as_table_mut()
             .unwrap();

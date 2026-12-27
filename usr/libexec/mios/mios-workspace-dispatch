@@ -29,7 +29,7 @@ def configure(data):
     values = [policy[k] for k in ("poll_s", "head_interval_s", "worker_interval_s", "busy_interval_s", "health_interval_s", "evidence_s", "deliverable_s")]
     if any(type(v) is not int or v <= 0 for v in values) or values[-1] <= values[-2]:
         raise ValueError("invalid workspace dispatch intervals")
-    socket, relative = data["keybindings"]["socket_name"], Path(data["mcp"]["agents"]["state_directory"])
+    socket, relative = data["terminal"]["desktop"]["namespace"], Path(data["mcp"]["agents"]["state_directory"])
     if not re.fullmatch(r"[A-Za-z0-9_-]+", socket) or relative.is_absolute() or not relative.parts or ".." in relative.parts:
         raise ValueError("invalid workspace socket or relay directory")
     POLL, HEAD_INTERVAL, WORKER_INTERVAL, BUSY_INTERVAL, PERIOD, EVIDENCE, DELIVERABLE = values

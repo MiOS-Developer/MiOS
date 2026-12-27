@@ -363,8 +363,8 @@ pub fn config(v: &Value, console: bool) -> Result<Cfg, String> {
         hidden: policy::hidden_session_prefixes(v)?,
         float_prefix: s(v, "keybindings.tmux.float.session_prefix")?,
         new_session_name,
-        socket: s(v, "keybindings.socket_name")?,
-        socket_root: s(v, "terminal.socket_root")?,
+        socket: s(v, "terminal.desktop.namespace")?,
+        socket_root: s(v, "terminal.desktop.socket_root")?,
         console,
         palette,
     };

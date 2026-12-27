@@ -125,14 +125,14 @@ pub fn settings_tokens(
 ) -> Result<HashMap<String, String>, TemplateError> {
     let mut map = HashMap::new();
     for name in ["identity"].into_iter().chain(section) {
-        let Some(table) = merged.get(name).and_then(toml::Value::as_table) else {
+        let Some(table) = walk_path(merged, name).and_then(toml::Value::as_table) else {
             continue;
         };
         for (key, value) in table {
             if matches!(value, toml::Value::Table(_) | toml::Value::Array(_)) {
                 continue;
             }
-            let token = format!("{name}_{key}");
+            let token = if name.contains('.') { format!("{name}.{key}") } else { format!("{name}_{key}") };
             let text = format_scalar(&token, value, LiteralStyle::Conf, 0..0, merged)?;
             map.insert(token, text);
         }
@@ -444,7 +444,7 @@ mod tests {
             .parse()
             .expect("committed source SSOT parses");
         for (section, template, artifact) in [
-            ("btop", "btop.conf.tmpl", "etc/btop/btop.conf"),
+            ("terminal.desktop.views.system.btop", "btop.conf.tmpl", "etc/btop/btop.conf"),
             ("gitconfig", "gitconfig.tmpl", "etc/skel/.gitconfig"),
         ] {
             let tokens = settings_tokens(&merged, Some(section)).expect("settings tokens");

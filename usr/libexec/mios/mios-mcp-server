@@ -800,7 +800,7 @@ def _native_ancestry_head_context():
             current = parent
         if len(chain) < 3:
             return None
-        socket_name = mios_toml.load_merged()["keybindings"]["socket_name"]
+        socket_name = mios_toml.load_merged()["terminal"]["desktop"]["namespace"]
         if not re.fullmatch(r"[A-Za-z0-9_-]+", socket_name):
             return None
         sockets = (Path(f"/run/user/{uid}/tmux-{uid}/{socket_name}"),
@@ -875,12 +875,12 @@ def _human_tmux_context(socket_path=None, pane=None):
     pane = pane or os.environ.get("MIOS_TMUX_UI_PANE")
     if not socket_path and not pane:
         return _native_ancestry_head_context()
-    keys = mios_toml.load_merged()["keybindings"]
+    keys = mios_toml.load_merged()["terminal"]["desktop"]
     path = Path(socket_path or "")
     ambient = os.environ.get("TMUX", "").rsplit(",", 2)
     witnessed = (len(ambient) == 3 and ambient[0] == str(path)
                  and ambient[1].isdigit() and os.environ.get("TMUX_PANE") == pane)
-    native = path.name == keys["socket_name"]
+    native = path.name == keys["namespace"]
     if (not path.is_absolute() or len(os.fsencode(path)) >= 104
             or not (native or witnessed) or path.resolve() != path
             or not re.fullmatch(r"%\d+", pane or "")):
@@ -913,7 +913,7 @@ def _human_tmux_context(socket_path=None, pane=None):
             or not re.fullmatch(r"@\d+", fields[3]) or not fields[4].isdigit()
             or (witnessed and fields[4] != ambient[1])
             or fields[1].startswith("mios-workspace-")
-            or (not native and not witnessed and fields[1] != keys["terminal_session"])):
+            or (not native and not witnessed and fields[1] != keys["session"])):
         raise ValueError("desktop pane is not in the native MiOS session")
     return {"socket": str(path), "pane": pane, "window": fields[3], "session": fields[1],
             "tmux": f"{path},{fields[4]},0"}
@@ -977,7 +977,7 @@ def _workspace_call(action, ui=None, **arguments):
         # border geometry after Gen/Sync publishes a new workspace policy.
         mios_toml.clear_cache()
     data = mios_toml.load_merged()
-    session = data["keybindings"]["terminal_session"]
+    session = data["terminal"]["desktop"]["session"]
     if ui and ui.get("session"):
         session = ui["session"]
     elif os.environ.get("TMUX"):
@@ -1015,7 +1015,7 @@ def _workspace_call(action, ui=None, **arguments):
     # Resolve socket fallback
     socket = arguments.get("socket") or (ui and ui.get("socket")) or os.environ.get("MIOS_TMUX_UI_SOCKET") or os.environ.get("TMUX", "").split(",")[0]
     if not socket:
-        socket_name = data["keybindings"].get("socket_name", "mios-human")
+        socket_name = data["terminal"]["desktop"].get("namespace", "mios-human")
         try:
             res = subprocess.run(["tmux", "-L", socket_name, "display-message", "-p", "#{socket_path}"],
                                  capture_output=True, text=True, timeout=2)
@@ -1034,20 +1034,20 @@ def _workspace_call(action, ui=None, **arguments):
                     socket = str(candidate)
                     break
         if not socket:
-            socket = f"/run/user/{os.getuid()}/tmux-{os.getuid()}/{data['keybindings'].get('socket_name', 'mios-human')}" if hasattr(os, "getuid") else f"/tmp/{data['keybindings'].get('socket_name', 'mios-human')}"
+            socket = f"/run/user/{os.getuid()}/tmux-{os.getuid()}/{data['terminal']['desktop'].get('namespace', 'mios-human')}" if hasattr(os, "getuid") else f"/tmp/{data['terminal']['desktop'].get('namespace', 'mios-human')}"
     arguments["socket"] = socket
 
     # Resolve directory fallback
     if "directory" not in arguments:
         cwd = (ui and ui.get("directory")) or os.getcwd()
         if not os.path.isabs(cwd) or not os.path.isdir(cwd):
-            cwd = data.get("terminal", {}).get("start_directory", "/")
+            cwd = data["terminal"]["desktop"].get("start_directory", "/")
             if not os.path.isabs(cwd) or not os.path.isdir(cwd):
                 cwd = "/tmp"
         arguments["directory"] = cwd
 
-    request = {"action": action, "adapter": os.path.abspath(__file__), "adapter_python": data["mcp"]["python"], "workspace": data["mcp"]["tmux"]["workspace"],
-               "human_socket": data["keybindings"]["socket_name"],
+    request = {"action": action, "adapter": os.path.abspath(__file__), "adapter_python": data["mcp"]["python"], "workspace": {**data["mcp"]["tmux"]["workspace"], **data["terminal"]["desktop"]["layout"]["workspace"]},
+               "human_socket": data["terminal"]["desktop"]["namespace"],
                "session": session, **arguments}
     if ui:
         request.update(socket=ui.get("socket") or socket, head=ui["pane"])
@@ -2976,7 +2976,7 @@ def _agent_observation_request():
              os.environ.get("RUNTIME_DIRECTORY", "").split(":")[0], "/run/mios-tmux",
              f"/tmp/mios-tmux-{os.getuid()}", f"/tmp/tmux-{os.getuid()}"]
     return {"action": "observe", "config": config, "observation": {
-        **observation, "human_socket": data["keybindings"]["socket_name"],
+        **observation, "human_socket": data["terminal"]["desktop"]["namespace"],
         "agent_kinds": [row["name"] for row in _agent_cli_config()["tools"]],
         "socket_roots": sorted({root for root in roots if root and os.path.isabs(root)}),
         "colors": mios_toml.colors(data)}}
@@ -4731,7 +4731,7 @@ def _monitor_ui_request():
         binary_dir = "npm/bin" if row["kind"] == "npm" else "bin"
         return os.access(Path(data["agent_cli"]["linux_prefix"]) / binary_dir / row["name"], os.X_OK)
 
-    return {"workspace": data["mcp"]["tmux"]["workspace"], "colors": mios_toml.colors(data),
+    return {"workspace": {**data["mcp"]["tmux"]["workspace"], **data["terminal"]["desktop"]["layout"]["workspace"]}, "colors": mios_toml.colors(data),
             "observation_request": _agent_observation_request(), "state": str(_agent_relay_directory()),
             "observation_command": [data["mcp"]["python"], str(Path(__file__).resolve()),
                                     "--agent-cli", "--observe-stream"],

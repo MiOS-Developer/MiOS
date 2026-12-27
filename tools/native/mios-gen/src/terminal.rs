@@ -542,8 +542,9 @@ pub mod tmux_theme {
             let mut sockets = BTreeSet::new();
             let merged = mios_resolver::tolerant::resolve_tolerant(root)?;
             let human = merged
-                .get("keybindings")
-                .and_then(|v| v.get("socket_name"))
+                .get("terminal")
+                .and_then(|v| v.get("desktop"))
+                .and_then(|v| v.get("namespace"))
                 .and_then(toml::Value::as_str)
                 .ok_or("missing human tmux socket name")?;
             let mut roots = vec![

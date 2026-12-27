@@ -107,15 +107,13 @@ impl Config {
         };
         let ds = "mcp.tmux.workspace.dispatch";
         let fs = "mcp.tmux.workspace.feed";
-        let socket_name = f
-            .get("socket_name")
+        let socket_name = doc
+            .get("terminal")
+            .and_then(|v| v.get("desktop"))
+            .and_then(|v| v.get("namespace"))
             .and_then(Value::as_str)
-            .filter(|s| {
-                !s.is_empty()
-                    && s.chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-            })
-            .ok_or(format!("[{fs}].socket_name must be a plain tmux -L name"))?
+            .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .ok_or("[terminal.desktop].namespace must be a plain tmux -L name")?
             .to_owned();
         let tasks_file = f
             .get("tasks_file")
@@ -625,7 +623,7 @@ mod tests {
         let c = Config::from_ssot(&doc).unwrap();
         let f = &doc["mcp"]["tmux"]["workspace"]["feed"];
         assert_eq!(c.enabled, f["enabled"].as_bool().unwrap());
-        assert_eq!(c.socket_name, f["socket_name"].as_str().unwrap());
+        assert_eq!(c.socket_name, doc["terminal"]["desktop"]["namespace"].as_str().unwrap());
         assert_eq!(
             c.target_agents as i64,
             f["target_agents"].as_integer().unwrap()

@@ -969,8 +969,8 @@ class TestAgentProjection(unittest.TestCase):
 class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="mios-desktop-proof-")
-        self.socket = Path(self.directory.name) / relay.mios_toml.load_merged()["keybindings"]["socket_name"]
-        self.session = relay.mios_toml.load_merged()["keybindings"]["terminal_session"]
+        self.socket = Path(self.directory.name) / relay.mios_toml.load_merged()["terminal"]["desktop"]["namespace"]
+        self.session = relay.mios_toml.load_merged()["terminal"]["desktop"]["session"]
         self.head = self.tmux("new-session", "-d", "-s", self.session, "-x", "180", "-y", "48", "-P", "-F", "#{pane_id}", "/bin/bash --noprofile --norc")
         self.bridges = []
 

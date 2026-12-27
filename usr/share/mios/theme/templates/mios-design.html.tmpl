@@ -64,7 +64,7 @@ footer{padding:48px 0 64px;color:var(--soft)}
 <footer>Made from <code>usr/share/mios/mios.toml</code>. To change a value, use MiOS Settings.</footer>
 </main>
 <script>
-const T={"colors":@MIOS:json.colors@,"mcp.tmux.workspace.layout":@MIOS:json.mcp.tmux.workspace.layout@,"browser.zen":@MIOS:json.browser.zen@,
+const T={"colors":@MIOS:json.colors@,"terminal.desktop.layout.workspace.layout":@MIOS:json.terminal.desktop.layout.workspace.layout@,"browser.zen":@MIOS:json.browser.zen@,
 "desktop.hyprland.placement":@MIOS:json.desktop.hyprland.placement@,"desktop.hyprland.hypr3d.spawn":@MIOS:json.desktop.hyprland.hypr3d.spawn@,
 "theme.shell":@MIOS:json.theme.shell@,"theme.font":@MIOS:json.theme.font@,"theme.search":@MIOS:json.theme.search@,"theme.web":@MIOS:json.theme.web@,"theme.terminal":@MIOS:json.theme.terminal@,"theme.tmux":@MIOS:json.theme.tmux@,"theme.edge":@MIOS:json.theme.edge@,
 "desktop.hyprland.config.decoration":@MIOS:json.desktop.hyprland.config.decoration@,"desktop.hyprland.hyprglass.presets.mios":@MIOS:json.desktop.hyprland.hyprglass.presets.mios@,"desktop.hyprland.hyprglass.config":@MIOS:json.desktop.hyprland.hyprglass.config@,
@@ -72,14 +72,14 @@ const T={"colors":@MIOS:json.colors@,"mcp.tmux.workspace.layout":@MIOS:json.mcp.
 "desktop.hyprland.curves":@MIOS:json.desktop.hyprland.curves@,"desktop.hyprland.animations":@MIOS:json.desktop.hyprland.animations@,
 "desktop.topbar":@MIOS:json.desktop.topbar@,"desktop.dock":@MIOS:json.desktop.dock@,"desktop.notifications":@MIOS:json.desktop.notifications@,"desktop.pip_gravity":@MIOS:json.desktop.pip_gravity@,"desktop.mobile":@MIOS:json.desktop.mobile@,"desktop.scaling":@MIOS:json.desktop.scaling@,
 "desktop.portal.gecko.layout":@MIOS:json.desktop.portal.gecko.layout@};
-const PHI=@MIOS:mcp.tmux.workspace.golden_ratio@;
+const PHI=@MIOS:terminal.desktop.layout.workspace.golden_ratio@;
 const F={};(function walk(p,t){if(t&&typeof t==='object')for(const k in t)walk(p?p+'.'+k:k,t[k]);else F[p]=t})('',T);
 const val=p=>{let v=F[p],n=0;while(typeof v==='string'&&v in F&&n++<9)v=F[v];return v};
 const $=i=>document.getElementById(i),el=(t,x,c)=>{const e=document.createElement(t);if(x!=null)e.textContent=x;if(c)e.className=c;return e};
 const pct=x=>(x*100).toFixed(1).replace('.0','')+'%',r0=Math.round;
 const S='theme.shell.',gap=val(S+'edge_margin_px'),inset=val(S+'inset_px'),bar=val(S+'top_height_px'),dock=val(S+'dock_height_px'),R=val('desktop.hyprland.config.decoration.rounding');
 Object.assign(F,{'design.control_px':bar-2*inset,'design.tab_offset_px':R+Math.min(R,bar)/2+inset});
-const corner=h=>Math.min(R,h/2),L='mcp.tmux.workspace.layout.',P='desktop.hyprland.placement.',G='desktop.hyprland.hypr3d.spawn.';
+const corner=h=>Math.min(R,h/2),L='terminal.desktop.layout.workspace.layout.',P='desktop.hyprland.placement.',G='desktop.hyprland.hypr3d.spawn.';
 const col=val(L+'column_share'),chat=val(L+'chat_share'),slim=val(L+'monitor_share'),spiral=val(L+'spiral_share'),tall=val('browser.zen.compact_height_ratio'),A4=val(P+'aspect');
 
 /* A new window: a grid of text cells plus its frame, kept in proportion and inside the limits (mios-resolver, window opening). */

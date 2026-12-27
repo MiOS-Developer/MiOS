@@ -1,7 +1,7 @@
 // AI-hint: miosd sessions: explicit global tmux session selector (local and tailnet nodes), drawn as a mesh tree (each Blade or host with the nodes it runs nested under it: [terminal.sessions.hosted_on], shared addresses, WSL guests; every [tailscale.services].host_tags peer listed, silent devices SSH-only in a closed group) on four tabs (Systems, Remote desktop, Apps, All; Left/Right fold), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]: each MiOS host's IDE (code-server) row included; Windows hosts judged on their local-account facts and a TCP probe; Options pairs a Moonlight client by its PIN); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).
 // AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-terminal, usr/libexec/mios/mios-ttyd-launch, tools/native/mios-resolver/src/terminal_tuis.rs, src/mios-rs/miosd/src/remote_sessions.rs, src/mios-rs/miosd/src/stream_pair.rs
 //! Global tmux session selector (`miosd sessions`): the explicit picker (`mios-terminal --picker`).
-//! Lists [keybindings].socket_name sessions on this node and on tailnet MiOS
+//! Lists [terminal.desktop].namespace sessions on this node and on tailnet MiOS
 //! nodes ([terminal.sessions]), starts new bare Tmux-OS sessions, opens the MiOS AI workspace
 //! and the TUIs of [[terminal.tuis]] in Tmux-OS. The complete native desktop catalogue and\n//! freshly witnessed local/registered execution targets are searchable from the first screen.
 
@@ -674,9 +674,9 @@ fn config(root: &Path) -> Result<Config, String> {
         discovery_timeout_ms: integer(&v, "desktop.launch.overall_timeout_ms")?.clamp(1000, 60000)
             as u64,
         menu,
-        socket: string(&v, "keybindings.socket_name")?,
-        socket_root: string(&v, "terminal.socket_root")?,
-        default_session: string(&v, "keybindings.terminal_session")?,
+        socket: string(&v, "terminal.desktop.namespace")?,
+        socket_root: string(&v, "terminal.desktop.socket_root")?,
+        default_session: string(&v, "terminal.desktop.session")?,
         node_os,
         node_glob: string(&v, "terminal.sessions.node_host_glob")?,
         ssh_user: if user.is_empty() {
@@ -698,7 +698,7 @@ fn config(root: &Path) -> Result<Config, String> {
         console_term: console_term(&v),
         powershell: string(&v, "paths.powershell_exe")?,
         windows_tmux: string(&v, "terminal.windows.executable")?,
-        windows_socket: string(&v, "terminal.windows.socket_name")?,
+        windows_socket: string(&v, "terminal.desktop.env.windows.namespace")?,
         remote_term: string(&v, "theme.tmux.remote_term")?,
         palette: if console {
             // The kernel console has 8/16 colours: RGB would collapse; mios-controls uses the same set.
@@ -1441,7 +1441,7 @@ where
             // Older MiOS nodes retain their legacy human inventory. Resolve their own
             // SSOT socket policy over the exact same verified SSH transport.
             let legacy = format!(
-                "r=$(/usr/bin/mios-toml-get terminal socket_root) && s=$(/usr/bin/mios-toml-get keybindings socket_name) && TMUX_TMPDIR=\"$r\" tmux -u -L \"$s\" list-sessions -F {} 2>/dev/null; true",
+                "r=$(/usr/bin/mios-toml-get terminal.desktop socket_root) && s=$(/usr/bin/mios-toml-get terminal.desktop namespace) && TMUX_TMPDIR=\"$r\" tmux -u -L \"$s\" list-sessions -F {} 2>/dev/null; true",
                 shell_quote(FORMAT)
             );
             let out = run_ssh(&args, &legacy, deadline)

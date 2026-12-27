@@ -339,14 +339,16 @@ mod terminal_runtime {
         let doc = mios_resolver::resolve_merged(Some(root), false).map_err(|e| e.to_string())?;
         let base = doc
             .get("terminal")
+            .and_then(|v| v.get("desktop"))
             .and_then(|v| v.get("socket_root"))
             .and_then(toml::Value::as_str)
-            .ok_or("missing [terminal].socket_root")?;
+            .ok_or("missing [terminal.desktop].socket_root")?;
         let human = doc
-            .get("keybindings")
-            .and_then(|v| v.get("socket_name"))
+            .get("terminal")
+            .and_then(|v| v.get("desktop"))
+            .and_then(|v| v.get("namespace"))
             .and_then(toml::Value::as_str)
-            .ok_or("missing [keybindings].socket_name")?;
+            .ok_or("missing [terminal.desktop].namespace")?;
         if human.is_empty()
             || !human
                 .bytes()

@@ -1258,7 +1258,7 @@ check_dotfiles_projection() {
     fi
     if MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_HOST_TOML=/nonexistent.toml MIOS_USER_TOML=/nonexistent.toml python3 "$tool" check >/dev/null 2>"$ROOT/.dotfiles.err"; then
         rm -f "$ROOT/.dotfiles.err" 2>/dev/null || true
-        echo "[98-drift-checks]   every committed theme + settings surface projects from mios.toml [colors]/[btop]/[gitconfig]/[identity]/[dotfiles] SSOT"
+        echo "[98-drift-checks]   every committed theme + settings surface projects from mios.toml [colors]/[terminal.desktop.views.system.btop]/[gitconfig]/[identity]/[dotfiles] SSOT"
     else
         sed 's/^/    /' "$ROOT/.dotfiles.err" >&2 2>/dev/null || true
         rm -f "$ROOT/.dotfiles.err" 2>/dev/null || true

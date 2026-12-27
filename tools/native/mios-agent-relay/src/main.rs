@@ -1974,7 +1974,7 @@ fn workspace_number(config: &Value, name: &str, lower: u64, upper: u64) -> Resul
     val.and_then(|v| v.as_u64())
         .filter(|n| (lower..=upper).contains(n))
         .map(|n| n as usize)
-        .ok_or_else(|| format!("invalid [mcp.tmux.workspace].{name}"))
+        .ok_or_else(|| format!("invalid [terminal.desktop.layout.workspace].{name}"))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2060,13 +2060,13 @@ fn workspace_golden(config: &Value, available: usize, longer: bool) -> Result<us
         Some(value) => value
             .as_f64()
             .filter(|n| n.is_finite() && *n > 1.0 && *n < 2.0)
-            .ok_or("invalid [mcp.tmux.workspace].golden_ratio")?,
+            .ok_or("invalid [terminal.desktop.layout.workspace].golden_ratio")?,
     };
     let long = ((available as f64) / ratio).round() as usize;
     Ok(if longer { long } else { available - long })
 }
 
-// Tmux-OS layout policy ([mcp.tmux.workspace.layout]). Every key is optional:
+// Tmux-OS layout policy ([terminal.desktop.layout.workspace.layout]). Every key is optional:
 // an absent share derives from golden_ratio and the defaults reproduce the
 // established geometry (chat over metrics at left; monitor heading a clockwise
 // golden spiral of workers at right).
@@ -2113,9 +2113,9 @@ fn workspace_policy(config: &Value) -> Result<WorkspacePolicy, String> {
     let layout = match config.get("layout") {
         None | Some(Value::Null) => &empty,
         Some(value) if value.is_object() => value,
-        Some(_) => return Err("[mcp.tmux.workspace.layout] must be a table".into()),
+        Some(_) => return Err("[terminal.desktop.layout.workspace.layout] must be a table".into()),
     };
-    let invalid = |key: &str| format!("invalid [mcp.tmux.workspace.layout].{key}");
+    let invalid = |key: &str| format!("invalid [terminal.desktop.layout.workspace.layout].{key}");
     let share = |key: &str| -> Result<Option<f64>, String> {
         layout
             .get(key)
@@ -2358,7 +2358,7 @@ fn workspace_nested(
             }
             return Err("worker grid exceeds terminal dimensions".into());
         }
-        Some(_) => return Err("invalid [mcp.tmux.workspace].worker_layout".into()),
+        Some(_) => return Err("invalid [terminal.desktop.layout.workspace].worker_layout".into()),
     }
     if panes.len() == 1 {
         return rect.leaf(&panes[0]);
@@ -3168,7 +3168,7 @@ fn workspace_desktop_place_in(
         setting("keybindings.tmux.desktop.min_columns")?,
         setting("keybindings.tmux.desktop.min_rows")?,
     );
-    let config = at("mcp.tmux.workspace").ok_or("desktop workspace policy is missing")?;
+    let config = at("terminal.desktop.layout.workspace").ok_or("desktop workspace layout is missing")?;
     let spiral = mios_resolver::popup::SpiralPolicy::from_workspace(config)?;
     // A live receipt, not a global slot or an idle-looking pane, occupies a cell.
     let rows = tmux(&[
@@ -7008,7 +7008,7 @@ mod tmuxos_layout_tests {
         let Ok(text) = std::fs::read_to_string(path) else {
             return;
         };
-        let Some(start) = text.find("\n[mcp.tmux.workspace.layout]\n") else {
+        let Some(start) = text.find("\n[terminal.desktop.layout.workspace.layout]\n") else {
             return;
         };
         let body = &text[start + 1..];

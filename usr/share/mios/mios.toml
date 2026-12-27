@@ -3290,14 +3290,14 @@ fields = [
   { key = "keybindings.tmux.desktop.panel.enabled", label = "Persistent unified desktop monitor" },
   { key = "keybindings.tmux.desktop.panel.size_kind", options = ["menu", "window", "dialog", "tooltip"] },
   { key = "terminal.allow_root_session", label = "Allow a caller-owned root terminal" },
-  { key = "mcp.tmux.workspace.layout.left_roles", label = "Tmux-OS left column roles, top to bottom" },
-  { key = "mcp.tmux.workspace.layout.column_share", label = "Left column width share (0.1-0.9)" },
-  { key = "mcp.tmux.workspace.layout.chat_share", label = "Chat share of left column (0.1-0.9)" },
-  { key = "mcp.tmux.workspace.layout.monitor_share", label = "Monitor share of right region (0.1-0.9)" },
-  { key = "mcp.tmux.workspace.layout.monitor_min_rows", label = "Monitor minimum rows, floor of a slim monitor (3-40)" },
-  { key = "mcp.tmux.workspace.layout.spiral_share", label = "Spiral cell share (0.1-0.9)" },
-  { key = "mcp.tmux.workspace.layout.spiral_start", label = "Spiral start after monitor (right|down|left|up)" },
-  { key = "mcp.tmux.workspace.layout.spiral_depth", label = "Spiral depth, worker cells shown (1-8)" },
+  { key = "terminal.desktop.layout.workspace.layout.left_roles", label = "Tmux-OS left column roles, top to bottom" },
+  { key = "terminal.desktop.layout.workspace.layout.column_share", label = "Left column width share (0.1-0.9)" },
+  { key = "terminal.desktop.layout.workspace.layout.chat_share", label = "Chat share of left column (0.1-0.9)" },
+  { key = "terminal.desktop.layout.workspace.layout.monitor_share", label = "Monitor share of right region (0.1-0.9)" },
+  { key = "terminal.desktop.layout.workspace.layout.monitor_min_rows", label = "Monitor minimum rows, floor of a slim monitor (3-40)" },
+  { key = "terminal.desktop.layout.workspace.layout.spiral_share", label = "Spiral cell share (0.1-0.9)" },
+  { key = "terminal.desktop.layout.workspace.layout.spiral_start", label = "Spiral start after monitor (right|down|left|up)" },
+  { key = "terminal.desktop.layout.workspace.layout.spiral_depth", label = "Spiral depth, worker cells shown (1-8)" },
   { key = "mcp.tmux.enabled", text = "Native terminal tools in MiOS MCP" },
   { key = "mcp.tmux.binary", text = "Installed upstream executable" },
   { key = "mcp.tmux.max_slots", text = "Private slots per client" },
@@ -3553,7 +3553,7 @@ fields = [
   { key = "mons.zoom_transition_frames", min = 1, max = 60 },
   { key = "mons.hud_minimal_width", label = "Automatic minimal HUD below this width (cells)", min = 20, max = 200 },
   { key = "mons.hud_minimal_height", label = "Automatic minimal HUD below this height (cells)", min = 8, max = 80 },
-  { key = "mcp.tmux.workspace.portrait_ratio_percent", label = "Workspace portrait aspect threshold (%)", min = 100, max = 400 },
+  { key = "terminal.desktop.layout.workspace.portrait_ratio_percent", label = "Workspace portrait aspect threshold (%)", min = 100, max = 400 },
   { key = "mons.animation_frame_ms", label = "Pet animation frame interval (ms)", min = 40, max = 2000 },
   { key = "mons.camera.follow_half_life_ms", min = 20, max = 1000 },
   { key = "mons.camera.motion_frame_ms", label = "Camera motion redraw interval (ms)", min = 16, max = 140 },
@@ -3606,7 +3606,7 @@ fields = [
   { key = "mons.game.training.personality_colors.sunny", min = 0, max = 15 },
   { key = "mons.game.training.personality_colors.refined", min = 0, max = 15 },
   { key = "mons.game.training.personality_colors.protective", min = 0, max = 15 },
-  { key = "terminal.default_action", options = ["ai", "terminal"] },
+  { key = "terminal.desktop.default_action", options = ["ai", "terminal"] },
   { key = "terminal.desktop.env.default.views", label = "Desktop views shown by default" },
   { key = "terminal.desktop.views.agents.order", min = 0 },
   { key = "terminal.desktop.views.system.order", min = 0 },
@@ -3617,14 +3617,14 @@ fields = [
   { key = "theme.cursor_shape", options = ["filledBox", "bar", "emptyBox", "underscore", "vintage", "doubleUnderscore"] },
   { key = "theme.scrollbar_state", options = ["hidden", "visible", "always"] },
   { key = "theme.launch_mode", options = ["focus", "default", "maximized", "maximizedFocus", "fullscreen", "focusFullscreen"] },
-  { key = "terminal.monitor.agent_poll_s", decimal = true, min = 1 },
-  { key = "terminal.monitor.git_poll_s", decimal = true, label = "Dashboard git status poll interval (seconds)", min = 1 },
-  { key = "terminal.monitor.desktop_panel.default_view", options = ["agents", "system", "logs", "tasks", "input"] },
-  { key = "terminal.monitor.desktop_panel.compact_columns", min = 1 },
-  { key = "terminal.monitor.desktop_panel.compact_rows", min = 1 },
-  { key = "terminal.monitor.desktop_panel.overview_columns", label = "Side-by-side monitor minimum columns", min = 1 },
-  { key = "terminal.monitor.desktop_panel.overview_rows", label = "Side-by-side monitor minimum rows", min = 1 },
-  { key = "terminal.monitor.desktop_panel.poll_s", decimal = true, min = 1 },
+  { key = "terminal.desktop.views.agents.poll_s", decimal = true, min = 1 },
+  { key = "terminal.desktop.views.logs.poll_s", decimal = true, label = "Dashboard git status poll interval (seconds)", min = 1 },
+  { key = "terminal.desktop.views.agents.panel.default_view", options = ["agents", "system", "logs", "tasks", "input"] },
+  { key = "terminal.desktop.views.agents.panel.compact_columns", min = 1 },
+  { key = "terminal.desktop.views.agents.panel.compact_rows", min = 1 },
+  { key = "terminal.desktop.views.agents.panel.overview_columns", label = "Side-by-side monitor minimum columns", min = 1 },
+  { key = "terminal.desktop.views.agents.panel.overview_rows", label = "Side-by-side monitor minimum rows", min = 1 },
+  { key = "terminal.desktop.views.agents.panel.poll_s", decimal = true, min = 1 },
   { key = "agent_cli.interaction.enabled", label = "Client fullscreen projection enabled" },
   { key = "agent_cli.interaction.clients.agy.values.altScreenMode", label = "Native client screen mode" },
   { key = "agent_cli.interaction.clients.gemini.values.ui.useAlternateBuffer", label = "Alternate terminal buffer" },
@@ -4344,6 +4344,126 @@ fields = [
   { key = "deployment.target_gce", label = "Google Compute Engine" },
   { key = "deployment.target_pxe_tar_xz", label = "PXE network-boot tarball" },
   { key = "keybindings.global.bindings", label = "Shortcuts", keep = ["app-drawer", "terminal", "close-window", "toggle-placement", "fullscreen", "hypr3d-toggle", "keymap", "vm-passthrough-toggle", "vm-fullscreen", "vm-command-modifier"], entry = { id = "", label = "", tier = 1, chord = "", action = "", realized_by = "hyprland", passthrough = ["vm-passthrough"], mouse = "none", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } } },
+  { key = "terminal.desktop.schema" },
+  { key = "terminal.desktop.namespace" },
+  { key = "terminal.desktop.session" },
+  { key = "terminal.desktop.socket_root" },
+  { key = "terminal.desktop.start_directory" },
+  { key = "terminal.desktop.environments" },
+  { key = "terminal.desktop.layout.head_roles" },
+  { key = "terminal.desktop.layout.views_order" },
+  { key = "terminal.desktop.layout.workspace.desktop_border_lines" },
+  { key = "terminal.desktop.layout.workspace.compact_border_lines" },
+  { key = "terminal.desktop.layout.workspace.desktop_border_status" },
+  { key = "terminal.desktop.layout.workspace.compact_border_status" },
+  { key = "terminal.desktop.layout.workspace.desktop_border_format" },
+  { key = "terminal.desktop.layout.workspace.compact_border_format" },
+  { key = "terminal.desktop.layout.workspace.golden_ratio" },
+  { key = "terminal.desktop.layout.workspace.remote_compact" },
+  { key = "terminal.desktop.layout.workspace.resource_min_columns" },
+  { key = "terminal.desktop.layout.workspace.resource_min_rows" },
+  { key = "terminal.desktop.layout.workspace.resource_command" },
+  { key = "terminal.desktop.layout.workspace.head_percent" },
+  { key = "terminal.desktop.layout.workspace.desktop_min_columns" },
+  { key = "terminal.desktop.layout.workspace.desktop_min_rows" },
+  { key = "terminal.desktop.layout.workspace.minimum_head_rows" },
+  { key = "terminal.desktop.layout.workspace.worker_layout" },
+  { key = "terminal.desktop.layout.workspace.worker_min_columns" },
+  { key = "terminal.desktop.layout.workspace.worker_min_rows" },
+  { key = "terminal.desktop.layout.workspace.workers_window_name" },
+  { key = "terminal.desktop.layout.workspace.window_name" },
+  { key = "terminal.desktop.layout.workspace.layout.worker_layout" },
+  { key = "terminal.desktop.layout.workspace.layout.all_workers_min_columns" },
+  { key = "terminal.desktop.layout.workspace.layout.all_workers_min_rows" },
+  { key = "terminal.desktop.layout.workspace.layout.all_workers_head_columns" },
+  { key = "terminal.desktop.layout.workspace.layout.portrait_monitor_share" },
+  { key = "terminal.desktop.layout.workspace.layout.compact_monitor_share" },
+  { key = "terminal.desktop.layout.workspace.layout.spiral_turn" },
+        { key = "terminal.desktop.layout.monitor.cols" },
+  { key = "terminal.desktop.layout.monitor.rows" },
+  { key = "terminal.desktop.layout.monitor.worker_split_percent" },
+  { key = "terminal.desktop.views.agents.label" },
+  { key = "terminal.desktop.views.agents.window_name" },
+  { key = "terminal.desktop.views.agents.max_rows" },
+  { key = "terminal.desktop.views.system.label" },
+  { key = "terminal.desktop.views.system.btop.presets" },
+  { key = "terminal.desktop.views.system.btop.shown_boxes" },
+  { key = "terminal.desktop.views.system.btop.update_ms" },
+  { key = "terminal.desktop.views.system.btop.theme_background" },
+  { key = "terminal.desktop.views.system.btop.truecolor" },
+  { key = "terminal.desktop.views.system.btop.force_tty" },
+  { key = "terminal.desktop.views.system.btop.vim_keys" },
+  { key = "terminal.desktop.views.system.btop.rounded_corners" },
+  { key = "terminal.desktop.views.system.btop.graph_symbol" },
+  { key = "terminal.desktop.views.system.btop.graph_symbol_cpu" },
+  { key = "terminal.desktop.views.system.btop.graph_symbol_gpu" },
+  { key = "terminal.desktop.views.system.btop.graph_symbol_mem" },
+  { key = "terminal.desktop.views.system.btop.graph_symbol_net" },
+  { key = "terminal.desktop.views.system.btop.graph_symbol_proc" },
+  { key = "terminal.desktop.views.system.btop.proc_sorting" },
+  { key = "terminal.desktop.views.system.btop.proc_reversed" },
+  { key = "terminal.desktop.views.system.btop.proc_tree" },
+  { key = "terminal.desktop.views.system.btop.proc_colors" },
+  { key = "terminal.desktop.views.system.btop.proc_gradient" },
+  { key = "terminal.desktop.views.system.btop.proc_filter_kernel" },
+  { key = "terminal.desktop.views.system.btop.proc_per_core" },
+  { key = "terminal.desktop.views.system.btop.proc_mem_bytes" },
+  { key = "terminal.desktop.views.system.btop.proc_cpu_graphs" },
+  { key = "terminal.desktop.views.system.btop.proc_info_smaps" },
+  { key = "terminal.desktop.views.system.btop.proc_left" },
+  { key = "terminal.desktop.views.system.btop.proc_filter" },
+  { key = "terminal.desktop.views.system.btop.cpu_graph_upper" },
+  { key = "terminal.desktop.views.system.btop.cpu_graph_lower" },
+  { key = "terminal.desktop.views.system.btop.cpu_invert_lower" },
+  { key = "terminal.desktop.views.system.btop.cpu_single_graph" },
+  { key = "terminal.desktop.views.system.btop.cpu_bottom" },
+  { key = "terminal.desktop.views.system.btop.show_uptime" },
+  { key = "terminal.desktop.views.system.btop.check_temp" },
+  { key = "terminal.desktop.views.system.btop.cpu_sensor" },
+  { key = "terminal.desktop.views.system.btop.show_coretemp" },
+  { key = "terminal.desktop.views.system.btop.cpu_core_map" },
+  { key = "terminal.desktop.views.system.btop.custom_cpu_name" },
+  { key = "terminal.desktop.views.system.btop.show_cpu_freq" },
+  { key = "terminal.desktop.views.system.btop.clock_format" },
+  { key = "terminal.desktop.views.system.btop.background_update" },
+  { key = "terminal.desktop.views.system.btop.custom_filters" },
+  { key = "terminal.desktop.views.system.btop.show_swap" },
+  { key = "terminal.desktop.views.system.btop.swap_disk" },
+  { key = "terminal.desktop.views.system.btop.show_disks" },
+  { key = "terminal.desktop.views.system.btop.only_physical" },
+  { key = "terminal.desktop.views.system.btop.use_fstab" },
+  { key = "terminal.desktop.views.system.btop.zfs_hide_datasets" },
+  { key = "terminal.desktop.views.system.btop.disk_free_priv" },
+  { key = "terminal.desktop.views.system.btop.show_io_stat" },
+  { key = "terminal.desktop.views.system.btop.io_mode" },
+  { key = "terminal.desktop.views.system.btop.io_graph_combined" },
+  { key = "terminal.desktop.views.system.btop.io_graph_speeds" },
+  { key = "terminal.desktop.views.system.btop.net_download" },
+  { key = "terminal.desktop.views.system.btop.net_upload" },
+  { key = "terminal.desktop.views.system.btop.net_auto" },
+  { key = "terminal.desktop.views.system.btop.net_sync" },
+  { key = "terminal.desktop.views.system.btop.net_iface" },
+  { key = "terminal.desktop.views.system.btop.show_battery" },
+  { key = "terminal.desktop.views.system.btop.selected_battery" },
+  { key = "terminal.desktop.views.system.btop.show_battery_watts" },
+  { key = "terminal.desktop.views.system.btop.log_level" },
+  { key = "terminal.desktop.views.system.dashboard.probe_timeout_ms" },
+  { key = "terminal.desktop.views.system.dashboard.facts_timeout_ms" },
+  { key = "terminal.desktop.views.system.dashboard.title" },
+  { key = "terminal.desktop.views.system.dashboard.show_title" },
+  { key = "terminal.desktop.views.system.dashboard.show_logo" },
+  { key = "terminal.desktop.views.system.dashboard.show_verb_hints" },
+  { key = "terminal.desktop.views.system.dashboard.verb_hint" },
+  { key = "terminal.desktop.views.system.dashboard.show_services" },
+  { key = "terminal.desktop.views.system.dashboard.rows" },
+  { key = "terminal.desktop.views.logs.label" },
+  { key = "terminal.desktop.views.tasks.label" },
+  { key = "terminal.desktop.views.input.label" },
+  { key = "terminal.desktop.env.windows.namespace" },
+  { key = "terminal.desktop.env.windows.monitor_backend" },
+  { key = "terminal.desktop.env.windows.monitor_window_name" },
+  { key = "terminal.desktop.env.windows.monitor_title" },
+  { key = "terminal.desktop.env.windows.session" },
 ]
 # Not for the person's own layer: only the shipped file and the machine's own files may set these.
 fixed = ["portal.status.snapshot_dir", "portal.status.repo_root", "portal.status.index_dir", "portal.status.probe_timeout_s", "portal.status.request_timeout_s", "settings_page", "security.secret_keys", "security.operator_tier", "security.web_fetch_private_hosts", "mcp.agents.external_registration_kinds", "users", "accounts"]
@@ -7624,7 +7744,6 @@ max_state_bytes = 2097152
 refresh_s = 5
 # Receipt window only; agent/session/subagent inventories are never truncated.
 max_rows = 32
-window_name = "MiOS Agents"
 
 # Coordinator lease: identities are relay registrations; the relay refuses
 # values breaking lease_duration_s > renew_interval_s > 1.2 x probe_interval_s.
@@ -8269,21 +8388,10 @@ patterns = ["mios-install-*.log", "mios-build-*.log", "deploy*.log", "build*.log
 [mcp.tmux.workspace]
 global_sessions = true
 # Frameless tiles retain tmux topology; their top edge is the shared MiOS header.
-desktop_border_lines = "single"
-compact_border_lines = "single"
-desktop_border_status = "top"
-compact_border_status = "top"
-desktop_border_format = "#{E:@mios-pane-header}"
-compact_border_format = "#{E:@mios-compact-pane-header}"
-golden_ratio = 1.618033988749895
-remote_compact = false # Use viewport geometry on SSH; true explicitly forces compact.
 # Cell budgets, rather than inferred physical DPI, choose the desktop viewport.
 # Desktop: chat above processes at left; Agents and nested workers at right.
 # Compact: Agents above chat; reserve the right workspace only when it fits.
-resource_min_columns = 60
 # The shipped btop configuration shows the proc box, which needs 16 usable rows.
-resource_min_rows = 16
-resource_command = "exec btop --config /etc/btop/btop.conf --themes-dir /etc/btop/themes"
 enabled = true
 tui_python = "python3"         # shared Fedora Textual/Rich packages
 head_agent = ""                # empty opens the client chooser; NAME bypasses it
@@ -8293,21 +8401,11 @@ worker_panes = 4
 empty_spawn_cell = true
 empty_spawn_cell_label = "Agents"
 # Golden ratio: the head's share (38.2%) of EVERY head/monitor split -- this
-# workspace and the Windows Terminal monitor ([terminal.monitor]). The monitor
+# workspace and the Windows Terminal monitor ([terminal.desktop.layout.monitor]). The monitor
 # takes the rest: on the RIGHT in landscape, on TOP in portrait.
-head_percent = 38
 desktop_head_percent = 38
-desktop_min_columns = 160
 # tmux window rows exclude its status line: a 160x40 client normally owns a
 # 160x39 workspace. Head, resource and worker pane budgets stay independent.
-desktop_min_rows = 39
-portrait_ratio_percent = 200
-minimum_head_rows = 16
-worker_layout = "balanced"    # adaptive readable worker grid; spiral remains an explicit option
-worker_min_columns = 36
-worker_min_rows = 8
-workers_window_name = "MiOS AI Workers"
-window_name = "MiOS AI"
 introduction = "Choose a head CLI. Use MiOS-MCP and tmux-mcp to coordinate visible workers."
 selection_hint = "Client number/name; n/p: pages; q: close."
 navigation_hint = "Ctrl-b w: choose windows/panes; arrows: expand tree. Ctrl-b z: zoom. Ctrl-b o: next pane. Ctrl-b g: live agents."
@@ -8318,29 +8416,6 @@ navigation_hint_compact = "Ctrl-b o: agent; f: compact/auto; w: panes; z: zoom."
 # agents observer) heads a golden-ratio (Fibonacci) spiral of worker cells.
 # Each *_share is the named pane's fraction of its split (0.1-0.9); remove a share
 # to derive it from golden_ratio. New workspaces and every relayout use this table.
-[mcp.tmux.workspace.layout]
-worker_layout = "grid"              # stable slot order in equal tiles
-all_workers_min_columns = 20
-all_workers_min_rows = 8
-all_workers_head_columns = 34
-left_roles = ["chat", "metrics"]     # top to bottom; either order
-column_share = 0.3819660112501051    # left column width (1 - 1/phi)
-chat_share = 0.6180339887498949      # chat rows within the left column (1/phi)
-monitor_share = 0.2360679774997897   # slim 1/phi^3 strip (operator sketch 3: "slim this!"): the agents spiral (desktop) / head agent (compact, portrait) take the rest
-monitor_min_rows = 8                 # floor that keeps the slim monitor readable (3-40; minimum_head_rows still wins)
-portrait_monitor_share = 0.6180339887498949 # portrait role swap: Monitor 61.8% above Chat 38.2%
-compact_monitor_share = 0.2360679774997897  # compact landscape SSH: slim 23.6% / 8-row floor above Chat
-spiral_share = 0.6180339887498949    # each worker cell's share of the remaining spiral
-spiral_start = "down"                # where the remainder goes after the monitor: right|down|left|up (down = monitor on top)
-spiral_turn = "clockwise"            # clockwise | counterclockwise
-# Leave spiral_depth unset so the active viewport determines the visible worker count.
-
-# Head (top-left chat pane) = the workspace ORCHESTRATOR, for every harness.
-# The operator talks only to the head; it spawns, briefs and relays to the
-# worker panes on the right (tmux-mcp slots) and to relay agents on other nodes
-# (MiOS-MCP agent relay). Any catalogued CLI, or the local MIOS_AI_ENDPOINT via
-# a catalogued CLI, can be head: the chooser / head_agent launch sets
-# MIOS_AGENT_ROLE=head and `mios agent NAME` hands the brief below to the CLI.
 [mcp.tmux.workspace.worker_prompt_args]
 claude = ["{prompt}"]                # workers keep the task as their first message; only the head gets it as a system prompt
 codex = ["--disable", "daemon_auto_start", "{prompt}"]
@@ -8409,7 +8484,6 @@ grok = "type"
 # dispatch.busy_interval_s. Panes with no agent in them are not counted. Operator ask, Dec 17: "all agents should have a global goal".
 [mcp.tmux.workspace.feed]
 enabled = true
-socket_name = "mios-human"
 target_agents = 50
 tasks_file = "tasks.jsonl"
 max_tasks = 5
@@ -8509,8 +8583,6 @@ windows_hotkey_modifier = "CTRL+ALT+SHIFT"
 vscode_allow_chords = false
 vscode_allow_mnemonics = false
 vscode_passthrough_commands = ["workbench.action.toggleSidebarVisibility"]
-terminal_session = "mios"
-socket_name = "mios-human"           # the controller's tmux: actions target clients on this server (tmux -L)
 escape_time_ms = 50
 repeat_time_ms = 500
 history_limit = 50000
@@ -8729,7 +8801,7 @@ size_kind = "menu" # shared [terminal.popups] launch scale, fitted to the actual
 min_canvas_rows_source = "keybindings.tmux.desktop.min_rows" # reserve the lower work area plus native float borders
 
 [keybindings.tmux.desktop.sidebar]
-enabled = true # uses existing [mcp.tmux.workspace.layout] roles/shares and compact thresholds
+enabled = true # uses existing [terminal.desktop.layout.workspace.layout] roles/shares and compact thresholds
 
 [keybindings.tmux.desktop.source]
 # MiOS-Tmux floats: "latest" resolves at every bake to the newest upstream release (the forge's
@@ -20342,9 +20414,6 @@ clone_root          = "C:\\"
 [terminal]
 allow_root_session = true
 windows_tmux_backend = "wsl" # native Rust launcher uses the authenticated Linux namespace
-socket_root         = "/tmp"  # tmux namespaces are private tmux-UID children
-default_action      = "ai"    # the single launcher enters the unified tmux workspace
-start_directory     = "/"     # deployed MiOS root, never the Windows shim directory
 cols                = 80
 rows                = 20      # 20 = MiOS portal-feel default; 30 for taller "console" feel
 scrollback_rows     = 9000
@@ -20678,9 +20747,7 @@ command_timeout_ms = 3000 # bounded control clients; never kill an existing tmux
 backend = "native-tmux"
 executable = "tmux.exe"   # fallback: a tmux found on PATH
 mios_tmux = 'MiOS\bin\mios-tmux.exe'   # the native MiOS-Tmux, under %LOCALAPPDATA%; preferred whenever it is installed
-socket_name = "mios-windows"
 glyph_mode = "auto" # nerd only after the native client font is verified; ascii is always safe
-session_name = "MiOS-WIN"
 shell = "cmd.exe"
 # The terminal verbs need a logind user session (the terminal desktop, systemd --user units), and
 # `wsl.exe -u <user>` lands outside logind. With login_handoff they enter the guest as root through
@@ -20700,44 +20767,88 @@ height              = 1000
 cols                = 80
 rows                = 40      # taller for install output + readme
 
-[terminal.monitor]
-# Native agent observation runs independently of UI rendering cadence.
-agent_poll_s = 10
-# Root-tree git status for the dashboard footer. Every open dashboard shares one
-# probe per interval (private runtime cache), so extra panes add no extra scans.
-git_poll_s = 30
-windows_backend     = "windows-terminal" # native renderer preserves head/monitor and fullscreen 1+4 layouts
-window_name         = "MiOS-Monitor"
-title               = "MiOS Build Monitor"
-cols                = 80
-rows                = 20      # 80x20 is the native SSOT size globally
-worker_split_percent    = 50  # fullscreen right-side worker grid
-
-# [terminal.desktop] -- the terminal desktop's single family (task 3625).
-# Namespace/session, layout and views read from here; [terminal.desktop.env.<id>]
-# holds per-environment overrides (an absent key inherits the base value).
-# Absorption of the legacy keys ([keybindings].socket_name, [terminal].socket_root,
-# [mcp.tmux.workspace] geometry, [terminal.monitor], [mcp.agents.observation],
-# [dashboard], [btop]) lands as each reader is repointed; this table is the
-# destination, and [terminal.monitor] is the one schema shared with mios-bootstrap.
 [terminal.desktop]
 schema = 1
-absorbs = ["keybindings.socket_name", "terminal.socket_root", "terminal.windows", "mcp.tmux.workspace.layout", "terminal.monitor", "mcp.agents.observation", "dashboard", "btop"]
+namespace = "mios-human"
+session = "mios"
+socket_root = "/tmp"
+start_directory = "/"
+default_action = "ai"
 environments = ["sysrescue", "vm", "wsl", "cloud", "windows"]
 
 [terminal.desktop.layout]
 head_roles = ["chat", "metrics"]
 views_order = ["agents", "system", "logs", "tasks", "input"]
 
+[terminal.desktop.layout.workspace]
+desktop_border_lines = "single"
+compact_border_lines = "single"
+desktop_border_status = "top"
+compact_border_status = "top"
+desktop_border_format = "#{E:@mios-pane-header}"
+compact_border_format = "#{E:@mios-compact-pane-header}"
+golden_ratio = 1.618033988749895
+remote_compact = false # Use viewport geometry on SSH; true explicitly forces compact.
+resource_min_columns = 60
+resource_min_rows = 16
+resource_command = "exec btop --config /etc/btop/btop.conf --themes-dir /etc/btop/themes"
+head_percent = 38
+desktop_min_columns = 160
+desktop_min_rows = 39
+portrait_ratio_percent = 200
+minimum_head_rows = 16
+worker_layout = "balanced"    # adaptive readable worker grid; spiral remains an explicit option
+worker_min_columns = 36
+worker_min_rows = 8
+workers_window_name = "MiOS AI Workers"
+window_name = "MiOS AI"
+[terminal.desktop.layout.workspace.layout]
+worker_layout = "grid"              # stable slot order in equal tiles
+all_workers_min_columns = 20
+all_workers_min_rows = 8
+all_workers_head_columns = 34
+left_roles = ["chat", "metrics"]     # top to bottom; either order
+column_share = 0.3819660112501051    # left column width (1 - 1/phi)
+chat_share = 0.6180339887498949      # chat rows within the left column (1/phi)
+monitor_share = 0.2360679774997897   # slim 1/phi^3 strip (operator sketch 3: "slim this!"): the agents spiral (desktop) / head agent (compact, portrait) take the rest
+monitor_min_rows = 8                 # floor that keeps the slim monitor readable (3-40; minimum_head_rows still wins)
+portrait_monitor_share = 0.6180339887498949 # portrait role swap: Monitor 61.8% above Chat 38.2%
+compact_monitor_share = 0.2360679774997897  # compact landscape SSH: slim 23.6% / 8-row floor above Chat
+spiral_share = 0.6180339887498949    # each worker cell's share of the remaining spiral
+spiral_start = "down"                # where the remainder goes after the monitor: right|down|left|up (down = monitor on top)
+spiral_turn = "clockwise"            # clockwise | counterclockwise
+# Leave spiral_depth unset so the active viewport determines the visible worker count.
+
+# Head (top-left chat pane) = the workspace ORCHESTRATOR, for every harness.
+# The operator talks only to the head; it spawns, briefs and relays to the
+# worker panes on the right (tmux-mcp slots) and to relay agents on other nodes
+# (MiOS-MCP agent relay). Any catalogued CLI, or the local MIOS_AI_ENDPOINT via
+# a catalogued CLI, can be head: the chooser / head_agent launch sets
+# MIOS_AGENT_ROLE=head and `mios agent NAME` hands the brief below to the CLI.
+[terminal.desktop.layout.monitor]
+cols = 80
+rows = 20
+worker_split_percent = 50
 [terminal.desktop.views.agents]
 order = 1
 label = "Agents"
+window_name = "MiOS Agents"
+max_rows = 32
+poll_s = 10
 [terminal.desktop.views.system]
 order = 2
 label = "System"
+[terminal.desktop.views.agents.panel]
+default_view = "agents"
+compact_columns = 78
+compact_rows = 12
+poll_s = 10
+overview_columns = 78
+overview_rows = 8
 [terminal.desktop.views.logs]
 order = 3
 label = "Logs"
+poll_s = 30
 [terminal.desktop.views.tasks]
 order = 4
 label = "Tasks"
@@ -20753,14 +20864,11 @@ views = ["agents", "system", "logs", "tasks", "input"]
 [terminal.desktop.env.cloud]
 [terminal.desktop.env.windows]
 
-[terminal.monitor.desktop_panel]
-default_view = "agents"
-compact_columns = 78
-compact_rows = 12
-poll_s = 10
-overview_columns = 78
-overview_rows = 8 # matches mcp.tmux.workspace.layout.monitor_min_rows so a slim native panel can split Agents/System
-
+namespace = "mios-windows"
+session = "MiOS-WIN"
+monitor_backend = "windows-terminal"
+monitor_window_name = "MiOS-Monitor"
+monitor_title = "MiOS Build Monitor"
 [terminal.reading]
 cols                = 100
 rows                = 50
@@ -21811,7 +21919,7 @@ keys_color   = "yellow"
 title_color  = "white"
 output_color = "cyan"
 
-[btop]
+[terminal.desktop.views.system.btop]
 # Upstream syntax: space-separated presets containing comma-separated
 # box:position:graph entries. Preset 0 uses shown_boxes; preset 4 is processes.
 #   1 cpu+proc  2 cpu+mem  3 cpu+mem+net  4 proc  5 cpu+mem+net+proc
@@ -21897,7 +22005,7 @@ show_battery_watts   = true
 # btop log verbosity: ERROR | WARNING | INFO | DEBUG.
 log_level            = "WARNING"
 
-[dashboard]
+[terminal.desktop.views.system.dashboard]
 probe_timeout_ms = 250           # concurrent loopback TCP probes, both platforms
 facts_timeout_ms = 1500          # bounded structured fastfetch; never a shell template
 title           = "MiOS  --  My Personal Operating System"
@@ -26929,7 +27037,7 @@ target   = "usr/share/cockpit/branding/mios/branding.css"
 template = "usr/share/mios/theme/templates/mios-colors.sh.tmpl"
 target   = "usr/share/mios/theme/mios-colors.sh"
 
-# SETTINGS surface: `section` names the [btop] table whose ~60 scalar keys
+# SETTINGS surface: `section` names the [terminal.desktop.views.system.btop] table whose ~60 scalar keys
 # derive the WHOLE etc/btop/btop.conf via @MIOS:btop_<key>@ tokens.
 [dotfiles.registry.btop-conf]
 template = "usr/share/mios/theme/templates/btop.conf.tmpl"
@@ -29294,7 +29402,7 @@ pipewire_camera = true                 # media.webrtc.camera.allow-pipewire
 # Both panels are hidden until the pointer comes near their edge, and hide [theme.shell].dock_hide_delay_ms after it has
 # left them.
 # Size: the golden split. Height [browser.zen].compact_height_ratio of the window; width of the chat
-# [mcp.tmux.workspace.layout].column_share, of the tabs monitor_share, and never wider than an upright sheet of paper of
+# [terminal.desktop.layout.workspace.layout].column_share, of the tabs monitor_share, and never wider than an upright sheet of paper of
 # that height ([desktop.hyprland.placement].aspect). In a portrait or narrow window the chat is the lower column_share.
 # Pinned: the panel fills its whole side of the window, edge to edge, and the page has the rest.
 # Glass: the shell's, as the dock has it over a window ([theme.shell], hyprglass preset "mios", decoration rounding, blur

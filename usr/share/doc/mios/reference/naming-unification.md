@@ -75,13 +75,13 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 15195 keys.
+Registry total: 15257 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
 | `migration` | 29 | `MIOS_MIGRATION_` |
 | `tune` | 3 | `MIOS_TUNE_` |
-| `security` | 235 | `MIOS_SECURITY_` |
+| `security` | 236 | `MIOS_SECURITY_` |
 | `firewall` | 12 | `MIOS_FIREWALL_` |
 | `ssot_consumers` | 3 | `MIOS_SSOT_CONSUMERS_` |
 | `ssot_tables` | 3 | `MIOS_SSOT_TABLES_` |
@@ -92,7 +92,7 @@ Registry total: 15195 keys.
 | `user` | 2 | `MIOS_USER_` |
 | `accounts` | 21 | `MIOS_ACCOUNTS_` |
 | `mios` | 3 | `MIOS_MIOS_` |
-| `agent_passport` | 1 | `MIOS_AGENT_PASSPORT_` |
+| `agent_passport` | 6 | `MIOS_AGENT_PASSPORT_` |
 | `repos` | 41 | `MIOS_REPOS_` |
 | `build` | 211 | `MIOS_BUILD_` |
 | `ai_tag` | 3 | `MIOS_AI_TAG_` |
@@ -100,7 +100,7 @@ Registry total: 15195 keys.
 | `selfimprove` | 15 | `MIOS_SELFIMPROVE_` |
 | `shared_login` | 26 | `MIOS_SHARED_LOGIN_` |
 | `portal` | 85 | `MIOS_PORTAL_` |
-| `mcp` | 204 | `MIOS_MCP_` |
+| `mcp` | 166 | `MIOS_MCP_` |
 | `settings_page` | 12 | `MIOS_SETTINGS_PAGE_` |
 | `auth` | 6 | `MIOS_AUTH_` |
 | `autounattend` | 14 | `MIOS_AUTOUNATTEND_` |
@@ -124,7 +124,7 @@ Registry total: 15195 keys.
 | `boot_trust` | 13 | `MIOS_BOOT_TRUST_` |
 | `pkg` | 2 | `MIOS_PKG_` |
 | `ttyd` | 15 | `MIOS_TTYD_` |
-| `agents` | 79 | `MIOS_AGENTS_` |
+| `agents` | 85 | `MIOS_AGENTS_` |
 | `gateway` | 11 | `MIOS_GATEWAY_` |
 | `blades` | 6 | `MIOS_BLADES_` |
 | `nodes` | 30 | `MIOS_NODES_` |
@@ -165,11 +165,11 @@ Registry total: 15195 keys.
 | `observability` | 14 | `MIOS_OBSERVABILITY_` |
 | `gossip` | 3 | `MIOS_GOSSIP_` |
 | `agntcy` | 5 | `MIOS_AGNTCY_` |
-| `a2a` | 16 | `MIOS_A2A_` |
+| `a2a` | 19 | `MIOS_A2A_` |
 | `agent_cli` | 359 | `MIOS_AGENT_CLI_` |
 | `ide` | 61 | `MIOS_IDE_` |
 | `monitor` | 2 | `MIOS_MONITOR_` |
-| `keybindings` | 593 | `MIOS_KEYBINDINGS_` |
+| `keybindings` | 591 | `MIOS_KEYBINDINGS_` |
 | `browser` | 23 | `MIOS_BROWSER_` |
 | `owui` | 45 | `MIOS_OWUI_` |
 | `recipes` | 90 | `MIOS_RECIPES_` |
@@ -182,7 +182,7 @@ Registry total: 15195 keys.
 | `enhanced_session` | 4 | `MIOS_ENHANCED_SESSION_` |
 | `remote` | 285 | `MIOS_REMOTE_` |
 | `windows` | 2206 | `MIOS_WINDOWS_` |
-| `containers` | 828 | `MIOS_CONTAINERS_` |
+| `containers` | 831 | `MIOS_CONTAINERS_` |
 | `nanokvm` | 59 | `MIOS_NANOKVM_` |
 | `guacamole` | 58 | `MIOS_GUACAMOLE_` |
 | `streaming` | 29 | `MIOS_STREAMING_` |
@@ -223,11 +223,9 @@ Registry total: 15195 keys.
 | `bootstrap` | 60 | `MIOS_BOOTSTRAP_` |
 | `host` | 36 | `MIOS_HOST_` |
 | `wsl2` | 58 | `MIOS_WSL2_` |
-| `terminal` | 127 | `MIOS_TERMINAL_` |
+| `terminal` | 238 | `MIOS_TERMINAL_` |
 | `theme` | 562 | `MIOS_THEME_` |
 | `branding` | 27 | `MIOS_BRANDING_` |
-| `btop` | 61 | `MIOS_BTOP_` |
-| `dashboard` | 9 | `MIOS_DASHBOARD_` |
 | `apps` | 15 | `MIOS_APPS_` |
 | `preflight` | 12 | `MIOS_PREFLIGHT_` |
 | `quadlets` | 11 | `MIOS_QUADLETS_` |
@@ -253,7 +251,7 @@ Registry total: 15195 keys.
 | `git_pre_commit` | 12 | `MIOS_GIT_PRE_COMMIT_` |
 | `templates_parity` | 4 | `MIOS_TEMPLATES_PARITY_` |
 | `template_exclude` | 1 | `MIOS_TEMPLATE_EXCLUDE_` |
-| `templates` | 360 | `MIOS_TEMPLATES_` |
+| `templates` | 390 | `MIOS_TEMPLATES_` |
 | `template_script_rules` | 2 | `MIOS_TEMPLATE_SCRIPT_RULES_` |
 | `template_registry` | 2 | `MIOS_TEMPLATE_REGISTRY_` |
 | `kargs` | 9 | `MIOS_KARGS_` |
@@ -275,7 +273,7 @@ Registry total: 15195 keys.
 | `layers` | 36 | `MIOS_LAYERS_` |
 | `atlas` | 8 | `MIOS_ATLAS_` |
 | `variants` | 67 | `MIOS_VARIANTS_` |
-| `ps5` | 30 | `MIOS_PS5_` |
+| `ps5` | 43 | `MIOS_PS5_` |
 | `spec` | 97 | `MIOS_SPEC_` |
 | `profiles` | 26 | `MIOS_PROFILES_` |
 | `rust` | 110 | `MIOS_RUST_` |

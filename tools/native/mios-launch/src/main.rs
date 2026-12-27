@@ -528,7 +528,7 @@ mod desktop {
                 .filter(|n| *n > 0 && *n <= 30000)
                 .ok_or("Invalid SSOT terminal.windows.command_timeout_ms")?;
             let timeout = Duration::from_millis(timeout);
-            let mut sockets = vec![Some(text(&config["terminal"]["windows"], "socket_name")?)];
+            let mut sockets = vec![Some(text(&config["terminal"]["desktop"]["env"]["windows"], "namespace")?)];
             if legacy.iter().any(|p| owned.contains(p)) {
                 sockets.push(None);
             }

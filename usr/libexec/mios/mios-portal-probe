@@ -90,7 +90,7 @@ def ssot():
         if not gecko.get(k):
             die(f"[desktop.portal.gecko].{k} is unset")
     shell = mios_toml.section(merged, "theme.shell")
-    panes = mios_toml.section(merged, "mcp.tmux.workspace.layout")
+    panes = mios_toml.section(merged, "terminal.desktop.layout.workspace.layout")
     split = {"height": mios_toml.section(merged, "browser.zen")["compact_height_ratio"],
              "tabs": panes["monitor_share"], "chat": panes["column_share"], "gap": shell["edge_margin_px"],
              "paper": mios_toml.section(merged, "desktop.hyprland.placement")["aspect"],

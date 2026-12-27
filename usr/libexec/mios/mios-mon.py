@@ -224,11 +224,10 @@ def monitor_sources_config():
 
 def desktop_panel_config():
     """Presentation policy; the native desktop owns the panel's actual geometry."""
-    monitor = monitor_config().get("terminal", {}).get("monitor", {})
-    panel = monitor.get("desktop_panel", {})
+    panel = monitor_config().get("terminal", {}).get("desktop", {}).get("views", {}).get("agents", {}).get("panel", {})
     view = panel.get("default_view", "agents")
     if view not in {"agents", "system", "logs", "tasks", "input"}:
-        raise ValueError("terminal.monitor.desktop_panel.default_view is invalid")
+        raise ValueError("terminal.desktop.views.agents.panel.default_view is invalid")
     policy = {"default_view": view,
               "compact_columns": int(panel.get("compact_columns", 78)),
               "compact_rows": int(panel.get("compact_rows", 12)),
@@ -237,9 +236,9 @@ def desktop_panel_config():
         if key in panel:
             policy[key] = int(panel[key])
     if any(policy[key] <= 0 for key in ("compact_columns", "compact_rows")) or not 0 < policy["poll_s"] < float("inf"):
-        raise ValueError("terminal.monitor.desktop_panel sizes and cadence must be positive")
+        raise ValueError("terminal.desktop.views.agents.panel sizes and cadence must be positive")
     if any(policy[key] <= 0 for key in ("overview_columns", "overview_rows") if key in policy):
-        raise ValueError("terminal.monitor.desktop_panel overview sizes must be positive")
+        raise ValueError("terminal.desktop.views.agents.panel overview sizes must be positive")
     return policy
 
 def desktop_attached():
@@ -556,10 +555,10 @@ def _resolve_git_dir():
     return None
 
 def _monitor_interval(key, default):
-    """A positive [terminal.monitor] cadence, in seconds, from the layered SSOT."""
-    value = float(monitor_config().get("terminal", {}).get("monitor", {}).get(key, default))
+    """A positive [terminal.desktop.views] cadence, in seconds, from the layered SSOT."""
+    value = float(monitor_config().get("terminal", {}).get("desktop", {}).get("views", {}).get({"agent_poll_s": "agents", "git_poll_s": "logs"}[key], {}).get("poll_s", default))
     if not 0 < value < float("inf"):
-        raise ValueError(f"terminal.monitor.{key} must be positive")
+        raise ValueError(f"terminal.desktop.views poll {key} must be positive")
     return value
 
 def _shared_probe_dir():
@@ -645,7 +644,7 @@ def _git_status_text(d):
         return "[dim]Git state unavailable[/]"
 
 def _resolve_git_status(force=False):
-    """Root-tree status, scanned at most once per [terminal.monitor].git_poll_s for all dashboards."""
+    """Root-tree status, scanned at most once per [terminal.desktop.views.logs].poll_s for all dashboards."""
     global _GIT_STATUS_CACHE, _GIT_STATUS_CACHE_TS
     ttl = _monitor_interval("git_poll_s", 30)
     if not force:

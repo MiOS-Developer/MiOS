@@ -26,8 +26,7 @@ def problems(d):
     for e in td.get("environments", []):
         if e not in td.get("env", {}):
             out.append("env %s has no table" % e)
-    if "head_percent" in td.get("layout", {}) and "head_percent" in d.get("mcp", {}).get("tmux", {}).get("workspace", {}):
-        out.append("head_percent duplicated")
+    if ("monitor" in d.get("terminal", {}) or any(k in d.get("terminal", {}) for k in ("socket_root", "start_directory", "default_action")) or any(k in d.get("keybindings", {}) for k in ("socket_name", "terminal_session")) or any(k in d.get("terminal", {}).get("windows", {}) for k in ("socket_name", "session_name")) or "window_name" in d.get("mcp", {}).get("agents", {}).get("observation", {}) or "dashboard" in d or "btop" in d or "layout" in (ws := d.get("mcp", {}).get("tmux", {}).get("workspace", {})) or any(k in ws for k in ("head_percent", "desktop_head_percent", "desktop_min_columns", "desktop_min_rows", "portrait_ratio_percent", "minimum_head_rows", "worker_layout", "worker_min_columns", "worker_min_rows", "workers_window_name", "window_name"))): out.append("legacy desktop keys or workspace geometry remain")
     return out
 
 
@@ -40,7 +39,7 @@ class T(unittest.TestCase):
     def test_views_match_panel_options(self):
         d = load()
         v = d["terminal"]["desktop"]["views"]
-        self.assertIn(d["terminal"]["monitor"]["desktop_panel"]["default_view"], v)
+        self.assertIn(d["terminal"]["desktop"]["views"]["agents"]["panel"]["default_view"], v)
 
     def test_configurator_exposes_keys(self):
         self.assertIn('"terminal.desktop.views.agents.order"', SSOT.read_text())
@@ -59,8 +58,8 @@ class T(unittest.TestCase):
 
     def test_negative_duplicated_head_percent(self):
         d = load()
-        d["terminal"]["desktop"]["layout"]["head_percent"] = 38
-        self.assertIn("head_percent duplicated", problems(d))
+        d["mcp"]["tmux"]["workspace"]["head_percent"] = 38
+        self.assertIn("legacy desktop keys or workspace geometry remain", problems(d))
 
 
 if __name__ == "__main__":

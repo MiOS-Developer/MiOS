@@ -1022,7 +1022,7 @@ def _native_ancestry_worker_context(api, *, allow_slot=False):
         return None
     ordered = list(chain)
     try:
-        socket_name = api["mios_toml"].load_merged()["keybindings"]["socket_name"]
+        socket_name = api["mios_toml"].load_merged()["terminal"]["desktop"]["namespace"]
     except (KeyError, OSError, ValueError, TypeError):
         return None
     if not isinstance(socket_name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", socket_name):
