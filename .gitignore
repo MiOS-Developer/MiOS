@@ -1588,3 +1588,4 @@ usr/share/mios/virtio/*.iso
 # Read-only Open WebUI consolidation planner and SQLite inventory (counts only).
 !/tools/mios-owui-migration/
 !/tools/mios-owui-migration/*.py
+!usr/lib/tmpfiles.d/mios-lsfs.conf
