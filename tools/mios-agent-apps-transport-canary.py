@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: Verify descriptor transfer to a rootless fixture over one private synthetic transport channel.
 """Developer-only synthetic SCM_RIGHTS test across existing rootless confinement.
 No actual compositor or Waypipe, no broad mounts, no credentials.
 """
@@ -39,7 +40,7 @@ def main():
     env["CONTAINERS_STORAGE_CONF"]=str(args.storage_config)
     pod=["podman","--remote=false"]
     mapping=subprocess.check_output(pod+["unshare","cat","/proc/self/uid_map"],env=env,text=True,timeout=5)
-    rows=[tuple(map(int,l.split())) for l in mapping.splitlines()]
+    rows = [tuple(map(int, line.split())) for line in mapping.splitlines()]
     if rows!=[(0,1000,1),(1,100000,65536)]:
         p.error("unexpected actual rootless UID map")
     expected_uid=100000+999
@@ -52,8 +53,12 @@ def main():
         endpoint=Path(temp)/"synthetic-waypipe-transport"
         child,host=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
         with child,host,socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as listener:
-            if child.fileno()!=3: p.error("unexpected control FD; no overwrite")
-            listener.bind(str(endpoint));listener.listen(1);listener.settimeout(5);host.settimeout(5)
+            if child.fileno() != 3:
+                p.error("unexpected control FD; no overwrite")
+            listener.bind(str(endpoint))
+            listener.listen(1)
+            listener.settimeout(5)
+            host.settimeout(5)
             broker=BROKER(host,endpoint,expected_uid,os.getpid(),os.getuid(),max_channels=1)
             command=pod+["run","--rm","--pull=never","--network=none","--read-only","--userns=host",
                 "--user=1000:1000","--cap-drop=all","--security-opt=no-new-privileges","--memory=128m",
@@ -68,7 +73,8 @@ def main():
                 with listener.accept()[0] as conn:
                     conn.settimeout(5)
                     data=conn.recv(4)
-                    if data!=b"ping": raise RuntimeError("synthetic endpoint payload mismatch")
+                    if data != b"ping":
+                        raise RuntimeError("synthetic endpoint payload mismatch")
                     conn.sendall(b"pong")
             except (OSError,RuntimeError) as exc:
                 failure=exc
@@ -76,17 +82,22 @@ def main():
                 out,err=proc.communicate(timeout=8)
             except subprocess.TimeoutExpired:
                 proc.terminate()
-                try: out,err=proc.communicate(timeout=4)
+                try:
+                    out, err = proc.communicate(timeout=4)
                 except subprocess.TimeoutExpired:
                     # Stop only this exact owned, labelled canary if still live.
                     check=subprocess.run(pod+["inspect","--format",'{{index .Config.Labels "io.mios.agent-apps.transport-proof"}}',name],env=env,capture_output=True,text=True,timeout=4)
                     if check.returncode==0 and check.stdout.strip()==str(os.getpid()):
                         subprocess.run(pod+["stop","--time","2",name],env=env,timeout=6,check=False)
-                    proc.kill();out,err=proc.communicate()
+                    proc.kill()
+                    out, err = proc.communicate()
                 failure=failure or RuntimeError("fixture timed out")
             print(out,end="")
             print(err,end="")
             if failure or proc.returncode:
                 raise RuntimeError(f"transport proof failed: {failure or proc.returncode}")
             print(f"actual subordinate UID {expected_uid}, exact private synthetic descriptor, no network or host display")
-if __name__=="__main__": main()
+
+
+if __name__ == "__main__":
+    main()
