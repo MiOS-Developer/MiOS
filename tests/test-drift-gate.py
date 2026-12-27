@@ -1195,7 +1195,7 @@ Two halves:
             for c in (os.environ.get("MIOS_MIOSD_BIN"), "/var/tmp/mios-lane-x570-t2037/target/debug/miosd"):
                 if c and Path(c).is_file():
                     return c
-            self.skipTest("miosd binary not built")
+            self.fail("miosd target missing: miosd binary not built")
 
         def _scratch(self, tmp, apply_target):
             root = Path(tmp).resolve()

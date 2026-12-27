@@ -101,7 +101,7 @@ class TestRdeEngine(unittest.TestCase):
     def setUpClass(cls):
         cls.miosd_bin = _find_miosd_binary()
         if not cls.miosd_bin:
-            raise unittest.SkipTest("miosd binary not found and cargo build unavailable")
+            raise AssertionError("miosd target missing: miosd binary not found and cargo build unavailable")
 
     def setUp(self):
         self.temp_dir = tempfile.mkdtemp(prefix="mios_rde_test_")
