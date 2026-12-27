@@ -42,8 +42,10 @@
             </intent-filter>
         </activity>
 
+        <!-- The non-resizable HOME task cannot be the browser half of a Terminal pair. -->
         <activity
             android:name=".MainActivity"
+            android:taskAffinity="${applicationId}.browser"
             android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|screenLayout|uiMode"
             android:exported="true"
             android:launchMode="singleTop"

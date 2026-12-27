@@ -163,4 +163,40 @@ public class LauncherManifestInvariantsTest {
         assertTrue(css.contains("scroll-padding-top:56px;"));
         assertTrue(css.contains("scroll-padding-bottom:104px;"));
     }
+
+    @Test
+    public void terminalPairRequiresTheFullMobileBrowserOnAndroid12LOrLater() {
+        assertFalse(MainActivity.supportsTerminalPair(31, false, false));
+        assertTrue(MainActivity.supportsTerminalPair(32, false, false));
+        assertTrue(MainActivity.supportsTerminalPair(37, false, false));
+        assertFalse(MainActivity.supportsTerminalPair(37, true, false));
+        assertFalse(MainActivity.supportsTerminalPair(37, false, true));
+    }
+
+    @Test
+    public void pairedLaunchUsesOnlyTerminalsOwnLauncherAndKeepsItsTask() throws IOException {
+        String src = new String(Files.readAllBytes(resolveAppRoot().resolve(
+                "src/main/java/io/mios/portal/MainActivity.java")), StandardCharsets.UTF_8);
+        String method = src.substring(src.indexOf("private Intent terminalPairIntent()"),
+                src.indexOf("private void showTools()"));
+        assertTrue(method.contains("getLaunchIntentForPackage(LauncherModel.TERMINAL_PACKAGE)"));
+        assertTrue(method.contains("Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT"));
+        assertTrue(method.contains("ActivityNotFoundException | SecurityException"));
+        assertFalse(method.contains("FLAG_ACTIVITY_CLEAR"));
+        assertFalse(method.contains("FLAG_ACTIVITY_MULTIPLE_TASK"));
+        assertFalse(method.contains("putExtra("));
+        assertFalse(method.contains("setData("));
+    }
+
+    @Test
+    public void browserAndHomeHaveDistinctTaskAffinityForSplitScreen() throws IOException {
+        String xml = new String(Files.readAllBytes(resolveAppRoot().resolve(
+                "src/main/AndroidManifest.xml")), StandardCharsets.UTF_8);
+        int home = xml.indexOf("android:name=\".HomeLauncherActivity\"");
+        int browser = xml.indexOf("android:name=\".MainActivity\"");
+        assertTrue(home > 0 && browser > home);
+        assertFalse(xml.substring(home, xml.indexOf('>', home)).contains("android:taskAffinity="));
+        assertTrue(xml.substring(browser, xml.indexOf('>', browser))
+                .contains("android:taskAffinity=\"${applicationId}.browser\""));
+    }
 }

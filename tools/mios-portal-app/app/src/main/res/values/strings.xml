@@ -40,6 +40,7 @@
     <string name="action_cancel">Cancel</string>
     <string name="omnibox_title">Navigate</string>
     <string name="tools_title">MiOS AI Mode</string>
+    <string name="tools_terminal_beside">Open Terminal beside Portal</string>
     <string name="tools_ai_chat">AI Mode</string>
     <string name="tools_bookmark_add">Bookmark page</string>
     <string name="tools_bookmark_remove">Remove bookmark</string>

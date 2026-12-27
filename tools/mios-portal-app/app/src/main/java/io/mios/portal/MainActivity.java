@@ -2,6 +2,7 @@ package io.mios.portal;
 
 import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
@@ -176,6 +177,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private TextView toolsTitle;
     private TextView toolsDoneBtn, toolsForwardBtn, toolsReloadBtn, toolsSettingsBtn;
     private TextView toolsLauncherBtn;
+    private TextView toolsTerminalBtn;
     private TextView toolsHomeBtn;
     private TextView toolsAiChatBtn;
     private TextView toolsBookmarkToggleBtn;
@@ -1416,6 +1418,11 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         toolsHistoryContainer = new LinearLayout(this);
         toolsHistoryContainer.setOrientation(LinearLayout.VERTICAL);
 
+        // Keep this in the scrollable section so short split-screen windows can reach it.
+        toolsTerminalBtn = makePillButton(getString(R.string.tools_terminal_beside), v -> openTerminalBesidePortal());
+        toolsTerminalBtn.setVisibility(View.GONE);
+        body.addView(toolsTerminalBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         body.addView(toolsBookmarksHeading);
         body.addView(toolsBookmarksContainer);
         body.addView(toolsHistoryHeading);
@@ -1776,6 +1783,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         toolsTitle.setTextColor(tokens.textPrimary);
         stylePill(toolsDoneBtn, MiOSGlassDrawable.Variant.STANDARD, tokens.textPrimary);
         stylePill(toolsLauncherBtn, MiOSGlassDrawable.Variant.SUBTLE, tokens.textPrimary);
+        stylePill(toolsTerminalBtn, MiOSGlassDrawable.Variant.STANDARD, tokens.textPrimary);
         LinearLayout.LayoutParams launcherToolLp = (LinearLayout.LayoutParams) toolsLauncherBtn.getLayoutParams();
         launcherToolLp.width = ViewGroup.LayoutParams.MATCH_PARENT;
         launcherToolLp.topMargin = edge;
@@ -2714,7 +2722,41 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         }
     }
 
+    static boolean supportsTerminalPair(int sdk, boolean tv, boolean appOnly) {
+        // Android 12L added adjacent launches from full-screen activities.
+        return sdk >= Build.VERSION_CODES.S_V2 && !tv && !appOnly;
+    }
+
+    private Intent terminalPairIntent() {
+        if (!supportsTerminalPair(Build.VERSION.SDK_INT, BuildConfig.MIOS_TV_BROWSER,
+                BuildConfig.MIOS_APP_ONLY)) return null;
+        Intent launch = getPackageManager().getLaunchIntentForPackage(LauncherModel.TERMINAL_PACKAGE);
+        if (launch == null || launch.getComponent() == null
+                || !LauncherModel.TERMINAL_PACKAGE.equals(launch.getComponent().getPackageName())) {
+            return null;
+        }
+        // Leave the current tab intact. Reuse Terminal's existing task and let Android
+        // decide placement. Never send the page URL, cookies or input to the guest.
+        return launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT);
+    }
+
+    private void openTerminalBesidePortal() {
+        Intent launch = terminalPairIntent();
+        if (launch == null) {
+            toolsTerminalBtn.setVisibility(View.GONE);
+            Toast.makeText(this, R.string.launcher_app_missing, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            hideTools();
+            startActivity(launch);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            Toast.makeText(this, R.string.launcher_launch_failed, Toast.LENGTH_SHORT).show();
+        }
+    }
+
     private void showTools() {
+        toolsTerminalBtn.setVisibility(terminalPairIntent() != null ? View.VISIBLE : View.GONE);
         closeMediaPreview();
         hideAllPanes(toolsOverlay);
         captureBackdropNow();
