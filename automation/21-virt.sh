@@ -74,9 +74,16 @@ VIRTIO_SHA256="$(virtio_artifact_value sha256)" || die "Missing VirtIO-Win ISO d
 VIRTIO_SHA256="${VIRTIO_SHA256,,}"
 VIRTIO_VENDORED="$(virtio_artifact_value vendored 2>/dev/null || true)"
 
-[[ -n "$VIRTIO_URL" && "$VIRTIO_URL" == https://* ]] \
-    || die "MIOS-PIN-MISSING: [build.artifacts.virtio_win] requires a pinned https:// url in mios.toml"
-[[ "$VIRTIO_URL" != */latest-virtio/* && "$VIRTIO_URL" != */stable-virtio/* ]] \
+[[ "$VIRTIO_URL" =~ ^https://[^[:space:]/]+/[^[:space:]]+$ ]] \
+    || die "MIOS-PIN-MISSING: [build.artifacts.virtio_win] requires a pinned https:// url with authority and path in mios.toml"
+VIRTIO_URL_LC="${VIRTIO_URL,,}"
+[[ "$VIRTIO_URL_LC" != */latest-virtio/* \
+    && "$VIRTIO_URL_LC" != */stable-virtio/* \
+    && "$VIRTIO_URL_LC" != */archive-virtio/latest* \
+    && "$VIRTIO_URL_LC" != */latest/* \
+    && "$VIRTIO_URL_LC" != */stable/* \
+    && "$VIRTIO_URL_LC" != */latest \
+    && "$VIRTIO_URL_LC" != */stable ]] \
     || die "MIOS-PIN-MISSING: [build.artifacts.virtio_win].url must be a pinned release URL"
 [[ "$VIRTIO_SHA256" =~ ^[0-9a-f]{64}$ ]] \
     || die "MIOS-PIN-MISSING: [build.artifacts.virtio_win] requires a valid 64-hex sha256 in mios.toml"
@@ -97,8 +104,10 @@ trap 'exit 143' TERM
 
 VIRTIO_TMP="$(mktemp "${VIRTIO_DIR}/.virtio-win.iso.XXXXXX")"
 if [[ -n "$VIRTIO_VENDORED" ]]; then
-    [[ -f "$VIRTIO_VENDORED" && -r "$VIRTIO_VENDORED" ]] \
-        || die "virtio-win.iso: configured [build.artifacts.virtio_win].vendored is missing or unreadable: ${VIRTIO_VENDORED}"
+    [[ ! -L "$VIRTIO_VENDORED" ]] \
+        || die "virtio-win.iso: configured [build.artifacts.virtio_win].vendored must not be a symlink: ${VIRTIO_VENDORED}"
+    [[ -f "$VIRTIO_VENDORED" && -r "$VIRTIO_VENDORED" && -s "$VIRTIO_VENDORED" ]] \
+        || die "virtio-win.iso: configured [build.artifacts.virtio_win].vendored is missing, empty, or unreadable: ${VIRTIO_VENDORED}"
     cp -f -- "$VIRTIO_VENDORED" "$VIRTIO_TMP"
     VIRTIO_GOT="$(sha256sum -- "$VIRTIO_TMP" | awk '{print $1}')" \
         || die "virtio-win.iso: failed to compute sha256 for vendored ${VIRTIO_VENDORED}"

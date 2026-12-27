@@ -343,7 +343,9 @@ impl Config {
     }
 
     /// The rsync argv that delivers a staged snapshot directory to the peer. Built here, run
-    /// only by `backup`; the manifest sorts after its archive, so rsync sends it last.
+    /// only by `backup`; `--delay-updates` stages transfers off to the side until the whole
+    /// transfer succeeds so a failed run never publishes a partial archive or manifest and
+    /// verified prior snapshots remain intact.
     #[cfg(test)]
     pub fn rsync_argv(&self, service: &Service, peer: &Peer, staged: &Path) -> Vec<String> {
         self.rsync_argv_with_identity(service, peer, staged, &self.identity_file)
@@ -359,7 +361,7 @@ impl Config {
         vec![
             "rsync".into(),
             "-rlt".into(),
-            "--partial".into(),
+            "--delay-updates".into(),
             "--mkpath".into(),
             "--rsh".into(),
             format!(
@@ -620,6 +622,11 @@ fn verify_trusted_outgoing_parent(
         }
     }
     Ok(())
+}
+
+fn cleanup_staged(staged: &Path) {
+    let _ = std::fs::set_permissions(staged, std::fs::Permissions::from_mode(0o700));
+    let _ = std::fs::remove_dir_all(staged);
 }
 
 /// Hand off minimum read-only access to the finalized unique staging directory
@@ -1087,13 +1094,13 @@ pub fn run(command: &StatefulBackupCommand) -> Result<(), String> {
             let archive = match snapshot(service, &service.backup_source, &staged, &stamp) {
                 Ok(archive) => archive,
                 Err(error) => {
-                    let _ = std::fs::remove_dir_all(&staged);
+                    cleanup_staged(&staged);
                     return Err(error);
                 }
             };
             if euid == 0 {
                 if let Err(error) = handoff_staged_readonly(&staged, &account) {
-                    let _ = std::fs::remove_dir_all(&staged);
+                    cleanup_staged(&staged);
                     return Err(format!("{name}: {error}"));
                 }
             }
@@ -1110,7 +1117,7 @@ pub fn run(command: &StatefulBackupCommand) -> Result<(), String> {
                 .status()
                 .map_err(|e| format!("{name}: {}: {e}", argv[0]));
             // The staged copy is removed either way: it is on the holding Blade.
-            let _ = std::fs::remove_dir_all(&staged);
+            cleanup_staged(&staged);
             if !status?.success() {
                 return Err(format!(
                     "{name}: delivery to {} ({}:{}) failed (receiver store {} unavailable or SSH trust rejected); no backup was written",

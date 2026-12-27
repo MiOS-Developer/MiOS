@@ -509,8 +509,10 @@ def validate_shape(args):
                 args["execution"]=="headless" and args.get("agent")!="codex"):
             raise Blocked("unsupported_worker_execution")
         required.add("execution")
-    if set(args) != required or any(not isinstance(v, str) for v in args.values()):
+    if set(args) not in (required, required | {"offline_fence"}) or any(not isinstance(v, str) for v in args.values()):
         raise Blocked("invalid_launch_arguments")
+    if "offline_fence" in args and (not args["task"].startswith("recover-local:") or
+            not re.fullmatch(r"peer-[0-9a-f]{16}-members\.json:[0-9a-f]{64}:[0-9a-f]{64}", args["offline_fence"])): raise Blocked("offline_fence_recovery_only")
     if any(not ID.fullmatch(args[key]) for key in ("request_id", "worker_id", "task_id", "agent")):
         raise Blocked("invalid_launch_identity")
     if any(len(args[k].encode()) > limit for k, limit in (("task", 16384), ("worktree", 4096), ("generation", 128), ("revision", 64))):
@@ -744,6 +746,7 @@ def tool_rows():
         if name == LAUNCH:
             result["inputSchema"]["properties"]["execution"] = {"type":"string","enum":["interactive","headless"],
                 "description":"Codex: omit or headless. interactive only on explicit operator request. headless streams a native goal in the visible worker pane."}
+            result["inputSchema"]["properties"]["offline_fence"] = {"type":"string", "pattern":r"^peer-[0-9a-f]{16}-members\.json:[0-9a-f]{64}:[0-9a-f]{64}$", "description":"Prepared/confirmed recover-local only: exact invalid peer roster basename, SHA-256 and current head generation."}
         if name == STOP_WORKER:
             result["outputSchema"] = {"type": "object", "properties": {
                 "state": {"type": "string", "enum": ["blocked", "stop_outcome_unknown", "target_exited_before_signal", "signal_failed", "signal_requested"]},
@@ -1354,8 +1357,16 @@ def peer_rosters(directory, head=None, *, issues=None):
                 for new in records):
             continue
         yield old
+def offline_fence_allows(directory, fence, issues, claim, worker, task_id, generation):
+    if not isinstance(fence, str) or fence.count(":") != 2: return False
+    name, expected, fenced_generation = fence.split(":")
+    if (Path(name).name != name or not name.startswith("peer-") or not name.endswith("-members.json") or not HEX.fullmatch(expected)
+            or not HEX.fullmatch(fenced_generation) or issues != [f"peer_roster_invalid:{name}"] or fenced_generation != generation
+            or claim.get("id") != task_id or claim.get("owner") != worker or claim.get("status") not in ("pending", "in_progress")): return False
+    try: path=Path(directory)/name; info=path.lstat(); data=path.read_bytes()
+    except OSError: return False
+    return stat.S_ISREG(info.st_mode) and info.st_uid==os.getuid() and not info.st_mode&0o077 and info.st_size<=2**20 and hashlib.sha256(data).hexdigest()==expected
 def peer_wake_ids(directory, row, mail, now):
-    """Only a fresh local gateway witness can wake the recipient for a data read."""
     if (row.get("paused") or row.get("state") != "cli_started"
             or row.get("native_goal") not in (None, "complete", "active")):
         return set()
@@ -1398,7 +1409,6 @@ def peer_wake_ids(directory, row, mail, now):
             continue
     return ids
 def peer_note(directory, row, args, now):
-    """Keep the bound head as recipient. The transport forwards only marked notes."""
     target = args.get("to")
     if target == row["head_id"]:
         return args
@@ -1413,7 +1423,6 @@ def exclude_peer_claims(eligible, rows, rosters):
     reserved = {task for remote in rosters for task in remote["members"].values() if task != "head"}
     return [t for t in eligible if t["id"] not in reserved and "task_" + str(rows.get(t["id"],{}).get("number")) not in reserved]
 def _claim_index(rows, *, merged=False):
-    """Resolve numeric task aliases only when they identify one canonical claim."""
     result = dict(rows)
     for claim in rows.values():
         if type(claim.get("number")) is int:
@@ -1424,7 +1433,6 @@ def _claim_index(rows, *, merged=False):
                 result[key] = {}  # divergent checkouts retain exact IDs only
     return result
 def _recovery_entry(row, claim, reason, inbox):
-    """Plan only. The verified MCP head rechecks every row at dispatch."""
     worker = row.get("worker_id")
     task = row.get("current_task_id") or row.get("task_id")
     goal = row.get("native_goal")
@@ -1446,7 +1454,6 @@ def _recovery_entry(row, claim, reason, inbox):
                 objective="Continue your current owned implementation in this worktree. Preserve edits, finish the missing acceptance criteria, run a focused check and send changed paths, commit or exact blocker to your head over MCP.")
 _PENDING_RUNS = {}
 def dispatch_run(api, args):
-    """Preview once, consume confirmation once, dispatch serially using the bound lease."""
     binding = _bound_head(api)
     if not binding:
         raise Blocked("verified_head_required")
@@ -2065,7 +2072,6 @@ def _handoff_goal_verified(row, evidence):
             and intent.get("state") == "verified")
 
 def worker_next(api, *, brief=False, recovery=False):
-    """Return current canonical task options and head-owned worker identities, never saved mappings."""
     ctx = _head_context(api)
     ctx["_dispatch_data"] = _config(api)
     root = _fleet_registry(ctx)
@@ -2100,7 +2106,6 @@ def worker_next(api, *, brief=False, recovery=False):
         if not HEX.fullmatch(file.stem):
             continue
         row = ledger._read(file.stem)
-        # Adopted viewer tiles are not workers: no refill, no target accounting.
         if not row or row.get("adopted") is True:
             continue
         if not _matches_head(row, ctx):
@@ -2156,7 +2161,6 @@ def worker_next(api, *, brief=False, recovery=False):
                 verified_review, _ = _review_release_witness(row, ctx, rows.get(active, {}), state, now)
         review_requests.extend(verified_review if verified_review and r["receipt_id"] == verified_review["receipt_id"] else r
                                for r in witnessed_reviews)
-        # Expose an exact pending receipt even if its unread mail also blocks refill.
         evidence = _handoff_delivery(row, inbox)
         if evidence and _handoff_goal_verified(row, evidence):
             verified.append(dict(worker=w, task=active, native_goal=row.get("native_goal"), **evidence))
@@ -2228,7 +2232,6 @@ def worker_next(api, *, brief=False, recovery=False):
     review_requests.sort(key=lambda r: (r["delivery"] != "queued", r["worker_id"], r["receipt_id"]))
     free = [rows[t["id"]] for t in eligible if not t.get("owner") and t["id"] in rows
             and not rows[t["id"]].get("owner") and rows[t["id"]].get("status")=="pending"]
-    # Preserve the shared roadmap order used by the daemon.
     dispatch_attention.sort(key=lambda item: item["worker_id"])
     refill_blockers.sort(key=lambda item: (item["reason"] == "running", item["worker_id"]))
     running_reported = blocker_counts.get("running", 0)
@@ -2242,8 +2245,6 @@ def worker_next(api, *, brief=False, recovery=False):
     readiness["review_requests"] = review_requests[:3 if brief else 32]
     readiness["interactive_review"] = interactive_review[:3 if brief else 32]
     readiness["release_blockers"] = release_blockers[:3 if brief else 32]
-    # The normal auto-head compact query must carry its already-admitted
-    # exact refill rows, not only candidate task numbers or review telemetry.
     proposals = _propose_refill(workers, released, free)
     if brief:
         readiness["workers"] = readiness["workers"][:3]
@@ -2270,7 +2271,6 @@ def _propose_refill(workers, released, free):
                  report_id=w["report_id"], task_id=t["id"]) for w, t in zip(ready, jobs)]
 
 def handoff(api, items, *, claim=False, approved=None):
-    """Only the registered head's confirmed refill may also deliver a native goal."""
     if not isinstance(items, list) or not items:
         raise Blocked("invalid_handoff_batch")
     ctx = _head_context(api)
@@ -2393,7 +2393,6 @@ def _registry_rows(root):
     return rows
 
 def _fleet_registry_state(root):
-    """A primary path or (primary, verified checkout, inspection diagnostics)."""
     root, source, issues = root if isinstance(root, tuple) else (root, root, None)
     source = Path(source)
     rows, excluded = _registry_rows(source), set()
@@ -2422,7 +2421,6 @@ def _fleet_registry_state(root):
     return ready, rows
 
 def _fleet_window(plan, manifest, state):
-    """Bound each page by the head's free slots and the MCP context budget."""
     eligible, rows = state
     quota = plan["target"]
     if type(quota) is not int or not 1 <= quota <= 64:
@@ -2735,9 +2733,11 @@ def _recover_local(api, ctx, ledger, data, matches):
     claim = _registry_rows(root).get(key, {})
     local = _registry_rows(Path(ctx["head_worktree"])).get(key, {})
     if (claim.get("owner") != worker or claim.get("status") not in ("pending","in_progress")
-            or local.get("owner") not in ("",worker) or local.get("status") not in ("pending","in_progress")
-            or not exclude_peer_claims([claim], {key:claim}, peer_rosters(ledger.root.parent, issues=[]))):
+            or local.get("owner") not in ("",worker) or local.get("status") not in ("pending","in_progress")):
         raise Blocked("legacy_recovery_claim_changed")
+    issues=[]; peers=list(peer_rosters(ledger.root.parent, issues=issues))
+    if issues and not offline_fence_allows(ledger.root.parent,data.get("offline_fence"),issues,claim,worker,key,ctx["generation"]): raise Blocked("legacy_recovery_peer_unverified")
+    if not exclude_peer_claims([claim], {key:claim}, peers): raise Blocked("legacy_recovery_claim_changed")
     proof = old.get("goal_dispatch") or {}
     if (proof.get("state") != "verified" or proof.get("task_id") != key or proof.get("thread_id") != old["resume_chat"]
             or proof.get("message_id") != old.get("handoff_message_id") or not HEX.fullmatch(proof.get("objective_digest",""))):
