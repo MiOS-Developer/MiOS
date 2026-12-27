@@ -138,6 +138,10 @@ pub fn check(root: &Path) -> Report {
         Some(a) if !a.is_empty() => a,
         _ => return cannot_run("mios.toml declares no [laws].laws, so nothing was checked"),
     };
+    // Small law fixtures intentionally omit the repository's native workspace
+    // and may omit main(). A complete checkout has the workspace manifest, so
+    // every shell enforcer must prove its registration there.
+    let complete_native_tree = root.join("src/mios-rs/Cargo.toml").is_file();
 
     let mut findings = Vec::new();
     let (mut n_fn, mut n_marker, mut n_process) = (0usize, 0usize, 0usize);
@@ -188,10 +192,17 @@ pub fn check(root: &Path) -> Report {
                         findings.push(format!(
                             "Law {id} ({slug}) -> {file}:{refname} is not defined in {DRIFT}"
                         ));
-                    } else if registered_in_main(&drift_text, &refname) == Some(false) {
-                        findings.push(format!(
-                            "Law {id} ({slug}) -> {file}:{refname} is not registered in top-level main()"
-                        ));
+                    } else {
+                        match registered_in_main(&drift_text, &refname) {
+                            Some(true) => {}
+                            Some(false) => findings.push(format!(
+                                "Law {id} ({slug}) -> {file}:{refname} is not registered in top-level main()"
+                            )),
+                            None if complete_native_tree => findings.push(format!(
+                                "Law {id} ({slug}) -> {file}:{refname} registration cannot be verified: {DRIFT} has no top-level main()"
+                            )),
+                            None => {}
+                        }
                     }
                 }
                 "99-postcheck.sh" => {
