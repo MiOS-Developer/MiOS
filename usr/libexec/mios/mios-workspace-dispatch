@@ -190,12 +190,15 @@ def task_caption(title, number=None):
     return (" ".join(words) or ("Task " + str(number) if number else "Worker"))[:18].rstrip()
 
 
+def interactive_witness(r):
+    return (r.get("execution") == "interactive" and type(r.get("cli_pid")) is int and type(r.get("cli_start")) is int and type(r.get("interactive_mcp_observed_ns")) is int and r["interactive_mcp_observed_ns"] > 0 and r.get("interactive_mcp_evidence") == "context_receive_send_observed")
+
 def activity(r):
     if r.get("paused") or r.get("native_goal") == "paused":
         return "parked"
-    if not r.get("mcp_verified") or r.get("blocker"):
+    if r.get("blocker") or (r.get("execution") == "interactive" and not interactive_witness(r)) or (r.get("execution") != "interactive" and not r.get("mcp_verified")):
         return "error"
-    if r.get("headless_status") == "running":
+    if r.get("execution") != "interactive" and r.get("headless_status") == "running":
         return "running"
     if r.get("native_goal") in ("blocked", "goal_dispatch_deferred_blocked", "usageLimited", "budgetLimited"):
         return "blocked"
@@ -309,8 +312,7 @@ def retile(ui, workers):
 
 def verified_adapter(r, state, key):
     agent = state["agents"].get(r["worker_id"], {})
-    return (r.get("execution") == "headless" and r.get("mcp_verified") is True and r.get("verified_reviewer_pid") == r["cli_pid"]
-            and agent.get("parent_agent_id") == key and not agent.get("closed") and agent.get("expires", 0) > time.time())
+    return ((interactive_witness(r) if r.get("execution") == "interactive" else (r.get("execution") == "headless" and r.get("mcp_verified") is True and r.get("verified_reviewer_pid") == r["cli_pid"])) and agent.get("parent_agent_id") == key and not agent.get("closed") and agent.get("expires", 0) > time.time())
 
 
 def restore_role(r, state, key, dry):
@@ -345,12 +347,12 @@ class Roster(dict):
         self.head = key
         self.briefs[r["worker_id"]] = r.get("task", "")[:22]
         self.activity[r["worker_id"]] = activity(r)
-        if r.get("launch_id") and r.get("handoff_capable_pid") == r["cli_pid"]:
+        if r.get("launch_id") and (interactive_witness(r) if r.get("execution") == "interactive" else r.get("handoff_capable_pid") == r["cli_pid"]):
             self.launches[r["worker_id"]] = r["launch_id"]
             if r.get("auto_update_pid") == r["cli_pid"]:
                 self.checkout[r["worker_id"]] = r.get("checkout_status")
         task = r.get("current_task_id")
-        if task and task != r["task_id"] and r.get("handoff_capable_pid") == r["cli_pid"] and verified_adapter(r, state, key):
+        if task and task != r["task_id"] and (interactive_witness(r) if r.get("execution") == "interactive" else r.get("handoff_capable_pid") == r["cli_pid"]) and verified_adapter(r, state, key):
             self.current[r["worker_id"]] = task
             self.changed[r["worker_id"]] = r.get("handoff_at", 0)
 
@@ -696,8 +698,6 @@ def review_snapshot(key, workers, relay, registry, now):
     for worker, (pane, kind, _, _, original) in workers.items():
         current = workers.current.get(worker, original)
         report = reports.get(worker)
-        # Interactive completion is reviewed from bound receipts, not a
-        # headless adapter status. This snapshot never grants a claim.
         if (kind != "headless-waiting" and WAKE.get(kind) != "type") or (
                 worker not in workers.launches or worker in pending_mail
                 or relay["agents"].get(worker, {}).get("paused") or relay["agents"][key].get("paused")

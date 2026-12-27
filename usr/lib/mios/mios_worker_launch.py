@@ -1648,9 +1648,9 @@ def head_list_page(rows, online_only, limit):
 _INTERACTIVE_MCP_LOCK = threading.RLock()
 _INTERACTIVE_MCP_PROGRESS = None
 def _interactive_mcp_identity(api, row):
-    if (api.get("_VERIFIED_WORKSPACE") != "workspace_worker"
-            or row.get("agent") != "agy" or row.get("execution") != "interactive"
-            or row.get("state") != "cli_started"):
+    if (api.get("_VERIFIED_WORKSPACE") not in ("workspace_worker", "workspace_head")
+            or not isinstance(row.get("agent"), str) or not ID.fullmatch(row["agent"])
+            or row.get("execution") != "interactive" or row.get("state") != "cli_started"):
         return None
     pid, start = row.get("cli_pid"), row.get("cli_start")
     if type(pid) is not int or type(start) is not int:
@@ -1851,12 +1851,7 @@ def _fleet_plan(manifest, node):
     return {"state": "ready", "run_id": run, "node": node, "release": release, "assignments": assigned}
 
 def _review_release_witness(row, ctx, task, relay, now, *, approved=None):
-    """A bound receipt is releasable only after actual review found on main.
-
-    A registered head may separately approve a landed slice of an open
-    task for a preowned successor. An ACK by itself never releases work.
-    Return the precise receipt or a conservative reason, without claiming work.
-    """
+    """Require exact review and a live bound CLI; an ACK alone never proves approval."""
     interactive = row.get("execution") == "interactive"
     if row.get("execution") not in ("interactive", "headless") or row.get("state") != "cli_started":
         return None, "adapter_not_started"
@@ -2030,16 +2025,21 @@ def _worker_refill_blocker(row, agent, task, inbox, now):
         return "paused"
     if row.get("state") != "cli_started":
         return "adapter_not_started"
-    if not row.get("mcp_verified") or type(row.get("cli_pid")) is not int or row.get("handoff_capable_pid") != row.get("cli_pid"):
+    if row.get("execution") == "interactive" and (type(row.get("cli_pid")) is not int or type(row.get("cli_start")) is not int
+            or row.get("interactive_mcp_evidence") != "context_receive_send_observed"
+            or row.get("interactive_mcp_cli") != [row.get("cli_pid"), row.get("cli_start"), row.get("generation")]):
         return "adapter_unverified"
-    if row.get("headless_status") == "running":
+    if row.get("execution") != "interactive" and (not row.get("mcp_verified") or type(row.get("cli_pid")) is not int
+            or row.get("handoff_capable_pid") != row.get("cli_pid")):
+        return "adapter_unverified"
+    if row.get("execution") != "interactive" and row.get("headless_status") == "running":
         return "running"
     if _goal_dispatch_mode(row) == "unsupported":
         return "unsupported_goal_protocol"
     if row.get("native_goal") in ("paused", "blocked", "usageLimited", "budgetLimited", "goal_dispatch_deferred_paused",
                                  "goal_dispatch_deferred_blocked", "goal_dispatch_deferred_usageLimited", "goal_dispatch_deferred_budgetLimited"):
         return "native_goal_blocked"
-    if row.get("headless_status") != "waiting":
+    if row.get("execution") != "interactive" and row.get("headless_status") != "waiting":
         return "adapter_not_waiting"
     if any(m.get("status") == "queued" for m in inbox):
         return "unread_mail"
@@ -2305,8 +2305,8 @@ def handoff(api, items, *, claim=False, approved=None):
                 if approved and change:
                     binding, commit, objective = approved
                     current = item["from_task_id"]
-                    if (_bound_head(api) != binding or row["execution"] != "headless" or _goal_dispatch_mode(row) != "exact"
-                            or not row.get("resume_chat") or (row.get("goal_task_id") or current) != current or row.get("blocker")):
+                    if (_bound_head(api) != binding or row.get("execution") not in ("headless", "interactive") or _goal_dispatch_mode(row) != "exact"
+                            or (row.get("execution") == "headless" and (not row.get("resume_chat") or (row.get("goal_task_id") or current) != current)) or row.get("blocker")):
                         raise Blocked("rolling_release_unverified")
                     proof, why = _review_release_witness(row, ctx, registry[1].get(current, {}), state, now,
                                                         approved=dict(report_id=item["report_id"],revision=commit))
