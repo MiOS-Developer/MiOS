@@ -36,4 +36,17 @@ systemd-tmpfiles --create --boot --root=/ 2>/dev/null || true
 mios_log "Cleaning package manager caches"
 $DNF_BIN "${DNF_SETOPT[@]}" clean all 2>/dev/null || true
 
+# Reproducible build timestamp clamp (task_2124): derive SOURCE_DATE_EPOCH from
+# git when unset and clamp MiOS overlay mtimes newer than SOURCE_DATE_EPOCH.
+if [[ -z "${SOURCE_DATE_EPOCH:-}" && -d /ctx/.git ]]; then
+    SOURCE_DATE_EPOCH="$(git -C /ctx log -1 --format=%ct 2>/dev/null || true)"
+fi
+if [[ "${SOURCE_DATE_EPOCH:-}" =~ ^[0-9]+$ ]]; then
+    mios_log "Clamping MiOS overlay timestamps to SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}"
+    for _dir in /usr/share/mios /usr/lib/mios /usr/libexec/mios /etc/mios /usr/lib/systemd /usr/share/containers/systemd; do
+        [[ -d "$_dir" ]] || continue
+        find "$_dir" -newermt "@${SOURCE_DATE_EPOCH}" -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} + 2>/dev/null || true
+    done
+fi
+
 mios_ok "Image cleanup"
