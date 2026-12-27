@@ -46,15 +46,16 @@ def width(s):
     return sum(0 if unicodedata.combining(c) or unicodedata.category(c) in ("Cf", "Mn") else 2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in s)
 
 
-def _clip(s, n, ell):
-    if width(s) <= n:
-        return s
+def _clip(s, n, ell, pad=False):
+    n, s, ell = max(0, int(n)), "".join(c for c in str(s) if unicodedata.category(c) != "Cc"), "".join(c for c in str(ell) if unicodedata.category(c) != "Cc")
+    used, ell_width = width(s), width(ell); room = max(0, n - ell_width) if used > n else n
     out = ""
     for c in s:
-        if width(out + c) > max(0, n - width(ell)):
+        if width(out) + width(c) > room:
             break
         out += c
-    return out + ell
+    out += ell if used > n and ell_width <= n else ""
+    return out + " " * max(0, n - width(out)) if pad else out
 
 
 _SCHEME_DEFAULTS = {
@@ -111,15 +112,14 @@ def title_bar(title, cols, focused=False, right="", dot=None, m=None):
     lead = gl["focus"] if focused else " "
     d = (review_dot(dot, m)[0] + " ") if dot else ""
     if cols < SPACING["compact_cols"]:
-        return _clip(f"{lead}{d}{title}", cols, gl["ell"]).ljust(cols)
-    sep = gl["sep_r"]
-    left = f"{lead}{d}{title} {sep}"
+        return _clip(lead if cols == 1 and focused else f"{lead}{d}{title}", cols, gl["ell"], True)
+    left = f"{lead}{d}{_clip(title, width(title), '')} {gl['sep_r']}"
     if right and cols >= SPACING["narrow_cols"]:
-        r = f"{gl['sep_l']} {right} "
+        r = f"{gl['sep_l']} {_clip(right, width(right), '')} "
         room = cols - width(left) - 1
         if room >= width(r):
             return (left + " " * (cols - width(left) - width(r)) + r)
-    return _clip(left, cols, gl["ell"]).ljust(cols)
+    return _clip(left, cols, gl["ell"], True)
 
 
 def focus_border(focused, palette=None):
