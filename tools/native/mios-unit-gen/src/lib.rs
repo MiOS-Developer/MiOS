@@ -250,8 +250,9 @@ pub fn validate_units_schema(ssot_toml: &str) -> Result<usize, UnitGenError> {
                 return Err(at(sec, None, format!("section [{sec}] is only valid in a .{owner} unit, not .{ty}")));
             }
         }
-        // Task 1971: every .path unit must carry [Path] with at least one valid trigger path.
-        if ty == "path" {
+        // The upstream package supplies triggers for external preset-only rows.
+        let preset_only = def.external == Some(true) && !table.values().any(toml::Value::is_table);
+        if ty == "path" && !preset_only {
             let path_sec = table.get("Path").and_then(|v| v.as_table()).ok_or_else(|| {
                 at("Path", None, "a .path unit must define a [Path] section".to_string())
             })?;

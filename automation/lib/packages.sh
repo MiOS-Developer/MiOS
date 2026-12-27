@@ -354,6 +354,12 @@ _dnf_systemd_offline() {
     esac
 }
 
+# task_3436: export SYSTEMD_OFFLINE=1 for direct $DNF_BIN callers in sourced build phases
+# whenever [build.dnf].systemd_offline resolves to 1 and the caller has not overridden it.
+if [[ -z "${SYSTEMD_OFFLINE+x}" && "$(_dnf_systemd_offline)" == 1 ]]; then
+    export SYSTEMD_OFFLINE=1
+fi
+
 _dnf_retry_exec() {
     if [[ "$(_dnf_systemd_offline)" == 1 ]]; then
         local -x SYSTEMD_OFFLINE=1
@@ -452,7 +458,7 @@ mios_install_desktop_apps() {
         mios_log "Install gaming packages"
         GAMING_PKGS=$(get_packages "gaming")
         if [[ -n "$GAMING_PKGS" ]]; then
-            ($DNF_BIN "${DNF_SETOPT[@]}" install -y "${DNF_OPTS[@]}" --skip-unavailable --exclude=udev-joystick-blacklist-rm $GAMING_PKGS) || {
+            (_dnf_retry_exec "$DNF_BIN" "${DNF_SETOPT[@]}" install -y "${DNF_OPTS[@]}" --skip-unavailable --exclude=udev-joystick-blacklist-rm $GAMING_PKGS) || {
                 mios_warn "Some gaming packages failed to install"
             }
         fi
@@ -473,7 +479,7 @@ mios_install_xbox_modules() {
     # Xbox peripherals ([packages.xbox]): Terra akmods (xone, xpadneo, xpad-noone) built for $KVER.
     # Not fatal, like the NVIDIA fallback: without kernel-devel-$KVER the image ships without them.
     if _in_build_profile "xbox" && _is_section_enabled "xbox"; then
-        [[ -d "/usr/src/kernels/$KVER" ]] || $DNF_BIN "${DNF_SETOPT[@]}" install -y "${DNF_OPTS[@]}" "kernel-devel-$KVER" >/dev/null 2>&1 || true
+        [[ -d "/usr/src/kernels/$KVER" ]] || _dnf_retry_exec "$DNF_BIN" "${DNF_SETOPT[@]}" install -y "${DNF_OPTS[@]}" "kernel-devel-$KVER" >/dev/null 2>&1 || true
         install_packages "xbox"
         if command -v akmods &>/dev/null && [[ -d "/usr/src/kernels/$KVER" ]]; then
             akmods --force --kernels "$KVER" 2>&1 | sed 's/^/[akmods] /' || true
