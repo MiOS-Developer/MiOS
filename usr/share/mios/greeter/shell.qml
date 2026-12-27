@@ -278,7 +278,7 @@ ShellRoot {
     FloatingWindow {
         id: ui
         title: "MiOS Greeter"
-        color: theme.bg
+        color: shell.theme.bg
         implicitWidth: 1280
         implicitHeight: 800
 
@@ -305,9 +305,9 @@ ShellRoot {
         Rectangle {
             anchors.fill: parent
             gradient: Gradient {
-                GradientStop { position: 0.0; color: theme.bg }
-                GradientStop { position: 0.6; color: Qt.darker(theme.bg, 1.35) }
-                GradientStop { position: 1.0; color: Qt.darker(theme.accent, 1.6) }
+                GradientStop { position: 0.0; color: shell.theme.bg }
+                GradientStop { position: 0.6; color: Qt.darker(shell.theme.bg, 1.35) }
+                GradientStop { position: 1.0; color: Qt.darker(shell.theme.accent, 1.6) }
             }
         }
         Image {

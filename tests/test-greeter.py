@@ -52,8 +52,7 @@ class Rig:
         self.tc = tc
         self.tmp = tempfile.mkdtemp(prefix="mios-greeter-test-")
         # Wayland/IPC socket paths must stay under 108 bytes: keep the runtime dir short.
-        base = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
-        self.rt = tempfile.mkdtemp(prefix="mgt-", dir=base)
+        self.rt = tempfile.mkdtemp(prefix="mgt-")
         os.chmod(self.rt, 0o700)
         self.transcript = os.path.join(self.tmp, "transcript.jsonl")
         self.stub_out = os.path.join(self.tmp, "stub.json")
@@ -90,7 +89,7 @@ class Rig:
                                        "--default-session", "hyprland", "--start-timeout", "20",
                                        "--heartbeat-timeout", "30"]
         self.log = open(os.path.join(self.tmp, "launcher.log"), "w+")
-        self.proc = subprocess.Popen(["/bin/sh", LAUNCHER, *args, "--", self.stub, *TUIGREET_ARGS],
+        self.proc = subprocess.Popen(["/bin/sh", LAUNCHER, *args, "--", "/bin/sh", self.stub, *TUIGREET_ARGS],
                                      env=e, start_new_session=True, stdout=self.log, stderr=subprocess.STDOUT)
 
     def status(self):
@@ -193,17 +192,22 @@ class Lint(unittest.TestCase):
     def test_qmllint_greeter(self):
         if not os.access(self.LINT, os.X_OK):
             self.skipTest("qmllint missing")
-        files = sorted(f for f in os.listdir(GREETER) if f.endswith(".qml") and f != "Theme.qml")
+        files = sorted(f for f in os.listdir(GREETER) if f.endswith(".qml"))
         self.assertIn("shell.qml", files)
-        out = subprocess.run([self.LINT, "-I", "/usr/lib64/qt6/qml", *files], cwd=GREETER,
-                             capture_output=True, text=True, timeout=120)
+        # Keep shared types in the greeter module when qmllint canonicalizes symlink
+        # targets. Absolute filenames identify each input within that module.
+        with tempfile.TemporaryDirectory() as tmp:
+            module_dir = Path(tmp).resolve() / "MiOS" / "Greeter"
+            shutil.copytree(GREETER, module_dir, symlinks=False)
+            out = subprocess.run([self.LINT, "-I", "/usr/lib64/qt6/qml",
+                                  *(str(module_dir / f) for f in files)], cwd=module_dir,
+                                 capture_output=True, text=True, timeout=120)
         text = out.stdout + out.stderr
         self.assertEqual(out.returncode, 0, text)
         self.assertNotIn("[syntax]", text)
         self.assertNotIn("Error:", text)
-        # The only accepted warning: qmllint cannot follow the Theme.qml symlink to ../quickshell.
         warnings = [l for l in text.splitlines() if l.startswith("Warning:")]
-        self.assertTrue(all("Theme" in w for w in warnings), "\n".join(warnings))
+        self.assertEqual(warnings, [], "\n".join(warnings))
 
     def test_negative_qmllint_catches_broken_greeter(self):
         if not os.access(self.LINT, os.X_OK):

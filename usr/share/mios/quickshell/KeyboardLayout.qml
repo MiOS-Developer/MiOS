@@ -1,11 +1,12 @@
 // AI-hint: Dock and Cage login share this local-only MiOS keyboard and contact tracking.
 // Callers own all input routing. This component has no IPC or compositor dependency.
 // AI-related: VirtualKeyboard.qml, ../greeter/LoginKeyboard.qml, tests/test-greeter.py
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Item {
     id: keyboardRoot
-    property QtObject theme: Theme {}
+    property Theme theme: Theme {}
     property bool loginOnly: false
     activeFocusOnTab: loginOnly
     // The highlight starts on the first letter (q) every time the keyboard opens: a highlight left on Enter made the
@@ -161,7 +162,7 @@ Item {
         id: bgSurface
         anchors.fill: parent
         radius: Glass.cornerFor(height)
-        color: theme.withAlpha(theme.bg, theme.panelOpacity)
+        color: keyboardRoot.theme.withAlpha(keyboardRoot.theme.bg, keyboardRoot.theme.panelOpacity)
         specular: keyboardRoot.loginOnly
     }
 
@@ -215,6 +216,7 @@ Item {
                     {t: "=", s: "+", k: "equal"}
                 ]
                 delegate: KeyButton {
+                    required property var modelData
                     visible: !keyboardRoot.compact || /^[0-9]$/.test(modelData.t)
                     text: keyboardRoot.shiftLabels ? modelData.s : modelData.t
                     key: modelData.k
@@ -226,7 +228,7 @@ Item {
             KeyButton {
                 visible: !keyboardRoot.compact
                 text: "⌫"; key: "BackSpace"; flex: 1.5; isModifier: true
-                accentColor: theme.warning
+                accentColor: keyboardRoot.theme.warning
                 onClicked: keyboardRoot.backspace()
             }
         }
@@ -242,6 +244,7 @@ Item {
                     ? ["!", "@", "#", "$", "%", "^", "&", "*", "(", ")"]
                     : ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"]
                 delegate: KeyButton {
+                    required property string modelData
                     text: keyboardRoot.symbolsActive ? modelData : (keyboardRoot.isUpper ? modelData.toUpperCase() : modelData)
                     key: modelData
                     flex: 1.0
@@ -282,7 +285,7 @@ Item {
                 visible: !keyboardRoot.compact
                 text: "Caps"; key: "Caps_Lock"; flex: 1.3; isModifier: true
                 active: keyboardRoot.capsActive
-                accentColor: theme.cursor
+                accentColor: keyboardRoot.theme.cursor
                 onClicked: keyboardRoot.capsActive = !keyboardRoot.capsActive
             }
 
@@ -293,6 +296,7 @@ Item {
                     ? (keyboardRoot.compact ? ["`", "~", "_", "=", "+", "[", "]", "{", "}"] : ["~", "_", "+", "{", "}", "|"])
                     : ["a", "s", "d", "f", "g", "h", "j", "k", "l"]
                 delegate: KeyButton {
+                    required property string modelData
                     text: keyboardRoot.symbolsActive ? modelData : (keyboardRoot.isUpper ? modelData.toUpperCase() : modelData)
                     key: modelData
                     flex: 1.0
@@ -318,7 +322,7 @@ Item {
             KeyButton {
                 visible: !keyboardRoot.compact
                 text: "⏎"; key: "Return"; flex: 1.6; isModifier: true
-                accentColor: theme.accent
+                accentColor: keyboardRoot.theme.accent
                 onClicked: keyboardRoot.enterRequested()
             }
         }
@@ -332,7 +336,7 @@ Item {
             KeyButton {
                 text: "⇧"; key: "Shift_L"; flex: 1.6; isModifier: true
                 active: keyboardRoot.shiftActive || keyboardRoot.capsActive
-                accentColor: theme.accent
+                accentColor: keyboardRoot.theme.accent
                 onClicked: {
                     if (keyboardRoot.capsActive) keyboardRoot.capsActive = false
                     else keyboardRoot.shiftActive = !keyboardRoot.shiftActive
@@ -344,6 +348,7 @@ Item {
                     ? (keyboardRoot.compact ? ["\\", ";", ":", "'", "\"", "<", ">", "?"] : [":", "\"", "<", ">", "?"])
                     : ["z", "x", "c", "v", "b", "n", "m"]
                 delegate: KeyButton {
+                    required property string modelData
                     text: keyboardRoot.symbolsActive ? modelData : (keyboardRoot.isUpper ? modelData.toUpperCase() : modelData)
                     key: modelData
                     flex: 1.0
@@ -392,7 +397,7 @@ Item {
                 flex: 1.5
                 isModifier: true
                 active: keyboardRoot.symbolsActive
-                accentColor: theme.cursor
+                accentColor: keyboardRoot.theme.cursor
                 onClicked: keyboardRoot.symbolsActive = !keyboardRoot.symbolsActive
             }
 
@@ -420,7 +425,7 @@ Item {
         property real flex: 1.0
         property bool isModifier: false
         property bool active: false
-        property color accentColor: theme.accent
+        property color accentColor: keyboardRoot.theme.accent
         property int heldCount: 0
         readonly property bool keyFocused: (keyboardRoot.activeFocus || keyboardRoot.navActive) && keyboardRoot.focusedButton === btn
         signal clicked()
@@ -428,7 +433,7 @@ Item {
         readonly property real baseWidth: {
             const keys = Array.from(parent.children).filter(k => typeof k.flex === "number" && k.visible)
             const units = keys.reduce((total, k) => total + k.flex, 0)
-            const span = Math.max(0, parent.width - (keys.length - 1) * parent.spacing)
+            const span = Math.max(0, parent.width - (keys.length - 1) * keyboardRoot.gap)
             const start = keys.slice(0, keys.indexOf(btn)).reduce((n, k) => n + k.flex, 0)
             const unit = span / Math.max(1, units)
             return Math.round((start + flex) * unit) - Math.round(start * unit)
@@ -438,21 +443,21 @@ Item {
         height: parent.height
         radius: Glass.cornerFor(Math.min(btn.width, btn.height) / 2)
 
-        color: keyFocused ? theme.withAlpha(theme.cursor, theme.selectionOpacity)
-            : heldCount > 0 ? theme.withAlpha(theme.accent, theme.selectionOpacity) : active
-            ? theme.withAlpha(accentColor, theme.selectionOpacity)
+        color: keyFocused ? keyboardRoot.theme.withAlpha(keyboardRoot.theme.cursor, keyboardRoot.theme.selectionOpacity)
+            : heldCount > 0 ? keyboardRoot.theme.withAlpha(keyboardRoot.theme.accent, keyboardRoot.theme.selectionOpacity) : active
+            ? keyboardRoot.theme.withAlpha(accentColor, keyboardRoot.theme.selectionOpacity)
             : hover.hovered
-                ? theme.withAlpha(accentColor, theme.hoverOpacity)
-                : theme.withAlpha(theme.fg, isModifier ? theme.outlineOpacity : theme.outlineOpacity / 2)
+                ? keyboardRoot.theme.withAlpha(accentColor, keyboardRoot.theme.hoverOpacity)
+                : keyboardRoot.theme.withAlpha(keyboardRoot.theme.fg, isModifier ? keyboardRoot.theme.outlineOpacity : keyboardRoot.theme.outlineOpacity / 2)
 
         hairline: active || hover.hovered || heldCount > 0 || keyFocused
-        borderColor: keyFocused ? theme.cursor : (active ? accentColor : theme.outlineColor)
+        borderColor: keyFocused ? keyboardRoot.theme.cursor : (active ? accentColor : keyboardRoot.theme.outlineColor)
 
         Text {
             anchors.centerIn: parent
             text: btn.text
-            color: theme.fg
-            font.family: theme.fontFamily
+            color: keyboardRoot.theme.fg
+            font.family: keyboardRoot.theme.fontFamily
             width: Math.max(1, btn.width - 2)
             horizontalAlignment: Text.AlignHCenter
             fontSizeMode: Text.HorizontalFit
@@ -485,7 +490,7 @@ Item {
         const row = layoutCol.childAt(pos.x, pos.y)
         if (!row) return null
         const local = row.mapFromItem(layoutCol, pos.x, pos.y)
-        const button = row.childAt(local.x, local.y)
+        const button = row.childAt(local.x, local.y) as KeyButton
         return button && button.visible && button.key ? button : null
     }
 
@@ -537,7 +542,7 @@ Item {
             if (c.mod) {
                 if (c.used) keyboardRoot[c.mod] = false
                 else if (!same) keyboardRoot[c.mod] = c.wasActive
-                else if (c.mod === "shiftActive" && compact && Date.now() - c.start >= Qt.styleHints.mousePressAndHoldInterval) {
+                else if (c.mod === "shiftActive" && compact && Date.now() - c.start >= Application.styleHints.mousePressAndHoldInterval) {
                     shiftActive = false
                     capsActive = !capsActive
                 } else {
