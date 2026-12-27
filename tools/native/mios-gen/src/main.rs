@@ -1296,6 +1296,17 @@ enum Commands {
         list: bool,
     },
 
+    /// Renders the Oh My Posh prompt JSON from SSOT (pure-Rust port of theme_sync.py --render-prompt, task_3628)
+    #[command(name = "render-prompt")]
+    RenderPrompt {
+        /// Repository root directory (defaults to / or current repo)
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Render the remote-terminal glyph mode
+        #[arg(long)]
+        remote: bool,
+    },
+
     /// Renders tmux theme configuration (usr/share/mios/tmux/mios-theme.tmux.conf) from SSOT
     #[command(name = "render-tmux-theme", aliases = ["tmux-theme"])]
     RenderTmuxTheme {
@@ -3830,6 +3841,22 @@ fn main() -> ExitCode {
                     Err(msg) => Err((msg, 1)),
                 },
             )
+        }
+        Commands::RenderPrompt { root, remote } => {
+            let effective_root = resolve_root(root);
+            let res = mios_resolver::resolve_merged(Some(&effective_root), false)
+                .map_err(|e| e.to_string())
+                .and_then(|merged| runtime_render::render_prompt(&effective_root, &merged, remote));
+            match res {
+                Ok(out) => {
+                    print!("{out}");
+                    return ExitCode::SUCCESS;
+                }
+                Err(e) => {
+                    eprintln!("mios-gen render-prompt: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
         }
         Commands::RenderTmuxTheme {
             root,
