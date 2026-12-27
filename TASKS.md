@@ -65,9 +65,9 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1811 |
+| pending | 1808 |
 | in_progress | 82 |
-| completed | 1935 |
+| completed | 1938 |
 | incomplete | 20 |
 | cancelled | 25 |
 | total | 3873 |
@@ -3358,7 +3358,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 ### No epic
 
-- `task_193` RDSK-01 Selkies WebRTC + NVENC remote-desktop lane with VNC fallback -- completed · P3 · size L
+- `task_193` RDSK-01 Selkies WebRTC + NVENC remote-desktop lane with VNC fallback -- pending · P3 · size L
 
 ## WS-RELEASE
 
@@ -4674,7 +4674,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 ### No epic
 
 - `task_3837` NAME-01: rename the shared name rdp-gnome to rdp-desktop -- pending · P2 · size M
-- `task_3843` BKP-01: the off-Blade backup runs as root but the mesh SSH identity belongs to the login account -- pending · P1 · size M
+- `task_3843` BKP-01: the off-Blade backup runs as root but the mesh SSH identity belongs to the login account -- completed · owner mios-backup-transport · P1 · size M
 - `task_3844` TPL-01: the k3s-manifest template type (Law 16) that mios-gen k3s renders from -- pending · P2 · size M
 
 ## terminal
@@ -4699,7 +4699,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3849` DEFECT (test 1780): os.environ.get is back in the gateway server -- pending · P2 · size S
 - `task_3850` DEFECT (test 1980): hermes-worker.service runs as root with no justification -- pending · P2 · size S
 - `task_3851` DEFECT (test 2036): hardcoded colour #363450 in mios_tui_design.py line 69 -- pending · P2 · size S
-- `task_3852` DEFECT (test 2103): check_internal_ports_distinct dies with a Python traceback -- pending · P2 · size S
+- `task_3852` DEFECT (test 2103): check_internal_ports_distinct dies with a Python traceback -- completed · owner mios-port-validation · P2 · size S
 - `task_3853` DEFECT (test 2419): hermes-worker-firstboot unit values are not literals -- pending · P2 · size S
 - `task_3854` DEFECT (test 2441): tests/fixtures/mios-rdp/speaker.py line 199 never removes its temp directory -- pending · P2 · size S
 - `task_3855` DEFECT (test 2488): DiffReview.qml holds a colour literal in an unregistered theme surface -- pending · P2 · size S
@@ -5031,7 +5031,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3828` HA-01: a gate proves every shared svc: name stays available: k3s replicas, pinned with restore, or one instance per Blade -- pending · owner mios-iso-source-gate · P1 · size M
 - `task_3829` HA-02: declare every remaining shared svc: name for k3s or per-Blade service: agent-share and guacamole (with guacd) rendered as k3s workloads, cockpit and rdp-gnome declared per-Blade -- pending · owner mios-iso-source-gate · P1 · size M
 - `task_3830` CORE-01: [profiles.core] is the one fully featured MiOS; the devcontainer, Codespace and IDE run it and the full image adds only desktop, apps and users -- pending · owner mios-expired-password · P1 · size L
-- `task_3831` automation/21-virt.sh fetches virtio-win.iso from a 'latest' URL with no digest and only warns when it fails -- pending · P2 · size S
+- `task_3831` automation/21-virt.sh fetches virtio-win.iso from a 'latest' URL with no digest and only warns when it fails -- completed · owner mios-virtio-provenance · P2 · size S
 - `task_3832` The workspace delivery service wakes only one harness kind: an idle interactive worker of any other kind never reads queued head mail -- pending · owner mios-launcher-pane-tags · P1 · size M
 - `task_3833` cargo test -p mios-build does not finish: verification::tests::named_public_aliases_are_mandatory_and_cannot_retarget_another_artifact runs over 10 minutes at full CPU -- completed · owner mios-metal-doc-dedup · P1 · size S
 - `task_3834` Build the full MiOS image FROM the core image: a delta run of only the phases full adds -- pending · P1 · size L
