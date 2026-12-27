@@ -45,29 +45,34 @@ RUN command -v musl-gcc >/dev/null || { \
         DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends musl-tools && \
         rm -rf /var/lib/apt/lists/*; }
 ENV CARGO_TARGET_DIR=/build/tools/native/target
-ENV MIOS_NATIVE_BOOTSTRAP_TARGET=x86_64-unknown-linux-musl
 COPY src/mios-rs /build/src/mios-rs
 COPY tools/native /build/tools/native
 COPY usr/share/mios/mios.toml /build/usr/share/mios/mios.toml
 # mios-ssot-walk embeds the legacy alias table at compile time.
 COPY usr/share/mios/reference/alias-derivation.tsv /build/usr/share/mios/reference/alias-derivation.tsv
 COPY automation/55-native-build.sh /build/automation/55-native-build.sh
-# Fetch locked host-platform graphs before offline metadata inspection; Windows
-# dependencies belong to the separate cross-build lane. The
-# shared native installer selects Linux binaries and FHS paths from the SSOT;
-# Windows-only artifacts belong to the MiOS-DEV cross-build lane.
+# Phase 55 runs its bootstrap miosd here. Use the builder compiler's native
+# architecture for both locked musl graphs, even when the builder is emulated.
+# The installed catalog is resolved separately from [build.native.linux].
 # This stage has no .git, so the native build takes its commit time from the build.
 ARG SOURCE_DATE_EPOCH
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,id=mios-rustup-downloads,target=/usr/local/rustup/downloads \
     --mount=type=cache,id=mios-native-target-03827297436c-isolated-v1,target=/build/tools/native/target,sharing=locked \
-    rustup target add x86_64-unknown-linux-musl && \
+    rustc_info="$(rustc -vV)" && \
+    host="$(printf '%s\n' "$rustc_info" | sed -n 's/^host: //p')" && \
+    case "$host" in \
+        x86_64-unknown-linux-gnu|aarch64-unknown-linux-gnu) target="${host%-gnu}-musl" ;; \
+        x86_64-unknown-linux-musl|aarch64-unknown-linux-musl) target="$host" ;; \
+        *) echo "Unsupported Rust builder host: $host" >&2; exit 1 ;; \
+    esac && \
+    rustup target add "$target" && \
     cargo fetch --locked --target host-tuple --manifest-path /build/src/mios-rs/Cargo.toml && \
-    cargo fetch --locked --target x86_64-unknown-linux-musl --manifest-path /build/src/mios-rs/Cargo.toml && \
+    cargo fetch --locked --target "$target" --manifest-path /build/src/mios-rs/Cargo.toml && \
     cargo fetch --locked --target host-tuple --manifest-path /build/tools/native/Cargo.toml && \
-    cargo fetch --locked --target x86_64-unknown-linux-musl --manifest-path /build/tools/native/Cargo.toml && \
+    cargo fetch --locked --target "$target" --manifest-path /build/tools/native/Cargo.toml && \
     cargo install --locked cargo-auditable && \
-    MIOS_NATIVE_INSTALL_ROOT=/out bash /build/automation/55-native-build.sh && \
+    MIOS_NATIVE_BOOTSTRAP_TARGET="$target" MIOS_NATIVE_INSTALL_ROOT=/out bash /build/automation/55-native-build.sh && \
     test -x /out/usr/bin/mios-ssot-lint && test -x /out/usr/libexec/mios/mios-ssot-lint && \
     install -d /out/usr/share/mios/artifacts/sbom && \
     printf '%s\t%s\t%s\n' "native-binaries" "cargo-auditable" "$(sha256sum /build/src/mios-rs/Cargo.lock | cut -d' ' -f1)" >> /out/usr/share/mios/artifacts/sbom/binaries.tsv
