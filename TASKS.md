@@ -65,12 +65,12 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1808 |
+| pending | 1809 |
 | in_progress | 82 |
 | completed | 1938 |
 | incomplete | 20 |
 | cancelled | 25 |
-| total | 3873 |
+| total | 3874 |
 
 48 record(s) carry at least one override.
 
@@ -3491,6 +3491,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_2505` Shipped runtime components are unwired -- pending · P2 · size L · depends_on task_2479
 - `task_2506` `/var` persistence assumptions are undocumented and untested -- pending · P2 · size M · depends_on task_2466
 - `task_3556` P1-6: greenboot required.d holds OS-level checks only; app-plane checks move to wanted.d (WS-RUNTIME | P1 | S) -- pending · P1 · size S
+- `task_3874` Scoped Mutable Component Transactions -- pending · P1 · size L
 
 ## WS-RUNTIME-WIRE
 
