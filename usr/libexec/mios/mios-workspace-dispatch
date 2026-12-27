@@ -1030,25 +1030,25 @@ def deliver_typed(dest, details, head_pane, is_head, ids, text, interval, last, 
     if dry:
         print("would wake", pane, len(ids), WAKE.get(kind, "none"))
         return False
-    # A new receipt/rotation is not an exhausted old wake attempt.
     fingerprint = tuple(sorted(ids))
-    if entry and entry.get("draft") and set(entry.get("ids") or ()).issubset(fingerprint):
-        # Additional queued evidence must not erase our still-valid draft.
+    text_hash = hashlib.sha256(text.encode()).hexdigest()
+    draft = entry and entry.get("draft")
+    # A rotation digest can change while AGY renders the same fixed Head wake.
+    if draft and (set(entry.get("ids") or ()).issubset(fingerprint) or (
+            is_head and draft.get("pid") == pid and draft.get("text_hash") == text_hash
+            and text == WAKE_TEXT + " Review/refill via --worker-next."
+            and any(i.startswith("rotation:") for i in draft.get("ids", ()))
+            and any(i.startswith("rotation:") for i in fingerprint))):
         entry["ids"] = fingerprint
     elif entry is None or entry.get("ids") != fingerprint:
         entry = last[tag] = dict(count=0, at=0, first=now, reason="", flagged=False, ids=fingerprint)
-    draft = entry.get("draft")
-    text_hash = hashlib.sha256(text.encode()).hexdigest()
+        draft = None
     if draft:
-        # Terminal rendering can lag well beyond the initial 1.2s witness
-        # window. Never type twice. Retry only the identical, witnessed
-        # pending draft of this same recipient generation, pane and task.
+        # Never retype. Require the same binding, payload and fresh on-screen witness.
         exact_binding = (draft.get("pane") == pane and draft.get("task") == task
                          and draft.get("recipient") == dest and now - draft["at"] < DELIVERABLE)
         modern = draft.get("pid") == pid and draft.get("text_hash") == text_hash
-        # Compatibility for the immediate previous journal format: an
-        # unverified attempt necessarily followed send-keys, and a single
-        # rotation on this verified head is a deterministic fixed wake.
+        # Older journals only witnessed single-rotation Head wakes.
         prior_ids = draft.get("ids") or ()
         legacy = (is_head and draft.get("pid") is None and draft.get("text_hash") is None
                   and len(prior_ids) == 1 and prior_ids[0].startswith("rotation:")
@@ -1089,7 +1089,7 @@ def deliver_typed(dest, details, head_pane, is_head, ids, text, interval, last, 
     last[dest] = now
     proof = {}
     if status == "wake-unverified" and reason == "input-changed":
-        proof = dict(draft_pid=pid, draft_text_hash=hashlib.sha256(text.encode()).hexdigest())
+        proof = dict(draft_pid=pid, draft_text_hash=text_hash)
         entry["draft"] = dict(pane=pane, task=task, recipient=dest, at=now, ids=fingerprint,
                               pid=pid, text_hash=proof["draft_text_hash"])
     record(dict(event, status=status, attempts=entry["count"], **proof, **({"reason": reason} if reason else {})))
