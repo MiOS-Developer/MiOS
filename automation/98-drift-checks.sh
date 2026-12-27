@@ -1558,6 +1558,10 @@ check_quadlet_privilege() {
                 if ! printf '%s\n' "$root_allow" | grep -qxF "$base"; then
                     bad+="    $base: implicitly/explicitly root (User=$user) but NOT in [security.privileged_quadlets].root"$'\n'
                 fi
+            elif grep -qE '^[[:space:]]*(PodmanArgs=.*--privileged([[:space:]]|$)|SecurityLabelDisable[[:space:]]*=[[:space:]]*true([[:space:]]|$))' "$f"; then
+                if ! printf '%s\n' "$root_allow" | grep -qxF "$base"; then
+                    bad+="    $base: declares privileged directive (--privileged or SecurityLabelDisable=true) but NOT in [security.privileged_quadlets].root (task_2421)"$'\n'
+                fi
             fi
             if ! printf '%s\n' "$ngd_allow" | grep -qxF "$base"; then
                 if [[ -n "$user" && "$user" != "root" && "$user" != "0" ]]; then
