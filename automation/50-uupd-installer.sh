@@ -208,7 +208,7 @@ stage_offline_image() {
     local src_uri=""
 
     if [[ "$dry_run" == "1" ]]; then
-        mios_log "[DRY-RUN] Would skopeo-copy ${transport}:${media_path} to a temporary OCI layout and run bootc switch --transport oci"
+        mios_log "[DRY-RUN] Would skopeo-copy ${transport}:${media_path} to a temporary OCI layout, bootc switch --transport oci --download-only, then apply the staged deployment with bootc upgrade --from-downloaded --apply"
         return 0
     fi
 
@@ -256,13 +256,13 @@ stage_offline_image() {
         return 1
     fi
 
-    mios_log "Staging new OS deployment via bootc switch --transport oci"
-    if ! bootc switch --transport oci "$oci_layout" 2>&1 | tee -a /var/log/mios-offline-upgrade.log; then
+    mios_log "Downloading and staging offline deployment via bootc switch --transport oci --download-only"
+    if ! bootc switch --transport oci --download-only "$oci_layout" 2>&1 | tee -a /var/log/mios-offline-upgrade.log; then
         mios_err "bootc switch failed; current deployment remains active"
         cleanup_offline_oci_stage "$stage_root" || true
         return 1
     fi
-    mios_ok "bootc switch --transport oci succeeded"
+    mios_ok "bootc switch --download-only staged the offline deployment"
     cleanup_offline_oci_stage "$stage_root" || mios_warn "Temporary OCI staging layout remains at ${stage_root}"
 
     # Record switch in history TSV
@@ -343,10 +343,29 @@ differentiate_update_type() {
     return 0
 }
 
+apply_staged_upgrade() {
+    local soft_reboot="${1:-}"
+    local -a bootc_args=(upgrade --from-downloaded --apply)
+    if [[ -n "$soft_reboot" ]]; then
+        bootc_args+=(--soft-reboot "$soft_reboot")
+    fi
+    if ! command -v bootc >/dev/null 2>&1; then
+        mios_err "bootc is required to apply the staged offline deployment"
+        return 1
+    fi
+    mios_log "Applying the downloaded deployment with bootc ${bootc_args[*]}"
+    if ! bootc "${bootc_args[@]}" 2>&1 | tee -a /var/log/mios-offline-upgrade.log; then
+        mios_err "bootc could not apply the staged offline deployment"
+        return 1
+    fi
+    mios_ok "bootc applied the staged offline deployment"
+}
+
 apply_reboot_strategy() {
     local update_type="$1"
     local reboot_mode="${2:-auto}"
     local dry_run="${3:-0}"
+    local soft_reboot=""
 
     mios_log "Reboot evaluation: update_type=${update_type}, reboot_mode=${reboot_mode}, dry_run=${dry_run}"
 
@@ -363,76 +382,39 @@ apply_reboot_strategy() {
         return 1
     fi
 
+    case "$reboot_mode" in
+        none|stage-only)
+            mios_ok "Update staged. Apply skipped by request (--stage-only)."
+            if [[ "$update_type" == "userspace-only" ]]; then
+                mios_log "Apply with: sudo bootc upgrade --from-downloaded --apply --soft-reboot=required"
+            else
+                mios_log "Apply with: sudo bootc upgrade --from-downloaded --apply"
+            fi
+            return 0
+            ;;
+        soft-reboot|force-soft-reboot)
+            soft_reboot="required"
+            ;;
+        reboot|force-reboot)
+            soft_reboot=""
+            ;;
+        auto)
+            if [[ "$update_type" == "userspace-only" ]]; then
+                soft_reboot="required"
+            fi
+            ;;
+    esac
+
     if [[ "$dry_run" == "1" ]]; then
-        if [[ "$update_type" == "userspace-only" && ( "$reboot_mode" == "auto" || "$reboot_mode" == "soft-reboot" ) ]]; then
-            mios_ok "[DRY-RUN] Would execute: systemctl soft-reboot (userspace-only, no BIOS/UEFI cycle)"
+        if [[ -n "$soft_reboot" ]]; then
+            mios_ok "[DRY-RUN] Would execute: bootc upgrade --from-downloaded --apply --soft-reboot=${soft_reboot}"
         else
-            mios_ok "[DRY-RUN] Would execute: systemctl reboot (full hardware/firmware power-cycle)"
+            mios_ok "[DRY-RUN] Would execute: bootc upgrade --from-downloaded --apply (full reboot)"
         fi
         return 0
     fi
 
-    case "$reboot_mode" in
-        none|stage-only)
-            mios_ok "Update staged. Reboot skipped by request (--stage-only)."
-            if [[ "$update_type" == "userspace-only" ]]; then
-                mios_log "Apply immediately without power cycle: sudo systemctl soft-reboot"
-            else
-                mios_log "Apply via full system reboot: sudo systemctl reboot"
-            fi
-            ;;
-        soft-reboot|force-soft-reboot)
-            mios_log "Triggering systemctl soft-reboot..."
-            if ! command -v systemctl >/dev/null 2>&1; then
-                mios_err "systemctl is required to apply the staged userspace update"
-                return 1
-            fi
-            if ! systemctl soft-reboot; then
-                mios_warn "systemctl soft-reboot failed; falling back to full systemctl reboot"
-                systemctl reboot
-            fi
-            ;;
-        reboot|force-reboot)
-            mios_log "Triggering full systemctl reboot..."
-            if ! command -v systemctl >/dev/null 2>&1; then
-                mios_err "systemctl is required to apply the staged kernel update"
-                return 1
-            fi
-            systemctl reboot
-            ;;
-        auto)
-            if [[ "$update_type" == "userspace-only" ]]; then
-                mios_ok "Applying non-kernel userspace update via systemctl soft-reboot without full power-cycle/BIOS reboot"
-                if command -v logger >/dev/null 2>&1; then
-                    logger -t mios-uupd "Applying non-kernel update via systemctl soft-reboot" 2>/dev/null || true
-                fi
-                if command -v systemctl >/dev/null 2>&1; then
-                    if ! systemctl soft-reboot; then
-                        mios_warn "systemctl soft-reboot returned non-zero; falling back to full reboot"
-                        systemctl reboot
-                    fi
-                else
-                    mios_err "systemctl is required to apply the staged userspace update"
-                    return 1
-                fi
-            else
-                mios_ok "Kernel update detected. Initiating full power-cycle/BIOS reboot."
-                if command -v logger >/dev/null 2>&1; then
-                    logger -t mios-uupd "Kernel update detected. Initiating systemctl reboot" 2>/dev/null || true
-                fi
-                if command -v systemctl >/dev/null 2>&1; then
-                    systemctl reboot
-                else
-                    mios_err "systemctl is required to apply the staged kernel update"
-                    return 1
-                fi
-            fi
-            ;;
-        *)
-            mios_err "Unsupported reboot mode: ${reboot_mode}"
-            return 1
-            ;;
-    esac
+    apply_staged_upgrade "$soft_reboot"
 }
 
 write_upgrade_status() {
@@ -520,9 +502,9 @@ Options:
   -t, --transport TYPE     Transport type: oci, oci-archive, containers-storage, auto (default)
   -n, --dry-run            Simulate media discovery, verification, and kernel comparison
       --check-only         Check offline media and compare kernels without staging
-      --stage-only         Stage deployment via bootc switch but do not trigger reboot
-      --soft-reboot        Force userspace-only restart via systemctl soft-reboot
-      --reboot             Force full hardware/firmware power-cycle via systemctl reboot
+      --stage-only         Download/stage via bootc switch, but do not apply the deployment
+      --soft-reboot        Require userspace-only apply via bootc upgrade --soft-reboot=required
+      --reboot             Apply the staged deployment with a full system reboot
       --staged-root PATH   Explicit root directory for staged kernel inspection
   -h, --help               Display this help text and exit
 
@@ -530,8 +512,9 @@ Description:
   Enables air-gapped MiOS hosts to atomically upgrade from USB media carrying an OCI
   layout or image archive. Automatically differentiates between kernel updates and
   userspace-only updates:
-    - Userspace updates are applied via 'systemctl soft-reboot' without BIOS POST.
-    - Kernel updates trigger a full 'systemctl reboot' to load new signed UKI binaries.
+    - Media is copied to a local OCI layout and staged with 'bootc switch --download-only'.
+    - The staged deployment is applied with 'bootc upgrade --from-downloaded --apply'.
+    - Userspace updates require a soft reboot; kernel updates use a full reboot to load the signed UKI.
 EOF
                 exit 0
                 ;;

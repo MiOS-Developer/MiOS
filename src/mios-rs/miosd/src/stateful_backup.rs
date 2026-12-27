@@ -1111,7 +1111,16 @@ pub fn run(command: &StatefulBackupCommand) -> Result<(), String> {
                 .env("USER", &account.login)
                 .env("LOGNAME", &account.login);
             if euid == 0 {
-                cmd.uid(account.uid).gid(account.gid).groups(&[]);
+                // CommandExt::uid clears supplementary groups before dropping uid.
+                cmd.gid(account.gid).uid(account.uid);
+                // SAFETY: only inspect the group count after the drop. No allocation or locks.
+                unsafe {
+                    cmd.pre_exec(|| match libc::getgroups(0, std::ptr::null_mut()) {
+                        0 => Ok(()),
+                        -1 => Err(std::io::Error::last_os_error()),
+                        _ => Err(std::io::Error::from_raw_os_error(libc::EPERM)),
+                    });
+                }
             }
             let status = cmd
                 .status()
