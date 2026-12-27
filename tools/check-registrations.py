@@ -78,12 +78,12 @@ def snapshot(src, cfg):
         base = os.path.basename(rel)
         if base.startswith(("test_", "test-")) or rel in cfg.get("not_consumers", []):
             continue
-        if any(fnmatch.fnmatch(rel, g) for g in cfg["consumers"]):
+        if any(fnmatch.fnmatchcase(rel, g) for g in cfg["consumers"]):
             txt = src.read(rel)
             if txt is not None:
                 consumers[rel] = _active(txt)
     return {
-        "tools": sorted(f for f in files if any(fnmatch.fnmatch(f, g) for g in cfg["tool_globs"])),
+        "tools": sorted(f for f in files if any(fnmatch.fnmatchcase(f, g) for g in cfg["tool_globs"])),
         "consumers": consumers,
         "defined": set(re.findall(r"^(check_[a-z0-9_]+)\(\)", gate, re.M)),
         "dispatched": set(re.findall(r"^[ \t]*(?:_run_check[ \t]+)?(check_[a-z0-9_]+)[ \t]*$", body.group(1), re.M)) if body else set(),

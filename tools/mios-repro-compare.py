@@ -38,7 +38,7 @@ def listing(root, ignore, mtime):
         for n in dirs + files:
             full = os.path.join(d, n)
             rel = os.path.relpath(full, root)
-            if any(fnmatch.fnmatch(rel, p) for p in ignore):
+            if any(fnmatch.fnmatchcase(rel, p) for p in ignore):
                 continue
             out[rel] = entry(full, mtime)
     return out
