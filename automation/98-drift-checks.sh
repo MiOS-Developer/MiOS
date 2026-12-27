@@ -542,9 +542,30 @@ check_surface_parity() {
     fi
 }
 
+_require_rendered_quadlets() {
+    local nb="$1" listing rel path missing=""
+    [[ -n "$nb" ]] || { _violation "generated Quadlet inputs unavailable; build mios-gen and render with: mios-gen pod-quadlets --root $ROOT"; return 1; }
+    if ! listing="$(env -i PATH="$PATH" HOME="${HOME:-/}" "$nb" pod-quadlets --root "$ROOT" --list 2>&1)"; then
+        _violation "generated Quadlet inventory unavailable; render with: mios-gen pod-quadlets --root $ROOT"
+        return 1
+    fi
+    [[ -n "$listing" ]] || { _violation "generated Quadlet inventory is empty; render with: mios-gen pod-quadlets --root $ROOT"; return 1; }
+    while IFS= read -r rel; do
+        [[ -n "$rel" ]] || continue
+        path="$ROOT/usr/share/containers/systemd/$rel"
+        [[ -f "$path" ]] || missing+=" $rel"
+    done <<< "$listing"
+    if [[ -n "$missing" ]]; then
+        _violation "generated Quadlet inputs absent:$missing -- render with: mios-gen pod-quadlets --root $ROOT"
+        return 1
+    fi
+    return 0
+}
+
 check_pod_quadlets() {
     local nb; nb="$(native_bin mios-gen || true)"
     if [[ -n "$nb" ]]; then
+        _require_rendered_quadlets "$nb" || return 0
         # Rendered Quadlets are build outputs (.gitignore, M9 F1 block): each one is tracked or
         # git-ignored. One that is neither shows up as untracked after every sync, gets deleted
         # as debris, and this check then reports it as drift.
@@ -6282,6 +6303,8 @@ check_unit_security() {
 check_preset_roster_complete() {
     echo "[98-drift-checks] systemd preset roster declares explicit enable/disable policy for every MiOS unit"
     _need_python || return 0
+    local nb; nb="$(native_bin mios-gen || true)"
+    _require_rendered_quadlets "$nb" || return 0
     local out; out="$(MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py preset-roster-complete 2>&1)" || {
         _violations_from "check_preset_roster_complete: " "$out"; return; }
     echo "[98-drift-checks]   systemd preset roster is complete (no orphans, all units declared)"
@@ -6291,6 +6314,8 @@ check_preset_roster_complete() {
 check_unit_dependency_closure() {
     echo "[98-drift-checks] systemd units form complete dependency closure without missing targets"
     _need_python || return 0
+    local nb; nb="$(native_bin mios-gen || true)"
+    _require_rendered_quadlets "$nb" || return 0
     local out; out="$(MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py unit-dependency-closure)" || {
         _violations_from "" "$out"; return; }
     echo "[98-drift-checks]   All systemd unit and Quadlet dependency references resolved cleanly"

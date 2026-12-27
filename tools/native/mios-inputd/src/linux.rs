@@ -1108,32 +1108,62 @@ impl Device {
     }
     pub fn read_events(&mut self) -> io::Result<Vec<Event>> {
         // A byte buffer avoids alignment and uninitialized-value assumptions.
+        const SYN_DROPPED: u16 = 3;
+        const MAX_READ_BATCHES: usize = 64;
         let size = std::mem::size_of::<InputEvent>();
         let mut bytes = vec![0u8; size * 64];
-        let len = match self.file.read(&mut bytes) {
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(vec![]),
-            r => r?,
-        };
-        if len == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "input device removed",
-            ));
-        }
-        if len % size != 0 {
-            return Err(io::Error::other("partial input_event"));
-        }
         let mut out = vec![];
-        for bytes in bytes[..len].chunks_exact(size) {
-            // SAFETY: input_event is plain integers/timeval and read_unaligned
-            // copies exactly one complete initialized kernel event.
-            let e = unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast::<InputEvent>()) };
-            let code = if e.kind == EV_KEY {
-                self.logical(e.code)
-            } else {
-                e.code
+        let mut dropped = false;
+        for _ in 0..MAX_READ_BATCHES {
+            let len = match self.file.read(&mut bytes) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                r => r?,
             };
-            out.push(Event::new(e.kind, code, e.value));
+            if len == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "input device removed",
+                ));
+            }
+            if len % size != 0 {
+                return Err(io::Error::other("partial input_event"));
+            }
+            for chunk in bytes[..len].chunks_exact(size) {
+                // SAFETY: input_event is plain integers/timeval and read_unaligned
+                // copies exactly one complete initialized kernel event.
+                let e = unsafe { std::ptr::read_unaligned(chunk.as_ptr().cast::<InputEvent>()) };
+                if e.kind == EV_SYN && e.code == SYN_DROPPED {
+                    dropped = true;
+                    continue;
+                }
+                let code = if e.kind == EV_KEY {
+                    self.logical(e.code)
+                } else {
+                    e.code
+                };
+                out.push(Event::new(e.kind, code, e.value));
+            }
+            if len < bytes.len() {
+                break;
+            }
+        }
+        if dropped {
+            // Evdev queue overflowed: resync logical key and axis state from the kernel
+            // so held buttons/sticks never wedge after SYN_DROPPED.
+            let (held, axes) = self.snapshot()?;
+            out.clear();
+            let mut seen_keys = BTreeSet::new();
+            for &raw_key in &self.keys {
+                let logical = self.logical(raw_key);
+                if seen_keys.insert(logical) {
+                    out.push(Event::new(EV_KEY, logical, i32::from(held.contains(&logical))));
+                }
+            }
+            for (code, axis) in axes {
+                out.push(Event::new(EV_ABS, code, axis.value));
+            }
+            out.push(Event::new(EV_SYN, SYN_REPORT, 0));
         }
         Ok(out)
     }
