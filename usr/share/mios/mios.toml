@@ -41691,7 +41691,6 @@ files = [
 module = "etc"
 class = "thin-shim"
 files = [
-  "etc/greenboot/check/required.d/10-uki-promote.sh",
   "etc/greenboot/check/required.d/50-mios-core.sh",
   "etc/greenboot/check/wanted.d/55-mios-cephfs.sh",
   "etc/greenboot/check/wanted.d/56-mios-desktop.sh",
@@ -42186,7 +42185,6 @@ files = [
   "usr/libexec/mios/mios-tool-search",
   "usr/libexec/mios/mios-tpm-seal",
   "usr/libexec/mios/mios-ttyd-launch",
-  "usr/libexec/mios/mios-ukify-stage",
   "usr/libexec/mios/mios-unit-presets",
   "usr/libexec/mios/mios-usbguard",
   "usr/libexec/mios/mios-user-cephfs",
