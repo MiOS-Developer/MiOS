@@ -47,12 +47,34 @@ fn unquote(v: &str) -> String {
     v.trim_end().trim_end_matches('"').to_string()
 }
 
-/// mios.toml `[meta].mios_version`: first `mios_version` line, first quoted string.
+/// mios.toml `[meta].mios_version`: strictly inside `[meta]`, rejecting empty or duplicate definitions (task_3208).
 fn extract_toml_version(path: &Path) -> Option<String> {
-    let raw = first_assign(path, "mios_version")?;
-    let start = raw.find('"')? + 1;
-    let end = raw[start..].find('"')? + start;
-    Some(raw[start..end].to_string())
+    let content = fs::read_to_string(path).ok()?;
+    let mut in_meta = false;
+    let mut found: Option<String> = None;
+    for l in content.lines() {
+        let trimmed = l.trim();
+        if trimmed.starts_with('[') {
+            in_meta = trimmed == "[meta]";
+            continue;
+        }
+        if !in_meta {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("mios_version") {
+            let Some(v) = rest.trim_start().strip_prefix('=') else {
+                continue;
+            };
+            let start = v.find('"')? + 1;
+            let end = v[start..].find('"')? + start;
+            let val = v[start..end].trim();
+            if val.is_empty() || found.is_some() {
+                return None;
+            }
+            found = Some(val.to_string());
+        }
+    }
+    found
 }
 
 /// `[versions].fedora` in mios.toml.
