@@ -237,8 +237,9 @@ fn shows(m: &Monitor, r: &Rule) -> bool {
     {
         return false;
     }
-    if model::active_color_mode(&r.color_management, r.bitdepth) == "HDR" && r.hdr.is_some() {
-        if !m
+    if model::active_color_mode(&r.color_management, r.bitdepth) == "HDR"
+        && r.hdr.is_some()
+        && !m
             .hdr
             .as_ref()
             .zip(r.hdr.as_ref())
@@ -250,9 +251,8 @@ fn shows(m: &Monitor, r: &Rule) -> bool {
                     && (actual.sdr_min_luminance - wanted.sdr_min_luminance).abs() < 0.001
                     && (actual.sdr_max_luminance - wanted.sdr_max_luminance).abs() < 0.001
             })
-        {
-            return false;
-        }
+    {
+        return false;
     }
     !r.position.contains('x') || r.position.starts_with("auto") || r.position == m.position()
 }
