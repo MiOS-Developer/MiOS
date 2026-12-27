@@ -1025,6 +1025,8 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 tabModel.clearError(t.id);
                 wv.goBack();
                 refreshChrome();
+            } else if (this instanceof TerminalPortalActivity) {
+                finish();
             }
         });
         forwardBtn = makeIconButton(getString(R.string.action_forward), v -> {
@@ -1367,7 +1369,12 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         LinearLayout quickRow = new LinearLayout(this);
         quickRow.setOrientation(LinearLayout.HORIZONTAL);
         quickRow.setGravity(Gravity.CENTER);
-        toolsLauncherBtn = makePillButton(getString(R.string.action_mios_home), v -> {
+        toolsLauncherBtn = makePillButton(getString(this instanceof TerminalPortalActivity
+                ? R.string.return_to_terminal : R.string.action_mios_home), v -> {
+            if (this instanceof TerminalPortalActivity) {
+                finish();
+                return;
+            }
             if (BuildConfig.MIOS_TV_BROWSER) return;
             if (BuildConfig.MIOS_APP_ONLY) return;
             hideTools();
@@ -2512,7 +2519,9 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         WebView wv = webViews.get(active.id);
         applyHostedDockInk();
         if (wv != null && hostedGlassView != wv && !active.isLoading) readHostedDockGlass(wv);
-        boolean canBack = wv != null && wv.canGoBack();
+        boolean returnToTerminal = this instanceof TerminalPortalActivity && (wv == null || !wv.canGoBack());
+        boolean canBack = returnToTerminal || (wv != null && wv.canGoBack());
+        backBtn.setContentDescription(getString(returnToTerminal ? R.string.return_to_terminal : R.string.action_back));
         boolean canFwd = wv != null && wv.canGoForward();
         backBtn.setEnabled(canBack);
         backBtn.setVisibility(canBack ? View.VISIBLE : View.GONE);
@@ -2745,6 +2754,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     }
 
     private Intent terminalPairIntent() {
+        if (this instanceof TerminalPortalActivity) return null;
         if (!supportsTerminalPair(Build.VERSION.SDK_INT, BuildConfig.MIOS_TV_BROWSER,
                 BuildConfig.MIOS_APP_ONLY)) return null;
         Intent launch = getPackageManager().getLaunchIntentForPackage(LauncherModel.TERMINAL_PACKAGE);

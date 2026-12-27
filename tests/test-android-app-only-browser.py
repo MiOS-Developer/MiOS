@@ -28,9 +28,10 @@ class AppOnlyBrowserContract(unittest.TestCase):
         app = overlay.find("application")
         self.assertIsNotNone(app)
         activities = list(app.findall("activity"))
-        self.assertEqual(len(activities), 1)
-        self.assertEqual(activities[0].get(ANDROID + "name"), ".HomeLauncherActivity")
-        self.assertEqual(activities[0].get(TOOLS + "node"), "remove")
+        self.assertCountEqual([item.get(ANDROID + "name") for item in activities],
+                              [".HomeLauncherActivity", ".TerminalPortalActivity"])
+        for item in activities:
+            self.assertEqual(item.get(TOOLS + "node"), "remove")
         services = list(app.findall("service"))
         self.assertEqual(len(services), 1)
         self.assertEqual(services[0].get(ANDROID + "name"), ".MiOSKeyboardService")

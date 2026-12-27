@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.SET_WALLPAPER" tools:node="remove" />
     <application>
         <activity android:name=".HomeLauncherActivity" tools:node="remove" />
+        <activity android:name=".TerminalPortalActivity" tools:node="remove" />
         <service android:name=".MiOSKeyboardService" tools:node="remove" />
     </application>
 </manifest>

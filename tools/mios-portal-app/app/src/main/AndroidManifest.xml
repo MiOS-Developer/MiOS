@@ -59,6 +59,16 @@
                 <data android:scheme="http" />
             </intent-filter>
         </activity>
+        <!-- An explicit tap on the MiOS keyboard in Android Terminal is the only entry. -->
+        <activity
+            android:name=".TerminalPortalActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity="${applicationId}.terminalPortal"
+            android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|screenLayout|uiMode"
+            android:launchMode="singleTask"
+            android:theme="@style/Theme.MiOS.TerminalPortal"
+            android:windowSoftInputMode="adjustResize" />
         <activity-alias
             android:name=".PortalBrowserLauncher"
             android:exported="true"

@@ -45,6 +45,8 @@
     <string name="vpn_open_settings">VPN settings</string>
     <string name="vpn_manual_settings">Open Settings → Network &amp; internet → VPN.</string>
     <string name="vpn_offline_hint">Check the connection in Tools → Tailscale at startup, then retry Portal Home.</string>
+    <string name="keyboard_portal_key">Portal</string>
+    <string name="return_to_terminal">Return to Terminal</string>
     <string name="tools_terminal_beside">Open Terminal beside Portal</string>
     <string name="tools_ai_chat">AI Mode</string>
     <string name="tools_bookmark_add">Bookmark page</string>
