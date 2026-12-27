@@ -580,8 +580,16 @@ CREATE TABLE IF NOT EXISTS peer_reputation (
     ok         integer DEFAULT 0,
     bad        integer DEFAULT 0,
     streak_bad integer DEFAULT 0,
+    session_id text,
+    delta      double precision NOT NULL DEFAULT 0.0,
+    score      double precision NOT NULL DEFAULT 0.5,
+    eval_count integer NOT NULL DEFAULT 0,
     ts         timestamptz DEFAULT now()
 );
+ALTER TABLE peer_reputation ADD COLUMN IF NOT EXISTS session_id text;
+ALTER TABLE peer_reputation ADD COLUMN IF NOT EXISTS delta double precision NOT NULL DEFAULT 0.0;
+ALTER TABLE peer_reputation ADD COLUMN IF NOT EXISTS score double precision NOT NULL DEFAULT 0.5;
+ALTER TABLE peer_reputation ADD COLUMN IF NOT EXISTS eval_count integer NOT NULL DEFAULT 0;
 
 -- ── gateway_sessions: conversational history persistence for gateway-agent ──
 CREATE TABLE IF NOT EXISTS gateway_sessions (

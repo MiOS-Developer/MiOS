@@ -164,6 +164,7 @@ _MCP_POOL = None
 import mios_crl   # noqa: E402  -- WS-A10 principal/cert revocation list (inert until a CRL file exists)
 import mios_gossip   # noqa: E402  -- WS-A18 epidemic peer discovery (inert until [gossip].interval_min>0)
 _A2A_REPUTATION = mios_reputation.PeerReputation()   # outbound-peer reliability
+_COUNCIL_REPUTATION = mios_reputation.ReputationEngine()
 import mios_selfimprove   # noqa: E402,F401  -- #64 analyzer; now consumed via mios_daemons (_selfimprove_report moved there), retained for import-surface parity
 import mios_toolconflict   # noqa: E402  -- WS-A7 per-verb dispatch conflict/parallel-limit gate
 import mios_trace   # noqa: E402  -- WS-A8 per-request trace/span observability
@@ -855,6 +856,7 @@ async def lifespan(app):
         pass
 
     await _reputation_restore()
+    await _council_reputation_restore()
 
     async def _flush_loop() -> None:
         while True:
@@ -4649,6 +4651,39 @@ from mios_native_loop import (COUNCIL_REVIEW_TIMEOUT_S, COUNCIL_REVIEW_MAX_TOKEN
                               COUNCIL_THINKING_MAX_TOKENS, COUNCIL_QUIET_S, COUNCIL_TALK_MAX_S)
 
 
+async def _council_reputation_restore() -> None:
+    if not _PG_PRIMARY:
+        return
+    try:
+        rows = await _mios_pg.execute(
+            "SELECT peer_id, delta, score, eval_count FROM peer_reputation WHERE eval_count > 0", {}, fetch=True)
+        _COUNCIL_REPUTATION.restore(rows)
+    except Exception as exc:  # noqa: BLE001 -- reputation restore is best-effort
+        log.debug("council reputation restore failed: %s", type(exc).__name__)
+
+
+async def _record_council_contributions(session_id: str, outputs: list) -> None:
+    contributions = [mios_reputation.PeerContribution(peer_id, [{"text": text}])
+                     for peer_id, text in outputs if isinstance(peer_id, str) and isinstance(text, str) and text.strip()]
+    if not contributions:
+        return
+    records = _COUNCIL_REPUTATION.evaluate_session(session_id, contributions)
+    if not _PG_PRIMARY:
+        return
+    for rec in records:
+        try:
+            await _mios_pg.execute(
+                "INSERT INTO peer_reputation (peer_id, session_id, delta, score, eval_count, ts) "
+                "VALUES (%(peer_id)s, %(session_id)s, %(delta)s, %(score)s, %(eval_count)s, now()) "
+                "ON CONFLICT (peer_id) DO UPDATE SET session_id=EXCLUDED.session_id, "
+                "delta=EXCLUDED.delta, score=EXCLUDED.score, "
+                "eval_count=peer_reputation.eval_count+1, ts=now()",
+                {"peer_id": rec.peer_id, "session_id": session_id, "delta": rec.delta,
+                 "score": rec.score, "eval_count": rec.eval_count}, fetch=False)
+        except Exception as exc:  # noqa: BLE001 -- a reputation write cannot fail a completed answer
+            log.debug("council reputation write failed for %s: %s", rec.peer_id, type(exc).__name__)
+
+
 def _council_read_tools() -> list:
     """The catalogue's read-only verbs as OpenAI tools, for every lane that thinks along."""
     from mios_pipe.routing import toolcatalogue as _toolcat
@@ -4662,6 +4697,7 @@ sys.modules["mios_fanout"].configure_tools_council(
     client=_get_client, tool_backend=_pick_tool_backend, inner=_client_tools_complete,
     loop=_client_tools_loop, sse=_client_tools_sse, wrap=_client_tools_wrap,
     binding=_agent_binding,
+    record_contributions=_record_council_contributions,
     inject_identity=_client_tools_inject_identity,
     prune=getattr(sys.modules["mios_vision"], "_prune_request_to_context_budget", None),
     tool_ctx=getattr(sys.modules["mios_vision"], "_tool_ctx", None),

@@ -1,5 +1,5 @@
 # AI-hint: MiOS system and orchestration module providing mios reputation capabilities.
-# AI-functions: _default_quality, __init__, evaluate_session, get_reputation, sorted_peers, _persist, PeerContribution, ReputationRecord, ReputationEngine
+# AI-functions: _default_quality, __init__, evaluate_session, get_reputation, sorted_peers, restore, _persist, PeerContribution, ReputationRecord, ReputationEngine
 
 """
 mios_reputation.py — task_288 MAO-07
@@ -15,6 +15,7 @@ Dry-run mode (no DB): reputation updates are accumulated in-memory.
 from __future__ import annotations
 
 import logging
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -42,7 +43,7 @@ def _default_quality(contributions: list[PeerContribution],
                      exclude_peer: str | None) -> float:
     """
     Placeholder quality function for unit tests.
-    Returns the count of non-excluded contributions / total as quality proxy.
+    Returns the included move fraction as a lightweight quality proxy.
     """
     included = [c for c in contributions
                 if exclude_peer is None or c.peer_id != exclude_peer]
@@ -70,18 +71,23 @@ class ReputationEngine:
                          session_id: str,
                          contributions: list[PeerContribution]) -> list[ReputationRecord]:
         """
-        Run IntrospecLOO: for each peer compute quality_with_all minus
-        quality_without_peer.  Update reputation store.
+        Score each peer's move share in O(N), then update reputation.
         """
-        q_all = self.quality_fn(contributions, None)
+        by_peer: dict[str, int] = {}
+        total_moves = 0
+        for peer in contributions:
+            moves = len(peer.moves)
+            by_peer[peer.peer_id] = by_peer.get(peer.peer_id, 0) + moves
+            total_moves += moves
+        default = self.quality_fn is _default_quality
+        q_all = (1.0 if total_moves else 0.0) if default else self.quality_fn(contributions, None)
         records: list[ReputationRecord] = []
 
-        for peer in contributions:
-            q_without = self.quality_fn(contributions, peer.peer_id)
-            delta      = q_all - q_without        # positive = peer added value
+        for peer_id, moves in by_peer.items():
+            q_without = ((total_moves - moves) / total_moves if total_moves else 0.0) if default else self.quality_fn(contributions, peer_id)
+            delta = q_all - q_without
             rec        = self._store.setdefault(
-                peer.peer_id,
-                ReputationRecord(peer_id=peer.peer_id))
+                peer_id, ReputationRecord(peer_id=peer_id))
 
             # Exponential moving average
             alpha    = 0.3
@@ -91,7 +97,7 @@ class ReputationEngine:
             rec.updated_at = time.monotonic()
             records.append(rec)
             log.info("LOO: peer=%s delta=%.4f new_score=%.4f",
-                     peer.peer_id, delta, rec.score)
+                     peer_id, delta, rec.score)
 
         if not self.dry_run:
             self._persist(session_id, records)
@@ -104,6 +110,19 @@ class ReputationEngine:
 
     def sorted_peers(self) -> list[ReputationRecord]:
         return sorted(self._store.values(), key=lambda r: -r.score)
+
+    def restore(self, rows: Any) -> None:
+        """Restore persisted LOO scores without changing the separate A2A counters."""
+        restored = {}
+        for row in rows or []:
+            try:
+                peer_id = str(row.get("peer_id") or "").strip()
+                score, delta, count = float(row.get("score", 0.5)), float(row.get("delta", 0.0)), int(row.get("eval_count", 0))
+                if peer_id and math.isfinite(score) and math.isfinite(delta) and 0.0 <= score <= 1.0 and count >= 0:
+                    restored[peer_id] = ReputationRecord(peer_id, score, delta, count)
+            except (AttributeError, TypeError, ValueError):
+                continue
+        self._store = restored
 
     # ------------------------------------------------------------------
     def _persist(self, session_id: str,
@@ -118,10 +137,11 @@ class ReputationEngine:
                            (peer_id, session_id, delta, score, eval_count)
                            VALUES (%s, %s, %s, %s, %s)
                            ON CONFLICT (peer_id) DO UPDATE
-                           SET delta=EXCLUDED.delta,
+                           SET session_id=EXCLUDED.session_id,
+                               delta=EXCLUDED.delta,
                                score=EXCLUDED.score,
                                eval_count=peer_reputation.eval_count+1,
-                               updated_at=now()""",
+                               ts=now()""",
                         (rec.peer_id, session_id,
                          rec.delta, rec.score, rec.eval_count))
                 conn.commit()
