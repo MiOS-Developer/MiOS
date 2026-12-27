@@ -5419,6 +5419,9 @@ main() {
             _skip_summary
             set -e
             if [[ "$VIOLATIONS" -eq 0 ]]; then
+                if [[ ${#SKIPPED_CHECKS[@]} -gt 0 ]]; then
+                    echo "[98-drift-checks] PASS-WITH-SKIPS: $1 skipped (${#SKIPPED_CHECKS[@]} check(s) did not run; see SKIPPED above)"
+                fi
                 exit 0
             fi
             exit 1
