@@ -3531,7 +3531,7 @@ def _sdk_server(terminal_only=False, http=False, agent_control=False):
     async def call_tool(_ctx, params):
         if agent_control:
             user = _ctx.request.scope.get("mios_control_user") if _ctx.request is not None else None
-            if not user:
+            if not user or (_ctx.request is not None and not mios_mcp_wire.request_headers_ok(_ctx.request.headers, "tools/call", params.name)):
                 return types.CallToolResult(content=[types.TextContent(type="text", text="remote control denied")], isError=True)
             try:
                 data = await asyncio.to_thread(_agent_control_call, "control", user=user,
@@ -3544,10 +3544,10 @@ def _sdk_server(terminal_only=False, http=False, agent_control=False):
         mios_callers.without.set(_ctx.request.headers.get(mios_callers.WITHOUT, "") if _ctx.request is not None else "")
         if _VERIFIED_WORKSPACE and await asyncio.to_thread(_workspace_witness) != _VERIFIED_WORKSPACE:
             return types.CallToolResult(content=[types.TextContent(type="text", text="Workspace identity changed")], isError=True)
-        if (preflight and params.name not in (mios_worker_launch.CONTEXT, mios_worker_launch.SELF)) or not _scope_allows(str(params.name or "")):
-            return types.CallToolResult(content=[types.TextContent(
-                type="text", text=f"{params.name} is outside MIOS_MCP_TOOL_SCOPE={_TOOL_SCOPE}")],
-                isError=True)
+        if (preflight and params.name not in (mios_worker_launch.CONTEXT, mios_worker_launch.SELF) or not _scope_allows(str(params.name or "")) or
+                (_ctx.request is not None and not mios_mcp_wire.request_headers_ok(
+                    _ctx.request.headers, "tools/call", params.name))):
+            return types.CallToolResult(content=[types.TextContent(type="text", text="tool is outside scope or MCP routing headers do not match")], isError=True)
         local_worker_tools = _local_worker_tools(terminal_only, http, _ctx.request)
         if params.name in mios_worker_launch.TOOL_NAMES:
             if not local_worker_tools:
