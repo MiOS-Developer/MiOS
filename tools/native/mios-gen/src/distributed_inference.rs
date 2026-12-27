@@ -110,6 +110,11 @@ pub enum Action {
         #[arg(long)]
         apply: bool,
     },
+    /// Verify cooperative-matrix support on the configured Vulkan RPC worker.
+    CoopmatVerify {
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
     /// Plan one genuinely sharded model from fresh, provisioner-verified device facts.
     Plan {
         #[arg(long)]
@@ -2048,6 +2053,39 @@ fn write_json(path: &Path, value: &Value) -> Result<(), String> {
     f.persist(path).map_err(|e| e.to_string())?;
     Ok(())
 }
+fn coopmat_verify(root: &Path, p: &Policy) -> Result<Value, String> {
+    let config = p.vulkan.as_object().ok_or("missing [llamacpp.distributed.vulkan]")?;
+    let mode = config.get("coopmat_mode").and_then(Value::as_str)
+        .filter(|mode| ["disabled", "probe", "enabled"].contains(mode))
+        .ok_or("invalid coopmat_mode")?;
+    let words = config.get("probe_command").and_then(Value::as_array)
+        .ok_or("Vulkan probe_command must be an array")?;
+    let command: Vec<&str> = words.iter().map(|word| word.as_str().ok_or("Vulkan probe_command entries must be strings"))
+        .collect::<Result<_, _>>()?;
+    if command.first() != Some(&"ggml-rpc-server") || command.len() < 2 {
+        return Err("Vulkan probe must invoke the pinned ggml-rpc-server artifact".into());
+    }
+    let extensions = config.get("probe_extensions").and_then(Value::as_array)
+        .ok_or("Vulkan probe_extensions must be an array")?;
+    let extensions: Vec<&str> = extensions.iter().map(|extension| extension.as_str()
+        .ok_or("Vulkan probe_extensions entries must be strings"))
+        .collect::<Result<_, _>>()?;
+    if !extensions.iter().any(|extension| *extension == "VK_NV_cooperative_matrix2") {
+        return Err("Vulkan coopmat2 probe must include VK_NV_cooperative_matrix2".into());
+    }
+    let marker = config.get("probe_match").and_then(Value::as_str)
+        .filter(|marker| !marker.is_empty()).ok_or("Vulkan probe_match is missing")?;
+    let mut probe = Command::new(rooted(root, &p.artifact_dir).join("ggml-rpc-server"));
+    probe.args(command.iter().skip(1));
+    let output = capture(&mut probe, p.probe_timeout_s)?;
+    let missing: Vec<_> = extensions.iter().filter(|extension| !output.contains(**extension)).copied().collect();
+    if !missing.is_empty() || !output.contains(marker) {
+        return Err(format!("Vulkan coopmat2 verification failed: missing extensions {missing:?} or probe marker {marker:?}"));
+    }
+    Ok(json!({"state":"verified", "backend":"vulkan", "mode":mode,
+              "extensions":extensions, "probe_match":marker}))
+}
+
 fn replace(mut command: Command) -> Result<(), String> {
     #[cfg(unix)]
     {
@@ -2074,6 +2112,7 @@ pub fn run(action: Action) -> Result<Value, String> {
         | Action::Discover { root }
         | Action::BuildInputs { root }
         | Action::VerifyArtifact { root }
+        | Action::CoopmatVerify { root }
         | Action::Worker { root, .. }
         | Action::WorkerPeers { root, .. }
         | Action::Plan { root, .. }
@@ -2111,6 +2150,7 @@ pub fn run(action: Action) -> Result<Value, String> {
             json!({"source_url":p.source_url,"source_commit":p.source_commit,"build_base":p.build_base,"image":p.image,"build_jobs":p.build_jobs,"artifact_dir":p.artifact_dir}),
         ),
         Action::VerifyArtifact { .. } => verify(&root, &p),
+        Action::CoopmatVerify { .. } => coopmat_verify(&root, &p),
         Action::Discover { .. } => discover(&root, &p, rpc_port),
         Action::Worker { exec, .. } => worker(&root, &p, rpc_port, exec),
         Action::WorkerPeers { unit, apply, .. } => admit_peers(&root, &p, &unit, apply),
