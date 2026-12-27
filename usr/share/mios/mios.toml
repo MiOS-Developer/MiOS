@@ -9752,9 +9752,11 @@ BTN_THUMBR = "none"
 # Sticks and triggers operate the HUD/camera; movement and pet simulation stay autonomous.
 # App menu/pause use private PID/start-scoped IPC; app exit never sends these keys to a shell.
 # Camera/stick rows and global capture, zoom and system-layer ownership remain shared.
+# `start_action` owns app Start pause separately from the shared cursor/capture contract.
 [keybindings.global.controller.nav.apps.mon]
 exe = ["/usr/bin/mios-mons"]
 camera = true
+start_action = "key:p"             # private app pause action; BTN_START stays shared-contract-owned
 contexts = { terminal = "mon", console = "mon_console" }
 
 [keybindings.global.controller.nav.apps.mon.repeat]
@@ -9772,7 +9774,7 @@ BTN_TR2 = [250, 90]
 [keybindings.global.controller.nav.mon_tmux]
 inherits = "terminal_tmux"
 BTN_SELECT = ["key:o", "quickshell:keymap-toggle"]
-BTN_START = "key:p"
+BTN_START = "none"
 LS_LEFT = "key:ALT+4"
 LS_RIGHT = "key:ALT+6"
 LS_UP = "key:ALT+8"
@@ -9789,7 +9791,7 @@ BTN_THUMBR = "key:ALT+5"
 [keybindings.global.controller.nav.mon_plain]
 inherits = "terminal_plain"
 BTN_SELECT = ["key:o", "quickshell:keymap-toggle"]
-BTN_START = "key:p"
+BTN_START = "none"
 LS_LEFT = "key:ALT+4"
 LS_RIGHT = "key:ALT+6"
 LS_UP = "key:ALT+8"
@@ -9806,7 +9808,7 @@ BTN_THUMBR = "key:ALT+5"
 [keybindings.global.controller.nav.mon_console_tmux]
 inherits = "console_tmux"
 BTN_SELECT = ["key:o", "tmux:keymap"]
-BTN_START = "key:p"
+BTN_START = "none"                 # shared contract owns Start; app pause uses private IPC
 LS_LEFT = "key:ALT+4"
 LS_RIGHT = "key:ALT+6"
 LS_UP = "key:ALT+8"
@@ -9823,7 +9825,7 @@ BTN_THUMBR = "key:ALT+5"
 [keybindings.global.controller.nav.mon_console_plain]
 inherits = "console_plain"
 BTN_SELECT = "key:o"
-BTN_START = "key:p"
+BTN_START = "none"
 LS_LEFT = "key:ALT+4"
 LS_RIGHT = "key:ALT+6"
 LS_UP = "key:ALT+8"
@@ -33648,6 +33650,7 @@ StartLimitBurst = "5"
 Type = "simple"
 ExecStartPre = "/usr/libexec/mios/mios-inputd check"
 ExecStart = "/usr/libexec/mios/mios-inputd serve"
+Environment = "MIOS_INPUTD_BROKER_SOCKET=/run/mios-inputd-broker/broker.sock"
 Restart = "on-failure"
 RestartSec = "3"
 NoNewPrivileges = "yes"
@@ -41379,6 +41382,38 @@ preset_comment = '''
 
 # Controller ownership follows logind and explicit session routes on graphical and text logins.
 '''
+
+[units."mios-inputd-broker.service"]
+enable = true
+scope = "system"
+preset_comment = '''
+# Dedicated system identity owns approved physical controller event nodes.
+'''
+[units."mios-inputd-broker.service".Unit]
+Description = "MiOS physical controller input broker"
+After = "systemd-udevd.service"
+Requires = "systemd-udevd.service"
+[units."mios-inputd-broker.service".Service]
+Type = "simple"
+User = "mios-input"
+Group = "mios-input"
+ExecStart = "/usr/libexec/mios/mios-inputd broker-serve"
+Restart = "on-failure"
+RestartSec = "2"
+RuntimeDirectory = "mios-inputd-broker"
+RuntimeDirectoryMode = "0755"
+UMask = "0077"
+UnsetEnvironment = "MIOS_INPUTD_BROKER_SOCKET"
+NoNewPrivileges = "yes"
+ProtectSystem = "strict"
+ProtectHome = "read-only"
+PrivateTmp = "yes"
+RestrictSUIDSGID = "yes"
+LockPersonality = "yes"
+RestrictAddressFamilies = "AF_UNIX"
+SystemCallFilter = "@system-service"
+[units."mios-inputd-broker.service".Install]
+WantedBy = "multi-user.target"
 
 [units."mios-wsl-graphical-session.service"]
 enable = true

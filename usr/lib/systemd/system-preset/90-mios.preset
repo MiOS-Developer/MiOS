@@ -79,6 +79,8 @@ enable bootloader-update.service
 enable crond.service
 enable atd.service
 enable mios-role.service
+# Dedicated system identity owns physical controller nodes; user inputd receives broker-passed FDs.
+enable mios-inputd-broker.service
 # Snapshot the current cycle during shutdown and classify it on the next boot.
 enable mios-diff-snapshot.service
 enable mios-diff-accrue.service

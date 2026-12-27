@@ -93,9 +93,11 @@ fn touch_link(pad: &Path, global: &GlobalConfig, opt: &Options) -> Option<TouchL
     let event = pad.file_name()?.to_str()?;
     let node_path = Path::new("/dev/input").join(crate::touchpad::sibling_touchpad(Path::new("/sys"), event)?);
     let made = (|| -> std::io::Result<TouchLink> {
-        let node = linux::TouchpadNode::open(&node_path)?;
+        let node = linux::TouchpadNode::open_for_controller(&node_path, pad)?;
         let motion = crate::touchpad::sibling_motion_sensor(Path::new("/sys"), event)
-            .and_then(|name| linux::ExclusiveInputNode::open(&Path::new("/dev/input").join(name)).ok());
+            .and_then(|name| {
+                linux::ExclusiveInputNode::open_for_controller(&Path::new("/dev/input").join(name), pad).ok()
+            });
         let output = VirtualDevice::touchpad(pad, &node, cfg.width_mm)?;
         let spacing = node.units_per_mm(cfg.width_mm) * i32::try_from(cfg.finger_spacing_mm).unwrap_or(10);
         let extra = if cfg.guide_mirror { cfg.extra_fingers } else { 0 };

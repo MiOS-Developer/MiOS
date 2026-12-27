@@ -1,7 +1,13 @@
-# AI-hint: Classify native input bridge outputs: consumers read virtual controllers/touchpads; the broker grabs physical controller, motion and touchpad nodes.
-# AI-related: tools/native/mios-inputd/src/linux.rs, tools/native/mios-inputd/src/touchpad.rs, keybindings.global.controller
+# AI-hint: Keep approved physical DualSense event/js nodes broker-owned while exposing only the user-session virtual controller/touchpad outputs.
+# AI-related: tools/native/mios-inputd/src/broker.rs, tools/native/mios-inputd/src/linux.rs, usr/lib/systemd/system/mios-inputd-broker.service
 ACTION!="add|change", GOTO="mios_input_end"
 SUBSYSTEM!="input", GOTO="mios_input_end"
+# Physical gamepad, touchpad, motion event and joydev nodes: only the dedicated broker group opens these. The user
+# inputd receives approved event descriptors over broker IPC; no active-session ACL is attached to physical nodes.
+KERNEL=="event*", TEST=="/usr/libexec/mios/mios-inputd", IMPORT{program}="/usr/libexec/mios/mios-inputd event-claim /sys%p"
+KERNEL=="event*", ENV{MIOS_INPUTD_EVENT}=="owned", OWNER="root", GROUP="mios-input", MODE="0660", TAG-="uaccess", ENV{LIBINPUT_IGNORE_DEVICE}="1", RUN+="/usr/bin/setfacl -b $env{DEVNAME}", GOTO="mios_input_end"
+KERNEL=="js*", TEST=="/usr/libexec/mios/mios-inputd", IMPORT{program}="/usr/libexec/mios/mios-inputd event-claim /sys%p"
+KERNEL=="js*", ENV{MIOS_INPUTD_EVENT}=="owned", OWNER="root", GROUP="mios-input", MODE="0660", TAG-="uaccess", RUN+="/usr/bin/setfacl -b $env{DEVNAME}", GOTO="mios_input_end"
 KERNEL!="event*", GOTO="mios_input_end"
 ATTRS{name}=="mios-vctl-pointer", ENV{ID_INPUT_MOUSE}="1", TAG+="uaccess", GOTO="mios_input_end"
 # C-07: the nav projection's virtual keyboard is a real keyboard for the compositor (pinned to the US layout there) and
