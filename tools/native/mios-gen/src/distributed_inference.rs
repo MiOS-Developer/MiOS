@@ -2070,7 +2070,7 @@ fn coopmat_verify(root: &Path, p: &Policy) -> Result<Value, String> {
     let extensions: Vec<&str> = extensions.iter().map(|extension| extension.as_str()
         .ok_or("Vulkan probe_extensions entries must be strings"))
         .collect::<Result<_, _>>()?;
-    if !extensions.iter().any(|extension| *extension == "VK_NV_cooperative_matrix2") {
+    if !extensions.contains(&"VK_NV_cooperative_matrix2") {
         return Err("Vulkan coopmat2 probe must include VK_NV_cooperative_matrix2".into());
     }
     let marker = config.get("probe_match").and_then(Value::as_str)

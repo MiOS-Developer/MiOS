@@ -1376,10 +1376,6 @@ fn validate_romm_modes(tbl: &toml::Table) -> Result<Vec<String>, String> {
     Ok(seen)
 }
 
-pub fn load_romm_ssot(data: &Value) -> Result<&toml::Table, String> {
-    table(data, "services.romm")
-}
-
 pub fn validate_romm_policy(
     cfg: &Value,
     require_verified_digest: bool,
