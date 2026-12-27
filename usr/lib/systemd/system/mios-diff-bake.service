@@ -1,0 +1,30 @@
+# AI-hint: Low-priority oneshot service committing operator-approved boot-cycle diffs, triggering background OCI image synthesis, and staging via bootc switch --staged (ADR-0018, task_3214).
+# AI-doc: usr/share/doc/mios/manual/ch63-diff-snapshotting-boot-accrual-and-hitl-rollin.md
+# AI-related: usr/libexec/mios/mios-diff-bake, usr/lib/systemd/system/mios-diff-snapshot.service, usr/lib/greenboot/check/required.d/60-mios-diff-bake-verify.sh
+[Unit]
+Description='MiOS' autonomous diff-bake and OCI image staging service
+Documentation=file:///usr/share/doc/mios/manual/ch63-diff-snapshotting-boot-accrual-and-hitl-rollin.md
+After=network-online.target podman.socket
+Wants=network-online.target
+ConditionPathIsDirectory=/var/lib/mios/snapshots/approved-diffs
+ConditionVirtualization=|!container
+ConditionVirtualization=|wsl
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+EnvironmentFile=-/etc/mios/install.env
+EnvironmentFile=-/etc/mios/userenv.sh
+Environment=MIOS_DIFF_BAKE_ENABLE=true
+Environment=MIOS_DIFF_APPROVED_DIR=/var/lib/mios/snapshots/approved-diffs
+Environment=MIOS_DIFF_STAGED_DIR=/var/lib/mios/snapshots/baked-diffs
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/var/lib/mios /etc/mios /var/lib/containers /run
+PrivateTmp=true
+ProtectHome=read-only
+ExecStart=/usr/libexec/mios/mios-diff-bake
+
+[Install]
+WantedBy=multi-user.target
