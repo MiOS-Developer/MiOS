@@ -134,16 +134,16 @@ def set_table_header(table, show):
 
 
 class ClientTable(DataTable):
-    """Row-cursor chooser table: a click anywhere on the highlighted row selects that row.
+    """Row-cursor table: a left click on any data cell selects its row.
 
     Newer Textual selects only when the clicked cell equals the cursor coordinate,
-    column included, so a click on another cell of the highlighted row was ignored.
+    column included, so clicking another row or cell could fail to activate it.
     """
     async def _on_click(self, event):
         meta = event.style.meta
-        if (self.cursor_type == "row" and meta.get("row") == self.cursor_row
-                and isinstance(meta.get("column"), int) and meta["column"] >= 0):
-            self.cursor_coordinate = Coordinate(self.cursor_row, meta["column"])
+        if (event.button == 1 and self.cursor_type == "row" and isinstance(meta.get("row"), int)
+                and 0 <= meta["row"] < self.row_count and isinstance(meta.get("column"), int) and meta["column"] >= 0):
+            self.cursor_coordinate = Coordinate(meta["row"], meta["column"])
         await super()._on_click(event)
 
 
@@ -586,7 +586,7 @@ class InventoryControls(InventoryDetails):
                 for key in ("relay-count", "worker-count", "receipt", "agent-error"):
                     yield Static(view.query_one("#" + key, Static).render(), markup=False)
                 yield Static("● Online   M MCP observed   Q queued   R received   ? unknown   ○ Offline   ↳ Worker   ▶ Running   Ⅱ Waiting")
-                yield Static("F3 System   F6 Scope   F7 Refresh   Enter Details   Esc Close")
+                yield Static("F3 System   F6 Scope   F7 Refresh   Click / Enter Details   Esc Close")
 
     @on(Input.Submitted, "#filter-rows")
     def apply_filter(self, event):
@@ -660,8 +660,8 @@ class AgentView(Vertical):
             for scope in ("all", "agents", "sessions", "subagents"):
                 yield Button(scope.capitalize(), id="scope-" + scope, classes="scope-selected" if scope == "all" else "")
         yield Input(placeholder="Search name, ID, source or parent", id="agent-search")
-        yield DataTable(id="peer-table", cursor_type="row", zebra_stripes=True, show_row_labels=False)
-        yield Static("Arrows / PgUp / PgDn / Home / End · F6 scope", id="agent-detail", markup=False)
+        yield ClientTable(id="peer-table", cursor_type="row", zebra_stripes=True, show_row_labels=False)
+        yield Static("Click row / Enter details · Arrows / PgUp / PgDn / Home / End · F6 scope", id="agent-detail", markup=False)
         yield Static("Receipts: read does not mean done", id="receipt", markup=False)
         yield Static("", id="agent-error", markup=False)
 
