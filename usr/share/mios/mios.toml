@@ -5010,8 +5010,6 @@ removed_reason = "no binder read either key; whole-device vfio-pci per Blade is 
 # Assignments name a GPU CLASS from [metal.gpu.classes], never a PCI address: mios-metal-vfio-gen
 # resolves the class against the live PCI bus at boot and writes /etc/driverctl.d (a PCI address
 # literal anywhere in [metal.gpu] makes the generator exit non-zero naming it).
-assignments = { mios-guest = ["discrete"] }
-arbitration = "static"   # GPU arbitration model: "static" (pre-bind at boot), "dynamic" (libvirt hotplug/detach)
 
 [metal.gpu.classes]
 # pci_class = sysfs class prefix (0x03 = display controller); boot_vga = false skips the firmware console GPU.
