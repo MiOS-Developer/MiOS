@@ -140,6 +140,8 @@ class _GnomeEnv(unittest.TestCase):
         for name, body in (("firewall-cmd", FAKE_FW), ("mios-toml-get", FAKE_TOML), ("grdctl", FAKE_GRDCTL),
                            ("systemctl", FAKE_SYSTEMCTL), ("id", FAKE_ID), ("ip", FAKE_IP), ("mios-gen", FAKE_GEN)):
             _bin(self.bin, name, body)
+        for name in ("groupadd", "gpasswd"):   # `firewall` sets the sign-in group: never the test machine's own
+            _bin(self.bin, name, "#!/bin/sh\nexit 0\n")
         self.virt("none")
         self.daemon = os.path.join(self.tmp, "gnome-remote-desktop-daemon")
         _bin(self.tmp, "gnome-remote-desktop-daemon", "#!/bin/sh\nexit 0\n")
@@ -587,24 +589,30 @@ class TestGnomeProvision(_GnomeEnv):
         self.virt("wsl", "nat")
         self.assertEqual(self.run_rdp("gnome").returncode, 0)
         self.assertIn(["--system", "rdp", "set-port", "8340"], [c["argv"] for c in self.calls("grdctl")])
-        self.assertEqual(self.run_rdp("enabled", "xrdp").returncode, 0)
+        self.assertEqual(self.run_rdp("enabled", "xrdp", sections=self.sections(rdp={"server": "xrdp"})).returncode, 0)
 
-    def test_native_server_binds_no_device_on_a_wsl_nat_guest(self):
+    def test_native_server_binds_the_tailnet_and_refuses_a_wsl_nat_guest(self):
         out = os.path.join(self.tmp, "native")
         os.mkdir(out)
-        for kind, want in (("wsl", ""), ("none", "tailscale0")):
-            with self.subTest(kind=kind):
-                self.virt(kind, "nat")
-                r = self.run_rdp("native-config", out)
-                self.assertEqual(r.returncode, 0, r.stderr)
-                with open(os.path.join(out, "native.json")) as f:
-                    self.assertEqual(json.load(f)["bind_device"], want)
+        self.virt("wsl", "nat")
+        r = self.run_rdp("native-config", out)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("refusing native listener", r.stderr)
+        self.assertEqual(os.listdir(out), [])
+        self.virt("none")
+        rows = [{"ifname": "tailscale0", "addr_info": [{"scope": "global", "local": "100.64.1.1"}]}]
+        _bin(self.bin, "ip", f"#!/bin/sh\necho '{json.dumps(rows)}'\n")
+        r = self.run_rdp("native-config", out)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(os.path.join(out, "native.json")) as f:
+            self.assertEqual(json.load(f)["bind_device"], "tailscale0")
 
     def test_bare_metal_keeps_rdp_for_the_mios_desktop(self):
         self.write_secrets(f"{USER_KEY}=rdpuser\n{PASS_KEY}={SECRET}\n")
         self.assertEqual(self.run_rdp("gnome").returncode, 0)
         self.assertIn(["--system", "rdp", "set-port", "8340"], [c["argv"] for c in self.calls("grdctl")])
-        self.assertEqual(self.run_rdp("enabled", "xrdp").returncode, 0)  # negative control: xrdp keeps [ports].rdp
+        # negative control: xrdp, where it is selected, keeps [ports].rdp
+        self.assertEqual(self.run_rdp("enabled", "xrdp", sections=self.sections(rdp={"server": "xrdp"})).returncode, 0)
 
     def test_negative_unknown_port_key_refused(self):
         self.write_secrets(f"{USER_KEY}=rdpuser\n{PASS_KEY}={SECRET}\n")
@@ -613,7 +621,7 @@ class TestGnomeProvision(_GnomeEnv):
         self.assertIn("invalid [ports].no_such_port", r.stderr)
         self.assertEqual(self.calls("grdctl"), [])
         # ...and asking about [ports].rdp never dies on it (xrdp keeps its gate).
-        self.assertEqual(self.run_rdp("enabled", "xrdp", sections=self.sections(gnome={"port_key": "no_such_port"})).returncode, 0)
+        self.assertEqual(self.run_rdp("enabled", "xrdp", sections=self.sections(gnome={"port_key": "no_such_port"}, rdp={"server": "xrdp"})).returncode, 0)
 
 
 class TestGnomeSurfaces(unittest.TestCase):

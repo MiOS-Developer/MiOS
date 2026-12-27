@@ -210,9 +210,12 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-radosgw.container` | `usr/share/containers/systemd` | MiOS' Ceph RADOS Gateway (S3 Object Storage) |
 | `mios-ras-check.service` | `usr/lib/systemd/system` | MiOS' hardware error check |
 | `mios-ras-check.timer` | `usr/lib/systemd/system` | MiOS' hardware error check schedule |
+| `mios-rdp-access.service` | `usr/lib/systemd/system` | MiOS RDP sign-in group ([remote.rdp]) |
+| `mios-rdp-cert.service` | `usr/lib/systemd/system` | MiOS RDP certificate enrollment and renewal ([remote.rdp].cert_tailnet) |
+| `mios-rdp-cert.timer` | `usr/lib/systemd/system` | MiOS RDP certificate renewal schedule |
 | `mios-rdp-firewall.service` | `usr/lib/systemd/system` | MiOS RDP firewall: open [ports].rdp and [ports].rdp_gnome on the tailnet zone only ([remote.rdp], [remote.gnome]) |
 | `mios-rdp-gnome.service` | `usr/lib/systemd/system` | MiOS GNOME remote login over RDP ([remote.gnome]: GNOME Remote Desktop system daemon + GDM) |
-| `mios-rdp-native-failed.service` | `usr/lib/systemd/user` | MiOS native RDP server crash-looped: hand [ports].rdp back to xrdp (until reboot or mios-rdp switch native) |
+| `mios-rdp-native-failed.service` | `usr/lib/systemd/user` | MiOS native RDP failure (fail closed; no automatic fallback listener) |
 | `mios-rdp-native.service` | `usr/lib/systemd/user` | MiOS native RDP server (IronRDP, EGFX AVC420 H.264 via Cisco OpenH264) |
 | `mios-rdp-priv.socket` | `usr/lib/systemd/system` | MiOS RDP root helper socket (PAM mios-rdp + group check, TLS key hand-over, xrdp fallback) |
 | `mios-rdp-priv@.service` | `usr/lib/systemd/system` | MiOS RDP root helper (one request from the native RDP server) |
@@ -327,5 +330,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (319 unit(s)) -->
+<!-- derived from tracked unit files (322 unit(s)) -->
 <!-- /MIOS-GEN:units -->

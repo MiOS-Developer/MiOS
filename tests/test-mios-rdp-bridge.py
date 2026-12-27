@@ -387,6 +387,8 @@ class _FakeEnv(unittest.TestCase):
         _bin(self.bin, "firewall-cmd", FAKE_FW)
         _bin(self.bin, "mios-toml-get", FAKE_TOML)
         _bin(self.bin, "getent", FAKE_GETENT)
+        for name in ("groupadd", "gpasswd"):   # `firewall` sets the sign-in group: never the test machine's own
+            _bin(self.bin, name, "#!/bin/sh\nexit 0\n")
         # Bare metal, so the WSL-host opening stays out of these suites (test-mios-rdp-gnome.py covers it).
         _bin(self.bin, "systemd-detect-virt", "#!/bin/sh\necho none\nexit 1\n")
 
