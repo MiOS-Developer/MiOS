@@ -323,10 +323,8 @@ fn run() -> Result<(), String> {
         let c = &global.controller.console;
         let gpm_socket = gpm_socket.clone().unwrap_or_else(|| c.gpm_socket.clone());
         let mouse = match mouse.as_deref().unwrap_or(&c.mouse) {
-            "auto" if gpm_socket.exists() => "gpm".to_owned(),
-            "auto" => "evdev".to_owned(),
-            m @ ("gpm" | "evdev" | "off") => m.to_owned(),
-            m => return Err(format!("--mouse {m}: gpm, evdev or off")),
+            m @ ("auto" | "gpm" | "evdev" | "off") => m.to_owned(),
+            m => return Err(format!("--mouse {m}: auto, gpm, evdev or off")),
         };
         let code = mios_inputd::console::run(mios_inputd::console::Options {
             argv: argv.clone(),

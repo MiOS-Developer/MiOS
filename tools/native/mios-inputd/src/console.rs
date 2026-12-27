@@ -378,7 +378,7 @@ impl Pointer {
 pub struct Options {
     pub argv: Vec<String>,
     pub vt: Option<u32>,
-    /// "gpm", "evdev" or "off" (resolved from the SSOT's "auto" by the caller).
+    /// "auto" (GPM first, then the virtual evdev pointer), "gpm", "evdev" or "off".
     pub mouse: String,
     pub gpm_socket: PathBuf,
     /// evdev source: an explicit node (or a FIFO of input_event records in tests); else the first device whose name is
@@ -692,6 +692,10 @@ pub fn run(opt: Options) -> Result<i32, String> {
     let mut gpm_buf: Vec<u8> = vec![];
     let mut evdev: Option<std::fs::File> = None;
     let mut ev_buf: Vec<u8> = vec![];
+    let auto = opt.mouse == "auto";
+    // A present socket can still reject this authenticated UID/VT. Auto falls
+    // back to the session's virtual pointer without changing GPM's ACL policy.
+    let mut auto_evdev = auto && !opt.gpm_socket.exists();
     let mut last_try = Instant::now()
         .checked_sub(Duration::from_secs(10))
         .unwrap_or_else(Instant::now);
@@ -735,6 +739,9 @@ pub fn run(opt: Options) -> Result<i32, String> {
             if let Some(g) = &mut gpm {
                 if gpm_configure(g, vt, relative).is_err() {
                     gpm = None;
+                    if auto {
+                        auto_evdev = true;
+                    }
                 }
             }
             log(serde_json::json!({"input_capture":relative,"source":"mios-inputd"}));
@@ -760,21 +767,31 @@ pub fn run(opt: Options) -> Result<i32, String> {
                 .checked_sub(Duration::from_secs(10))
                 .unwrap_or(last_try);
         } else if last_try.elapsed() >= Duration::from_millis(2000) {
-            if opt.mouse == "gpm" && gpm.is_none() {
+            if (opt.mouse == "gpm" || (auto && !auto_evdev)) && gpm.is_none() {
                 last_try = Instant::now();
                 match gpm_connect(&opt.gpm_socket, vt) {
                     Ok(mut s) => {
                         if relative && gpm_configure(&mut s, vt, true).is_err() {
-                            continue;
+                            if auto {
+                                auto_evdev = true;
+                                log(serde_json::json!({"gpm":"unavailable","reason":"GPM rejected relative mode; using the virtual evdev pointer"}));
+                            } else {
+                                continue;
+                            }
+                        } else {
+                            log(serde_json::json!({"gpm": "connected", "vt": vt}));
+                            gpm = Some(s);
                         }
-                        log(serde_json::json!({"gpm": "connected", "vt": vt}));
-                        gpm = Some(s);
                     }
                     Err(e) => {
-                        log(serde_json::json!({"gpm": "unavailable", "error": e.to_string()}))
+                        log(serde_json::json!({"gpm": "unavailable", "error": e.to_string()}));
+                        if auto {
+                            auto_evdev = true;
+                        }
                     }
                 }
-            } else if opt.mouse == "evdev" && evdev.is_none() {
+            }
+            if (opt.mouse == "evdev" || (auto && auto_evdev)) && evdev.is_none() {
                 last_try = Instant::now();
                 evdev = match &opt.pointer_device {
                     Some(p) => {
@@ -902,6 +919,12 @@ pub fn run(opt: Options) -> Result<i32, String> {
                         log(serde_json::json!({"gpm": "closed"}));
                         gpm = None;
                         gpm_buf.clear();
+                        if auto {
+                            auto_evdev = true;
+                            last_try = Instant::now()
+                                .checked_sub(Duration::from_secs(10))
+                                .unwrap_or(last_try);
+                        }
                     }
                 }
             }

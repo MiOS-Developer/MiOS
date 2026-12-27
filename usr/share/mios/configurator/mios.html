@@ -12517,11 +12517,6 @@ targets = ["cloud"]
 bake = 0
 package_sections = ["repos", "base", "containers", "build-toolchain", "self-build", "tmux-desktop-build", "utils", "ai", "critical", "agent_cli", "agent_cli_build"]
 phases = ["system-files-overlay", "materialize-build-ctx", "repos", "locale-theme", "user", "hostname", "subuid-alloc", "generate-quadlets", "render-quadlets", "render-ports", "services", "mios-dropin-fanout", "tools", "finalize", "cleanup", "ssot-lint", "drift-checks", "postcheck"]
-[profiles.dev]
-summary = "the floor plus the development userspace"
-extends = ["core"]
-targets = ["devcontainer"]
-package_sections = ["devcontainer"]
 [profiles.full]
 summary = "every enabled section and every registered phase"
 all = true

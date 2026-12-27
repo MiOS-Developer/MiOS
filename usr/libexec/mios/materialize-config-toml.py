@@ -518,11 +518,8 @@ def materialize_fallback(layer: int | None = None, merged: bool = True) -> str:
     return emit_toml(data)
 
 def _tomllib():
-    try:
-        import tomllib
-    except ImportError:  # pragma: no cover - Python < 3.11
-        import tomli as tomllib
-    return tomllib
+    import mios_toml
+    return mios_toml._toml
 
 def _secret_paths(data: dict) -> set:
     """Dotted [security.secret_keys] leaves of `data`, by the seeder's own rule (the rule

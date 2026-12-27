@@ -1173,8 +1173,8 @@ impl Drop for Device {
         self.release();
     }
 }
-/// A controller's own touchpad node, read only while Guide is held (touchpad.rs). Never a controller itself: the
-/// bridge does not route it, and it is grabbed only for the Guide gesture and released with Guide.
+/// A controller's own touchpad node (touchpad.rs). Never a controller itself: the bridge reads and grabs it while
+/// owning the desktop seat, then mirrors real contacts to libinput's virtual touchpad.
 pub struct TouchpadNode {
     file: File,
     pub path: PathBuf,
@@ -1182,6 +1182,46 @@ pub struct TouchpadNode {
     y: AbsInfo,
     pub slots: usize,
     grabbed: bool,
+}
+
+/// A sibling controller event node that must stay behind the broker's EVIOCGRAB (for example the DualSense motion
+/// sensor). It is not projected to consumers; the virtual controller is the only public controller surface.
+pub struct ExclusiveInputNode {
+    file: File,
+    pub path: PathBuf,
+    grabbed: bool,
+}
+impl ExclusiveInputNode {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW)
+            .open(path)?;
+        let fd = file.as_raw_fd();
+        if name_of(fd)?.starts_with(VIRTUAL_PREFIX) {
+            return Err(io::Error::other("refusing a virtual controller node"));
+        }
+        Ok(Self { file, path: path.into(), grabbed: false })
+    }
+    pub fn grab(&mut self) -> io::Result<()> {
+        ioctl_int(self.file.as_raw_fd(), ioc(1, b'E', 0x90, 4), 1)?;
+        self.grabbed = true;
+        Ok(())
+    }
+    pub fn grabbed(&self) -> bool {
+        self.grabbed
+    }
+    pub fn release(&mut self) {
+        if self.grabbed {
+            let _ = ioctl_int(self.file.as_raw_fd(), ioc(1, b'E', 0x90, 4), 0);
+            self.grabbed = false;
+        }
+    }
+}
+impl Drop for ExclusiveInputNode {
+    fn drop(&mut self) {
+        self.release();
+    }
 }
 impl TouchpadNode {
     pub fn open(path: &Path) -> io::Result<Self> {
