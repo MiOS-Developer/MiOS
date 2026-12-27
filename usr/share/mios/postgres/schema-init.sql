@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS agent_memory (
     scope     text DEFAULT 'global',               -- global | agent:<name> | conversation:<id>
     mem_key   text,                                -- optional update/forget key
     source    text DEFAULT 'agent',                -- agent | operator
+    metadata  jsonb NOT NULL DEFAULT '{}'::jsonb,   -- Memory-Block metadata, independent of pgvector columns
     emb       vector(768),
     passport  jsonb,
     ts        timestamptz DEFAULT now(),
@@ -109,6 +110,7 @@ ALTER TABLE agent_memory ADD COLUMN IF NOT EXISTS importance numeric DEFAULT 1.0
 ALTER TABLE agent_memory ADD COLUMN IF NOT EXISTS origin_node   text NOT NULL DEFAULT 'local';
 ALTER TABLE agent_memory ADD COLUMN IF NOT EXISTS logical_clock bigint NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS agent_memory_origin ON agent_memory (origin_node);
+ALTER TABLE agent_memory ADD COLUMN IF NOT EXISTS metadata jsonb NOT NULL DEFAULT '{}'::jsonb;
 
 -- ── event: append-only observability stream ──────────────────────────────────
 CREATE TABLE IF NOT EXISTS event (
@@ -128,6 +130,8 @@ CREATE TABLE IF NOT EXISTS event (
     trace_id        text,
     span_id         text,
     parent_span_id  text,
+    run_id          text,
+    run_seq         bigint,
     ts          timestamptz DEFAULT now(),
     origin_node  text NOT NULL DEFAULT 'local',
     logical_ts   bigint NOT NULL DEFAULT 0,
@@ -141,7 +145,13 @@ CREATE INDEX IF NOT EXISTS event_ts      ON event (ts DESC);
 ALTER TABLE event ADD COLUMN IF NOT EXISTS trace_id       text;
 ALTER TABLE event ADD COLUMN IF NOT EXISTS span_id        text;
 ALTER TABLE event ADD COLUMN IF NOT EXISTS parent_span_id text;
+ALTER TABLE event ADD COLUMN IF NOT EXISTS run_id          text;
+ALTER TABLE event ADD COLUMN IF NOT EXISTS run_seq         bigint;
 CREATE INDEX IF NOT EXISTS event_trace   ON event (trace_id);
+CREATE INDEX IF NOT EXISTS event_run_order ON event (run_id, run_seq)
+    WHERE run_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS event_run_seq ON event (run_id, run_seq)
+    WHERE run_id IS NOT NULL AND run_seq IS NOT NULL;
 -- SEC-03 (task_34): SHA-256 tamper-evident hash chain over the event stream. Each
 -- chained row carries its position (chain_seq, monotonic in WRITE order -- the
 -- pgvector mirror INSERT is fire-and-forget so the IDENTITY `id` can reorder, hence

@@ -162,7 +162,7 @@ def build_recall(table: str = "knowledge", k: int = 3,
                  emb_version: Optional[str] = None) -> tuple[str, dict[str, Any]]:
     _ident(table)
     if table == "agent_memory":
-        proj = "mem_key AS id, fact, scope, source, ts"
+        proj = "mem_key AS id, fact, scope, source, metadata, ts"
     elif table == "mios_rag":
         proj = "id, source, content"
     else:  # knowledge (default) -- + ts/last_access for the recall recency decay
@@ -189,7 +189,7 @@ def build_fts_query(table: str = "knowledge", k: int = 3,
     """Postgres FTS ranked recall query builder for hybrid dense+sparse retrieval."""
     _ident(table)
     if table == "agent_memory":
-        proj = "mem_key AS id, fact, scope, source, ts"
+        proj = "mem_key AS id, fact, scope, source, metadata, ts"
         fts_expr = "to_tsvector('simple', coalesce(fact, '') || ' ' || coalesce(scope, ''))"
     elif table == "mios_rag":
         proj = "id, source, content"
