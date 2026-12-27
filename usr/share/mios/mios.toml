@@ -3167,6 +3167,12 @@ cards = [
 # Words, allowed values (options; other = more are allowed; from = the names in that table) and ranges. type: a setting that has no
 # value in this file. add, example, entry: a table people add entries to.
 fields = [
+  { key = "agents.orchestration.manifest_retrieval_enable", label = "Manifest retrieval", text = "Enable manifest-guided retrieval for model-classified longitudinal document-tree queries. Vector retrieval remains the default." },
+  { key = "agents.orchestration.retrieval_strategy_default", label = "Default retrieval strategy", text = "Used when the model-classified query class has no strategy mapping." },
+  { key = "agents.orchestration.retrieval_strategy_by_query_class", label = "Retrieval strategy by query class", text = "Map model-classified query classes to vector or manifest retrieval." },
+  { key = "agents.orchestration.retrieval_query_class_descriptions", label = "Query class descriptions", text = "Descriptions given to the model classifier when it chooses a retrieval strategy." },
+  { key = "agents.orchestration.retrieval_classify_max_tokens", label = "Retrieval classifier token limit", min = 1 },
+  { key = "agents.orchestration.manifest_select_max_tokens", label = "Manifest selector token limit", min = 1 },
   { key = "identity.default_password", label = "Password", text = "The one password for the sign-in screen and every MiOS service. Leave it alone to keep the one you have." },
   { key = "identity.location", label = "Where you live", text = "City, or latitude and longitude. MiOS AI uses it for “near me”, weather and news." },
   { key = "user.name", label = "Your name", text = "What MiOS AI calls you." },
@@ -6391,6 +6397,14 @@ principal_mode  = ""             # "" = inherit [a2a].principal_mode; else audit
 min_reputation           = 0.0   # drop a peer below this reputation (mios_reputation)
 require_signed_principal = false # require a verified Ed25519 principal on inbound delegation
 mtls                     = false # require mTLS for this peer
+
+[agents.orchestration]
+manifest_retrieval_enable = true
+retrieval_strategy_default = "vector" # vector remains the fallback for unclassified query classes
+retrieval_strategy_by_query_class = { longitudinal_tree = "manifest" }
+retrieval_query_class_descriptions = { longitudinal_tree = "Queries that need evidence across a deep or longitudinal document tree." }
+retrieval_classify_max_tokens = 40
+manifest_select_max_tokens = 160
 
 [agents.hermes]
 privilege_group = "privileged"
