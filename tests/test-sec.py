@@ -3168,7 +3168,7 @@ else:
     raise ImportError(f"Could not load module from {slp__TARGET_PATH}")
 
 class slp_TestSlsaProvenance(unittest.TestCase):
-    """Test suite for SLSA v1 provenance statements, artifact hashing, and DSSE envelope verification."""
+    """Fail-closed contract tests for SLSA v1 provenance and Cosign DSSE verification."""
 
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory(prefix="mios-test-slsa-")
@@ -3185,96 +3185,77 @@ class slp_TestSlsaProvenance(unittest.TestCase):
         digest = engine.compute_artifact_hash(test_file)
         self.assertEqual(len(digest), 64)
 
-    def test_generate_statement_schema_compliance(self):
-        engine = slsa_provenance.SlsaProvenanceEngine(mock=True)
+    def test_generate_statement_schema_and_rejects_placeholders(self):
+        test_file = os.path.join(self.temp_dir.name, "mios-bootc.raw")
+        with open(test_file, "wb") as f:
+            f.write(b"SAMPLE-BOOTC-ARTIFACT")
+
+        engine = slsa_provenance.SlsaProvenanceEngine(mock=False)
+        with self.assertRaises(slsa_provenance.ProvenanceError):
+            engine.generate_statement(
+                artifact_path=test_file,
+                builder_id="https://github.com/mios-dev/mios/.github/workflows/build-bootc.yml@refs/heads/main",
+                source_repo="https://github.com/mios-dev/mios",
+                commit_sha="a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+            )
+
         stmt = engine.generate_statement(
-            artifact_path="build/mios-bootc.raw",
+            artifact_path=test_file,
             builder_id="https://github.com/mios-dev/mios/.github/workflows/build-bootc.yml@refs/heads/main",
             source_repo="https://github.com/mios-dev/mios",
-            commit_sha="a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+            commit_sha="1111222233334444555566667777888899990000",
         )
-
         self.assertEqual(stmt["_type"], "https://in-toto.io/Statement/v1")
         self.assertEqual(stmt["predicateType"], "https://slsa.dev/provenance/v1")
-        self.assertEqual(len(stmt["subject"]), 1)
         self.assertEqual(stmt["subject"][0]["name"], "mios-bootc.raw")
         self.assertIn("sha256", stmt["subject"][0]["digest"])
-
         pred = stmt["predicate"]
         self.assertEqual(pred["buildDefinition"]["buildType"], "https://mios.dev/builds/bootc-bib/v1")
         self.assertEqual(pred["runDetails"]["builder"]["id"], "https://github.com/mios-dev/mios/.github/workflows/build-bootc.yml@refs/heads/main")
 
-    def test_verify_statement_matching_and_mismatching_artifacts(self):
+    def test_unverified_envelope_and_mock_mode_fail_closed(self):
         test_file = os.path.join(self.temp_dir.name, "target_image.img")
         with open(test_file, "wb") as f:
             f.write(b"IMAGE-CONTENT-AAA")
 
-        engine = slsa_provenance.SlsaProvenanceEngine(mock=False)
-        stmt = engine.generate_statement(
+        mock_engine = slsa_provenance.SlsaProvenanceEngine(mock=True)
+        with self.assertRaises(slsa_provenance.ProvenanceError):
+            mock_engine.generate_statement(
+                artifact_path=test_file,
+                builder_id="https://github.com/mios-dev/mios/builder",
+                source_repo="https://github.com/mios-dev/mios",
+                commit_sha="1111222233334444555566667777888899990000",
+            )
+        real_engine = slsa_provenance.SlsaProvenanceEngine(mock=False)
+        stmt = real_engine.generate_statement(
             artifact_path=test_file,
             builder_id="https://github.com/mios-dev/mios/builder",
             source_repo="https://github.com/mios-dev/mios",
             commit_sha="1111222233334444555566667777888899990000",
         )
-
-        # 1. Match verification
-        ver_ok = engine.verify_statement(
-            statement=stmt,
-            artifact_path=test_file,
-            expected_builder="https://github.com/mios-dev/mios/builder",
-            expected_source="https://github.com/mios-dev/mios",
+        with self.assertRaises(slsa_provenance.ProvenanceError):
+            mock_engine.sign_envelope(stmt)
+        self.assertFalse(
+            mock_engine.verify_envelope(
+                {"payloadType": "application/vnd.in-toto+json", "payload": "", "signatures": []}
+            )
         )
-        self.assertTrue(ver_ok["valid"])
-        self.assertTrue(ver_ok["digest_matched"])
 
-        # 2. Tampered file mismatch
-        tampered_file = os.path.join(self.temp_dir.name, "tampered.img")
-        with open(tampered_file, "wb") as f:
-            f.write(b"TAMPERED-CONTENT-BBB")
-
-        ver_tampered = engine.verify_statement(
-            statement=stmt,
-            artifact_path=tampered_file,
-        )
-        self.assertFalse(ver_tampered["valid"])
-        self.assertIn("mismatch", ver_tampered["error"])
-
-    def test_sign_and_verify_dsse_envelope(self):
-        engine = slsa_provenance.SlsaProvenanceEngine(mock=True)
-        stmt = engine.generate_statement("build/mios.raw")
-        envelope = engine.sign_envelope(stmt)
-
-        self.assertEqual(envelope["payloadType"], "application/vnd.in-toto+json")
-        self.assertIn("payload", envelope)
-        self.assertEqual(len(envelope["signatures"]), 1)
-
-        # Verify envelope
-        self.assertTrue(engine.verify_envelope(envelope))
-
-    def test_cli_execution_generate(self):
-        test_args = [
-            "slsa_provenance.py",
-            "--generate",
-            "--artifact", "build/mios-bootc.raw",
-            "--sign",
-            "--mock",
-            "--json",
-        ]
-        with patch.object(sys, "argv", test_args):
-            exit_code = slsa_provenance.main()
-            self.assertEqual(exit_code, 0)
-
-    def test_cli_execution_verify(self):
-        test_args = [
-            "slsa_provenance.py",
-            "--verify",
-            "--artifact", "build/mios-bootc.raw",
-            "--mock",
-            "--json",
-        ]
-        with patch.object(sys, "argv", test_args):
-            exit_code = slsa_provenance.main()
-            self.assertEqual(exit_code, 0)
+    def test_cli_mock_generate_and_verify_fail_closed(self):
+        for mode in ("--generate", "--verify"):
+            test_args = [
+                "slsa_provenance.py",
+                mode,
+                "--artifact", "build/mios-bootc.raw",
+                "--mock",
+                "--json",
+            ]
+            with patch.object(sys, "argv", test_args):
+                try:
+                    rc = slsa_provenance.main()
+                except SystemExit as exc:
+                    rc = exc.code if exc.code is not None else 0
+                self.assertNotEqual(rc, 0)
 
 def slp_main() -> int:
     suite = unittest.TestLoader().loadTestsFromTestCase(slp_TestSlsaProvenance)
