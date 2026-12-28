@@ -30417,6 +30417,15 @@ lint = [
 ]
 # Behavioural suites. Each asserts something about the tree it ships from.
 unit = [
+    "tests/test-task-156-mao02-decision-packet.py",
+    "tests/test-task-159-identity-delegation.py",
+    "tests/test-task-162-mao08-topology-ssot.py",
+    "tests/test-task-2199-theme-sync-golden.py",
+    "tests/test-task-3563-prompt-defense.py",
+    "tests/test-task-429-psi-monitor.py",
+    "tests/test-task-445-qemu-greenboot-runner.py",
+    "tests/test-task-719-memory-distillation.py",
+    "tests/test-task-77-lake-federation.py",
     "tests/test-xdg-filechooser-routing.py",
     "tests/test-qs-hdr-alpha-probe.py",
     "tests/test-task-927-ship-real-evaluation-suites.py",

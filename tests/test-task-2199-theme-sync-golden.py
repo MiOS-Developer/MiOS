@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# AI-hint: Deterministic characterization golden for [colors] -> theme-surface projection in theme_sync.py (task_2199).
+# AI-related: usr/libexec/mios/ux/theme_sync.py, usr/share/mios/mios.toml
 # task_000000024PVDK4QVGPKCTFD52F / task_2199 -- worker mios-r2-l03-vibe (slot 4).
 # Characterization fixture: deterministic [colors] -> theme-surface projection.
 #

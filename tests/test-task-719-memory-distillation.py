@@ -1,3 +1,6 @@
+#!/usr/bin/env python3
+# AI-hint: Two-sided unit tests for task_719 deterministic memory distillation and non-blocking vector reindex contract.
+# AI-related: usr/lib/mios/agent-pipe/mios_memory_distill.py
 import importlib.util, os, threading, unittest
 
 P = os.path.join(os.path.dirname(__file__), "..", "usr/lib/mios/agent-pipe/mios_memory_distill.py")
