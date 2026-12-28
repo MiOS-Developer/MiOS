@@ -329,6 +329,28 @@ def t_semantic_firewall_t33() -> None:
         if fd_events_allow:
             _check("task_33: firewall_decision verdict is allow", fd_events_allow[0]["payload"]["verdict"] == "allow", str(fd_events_allow[0]))
 
+        # SEC-02: Rule-of-Two gate must ALSO honor scratchpad taint when quarantine is off.
+        orig_ro2_mode = mios_dispatch.RULE_OF_TWO_MODE
+        orig_q_mode = mios_dispatch.QUARANTINE_MODE
+        try:
+            mios_dispatch.RULE_OF_TWO_MODE = "enforce"
+            mios_dispatch.QUARANTINE_MODE = "off"
+            mios_scratchpad.has_tainted = lambda sid, sdir: True
+            events.clear()
+            r_ro2 = _run_inner("zq_senwrite", {"k": "v"})
+            _check("SEC-02: rule_of_two honors scratchpad taint -> HITL block",
+                   r_ro2.get("rule_of_two_blocked") is True, str(r_ro2))
+            fd_ro2 = [e for e in events if e.get("kind") == "firewall_decision"]
+            _check("SEC-02: rule_of_two block emits firewall_decision hitl",
+                   bool(fd_ro2) and fd_ro2[0]["payload"]["verdict"] == "hitl", str(fd_ro2))
+            mios_scratchpad.has_tainted = lambda sid, sdir: False
+            r_ro2_clean = _run_inner("zq_senwrite", {"k": "v"})
+            _check("SEC-02: rule_of_two allows clean scratchpad session",
+                   not r_ro2_clean.get("rule_of_two_blocked"), str(r_ro2_clean))
+        finally:
+            mios_dispatch.RULE_OF_TWO_MODE = orig_ro2_mode
+            mios_dispatch.QUARANTINE_MODE = orig_q_mode
+
     finally:
         mios_scratchpad.SQLITE_VEC_ENABLE = orig_vec_enable
         mios_scratchpad.has_tainted = orig_has_tainted
