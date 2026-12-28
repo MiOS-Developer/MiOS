@@ -1,5 +1,5 @@
 #!/usr/bin/bash
-# AI-hint: greenboot required check that verifies the core MiOS AI plane (agent-pipe, llm-light, pgvector) answered after boot; execs static-Rust `miosd healthcheck --ai-plane` (task_1665) when available.
+# AI-hint: greenboot required check that verifies the core MiOS AI plane (agent-pipe, llm-light, pgvector) answered after boot; a no...
 # AI-doc: usr/share/doc/mios/manual/system.md
 set -euo pipefail
 

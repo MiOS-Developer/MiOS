@@ -4,7 +4,7 @@
 // Follow-on: greenboot-rs (Fedora 43) replaces the shell runner; this binary stays
 // the check body, so only the wanted.d entry point changes.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::Path;
@@ -310,11 +310,19 @@ pub fn derive_core_units(doc: &toml::Value) -> Vec<String> {
     out.into_iter().collect()
 }
 
+#[allow(dead_code)]
 pub fn parse_ai_plane_config(
     ssot: &str,
     env_map: &HashMap<String, String>,
 ) -> Result<AiPlaneConfig, String> {
     let doc: toml::Value = ssot.parse().map_err(|e| format!("SSOT unparsable: {e}"))?;
+    parse_ai_plane_value(&doc, env_map)
+}
+
+pub fn parse_ai_plane_value(
+    doc: &toml::Value,
+    env_map: &HashMap<String, String>,
+) -> Result<AiPlaneConfig, String> {
     let gb = doc.get("greenboot");
     let critical_raw: Vec<String> = if let Some(v) = env_map.get("MIOS_GREENBOOT_CRITICAL_SERVICES") {
         if v.trim().is_empty() {
@@ -676,57 +684,194 @@ impl AiPlaneProbe for SystemAiPlaneProbe {
     }
 }
 
-fn load_env_with_blade_runtime() -> HashMap<String, String> {
-    let mut env_map: HashMap<String, String> = std::env::vars().collect();
-    if let Ok(resolved) = mios_resolver::resolve_env(None) {
-        for (k, v) in resolved {
-            env_map.entry(k).or_insert(v);
+fn split_shell_words(line: &str) -> Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut chars = line.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        if in_single {
+            if c == '\'' {
+                in_single = false;
+            } else {
+                current.push(c);
+            }
+        } else if in_double {
+            if c == '"' {
+                in_double = false;
+            } else if c == '\\' {
+                match chars.next() {
+                    Some(next @ ('"' | '\\' | '$' | '`')) => current.push(next),
+                    Some(other) => {
+                        current.push('\\');
+                        current.push(other);
+                    }
+                    None => return Err("unterminated escape in double-quoted string".to_string()),
+                }
+            } else {
+                current.push(c);
+            }
+        } else if c.is_whitespace() {
+            if in_token {
+                words.push(std::mem::take(&mut current));
+                in_token = false;
+            }
+        } else if c == '#' && !in_token {
+            break;
+        } else if c == '\'' {
+            in_single = true;
+            in_token = true;
+        } else if c == '"' {
+            in_double = true;
+            in_token = true;
+        } else if c == '\\' {
+            in_token = true;
+            match chars.next() {
+                Some(next) => current.push(next),
+                None => return Err("trailing backslash".to_string()),
+            }
+        } else {
+            in_token = true;
+            current.push(c);
         }
     }
-    let blade_env = std::env::var("MIOS_BLADE_ENV").unwrap_or_else(|_| "/run/mios/blade.env".into());
-    if let Ok(text) = std::fs::read_to_string(&blade_env) {
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-            let Some((k, raw_v)) = trimmed.split_once('=') else {
-                continue;
-            };
-            let k = k.trim();
-            if !matches!(k, "MIOS_BLADE_AUTH_POSTURE" | "MIOS_BLADE_AI_ENDPOINT") {
-                continue;
-            }
-            let mut val = raw_v.trim().trim_matches('"').trim_matches('\'').to_string();
-            while let Some(start) = val.find("${") {
-                let Some(end) = val[start + 2..].find('}') else { break };
-                let var_name = &val[start + 2..start + 2 + end];
-                let Some(rep) = env_map.get(var_name) else { break };
-                val.replace_range(start..start + 2 + end + 1, rep);
-            }
-            if !val.contains('$') && !val.contains('`') && !val.contains('\0') {
-                env_map.insert(k.to_string(), val);
-            }
-        }
+
+    if in_single || in_double {
+        return Err("unterminated quote".to_string());
     }
-    env_map
+    if in_token {
+        words.push(current);
+    }
+    Ok(words)
+}
+
+fn is_mios_env_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("MIOS_") else {
+        return false;
+    };
+    !rest.is_empty() && rest.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+fn expand_blade_env_value(raw: &str, env_map: &HashMap<String, String>) -> Result<String, String> {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find("${") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else {
+            return Err("malformed ${...} reference in runtime posture".to_string());
+        };
+        let var_name = &after[..end];
+        if !is_mios_env_name(var_name) {
+            return Err(format!("invalid runtime posture reference: ${{{var_name}}}"));
+        }
+        let rep = env_map
+            .get(var_name)
+            .ok_or_else(|| format!("unresolved runtime posture reference: ${{{var_name}}}"))?;
+        out.push_str(rep);
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    if out.contains('$') || out.contains('`') || out.contains('\0') {
+        return Err("unresolved runtime posture expression".to_string());
+    }
+    Ok(out)
+}
+
+fn load_env_with_blade_runtime(
+    base_env: &HashMap<String, String>,
+    ssot_exports: &BTreeMap<String, String>,
+    blade_env_path: &Path,
+) -> Result<HashMap<String, String>, String> {
+    let mut env_map = base_env.clone();
+    for (k, v) in ssot_exports {
+        env_map.entry(k.clone()).or_insert_with(|| v.clone());
+    }
+    let text = match std::fs::read_to_string(blade_env_path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(env_map),
+        Err(e) => return Err(format!("{}: {e}", blade_env_path.display())),
+    };
+    for (idx, line) in text.lines().enumerate() {
+        let line_no = idx + 1;
+        let fields = split_shell_words(line)
+            .map_err(|e| format!("{}:{line_no}: {e}", blade_env_path.display()))?;
+        if fields.is_empty() {
+            continue;
+        }
+        let key = fields[0].split_once('=').map_or(fields[0].as_str(), |(k, _)| k);
+        if !matches!(key, "MIOS_BLADE_AUTH_POSTURE" | "MIOS_BLADE_AI_ENDPOINT") {
+            continue;
+        }
+        if fields.len() != 1 {
+            return Err(format!(
+                "{}:{line_no}: invalid runtime posture field for {key}",
+                blade_env_path.display()
+            ));
+        }
+        let Some((k, raw_v)) = fields[0].split_once('=') else {
+            return Err(format!(
+                "{}:{line_no}: invalid runtime posture field for {key}",
+                blade_env_path.display()
+            ));
+        };
+        let val = expand_blade_env_value(raw_v, &env_map)
+            .map_err(|e| format!("{}:{line_no}: {k}: {e}", blade_env_path.display()))?;
+        env_map.insert(k.to_string(), val);
+    }
+    Ok(env_map)
+}
+
+fn load_ai_plane_config_from(
+    root_dir: Option<&Path>,
+    override_ssot: Option<&Path>,
+    blade_env_path: &Path,
+    base_env: &HashMap<String, String>,
+) -> Result<AiPlaneConfig, String> {
+    let doc: toml::Value = if let Some(path) = override_ssot {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        text.parse().map_err(|e| format!("{}: SSOT unparsable: {e}", path.display()))?
+    } else {
+        if mios_resolver::layers::resolve_layer_paths(root_dir).is_empty() {
+            return Err("no mios.toml found".to_string());
+        }
+        mios_resolver::resolve_merged(root_dir, false)
+            .map_err(|e| format!("SSOT resolution failed: {e}"))?
+    };
+
+    let mut exports =
+        mios_resolver::emit::build_exports_map(&doc, mios_resolver::stack_offset_of(&doc));
+    mios_resolver::emit::resolve_cross_references(&mut exports);
+
+    let env_map = load_env_with_blade_runtime(base_env, &exports, blade_env_path)?;
+    parse_ai_plane_value(&doc, &env_map)
 }
 
 /// Run the greenboot AI-plane health check (`40-mios-ai-plane.sh` Rust port, task_1665).
 pub fn run_ai_plane() -> Result<(), String> {
-    let path = std::env::var("MIOS_CORE_UNITS_SSOT")
+    let override_ssot = std::env::var("MIOS_CORE_UNITS_SSOT")
         .ok()
-        .or_else(|| std::env::var("MIOS_HEALTHCHECK_SSOT").ok())
+        .filter(|s| !s.is_empty())
         .or_else(|| {
-            ["/etc/mios/mios.toml", "/usr/share/mios/mios.toml"]
-                .iter()
-                .find(|p| Path::new(p).exists())
-                .map(|p| p.to_string())
+            std::env::var("MIOS_HEALTHCHECK_SSOT")
+                .ok()
+                .filter(|s| !s.is_empty())
         })
-        .ok_or("no mios.toml found")?;
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
-    let env_map = load_env_with_blade_runtime();
-    let cfg = parse_ai_plane_config(&text, &env_map)?;
+        .map(std::path::PathBuf::from);
+    let blade_env = std::env::var("MIOS_BLADE_ENV")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/run/mios/blade.env".into());
+    let base_env: HashMap<String, String> = std::env::vars().collect();
+    let cfg = load_ai_plane_config_from(
+        None,
+        override_ssot.as_deref(),
+        Path::new(&blade_env),
+        &base_env,
+    )?;
     let probe = SystemAiPlaneProbe::default();
     let mut red = 0usize;
     for o in evaluate_ai_plane(&cfg, &probe) {
@@ -927,5 +1072,109 @@ Description = "root"
         assert!(parse_ai_plane_config("[greenboot]\n", &env).is_err());
         let empty = parse_ai_plane_config("[greenboot]\ncritical_services = []\n", &env).expect("empty ok");
         assert!(empty.services.is_empty());
+    }
+
+    #[test]
+    fn ai_plane_partial_host_override_merges_with_vendor_ssot() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let vendor_path = root.path().join("usr/share/mios/mios.toml");
+        let host_path = root.path().join("etc/mios/mios.toml");
+        let blade_env = root.path().join("run/mios/blade.env");
+        std::fs::create_dir_all(vendor_path.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(host_path.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(blade_env.parent().unwrap()).unwrap();
+
+        std::fs::write(&vendor_path, AI_SSOT).unwrap();
+        // Partial /etc/mios/mios.toml override: no [greenboot].critical_services and no [units.*].
+        std::fs::write(
+            &host_path,
+            r#"
+[identity]
+hostname = "blade-partial"
+
+[ports]
+agent_pipe = 9700
+
+[greenboot]
+blade_reachability_critical = true
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &blade_env,
+            "MIOS_BLADE_AUTH_POSTURE=\"cluster\"\nMIOS_BLADE_AI_ENDPOINT=\"http://localhost:${MIOS_PORTS_AGENT_PIPE}/v1\"\n",
+        )
+        .unwrap();
+
+        let cfg = load_ai_plane_config_from(Some(root.path()), None, &blade_env, &HashMap::new())
+            .expect("merged vendor + partial host override");
+        assert_eq!(
+            cfg.services.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            vec!["agent-pipe", "llm-light", "pgvector"]
+        );
+        assert_eq!(cfg.services[0].kind, ProbeKind::Http);
+        assert_eq!(cfg.services[0].path, "/v1/models");
+        assert_eq!(cfg.services[0].port, Some(9700));
+        assert_eq!(cfg.services[1].port, Some(8500));
+        assert_eq!(cfg.services[2].port, Some(8600));
+        assert!(cfg.blade_reachability_critical);
+        assert_eq!(cfg.core_units, vec!["mios-a.service", "mios-root.target"]);
+        assert_eq!(cfg.blade_auth_posture.as_deref(), Some("cluster"));
+        assert_eq!(
+            cfg.blade_ai_endpoint.as_deref(),
+            Some("http://localhost:9700/v1")
+        );
+    }
+
+    #[test]
+    fn ai_plane_blade_env_fails_closed_on_malformed_or_unresolved_vars() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let vendor_path = root.path().join("usr/share/mios/mios.toml");
+        std::fs::create_dir_all(vendor_path.parent().unwrap()).unwrap();
+        std::fs::write(&vendor_path, AI_SSOT).unwrap();
+
+        let blade_env = root.path().join("blade.env");
+        let base_env = HashMap::new();
+        let exports = BTreeMap::from([("MIOS_PORTS_AGENT_PIPE".to_string(), "8700".to_string())]);
+
+        // Positive control: valid ${MIOS_PORTS_*} reference + unrelated key + inline comment.
+        std::fs::write(
+            &blade_env,
+            concat!(
+                "MIOS_BLADE_TYPE=\"blade\"\n",
+                "MIOS_BLADE_AUTH_POSTURE=\"local\" # comment\n",
+                "MIOS_BLADE_AI_ENDPOINT=\"http://localhost:${MIOS_PORTS_AGENT_PIPE}/v1\"\n",
+            ),
+        )
+        .unwrap();
+        let ok_env = load_env_with_blade_runtime(&base_env, &exports, &blade_env)
+            .expect("valid blade.env should load");
+        assert_eq!(
+            ok_env.get("MIOS_BLADE_AI_ENDPOINT").map(String::as_str),
+            Some("http://localhost:8700/v1")
+        );
+
+        let bad_cases = [
+            "MIOS_BLADE_AI_ENDPOINT=\"http://localhost:${MIOS_PORTS_UNKNOWN}/v1\"\n",
+            "MIOS_BLADE_AI_ENDPOINT=\"http://localhost:${MIOS_PORTS_AGENT_PIPE/v1\"\n",
+            "MIOS_BLADE_AI_ENDPOINT=\"http://localhost:${}/v1\"\n",
+            "MIOS_BLADE_AI_ENDPOINT=\"http://localhost:${lowercase}/v1\"\n",
+            "MIOS_BLADE_AI_ENDPOINT=\"$(touch /tmp/must-not-run)\"\n",
+            "MIOS_BLADE_AI_ENDPOINT=\"`id`\"\n",
+            "MIOS_BLADE_AI_ENDPOINT=\"unclosed\n",
+            "MIOS_BLADE_AI_ENDPOINT=\"http://localhost:8700/v1\" extra_token\n",
+            "MIOS_BLADE_AI_ENDPOINT\n",
+        ];
+        for case in bad_cases {
+            std::fs::write(&blade_env, case).unwrap();
+            assert!(
+                load_env_with_blade_runtime(&base_env, &exports, &blade_env).is_err(),
+                "expected fail-closed error for blade.env: {case:?}"
+            );
+            assert!(
+                load_ai_plane_config_from(Some(root.path()), None, &blade_env, &base_env).is_err(),
+                "expected run_ai_plane loader to fail closed for blade.env: {case:?}"
+            );
+        }
     }
 }
