@@ -445,6 +445,7 @@ def test_link_rank_scorer_ssot():
 
     ranked = W._rank_links_by_structure(cands, src, set())
     assert ranked == [rich, medium], ranked
+    assert W._rank_links_by_structure([("", medium), (_long_anchor, rich)], src, set()) == [rich, medium], "descending sort"
 
     over_top = {**d, "top_n": 1}                        # keep only the top result
     assert W._rank_links_by_structure(cands, src, set(), cfg=over_top) == [rich], "top_n"

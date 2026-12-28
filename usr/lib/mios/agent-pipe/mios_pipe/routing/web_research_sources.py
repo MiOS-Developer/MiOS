@@ -64,7 +64,7 @@ def _rank_links_by_structure(cands: list, src_url: str, anchor: set,
             continue
         _seen_l.add(u)
         scored.append((_score, u))
-    scored.sort(key=lambda x: _p.x[0], reverse=True)
+    scored.sort(key=lambda x: x[0], reverse=True)
     return [u for _s, u in scored[:cfg["top_n"]]]
 
 def _rank_links_embed(cands: list, src_url: str, anchor: set, cfg: dict):

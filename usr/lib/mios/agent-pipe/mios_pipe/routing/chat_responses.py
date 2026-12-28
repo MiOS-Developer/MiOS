@@ -603,7 +603,7 @@ async def responses_api_logic(request: _p.Request) -> Any:
                     finish_reason = choice["finish_reason"]
 
         request_body = {**cc_payload, "stream": True, "stream_options": {"include_usage": True}}
-        heartbeat_s = _responses_heartbeat_s()
+        heartbeat_s = _p._responses_heartbeat_s()
         try:
             timeout = _p.httpx.Timeout(None, connect=15.0)
             async with _p.httpx.AsyncClient(timeout=timeout) as client:
@@ -619,7 +619,7 @@ async def responses_api_logic(request: _p.Request) -> Any:
                             error = {"message": "The response backend rejected the request"}
                     else:
                         data_lines = []
-                        async for line in _with_heartbeats(reply.aiter_lines(), heartbeat_s):
+                        async for line in _p._with_heartbeats(reply.aiter_lines(), heartbeat_s):
                             if line is None:
                                 yield event("response.in_progress", response=envelope("in_progress"))
                                 continue

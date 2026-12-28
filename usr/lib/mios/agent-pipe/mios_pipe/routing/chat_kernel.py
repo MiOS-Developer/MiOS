@@ -17,8 +17,6 @@ def _is_tool_free_chat(refined: dict, domain, *, forced: bool = False) -> bool:
 
 
 async def _kernel_chat_handler(decision, **ctx):
-    import re, time
-    from fastapi.responses import JSONResponse, StreamingResponse
     refined = ctx.get("refined") or {}
     _force_council = ctx.get("_force_council")
     _force_delegate = ctx.get("_force_delegate")
@@ -28,7 +26,7 @@ async def _kernel_chat_handler(decision, **ctx):
     chat_id = ctx.get("chat_id")
     model = ctx.get("model")
     session_id = ctx.get("session_id")
-    _routed_domain_var = ctx.get("_routed_domain_var") or globals().get("_routed_domain_var")
+    _routed_domain_var = ctx.get("_routed_domain_var") or getattr(_p, "_routed_domain_var", None)
 
     _force_tool = bool(ctx.get("_force_tool"))
     _launch_followup = ctx.get("_launch_followup")
@@ -51,12 +49,12 @@ async def _kernel_chat_handler(decision, **ctx):
         ctx["_launch_followup"] = _launch_followup
         decision.mode = "agent"
         return await _p._KERNEL.dispatcher.run(decision, **ctx)
-    _tool_free = _is_tool_free_chat(
-        refined, _routed_domain_var.get(None),
+    _tool_free = _p._is_tool_free_chat(
+        refined, _routed_domain_var.get(None) if _routed_domain_var is not None else None,
         forced=bool(_force_council or _force_delegate or _force_tool))
     _chat_reply = str(refined.get("reply") or "").strip() if _tool_free else ""
     if _tool_free and (not _chat_reply or (
-            _ANTIFAB_ENABLE and _contains_tool_result_block(_chat_reply))):
+            _p._ANTIFAB_ENABLE and _p._contains_tool_result_block(_chat_reply))):
         # Preserve the complete original turn and its output/tool restrictions.
         # An absent or invalid inferred reply is one tool-free generation, never
         # a promotion to an executor or an approval-producing compute prefetch.
@@ -112,12 +110,12 @@ async def _kernel_chat_handler(decision, **ctx):
     if (not _chat_reply and len((last_user_text or "").split()) < _p.SWARM_DECOMPOSE_MIN_WORDS
             and not (refined.get("web") or refined.get("news")
                      or refined.get("domain_type") in ("external", "both")
-                     or _routed_domain_var.get(None) == "web")
+                     or (_routed_domain_var is not None and _routed_domain_var.get(None) == "web"))
             and not _force_council and not _force_delegate and not _force_tool):
         _chat_reply = str(refined.get("reply") or "").strip()
         if not _chat_reply and not refined.get("_cpu_fast"):
             _chat_reply = await _p._quick_chat_reply(last_user_text, messages)
-        if _chat_reply and _ANTIFAB_ENABLE and _contains_tool_result_block(_chat_reply):
+        if _chat_reply and _p._ANTIFAB_ENABLE and _p._contains_tool_result_block(_chat_reply):
             _p.log.warning("anti-fab: chat reply narrated an unexecuted tool result; routing to real executor instead of shipping it")
             _chat_reply = ""
 
@@ -140,8 +138,8 @@ async def _kernel_chat_handler(decision, **ctx):
                 yield _p._sse_status_phase(chat_id=chat_id, model=model, phase="chat_done", done=True)
                 yield _p._sse_chunk("", chat_id=chat_id, model=model, finish_reason="stop")
                 yield _p._sse_done()
-            return StreamingResponse(_stream_refine_chat(), media_type="text/event-stream")
-        return JSONResponse(content={
+            return _p.StreamingResponse(_stream_refine_chat(), media_type="text/event-stream")
+        return _p.JSONResponse(content={
             "id": chat_id, "object": "chat.completion", "created": int(time.time()),
             "model": model, "choices": [{"index": 0, "message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}],
         })
@@ -294,14 +292,14 @@ async def _kernel_agent_handler(decision, **ctx):
     chat_id = ctx.get("chat_id")
     model = ctx.get("model")
     session_id = ctx.get("session_id")
-    _routed_domain_var = ctx.get("_routed_domain_var") or globals().get("_routed_domain_var")
+    _routed_domain_var = ctx.get("_routed_domain_var") or getattr(_p, "_routed_domain_var", None)
     _persona_system = ctx.get("_persona_system")
     _mflags = ctx.get("_mflags")
     explicit_route = bool(_force_council or _force_delegate or refined.get("target_agent")
                           or ctx.get("_force_tool") or (_mflags or {}).get("force_tool"))
     reply_prefix = ctx.get("reply_prefix", "")
 
-    _domain = _routed_domain_var.get(None)
+    _domain = _routed_domain_var.get(None) if _routed_domain_var is not None else None
     _launch_followup = ctx.get("_launch_followup")
     if not _launch_followup and last_user_text and not ctx.get("_incoming_turn"):
         _ck = _p._conv_key_var.get() if _p._conv_key_var is not None else None
@@ -348,7 +346,8 @@ async def _kernel_agent_handler(decision, **ctx):
             _p.log.info("hybrid promotion: local_state query needs external facts -> web=True")
             refined["web"] = True
             refined["domain_type"] = "both"
-            _routed_domain_var.set("both")
+            if _routed_domain_var is not None:
+                _routed_domain_var.set("both")
 
     if (_p.LOCAL_STATE_FASTPATH and "local_state" in str(refined.get("domain", ""))
             and not refined.get("web") and not refined.get("news")
@@ -363,7 +362,7 @@ async def _kernel_agent_handler(decision, **ctx):
     # Only an explicit named flag may force a delegate; ordinary text keeps routing.
     if not _force_council and _force_delegate:
         if not isinstance(_force_delegate, str):
-            return JSONResponse(status_code=400, content={"error": {
+            return _p.JSONResponse(status_code=400, content={"error": {
                 "type": "invalid_request_error", "code": "invalid_agent",
                 "message": "force_delegate must name a registered agent"}})
         if _force_delegate == "MiOS":
@@ -371,12 +370,12 @@ async def _kernel_agent_handler(decision, **ctx):
         else:
             cfg = (_p._AGENT_REGISTRY or {}).get(_force_delegate)
             if not isinstance(cfg, dict):
-                return JSONResponse(status_code=400, content={"error": {
+                return _p.JSONResponse(status_code=400, content={"error": {
                     "type": "invalid_request_error", "code": "invalid_agent",
                     "message": "force_delegate names an unknown agent"}})
             if (cfg.get("enabled") is False or not str(cfg.get("endpoint") or "").strip()
                     or _force_delegate not in await _p._live_agent_names()):
-                return JSONResponse(status_code=503, content={"error": {
+                return _p.JSONResponse(status_code=503, content={"error": {
                     "type": "server_error", "code": "agent_unavailable",
                     "message": "The requested agent is unavailable"}})
             _p.log.info("force_delegate: skipping council, 100%% weight to %s", _force_delegate)
@@ -385,7 +384,7 @@ async def _kernel_agent_handler(decision, **ctx):
     if _force_council:
         live = await _p._live_agent_names()
         if not live:
-            return JSONResponse(status_code=503, content={"error": {
+            return _p.JSONResponse(status_code=503, content={"error": {
                 "type": "server_error", "code": "agent_unavailable",
                 "message": "No agents are available for the requested council"}})
         primary_name = ""

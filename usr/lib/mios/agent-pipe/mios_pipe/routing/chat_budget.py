@@ -14,7 +14,7 @@ _BUDGET_TOML = _p._toml_section("budget")
 
 def _budget_num(env: str, key: str, default, cast=int):
     """env override -> mios.toml [budget].<key> -> literal default (preserves 0)."""
-    return _p._cfg_num(_BUDGET_TOML, env, key, default, cast)
+    return _p._cfg_num(_p.__dict__.get("_BUDGET_TOML", _BUDGET_TOML), env, key, default, cast)
 
 BUDGET_CONV_TOKEN_CEIL = _budget_num(
     "MIOS_BUDGET_CONV_TOKEN_CEIL", "conversation_token_ceil", 2_000_000)
@@ -37,76 +37,79 @@ BUDGET_INFLIGHT_TTL_S = _budget_num(
 _BUDGET_LOCK = asyncio.Lock()
 
 def _budget_bucket(key: str) -> "collections.deque":
-    dq = _BUDGET_LEDGER.get(key)
+    ledger = _p._BUDGET_LEDGER
+    dq = ledger.get(key)
     if dq is None:
         dq = _p.collections.deque()
-        _BUDGET_LEDGER[key] = dq
-        while len(_BUDGET_LEDGER) > max(16, _BUDGET_LEDGER_MAX):
-            _BUDGET_LEDGER.popitem(last=False)
+        ledger[key] = dq
+        while len(ledger) > max(16, _p._BUDGET_LEDGER_MAX):
+            ledger.popitem(last=False)
     else:
-        _BUDGET_LEDGER.move_to_end(key)
+        ledger.move_to_end(key)
     return dq
 
 def _budget_window_total(key: str, now: float) -> int:
     """Sum tokens debited to `key` within the rolling window; ages out the rest."""
-    dq = _BUDGET_LEDGER.get(key)
+    dq = _p._BUDGET_LEDGER.get(key)
     if not dq:
         return 0
-    cutoff = now - BUDGET_WINDOW_S
+    cutoff = now - _p.BUDGET_WINDOW_S
     while dq and dq[0][0] < cutoff:
         dq.popleft()
     return sum(t for _ts, t in dq)
 
 def _budget_debit(key: str, tokens: int, now: Optional[float] = None) -> None:
     """Record `tokens` against `key`'s window ledger (best-effort, degrade-open)."""
-    if not BUDGET_ENABLE or tokens <= 0:
+    if not _p.BUDGET_ENABLE or tokens <= 0:
         return
     try:
         _now = now if now is not None else time.monotonic()
-        _budget_bucket(key).append((_now, int(tokens)))
+        _p._budget_bucket(key).append((_now, int(tokens)))
     except Exception:  # noqa: BLE001 -- ledger is a backstop, never crashes a turn
         _p.log.debug("budget debit failed for %s", key, exc_info=True)
 
 def _budget_prune_inflight(now: float) -> None:
     """Drop in-flight autonomous tokens older than the TTL (crash/abandon safety;
     caller holds _BUDGET_LOCK)."""
-    if not _BUDGET_AUTO_INFLIGHT:
+    inflight = _p._BUDGET_AUTO_INFLIGHT
+    if not inflight:
         return
-    cutoff = now - BUDGET_INFLIGHT_TTL_S
-    for tok in [t for t, ts in _BUDGET_AUTO_INFLIGHT.items() if ts < cutoff]:
-        _BUDGET_AUTO_INFLIGHT.pop(tok, None)
+    cutoff = now - _p.BUDGET_INFLIGHT_TTL_S
+    for tok in [t for t, ts in inflight.items() if ts < cutoff]:
+        inflight.pop(tok, None)
 
 async def _budget_admit(conv_key: str, autonomous_source: Optional[str],
                         turn_token: Optional[str] = None) -> tuple:
-    if not BUDGET_ENABLE:
+    if not _p.BUDGET_ENABLE:
         return True, ""
     try:
         now = time.monotonic()
-        async with _BUDGET_LOCK:
-            conv_used = _budget_window_total("conv:" + conv_key, now)
-            if BUDGET_CONV_TOKEN_CEIL > 0 and conv_used >= BUDGET_CONV_TOKEN_CEIL:
+        async with _p._BUDGET_LOCK:
+            conv_used = _p._budget_window_total("conv:" + conv_key, now)
+            if _p.BUDGET_CONV_TOKEN_CEIL > 0 and conv_used >= _p.BUDGET_CONV_TOKEN_CEIL:
                 return False, ("conversation token budget exhausted "
-                               f"({conv_used}/{BUDGET_CONV_TOKEN_CEIL} in "
-                               f"{int(BUDGET_WINDOW_S)}s)")
+                               f"({conv_used}/{_p.BUDGET_CONV_TOKEN_CEIL} in "
+                               f"{int(_p.BUDGET_WINDOW_S)}s)")
             if autonomous_source:
-                _budget_prune_inflight(now)
-                auto_used = _budget_window_total("auto:" + autonomous_source, now)
-                if (BUDGET_AUTO_TOKEN_CEIL > 0
-                        and auto_used >= BUDGET_AUTO_TOKEN_CEIL):
+                _p._budget_prune_inflight(now)
+                auto_used = _p._budget_window_total("auto:" + autonomous_source, now)
+                if (_p.BUDGET_AUTO_TOKEN_CEIL > 0
+                        and auto_used >= _p.BUDGET_AUTO_TOKEN_CEIL):
                     return False, ("autonomous token budget exhausted "
-                                   f"({auto_used}/{BUDGET_AUTO_TOKEN_CEIL} in "
-                                   f"{int(BUDGET_WINDOW_S)}s)")
-                if (BUDGET_AUTO_MAX_INFLIGHT > 0
-                        and len(_BUDGET_AUTO_INFLIGHT) >= BUDGET_AUTO_MAX_INFLIGHT):
+                                   f"({auto_used}/{_p.BUDGET_AUTO_TOKEN_CEIL} in "
+                                   f"{int(_p.BUDGET_WINDOW_S)}s)")
+                inflight = _p._BUDGET_AUTO_INFLIGHT
+                if (_p.BUDGET_AUTO_MAX_INFLIGHT > 0
+                        and len(inflight) >= _p.BUDGET_AUTO_MAX_INFLIGHT):
                     return False, ("autonomous concurrency limit reached "
-                                   f"({len(_BUDGET_AUTO_INFLIGHT)}/"
-                                   f"{BUDGET_AUTO_MAX_INFLIGHT} in flight)")
-            _budget_debit("conv:" + conv_key, BUDGET_PER_TURN_ESTIMATE, now)
+                                   f"({len(inflight)}/"
+                                   f"{_p.BUDGET_AUTO_MAX_INFLIGHT} in flight)")
+            _p._budget_debit("conv:" + conv_key, _p.BUDGET_PER_TURN_ESTIMATE, now)
             if autonomous_source:
-                _budget_debit("auto:" + autonomous_source,
-                              BUDGET_PER_TURN_ESTIMATE, now)
+                _p._budget_debit("auto:" + autonomous_source,
+                                 _p.BUDGET_PER_TURN_ESTIMATE, now)
                 if turn_token:
-                    _BUDGET_AUTO_INFLIGHT[turn_token] = now
+                    _p._BUDGET_AUTO_INFLIGHT[turn_token] = now
         return True, ""
     except Exception:  # noqa: BLE001 -- degrade-open: never block a turn on a bug
         _p.log.warning("budget admit check failed, degrading open", exc_info=True)
@@ -116,8 +119,8 @@ async def _budget_release_inflight(turn_token: Optional[str]) -> None:
     if not turn_token:
         return
     try:
-        async with _BUDGET_LOCK:
-            _BUDGET_AUTO_INFLIGHT.pop(turn_token, None)
+        async with _p._BUDGET_LOCK:
+            _p._BUDGET_AUTO_INFLIGHT.pop(turn_token, None)
     except Exception:  # noqa: BLE001
         _p.log.debug("budget inflight release failed for %s", turn_token, exc_info=True)
 
@@ -130,7 +133,7 @@ async def _plain_chat_complete(body: dict) -> Any:
                   or metadata.get("schedule_id") or metadata.get("cron_id") or "autonomous")
               if autonomous else None)
     turn_token = chat_id if source else None
-    admitted, reason = await _budget_admit(_p._scratchpad_key(body, chat_id), source, turn_token)
+    admitted, reason = await _p._budget_admit(_p._scratchpad_key(body, chat_id), source, turn_token)
     if not admitted:
         return _p.JSONResponse(status_code=429, content={"error": {
             "message": reason, "type": "rate_limit_error", "code": "budget_exhausted"}})
@@ -201,7 +204,7 @@ async def _plain_chat_complete(body: dict) -> Any:
                 try:
                     await upstream.aclose()
                 finally:
-                    await _budget_release_inflight(turn_token)
+                    await _p._budget_release_inflight(turn_token)
 
         stream_owned = True
         return _p.StreamingResponse(chunks(), media_type="text/event-stream")
@@ -216,4 +219,4 @@ async def _plain_chat_complete(body: dict) -> Any:
                 if upstream is not None:
                     await upstream.aclose()
             finally:
-                await _budget_release_inflight(turn_token)
+                await _p._budget_release_inflight(turn_token)

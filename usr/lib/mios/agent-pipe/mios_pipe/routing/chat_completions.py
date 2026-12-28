@@ -164,7 +164,7 @@ async def chat_completions_logic(request: _p.Request) -> Any:
             _session_id = _p._conv_key_var.get() or "default"
             if _fill >= 1.0:
                 _p.log.info("Letta context fill >= 100%% (%d tokens), triggering oldest context message flush", _tok_count)
-                await _p._LETTA_CLIENT.sync_to_pg(_session_id, lambda table, fields: _p._db_fire(_p._db_post(_p._db_create(_p.table, fields, now_fields=("ts",)))))
+                await _p._LETTA_CLIENT.sync_to_pg(_session_id, lambda table, fields: _p._db_fire(_p._db_post(_p._db_create(table, fields, now_fields=("ts",)))))
                 await _p._LETTA_CLIENT.flush_oldest(_session_id)
             elif _fill >= 0.7:
                 _p.log.info("Letta context fill >= 70%% (%d tokens), triggering native summarization loop", _tok_count)

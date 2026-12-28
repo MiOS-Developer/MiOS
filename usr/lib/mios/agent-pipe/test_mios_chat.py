@@ -982,6 +982,8 @@ def main():
 
     _test_f8_f19_followup_and_location_gates()
 
+    _test_routing_split_regressions()
+
     print(f"\n{'ok' if _fails == 0 else str(_fails) + ' FAILED'}")
     return 1 if _fails else 0
 
@@ -2465,6 +2467,96 @@ def _test_f8_f19_followup_and_location_gates():
               and "Turn 0: note item 0." in compacted_msgs[0].get("content", "")
               and "Acknowledged item 11." in compacted_msgs[-2].get("content", ""),
               repr(compacted_msgs))
+
+
+def _test_routing_split_regressions():
+    """Verify extracted routing submodules resolve _p attributes, locals, and JSONResponse cleanly."""
+    from unittest import mock as _mock
+
+    # 1. chat_completions.py:167 Letta sync_to_pg lambda uses `table`, not `_p.table`
+    db_calls = []
+    flushed = []
+    class _StubLetta:
+        async def sync_to_pg(self, session_id, writer):
+            writer("session", {"session_id": session_id})
+        async def flush_oldest(self, session_id):
+            flushed.append(session_id)
+        async def trigger_compaction(self, session_id):
+            pass
+
+    _wire_common(
+        LETTA_MEMORY_BACKEND=True,
+        _LETTA_CLIENT=_StubLetta(),
+        _db_create=lambda tbl, fields, **kw: (db_calls.append(("create", tbl, fields, kw)) or {"table": tbl}),
+        _db_post=lambda req: (db_calls.append(("post", req)) or req),
+        _db_fire=lambda coro: db_calls.append(("fire", coro)),
+        refine_intent=_ahandler("refine", {"intent": "chat", "reply": "ok"}),
+    )
+    try:
+        with _mock.patch.dict(sys.modules, {"mios_tokenize": types.SimpleNamespace(count_messages=lambda *a, **k: 8500)}):
+            r = _run({"model": "m", "messages": [{"role": "user", "content": "hi"}]})
+        check("chat_completions Letta sync_to_pg lambda passes local table arg to _db_create",
+              getattr(r, "status_code", None) == 200
+              and any(c[0] == "create" and c[1] == "session" for c in db_calls)
+              and len(flushed) == 1,
+              repr((db_calls, flushed)))
+    finally:
+        _wire_common(LETTA_MEMORY_BACKEND=False, _LETTA_CLIENT=None)
+
+    # 2. chat_kernel.py _kernel_chat_handler / _kernel_agent_handler without _routed_domain_var in ctx
+    #    and JSONResponse paths in _kernel_agent_handler
+    _wire_common(_AGENT_REGISTRY={"worker-off": {"enabled": False, "endpoint": ""}})
+    dec = types.SimpleNamespace(mode="chat")
+    ctx_chat = {
+        "refined": {"intent": "chat", "reply": "direct-kernel-ok"},
+        "last_user_text": "hello",
+        "messages": [{"role": "user", "content": "hello"}],
+        "streaming": False,
+        "chat_id": "chatcmpl-k1",
+        "model": "m",
+        "session_id": "s1",
+    }
+    res_chat = asyncio.run(mios_chat._kernel_chat_handler(dec, **ctx_chat))
+    check("_kernel_chat_handler falls back to _p._routed_domain_var when omitted from ctx",
+          getattr(res_chat, "status_code", None) == 200
+          and res_chat.content["choices"][0]["message"]["content"] == "direct-kernel-ok",
+          repr(res_chat))
+
+    saved_rdv = mios_chat._routed_domain_var
+    try:
+        mios_chat.configure(_routed_domain_var=None)
+        res_nil = asyncio.run(mios_chat._kernel_chat_handler(dec, **ctx_chat))
+        check("_kernel_chat_handler tolerates _p._routed_domain_var=None",
+              getattr(res_nil, "status_code", None) == 200)
+    finally:
+        mios_chat.configure(_routed_domain_var=saved_rdv)
+
+    base_agent_ctx = {
+        "refined": {"intent": "agent"},
+        "last_user_text": "run task",
+        "messages": [{"role": "user", "content": "run task"}],
+        "streaming": False,
+        "chat_id": "chatcmpl-k2",
+        "model": "m",
+        "session_id": "s2",
+    }
+    r_bad_type = asyncio.run(mios_chat._kernel_agent_handler(
+        dec, **base_agent_ctx, _force_delegate=123))
+    r_unknown = asyncio.run(mios_chat._kernel_agent_handler(
+        dec, **base_agent_ctx, _force_delegate="no-such-agent"))
+    r_unavail = asyncio.run(mios_chat._kernel_agent_handler(
+        dec, **base_agent_ctx, _force_delegate="worker-off"))
+    r_council = asyncio.run(mios_chat._kernel_agent_handler(
+        dec, **base_agent_ctx, _force_council=True))
+    check("_kernel_agent_handler returns JSONResponse for invalid/unavailable delegate and empty council",
+          getattr(r_bad_type, "status_code", None) == 400
+          and getattr(r_unknown, "status_code", None) == 400
+          and getattr(r_unavail, "status_code", None) == 503
+          and getattr(r_council, "status_code", None) == 503,
+          repr((getattr(r_bad_type, "status_code", None),
+                getattr(r_unknown, "status_code", None),
+                getattr(r_unavail, "status_code", None),
+                getattr(r_council, "status_code", None))))
 
 if __name__ == "__main__":
     sys.exit(main())
