@@ -505,9 +505,7 @@ def _load_one(path):
     except Exception:  # noqa: BLE001 -- a broken overlay layer must not crash a reader
         return {}
 
-import json
-import shutil
-import subprocess
+import json, shutil, subprocess, threading
 
 def _native_resolver_json():
     if os.environ.get("MIOS_RESOLVER_NATIVE") == "0":
@@ -528,7 +526,7 @@ def _native_resolver_json():
     return None
 
 _LOAD_MERGED_CACHE = _RESOLVED_EXPORTS_CACHE = None
-_LOADING_DB_OVERLAY = False
+_DB_OVERLAY_TLS = threading.local()
 
 def clear_cache():
     global _LOAD_MERGED_CACHE, _RESOLVED_EXPORTS_CACHE
@@ -554,7 +552,7 @@ def resolved_export(name: str) -> str:
         data = copy.deepcopy(load_merged())
         overlay_inputs(data)
         exports = emit_exports(data)
-        if not _LOADING_DB_OVERLAY:
+        if not getattr(_DB_OVERLAY_TLS, "active", False):
             _RESOLVED_EXPORTS_CACHE = exports
     value = exports.get(name, "")
     if not value or "${" in value:
@@ -611,7 +609,7 @@ def derive_ports(merged):
 
 def load_merged(layers=None):
     """Full three-layer overlay (vendor < host < user), highest wins."""
-    global _LOAD_MERGED_CACHE, _LOADING_DB_OVERLAY
+    global _LOAD_MERGED_CACHE
     if layers is None and _LOAD_MERGED_CACHE is not None:
         return _LOAD_MERGED_CACHE
 
@@ -642,8 +640,8 @@ def load_merged(layers=None):
         apply_named_palette(merged)       # the native resolver applies it in its own merge
 
     db_cfg, db_used = None, False
-    if layers is None and not _LOADING_DB_OVERLAY:
-        _LOADING_DB_OVERLAY = True
+    if layers is None and not getattr(_DB_OVERLAY_TLS, "active", False):
+        _DB_OVERLAY_TLS.active = True
         try:
             import mios_db_config
             if mios_db_config.is_db_authoritative() and (db_cfg := mios_db_config.load_db_config()):
@@ -656,7 +654,7 @@ def load_merged(layers=None):
         except Exception:
             pass
         finally:
-            _LOADING_DB_OVERLAY = False
+            _DB_OVERLAY_TLS.active = False
 
     if layers is None:      # what a person's or a service's own file, or the database, may not change
         keep_fixed(merged, above + ([db_cfg] if db_used else []))
@@ -666,7 +664,7 @@ def load_merged(layers=None):
     # member list re-derive live instead of losing to the vendor flat table.
     derive_ports(merged)
 
-    if layers is None and not _LOADING_DB_OVERLAY:
+    if layers is None and not getattr(_DB_OVERLAY_TLS, "active", False):
         _LOAD_MERGED_CACHE = merged
     return merged
 

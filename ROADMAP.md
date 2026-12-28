@@ -47,7 +47,7 @@ are all in scope. Design ahead of hardware is legitimate here; presenting a
 | Tracked size | 393 MiB | Indexed Git blob sizes, rounded to MiB. |
 | Shell / Python / PowerShell / Rust | 85k / 532k / 48k / 487k lines | Indexed `.sh`, `.py`, `.ps1`, and `.rs` blobs. Totals are rounded to thousands. |
 | Drift checks | 316 | Direct `check_*` calls in the drift gate's `main`. Falsifiability coverage is **unmeasured** here. |
-| Units reproducing from SSOT | 352 faithful of 405 | System and session units and drop-ins compared by `mios-unit-gen`. 47 drifted, 6 undeclared, 1 declared but missing. |
+| Units reproducing from SSOT | 353 faithful of 405 | System and session units and drop-ins compared by `mios-unit-gen`. 46 drifted, 6 undeclared, 1 declared but missing. |
 <!-- ROADMAP_METRICS_END -->
 
 The [sync-generated plan](usr/share/mios/mios.toml) runs

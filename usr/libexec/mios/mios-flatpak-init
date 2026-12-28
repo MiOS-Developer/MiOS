@@ -4,8 +4,8 @@
 # AI-functions: _log
 set -euo pipefail
 
-OVERRIDE_FILE=/var/lib/flatpak/overrides/global
-PROFILE_FILE=/etc/flatpak/overrides/global
+OVERRIDE_FILE="${FLATPAK_OVERRIDE_FILE:-/var/lib/flatpak/overrides/global}"
+PROFILE_FILE="${FLATPAK_PROFILE_FILE:-/etc/flatpak/overrides/global}"
 MARKER='# MiOS-managed: applied by /usr/libexec/mios/mios-flatpak-init'
 
 _log() {
@@ -18,27 +18,30 @@ if ! command -v flatpak >/dev/null 2>&1; then
     exit 0
 fi
 
+SKIP_OVERRIDE_APPLY=0
+if [ -f "$OVERRIDE_FILE" ]; then
+    if grep -q "$MARKER" "$OVERRIDE_FILE" 2>/dev/null; then
+        _log "MiOS XDG-grant override already applied (marker present) -- skipping override-apply, continuing to .desktop bridge"
+    else
+        _log "$OVERRIDE_FILE exists without MiOS marker (operator-owned) -- preserving operator overrides, continuing to .desktop bridge"
+    fi
+    SKIP_OVERRIDE_APPLY=1
+fi
+
+_MIOS_TOML_GET="${FLATPAK_TOML_GET:-/usr/libexec/mios/mios-toml-get}"   # the one scalar reader: layered, default as 3rd argument
+
+if [ "$SKIP_OVERRIDE_APPLY" = 0 ]; then
 if [ ! -r "$PROFILE_FILE" ]; then
     _log "required SSOT-backed lockdown profile missing: $PROFILE_FILE"
     exit 1
 fi
-if ! cmp -s "$PROFILE_FILE" "$OVERRIDE_FILE" 2>/dev/null; then
-    install -D -m 0644 "$PROFILE_FILE" "$OVERRIDE_FILE"
-    _log "installed SSOT-backed permission lockdown profile"
-fi
+install -D -m 0644 "$PROFILE_FILE" "$OVERRIDE_FILE"
+_log "installed SSOT-backed permission lockdown profile"
 
 # GTK_THEME replaces the look of modern GNOME apps, and earlier versions set it here.
 if grep -q '^GTK_THEME=' "$OVERRIDE_FILE" 2>/dev/null; then
     flatpak override --system --unset-env=GTK_THEME
 fi
-
-SKIP_OVERRIDE_APPLY=0
-if [ -f "$OVERRIDE_FILE" ] && grep -q "$MARKER" "$OVERRIDE_FILE" 2>/dev/null; then
-    _log "MiOS XDG-grant override already applied (marker present) -- skipping override-apply, continuing to .desktop bridge"
-    SKIP_OVERRIDE_APPLY=1
-fi
-
-_MIOS_TOML_GET=/usr/libexec/mios/mios-toml-get   # the one scalar reader: layered, default as 3rd argument
 
 _adw_color=$("$_MIOS_TOML_GET" appearance adw_color_scheme "prefer-dark")
 _curs_theme=$("$_MIOS_TOML_GET" appearance cursor_theme "Bibata-Modern-Classic")
@@ -46,7 +49,6 @@ _curs_size=$("$_MIOS_TOML_GET" appearance cursor_size "24")
 _xcurs_path=$("$_MIOS_TOML_GET" appearance xcursor_path \~/.icons:\~/.local/share/icons:/usr/share/icons:/usr/share/pixmaps)
 _log "appearance: ADW=$_adw_color XCURSOR_THEME=$_curs_theme size=$_curs_size"
 
-if [ "$SKIP_OVERRIDE_APPLY" = 0 ]; then
 flatpak override --system --nofilesystem=/usr/share/themes 2>/dev/null || true
 flatpak override --system --nofilesystem=/usr/share/icons 2>/dev/null || true
 
@@ -90,8 +92,8 @@ else
 fi
 fi   # end SKIP_OVERRIDE_APPLY guard
 
-FP_EXPORTS=/var/lib/flatpak/exports/share/applications
-SYS_APPS=/usr/share/applications
+FP_EXPORTS="${FLATPAK_EXPORTS_DIR:-/var/lib/flatpak/exports/share/applications}"
+SYS_APPS="${FLATPAK_SYS_APPS_DIR:-/usr/share/applications}"
 if [ -d "$FP_EXPORTS" ] && [ -d "$SYS_APPS" ]; then
     bridged=0
     retired=0
