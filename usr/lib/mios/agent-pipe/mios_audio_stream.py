@@ -11,7 +11,9 @@ buffering with sub-150ms token latency targets, and bridges to local Whisper STT
 from __future__ import annotations
 
 import argparse
+import http.client
 import io
+import ipaddress
 import json
 import math
 import os
@@ -19,6 +21,7 @@ import select
 import signal
 import socket
 import struct
+import subprocess
 import sys
 import time
 import urllib.error
@@ -314,6 +317,24 @@ class WhisperBridge:
             wf.writeframes(pcm_data)
         return out.getvalue()
 
+    def multipart(self, pcm_chunk: bytes):
+        wav_data = self.pcm_to_wav(pcm_chunk)
+        boundary = "----MiOSWhisperBoundary" + hex(int(time.time()))
+        body_parts = [
+            f"--{boundary}".encode("ascii"),
+            b'Content-Disposition: form-data; name="file"; filename="audio.wav"',
+            b"Content-Type: audio/wav",
+            b"",
+            wav_data,
+            f"--{boundary}--".encode("ascii"),
+            b"",
+        ]
+        body = b"\r\n".join(body_parts)
+        return body, {
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "User-Agent": "MiOS-Audio-Stream/1.0",
+        }
+
     def transcribe_chunk(
         self,
         pcm_chunk: bytes,
@@ -361,27 +382,8 @@ class WhisperBridge:
                 "Whisper URL unresolved: set MIOS_WHISPER_URL or configure "
                 "[network].loopback + [ports].whisper in mios.toml"
             )
-        wav_data = self.pcm_to_wav(pcm_chunk)
-        boundary = "----MiOSWhisperBoundary" + hex(int(time.time()))
-        body_parts = [
-            f"--{boundary}".encode("ascii"),
-            b'Content-Disposition: form-data; name="file"; filename="audio.wav"',
-            b"Content-Type: audio/wav",
-            b"",
-            wav_data,
-            f"--{boundary}--".encode("ascii"),
-            b"",
-        ]
-        body = b"\r\n".join(body_parts)
-
-        req = urllib.request.Request(
-            self.whisper_url,
-            data=body,
-            headers={
-                "Content-Type": f"multipart/form-data; boundary={boundary}",
-                "User-Agent": "MiOS-Audio-Stream/1.0",
-            },
-        )
+        body, headers = self.multipart(pcm_chunk)
+        req = urllib.request.Request(self.whisper_url, data=body, headers=headers)
 
         try:
             with urllib.request.urlopen(req, timeout=1.0) as resp:
@@ -663,6 +665,224 @@ class AudioStreamIngress:
 # CLI Entry Point & Subcommands
 # ==============================================================================
 
+def _microphones():
+    """Enumerate physical inputs. Never use a sink monitor or follow a changing default."""
+    graph = json.loads(subprocess.check_output(
+        ["/usr/bin/pw-dump"], timeout=2, stderr=subprocess.DEVNULL))
+    devices = {obj["id"] for obj in graph if obj["type"] == "PipeWire:Interface:Device"
+               and obj["info"]["props"].get("device.api") in {"alsa", "bluez5"}}
+    sources = []
+    for obj in graph:
+        if obj["type"] != "PipeWire:Interface:Node":
+            continue
+        props = obj["info"]["props"]
+        serial = str(props.get("object.serial", ""))
+        if (props.get("media.class") != "Audio/Source" or not serial.isdecimal()
+                or int(props.get("device.id", -1)) not in devices
+                or props.get("node.virtual") or props.get("stream.capture.sink")):
+            continue
+        label = props.get("node.description") or props.get("node.name")
+        if label:
+            sources.append((serial, " ".join(label.split())))
+    # Prefer the attached pad over a capture card. The user must still
+    # confirm the displayed source before opening a recording stream.
+    return sorted(sources, key=lambda entry: "dualsense" not in entry[1].casefold())
+
+
+class _LocalSeat:
+    """Watch the actual logind session, including Lock before LockedHint updates."""
+
+    def __init__(self):
+        from gi.repository import Gio, GLib
+        self.context = GLib.MainContext.default()
+        self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM)
+        self.pid = int(os.environ["MIOS_OSK_COMPOSITOR_PID"])
+        self.seat = os.environ.get("XDG_SEAT", "seat0")
+        self.invalid = False
+        self.path, = self.call("/org/freedesktop/login1", "org.freedesktop.login1.Manager",
+                               "GetSessionByPID", GLib.Variant("(u)", (self.pid,)))
+        for interface, signal_name in (("org.freedesktop.login1.Session", "Lock"),
+                                       ("org.freedesktop.DBus.Properties", "PropertiesChanged")):
+            self.bus.signal_subscribe("org.freedesktop.login1", interface, signal_name,
+                                      self.path, None, Gio.DBusSignalFlags.NONE, self.changed)
+        self.check()
+
+    def call(self, path, interface, method, args):
+        from gi.repository import Gio
+        return self.bus.call_sync("org.freedesktop.login1", path, interface, method, args,
+                                  None, Gio.DBusCallFlags.NONE, 500, None).unpack()
+
+    def changed(self, bus, sender, path, interface, name, args):
+        if name == "Lock":
+            self.invalid = True
+        else:
+            _, changes, invalidated = args.unpack()
+            if (changes.get("LockedHint") or changes.get("Active") is False
+                    or changes.keys() & {"Seat", "User", "Remote", "Type"}
+                    or set(invalidated) & {"Active", "LockedHint", "Seat", "User"}):
+                self.invalid = True
+
+    def check(self, refresh=True):
+        from gi.repository import GLib
+        while self.context.pending():
+            self.context.iteration(False)
+        if self.invalid or self.bus.is_closed():
+            raise PermissionError
+        if refresh:
+            props, = self.call(self.path, "org.freedesktop.DBus.Properties", "GetAll",
+                               GLib.Variant("(s)", ("org.freedesktop.login1.Session",)))
+            if not (props["Seat"][0] == self.seat
+                    and props["User"][0] == os.getuid() and props["Class"] == "user"
+                    and props["Type"] == "wayland" and props["Active"]
+                    and not props["LockedHint"] and not props["Remote"]):
+                raise PermissionError
+
+
+def _dictation_event(state, text=""):
+    print(json.dumps({"state": state, "text": text}), flush=True)
+
+
+def _dictation_text(pcm):
+    # Use the same multipart file/text exchange as Portal SpeechRecognition.
+    # No mock/fallback token, redirects, proxy, cloud or external URL override.
+    from mios_config import _toml_section
+    port = _toml_section("ports")["whisper"]
+    host = _toml_section("network")["loopback"]
+    if not ipaddress.ip_address(host).is_loopback or not 0 < port <= 65535:
+        raise ValueError
+    body, headers = WhisperBridge().multipart(pcm)
+    conn = http.client.HTTPConnection(host, port, timeout=12)
+    try:
+        conn.request("POST", "/inference", body=body, headers=headers)
+        response = conn.getresponse()
+        if response.status != 200:
+            raise OSError
+        result = json.loads(response.read(65536))
+        text = result["text"].strip()
+        if not text or text == "[audio]" or not text.isprintable():
+            raise ValueError
+        return text
+    finally:
+        conn.close()
+
+
+def dictate():
+    """One private OSK conversation. EOF, missed heartbeat or session loss revokes it."""
+    from concurrent.futures import ThreadPoolExecutor
+    seat = _LocalSeat()
+    sources = _microphones()
+    if not sources:
+        _dictation_event("error", "No physical microphone available")
+        return
+    index = 0
+    recorder = None
+    pcm = bytearray()
+    vad = VADDetector()
+    pool = ThreadPoolExecutor(max_workers=1)
+    pending = None
+    state = "select"
+    final = ""
+    heartbeat = time.monotonic()
+    deadline = heartbeat + 60
+    commands = b""
+    def show_source():
+        _dictation_event("select", f"{index + 1}/{len(sources)} · {sources[index][1]}")
+
+    show_source()
+    try:
+        while time.monotonic() < deadline:
+            seat.check(refresh=False)
+            inputs = [0] + ([recorder.stdout] if recorder else [])
+            ready, _, _ = select.select(inputs, [], [], 0.04)
+            now = time.monotonic()
+            if now - heartbeat > 1:
+                return
+            if 0 in ready:
+                data = os.read(0, 1024)
+                if not data:
+                    return
+                commands += data
+            while b"\n" in commands:
+                action, commands = commands.split(b"\n", 1)
+                seat.check()
+                if action == b"keep":
+                    heartbeat = now
+                elif action == b"next" and state == "select":
+                    index = (index + 1) % len(sources)
+                    show_source()
+                elif action == b"start" and state == "select":
+                    serial, label = sources[index]
+                    if (serial, label) not in _microphones():
+                        raise PermissionError
+                    seat.check()
+                    recorder = subprocess.Popen([
+                        "/usr/bin/pw-record", "--raw", "--target", serial,
+                        "--properties", "node.dont-reconnect=true node.dont-fallback=true node.dont-move=true",
+                        "--rate", str(DEFAULT_SAMPLE_RATE), "--channels", "1", "--format", "s16",
+                        "--sample-count", str(DEFAULT_SAMPLE_RATE * 30), "-",
+                    ], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                    state = "recording"
+                    deadline = now + 30
+                    next_preview = now + 2
+                    _dictation_event(state, label)
+                elif action == b"stop" and state == "recording":
+                    recorder.kill()
+                    recorder.wait()
+                    recorder.stdout.close()
+                    recorder = None
+                    if not vad.speech_frames:
+                        _dictation_event("error", "No speech detected")
+                        return
+                    state = "processing"
+                    deadline = now + 30
+                    _dictation_event(state)
+                    pending = pool.submit(_dictation_text, bytes(pcm))
+                    pcm.clear()
+                elif action == b"insert" and state == "final":
+                    seat.check()
+                    _dictation_event("commit", final)
+                    return
+                else:
+                    return
+            if recorder and recorder.stdout in ready:
+                chunk = os.read(recorder.stdout.fileno(), 8192)
+                if not chunk:
+                    _dictation_event("error", "Microphone stopped or time limit reached")
+                    return
+                start = len(pcm) // BYTES_PER_FRAME * BYTES_PER_FRAME
+                pcm.extend(chunk)
+                for pos in range(start, len(pcm) - BYTES_PER_FRAME + 1, BYTES_PER_FRAME):
+                    vad.evaluate_frame(pcm[pos:pos + BYTES_PER_FRAME])
+                if vad.speech_frames and now >= next_preview and pending is None:
+                    pending = pool.submit(_dictation_text, bytes(pcm))
+                    next_preview = now + 2
+            if pending and pending.done():
+                seat.check()
+                try:
+                    text = pending.result()
+                except Exception:
+                    if state == "processing":
+                        _dictation_event("error", "Local transcription failed")
+                        return
+                else:
+                    if state == "processing":
+                        if len(text.encode("utf-8")) > 256:
+                            _dictation_event("error", "Over 256 bytes. Try a shorter phrase.")
+                            return
+                        state, final = "final", text
+                        deadline = now + 60
+                        _dictation_event(state, final)
+                    else:
+                        _dictation_event("partial", text)
+                pending = None
+        _dictation_event("error", "Dictation timed out")
+    finally:
+        if recorder:
+            recorder.kill()
+            recorder.wait()
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
 def build_parser() -> argparse.ArgumentParser:
     common_parser = argparse.ArgumentParser(add_help=False)
     common_parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose diagnostics")
@@ -676,6 +896,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     subparsers = parser.add_subparsers(dest="subcommand", help="Operational modes")
+
+    subparsers.add_parser("dictate", help="Private local voice typing session for mios-inputd osk")
 
     # Subcommand: serve
     serve_parser = subparsers.add_parser("serve", parents=[common_parser], help="Run the audio streaming ingress daemon")
@@ -703,6 +925,16 @@ def main() -> int:
 
     if not args.subcommand:
         parser.print_help()
+        return 0
+
+    if args.subcommand == "dictate":
+        if args.mock or args.dry_run or sys.stdin.isatty() or not os.getuid():
+            return 2
+        try:
+            dictate()
+        except Exception:
+            _dictation_event("error", "Check local session and microphone permission")
+            return 1
         return 0
 
     if args.subcommand == "serve":

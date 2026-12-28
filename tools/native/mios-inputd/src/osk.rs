@@ -98,6 +98,10 @@ pub fn socket_path(osk: &crate::config::OskConfig) -> Option<PathBuf> {
 }
 
 fn peer_uid(fd: RawFd) -> Option<u32> {
+    peer_credentials(fd).map(|cred| cred.uid)
+}
+
+fn peer_credentials(fd: RawFd) -> Option<libc::ucred> {
     let mut cred = libc::ucred {
         pid: 0,
         uid: 0,
@@ -114,7 +118,7 @@ fn peer_uid(fd: RawFd) -> Option<u32> {
             &mut len,
         )
     };
-    (rc == 0 && len as usize == std::mem::size_of::<libc::ucred>()).then_some(cred.uid)
+    (rc == 0 && len as usize == std::mem::size_of::<libc::ucred>()).then_some(cred)
 }
 fn own_uid() -> u32 {
     // SAFETY: getuid has no memory/ownership effects.
@@ -285,6 +289,7 @@ pub struct ImState {
     /// The number of done events: the serial a commit names.
     pub serial: u32,
     pub activation_generation: u32,
+    voice_epoch: u32,
     pending_active: Option<bool>,
     pending_purpose: u32,
     pending_hint: u32,
@@ -298,6 +303,7 @@ impl Default for ImState {
             hint: 0,
             serial: 0,
             activation_generation: 0,
+            voice_epoch: 0,
             pending_active: None,
             pending_purpose: 0,
             pending_hint: 0,
@@ -318,6 +324,9 @@ impl ImState {
         self.pending_active = Some(false);
     }
     pub fn content_type(&mut self, hint: u32, purpose: u32) {
+        if (hint, purpose) != (self.pending_hint, self.pending_purpose) {
+            self.voice_epoch = self.voice_epoch.wrapping_add(1);
+        }
         self.pending_hint = hint;
         self.pending_purpose = purpose;
     }
@@ -393,6 +402,7 @@ impl Routing {
             "available": self.im.available,
             "active": self.im.active,
             "activation_generation": self.im.activation_generation,
+            "voice_epoch": self.im.voice_epoch,
             "purpose": if self.im.active { purpose_name(self.im.purpose) } else { "none" },
             "sensitive": self.im.sensitive(),
             "physical_keyboard": self.physical_keyboard,
@@ -668,6 +678,109 @@ struct Msg {
     visible: Option<bool>,
     #[serde(default)]
     navigation: Option<bool>,
+    #[serde(default)]
+    voice: Option<VoiceRequest>,
+}
+
+// Dictation is scoped to this IM activation. Only the private child pipe carries
+// results. A keyboard message can request insertion but cannot supply the text.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VoiceRequest {
+    action: String,
+    generation: u32,
+    epoch: u32,
+    id: u32,
+}
+
+struct Dictation {
+    child: std::process::Child,
+    events: std::sync::mpsc::Receiver<serde_json::Value>,
+    target: VoiceRequest,
+    heartbeat: Instant,
+    inserting: bool,
+}
+
+impl Drop for Dictation {
+    fn drop(&mut self) {
+        // The helper and its recorder are a private process group. The child
+        // hasn't been reaped, so this group id cannot have been recycled.
+        unsafe { libc::kill(-(self.child.id() as i32), libc::SIGKILL); }
+        let _ = self.child.wait();
+    }
+}
+
+impl Dictation {
+    fn open(target: VoiceRequest, wayland: RawFd) -> std::io::Result<Self> {
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        // The user service can lack XDG_SESSION_ID. Bind to the compositor
+        // on this very connection, never to an arbitrary session of our UID.
+        let compositor = peer_credentials(wayland)
+            .filter(|cred| cred.uid == own_uid() && cred.pid > 0)
+            .ok_or(std::io::ErrorKind::PermissionDenied)?;
+        let mut child = Command::new("/usr/bin/python3")
+            .env("MIOS_OSK_COMPOSITOR_PID", compositor.pid.to_string())
+            .args(["-I", "-B", "/usr/lib/mios/agent-pipe/mios_audio_stream.py", "dictate"])
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let stdout = child.stdout.take().expect("piped stdout");
+        let (tx, events) = std::sync::mpsc::sync_channel(8);
+        let job = Self { child, events, target, heartbeat: Instant::now(), inserting: false };
+        std::thread::Builder::new().spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                let Ok(event) = serde_json::from_str(&line) else { break };
+                if tx.send(event).is_err() { break; }
+            }
+        })?;
+        Ok(job)
+    }
+
+    fn valid(&self, im: &ImState, routing: &Routing) -> bool {
+        self.heartbeat.elapsed() < Duration::from_secs(1)
+            && self.target.allowed(im, routing)
+    }
+
+    fn command(&mut self, request: VoiceRequest) -> bool {
+        if request.id != self.target.id || request.generation != self.target.generation
+            || request.epoch != self.target.epoch {
+            return false;
+        }
+        match request.action.as_str() {
+            "keep" => self.heartbeat = Instant::now(),
+            "next" | "start" | "stop" => {}
+            "insert" => self.inserting = true,
+            _ => return false,
+        }
+        self.child.stdin.as_mut().is_some_and(|pipe| writeln!(pipe, "{}", request.action).is_ok())
+    }
+}
+
+impl VoiceRequest {
+    fn allowed(&self, im: &ImState, routing: &Routing) -> bool {
+        self.matches_target(im, routing) && local_graphical()
+    }
+
+    fn matches_target(&self, im: &ImState, routing: &Routing) -> bool {
+        routing.visible && routing.local && im.available && im.active
+            && (im.hint, im.purpose) == (im.pending_hint, im.pending_purpose)
+            && im.pending_active.is_none() && !im.sensitive()
+            && self.generation == im.activation_generation && self.epoch == im.voice_epoch
+            && self.id != 0
+    }
+}
+
+fn end_voice(voice: &mut Option<Dictation>) {
+    if let Some(job) = voice.take() {
+        let id = job.target.id;
+        drop(job);
+        emit(&serde_json::json!({"type":"voice", "id":id, "state":"closed"}));
+    }
 }
 
 /// The bridge. It exits 0 when its keyboard closes stdin (the shell stopped it) or on SIGTERM/SIGINT/SIGHUP.
@@ -708,6 +821,7 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
     let mut last = String::new();
     let mut recheck_at = Instant::now();
     let mut unavailable_at: Option<Instant> = None;
+    let mut voice: Option<Dictation> = None;
     let mut stdin_buf: Vec<u8> = Vec::new();
     let stdin_fd = std::io::stdin().as_raw_fd();
     let result = loop {
@@ -744,6 +858,9 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
             recheck_at = Instant::now() + opt.recheck;
         }
         routing.im = wl.im_state.clone();
+        if voice.as_ref().is_some_and(|v| !v.valid(&wl.im_state, &routing)) {
+            end_voice(&mut voice);
+        }
         let state = routing.state_json().to_string();
         if state != last {
             if !emit(&routing.state_json()) {
@@ -768,7 +885,7 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
         ];
         let wait = recheck_at
             .saturating_duration_since(Instant::now())
-            .min(Duration::from_millis(500))
+            .min(Duration::from_millis(if voice.is_some() { 40 } else { 500 }))
             .as_millis() as libc::c_int;
         // SAFETY: fds is a valid array of 3 pollfd for the duration of the call.
         let n = unsafe { libc::poll(fds.as_mut_ptr(), 3, wait.max(1)) };
@@ -784,6 +901,10 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
             }
         } else {
             drop(guard);
+        }
+        // A focus/sensitivity update can arrive in the same poll as Record or Insert.
+        if let Err(e) = queue.dispatch_pending(&mut wl) {
+            break Err(format!("wayland: {e}"));
         }
         if fds[1].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
             let mut chunk = [0u8; 4096];
@@ -806,6 +927,26 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
                     if let Some(v) = msg.navigation {
                         routing.navigation = v && routing.visible;
                     }
+                    if let Some(req) = msg.voice {
+                        if req.action == "open" {
+                            end_voice(&mut voice);
+                            let id = req.id;
+                            if req.allowed(&wl.im_state, &routing) {
+                                voice = Dictation::open(req, wl_fd).ok();
+                            }
+                            if voice.is_none() {
+                                emit(&serde_json::json!({"type":"voice", "id":id, "state":"closed"}));
+                            }
+                        } else if let Some(job) = voice.as_mut() {
+                            if !job.valid(&wl.im_state, &routing) || !job.command(req) {
+                                end_voice(&mut voice);
+                            }
+                        }
+                        continue;
+                    }
+                    if !routing.visible || msg.commit.is_some() {
+                        end_voice(&mut voice);
+                    }
                     if let (Some(text), Some(im)) = (msg.commit, wl.im.as_ref()) {
                         if wl.im_state.available && wl.im_state.active && committable(&text) {
                             im.commit_string(text);
@@ -815,6 +956,37 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
                 }
                 if stdin_buf.len() > 8192 {
                     stdin_buf.clear(); // a line this long is no keyboard message
+                }
+            }
+        }
+        if let Some(job) = voice.as_ref() {
+            use std::sync::mpsc::TryRecvError;
+            if !job.valid(&wl.im_state, &routing) {
+                end_voice(&mut voice);
+            } else {
+                match job.events.try_recv() {
+                    Ok(event) if event["state"] == "commit" => {
+                        // Drain compositor changes before binding the final string to its serial.
+                        if let Err(e) = queue.roundtrip(&mut wl) {
+                            break Err(format!("wayland: {e}"));
+                        }
+                        if job.inserting && job.valid(&wl.im_state, &routing) {
+                            if let (Some(text), Some(im)) = (event["text"].as_str(), wl.im.as_ref()) {
+                                if committable(text) {
+                                    im.commit_string(text.to_owned());
+                                    im.commit(wl.im_state.serial);
+                                }
+                            }
+                        }
+                        end_voice(&mut voice);
+                    }
+                    Ok(mut event) if event.is_object() => {
+                        event["type"] = "voice".into();
+                        event["id"] = job.target.id.into();
+                        if !emit(&event) { break Ok(()); }
+                    }
+                    Err(TryRecvError::Empty) => {}
+                    _ => end_voice(&mut voice),
                 }
             }
         }
@@ -1009,6 +1181,27 @@ mod tests {
         s.activate();
         s.done();
         assert!(s.active && s.purpose == 0 && !s.sensitive());
+        let route = Routing { visible: true, local: true, ..Routing::default() };
+        let voice = VoiceRequest {
+            action: "open".into(),
+            generation: s.activation_generation,
+            epoch: s.voice_epoch,
+            id: 1,
+        };
+        assert!(voice.matches_target(&s, &route));
+        let mut changed = s.clone();
+        changed.content_type(HINT_HIDDEN_TEXT, 0);
+        assert!(!voice.matches_target(&changed, &route));
+        changed.done();
+        changed.content_type(0, 0);
+        changed.done();
+        assert!(!voice.matches_target(&changed, &route));
+        changed = s.clone();
+        changed.deactivate();
+        assert!(!voice.matches_target(&changed, &route));
+        changed.activate();
+        changed.done();
+        assert!(!voice.matches_target(&changed, &route));
         s.content_type(0, 5);
         s.done();
         assert_eq!(purpose_name(s.purpose), "url");
@@ -1063,6 +1256,7 @@ mod tests {
     #[test]
     fn only_printable_text_is_committed() {
         assert!(committable("a") && committable("é") && committable(" "));
+        assert!(committable(&"é".repeat(128)) && !committable(&"é".repeat(129)));
         assert!(!committable("") && !committable("\n") && !committable("a\u{7f}") && !committable(&"x".repeat(257)));
     }
 

@@ -178,6 +178,8 @@ const Hyprland={dispatch:e=>sent.push(e),get activeToplevel(){return focused;}};
 const DockLamp={addressOf:x=>x};
 """
         script+=fn(b,"commit")+"\n"+fn(v,"shortcutExpr")+"\n"+fn(v,"sendHyprShortcut")+"\n"
+        for name in ("voiceSend", "voiceAction", "voiceEvent", "cancelVoice"):
+            script+=fn(b,name)+"\n"
         script+="""
 commit('a');sendHyprShortcut('','A');
 if(sent.length!==0) throw Error('grace sent input');
@@ -186,6 +188,27 @@ commit('a');sendHyprShortcut('','A');
 if(sent.length!==2 || sent[0].commit!=='a' || !sent[1].includes('address:0x123')) throw Error('eligible route failed');
 focused='0x456';sendHyprShortcut('','A');
 if(sent.length!==2) throw Error('stale shortcut target accepted');
+sent.length=0;
+let voiceAllowed=false, voiceBound=false, voiceId=0, voiceState='', voiceText='', voiceTarget='';
+let voiceGeneration=0, activationGeneration=7, voiceStartEpoch=0, voiceEpoch=2;
+voiceAction('open');
+if(sent.length) throw Error('mic opened without admission');
+voiceAllowed=true; voiceAction('open'); voiceBound=true;
+voiceEvent({id:voiceId,state:'select',text:'Fixture'}); voiceAction('start');
+voiceEvent({id:voiceId,state:'recording'}); voiceEvent({id:voiceId,state:'partial',text:'Front'});
+if(voiceText!=='Front' || sent.length!==2) throw Error('partial was not preview only');
+voiceAction('stop'); voiceEvent({id:voiceId,state:'final',text:'Front center'});
+voiceBound=false; activationGeneration++; voiceAction('insert'); cancelVoice();
+voiceEvent({id:voiceId,state:'final',text:'Late'});
+if(voiceText || sent.map(x=>x.voice.action).join(',')!=='open,start,stop,cancel')
+    throw Error('stale voice result or insertion');
+voiceAction('open'); voiceBound=true;
+voiceEvent({id:voiceId-1,state:'final',text:'Stale'});
+if(voiceState!=='opening') throw Error('old recording reused');
+voiceEvent({id:voiceId,state:'final',text:'Front center'}); voiceAction('insert');
+const last=sent[sent.length-1];
+if(last.voice.action!=='insert'||last.voice.generation!==8||last.voice.epoch!==2||last.commit)
+    throw Error('unscoped voice insertion');
 """
         r=subprocess.run(["node","-e",script],text=True,capture_output=True,timeout=5)
         self.assertEqual(r.returncode,0,r.stderr)

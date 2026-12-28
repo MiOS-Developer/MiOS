@@ -113,6 +113,72 @@ QS.Scope {
     onLocalChanged: if (!local) resetFallback()
     signal control(string name, bool pressed)
 
+    // One native activation, one visible dock, one explicitly selected mic.
+    // Never arm on accessibility/manual navigation alone or on a phone session.
+    property int voiceEpoch: -1
+    property int voiceId: 0
+    property string voiceState: ""
+    property string voiceText: ""
+    property string voiceTarget: ""
+    property int voiceGeneration: 0
+    property int voiceStartEpoch: 0
+    readonly property bool voiceAllowed: running && serving && keyboardVisible && hostLocal && !onPhone
+        && available && active && !!targetAddress && !sensitive && !fallbackSensitive && voiceEpoch >= 0
+    readonly property bool voiceBound: voiceAllowed && activationGeneration === voiceGeneration
+        && voiceTarget === targetAddress && voiceStartEpoch === voiceEpoch
+    onVoiceBoundChanged: if (!voiceBound) cancelVoice()
+    onFallbackGenerationChanged: cancelVoice()
+    onPurposeChanged: cancelVoice()
+    function voiceSend(action) {
+        send({ voice: { action: action, id: voiceId, generation: voiceGeneration, epoch: voiceStartEpoch } })
+    }
+    function cancelVoice() {
+        if (voiceState) voiceSend("cancel")
+        voiceState = ""
+        voiceText = ""
+        voiceTarget = ""
+    }
+    function voiceAction(action) {
+        if (action === "cancel") { cancelVoice(); return }
+        if (!voiceAllowed) return
+        if (action === "open" && !voiceState) {
+            voiceId = voiceId >= 2147483647 ? 1 : voiceId + 1
+            voiceGeneration = activationGeneration
+            voiceStartEpoch = voiceEpoch
+            voiceTarget = targetAddress
+            voiceState = "opening"
+            voiceText = "Finding microphones…"
+        } else if (!voiceBound || !voiceState) return
+        else if (action === "start" && voiceState === "select") voiceState = "starting"
+        else if (action === "stop" && voiceState === "recording") voiceState = "stopping"
+        else if (action === "insert" && voiceState === "final") voiceState = "inserting"
+        else if (action === "next" && voiceState === "select") voiceState = "switching"
+        else return
+        voiceSend(action)
+    }
+    Timer {
+        interval: 200
+        repeat: true
+        running: bridge.voiceBound && !!bridge.voiceState && bridge.voiceState !== "error"
+        onTriggered: bridge.voiceSend("keep")
+    }
+    function voiceEvent(msg) {
+        if (!voiceBound || !voiceState || msg.id !== voiceId || voiceState === "error") return
+        if (msg.state === "closed") {
+            if (voiceState === "opening") {
+                voiceState = "error"
+                voiceText = "Local dictation unavailable"
+            } else cancelVoice()
+            return
+        }
+        if (msg.state === "partial") {
+            if (voiceState === "recording") voiceText = msg.text
+            return
+        }
+        voiceState = msg.state
+        voiceText = msg.text || ""
+    }
+
     function send(obj) {
         if (proc.running) proc.write(JSON.stringify(obj) + "\n")
     }
@@ -124,6 +190,7 @@ QS.Scope {
         try { msg = JSON.parse(line) } catch (e) { return }
         if (!msg || typeof msg !== "object") return
         if (msg.type === "state") {
+            voiceEpoch = typeof msg.voice_epoch === "number" ? msg.voice_epoch : -1
             available = msg.available === true
             active = msg.active === true
             if (typeof msg.activation_generation === "number") activationGeneration = msg.activation_generation
@@ -132,11 +199,15 @@ QS.Scope {
             hostKeyboard = typeof msg.physical_keyboard === "boolean" ? msg.physical_keyboard : null
             hostLocal = msg.local === true
             routed = msg.routed === true
+        } else if (msg.type === "voice") {
+            voiceEvent(msg)
         } else if (msg.type === "control" && typeof msg.control === "string") {
             bridge.control(msg.control, msg.pressed === true)
         }
     }
     function reset() {
+        cancelVoice()
+        voiceEpoch = -1
         available = false; active = false; purpose = "none"; sensitive = false
         hostKeyboard = null; hostLocal = false; routed = false
     }

@@ -9861,6 +9861,7 @@ mod app_detection {
             NavApp {
                 exe: s(exe),
                 user_exe: s(user_exe),
+                start_action: None,
                 camera: true,
                 contexts: BTreeMap::from([("terminal".into(), "mon".into())]),
                 repeat: BTreeMap::new(),

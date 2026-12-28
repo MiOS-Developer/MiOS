@@ -21,6 +21,15 @@ Item {
     signal backspace()
     signal enterRequested()
     signal exitFocus(int direction)
+    property bool micAvailable: false
+    property string micState: ""
+    property string micText: ""
+    signal micAction(string action)
+    readonly property bool micOpen: !loginOnly && micAvailable && !!micState
+    onMicOpenChanged: {
+        if (micOpen) { cursorRow = 0; cursorCol = 0 }
+        else home()
+    }
 
     function visibleRows() {
         const rows = []
@@ -175,9 +184,42 @@ Item {
         readonly property real availHeight: keyboardRoot.height - 2 * Glass.inset
         readonly property real rowHeight: Math.max(1, (availHeight - 5 * spacing) / 6)
 
+        // Replace the top row while dictating. All actions use the ordinary
+        // touch release and controller highlight, with no keyboard focus grab.
+        Row {
+            visible: keyboardRoot.micOpen
+            width: parent.width
+            height: layoutCol.rowHeight
+            spacing: keyboardRoot.gap
+            KeyButton {
+                readonly property string action: ({select: "start", recording: "stop", final: "insert"})[keyboardRoot.micState] || ""
+                key: "mic_" + action
+                text: ({start: "Record", stop: "● Stop", insert: "Insert"})[action] || "…"
+                active: action === "stop"
+                flex: 1.6
+                onClicked: if (action) keyboardRoot.micAction(action)
+            }
+            KeyButton {
+                key: "mic_source"
+                flex: 6
+                text: keyboardRoot.micState === "select" ? "Next mic · " + keyboardRoot.micText
+                    : keyboardRoot.micState === "recording" ? "Listening · " + keyboardRoot.micText
+                    : keyboardRoot.micState === "processing" ? "Transcribing locally…"
+                    : keyboardRoot.micText
+                onClicked: if (keyboardRoot.micState === "select") keyboardRoot.micAction("next")
+            }
+            KeyButton {
+                key: "mic_cancel"
+                flex: 1.6
+                text: "Cancel"
+                onClicked: keyboardRoot.micAction("cancel")
+            }
+        }
+
         // Row 0: terminal/navigation header. Every key appears once on a layout (Kabu, Dec 22: repeated Alt, Super, Ctrl,
         // Tab, Shift, Backspace, - and / took critical space): the modifiers live only here.
         Row {
+            visible: !keyboardRoot.micOpen
             width: parent.width
             height: layoutCol.rowHeight
             spacing: keyboardRoot.gap
@@ -191,6 +233,13 @@ Item {
             KeyButton { text: "↑"; key: "Up"; flex: 0.9; isModifier: true; onClicked: keyboardRoot.special("Up", "") }
             KeyButton { text: "↓"; key: "Down"; flex: 0.9; isModifier: true; onClicked: keyboardRoot.special("Down", "") }
             KeyButton { text: "→"; key: "Right"; flex: 0.9; isModifier: true; onClicked: keyboardRoot.special("Right", "") }
+            KeyButton {
+                visible: !keyboardRoot.loginOnly && keyboardRoot.micAvailable
+                key: "mic_open"
+                text: "Mic"
+                flex: 1.25
+                onClicked: keyboardRoot.micAction("open")
+            }
         }
 
         // Row 1: Numbers / Symbols
@@ -456,6 +505,8 @@ Item {
         Text {
             anchors.centerIn: parent
             text: btn.text
+            clip: true
+            elide: Text.ElideRight
             color: keyboardRoot.theme.fg
             font.family: keyboardRoot.theme.fontFamily
             width: Math.max(1, btn.width - 2)
@@ -502,7 +553,7 @@ Item {
             const button = keyAt(point)
             if (!button) continue
             const mod = modifierName(button.key)
-            const contact = { button: button, mod: mod, used: false, start: Date.now() }
+            const contact = { button: button, key: button.key, mod: mod, used: false, start: Date.now() }
             contacts[point.pointId] = contact
             button.heldCount++
             if (mod) {
@@ -514,7 +565,7 @@ Item {
         maxConcurrent = Math.max(maxConcurrent, touchCount)
         for (const stroke of strokes) {
             // Layout changes and Return are activated only on a deliberate release.
-            if (["Return", "symbols_toggle", "Caps_Lock"].includes(stroke.button.key)) continue
+            if (stroke.key.startsWith("mic_") || ["Return", "symbols_toggle", "Caps_Lock"].includes(stroke.button.key)) continue
             stroke.used = true
             markModifiers()
             stroke.button.clicked()
@@ -539,6 +590,7 @@ Item {
             delete contacts[point.pointId]
             if (c.button) c.button.heldCount = Math.max(0, c.button.heldCount - 1)
             const same = !cancel && c.button && keyAt(point) === c.button
+                && (!c.key.startsWith("mic_") || c.key === c.button.key)
             if (c.mod) {
                 if (c.used) keyboardRoot[c.mod] = false
                 else if (!same) keyboardRoot[c.mod] = c.wasActive

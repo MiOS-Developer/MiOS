@@ -81,9 +81,13 @@ class PrivacyAndPolicyTests(unittest.TestCase):
         keys = (ROOT / "usr/share/mios/quickshell/VirtualKeyboard.qml").read_text()
         config = (ROOT / "usr/share/mios/quickshell/Config.qml").read_text()
         self.assertIn("readonly property bool fieldActive: active || fallbackActive", bridge)
-        self.assertIn("if (active && typeof text === \"string\" && text.length > 0) send({ commit: text })", bridge)
+        self.assertIn("if (active && keyboardVisible && local && !!targetAddress && typeof text === \"string\" && text.length > 0) send({ commit: text })", bridge)
+        self.assertIn("&& available && active && !!targetAddress && !sensitive && !fallbackSensitive", bridge)
+        self.assertIn("onVoiceBoundChanged: if (!voiceBound) cancelVoice()", bridge)
         self.assertIn("imBridge.active && !ctrlActive && !altActive && !superActive", keys)
-        self.assertIn("oskBridge.physicalKeyboard === false", config)
+        self.assertIn("physicalKeyboard: oskBridge.physicalKeyboard", config)
+        presentation = (ROOT / "usr/share/mios/quickshell/OskPresentation.qml").read_text()
+        self.assertIn("physicalKeyboard === false", presentation)
         self.assertIn("bridge.physicalKeyboard === false", bridge)
 
     def test_manual_controller_navigation_policy(self):

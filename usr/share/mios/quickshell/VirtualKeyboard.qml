@@ -14,6 +14,11 @@ KeyboardLayout {
     // OskBridge.qml (the seat's input method) or null. Text without Ctrl/Alt/Super goes through it while it is active.
     property QtObject imBridge: null
     implicitHeight: DockConfig.oskHeight
+    micAvailable: visible && navActive && !!imBridge && !targetInput && imBridge.voiceAllowed
+    micState: micAvailable ? imBridge.voiceState : ""
+    micText: micAvailable ? imBridge.voiceText : ""
+    onMicAction: action => { if (micAvailable) imBridge.voiceAction(action) }
+    onMicAvailableChanged: if (!micAvailable && imBridge) imBridge.cancelVoice()
     onCharacter: (value, xkbKey) => dispatchChar(value, xkbKey)
     onSpecial: (xkbKey, fallbackChar) => dispatchKey(xkbKey, fallbackChar)
     onBackspace: dispatchBackspace()
@@ -21,6 +26,7 @@ KeyboardLayout {
 
     // Input dispatching logic
     function dispatchChar(charStr, xkbKey) {
+        if (micOpen) { imBridge.cancelVoice(); return }
         if (targetInput && (targetInput.activeFocus || targetInput.focus)) {
             targetInput.text = (targetInput.text || "") + charStr
             if (typeof targetInput.cursorPosition === "number")
@@ -40,6 +46,7 @@ KeyboardLayout {
     }
 
     function dispatchKey(xkbKey, fallbackChar) {
+        if (micOpen) { imBridge.cancelVoice(); return }
         if (targetInput && (targetInput.activeFocus || targetInput.focus)) {
             if (fallbackChar) targetInput.text = (targetInput.text || "") + fallbackChar
         } else {
@@ -49,6 +56,7 @@ KeyboardLayout {
     }
 
     function dispatchBackspace() {
+        if (micOpen) { imBridge.cancelVoice(); return }
         if (targetInput && (targetInput.activeFocus || targetInput.focus)) {
             if (targetInput.text && targetInput.text.length > 0) {
                 targetInput.text = targetInput.text.slice(0, -1)
@@ -61,6 +69,7 @@ KeyboardLayout {
     }
 
     function dispatchEnter() {
+        if (micOpen) { imBridge.cancelVoice(); return }
         if (targetInput && (targetInput.activeFocus || targetInput.focus)) {
             if (typeof targetInput.accepted === "function") targetInput.accepted()
         } else {
