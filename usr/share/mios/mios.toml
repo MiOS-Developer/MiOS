@@ -94,6 +94,11 @@ root = [
   "mios-sign-in-helper@.service",
   "mios-stateful-backup-pgvector.service",
   "mios-stateful-backup-forge.service",
+  "mios-diff-bake.service",
+  "mios-edge-vm-tuning.service",
+  "mios-gamemode-end.service",
+  "mios-gamemode-start.service",
+  "mios-hw-modules-load.service",
 ]
 
 # Shrink-only baseline: root .service units that predate the roster and still need a justification
@@ -259,6 +264,11 @@ legacy_root = [
 "hermes-worker.service" = "Runs as User=mios-ai with ReadWritePaths=/etc/mios /var/lib/mios and NoNewPrivileges=false to honor the documented operator sudo grant and root-prefixed ExecStartPre=+ home-dir/auth-stub setup."
 "mios-keys.service" = "Locks sessions through logind LockSessions and powers the machine off, and signs presence records with the SSH host key; all three are root-only. USBGuard is asked as the mios-keys group, which may only list and listen."
 "mios-gdm-remote.service" = "GDM authenticates through PAM and starts the greeter and each user session as root, as the stock gdm.service does."
+"mios-diff-bake.service" = "Builds approved boot-diff OCI layers through podman and stages them via bootc switch --staged; writes root-owned /var/lib/mios, /etc/mios, /var/lib/containers, and /run (ADR-0018)."
+"mios-edge-vm-tuning.service" = "Writes low-memory and zram VM sysctl parameters via /usr/sbin/sysctl on <= 6.5 GiB guests; kernel sysctl writes require root."
+"mios-gamemode-end.service" = "Removes the GameMode offload overlay and restores paused system services via mios-gamemode-helper end; managing system units requires root."
+"mios-gamemode-start.service" = "Quiesces heavy system services, drops caches, and writes the GameMode offload overlay via mios-gamemode-helper start; requires root."
+"mios-hw-modules-load.service" = "Loads hardware-only kernel modules (ntsync, vfio, ceph, rbd) via systemd-modules-load; requires CAP_SYS_MODULE."
 
 # [security.sandbox_baseline] -- deny-by-default Service directives baked into every long-running
 # generated .service (not Type=oneshot, not a roster unconfined unit). A unit opts out of or
@@ -37341,6 +37351,83 @@ ExecStart = '/usr/libexec/mios/mios-diff-snapshot'
 [units."mios-diff-snapshot.service".Install]
 WantedBy = 'halt.target reboot.target poweroff.target shutdown.target'
 
+[units."mios-diff-bake.service".Unit]
+comment = "# AI-hint: Low-priority oneshot service committing operator-approved boot-cycle diffs, triggering background OCI image synthesis, and staging via bootc switch --staged (ADR-0018, task_3214).\n# AI-doc: usr/share/doc/mios/manual/ch63-diff-snapshotting-boot-accrual-and-hitl-rollin.md\n# AI-related: usr/libexec/mios/mios-diff-bake, usr/lib/systemd/system/mios-diff-snapshot.service, usr/lib/greenboot/check/required.d/60-mios-diff-bake-verify.sh"
+Description = "'MiOS' autonomous diff-bake and OCI image staging service"
+Documentation = 'file:///usr/share/doc/mios/manual/ch63-diff-snapshotting-boot-accrual-and-hitl-rollin.md'
+After = 'network-online.target podman.socket'
+Wants = 'network-online.target'
+ConditionPathIsDirectory = '/var/lib/mios/snapshots/approved-diffs'
+ConditionVirtualization = ['|!container', '|wsl']
+
+[units."mios-diff-bake.service".Service]
+Type = 'oneshot'
+Nice = '19'
+IOSchedulingClass = 'idle'
+EnvironmentFile = ['-/etc/mios/install.env', '-/etc/mios/userenv.sh']
+Environment = ['MIOS_DIFF_BAKE_ENABLE=true', 'MIOS_DIFF_APPROVED_DIR=/var/lib/mios/snapshots/approved-diffs', 'MIOS_DIFF_STAGED_DIR=/var/lib/mios/snapshots/baked-diffs']
+UMask = '0077'
+ProtectSystem = 'strict'
+ReadWritePaths = '/var/lib/mios /etc/mios /var/lib/containers /run'
+PrivateTmp = 'true'
+ProtectHome = 'read-only'
+ExecStart = '/usr/libexec/mios/mios-diff-bake'
+
+[units."mios-diff-bake.service".Install]
+WantedBy = 'multi-user.target'
+
+[units."mios-edge-vm-tuning.service".Unit]
+comment = "# AI-hint: Applies low-memory and zstd-zram VM sysctl tuning only on guests with <= 6.5 GiB RAM (desktop/server hosts >= 8 GiB stay on 99-mios.conf defaults).\n# AI-related: usr/lib/sysctl.d/99-mios.conf, usr/lib/systemd/zram-generator.conf.d/10-mios.conf"
+Description = 'MiOS low-memory and zram VM tuning for <= 6.5 GiB guests'
+DefaultDependencies = 'no'
+After = 'systemd-sysctl.service'
+Before = 'basic.target'
+ConditionMemory = '<=6656M'
+
+[units."mios-edge-vm-tuning.service".Service]
+Type = 'oneshot'
+RemainAfterExit = 'yes'
+ExecStart = '/usr/sbin/sysctl -w vm.min_free_kbytes=65536 vm.watermark_scale_factor=50 vm.watermark_boost_factor=0 vm.swappiness=60 vm.page-cluster=0'
+
+[units."mios-edge-vm-tuning.service".Install]
+WantedBy = 'multi-user.target'
+
+[units."mios-gamemode-end.service".Unit]
+Description = 'MiOS GameMode end (remove offload overlay and restore previously healthy paused services)'
+
+[units."mios-gamemode-end.service".Service]
+Type = 'oneshot'
+ExecStart = '/usr/libexec/mios/mios-gamemode-helper end'
+TimeoutStartSec = '60s'
+
+[units."mios-gamemode-start.service".Unit]
+Description = 'MiOS GameMode start (quiesce heavy services, drop caches, write verified mesh offload overlay)'
+After = 'network-online.target'
+
+[units."mios-gamemode-start.service".Service]
+Type = 'oneshot'
+ExecStart = '/usr/libexec/mios/mios-gamemode-helper start'
+TimeoutStartSec = '60s'
+
+[units."mios-hw-modules-load.service".Unit]
+comment = '# AI-hint: Loads hardware-only kernel modules (ntsync, vfio, ceph, rbd) from /usr/share/mios/modules-load-hw.d/. Skipped under WSL, whose kernel does not ship them; real failures elsewhere still surface.'
+Description = "'MiOS': load hardware kernel modules (not WSL)"
+DefaultDependencies = 'no'
+Conflicts = 'shutdown.target'
+After = 'systemd-modules-load.service'
+Before = 'sysinit.target shutdown.target mios-vfio-setup.service'
+ConditionVirtualization = '!wsl'
+ConditionDirectoryNotEmpty = '/usr/share/mios/modules-load-hw.d'
+ConditionCapability = 'CAP_SYS_MODULE'
+
+[units."mios-hw-modules-load.service".Service]
+Type = 'oneshot'
+RemainAfterExit = 'yes'
+ExecStart = '/usr/lib/systemd/systemd-modules-load /usr/share/mios/modules-load-hw.d/mios-hw.conf'
+
+[units."mios-hw-modules-load.service".Install]
+WantedBy = 'sysinit.target'
+
 [diff_accrual]
 snapshot_dir = "/var/lib/mios/snapshots/boot-diffs"
 ledger_path = "/var/run/mios/accrued-diffs.json"
@@ -38987,6 +39074,18 @@ Restart = 'on-failure'
 RestartSec = '10'
 
 [user_units."mios-head-feed.service".Install]
+WantedBy = 'default.target'
+
+[user_units."mios-matugen-render.service".Unit]
+comment = "# AI-hint: Render GTK, Qt and base16 desktop palette outputs from the layered MiOS SSOT accent at user-session startup.\n# AI-related: usr/libexec/mios/mios-matugen-render, usr/share/mios/mios.toml [theme.matugen]"
+Description = 'Render the MiOS Linux desktop palette with matugen'
+After = 'graphical-session-pre.target'
+
+[user_units."mios-matugen-render.service".Service]
+Type = 'oneshot'
+ExecStart = '/usr/libexec/mios/mios-matugen-render'
+
+[user_units."mios-matugen-render.service".Install]
 WantedBy = 'default.target'
 
 [units."mios-operator-identity.service".Unit]
