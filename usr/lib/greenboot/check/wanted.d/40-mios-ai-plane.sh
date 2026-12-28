@@ -1,5 +1,5 @@
 #!/usr/bin/bash
-# AI-hint: greenboot required check that verifies the core MiOS AI plane (agent-pipe, llm-light, pgvector) answered after boot; a no...
+# AI-hint: greenboot required check that verifies the core MiOS AI plane (agent-pipe, llm-light, pgvector) answered after boot; execs static-Rust `miosd healthcheck --ai-plane` (task_1665) when available.
 # AI-doc: usr/share/doc/mios/manual/system.md
 set -euo pipefail
 
@@ -9,6 +9,19 @@ PROBE_TIMEOUT=3     # per-attempt connection timeout
 HOST=127.0.0.1      # core AI services bind loopback (host-net / localhost)
 RESOLVER=/usr/libexec/mios/mios-resolver
 BLADE_ENV=/run/mios/blade.env
+
+# Prefer the static-Rust implementation in miosd (task_1665) when installed and
+# not running under legacy/fixture-override mode.
+if [[ "${MIOS_AI_PLANE_LEGACY:-0}" != "1" && \
+      "$RESOLVER" == "/usr/libexec/mios/mios-resolver" && \
+      "$BLADE_ENV" == "/run/mios/blade.env" ]]; then
+    for _miosd in "${MIOS_MIOSD_BIN:-}" /usr/bin/miosd /usr/libexec/mios/miosd; do
+        if [[ -n "$_miosd" && -x "$_miosd" ]] && \
+           "$_miosd" healthcheck --help 2>/dev/null | grep -q -- '--ai-plane'; then
+            exec "$_miosd" healthcheck --ai-plane
+        fi
+    done
+fi
 
 log()  { echo "[mios-greenboot] $*"; }
 fail() { echo "[mios-greenboot] $*" >&2; }

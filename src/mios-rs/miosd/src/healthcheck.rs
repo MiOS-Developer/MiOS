@@ -4,8 +4,10 @@
 // Follow-on: greenboot-rs (Fedora 43) replaces the shell runner; this binary stays
 // the check body, so only the wanted.d entry point changes.
 
+use std::collections::{BTreeSet, HashMap};
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -186,6 +188,564 @@ pub fn run() -> Result<(), String> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeKind {
+    Tcp,
+    Http,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiPlaneService {
+    pub name: String,
+    pub unit: String,
+    pub kind: ProbeKind,
+    pub path: String,
+    pub port: Option<u16>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiPlaneConfig {
+    pub services: Vec<AiPlaneService>,
+    pub blade_reachability_critical: bool,
+    pub blade_ai_endpoint: Option<String>,
+    pub blade_auth_posture: Option<String>,
+    pub core_units: Vec<String>,
+    pub timeout_secs: u64,
+    pub poll_secs: u64,
+    pub probe_timeout_secs: u64,
+}
+
+pub trait AiPlaneProbe {
+    fn blade_activates(&self, unit: &str) -> bool;
+    fn is_enabled(&self, unit: &str) -> bool;
+    fn tcp_up(&self, host: &str, port: u16, timeout: Duration) -> bool;
+    fn http_up(&self, host: &str, port: u16, path: &str, timeout: Duration) -> bool;
+    fn core_unit_status(&self, unit: &str) -> (String, String);
+}
+
+fn is_valid_service_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_lowercase() => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
+fn is_valid_unit_name(name: &str) -> bool {
+    let Some((stem, suffix)) = name.rsplit_once('.') else {
+        return false;
+    };
+    if !matches!(suffix, "service" | "timer" | "socket" | "path" | "target") || stem.is_empty() {
+        return false;
+    }
+    stem.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '.' | '@' | '-'))
+}
+
+fn is_mios_target(name: &str) -> bool {
+    let Some(stem) = name.strip_prefix("mios-").and_then(|s| s.strip_suffix(".target")) else {
+        return false;
+    };
+    !stem.is_empty() && stem.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+fn parse_boolish(v: &str) -> bool {
+    matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+}
+
+pub fn parse_endpoint_host_port(url: &str) -> Option<(String, u16)> {
+    let (scheme, rest) = match url.split_once("://") {
+        Some((s, r)) => (s, r),
+        None => ("http", url),
+    };
+    let hostport = rest.split('/').next().unwrap_or("");
+    if hostport.is_empty() {
+        return None;
+    }
+    let (host, port_str) = if let Some(after_bracket) = hostport.strip_prefix('[') {
+        let (h, tail) = after_bracket.split_once(']')?;
+        let p = tail.strip_prefix(':').unwrap_or("");
+        (format!("[{h}]"), p)
+    } else if let Some((h, p)) = hostport.split_once(':') {
+        (h.to_string(), p)
+    } else {
+        (hostport.to_string(), "")
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let port = if port_str.is_empty() {
+        if scheme == "https" { 443 } else { 80 }
+    } else {
+        port_str.parse::<u16>().ok()?
+    };
+    Some((host, port))
+}
+
+pub fn derive_core_units(doc: &toml::Value) -> Vec<String> {
+    let Some(units) = doc.get("units").and_then(toml::Value::as_table) else {
+        return Vec::new();
+    };
+    let mut out = BTreeSet::new();
+    for (name, body) in units {
+        if !is_valid_unit_name(name) {
+            continue;
+        }
+        let wanted = body
+            .as_table()
+            .and_then(|t| t.get("Install"))
+            .and_then(toml::Value::as_table)
+            .and_then(|t| t.get("WantedBy"))
+            .map(|v| match v {
+                toml::Value::String(s) => s.split_whitespace().map(str::to_string).collect::<Vec<_>>(),
+                toml::Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+                _ => Vec::new(),
+            })
+            .unwrap_or_default();
+        if wanted.iter().any(|w| w == "multi-user.target") || is_mios_target(name) {
+            out.insert(name.clone());
+        }
+    }
+    out.into_iter().collect()
+}
+
+pub fn parse_ai_plane_config(
+    ssot: &str,
+    env_map: &HashMap<String, String>,
+) -> Result<AiPlaneConfig, String> {
+    let doc: toml::Value = ssot.parse().map_err(|e| format!("SSOT unparsable: {e}"))?;
+    let gb = doc.get("greenboot");
+    let critical_raw: Vec<String> = if let Some(v) = env_map.get("MIOS_GREENBOOT_CRITICAL_SERVICES") {
+        if v.trim().is_empty() {
+            Vec::new()
+        } else {
+            v.split([',', ' '])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        }
+    } else {
+        let arr = gb
+            .and_then(|g| g.get("critical_services"))
+            .and_then(toml::Value::as_array)
+            .ok_or("SSOT has no [greenboot].critical_services")?;
+        arr.iter()
+            .map(|x| x.as_str().map(str::to_string).ok_or("invalid critical service entry"))
+            .collect::<Result<Vec<String>, _>>()?
+    };
+
+    let probes_tbl = gb.and_then(|g| g.get("probe")).and_then(toml::Value::as_table);
+    let ports_tbl = doc.get("ports").and_then(toml::Value::as_table);
+
+    let mut services = Vec::with_capacity(critical_raw.len());
+    for svc in critical_raw {
+        if !is_valid_service_name(&svc) {
+            return Err(format!("invalid critical service name: {svc}"));
+        }
+        let key_lower = svc.replace('-', "_");
+        let key_upper = key_lower.to_ascii_uppercase();
+        let probe_tbl = probes_tbl
+            .and_then(|t| t.get(&key_lower).or_else(|| t.get(&svc)))
+            .and_then(toml::Value::as_table);
+
+        let unit = env_map
+            .get(&format!("MIOS_GREENBOOT_PROBE_{key_upper}_UNIT"))
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .or_else(|| {
+                probe_tbl
+                    .and_then(|t| t.get("unit"))
+                    .and_then(toml::Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| format!("mios-{svc}.service"));
+
+        let kind_str = env_map
+            .get(&format!("MIOS_GREENBOOT_PROBE_{key_upper}_KIND"))
+            .filter(|s| !s.is_empty())
+            .map(String::as_str)
+            .or_else(|| probe_tbl.and_then(|t| t.get("kind")).and_then(toml::Value::as_str))
+            .unwrap_or("tcp");
+        let kind = if kind_str.eq_ignore_ascii_case("http") {
+            ProbeKind::Http
+        } else {
+            ProbeKind::Tcp
+        };
+
+        let path = env_map
+            .get(&format!("MIOS_GREENBOOT_PROBE_{key_upper}_PATH"))
+            .cloned()
+            .or_else(|| {
+                probe_tbl
+                    .and_then(|t| t.get("path"))
+                    .and_then(toml::Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+
+        let port = env_map
+            .get(&format!("MIOS_GREENBOOT_PROBE_{key_upper}_PORT"))
+            .and_then(|s| s.trim().parse::<u16>().ok())
+            .or_else(|| {
+                probe_tbl
+                    .and_then(|t| t.get("port"))
+                    .and_then(toml::Value::as_integer)
+                    .and_then(|n| u16::try_from(n).ok())
+            })
+            .or_else(|| {
+                env_map
+                    .get(&format!("MIOS_PORTS_{key_upper}"))
+                    .and_then(|s| s.trim().parse::<u16>().ok())
+            })
+            .or_else(|| {
+                env_map
+                    .get(&format!("MIOS_PORT_{key_upper}"))
+                    .and_then(|s| s.trim().parse::<u16>().ok())
+            })
+            .or_else(|| {
+                ports_tbl
+                    .and_then(|t| t.get(&key_lower).or_else(|| t.get(&svc)))
+                    .and_then(toml::Value::as_integer)
+                    .and_then(|n| u16::try_from(n).ok())
+            });
+
+        services.push(AiPlaneService { name: svc, unit, kind, path, port });
+    }
+
+    let blade_reachability_critical = env_map
+        .get("MIOS_GREENBOOT_BLADE_REACHABILITY_CRITICAL")
+        .map(|s| parse_boolish(s))
+        .unwrap_or_else(|| {
+            gb.and_then(|g| g.get("blade_reachability_critical"))
+                .and_then(toml::Value::as_bool)
+                .unwrap_or(false)
+        });
+
+    let blade_ai_endpoint = env_map
+        .get("MIOS_BLADE_AI_ENDPOINT")
+        .filter(|s| !s.trim().is_empty())
+        .cloned();
+    let blade_auth_posture = env_map
+        .get("MIOS_BLADE_AUTH_POSTURE")
+        .filter(|s| !s.trim().is_empty())
+        .cloned();
+
+    let timeout_secs = env_map
+        .get("MIOS_GREENBOOT_TIMEOUT_SECS")
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(60);
+    let poll_secs = env_map
+        .get("MIOS_GREENBOOT_POLL_SECS")
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(3);
+    let probe_timeout_secs = env_map
+        .get("MIOS_GREENBOOT_PROBE_TIMEOUT_SECS")
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(3);
+
+    Ok(AiPlaneConfig {
+        services,
+        blade_reachability_critical,
+        blade_ai_endpoint,
+        blade_auth_posture,
+        core_units: derive_core_units(&doc),
+        timeout_secs,
+        poll_secs,
+        probe_timeout_secs,
+    })
+}
+
+pub fn evaluate_ai_plane(cfg: &AiPlaneConfig, probe: &dyn AiPlaneProbe) -> Vec<Outcome> {
+    let mut out = Vec::new();
+    let probe_timeout = Duration::from_secs(cfg.probe_timeout_secs.max(1));
+
+    for svc in &cfg.services {
+        if !probe.blade_activates(&svc.unit) {
+            out.push(Outcome::Skip(format!("{} not activated by this blade type", svc.unit)));
+            continue;
+        }
+        if !probe.is_enabled(&svc.unit) {
+            out.push(Outcome::Skip(format!("{} not enabled on this role", svc.unit)));
+            continue;
+        }
+        let Some(port) = svc.port else {
+            out.push(Outcome::Fail(format!("{}: port unresolved from the SSOT", svc.unit)));
+            continue;
+        };
+        let deadline = Instant::now() + Duration::from_secs(cfg.timeout_secs);
+        let healthy = loop {
+            let up = match svc.kind {
+                ProbeKind::Http => probe.http_up("127.0.0.1", port, &svc.path, probe_timeout),
+                ProbeKind::Tcp => probe.tcp_up("127.0.0.1", port, probe_timeout),
+            };
+            if up {
+                break true;
+            }
+            if Instant::now() >= deadline {
+                break false;
+            }
+            if cfg.poll_secs > 0 {
+                std::thread::sleep(Duration::from_secs(cfg.poll_secs));
+            }
+        };
+        if healthy {
+            out.push(Outcome::Pass(format!("{}: healthy", svc.unit)));
+        } else {
+            let kind = match svc.kind {
+                ProbeKind::Http => "http",
+                ProbeKind::Tcp => "tcp",
+            };
+            out.push(Outcome::Fail(format!(
+                "{} did not answer {kind} 127.0.0.1:{}{} within {}s.",
+                svc.unit, port, svc.path, cfg.timeout_secs
+            )));
+        }
+    }
+
+    if let Some(ep) = cfg.blade_ai_endpoint.as_deref() {
+        if cfg.blade_auth_posture.as_deref() != Some("local") {
+            if let Some((host, port)) = parse_endpoint_host_port(ep) {
+                if probe.tcp_up(&host, port, probe_timeout) {
+                    out.push(Outcome::Pass(format!("blade {host}:{port} reachable")));
+                } else if cfg.blade_reachability_critical {
+                    out.push(Outcome::Fail(format!(
+                        "blade {host}:{port} UNREACHABLE -- this seat offloads to it"
+                    )));
+                } else {
+                    out.push(Outcome::Skip(format!(
+                        "blade {host}:{port} unreachable (recorded, non-critical)"
+                    )));
+                }
+            }
+        }
+    }
+
+    if cfg.core_units.is_empty() {
+        out.push(Outcome::Fail("the SSOT yielded no core units".to_string()));
+    } else {
+        let mut bad = 0usize;
+        for unit in &cfg.core_units {
+            let (load, state) = probe.core_unit_status(unit);
+            if load != "loaded" {
+                out.push(Outcome::Fail(format!(
+                    "core unit {unit} LoadState={}",
+                    if load.is_empty() { "unknown" } else { &load }
+                )));
+                bad += 1;
+                continue;
+            }
+            match state.as_str() {
+                "masked" | "masked-runtime" | "bad" | "not-found" | "" => {
+                    out.push(Outcome::Fail(format!(
+                        "core unit {unit} is-enabled={}",
+                        if state.is_empty() { "unknown" } else { &state }
+                    )));
+                    bad += 1;
+                }
+                "disabled" => {
+                    out.push(Outcome::Skip(format!("{unit} disabled (role-gated)")));
+                }
+                _ => {}
+            }
+        }
+        if bad == 0 {
+            out.push(Outcome::Pass(format!(
+                "core units loadable ({} checked)",
+                cfg.core_units.len()
+            )));
+        }
+    }
+
+    out
+}
+
+pub struct SystemAiPlaneProbe {
+    pub systemctl_bin: String,
+    pub systemd_dir: String,
+    pub blade_dir: String,
+    pub blade_caps: String,
+}
+
+impl Default for SystemAiPlaneProbe {
+    fn default() -> Self {
+        Self {
+            systemctl_bin: std::env::var("MIOS_HEALTHCHECK_SYSTEMCTL")
+                .unwrap_or_else(|_| "systemctl".into()),
+            systemd_dir: "/usr/lib/systemd/system".into(),
+            blade_dir: "/etc/mios/blade.d".into(),
+            blade_caps: std::env::var("MIOS_BLADE_CAPS").unwrap_or_default(),
+        }
+    }
+}
+
+pub fn probe_http_under_500(host: &str, port: u16, path: &str, timeout: Duration) -> bool {
+    let clean_host = host.trim_start_matches('[').trim_end_matches(']');
+    let Ok(mut addrs) = (clean_host, port).to_socket_addrs() else {
+        return false;
+    };
+    let Some(addr) = addrs.next() else {
+        return false;
+    };
+    let Ok(mut s) = TcpStream::connect_timeout(&addr, timeout) else {
+        return false;
+    };
+    let _ = s.set_read_timeout(Some(timeout));
+    let _ = s.set_write_timeout(Some(timeout));
+    let req_path = if path.is_empty() { "/" } else { path };
+    let req = format!("GET {req_path} HTTP/1.0\r\nHost: {host}\r\n\r\n");
+    if s.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut head = [0u8; 16];
+    let Ok(n) = s.read(&mut head) else {
+        return false;
+    };
+    let line = String::from_utf8_lossy(&head[..n]);
+    let mut parts = line.split_whitespace();
+    let Some(proto) = parts.next() else {
+        return false;
+    };
+    if !proto.starts_with("HTTP/1.") {
+        return false;
+    }
+    parts
+        .next()
+        .and_then(|code| code.parse::<u16>().ok())
+        .is_some_and(|code| (100..500).contains(&code))
+}
+
+impl AiPlaneProbe for SystemAiPlaneProbe {
+    fn blade_activates(&self, unit: &str) -> bool {
+        let blade_path = Path::new(&self.blade_dir);
+        if self.blade_caps.trim().is_empty() && !blade_path.is_dir() {
+            return true;
+        }
+        let dropin_dir = Path::new(&self.systemd_dir).join(format!("{unit}.d"));
+        let Ok(entries) = std::fs::read_dir(&dropin_dir) else {
+            return true;
+        };
+        for entry in entries.flatten() {
+            let fname = entry.file_name();
+            let Some(name) = fname.to_str() else { continue };
+            if let Some(cap) = name.strip_prefix("50-blade-").and_then(|s| s.strip_suffix(".conf")) {
+                if !blade_path.join(cap).exists() {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn is_enabled(&self, unit: &str) -> bool {
+        Command::new(&self.systemctl_bin)
+            .args(["is-enabled", "--quiet", unit])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+
+    fn tcp_up(&self, host: &str, port: u16, timeout: Duration) -> bool {
+        let clean_host = host.trim_start_matches('[').trim_end_matches(']');
+        let Ok(mut addrs) = (clean_host, port).to_socket_addrs() else {
+            return false;
+        };
+        let Some(addr) = addrs.next() else {
+            return false;
+        };
+        TcpStream::connect_timeout(&addr, timeout).is_ok()
+    }
+
+    fn http_up(&self, host: &str, port: u16, path: &str, timeout: Duration) -> bool {
+        probe_http_under_500(host, port, path, timeout)
+    }
+
+    fn core_unit_status(&self, unit: &str) -> (String, String) {
+        let load = Command::new(&self.systemctl_bin)
+            .args(["show", "-p", "LoadState", "--value", unit])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        let state = Command::new(&self.systemctl_bin)
+            .args(["is-enabled", unit])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        (load, state)
+    }
+}
+
+fn load_env_with_blade_runtime() -> HashMap<String, String> {
+    let mut env_map: HashMap<String, String> = std::env::vars().collect();
+    if let Ok(resolved) = mios_resolver::resolve_env(None) {
+        for (k, v) in resolved {
+            env_map.entry(k).or_insert(v);
+        }
+    }
+    let blade_env = std::env::var("MIOS_BLADE_ENV").unwrap_or_else(|_| "/run/mios/blade.env".into());
+    if let Ok(text) = std::fs::read_to_string(&blade_env) {
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let Some((k, raw_v)) = trimmed.split_once('=') else {
+                continue;
+            };
+            let k = k.trim();
+            if !matches!(k, "MIOS_BLADE_AUTH_POSTURE" | "MIOS_BLADE_AI_ENDPOINT") {
+                continue;
+            }
+            let mut val = raw_v.trim().trim_matches('"').trim_matches('\'').to_string();
+            while let Some(start) = val.find("${") {
+                let Some(end) = val[start + 2..].find('}') else { break };
+                let var_name = &val[start + 2..start + 2 + end];
+                let Some(rep) = env_map.get(var_name) else { break };
+                val.replace_range(start..start + 2 + end + 1, rep);
+            }
+            if !val.contains('$') && !val.contains('`') && !val.contains('\0') {
+                env_map.insert(k.to_string(), val);
+            }
+        }
+    }
+    env_map
+}
+
+/// Run the greenboot AI-plane health check (`40-mios-ai-plane.sh` Rust port, task_1665).
+pub fn run_ai_plane() -> Result<(), String> {
+    let path = std::env::var("MIOS_CORE_UNITS_SSOT")
+        .ok()
+        .or_else(|| std::env::var("MIOS_HEALTHCHECK_SSOT").ok())
+        .or_else(|| {
+            ["/etc/mios/mios.toml", "/usr/share/mios/mios.toml"]
+                .iter()
+                .find(|p| Path::new(p).exists())
+                .map(|p| p.to_string())
+        })
+        .ok_or("no mios.toml found")?;
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+    let env_map = load_env_with_blade_runtime();
+    let cfg = parse_ai_plane_config(&text, &env_map)?;
+    let probe = SystemAiPlaneProbe::default();
+    let mut red = 0usize;
+    for o in evaluate_ai_plane(&cfg, &probe) {
+        match o {
+            Outcome::Pass(m) | Outcome::Skip(m) => println!("[mios-greenboot] {m}"),
+            Outcome::Fail(m) => {
+                eprintln!("[mios-greenboot] FAIL: {m}");
+                red += 1;
+            }
+        }
+    }
+    if red > 0 {
+        Err(format!("{red} AI-plane check(s) failed"))
+    } else {
+        println!("[mios-greenboot] AI plane healthy");
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,5 +780,152 @@ mod tests {
         assert!(r.iter().all(|o| matches!(o, Outcome::Pass(_))));
         let r = evaluate(&cfg(), &Fake(UnitState::NotInstalled, false));
         assert!(r.iter().all(|o| matches!(o, Outcome::Skip(_))));
+    }
+
+    struct FakeAiPlane {
+        activated: Vec<&'static str>,
+        enabled: Vec<&'static str>,
+        up_ports: Vec<u16>,
+        masked_units: Vec<&'static str>,
+    }
+
+    impl AiPlaneProbe for FakeAiPlane {
+        fn blade_activates(&self, unit: &str) -> bool {
+            self.activated.is_empty() || self.activated.contains(&unit)
+        }
+        fn is_enabled(&self, unit: &str) -> bool {
+            self.enabled.contains(&unit)
+        }
+        fn tcp_up(&self, _host: &str, port: u16, _timeout: Duration) -> bool {
+            self.up_ports.contains(&port)
+        }
+        fn http_up(&self, _host: &str, port: u16, _path: &str, _timeout: Duration) -> bool {
+            self.up_ports.contains(&port)
+        }
+        fn core_unit_status(&self, unit: &str) -> (String, String) {
+            if self.masked_units.contains(&unit) {
+                ("loaded".into(), "masked".into())
+            } else {
+                ("loaded".into(), "enabled".into())
+            }
+        }
+    }
+
+    const AI_SSOT: &str = r#"
+[ports]
+agent_pipe = 8700
+llm_light = 8500
+pgvector = 8600
+
+[greenboot]
+critical_services = ["agent-pipe", "llm-light", "pgvector"]
+blade_reachability_critical = false
+
+[greenboot.probe]
+agent_pipe = { kind = "http", path = "/v1/models" }
+
+[units."mios-a.service".Install]
+WantedBy = "multi-user.target"
+[units."mios-root.target".Unit]
+Description = "root"
+"#;
+
+    #[test]
+    fn ai_plane_all_up_one_down_disabled_and_unresolved_port() {
+        let mut env = HashMap::new();
+        env.insert("MIOS_GREENBOOT_TIMEOUT_SECS".into(), "0".into());
+        env.insert("MIOS_GREENBOOT_POLL_SECS".into(), "0".into());
+        let cfg = parse_ai_plane_config(AI_SSOT, &env).expect("ai cfg");
+        assert_eq!(cfg.services.len(), 3);
+        assert_eq!(cfg.services[0].kind, ProbeKind::Http);
+        assert_eq!(cfg.services[0].path, "/v1/models");
+        assert_eq!(cfg.services[0].port, Some(8700));
+        assert_eq!(cfg.core_units, vec!["mios-a.service", "mios-root.target"]);
+
+        // 1. all-up fixture -> 0 failures
+        let all_up = FakeAiPlane {
+            activated: vec![],
+            enabled: vec![
+                "mios-agent-pipe.service",
+                "mios-llm-light.service",
+                "mios-pgvector.service",
+            ],
+            up_ports: vec![8700, 8500, 8600],
+            masked_units: vec![],
+        };
+        let res = evaluate_ai_plane(&cfg, &all_up);
+        assert!(!res.iter().any(|o| matches!(o, Outcome::Fail(_))), "{res:?}");
+
+        // 2. one-down fixture -> 1 failure
+        let one_down = FakeAiPlane {
+            up_ports: vec![8700, 8600],
+            ..all_up
+        };
+        let res = evaluate_ai_plane(&cfg, &one_down);
+        assert_eq!(res.iter().filter(|o| matches!(o, Outcome::Fail(_))).count(), 1);
+
+        // 3. unit-disabled fixture -> skipped, 0 failures
+        let disabled = FakeAiPlane {
+            activated: vec![],
+            enabled: vec!["mios-agent-pipe.service", "mios-pgvector.service"],
+            up_ports: vec![8700, 8600],
+            masked_units: vec![],
+        };
+        let res = evaluate_ai_plane(&cfg, &disabled);
+        assert!(!res.iter().any(|o| matches!(o, Outcome::Fail(_))), "{res:?}");
+        assert!(res.iter().any(|o| matches!(o, Outcome::Skip(m) if m.contains("not enabled"))));
+
+        // 4. port-unresolved fixture -> fails matching bash 40-mios-ai-plane.sh
+        let unresolved_ssot = r#"
+[greenboot]
+critical_services = ["agent-pipe"]
+[units."mios-root.target".Unit]
+Description = "root"
+"#;
+        let unresolved_cfg = parse_ai_plane_config(unresolved_ssot, &env).expect("unresolved cfg");
+        assert_eq!(unresolved_cfg.services[0].port, None);
+        let res = evaluate_ai_plane(&unresolved_cfg, &disabled);
+        assert!(res
+            .iter()
+            .any(|o| matches!(o, Outcome::Fail(m) if m.contains("port unresolved"))));
+    }
+
+    #[test]
+    fn ai_plane_endpoint_parsing_and_http_under_500() {
+        assert_eq!(
+            parse_endpoint_host_port("http://10.0.0.5:8700/v1"),
+            Some(("10.0.0.5".into(), 8700))
+        );
+        assert_eq!(
+            parse_endpoint_host_port("https://blade.local/v1"),
+            Some(("blade.local".into(), 443))
+        );
+        assert_eq!(
+            parse_endpoint_host_port("http://[::1]:8700/v1"),
+            Some(("[::1]".into(), 8700))
+        );
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let handle = std::thread::spawn(move || {
+            for status in ["HTTP/1.1 404 Not Found\r\n\r\n", "HTTP/1.1 503 Unavailable\r\n\r\n"] {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 128];
+                    let _ = stream.read(&mut buf);
+                    let _ = stream.write_all(status.as_bytes());
+                }
+            }
+        });
+        assert!(probe_http_under_500("127.0.0.1", port, "/v1/models", Duration::from_secs(2)));
+        assert!(!probe_http_under_500("127.0.0.1", port, "/v1/models", Duration::from_secs(2)));
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn ai_plane_missing_critical_services_fails_closed_while_empty_passes() {
+        let env = HashMap::new();
+        assert!(parse_ai_plane_config("[greenboot]\n", &env).is_err());
+        let empty = parse_ai_plane_config("[greenboot]\ncritical_services = []\n", &env).expect("empty ok");
+        assert!(empty.services.is_empty());
     }
 }

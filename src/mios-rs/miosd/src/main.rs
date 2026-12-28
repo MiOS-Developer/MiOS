@@ -1289,7 +1289,11 @@ enum Commands {
         action: security::SecurityAction,
     },
     /// Boot-health SLA for greenboot wanted.d (warn-only): core Quadlets active, Hermes answering on /v1
-    Healthcheck,
+    Healthcheck {
+        /// Run the greenboot AI-plane health check (40-mios-ai-plane.sh Rust port, task_1665)
+        #[arg(long)]
+        ai_plane: bool,
+    },
     /// Run native Tokio async supervisor daemon (telemetry, theme, backup, watchdog, state.json)
     Daemon {
         /// Directory for persistent daemon state (state.json)
@@ -3207,8 +3211,13 @@ async fn main() {
                 std::process::exit(1);
             }
         },
-        Commands::Healthcheck => {
-            if let Err(e) = healthcheck::run() {
+        Commands::Healthcheck { ai_plane } => {
+            let res = if *ai_plane {
+                healthcheck::run_ai_plane()
+            } else {
+                healthcheck::run()
+            };
+            if let Err(e) = res {
                 eprintln!("[healthcheck] {e}");
                 std::process::exit(1);
             }
