@@ -245,6 +245,7 @@ ARG SOURCE_DATE_EPOCH
 ARG MIOS_PROFILES_DEFAULT=full
 ARG MIOS_BAKE_BOUND_IMAGES=1
 ARG MIOS_DESKTOP_FLATPAKS=
+ARG MIOS_SPLASH=console
 LABEL io.mios.profile="${MIOS_PROFILES_DEFAULT}" io.mios.core.id="sha256:${CORE_IMAGE}" io.mios.core.manifest="${CORE_MANIFEST_DIGEST}"
 RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     --mount=type=cache,dst=/var/cache/libdnf5,sharing=locked \
@@ -276,6 +277,7 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     export MIOS_PROFILES_DEFAULT MIOS_BAKE_BOUND_IMAGES; \
     CTX=/tmp/build MIOS_QUADLET_DEPLOY_ROOT=/ MIOS_DELTA_FROM=core BASE_IMAGE="$CORE_IMAGE" \
         bash /tmp/build/automation/build.sh; \
+    bash /tmp/build/automation/lib/plymouth-image.sh "$MIOS_SPLASH"; \
     /usr/bin/miosd harden --refresh-trust; \
     dnf clean all; \
     rm -rf /tmp/build; \

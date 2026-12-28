@@ -1589,3 +1589,10 @@ usr/share/mios/virtio/*.iso
 !/tools/mios-owui-migration/
 !/tools/mios-owui-migration/*.py
 !usr/lib/tmpfiles.d/mios-lsfs.conf
+
+# MiOS native two-step graphical boot assets
+!/usr/share/plymouth/
+!/usr/share/plymouth/themes/
+!/usr/share/plymouth/themes/mios/
+!/usr/share/plymouth/themes/mios/*.png
+!/usr/share/plymouth/themes/mios/mios.plymouth
