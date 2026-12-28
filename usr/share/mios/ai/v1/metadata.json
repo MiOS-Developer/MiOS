@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5946,
-  "total_metadata_entries": 4479,
-  "total_hints": 4473,
-  "total_functions_indexed": 3647,
-  "total_related_links": 9986,
+  "total_files_scanned": 6060,
+  "total_metadata_entries": 4527,
+  "total_hints": 4521,
+  "total_functions_indexed": 3663,
+  "total_related_links": 10104,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -204,12 +204,33 @@
       "has_shebang": true
     },
     {
+      "path": ".devcontainer/install-root-overlay.sh",
+      "hint": "Initializes the MiOS Day-0 root overlay by symlinking the repository tree into the filesystem root (/), keeping sudoers.d root-owned so sudo still works, and seeding the dev user's mios.toml.",
+      "related": [
+        ".devcontainer/Containerfile",
+        "etc/sudoers.d"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": ".devcontainer/mios-agent-pipe-dev",
       "hint": "Start and verify the unprivileged devcontainer gateway on the SSOT agent-pipe port without requiring the host-oriented systemd service.",
       "related": [
         ".devcontainer/boot-mios-systems.sh",
         "usr/share/mios/mios.toml [ports]"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": ".devcontainer/setup-devcontainer.sh",
+      "hint": "Post-create provisioning for the MiOS devcontainer: syncs every [workspace] repo side by side (miosd workspace sync), mounts the repo overlay and the root merge, then renders the agent shims (--render-shims for only that) and the editor projection.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -876,6 +897,15 @@
         "mios-coderun-sandbox",
         "mios-additionalimagestores-perms"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "Containerfile.hummingbird",
+      "hint": "Agent-pipe container inheriting the mandatory native MiOS tmux/MCP interface.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -3628,6 +3658,15 @@
       "has_shebang": false
     },
     {
+      "path": "etc/cmdline.d/02-security.conf",
+      "hint": "Kernel security command-line parameters enforcing module signature verification and integrity lockdown mode in UKI bootchain (allows MOK-enrolled signed GPU/VFIO modules).",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/kargs.d.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "etc/cockpit/cockpit.conf",
       "hint": "Cockpit web console settings projected from mios.toml [cockpit]; regenerate with mios-unit-gen cockpit, never edit.",
       "related": [],
@@ -3796,6 +3835,15 @@
       "has_shebang": false
     },
     {
+      "path": "etc/mios/ipa-enroll.env",
+      "hint": "FreeIPA zero-touch enrollment settings projected from mios.toml [identity.ipa]; regenerate with mios-unit-gen ipa-enroll, never edit.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "etc/mios/kb.conf.toml",
       "hint": "Configures the MiOS Knowledge Base (KB) by defining LLM endpoints, model identifiers, embedding dimensions, chunking strategies, and vector store connection parameters f...",
       "related": [],
@@ -3881,6 +3929,18 @@
       "has_shebang": true
     },
     {
+      "path": "etc/skel/.bashrc.d/mios",
+      "hint": "System shell aliases derived from mios.toml [shell] SSOT (task_1093).",
+      "related": [
+        "usr/share/mios/theme/templates/shell-aliases.tmpl",
+        "etc/skel/.bashrc.d/mios"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "etc/skel/.config/aichat/config.yaml",
       "hint": "Default configuration for aichat/aichat-ng that redirects OpenAI-compatible requests to the local Agent-Pipe Quadlet at http://localhost:8700/v1, ensuring seamless local LLM integration for all users.",
       "related": [],
@@ -3935,6 +3995,18 @@
       "functions": [],
       "doc": null,
       "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "etc/skel/.gitconfig",
+      "hint": "Git configuration template projected from [gitconfig] and [identity] SSOT sections.",
+      "related": [
+        "usr/share/mios/theme/templates/gitconfig.tmpl",
+        "etc/skel/.gitconfig"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
       "has_shebang": false
     },
     {
@@ -4110,6 +4182,21 @@
       "functions": [],
       "doc": null,
       "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "field/loopback.cfg",
+      "hint": "Ventoy/GRUB loopback multiboot menu TEMPLATE; @@DATA_LABEL@@/@@REPO_LABEL@@ substituted from mios.toml [field.data_partition].label / [field.repo_partition].label by installation/stage-mios-repo.sh. Boots the staged self-contained Anaconda-bootc MiOS.iso (IMMUTABLE bootc image), NOT plain mutable Fedora.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "installation/stage-mios-repo.sh",
+        "tools/install.sh",
+        "usr/share/mios/ventoy/ventoy.json",
+        "automation/98-drift-checks.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "semi",
       "has_shebang": false
     },
     {
@@ -5996,6 +6083,19 @@
         "etc/pam.d/greetd",
         "usr/share/mios/mios.toml [terminal.console_login]",
         "tools/native/mios-inputd/src/console.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/credential_reconcile.rs",
+      "hint": "Native Rust credential reconciler core (task_3797): surface allowlist, restart-unit mapping, SHA-256 fingerprint ledger comparison, and check/apply reconcile planning ported from usr/lib/mios/mios_credentials.py.",
+      "related": [
+        "usr/lib/mios/mios_credentials.py",
+        "usr/libexec/mios/mios-credential",
+        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": null,
@@ -13008,6 +13108,19 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-native-builder-target.py",
+      "hint": "Exercise the image builder's Rust host selection without compiling or fetching anything.",
+      "related": [
+        "Containerfile",
+        "automation/55-native-build.sh",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-native-storage.py",
       "hint": "Automated unit test suite for Native Kernel Rootless Overlay Storage (task_649, task_650).",
       "related": [
@@ -14500,6 +14613,15 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-slsa-provenance.py",
+      "hint": "Two-sided cryptographic Cosign DSSE and fail-closed SLSA v1 provenance verification tests (UP-01).",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/sec.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-snapshot-transport-restore.py",
       "hint": "Automated unit test suite for zero-knowledge remote snapshot transport and offline restore (task_466, task_2699).",
       "related": [],
@@ -14911,6 +15033,48 @@
       ],
       "functions": [],
       "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-task-156-mao02-decision-packet.py",
+      "hint": "Two-sided unittest suite for task_156 (MAO-02 model-gated structured deliberation with persisted Decision Packet).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_deliberate.py",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-task-159-identity-delegation.py",
+      "hint": "Two-sided unit tests for task_159 / MAO-05 identity-aware delegation passport and A2A attested routing metadata (positive controls + fail-closed negative controls).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/identity/principal.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/federation/a2a.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/federation/a2a_client.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/federation/agentcard_sign.py",
+        "usr/lib/mios/agent-pipe/mios_a2a_delegation.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/hopbudget.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/identity/crl.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-task-162-mao08-topology-ssot.py",
+      "hint": "Two-sided verification suite for task_162 (MAO-08: SSOT fan-out topology and debate protocol selector, never hardcoded).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/topology_selector.py",
+        "usr/lib/mios/agent-pipe/mios_topology_selector.py",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/routing.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -16030,6 +16194,18 @@
       "has_shebang": false
     },
     {
+      "path": "tests/test-task-2199-theme-sync-golden.py",
+      "hint": "Deterministic characterization golden for [colors] -> theme-surface projection in theme_sync.py (task_2199).",
+      "related": [
+        "usr/libexec/mios/ux/theme_sync.py",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-task-2200-characterization-golden-locking-mios.py",
       "hint": "Locks the mios-env-snapshot --normalize contract: over a fixed vendor mios.toml the snapshot, built under two different tree paths, equals one inline golden with the tree path written @ROOT@; a leaked runner path, PID, ISO timestamp or current-epoch value fails with exit 3.",
       "related": [
@@ -16475,6 +16651,17 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-task-3563-prompt-defense.py",
+      "hint": "Two-sided unittest verifying [security] prompt-defense SSOT defaults (audit modes and provenance taint) in mios.toml plus negative fixtures.",
+      "related": [
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-task-3574-delete-composefs-seal-theatre.py",
       "hint": "task_3574 -- composefs seal script is gone; backend decision lives in the SSOT.",
       "related": [],
@@ -16666,6 +16853,47 @@
         "usr/libexec/mios/mios-k3s-cluster-config",
         "usr/share/mios/mios.toml",
         "usr/libexec/mios/test_mios_k3s_cluster_config.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-task-429-psi-monitor.py",
+      "hint": "Two-sided test for task_429 PSI monitor (parser + throttle policy).",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-task-445-qemu-greenboot-runner.py",
+      "hint": "Two-sided tests for task_445 QEMU/Greenboot runner.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-task-719-memory-distillation.py",
+      "hint": "Two-sided unit tests for task_719 deterministic memory distillation and non-blocking vector reindex contract.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_memory_distill.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-task-77-lake-federation.py",
+      "hint": "Two-sided unittest suite for task_77 (H6 LAKE federated pgvector Spice.ai Rust engine contract, OpenAI-compatible routing, and fail-closed negative controls).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/federation/lake_spice.py",
+        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": null,
@@ -18192,6 +18420,18 @@
       "has_shebang": true
     },
     {
+      "path": "tools/lib/qemu_greenboot_runner.py",
+      "hint": "Headless QEMU microVM boot + Greenboot health-receipt verifier (task_445). Fail-closed; pure functions, injectable process runner.",
+      "related": [
+        "automation/78-greenboot.sh",
+        "tests/test-task-445-qemu-greenboot-runner.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/lib/userenv.sh",
       "hint": "bash Parses layered TOML configuration files (vendor, host, and user) to export unified MIOS_ environment variables for identity, locale, network, AI, an...",
       "related": [],
@@ -18233,6 +18473,15 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/guides/agent-apps.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tools/mios-agent-apps-transport-canary.py",
+      "hint": "Verify descriptor transfer to a rootless fixture over one private synthetic transport channel.",
+      "related": [],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -18297,6 +18546,15 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
+    },
+    {
+      "path": "tools/mios-fleet-plan.py",
+      "hint": "Resolve numbered task overrides to immutable task IDs before assigning workstreams to heads.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
     },
     {
       "path": "tools/mios-overlay.sh",
@@ -19363,6 +19621,39 @@
         "usr/share/mios/mios.toml"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-diff-accrue/Cargo.toml",
+      "hint": "Cargo manifest for mios-diff-accrue crate.",
+      "related": [
+        "tools/native/Cargo.toml",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-diff-accrue/src/main.rs",
+      "hint": "Native boot-cycle diff accrual CLI; classifies persisted change paths and writes the operator review ledger.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/deploy/diff_accrual.py",
+        "usr/lib/systemd/system/mios-diff-accrue.service"
+      ],
+      "functions": [
+        "main",
+        "run",
+        "parse_options",
+        "paths_from_ssot",
+        "build_ledger",
+        "ingest_snapshots",
+        "classify_risk"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -20543,6 +20834,19 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-gen/src/theme_surface.rs",
+      "hint": "Pure-Rust SSOT [colors] token validation and deterministic multi-surface theme projection (terminal, gtk, tmux, btop).",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tools/native/mios-gen/src/btop_theme.rs",
+        "tools/native/mios-gen/src/terminal.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-gen/src/tmux_desktop.rs",
       "hint": "MiOS TTY desktop window actions preserve app processes and PTYs and verify the explicit socket, client, server and pane before mutation.",
       "related": [
@@ -21000,6 +21304,18 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-inputd/src/broker.rs",
+      "hint": "Dedicated system-identity input broker. It validates physical gamepads and passes opened event descriptors",
+      "related": [
+        "tools/native/mios-inputd/src/linux.rs",
+        "usr/lib/systemd/system/mios-inputd-broker.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-inputd/src/config.rs",
       "hint": "Layered global input SSOT schema and canonical chord normalization.",
       "related": [
@@ -21296,7 +21612,7 @@
     },
     {
       "path": "tools/native/mios-inputd/src/touchpad.rs",
-      "hint": "A controller's own touchpad while Guide is held: replayed on a virtual touchpad with extra fingers, so the",
+      "hint": "A controller's physical touchpad and motion node are broker-owned; real touch contacts are mirrored to a",
       "related": [
         "tools/native/mios-inputd/src/runtime.rs",
         "tools/native/mios-inputd/src/linux.rs (TouchpadNode"
@@ -21485,6 +21801,18 @@
       "functions": [],
       "doc": null,
       "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-launch/src/dispatch_table.rs",
+      "hint": "Canonical pure-Rust dispatch table for mios-launch verbs (terminal, ai, agents, mon, dash, mini, btop) with deterministic alias normalization and collision rejection.",
+      "related": [
+        "tools/native/mios-launch/src/main.rs",
+        "src/mios-rs/mios-gate/src/dispatch.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
       "has_shebang": false
     },
     {
@@ -26219,7 +26547,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_deliberate.py",
-      "hint": "MiOS system and orchestration module providing mios deliberate capabilities.",
+      "hint": "MiOS system and orchestration module providing mios deliberate capabilities, MAO-02 model-gated deliberation, and persisted Decision Packet validation.",
       "related": [],
       "functions": [
         "to_dict",
@@ -26233,7 +26561,16 @@
         "Archetype",
         "Move",
         "DecisionPacket",
-        "DCISession"
+        "DCISession",
+        "ModelGatePolicy",
+        "ModelGateResult",
+        "DecisionPacketValidationError",
+        "evaluate_deliberation_gate",
+        "compute_packet_digest",
+        "validate_decision_packet",
+        "build_persisted_decision_packet",
+        "load_deliberation_policy_from_toml",
+        "DecisionPacketStore"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -26605,6 +26942,19 @@
       "path": "usr/lib/mios/agent-pipe/mios_memory.py",
       "hint": "Re-export shim for mios_pipe.memory.memory",
       "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/mios_memory_distill.py",
+      "hint": "task_719 deterministic memory distillation + non-blocking vector reindex contract.",
+      "related": [
+        "mios_memory.py",
+        "mios_embed_backfill.py",
+        "mios_pg.py"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -27244,6 +27594,19 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/federation/lake_spice.py",
+      "hint": "H6 LAKE federated pgvector Spice.ai Rust engine SSOT contract validator and OpenAI-compatible query router (task_77).",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/lib/mios/agent-pipe/mios_pipe/memory/pg.py",
+        "tests/test-task-77-lake-federation.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/federation/mcp.py",
       "hint": "Compatibility import for the canonical MCP federation router and SDK transports.",
       "related": [],
@@ -27400,7 +27763,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/kernel/httpclient.py",
-      "hint": "The ONE shared outbound httpx.AsyncClient for the whole pipe, extracted verbatim from server.py, plus the WS-A6/task_206 batch-coalescing c...",
+      "hint": "Shared HTTP client factory for outbound inference and isolated direct HTTPS discovery.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/kernel.md",
@@ -28654,6 +29017,21 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/topology_selector.py",
+      "hint": "MAO-08 SSOT fan-out topology and debate protocol selector (task_162); resolves star/ring/mesh/tree topology and debate/critique rounds strictly from layered MiOS SSOT with fail-closed validation and zero hardcoded fallbacks.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/lib/mios/agent-pipe/mios_pipe/kernel/config.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py",
+        "usr/lib/mios/agent-pipe/mios_deliberate.py",
+        "tests/test-task-162-mao08-topology-ssot.py"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/routing.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/turn.py",
       "hint": "PER-TURN message-prep + agent-selection helpers extracted VERBATIM from AI-related: ./server.py, ./mios_config.py, ./test_mios_turn.py AI-fun...",
       "related": [],
@@ -29396,6 +29774,15 @@
     {
       "path": "usr/lib/mios/agent-pipe/mios_toolsearch.py",
       "hint": "Re-export shim for mios_pipe.routing.toolsearch",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/mios_topology_selector.py",
+      "hint": "Re-export shim for mios_pipe.routing.topology_selector (task_162 MAO-08).",
       "related": [],
       "functions": [],
       "doc": null,
@@ -33034,17 +33421,8 @@
       "has_shebang": false
     },
     {
-      "path": "usr/lib/modules-load.d/mios-vfio.conf",
-      "hint": "Configures kernel module autoloading for the VFIO stack (vfio, vfio_iommu_type1, vfio_pci) to enable GPU passthrough functionality during system boot. 'MiOS': autoload VFIO stack at boot for GPU passthrough.",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/lib/modules-load.d/mios.conf",
-      "hint": "modules-load.d list force-loading MiOS kernel modules at boot: ntsync (Wine/Proton NT-sync gaming), vfio-pci (PCI/GPU device passthrough), hv_sock (Hyper-V/WSL2 AF_VSOCK), and ceph+rbd (distributed block/file storage).",
+      "hint": "Modules loaded on every platform incl. WSL2 (hv_sock = Hyper-V/WSL2 AF_VSOCK). Hardware-only modules (ntsync, vfio*, ceph, rbd) live in /usr/share/mios/modules-load-hw.d/ and load via mios-hw-modules-load.service, which is skipped under WSL.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -33491,6 +33869,48 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/hermes-dashboard.service",
+      "hint": "Systemd unit file managing the Hermes-Agent dashboard service, hosting the FastAPI web server on port 9119 to provide the kanban, chat, and skills UI for the MiOS agent system.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/system.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/hermes-worker-firstboot.service",
+      "hint": "Oneshot that seeds the non-thin Hermes WORKER config (/var/lib/mios/hermes-worker/config.yaml) from the vendor template before hermes-worker.service starts.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/system.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/hermes-worker.path",
+      "hint": "Systemd path unit (WS-A4 boot-ordering fix) that watches for the Hermes venv binary and (re)starts hermes-worker.service once it exists, so a worker that failed its ConditionPathExists at first boot (venv not yet built) comes up automatically when the venv lands -- instead of staying inactive until a manual restart.",
+      "related": [
+        "hermes-worker.service",
+        "hermes-worker-firstboot.service",
+        "/usr/lib/mios/agents/.venv/bin/hermes",
+        "multi-user.target",
+        "90-mios.preset"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/hermes-worker.service",
+      "hint": "Systemd unit for the Hermes gateway -- the ONLY unit in the tree running `hermes gateway run`.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/system.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/init.scope.d/10-oom-protect.conf",
       "hint": "Protect init.scope services from OOM killing via systemd-oomd (task_764).",
       "related": [
@@ -33514,6 +33934,15 @@
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/k3s.service",
+      "hint": "Systemd unit file defining the K3s Kubernetes server service, managing the lifecycle, resource limits, and startup sequence for the MiOS cluster orchestration layer.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/system.md",
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -33554,6 +33983,15 @@
       "related": [],
       "functions": [],
       "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/llama-rpc-server.service",
+      "hint": "Systemd unit file defining the llama.cpp RPC server on Linux headless Blade nodes for distributed tensor and layer sharding across the MiOS compute mesh.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/system.md",
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -34127,6 +34565,28 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-diff-accrue.service",
+      "hint": "Boot-start oneshot that classifies the previous boot's immutable diff snapshots into safe, high-risk and review ledger entries for operator review.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-diff-bake.service",
+      "hint": "Low-priority oneshot service committing operator-approved boot-cycle diffs, triggering background OCI image synthesis, and staging via bootc switch --staged (ADR-0018, task_3214).",
+      "related": [
+        "usr/libexec/mios/mios-diff-bake",
+        "usr/lib/systemd/system/mios-diff-snapshot.service",
+        "usr/lib/greenboot/check/required.d/60-mios-diff-bake-verify.sh"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/ch63-diff-snapshotting-boot-accrual-and-hitl-rollin.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-diff-snapshot.service",
       "hint": "Pre-shutdown/reboot oneshot service capturing a redacted, bounded configuration and git diff snapshot to /var/lib/mios/snapshots/boot-diffs before poweroff, halt, or reboot without ever blocking shutdown.",
       "related": [
@@ -34529,6 +34989,15 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-hw-modules-load.service",
+      "hint": "Loads hardware-only kernel modules (ntsync, vfio, ceph, rbd) from /usr/share/mios/modules-load-hw.d/. Skipped under WSL, whose kernel does not ship them; real failures elsewhere still surface.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-hybrid.target",
       "hint": "Defines the mios-hybrid.target unit to orchestrate the concurrent execution of desktop environments, k3s worker nodes, and Ceph OSD services as the primary system state for hybrid-role nodes.",
       "related": [],
@@ -34555,6 +35024,18 @@
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py (doors)",
         "/usr/share/containers/systemd/users/mios-ide.container",
         "/usr/share/mios/mios.toml [ide]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-inputd-broker.service",
+      "hint": "Minimal device-access identity for physical controller input. mios-inputd-broker validates the calling",
+      "related": [
+        "tools/native/mios-inputd/src/broker.rs",
+        "usr/lib/udev/rules.d/70-mios-input.rules"
       ],
       "functions": [],
       "doc": null,
@@ -37323,11 +37804,11 @@
     },
     {
       "path": "usr/lib/udev/rules.d/70-mios-input.rules",
-      "hint": "Classify the native input bridge outputs: the virtual pointer, keyboard and Guide touchpad mirror stay visible, the virtual pads are hidden from libinput; controller touchpads get uaccess for mios-inputd.",
+      "hint": "Keep approved physical DualSense event/js nodes broker-owned while exposing only the user-session virtual controller/touchpad outputs.",
       "related": [
+        "tools/native/mios-inputd/src/broker.rs",
         "tools/native/mios-inputd/src/linux.rs",
-        "tools/native/mios-inputd/src/touchpad.rs",
-        "keybindings.global.controller"
+        "usr/lib/systemd/system/mios-inputd-broker.service"
       ],
       "functions": [],
       "doc": null,
@@ -37349,11 +37830,11 @@
     },
     {
       "path": "usr/lib/udev/rules.d/72-mios-input-hidraw.rules",
-      "hint": "Keep the session off a controller's raw HID node (hidraw) while mios-inputd owns the pad: Steam Input and SDL read a DualSense there beside the bridge's mios-vctl clone, so every press arrived twice.",
+      "hint": "Keep physical controller hidraw nodes broker-only; the session consumes the mios-vctl clone and haptics return through the broker-owned event descriptor.",
       "related": [
+        "tools/native/mios-inputd/src/broker.rs",
         "tools/native/mios-inputd/src/linux.rs (hidraw_claim)",
-        "usr/lib/udev/rules.d/70-mios-input.rules",
-        "keybindings.global.controller.exclusive_grab"
+        "usr/lib/udev/rules.d/70-mios-input.rules"
       ],
       "functions": [],
       "doc": null,
@@ -40529,6 +41010,19 @@
         "main"
       ],
       "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-diff-bake",
+      "hint": "Autonomous image rolling backend (ADR-0018, task_3214): commits operator-approved boot-cycle diffs to the local git root, triggers low-priority OCI synthesis, and stages the image via bootc switch --staged.",
+      "related": [
+        "usr/lib/systemd/system/mios-diff-bake.service",
+        "usr/libexec/mios/mios-diff-audit",
+        "usr/lib/greenboot/check/required.d/60-mios-diff-bake-verify.sh"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/ch63-diff-snapshotting-boot-accrual-and-hitl-rollin.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -44987,9 +45481,10 @@
     },
     {
       "path": "usr/libexec/mios/sec/slsa_provenance.py",
-      "hint": "SLSA Level 3 build provenance generator, DSSE envelope signer, and in-toto v1 statement verifier.",
+      "hint": "Fail-closed in-toto SLSA v1 build provenance attestation generator and Cosign DSSE verifier.",
       "related": [
-        "tests/test-sec.py",
+        "usr/libexec/mios/mios-cosign-publish",
+        "tests/test-slsa-provenance.py",
         "usr/share/doc/mios/manual/sec.md"
       ],
       "functions": [],
@@ -52789,12 +53284,60 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/ai/INDEX.md",
+      "hint": "The primary architectural specification and API-surface map for MiOS as a whole system: how an immutable bootc/OCI Fedora workstation is also a local, self-replicating agentic AI OS. Defines the OpenAI-compatible routing (agent-pipe, port key agent_pipe; MiOS-Hermes, port key hermes; prefilter, port key prefilter), the function-named inference lanes (mios-llm-light, port key llm_light, primary + embeddings; mios-llm-heavy, port key llm_heavy, [ai].heavy_engine), the PostgreSQL+pgvector agent datastore (port key pgvector), the eight Architectural Laws, and the layered mios.toml SSOT.",
+      "related": [
+        "/usr/share/mios/llamacpp/llama-swap.yaml",
+        "/usr/share/mios/postgres/schema-init.sql",
+        "/etc/mios/mios.toml",
+        "/usr/share/mios/mios.toml",
+        "/etc/mios/profile.toml",
+        "/usr/share/mios/profile.toml",
+        "/usr/share/mios/env.defaults",
+        "/etc/mios/env.d/",
+        "/etc/mios/install.env",
+        "/etc/mios/ai",
+        "/etc/mios/forge"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/ai/agent-contract.md",
       "hint": "Condensed standalone runtime behavioral contract for MiOS agents \u2014 the emergency fallback presented to every agent and sub-agent when the canonical /MiOS.md identity is absent; establishes MCP tool discovery, A2A delegation, live system/internet access, verify-don't-assume grounding, and the OpenAI tool-calling loop.",
       "related": [
         "/MiOS.md",
         "/usr/share/mios/ai/system.md",
         "/usr/lib/mios/agent-pipe/server.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/ai/audit-prompt.md",
+      "hint": "A read-only audit-mode system prompt for any OpenAI-API-compatible agent to enforce strict non-mutating constraints and verify MiOS's six Architectural Laws, build correctness, security posture, and footgun-regression guards against the actual repo \u2014 the repo root IS the deployed system root, so auditing the repo audits the OS image. Load it as the agent's system prompt before an audit session.",
+      "related": [
+        "automation/99-postcheck.sh",
+        "automation/lib/common.sh",
+        "automation/lib/packages.sh",
+        "Containerfile",
+        "usr/share/mios/ai/INDEX.md",
+        "usr/share/mios/ai/system.md",
+        "usr/share/mios/mios.toml",
+        "usr/share/mios/llamacpp/llama-swap.yaml",
+        "usr/share/containers/systemd/",
+        "usr/lib/bootc/bound-images.d/",
+        "usr/lib/bootc/kargs.d/",
+        "mios-dev",
+        "mios-llm-light",
+        "mios-pgvector",
+        "mios-ceph",
+        "mios-k3s",
+        "mios-forgejo-runner"
       ],
       "functions": [],
       "doc": null,
@@ -52835,6 +53378,26 @@
       "functions": [],
       "doc": null,
       "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/ai/refusal-patterns.txt",
+      "hint": "Canonical regex list of phrases indicating agent refusal, hedging, or fabrication, used by mios-agent-nudger, mios-delegation-prefilter, and mios-agent-pipe to detect and intercept non-compliant responses.",
+      "related": [
+        "/usr/share/mios/ai/refusal-patterns.txt",
+        "/usr/share/mios/hermes/skills/launch-app/",
+        "mios-agent-nudger",
+        "mios-delegation-prefilter",
+        "mios-agent-pipe",
+        "mios-windows",
+        "mios-find",
+        "mios-window-active",
+        "mios-pc-control",
+        "mios-gui"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
       "has_shebang": false
     },
     {
@@ -54291,6 +54854,32 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/k3s-workloads/agent-share.yaml",
+      "hint": "GENERATED by `mios-gen k3s` from mios.toml [k3s.workloads.*] and [k3s.manifests] -- do not edit; edit the SSOT and regenerate.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tools/native/mios-gen/src/k3s.rs",
+        "usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/k3s-workloads/guacamole.yaml",
+      "hint": "GENERATED by `mios-gen k3s` from mios.toml [k3s.workloads.*] and [k3s.manifests] -- do not edit; edit the SSOT and regenerate.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tools/native/mios-gen/src/k3s.rs",
+        "usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/k3s-workloads/open-webui.yaml",
       "hint": "GENERATED by `mios-gen k3s` from mios.toml [k3s.workloads.*] and [k3s.manifests] -- do not edit; edit the SSOT and regenerate.",
       "related": [
@@ -54526,6 +55115,15 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/mios.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/modules-load-hw.d/mios-hw.conf",
+      "hint": "Hardware kernel modules MiOS loads on bare metal / full VMs only; WSL2 kernels lack them, so mios-hw-modules-load.service is conditioned !wsl.",
+      "related": [],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
