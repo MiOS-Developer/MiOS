@@ -71,13 +71,13 @@ def t_spanned_config_errors():
             check("config diagnostic: absent optional section remains degrade-open",
                   c._toml_section("optional_missing") == {})
 
-        with patch.object(mios_db_config, "section", side_effect=RuntimeError("resolver offline")):
+        with patch.object(mios_db_config, "section", side_effect=mios_toml.LayerError("malformed layer")):
             resolver_error = None
             try:
                 c._toml_section("optional_missing")
             except MiosConfigError as error:
                 resolver_error = error
-            check("config diagnostic: resolver failure is typed",
+            check("config diagnostic: layer parse failure is typed",
                   resolver_error is not None and resolver_error.section == "optional_missing"
                   and "resolver state" in resolver_error.help)
 

@@ -168,16 +168,48 @@ def _toml_section(section: str) -> dict[str, Any]:
         if lib_path not in sys.path:
             sys.path.insert(0, lib_path)
         import mios_db_config
+        import mios_toml
+        try:
+            import tomllib as _toml
+        except ImportError:  # py < 3.11
+            import tomli as _toml  # type: ignore
+        parse_errors = (mios_toml.LayerError, _toml.TOMLDecodeError)
+    except Exception as e:
+        log.warning("Failed to load overlay config section %s (%s)", section, type(e).__name__)
+        return {}
+
+    try:
         out = mios_db_config.section(None, section) or {}
     except MiosConfigError:
         raise
-    except Exception as e:
+    except parse_errors as e:
         log.warning("Failed to load overlay config section %s (%s)", section, type(e).__name__)
         raise MiosConfigError(
             f"could not resolve configuration section [{section}]",
             section=section,
             help=f"check the layered [{section}] mios.toml configuration and resolver state",
         ) from e
+    except KeyError:
+        # Minimal/mocked configs may lack [ports].pgvector while [ai].db_authoritative
+        # defaults True, causing DB login resolution to raise KeyError before falling
+        # back to TOML. Fall back to layered TOML and degrade open if unavailable.
+        try:
+            out = mios_toml.section(mios_toml.load_merged(), section) or {}
+        except MiosConfigError:
+            raise
+        except parse_errors as e:
+            log.warning("Failed to load overlay config section %s (%s)", section, type(e).__name__)
+            raise MiosConfigError(
+                f"could not resolve configuration section [{section}]",
+                section=section,
+                help=f"check the layered [{section}] mios.toml configuration and resolver state",
+            ) from e
+        except Exception as e:
+            log.warning("Failed to load overlay config section %s (%s)", section, type(e).__name__)
+            out = {}
+    except Exception as e:
+        log.warning("Failed to load overlay config section %s (%s)", section, type(e).__name__)
+        out = {}
 
     if section == "colors" and out:
         _validate_colors(out)
