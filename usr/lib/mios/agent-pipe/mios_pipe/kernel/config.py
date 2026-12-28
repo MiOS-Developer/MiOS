@@ -95,6 +95,41 @@ class MiosKernelSettings(BaseModel):
 
 _HEX_COLOR = re.compile(r"#[0-9A-Fa-f]{6}")
 _UNEXPANDED_ENV = re.compile(r"^\$\{[^}]+\}$")
+_MISSING = object()
+
+
+def _config_diagnostic_context(section: str, key: str, value):
+    """Return the highest-precedence source file/span that supplied a value."""
+    try:
+        import mios_toml
+
+        for path in reversed(mios_toml.layer_paths()):
+            if not path or not os.path.isfile(path):
+                continue
+            with open(path, "r", encoding="utf-8") as source_file:
+                source = source_file.read()
+            layer = mios_toml._load_one(path)
+            current = mios_toml.section(layer, section)
+            for part in key.split("."):
+                current = current.get(part, _MISSING) if isinstance(current, dict) else _MISSING
+            if current != value:
+                continue
+
+            span = locate_key(source, section, key)
+            parts = key.split(".")
+            if span is None:
+                for split in range(len(parts) - 1, 0, -1):
+                    nested = ".".join((section, *parts[:split]))
+                    span = locate_key(source, nested, parts[split])
+                    if span is not None:
+                        break
+            if span is None and len(parts) > 1:
+                span = locate_key(source, section, parts[0])
+            return source, path, span
+    except Exception as error:
+        log.debug("Unable to locate config source for [%s].%s (%s)",
+                  section, key, type(error).__name__)
+    return "", "", None
 
 def _validate_colors(table: dict[str, Any], source: str = "", path: str = "", prefix: str = "") -> None:
     """Raise a spanned MiosConfigError for the first [colors] value that is not #RRGGBB."""
@@ -102,10 +137,15 @@ def _validate_colors(table: dict[str, Any], source: str = "", path: str = "", pr
         if isinstance(v, dict):
             _validate_colors(v, source, path, prefix + k + ".")
         elif not (isinstance(v, str) and _HEX_COLOR.fullmatch(v)):
+            diagnostic_source, diagnostic_path, span = _config_diagnostic_context(
+                "colors", prefix + k, v)
+            if span is None and source:
+                span = locate_key(source, "colors", prefix + k)
             raise MiosConfigError(
                 f"malformed color value {v!r}", section="colors", key=prefix + k,
-                span=locate_key(source, "colors", k) if source else None,
-                source=source, path=path, help="use a #RRGGBB hex string, e.g. \"#425780\"")
+                span=span, source=diagnostic_source or source,
+                path=diagnostic_path or path,
+                help="use a #RRGGBB hex string, e.g. \"#425780\"")
 
 def env_str(key: str, default: str = "") -> str:
     """Typed environment read: unset -> default (returned verbatim); set -> value
@@ -132,8 +172,12 @@ def _toml_section(section: str) -> dict[str, Any]:
     except MiosConfigError:
         raise
     except Exception as e:
-        log.warning("Failed to load overlay config section %s: %s", section, e)
-        out = {}
+        log.warning("Failed to load overlay config section %s (%s)", section, type(e).__name__)
+        raise MiosConfigError(
+            f"could not resolve configuration section [{section}]",
+            section=section,
+            help=f"check the layered [{section}] mios.toml configuration and resolver state",
+        ) from e
 
     if section == "colors" and out:
         _validate_colors(out)
@@ -179,9 +223,10 @@ def _cfg_num(table: dict[str, Any], env: str, key: str, default: _T, cast: Calla
             return cast(v)
         except (ValueError, TypeError):
             if section:
+                source, path, span = _config_diagnostic_context(section, key, v)
                 raise MiosConfigError(
                     f"{key} = {v!r} is not a valid {getattr(cast, '__name__', 'number')}",
-                    section=section, key=key,
+                    section=section, key=key, span=span, source=source, path=path,
                     help=f"set [{section}].{key} to a {getattr(cast, '__name__', 'number')} or remove it")
     return default
 
@@ -238,9 +283,10 @@ def ssot_port(key: str, env_key: str, *, legacy_env: str = "", ports: dict | Non
         resolved = raw_port + stack * 10000
         if 1 <= resolved <= 65535:
             return resolved
+    source, path, span = _config_diagnostic_context("ports", key, raw_port)
     raise MiosConfigError(
         f"ports.{key} is missing or not a valid TCP port",
-        section="ports", key=key,
+        section="ports", key=key, span=span, source=source, path=path,
         help=f"set [ports].{key} in mios.toml or export {env_key}",
     )
 

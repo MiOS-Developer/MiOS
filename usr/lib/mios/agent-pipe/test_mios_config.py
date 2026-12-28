@@ -26,6 +26,61 @@ def t_toml_section():
     miss = c._toml_section("definitely_not_a_real_section_xyz")
     check("toml_section: missing -> {}", miss == {})
 
+def t_spanned_config_errors():
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+    import mios_db_config
+    import mios_toml
+    from mios_pipe.errors import MiosConfigError
+
+    source = '# palette café\n[colors]\nbg = "not-a-hex"\n[ports]\nagent_pipe = "not-a-port"\n'
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp) / "mios.toml"
+        path.write_text(source, encoding="utf-8")
+        with patch.object(mios_toml, "layer_paths", return_value=[str(path)]), \
+             patch.object(mios_db_config, "section", side_effect=lambda _data, name: {
+                 "colors": {"bg": "not-a-hex"},
+                 "optional_missing": {},
+             }.get(name, {})):
+            color_error = None
+            try:
+                c._toml_section("colors")
+            except MiosConfigError as error:
+                color_error = error
+            check("config diagnostic: malformed color is typed", isinstance(color_error, MiosConfigError))
+            check("config diagnostic: color names section/key and has span",
+                  color_error is not None and color_error.section == "colors"
+                  and color_error.key == "bg" and color_error.span is not None,
+                  str(color_error) if color_error else "no error")
+            check("config diagnostic: span points to invalid color",
+                  color_error is not None and source.encode()[slice(*color_error.span)] == b'"not-a-hex"'
+                  and color_error.span[0] == source.encode().index(b'"not-a-hex"'))
+
+            os.environ.pop("MIOS_TEST_BAD_PORT", None)
+            port_error = None
+            try:
+                c._cfg_num({"agent_pipe": "not-a-port"}, "MIOS_TEST_BAD_PORT", "agent_pipe",
+                           8700, int, section="ports")
+            except MiosConfigError as error:
+                port_error = error
+            check("config diagnostic: malformed port has a byte span",
+                  port_error is not None and port_error.section == "ports"
+                  and port_error.key == "agent_pipe" and port_error.span is not None,
+                  str(port_error) if port_error else "no error")
+            check("config diagnostic: absent optional section remains degrade-open",
+                  c._toml_section("optional_missing") == {})
+
+        with patch.object(mios_db_config, "section", side_effect=RuntimeError("resolver offline")):
+            resolver_error = None
+            try:
+                c._toml_section("optional_missing")
+            except MiosConfigError as error:
+                resolver_error = error
+            check("config diagnostic: resolver failure is typed",
+                  resolver_error is not None and resolver_error.section == "optional_missing"
+                  and "resolver state" in resolver_error.help)
+
 def t_cfg_num():
     env = "MIOS_TEST_CFG_NUM_XYZ"
     os.environ.pop(env, None)
@@ -229,6 +284,7 @@ def t_sentinel_secret_no_leak():
 def main():
     t_import()
     t_toml_section()
+    t_spanned_config_errors()
     t_cfg_num()
     t_dispatch_num()
     t_constants()
