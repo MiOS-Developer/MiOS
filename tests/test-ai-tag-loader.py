@@ -38,5 +38,31 @@ class AiTagLoader(unittest.TestCase):
         self.assertIsNotNone(mios_comments.load_ai_tag(str(ROOT)))
 
 
+
+
+class SidecarRegistryCache(unittest.TestCase):
+    def test_sidecar_registry_caches_and_invalidates(self):
+        import tempfile, tomllib
+        from unittest import mock
+        sys.path.insert(0, str(ROOT / "usr/lib/mios"))
+        from mios_tools import ai_tag
+        with tempfile.TemporaryDirectory() as td:
+            toml = Path(td) / "usr/share/mios/mios.toml"
+            toml.parent.mkdir(parents=True)
+            toml.write_text('[aihints.a]\npath = "bin/a"\nhint = "first"\n', encoding="utf-8")
+            ai_tag._ssot()
+            ai_tag._SIDECAR_CACHE.clear()
+            with mock.patch.object(tomllib, "load", wraps=tomllib.load) as spy:
+                r1 = ai_tag.sidecar_registry(td)
+                r2 = ai_tag.sidecar_registry(td)
+                self.assertEqual(r1["bin/a"]["hint"], "first")
+                self.assertIs(r1, r2)
+                self.assertEqual(spy.call_count, 1)
+                toml.write_text('[aihints.a]\npath = "bin/a"\nhint = "updated hint"\n', encoding="utf-8")
+                r3 = ai_tag.sidecar_registry(td)
+                self.assertEqual(r3["bin/a"]["hint"], "updated hint")
+                self.assertEqual(spy.call_count, 2)
+
+
 if __name__ == "__main__":
     sys.exit(0 if unittest.main(exit=False, verbosity=2).result.wasSuccessful() else 1)
