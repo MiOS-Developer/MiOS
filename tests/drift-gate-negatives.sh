@@ -2486,25 +2486,26 @@ test_sbom_metadata() {
     log "Test_sbom_metadata negative test passed"
 }
 
-test_negative_coverage() {
-    log "Testing check_negative_coverage"
-    local checks_sh="${ROOT}/automation/98-drift-checks.sh"
-    if [ -f "$checks_sh" ]; then
-        local orig_val
-        orig_val="$(cat "$checks_sh")"
-        echo "$orig_val" > "$checks_sh"
-        sed -i 's/check_pipe_extraction_parity/check_pipe_extraction_parity\n    check_bogus_uncovered_gate/' "$checks_sh"
-
-        if MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_DRIFT_ROOT="$ROOT" MIOS_DRIFT_CHECK_ROOT="$ROOT" bash "${ROOT}/automation/98-drift-checks.sh" check_negative_coverage >/dev/null 2>&1; then
-            echo "$orig_val" > "$checks_sh"
-            die "Check_negative_coverage passed despite uncovered gate"
-        fi
-
-        echo "$orig_val" > "$checks_sh"
-        _neg_gate check_negative_coverage || die "Check_negative_coverage failed after restoration"
-    fi
-    log "Test_negative_coverage negative test passed"
-}
+test_negative_coverage() (
+    # Use the same deletion for both checks. One audits dispatch and the
+    # other audits definitions, so the planted check must appear in both.
+    local d name=check_''bogus_uncovered_gate
+    d="$(mktemp -d)" || die "coverage scratch"
+    trap 'rm -rf -- "$d"' EXIT
+    mkdir -p "$d/automation" "$d/tests" "$d/usr/share/mios" "$d/tools"
+    _neg_scratch_copy "$d" tools/drift-checks.py || die "drift-checks.py missing"
+    printf '[testing.negative_coverage_exempt]\nmax_exempt = 0\nexempt = []\n' >"$d/usr/share/mios/mios.toml"
+    printf '%s() {\n    :\n}\nmain() {\n    %s\n}\n' "$name" "$name" >"$d/automation/98-drift-checks.sh"
+    local harness="$d/tests/drift-gate-negatives.sh"
+    printf '_neg_gate %s\n' "$name" >"$harness"
+    _neg_scratch_gate "$d" check_negative_coverage || die "$_NEG_GATE_OUT"
+    _neg_scratch_gate "$d" check_negative_test_coverage || die "$_NEG_GATE_OUT"
+    echo '# lost invocation' >"$harness"
+    if _neg_scratch_gate "$d" check_negative_coverage; then die "uncovered dispatch accepted"; fi
+    [[ "$_NEG_GATE_OUT" == *"$name"* ]] || die "$_NEG_GATE_OUT"
+    if _neg_scratch_gate "$d" check_negative_test_coverage; then die "uncovered definition accepted"; fi
+    [[ "$_NEG_GATE_OUT" == *"$name"* ]] || die "$_NEG_GATE_OUT"
+)
 
 # task_3813: every plant must make check_tailnet_publishers NAME what it planted.
 test_tailnet_publishers() {
