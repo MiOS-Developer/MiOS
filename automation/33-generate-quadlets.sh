@@ -25,12 +25,11 @@ generate_quadlets() {
         # ucore-hci ships cockpit-ws.container (quay.io/cockpit/ws, --privileged, no User=). MiOS
         # runs Cockpit natively from [packages.cockpit] and core has none, so the Quadlet is dropped
         # rather than allowlisted in [security.privileged_quadlets].root (99-postcheck
-        # UNPRIVILEGED-QUADLETS). It goes here because every profile runs this phase, and before
-        # bake-plan, whose mios-bake-plan discovers every Quadlet in this directory and refuses an
-        # image missing from [build.bake].core; the core profile runs no bake-plan phase at all.
-        # Its bound-image link goes with it: a link without a Quadlet fails 99-postcheck BOUND-IMAGES.
-        mios_log "Removing the base image's privileged Cockpit container"
-        rm -f "$TARGET_DIR/cockpit-ws.container" "${MIOS_QUADLET_DEPLOY_ROOT:-}/usr/lib/bootc/bound-images.d/cockpit-ws.container"
+        # UNPRIVILEGED-QUADLETS). Remove it after generation because that projection can recreate
+        # the base image's copy. This phase still precedes bake-plan, which discovers every Quadlet
+        # in this directory and validates it against [build.bake].core. The core profile runs no
+        # bake-plan phase. Its bound-image link goes with it: a link without a Quadlet fails
+        # 99-postcheck BOUND-IMAGES.
     fi
 
     # Absolute path, never `command -v`: miosd installs to /usr/libexec/mios, which
@@ -46,6 +45,10 @@ generate_quadlets() {
 
     [[ -n "$_miosd" ]] || { mios_err "Native miosd is required; install the SSOT release catalog"; exit 1; }
     MIOS_ROOT="$ROOT" MIOS_VENDOR_TOML="$TOML_FILE" MIOS_POD_OUT="$OUT_DIR" "$_miosd" generate-quadlets
+    if [[ -w "$TARGET_DIR" ]]; then
+        mios_log "Removing the base image's privileged Cockpit container after Quadlet generation"
+        rm -f "$TARGET_DIR/cockpit-ws.container" "${MIOS_QUADLET_DEPLOY_ROOT:-}/usr/lib/bootc/bound-images.d/cockpit-ws.container"
+    fi
     mios_ok "Quadlets generated into ${OUT_DIR} via native mios-gen"
 }
 

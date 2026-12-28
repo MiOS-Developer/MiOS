@@ -172,39 +172,21 @@ def validate_person(p: dict, *, uid_range=DEFAULT_UID_RANGE,
                     admin_groups=DEFAULT_ADMIN_GROUPS,
                     reserved_prefixes=DEFAULT_RESERVED_PREFIXES,
                     protected=PROTECTED_NAMES) -> str | None:
-    """Validate every database-controlled field of `p` before any OS mutation is planned."""
     name = p.get("name")
-    err = validate_account_name(name, reserved_prefixes=reserved_prefixes, protected=protected)
-    if err:
-        return err
-    uid = p.get("uid")
-    err = validate_uid(uid, uid_range=uid_range)
-    if err:
-        return err
-    err = validate_gid(p.get("gid"), uid, uid_range=uid_range)
-    if err:
-        return err
-    err = validate_display(p.get("display", ""))
-    if err:
-        return err
-    err = validate_shell(p.get("shell"))
-    if err:
-        return err
-    err = validate_home(p.get("home"), name)
-    if err:
-        return err
-    err = validate_password_hash(p.get("password", ""))
-    if err:
-        return err
+    checks = (validate_account_name(name, reserved_prefixes, protected), validate_uid(p.get("uid"), uid_range),
+              validate_gid(p.get("gid"), p.get("uid"), uid_range), validate_display(p.get("display", "")),
+              validate_shell(p.get("shell")), validate_home(p.get("home"), name),
+              validate_password_hash(p.get("password", p.get("password_hash", ""))))
+    if bad := next((error for error in checks if error), None):
+        return bad
     groups = p.get("groups") or ()
-    if isinstance(groups, str) or not hasattr(groups, "__iter__"):
-        return "invalid groups collection"
-    for g in groups:
-        if not isinstance(g, str) or not _VALID_GROUP.fullmatch(g):
-            return f"invalid group name {g!r}"
-        if not p.get("admin") and _is_elevated_group(g, admin_groups):
-            return f"elevated group {g!r} refused for non-admin {name!r}"
-    return None
+    if isinstance(groups, str): groups = {g.strip() for g in groups.split(",") if g.strip()}
+    if not isinstance(groups, (set, list, tuple)): return "invalid groups collection"
+    return next((f"invalid group name {g!r}" if not isinstance(g, str) or not _VALID_GROUP.fullmatch(g)
+                 else f"elevated group {g!r} refused for non-admin {name!r}"
+                 for g in groups
+                 if not isinstance(g, str) or not _VALID_GROUP.fullmatch(g)
+                 or (not p.get("admin") and _is_elevated_group(g, admin_groups))), None)
 
 
 def shadow() -> dict:
@@ -250,12 +232,31 @@ def rules(data: dict) -> dict:
     }
 
 
+def validate_database_rows(rows, settings) -> str | None:
+    if not isinstance(rows, list): return "database people are not a list"
+    owner = settings.get("owner"); protected = set(PROTECTED_NAMES) | set(settings.get("keep") or ()) | {owner}
+    names, uids = set(), set()
+    for row in rows:
+        if not isinstance(row, dict): return "database person is not an object"
+        if not isinstance(row.get("groups") or "", str) or not isinstance(row.get("display") or "", str): return "invalid database group or display field"
+        if row.get("os_targets") not in ("both", "linux"): continue
+        name, uid = row.get("name"), row.get("uid")
+        if name == owner and uid == mios_access.OWNER_UID:
+            if name in names or uid in uids: return f"duplicate account mapping {name!r}:{uid}"
+            names.add(name); uids.add(uid); continue
+        reason = validate_person({**row, "admin": False, "password": row.get("password_hash", "")},
+                                 uid_range=settings["uids"], admin_groups=settings["admin_groups"],
+                                 reserved_prefixes=settings["reserved_prefixes"], protected=protected)
+        if reason: return f"{name!r}: {reason}"
+        if name in names or uid in uids: return f"duplicate account mapping {name!r}:{uid}"
+        names.add(name); uids.add(uid)
+    return None
+
+
 def plan(people, logins, passwords, members, packaged, allowed, open_database=False, *,
          uid_range=DEFAULT_UID_RANGE, admin_groups=DEFAULT_ADMIN_GROUPS,
          reserved_prefixes=DEFAULT_RESERVED_PREFIXES, protected=PROTECTED_NAMES) -> list[tuple]:
-    """[(what, login, command, input)]: the changes that make the logins follow the people.
-    `members` is {group: its logins}, `allowed` the groups PostgreSQL decides about (never an administrator's: rules()).
-    open_database: PostgreSQL lets every local program in, so nobody who is not an administrator gets a new login."""
+    """Build a fail-closed account plan from the validated people and local logins."""
     lo, hi = _norm_uid_range(uid_range)
     owner_logins = {login.pw_name for login in logins if login.pw_uid <= mios_access.OWNER_UID}
     protected_all = set(protected) | set(packaged) | owner_logins
@@ -289,26 +290,25 @@ def plan(people, logins, passwords, members, packaged, allowed, open_database=Fa
             protected=protected_all,
         )
         if reason:
-            steps.append((f"refuse {name!r}: {reason}", str(name or ""), [], None))
-            continue
+            return [(f"refuse {name!r}: {reason}", str(name or ""), [], None)]
+        if name in valid_names:
+            return [(f"refuse {name!r}: duplicate database account mapping", name, [], None)]
         if name in have and have[name].pw_uid != uid:
-            steps.append((f"refuse {name}: database uid {uid} does not match existing uid {have[name].pw_uid}",
-                          name, [], None))
-            continue
+            return [(f"refuse {name}: database uid {uid} does not match existing uid {have[name].pw_uid}",
+                     name, [], None)]
         valid_names.add(name)
         if name not in have:
+            if uid in taken or name in reserved:
+                return [(f"refuse {name}: the name or number {uid} is already mapped locally", name, [], None)]
+            taken.add(uid)
             if open_database and not p.get("admin"):
                 steps.append((f"not create {name}: this machine's PostgreSQL lets every program in without proof "
                                "([pgvector.signin].closed is false), so a login of someone who is not an administrator "
                                "could make itself one", name, [], None))
                 continue
-            if uid in taken or name in reserved:
-                steps.append((f"not create {name}: the name or the number {uid} is taken here", name, [], None))
-                continue
             display = p.get("display") or ""
             steps.append((f"create the login {name}", name,
                           ["useradd", "-m", "-U", "-u", str(uid), "-c", display, name], None))
-            taken.add(uid)
         password, expiry = passwords.get(name, ("", ""))
         if expiry == BLOCKED:
             steps.append((f"let {name} in again", name, ["usermod", "-e", "", name], None))
@@ -465,11 +465,11 @@ def sync(settings: dict, check: bool = False) -> tuple[list[str], list[dict]]:
         rows = mios_access.load()
         if rows is None:
             return ["PostgreSQL does not answer and there is no signed copy of its people: nothing changes"], []
-    else:
-        try:
-            mios_access.save(rows)
-        except (OSError, subprocess.SubprocessError) as exc:
-            print(f"The signed copy of the people was not renewed: {exc}", flush=True)
+    if reason := validate_database_rows(rows, settings): return [f"refuse all account changes: {reason}"], []
+    try:
+        mios_access.save(rows)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"The signed copy of the people was not renewed: {exc}", flush=True)
     people = mios_access.people(rows)
     uid_range = _norm_uid_range(settings.get("uids"))
     admin_groups = _effective_admin_groups(settings.get("admin_groups"))

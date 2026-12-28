@@ -13,7 +13,7 @@ import unittest
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.normpath(os.path.join(_HERE, ".."))
 _CLI = os.path.join(_ROOT, "usr", "libexec", "mios", "mios-flatpak-lockdown")
-_PROFILE = os.path.join(_ROOT, "usr", "share", "flatpak", "overrides", "global")
+_PROFILE = os.path.join(_ROOT, "etc", "flatpak", "overrides", "global")
 
 
 class TestFlatpakOverrides(unittest.TestCase):
@@ -30,10 +30,18 @@ class TestFlatpakOverrides(unittest.TestCase):
 
         sockets = cfg.get("Context", "sockets", fallback="")
         filesystems = cfg.get("Context", "filesystems", fallback="")
+        devices = cfg.get("Context", "devices", fallback="")
 
         self.assertIn("!x11", sockets, "X11 socket must be disabled")
         self.assertIn("wayland", sockets, "Wayland socket must be enabled")
         self.assertIn("!host", filesystems, "Host filesystem access must be denied")
+        fs_entries = {entry.strip() for entry in filesystems.split(";") if entry.strip()}
+        self.assertNotIn("home", fs_entries, "Home filesystem access must not be granted")
+        self.assertFalse(any(entry.startswith("/home") for entry in fs_entries))
+        self.assertIn("!home", fs_entries, "Home filesystem access must be denied")
+        self.assertIn("!all", devices, "Device access must be denied globally")
+        self.assertIn("!host", filesystems)
+        self.assertEqual(cfg.get("Session Bus Policy", "org.freedesktop.Flatpak"), "none")
 
     def test_cli_validator(self):
         cmd = [sys.executable, _CLI] if sys.platform == "win32" or not os.access(_CLI, os.X_OK) else [_CLI]
@@ -48,6 +56,12 @@ class TestFlatpakOverrides(unittest.TestCase):
         self.assertTrue(data.get("x11_disabled"))
         self.assertTrue(data.get("wayland_enabled"))
         self.assertTrue(data.get("host_fs_denied"))
+        self.assertTrue(data.get("host_not_granted"))
+        self.assertTrue(data.get("home_not_granted"))
+        self.assertTrue(data.get("home_denied"))
+        self.assertTrue(data.get("devices_denied"))
+        self.assertTrue(data.get("portal_mediated"))
+        self.assertTrue(data.get("flatpak_control_denied"))
         self.assertTrue(data.get("valid"))
 
 

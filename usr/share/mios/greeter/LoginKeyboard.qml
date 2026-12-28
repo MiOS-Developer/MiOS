@@ -10,6 +10,8 @@ KeyboardLayout {
     required property var field
     signal fieldNavigation(string key)
     required property string devicesPath
+    required property bool nativeDeviceScan
+    required property string inputdCommand
     signal cancelRequested()
 
     property bool manual: false
@@ -65,12 +67,16 @@ KeyboardLayout {
         if (field && field.visible && field.enabled) field.input.forceActiveFocus()
     }
 
-    // Linux reports a KEY capability bitmap, low word last, on both 32- and
-    // 64-bit systems. Require the entire Q..P row, A and Enter. A power button
-    // or CEC remote can also provide a subset of the keyboard keys.
+    // Dry-run fixtures use public /proc descriptors. Production uses
+    // mios-inputd's seat-aware sysfs/udev inventory, which excludes composite
+    // mouse macro interfaces and configured emulated keyboards.
     function hasKeyboard(list) {
         for (const device of list.split(/\n\s*\n/)) {
             if (/^I:.*\bBus=0006\b|^S:.*\/virtual\/input\/|^N:.*(?:mios-vctl|virtio|virtual|uinput|crosvm|wayvnc)/im.test(device)) continue
+            if (/^I:.*\bBus=0003\b/im.test(device)
+                    && /^N:.*(?:Razer Viper Mini Signature Edition)/im.test(device)) continue
+            if (/^I:.*\bBus=0003\b/im.test(device)
+                    && /^N:.*(?:NanoKVMPro|NanoKVM Pro)/im.test(device)) continue
             const match = /^B: KEY=([0-9a-f ]+)$/im.exec(device)
             if (!match) continue
             const low = parseInt(match[1].trim().split(/\s+/).pop().slice(-8), 16)
@@ -79,29 +85,64 @@ KeyboardLayout {
         return false
     }
 
-    // Only public device descriptors. Never open an input event device.
+    property string scanResult: ""
+    Process {
+        id: keyboardCheck
+        command: [keys.inputdCommand, "osk", "check"]
+        stdout: StdioCollector { onStreamFinished: keys.scanResult = text }
+        onExited: (code, status) => keys.applyNativeScan(code, status)
+    }
+
+    function applyNativeScan(code, status) {
+        let state = null
+        if (code === 0 && status === 0) {
+            try {
+                const result = JSON.parse(scanResult)
+                if (typeof result.physical_keyboard === "boolean") state = result.physical_keyboard
+            } catch (e) { /* An unreadable inventory fails open to the local OSK. */ }
+        }
+        physicalKeyboardPresent = state === true
+        deviceScanReady = true
+        if (!manual) expanded = state !== true
+    }
+
+    // The native query reads seat-aware sysfs/udev metadata only; it never
+    // opens an input event node. Poll quickly so hot-unplug updates focus
+    // without waiting on the slower descriptor fixture refresh.
+    function scanDevices() {
+        if (nativeDeviceScan) {
+            if (!keyboardCheck.running) {
+                scanResult = ""
+                keyboardCheck.running = true
+            }
+        } else {
+            devices.reload()
+        }
+    }
+
+    // Only public device descriptors in dry-run mode. Never open an input event device.
     FileView {
         id: devices
         path: keys.devicesPath
         printErrors: false
         preload: true
-        onLoaded: {
-            keys.physicalKeyboardPresent = keys.hasKeyboard(text())
-            keys.deviceScanReady = true
-            if (!keys.manual) keys.expanded = !keys.physicalKeyboardPresent
-        }
+        onLoaded: if (!keys.nativeDeviceScan) keys.applyFixtureScan(text())
         onLoadFailed: {
-            keys.physicalKeyboardPresent = false
-            keys.deviceScanReady = true
-            if (!keys.manual) keys.expanded = true
+            if (!keys.nativeDeviceScan) keys.applyFixtureScan("")
         }
+    }
+    function applyFixtureScan(text) {
+        physicalKeyboardPresent = hasKeyboard(text)
+        deviceScanReady = true
+        if (!manual) expanded = !physicalKeyboardPresent
     }
     Timer {
-        interval: 3000
+        interval: 300
         running: !keys.manual
         repeat: true
-        onTriggered: devices.reload()
+        onTriggered: keys.scanDevices()
     }
+    Component.onCompleted: if (nativeDeviceScan) scanDevices()
 
     function edit(value) {
         if (!enabled || !expanded || !field || !field.visible || !field.enabled) return

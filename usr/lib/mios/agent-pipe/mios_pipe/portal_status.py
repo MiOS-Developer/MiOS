@@ -316,10 +316,8 @@ def _agents(doc, cfg, now):
     rows, total, online, pending, sources, contributors = _project_agents(
         frames, min(cfg["agent_rows"], cfg["max_agents"]), stale, _trusted_uids(doc))
     age, state = max(ages), "stale" if any(stale) else "ok"
-    squatted = any(
-        uid in best and rej_state == "refused" and rej_detail in (D_OWNER, D_NOT_FILE)
-        for uid, rej_state, rej_detail in rejected
-    )
+    squatted = any(rej_state == "refused" and rej_detail in (D_OWNER, D_NOT_FILE)
+                   for _, rej_state, rej_detail in rejected)
     if squatted:
         detail = D_SQUAT
     elif rejected or (any(stale) and not all(stale)):

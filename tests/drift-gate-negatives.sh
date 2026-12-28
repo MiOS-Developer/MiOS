@@ -7654,8 +7654,8 @@ test_flatpak_overrides() (
     trap 'rm -rf "$s"' EXIT
     gen="$(native_bin mios-gen)" || die "check_flatpak_overrides needs native mios-gen to be tested (cd tools/native && cargo build -p mios-gen)"
     export MIOS_NATIVE_BIN_DIR="${gen%/*}"
-    local t="usr/share/mios/mios.toml" out="var/lib/flatpak/overrides/global"
-    _neg_scratch_copy "$s" "$t" "$out" || die "check_flatpak_overrides: a source it reads is missing from the tree"
+    local t="usr/share/mios/mios.toml" out="etc/flatpak/overrides/global"
+    _neg_scratch_copy "$s" "$t" "$out" "usr/share/flatpak/overrides/global" "var/lib/flatpak/overrides/global" || die "check_flatpak_overrides: a source it reads is missing from the tree"
     _neg_scratch_gate "$s" check_flatpak_overrides \
         || die "check_flatpak_overrides is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
     # (1) A hand edit to the projected override.

@@ -64,9 +64,8 @@ _clevis_env="$(dirname "${BASH_SOURCE[0]}")/../etc/mios/clevis-luks.env"
 [[ "${_clevis_env}" -ef /etc/mios/clevis-luks.env ]] || install -D -m 0644 "${_clevis_env}" /etc/mios/clevis-luks.env
 mios_ok "Installed the committed clevis-luks.env projection"
 
-# Declarative Flatpak permission lockdown profile (task_433)
-_fp_override="$(dirname "${BASH_SOURCE[0]}")/../usr/share/flatpak/overrides/global"
-if [[ -f "${_fp_override}" ]]; then
-    [[ "${_fp_override}" -ef /usr/share/flatpak/overrides/global ]] || install -D -m 0644 "${_fp_override}" /usr/share/flatpak/overrides/global 2>/dev/null || true
-    mios_ok "Installed global Flatpak lockdown profile"
-fi
+# Declarative Flatpak permission lockdown profile (task_2666), projected from [flatpak.overrides.global].
+_fp_override="$(dirname "${BASH_SOURCE[0]}")/../etc/flatpak/overrides/global"
+[[ -f "${_fp_override}" ]] || { mios_err "SSOT-projected Flatpak lockdown profile absent: ${_fp_override}"; exit 1; }
+[[ "${_fp_override}" -ef /etc/flatpak/overrides/global ]] || install -D -m 0644 "${_fp_override}" /etc/flatpak/overrides/global
+mios_ok "Installed SSOT-backed global Flatpak lockdown profile"

@@ -366,6 +366,9 @@ docs/design/w10-live-boot/*
 !/etc/pam.d/greetd
 !/etc/mios/**
 !/etc/mios/ipa-enroll.env
+!/etc/flatpak/
+!/etc/flatpak/overrides/
+!/etc/flatpak/overrides/global
 !/etc/containers/
 etc/containers/*
 !/etc/containers/storage.conf

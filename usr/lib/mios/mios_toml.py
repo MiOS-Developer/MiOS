@@ -51,7 +51,7 @@ def _tier_dirs(environ=None):
     CALL time. Vendor FRAGMENTS live in /usr/lib/mios/mios.d (Law 1 USR-OVER-ETC
     + systemd's /usr/lib vendor convention), NOT beside the /usr/share monolith;
     admin/user fragments sit in a mios.d/ beside their monolith. `environ`
-    overlays os.environ for one call (a caller retargeting MIOS_*_TOML inputs)."""
+    overlays os.environ for one call (callers supply any MIOS_*_TOML path overrides)."""
     env = dict(os.environ)
     env.update(environ or {})
     root = env.get("MIOS_TOML_ROOT", "")
@@ -527,13 +527,12 @@ def _native_resolver_json():
         pass
     return None
 
-_LOAD_MERGED_CACHE = None
-_RESOLVED_EXPORTS_CACHE = None
+_LOAD_MERGED_CACHE = _RESOLVED_EXPORTS_CACHE = None
+_LOADING_DB_OVERLAY = False
 
 def clear_cache():
     global _LOAD_MERGED_CACHE, _RESOLVED_EXPORTS_CACHE
-    _LOAD_MERGED_CACHE = None
-    _RESOLVED_EXPORTS_CACHE = None
+    _LOAD_MERGED_CACHE = _RESOLVED_EXPORTS_CACHE = None
 
 def resolved_export(name: str) -> str:
     """One MIOS_* value exactly as the resolver renders it into install.env.
@@ -549,12 +548,15 @@ def resolved_export(name: str) -> str:
     ${...}: a consumer fails on a missing setting instead of substituting a
     literal of its own."""
     global _RESOLVED_EXPORTS_CACHE
-    if _RESOLVED_EXPORTS_CACHE is None:
+    exports = _RESOLVED_EXPORTS_CACHE
+    if exports is None:
         import copy
         data = copy.deepcopy(load_merged())
         overlay_inputs(data)
-        _RESOLVED_EXPORTS_CACHE = emit_exports(data)
-    value = _RESOLVED_EXPORTS_CACHE.get(name, "")
+        exports = emit_exports(data)
+        if not _LOADING_DB_OVERLAY:
+            _RESOLVED_EXPORTS_CACHE = exports
+    value = exports.get(name, "")
     if not value or "${" in value:
         raise KeyError(f"{name} does not resolve from the layered mios.toml SSOT")
     return value
@@ -609,7 +611,7 @@ def derive_ports(merged):
 
 def load_merged(layers=None):
     """Full three-layer overlay (vendor < host < user), highest wins."""
-    global _LOAD_MERGED_CACHE
+    global _LOAD_MERGED_CACHE, _LOADING_DB_OVERLAY
     if layers is None and _LOAD_MERGED_CACHE is not None:
         return _LOAD_MERGED_CACHE
 
@@ -640,24 +642,21 @@ def load_merged(layers=None):
         apply_named_palette(merged)       # the native resolver applies it in its own merge
 
     db_cfg, db_used = None, False
-    if layers is None:
+    if layers is None and not _LOADING_DB_OVERLAY:
+        _LOADING_DB_OVERLAY = True
         try:
             import mios_db_config
-            if mios_db_config.is_db_authoritative():
-                db_cfg = mios_db_config.load_db_config()
-                if db_cfg:
-                    db_used = True
-                    orig_packages = merged.get("packages")
-                    deep_merge(merged, normalize_mons_layer(db_cfg))
-                    if orig_packages:
-                        if "packages" not in merged or not isinstance(merged["packages"], dict) or not merged["packages"]:
-                            merged["packages"] = orig_packages
-                        else:
-                            for pkg_name, pkg_data in orig_packages.items():
-                                if pkg_name not in merged["packages"]:
-                                    merged["packages"][pkg_name] = pkg_data
+            if mios_db_config.is_db_authoritative() and (db_cfg := mios_db_config.load_db_config()):
+                db_used = True
+                orig = merged.get("packages")
+                deep_merge(merged, normalize_mons_layer(db_cfg))
+                if isinstance(orig, dict):
+                    pkgs = merged.get("packages") if isinstance(merged.get("packages"), dict) else {}
+                    merged["packages"] = {**orig, **pkgs}
         except Exception:
             pass
+        finally:
+            _LOADING_DB_OVERLAY = False
 
     if layers is None:      # what a person's or a service's own file, or the database, may not change
         keep_fixed(merged, above + ([db_cfg] if db_used else []))
@@ -667,7 +666,7 @@ def load_merged(layers=None):
     # member list re-derive live instead of losing to the vendor flat table.
     derive_ports(merged)
 
-    if layers is None:
+    if layers is None and not _LOADING_DB_OVERLAY:
         _LOAD_MERGED_CACHE = merged
     return merged
 

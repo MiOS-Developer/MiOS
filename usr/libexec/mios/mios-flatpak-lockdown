@@ -10,15 +10,18 @@ import os
 import sys
 from typing import Any, Dict
 
-DEFAULT_GLOBAL_OVERRIDE = "/usr/share/flatpak/overrides/global"
+DEFAULT_GLOBAL_OVERRIDE = "/etc/flatpak/overrides/global"
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_LOCAL_GLOBAL = os.path.normpath(os.path.join(_HERE, "..", "..", "share", "flatpak", "overrides", "global"))
+_LOCAL_GLOBAL = os.path.normpath(os.path.join(_HERE, "..", "..", "..", "etc", "flatpak", "overrides", "global"))
+_LEGACY_GLOBAL = os.path.normpath(os.path.join(_HERE, "..", "..", "share", "flatpak", "overrides", "global"))
 
 
 def inspect_profile(path: str) -> Dict[str, Any]:
     target = path
     if not os.path.exists(target) and os.path.exists(_LOCAL_GLOBAL):
         target = _LOCAL_GLOBAL
+    if not os.path.exists(target) and os.path.exists(_LEGACY_GLOBAL):
+        target = _LEGACY_GLOBAL
 
     if not os.path.exists(target):
         return {"status": "missing", "path": target, "valid": False}
@@ -33,9 +36,21 @@ def inspect_profile(path: str) -> Dict[str, Any]:
     x11_disabled = "!x11" in sockets
     wayland_enabled = "wayland" in sockets
     host_fs_denied = "!host" in filesystems
-    portal_mediated = "org.freedesktop.portal.*" in cfg.get("Session Bus Policy", "org.freedesktop.portal.*", fallback="") or "talk" in cfg.get("Session Bus Policy", "org.freedesktop.portal.*", fallback="")
+    file_items = [item.strip() for item in filesystems.split(";") if item.strip()]
+    device_items = [item.strip() for item in devices.split(";") if item.strip()]
+    home_not_granted = not any(
+        item == "home" or item.startswith(("home:", "/home", "/home/"))
+        for item in file_items
+    )
+    home_denied = "!home" in file_items
+    host_not_granted = not any(item == "host" or item.startswith("host:") for item in file_items)
+    devices_denied = "!all" in device_items
+    portal_mediated = cfg.get("Session Bus Policy", "org.freedesktop.portal.*", fallback="") in ("talk", "own")
+    flatpak_control_denied = cfg.get("Session Bus Policy", "org.freedesktop.Flatpak", fallback="") == "none"
 
-    valid = x11_disabled and wayland_enabled and host_fs_denied
+    valid = (x11_disabled and wayland_enabled and host_fs_denied and host_not_granted
+             and home_not_granted and home_denied and devices_denied and portal_mediated
+             and flatpak_control_denied)
 
     return {
         "status": "valid" if valid else "non_compliant",
@@ -43,7 +58,12 @@ def inspect_profile(path: str) -> Dict[str, Any]:
         "x11_disabled": x11_disabled,
         "wayland_enabled": wayland_enabled,
         "host_fs_denied": host_fs_denied,
+        "host_not_granted": host_not_granted,
+        "home_not_granted": home_not_granted,
+        "home_denied": home_denied,
+        "devices_denied": devices_denied,
         "portal_mediated": portal_mediated,
+        "flatpak_control_denied": flatpak_control_denied,
         "devices": devices,
         "valid": valid,
     }
@@ -59,6 +79,7 @@ def verify_boundaries(path: str) -> Dict[str, Any]:
 
     sockets = [s.strip() for s in cfg.get("Context", "sockets", fallback="").split(";") if s.strip()]
     filesystems = [f.strip() for f in cfg.get("Context", "filesystems", fallback="").split(";") if f.strip()]
+    devices = [d.strip() for d in cfg.get("Context", "devices", fallback="").split(";") if d.strip()]
 
     # 1. Shadow read test: !host, !host-os, !host-etc explicitly forbid /etc/shadow access
     shadow_blocked = ("!host" in filesystems or "!host-os" in filesystems or "!host-etc" in filesystems) and "host" not in filesystems and "/etc" not in filesystems
@@ -72,8 +93,17 @@ def verify_boundaries(path: str) -> Dict[str, Any]:
     # 4. Bus policy: org.freedesktop.portal.* allowed, org.freedesktop.Flatpak denied
     portal_allowed = cfg.get("Session Bus Policy", "org.freedesktop.portal.*", fallback="") in ("talk", "own")
     flatpak_denied = cfg.get("Session Bus Policy", "org.freedesktop.Flatpak", fallback="") == "none"
+    home_not_granted = not any(
+        f == "home" or f.startswith(("home:", "/home", "/home/"))
+        for f in filesystems
+    )
+    home_denied = "!home" in filesystems
+    host_not_granted = not any(f == "host" or f.startswith("host:") for f in filesystems)
+    all_devices_denied = "!all" in devices
 
-    all_passed = shadow_blocked and x11_blocked and wayland_allowed and portal_allowed and flatpak_denied
+    all_passed = (shadow_blocked and x11_blocked and wayland_allowed and portal_allowed
+                  and flatpak_denied and home_not_granted and home_denied
+                  and host_not_granted and all_devices_denied)
 
     return {
         "status": "contained" if all_passed else "leak_detected",
@@ -83,6 +113,10 @@ def verify_boundaries(path: str) -> Dict[str, Any]:
         "wayland_allowed": wayland_allowed,
         "portal_allowed": portal_allowed,
         "flatpak_denied": flatpak_denied,
+        "home_not_granted": home_not_granted,
+        "home_denied": home_denied,
+        "host_not_granted": host_not_granted,
+        "all_devices_denied": all_devices_denied,
     }
 
 
@@ -106,6 +140,9 @@ def main() -> int:
             print(f"  - Wayland Socket Allowed: {res.get('wayland_allowed')}")
             print(f"  - Portal Communication Mediated: {res.get('portal_allowed')}")
             print(f"  - Flatpak Escape Denied: {res.get('flatpak_denied')}")
+            print(f"  - Home Filesystem Not Granted: {res.get('home_not_granted')}")
+            print(f"  - Home Filesystem Denied: {res.get('home_denied')}")
+            print(f"  - All Devices Denied: {res.get('all_devices_denied')}")
         return 0 if res["valid"] else 1
 
     info = inspect_profile(args.profile)
@@ -117,6 +154,9 @@ def main() -> int:
         print(f"  - X11 Disabled: {info.get('x11_disabled')}")
         print(f"  - Wayland Enforced: {info.get('wayland_enabled')}")
         print(f"  - Host FS Denied: {info.get('host_fs_denied')}")
+        print(f"  - Home Filesystem Not Granted: {info.get('home_not_granted')}")
+        print(f"  - Home Filesystem Denied: {info.get('home_denied')}")
+        print(f"  - All Devices Denied: {info.get('devices_denied')}")
         print(f"  - Portal Mediation: {info.get('portal_mediated')}")
 
     return 0 if info["valid"] else 1

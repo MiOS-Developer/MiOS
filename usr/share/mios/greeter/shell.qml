@@ -643,6 +643,8 @@ ShellRoot {
                     }
                     devicesPath: shell.dryRun ? shell.env("MIOS_GREETER_TEST_DEVICES", "/proc/bus/input/devices")
                                               : "/proc/bus/input/devices"
+                    nativeDeviceScan: !shell.dryRun
+                    inputdCommand: shell.env("MIOS_GREETER_INPUTD", "/usr/libexec/mios/mios-inputd")
                     enabled: !login.busy
                     onControllerFocusModeChanged: {
                         if (controllerFocusMode) root.requestControllerGridFocus()
