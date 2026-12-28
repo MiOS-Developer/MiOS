@@ -46,6 +46,26 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 def digest(value):
     return hashlib.sha256(canonical(value).encode()).hexdigest()
+
+def _current_boot_id():
+    """Return the kernel boot identity when procfs provides a valid witness."""
+    try:
+        value = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip().lower()
+    except (OSError, UnicodeError):
+        return None
+    pattern = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    return value if re.fullmatch(pattern, value) else None
+
+def _current_boot_time():
+    """Read the kernel's boot epoch for receipts written before boot_id existed."""
+    try:
+        rows = [line.split() for line in Path("/proc/stat").read_text(encoding="ascii").splitlines()
+                if line.startswith("btime ")]
+    except (OSError, UnicodeError):
+        return None
+    if len(rows) != 1 or len(rows[0]) != 2 or not rows[0][1].isdigit():
+        return None
+    return int(rows[0][1])
 def public(record):
     result = {k: record[k] for k in PUBLIC_FIELDS if k in record}
     if "task_id" in result:
@@ -578,6 +598,7 @@ def validate_request(args, context, catalog, templates, max_bytes, account_home,
     return {**{k: v for k, v in args.items() if k != "head_token"},
             "request_fingerprint": digest({k: v for k, v in args.items() if k != "head_token"}),
             "head_id": context["head_id"], "head_pane": context["head_pane"], "socket": context["socket"],
+            "boot_id": _current_boot_id(),
             "window": context["window"], "session": context["session"], "profile": context["profile"],
             "prompt_template": template,
             **({"head_worktree": context["head_worktree"]} if context.get("head_worktree") else {})}
@@ -2672,11 +2693,50 @@ def _fleet_control(api, ctx, name, args):
         return {"state": "authorized", "run_id": run["run_id"], "node": node, "target": run["target"]}
 
 def _fleet_retired_receipts(ctx, receipts, relay_dir):
-    'Exclude proven-dead previous-generation processes from capacity only.\n\n    Keep each receipt and its scope reserved for recovery. Never rewrite the\n    ledger or treat a missing witness alone as proof that a worker exited.\n    '
-    old = [r for r in receipts if r.get("state") == "cli_started"
+    'Existing strict headless recovery witness; keep its task-adoption fence unchanged.'
+    old = [r for r in receipts if isinstance(r, dict) and r.get("state") == "cli_started"
            and r.get("execution") == "headless" and r.get("generation")
            and r["generation"] != ctx.get("generation")
            and r.get("socket") == ctx.get("socket") and r.get("socket")]
+    if not old:
+        return set()
+    try:
+        pane_ids = _tmux(ctx["ui"], "list-panes", "-a", "-F", "#{@mios-worker-launch-id}").splitlines()
+        agents = json.loads((relay_dir / "state.json").read_text())["agents"]
+        if not isinstance(agents, dict):
+            return set()
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return set()
+
+    def exited(pid):
+        if type(pid) is not int or pid < 1:
+            return False
+        try:
+            os.stat(f"/proc/{pid}")
+        except FileNotFoundError:
+            return True
+        except OSError:
+            pass
+        return False
+
+    return {row["launch_id"] for row in old if row["launch_id"] not in pane_ids
+            and isinstance(peer := agents.get(row["worker_id"], {}), dict)
+            and type(peer.get("expires", 0)) in (int, float) and peer.get("expires", 0) <= time.time()
+            and exited(row.get("cli_pid")) and exited(row.get("bootstrap_pid"))}
+
+def _fleet_capacity_retired_receipts(ctx, receipts, relay_dir):
+    """Project only proven-dead prior-generation processes out of capacity."""
+    current_boot = _current_boot_id()
+    current_boot_time = _current_boot_time()
+    if not current_boot or current_boot_time is None:
+        return set()
+    old = [r for r in receipts if isinstance(r, dict) and r.get("state") == "cli_started"
+           and r.get("execution") in (None, "legacy", "headless", "interactive") and r.get("generation")
+           and r["generation"] != ctx.get("generation")
+           and r.get("socket") == ctx.get("socket") and r.get("socket")
+           and (r.get("boot_id") is None or
+                isinstance(r.get("boot_id"), str) and
+                re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", r["boot_id"]))]
     if not old:
         return set()
     try:
@@ -2699,10 +2759,53 @@ def _fleet_retired_receipts(ctx, receipts, relay_dir):
             pass
         return False
 
-    return {r["launch_id"] for r in old if r["launch_id"] not in pane_ids
-            and isinstance(peer := agents.get(r["worker_id"], {}), dict)
-            and type(peer.get("expires", 0)) in (int, float) and peer.get("expires", 0) <= time.time()
-            and exited(r.get("cli_pid")) and exited(r.get("bootstrap_pid"))}
+    def predates_current_boot(row):
+        boot_id = row.get("boot_id")
+        if isinstance(boot_id, str):
+            return boot_id != current_boot
+        if boot_id is not None:
+            return False
+        boot_ns = current_boot_time * 1_000_000_000
+        stamps = [row[key] for key in ("created", "updated")
+                  if type(row.get(key)) is int and row[key] > 0]
+        # Receipt timestamps are time.time_ns(); reject seconds or malformed
+        # values instead of treating them as proof that a lease predates boot.
+        return bool(stamps) and min(stamps) >= 1_000_000_000_000_000 and max(stamps) < boot_ns
+
+    now = time.time()
+    retired = set()
+    for row in old:
+        peer = agents.get(row.get("worker_id"))
+        if peer is None:
+            # A valid registry can prune an expired registration. Absence alone
+            # is not enough: require a prior-boot identity or old receipt time.
+            if not predates_current_boot(row):
+                continue
+        elif isinstance(peer, dict):
+            expiry = peer.get("expires")
+            if type(expiry) not in (int, float) or expiry > now:
+                continue
+        else:
+            continue
+        if row["launch_id"] in pane_ids or not exited(row.get("cli_pid")) or not exited(row.get("bootstrap_pid")):
+            continue
+        # Boot identity is provenance, never a substitute for the independent
+        # pane, expired-lease, and both-process-dead checks. Legacy rows without
+        # boot_id remain eligible only when those stronger live witnesses pass.
+        retired.add(row["launch_id"])
+    return retired
+
+def _fleet_capacity_receipt_views(ctx, receipts, relay_dir):
+    """Project retired receipts as capacity-free without changing saved evidence."""
+    retired = _fleet_capacity_retired_receipts(ctx, receipts, relay_dir)
+    views = {}
+    for row in receipts:
+        view = public(row)
+        if row.get("launch_id") in retired:
+            view.update(state="exited", headless_status="exited",
+                        blocker="retired_generation_processes_exited")
+        views[row["launch_id"]] = view
+    return views
 
 def offline_ps5_fence(directory,fence,node,current,oldgen,tasks,issues,claim,worker):
     name,sha,gen=fence.split(":"); root=Path("/var/lib/mios/workspace/fences"); path=root/(Path(name).stem+".json"); rst=root.lstat()
@@ -2826,13 +2929,9 @@ def _fleet_workflow(api, ctx, args=None, run_id=None):
                             continue
                         raise Blocked("fleet_assignment_already_reserved")
                     receipts.append(row)
-        retired = _fleet_retired_receipts(ctx, receipts, ledger.root.parent)
+        views = _fleet_capacity_receipt_views(ctx, receipts, ledger.root.parent)
         for row in receipts:
-            view = public(row)
-            if row["launch_id"] in retired:
-                view.update(state="exited", headless_status="exited",
-                            blocker="retired_generation_processes_exited")
-            assignments[row["worker_id"]]["receipt"] = view
+            assignments[row["worker_id"]]["receipt"] = views[row["launch_id"]]
         plan = _fleet_window(plan, manifest, _fleet_registry_state(_fleet_registry(ctx)))
         if args and not any(a["task_id"] == args["task_id"] for a in plan["assignments"]):
             raise Blocked("fleet_task_unavailable")

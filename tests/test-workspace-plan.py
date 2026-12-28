@@ -16,31 +16,180 @@ def load_server():
     return mod
 
 class RetiredFleet(unittest.TestCase):
-    def test_both_processes_gone_and_no_owner(self):
-        ctx = dict(generation="new", socket="/socket", ui={})
-        row = dict(state="cli_started", generation="old", execution="headless",
-                   worker_id="w", launch_id="a"*64, cli_pid=40000001,
-                   bootstrap_pid=40000002, socket="/socket")
-        with tempfile.TemporaryDirectory() as tmp, patch.object(w, "_tmux", return_value="") as pane:
+    CURRENT_BOOT = "00000000-0000-0000-0000-000000000001"
+    PRIOR_BOOT = "00000000-0000-0000-0000-000000000002"
+    CURRENT_BTIME = 1798478554
+
+    def classify(self, row, *, agents=None, pane_ids="", boot=CURRENT_BOOT,
+                 boot_time=CURRENT_BTIME, stat=None, state_text=None):
+        with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            state = root / "state.json"
-            state.write_text('{"agents":{}}')
-            def inspect(**changes):
-                return w._fleet_retired_receipts(ctx, [dict(row, **changes)], root)
-            self.assertEqual(inspect(), {row["launch_id"]})
-            self.assertEqual(row["state"], "cli_started")
-            for change in (dict(generation="new"), dict(cli_pid=os.getpid()),
-                           dict(bootstrap_pid=os.getpid()), dict(cli_pid=None),
-                           dict(state="dispatching"), dict(execution="interactive"),
-                           dict(socket="/other")):
-                self.assertFalse(inspect(**change))
-            pane.return_value = row["launch_id"]
-            self.assertFalse(inspect())
-            pane.return_value = ""
-            state.write_text(json.dumps({"agents":{"w":{"expires":time.time()+300}}}))
-            self.assertFalse(inspect())
-            state.write_text("broken")
-            self.assertFalse(inspect())
+            if state_text is None:
+                state_text = json.dumps({"agents": agents if agents is not None else {"w": {"expires": time.time()-1}}})
+            (root / "state.json").write_text(state_text)
+            with patch.object(w, "_current_boot_id", return_value=boot), \
+                 patch.object(w, "_current_boot_time", return_value=boot_time), \
+                 patch.object(w, "_tmux", return_value=pane_ids), \
+                 patch.object(w.os, "stat", side_effect=stat or FileNotFoundError):
+                return w._fleet_capacity_retired_receipts(
+                    dict(generation="new", socket="/socket", ui={}), [row], root)
+
+    def receipt(self, execution="headless", **changes):
+        row = dict(state="cli_started", generation="old", execution=execution,
+                   worker_id="w", launch_id="a"*64, cli_pid=40000001,
+                   bootstrap_pid=40000002, socket="/socket", boot_id=self.PRIOR_BOOT,
+                   task_id="task_old", current_task_id="task_old", scope="WS-OLD",
+                   created=(self.CURRENT_BTIME-100)*1_000_000_000,
+                   updated=(self.CURRENT_BTIME-100)*1_000_000_000)
+        row.update(changes)
+        return row
+
+    def test_dead_previous_generation_execution_modes_free_capacity_only(self):
+        for execution in ("headless", "interactive", None, "legacy"):
+            with self.subTest(execution=execution):
+                row = self.receipt(execution)
+                before = dict(row)
+                self.assertEqual(self.classify(row), {row["launch_id"]})
+                self.assertEqual(row, before)
+
+    def test_retirement_requires_expired_registration_current_boot_and_no_pane(self):
+        row = self.receipt("interactive")
+        self.assertFalse(self.classify(row, agents={"w": {"expires": time.time()+300}}))
+        # A valid, parsed registry can prune an old-boot lease. Its absence is
+        # enough only with the old boot witness plus the process/pane checks.
+        self.assertEqual(self.classify(row, agents={}), {row["launch_id"]})
+        self.assertFalse(self.classify(row, pane_ids=row["launch_id"]))
+        self.assertFalse(self.classify(row, boot=None))
+        self.assertFalse(self.classify(dict(row, boot_id="malformed")))
+        self.assertFalse(self.classify(dict(row, boot_id=self.CURRENT_BOOT), agents={}))
+        legacy_old = dict(row, boot_id=None,
+                          created=(self.CURRENT_BTIME-1)*1_000_000_000,
+                          updated=(self.CURRENT_BTIME-1)*1_000_000_000)
+        self.assertEqual(self.classify(legacy_old, agents={}), {row["launch_id"]})
+        self.assertFalse(self.classify(dict(legacy_old, updated=(self.CURRENT_BTIME+1)*1_000_000_000), agents={}))
+        self.assertFalse(self.classify(dict(row, boot_id=self.CURRENT_BOOT), agents={"w": {"online": False}}))
+        self.assertFalse(self.classify(dict(row, generation="new")))
+        self.assertFalse(self.classify(dict(row, socket="/other")))
+        self.assertFalse(self.classify(dict(row, state="outcome_unknown")))
+        self.assertFalse(self.classify(dict(row, execution="future-mode")))
+        self.assertFalse(self.classify(row, state_text="broken"))
+
+    def test_live_cli_or_bootstrap_pid_keeps_capacity(self):
+        row = self.receipt(None)
+        def cli_alive(path):
+            if path == "/proc/40000001":
+                return object()
+            raise FileNotFoundError(path)
+        def bootstrap_alive(path):
+            if path == "/proc/40000002":
+                return object()
+            raise FileNotFoundError(path)
+        self.assertFalse(self.classify(row, stat=cli_alive))
+        self.assertFalse(self.classify(row, stat=bootstrap_alive))
+        self.assertFalse(self.classify(dict(row, cli_pid=None)))
+        self.assertFalse(self.classify(dict(row, bootstrap_pid=None)))
+
+    def test_pruned_legacy_manifest_subset_retires_only_with_old_boot_and_dead_processes(self):
+        modes = ["interactive"]*38 + ["headless"]*22 + [None]*2
+        rows = []
+        old_ns = (self.CURRENT_BTIME-100)*1_000_000_000
+        for index, execution in enumerate(modes, 1):
+            row = self.receipt(execution, boot_id=None, created=old_ns, updated=old_ns)
+            row.update(worker_id=f"old-worker-{index}", launch_id=f"{index:064x}")
+            rows.append(row)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "state.json").write_text(json.dumps({"agents": {
+                f"live-worker-{index}": {"expires": time.time()+300} for index in range(14)
+            }}))
+            with patch.object(w, "_current_boot_id", return_value=self.CURRENT_BOOT), \
+                 patch.object(w, "_current_boot_time", return_value=self.CURRENT_BTIME), \
+                 patch.object(w, "_tmux", return_value=""), \
+                 patch.object(w.os, "stat", side_effect=FileNotFoundError):
+                retired = w._fleet_capacity_retired_receipts(
+                    dict(generation="new", socket="/socket", ui={}), rows, root)
+        self.assertEqual(len(retired), 62)
+        self.assertEqual(retired, {row["launch_id"] for row in rows})
+
+    def test_task_adoption_retirement_fence_stays_headless_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "state.json").write_text(json.dumps({"agents": {"w": {"expires": time.time()-1}}}))
+            ctx = dict(generation="new", socket="/socket", ui={})
+            with patch.object(w, "_tmux", return_value=""), \
+                 patch.object(w.os, "stat", side_effect=FileNotFoundError):
+                self.assertEqual(w._fleet_retired_receipts(ctx, [self.receipt("headless")], root),
+                                 {"a"*64})
+                self.assertFalse(w._fleet_retired_receipts(ctx, [self.receipt("interactive")], root))
+                self.assertFalse(w._fleet_retired_receipts(ctx, [self.receipt(None)], root))
+
+    def test_new_worker_receipt_records_kernel_boot_identity(self):
+        args = dict(request_id="request-1", generation="gen-1", worker_id="worker-1",
+                    task_id="task_1", agent="codex", worktree="/worker",
+                    revision="a"*40, task="bounded task", head_token="t"*40,
+                    execution="headless")
+        ctx = dict(head_id="head-1", generation="gen-1", profile={},
+                   head_worktree="/head", head_pane="%1", socket="/socket",
+                   window="@1", session="mios")
+        catalog = [dict(name="codex", mcp=True, kind="npm")]
+        with patch.object(w, "check_profile"), patch.object(w, "_current_boot_id", return_value=self.CURRENT_BOOT):
+            row = w.validate_request(args, ctx, catalog, {"codex": ["{prompt}"]},
+                                     16384, "/home/test",
+                                     worktree=lambda _path: ("a"*40, "repo"))
+        self.assertEqual(row["boot_id"], self.CURRENT_BOOT)
+
+    def test_capacity_views_free_only_proven_dead_receipts_and_keep_their_scopes(self):
+        manifest = {"run_id": "fleet-test", "head_nodes": ["node-a"],
+                    "release": "a"*40, "tasks": [
+                        {"id": "task-old", "node": "node-a", "title": "Old", "scope": "WS-OLD", "task": "old"},
+                        {"id": "task-live", "node": "node-a", "title": "Live", "scope": "WS-LIVE", "task": "live"},
+                        {"id": "task-same-scope", "node": "node-a", "title": "Same", "scope": "WS-OLD", "task": "same"},
+                        {"id": "task-free", "node": "node-a", "title": "Free", "scope": "WS-FREE", "task": "free"},
+                    ]}
+        plan = dict(w._fleet_plan(manifest, "node-a"), target=2)
+        assignments = {row["task_id"]: row for row in plan["assignments"]}
+        old = dict(state="cli_started", generation="old", execution="interactive",
+                   worker_id=assignments["task-old"]["worker_id"], task_id="task-old",
+                   launch_id="e"*64, cli_pid=40000001, bootstrap_pid=40000002,
+                   socket="/socket", boot_id=self.PRIOR_BOOT)
+        live = dict(state="cli_started", generation="old", execution=None,
+                    worker_id=assignments["task-live"]["worker_id"], task_id="task-live",
+                    launch_id="f"*64, cli_pid=40000003, bootstrap_pid=40000004,
+                    socket="/socket", boot_id=self.PRIOR_BOOT)
+        receipts = [old, live]
+        before = [dict(row) for row in receipts]
+        rows = {task["id"]: dict(task, status="pending", owner="") for task in manifest["tasks"]}
+        rows["task-old"]["owner"] = old["worker_id"]
+        rows["task-live"]["owner"] = live["worker_id"]
+        eligible = [rows["task-same-scope"], rows["task-free"]]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "state.json").write_text(json.dumps({"agents": {
+                old["worker_id"]: {"expires": time.time()-1},
+                live["worker_id"]: {"expires": time.time()-1},
+            }}))
+            def proc(path):
+                if path in ("/proc/40000003", "/proc/40000004"):
+                    return object()
+                raise FileNotFoundError(path)
+            with patch.object(w, "_current_boot_id", return_value=self.CURRENT_BOOT), \
+                 patch.object(w, "_current_boot_time", return_value=self.CURRENT_BTIME), \
+                 patch.object(w, "_tmux", return_value=""), patch.object(w.os, "stat", side_effect=proc):
+                views = w._fleet_capacity_receipt_views(
+                    dict(generation="new", socket="/socket", ui={}), receipts, root)
+
+        self.assertEqual(views[old["launch_id"]]["state"], "exited")
+        self.assertEqual(views[live["launch_id"]]["state"], "cli_started")
+        self.assertEqual(receipts, before)
+        for receipt in receipts:
+            assignments[receipt["task_id"]]["receipt"] = views[receipt["launch_id"]]
+        page = w._fleet_window(plan, manifest, (eligible, rows))
+        self.assertEqual(page["active_count"], 1)
+        self.assertEqual(page["recovery_count"], 1)
+        self.assertEqual([item["task_id"] for item in page["assignments"]], ["task-free"])
+        self.assertEqual(rows["task-old"]["owner"], old["worker_id"])
+        self.assertEqual(rows["task-old"]["status"], "pending")
 
 
 class Plan(unittest.TestCase):
@@ -58,13 +207,13 @@ class Plan(unittest.TestCase):
             (d/"launch").mkdir()
             ledger=Mock(root=d/"launch")
             (ledger.root/("a"*64+".json")).touch()
-            ctx=dict(head_id="head",visible=True)
+            ctx=dict(head_id="head",visible=True,head_worktree="/owned")
             row=dict(ctx,worker_id="worker",task_id="task_1",state="cli_started",cli_pid=5,
                      handoff_capable_pid=5,mcp_verified=True,checkout_status="current",headless_status="waiting")
             ledger._read.return_value=row
             state={"agents":{"head":{"expires":time.time()+60},"worker":{"expires":time.time()+60,"parent_agent_id":"head"}},"messages":[]}
             (d/"state.json").write_text(json.dumps(state))
-            task=dict(owner="worker",status="pending")
+            task=dict(id="task_1",owner="worker",status="pending")
             plan=dict(worker="worker",task="task_1",objective="Finish scoped edit",id="msg-1")
             mail=Mock(return_value={"status":"queued"})
             with patch.multiple(w,_head_context=lambda a:ctx,_bound_head=lambda a:("head",),_ledger=lambda a:ledger,
