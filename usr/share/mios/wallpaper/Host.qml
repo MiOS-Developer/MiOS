@@ -15,6 +15,9 @@
 //          desktop rate). While mios-pacing holds this surface's frame callbacks to W, each window instead takes ONE
 //          step per frame, just before the frame's sync (afterAnimating), so every commit carries a new step and the
 //          wallpaper presents at W. A self-check falls back to the timer if steps run faster than 1.5 W (no pacing).
+//          Idle-output throttling: never exit or disable mios-wallpaper; pause stepping whenever no output
+//          window is mapped/visible (or the app is suspended), and avoid queuing extra steps on an in-flight
+//          Virtual-* (software virtio-gpu) output until its previous step finishes rendering.
 // AI-related: usr/share/mios/wallpaper/MeshGradient.qml, usr/share/mios/wallpaper/WebHost.qml, tools/native/mios-wallpaperd, [theme.wallpaper]
 import QtQuick
 import QtQml.Models
@@ -119,6 +122,17 @@ QtObject {
     readonly property string capture: query["capture"] || ""
     readonly property bool quitAfter: query["quit"] === "1"
 
+    // ---- idle-output throttling: pause frames while unmapped/suspended without stopping the host ----
+    readonly property bool appSuspended: Qt.application.state === Qt.ApplicationSuspended
+        || Qt.application.state === Qt.ApplicationHidden
+    property int activeOutputs: 0
+    readonly property bool hasActiveOutput: Qt.application.screens.length > 0 && host.activeOutputs > 0 && !host.appSuspended
+    function setOutputActive(wasActive, nowActive) {
+        if (wasActive === nowActive)
+            return
+        host.activeOutputs = Math.max(0, host.activeOutputs + (nowActive ? 1 : -1))
+    }
+
     // ---- ONE clock for every output ----
     readonly property double startedMs: Date.now()
     property int captured: 0
@@ -128,7 +142,7 @@ QtObject {
     property Timer clock: Timer {
         interval: Math.max(1, Math.round(1000 / host.rate))
         repeat: true
-        running: host.fixedSteps === 0 && !host.paced && (!host.still || host.settling)
+        running: host.fixedSteps === 0 && !host.paced && host.hasActiveOutput && (!host.still || host.settling)
         triggeredOnStart: true
         onTriggered: host.tick(host.simTime())
     }
@@ -212,10 +226,37 @@ QtObject {
             property bool hdrReady: false
             property real hdrReference: 0
             property real hdrPeak: 0
+            readonly property bool isVirtualOutput: win.modelData !== null && win.modelData !== undefined
+                && String(win.modelData.name).startsWith("Virtual-")
+            readonly property bool outputActive: win.visible
+                && win.visibility !== Window.Hidden
+                && win.visibility !== Window.Minimized
+                && win.width > 0 && win.height > 0
+                && win.modelData !== null && win.modelData !== undefined
+            property bool countedActive: false
+            function syncOutputActive() {
+                const next = win.outputActive
+                if (next === win.countedActive)
+                    return
+                host.setOutputActive(win.countedActive, next)
+                win.countedActive = next
+            }
+            onOutputActiveChanged: {
+                win.syncOutputActive()
+                if (win.outputActive && host.paced && !host.appSuspended)
+                    win.update()
+            }
             Component.onCompleted: {
                 win.screen = win.modelData
                 win.hdrPending = win.bridgeAvailable && hdrBridge.prepare(win)
                 win.visible = true
+                win.syncOutputActive()
+            }
+            Component.onDestruction: {
+                if (win.countedActive) {
+                    host.setOutputActive(true, false)
+                    win.countedActive = false
+                }
             }
             // Keep content black until actual swapchain format and output
             // metadata are confirmed by the native bridge. Original legacy
@@ -293,12 +334,20 @@ QtObject {
             Connections {
                 target: host
                 function onTick(t) {
+                    if (!win.outputActive || host.appSuspended)
+                        return
+                    if (win.isVirtualOutput && ocean.requested)
+                        return
                     ocean.intro = host.introMs > 0 ? Math.min(1, (Date.now() - win.shownMs) / host.introMs) : 1
                     ocean.step(t)
                 }
                 // entering paced mode: ask for the first frame (each paced frame then asks for the next)
                 function onPacedChanged() {
-                    if (host.paced)
+                    if (host.paced && win.outputActive && !host.appSuspended)
+                        win.update()
+                }
+                function onAppSuspendedChanged() {
+                    if (!host.appSuspended && host.paced && win.outputActive)
                         win.update()
                 }
             }
@@ -306,7 +355,7 @@ QtObject {
             // that frame at W, so commits = steps = W. update() keeps the loop when nothing else asks for a frame.
             property int pacedSteps: 0
             onAfterAnimating: {
-                if (!host.paced || !win.visible)
+                if (!host.paced || !win.outputActive || host.appSuspended)
                     return
                 win.pacedSteps++
                 ocean.intro = host.introMs > 0 ? Math.min(1, (Date.now() - win.shownMs) / host.introMs) : 1
@@ -316,7 +365,7 @@ QtObject {
             property Timer pacedCheck: Timer {
                 interval: 2000
                 repeat: true
-                running: host.paced
+                running: host.paced && win.outputActive && !host.appSuspended
                 onRunningChanged: win.pacedSteps = 0
                 onTriggered: {
                     const rate = win.pacedSteps / 2

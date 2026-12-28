@@ -117,5 +117,265 @@ class LiveSession(unittest.TestCase):
         self.assertEqual(_wallpaper_layers(), {m: 1 for m in before})
 
 
+
+def idle_throttle_errors(qml: str) -> list[str]:
+    """Static contract for idle-output frame throttling without disabling mios-wallpaper."""
+    errors = []
+    if not re.search(r"readonly property bool appSuspended:\s*Qt\.application\.state === Qt\.ApplicationSuspended", qml):
+        errors.append("missing appSuspended check for ApplicationSuspended")
+    if "Qt.ApplicationHidden" not in qml:
+        errors.append("missing ApplicationHidden suspension check")
+    if "Qt.ApplicationInactive" in qml:
+        errors.append("must not pause unfocused desktop windows on ApplicationInactive")
+    if re.search(r"\bwin\.active\b", qml):
+        errors.append("must not pause background layer windows when unfocused (win.active)")
+    if not re.search(r"readonly property bool hasActiveOutput:.*host\.activeOutputs > 0.*!host\.appSuspended", qml):
+        errors.append("hasActiveOutput must require activeOutputs > 0 and !appSuspended")
+    if not re.search(r"running:\s*host\.fixedSteps === 0 && !host\.paced && host\.hasActiveOutput", qml):
+        errors.append("clock Timer must pause when !host.hasActiveOutput")
+    if not re.search(r'readonly property bool isVirtualOutput:.*startsWith\("Virtual-"\)', qml, re.S):
+        errors.append("missing Virtual-* software virtio-gpu output check")
+    if not re.search(r"readonly property bool outputActive:.*win\.visible.*Window\.Hidden.*Window\.Minimized.*win\.width > 0 && win\.height > 0", qml, re.S):
+        errors.append("outputActive must check visible, non-Hidden, non-Minimized, and positive size")
+    if not re.search(r"function onTick\(t\)\s*\{\s*if \(!win\.outputActive \|\| host\.appSuspended\)\s*return\s*if \(win\.isVirtualOutput && ocean\.requested\)\s*return", qml, re.S):
+        errors.append("onTick must skip unmapped/suspended outputs and in-flight Virtual-* steps")
+    if not re.search(r"onAfterAnimating:\s*\{\s*if \(!host\.paced \|\| !win\.outputActive \|\| host\.appSuspended\)\s*return", qml, re.S):
+        errors.append("onAfterAnimating must skip unmapped/suspended outputs")
+    if not re.search(r"Component\.onDestruction:\s*\{\s*if \(win\.countedActive\)", qml, re.S):
+        errors.append("onDestruction must decrement activeOutputs when a counted screen is removed")
+    # Never kill or hide the host solely because an output became idle.
+    for line in qml.splitlines():
+        stripped = line.strip()
+        if "Qt.quit()" in stripped and "host.quitAfter" not in qml:
+            errors.append("unexpected Qt.quit() outside deterministic quitAfter mode")
+        if re.search(r"win\.visible\s*=\s*false", stripped):
+            errors.append("must not force win.visible = false during idle throttling")
+    if qml.count("Qt.quit()") != 1:
+        errors.append("Qt.quit() must remain strictly limited to deterministic quitAfter capture mode")
+    return errors
+
+
+def _strip_qml_comments_and_strings(qml: str) -> str:
+    out = []
+    last = ""
+    i, n = 0, len(qml)
+    while i < n:
+        c = qml[i]
+        if c == "/" and i + 1 < n and qml[i + 1] == "/":
+            i = qml.find("\n", i)
+            if i < 0:
+                break
+        elif c == "/" and i + 1 < n and qml[i + 1] == "*":
+            end = qml.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+        elif c == "/" and last in ("", "(", "=", ",", ":", "[", "!", "?", "&", "|", ";", "{", "}"):
+            i += 1
+            in_class = False
+            while i < n:
+                ch = qml[i]
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == "[":
+                    in_class = True
+                elif ch == "]":
+                    in_class = False
+                elif ch == "/" and not in_class:
+                    i += 1
+                    break
+                i += 1
+        elif c in ('"', "'"):
+            q = c
+            i += 1
+            while i < n:
+                if qml[i] == "\\":
+                    i += 2
+                    continue
+                if qml[i] == q:
+                    i += 1
+                    break
+                i += 1
+            last = q
+        else:
+            out.append(c)
+            if not c.isspace():
+                last = c
+            i += 1
+    return "".join(out)
+
+
+class _WinModel:
+    def __init__(self, host, name, width=1280, height=720, visible=True, visibility="Windowed"):
+        self.host = host
+        self.name = name
+        self.width = width
+        self.height = height
+        self.visible = visible
+        self.visibility = visibility
+        self.counted_active = False
+        self.requested = False
+        self.steps = 0
+        self.updates = 0
+        self.destroyed = False
+        self.sync()
+
+    @property
+    def is_virtual(self):
+        return self.name.startswith("Virtual-")
+
+    @property
+    def output_active(self):
+        return (self.visible and self.visibility not in ("Hidden", "Minimized")
+                and self.width > 0 and self.height > 0 and self.name is not None)
+
+    def sync(self):
+        nxt = self.output_active
+        if nxt == self.counted_active:
+            return
+        self.host.set_output_active(self.counted_active, nxt)
+        self.counted_active = nxt
+        if nxt and self.host.paced and not self.host.app_suspended:
+            self.updates += 1
+
+    def tick(self):
+        if not self.output_active or self.host.app_suspended:
+            return
+        if self.is_virtual and self.requested:
+            return
+        self.requested = True
+        self.steps += 1
+
+    def complete_step(self):
+        self.requested = False
+
+    def destroy(self):
+        self.destroyed = True
+        if self.counted_active:
+            self.host.set_output_active(True, False)
+            self.counted_active = False
+
+
+class _HostModel:
+    def __init__(self, paced=False):
+        self.paced = paced
+        self.app_suspended = False
+        self.active_outputs = 0
+        self.wins = []
+
+    @property
+    def has_active_output(self):
+        return len(self.wins) > 0 and self.active_outputs > 0 and not self.app_suspended
+
+    @property
+    def clock_running(self):
+        return not self.paced and self.has_active_output
+
+    def set_output_active(self, was_active, now_active):
+        if was_active != now_active:
+            self.active_outputs = max(0, self.active_outputs + (1 if now_active else -1))
+
+    def add(self, *args, **kwargs):
+        w = _WinModel(self, *args, **kwargs)
+        self.wins.append(w)
+        return w
+
+    def remove(self, w):
+        w.destroy()
+        self.wins.remove(w)
+
+    def fire_clock(self):
+        if not self.clock_running:
+            return
+        for w in self.wins:
+            w.tick()
+
+
+class IdleOutputThrottling(unittest.TestCase):
+    def test_shipped_host_satisfies_idle_throttle_contract_and_delimiters(self):
+        with open(HOST, encoding="utf-8") as f:
+            qml = f.read()
+        self.assertEqual(idle_throttle_errors(qml), [])
+        stripped = _strip_qml_comments_and_strings(qml)
+        stack = []
+        pairs = {"}": "{", ")": "(", "]": "["}
+        for ch in stripped:
+            if ch in "{([":
+                stack.append(ch)
+            elif ch in "})]":
+                self.assertTrue(stack and stack[-1] == pairs[ch], f"unmatched {ch}")
+                stack.pop()
+        self.assertEqual(stack, [], f"unclosed delimiters: {stack}")
+
+    def test_negative_controls_rejected(self):
+        with open(HOST, encoding="utf-8") as f:
+            good = f.read()
+        self.assertTrue(idle_throttle_errors(good.replace("host.hasActiveOutput && ", "")))
+        self.assertTrue(idle_throttle_errors(good.replace("Qt.ApplicationHidden", "Qt.ApplicationInactive")))
+        self.assertTrue(idle_throttle_errors(good.replace("if (win.isVirtualOutput && ocean.requested)", "if (false)")))
+        self.assertTrue(idle_throttle_errors(good + "\nwin.visible = false\n"))
+        self.assertTrue(idle_throttle_errors(good + "\nQt.quit()\n"))
+
+    def test_virtual_output_pauses_when_unmapped_and_resumes_when_mapped(self):
+        host = _HostModel()
+        v = host.add("Virtual-1", width=1080, height=2400)
+        self.assertTrue(host.clock_running)
+        host.fire_clock()
+        self.assertEqual(v.steps, 1)
+        # Stall consumer: do not queue unbounded steps behind an in-flight render.
+        host.fire_clock()
+        host.fire_clock()
+        self.assertEqual(v.steps, 1)
+        v.complete_step()
+        host.fire_clock()
+        self.assertEqual(v.steps, 2)
+        # Unmap/hide virtual output: clock pauses, wallpaper stays alive.
+        v.visible = False
+        v.sync()
+        self.assertFalse(host.clock_running)
+        self.assertEqual(host.active_outputs, 0)
+        host.fire_clock()
+        self.assertEqual(v.steps, 2)
+        # Remap virtual output: resumes cleanly.
+        v.complete_step()
+        v.visible = True
+        v.sync()
+        self.assertTrue(host.clock_running)
+        host.fire_clock()
+        self.assertEqual(v.steps, 3)
+        # Minimize and zero-size pause too.
+        v.visibility = "Minimized"
+        v.sync()
+        self.assertFalse(host.clock_running)
+        v.visibility = "Windowed"
+        v.width = 0
+        v.sync()
+        self.assertFalse(host.clock_running)
+        v.width = 1080
+        v.sync()
+        self.assertTrue(host.clock_running)
+        # App suspension pauses, destruction decrements to 0 cleanly.
+        host.app_suspended = True
+        self.assertFalse(host.clock_running)
+        host.app_suspended = False
+        self.assertTrue(host.clock_running)
+        host.remove(v)
+        self.assertEqual(host.active_outputs, 0)
+        self.assertFalse(host.clock_running)
+
+    def test_multi_output_and_paced_wake(self):
+        host = _HostModel()
+        dp = host.add("DP-1", width=2560, height=1440)
+        virt = host.add("Virtual-1", width=1080, height=2400, visible=False)
+        self.assertEqual(host.active_outputs, 1)
+        host.fire_clock()
+        self.assertEqual((dp.steps, virt.steps), (1, 0))
+        paced = _HostModel(paced=True)
+        pv = paced.add("Virtual-1", width=1080, height=2400, visible=False)
+        self.assertEqual(pv.updates, 0)
+        pv.visible = True
+        pv.sync()
+        self.assertEqual(pv.updates, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
