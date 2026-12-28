@@ -30843,6 +30843,7 @@ unit = [
     "tests/test-notify-island.py",
     "tests/test-profile-motd-guard.py",
     "tests/test-theme-render-web-css.py",
+    "tests/test-crawl4ai-arch-fallback.py",
     "tests/test-native-builder-target.py",
     "tests/test-wallpaper-per-output.py",
     "tests/test-zen-layout-projection.py",
