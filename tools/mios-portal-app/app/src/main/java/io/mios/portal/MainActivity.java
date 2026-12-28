@@ -125,6 +125,50 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private WebView firstPaintView;
     private int firstPaintTabId;
     private String firstPaintGetUrl;
+    private WebView disconnectedHome;
+    private final Runnable reconnectHome = this::retryDisconnectedHome;
+    private android.net.ConnectivityManager.NetworkCallback homeNetworkCallback;
+
+    private void observeHomeNetwork() {
+        if (homeNetworkCallback != null) return;
+        android.net.ConnectivityManager manager = getSystemService(android.net.ConnectivityManager.class);
+        if (manager == null) return;
+        android.net.ConnectivityManager.NetworkCallback callback = new android.net.ConnectivityManager.NetworkCallback() {
+            @Override public void onAvailable(android.net.Network network) {
+                uiHandler.post(() -> {
+                    if (!resumed || homeNetworkCallback != this || disconnectedHome == null) return;
+                    uiHandler.removeCallbacks(reconnectHome);
+                    uiHandler.postDelayed(reconnectHome, 750L);
+                });
+            }
+        };
+        try {
+            manager.registerDefaultNetworkCallback(callback);
+            homeNetworkCallback = callback;
+        } catch (RuntimeException unavailable) {
+            // Explicit Retry stays available if the network callback cannot be registered.
+        }
+    }
+
+    private void stopObservingHomeNetwork() {
+        uiHandler.removeCallbacks(reconnectHome);
+        android.net.ConnectivityManager.NetworkCallback callback = homeNetworkCallback;
+        homeNetworkCallback = null;
+        if (callback == null) return;
+        android.net.ConnectivityManager manager = getSystemService(android.net.ConnectivityManager.class);
+        if (manager != null) {
+            try { manager.unregisterNetworkCallback(callback); } catch (RuntimeException ignored) {}
+        }
+    }
+
+    private void retryDisconnectedHome() {
+        TabModel.Tab tab = tabModel.getActiveTab();
+        if (!resumed || destroyed || disconnectedHome == null || tab == null
+                || tab.errorKind != TabModel.ErrorKind.OFFLINE || tab.isLoading
+                || disconnectedHome != webViews.get(tab.id) || !tab.url.equals(prefs.getPortalHomeUrl())) return;
+        disconnectedHome = null;
+        navigateTab(tab.id, prefs.getPortalHomeUrl(), false);
+    }
     private boolean firstPaintSlow;
 
     // Bottom-bar-only chrome overlay (middleHost + single 56dp floating bottomDockWrap)
@@ -315,6 +359,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         super.onResume();
         if (mediaPreview != null) mediaPreview.setForeground(true);
         resumed = true;
+        observeHomeNetwork();
         updateNativeWallpaper();
         updateLivingPulseSchedule();
         scheduleBackdropCapture(50);
@@ -332,6 +377,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     @Override
     protected void onPause() {
         resumed = false;
+        stopObservingHomeNetwork();
         uiHandler.removeCallbacks(nativeWallpaperIdle);
         nativeWallpaperInteracting = false;
         updateNativeWallpaperAnimation();
@@ -420,6 +466,8 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 backdropCanvases[i] = null;
             }
         }
+        stopObservingHomeNetwork();
+        disconnectedHome = null;
         super.onDestroy();
     }
 
@@ -2197,6 +2245,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
 
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                if (view == disconnectedHome) disconnectedHome = null;
                 if (view == firstPaintView && !PortalNativeBackdrop.isExactHomeGet(
                         firstPaintGetUrl, url, prefs.getPortalOrigin())) clearFirstPaintWatch(view);
                 clearNativeWallpaper(view, false);
@@ -2251,8 +2300,15 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request == null || !request.isForMainFrame()) return;
-                clearFirstPaintWatch(view);
                 String failed = request.getUrl() != null ? request.getUrl().toString() : "";
+                if (view == disconnectedHome) disconnectedHome = null;
+                if (view == firstPaintView && tabId == firstPaintTabId && error != null
+                        && tabId == tabModel.getActiveTabId() && failed.equals(firstPaintGetUrl)
+                        && LauncherPanelNavigation.canReconnectHome(request.getMethod(), failed,
+                                prefs.getPortalHomeUrl(), prefs.getPortalOrigin(), error.getErrorCode())) {
+                    disconnectedHome = view;
+                }
+                clearFirstPaintWatch(view);
                 String desc = error != null && error.getDescription() != null
                         ? error.getDescription().toString()
                         : "Network error.";

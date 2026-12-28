@@ -323,7 +323,7 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
             new ConnectivityManager.NetworkCallback() {
                 @Override
                 public void onAvailable(Network network) {
-                    uiHandler.post(HomeLauncherActivity.this::refreshNetworkState);
+                    uiHandler.post(HomeLauncherActivity.this::networkAvailable);
                 }
 
                 @Override
@@ -341,7 +341,7 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
             new ConnectivityManager.NetworkCallback() {
                 @Override
                 public void onAvailable(Network network) {
-                    uiHandler.post(HomeLauncherActivity.this::refreshNetworkState);
+                    uiHandler.post(HomeLauncherActivity.this::networkAvailable);
                 }
 
                 @Override
@@ -2178,6 +2178,12 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
         bg.setStroke(Math.max(1, Math.round(tokens.hairlinePx)), MiOSGlassGeometry.withAlpha(color, 0.36f));
         bg.setCornerRadius(tokens.dp(99f));
         badge.setBackground(bg);
+    }
+
+    private void networkAvailable() {
+        if (!resumed) return;
+        refreshNetworkState();
+        if (portalPanel != null) portalPanel.onNetworkAvailable();
     }
 
     private void refreshNetworkState() {
