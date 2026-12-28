@@ -151,7 +151,6 @@ QS.Scope {
         } else if (!voiceBound || !voiceState) return
         else if (action === "start" && voiceState === "select") voiceState = "starting"
         else if (action === "stop" && voiceState === "recording") voiceState = "stopping"
-        else if (action === "insert" && voiceState === "final") voiceState = "inserting"
         else if (action === "next" && voiceState === "select") voiceState = "switching"
         else return
         voiceSend(action)
@@ -175,6 +174,17 @@ QS.Scope {
             if (voiceState === "recording") voiceText = msg.text
             return
         }
+        // Whisper revises the whole utterance on each preview. A deliberate
+        // Stop authorizes exactly one final result for this still-bound target.
+        if (msg.state === "final") {
+            if (voiceState !== "processing" || !msg.text) return
+            voiceState = "inserting"
+            voiceText = ""
+            voiceSend("insert")
+            return
+        }
+        if (msg.state === "processing" && voiceState !== "stopping") return
+        if (voiceState === "inserting" && msg.state !== "error") return
         voiceState = msg.state
         voiceText = msg.text || ""
     }

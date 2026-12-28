@@ -317,10 +317,20 @@ class WhisperBridge:
             wf.writeframes(pcm_data)
         return out.getvalue()
 
-    def multipart(self, pcm_chunk: bytes):
+    def multipart(self, pcm_chunk: bytes, *, dictation: bool = False):
         wav_data = self.pcm_to_wav(pcm_chunk)
         boundary = "----MiOSWhisperBoundary" + hex(int(time.time()))
-        body_parts = [
+        body_parts = []
+        if dictation:
+            # The bound service ships the English-only ggml-base.en model.
+            # Keep preview and final decoding deterministic and in one language.
+            for key, value in (("language", "en"), ("temperature", "0.0"), ("response_format", "json")):
+                body_parts.extend([
+                    f"--{boundary}".encode("ascii"),
+                    f'Content-Disposition: form-data; name="{key}"'.encode("ascii"),
+                    b"", value.encode("ascii"),
+                ])
+        body_parts.extend([
             f"--{boundary}".encode("ascii"),
             b'Content-Disposition: form-data; name="file"; filename="audio.wav"',
             b"Content-Type: audio/wav",
@@ -328,7 +338,7 @@ class WhisperBridge:
             wav_data,
             f"--{boundary}--".encode("ascii"),
             b"",
-        ]
+        ])
         body = b"\r\n".join(body_parts)
         return body, {
             "Content-Type": f"multipart/form-data; boundary={boundary}",
@@ -750,7 +760,10 @@ def _dictation_text(pcm):
     host = _toml_section("network")["loopback"]
     if not ipaddress.ip_address(host).is_loopback or not 0 < port <= 65535:
         raise ValueError
-    body, headers = WhisperBridge().multipart(pcm)
+    # A pipe read can split a signed sample. Never give the decoder a half
+    # sample, and preserve the full utterance rather than joining preview text.
+    body, headers = WhisperBridge().multipart(pcm[:len(pcm) // BYTES_PER_SAMPLE * BYTES_PER_SAMPLE],
+                                             dictation=True)
     conn = http.client.HTTPConnection(host, port, timeout=12)
     try:
         conn.request("POST", "/inference", body=body, headers=headers)
@@ -759,11 +772,53 @@ def _dictation_text(pcm):
             raise OSError
         result = json.loads(response.read(65536))
         text = result["text"].strip()
-        if not text or text == "[audio]" or not text.isprintable():
+        if not text or text.casefold() in {"[audio]", "[blank_audio]", "[silence]"} or not text.isprintable():
             raise ValueError
         return text
     finally:
         conn.close()
+
+
+def _append_pcm(pcm, vad, chunk):
+    start = len(pcm) // BYTES_PER_FRAME * BYTES_PER_FRAME
+    pcm.extend(chunk)
+    for pos in range(start, len(pcm) - BYTES_PER_FRAME + 1, BYTES_PER_FRAME):
+        vad.evaluate_frame(pcm[pos:pos + BYTES_PER_FRAME])
+
+
+def _stop_recording(recorder, seat, pcm, vad):
+    """Explicit Stop only. Freeze the writer before consuming its finite pipe tail."""
+    # SIGTERM lets pw-record flush its output buffer. Never keep recording
+    # indefinitely if the writer is stuck or the pipe is full.
+    recorder.terminate()
+    try:
+        recorder.wait(timeout=0.1)
+    except subprocess.TimeoutExpired:
+        recorder.kill()
+        recorder.wait(timeout=0.2)
+    seat.check()
+    fd = recorder.stdout.fileno()
+    os.set_blocking(fd, False)
+    # Even a larger pipe cannot contain more than the recorder's sample cap.
+    remaining = DEFAULT_SAMPLE_RATE * BYTES_PER_SAMPLE * 30 - len(pcm)
+    while remaining > 0:
+        seat.check(refresh=False)
+        try:
+            chunk = os.read(fd, min(remaining, 8192))
+        except BlockingIOError:
+            break
+        if not chunk:
+            break
+        _append_pcm(pcm, vad, chunk)
+        remaining -= len(chunk)
+    recorder.stdout.close()
+    seat.check()
+    if len(pcm) % BYTES_PER_SAMPLE:
+        raise ValueError("incomplete microphone sample")
+    # Score the final short frame without appending padding to the transcript audio.
+    tail = len(pcm) % BYTES_PER_FRAME
+    if tail:
+        vad.evaluate_frame(pcm[-tail:].ljust(BYTES_PER_FRAME, b"\0"))
 
 
 def dictate():
@@ -819,6 +874,7 @@ def dictate():
                         "/usr/bin/pw-record", "--raw", "--target", serial,
                         "--properties", "node.dont-reconnect=true node.dont-fallback=true node.dont-move=true",
                         "--rate", str(DEFAULT_SAMPLE_RATE), "--channels", "1", "--format", "s16",
+                        "--latency", f"{FRAME_DURATION_MS}ms", "--quality", "10",
                         "--sample-count", str(DEFAULT_SAMPLE_RATE * 30), "-",
                     ], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
                     state = "recording"
@@ -826,9 +882,7 @@ def dictate():
                     next_preview = now + 2
                     _dictation_event(state, label)
                 elif action == b"stop" and state == "recording":
-                    recorder.kill()
-                    recorder.wait()
-                    recorder.stdout.close()
+                    _stop_recording(recorder, seat, pcm, vad)
                     recorder = None
                     if not vad.speech_frames:
                         _dictation_event("error", "No speech detected")
@@ -849,10 +903,7 @@ def dictate():
                 if not chunk:
                     _dictation_event("error", "Microphone stopped or time limit reached")
                     return
-                start = len(pcm) // BYTES_PER_FRAME * BYTES_PER_FRAME
-                pcm.extend(chunk)
-                for pos in range(start, len(pcm) - BYTES_PER_FRAME + 1, BYTES_PER_FRAME):
-                    vad.evaluate_frame(pcm[pos:pos + BYTES_PER_FRAME])
+                _append_pcm(pcm, vad, chunk)
                 if vad.speech_frames and now >= next_preview and pending is None:
                     pending = pool.submit(_dictation_text, bytes(pcm))
                     next_preview = now + 2
@@ -870,7 +921,8 @@ def dictate():
                             _dictation_event("error", "Over 256 bytes. Try a shorter phrase.")
                             return
                         state, final = "final", text
-                        deadline = now + 60
+                        # Only the matching, still-visible dock can acknowledge this final.
+                        deadline = now + 2
                         _dictation_event(state, final)
                     else:
                         _dictation_event("partial", text)

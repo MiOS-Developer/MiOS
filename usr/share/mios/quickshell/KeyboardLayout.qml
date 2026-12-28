@@ -192,9 +192,9 @@ Item {
             height: layoutCol.rowHeight
             spacing: keyboardRoot.gap
             KeyButton {
-                readonly property string action: ({select: "start", recording: "stop", final: "insert"})[keyboardRoot.micState] || ""
+                readonly property string action: ({select: "start", recording: "stop"})[keyboardRoot.micState] || ""
                 key: "mic_" + action
-                text: ({start: "Record", stop: "● Stop", insert: "Insert"})[action] || "…"
+                text: ({start: "Record", stop: "● Stop & type"})[action] || "…"
                 active: action === "stop"
                 flex: 1.6
                 onClicked: if (action) keyboardRoot.micAction(action)

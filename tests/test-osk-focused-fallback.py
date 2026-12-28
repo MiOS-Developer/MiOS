@@ -197,15 +197,23 @@ voiceAllowed=true; voiceAction('open'); voiceBound=true;
 voiceEvent({id:voiceId,state:'select',text:'Fixture'}); voiceAction('start');
 voiceEvent({id:voiceId,state:'recording'}); voiceEvent({id:voiceId,state:'partial',text:'Front'});
 if(voiceText!=='Front' || sent.length!==2) throw Error('partial was not preview only');
-voiceAction('stop'); voiceEvent({id:voiceId,state:'final',text:'Front center'});
-voiceBound=false; activationGeneration++; voiceAction('insert'); cancelVoice();
+voiceAction('stop'); voiceEvent({id:voiceId,state:'processing'});
+voiceBound=false; activationGeneration++;
+voiceEvent({id:voiceId,state:'final',text:'Front center'}); cancelVoice();
 voiceEvent({id:voiceId,state:'final',text:'Late'});
 if(voiceText || sent.map(x=>x.voice.action).join(',')!=='open,start,stop,cancel')
     throw Error('stale voice result or insertion');
 voiceAction('open'); voiceBound=true;
 voiceEvent({id:voiceId-1,state:'final',text:'Stale'});
 if(voiceState!=='opening') throw Error('old recording reused');
-voiceEvent({id:voiceId,state:'final',text:'Front center'}); voiceAction('insert');
+voiceEvent({id:voiceId,state:'select',text:'Fixture'}); voiceAction('start');
+voiceEvent({id:voiceId,state:'recording'});
+voiceEvent({id:voiceId,state:'final',text:'Premature'});
+if(voiceState!=='recording') throw Error('inserted before Stop');
+voiceAction('stop'); voiceEvent({id:voiceId,state:'processing'});
+voiceEvent({id:voiceId,state:'final',text:'Front center'});
+voiceEvent({id:voiceId,state:'final',text:'Front center'});
+if(sent.filter(x=>x.voice.action==='insert').length!==1) throw Error('expected one automatic insert');
 const last=sent[sent.length-1];
 if(last.voice.action!=='insert'||last.voice.generation!==8||last.voice.epoch!==2||last.commit)
     throw Error('unscoped voice insertion');

@@ -251,6 +251,28 @@ def test_4_negative_control_corrupted_and_zero_frames() -> None:
     except FileNotFoundError:
         assert_pass("transcribe_file raised FileNotFoundError cleanly on non-existent file")
 
+    # 4e. Stop and the last recorder bytes can arrive in the same poll. The
+    # first byte of a sample may already have been read. No real audio device.
+    from unittest.mock import Mock
+    tone = struct.pack("<h", 4096) * (mas.SAMPLES_PER_FRAME + 32)
+    for revoked in (False, True):
+        recorder, seat = Mock(), Mock()
+        pcm = bytearray(tone[:1])
+        vad = mas.VADDetector()
+        reader, writer = os.pipe()
+        with os.fdopen(reader, "rb") as recorder.stdout:
+            with os.fdopen(writer, "wb") as out:
+                out.write(tone[1:])
+            if revoked:
+                seat.check.side_effect = PermissionError
+            try:
+                mas._stop_recording(recorder, seat, pcm, vad)
+            except PermissionError:
+                assert revoked and pcm == tone[:1] and not vad.speech_frames
+            else:
+                assert not revoked and pcm == tone and vad.speech_frames == 2
+    assert_pass("Explicit Stop scored the exact buffered tail and revocation refused it")
+
 
 # ==============================================================================
 # Test 5: Quadlet container syntax validation
