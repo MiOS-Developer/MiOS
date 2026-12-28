@@ -333,7 +333,17 @@ public final class PortalUriPolicy {
             }
         }
         if (fragment != null) {
-            if (fragment.indexOf('=') >= 0) {
+            int fqIdx = fragment.indexOf('?');
+            if (fqIdx >= 0) {
+                String fragPath = fragment.substring(0, fqIdx);
+                String keptFrag = filterSensitivePairs(fragment.substring(fqIdx + 1));
+                if (!fragPath.isEmpty() || !keptFrag.isEmpty()) {
+                    out.append('#').append(fragPath);
+                    if (!keptFrag.isEmpty()) {
+                        out.append('?').append(keptFrag);
+                    }
+                }
+            } else if (fragment.indexOf('=') >= 0) {
                 String keptFrag = filterSensitivePairs(fragment);
                 if (!keptFrag.isEmpty()) {
                     out.append('#').append(keptFrag);

@@ -354,6 +354,9 @@ class TestIosPortalThemesAndParity(unittest.TestCase):
         self.assertGreaterEqual(swift_prefs.count("PortalUriPolicy.redactSensitiveParams("), 2)
         self.assertIn("PortalUriPolicy.redactSensitiveParams(item.getUrl())", main_java)
         self.assertIn("func resolveDefaultHome(", swift_uri)
+        # SPA hash-route query splitting parity (#/callback?code=123 -> #/callback)
+        self.assertIn("fragment.indexOf('?')", java_uri)
+        self.assertIn('fragment.firstIndex(of: "?")', swift_uri)
 
 
 if __name__ == "__main__":

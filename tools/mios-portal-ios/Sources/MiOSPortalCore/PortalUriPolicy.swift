@@ -294,7 +294,16 @@ public enum PortalUriPolicy {
             }
         }
         if let fragment {
-            if fragment.contains("=") {
+            if let fqIdx = fragment.firstIndex(of: "?") {
+                let fragPath = String(fragment[..<fqIdx])
+                let keptFrag = filterSensitivePairs(String(fragment[fragment.index(after: fqIdx)...]))
+                if !fragPath.isEmpty || !keptFrag.isEmpty {
+                    out += "#" + fragPath
+                    if !keptFrag.isEmpty {
+                        out += "?" + keptFrag
+                    }
+                }
+            } else if fragment.contains("=") {
                 let keptFrag = filterSensitivePairs(fragment)
                 if !keptFrag.isEmpty {
                     out += "#" + keptFrag
