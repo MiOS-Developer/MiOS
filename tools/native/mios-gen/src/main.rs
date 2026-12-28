@@ -3637,7 +3637,7 @@ fn main() -> ExitCode {
                         }
                         Ok(())
                     }
-                    Err(msg) => Err((msg, 1)),
+                    Err((msg, code)) => Err((msg, code)),
                 },
             )
         }
@@ -4120,6 +4120,7 @@ fn main() -> ExitCode {
             || msg.starts_with("[generate-cargo-manifests]")
             || msg.starts_with("[gen-pipe-boundary-manifest]")
             || msg.starts_with("MISSING ")
+            || msg.starts_with("[standardize-docs]")
             || msg.starts_with("[sync-wiki]")
             || msg.starts_with("Wiki documentation embeds are STALE")
             || msg.starts_with("man pages out of sync")
