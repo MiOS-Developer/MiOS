@@ -276,16 +276,23 @@ resolve_seed() {
 }
 
 resolve_config() {
-    local port
+    local port html_path="" cand
     port="$(mios_ssot_value ports agent_pipe 8700)"
     local url="http://localhost:${port}/configure"
-    local html_path="${ROOT}/usr/share/mios/configurator/mios.html"
+    for cand in \
+        "${ROOT}/usr/share/mios/configurator/mios.html" \
+        "/usr/share/mios/configurator/mios.html" \
+        "${ROOT}/../MiOS/usr/share/mios/configurator/mios.html" \
+        "${ROOT}/../mios/usr/share/mios/configurator/mios.html"
+    do
+        if [[ -f "$cand" ]]; then html_path="$cand"; break; fi
+    done
     log_info "Opening MiOS Configurator at ${url} ..."
     if command -v xdg-open >/dev/null 2>&1; then
         CMD=(xdg-open "$url")
     elif command -v python3 >/dev/null 2>&1; then
         CMD=(python3 -m webbrowser "$url")
-    elif [[ -f "$html_path" ]]; then
+    elif [[ -n "$html_path" ]]; then
         log_warn "No browser launcher found; offline HTML available at ${html_path}"
         CMD=(echo "Offline configurator HTML: ${html_path}")
     else
@@ -550,8 +557,21 @@ require_root() {
     fi
 }
 
+is_bootc_booted() {
+    command -v bootc >/dev/null 2>&1 || return 1
+    local status_json
+    status_json="$(bootc status --format=json 2>/dev/null)" || return 1
+    if command -v python3 >/dev/null 2>&1; then
+        printf '%s' "$status_json" | python3 -c \
+            'import json, sys; d = json.load(sys.stdin); b = (d.get("status") or {}).get("booted"); sys.exit(0 if isinstance(b, dict) and bool(b) else 1)' \
+            2>/dev/null
+    else
+        printf '%s' "$status_json" | tr -d '[:space:]' | grep -Eq '"booted":\{[^}]'
+    fi
+}
+
 detect_host_kind() {
-    if command -v bootc >/dev/null 2>&1 && bootc status --format=json 2>/dev/null | grep -q '"booted"'; then
+    if is_bootc_booted; then
         echo "bootc"
     else
         mios_os_release_kind /etc/os-release
