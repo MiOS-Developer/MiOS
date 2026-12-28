@@ -1,6 +1,6 @@
 {
   "version": "2.0.0",
-  "last_updated": "2026-12-28T15:12:15.093407",
+  "last_updated": "2026-12-28T15:36:33.468639",
   "total_artifacts": 150,
   "artifacts": [
     {
@@ -3495,17 +3495,17 @@
     {
       "path": "usr/lib/mios/mios_worker_launch.py",
       "artifact_type": "code",
-      "sha256": "05ebba46f4c07b6d27f89c64ab1ccfe930e340a00aad61fcb97872f8545ef56e",
-      "size_bytes": 274954,
-      "created_at": "2026-12-28T15:12:15.028767",
+      "sha256": "0952458b0b87c382410f7157a151bc0228b4090c90f378290cba6b2e84663a09",
+      "size_bytes": 277418,
+      "created_at": "2026-12-28T15:36:33.393386",
       "metadata": {}
     },
     {
       "path": "tests/test-workspace-plan.py",
       "artifact_type": "test",
-      "sha256": "599c8e411d91d83e97064341b9e40cad57c2da8c10987d30005e6479f7191a3f",
-      "size_bytes": 24158,
-      "created_at": "2026-12-28T15:12:15.093359",
+      "sha256": "cd644a4a44491d96539a34779596caf73c22380ab7228e3088a0e3727716e0f5",
+      "size_bytes": 29732,
+      "created_at": "2026-12-28T15:36:33.468616",
       "metadata": {}
     }
   ]

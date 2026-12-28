@@ -2457,6 +2457,10 @@ def _fleet_window(plan, manifest, state):
     quota = plan["target"]
     if type(quota) is not int or not 1 <= quota <= 64:
         raise Blocked("fleet_target_out_of_range")
+    capacity_generation = plan.pop("_capacity_generation", None)
+    extra_active = plan.pop("extra_active_receipt_count", 0)
+    if type(extra_active) is not int or extra_active < 0:
+        raise Blocked("fleet_receipt_capacity_invalid")
     active, recovery, pending = [], [], []
     local = {a["task_id"]: a for a in plan.pop("assignments")}
     scopes = {t["id"]: t["scope"].strip().casefold() for t in manifest["tasks"]}
@@ -2464,7 +2468,15 @@ def _fleet_window(plan, manifest, state):
     done = 0
     for key, assignment in local.items():
         row, receipt = rows[key], assignment.get("receipt")
-        if row["status"] in {"completed", "done"} and (row.get("verification_evidence") or "").strip():
+        previous_active = (receipt and receipt["state"] not in {"exited", "blocked", "outcome_unknown"}
+                           and receipt.get("generation") and capacity_generation
+                           and receipt["generation"] != capacity_generation)
+        if previous_active:
+            occupied.add(scopes[key])
+            active.append({"task_id": key, "receipt": receipt})
+            if row["status"] in {"completed", "done"} and (row.get("verification_evidence") or "").strip():
+                done += 1
+        elif row["status"] in {"completed", "done"} and (row.get("verification_evidence") or "").strip():
             done += 1
         elif receipt:
             entry = {"task_id": key, "receipt": receipt}
@@ -2490,7 +2502,7 @@ def _fleet_window(plan, manifest, state):
                 break
     offered, budget = [], 24576
     for assignment in pending:
-        if len(offered) >= quota - len(active):
+        if len(offered) >= quota - len(active) - extra_active:
             break
         scope = scopes[assignment["task_id"]]
         if scope in occupied:
@@ -2501,7 +2513,7 @@ def _fleet_window(plan, manifest, state):
         offered.append(assignment)
         occupied.add(scope)
         budget -= cost
-    plan.update(target=quota, active_count=len(active), recovery_count=len(recovery), eligible_count=len(pending),
+    plan.update(target=quota, active_count=len(active)+extra_active, recovery_count=len(recovery), eligible_count=len(pending),
                 verified_count=done, assignments=offered, active=active[:12], recovery=recovery[:12])
     return plan
 
@@ -2807,6 +2819,35 @@ def _fleet_capacity_receipt_views(ctx, receipts, relay_dir):
         views[row["launch_id"]] = view
     return views
 
+def _fleet_receipt_assignment(row, worker_assignments, task_assignments):
+    """Bind a receipt to its manifest lane by stable worker or exact task ID."""
+    if not isinstance(row, dict):
+        return None
+    assignment = worker_assignments.get(row.get("worker_id"))
+    if assignment is not None:
+        return assignment
+    return task_assignments.get(row.get("current_task_id")) or task_assignments.get(row.get("task_id"))
+
+def _fleet_attach_capacity_receipts(plan, receipts, views):
+    """Keep every receipt on its manifest lane and count duplicate live processes."""
+    assignments = {row["worker_id"]: row for row in plan["assignments"]}
+    task_assignments = {row["task_id"]: row for row in plan["assignments"]}
+    active_states = {"dispatching", "admitted", "bootstrapping", "bootstrap_registered", "cli_started", "viewing"}
+    extra_active = 0
+    for row in receipts:
+        target = _fleet_receipt_assignment(row, assignments, task_assignments)
+        if target is None or row.get("launch_id") not in views:
+            continue
+        view = views[row["launch_id"]]
+        prior = target.get("receipt")
+        if prior is None:
+            target["receipt"] = view
+        elif prior.get("state") in active_states and view.get("state") in active_states:
+            extra_active += 1
+        elif prior.get("state") not in active_states and view.get("state") in active_states:
+            target["receipt"] = view
+    return extra_active
+
 def offline_ps5_fence(directory,fence,node,current,oldgen,tasks,issues,claim,worker):
     name,sha,gen=fence.split(":"); root=Path("/var/lib/mios/workspace/fences"); path=root/(Path(name).stem+".json"); rst=root.lstat()
     if root.resolve()!=root or not stat.S_ISDIR(rst.st_mode) or rst.st_uid!=os.getuid() or rst.st_mode&0o077 or gen!=current or not HEX.fullmatch(sha): raise Blocked("offline_ps5_fence_binding_changed")
@@ -2919,19 +2960,21 @@ def _fleet_workflow(api, ctx, args=None, run_id=None):
         # Reconcile across head generations by stable worker ID. Never replay dispatching, uncertain, failed, or exited launches as new requests.
         ledger = _ledger(api)
         assignments = {t["worker_id"]: t for t in plan["assignments"]}
+        task_assignments = {t["task_id"]: t for t in plan["assignments"]}
         receipts = []
         with ledger.locked():
             for path in ledger.root.glob("*.json"):
                 row = ledger._read(path.stem)
-                if row and row["worker_id"] in assignments:
-                    if args and row["worker_id"] == args["worker_id"]:
+                target = _fleet_receipt_assignment(row, assignments, task_assignments)
+                if row and target is not None:
+                    if args and row.get("worker_id") == args["worker_id"]:
                         if _receipt_is_reclaimable(row, {**args, "generation": ctx.get("generation"), "profile": ctx.get("profile")}):
                             continue
                         raise Blocked("fleet_assignment_already_reserved")
                     receipts.append(row)
         views = _fleet_capacity_receipt_views(ctx, receipts, ledger.root.parent)
-        for row in receipts:
-            assignments[row["worker_id"]]["receipt"] = views[row["launch_id"]]
+        plan["extra_active_receipt_count"] = _fleet_attach_capacity_receipts(plan, receipts, views)
+        plan["_capacity_generation"] = ctx["generation"]
         plan = _fleet_window(plan, manifest, _fleet_registry_state(_fleet_registry(ctx)))
         if args and not any(a["task_id"] == args["task_id"] for a in plan["assignments"]):
             raise Blocked("fleet_task_unavailable")

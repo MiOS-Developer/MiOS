@@ -91,12 +91,23 @@ class RetiredFleet(unittest.TestCase):
 
     def test_pruned_legacy_manifest_subset_retires_only_with_old_boot_and_dead_processes(self):
         modes = ["interactive"]*38 + ["headless"]*22 + [None]*2
-        rows = []
         old_ns = (self.CURRENT_BTIME-100)*1_000_000_000
+        manifest = {"run_id": "fleet-legacy", "head_nodes": ["node-a"], "release": "a"*40,
+                    "tasks": [{"id": f"task-{i}", "node": "node-a", "title": f"Task {i}",
+                               "scope": f"WS-{i}", "task": f"Task body {i}"}
+                              for i in range(1, 63)]}
+        plan = w._fleet_plan(manifest, "node-a")
+        worker_assignments = {a["worker_id"]: a for a in plan["assignments"]}
+        task_assignments = {a["task_id"]: a for a in plan["assignments"]}
+        rows = []
+        targets = []
         for index, execution in enumerate(modes, 1):
             row = self.receipt(execution, boot_id=None, created=old_ns, updated=old_ns)
-            row.update(worker_id=f"old-worker-{index}", launch_id=f"{index:064x}")
+            row.update(worker_id=f"retired-worker-{index}", launch_id=f"{index:064x}",
+                       task_id=f"task-{index}", current_task_id=f"task-{index}")
             rows.append(row)
+            targets.append(w._fleet_receipt_assignment(row, worker_assignments, task_assignments))
+        self.assertEqual(len([target for target in targets if target is not None]), 62)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "state.json").write_text(json.dumps({"agents": {
@@ -110,6 +121,22 @@ class RetiredFleet(unittest.TestCase):
                     dict(generation="new", socket="/socket", ui={}), rows, root)
         self.assertEqual(len(retired), 62)
         self.assertEqual(retired, {row["launch_id"] for row in rows})
+
+    def test_receipt_assignment_prefers_live_worker_then_exact_current_task(self):
+        by_worker = {"worker-live": {"task_id": "task-original"}}
+        by_task = {"task-original": by_worker["worker-live"],
+                   "task-current": {"task_id": "task-current"}}
+        self.assertIs(w._fleet_receipt_assignment(
+            {"worker_id": "worker-live", "task_id": "task-original", "current_task_id": "task-current"},
+            by_worker, by_task), by_worker["worker-live"])
+        self.assertIs(w._fleet_receipt_assignment(
+            {"worker_id": "retired-worker", "task_id": "task-original", "current_task_id": "task-current"},
+            by_worker, by_task), by_task["task-current"])
+        self.assertIs(w._fleet_receipt_assignment(
+            {"worker_id": "retired-worker", "task_id": "task-original"},
+            by_worker, by_task), by_task["task-original"])
+        self.assertIsNone(w._fleet_receipt_assignment(
+            {"worker_id": "unknown", "task_id": "unknown"}, by_worker, by_task))
 
     def test_task_adoption_retirement_fence_stays_headless_only(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -190,6 +217,58 @@ class RetiredFleet(unittest.TestCase):
         self.assertEqual([item["task_id"] for item in page["assignments"]], ["task-free"])
         self.assertEqual(rows["task-old"]["owner"], old["worker_id"])
         self.assertEqual(rows["task-old"]["status"], "pending")
+
+    def test_duplicate_live_receipts_for_one_task_each_consume_capacity(self):
+        manifest = {"run_id": "fleet-duplicate", "head_nodes": ["node-a"],
+                    "release": "a"*40, "tasks": [
+                        {"id": "task-live", "node": "node-a", "title": "Live", "scope": "WS-LIVE", "task": "live"},
+                        {"id": "task-free", "node": "node-a", "title": "Free", "scope": "WS-FREE", "task": "free"},
+                    ]}
+        plan = dict(w._fleet_plan(manifest, "node-a"), target=2)
+        assignments = {row["task_id"]: row for row in plan["assignments"]}
+        first = dict(state="cli_started", generation="old", execution="interactive",
+                     worker_id=assignments["task-live"]["worker_id"], task_id="task-live",
+                     launch_id="1"*64, cli_pid=41000001, bootstrap_pid=41000002, socket="/socket")
+        second = dict(state="cli_started", generation="old", execution="legacy",
+                      worker_id="retired-worker", task_id="task-live", current_task_id="task-live",
+                      launch_id="2"*64, cli_pid=41000003, bootstrap_pid=41000004, socket="/socket")
+        receipts = [first, second]
+        rows = {task["id"]: dict(task, status="pending", owner="") for task in manifest["tasks"]}
+        rows["task-live"]["owner"] = first["worker_id"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "state.json").write_text(json.dumps({"agents": {}}))
+            def proc(path):
+                if path in {"/proc/41000001", "/proc/41000002", "/proc/41000003", "/proc/41000004"}:
+                    return object()
+                raise FileNotFoundError(path)
+            with patch.object(w, "_current_boot_id", return_value=self.CURRENT_BOOT), \
+                 patch.object(w, "_current_boot_time", return_value=self.CURRENT_BTIME), \
+                 patch.object(w, "_tmux", return_value=""), patch.object(w.os, "stat", side_effect=proc):
+                views = w._fleet_capacity_receipt_views(
+                    dict(generation="new", socket="/socket", ui={}), receipts, root)
+        plan["extra_active_receipt_count"] = w._fleet_attach_capacity_receipts(plan, receipts, views)
+        page = w._fleet_window(plan, manifest, ([rows["task-free"]], rows))
+        self.assertEqual(page["active_count"], 2)
+        self.assertFalse(page["assignments"])
+
+    def test_previous_generation_live_receipt_keeps_capacity_after_task_completion(self):
+        manifest = {"run_id": "fleet-completed-live", "head_nodes": ["node-a"],
+                    "release": "a"*40, "tasks": [
+                        {"id": "task-done", "node": "node-a", "title": "Done", "scope": "WS-DONE", "task": "done"},
+                        {"id": "task-next", "node": "node-a", "title": "Next", "scope": "WS-NEXT", "task": "next"},
+                    ]}
+        plan = dict(w._fleet_plan(manifest, "node-a"), target=1, _capacity_generation="new")
+        assignment = next(row for row in plan["assignments"] if row["task_id"] == "task-done")
+        assignment["receipt"] = dict(state="cli_started", generation="old", execution="interactive",
+                                     worker_id=assignment["worker_id"], task_id="task-done")
+        rows = {"task-done": dict(id="task-done", status="completed", owner=assignment["worker_id"],
+                                  verification_evidence="reviewed"),
+                "task-next": dict(id="task-next", status="pending", owner="")}
+        page = w._fleet_window(plan, manifest, ([rows["task-next"]], rows))
+        self.assertEqual(page["active_count"], 1)
+        self.assertEqual(page["verified_count"], 1)
+        self.assertFalse(page["assignments"])
 
 
 class Plan(unittest.TestCase):
