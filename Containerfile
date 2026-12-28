@@ -246,6 +246,7 @@ ARG MIOS_PROFILES_DEFAULT=full
 ARG MIOS_BAKE_BOUND_IMAGES=1
 ARG MIOS_DESKTOP_FLATPAKS=
 ARG MIOS_SPLASH=console
+ARG MIOS_COMPLIANCE_OFFLINE=1
 LABEL io.mios.profile="${MIOS_PROFILES_DEFAULT}" io.mios.core.id="sha256:${CORE_IMAGE}" io.mios.core.manifest="${CORE_MANIFEST_DIGEST}"
 RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     --mount=type=cache,dst=/var/cache/libdnf5,sharing=locked \
@@ -305,3 +306,12 @@ CMD ["/sbin/init"]
 RUN set -eu; \
     skips="$(python3 -c 'import tomllib;t=tomllib.load(open("/usr/share/mios/mios.toml","rb"));print(" ".join("--skip "+n for n in t.get("build",{}).get("lint",{}).get("skip",[])))')"; \
     bootc container lint --fatal-warnings ${skips}
+
+# BOOT-02: OpenSCAP / oscap-im compliance gate driven solely by [compliance] in mios.toml.
+# Skip rules live exclusively in [compliance].oscap_skip_rules (never hardcoded here).
+# Offline builds without SCAP content defer gracefully when MIOS_COMPLIANCE_OFFLINE=1.
+RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
+    set -eu; \
+    offline_flag=""; \
+    if [ "${MIOS_COMPLIANCE_OFFLINE}" = "1" ]; then offline_flag="--allow-missing-scap"; fi; \
+    python3 /ctx/automation/lib/oscap-im-gate.py --toml /usr/share/mios/mios.toml --root / ${offline_flag}
