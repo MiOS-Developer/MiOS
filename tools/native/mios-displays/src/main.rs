@@ -868,7 +868,11 @@ struct Tiers {
 /// drop-in tiers (the vendor and monolith tiers stay the deployed ones) so a candidate
 /// layout is rendered before anything live changes.
 fn projection_lines(staged: Option<&Tiers>) -> Result<Vec<String>, String> {
-    let mut cmd = Command::new("mios-gen");
+    projection_lines_with(Path::new("mios-gen"), staged)
+}
+
+fn projection_lines_with(bin: &Path, staged: Option<&Tiers>) -> Result<Vec<String>, String> {
+    let mut cmd = Command::new(bin);
     cmd.args(["render-hyprland", "--root", "/", "--runtime"])
         .stdin(Stdio::null());
     if let Some(t) = staged {
@@ -1684,7 +1688,59 @@ mod save_tests {
         assert!(!t.host().exists());
     }
 
-    /// The real projection over a temp host tier, when mios-gen is installed (host runs).
+    fn workspace_mios_gen() -> PathBuf {
+        if let Some(bin) = env::var_os("MIOS_GEN_BIN").filter(|v| !v.is_empty()) {
+            return PathBuf::from(bin);
+        }
+        let exe = env::current_exe().unwrap();
+        let profile = if exe
+            .components()
+            .any(|c| c.as_os_str() == "release")
+        {
+            "release"
+        } else {
+            "debug"
+        };
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let workspace_manifest = manifest_dir.parent().unwrap().join("Cargo.toml");
+        let target_dir = env::var_os("CARGO_TARGET_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                exe.ancestors()
+                    .find(|p| p.join("CACHEDIR.TAG").is_file())
+                    .map(Path::to_path_buf)
+            })
+            .unwrap_or_else(|| manifest_dir.parent().unwrap().join("target"));
+        let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let mut build = Command::new(cargo);
+        build
+            .args(["build", "--offline", "-j", "2", "--manifest-path"])
+            .arg(&workspace_manifest)
+            .args(["-p", "mios-gen", "--bin", "mios-gen"])
+            .env("CARGO_TARGET_DIR", &target_dir);
+        if profile == "release" {
+            build.arg("--release");
+        }
+        let status = build.status().expect("build workspace mios-gen");
+        assert!(status.success(), "cargo build -p mios-gen failed: {status}");
+        [
+            target_dir.join(profile).join("mios-gen"),
+            target_dir
+                .join("x86_64-unknown-linux-musl")
+                .join(profile)
+                .join("mios-gen"),
+            target_dir
+                .join("aarch64-unknown-linux-musl")
+                .join(profile)
+                .join("mios-gen"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| panic!("workspace mios-gen binary missing under {}", target_dir.display()))
+    }
+
+    /// The real projection over a temp host tier, using the workspace mios-gen.
     #[test]
     fn real_projection_renders_the_staged_candidate() {
         let mut saved = Monitors::new();
@@ -1774,14 +1830,15 @@ mod save_tests {
             );
         }
 
+        let mios_gen = workspace_mios_gen();
         // Only where a mios-gen with render-hyprland projects the deployed tiers (the host,
         // not the build container's older toolchain image).
-        if projection_lines(None).is_err() {
+        if projection_lines_with(&mios_gen, None).is_err() {
             eprintln!("skip: no working mios-gen render-hyprland here");
             return;
         }
         let t = TempTiers::new("real");
-        let project = |s: Option<&Tiers>| projection_lines(Some(s.unwrap_or(&t.tiers)));
+        let project = |s: Option<&Tiers>| projection_lines_with(&mios_gen, Some(s.unwrap_or(&t.tiers)));
         let good = migrated;
         let (path, _, lines) = save_to(
             &t.tiers,
