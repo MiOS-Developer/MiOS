@@ -82,38 +82,6 @@ _letta_dispatch_handler = None
 _client_env = None          # grounding._client_env: who a request is for, read as the chat reads it
 _client_env_var = None      # the ContextVar the permission checks (mios_policy._match_user_cfg) read
 
-def _emit_dispatch_dedup_event(tool: str, args: dict,
-                               session_id: "Optional[str]") -> None:
-    """Audit the single-flight collapse as the same `action_repeat_dedup`
-    event the DAG cross-level guard emits -- one observability shape for both
-    dedup paths (MiOS spec). Uses the module's injected event-DB writers."""
-    try:
-        _db_fire(_db_post(_db_create("event", {
-            "source": "mios-agent-pipe",
-            "kind": "action_repeat_dedup",
-            "severity": "info",
-            "summary": f"single-flight collapse: {tool}",
-            "payload": {"tool": tool, "mode": "concurrent_single_flight"},
-        }, now_fields=("ts",))))
-    except Exception:
-        pass
-
-def _record_dispatch_tool_call_row(tool: str, result: dict,
-                                   session_id: "Optional[str]") -> None:
-    try:
-        _row = {
-            "tool": str(result.get("tool") or tool or ""),
-            "args": result.get("args") if isinstance(result.get("args"), dict) else {},
-            "result_preview": (result.get("output") or "")[:500],
-            "success": bool(result.get("success")),
-            "latency_ms": int(result.get("latency_ms", 0) or 0),
-            "tainted": bool(result.get("tainted")),
-            "taint_reason": (result.get("taint_reason") or "") or None,
-        }
-        _db_fire(_db_post(tool_call_sql(_db_create, _row, session_id)))
-    except Exception:  # noqa: BLE001 -- degrade-open: verb already ran; audit is best-effort
-        pass
-
 def configure(*, verb_catalog=None, verb_arg_synonyms=None,
               high_privilege_verbs=None, launch_verbs=None,
               web_dispatch_jitter_s=None, dispatch_dedup=None,
@@ -489,143 +457,6 @@ async def _dispatch_mios_verb_live(
     finally:
         _dispatch_inflight.pop(key, None)
 
-def _conversation_of(session_id: "Optional[str]") -> str:
-    """The chat's own tool calls name no session, so the conversation key stands in for it."""
-    return session_id or (_conv_key_var.get() if _conv_key_var is not None else "") or ""
-
-async def _read_untrusted_before(session_id: "Optional[str]") -> bool:
-    scope = _conversation_of(session_id)
-    if not scope:
-        return False
-    return bool(read_untrusted(scope)) or (await _session_is_tainted(scope))[0]
-
-def _emit_ro2_event(tool: str, args: dict, session_id: "Optional[str]",
-                    verdict: "mios_ruleof2.RuleOfTwoVerdict", *, blocked: bool) -> None:
-    try:
-        _db_fire(_db_post(_db_create("event", {
-            "source": "agent-pipe",
-            "kind": "rule_of_two_block" if blocked else "rule_of_two_audit",
-            "severity": "high" if blocked else "warn",
-            "summary": (f"rule-of-two {'BLOCK' if blocked else 'audit'}: {tool} holds "
-                        f"all 3 (untrusted-input + sensitive-access + state-change)"),
-            "payload": {
-                "tool": tool, "args": args,
-                "rule_of_two": verdict.to_dict(),
-                "agent": (_dispatch_agent_var.get() if _dispatch_agent_var else "") or "",
-            },
-        }, now_fields=("ts",))))
-    except Exception:  # noqa: BLE001 -- audit is best-effort; never breaks dispatch
-        pass
-
-async def _rule_of_two_gate(tool: str, args: dict, *,
-                            session_id: "Optional[str]" = None) -> "Optional[dict]":
-    try:
-        mode = mios_ruleof2.normalize_mode(RULE_OF_TWO_MODE)
-        if mode == mios_ruleof2.MODE_OFF:
-            return None
-        vmeta = _VERB_CATALOG.get(tool) or {}
-        a_tainted = await _read_untrusted_before(session_id)
-        verdict = mios_ruleof2.evaluate(
-            session_tainted=a_tainted,
-            permission_tier=vmeta.get("permission"),
-            sensitive=vmeta.get("sensitive"),
-            mode=mode)
-        if not verdict.all_three:
-            return None  # <=2 of {A,B,C} -> the invariant holds -> proceed
-        if mode == mios_ruleof2.MODE_AUDIT:
-            _emit_ro2_event(tool, args, session_id, verdict, blocked=False)
-            return None  # non-blocking: observe before enforce
-        approved = False
-        try:
-            if _hitl_approved_var is not None:
-                _appr = _hitl_approved_var.get()
-                approved = bool(_appr) and _appr == _pending_hash(tool, args or {})
-        except Exception:  # noqa: BLE001
-            approved = False
-        if mios_hitl.decide(ro2_block=True, approved=approved) != mios_hitl.BLOCK:
-            return None  # approved -> downgraded -> proceed
-        _ah = _pending_hash(tool, args or {})
-        try:
-            _hitl_record_pending(tool, args or {}, _ah, _conversation_of(session_id))
-        except Exception:  # noqa: BLE001 -- recording is best-effort; the block still holds
-            pass
-        _emit_ro2_event(tool, args, session_id, verdict, blocked=True)
-        _res = mios_hitl.block_result(tool, args, _ah)
-        _res["rule_of_two_blocked"] = True
-        return _res
-    except Exception:  # noqa: BLE001 -- degrade-open: any error -> existing gate behaviour
-        return None
-
-def _emit_quarantine_event(tool: str, args: dict, session_id: "Optional[str]",
-                           verdict: "mios_quarantine.QuarantineVerdict", *,
-                           blocked: bool) -> None:
-    try:
-        _db_fire(_db_post(_db_create("event", {
-            "source": "agent-pipe",
-            "kind": "quarantine_block" if blocked else "quarantine_audit",
-            "severity": "high" if blocked else "warn",
-            "summary": (f"quarantine {'BLOCK' if blocked else 'audit'}: {tool} -- "
-                        f"untrusted content drives a privileged "
-                        f"(sensitive-read OR state-change) action"),
-            "payload": {
-                "tool": tool, "args": args,
-                "quarantine": verdict.to_dict(),
-                "agent": (_dispatch_agent_var.get() if _dispatch_agent_var else "") or "",
-            },
-        }, now_fields=("ts",))))
-    except Exception:  # noqa: BLE001 -- audit is best-effort; never breaks dispatch
-        pass
-
-async def _quarantine_gate(tool: str, args: dict, *,
-                           session_id: "Optional[str]" = None) -> "Optional[dict]":
-    try:
-        mode = mios_quarantine.normalize_mode(QUARANTINE_MODE)
-        if mode == mios_quarantine.MODE_OFF:
-            return None
-        vmeta = _VERB_CATALOG.get(tool) or {}
-        a_tainted = await _read_untrusted_before(session_id)
-        if session_id:
-            if not a_tainted and mios_scratchpad.SQLITE_VEC_ENABLE:
-                scratchpad_dir = os.environ.get("MIOS_CONVERGE_MEMORY_SCRATCHPAD_DIR", "/tmp")
-                if mios_scratchpad.has_tainted(session_id, scratchpad_dir):
-                    a_tainted = True
-
-        sensitive = bool(vmeta.get("sensitive"))
-        is_side_effecting = mios_ruleof2.is_state_change(vmeta.get("permission"))
-        if tool == "open_url" and _is_external_url(str((args or {}).get("url", ""))):
-            is_side_effecting = True
-
-        verdict = mios_quarantine.evaluate(
-            session_tainted=a_tainted,
-            permission_tier="write" if is_side_effecting else vmeta.get("permission"),
-            sensitive=sensitive,
-            mode=mode)
-        if not verdict.bites:
-            return None  # untainted OR non-privileged -> nothing to quarantine -> proceed
-        if mode == mios_quarantine.MODE_AUDIT:
-            _emit_quarantine_event(tool, args, session_id, verdict, blocked=False)
-            return None  # non-blocking: observe before enforce
-        approved = False
-        try:
-            if _hitl_approved_var is not None:
-                _appr = _hitl_approved_var.get()
-                approved = bool(_appr) and _appr == _pending_hash(tool, args or {})
-        except Exception:  # noqa: BLE001
-            approved = False
-        if mios_hitl.decide(quarantine_block=True, approved=approved) != mios_hitl.BLOCK:
-            return None  # approved -> downgraded -> proceed
-        _ah = _pending_hash(tool, args or {})
-        try:
-            _hitl_record_pending(tool, args or {}, _ah, _conversation_of(session_id))
-        except Exception:  # noqa: BLE001 -- recording is best-effort; the block still holds
-            pass
-        _emit_quarantine_event(tool, args, session_id, verdict, blocked=True)
-        _res = mios_hitl.block_result(tool, args, _ah)
-        _res["quarantine_blocked"] = True
-        return _res
-    except Exception:  # noqa: BLE001 -- degrade-open: any error -> existing gate behaviour
-        return None
-
 async def _dispatch_mios_verb_inner(
     tool: str, args: dict, *,
     session_id: Optional[str] = None,
@@ -932,3 +763,14 @@ async def dispatch_verb(body: dict, request: Request) -> JSONResponse:
     result = await dispatch_mios_verb(tool, args, session_id=session)
     _record_dispatch_tool_call_row(tool, result, session)
     return JSONResponse(result)
+
+from mios_dispatch_gates import (  # noqa: E402,F401
+    _emit_dispatch_dedup_event,
+    _record_dispatch_tool_call_row,
+    _conversation_of,
+    _read_untrusted_before,
+    _emit_ro2_event,
+    _rule_of_two_gate,
+    _emit_quarantine_event,
+    _quarantine_gate,
+)
