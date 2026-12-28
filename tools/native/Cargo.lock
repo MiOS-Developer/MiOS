@@ -2269,6 +2269,7 @@ dependencies = [
  "mios-service-core",
  "serde_json",
  "sha2",
+ "shlex 2.0.1",
  "signal-hook",
  "tempfile",
  "toml",

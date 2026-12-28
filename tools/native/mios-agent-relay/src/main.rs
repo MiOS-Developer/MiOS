@@ -5166,6 +5166,65 @@ fn workspace_menu(request: &Value) -> Result<Value, Box<dyn std::error::Error>> 
     }
 }
 
+// Parse data only: never invoke a shell, create a registry, or acquire a lease.
+fn agent_command(request: &Value) -> Result<Value, String> {
+    let command = request["command"].as_str().ok_or("command must be text")?;
+    let mut lexer = shlex::Shlex::new(command);
+    let words: Vec<String> = lexer.by_ref().collect();
+    if lexer.had_error || words.iter().any(|s| s.contains('\0')) {
+        return Err("invalid command quoting or NUL".into());
+    }
+    let args: Vec<&str> = words.iter().map(String::as_str).collect();
+    let id_ok = |id: &str| {
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    };
+    match args.as_slice() {
+        ["/agent", "list"] => Ok(json!({"operation":"list"})),
+        ["/agent", "status" | "stop", id] if id_ok(id) => {
+            Ok(json!({"operation":args[1], "agent_id":id}))
+        }
+        ["/agent", "send", id, message @ ..] if id_ok(id) && !message.is_empty() => {
+            let message = message.join(" ");
+            if message.trim().is_empty() { return Err("send requires a message".into()); }
+            Ok(json!({"operation":"send", "to":id,"message":message}))
+        }
+        ["/agent", "spawn", name, rest @ ..] => {
+            let catalog = request["catalog"].as_array().ok_or("missing SSOT catalog")?;
+            let row = catalog.iter().find(|row| row["name"].as_str() == Some(name))
+                .ok_or("agent name is absent from the SSOT catalog")?;
+            let expected = if row["kind"] == "cloud" { "cloud" } else { "local" };
+            let mut backend = None;
+            let mut task = None;
+            let mut index = 0;
+            while index < rest.len() {
+                match rest[index] {
+                    "--backend" if backend.is_none() && index + 1 < rest.len() => {
+                        backend = Some(rest[index + 1]); index += 2;
+                    }
+                    "--task" if task.is_none() => {
+                        index += 1;
+                        let start = index;
+                        while index < rest.len() && !rest[index].starts_with("--") { index += 1; }
+                        if start == index { return Err("spawn requires nonempty --task text".into()); }
+                        task = Some(rest[start..index].join(" "));
+                    }
+                    _ => return Err("unknown, repeated or missing spawn option".into()),
+                }
+            }
+            let task = task.filter(|v| !v.trim().is_empty()).ok_or("spawn requires --task")?;
+            let backend = backend.unwrap_or(expected);
+            if !matches!(backend, "local" | "cloud") || backend != expected {
+                return Err("backend does not match the SSOT catalog entry".into());
+            }
+            Ok(json!({"operation":"spawn","name":name,"task":task,"backend":backend}))
+        }
+        _ => Err("usage: /agent list | spawn <name> --task <text> [--backend local|cloud] | status <id> | send <id> <message> | stop <id>".into()),
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).is_some_and(|a| a == "--status-segment") {
@@ -5189,6 +5248,14 @@ fn main() {
         workspace_hook::key_main(&args);
     }
     let result = (|| -> Result<Value, Box<dyn std::error::Error>> {
+        if args.len() == 2 && args[1] == "--agent-command" {
+            let mut raw = String::new();
+            std::io::stdin()
+                .take(2 * 1024 * 1024)
+                .read_to_string(&mut raw)?;
+            return agent_command(&serde_json::from_str(&raw)?)
+                .map_err(|e| std::io::Error::other(e).into());
+        }
         if args.len() == 2 && args[1] == "--workspace-menu" {
             let mut raw = String::new();
             std::io::stdin()
@@ -5257,6 +5324,56 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn agent_commands_parse_data_without_shell_expansion() {
+        let parse = |command: &str| {
+            agent_command(&json!({"command":command,
+            "catalog":[{"name":"worker","kind":"native"},{"name":"remote","kind":"cloud"}]}))
+        };
+        assert_eq!(parse("/agent list").unwrap(), json!({"operation":"list"}));
+        assert_eq!(
+            parse("/agent status lane-15-x570").unwrap()["agent_id"],
+            "lane-15-x570"
+        );
+        assert_eq!(
+            parse("/agent stop lane-15-x570").unwrap()["operation"],
+            "stop"
+        );
+        assert_eq!(
+            parse("/agent send lane-15-x570 '$(id); literal'").unwrap()["message"],
+            "$(id); literal"
+        );
+        assert_eq!(
+            parse("/agent spawn worker --task review the docs").unwrap()["task"],
+            "review the docs"
+        );
+        assert_eq!(
+            parse("/agent spawn remote --backend cloud --task 'review --flags'").unwrap()
+                ["backend"],
+            "cloud"
+        );
+        for invalid in [
+            "/agent",
+            "/agents list",
+            "/agent list extra",
+            "/agent status ../worker",
+            "/agent send worker",
+            "/agent send worker ''",
+            "/agent spawn worker",
+            "/agent spawn unknown --task test",
+            "/agent spawn worker --task test --backend cloud",
+            "/agent spawn remote --task test --backend local",
+            "/agent spawn worker --task ''",
+            "/agent spawn worker --task test --unknown option",
+            "/agent spawn worker --task 'unterminated",
+            "/agent spawn worker --task test --backend local --backend local",
+        ] {
+            assert!(
+                parse(invalid).is_err(),
+                "accepted invalid command: {invalid}"
+            );
+        }
+    }
     #[test]
     fn chooser_keeps_intro_choices_and_hints_visible_at_portrait_sizes() {
         let request = json!({"workspace":{"window_name":"MiOS AI", "introduction":"Choose a head CLI.",

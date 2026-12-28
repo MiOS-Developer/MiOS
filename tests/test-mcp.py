@@ -1218,6 +1218,37 @@ class TestAgentCliCatalog(unittest.TestCase):
         for expected in expected_tools:
             self.assertIn(expected, tool_names, f"Expected agent tool '{expected}' missing from SSOT catalog")
 
+    def test_command_adapter_reuses_relay_and_never_acquires_identity(self):
+        module = self.server_mod
+        plans = [({"operation":"list"}, "mios_agent_list", {}),
+                 ({"operation":"status","agent_id":"worker"}, "mios_agent_status", {"agent_id":"worker","action":"get"}),
+                 ({"operation":"send","to":"worker","message":"review"}, "mios_agent_send",
+                  {"agent_id":"head","token":"fixture-only","to":"worker","message":"review"})]
+        for plan, tool, arguments in plans:
+            process = types.SimpleNamespace(returncode=0, stdout=json.dumps({"ok":True,"result":plan}))
+            with patch.object(module.subprocess, "run", return_value=process), patch.object(module, "_agent_relay_call", return_value={"agents":[]}) as relay:
+                module._agent_command_call({"command":"fixture", "agent_id":"head", "token":"fixture-only"})
+                relay.assert_called_once_with(tool, arguments)
+        for operation in ("spawn", "stop", "send"):
+            process = types.SimpleNamespace(returncode=0, stdout=json.dumps({"ok":True,"result":{"operation":operation}}))
+            with patch.object(module.subprocess, "run", return_value=process), patch.object(module, "_agent_relay_call") as relay:
+                with self.assertRaisesRegex(RuntimeError, "unavailable|existing private"):
+                    module._agent_command_call({"command":"fixture"})
+                relay.assert_not_called()
+
+    def test_chat_agent_command_uses_only_declared_local_source(self):
+        cfg = {"agents":{"enabled":True,"command_server":"local-fixture"}}
+        local = "mcp.local-fixture.mios_agent_command"
+        remote = "mcp.remote-fixture.mios_agent_command"
+        with patch.object(mios_mcp, "_toml_section", return_value=cfg), patch.object(mios_mcp, "_MCP_CLIENT_TOOLS", {
+                local:{"transport":"stdio"}, remote:{"transport":"http"}}), patch.object(mios_mcp, "_mcp_call_tool", new_callable=mock.AsyncMock, return_value={"agents":[]}) as call:
+            self.assertEqual(_run_async(mios_mcp.dispatch_agent_command("/agent list")), {"agents":[]})
+            call.assert_awaited_once_with(local, {"command":"/agent list"})
+        for registry in ({remote:{"transport":"http"}}, {local:{"transport":"http"}}):
+            with patch.object(mios_mcp, "_toml_section", return_value=cfg), patch.object(mios_mcp, "_MCP_CLIENT_TOOLS", registry), patch.object(mios_mcp, "_mcp_call_tool", new_callable=mock.AsyncMock) as call:
+                self.assertIn("error", _run_async(mios_mcp.dispatch_agent_command("/agent list")))
+                call.assert_not_awaited()
+
     def test_tool_schema_conformance(self):
         """Verify each tool entry conforms to the schema with required templates and metadata."""
         cfg = self.server_mod._agent_cli_config()

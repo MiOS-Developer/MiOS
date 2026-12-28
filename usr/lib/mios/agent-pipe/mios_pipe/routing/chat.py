@@ -1224,6 +1224,24 @@ async def chat_completions_logic(request: Request) -> Any:
             body.setdefault("chat_template_kwargs", {"enable_thinking": False})
         return await _plain_chat_complete(body)
 
+    # Explicit commands do not enter model planning, replay, or automatic retry.
+    # Tool-free requests already returned above; normal ingress auth still applies.
+    if (isinstance(messages[-1], dict) and messages[-1].get("role") == "user"
+            and _last_raw_user.strip().split(maxsplit=1)[:1] == ["/agent"]):
+        if _INGRESS_KEY:
+            credential = (request.headers.get("authorization") or "").removeprefix("Bearer ").strip()
+            from mios_pipe.access.authn import _check_inbound_principal
+            if credential != _INGRESS_KEY and not _check_inbound_principal(credential):
+                return JSONResponse(status_code=401, content={"error": {
+                    "message": "unauthorized", "type": "invalid_request_error"}})
+        from mios_mcp import dispatch_agent_command
+        try:
+            result = await dispatch_agent_command(_last_raw_user.strip())
+        except Exception:
+            result = {"error": "node-local agent command failed; inspect the private service status"}
+        return _location_prompt_response(json.dumps(result), streaming=streaming,
+            chat_id=f"chatcmpl-{uuid.uuid4().hex[:24]}", model=body.get("model") or BACKEND_MODEL)
+
     gateway_cfg = _toml_section("gateway") or {}
     meta = body.get("metadata") or {}
     session_id = str(meta.get("chat_id") or meta.get("session_id") or "")

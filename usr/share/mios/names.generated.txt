@@ -1732,6 +1732,7 @@ mcp.conformance.unknown_session_status  MIOS_MCP_CONFORMANCE_UNKNOWN_SESSION_STA
 mcp.conformance.schema_boundary  MIOS_MCP_CONFORMANCE_SCHEMA_BOUNDARY
 mcp.conformance.endpoints  MIOS_MCP_CONFORMANCE_ENDPOINTS
 mcp.agents.enabled  MIOS_MCP_AGENTS_ENABLED
+mcp.agents.command_server  MIOS_MCP_AGENTS_COMMAND_SERVER
 mcp.agents.binary  MIOS_MCP_AGENTS_BINARY
 mcp.agents.state_directory  MIOS_MCP_AGENTS_STATE_DIRECTORY
 mcp.agents.external_registration_kinds  MIOS_MCP_AGENTS_EXTERNAL_REGISTRATION_KINDS

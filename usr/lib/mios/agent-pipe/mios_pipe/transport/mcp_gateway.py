@@ -583,6 +583,22 @@ async def _mcp_client_startup() -> None:
 # Dynamic Tool Call Dispatcher
 # ---------------------------------------------------------------------------
 
+async def dispatch_agent_command(command: str) -> dict:
+    """Use the declared node-local MCP source; never discover a remote fallback."""
+    cfg = (_toml_section("mcp") or {}).get("agents", {})
+    sid = cfg.get("command_server") if cfg.get("enabled") else None
+    if not sid:
+        return {"error": "node-local agent command source is not configured"}
+    key = f"mcp.{sid}.mios_agent_command"
+    async with _MCP_CLIENT_LOCK:
+        info = _MCP_CLIENT_TOOLS.get(key)
+    if not info or info.get("transport") != "stdio":
+        return {"error": "node-local agent command tool is unavailable"}
+    # Chat carries no relay lease. Mutations requiring a private caller identity
+    # fail closed in the MCP adapter until the authenticated binding is supplied.
+    return await _mcp_call_tool(key, {"command": command})
+
+
 async def dispatch_tool_call(server_id: str, tool_name: str, arguments: dict, timeout_s: float = 120.0) -> dict:
     """Dispatch an execution call directly to a target MCP server by ID and tool name."""
     sid = server_id.strip()

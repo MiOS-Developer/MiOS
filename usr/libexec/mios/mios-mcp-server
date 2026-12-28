@@ -2784,6 +2784,7 @@ def _agent_relay_tools():
     if not cfg.get("enabled"):
         return []
     operations = {
+        "command": ("Parse /agent commands with the native relay and reuse its tools. List/status are read-only; send requires the caller's existing private lease. Spawn/stop remain unavailable until the native lifecycle contract is installed. Never place credentials in command text.", {"command":"string","agent_id":"string","token":"string","message_id":"string"}, ["command"]),
         "register": ("Register this running session with a workspace role (head, worker or operator); keep the returned lease private and refresh it with receive calls. An agent_id names a session, not an installed CLI.", {"agent_id":"string", "kind":"string", "role":"string", "workspace_id":"string", "label":"string", "token":"string", "parent_agent_id":"string", "session_name":"string", "node":"string"}, ["agent_id","kind"]),
         "list": ("List registered live agent sessions with their roles, workspaces and pending message counts. Not A2A model services.", {}, []),
         "observe": ("Read the human-observable agent/tmux snapshot: registrations, message receipts, pane metadata; never leases, credentials, bodies or terminal text. A pane is no proof of relay use. scope=global adds MiOS-MCP sources; local avoids recursion.", {"scope":"string"}, []),
@@ -2886,6 +2887,36 @@ def _external_registration_kinds():
     return kinds
 
 
+def _agent_command_call(arguments):
+    cfg = mios_toml.load_merged()["mcp"]["agents"]
+    process = subprocess.run([cfg["binary"], "--agent-command"],
+        input=json.dumps({"command": arguments["command"], "catalog": _agent_cli_config()["tools"]}),
+        capture_output=True, text=True, timeout=15)
+    try:
+        reply = json.loads(process.stdout)
+    except (ValueError, TypeError):
+        raise RuntimeError("native agent command parser unavailable") from None
+    if process.returncode or not reply.get("ok"):
+        raise ValueError(reply.get("error") or "invalid agent command")
+    plan = reply["result"]
+    operation = plan["operation"]
+    if operation in {"spawn", "stop"}:
+        raise RuntimeError("native agent lifecycle unavailable: " + operation)
+    if operation == "list":
+        result = _agent_relay_call("mios_agent_list", {})
+        return {**result, "catalog": [{"name": row["name"], "backend":
+            "cloud" if row["kind"] == "cloud" else "local"} for row in _agent_cli_config()["tools"]]}
+    if operation == "status":
+        return _agent_relay_call("mios_agent_status", {"agent_id": plan["agent_id"], "action": "get"})
+    if operation == "send":
+        if not arguments.get("agent_id") or not arguments.get("token"):
+            raise RuntimeError("send requires the caller's existing private relay identity; do not register or paste a lease into chat")
+        call = {key: arguments[key] for key in ("agent_id", "token", "message_id") if key in arguments}
+        call.update(to=plan["to"], message=plan["message"])
+        return _agent_relay_call("mios_agent_send", call)
+    raise ValueError("unsupported agent command")
+
+
 def _agent_relay_call(name, arguments, *, external_local_stdio=False):
     cfg = mios_toml.load_merged()["mcp"]["agents"]
     tool = next((row for row in _agent_relay_tools() if row["name"] == name), None)
@@ -2902,6 +2933,8 @@ def _agent_relay_call(name, arguments, *, external_local_stdio=False):
                          "Use this session's tools/list schema. Never copy another session's credentials.")
     if any(not isinstance(value, str) for value in arguments.values()):
         raise ValueError("Agent relay arguments must be strings")
+    if name == "mios_agent_command":
+        return _agent_command_call(arguments)
     action = name.removeprefix("mios_agent_")
     subaction = arguments.get("action")
     request = {**arguments, "action":action, "config":cfg}

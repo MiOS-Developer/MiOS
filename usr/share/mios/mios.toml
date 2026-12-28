@@ -3445,6 +3445,7 @@ fields = [
   { key = "image.sidecars.crowdsec", text = "IPS dashboard" },
   { key = "image.sidecars.pxe_hub", text = "Matchbox PXE" },
   { key = "image.sidecars.bib_alpine", text = "Build helper" },
+  { key = "mcp.agents.command_server", label = "Node-local MCP source for /agent commands" },
   { key = "agent_pipe.stream_keepalive_s", label = "Chat stream keepalive interval (seconds)", min = 1 },
   { key = "agent_pipe.enable", text = "Master toggle" },
   { key = "ttyd.enable", text = "Master toggle" },
@@ -7759,6 +7760,7 @@ endpoints = [
 # Versions float under Law 7; installed versions are recorded in the image SBOM.
 [mcp.agents]
 enabled = true
+command_server = "mios_terminal" # node-local MCP source for chat /agent commands
 binary = "/usr/libexec/mios/mios-agent-relay"
 state_directory = "mios/agent-relay"
 # Registration-only external sessions are never local launch commands. Host policy only.
