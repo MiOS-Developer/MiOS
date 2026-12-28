@@ -273,6 +273,16 @@ def test_4_negative_control_corrupted_and_zero_frames() -> None:
                 assert not revoked and pcm == tone and vad.speech_frames == 2
     assert_pass("Explicit Stop scored the exact buffered tail and revocation refused it")
 
+    live = mas._LiveTranscript()
+    assert live.update("Front senator", stopped=False, paused=False) == "Front senator"
+    assert live.update("Front center.", stopped=False, paused=False) == "center."
+    assert live.chunk() == ("Front", True)
+    assert live.update("Front center.", stopped=False, paused=True) == ""
+    assert live.chunk() == (" center.", True)
+    assert live.update("Front center. Left.", stopped=True, paused=False) == ""
+    assert live.chunk() == (" Left.", False)
+    assert_pass("Live agreement discarded the unstable suffix and appended the final remainder once")
+
 
 # ==============================================================================
 # Test 5: Quadlet container syntax validation

@@ -11,6 +11,7 @@ buffering with sub-150ms token latency targets, and bridges to local Whisper STT
 from __future__ import annotations
 
 import argparse
+import functools
 import http.client
 import io
 import ipaddress
@@ -71,7 +72,8 @@ def _resolve_whisper_url() -> str:
 
 
 DEFAULT_SOCKET_PATH = "/run/mios/audio-stream.sock"
-DEFAULT_WHISPER_URL = _resolve_whisper_url()
+# The dock must start capture before slow model configuration lookups.
+DEFAULT_WHISPER_URL = "" if __name__ == "__main__" and sys.argv[1:2] == ["dictate"] else _resolve_whisper_url()
 DEFAULT_VAD_THRESHOLD = 0.015
 DEFAULT_BUFFER_SECONDS = 5.0
 LATENCY_TARGET_MS = 150.0
@@ -675,28 +677,26 @@ class AudioStreamIngress:
 # CLI Entry Point & Subcommands
 # ==============================================================================
 
-def _microphones():
-    """Enumerate physical inputs. Never use a sink monitor or follow a changing default."""
-    graph = json.loads(subprocess.check_output(
-        ["/usr/bin/pw-dump"], timeout=2, stderr=subprocess.DEVNULL))
-    devices = {obj["id"] for obj in graph if obj["type"] == "PipeWire:Interface:Device"
-               and obj["info"]["props"].get("device.api") in {"alsa", "bluez5"}}
-    sources = []
-    for obj in graph:
-        if obj["type"] != "PipeWire:Interface:Node":
+def _selected_microphone():
+    """Validate only the dock's cached id. A recycled node id must never redirect capture."""
+    node, serial = os.environ["MIOS_OSK_SOURCE"].split(":")
+    if not (node.isdecimal() and serial.isdecimal() and int(node) and int(serial)):
+        raise PermissionError
+    objects = json.loads(subprocess.check_output(
+        ["/usr/bin/pw-dump", node], timeout=0.6, stderr=subprocess.DEVNULL))
+    for obj in objects:
+        if obj["type"] != "PipeWire:Interface:Node" or str(obj["id"]) != node:
             continue
         props = obj["info"]["props"]
-        serial = str(props.get("object.serial", ""))
-        if (props.get("media.class") != "Audio/Source" or not serial.isdecimal()
-                or int(props.get("device.id", -1)) not in devices
-                or props.get("node.virtual") or props.get("stream.capture.sink")):
-            continue
+        if (str(props.get("object.serial")) != serial or props.get("media.class") != "Audio/Source"
+                or props.get("device.api") not in {"alsa", "bluez5"} or "device.id" not in props
+                or str(props.get("node.virtual")).lower() in {"1", "true"}
+                or str(props.get("stream.capture.sink")).lower() in {"1", "true"}):
+            break
         label = props.get("node.description") or props.get("node.name")
         if label:
-            sources.append((serial, " ".join(label.split())))
-    # Prefer the attached pad over a capture card. The user must still
-    # confirm the displayed source before opening a recording stream.
-    return sorted(sources, key=lambda entry: "dualsense" not in entry[1].casefold())
+            return serial, " ".join(label.split())
+    raise PermissionError("Selected microphone disconnected")
 
 
 class _LocalSeat:
@@ -748,18 +748,26 @@ class _LocalSeat:
                 raise PermissionError
 
 
-def _dictation_event(state, text=""):
-    print(json.dumps({"state": state, "text": text}), flush=True)
+def _dictation_event(state, text="", **fields):
+    print(json.dumps({"state": state, "text": text, **fields}), flush=True)
 
 
-def _dictation_text(pcm):
-    # Use the same multipart file/text exchange as Portal SpeechRecognition.
-    # No mock/fallback token, redirects, proxy, cloud or external URL override.
+@functools.lru_cache(maxsize=1)
+def _dictation_endpoint():
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
     from mios_config import _toml_section
     port = _toml_section("ports")["whisper"]
     host = _toml_section("network")["loopback"]
     if not ipaddress.ip_address(host).is_loopback or not 0 < port <= 65535:
         raise ValueError
+    return host, port
+
+
+def _dictation_text(pcm):
+    # The Portal speech model is local only. Never forward to a proxy or redirect.
+    host, port = _dictation_endpoint()
     # A pipe read can split a signed sample. Never give the decoder a half
     # sample, and preserve the full utterance rather than joining preview text.
     body, headers = WhisperBridge().multipart(pcm[:len(pcm) // BYTES_PER_SAMPLE * BYTES_PER_SAMPLE],
@@ -821,30 +829,99 @@ def _stop_recording(recorder, seat, pcm, vad):
         vad.evaluate_frame(pcm[-tail:].ljust(BYTES_PER_FRAME, b"\0"))
 
 
+class _LiveTranscript:
+    """Local agreement on successive whole-utterance hypotheses. Never edit the field."""
+
+    def __init__(self):
+        self.previous = []
+        self.committed = []
+        self.ready = []
+        self.last = False
+
+    @staticmethod
+    def keys(words):
+        return [word.casefold().rstrip(".,!?;:") or word for word in words]
+
+    def update(self, text, *, stopped, paused):
+        words = text.split()
+        keys = self.keys(words)
+        sent = len(self.committed)
+        if keys[:sent] != self.committed:
+            # A later hypothesis rewrote already typed speech. Resume only
+            # at an unambiguous shared boundary, never replay the prefix.
+            anchor = self.committed[-3:]
+            ends = [i for i in range(len(anchor), len(keys) + 1)
+                    if keys[i - len(anchor):i] == anchor]
+            if len(ends) != 1 or len(anchor) < 2:
+                if stopped:
+                    raise ValueError("Uncertain transcript boundary")
+                return ""
+            sent = ends[0]
+            self.committed = keys[:sent]
+        common = 0
+        for old, new in zip(self.previous, keys):
+            if old != new:
+                break
+            common += 1
+        self.previous = keys
+        # Keep the live trailing word in preview until a pause or Stop.
+        end = len(words) if stopped else min(common, len(words) - int(not paused))
+        end = max(sent, end)
+        self.ready = words[sent:end]
+        self.last = stopped
+        return " ".join(words[end:])
+
+    def chunk(self):
+        # A Wayland commit is capped at 256 bytes. Split only between words.
+        text = ""
+        count = 0
+        for word in self.ready:
+            candidate = text + (" " if text or self.committed else "") + word
+            if len(candidate.encode("utf-8")) > 256:
+                break
+            text = candidate
+            count += 1
+        if not count:
+            raise ValueError("Word exceeds input limit")
+        self.committed.extend(self.keys(self.ready[:count]))
+        del self.ready[:count]
+        return text, not self.last or bool(self.ready)
+
+
 def dictate():
-    """One private OSK conversation. EOF, missed heartbeat or session loss revokes it."""
+    """One deliberate Mic activation. EOF, lease loss and cancel discard pending audio."""
     from concurrent.futures import ThreadPoolExecutor
     seat = _LocalSeat()
-    sources = _microphones()
-    if not sources:
-        _dictation_event("error", "No physical microphone available")
-        return
-    index = 0
-    recorder = None
+    serial, label = _selected_microphone()
+    seat.check()
     pcm = bytearray()
     vad = VADDetector()
+    transcript = _LiveTranscript()
     pool = ThreadPoolExecutor(max_workers=1)
     pending = None
-    state = "select"
-    final = ""
-    heartbeat = time.monotonic()
-    deadline = heartbeat + 60
     commands = b""
-    def show_source():
-        _dictation_event("select", f"{index + 1}/{len(sources)} · {sources[index][1]}")
+    recorder = subprocess.Popen([
+        "/usr/bin/pw-record", "--raw", "--target", serial,
+        "--properties", "node.dont-reconnect=true node.dont-fallback=true node.dont-move=true",
+        "--rate", str(DEFAULT_SAMPLE_RATE), "--channels", "1", "--format", "s16",
+        "--latency", f"{FRAME_DURATION_MS}ms", "--quality", "10",
+        "--sample-count", str(DEFAULT_SAMPLE_RATE * 30), "-",
+    ], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    heartbeat = time.monotonic()
+    deadline = heartbeat + 30
+    next_preview = heartbeat + 0.8
+    last_preview = 0
+    last_size = 0
+    paused = False
 
-    show_source()
+    def offer():
+        state = "final" if transcript.last else "stable"
+        _dictation_event(state, " ".join(transcript.ready))
+
     try:
+        _dictation_event("recording", label)
+        # Resolve the layered model configuration off the capture thread.
+        pool.submit(_dictation_endpoint)
         while time.monotonic() < deadline:
             seat.check(refresh=False)
             inputs = [0] + ([recorder.stdout] if recorder else [])
@@ -862,40 +939,27 @@ def dictate():
                 seat.check()
                 if action == b"keep":
                     heartbeat = now
-                elif action == b"next" and state == "select":
-                    index = (index + 1) % len(sources)
-                    show_source()
-                elif action == b"start" and state == "select":
-                    serial, label = sources[index]
-                    if (serial, label) not in _microphones():
-                        raise PermissionError
-                    seat.check()
-                    recorder = subprocess.Popen([
-                        "/usr/bin/pw-record", "--raw", "--target", serial,
-                        "--properties", "node.dont-reconnect=true node.dont-fallback=true node.dont-move=true",
-                        "--rate", str(DEFAULT_SAMPLE_RATE), "--channels", "1", "--format", "s16",
-                        "--latency", f"{FRAME_DURATION_MS}ms", "--quality", "10",
-                        "--sample-count", str(DEFAULT_SAMPLE_RATE * 30), "-",
-                    ], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-                    state = "recording"
-                    deadline = now + 30
-                    next_preview = now + 2
-                    _dictation_event(state, label)
-                elif action == b"stop" and state == "recording":
+                elif action == b"stop" and recorder:
                     _stop_recording(recorder, seat, pcm, vad)
                     recorder = None
                     if not vad.speech_frames:
                         _dictation_event("error", "No speech detected")
                         return
-                    state = "processing"
                     deadline = now + 30
-                    _dictation_event(state)
+                    _dictation_event("processing")
+                    # An in-flight preview is no longer authoritative.
+                    if pending:
+                        pending.cancel()
                     pending = pool.submit(_dictation_text, bytes(pcm))
                     pcm.clear()
-                elif action == b"insert" and state == "final":
+                elif action == b"insert" and transcript.ready:
+                    text, more = transcript.chunk()
                     seat.check()
-                    _dictation_event("commit", final)
-                    return
+                    _dictation_event("commit", text, more=more)
+                    if not more:
+                        return
+                    if transcript.ready:
+                        offer()
                 else:
                     return
             if recorder and recorder.stdout in ready:
@@ -904,28 +968,35 @@ def dictate():
                     _dictation_event("error", "Microphone stopped or time limit reached")
                     return
                 _append_pcm(pcm, vad, chunk)
-                if vad.speech_frames and now >= next_preview and pending is None:
-                    pending = pool.submit(_dictation_text, bytes(pcm))
-                    next_preview = now + 2
-            if pending and pending.done():
+            if (recorder and vad.speech_frames and pending is None and not transcript.ready
+                    and now >= next_preview and len(pcm) > last_size
+                    and (vad.is_speech_active or vad.speech_frames != last_preview
+                         or len(transcript.previous) > len(transcript.committed))):
+                paused = not vad.is_speech_active
+                last_preview = vad.speech_frames
+                last_size = len(pcm)
+                pending = pool.submit(_dictation_text, bytes(pcm))
+                next_preview = now + 0.8
+            if pending and pending.done() and not transcript.ready:
                 seat.check()
                 try:
                     text = pending.result()
                 except Exception:
-                    if state == "processing":
+                    if not recorder:
                         _dictation_event("error", "Local transcription failed")
                         return
                 else:
-                    if state == "processing":
-                        if len(text.encode("utf-8")) > 256:
-                            _dictation_event("error", "Over 256 bytes. Try a shorter phrase.")
-                            return
-                        state, final = "final", text
-                        # Only the matching, still-visible dock can acknowledge this final.
-                        deadline = now + 2
-                        _dictation_event(state, final)
-                    else:
-                        _dictation_event("partial", text)
+                    try:
+                        preview = transcript.update(text, stopped=not recorder, paused=paused)
+                    except ValueError:
+                        _dictation_event("error", "Recognition changed. Earlier words kept.")
+                        return
+                    if transcript.ready:
+                        offer()
+                    elif not recorder:
+                        return  # The last pause already committed every word.
+                    if recorder:
+                        _dictation_event("partial", preview)
                 pending = None
         _dictation_event("error", "Dictation timed out")
     finally:

@@ -178,7 +178,7 @@ const Hyprland={dispatch:e=>sent.push(e),get activeToplevel(){return focused;}};
 const DockLamp={addressOf:x=>x};
 """
         script+=fn(b,"commit")+"\n"+fn(v,"shortcutExpr")+"\n"+fn(v,"sendHyprShortcut")+"\n"
-        for name in ("voiceSend", "voiceAction", "voiceEvent", "cancelVoice"):
+        for name in ("microphoneList", "chooseMic", "voiceSend", "voiceAction", "voiceEvent", "cancelVoice"):
             script+=fn(b,name)+"\n"
         script+="""
 commit('a');sendHyprShortcut('','A');
@@ -191,22 +191,34 @@ if(sent.length!==2) throw Error('stale shortcut target accepted');
 sent.length=0;
 let voiceAllowed=false, voiceBound=false, voiceId=0, voiceState='', voiceText='', voiceTarget='';
 let voiceGeneration=0, activationGeneration=7, voiceStartEpoch=0, voiceEpoch=2;
-voiceAction('open');
+const mic=(id,serial,name)=>({ready:true,name,id,description:name,properties:{'object.serial':serial,
+    'device.id':20,'media.class':'Audio/Source','device.api':'alsa'}});
+const pad=mic(157,610,'DualSense'), builtIn=mic(2,22,'other');
+let list=microphoneList([builtIn,pad],builtIn);
+let selectedMic=chooseMic(list,''),recordingSource=null;
+if(selectedMic.node!==pad||chooseMic(microphoneList([builtIn],builtIn),pad.name))
+    throw Error('device loss could redirect capture');
+let replacement=mic(157,700,'DualSense');
+if(chooseMic(microphoneList([replacement],null),pad.name).serial!==700) throw Error('stale serial');
+voiceAction('record');
 if(sent.length) throw Error('mic opened without admission');
-voiceAllowed=true; voiceAction('open'); voiceBound=true;
-voiceEvent({id:voiceId,state:'select',text:'Fixture'}); voiceAction('start');
+voiceAllowed=true; voiceBound=true; voiceAction('record');
+if(sent.length!==1||sent[0].voice.action!=='record'||sent[0].voice.source.join(',')!=='157,610')
+    throw Error('expected immediate pinned recording');
 voiceEvent({id:voiceId,state:'recording'}); voiceEvent({id:voiceId,state:'partial',text:'Front'});
-if(voiceText!=='Front' || sent.length!==2) throw Error('partial was not preview only');
+if(voiceText!=='Front' || sent.length!==1) throw Error('partial was not preview only');
+voiceEvent({id:voiceId,state:'stable',text:'Front'});
+if(sent[1].voice.action!=='insert'||voiceState!=='recording') throw Error('live chunk missed');
 voiceAction('stop'); voiceEvent({id:voiceId,state:'processing'});
 voiceBound=false; activationGeneration++;
-voiceEvent({id:voiceId,state:'final',text:'Front center'}); cancelVoice();
+voiceEvent({id:voiceId,state:'final',text:' center'}); cancelVoice();
 voiceEvent({id:voiceId,state:'final',text:'Late'});
-if(voiceText || sent.map(x=>x.voice.action).join(',')!=='open,start,stop,cancel')
+if(voiceText || sent.map(x=>x.voice.action).join(',')!=='record,insert,stop,cancel')
     throw Error('stale voice result or insertion');
-voiceAction('open'); voiceBound=true;
-voiceEvent({id:voiceId-1,state:'final',text:'Stale'});
-if(voiceState!=='opening') throw Error('old recording reused');
-voiceEvent({id:voiceId,state:'select',text:'Fixture'}); voiceAction('start');
+sent.length=0;
+voiceBound=true; voiceAction('record');
+voiceEvent({id:voiceId-1,state:'stable',text:'Stale'});
+if(voiceState!=='starting') throw Error('old recording reused');
 voiceEvent({id:voiceId,state:'recording'});
 voiceEvent({id:voiceId,state:'final',text:'Premature'});
 if(voiceState!=='recording') throw Error('inserted before Stop');

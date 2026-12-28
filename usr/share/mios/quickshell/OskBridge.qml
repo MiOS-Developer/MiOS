@@ -9,6 +9,7 @@ import QtQuick
 import Quickshell as QS
 import Quickshell.Io
 import Quickshell.Hyprland
+import Quickshell.Services.Pipewire
 
 QS.Scope {
     id: bridge
@@ -115,6 +116,56 @@ QS.Scope {
 
     // One native activation, one visible dock, one explicitly selected mic.
     // Never arm on accessibility/manual navigation alone or on a phone session.
+    // PipeWire already powers the panel. Track only the source nodes while
+    // the local keyboard is visible. This never creates a capture stream.
+    readonly property var sourceNodes: serving && keyboardVisible && hostLocal && !onPhone
+        ? Pipewire.nodes.values.filter(n => n && n.type === PwNodeType.AudioSource) : []
+    PwObjectTracker { objects: bridge.sourceNodes }
+    function microphoneList(nodes, preferred) {
+        const list = []
+        for (const node of nodes) {
+            if (!node || !node.ready) continue
+            const props = node.properties
+            const serial = Number(props["object.serial"])
+            if (!Number.isSafeInteger(serial) || serial <= 0 || !node.id || !node.name
+                    || !props["device.id"] || props["media.class"] !== "Audio/Source"
+                    || !["alsa", "bluez5"].includes(props["device.api"])
+                    || ["true", "1"].includes(String(props["node.virtual"]))
+                    || ["true", "1"].includes(String(props["stream.capture.sink"]))) continue
+            const label = node.description || node.nickname || node.name
+            const pad = /dualsense/i.test(label)
+            list.push({ node: node, id: node.id, serial: serial, name: node.name,
+                        label: pad ? "DualSense" : label, priority: pad ? 0 : node === preferred ? 1 : 2 })
+        }
+        return list.sort((a,b) => a.priority - b.priority || a.serial - b.serial)
+    }
+    readonly property var microphones: microphoneList(sourceNodes, Pipewire.defaultAudioSource)
+    property string chosenName: ""
+    property string lostName: ""
+    property var recordingSource: null
+    readonly property var selectedMic: chooseMic(microphones, chosenName || lostName)
+    function chooseMic(list, name) {
+        return name ? list.find(m => m.name === name) || null : list[0] || null
+    }
+    function nextMic() {
+        if (voiceState || !microphones.length) return
+        const index = microphones.indexOf(selectedMic)
+        chosenName = microphones[(index + 1) % microphones.length].name
+        lostName = ""
+    }
+    property string lastMicName: ""
+    onMicrophonesChanged: {
+        // Fail closed on unplug, even if the session default switches. An
+        // explicit selection or the same device returning can clear the gap.
+        if (keyboardVisible && lastMicName && !chosenName && !lostName
+                && !microphones.some(m => m.name === lastMicName)) lostName = lastMicName
+        const next = chooseMic(microphones, chosenName || lostName)
+        lastMicName = next ? next.name : ""
+    }
+    readonly property bool sourcePresent: !!recordingSource && microphones.some(m =>
+        m.node === recordingSource.node && m.id === recordingSource.id && m.serial === recordingSource.serial)
+    onSourcePresentChanged: if (!sourcePresent && recordingSource) cancelVoice()
+    property bool voiceStream: false
     property int voiceEpoch: -1
     property int voiceId: 0
     property string voiceState: ""
@@ -122,36 +173,42 @@ QS.Scope {
     property string voiceTarget: ""
     property int voiceGeneration: 0
     property int voiceStartEpoch: 0
-    readonly property bool voiceAllowed: running && serving && keyboardVisible && hostLocal && !onPhone
+    readonly property bool voiceAllowed: voiceStream && running && serving && keyboardVisible && hostLocal && !onPhone
         && available && active && !!targetAddress && !sensitive && !fallbackSensitive && voiceEpoch >= 0
-    readonly property bool voiceBound: voiceAllowed && activationGeneration === voiceGeneration
+    readonly property bool voiceBound: voiceAllowed && sourcePresent && activationGeneration === voiceGeneration
         && voiceTarget === targetAddress && voiceStartEpoch === voiceEpoch
     onVoiceBoundChanged: if (!voiceBound) cancelVoice()
     onFallbackGenerationChanged: cancelVoice()
     onPurposeChanged: cancelVoice()
     function voiceSend(action) {
-        send({ voice: { action: action, id: voiceId, generation: voiceGeneration, epoch: voiceStartEpoch } })
+        const request = { action: action, id: voiceId, generation: voiceGeneration, epoch: voiceStartEpoch }
+        if (action === "record") request.source = [recordingSource.id, recordingSource.serial]
+        send({ voice: request })
     }
     function cancelVoice() {
         if (voiceState) voiceSend("cancel")
         voiceState = ""
         voiceText = ""
         voiceTarget = ""
+        recordingSource = null
     }
     function voiceAction(action) {
         if (action === "cancel") { cancelVoice(); return }
         if (!voiceAllowed) return
-        if (action === "open" && !voiceState) {
+        if (action === "next") { nextMic(); return }
+        if (action === "record" && !voiceState) {
+            if (!selectedMic || !selectedMic.node || !selectedMic.node.ready) return
+            recordingSource = selectedMic
             voiceId = voiceId >= 2147483647 ? 1 : voiceId + 1
             voiceGeneration = activationGeneration
             voiceStartEpoch = voiceEpoch
             voiceTarget = targetAddress
-            voiceState = "opening"
-            voiceText = "Finding microphones…"
+            if (!voiceBound) { cancelVoice(); return }
+            voiceState = "starting"
+            voiceText = recordingSource.label
         } else if (!voiceBound || !voiceState) return
-        else if (action === "start" && voiceState === "select") voiceState = "starting"
+        else if (action === "stop" && voiceState === "starting") { cancelVoice(); return }
         else if (action === "stop" && voiceState === "recording") voiceState = "stopping"
-        else if (action === "next" && voiceState === "select") voiceState = "switching"
         else return
         voiceSend(action)
     }
@@ -164,7 +221,7 @@ QS.Scope {
     function voiceEvent(msg) {
         if (!voiceBound || !voiceState || msg.id !== voiceId || voiceState === "error") return
         if (msg.state === "closed") {
-            if (voiceState === "opening") {
+            if (voiceState === "starting") {
                 voiceState = "error"
                 voiceText = "Local dictation unavailable"
             } else cancelVoice()
@@ -174,8 +231,15 @@ QS.Scope {
             if (voiceState === "recording") voiceText = msg.text
             return
         }
-        // Whisper revises the whole utterance on each preview. A deliberate
-        // Stop authorizes exactly one final result for this still-bound target.
+        // Only one outstanding offer per helper. Each acknowledgement is
+        // bound to the recording-start window, device and IM generation.
+        if (msg.state === "stable") {
+            if (["recording", "stopping", "processing"].includes(voiceState) && msg.text) {
+                voiceText = ""
+                voiceSend("insert")
+            }
+            return
+        }
         if (msg.state === "final") {
             if (voiceState !== "processing" || !msg.text) return
             voiceState = "inserting"
@@ -200,6 +264,7 @@ QS.Scope {
         try { msg = JSON.parse(line) } catch (e) { return }
         if (!msg || typeof msg !== "object") return
         if (msg.type === "state") {
+            voiceStream = msg.voice_stream === true
             voiceEpoch = typeof msg.voice_epoch === "number" ? msg.voice_epoch : -1
             available = msg.available === true
             active = msg.active === true
@@ -227,7 +292,10 @@ QS.Scope {
         send({ visible: keyboardVisible })
         send({ navigation: navigationRequested })
     }
-    onKeyboardVisibleChanged: syncNavigation()
+    onKeyboardVisibleChanged: {
+        if (!keyboardVisible) { chosenName = ""; lostName = ""; lastMicName = "" }
+        syncNavigation()
+    }
     onNavigationRequestedChanged: syncNavigation()
 
     Process {

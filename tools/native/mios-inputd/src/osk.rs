@@ -403,6 +403,7 @@ impl Routing {
             "active": self.im.active,
             "activation_generation": self.im.activation_generation,
             "voice_epoch": self.im.voice_epoch,
+            "voice_stream": true,
             "purpose": if self.im.active { purpose_name(self.im.purpose) } else { "none" },
             "sensitive": self.im.sensitive(),
             "physical_keyboard": self.physical_keyboard,
@@ -691,6 +692,9 @@ struct VoiceRequest {
     generation: u32,
     epoch: u32,
     id: u32,
+    // Only a deliberate Mic activation includes a PipeWire id and serial.
+    #[serde(default)]
+    source: Option<(u32, u64)>,
 }
 
 struct Dictation {
@@ -721,7 +725,10 @@ impl Dictation {
         let compositor = peer_credentials(wayland)
             .filter(|cred| cred.uid == own_uid() && cred.pid > 0)
             .ok_or(std::io::ErrorKind::PermissionDenied)?;
+        let (node, serial) = target.source.filter(|(node, serial)| *node > 0 && *serial > 0)
+            .ok_or(std::io::ErrorKind::InvalidInput)?;
         let mut child = Command::new("/usr/bin/python3")
+            .env("MIOS_OSK_SOURCE", format!("{node}:{serial}"))
             .env("MIOS_OSK_COMPOSITOR_PID", compositor.pid.to_string())
             .args(["-I", "-B", "/usr/lib/mios/agent-pipe/mios_audio_stream.py", "dictate"])
             .process_group(0)
@@ -753,8 +760,8 @@ impl Dictation {
         }
         match request.action.as_str() {
             "keep" => self.heartbeat = Instant::now(),
-            "next" | "start" | "stop" => {}
-            "insert" => self.inserting = true,
+            "stop" => {}
+            "insert" if !self.inserting => self.inserting = true,
             _ => return false,
         }
         self.child.stdin.as_mut().is_some_and(|pipe| writeln!(pipe, "{}", request.action).is_ok())
@@ -928,7 +935,7 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
                         routing.navigation = v && routing.visible;
                     }
                     if let Some(req) = msg.voice {
-                        if req.action == "open" {
+                        if req.action == "record" {
                             end_voice(&mut voice);
                             let id = req.id;
                             if req.allowed(&wl.im_state, &routing) {
@@ -959,26 +966,31 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
                 }
             }
         }
-        if let Some(job) = voice.as_ref() {
+        if let Some(job) = voice.as_mut() {
             use std::sync::mpsc::TryRecvError;
             if !job.valid(&wl.im_state, &routing) {
                 end_voice(&mut voice);
             } else {
                 match job.events.try_recv() {
                     Ok(event) if event["state"] == "commit" => {
-                        // Drain compositor changes before binding the final string to its serial.
+                        // Drain compositor changes before every immutable chunk.
+                        // A partial result can never reach this path.
                         if let Err(e) = queue.roundtrip(&mut wl) {
                             break Err(format!("wayland: {e}"));
                         }
-                        if job.inserting && job.valid(&wl.im_state, &routing) {
+                        let mut keep_recording = false;
+                        if std::mem::take(&mut job.inserting) && job.valid(&wl.im_state, &routing) {
                             if let (Some(text), Some(im)) = (event["text"].as_str(), wl.im.as_ref()) {
                                 if committable(text) {
                                     im.commit_string(text.to_owned());
                                     im.commit(wl.im_state.serial);
+                                    keep_recording = event["more"].as_bool() == Some(true);
                                 }
                             }
                         }
-                        end_voice(&mut voice);
+                        if !keep_recording {
+                            end_voice(&mut voice);
+                        }
                     }
                     Ok(mut event) if event.is_object() => {
                         event["type"] = "voice".into();
@@ -1183,7 +1195,8 @@ mod tests {
         assert!(s.active && s.purpose == 0 && !s.sensitive());
         let route = Routing { visible: true, local: true, ..Routing::default() };
         let voice = VoiceRequest {
-            action: "open".into(),
+            action: "record".into(),
+            source: Some((12, 81)),
             generation: s.activation_generation,
             epoch: s.voice_epoch,
             id: 1,

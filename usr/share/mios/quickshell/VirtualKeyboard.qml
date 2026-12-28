@@ -17,6 +17,8 @@ KeyboardLayout {
     micAvailable: visible && navActive && !!imBridge && !targetInput && imBridge.voiceAllowed
     micState: micAvailable ? imBridge.voiceState : ""
     micText: micAvailable ? imBridge.voiceText : ""
+    micSource: micAvailable && imBridge.selectedMic ? imBridge.selectedMic.label : ""
+    micCount: micAvailable ? imBridge.microphones.length : 0
     onMicAction: action => { if (micAvailable) imBridge.voiceAction(action) }
     onMicAvailableChanged: if (!micAvailable && imBridge) imBridge.cancelVoice()
     onCharacter: (value, xkbKey) => dispatchChar(value, xkbKey)

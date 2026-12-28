@@ -24,6 +24,8 @@ Item {
     property bool micAvailable: false
     property string micState: ""
     property string micText: ""
+    property string micSource: ""
+    property int micCount: 0
     signal micAction(string action)
     readonly property bool micOpen: !loginOnly && micAvailable && !!micState
     onMicOpenChanged: {
@@ -192,9 +194,9 @@ Item {
             height: layoutCol.rowHeight
             spacing: keyboardRoot.gap
             KeyButton {
-                readonly property string action: ({select: "start", recording: "stop"})[keyboardRoot.micState] || ""
+                readonly property string action: ["starting", "recording"].includes(keyboardRoot.micState) ? "stop" : ""
                 key: "mic_" + action
-                text: ({start: "Record", stop: "● Stop & type"})[action] || "…"
+                text: action ? "● Stop" : "…"
                 active: action === "stop"
                 flex: 1.6
                 onClicked: if (action) keyboardRoot.micAction(action)
@@ -202,11 +204,10 @@ Item {
             KeyButton {
                 key: "mic_source"
                 flex: 6
-                text: keyboardRoot.micState === "select" ? "Next mic · " + keyboardRoot.micText
-                    : keyboardRoot.micState === "recording" ? "Listening · " + keyboardRoot.micText
-                    : keyboardRoot.micState === "processing" ? "Transcribing locally…"
+                text: keyboardRoot.micState === "starting" ? "Starting · " + keyboardRoot.micText
+                    : keyboardRoot.micState === "recording" ? "Listening · " + (keyboardRoot.micText || keyboardRoot.micSource)
+                    : keyboardRoot.micState === "processing" ? "Finishing…"
                     : keyboardRoot.micText
-                onClicked: if (keyboardRoot.micState === "select") keyboardRoot.micAction("next")
             }
             KeyButton {
                 key: "mic_cancel"
@@ -235,10 +236,17 @@ Item {
             KeyButton { text: "→"; key: "Right"; flex: 0.9; isModifier: true; onClicked: keyboardRoot.special("Right", "") }
             KeyButton {
                 visible: !keyboardRoot.loginOnly && keyboardRoot.micAvailable
-                key: "mic_open"
-                text: "Mic"
-                flex: 1.25
-                onClicked: keyboardRoot.micAction("open")
+                key: "mic_record"
+                text: keyboardRoot.micSource ? "Mic" : "No mic"
+                flex: 1.1
+                onClicked: if (keyboardRoot.micSource) keyboardRoot.micAction("record")
+            }
+            KeyButton {
+                visible: !keyboardRoot.loginOnly && keyboardRoot.micAvailable && keyboardRoot.micCount > 0
+                key: "mic_next"
+                text: (keyboardRoot.micSource || "Select mic") + (keyboardRoot.micCount > 1 ? " ›" : "")
+                flex: 1.8
+                onClicked: keyboardRoot.micAction("next")
             }
         }
 
