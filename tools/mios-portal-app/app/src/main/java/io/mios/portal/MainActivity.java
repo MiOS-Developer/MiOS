@@ -2853,11 +2853,12 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             for (int i = start; i >= min; i--) {
                 WebHistoryItem item = bfList.getItemAtIndex(i);
                 if (item == null || item.getUrl() == null) continue;
-                shownUrls.add(item.getUrl());
+                String safeHistUrl = PortalUriPolicy.redactSensitiveParams(item.getUrl());
+                shownUrls.add(safeHistUrl);
                 String title = item.getTitle() != null && !item.getTitle().isEmpty()
-                        ? item.getTitle() : item.getUrl();
+                        ? item.getTitle() : safeHistUrl;
                 final int steps = i - currentIdx;
-                toolsHistoryContainer.addView(makeToolLinkRow(title, item.getUrl(), v -> {
+                toolsHistoryContainer.addView(makeToolLinkRow(title, safeHistUrl, v -> {
                     hideTools();
                     if (steps != 0 && activeWv.canGoBackOrForward(steps)) {
                         activeWv.goBackOrForward(steps);

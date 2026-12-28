@@ -331,6 +331,30 @@ class TestIosPortalThemesAndParity(unittest.TestCase):
         self.assertIn("PortalUriPolicy.evaluate", wv)
         self.assertIn("webViewWebContentProcessDidTerminate", wv)
 
+    def test_cross_platform_history_auth_param_redaction_parity(self):
+        java_uri = _read("tools/mios-portal-app/app/src/main/java/io/mios/portal/PortalUriPolicy.java")
+        swift_uri = _read("tools/mios-portal-ios/Sources/MiOSPortalCore/PortalUriPolicy.swift")
+        java_prefs = _read("tools/mios-portal-app/app/src/main/java/io/mios/portal/PortalPreferences.java")
+        swift_prefs = _read("tools/mios-portal-ios/Sources/MiOSPortalCore/PortalPreferences.swift")
+        main_java = _read("tools/mios-portal-app/app/src/main/java/io/mios/portal/MainActivity.java")
+
+        jm = re.search(r"SENSITIVE_PARAMS\s*=.*?Arrays\.asList\((.*?)\)\)\);", java_uri, re.S)
+        sm = re.search(r"sensitiveParams:\s*Set<String>\s*=\s*\[(.*?)\]", swift_uri, re.S)
+        self.assertIsNotNone(jm, "missing Java SENSITIVE_PARAMS")
+        self.assertIsNotNone(sm, "missing Swift sensitiveParams")
+        java_keys = re.findall(r'"([^"]+)"', jm.group(1))
+        swift_keys = re.findall(r'"([^"]+)"', sm.group(1))
+        self.assertEqual(len(java_keys), len(set(java_keys)))
+        self.assertEqual(java_keys, swift_keys)
+        self.assertGreaterEqual(len(java_keys), 25)
+        for required in ("access_token", "id_token", "refresh_token", "code", "state", "authorization", "api_key"):
+            self.assertIn(required, java_keys)
+
+        self.assertGreaterEqual(java_prefs.count("PortalUriPolicy.redactSensitiveParams("), 2)
+        self.assertGreaterEqual(swift_prefs.count("PortalUriPolicy.redactSensitiveParams("), 2)
+        self.assertIn("PortalUriPolicy.redactSensitiveParams(item.getUrl())", main_java)
+        self.assertIn("func resolveDefaultHome(", swift_uri)
+
 
 if __name__ == "__main__":
     unittest.main()

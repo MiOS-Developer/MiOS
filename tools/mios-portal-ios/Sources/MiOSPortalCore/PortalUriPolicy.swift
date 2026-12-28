@@ -221,6 +221,111 @@ public enum PortalUriPolicy {
         return false
     }
 
+    /// Canonical lowercase authorization/session parameter names matching Android PortalUriPolicy.SENSITIVE_PARAMS.
+    public static let sensitiveParams: Set<String> = [
+        "access_token",
+        "api_key",
+        "apikey",
+        "auth",
+        "authorization",
+        "client_secret",
+        "code",
+        "code_verifier",
+        "csrf",
+        "csrf_token",
+        "id_token",
+        "key",
+        "nonce",
+        "otp",
+        "passwd",
+        "password",
+        "refresh_token",
+        "secret",
+        "session",
+        "session_id",
+        "sessionid",
+        "sid",
+        "sig",
+        "signature",
+        "state",
+        "ticket",
+        "token",
+        "x-amz-credential",
+        "x-amz-security-token",
+        "x-amz-signature",
+        "xsrf",
+    ]
+
+    /// Use the validated operator preset only as the default for a fresh profile (matching Android).
+    public static func resolveDefaultHome(packagedPreset: String?, fallback: String) -> String {
+        let preset = evaluate(packagedPreset, portalOrigin: nil)
+        return preset.isAllowed ? preset.normalizedURL : fallback
+    }
+
+    /// Strip userinfo and drop sensitive authorization/session query or fragment parameters.
+    public static func redactSensitiveParams(_ raw: String?) -> String {
+        guard let raw, !raw.isEmpty else { return "" }
+        let cleaned = sanitizeURLForDisplay(raw)
+        let beforeHash: String
+        let fragment: String?
+        if let hashIdx = cleaned.firstIndex(of: "#") {
+            beforeHash = String(cleaned[..<hashIdx])
+            fragment = String(cleaned[cleaned.index(after: hashIdx)...])
+        } else {
+            beforeHash = cleaned
+            fragment = nil
+        }
+
+        let base: String
+        let query: String?
+        if let qIdx = beforeHash.firstIndex(of: "?") {
+            base = String(beforeHash[..<qIdx])
+            query = String(beforeHash[beforeHash.index(after: qIdx)...])
+        } else {
+            base = beforeHash
+            query = nil
+        }
+
+        var out = base
+        if let query {
+            let kept = filterSensitivePairs(query)
+            if !kept.isEmpty {
+                out += "?" + kept
+            }
+        }
+        if let fragment {
+            if fragment.contains("=") {
+                let keptFrag = filterSensitivePairs(fragment)
+                if !keptFrag.isEmpty {
+                    out += "#" + keptFrag
+                }
+            } else if !fragment.isEmpty {
+                out += "#" + fragment
+            }
+        }
+        return out
+    }
+
+    private static func filterSensitivePairs(_ encodedPairs: String) -> String {
+        if encodedPairs.isEmpty { return "" }
+        var kept: [String] = []
+        for rawPart in encodedPairs.split(separator: "&", omittingEmptySubsequences: true) {
+            let part = String(rawPart)
+            let rawKey: String
+            if let eq = part.firstIndex(of: "=") {
+                rawKey = String(part[..<eq])
+            } else {
+                rawKey = part
+            }
+            let normalizedKey = rawKey.replacingOccurrences(of: "+", with: " ")
+            let decodedKey = (normalizedKey.removingPercentEncoding ?? normalizedKey).lowercased()
+            if !sensitiveParams.contains(decodedKey) {
+                kept.append(part)
+            }
+        }
+        return kept.joined(separator: "&")
+    }
+
     public static func sanitizeURLForDisplay(_ raw: String) -> String {
         guard let schemeRange = raw.range(of: "://") else { return raw }
         let afterScheme = raw[schemeRange.upperBound...]

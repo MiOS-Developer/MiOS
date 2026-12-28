@@ -134,4 +134,26 @@ public class PortalUriPolicyTest {
         assertEquals(fallback, PortalUriPolicy.resolveDefaultHome("http://portal.example/", fallback));
         assertEquals(fallback, PortalUriPolicy.resolveDefaultHome("https://user@portal.example/", fallback));
     }
+
+    @Test
+    public void sensitiveAuthParamsRedactedFromHistoryAndDisplayUrls() {
+        assertEquals(
+                "https://portal.example/callback?page=2",
+                PortalUriPolicy.redactSensitiveParams(
+                        "https://portal.example/callback?code=SEC123&page=2&STATE=abc&access%5Ftoken=tok#id_token=jwt"));
+        assertEquals(
+                "https://portal.example/login",
+                PortalUriPolicy.redactSensitiveParams(
+                        "https://portal.example/login?X-Amz-Signature=deadbeef&token=xyz#access_token=t"));
+        assertEquals(
+                "https://portal.example/docs?q=glass&sort=asc#overview",
+                PortalUriPolicy.redactSensitiveParams(
+                        "https://portal.example/docs?q=glass&sort=asc#overview"));
+        assertEquals(
+                "https://portal.example/oauth",
+                PortalUriPolicy.redactSensitiveParams(
+                        "https://admin:pw@portal.example/oauth?refresh_token=r&session_id=s"));
+        assertEquals("", PortalUriPolicy.redactSensitiveParams(null));
+        assertEquals("", PortalUriPolicy.redactSensitiveParams(""));
+    }
 }

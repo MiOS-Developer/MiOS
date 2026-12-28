@@ -141,5 +141,16 @@ final class MiOSPortalCoreTests: XCTestCase {
         XCTAssertEqual(prefs.history, ["https://example.org/"])
         prefs.recordHistory("file:///etc/passwd")
         XCTAssertEqual(prefs.history.count, 1)
+        prefs.recordHistory("https://example.org/callback?code=SEC123&page=2&access%5Ftoken=tok#id_token=jwt")
+        XCTAssertEqual(prefs.history.first, "https://example.org/callback?page=2")
+    }
+
+    func testResolveDefaultHomeAndSensitiveParamRedaction() {
+        let fallback = "https://mios.your-tailnet.ts.net/"
+        XCTAssertEqual(PortalUriPolicy.resolveDefaultHome(packagedPreset: "https://PORTAL.example", fallback: fallback), "https://portal.example/")
+        XCTAssertEqual(PortalUriPolicy.resolveDefaultHome(packagedPreset: "http://portal.example/", fallback: fallback), fallback)
+        XCTAssertEqual(PortalUriPolicy.redactSensitiveParams("https://example.org/docs?q=glass&token=secret#overview"), "https://example.org/docs?q=glass#overview")
+        XCTAssertEqual(PortalUriPolicy.redactSensitiveParams("https://user:pw@example.org/oauth?X-Amz-Signature=sig#access_token=a"), "https://example.org/oauth")
+        XCTAssertEqual(PortalUriPolicy.redactSensitiveParams(nil), "")
     }
 }
