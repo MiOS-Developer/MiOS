@@ -1435,6 +1435,15 @@ background:var(--mh-raised);border:1px solid var(--mh-line);border-radius:var(--
    padding is the safe area, which app.ts also tells the frame. */
 .mh-over{position:fixed;inset:0 0 auto;height:var(--mh-viewport);box-sizing:border-box;z-index:98;display:flex;flex-direction:column;overflow:hidden;color:var(--c-text);background:var(--c-page);padding:var(--mh-safe-top) var(--mh-safe-right) var(--mh-safe-bottom) var(--mh-safe-left)}
 :root[data-window-fit] .mh-over{inset:0;height:auto}
+.mh-display-check{position:fixed;inset:0;z-index:101;box-sizing:border-box;pointer-events:none;
+padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);
+display:flex;align-items:center;justify-content:center}
+.mh-display-check section{pointer-events:auto;max-block-size:calc(100% - 2 * var(--mh-sp-6));max-width:100%;overflow:auto;margin:var(--mh-sp-6);border-radius:var(--mh-rad);
+background:var(--mh-raised);color:var(--c-text);padding:var(--mh-sp-6);box-shadow:var(--mh-g-edge)}
+.mh-display-check pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:var(--mh-fs-sm);margin:0 0 var(--mh-sp-5)}
+.mh-edge-shell,.mh-edge-fixed{position:absolute;width:50%;height:var(--mh-sp-3);pointer-events:none}
+.mh-edge-shell{left:0;transform:translateY(-100%);background:var(--accent)}
+.mh-edge-fixed{right:0;bottom:0;background:var(--ok)}
 .mh-over iframe{flex:1;min-height:0;width:100%;border:0;display:block;background:var(--c-page)}
 .mh-over[data-ready] iframe{position:absolute;inset:0;height:100%}
 .mh-over-bar{display:flex;align-items:center;gap:var(--mh-sp-4);margin:var(--mh-sp-3);padding:var(--mh-sp-4) var(--mh-sp-6);background:var(--mh-raised);border:1px solid var(--mh-line);border-radius:var(--mh-rad-in)}
@@ -1796,6 +1805,7 @@ function renderShell(view      , place       )         {
     '<div class="mh-seg" role="group" aria-label="Colors">' + [["dark", "Dark"], ["light", "Light"], ["auto", "Device"]].map(([v, l]) =>
       '<button type="button" data-act="mode" data-value="' + v + '" aria-pressed="false">' + l + "</button>").join("") + "</div>" +
     '<button type="button" data-act="install">Install app</button>' +
+    '<button type="button" data-act="display-check">Display check</button>' +
     '<a href="/portal/devices">Devices</a>' +
     '<a href="/portal/home.json" target="_blank" rel="noopener">Raw facts (JSON)</a>' +
     '<a href="/portal/logout" data-act="logout">Log out</a>' +
@@ -4495,6 +4505,91 @@ function closeMenus()          {
   return true;
 }
 
+function checkDisplay()       {
+  if (embedded || document.querySelector(".mh-display-check")) return;
+  closeMenus();
+  const probe = document.createElement("div");
+  probe.className = "mh-display-check";
+  const report = document.createElement("pre");
+  const done = document.createElement("button");
+  const panel = document.createElement("section");
+  done.type = "button";
+  done.textContent = "Done";
+  done.className = "mh-btn";
+  panel.setAttribute("aria-label", "Display check");
+  panel.append(report, done);
+  const shellMarker = document.createElement("div");
+  const fixedMarker = document.createElement("div");
+  shellMarker.className = "mh-edge-shell";
+  fixedMarker.className = "mh-edge-fixed";
+  probe.append(shellMarker, fixedMarker, panel);
+  document.body.appendChild(probe);
+  const root = document.documentElement;
+  const viewport = window.visualViewport;
+  const px = (n        )         => Math.round(n * 10) / 10;
+  const pair = (w        , h        )         => px(w) + " × " + px(h);
+  const box = (rect         )         => pair(rect.width, rect.height) + " at " + px(rect.x) + ", " + px(rect.y);
+  const geometry = ()       => {
+    const win = probe.getBoundingClientRect();
+    const shell = document.querySelector(".mh-shell")?.getBoundingClientRect();
+    if (!shell) return;
+    const inset = getComputedStyle(probe);
+    const mode = (navigator                                        ).standalone ||
+      matchMedia("(display-mode: standalone)").matches ? "installed" :
+      matchMedia("(display-mode: fullscreen)").matches ? "fullscreen" : "tab";
+    const hit = (x        , y        )         => {
+      const item = document.elementFromPoint(x, y - 1);
+      return !item ? "outside" : item.closest(".mh-shell") ? "Home" : "page";
+    };
+    shellMarker.style.top = px(shell.bottom - win.top) + "px";
+    report.textContent = [
+      "Display check · " + mode + " · " + (win.width > win.height ? "landscape" : "portrait"),
+      "Home 2 · root " + (document.getElementById("mios-installed-window") ? "2" : "prior"),
+      "Screen " + pair(screen.width, screen.height) + " · DPR " + px(devicePixelRatio),
+      "Window " + pair(innerWidth, innerHeight) + " · client " + pair(root.clientWidth, root.clientHeight),
+      "Visual " + (viewport ? pair(viewport.width, viewport.height) + " at " + px(viewport.offsetLeft) + ", " +
+        px(viewport.offsetTop) + " · zoom " + px(viewport.scale) : "unavailable"),
+      "Root " + box(root.getBoundingClientRect()), "Body " + box(document.body.getBoundingClientRect()),
+      "Home " + box(shell), "Fixed " + box(win),
+      "Safe top " + inset.paddingTop + " · bottom " + inset.paddingBottom,
+      "Bottom hit · Home " + hit(win.width / 4, shell.bottom) + " · fixed " + hit(win.width * 3 / 4, win.bottom),
+      "Left line = Home edge · right line = fixed edge"
+    ].join("\n");
+  };
+  let pending = 0;
+  const queue = ()       => {
+    if (!pending) pending = window.setTimeout(() => { pending = 0; geometry(); }, 80);
+  };
+  const observer = typeof ResizeObserver === "function" ? new ResizeObserver(queue) : null;
+  observer?.observe(probe);
+  const shell = document.querySelector(".mh-shell");
+  if (shell) observer?.observe(shell);
+  const finish = ()       => {
+    if (pending) window.clearTimeout(pending);
+    observer?.disconnect();
+    window.removeEventListener("resize", queue);
+    viewport?.removeEventListener("resize", queue);
+    viewport?.removeEventListener("scroll", queue);
+    document.removeEventListener("keydown", escape, true);
+    window.removeEventListener("pagehide", finish);
+    window.removeEventListener("hashchange", finish);
+    probe.remove();
+    document.querySelector             (".mh-user summary")?.focus({preventScroll:true});
+  };
+  const escape = (e               )       => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(); }
+  };
+  window.addEventListener("resize", queue);
+  viewport?.addEventListener("resize", queue);
+  viewport?.addEventListener("scroll", queue);
+  document.addEventListener("keydown", escape, true);
+  window.addEventListener("pagehide", finish);
+  window.addEventListener("hashchange", finish);
+  done.addEventListener("click", finish);
+  geometry();
+  done.focus({preventScroll:true});
+}
+
 function wire(s           )       {
   document.addEventListener("click", (e) => {
     const t = e.target           ;
@@ -4509,6 +4604,7 @@ function wire(s           )       {
       }
       return;
     }
+    if (name === "display-check") { checkDisplay(); return; }
     if (name === "nav-toggle") { setDrawer(s, !navShown(s)); return; }
     if (name === "copy") { toast(copyText(value) ? "Copied" : "Copy refused: select the text instead", true); return; }
     if (name === "nav-close") { setDrawer(s, false); return; }

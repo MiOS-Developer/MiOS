@@ -978,6 +978,30 @@ class TestPhoneBrowser(unittest.TestCase):
         finally:
             ctx.close()
 
+    def test_initial_home_display_check_measures_without_starting_a_stream(self):
+        ctx = self.browser.new_context(viewport={"width":390,"height":844}, is_mobile=True, has_touch=True)
+        try:
+            page = ctx.new_page()
+            page.add_init_script("Object.defineProperty(navigator,'standalone',{value:true})")
+            page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/home.html")
+            page.locator(".mh-user summary").click()
+            page.locator("[data-act=display-check]").click()
+            probe = page.locator(".mh-display-check")
+            self.assertTrue(probe.is_visible())
+            self.assertEqual(page.locator("#stream").count(),0)
+            self.assertIn("root 2",probe.inner_text())
+            self.assertIn("Bottom hit",probe.inner_text())
+            self.assertNotIn("http",probe.inner_text())
+            for w,h in [(390,844),(844,390),(360,740)]:
+                page.set_viewport_size({"width":w,"height":h})
+                page.wait_for_function("h=>Math.abs(document.querySelector('.mh-edge-fixed').getBoundingClientRect().bottom-h)<1",arg=h)
+                page.wait_for_function("()=>Math.abs(document.querySelector('.mh-edge-shell').getBoundingClientRect().bottom-document.querySelector('.mh-shell').getBoundingClientRect().bottom)<1")
+            probe.locator("button").click()
+            self.assertEqual(page.locator(".mh-display-check").count(),0)
+            self.assertEqual(page.locator("#stream").count(),0)
+        finally:
+            ctx.close()
+
     def test_standalone_uses_reachable_window_edge_even_with_zero_insets(self):
         ctx=self.browser.new_context(viewport={"width":440,"height":956}, is_mobile=True,
                                      device_scale_factor=3, has_touch=True)

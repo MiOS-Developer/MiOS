@@ -191,7 +191,8 @@ def glass_look(look: Json, edge_pass: Any, edge_width: Any) -> str:
     light_x, light_y = math.sin(angle), math.cos(angle)
     rim_x, rim_y = _round(50 - 50 * light_x), _round(50 + 50 * light_y)
     rim_depth = js_num(_round(width * 3 * 1e3) / 1e3)
-    rim_axes = f"66% {rim_depth}px" if abs(light_y) >= abs(light_x) else f"{rim_depth}px 66%"
+    rim_span = "calc(100% * 2 / 3)"
+    rim_axes = f"{rim_span} {rim_depth}px" if abs(light_y) >= abs(light_x) else f"{rim_depth}px {rim_span}"
     turn = _real(look.get("bevel_angle"), 0, 360, 0) * math.pi / 180
 
     def off(v: float) -> float:

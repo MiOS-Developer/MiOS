@@ -998,6 +998,93 @@ function closeMenus(): boolean {
   return true;
 }
 
+// Opt-in, local geometry only. No URL, account data, remote content or telemetry.
+function checkDisplay(): void {
+  if (embedded || document.querySelector(".mh-display-check")) return;
+  closeMenus();
+  const probe = document.createElement("div");
+  probe.className = "mh-display-check";
+  const report = document.createElement("pre");
+  const done = document.createElement("button");
+  const panel = document.createElement("section");
+  done.type = "button";
+  done.textContent = "Done";
+  done.className = "mh-btn";
+  panel.setAttribute("aria-label", "Display check");
+  panel.append(report, done);
+  const shellMarker = document.createElement("div");
+  const fixedMarker = document.createElement("div");
+  shellMarker.className = "mh-edge-shell";
+  fixedMarker.className = "mh-edge-fixed";
+  probe.append(shellMarker, fixedMarker, panel);
+  document.body.appendChild(probe);
+  const root = document.documentElement;
+  const viewport = window.visualViewport;
+  const px = (n: number): number => Math.round(n * 10) / 10;
+  const pair = (w: number, h: number): string => px(w) + " × " + px(h);
+  const box = (rect: DOMRect): string => pair(rect.width, rect.height) + " at " + px(rect.x) + ", " + px(rect.y);
+  const geometry = (): void => {
+    const win = probe.getBoundingClientRect();
+    const shell = document.querySelector(".mh-shell")?.getBoundingClientRect();
+    if (!shell) return;
+    const inset = getComputedStyle(probe);
+    const mode = (navigator as Navigator & { standalone?: boolean }).standalone ||
+      matchMedia("(display-mode: standalone)").matches ? "installed" :
+      matchMedia("(display-mode: fullscreen)").matches ? "fullscreen" : "tab";
+    const hit = (x: number, y: number): string => {
+      const item = document.elementFromPoint(x, y - 1);
+      return !item ? "outside" : item.closest(".mh-shell") ? "Home" : "page";
+    };
+    shellMarker.style.top = px(shell.bottom - win.top) + "px";
+    report.textContent = [
+      "Display check · " + mode + " · " + (win.width > win.height ? "landscape" : "portrait"),
+      "Home 2 · root " + (document.getElementById("mios-installed-window") ? "2" : "prior"),
+      "Screen " + pair(screen.width, screen.height) + " · DPR " + px(devicePixelRatio),
+      "Window " + pair(innerWidth, innerHeight) + " · client " + pair(root.clientWidth, root.clientHeight),
+      "Visual " + (viewport ? pair(viewport.width, viewport.height) + " at " + px(viewport.offsetLeft) + ", " +
+        px(viewport.offsetTop) + " · zoom " + px(viewport.scale) : "unavailable"),
+      "Root " + box(root.getBoundingClientRect()), "Body " + box(document.body.getBoundingClientRect()),
+      "Home " + box(shell), "Fixed " + box(win),
+      "Safe top " + inset.paddingTop + " · bottom " + inset.paddingBottom,
+      "Bottom hit · Home " + hit(win.width / 4, shell.bottom) + " · fixed " + hit(win.width * 3 / 4, win.bottom),
+      "Left line = Home edge · right line = fixed edge"
+    ].join("\n");
+  };
+  let pending = 0;
+  // Rotation and keyboard transitions can suspend animation frames in WebKit.
+  const queue = (): void => {
+    if (!pending) pending = window.setTimeout(() => { pending = 0; geometry(); }, 80);
+  };
+  const observer = typeof ResizeObserver === "function" ? new ResizeObserver(queue) : null;
+  observer?.observe(probe);
+  const shell = document.querySelector(".mh-shell");
+  if (shell) observer?.observe(shell);
+  const finish = (): void => {
+    if (pending) window.clearTimeout(pending);
+    observer?.disconnect();
+    window.removeEventListener("resize", queue);
+    viewport?.removeEventListener("resize", queue);
+    viewport?.removeEventListener("scroll", queue);
+    document.removeEventListener("keydown", escape, true);
+    window.removeEventListener("pagehide", finish);
+    window.removeEventListener("hashchange", finish);
+    probe.remove();
+    document.querySelector<HTMLElement>(".mh-user summary")?.focus({preventScroll:true});
+  };
+  const escape = (e: KeyboardEvent): void => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(); }
+  };
+  window.addEventListener("resize", queue);
+  viewport?.addEventListener("resize", queue);
+  viewport?.addEventListener("scroll", queue);
+  document.addEventListener("keydown", escape, true);
+  window.addEventListener("pagehide", finish);
+  window.addEventListener("hashchange", finish);
+  done.addEventListener("click", finish);
+  geometry();
+  done.focus({preventScroll:true});
+}
+
 function wire(s: HomeState): void {
   document.addEventListener("click", (e) => {
     const t = e.target as Element;
@@ -1012,6 +1099,7 @@ function wire(s: HomeState): void {
       }
       return;
     }
+    if (name === "display-check") { checkDisplay(); return; }
     if (name === "nav-toggle") { setDrawer(s, !navShown(s)); return; }
     if (name === "copy") { toast(copyText(value) ? "Copied" : "Copy refused: select the text instead", true); return; }
     if (name === "nav-close") { setDrawer(s, false); return; }

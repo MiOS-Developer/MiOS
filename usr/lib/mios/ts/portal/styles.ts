@@ -452,6 +452,15 @@ background:var(--mh-raised);border:1px solid var(--mh-line);border-radius:var(--
    padding is the safe area, which app.ts also tells the frame. */
 .mh-over{position:fixed;inset:0 0 auto;height:var(--mh-viewport);box-sizing:border-box;z-index:98;display:flex;flex-direction:column;overflow:hidden;color:var(--c-text);background:var(--c-page);padding:var(--mh-safe-top) var(--mh-safe-right) var(--mh-safe-bottom) var(--mh-safe-left)}
 :root[data-window-fit] .mh-over{inset:0;height:auto}
+.mh-display-check{position:fixed;inset:0;z-index:101;box-sizing:border-box;pointer-events:none;
+padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);
+display:flex;align-items:center;justify-content:center}
+.mh-display-check section{pointer-events:auto;max-block-size:calc(100% - 2 * var(--mh-sp-6));max-width:100%;overflow:auto;margin:var(--mh-sp-6);border-radius:var(--mh-rad);
+background:var(--mh-raised);color:var(--c-text);padding:var(--mh-sp-6);box-shadow:var(--mh-g-edge)}
+.mh-display-check pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:var(--mh-fs-sm);margin:0 0 var(--mh-sp-5)}
+.mh-edge-shell,.mh-edge-fixed{position:absolute;width:50%;height:var(--mh-sp-3);pointer-events:none}
+.mh-edge-shell{left:0;transform:translateY(-100%);background:var(--accent)}
+.mh-edge-fixed{right:0;bottom:0;background:var(--ok)}
 .mh-over iframe{flex:1;min-height:0;width:100%;border:0;display:block;background:var(--c-page)}
 .mh-over[data-ready] iframe{position:absolute;inset:0;height:100%}
 .mh-over-bar{display:flex;align-items:center;gap:var(--mh-sp-4);margin:var(--mh-sp-3);padding:var(--mh-sp-4) var(--mh-sp-6);background:var(--mh-raised);border:1px solid var(--mh-line);border-radius:var(--mh-rad-in)}
