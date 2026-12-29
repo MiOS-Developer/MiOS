@@ -57,6 +57,22 @@ class FocusTests(unittest.TestCase):
         self.owner=999999;self.event();self.assertFalse(self.events)
     def test_inactive_frame(self):
         self.active=flags();self.event();self.assertFalse(self.events)
+
+        # The XWayland desktop editor has 32 containers before its frame.
+        self.model.role=lambda s,p:79 if p=="/entry1" else 23 if p=="/frame" else 39
+        def deep_parent(sender,path):
+            depth=1 if path=="/entry1" else int(path[2:])+1
+            return sender, "/frame" if depth==frame_depth else f"/n{depth}"
+        self.model.parent=deep_parent
+        frame_depth=33
+        self.assertEqual(self.model.check(":1.2","/entry1"),m.NO_TARGET)
+        self.active=flags(m.ACTIVE)
+        for frame_depth in (33,m.MAX_FRAME_HOPS):
+            self.assertEqual(self.model.check(":1.2","/entry1"),("0xabc",False))
+        frame_depth=m.MAX_FRAME_HOPS+1
+        self.assertEqual(self.model.check(":1.2","/entry1"),m.NO_TARGET)
+        self.model.parent=lambda s,p:(s,"/cycle")
+        self.assertEqual(self.model.check(":1.2","/entry1"),m.NO_TARGET)
     def test_target_changes(self):
         self.event();self.front=("0xdef",100);self.model.tick()
         self.assertEqual(self.events[-1],("",False,2))

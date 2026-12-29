@@ -19,6 +19,9 @@ FOCUSED, EDITABLE, DEFUNCT, ENABLED, SENSITIVE, READ_ONLY, ACTIVE = 12, 7, 6, 8,
 PASSWORD_TEXT, TEXT, ENTRY = 40, 61, 79
 SHOWING, VISIBLE = 25, 30
 FRAME_ROLES = {16, 23, 69}  # dialog, frame, window; require independently active ancestor
+# Embedded web editors can be more than 32 parents below the active frame.
+# Bound traversal by both hop count and the original per-check deadline.
+MAX_FRAME_HOPS = 64
 NO_TARGET = ("", False)
 
 def state_set(words, bit):
@@ -96,7 +99,7 @@ class Focus:
             if not editable(words,role): return NO_TARGET
             # An active ancestor is needed when the same process owns several windows.
             seen={path}; cur=path
-            for _ in range(32):
+            for _ in range(MAX_FRAME_HOPS):
                 if time.monotonic()>deadline: return NO_TARGET
                 bus,cur=self.parent(sender,cur)
                 if bus!=sender or not OBJECT.fullmatch(cur) or cur in seen: return NO_TARGET
