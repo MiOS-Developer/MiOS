@@ -9,7 +9,7 @@ USER root
 WORKDIR /var/lib/mios
 
 # Copy shared application payloads; the host unit supplies which service runs.
-COPY usr/lib/mios/agents /usr/lib/mios/agents
+COPY usr/lib/mios/agents/opencode-gateway /usr/lib/mios/agents/opencode-gateway
 COPY usr/lib/mios/agent-pipe /usr/lib/mios/agent-pipe
 COPY usr/libexec/mios/mios-policy-arbiter /usr/libexec/mios/mios-policy-arbiter
 COPY usr/libexec/mios/mcp-server-runner /usr/libexec/mios/mcp-server-runner
@@ -19,6 +19,9 @@ COPY usr/libexec/mios/mios-daemon /usr/libexec/mios/mios-daemon
 RUN set -eu; \
     for runtime in \
         /usr/lib/mios/agents/.venv/bin/python3 \
+        /usr/lib/mios/mcp/.venv/bin/python3 \
+        /usr/lib/mios/agents/opencode/bin/opencode \
+        /usr/libexec/mios/mios-mcp-server \
         /usr/bin/python3 \
         /usr/libexec/mios/mcp-server-runner \
         /usr/libexec/mios/mios-policy-arbiter \
@@ -34,11 +37,14 @@ RUN set -eu; \
     if ! id -u mios-ai >/dev/null 2>&1; then \
         useradd --system --no-create-home --shell /usr/sbin/nologin mios-ai; \
     fi; \
-    mkdir -p /var/lib/mios/agent-pipe /var/lib/mios/ai /run/mios-agent-pipe; \
-    chown -R mios-ai:mios-ai /var/lib/mios/agent-pipe /var/lib/mios/ai /run/mios-agent-pipe
+    install -d -m 0750 -o mios-ai -g mios-ai \
+        /var/lib/mios/agent-pipe /var/lib/mios/ai /var/lib/mios/mcp \
+        /var/lib/mios/opencode-gateway/work /var/log/mios/mcp \
+        /run/mios-agent-pipe /run/mios-tmux
 
 USER mios-ai
-ENV PYTHONUNBUFFERED=1 \
+ENV HOME=/var/lib/mios/ai \
+    PYTHONUNBUFFERED=1 \
     PATH="/usr/lib/mios/agents/.venv/bin:/usr/libexec/mios:/usr/local/bin:/usr/bin:/bin"
 
 # The base image must not impose a service command: each host unit's ExecStart

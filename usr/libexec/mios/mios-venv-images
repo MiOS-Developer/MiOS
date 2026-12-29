@@ -9,6 +9,7 @@ usage() {
 Usage:
   mios-venv-images check [--root DIR] [--service NAME]
   mios-venv-images build [--root DIR] [--service NAME] [--dry-run]
+  mios-venv-images run --service NAME [--root DIR] [--dry-run]
   mios-venv-images verify-v1 --service NAME --host-url URL --image-url URL [--root DIR]
 EOF
 }
@@ -21,7 +22,7 @@ fi
 shift
 
 case "$CMD" in
-    check|build|verify-v1) ;;
+    check|build|run|verify-v1) ;;
     *) echo "mios-venv-images: unknown subcommand: $CMD" >&2; usage >&2; exit 2 ;;
 esac
 
@@ -103,12 +104,18 @@ def validate(root: Path, only_service: str = ""):
     if not isinstance(base_image, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]*", base_image):
         raise ValueError(f"k3s.venv_images.base {base_key!r} does not resolve to an image")
 
+    user = config.get("user")
+    if not isinstance(user, str) or not re.fullmatch(r"[a-z_][a-z0-9_-]*", user) or user == "root":
+        raise ValueError("k3s.venv_images.user must name the unprivileged host account")
     base_args = re.findall(r"(?mi)^\s*ARG\s+BASE_IMAGE\b.*$", text)
     if len(base_args) != 1 or "=" in base_args[0]:
         raise ValueError(f"{containerfile}: ARG BASE_IMAGE must be required and have no default")
-    froms = re.findall(r"(?mi)^\s*FROM\s+\S+(?:\s+AS\s+([A-Za-z0-9._-]+))?\s*$", text)
-    if len(froms) != 1 or froms[0] != TARGET:
-        raise ValueError(f"{containerfile}: expected exactly one build target named {TARGET}")
+    stages = re.findall(r"(?mi)^[ \t]*FROM[ \t]+(.+)$", text)
+    if len(stages) != 1 or stages[0].split() != ["${BASE_IMAGE}", "AS", TARGET]:
+        raise ValueError(f"{containerfile}: expected one {TARGET} target using BASE_IMAGE")
+    users = re.findall(r"(?mi)^[ \t]*USER[ \t]+(\S+)[ \t]*$", text)
+    if not users or users[-1] != user:
+        raise ValueError(f"{containerfile}: final USER must match k3s.venv_images.user")
     entrypoints = re.findall(r"(?mi)^\s*ENTRYPOINT\s+(.+?)\s*$", text)
     commands = re.findall(r"(?mi)^\s*CMD\s+(.+?)\s*$", text)
     if entrypoints != ["[]"]:
@@ -144,8 +151,7 @@ def validate(root: Path, only_service: str = ""):
     errors.extend(f"required service {name!r} is missing from services" for name in missing)
     if only_service and only_service not in services:
         errors.append(f"{only_service}: not declared in [k3s.venv_images.services]")
-    if not names:
-        errors.append("service plan is empty")
+    errors.extend(f"{name}: not in required_services" for name in sorted(set(services) - set(required)))
     ports = cfg.get("ports")
     host_units = cfg.get("units")
     if not isinstance(ports, dict):
@@ -173,6 +179,8 @@ def validate(root: Path, only_service: str = ""):
         unit = host_units.get(unit_name) if unit_name else None
         host_service = unit.get("Service") if isinstance(unit, dict) else None
         host_exec = host_service.get("ExecStart") if isinstance(host_service, dict) else None
+        if host_exec is not None and host_service.get("User") != user:
+            errors.append(f"{name}: host unit {unit_name} must run as {user}")
         try:
             declared_exec = parse_exec(record.get("exec"), f"{name}.exec")
         except ValueError as exc:
@@ -194,7 +202,7 @@ def validate(root: Path, only_service: str = ""):
         port = ports.get(port_key) if isinstance(port_key, str) and isinstance(ports, dict) else None
         if not isinstance(port, int) or isinstance(port, bool) or not (1 <= port <= 65535):
             errors.append(f"{name}: missing or invalid host port key {port_key!r}")
-        check_path = record.get("check_path", config.get("check_path", "/v1/models"))
+        check_path = record.get("check_path", config.get("check_path"))
         if not isinstance(check_path, str) or not check_path.startswith("/"):
             errors.append(f"{name}: missing or invalid check_path {check_path!r}")
 
@@ -222,13 +230,17 @@ def validate(root: Path, only_service: str = ""):
 
 def main():
     parser = argparse.ArgumentParser(add_help=True)
-    parser.add_argument("command", choices=("check", "build", "verify-v1"))
+    parser.add_argument("command", choices=("check", "build", "run", "verify-v1"))
     parser.add_argument("--root", type=Path, default=Path("/"))
     parser.add_argument("--service", default="")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--host-url", default="")
     parser.add_argument("--image-url", default="")
     args = parser.parse_args()
+    if args.command in ("run", "verify-v1") and not args.service:
+        parser.error(f"{args.command} requires --service")
+    if args.dry_run and args.command not in ("run", "build"):
+        parser.error("--dry-run requires build or run")
     root = args.root.resolve()
     try:
         cfg, cf, target, base_image, image, count = validate(root, args.service)
@@ -240,42 +252,49 @@ def main():
         print(f"[mios-venv-images] check OK: {count} service(s), one image, target {target}")
         return 0
 
+    config = cfg["k3s"]["venv_images"]
     if args.command == "build":
         command = [
-            "podman", "build", "--build-arg", f"BASE_IMAGE={base_image}",
+            "podman", "build", "--pull=never", "--build-arg", f"BASE_IMAGE={base_image}",
             "--target", target, "-t", image, "-f", str(cf), str(root),
         ]
+    elif args.command == "run":
+        record = config["services"][args.service]
+        unit = cfg["units"][record["unit"]]["Service"]
+        command = ["podman", "run", "--rm", "--pull=never", "--user", config["user"]]
+        if directory := unit.get("WorkingDirectory"):
+            command.extend(["--workdir", directory])
+        command.extend([image, *parse_exec(record["exec"], args.service)])
+    if args.command in ("build", "run"):
         if args.dry_run:
             print(shlex.join(command))
             return 0
         try:
             completed = subprocess.run(command, check=False)
         except OSError as exc:
-            fail(f"cannot execute build plan: {exc}")
+            fail(f"cannot execute {args.command} plan: {exc}")
             return 1
         if completed.returncode != 0:
-            fail(f"build plan failed with exit status {completed.returncode}")
+            fail(f"{args.command} plan failed with exit status {completed.returncode}")
             return completed.returncode or 1
         return 0
 
-    if not args.service or not args.host_url or not args.image_url:
+    if not args.host_url or not args.image_url:
         fail("verify-v1 requires --service, --host-url and --image-url")
         return 2
-    services = cfg.get("k3s", {}).get("venv_images", {}).get("services", {})
-    record = services.get(args.service, {}) if isinstance(services, dict) else {}
-    check_path = record.get("check_path", cfg["k3s"]["venv_images"].get("check_path", "/v1/models"))
-    if not isinstance(check_path, str) or not check_path.startswith("/"):
-        fail("k3s.venv_images.check_path missing or invalid")
-        return 1
+    if args.host_url.rstrip("/") == args.image_url.rstrip("/"):
+        fail("verify-v1 requires distinct host and image URLs")
+        return 2
+    record = config["services"][args.service]
+    check_path = record.get("check_path", config.get("check_path"))
 
     def fetch(url):
         with urllib.request.urlopen(url, timeout=10) as response:
             return json.loads(response.read().decode("utf-8"))
 
     try:
-        suffix = check_path
-        host_body = fetch(args.host_url.rstrip("/") + suffix)
-        image_body = fetch(args.image_url.rstrip("/") + suffix)
+        host_body = fetch(args.host_url.rstrip("/") + check_path)
+        image_body = fetch(args.image_url.rstrip("/") + check_path)
     except Exception as exc:
         fail(f"verify-v1 request failed: {exc}")
         return 1

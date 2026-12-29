@@ -4924,55 +4924,53 @@ path_key        = "paths.srv_agent_share_dir"
 mount_path_key  = "paths.srv_agent_share_dir"
 read_only       = true
 
-# [k3s.venv_images] -- K3S-02 (task 3811, ADR-0031): the host venv services as OCI images, one
-# image per service, all from the one venv base. Each [k3s.venv_images.services.<name>] names the
-# host unit it replaces (the image must give the same /v1 behaviour), the [ports] key it serves,
-# the Exec the image runs, and the image reference a [k3s.workloads.*] image_key can point at.
-# An empty unit, port_key or exec = no such host unit, [ports] key or entrypoint exists on main today
-# (prefilter and daemon-agent have no unit; declared so the image check names them, not built).
-# Nothing here builds an image; the per-service check is `mios-venv-images check` (planned).
+# [k3s.venv_images] -- one service image derived from the local core build.
+# mios-venv-images validates the full roster before building it. Each service
+# supplies its own argv from the host unit and uses that unit's local probe.
 [k3s.venv_images]
-base       = "image.sidecars.sys"
+base       = "image.core_local_tag"
 user       = "mios-ai"
 registry   = "localhost"
 tag        = "latest"
+image      = "localhost/mios-venv-services:latest"
 check_path = "/v1/models"
+required_services = ["agent-pipe", "prefilter", "arbiter", "mcp", "opencode-gateway", "daemon-agent"]
 
 [k3s.venv_images.services.agent-pipe]
 unit     = "mios-agent-pipe.service"
 port_key = "agent_pipe"
-image    = "localhost/mios-agent-pipe:latest"
 exec     = ["/usr/lib/mios/agents/.venv/bin/python3", "-u", "/usr/lib/mios/agent-pipe/server.py"]
 
+# Historical plan key. The model router owns this slot since the standalone
+# prefilter was retired. Do not recreate the retired listener or port.
 [k3s.venv_images.services.prefilter]
-unit     = ""
-port_key = ""
-image    = "localhost/mios-prefilter:latest"
-exec     = []
+unit     = "mios-model-router.service"
+port_key = "model_router"
+exec     = ["/usr/lib/mios/agents/.venv/bin/python3", "-u", "/usr/libexec/mios/mios-model-router"]
 
 [k3s.venv_images.services.arbiter]
 unit     = "mios-policy-arbiter.service"
 port_key = "arbiter"
-image    = "localhost/mios-arbiter:latest"
 exec     = ["/usr/bin/python3", "/usr/libexec/mios/mios-policy-arbiter"]
+check_path = "/"
 
 [k3s.venv_images.services.mcp]
 unit     = "mios-mcp.service"
 port_key = "mcp"
-image    = "localhost/mios-mcp:latest"
 exec     = ["/usr/libexec/mios/mcp-server-runner"]
+check_path = "/health"
 
 [k3s.venv_images.services.opencode-gateway]
 unit     = "mios-opencode-gateway.service"
 port_key = "opencode_gateway"
-image    = "localhost/mios-opencode-gateway:latest"
 exec     = ["/usr/lib/mios/agents/.venv/bin/python3", "-u", "/usr/lib/mios/agents/opencode-gateway/server.py"]
 
+# The daemon serves this endpoint in its own process.
 [k3s.venv_images.services.daemon-agent]
-unit     = ""
+unit     = "mios-daemon.service"
 port_key = "daemon_agent"
-image    = "localhost/mios-daemon-agent:latest"
-exec     = []
+exec     = ["/usr/libexec/mios/mios-daemon"]
+
 # [k3s.stateful.<name>] -- the data choice of a stateful service (ADR-0031 decision 3), kept apart from
 # [k3s.workloads.*] because mios-gen k3s refuses data = "pin" there until a stateful renderer exists.
 #   data                  pin (one node + scheduled backups to another Blade) | replicate (application-level

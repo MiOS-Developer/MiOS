@@ -16,6 +16,29 @@ Files for K3s will be generated from `mios.toml` when the first service moves (A
 
 Keep this folder free of such files: `/usr/share/mios/k3s-manifests` points here, and an older `mios-k3s.container` in `/etc` still gives it to K3s.
 
+## Preview the shared service image
+
+From the repository root, inspect the build and the command for one service.
+
+```bash
+usr/libexec/mios/mios-venv-images check --root .
+usr/libexec/mios/mios-venv-images build --root . --dry-run
+usr/libexec/mios/mios-venv-images run --root . --service agent-pipe --dry-run
+```
+
+The build uses the local core image named by `[image].core_local_tag` and
+requires its installed runtimes. Run the build in MiOS-DEV. The shared image
+has no default command. Each service uses its own host unit's argument list,
+account and working directory. The historical `prefilter` key selects the
+model router, and `daemon-agent` runs inside the existing daemon.
+
+Even a single-service request checks the entire roster in
+`[k3s.venv_images].required_services`. Before switching a workload, compare
+the host and container on distinct, reachable endpoints with
+`verify-v1 --service NAME --host-url HOST --image-url IMAGE`. The default
+probe is `/v1/models`. The policy arbiter and MCP use their own health paths.
+Dry runs do not start services or establish runtime parity.
+
 ## Clean a machine that has the second copies
 
 They are the pods `mios-ai`, `mios-node` and `mios-system`. They ended and stay down. Keep this order:
