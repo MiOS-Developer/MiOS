@@ -342,6 +342,7 @@ class Roster(dict):
         self.briefs = {}
         self.renewal_expires = None
         self.renewal_only = False
+        self.generation = None
 
     def bind(self, r, state, key):
         self.head = key
@@ -396,6 +397,7 @@ def recipients(state, dry=False):
         # this is strictly a local re-registration candidate, not live presence,
         # an inbox recipient, a roster, or authority to release/dispatch work.
         workers = Roster()
+        workers.generation = ctx["generation"]
         if expires <= now + max(PERIOD, HEAD_INTERVAL + WAKE_ATTEMPTS * WAKE_RETRY):
             workers.renewal_expires = expires
         if expires <= now:
@@ -815,66 +817,109 @@ def wake_candidates(key, workers, state, now):
 
 
 def wake_stalled(key, workers, head, state, last, now):
-    """A standalone TUI may leave a native queued notice unconsumed for an entire turn."""
+    """Reconcile only this process's own bounded attempt, never a restored composer."""
     pane, kind, pid, cwd, _ = head
-    tag = "wake:" + key
-    draft_key = "draft:" + key
-    pending = last.pop(draft_key, None)
-    if pending and (pending[:2] != (pane, pid) or now - last.get(tag, 0) >= EVIDENCE):
+    tag, draft_key = "wake:" + key, "draft:" + key
+    pending = last.get(draft_key)
+    entry = state["agents"].get(key, {})
+    if kind != "codex" or entry.get("closed"):
+        last.pop(draft_key, None)
         return
-    if (kind != "codex" or not isinstance(workers, Roster) or not workers
-            or (not pending and now - last.get(tag, 0) < BUSY_INTERVAL) or state["agents"][key].get("paused")):
+    if not isinstance(workers, Roster) or not workers.generation:
+        return
+    identity = (key, workers.generation, pane, pid, cwd, entry.get("runtime_pid"), entry.get("runtime_start"))
+    if pending:
+        if (pending["owner"] != identity or pending["text"] != REFILL_WAKE
+                or pending["attempt"] != last.get(tag) or now < pending["attempt"]):
+            last.pop(draft_key, None)
+            return
+    elif now - last.get(tag, 0) < BUSY_INTERVAL:
+        return
+    if entry.get("paused"):
         return
     waiting = wake_candidates(key, workers, state, now)
-    # wake_candidates already excludes recently contacted recipients.
-    # A single active lane must not starve unrelated waiting workers.
-    if not waiting:
+    if not waiting and not pending:
         return
+    event = dict(at=now, recipient=key, pane=pane, template="stall-review", workers=len(waiting), receipts=[], health=False)
+    native = API["mios_worker_launch"]
     try:
         thread = chat(pid, cwd)
-        if not thread or not queue_busy(thread, stale_before=now-BUSY_INTERVAL):
+        if not thread:
+            return
+        owner = (thread, native.process_identity(pid)[1])
+        if pending and pending["client"] != owner:
+            last.pop(draft_key, None)
             return
         exe = Path(f"/proc/{pid}/exe").resolve(strict=True)
         if exe.name != "codex" or exe.stat().st_uid != 0 or not exe.is_relative_to("/usr/lib/mios/agent-cli"):
+            last.pop(draft_key, None)
             return
-        fmt = "#{pane_id}|#{pane_dead}|#{pane_in_mode}|#{@mios-agent-role}|#{@mios-workspace-head}|#{pane_pid}|#{pane_width}"
+
         def witnessed():
-            fields = tm("display-message", "-pt", pane, fmt).strip().split("|")
-            return (len(fields) == 7 and fields[:5] == [pane,"0","0","head",pane] and int(fields[6]) > len(REFILL_WAKE)+4
-                    and API["mios_worker_launch"].descendant(pid,int(fields[5])) and chat(pid,cwd) == thread
-                    and read(STATE/"state.json")["agents"].get(key) == state["agents"][key])
-        if not witnessed() or (pending and pending[2] != thread):
-            return
-        event = dict(at=now, recipient=key, pane=pane, template="stall-review", workers=len(waiting), receipts=[], health=False)
+            current = read(STATE / "state.json")
+            if (not waiting or current["agents"].get(key) != entry or entry.get("expires", 0) <= time.time()
+                    or not queue_busy(thread, stale_before=now - BUSY_INTERVAL)
+                    or not renewal_witness(key, head, current, workers.generation)):
+                return False
+            fields = tm("display-message", "-pt", pane,
+                        "#{pane_id}|#{pane_dead}|#{pane_in_mode}|#{@mios-agent-role}|#{@mios-workspace-head}|#{pane_pid}|#{pane_width}").strip().split("|")
+            if (chat(pid, cwd), native.process_identity(pid)[1]) != owner:
+                last.pop(draft_key, None)
+                return False
+            return (len(fields) == 7 and fields[:5] == [pane, "0", "0", "head", pane]
+                    and int(fields[6]) > len(REFILL_WAKE) + 4 and native.descendant(pid, int(fields[5]))
+                    and waiting & wake_candidates(key, workers, current, now))
+
         if not pending:
-            if not wake_screen(tm("capture-pane","-pt",pane)):
+            if not witnessed() or not wake_screen(tm("capture-pane", "-pt", pane)):
                 return
+            record(dict(event, status="wake-attempt"))
             last[tag] = now
-            record(dict(event,status="wake-attempt"))
-            tm("send-keys","-t",pane,"-l",REFILL_WAKE)
-        # A queued draft can outlive a redraw. Retain ownership only in memory,
-        # for this exact head, chat and attempt. Never reconstruct it on restart.
+            if not wake_screen(tm("capture-pane", "-pt", pane)):
+                return
+            tm("send-keys", "-t", pane, "-l", REFILL_WAKE)
+            last[draft_key] = dict(owner=identity, client=owner, text=REFILL_WAKE, attempt=now)
         for _ in range(1 if pending else 8):
             if not pending:
                 time.sleep(.15)
-            screen = tm("capture-pane","-pt",pane)
+            screen = tm("capture-pane", "-pt", pane)
             if not pending and wake_screen(screen):
                 continue
-            if wake_screen(screen,draft=True):
-                if witnessed() and wake_screen(tm("capture-pane","-pt",pane),draft=True):
-                    # Queue only our own witnessed draft during a busy turn.
-                    # Enter can steer the current turn instead of queuing it.
-                    keypress = "Tab" if screen.rstrip().splitlines()[-1].strip().lower().startswith("tab to queue message") else "Enter"
-                    tm("send-keys","-t",pane,keypress)
-                    record(dict(event,status="wake-submitted"))
-                    return
-            elif not ("Compacting context" in screen and
-                      wake_screen(screen.replace("Compacting context","").replace("Making room to continue",""),draft=True)):
+            if not exact_feeder(screen):
+                last.pop(draft_key, None)
                 return
-            last[draft_key] = (pane, pid, thread)
+            # The deadline is never refreshed by a retry. A paused head, a
+            # redraw, a pending message or missing waiters cannot consume it.
+            if now - last[tag] >= EVIDENCE:
+                last.pop(draft_key, None)
+                record(dict(event, status="feeder-draft-blocked"))
+                return
+            if not queue_hint(screen) or not witnessed():
+                return
+            final = tm("capture-pane", "-pt", pane)
+            if not exact_feeder(final):
+                last.pop(draft_key, None)
+                return
+            if not queue_hint(final):
+                return
+            # A failed send may have reached tmux. Never replay an ambiguous Tab.
+            last.pop(draft_key, None)
+            tm("send-keys", "-t", pane, "Tab")
+            record(dict(event, status="wake-submitted"))
             return
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+    except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError):
         print("workspace wake deferred", pane, flush=True)
+
+
+def exact_feeder(screen):
+    lines = [line.lstrip() for line in screen.splitlines() if line.strip()]
+    return ([line for line in lines[-4:] if line.startswith("›")] == ["› " + REFILL_WAKE]
+            and wake_screen(screen.replace("Compacting context", "").replace("Making room to continue", ""), draft=True))
+
+
+def queue_hint(screen):
+    return (wake_screen(screen, draft=True)
+            and screen.rstrip().splitlines()[-1].strip().lower().startswith("tab to queue message"))
 
 
 def wake_owner(pane, head_pane, is_head):
@@ -1154,7 +1199,7 @@ def tui_landed(after, msg):
 LEASE_WAKE_TEXT = "Renew the same bound head via mios_agent_register; no new identity."
 
 
-def renewal_witness(key, head, state):
+def renewal_witness(key, head, state, generation=None):
     """No lease authority here: re-witness only the original local native head."""
     pane, kind, pid, cwd, _ = head
     entry = state["agents"].get(key, {})
@@ -1167,6 +1212,7 @@ def renewal_witness(key, head, state):
     cfg = API["mios_toml"].load_merged()["mcp"]["tmux"]["workspace"]["head"]
     _, env = API["_head_brief_args"]("", cfg, ["context"])
     if (not ctx.get("managed") or ctx["head"] != pane or ctx["window"] != ui["window"]
+            or (generation is not None and (ctx.get("generation") != generation or not ctx.get("visible")))
             or native._generation_head_id(env["MIOS_HEAD_RELAY_ID"], ctx["generation"]) != key):
         return False
     cli, start = native.process_identity(entry["runtime_pid"])
