@@ -172,6 +172,15 @@ pub fn check(root: &Path) -> Report {
     let packages = Sections { table: sections };
     let mut findings = Vec::new();
 
+    // Windows host packages belong to mios-bootstrap and must not be declared
+    // anywhere in this repository's image package SSOT.
+    if sections.is_some_and(|t| t.contains_key("windows")) {
+        findings.push(
+            "[packages.windows] is owned by mios-bootstrap and must not be declared in this repository"
+                .to_string(),
+        );
+    }
+
     let names = profiles.names();
     let mut resolved = Vec::new();
     for name in &names {
