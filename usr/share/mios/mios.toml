@@ -15480,74 +15480,6 @@ sections = [
     "looking-glass-build", "android", "wayvnc-build",
 ]
 
-[packages.windows]
-enable = true
-pkgs = [
-    # ── Critical runtime / toolchain ─────────────────────────────
-    "Git.Git",                       # git for clone + fetch + reset
-    "Microsoft.PowerShell",          # pwsh 7 (trampoline target)
-    "chrisant996.Clink",             # native CMD prompt integration
-    "Microsoft.WSL",                 # Windows Subsystem for Linux 2
-    "Microsoft.WindowsTerminal",     # WT (also installed earlier; idempotent)
-    "7zip.7zip",                     # archive support
-    "Microsoft.VCRedist.2015+.x64",  # VC++ runtime
-    "Python.Python.3.14",            # python 3.14 (matches MiOS-DEV 3.14.x) -- host-side MiOS python tooling
-    # ── MiOS terminal CLI surface (mirrors the deployed Linux side) ─
-    "sharkdp.bat",                   # syntax-highlighted cat
-    "sharkdp.fd",                    # fast find
-    "BurntSushi.ripgrep.MSVC",       # rg
-    "junegunn.fzf",                  # fuzzy finder
-    "jqlang.jq",                     # JSON query
-    "GitHub.cli",                    # gh
-    "aristocratos.btop4win",         # btop (Windows port)
-    "arndawg.tmux-windows",          # native tmux for Windows (terminal multiplexer)
-    "fastfetch-cli.fastfetch",       # fastfetch
-    "Anchore.Syft",                  # syft (CycloneDX / SPDX SBOM generator)
-    "Tailscale.Tailscale",           # the machine's tailnet node (its MiOS-DEV guest has none)
-]
-
-# Post-install PATH verification probes -- the binaries build-mios.ps1's
-# Install-MiosWindowsTools loops through to confirm `Get-Command <name>`
-# resolves after the winget installs + PATH augmentation. Operators who
-# add a custom package above (or remove the default set) extend / shrink
-# this list to match.
-verify_probes = [
-    "python",
-    "fastfetch",
-    "btop",
-    "tmux",
-    "rg",
-    "fzf",
-    "jq",
-    "gh",
-    "bat",
-    "fd",
-    "pwsh",
-    "oh-my-posh",
-    "syft"
-]
-
-# Package-ID to expected-binary mapping for packages whose winget ID differs from the command name.
-bin_map = [
-    "BurntSushi.ripgrep.MSI|rg",
-    "junegunn.fzf|fzf",
-    "jqlang.jq|jq",
-    "sharkdp.bat|bat",
-    "sharkdp.fd|fd",
-    "GitHub.cli|gh",
-    "fastfetch-cli.fastfetch|fastfetch",
-    "aristocratos.btop4win|btop",
-    "arndawg.tmux-windows|tmux",
-    "Microsoft.PowerShell|pwsh",
-    "JanDeDobbeleer.OhMyPosh|oh-my-posh"
-]
-
-# Windows-side btop config root. mios-bootstrap's Install-MiosWindowsTools
-# stages the SSOT-rendered btop.conf + themes/mios.theme here and points the
-# User-scope BTOP_CONFIG_DIR at it. Defaults to the MiOS-owned data drive
-# ([bootstrap.host_storage].drive_letter) rather than %APPDATA%.
-btop_config_dir = "C:\\MiOS\\btop"
-
 [browser_ai]
 enable       = true
 # Native Smart Window uses the canonical local OpenAI endpoint/model/key.
@@ -15997,16 +15929,16 @@ pkgs = [
 ]
 
 # [windows.dsc] -- the Windows host as ONE DSC v3 document (task_3567, operator ruling Q12).
-# `mios-gen windows-dsc` renders this table plus [packages.windows].pkgs and
+# `mios-gen windows-dsc` renders this table plus the bootstrap-owned Windows package catalog and
 # [bootstrap.prereqs.features] into one document; Get-MiOS.ps1 only installs DSC and runs
 # `dsc config set`. `dsc config test` is the Windows drift gate: it fails on any resource whose
 # inDesiredState is false. Package IDs are never repeated here: every winget ID comes from
-# [packages.windows].pkgs, every optional feature from [bootstrap.prereqs.features].
+# the bootstrap-owned host package catalog, every optional feature from [bootstrap.prereqs.features].
 [windows.dsc]
 enable          = true
 schema          = "https://aka.ms/dsc/schemas/v3/bundled/config/document.json"
 document_path   = "C:\\ProgramData\\MiOS\\mios.dsc.yaml"   # where mios-gen writes the rendered document
-package_resource = "Microsoft.WinGet/Package"                 # one resource per [packages.windows].pkgs ID
+package_resource = "Microsoft.WinGet/Package"                 # one resource per bootstrap host package ID
 feature_resource = "Microsoft.Windows/OptionalFeatures"       # one resource per [bootstrap.prereqs.features] value
 registry_resource = "Microsoft.Windows/Registry"
 set_cmd         = "dsc config set --file {document}"          # the only apply step Get-MiOS.ps1 runs
@@ -20139,7 +20071,7 @@ rename_distro       = false
 # (installation/mios-bootstrap-linux.sh). Stage "prereqs" installs everything a
 # Linux host needs to build and develop MiOS images for every platform; stage
 # "overlay" makes / the MiOS git work tree and reconciles host settings. The
-# Windows half of the same contract is [packages.windows] (winget) driven by
+# Windows half of the same contract is the bootstrap-owned winget catalog driven by
 # field/autounattend/Install-MiOSBuildPrereqs.ps1.
 # ----------------------------------------------------------------------------
 # Host CPU policy, projected to native TuneD INI profiles by mios-gen render-tuned.
@@ -20437,8 +20369,8 @@ disk_gb             = 32      # always keep 32 GB free on C:\ for Windows-side
                               # artifacts (build outputs, podman cache, etc.)
 
 [bootstrap.prereqs]
-# Package IDs that [packages.windows].pkgs already declares (Git, WSL, Windows Terminal, pwsh,
-# Clink, fastfetch) are declared ONLY there; the DSC document ([windows.dsc]) renders them.
+# Shared host package IDs (Git, WSL, Windows Terminal, pwsh, Clink, fastfetch) live in the
+# bootstrap-owned winget catalog; the DSC document ([windows.dsc]) renders them.
 wsl_pre_release     = false                             # true: elevated prep runs `wsl --update --pre-release` (preview channel); false: plain `wsl --update` (stable)
 podman_pkg          = "RedHat.Podman-Desktop"           # Podman Desktop GUI + machine
 podman_cli_pkg      = "RedHat.Podman"                   # Podman CLI MSI (lays down podman.exe + PATH)
@@ -32028,7 +31960,6 @@ equal = [["theme.cursor_windows.base_size", "theme.cursor_linux.size"]]   # shar
 default = "full"
 # Sections that belong to no image: no profile selects them and no bake installs them.
 non_image_sections = [
-    "windows",     # the Windows host's package list; it moves to the bootstrap repository (task 3838)
     "dev_overlay", # names other sections for the dev overlay and holds no packages of its own
 ]
 # Extras: off by default and in neither image. A build carries one only when an operator
