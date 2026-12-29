@@ -175,6 +175,15 @@ class TestLogStreamer(unittest.TestCase):
         # Verify cursor was saved
         saved_cursor = log_streamer.load_cursor(cursor_file)
         self.assertEqual(saved_cursor, "cursor_marker_999")
+        previous = log_streamer.DEFAULT_CURSOR_PATH
+        try:
+            log_streamer.DEFAULT_CURSOR_PATH = cursor_file
+            batch[0]["cursor"] = "must-not-advance"
+            self.assertTrue(log_streamer.process_log_batch(
+                batch, mock_embeddings=True, mock_db=True, cursor_path=cursor_file))
+            self.assertEqual(log_streamer.load_cursor(cursor_file), saved_cursor)
+        finally:
+            log_streamer.DEFAULT_CURSOR_PATH = previous
 
     def test_repeated_lines_are_embedded_once(self):
         sent = []
