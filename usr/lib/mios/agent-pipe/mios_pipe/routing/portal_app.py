@@ -442,7 +442,7 @@ function editing(doc){
 // resizes. This is only a layout hint, never an authorization decision.
 var earlyGrid=!cfg.embed&&window.top===window&&/Android/i.test(navigator.userAgent)&&
     /[; ]wv[); ]/i.test(navigator.userAgent);
-var phoneState={},canLoad=false;
+var phoneState={},canLoad=false,largeControls=false;
 function size(){raf=0;
   var installedWindow=!cfg.embed&&standaloneMode(window)&&window.top===window&&
       !document.documentElement.hasAttribute("data-mios-native-dock");
@@ -474,7 +474,17 @@ function size(){raf=0;
         phoneWindow(phoneState,later,cfg.phoneMax);
   if(vv&&vv.scale!==1&&phoneState.frame&&nativePhone)return;
   var gw=Math.abs(rect.width-w)<1?rect.width:w,gh=Math.abs(rect.height-h)<1?rect.height:h,
-      grid=nativePhone&&settledGrid(phoneState,later,gw,gh,dpr,cfg.maxW,cfg.maxH,cfg.logicalShort);
+      maxW=cfg.maxW,maxH=cfg.maxH;
+  // A Guacamole size acknowledgement does not include the compositor scale.
+  // A user can request a touch-sized raster even if the host stays at 1x.
+  // Keep enough room for the entire picture, without zooming pointer input.
+  if(nativePhone&&largeControls){
+    var limit=Math.floor(cfg.logicalShort*1.25)-1;
+    if(gw<=gh)maxW=Math.min(maxW||limit,limit);
+    else maxH=Math.min(maxH||limit,limit);
+  }
+  var grid=nativePhone&&settledGrid(phoneState,later,gw,gh,dpr,maxW,maxH,cfg.logicalShort);
+  if($("touchsize"))$("touchsize").hidden=!nativePhone;
   if(!nativePhone){clearTimeout(phoneState.timer);clearTimeout(phoneState.leave);phoneState={};}
   else if(!grid)return; // wait for a measurable viewport before attaching the stream
   var r=grid||fit(w,h,dpr,cfg.maxW,cfg.maxH),
@@ -488,6 +498,8 @@ function size(){raf=0;
   document.documentElement.style.setProperty("--mios-visible-height",h+"px");
   f.style.width=r.width+"px";f.style.height=r.height+"px";f.style.left=(origin.x+r.left)+"px";f.style.top=(origin.y+r.top)+"px";
   f.style.transform=r.scale===1?"":"scale("+r.scale+")";
+  if(grid)f.dataset.plannedScale120=String(grid.scale120);
+  else delete f.dataset.plannedScale120;
   f.setAttribute("data-pixels",r.pixels.join("x"));onFit();nudgeFrame();
   if(canLoad&&!f.hasAttribute("src"))f.src=cfg.src;}
 function later(){if(!raf)raf=requestAnimationFrame(size);}
@@ -522,6 +534,12 @@ function painted(d){try{if(!d||!(d.getWidth()>0&&d.getHeight()>0))return false;
   var p=x.getImageData(0,0,24,24).data;for(var i=3;i<p.length;i+=4)if(p[i])return true;}catch(e){}
   return false;}
 setInterval(function(){var sample=look(),st=stageOf(sample);document.body.setAttribute("data-stage",st.stage);
+  if(st.stage!=="ok"&&f.dataset.framebuffer){
+    delete f.dataset.framebuffer;
+    document.body.dataset.displayAdaptive="unverified";
+    document.body.dataset.displayResolution="pending";
+    lastRemote="";
+  }
   if(st.stage==="ok"){
     if(sample.remote!==lastRemote){lastRemote=sample.remote;later();nudgeFrame();onRemote();}
     if(!state.hidden)show("",false);
@@ -605,7 +623,8 @@ function updateDisplayLayout(){
     if(!geometry||!props)return;
     document.body.setAttribute("data-display-aspect",geometry.matched?"matched":"letterboxed");
     var expected=(f.getAttribute("data-pixels")||"").split("x").map(Number),
-      resolution=expected.length===2&&Math.abs(d.getWidth()-expected[0])<=2&&Math.abs(d.getHeight()-expected[1])<=2;
+      resolution=expected.length===2&&d.getWidth()===expected[0]&&d.getHeight()===expected[1];
+    if(document.body.dataset.stage==="ok")f.dataset.framebuffer=d.getWidth()+"x"+d.getHeight();
     document.body.setAttribute("data-display-resolution",resolution?"matched":"different");
     document.body.setAttribute("data-display-adaptive",cfg.adaptiveDisplay&&resolution?"confirmed":cfg.adaptiveDisplay?"pending":"unverified");
     if(layoutChoice){
@@ -618,6 +637,16 @@ function updateDisplayLayout(){
       (cfg.adaptiveDisplay&&resolution?"; adaptive resolution confirmed":geometry.matched?"; viewport aspect matches":"; fixed or not yet resized");
   }catch(e){}
 }
+$("touchsize").addEventListener("click",function(){
+  if(this.hidden)return;
+  // The previous plan is not an acknowledgement. An explicit change
+  // starts a new negotiation without inheriting its scale constraints.
+  clearTimeout(phoneState.timer);clearTimeout(phoneState.leave);phoneState={};
+  largeControls=!largeControls;
+  this.setAttribute("aria-pressed",String(largeControls));
+  this.textContent=largeControls?"Restore automatic sizing":"Larger controls";
+  menus("");later();
+});
 onRemote=updateDisplayLayout;
 // Guacamole goes back to fitting by itself when it lays the desktop out again; a chosen fill stays.
 onFrame=function(){if(!fillDisplay)return;var g=guac();if(g&&g.managed.clientProperties&&g.managed.clientProperties.autoFit)updateDisplayLayout();};
@@ -1259,6 +1288,7 @@ def desktop_html(src: str, cfg: Json, palette: Json, title: str, signed_in: bool
             '<button type="button" id="menu" aria-label="Guacamole menu: clipboard, files to download, input">Menu</button>'
             '<button type="button" id="again" aria-label="Reconnect">Reconnect</button>'
             '<button type="button" id="layout" aria-pressed="false">Fill screen (crop)</button>'
+            '<button type="button" id="touchsize" aria-pressed="false" hidden>Larger controls</button>'
             '<button type="button" id="pip" aria-pressed="false" hidden>Picture in picture</button>'
             '<button type="button" id="full" hidden>Full screen</button></div>'
             '<span id="mic" hidden role="status">' + MIC_ACTIVE_GLYPH + ' Microphone</span></nav>'
