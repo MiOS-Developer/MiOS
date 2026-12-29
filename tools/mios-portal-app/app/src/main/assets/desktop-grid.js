@@ -1,57 +1,107 @@
 // Source of phoneGrid: portal_app.py _PHONE_GRID_JS. Parity checked by test_mios_portal_app.
-function phoneGrid(w,h,dpr,maxW,maxH,minShort){
-  // Guacamole truncates CSS pixels * DPR on the wire. Choose the iframe first,
-  // then check its actual transport size on Hyprland's 1/120 scale lattice.
+function phoneGrid(w,h,dpr,maxW,maxH,minShort,previous){
+  // The client truncates the child viewport times DPR before sending the
+  // resize. Test both resulting axes against the compositor's 1/120 grid.
+  if(![w,h,dpr,minShort].every(function(n){return Number.isFinite(n)&&n>0;})||
+      minShort>4096||dpr>8||Math.max(w,h)>16384)return null;
   var portrait=h>=w,short=Math.min(w,h),long=Math.max(w,h);
-  if(![w,h,dpr,minShort].every(function(n){return Number.isFinite(n)&&n>0;})||minShort<1||minShort>4096||short<minShort||dpr<1.25)return null;
-  var capW=maxW>0?Math.min(w,maxW/dpr):w,capH=maxH>0?Math.min(h,maxH/dpr):h;
+  var capW=Math.min(w,(maxW>0?maxW:4096)/dpr),capH=Math.min(h,(maxH>0?maxH:4096)/dpr);
   var end=Math.floor(Math.min(portrait?capW:capH,(portrait?capH:capW)*short/long));
   var target=Math.max(minShort,Math.min(short*7/8,minShort*1.25)),best=null,score=Infinity;
-  for(var a=Math.ceil(minShort/dpr);a<=Math.min(end, Math.floor(3*target/dpr));a++){
-    var b=Math.round(a*long/short),iw=portrait?a:b,ih=portrait?b:a;
-    if(iw>capW||ih>capH)continue;
+  function divides(n,k){return n*120%k===0;}
+  function candidate(a,b){
+    var iw=portrait?a:b,ih=portrait?b:a;
+    if(iw<1||ih<1||iw>capW||ih>capH)return;
     var rw=Math.floor(iw*dpr),rh=Math.floor(ih*dpr),small=Math.min(rw,rh);
-    if(small<minShort||rw%2||rh%2)continue;
-    var k=Math.min(300,Math.floor(small*120/minShort));
-    while(k>120&&(rw*120%k||rh*120%k))k--;
-    if(k<120||k%30!==0)continue;
-    var logical=small*120/k;
-    if(logical<minShort||logical>short*1.1)continue;
-    // A single uniform scale keeps input coordinates and the complete picture.
-    var scale=Math.min(w/iw,h/ih),gap=Math.max(w-iw*scale,h-ih*scale);
-    var error=Math.abs(rw*h-rh*w)/small;
-    if(gap>1||error>2)continue;
-    var cost=Math.abs(logical-target)+gap*16+error*4+Math.abs(k-180)/6;
-    if(cost>=score)continue;
+    if(small<2||rw%2||rh%2||Math.max(rw,rh)>4096)return;
+    var k=Math.max(120,Math.min(300,Math.floor(small*120/minShort)));
+    while(k>120&&(!divides(rw,k)||!divides(rh,k)))k--;
+    if(k%60!==0||!divides(rw,k)||!divides(rh,k))return;
+    // The head may still be at the previous client's scale when this mode
+    // arrives. Prefer sizes also clean at 1.5x and 2x. Never send a mode
+    // incompatible with the previous scale in this session.
+    if(previous&&(!divides(rw,previous)||!divides(rh,previous)))return;
+    var logical=small*120/k,scale=Math.min(w/iw,h/ih);
+    var gap=Math.max(w-iw*scale,h-ih*scale),error=Math.abs(rw*h-rh*w)/small;
+    var penalty=(!divides(rw,180)||!divides(rh,180)?2:0)+
+      (logical<minShort?2*short:0)+(logical>short*1.1?short:0);
+    var cost=penalty+Math.abs(logical-target)+gap*16+error*4+(k===120?short/6:Math.abs(k-180)/12);
+    if(cost>=score)return;
     score=cost;
-    best={width:iw,height:ih,scale:scale,left:(w-iw*scale)/2,top:(h-ih*scale)/2,pixels:[rw,rh]};
+    best={width:iw,height:ih,scale:scale,left:(w-iw*scale)/2,top:(h-ih*scale)/2,
+      pixels:[rw,rh],scale120:k};
   }
+  for(var a=end;a>0;a--){
+    var b=Math.round(a*long/short);
+    candidate(a,b);
+    if(!best||score>short/2){
+      candidate(a,b-1);candidate(a,b+1);candidate(a,b-2);candidate(a,b+2);
+    }
+  }
+  // If no common raster exists for a transient window, callers retain
+  // their last checked frame until the resize settles.
   return best;
 }
-// Earlier Portal servers set physical sizes from rounded dimensions. Keep the
-// frame's viewport and advertised wire size together until those servers update.
+// Rotation can cross the phone breakpoint for one layout (both sides
+// report the old long side). Leave the mobile grid only on a stable resize.
+function phoneWindow(state,notify,limit){
+  if(Math.min(window.innerWidth,window.innerHeight)<=limit){
+    clearTimeout(state.leave);state.leave=null;state.wide=false;return true;
+  }
+  if(!state.frame||state.wide)return false;
+  if(!state.leave)state.leave=setTimeout(function(){state.wide=true;notify();},250);
+  return true;
+}
+// Changing status bars, IME animation and rotation can send dozens of sizes.
+// While the viewport is in motion, fit only the last verified raster locally.
+function settledGrid(state,notify,w,h,dpr,maxW,maxH,minShort){
+  var id=[Math.round(w*64),Math.round(h*64),dpr,maxW,maxH,minShort].join(":");
+  var old=state.frame;
+  if(!old||id===state.ready){
+    var next=phoneGrid(w,h,dpr,maxW,maxH,minShort,old&&old.scale120);
+    if(next)state.frame=next;
+    state.applied=id;state.ready=null;state.pending=null;
+  }else if(id===state.applied){
+    clearTimeout(state.timer);state.pending=null;state.ready=null;
+  }else if(state.pending!==id){
+    clearTimeout(state.timer);state.pending=id;state.ready=null;
+    state.timer=setTimeout(function(){state.ready=id;notify();},250);
+  }
+  var frame=state.frame;
+  if(!frame)return null;
+  var scale=Math.min(w/frame.width,h/frame.height);
+  return Object.assign({},frame,{scale:scale,left:(w-frame.width*scale)/2,top:(h-frame.height*scale)/2});
+}
+// The first hosted grid protocol did not guard keyboard/rotation transitions.
+// Negotiate locally until the server advertises the same validation contract.
 const view=document.getElementById("view"),frame=document.getElementById("stream");
 const cfg=JSON.parse(document.getElementById("cfg").textContent);
-if(!frame||!view||cfg.embed||cfg.nativeGrid===1||!window.ResizeObserver)return;
+if(!frame||!view||cfg.embed||cfg.validatedGrid===2||!window.ResizeObserver)return;
 if(document.getElementById("mios-transport-grid"))return;
 const sheet=document.createElement("style");
 sheet.id="mios-transport-grid";document.head.appendChild(sheet);
+let state={};
 function size(){
   const rect=view.getBoundingClientRect(),dpr=window.devicePixelRatio||1,vv=window.visualViewport;
   if(vv&&vv.scale>0&&vv.scale!==1)return;
-  const w=rect.width,h=rect.height;
-  const small=Math.min(window.innerWidth,window.innerHeight)<=(cfg.phoneMax||760);
+  const small=phoneWindow(state,schedule,cfg.phoneMax||760);
   const enabled=document.documentElement.hasAttribute("data-mios-native-desktop");
-  const r=small&&enabled&&!document.body.classList.contains("osk-docked")&&
-      (!vv||vv.height+1>=h)&&phoneGrid(w,h,dpr,cfg.maxW,cfg.maxH,360);
-  if(!r){
+  if(!enabled||!small){
     if(sheet.textContent)sheet.textContent="";
+    clearTimeout(state.timer);clearTimeout(state.leave);state={};
     return;
   }
-  const rule="html[data-mios-native-desktop] #view>#stream{width:"+r.width+"px!important;height:"+r.height+
-    "px!important;left:"+r.left+"px!important;top:"+r.top+"px!important;transform:scale("+r.scale+")!important}";
+  // Measure the real drawable rectangle, including a docked keyboard. The
+  // native parent has already applied the system IME, so never subtract twice.
+  const w=rect.width,h=rect.height;
+  if(w<1||h<1)return;
+  const last=settledGrid(state,schedule,w,h,dpr,cfg.maxW,cfg.maxH,cfg.logicalShort||360);
+  if(!last)return;
+  const {scale,left,top}=last;
+  const rule="html[data-mios-native-desktop] #view>#stream{width:"+last.width+"px!important;height:"+last.height+
+    "px!important;left:"+left+"px!important;top:"+top+"px!important;transform:scale("+scale+")!important}";
   if(sheet.textContent!==rule)sheet.textContent=rule;
-  const pixels=r.pixels.join("x");
+  const pixels=last.pixels.join("x");
   if(frame.getAttribute("data-pixels")!==pixels)frame.setAttribute("data-pixels",pixels);
 }
 let pending=false;

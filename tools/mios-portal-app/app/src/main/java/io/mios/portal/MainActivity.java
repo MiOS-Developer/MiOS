@@ -368,6 +368,12 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         resumed = true;
         if (desktopPip != null) desktopPip.resumed(true);
         observeHomeNetwork();
+        // A restored view can resume without a fresh commit or inset callback.
+        if (!pinningDesktop()) {
+            updateDesktopDock();
+            root.requestApplyInsets();
+            applyWebSafeAreaInsetsToAll();
+        }
         updateNativeWallpaper();
         updateLivingPulseSchedule();
         scheduleBackdropCapture(50);
@@ -1698,6 +1704,10 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         if (window != null) {
             window.setStatusBarColor(Color.TRANSPARENT);
             window.setNavigationBarColor(Color.TRANSPARENT);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.setStatusBarContrastEnforced(false);
+                window.setNavigationBarContrastEnforced(false);
+            }
             WindowManager.LayoutParams wlp = window.getAttributes();
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 wlp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
@@ -2035,7 +2045,16 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             if (desktopPip != null) desktopPip.place(insetTop, insetRight, tokens);
             // 100% edge-to-edge top-to-bottom WebView canvas behind status bar, cutout, and gesture bar
             webContainer.setPadding(0, 0, 0, keyboardOpen ? insetBottom : 0);
-            webContainer.dispatchApplyWindowInsets(insets);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && keyboardOpen) {
+                // The container owns the IME. Preserve the actual system bars
+                // and cutout for CSS controls, without forwarding the IME twice.
+                WindowInsets content = new WindowInsets.Builder(insets)
+                        .setInsets(WindowInsets.Type.ime(), android.graphics.Insets.NONE)
+                        .setVisible(WindowInsets.Type.ime(), false).build();
+                webContainer.dispatchApplyWindowInsets(content);
+            } else {
+                webContainer.dispatchApplyWindowInsets(insets);
+            }
             if (keyboardOpen != imeVisible) {
                 imeVisible = keyboardOpen;
                 updateDesktopDock();
@@ -2535,8 +2554,12 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 + "bottom:var(--mios-safe-bottom);width:auto;height:auto;}"
                 + "html[data-mios-native-dock=true] body.osk-docked:not([data-embed]) #view:has(>#stream){"
                 + "bottom:max(var(--mios-safe-bottom),var(--mios-osk-h,0px));}"
-                + "html[data-mios-native-desktop] body:not([data-embed]):not(.osk-docked) #view:has(>#stream){"
-                + "inset:0;width:auto;height:auto;}"
+                // Reserve physical safe-area offsets for the controls. The
+                // picture itself extends through the system status/cutout area.
+                + "html[data-mios-native-desktop] body:not([data-embed]) #view:has(>#stream){"
+                + "inset:0!important;width:auto!important;height:auto!important;}"
+                + "html[data-mios-native-desktop] body.osk-docked:not([data-embed]) #view:has(>#stream){"
+                + "bottom:var(--mios-osk-h,0px)!important;}"
                 + "html[data-mios-native-dock=true]:not(:has(.mh-shell,#view>#stream)) body{"
                 + "padding-top:max(env(safe-area-inset-top,0px)," + safeTop + "px);"
                 + "padding-right:max(env(safe-area-inset-right,0px)," + safeRight + "px);"

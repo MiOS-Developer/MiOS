@@ -168,34 +168,78 @@ async def guacamole_token(merged: Json, user: str, password: str, timeout: float
 # scaled UNIFORMLY back up and centred: never stretched, whatever the rotation. A capped size is even in both
 # directions: a desktop can only draw at scale 2 when both divide by 2, so 735 px wide would leave its apps at 1.5.
 # Keep the Android client fallback in sync while hosted upgrades drain.
-_PHONE_GRID_JS = """function phoneGrid(w,h,dpr,maxW,maxH,minShort){
-  // Guacamole truncates CSS pixels * DPR on the wire. Choose the iframe first,
-  // then check its actual transport size on Hyprland's 1/120 scale lattice.
+_PHONE_GRID_JS = """function phoneGrid(w,h,dpr,maxW,maxH,minShort,previous){
+  // The client truncates the child viewport times DPR before sending the
+  // resize. Test both resulting axes against the compositor's 1/120 grid.
+  if(![w,h,dpr,minShort].every(function(n){return Number.isFinite(n)&&n>0;})||
+      minShort>4096||dpr>8||Math.max(w,h)>16384)return null;
   var portrait=h>=w,short=Math.min(w,h),long=Math.max(w,h);
-  if(![w,h,dpr,minShort].every(function(n){return Number.isFinite(n)&&n>0;})||minShort<1||minShort>4096||short<minShort||dpr<1.25)return null;
-  var capW=maxW>0?Math.min(w,maxW/dpr):w,capH=maxH>0?Math.min(h,maxH/dpr):h;
+  var capW=Math.min(w,(maxW>0?maxW:4096)/dpr),capH=Math.min(h,(maxH>0?maxH:4096)/dpr);
   var end=Math.floor(Math.min(portrait?capW:capH,(portrait?capH:capW)*short/long));
   var target=Math.max(minShort,Math.min(short*7/8,minShort*1.25)),best=null,score=Infinity;
-  for(var a=Math.ceil(minShort/dpr);a<=Math.min(end, Math.floor(3*target/dpr));a++){
-    var b=Math.round(a*long/short),iw=portrait?a:b,ih=portrait?b:a;
-    if(iw>capW||ih>capH)continue;
+  function divides(n,k){return n*120%k===0;}
+  function candidate(a,b){
+    var iw=portrait?a:b,ih=portrait?b:a;
+    if(iw<1||ih<1||iw>capW||ih>capH)return;
     var rw=Math.floor(iw*dpr),rh=Math.floor(ih*dpr),small=Math.min(rw,rh);
-    if(small<minShort||rw%2||rh%2)continue;
-    var k=Math.min(300,Math.floor(small*120/minShort));
-    while(k>120&&(rw*120%k||rh*120%k))k--;
-    if(k<120||k%30!==0)continue;
-    var logical=small*120/k;
-    if(logical<minShort||logical>short*1.1)continue;
-    // A single uniform scale keeps input coordinates and the complete picture.
-    var scale=Math.min(w/iw,h/ih),gap=Math.max(w-iw*scale,h-ih*scale);
-    var error=Math.abs(rw*h-rh*w)/small;
-    if(gap>1||error>2)continue;
-    var cost=Math.abs(logical-target)+gap*16+error*4+Math.abs(k-180)/6;
-    if(cost>=score)continue;
+    if(small<2||rw%2||rh%2||Math.max(rw,rh)>4096)return;
+    var k=Math.max(120,Math.min(300,Math.floor(small*120/minShort)));
+    while(k>120&&(!divides(rw,k)||!divides(rh,k)))k--;
+    if(k%60!==0||!divides(rw,k)||!divides(rh,k))return;
+    // The head may still be at the previous client's scale when this mode
+    // arrives. Prefer sizes also clean at 1.5x and 2x. Never send a mode
+    // incompatible with the previous scale in this session.
+    if(previous&&(!divides(rw,previous)||!divides(rh,previous)))return;
+    var logical=small*120/k,scale=Math.min(w/iw,h/ih);
+    var gap=Math.max(w-iw*scale,h-ih*scale),error=Math.abs(rw*h-rh*w)/small;
+    var penalty=(!divides(rw,180)||!divides(rh,180)?2:0)+
+      (logical<minShort?2*short:0)+(logical>short*1.1?short:0);
+    var cost=penalty+Math.abs(logical-target)+gap*16+error*4+(k===120?short/6:Math.abs(k-180)/12);
+    if(cost>=score)return;
     score=cost;
-    best={width:iw,height:ih,scale:scale,left:(w-iw*scale)/2,top:(h-ih*scale)/2,pixels:[rw,rh]};
+    best={width:iw,height:ih,scale:scale,left:(w-iw*scale)/2,top:(h-ih*scale)/2,
+      pixels:[rw,rh],scale120:k};
   }
+  for(var a=end;a>0;a--){
+    var b=Math.round(a*long/short);
+    candidate(a,b);
+    if(!best||score>short/2){
+      candidate(a,b-1);candidate(a,b+1);candidate(a,b-2);candidate(a,b+2);
+    }
+  }
+  // If no common raster exists for a transient window, callers retain
+  // their last checked frame until the resize settles.
   return best;
+}
+// Rotation can cross the phone breakpoint for one layout (both sides
+// report the old long side). Leave the mobile grid only on a stable resize.
+function phoneWindow(state,notify,limit){
+  if(Math.min(window.innerWidth,window.innerHeight)<=limit){
+    clearTimeout(state.leave);state.leave=null;state.wide=false;return true;
+  }
+  if(!state.frame||state.wide)return false;
+  if(!state.leave)state.leave=setTimeout(function(){state.wide=true;notify();},250);
+  return true;
+}
+// Changing status bars, IME animation and rotation can send dozens of sizes.
+// While the viewport is in motion, fit only the last verified raster locally.
+function settledGrid(state,notify,w,h,dpr,maxW,maxH,minShort){
+  var id=[Math.round(w*64),Math.round(h*64),dpr,maxW,maxH,minShort].join(":");
+  var old=state.frame;
+  if(!old||id===state.ready){
+    var next=phoneGrid(w,h,dpr,maxW,maxH,minShort,old&&old.scale120);
+    if(next)state.frame=next;
+    state.applied=id;state.ready=null;state.pending=null;
+  }else if(id===state.applied){
+    clearTimeout(state.timer);state.pending=null;state.ready=null;
+  }else if(state.pending!==id){
+    clearTimeout(state.timer);state.pending=id;state.ready=null;
+    state.timer=setTimeout(function(){state.ready=id;notify();},250);
+  }
+  var frame=state.frame;
+  if(!frame)return null;
+  var scale=Math.min(w/frame.width,h/frame.height);
+  return Object.assign({},frame,{scale:scale,left:(w-frame.width*scale)/2,top:(h-frame.height*scale)/2});
 }"""
 _FIT_JS = _PHONE_GRID_JS + "\n" + """function fit(w,h,dpr,maxW,maxH){
   var s=1;
@@ -322,7 +366,8 @@ _PAGE_CSS = (
     "bottom:max(var(--mios-safe-bottom,env(safe-area-inset-bottom)),var(--mios-osk-h,0px))}"
     # Native desktop mode has no browser dock. System bars overlay the image;
     # the safe-area variables continue to protect the handle, menus and keys.
-    ":root[data-mios-native-desktop] body:not([data-embed]):not(.osk-docked) #view{inset:0;width:auto;height:auto}"
+    ":root[data-mios-native-desktop] body:not([data-embed]) #view{inset:0;width:auto;height:auto}"
+    ":root[data-mios-native-desktop] body.osk-docked:not([data-embed]) #view{top:0;right:0;left:0;bottom:var(--mios-osk-h)}"
     # Bound standalone pages to the actual window, including split-screen.
     # Safe areas belong to the HUD, never a second inset around the stream.
     ":root[data-window-fit] body:not(.osk-docked) #view{inset:0;width:auto;height:auto}"
@@ -392,6 +437,12 @@ function editing(doc){
     return !!(n&&(n.isContentEditable||n.matches("input,textarea,select")));
   }catch(e){return true;}
 }
+// The Android WebView may commit after Guacamole's first size request.
+// Preflight WebView requests on the first frame as well as later
+// resizes. This is only a layout hint, never an authorization decision.
+var earlyGrid=!cfg.embed&&window.top===window&&/Android/i.test(navigator.userAgent)&&
+    /[; ]wv[); ]/i.test(navigator.userAgent);
+var phoneState={},canLoad=false;
 function size(){raf=0;
   var installedWindow=!cfg.embed&&standaloneMode(window)&&window.top===window&&
       !document.documentElement.hasAttribute("data-mios-native-dock");
@@ -419,11 +470,14 @@ function size(){raf=0;
   if(w<1||h<1)return;
   lastW=w;lastH=h;lastX=origin.x;lastY=origin.y;
   var dpr=window.devicePixelRatio||1,rect=view.getBoundingClientRect(),vv=window.visualViewport,
-      nativePhone=!cfg.embed&&document.documentElement.hasAttribute("data-mios-native-desktop")&&
-        Math.min(window.innerWidth,window.innerHeight)<=cfg.phoneMax&&
-        !document.body.classList.contains("osk-docked")&&(!vv||vv.height+1>=rect.height),
-      grid=nativePhone&&phoneGrid(rect.width,rect.height,dpr,cfg.maxW,cfg.maxH,cfg.logicalShort),
-      r=grid||fit(w,h,dpr,cfg.maxW,cfg.maxH),
+      nativePhone=!cfg.embed&&(earlyGrid||document.documentElement.hasAttribute("data-mios-native-desktop"))&&
+        phoneWindow(phoneState,later,cfg.phoneMax);
+  if(vv&&vv.scale!==1&&phoneState.frame&&nativePhone)return;
+  var gw=Math.abs(rect.width-w)<1?rect.width:w,gh=Math.abs(rect.height-h)<1?rect.height:h,
+      grid=nativePhone&&settledGrid(phoneState,later,gw,gh,dpr,cfg.maxW,cfg.maxH,cfg.logicalShort);
+  if(!nativePhone){clearTimeout(phoneState.timer);clearTimeout(phoneState.leave);phoneState={};}
+  else if(!grid)return; // wait for a measurable viewport before attaching the stream
+  var r=grid||fit(w,h,dpr,cfg.maxW,cfg.maxH),
       key=w+"x"+h+"@"+dpr+"@"+origin.x+","+origin.y+"@"+(grid?r.pixels.join("x"):"auto");
   if(installedWindow&&!grid)r=wholeFrame(w,h,dpr,r);
   if(key===last)return;last=key;
@@ -434,7 +488,8 @@ function size(){raf=0;
   document.documentElement.style.setProperty("--mios-visible-height",h+"px");
   f.style.width=r.width+"px";f.style.height=r.height+"px";f.style.left=(origin.x+r.left)+"px";f.style.top=(origin.y+r.top)+"px";
   f.style.transform=r.scale===1?"":"scale("+r.scale+")";
-  f.setAttribute("data-pixels",r.pixels.join("x"));onFit();nudgeFrame();}
+  f.setAttribute("data-pixels",r.pixels.join("x"));onFit();nudgeFrame();
+  if(canLoad&&!f.hasAttribute("src"))f.src=cfg.src;}
 function later(){if(!raf)raf=requestAnimationFrame(size);}
 window.addEventListener("resize",later);
 if(window.visualViewport){window.visualViewport.addEventListener("resize",later);window.visualViewport.addEventListener("scroll",later);}
@@ -481,7 +536,7 @@ function holdPage(d){try{["gesturestart","gesturechange"].forEach(function(n){d.
 function bigFields(d){try{var s=d.createElement("style");s.textContent="input,textarea,select{font-size:"+
   getComputedStyle(document.documentElement).getPropertyValue("--mh-fs-lg")+"!important}.client-panel{display:none!important}";d.head.appendChild(s);}catch(e){}}
 if(!cfg.embed){holdPage(document);f.addEventListener("load",function(){holdPage(f.contentDocument);bigFields(f.contentDocument);});}
-f.src=cfg.src;
+canLoad=true;if(last)f.src=cfg.src;
 // Reconnect: a fresh page asks for a fresh sign-in; it happens by itself when the network returns or the app comes back
 // and the connection has ended.
 function again(){location.reload();}
@@ -578,7 +633,7 @@ function showMode(){$("mode").textContent=mode==="direct"?"Direct touch":"Touchp
 var choseKeys=false;
 onReady=function(){
   showMode();updateDisplayLayout();
-  if(!immersive&&!document.documentElement.hasAttribute("data-mios-native-dock")&&!choseKeys&&osk&&window.MiosOsk.mobile&&window.MiosOsk.mobile(window))glassKeys(true);
+  if(!immersive&&!earlyGrid&&!document.documentElement.hasAttribute("data-mios-native-dock")&&!choseKeys&&osk&&window.MiosOsk.mobile&&window.MiosOsk.mobile(window))glassKeys(true);
 };
 $("mode").addEventListener("click",function(){mode=nextMode(mode);store("mios.desktop.mode",mode);showMode();});
 // Keys reach the desktop as X11 keysyms through Guacamole's client: press(k) and release(k); send(k) is both.
@@ -1169,7 +1224,8 @@ def desktop_html(src: str, cfg: Json, palette: Json, title: str, signed_in: bool
             "mode": cfg.get("touch_mode", "touchpad"),
             "reconnectS": cfg.get("reconnect_s", 0),
             "firstFrameS": cfg.get("first_frame_s", 20),
-            "nativeGrid": 1,
+            "nativeGrid": 1,  # existing clients keep the server in charge
+            "validatedGrid": 2,
             "logicalShort": cfg.get("logical_short", 360),
             "phoneMax": cfg.get("phone_max", 0),
             "shortAt": cfg.get("short_at", 0),

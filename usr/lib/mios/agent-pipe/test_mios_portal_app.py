@@ -426,6 +426,35 @@ class TestPageScript(unittest.TestCase):
             self.assertTrue(all(n*120 % 180 == 0 for n in r["pixels"]))
             self.assertTrue(0 <= r["left"] < 0.01 and 0 <= r["top"] < 0.01)
 
+    def test_phone_grid_keeps_clean_modes_across_keyboard_and_orientation(self):
+        sizes=[[484,1048],[484,976],[484,603],[484,708],[484,599],[484,300],
+               [484,474],[484,763],[1048,484],[484,1048]]
+        for ratio in (1.25,1.5,2,2.625,2.75,2.975000143,3,4):
+            rows=_node("let k=240;console.log(JSON.stringify("+json.dumps(sizes)+
+                ".map(([w,h])=>{const a=phoneGrid(w,h,"+str(ratio)+",1600,1600,360,k);"
+                "if(a)k=a.scale120;return a})))")
+            prior=240
+            for (w,h),row in zip(sizes,rows):
+                self.assertIsNotNone(row)
+                dims=row["pixels"]
+                self.assertEqual(dims,[int(row[key]*ratio) for key in ["width","height"]])
+                self.assertTrue(all(0<n<=1600 and n%2==0 for n in dims))
+                self.assertTrue(all(n*120%prior==0 for n in dims))
+                prior=row["scale120"]
+                self.assertTrue(120<=prior<=300 and prior%30==0)
+                self.assertTrue(all(n*120%prior==0 for n in dims))
+                self.assertLessEqual(row["width"]*row["scale"],w+1e-6)
+                self.assertLessEqual(row["height"]*row["scale"],h+1e-6)
+            if ratio==2.975000143:
+                self.assertEqual(rows[-1]["pixels"],[642,1392])
+                self.assertEqual(prior,180)
+        synthetic=_node("console.log(JSON.stringify(phoneGrid(411,891,3.5,1920,3840,360,240)))")
+        self.assertEqual(synthetic["pixels"],[728,1578])
+        self.assertEqual(synthetic["scale120"],240)
+        bad=_node("console.log(JSON.stringify([[0,1,2],[1,-1,2],[100,100,NaN],[300,400,0]]"
+                  ".map(([w,h,d])=>phoneGrid(w,h,d,1600,1600,360))))")
+        self.assertEqual(bad,[None]*4)
+
     def test_whole_window_preserves_coordinates_and_even_transport(self):
         cases = [[440,956],[393,852],[956,440],[820,1180],[360,740]]
         got = _node("console.log(JSON.stringify(" + json.dumps(cases) +
@@ -889,6 +918,60 @@ class TestPhoneBrowser(unittest.TestCase):
             self.assertEqual(page.locator("#pip").get_attribute("aria-pressed"),"false")
             self.assertEqual(page.locator("video").count(),0)
             self.assertEqual(page.locator("iframe").count(),1)
+        finally:
+            ctx.close()
+
+    def test_android_grid_first_load_and_old_host_ime_without_navigation(self):
+        # Fractional mobile DPR must be validated before the first iframe load.
+        ctx=self.browser.new_context(viewport={"width":484,"height":1048}, is_mobile=True,
+             has_touch=True,device_scale_factor=2.975000143,
+             user_agent="Mozilla/5.0 (Linux; Android; wv) AppleWebKit/537.36 Mobile")
+        try:
+            page=ctx.new_page()
+            page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/wide.html")
+            page.wait_for_function("document.body.dataset.stage==='ok'")
+            stream=page.frame_locator("#stream").locator("body")
+            identity=stream.evaluate("()=>performance.timeOrigin")
+            self.assertEqual(page.locator("#stream").get_attribute("data-pixels"),"642x1392")
+            # An older host advertises grid v1 but still emits an odd CSS-derived
+            # wire size on intermediate resizes. Check the bundled Android path.
+            from pathlib import Path
+            script=(Path(_HERE).parents[3]/"tools/mios-portal-app/app/src/main/assets/desktop-grid.js").read_text()
+            page.evaluate("""()=>{
+              const cfg=document.getElementById("cfg");
+              cfg.textContent=JSON.stringify({...JSON.parse(cfg.textContent),nativeGrid:1,validatedGrid:0});
+              const root=document.documentElement;
+              root.setAttribute('data-mios-native-dock','true');
+              root.setAttribute('data-mios-native-desktop','true');
+              root.style.setProperty('--mios-safe-top','49px');
+              root.style.setProperty('--mios-safe-bottom','24px');
+            }""")
+            page.evaluate("()=>{"+script+"}")
+            page.wait_for_function("document.getElementById('mios-transport-grid')!==null")
+            page.evaluate("""()=>{
+                const frame=document.getElementById("stream");
+                frame.setAttribute('data-pixels','791x1594');
+                document.getElementById('view').style.height='976px';
+            }""")
+            page.wait_for_function("document.querySelector('#stream').dataset.pixels==='642x1392'",timeout=4000)
+            page.evaluate("document.getElementById('view').style.height=''")
+            # During a rotation both axes can briefly report the old long side.
+            # The native and hosted grids must both retain the previous raster.
+            page.set_viewport_size({"width":1048,"height":1048})
+            page.evaluate("()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done())))")
+            self.assertEqual(page.locator("#stream").get_attribute("data-pixels"),"642x1392")
+            self.assertEqual(stream.evaluate("()=>[innerWidth,innerHeight]"),[216,468])
+            for w,h in [(484,1048),(484,708),(1048,484),(484,1048)]:
+                page.set_viewport_size({"width":w,"height":h})
+                page.wait_for_function("""([w,h])=>{
+                  const a=document.getElementById('stream'),r=a.getBoundingClientRect();
+                  const dims=[a.clientWidth,a.clientHeight].map(n=>Math.floor(n*devicePixelRatio));
+                  return dims.every(n=>n>0 && n%2===0 && n<=1600) && a.dataset.pixels===dims.join('x')
+                    && Math.abs(r.width-w)<2 && Math.abs(r.height-h)<2;
+                }""",arg=[w,h],timeout=5500)
+                self.assertEqual(page.locator("#view").bounding_box()["y"],0)
+            self.assertEqual(stream.evaluate("()=>performance.timeOrigin"),identity)
+            page.wait_for_function("document.getElementById('stream').dataset.pixels==='642x1392'",timeout=4000)
         finally:
             ctx.close()
 

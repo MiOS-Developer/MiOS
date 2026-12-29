@@ -166,6 +166,8 @@ public class LauncherManifestInvariantsTest {
         assertTrue(css.contains("bottom:var(--mios-safe-bottom);width:auto;height:auto;"));
         assertTrue(css.contains("bottom:max(var(--mios-safe-bottom),var(--mios-osk-h,0px))"));
         assertFalse(css.contains("html:not(:has(.mh-shell)) body{"));
+        assertTrue(css.contains("inset:0!important;width:auto!important;height:auto!important;"));
+        assertTrue(css.contains("bottom:var(--mios-osk-h,0px)!important;"));
         assertTrue(css.contains("scroll-padding-top:56px;"));
         assertTrue(css.contains("scroll-padding-bottom:104px;"));
     }
