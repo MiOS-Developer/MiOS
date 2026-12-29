@@ -25,7 +25,21 @@ Singleton {
     readonly property real expandHeightFraction: num(table, "expand_height_fraction", 0.62)
     readonly property int expandMinHeight: num(table, "expand_min_height_px", 260)
     readonly property int expandMaxHeight: num(table, "expand_max_height_px", 760)
-    readonly property int expandMs: num(table, "expand_ms", 220)
+    readonly property int expandMs: Math.max(0, Math.min(2000, num(table, "expand_ms", 260)))
+    readonly property int collapseMs: Math.max(0, Math.min(2000, num(table, "collapse_ms", 220)))
+    // Same cubic Bezier convention as Hyprland [desktop.hyprland].curves: fixed endpoints (0,0), (1,1).
+    // Only monotone, bounded controls for this interactive surface: no overshoot or reversed time/geometry.
+    function spline(t, key, fallback) {
+        const p = t[key]
+        if (Array.isArray(p) && p.length === 2 && p.every(a => Array.isArray(a) && a.length === 2
+                && a.every(n => typeof n === "number" && isFinite(n) && n >= 0 && n <= 1))
+                && p[0][0] <= p[1][0] && p[0][1] <= p[1][1])
+            return [p[0][0], p[0][1], p[1][0], p[1][1], 1, 1]
+        return fallback
+    }
+    readonly property var expandSpline: spline(table, "expand_curve", [0.22, 0.61, 0.36, 1.0, 1, 1])
+    readonly property var collapseSpline: spline(table, "collapse_curve", [0.64, 0.0, 0.78, 0.39, 1, 1])
+    function motionDuration(ms) { return Mobile.animationsEnabled ? Math.round(ms) : 0 }
     readonly property int expandMinWidth: num(table, "expand_min_width_px", 0)
     // The expanded height on an output of logical height h with `reserved` px above (top bar + gaps): the SSOT fraction,
     // clamped to [min, max] and never past the reserved rows -- the dock never takes the whole display.
@@ -39,7 +53,8 @@ Singleton {
     readonly property int labelMinFont: Math.max(1, num(table, "label_min_font_px", 9))
     readonly property int tooltipDelay: num(table, "tooltip_delay_ms", 450)
     readonly property real hoverScale: Math.max(1, num(table, "hover_scale", 1.15))   // icon only, never the tile
-    readonly property int hoverMs: num(table, "hover_ms", 120)
+    readonly property int hoverMs: Math.max(0, Math.min(1000, num(table, "hover_ms", 145)))
+    readonly property int hoverOutMs: Math.max(0, Math.min(1000, num(table, "hover_out_ms", 120)))
     readonly property int pinsSyncMs: num(table, "pins_sync_ms", 30000)
     readonly property int reorderIdleMs: num(table, "reorder_idle_ms", 8000)
 

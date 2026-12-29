@@ -405,11 +405,15 @@ QS.Scope {
                 ? Math.max(0, Math.min(DockConfig.oskHeight + theme.dockHeight,
                     Math.floor((screenH - theme.topHeight - theme.dockHeight - 4 * Glass.gap) * (screenW > screenH ? 0.6 : 0.5)))) : 0
         readonly property real compactHeight: theme.dockHeight + keyboardHeight
-        // The keyboard slides out of the bar (and back) over [desktop.dock].expand_ms; the reserved zone takes the
-        // target height at once, so windows reflow once rather than every frame.
+        // The keyboard and drawer own only their visual progress. Keep the zone at the target height so windows
+        // reflow once, not at animation cadence. Qt Behavior retargets from the current drawn value.
         property real keyboardReveal: keyboardHeight
         Behavior on keyboardReveal {
-            NumberAnimation { duration: DockConfig.expandMs; easing.type: Easing.OutCubic }
+            NumberAnimation {
+                duration: DockConfig.motionDuration(dock.keyboardHeight > 0 ? DockConfig.expandMs : DockConfig.collapseMs)
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: dock.keyboardHeight > 0 ? DockConfig.expandSpline : DockConfig.collapseSpline
+            }
         }
         property int keyboardHeldHeight: 0
         onKeyboardHeightChanged: if (keyboardHeight > 0) keyboardHeldHeight = keyboardHeight
@@ -479,7 +483,11 @@ QS.Scope {
         // [theme.shell] drawer_fill_opacity_pct as it opens.
         property real fillOpacity: Glass.fillAlpha + ((root.paneDrawer ? theme.drawerOpacity : Glass.fillAlpha) - Glass.fillAlpha) * drawerProgress
         Behavior on drawerProgress {
-            NumberAnimation { duration: DockConfig.expandMs; easing.type: Easing.OutCubic }
+            NumberAnimation {
+                duration: DockConfig.motionDuration(dock.expanded ? DockConfig.expandMs : DockConfig.collapseMs)
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: dock.expanded ? DockConfig.expandSpline : DockConfig.collapseSpline
+            }
         }
         // "mios-dock-remote" where [desktop.mobile.remote_effects] applies (cheaper hyprglass preset, same look).
         WlrLayershell.namespace: Mobile.layerNamespace("mios-dock", root.screen ? root.screen.name : "")
@@ -809,7 +817,13 @@ QS.Scope {
                                 opacity: modelData.meshService && modelData.meshState !== "online" ? 0.45 : 1
                                 fillMode: Image.PreserveAspectFit
                                 scale: tileMouse.containsMouse ? dock.hoverMagScale : 1.0
-                                Behavior on scale { NumberAnimation { duration: DockConfig.hoverMs; easing.type: Easing.OutCubic } }
+                                Behavior on scale {
+                                    NumberAnimation {
+                                        duration: DockConfig.motionDuration(tileMouse.containsMouse ? DockConfig.hoverMs : DockConfig.hoverOutMs)
+                                        easing.type: Easing.BezierSpline
+                                        easing.bezierCurve: tileMouse.containsMouse ? DockConfig.expandSpline : DockConfig.collapseSpline
+                                    }
+                                }
                             }
                             // Star badge on dock icon when starred/favourited
                             Text {
@@ -836,7 +850,12 @@ QS.Scope {
                                 height: Glass.inset / 2
                                 color: appTile.running && appTile.running.activated ? dock.theme.cursor
                                      : (appTile.running ? dock.theme.subtle : dock.theme.warning)
-                                Behavior on width { NumberAnimation { duration: DockConfig.hoverMs; easing.type: Easing.OutCubic } }
+                                Behavior on width {
+                                    NumberAnimation {
+                                        duration: DockConfig.motionDuration(DockConfig.hoverMs)
+                                        easing.type: Easing.InOutCubic
+                                    }
+                                }
                             }
                             // Long-highlight (hover >= 400ms) live window preview timer
                             Timer {
@@ -1019,7 +1038,13 @@ QS.Scope {
                                 height: width
                                 opacity: 0.85
                                 scale: minMouse.containsMouse ? dock.hoverMagScale : 1.0
-                                Behavior on scale { NumberAnimation { duration: DockConfig.hoverMs; easing.type: Easing.OutCubic } }
+                                Behavior on scale {
+                                    NumberAnimation {
+                                        duration: DockConfig.motionDuration(minMouse.containsMouse ? DockConfig.hoverMs : DockConfig.hoverOutMs)
+                                        easing.type: Easing.BezierSpline
+                                        easing.bezierCurve: minMouse.containsMouse ? DockConfig.expandSpline : DockConfig.collapseSpline
+                                    }
+                                }
                                 source: minTile.iconSource
                                 fillMode: Image.PreserveAspectFit
                             }
