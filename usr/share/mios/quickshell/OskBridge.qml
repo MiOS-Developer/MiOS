@@ -173,12 +173,29 @@ QS.Scope {
     property string voiceTarget: ""
     property int voiceGeneration: 0
     property int voiceStartEpoch: 0
+    // Native IM activation is mandatory. AT-SPI can report the same field
+    // later, particularly for deeply nested Chromium contenteditable nodes.
+    property int voiceFallbackGeneration: -1
+    property int voiceFallbackBaseline: 0
     readonly property bool voiceAllowed: voiceStream && running && serving && keyboardVisible && hostLocal && !onPhone
         && available && active && !!targetAddress && !sensitive && !fallbackSensitive && voiceEpoch >= 0
     readonly property bool voiceBound: voiceAllowed && sourcePresent && activationGeneration === voiceGeneration
         && voiceTarget === targetAddress && voiceStartEpoch === voiceEpoch
+        && (voiceFallbackGeneration < 0 || (fallbackActive && fallbackGeneration === voiceFallbackGeneration))
     onVoiceBoundChanged: if (!voiceBound) cancelVoice()
-    onFallbackGenerationChanged: cancelVoice()
+    onFallbackGenerationChanged: syncVoiceFocus()
+    function syncVoiceFocus() {
+        if (!voiceState) return
+        // Only the first matching positive observation can join the native
+        // binding. A new field, stale lease, blur or conflicting report revokes it.
+        if (!voiceBound || voiceFallbackGeneration >= 0 || !fallbackActive
+                || fallbackSensitive || fallbackGeneration !== voiceFallbackBaseline + 1
+                || fallbackAddress !== voiceTarget) {
+            cancelVoice()
+            return
+        }
+        voiceFallbackGeneration = fallbackGeneration
+    }
     onPurposeChanged: cancelVoice()
     function voiceSend(action) {
         const request = { action: action, id: voiceId, generation: voiceGeneration, epoch: voiceStartEpoch }
@@ -196,6 +213,7 @@ QS.Scope {
             if (voiceId !== cancelled || voiceState) return
             voiceTarget = ""
             recordingSource = null
+            voiceFallbackGeneration = -1
         })
     }
     function voiceAction(action) {
@@ -204,6 +222,8 @@ QS.Scope {
         if (action === "next") { nextMic(); return }
         if (action === "record" && !voiceState) {
             if (!selectedMic || !selectedMic.node || !selectedMic.node.ready) return
+            voiceFallbackBaseline = fallbackGeneration
+            voiceFallbackGeneration = fallbackActive ? fallbackGeneration : -1
             recordingSource = selectedMic
             voiceId = voiceId >= 2147483647 ? 1 : voiceId + 1
             voiceGeneration = activationGeneration
@@ -221,8 +241,12 @@ QS.Scope {
     Timer {
         interval: 200
         repeat: true
-        running: bridge.voiceBound && !!bridge.voiceState && bridge.voiceState !== "error"
-        onTriggered: bridge.voiceSend("keep")
+        // The helper exits after answering the final insert. Another write
+        // to its closed stdin can tear down the native job before commit_string.
+        // The native one-second lease still expires and cancel stays available.
+        running: bridge.voiceBound && !!bridge.voiceState
+            && bridge.voiceState !== "error" && bridge.voiceState !== "inserting"
+        onTriggered: if (running) bridge.voiceSend("keep")
     }
     function voiceEvent(msg) {
         if (!voiceBound || !voiceState || msg.id !== voiceId || voiceState === "error") return

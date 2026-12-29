@@ -205,7 +205,9 @@ const DockLamp={addressOf:x=>x};
 const Qt={callLater:fn=>queueMicrotask(fn)};
 """
         script+=fn(b,"commit")+"\n"+fn(v,"shortcutExpr")+"\n"+fn(v,"sendHyprShortcut")+"\n"
-        for name in ("microphoneList", "chooseMic", "voiceSend", "voiceAction", "voiceEvent", "cancelVoice"):
+        keep=re.search(r"running: (bridge\.voiceBound .*?)\n        onTriggered:", b, re.S).group(1)
+        script+="const keepActive=bridge=>!!("+keep+");\n"
+        for name in ("microphoneList", "chooseMic", "voiceSend", "voiceAction", "voiceEvent", "cancelVoice", "syncVoiceFocus"):
             script+=fn(b,name)+"\n"
         script+="""
 commit('a');sendHyprShortcut('','A');
@@ -218,6 +220,8 @@ if(sent.length!==2) throw Error('stale shortcut target accepted');
 sent.length=0;
 let voiceAllowed=false, voiceBound=false, voiceId=0, voiceState='', voiceText='', voiceTarget='';
 let voiceGeneration=0, activationGeneration=7, voiceStartEpoch=0, voiceEpoch=2;
+let voiceFallbackGeneration=-1, voiceFallbackBaseline=0, fallbackGeneration=0, fallbackActive=false;
+let fallbackAddress='', fallbackSensitive=false;
 const mic=(id,serial,name)=>({ready:true,name,id,description:name,properties:{'object.serial':serial,
     'device.id':20,'media.class':'Audio/Source','device.api':'alsa'}});
 const pad=mic(157,610,'DualSense'), builtIn=mic(2,22,'other');
@@ -234,8 +238,12 @@ if(sent.length!==1||sent[0].voice.action!=='record'||sent[0].voice.source.join('
     throw Error('expected immediate pinned recording');
 voiceEvent({id:voiceId,state:'recording'}); voiceEvent({id:voiceId,state:'partial',text:'Front'});
 if(voiceText!=='Front' || sent.length!==1) throw Error('partial was not preview only');
+fallbackAddress=targetAddress; fallbackGeneration=1; fallbackActive=true;
+syncVoiceFocus();
+if(voiceFallbackGeneration!==1 || voiceState!=='recording') throw Error('late same-field metadata ended dictation');
 voiceEvent({id:voiceId,state:'stable',text:'Front'});
 if(sent[1].voice.action!=='insert'||voiceState!=='recording') throw Error('live chunk missed');
+if(!keepActive({voiceBound,voiceState})) throw Error('lost lease between live chunks');
 voiceAction('stop'); voiceEvent({id:voiceId,state:'processing'});
 voiceBound=false; activationGeneration++;
 voiceEvent({id:voiceId,state:'final',text:' center'}); cancelVoice();
@@ -253,9 +261,18 @@ voiceAction('stop'); voiceEvent({id:voiceId,state:'processing'});
 voiceEvent({id:voiceId,state:'final',text:'Front center'});
 voiceEvent({id:voiceId,state:'final',text:'Front center'});
 if(sent.filter(x=>x.voice.action==='insert').length!==1) throw Error('expected one automatic insert');
+if(keepActive({voiceBound,voiceState})) throw Error('late keepalive can drop the last commit');
 const last=sent[sent.length-1];
 if(last.voice.action!=='insert'||last.voice.generation!==8||last.voice.epoch!==2||last.commit)
     throw Error('unscoped voice insertion');
+fallbackGeneration++; syncVoiceFocus();
+if(voiceState || sent.at(-1).voice.action!=='cancel') throw Error('replacement editor stayed armed');
+for(const [address,secure,step] of [['0x456',false,1],['0x123',true,1],['',false,1],['0x123',false,2]]) {
+    fallbackActive=false; fallbackSensitive=false; voiceAction('record');
+    fallbackGeneration+=step; fallbackActive=!!address; fallbackAddress=address; fallbackSensitive=secure;
+    syncVoiceFocus();
+    if(voiceState || sent.at(-1).voice.action!=='cancel') throw Error('unsafe fallback observation');
+}
 """
         r=subprocess.run(["node","-e",script],text=True,capture_output=True,timeout=5)
         self.assertEqual(r.returncode,0,r.stderr)

@@ -20,7 +20,10 @@ KeyboardLayout {
     micSource: micAvailable && imBridge.selectedMic ? imBridge.selectedMic.label : ""
     micCount: micAvailable ? imBridge.microphones.length : 0
     onMicAction: action => { if (micAvailable) imBridge.voiceAction(action) }
-    onMicAvailableChanged: if (!micAvailable && imBridge) imBridge.cancelVoice()
+    onMicAvailableChanged: {
+        if (!micAvailable && touchCount) releaseContacts()
+        if (!micAvailable && imBridge && imBridge.voiceState) imBridge.cancelVoice()
+    }
     onCharacter: (value, xkbKey) => dispatchChar(value, xkbKey)
     onSpecial: (xkbKey, fallbackChar) => dispatchKey(xkbKey, fallbackChar)
     onBackspace: dispatchBackspace()
@@ -147,7 +150,11 @@ KeyboardLayout {
                 alt: keyboardRoot.altActive,
                 super: keyboardRoot.superActive,
                 symbols: keyboardRoot.symbolsActive,
-                hasTarget: keyboardRoot.targetInput !== null
+                hasTarget: keyboardRoot.targetInput !== null,
+                micButtonVisible: keyboardRoot.micAvailable && !keyboardRoot.micOpen
+                    && keyboardRoot.rowButtons(0).some(button => button.key === "mic_record" && button.width > 0),
+                micReady: keyboardRoot.micAvailable && !keyboardRoot.micOpen && !!keyboardRoot.micSource,
+                micState: keyboardRoot.micState
             })
         }
     }
