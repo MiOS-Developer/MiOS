@@ -430,7 +430,9 @@ class TestPageScript(unittest.TestCase):
             "canvasSize(393,852,393,852,{scale:1,width:393,height:852},0,0),"
             "canvasSize(393,852,393,852,{scale:1,width:393,height:500},393,852),"
             "canvasSize(393,852,393,852,{scale:2.5,width:150,height:300},393,852),"
-            "canvasSize(0,0,393,852,null,0,0)]))"
+            "canvasSize(0,0,393,852,null,0,0),"
+            "canvasSize(393,852,393,852,{scale:1,width:393,height:759},0,0,93),"
+            "canvasSize(393,852,393,852,{scale:1,width:393,height:490},393,852,93)]))"
         )
         self.assertEqual(got[0], {"w": 393, "h": 852})
         self.assertEqual(
@@ -438,6 +440,8 @@ class TestPageScript(unittest.TestCase):
         )  # the stream fits above the device keyboard
         self.assertEqual(got[2], {"w": 393, "h": 852})  # a pinch keeps the last size
         self.assertEqual(got[3], {"w": 393, "h": 852})
+        self.assertEqual(got[4], {"w": 393, "h": 852})  # safe area only
+        self.assertEqual(got[5], {"w": 393, "h": 490})  # keyboard
 
     def test_ios_visible_rect_tracks_keyboard_pan_and_not_pinch(self):
         got = _node(
@@ -761,12 +765,12 @@ class TestPhoneBrowser(unittest.TestCase):
         ctx=self.browser.new_context(viewport={"width":1100,"height":700})
         try:
             page=ctx.new_page()
-            page.add_init_script("""() => {
+            page.add_init_script("""(() => {
                 Object.defineProperty(document,'fullscreenEnabled',{value:true});
                 Object.defineProperty(document,'fullscreenElement',{get:()=>window.demoFull||null});
                 Element.prototype.requestFullscreen=()=>Promise.reject(new Error('Denied'));
                 document.exitFullscreen=()=>Promise.reject(new Error('Denied'));
-            }""")
+            })()""")
             page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/draw.html")
             page.wait_for_function("document.body.dataset.stage==='ok'")
             page.locator("#handle").click()

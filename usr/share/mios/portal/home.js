@@ -1113,7 +1113,8 @@ function glassLook(look            , edgePass        , edgeWidth        )       
   const lightX = Math.sin(lightAngle), lightY = Math.cos(lightAngle);
   const rimX = Math.round(50 - 50 * lightX), rimY = Math.round(50 + 50 * lightY);
   const rimDepth = Math.round(width * 3 * 1e3) / 1e3;
-  const rimAxes = Math.abs(lightY) >= Math.abs(lightX) ? `66% ${rimDepth}px` : `${rimDepth}px 66%`;
+  const rimSpan = "calc(100% * 2 / 3)";
+  const rimAxes = Math.abs(lightY) >= Math.abs(lightX) ? `${rimSpan} ${rimDepth}px` : `${rimDepth}px ${rimSpan}`;
   const turn = (real(look.bevel_angle, 0, 360, 0) * Math.PI) / 180;
   const off = (v        ) => Math.round(v * (size / 4) * 1e3) / 1e3 + 0;
   const dx = off(-Math.sin(turn)), dy = off(Math.cos(turn)), soft = Math.round((size / 2) * 1e3) / 1e3;
@@ -1199,7 +1200,7 @@ html{background:var(--c-page);overscroll-behavior:none}
 :root[data-embed]{background:transparent;overscroll-behavior:auto}
 :root[data-mios-native-backdrop="true"],:root[data-mios-native-backdrop="true"] body{background:transparent;background-image:none}
 :where(:root){--mh-g-edge:0 0 transparent}
-:root{--mios-native-backdrop-contract:1;--mh-viewport:100vh;--mh-safe-top:env(safe-area-inset-top,0px);--mh-safe-bottom:env(safe-area-inset-bottom,0px);--mh-safe-left:env(safe-area-inset-left,0px);--mh-safe-right:env(safe-area-inset-right,0px)}
+:root{--mios-native-backdrop-contract:1;--mh-viewport:100vh;--mh-screen-top:env(safe-area-inset-top,0px);--mh-screen-bottom:env(safe-area-inset-bottom,0px);--mh-safe-top:env(safe-area-inset-top,0px);--mh-safe-bottom:env(safe-area-inset-bottom,0px);--mh-safe-left:env(safe-area-inset-left,0px);--mh-safe-right:env(safe-area-inset-right,0px)}
 @supports(height:100dvh){:root{--mh-viewport:100dvh}}
 @media(display-mode:standalone),(display-mode:fullscreen){
 @supports(height:100lvh){:root:not([data-embed]){--mh-viewport:100lvh}}
@@ -1242,18 +1243,18 @@ grid-template-areas:"top top" "side main";height:var(--mh-viewport)}
 :root[data-mios-native-dock="true"] .mh-shell[data-portal-dock]:not([data-embed="true"]){grid-template-rows:auto minmax(0,1fr);grid-template-areas:"top top" "side main"}
 :root[data-mios-native-dock="true"] .mh-shell[data-portal-dock][data-nav-hidden="true"]:not([data-embed="true"]){grid-template-areas:"top" "main"}
 .mh-portal-dock{grid-area:dock;justify-self:center;display:flex;align-items:center;gap:var(--mh-inset);padding:var(--mh-inset);max-width:calc(100% - 2 * var(--mh-edge-margin));min-height:var(--mh-dock-height);border-radius:var(--mh-rad);background:var(--mh-glass);margin:var(--mh-edge-margin) max(var(--mh-edge-margin),var(--mh-safe-right)) calc(var(--mh-edge-margin) + env(safe-area-inset-bottom)) max(var(--mh-edge-margin),var(--mh-safe-left))}
-.mh-portal-dock :is(a,button){display:inline-flex;align-items:center;justify-content:center;min-height:max(44px,var(--mh-touch));min-width:max(44px,var(--mh-touch));padding:0 var(--mh-sp-5);background:transparent;color:var(--c-text);font:inherit;font-size:var(--mh-fs-sm);border:0;border-radius:var(--mh-rad-in);cursor:pointer}
+.mh-portal-dock :is(a,button){display:inline-flex;align-items:center;justify-content:center;min-height:var(--mh-touch);min-width:var(--mh-touch);padding:0 var(--mh-sp-5);background:transparent;color:var(--c-text);font:inherit;font-size:var(--mh-fs-sm);border:0;border-radius:var(--mh-rad-in);cursor:pointer}
 .mh-portal-dock svg,[data-native-menu] .mh-burger svg{width:var(--mh-fs-icon);height:var(--mh-fs-icon);pointer-events:none}
 .mh-portal-dock :is(a,button):hover{background:var(--mh-hover);text-decoration:none}
 .mh-skip{position:fixed;left:var(--mh-sp-6);top:0;transform:translateY(-200%);z-index:99;padding:var(--mh-sp-5) var(--mh-sp-7);background:var(--mh-raised);border-radius:var(--mh-rad-in)}
 .mh-skip:focus{transform:translateY(var(--mh-sp-4))}
-.mh-top,.mh-ask-row,.mh-card{background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}
-.mh-top{grid-area:top;display:flex;align-items:center;gap:var(--mh-sp-4);min-height:calc(var(--mh-top-height) + var(--mh-safe-top));padding:env(safe-area-inset-top) calc(var(--mh-sp-6) + var(--mh-safe-right)) 0 calc(var(--mh-sp-4) + var(--mh-safe-left));
+.mh-ask-row,.mh-card{background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}
+.mh-top{grid-area:top;background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad);display:flex;align-items:center;gap:var(--mh-sp-4);min-height:calc(var(--mh-top-height) + var(--mh-safe-top));padding:env(safe-area-inset-top) calc(var(--mh-sp-6) + var(--mh-safe-right)) 0 calc(var(--mh-sp-4) + var(--mh-safe-left));
 margin:var(--mh-shell-gap) var(--mh-shell-gap) 0;min-width:0;position:relative;z-index:60}
 .mh-brand{font-weight:700;font-size:var(--mh-fs-brand);color:var(--c-text);white-space:nowrap;padding-right:var(--mh-sp-4)}
 .mh-brand b{color:var(--accent)}
 .mh-spacer{flex:1}
-[data-native-menu] .mh-burger{display:inline-flex;align-items:center;justify-content:center;min-width:max(44px,var(--mh-touch));min-height:max(44px,var(--mh-touch));background:transparent;border:0;border-radius:var(--mh-pill);color:var(--c-text);font-size:var(--mh-fs-icon);cursor:pointer}
+[data-native-menu] .mh-burger{display:inline-flex;align-items:center;justify-content:center;min-width:var(--mh-touch);min-height:var(--mh-touch);background:transparent;border:0;border-radius:var(--mh-pill);color:var(--c-text);font-size:var(--mh-fs-icon);cursor:pointer}
 
 .mh-caret{flex:none;width:var(--mh-sp-3);height:var(--mh-sp-3);border-right:var(--mh-focus) solid currentColor;border-bottom:var(--mh-focus) solid currentColor;transform:rotate(45deg)}
 .mh-menu[open]>summary .mh-caret{transform:rotate(225deg)}
@@ -1432,7 +1433,7 @@ background:var(--mh-raised);border:1px solid var(--mh-line);border-radius:var(--
 .mh-toast.open{opacity:1}
 /* Another machine's desktop over the whole page: below its bar until that machine answers, then edge to edge. The
    padding is the safe area, which app.ts also tells the frame. */
-.mh-over{position:fixed;inset:0 0 auto;height:var(--mh-viewport);box-sizing:border-box;z-index:98;display:flex;flex-direction:column;overflow:hidden;color:var(--c-text);background:var(--c-page);padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.mh-over{position:fixed;inset:0 0 auto;height:var(--mh-viewport);box-sizing:border-box;z-index:98;display:flex;flex-direction:column;overflow:hidden;color:var(--c-text);background:var(--c-page);padding:var(--mh-safe-top) var(--mh-safe-right) var(--mh-safe-bottom) var(--mh-safe-left)}
 .mh-over iframe{flex:1;min-height:0;width:100%;border:0;display:block;background:var(--c-page)}
 .mh-over[data-ready] iframe{position:absolute;inset:0;height:100%}
 .mh-over-bar{display:flex;align-items:center;gap:var(--mh-sp-4);margin:var(--mh-sp-3);padding:var(--mh-sp-4) var(--mh-sp-6);background:var(--mh-raised);border:1px solid var(--mh-line);border-radius:var(--mh-rad-in)}
@@ -3761,10 +3762,17 @@ function setMode(boot      , given = "")       {
 
 function fitSessionFrames()       {
   const vv = window.visualViewport;
-  if (!vv || vv.scale !== 1 || vv.height <= 0) return;
   const root = document.documentElement;
-  const reduced = vv.height < window.innerHeight;
-  if (reduced) root.style.setProperty("--mh-viewport", Math.floor(vv.height) + "px");
+  if (vv && vv.scale > 0 && vv.scale !== 1) return;
+  const installed = (navigator                                        ).standalone ||
+    window.matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches ||
+    root.hasAttribute("data-mios-native-dock");
+  const style = getComputedStyle(root);
+  const safe = installed ? (parseFloat(style.getPropertyValue("--mh-screen-top")) || 0) +
+    (parseFloat(style.getPropertyValue("--mh-screen-bottom")) || 0) : 0;
+  const reduced = !!vv && vv.scale === 1 && vv.height > 0 && Math.abs(vv.width - window.innerWidth) <= 2 &&
+    window.innerHeight - vv.height > safe + 1;
+  if (reduced) root.style.setProperty("--mh-viewport", Math.ceil(vv.height) + "px");
   else root.style.removeProperty("--mh-viewport");
   root.toggleAttribute("data-visual-fit", reduced);
   const active = document.activeElement;
@@ -4408,7 +4416,8 @@ function openPeerDesktop(src        , link        )       {
     const pad = getComputedStyle(layer);
     const areas = parseFloat(pad.paddingTop) + parseFloat(pad.paddingBottom);
     layer.removeAttribute("style");
-    if (vv && vv.scale === 1 && vv.height > 0 && vv.height < layer.offsetHeight - areas - 1) {
+    if (vv && vv.scale === 1 && vv.height > 0 && Math.abs(vv.width - window.innerWidth) <= 2 &&
+        vv.height < layer.offsetHeight - areas - 1) {
       layer.style.top = vv.offsetTop + "px";
       layer.style.height = vv.height + "px";
     }
@@ -4617,6 +4626,7 @@ function wire(s           )       {
   });
   if (!embedded) window.matchMedia("(prefers-color-scheme:light)").addEventListener("change", () => setMode(s.boot));
   window.visualViewport?.addEventListener("resize", fitSessionFrames);
+  window.addEventListener("pageshow", fitSessionFrames);
   fitSessionFrames();
   window.addEventListener("resize", () => {
     fitSessionFrames();
@@ -4703,6 +4713,7 @@ function bootPortalHome()       {
   document.body.appendChild(status);
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
+      fitSessionFrames();
       void tick(s);
       if ("serviceWorker" in navigator) void navigator.serviceWorker.getRegistration("/").then((r) => r?.update()).catch(() => undefined);
     }

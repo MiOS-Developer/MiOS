@@ -173,12 +173,18 @@ _FIT_JS = """function fit(w,h,dpr,maxW,maxH){
   var step=s<1?2:1,width=Math.max(1,step*Math.floor(w*s/step)),height=Math.max(1,step*Math.floor(h*s/step)),scale=Math.max(w/width,h/height);
   return {width:width,height:height,scale:scale,left:(w-width*scale)/2,top:(h-height*scale)/2,pixels:[Math.round(width*dpr),Math.round(height*dpr)]};
 }
-function canvasSize(cw,ch,iw,ih,vv,lastW,lastH){
+function canvasSize(cw,ch,iw,ih,vv,lastW,lastH,safeHeight){
   var w=cw||iw,h=ch||ih;
   // While the phone turns, page and visual viewport change one after the other. Their widths differ then, and the
   // smaller of each side would make a square desktop: go by the page until both agree.
   if(vv&&vv.scale===1&&Math.abs(vv.width-w)>2)return {w:w,h:h};
-  if(vv&&vv.scale===1){if(vv.width>0)w=Math.min(w,Math.floor(vv.width));if(vv.height>0)h=Math.min(h,Math.floor(vv.height));}
+  if(vv&&vv.scale===1){
+    // A standalone WebKit viewport can omit the notch and home indicator even
+    // with viewport-fit=cover. The frame paints through those insets. Only a
+    // larger reduction (e.g. a keyboard) should resize the remote desktop.
+    if(vv.width>0)w=Math.min(w,Math.ceil(vv.width));
+    if(vv.height>0&&h-vv.height>(safeHeight||0)+1)h=Math.min(h,Math.ceil(vv.height));
+  }
   else if(vv&&vv.scale>0&&lastW>0&&lastH>0){w=lastW;h=lastH;}
   return {w:w,h:h};
 }
@@ -256,7 +262,8 @@ _PAGE_CSS = (
     # Raised glass adds the web page tint over busy frames and keeps the stream itself unmodified.
     "html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;background:var(--bg);color:var(--fg);"
     "font:var(--mh-fs-base)/var(--mh-line-height) var(--mh-font-sans);-webkit-text-size-adjust:100%;touch-action:none}"
-    "#view{position:fixed;left:0;top:0;width:100vw;height:100vh;height:100dvh;overflow:hidden;background:var(--bg)}"
+    "#view{position:fixed;left:0;top:0;width:100vw;height:100vh;height:100dvh;overflow:hidden;background:var(--bg);"
+    "--screen-top:env(safe-area-inset-top,0px);--screen-bottom:env(safe-area-inset-bottom,0px)}"
     "body.osk-docked #view{height:calc(100vh - var(--mios-osk-h));height:calc(100dvh - var(--mios-osk-h))}"
     "@media (display-mode: standalone),(display-mode: fullscreen){#view{height:100vh;height:100lvh}"
     "body.osk-docked #view{height:calc(100lvh - var(--mios-osk-h))}}"
@@ -321,7 +328,9 @@ function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localSto
 function nudgeFrame(){if(cfg.embed)return;try{var w=f.contentWindow;if(loaded&&w&&w.Event)w.dispatchEvent(new w.Event("resize"));}catch(e){}}
 function size(){raf=0;
   var cw=view.clientWidth||window.innerWidth,ch=view.clientHeight||window.innerHeight;
-  var c=canvasSize(cw,ch,window.innerWidth,window.innerHeight,window.visualViewport,lastW,lastH),w=c.w,h=c.h;
+  var css=getComputedStyle(view),edge=standaloneMode(window)||document.documentElement.hasAttribute("data-mios-native-dock"),
+      safe=edge?(parseFloat(css.getPropertyValue("--screen-top"))||0)+(parseFloat(css.getPropertyValue("--screen-bottom"))||0):0;
+  var c=canvasSize(cw,ch,window.innerWidth,window.innerHeight,window.visualViewport,lastW,lastH,safe),w=c.w,h=c.h;
   var origin=canvasOrigin(cw,ch,c,window.visualViewport,lastX,lastY);
   if(document.body.classList.contains("osk-docked")&&(!window.visualViewport||window.visualViewport.scale===1)){
     var panel=document.querySelector(".mios-osk:not([hidden])");
@@ -344,6 +353,7 @@ window.addEventListener("resize",later);
 if(window.visualViewport){window.visualViewport.addEventListener("resize",later);window.visualViewport.addEventListener("scroll",later);}
 if(typeof ResizeObserver==="function")new ResizeObserver(later).observe(view);
 window.addEventListener("pageshow",later);
+if(typeof MutationObserver==="function")new MutationObserver(later).observe(document.documentElement,{attributes:true,attributeFilter:["data-mios-native-dock"]});
 window.addEventListener("orientationchange",function(){later();setTimeout(later,250);setTimeout(later,700);});
 if(screen.orientation&&screen.orientation.addEventListener)screen.orientation.addEventListener("change",later);
 size();
@@ -442,7 +452,7 @@ function apply(g){try{g.scope.$applyAsync();}catch(e){}}
 // display aspect; the fixed software-capture profile may decline any resize. Do not claim
 // adaptive resolution unless the reported frame really matches the viewport.
 // On a phone the desktop has no bars even while the machine keeps another shape: it fills, and the pointer scrolls it.
-var fillByDefault=installed&&phone,fillDisplay=fillByDefault,layoutChoice=fillByDefault;
+var fillByDefault=phone,fillDisplay=fillByDefault,layoutChoice=fillByDefault;
 function updateDisplayLayout(){
   var g=guac(),client=g&&g.managed&&g.managed.client;if(!client)return;
   try{
@@ -478,7 +488,7 @@ function showMode(){$("mode").textContent=mode==="direct"?"Direct touch":"Touchp
 var choseKeys=false;
 onReady=function(){
   showMode();updateDisplayLayout();
-  if(!immersive&&!choseKeys&&osk&&window.MiosOsk.mobile&&window.MiosOsk.mobile(window))glassKeys(true);
+  if(!immersive&&!document.documentElement.hasAttribute("data-mios-native-dock")&&!choseKeys&&osk&&window.MiosOsk.mobile&&window.MiosOsk.mobile(window))glassKeys(true);
 };
 $("mode").addEventListener("click",function(){mode=nextMode(mode);store("mios.desktop.mode",mode);showMode();});
 // Keys reach the desktop as X11 keysyms through Guacamole's client: press(k) and release(k); send(k) is both.

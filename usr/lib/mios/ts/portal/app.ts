@@ -220,10 +220,20 @@ function setMode(boot: Boot, given = ""): void {
  * dynamic/standalone CSS sizes intact. */
 function fitSessionFrames(): void {
   const vv = window.visualViewport;
-  if (!vv || vv.scale !== 1 || vv.height <= 0) return;
   const root = document.documentElement;
-  const reduced = vv.height < window.innerHeight;
-  if (reduced) root.style.setProperty("--mh-viewport", Math.floor(vv.height) + "px");
+  if (vv && vv.scale > 0 && vv.scale !== 1) return;
+  // Safari in standalone mode can report the safe content rectangle while
+  // layout and wallpaper already extend under the system bars. Reserve those
+  // insets for controls only. A software keyboard still reduces every frame.
+  const installed = (navigator as Navigator & { standalone?: boolean }).standalone ||
+    window.matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches ||
+    root.hasAttribute("data-mios-native-dock");
+  const style = getComputedStyle(root);
+  const safe = installed ? (parseFloat(style.getPropertyValue("--mh-screen-top")) || 0) +
+    (parseFloat(style.getPropertyValue("--mh-screen-bottom")) || 0) : 0;
+  const reduced = !!vv && vv.scale === 1 && vv.height > 0 && Math.abs(vv.width - window.innerWidth) <= 2 &&
+    window.innerHeight - vv.height > safe + 1;
+  if (reduced) root.style.setProperty("--mh-viewport", Math.ceil(vv.height) + "px");
   else root.style.removeProperty("--mh-viewport");
   root.toggleAttribute("data-visual-fit", reduced);
   const active = document.activeElement;
@@ -906,7 +916,8 @@ function openPeerDesktop(src: string, link: string): void {
     // An installed iPhone app may leave the notch and Home bar areas out of the visible part: that is no keyboard.
     const areas = parseFloat(pad.paddingTop) + parseFloat(pad.paddingBottom);
     layer.removeAttribute("style");
-    if (vv && vv.scale === 1 && vv.height > 0 && vv.height < layer.offsetHeight - areas - 1) {
+    if (vv && vv.scale === 1 && vv.height > 0 && Math.abs(vv.width - window.innerWidth) <= 2 &&
+        vv.height < layer.offsetHeight - areas - 1) {
       layer.style.top = vv.offsetTop + "px";
       layer.style.height = vv.height + "px";
     }
@@ -1121,6 +1132,7 @@ function wire(s: HomeState): void {
   // In a frame the scheme is the outer page's, which says what it wants itself.
   if (!embedded) window.matchMedia("(prefers-color-scheme:light)").addEventListener("change", () => setMode(s.boot));
   window.visualViewport?.addEventListener("resize", fitSessionFrames);
+  window.addEventListener("pageshow", fitSessionFrames);
   fitSessionFrames();
   window.addEventListener("resize", () => {
     fitSessionFrames();
@@ -1212,6 +1224,7 @@ export function bootPortalHome(): void {
   document.body.appendChild(status);
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
+      fitSessionFrames();
       void tick(s);
       if ("serviceWorker" in navigator) void navigator.serviceWorker.getRegistration("/").then((r) => r?.update()).catch(() => undefined);
     }

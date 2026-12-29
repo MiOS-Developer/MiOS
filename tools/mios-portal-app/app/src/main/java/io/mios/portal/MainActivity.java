@@ -397,10 +397,17 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (intent != null && (ACTION_OPEN_PORTAL_HOME.equals(intent.getAction())
-                || (Intent.ACTION_MAIN.equals(intent.getAction()) && (intent.hasCategory(Intent.CATEGORY_LAUNCHER)
-                        || intent.hasCategory(Intent.CATEGORY_LEANBACK_LAUNCHER))))) {
+        if (intent != null && ACTION_OPEN_PORTAL_HOME.equals(intent.getAction())) {
             openLauncherPortalHome();
+            return;
+        }
+        // A warm launcher tap resumes the current task. Only an explicit Home
+        // action may replace a desktop, a sign-in form or a deep-linked route.
+        if (intent != null && Intent.ACTION_MAIN.equals(intent.getAction())
+                && (intent.hasCategory(Intent.CATEGORY_LAUNCHER)
+                    || intent.hasCategory(Intent.CATEGORY_LEANBACK_LAUNCHER))) {
+            ensureActiveTabWebViewReady();
+            showActiveTab();
             return;
         }
         handleIncomingIntent(intent, false);
@@ -2035,27 +2042,33 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 Bundle state = pendingRestoreWebState;
                 pendingRestoreWebState = null;
                 pendingInitialUrl = null;
-                wv.restoreState(state);
-                tabCommitted.put(active.id, true);
-                showActiveTab();
-            } else {
-                String url = pendingInitialUrl != null ? pendingInitialUrl : active.url;
-                pendingInitialUrl = null;
-                if (url != null && !url.isEmpty()) {
-                    PortalUriPolicy.Evaluation ev = PortalUriPolicy.evaluate(url, prefs.getPortalOrigin());
-                    if (ev.isAllowed()) {
-                        tabModel.clearError(active.id);
-                        tabModel.updateCommitted(active.id, ev.normalizedUrl, ev.origin.display(), ev.isPortal(), ev.lookalikeWarning);
-                        prefs.recordHistory(ev.normalizedUrl);
-                        applyOpaqueWebBackdrop(wv, ev.normalizedUrl);
-                        watchFirstPaint(wv, active.id, ev.normalizedUrl);
-                        wv.loadUrl(ev.normalizedUrl);
-                    } else {
-                        recordPolicyBlock(active.id, ev);
-                    }
+                android.webkit.WebBackForwardList history = wv.restoreState(state);
+                if (history != null && history.getCurrentItem() != null) {
+                    tabCommitted.put(active.id, true);
+                    showActiveTab();
+                    refreshChrome();
+                    return;
                 }
-                showActiveTab();
+                // Android can discard WebView history. Never leave an empty
+                // renderer marked committed or replay a sign-in or a form.
+                pendingInitialUrl = prefs.getPortalHomeUrl();
             }
+            String url = pendingInitialUrl != null ? pendingInitialUrl : active.url;
+            pendingInitialUrl = null;
+            if (url != null && !url.isEmpty()) {
+                PortalUriPolicy.Evaluation ev = PortalUriPolicy.evaluate(url, prefs.getPortalOrigin());
+                if (ev.isAllowed()) {
+                    tabModel.clearError(active.id);
+                    tabModel.updateCommitted(active.id, ev.normalizedUrl, ev.origin.display(), ev.isPortal(), ev.lookalikeWarning);
+                    prefs.recordHistory(ev.normalizedUrl);
+                    applyOpaqueWebBackdrop(wv, ev.normalizedUrl);
+                    watchFirstPaint(wv, active.id, ev.normalizedUrl);
+                    wv.loadUrl(ev.normalizedUrl);
+                } else {
+                    recordPolicyBlock(active.id, ev);
+                }
+            }
+            showActiveTab();
         } finally {
             webInitInProgress = false;
         }
@@ -2151,7 +2164,8 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         ws.setBuiltInZoomControls(true);
         ws.setDisplayZoomControls(false);
         ws.setUseWideViewPort(true);
-        ws.setLoadWithOverviewMode(true);
+        // Honor viewport-fit=cover instead of zooming out to an overflowing frame.
+        ws.setLoadWithOverviewMode(false);
         ws.setSupportMultipleWindows(true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             ws.setSafeBrowsingEnabled(true);
@@ -2375,8 +2389,9 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         int topCss = (int) Math.ceil(insetTop / d);
         int leftCss = (int) Math.ceil(insetLeft / d);
         int rightCss = (int) Math.ceil(insetRight / d);
+        // The container already loses the IME's height. Do not reserve it twice.
         int dockClearCss = imeVisible
-                ? (int) Math.ceil(insetBottom / d)
+                ? 0
                 : (int) Math.ceil((insetBottom + tokens.dockHeightPx + tokens.edgeMarginPx * 2f) / d);
         String css = buildSafeAreaCss(topCss, rightCss, leftCss, dockClearCss);
         String js = "(function(){"
@@ -2418,7 +2433,10 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 + "}"
                 + ".mh-top{margin-top:calc(var(--mh-shell-gap,8px) + " + safeTop + "px) !important;"
                 + "padding-top:0px !important;min-height:var(--mh-top-height,48px) !important;}"
-                + "html:not(:has(.mh-shell)) body{"
+                + "html[data-mios-native-dock=true]:has(#view>#stream){"
+                + "--mios-safe-top:var(--mh-safe-top);--mios-safe-right:var(--mh-safe-right);"
+                + "--mios-safe-left:var(--mh-safe-left);--mios-safe-bottom:var(--mh-safe-bottom);}"
+                + "html[data-mios-native-dock=true]:not(:has(.mh-shell,#view>#stream)) body{"
                 + "padding-top:max(env(safe-area-inset-top,0px)," + safeTop + "px);"
                 + "padding-right:max(env(safe-area-inset-right,0px)," + safeRight + "px);"
                 + "padding-left:max(env(safe-area-inset-left,0px)," + safeLeft + "px);"

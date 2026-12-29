@@ -159,7 +159,9 @@ public class LauncherManifestInvariantsTest {
         assertTrue(css.contains("--mh-safe-top:max(env(safe-area-inset-top,0px),48px) !important;"));
         assertTrue(css.contains("--mh-safe-bottom:max(env(safe-area-inset-bottom,0px),96px) !important;"));
         assertTrue(css.contains(".mh-top{margin-top:calc(var(--mh-shell-gap,8px) + 48px) !important;"));
-        assertTrue(css.contains("html:not(:has(.mh-shell)) body{"));
+        assertTrue(css.contains("html[data-mios-native-dock=true]:not(:has(.mh-shell,#view>#stream)) body{"));
+        assertTrue(css.contains("--mios-safe-bottom:var(--mh-safe-bottom);"));
+        assertFalse(css.contains("html:not(:has(.mh-shell)) body{"));
         assertTrue(css.contains("scroll-padding-top:56px;"));
         assertTrue(css.contains("scroll-padding-bottom:104px;"));
     }
