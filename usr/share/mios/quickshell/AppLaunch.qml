@@ -121,11 +121,8 @@ Singleton {
                     try { response = JSON.parse(result) } catch (e) {}
                     if (code === 0 && response.ok && response.desktop_file) {
                         const targetOutput = outputName || (Quickshell.screens.length ? Quickshell.screens[0].name : "")
-                        const r = (Array.isArray(iconRect) && iconRect.length === 4 && iconRect.some(x => x > 0))
-                            ? iconRect
-                            : [936, 1016, 48, 48]
                         if (targetOutput)
-                            DockLamp.recordLaunch(entry, targetOutput, r)
+                            DockLamp.recordLaunch(entry, targetOutput, check.iconRect)
                         if (entry.runInTerminal) {
                             const terminal = launches.cfg.terminal_command || []
                             if (!terminal.length) launches.failed(entry, "The application terminal is not configured.")

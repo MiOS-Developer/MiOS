@@ -4014,6 +4014,11 @@ fields = [
   { key = "desktop.hyprland.mios-wobbly.config.friction", label = "Wobble friction (1/s)", min = 0.5, max = 100 },
   { key = "desktop.hyprland.mios-wobbly.config.max_stretch", text = "Short-side fraction", min = 0.05, max = 1 },
   { key = "desktop.hyprland.mios-wobbly.config.pane_fade", label = "Wobble glass pane alpha while bending", min = 0.05, max = 1 },
+  { key = "desktop.hyprland.lamp.duration_open_ms", label = "Open from dock icon (ms)", min = 50, max = 5000 },
+  { key = "desktop.hyprland.lamp.duration_minimize_ms", label = "Minimize into dock (ms)", min = 50, max = 5000 },
+  { key = "desktop.hyprland.lamp.duration_restore_ms", label = "Restore from dock (ms)", min = 50, max = 5000 },
+  { key = "desktop.hyprland.lamp.duration_close_ms", label = "Return to dock on close (ms, 0 keeps the default close effect)", min = 0, max = 5000 },
+  { key = "desktop.hyprland.lamp.curve", label = "Dock window Bezier control points [[x1,y1],[x2,y2]]" },
   { key = "desktop.hyprland.lamp.restore_tree", label = "Magic lamp restores a tiled window into its exact recorded split layout" },
   { key = "theme.shell.dock_height_px", min = 1 },
   { key = "desktop.dock.expand_height_fraction", min = 0.1, max = 1 },
@@ -16653,10 +16658,12 @@ pane_fade = 1.0                             # layout alpha the rigid glass pane 
 [desktop.hyprland.lamp]
 enabled = true
 events = ["launch", "minimize", "restore"]   # which events animate; the others move the window plainly
-duration_open_ms = 420
-duration_minimize_ms = 520
+duration_open_ms = 440
+duration_minimize_ms = 440
 duration_restore_ms = 440
-curve = [[0.42, 0.0], [0.25, 1.0]]          # cubic bezier easing [[x1, y1], [x2, y2]], or a [desktop.hyprland] curves name
+# WindowShade animates a real unmap. No close dispatcher or client delay.
+duration_close_ms = 440                     # 0 disables the dock return. Other windows keep windowshade.close.
+curve = [[0.37, 0.0], [0.63, 1.0]]          # cubic bezier easing [[x1, y1], [x2, y2]], or a [desktop.hyprland] curves name
 mesh_columns = 8                            # across the funnel
 mesh_rows = 32                              # along the funnel (smoothness of the curved sides)
 launch_timeout_ms = 8000                    # a window mapping this long after a dock launch still grows out of its icon

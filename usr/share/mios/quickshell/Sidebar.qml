@@ -216,7 +216,7 @@ QS.Scope {
         const outName = screen ? screen.name : ""
         const isBad = !Array.isArray(iconRect) || iconRect.length !== 4 || (iconRect[0] === 0 && iconRect[1] === 0 && iconRect[2] <= 48 && iconRect[3] <= 48)
         const rect = isBad ? dock.rectForEntry(entry) : iconRect
-        DockLamp.recordLaunch(entry, outName, rect)
+        // AppLaunch records once, after preflight and immediately before spawning.
         AppLaunch.launch(entry, outName, rect)
         shellState.drawerOpen = false
     }

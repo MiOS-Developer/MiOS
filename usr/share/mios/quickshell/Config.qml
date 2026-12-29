@@ -10,6 +10,7 @@ import "Brightness.js" as Brightness
 
 QS.ShellRoot {
     id: shellRoot
+    MiOS.DockReturn {}
     readonly property QtObject portalData: MiOS.PortalSession.portal
     function inputPath(runtime, name) {
         return runtime && typeof name === "string" && /^[a-z0-9][a-z0-9.-]*\.json$/.test(name)

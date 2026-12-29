@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import copy
 import json
 import os
@@ -62,6 +64,7 @@ def lamp_ssot_errors(d: dict) -> list[str]:
         ("duration_open_ms", 50, 5000),
         ("duration_minimize_ms", 50, 5000),
         ("duration_restore_ms", 50, 5000),
+        ("duration_close_ms", 0, 5000),
         ("mesh_columns", 1, 64),
         ("mesh_rows", 4, 128),
         ("launch_timeout_ms", 500, 60000),
@@ -147,6 +150,9 @@ class SsotAndProjection(unittest.TestCase):
             ("events", [], "events"),
             ("duration_open_ms", 10, "duration_open_ms"),
             ("duration_minimize_ms", 9000, "duration_minimize_ms"),
+            ("duration_close_ms", -1, "duration_close_ms"),
+            ("duration_close_ms", 5001, "duration_close_ms"),
+            ("duration_close_ms", False, "duration_close_ms"),
             ("mesh_columns", 0, "mesh_columns"),
             ("mesh_rows", 2, "mesh_rows"),
             ("curve", [[1.5, 0.0], [0.2, 1.0]], "curve"),
@@ -308,7 +314,7 @@ class QmlSyntax(unittest.TestCase):
         lint = shutil.which("qmllint") or "/usr/lib64/qt6/bin/qmllint"
         if not os.access(lint, os.X_OK):
             self.skipTest("qmllint missing")
-        for name in ("DockLamp.qml", "Sidebar.qml", "Config.qml"):
+        for name in ("DockLamp.qml", "DockReturn.qml", "Sidebar.qml", "AppLaunch.qml", "Config.qml", "Mobile.qml"):
             out = subprocess.run(
                 [lint, "-I", "/usr/lib64/qt6/qml", name],
                 cwd=QS_DIR,
@@ -350,6 +356,116 @@ class QmlSyntax(unittest.TestCase):
         with open(dock_lamp_qml, "r", encoding="utf-8") as f:
             dl_src = f.read()
         self.assertIn('const isSpecial = wsName.startsWith("special:") || tlWsName.startsWith("special:")', dl_src)
+
+
+RETURN_HARNESS_QML = r'''import QtQuick
+import Quickshell as QS
+import "./qs" as MiOS
+QS.ShellRoot {
+    id: root
+    property Component nativeValues: Component { QtObject { property var tags; property var iconRect } }
+    MiOS.DockReturn {
+        id: r
+        policy: ({enabled:true,duration_close_ms:440,curve:[[0.37,0.0],[0.63,1.0]],hidden_dock:"edge"})
+        motion: true
+        monitors: [{id:0,name:"desk"},{id:1,name:"remote"}]
+        clients: []
+        outputs: ({
+            desk:{edge:"bottom",output_rect:[0,0,2560,1440],edge_rect:[1024,1438,512,2],visible:true,
+                  icons:[{app_id:"terminal",classes:["Alacritty"],rect:[1200,1376,48,56]},{app_id:"control",classes:["Two"],rect:[1256,1376,48,56]}]},
+            remote:{edge:"bottom",output_rect:[-392,75,392,824],edge_rect:[-392,897,392,2],visible:false,
+                    icons:[{app_id:"terminal",classes:["Alacritty"],rect:[-392+184,75+762,40,54]}]}
+        })
+    }
+    function runChecks() {
+        let n=0
+        function check(value,key) { if (!value) throw new Error(key); ++n }
+        const win = {mapped:true,hidden:false,workspace:{name:"1"},monitor:0, class:"alacritty",address:"0xabc"}
+        const tags = ["shader_close_default:/run/user/1000/mios-shader-glass-dissolve-close.glsl*"]
+        const d = (props, t) => r.destination(Object.assign({},win,props || {}),t || tags)
+        const native = nativeValues.createObject(root,{tags:tags,iconRect:[168,500,48,56]})
+        const entry = {id:"terminal.desktop",startupClass:"Alacritty"}
+        MiOS.DockLamp.setOutput("desk", r.outputs.desk)
+        MiOS.DockLamp.recordRestore("0xabc","icon",[1200,1376,48,56])
+        check(!MiOS.DockLamp.restoringWindows["0xabc"],"reversing in place must not create a tile")
+        check(!MiOS.DockLamp.minimizedWindows.some(w=>w.address==="0xabc"),"no phantom minimized window")
+        const basePolicy = r.policy
+        r.policy = Object.assign({},basePolicy,{mesh_rows:61,mesh_columns:7})
+        check(r.shader([0,0,1,1]).includes("rows = 61.0, cols = 7.0;"),"follow non-default lamp mesh")
+        r.policy = basePolicy
+        const click=MiOS.DockLamp.recordLaunch(entry,"desk",native.iconRect)
+        const fallback=MiOS.DockLamp.recordLaunch(entry,"desk",[])
+        check(click.rect[0]===168 && fallback.rect[0]===1200,"preserve measured preflight position")
+        check(MiOS.DockLamp.recordLaunch(entry,"desk",[0,0,0,0]).rect[0]===1200,"recover invalid origin")
+        const v = d()
+        check(!!v && v[0]===1200/2560 && v[1]===1376/1440 && v[2]===48/2560 && v[3]===56/1440,"dock rect")
+        check(d({class:"unknown",initialClass:"ALACRITTY"})[0]===v[0],"initial class")
+        check(d({class:"control"})[0]===1256/2560,"second pin")
+        check(d({class:"unmapped"})===null,"no icon")
+        check(d({workspace:{name:"special:minimized"}})===null,"minimized")
+        check(d({hidden:true})===null && d({mapped:false})===null,"hidden")
+        check(d({monitor:22})===null,"unplug")
+        check(d({},tags.concat(["shader_close:/my/effect.glsl*"]))===null,"override")
+        check(d({},tags.concat(["mios-nowobbly*"]))===null,"modal")
+        check(d({},[])===null,"no windowshade")
+        check(d({},["shader_close_default:/run/user/1000/mios-shader-none-close.glsl*"])===null,"custom default")
+        check(d({monitor:1})[0]===184/392 && d({monitor:1})[1]===822/824 && d({monitor:1})[3]===2/824,"remote hidden strip")
+        const p = r.policy
+        r.policy = Object.assign({},p,{hidden_dock:"icon"})
+        check(d({monitor:1})[1]===762/824 && d({monitor:1})[3]===54/824,"remote icon")
+        r.policy = Object.assign({},p,{enabled:false})
+        check(!d(),"disabled lamp")
+        r.policy = Object.assign({},p,{duration_close_ms:0})
+        check(!d(),"disabled close")
+        r.policy = Object.assign({},p,{curve:[[.2,1],["0.4); malicious",1]]})
+        check(!d(),"invalid settings")
+        r.policy = p
+        r.motion = false
+        check(!d(),"reduced motion")
+        r.motion = true
+        check(!r.owned("shader_close:"+r.prefix+"12.glsl;") && !r.owned("shader_close:"+r.prefix+"3.glsl*"),"strict tag")
+        const clock = Date.now()
+        const t = r.shaderTag(v,clock)
+        check(t && r.owned(t),"write before tag")
+        check(r.shaderTag(d(),clock)===t && r.pool.length===1,"share geometry")
+        check(d({},tags.concat([t]))[0]===v[0],"idempotent")
+        const second = r.shaderTag(d({class:"control"}),clock)
+        check(!!second && second!==t && r.pool.length===2,"simultaneous requests retain distinct files")
+        r.pool[0].held=true
+        r.pool[1].held=true
+        r.reconcile()
+        const other=r.shaderTag(d({class:"control"}),clock+1)
+        check(other!==t && r.owned(other) && r.pool.length===2,"no retarget of fade")
+        const loc = r.outputs
+        loc.desk.icons[0].rect[0]=1144
+        check(d()[0]===1144/2560,"pin moved")
+        check(r.shaderTag(d(),clock+2500)===t && r.pool.length===2,"slot reuse")
+        loc.desk.icons[0].rect[0]=-95
+        check(!d(),"outside display")
+        loc.desk.icons[0].rect[0]=1200
+        const events=[]
+        r.compositor = {dispatch:request => events.push(request)}
+        r.clients = [Object.assign({},win,{tags:native.tags}), Object.assign({},win,{class:"control",address:"0xbca",tags:tags})]
+        r.reconcile()
+        check(events.length===2 && events[0].includes("address:0xabc") && events[1].includes("address:0xbca"),"dispatch address")
+        check(events[0].split("+shader_close:")[1]!==events[1].split("+shader_close:")[1],"distinct shader tags")
+        const assigned=events[0].split('tag="+')[1].split('"')[0]
+        r.clients=[Object.assign({},win,{tags:tags.concat([assigned])})]
+        r.reconcile()
+        check(events.length===2,"no tag churn")
+        r.motion=false; r.reconcile()
+        check(events.length===3 && events[2].includes("-shader_close:"),"reduced motion removes owned effect")
+        r.clients=[Object.assign({},win,{tags:tags.concat([assigned]),address:'0xabc");test()'})]
+        r.reconcile()
+        check(events.length===3,"reject malformed address")
+        console.warn("RETURN_OK",n)
+    }
+    Component.onCompleted: {
+        QS.Quickshell.inhibitReloadPopup()
+        try { runChecks() } catch(e) { console.warn("RETURN_FAILED",e) }
+        Qt.callLater(Qt.quit)
+    }
+}'''
 
 
 DOCK_HARNESS_QML = """import QtQuick
@@ -435,7 +551,11 @@ class DockLampContractIntegration(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="mios-docklamp-")
         self.qs = os.path.join(self.tmp, "qs")
         os.makedirs(self.qs, exist_ok=True)
-        shutil.copy(os.path.join(QS_DIR, "DockLamp.qml"), self.qs)
+        # DockLamp's public state resolves DockConfig and AppLaunch. Copy its
+        # local module so the test exercises the same singletons as the shell.
+        for src in Path(QS_DIR).iterdir():
+            if src.suffix in {".qml", ".js", ".mjs"}:
+                shutil.copyfile(src, Path(self.qs) / src.name)
         self.shell_qml = os.path.join(self.qs, "shell.qml")
         with open(self.shell_qml, "w", encoding="utf-8") as f:
             f.write(DOCK_HARNESS_QML)
@@ -474,7 +594,9 @@ class DockLampContractIntegration(unittest.TestCase):
         os.makedirs(runtime, mode=0o700, exist_ok=True)
         self.env = dict(
             os.environ,
-            XDG_RUNTIME_DIR=runtime,
+            XDG_RUNTIME_DIR=runtime, HOME=self.tmp, XDG_CONFIG_HOME=self.tmp, XDG_STATE_HOME=self.tmp,
+            XDG_CACHE_HOME=self.tmp, DBUS_SESSION_BUS_ADDRESS="unix:path=" + self.tmp + "/missing",
+            MIOS_TOML_GET="/bin/false", MIOS_DOCK_INVENTORY="/dev/null", MIOS_DOCK_ICON_ASSETS="/dev/null",
             QT_QPA_PLATFORM="offscreen",
             MIOS_DOCK_ICONS_JSON=self.dock_json,
             MIOS_LAMP_LAUNCH_JSON=self.launch_json,
@@ -548,6 +670,42 @@ class DockLampContractIntegration(unittest.TestCase):
             time.sleep(0.15)
         log_txt = open(self.log_path, encoding="utf-8").read() if os.path.exists(self.log_path) else ""
         self.fail(f"DockLamp condition not met within {timeout}s; last={last}; log={log_txt}")
+
+    def test_flush_republishes_unchanged_geometry_after_replacement(self):
+        self.start_harness('{"clients":[]}')
+        st = self.wait_state(lambda s: s.get("write_count", 0) and s.get("outputs"))
+        # Simulate the outgoing shell writing its teardown after the new dock published.
+        Path(self.dock_json).write_text('{"version":1,"outputs":{}}', encoding="utf-8")
+        self.call_ipc("flush")
+        self.wait_state(lambda s: s["write_count"] > st["write_count"])
+        self.assertEqual(json.loads(Path(self.dock_json).read_text())["outputs"], st["outputs"])
+
+    def test_close_routing_and_shader(self):
+        root = Path(self.tmp)
+        probe = root / "shell.qml"
+        probe.write_text(RETURN_HARNESS_QML, encoding="utf-8")
+        env = dict(HOME=self.tmp, PATH=os.environ["PATH"], XDG_RUNTIME_DIR=self.tmp,
+                   XDG_CONFIG_HOME=self.tmp, XDG_CACHE_HOME=self.tmp, XDG_STATE_HOME=self.tmp,
+                   QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software", WAYLAND_DISPLAY="wayland-probe",
+                   DBUS_SESSION_BUS_ADDRESS="unix:path=" + self.tmp + "/missing",
+                   MIOS_DOCK_ICON_ASSETS="/dev/null", MIOS_DOCK_INVENTORY="/dev/null",
+                   MIOS_TOML_GET="/bin/false", LANG="C.UTF-8")
+        p = subprocess.run([QS, "--path", str(probe)], cwd=root, env=env, text=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertIn("RETURN_OK", p.stdout)
+        self.assertNotIn("RETURN_FAILED", p.stdout)
+        shaders = sorted(root.glob("mios-window-return-*.glsl"))
+        self.assertEqual(len(shaders), 2)
+        self.assertIn("vec4(0.4687500000, 0.9555555556, 0.0187500000, 0.0388888889)", shaders[0].read_text())
+        self.assertIn("vec4(0.4906250000, 0.9555555556, 0.0187500000, 0.0388888889)", shaders[1].read_text())
+        validator = shutil.which("glslangValidator")
+        for f in shaders:
+            source = f.read_text(encoding="utf-8")
+            self.assertIn("// @duration 0.440", source)
+            self.assertNotIn("Alacritty", source)
+            if validator:
+                subprocess.run([validator, "-S", "frag", str(f)], check=True, timeout=10)
 
     def test_positive_geometry_publication_magnification_autohide_phone_and_launches(self):
         fixture = json.dumps({

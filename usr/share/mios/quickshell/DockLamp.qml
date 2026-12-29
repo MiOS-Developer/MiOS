@@ -744,7 +744,7 @@ Singleton {
         return "toggle"
     }
 
-    // Per-output state reported by each Sidebar.qml instance: { "<output>": { visible, edge, dock_rect, edge_rect, minimized_slot, icons, minimized } }
+    // Per-output state reported by each Sidebar.qml instance: { "<output>": { visible, edge, output_rect, dock_rect, edge_rect, minimized_slot, icons, minimized } }
     property var outputs: ({})
     // Pending launches younger than 10 s: [{ id, time_ms, app_id, desktop_id, classes, output, rect }]
     property var pendingLaunches: []
@@ -1112,14 +1112,17 @@ Singleton {
         for (const m of minimizedWindows) {
             if (m.address === a) { meta = m; break }
         }
+        // A reversal before the minimize finishes has no tile to preserve.
+        // A synthetic tile would widen the dock and move the icon mid-flight.
+        if (!meta) return
         const next = Object.assign({}, restoringWindows)
         next[a] = {
             address: a,
-            appId: meta ? meta.appId : "",
-            initialClass: meta ? meta.initialClass : "",
-            title: meta ? meta.title : a,
-            monitor: meta ? meta.monitor : -1,
-            monitorName: meta ? meta.monitorName : "",
+            appId: meta.appId,
+            initialClass: meta.initialClass,
+            title: meta.title,
+            monitor: meta.monitor,
+            monitorName: meta.monitorName,
             rect: (Array.isArray(targetRect) && targetRect.length === 4) ? targetRect : [0, 0, 48, 48],
             source: (source === "icon" || source === "minimized") ? source : "minimized",
             time_ms: Date.now()
@@ -1301,6 +1304,7 @@ Singleton {
         return ({
             visible: visible,
             edge: edge,
+            output_rect: [monX, monY, screenLogicalW, screenLogicalH],
             dock_rect: dockRect,
             edge_rect: edgeRect,
             minimized_slot: minimizedSlot,
@@ -1331,7 +1335,9 @@ Singleton {
         const next = Object.assign({}, outputs)
         delete next[outputName]
         outputs = next
-        scheduleDockWrite()
+        // A reload destroys the old sidebar after its successor publishes. Only
+        // a surviving shell may commit a removal to the shared geometry file.
+        Qt.callLater(lamp.scheduleDockWrite)
     }
 
     function pruneStaleOutputs() {
@@ -1384,6 +1390,14 @@ Singleton {
         dockWriter.setText(buildDockPayload() + "\n")
     }
 
+    property Connections generation: Connections {
+        target: Quickshell
+        function onReloadCompleted() {
+            // Reassert the new generation even when replacing an older writer.
+            if (Object.keys(lamp.outputs).length) Qt.callLater(lamp.scheduleDockWrite)
+        }
+    }
+
     property Timer throttleTimer: Timer {
         interval: 34
         repeat: false
@@ -1412,9 +1426,13 @@ Singleton {
         const appId = stripDesktop(rawId)
         const desktopId = rawId.endsWith(".desktop") ? rawId : rawId + ".desktop"
         const classes = classesForEntry(entry, [])
-        let r = (Array.isArray(rect) && rect.length === 4) ? rect.map(Number) : null
+        // AppLaunch passes through Component.createObject and asynchronous
+        // preflight. On Qt this can be a QVariantList even for a JS input.
+        const box = rect && rect.length === 4 ? Array.from(rect) : []
+        let r = box.length === 4 && box.every(n => typeof n === "number" && isFinite(n))
+            && box[2] > 0 && box[3] > 0 ? box : null
         if (!r || (r[0] === 0 && r[1] === 0 && r[2] <= 48 && r[3] <= 48)) {
-            // Attempt recovery from known outputs
+            r = null
             const out = (outputName && lamp.outputs) ? lamp.outputs[outputName] : null
             if (out && Array.isArray(out.icons)) {
                 for (const ic of out.icons) {
@@ -1540,7 +1558,7 @@ Singleton {
             })
         }
         function flush(): string {
-            lamp.flushDockWrite()
+            lamp.scheduleDockWrite()
             return state()
         }
         function minimize(address: string): string {

@@ -1223,6 +1223,7 @@ usr/share/mios/virtio/*.iso
 !/tools/patches/tuigreet-login-account.patch
 
 !/usr/share/mios/quickshell/AppLaunch.qml
+!/usr/share/mios/quickshell/DockReturn.qml
 
 !/tests/test-app-launch-health.py
 

@@ -309,7 +309,7 @@ hl.window_rule({["name"] = "mios-wobbly-skip-2", ["match"] = {["modal"] = true},
 end)
 mios_section("mios-lamp", function()
 if hl.plugin.mios_lamp then
- hl.config({["plugin"] = {["mios_lamp"] = {["enabled"] = true, ["events"] = "launch,minimize,restore", ["duration_open_ms"] = 420, ["duration_minimize_ms"] = 520, ["duration_restore_ms"] = 440, ["mesh_columns"] = 8, ["mesh_rows"] = 32, ["launch_timeout_ms"] = 8000, ["curve"] = "0.42 0 0.25 1", ["hidden_dock"] = "edge", ["fallback_edge"] = "bottom", ["pane_alpha"] = 0.4, ["restore_tree"] = true, ["minimized_workspace"] = "special:minimized", ["anim_tag"] = "mios-lamp-anim"}}})
+ hl.config({["plugin"] = {["mios_lamp"] = {["enabled"] = true, ["events"] = "launch,minimize,restore", ["duration_open_ms"] = 440, ["duration_minimize_ms"] = 440, ["duration_restore_ms"] = 440, ["mesh_columns"] = 8, ["mesh_rows"] = 32, ["launch_timeout_ms"] = 8000, ["curve"] = "0.37 0 0.63 1", ["hidden_dock"] = "edge", ["fallback_edge"] = "bottom", ["pane_alpha"] = 0.4, ["restore_tree"] = true, ["minimized_workspace"] = "special:minimized", ["anim_tag"] = "mios-lamp-anim"}}})
  local fx = (os.getenv("XDG_RUNTIME_DIR") or "/tmp") .. "/mios-shader-none-open.glsl"
  do
   local i = io.open(fx, "r")
