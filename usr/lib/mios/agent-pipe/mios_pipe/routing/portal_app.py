@@ -697,30 +697,113 @@ _BROWSER_PIP_JS = r"""
     var timeout=setTimeout(function(){req.abort();},4000);
     fetch("/portal/home.js",{credentials:"same-origin",mode:"same-origin",redirect:"error",
         cache:"no-store",signal:req.signal,headers:headers}).then(function(r){
-      if(s!==active)return;
+      if(s!==active||s.auth!==req)return;
       if(r.body)r.body.cancel().catch(function(){});
       if(!(r.status===304&&s.tag)&&!(r.status===200&&/javascript/.test(r.headers.get("Content-Type")||""))){
         stop(s,true);return;
       }
-      s.tag=r.headers.get("ETag")||s.tag;s.valid=Date.now()+10000;
-    }).catch(function(){stop(s,true);}).finally(function(){clearTimeout(timeout);s.auth=null;});
+      s.tag=r.headers.get("ETag")||s.tag;s.valid=s.expires=Date.now()+10000;
+    }).catch(function(){if(s.auth===req)stop(s,true);}).finally(function(){
+      clearTimeout(timeout);if(s.auth===req)s.auth=null;
+    });
+  }
+  // flatten() allocates a full-resolution copy. For a large display, read
+  // bounded scanlines straight from the client's already-flushed visible
+  // layers into the same small output canvas. Never resize the remote display.
+  var frameLimit=4194304,secondLimit=8000000;
+  function dimensions(w,h){
+    return Number.isInteger(w)&&Number.isInteger(h)&&w>0&&h>0&&Math.max(w,h)<=4096;
+  }
+  function scanPlan(d,w,h,c){
+    var base=d.getDefaultLayer(),seen=new Set(),layers=[],work=0,lines=0;
+    var scale=Math.min(c.width/w,c.height/h),ox=(c.width-w*scale)/2,oy=(c.height-h*scale)/2;
+    if(!base||base.width!==w||base.height!==h)throw Error();
+    function visit(layer,x,y,opacity,depth){
+      if(!layer||depth>16||seen.has(layer)||seen.size>=64)throw Error();
+      seen.add(layer);
+      if(!Number.isSafeInteger(x)||!Number.isSafeInteger(y)||!Number.isFinite(layer.alpha)||
+          layer.alpha<0||layer.alpha>255)throw Error();
+      var alpha=opacity*layer.alpha/255;
+      if(!alpha||layer.width===0||layer.height===0)return;
+      // Do not silently omit a transformed or inaccessible window.
+      var matrix=layer.matrix;
+      if(!dimensions(layer.width,layer.height)||!layer.children||
+          matrix&&(matrix.length!==6||[1,0,0,1,0,0].some(function(n,i){return matrix[i]!==n;})))throw Error();
+      var l=Math.max(0,x),t=Math.max(0,y),r=Math.min(w,x+layer.width),b=Math.min(h,y+layer.height);
+      if(r>l&&b>t){
+        var source=layer.getCanvas();
+        if(!source||source.ownerDocument!==f.contentDocument||source.localName!=="canvas"||
+           source.width<layer.width||source.height<layer.height)throw Error();
+        var top=Math.round(oy+t*scale),rows=Math.round(oy+b*scale)-top;
+        var left=Math.round(ox+l*scale),cols=Math.round(ox+r*scale)-left;
+        if(rows>0&&cols>0){
+          work+=(r-l)*rows;
+          lines+=rows;
+          if(work>frameLimit||lines>2048)throw Error();
+          layers.push({source:source,sx:l-x,sy:t-y,sw:r-l,sh:b-t,left:left,top:top,
+            cols:cols,rows:rows,alpha:alpha});
+        }
+      }
+      var children=[];
+      for(var id in layer.children){
+        if(!Object.prototype.hasOwnProperty.call(layer.children,id))continue;
+        var child=layer.children[id];
+        if(!child||!Number.isFinite(child.z)||children.length>=64)throw Error();
+        children.push(child);
+      }
+      children.sort(function(a,b){
+        if(a.z!==b.z)return a.z-b.z;
+        var order=a.getElement().compareDocumentPosition(b.getElement());
+        if(order&Node.DOCUMENT_POSITION_DISCONNECTED)throw Error();
+        return order&Node.DOCUMENT_POSITION_FOLLOWING?-1:1;
+      });
+      children.forEach(function(child){visit(child,x+child.x,y+child.y,alpha,depth+1);});
+    }
+    visit(base,0,0,1,0);
+    if(!work)throw Error();
+    return {work:work,layers:layers};
+  }
+  function paintRows(ctx,plan){
+    ctx.save();
+    try{
+      ctx.imageSmoothingEnabled=false;
+      plan.layers.forEach(function(l){
+        ctx.globalAlpha=l.alpha;
+        for(var i=0;i<l.rows;i++){
+          var sy=l.sy+Math.floor((i+0.5)*l.sh/l.rows);
+          ctx.drawImage(l.source,l.sx,sy,l.sw,1,l.left,l.top+i,l.cols,1);
+        }
+      });
+    }finally{ctx.restore();}
+  }
+  function budget(s,now,cost){
+    if(cost<1||cost>frameLimit)return false;
+    s.recent=s.recent.filter(function(r){return now-r.time<1000;});
+    var used=s.recent.reduce(function(total,r){return total+r.work;},0);
+    if(s.recent.length>=6||used+cost>secondLimit)return false;
+    s.recent.push({time:now,work:cost});
+    s.next=now+Math.max(1000/6,1000*cost/secondLimit);
+    return true;
   }
   function draw(s){
     if(s!==active)return;
-    if(live()!==s.display||Date.now()>s.valid||s.stream&&!s.stream.active){stop(s,true);return;}
+    if(live()!==s.display||s.stream&&!s.stream.active){stop(s,true);return;}
+    if(!s.valid)return; // awaiting the initial proof or an online network handoff
+    if(Date.now()>s.valid){stop(s,true);return;}
     if(s.valid-Date.now()<5000)proof(s);
     var d=s.display,w=d.getWidth(),h=d.getHeight();
-    if(!w||!h||w*h>4194304||Math.max(w,h)>4096){stop(s,true);return;}
+    if(!dimensions(w,h)){stop(s,true);return;}
     var now=performance.now();
-    // Bound both the flattened source and output. At most six frames/sec,
-    // and at most eight megapixels of source compositing per second.
-    if(now<s.next||!s.valid)return;
-    s.next=now+Math.max(1000/6,w*h/8000);
+    if(now<s.next)return;
     try{
-      var picture=d.flatten(),c=s.canvas,x=s.ctx;
-      var scale=Math.min(c.width/w,c.height/h),dw=w*scale,dh=h*scale;
+      var c=s.canvas,x=s.ctx,plan=w*h>frameLimit?scanPlan(d,w,h,c):null;
+      if(!budget(s,now,plan?plan.work:w*h))return;
       x.fillStyle="black";x.fillRect(0,0,c.width,c.height);
-      x.drawImage(picture,(c.width-dw)/2,(c.height-dh)/2,dw,dh);
+      if(plan)paintRows(x,plan);
+      else{
+        var picture=d.flatten(),scale=Math.min(c.width/w,c.height/h),dw=w*scale,dh=h*scale;
+        x.drawImage(picture,(c.width-dw)/2,(c.height-dh)/2,dw,dh);
+      }
       // A foreign-origin layer taints the output. Stop instead of serving a stale frame.
       x.getImageData(0,0,1,1);
       if(!s.stream){
@@ -763,10 +846,11 @@ _BROWSER_PIP_JS = r"""
     if(!d||!HTMLCanvasElement.prototype.captureStream||
        (!document.pictureInPictureEnabled&&!v.webkitSetPresentationMode)){unavailable();return;}
     var c=document.createElement("canvas"),w=d.getWidth(),h=d.getHeight();
+    if(!dimensions(w,h)){unavailable();return;}
     var ratio=Math.min(1,960/Math.max(w,h),Math.sqrt(518400/(w*h)));
     c.width=Math.max(1,Math.floor(w*ratio));c.height=Math.max(1,Math.floor(h*ratio));
     var s=active={display:d,canvas:c,ctx:c.getContext("2d",{alpha:false}),video:v,
-        next:0,valid:0,stream:null,tag:"",entered:false,ready:false};
+        next:0,recent:[],valid:0,expires:Date.now()+10000,stream:null,tag:"",entered:false,ready:false};
     if(!s.ctx){stop(s,true);return;}
     v.muted=true;v.defaultMuted=true;v.playsInline=true;v.autoplay=false;v.controls=false;
     v.setAttribute("aria-hidden","true");v.tabIndex=-1;
@@ -787,7 +871,10 @@ _BROWSER_PIP_JS = r"""
     });
     v.addEventListener("error",function(){stop(s,true);});
     s.deadline=setTimeout(function(){stop(s,true);},15000);
-    proof(s);s.tick=setInterval(function(){if(s.valid)draw(s);else if(live()!==d)stop(s,true);},100);
+    proof(s);s.tick=setInterval(function(){
+      if(Date.now()>s.expires)stop(s,true);
+      else draw(s);
+    },100);
     // Use only pre-existing idle-detection permission, never request a new grant.
     if(window.IdleDetector&&navigator.permissions)navigator.permissions.query({name:"idle-detection"}).then(function(p){
       if(s!==active||p.state!=="granted")return;
@@ -799,6 +886,20 @@ _BROWSER_PIP_JS = r"""
   new MutationObserver(refresh).observe(document.body,{attributes:true,attributeFilter:["data-stage"]});
   new MutationObserver(refresh).observe(root,{attributes:true,attributeFilter:["data-mios-native-dock"]});
   function end(){stop(active,false);}
+  // A route change need not tear down a healthy Guacamole tunnel. Recheck
+  // access before sampling more pixels. Actual offline or lost clients end PiP.
+  function handoff(){
+    var s=active;
+    if(!s)return;
+    if(live()!==s.display){stop(s,false);return;}
+    // Do not reuse an in-flight pre-handoff authorization response.
+    if(s.auth){s.auth.abort();s.auth=null;}
+    s.valid=0;
+    proof(s);
+  }
+  if(navigator.connection&&navigator.connection.addEventListener)
+    navigator.connection.addEventListener("change",handoff);
+  window.addEventListener("online",handoff);
   window.addEventListener("pagehide",end);window.addEventListener("offline",end);
   document.addEventListener("freeze",end);
   f.addEventListener("load",end);

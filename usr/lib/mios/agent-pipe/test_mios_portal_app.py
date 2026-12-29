@@ -722,6 +722,112 @@ class TestPhoneBrowser(unittest.TestCase):
         finally:
             ctx.close()
 
+    @staticmethod
+    def _simulate_pip_window(page):
+        # Only the host PiP transition is simulated. The canvas, captured
+        # video track, compositing and original Guacamole fixture are real.
+        page.add_init_script("""(() => {
+            Object.defineProperty(document,'pictureInPictureEnabled',{value:true});
+            Object.defineProperty(document,'pictureInPictureElement',{get:()=>window.pipVideo||null});
+            HTMLVideoElement.prototype.requestPictureInPicture=function(){
+                window.pipVideo=this;
+                window.pipTrack=this.srcObject.getVideoTracks()[0];
+                this.dispatchEvent(new Event('enterpictureinpicture'));
+                return Promise.resolve({});
+            };
+            document.exitPictureInPicture=async()=>{
+                const video=window.pipVideo;window.pipVideo=null;
+                video.dispatchEvent(new Event('leavepictureinpicture'));
+            };
+        })()""")
+
+    def test_large_pip_bounds_real_layer_reads_and_keeps_one_client(self):
+        ctx=self.browser.new_context(viewport={"width":1100,"height":700})
+        try:
+            page=ctx.new_page()
+            proofs=[]
+            def validate(route):
+                proofs.append(True)
+                route.fulfill(status=200,content_type="application/javascript",body="")
+            page.route("**/portal/home.js",validate)
+            self._simulate_pip_window(page)
+            page.add_init_script("""(() => {
+              const capture=HTMLCanvasElement.prototype.captureStream;
+              HTMLCanvasElement.prototype.captureStream=function(rate){
+                window.output=this;window.rate=rate;return capture.call(this,rate);
+              };
+              const paint=CanvasRenderingContext2D.prototype.drawImage;
+              const fill=CanvasRenderingContext2D.prototype.fillRect;
+              window.budget=[];
+              CanvasRenderingContext2D.prototype.fillRect=function(...args){
+                if(this.canvas.width===960&&this.canvas.height===540)
+                  budget.push({at:performance.now(),pixels:0});
+                return fill.apply(this,args);
+              };
+              CanvasRenderingContext2D.prototype.drawImage=function(source,...args){
+                if(this.canvas.width===960&&this.canvas.height===540){
+                  if(args.length!==8||args[3]!==1)throw Error("unbounded PiP source read");
+                  budget[budget.length-1].pixels+=args[2]*args[3];
+                }
+                return paint.call(this,source,...args);
+              };
+            })()""")
+            page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/wide.html")
+            page.wait_for_function("document.body.dataset.stage==='ok'")
+            frame=page.frame_locator("#stream").locator("body")
+            frame.evaluate("""()=>{
+              remoteFrame(3840,2160);
+              window.originalClient=client;
+              window.flatCalls=0;
+              display.flatten=()=>{flatCalls++;throw Error("full-size copy forbidden")};
+              const make=(c,x,y,z)=>({width:c.width,height:c.height,alpha:255,x,y,z,
+                matrix:[1,0,0,1,0,0],children:{},getCanvas:()=>c,getElement:()=>c});
+              window.base=make(layer,0,0,0);display.getDefaultLayer=()=>base;
+              function tile(color,z){
+                const c=document.createElement("canvas");c.width=400;c.height=200;
+                const g=c.getContext("2d");g.fillStyle=color;g.fillRect(0,0,400,200);
+                return make(c,80,80,z);
+              }
+              base.children={upper:tile("red",2),lower:tile("blue",1)};
+              base.children.upper.alpha=128;
+            }""")
+            identity=frame.evaluate("()=>performance.timeOrigin")
+            page.locator("#handle").click();page.locator("#pip").click()
+            page.wait_for_function("window.pipVideo || document.querySelector('#pip').textContent==='Open picture in picture'",timeout=6000)
+            if not page.evaluate("!!window.pipVideo"):
+                page.locator("#handle").click();page.locator("#pip").click()
+            page.wait_for_function("window.pipVideo && pipVideo.videoWidth===960 && budget.length>=2")
+            self.assertEqual(page.evaluate("[output.width,output.height,rate]"),[960,540,6])
+            self.assertEqual(page.evaluate("Array.from(output.getContext('2d').getImageData(32,32,1,1).data)"),[128,0,127,255])
+            before=len(proofs)
+            page.evaluate("""()=>{
+                window.trackBefore=pipTrack;
+                (navigator.connection||window).dispatchEvent(new Event(navigator.connection?"change":"online"));
+            }""")
+            frame.evaluate("""()=>{
+                const g=base.children.upper.getCanvas().getContext('2d');
+                g.fillStyle="lime";g.fillRect(0,0,400,200);
+            }""")
+            page.wait_for_function("output.getContext('2d').getImageData(32,32,1,1).data[1]>=127")
+            self.assertGreater(len(proofs),before)
+            self.assertTrue(page.evaluate("trackBefore===pipTrack && pipTrack.readyState==='live'"))
+            self.assertEqual(frame.evaluate("()=>[performance.timeOrigin,client===originalClient,flatCalls,w,h]"),[identity,True,0,3840,2160])
+            self.assertEqual(page.locator("iframe").count(),1)
+            for sample in page.evaluate("budget"):
+                self.assertLessEqual(sample["pixels"],4194304)
+                self.assertGreater(sample["pixels"],0)
+            self.assertTrue(page.evaluate("""budget.every(b=>{
+                const last=budget.filter(a=>a.at<=b.at && a.at>b.at-990);
+                return last.length<=6 && last.reduce((n,s)=>n+s.pixels,0)<=8000000;
+            })"""))
+            # Layer multiplication cannot overflow the work cap or fall back to flatten.
+            frame.evaluate("()=>{base.children={a:{...base,z:1,children:{}},b:{...base,z:2,children:{}}}}")
+            page.wait_for_function("!window.pipVideo && pipTrack.readyState==='ended'",timeout=6000)
+            self.assertEqual(frame.evaluate("()=>flatCalls"),0)
+            self.assertEqual(page.locator("video").count(),0)
+        finally:
+            ctx.close()
+
     def test_pip_composites_the_current_display_and_releases_on_revocation(self):
         ctx = self.browser.new_context(viewport={"width":1100,"height":700})
         try:
@@ -729,22 +835,7 @@ class TestPhoneBrowser(unittest.TestCase):
             authorized = [True]
             page.route("**/portal/home.js", lambda route: route.fulfill(
                 status=200 if authorized[0] else 401, content_type="application/javascript", body=""))
-            # Only the host PiP transition is simulated. The canvas, captured
-            # video track, compositing and original Guacamole fixture are real.
-            page.add_init_script("""(() => {
-                Object.defineProperty(document,'pictureInPictureEnabled',{value:true});
-                Object.defineProperty(document,'pictureInPictureElement',{get:()=>window.pipVideo||null});
-                HTMLVideoElement.prototype.requestPictureInPicture=function(){
-                    window.pipVideo=this;
-                    window.pipTrack=this.srcObject.getVideoTracks()[0];
-                    this.dispatchEvent(new Event('enterpictureinpicture'));
-                    return Promise.resolve({});
-                };
-                document.exitPictureInPicture=async()=>{
-                    const video=window.pipVideo;window.pipVideo=null;
-                    video.dispatchEvent(new Event('leavepictureinpicture'));
-                };
-            })()""")
+            self._simulate_pip_window(page)
             page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/wide.html")
             page.wait_for_function("document.body.dataset.stage==='ok'")
             frame=page.frame_locator("#stream").locator("body")
