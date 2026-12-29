@@ -451,6 +451,7 @@ background:var(--mh-raised);border:1px solid var(--mh-line);border-radius:var(--
 /* Another machine's desktop over the whole page: below its bar until that machine answers, then edge to edge. The
    padding is the safe area, which app.ts also tells the frame. */
 .mh-over{position:fixed;inset:0 0 auto;height:var(--mh-viewport);box-sizing:border-box;z-index:98;display:flex;flex-direction:column;overflow:hidden;color:var(--c-text);background:var(--c-page);padding:var(--mh-safe-top) var(--mh-safe-right) var(--mh-safe-bottom) var(--mh-safe-left)}
+:root[data-window-fit] .mh-over{inset:0;height:auto}
 .mh-over iframe{flex:1;min-height:0;width:100%;border:0;display:block;background:var(--c-page)}
 .mh-over[data-ready] iframe{position:absolute;inset:0;height:100%}
 .mh-over-bar{display:flex;align-items:center;gap:var(--mh-sp-4);margin:var(--mh-sp-3);padding:var(--mh-sp-4) var(--mh-sp-6);background:var(--mh-raised);border:1px solid var(--mh-line);border-radius:var(--mh-rad-in)}

@@ -215,6 +215,24 @@ function setMode(boot: Boot, given = ""): void {
   document.querySelectorAll("[data-peer-frame] iframe").forEach((f) => tellPeer(f as HTMLIFrameElement));
 }
 
+// A standalone visual viewport may omit part of an otherwise interactive
+// window. Probe the document, never the dimensions of the physical screen.
+function usableWindowEdge(vv: VisualViewport): boolean {
+  if (window.top !== window || vv.scale !== 1 || vv.offsetTop || vv.offsetLeft ||
+      !((navigator as Navigator & { standalone?: boolean }).standalone ||
+        window.matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches) ||
+      document.documentElement.hasAttribute("data-mios-native-dock")) return false;
+  let focus = document.activeElement;
+  if (focus instanceof HTMLIFrameElement) {
+    const inner = focus.contentDocument;
+    if (!inner) return false;
+    focus = inner.activeElement;
+  }
+  if (focus instanceof HTMLElement && focus.isContentEditable || focus?.matches("input,textarea,select")) return false;
+  const keyboard = (navigator as Navigator & { virtualKeyboard?: { boundingRect: DOMRect } }).virtualKeyboard;
+  return !keyboard?.boundingRect.height && !!document.elementFromPoint(window.innerWidth / 2, window.innerHeight - 1);
+}
+
 /** Iframes get their own layout viewport. Fit the parent too when a phone keyboard
  * reduces only the top-level visual viewport. Leave pinch zoom and the regular
  * dynamic/standalone CSS sizes intact. */
@@ -232,7 +250,9 @@ function fitSessionFrames(): void {
   const safe = installed ? (parseFloat(style.getPropertyValue("--mh-screen-top")) || 0) +
     (parseFloat(style.getPropertyValue("--mh-screen-bottom")) || 0) : 0;
   const reduced = !!vv && vv.scale === 1 && vv.height > 0 && Math.abs(vv.width - window.innerWidth) <= 2 &&
-    window.innerHeight - vv.height > safe + 1;
+    window.innerHeight - vv.height > safe + 1 && !usableWindowEdge(vv);
+  root.toggleAttribute("data-window-fit", installed && !reduced && window.top === window &&
+    !root.hasAttribute("data-mios-native-dock"));
   if (reduced) root.style.setProperty("--mh-viewport", Math.ceil(vv.height) + "px");
   else root.style.removeProperty("--mh-viewport");
   root.toggleAttribute("data-visual-fit", reduced);
@@ -917,7 +937,7 @@ function openPeerDesktop(src: string, link: string): void {
     const areas = parseFloat(pad.paddingTop) + parseFloat(pad.paddingBottom);
     layer.removeAttribute("style");
     if (vv && vv.scale === 1 && vv.height > 0 && Math.abs(vv.width - window.innerWidth) <= 2 &&
-        vv.height < layer.offsetHeight - areas - 1) {
+        vv.height < layer.offsetHeight - areas - 1 && !usableWindowEdge(vv)) {
       layer.style.top = vv.offsetTop + "px";
       layer.style.height = vv.height + "px";
     }
@@ -1133,6 +1153,8 @@ function wire(s: HomeState): void {
   if (!embedded) window.matchMedia("(prefers-color-scheme:light)").addEventListener("change", () => setMode(s.boot));
   window.visualViewport?.addEventListener("resize", fitSessionFrames);
   window.addEventListener("pageshow", fitSessionFrames);
+  window.addEventListener("focus", fitSessionFrames);
+  document.addEventListener("focusout", () => requestAnimationFrame(fitSessionFrames));
   fitSessionFrames();
   window.addEventListener("resize", () => {
     fitSessionFrames();

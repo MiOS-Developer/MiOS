@@ -1434,6 +1434,7 @@ background:var(--mh-raised);border:1px solid var(--mh-line);border-radius:var(--
 /* Another machine's desktop over the whole page: below its bar until that machine answers, then edge to edge. The
    padding is the safe area, which app.ts also tells the frame. */
 .mh-over{position:fixed;inset:0 0 auto;height:var(--mh-viewport);box-sizing:border-box;z-index:98;display:flex;flex-direction:column;overflow:hidden;color:var(--c-text);background:var(--c-page);padding:var(--mh-safe-top) var(--mh-safe-right) var(--mh-safe-bottom) var(--mh-safe-left)}
+:root[data-window-fit] .mh-over{inset:0;height:auto}
 .mh-over iframe{flex:1;min-height:0;width:100%;border:0;display:block;background:var(--c-page)}
 .mh-over[data-ready] iframe{position:absolute;inset:0;height:100%}
 .mh-over-bar{display:flex;align-items:center;gap:var(--mh-sp-4);margin:var(--mh-sp-3);padding:var(--mh-sp-4) var(--mh-sp-6);background:var(--mh-raised);border:1px solid var(--mh-line);border-radius:var(--mh-rad-in)}
@@ -3760,6 +3761,22 @@ function setMode(boot      , given = "")       {
   document.querySelectorAll("[data-peer-frame] iframe").forEach((f) => tellPeer(f                     ));
 }
 
+function usableWindowEdge(vv                )          {
+  if (window.top !== window || vv.scale !== 1 || vv.offsetTop || vv.offsetLeft ||
+      !((navigator                                        ).standalone ||
+        window.matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches) ||
+      document.documentElement.hasAttribute("data-mios-native-dock")) return false;
+  let focus = document.activeElement;
+  if (focus instanceof HTMLIFrameElement) {
+    const inner = focus.contentDocument;
+    if (!inner) return false;
+    focus = inner.activeElement;
+  }
+  if (focus instanceof HTMLElement && focus.isContentEditable || focus?.matches("input,textarea,select")) return false;
+  const keyboard = (navigator                                                               ).virtualKeyboard;
+  return !keyboard?.boundingRect.height && !!document.elementFromPoint(window.innerWidth / 2, window.innerHeight - 1);
+}
+
 function fitSessionFrames()       {
   const vv = window.visualViewport;
   const root = document.documentElement;
@@ -3771,7 +3788,9 @@ function fitSessionFrames()       {
   const safe = installed ? (parseFloat(style.getPropertyValue("--mh-screen-top")) || 0) +
     (parseFloat(style.getPropertyValue("--mh-screen-bottom")) || 0) : 0;
   const reduced = !!vv && vv.scale === 1 && vv.height > 0 && Math.abs(vv.width - window.innerWidth) <= 2 &&
-    window.innerHeight - vv.height > safe + 1;
+    window.innerHeight - vv.height > safe + 1 && !usableWindowEdge(vv);
+  root.toggleAttribute("data-window-fit", installed && !reduced && window.top === window &&
+    !root.hasAttribute("data-mios-native-dock"));
   if (reduced) root.style.setProperty("--mh-viewport", Math.ceil(vv.height) + "px");
   else root.style.removeProperty("--mh-viewport");
   root.toggleAttribute("data-visual-fit", reduced);
@@ -4417,7 +4436,7 @@ function openPeerDesktop(src        , link        )       {
     const areas = parseFloat(pad.paddingTop) + parseFloat(pad.paddingBottom);
     layer.removeAttribute("style");
     if (vv && vv.scale === 1 && vv.height > 0 && Math.abs(vv.width - window.innerWidth) <= 2 &&
-        vv.height < layer.offsetHeight - areas - 1) {
+        vv.height < layer.offsetHeight - areas - 1 && !usableWindowEdge(vv)) {
       layer.style.top = vv.offsetTop + "px";
       layer.style.height = vv.height + "px";
     }
@@ -4627,6 +4646,8 @@ function wire(s           )       {
   if (!embedded) window.matchMedia("(prefers-color-scheme:light)").addEventListener("change", () => setMode(s.boot));
   window.visualViewport?.addEventListener("resize", fitSessionFrames);
   window.addEventListener("pageshow", fitSessionFrames);
+  window.addEventListener("focus", fitSessionFrames);
+  document.addEventListener("focusout", () => requestAnimationFrame(fitSessionFrames));
   fitSessionFrames();
   window.addEventListener("resize", () => {
     fitSessionFrames();

@@ -426,6 +426,16 @@ class TestPageScript(unittest.TestCase):
             self.assertTrue(all(n*120 % 180 == 0 for n in r["pixels"]))
             self.assertTrue(0 <= r["left"] < 0.01 and 0 <= r["top"] < 0.01)
 
+    def test_whole_window_preserves_coordinates_and_even_transport(self):
+        cases = [[440,956],[393,852],[956,440],[820,1180],[360,740]]
+        got = _node("console.log(JSON.stringify(" + json.dumps(cases) +
+                    ".map(([w,h])=>wholeFrame(w,h,3,fit(w,h,3,1600,1600)))))")
+        for (w,h),r in zip(cases,got):
+            self.assertEqual([r["left"],r["top"]],[0,0])
+            self.assertAlmostEqual(r["width"]*r["scale"],w)
+            self.assertAlmostEqual(r["height"]*r["scale"],h)
+            self.assertTrue(all(n % 2 == 0 and 0 < n <= 1600 for n in r["pixels"]))
+
     def test_turning_the_phone_never_asks_for_a_square_desktop(self):
         # 440 x 956 CSS px turned: the page is wide already while the visual viewport is still tall, and the reverse.
         got = _node(
@@ -965,6 +975,37 @@ class TestPhoneBrowser(unittest.TestCase):
             self.assertGreaterEqual(menu["y"],79)
             self.assertLessEqual(menu["y"]+menu["height"],222)
             self.assertEqual(page.locator("#more").evaluate("e=>getComputedStyle(e).overflowY"),"auto")
+        finally:
+            ctx.close()
+
+    def test_standalone_uses_reachable_window_edge_even_with_zero_insets(self):
+        ctx=self.browser.new_context(viewport={"width":440,"height":956}, is_mobile=True,
+                                     device_scale_factor=3, has_touch=True)
+        try:
+            page=ctx.new_page()
+            page.add_init_script("Object.defineProperty(navigator,'standalone',{value:true})")
+            page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/wide.html")
+            page.wait_for_function("document.body.dataset.stage==='ok'")
+            stamp=page.frame_locator("#stream").locator("body").evaluate("()=>performance.timeOrigin")
+            for w,h,gap in ((440,956,62),(393,852,59),(956,440,34),(820,1180,48),(360,740,0)):
+                page.set_viewport_size({"width":w,"height":h})
+                page.evaluate("""h=>{
+                    Object.defineProperty(visualViewport,'height',{configurable:true,value:h});
+                    visualViewport.dispatchEvent(new Event('resize'));
+                }""",h-gap)
+                page.wait_for_function("""h=>Math.abs(document.querySelector('#stream').getBoundingClientRect().bottom-h)<1""",arg=h)
+                rect=page.locator("#stream").bounding_box()
+                self.assertAlmostEqual(rect["x"],0,delta=1)
+                self.assertAlmostEqual(rect["y"],0,delta=1)
+                self.assertAlmostEqual(rect["width"],w,delta=1)
+                self.assertTrue(page.evaluate("document.elementFromPoint(innerWidth/2,innerHeight-1).id==='stream'"))
+            page.evaluate("""()=>{
+                document.querySelector('#kbd').focus();
+                Object.defineProperty(visualViewport,'height',{configurable:true,value:398});
+                visualViewport.dispatchEvent(new Event('resize'));
+            }""")
+            page.wait_for_function("Math.abs(document.querySelector('#stream').getBoundingClientRect().height-398)<1")
+            self.assertEqual(stamp,page.frame_locator("#stream").locator("body").evaluate("()=>performance.timeOrigin"))
         finally:
             ctx.close()
 

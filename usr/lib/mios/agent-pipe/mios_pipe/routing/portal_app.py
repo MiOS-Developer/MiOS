@@ -204,6 +204,20 @@ _FIT_JS = _PHONE_GRID_JS + "\n" + """function fit(w,h,dpr,maxW,maxH){
   var step=s<1?2:1,width=Math.max(1,step*Math.floor(w*s/step)),height=Math.max(1,step*Math.floor(h*s/step)),scale=Math.max(w/width,h/height);
   return {width:width,height:height,scale:scale,left:(w-width*scale)/2,top:(h-height*scale)/2,pixels:[Math.round(width*dpr),Math.round(height*dpr)]};
 }
+// Fit a standalone frame without cutting off the edges. CSS may use
+// fractional sizes, but the child window rounds its viewport to whole pixels.
+// Prefer a nearby even raster for compositors running at scale two.
+function wholeFrame(w,h,dpr,r){
+  if(r.scale<=1)return r;
+  var longest=Math.max(w,h),limit=Math.floor(longest/r.scale),scale=r.scale;
+  for(var n=limit;n>limit/2;n--){
+    var s=longest/n,px=Math.floor(Math.round(w/s)*dpr),py=Math.floor(Math.round(h/s)*dpr);
+    if(px>0&&py>0&&px%2===0&&py%2===0){scale=s;break;}
+  }
+  var width=w/scale,height=h/scale;
+  return {width:width,height:height,left:0,top:0,scale:scale,
+    pixels:[Math.floor(Math.round(width)*dpr),Math.floor(Math.round(height)*dpr)]};
+}
 function canvasSize(cw,ch,iw,ih,vv,lastW,lastH,safeHeight){
   var w=cw||iw,h=ch||ih;
   // While the phone turns, page and visual viewport change one after the other. Their widths differ then, and the
@@ -309,6 +323,9 @@ _PAGE_CSS = (
     # Native desktop mode has no browser dock. System bars overlay the image;
     # the safe-area variables continue to protect the handle, menus and keys.
     ":root[data-mios-native-desktop] body:not([data-embed]):not(.osk-docked) #view{inset:0;width:auto;height:auto}"
+    # Bound standalone pages to the actual window, including split-screen.
+    # Safe areas belong to the HUD, never a second inset around the stream.
+    ":root[data-window-fit] body:not(.osk-docked) #view{inset:0;width:auto;height:auto}"
     "#stream{position:absolute;left:0;top:0;width:100%;height:100%;border:0;display:block;transform-origin:0 0;background:var(--bg)}"
     "#state{position:fixed;z-index:3;left:50%;top:50%;transform:translate(-50%,-50%);max-width:calc(100vw - 2 * var(--mh-sp-10));box-sizing:border-box;"
     "padding:var(--mh-sp-8) var(--mh-sp-9);border-radius:var(--mh-rad);text-align:center;background:var(--mh-raised);box-shadow:var(--mh-g-edge);"
@@ -368,11 +385,32 @@ function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localSto
 // The canvas is the whole screen (100dvh in a tab, 100lvh as a Home Screen app) less a docked glass keyboard; the frame
 // is out of flow, so its size never feeds back into what is measured. A device keyboard reduces the visual viewport. A pinch keeps the last canvas.
 function nudgeFrame(){if(cfg.embed)return;try{var w=f.contentWindow;if(loaded&&w&&w.Event)w.dispatchEvent(new w.Event("resize"));}catch(e){}}
+function editing(doc){
+  try{
+    var n=doc.activeElement;
+    if(n&&n.tagName==="IFRAME")n=n.contentDocument.activeElement;
+    return !!(n&&(n.isContentEditable||n.matches("input,textarea,select")));
+  }catch(e){return true;}
+}
 function size(){raf=0;
+  var installedWindow=!cfg.embed&&standaloneMode(window)&&window.top===window&&
+      !document.documentElement.hasAttribute("data-mios-native-dock");
+  document.documentElement.toggleAttribute("data-window-fit",installedWindow);
   var cw=view.clientWidth||window.innerWidth,ch=view.clientHeight||window.innerHeight;
   var css=getComputedStyle(view),edge=standaloneMode(window)||document.documentElement.hasAttribute("data-mios-native-dock"),
       safe=edge?(parseFloat(css.getPropertyValue("--screen-top"))||0)+(parseFloat(css.getPropertyValue("--screen-bottom"))||0):0;
-  var c=canvasSize(cw,ch,window.innerWidth,window.innerHeight,window.visualViewport,lastW,lastH,safe),w=c.w,h=c.h;
+  var visible=window.visualViewport;
+  // Some standalone clients report zero safe-area values and a shorter visual
+  // viewport. Only use additional space demonstrably inside this window. A
+  // physically smaller host or a covered/zoomed window must not be enlarged.
+  if(installedWindow&&visible&&visible.scale===1&&visible.height>0&&ch>visible.height&&
+      Math.abs(visible.width-cw)<=2&&!visible.offsetTop&&!visible.offsetLeft&&!editing(document)&&
+      !document.body.classList.contains("osk-docked")&&
+      !(navigator.virtualKeyboard&&navigator.virtualKeyboard.boundingRect&&navigator.virtualKeyboard.boundingRect.height)){
+    var hit=document.elementFromPoint(cw/2,ch-1);
+    if(hit&&view.contains(hit))safe=Math.max(safe,ch-visible.height);
+  }
+  var c=canvasSize(cw,ch,window.innerWidth,window.innerHeight,visible,lastW,lastH,safe),w=c.w,h=c.h;
   var origin=canvasOrigin(cw,ch,c,window.visualViewport,lastX,lastY);
   if(document.body.classList.contains("osk-docked")&&(!window.visualViewport||window.visualViewport.scale===1)){
     var panel=document.querySelector(".mios-osk:not([hidden])");
@@ -387,6 +425,7 @@ function size(){raf=0;
       grid=nativePhone&&phoneGrid(rect.width,rect.height,dpr,cfg.maxW,cfg.maxH,cfg.logicalShort),
       r=grid||fit(w,h,dpr,cfg.maxW,cfg.maxH),
       key=w+"x"+h+"@"+dpr+"@"+origin.x+","+origin.y+"@"+(grid?r.pixels.join("x"):"auto");
+  if(installedWindow&&!grid)r=wholeFrame(w,h,dpr,r);
   if(key===last)return;last=key;
   document.documentElement.style.setProperty("--mh-device-px",1/dpr+"px");
   document.documentElement.style.setProperty("--mios-view-x",origin.x+"px");
@@ -401,6 +440,9 @@ window.addEventListener("resize",later);
 if(window.visualViewport){window.visualViewport.addEventListener("resize",later);window.visualViewport.addEventListener("scroll",later);}
 if(typeof ResizeObserver==="function")new ResizeObserver(later).observe(view);
 window.addEventListener("pageshow",later);
+window.addEventListener("focus",later);
+document.addEventListener("focusin",later);
+document.addEventListener("focusout",later);
 if(typeof MutationObserver==="function")new MutationObserver(later).observe(document.documentElement,{attributes:true,attributeFilter:["data-mios-native-dock","data-mios-native-desktop"]});
 window.addEventListener("orientationchange",function(){later();setTimeout(later,250);setTimeout(later,700);});
 if(screen.orientation&&screen.orientation.addEventListener)screen.orientation.addEventListener("change",later);
