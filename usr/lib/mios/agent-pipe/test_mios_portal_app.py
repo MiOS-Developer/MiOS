@@ -933,6 +933,26 @@ class TestPhoneBrowser(unittest.TestCase):
             stream=page.frame_locator("#stream").locator("body")
             identity=stream.evaluate("()=>performance.timeOrigin")
             self.assertEqual(page.locator("#stream").get_attribute("data-pixels"),"642x1392")
+            # The browser sees the Guacamole raster, not the compositor scale.
+            # A deliberate size change keeps the same client and touch mapping.
+            self.assertEqual(page.locator("#stream").get_attribute("data-planned-scale120"),"180")
+            self.assertEqual(page.locator("body").get_attribute("data-display-adaptive"),"unverified")
+            page.evaluate("document.getElementById('touchsize').click()")
+            page.wait_for_function("document.getElementById('stream').dataset.plannedScale120==='120'")
+            dims=list(map(int,page.locator("#stream").get_attribute("data-pixels").split("x")))
+            self.assertTrue(360<=min(dims)<450)
+            stream.evaluate("(_, [w,h])=>window.remoteFrame(w,h)",dims)
+            page.wait_for_function("document.body.dataset.displayResolution==='matched'")
+            self.assertEqual(page.locator("#stream").get_attribute("data-framebuffer"),"x".join(map(str,dims)))
+            self.assertEqual(page.locator("body").get_attribute("data-display-adaptive"),"unverified")
+            self.assertEqual(stream.evaluate("()=>performance.timeOrigin"),identity)
+            page.touchscreen.tap(242,524)
+            x,y,iw,ih=stream.evaluate("()=>window.taps[window.taps.length-1]")
+            self.assertAlmostEqual(x/iw,0.5,delta=0.02)
+            self.assertAlmostEqual(y/ih,0.5,delta=0.02)
+            page.evaluate("document.getElementById('touchsize').click()")
+            page.wait_for_function("document.getElementById('stream').dataset.pixels==='642x1392'")
+            self.assertEqual(page.locator("body").get_attribute("data-display-adaptive"),"unverified")
             # An older host advertises grid v1 but still emits an odd CSS-derived
             # wire size on intermediate resizes. Check the bundled Android path.
             from pathlib import Path
