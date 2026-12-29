@@ -497,7 +497,11 @@ QS.ShellRoot {
                                               active: oskBridge.active, fallback: oskBridge.fallbackActive, purpose: oskBridge.purpose,
                                               sensitive: oskBridge.sensitive || (oskBridge.fallbackActive && oskBridge.fallbackSensitive),
                                               physical_keyboard: oskBridge.physicalKeyboard, local: oskBridge.local,
-                                              routed: oskBridge.routed } })
+                                              routed: oskBridge.routed,
+                                              focus_source: oskBridge.active ? "input-method" : oskBridge.fallbackActive ? "accessibility" : "none",
+                                              mic_available: oskBridge.voiceAllowed && !!oskBridge.selectedMic,
+                                              mic_count: oskBridge.microphones.length,
+                                              mic_recording: oskBridge.voiceState === "recording" } })
         }
     }
     // Loaded by URL: a Quickshell built without polkit support then loses only this prompt, not the shell.

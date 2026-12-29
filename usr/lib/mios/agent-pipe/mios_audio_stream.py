@@ -769,7 +769,7 @@ def _dictation_text(pcm):
     # The Portal speech model is local only. Never forward to a proxy or redirect.
     host, port = _dictation_endpoint()
     # A pipe read can split a signed sample. Never give the decoder a half
-    # sample, and preserve the full utterance rather than joining preview text.
+    # sample. Only this bounded window is ever submitted for recognition.
     body, headers = WhisperBridge().multipart(pcm[:len(pcm) // BYTES_PER_SAMPLE * BYTES_PER_SAMPLE],
                                              dictation=True)
     conn = http.client.HTTPConnection(host, port, timeout=12)
@@ -785,6 +785,47 @@ def _dictation_text(pcm):
         return text
     finally:
         conn.close()
+
+
+# Limit each decode and the one in-memory backlog, never the session lifetime.
+_PCM_SECOND = DEFAULT_SAMPLE_RATE * BYTES_PER_SAMPLE
+_WINDOW_LIMIT = 9 * _PCM_SECOND
+_BACKLOG_LIMIT = 24 * _PCM_SECOND
+
+
+class _SpeechWindow(VADDetector):
+    """Find a non-overlapping phrase boundary on the PCM frame grid."""
+
+    def __init__(self):
+        super().__init__()
+        self.cursor = 0
+        self.boundary = 0
+
+    def evaluate_frame(self, frame_bytes):
+        if self.boundary:
+            return  # Bytes beyond the cut belong to the next detector.
+        _, energy, event = super().evaluate_frame(frame_bytes)
+        self.cursor += len(frame_bytes)
+        # Prefer natural pauses, then a low-energy gap for continuous speech.
+        if self.speech_frames and (event == "speech_end" or self.cursor >= _WINDOW_LIMIT
+                or (self.cursor >= 7 * _PCM_SECOND and energy < self.threshold)):
+            self.boundary = self.cursor
+
+    def trim_silence(self, pcm):
+        if not self.speech_frames and self.cursor > 10 * BYTES_PER_FRAME:
+            drop = self.cursor - 10 * BYTES_PER_FRAME
+            del pcm[:drop]
+            self.cursor -= drop
+
+    @classmethod
+    def advance(cls, pcm, consumed):
+        backlog = pcm[consumed:]
+        pcm.clear()
+        following = cls()
+        for pos in range(0, len(backlog), 8192):
+            _append_pcm(pcm, following, backlog[pos:pos + 8192])
+            following.trim_silence(pcm)
+        return following
 
 
 def _append_pcm(pcm, vad, chunk):
@@ -807,8 +848,10 @@ def _stop_recording(recorder, seat, pcm, vad):
     seat.check()
     fd = recorder.stdout.fileno()
     os.set_blocking(fd, False)
-    # Even a larger pipe cannot contain more than the recorder's sample cap.
-    remaining = DEFAULT_SAMPLE_RATE * BYTES_PER_SAMPLE * 30 - len(pcm)
+    # The writer has exited. Read at most one pipe capacity, independently
+    # of how long the recording lasted. No drain happens on cancellation.
+    import fcntl
+    remaining = fcntl.fcntl(fd, fcntl.F_GETPIPE_SZ)
     while remaining > 0:
         seat.check(refresh=False)
         try:
@@ -830,9 +873,10 @@ def _stop_recording(recorder, seat, pcm, vad):
 
 
 class _LiveTranscript:
-    """Local agreement on successive whole-utterance hypotheses. Never edit the field."""
+    """Agreement within one speech window. Never replace already typed words."""
 
-    def __init__(self):
+    def __init__(self, separate=False):
+        self.separate = separate
         self.previous = []
         self.committed = []
         self.ready = []
@@ -876,7 +920,7 @@ class _LiveTranscript:
         text = ""
         count = 0
         for word in self.ready:
-            candidate = text + (" " if text or self.committed else "") + word
+            candidate = text + (" " if text or self.committed or self.separate else "") + word
             if len(candidate.encode("utf-8")) > 256:
                 break
             text = candidate
@@ -895,7 +939,7 @@ def dictate():
     serial, label = _selected_microphone()
     seat.check()
     pcm = bytearray()
-    vad = VADDetector()
+    vad = _SpeechWindow()
     transcript = _LiveTranscript()
     pool = ThreadPoolExecutor(max_workers=1)
     pending = None
@@ -905,24 +949,42 @@ def dictate():
         "--properties", "node.dont-reconnect=true node.dont-fallback=true node.dont-move=true",
         "--rate", str(DEFAULT_SAMPLE_RATE), "--channels", "1", "--format", "s16",
         "--latency", f"{FRAME_DURATION_MS}ms", "--quality", "10",
-        "--sample-count", str(DEFAULT_SAMPLE_RATE * 30), "-",
+        "-",
     ], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     heartbeat = time.monotonic()
-    deadline = heartbeat + 30
     next_preview = heartbeat + 0.8
-    last_preview = 0
     last_size = 0
-    paused = False
+    request_end = 0
+    request_deadline = 0.0
+    offer_deadline = 0.0
+    retired = 0
+    typed = False
+    failures = 0
 
     def offer():
-        state = "final" if transcript.last else "stable"
-        _dictation_event(state, " ".join(transcript.ready))
+        nonlocal offer_deadline
+        offer_deadline = time.monotonic() + 2
+        # Only the last native-sized commit may move the dock to "inserting".
+        # Earlier pieces still need acknowledgements while it is processing.
+        text = " ".join(transcript.ready)
+        prefix = 1 if transcript.committed or transcript.separate else 0
+        fits = len(text.encode("utf-8")) + prefix <= 256
+        _dictation_event("final" if transcript.last and fits else "stable", text)
+
+    def decode(end):
+        nonlocal pending, request_end, request_deadline, last_size, next_preview
+        # At most one request in flight. A preview never queues up behind
+        # another preview. The immutable cut stays in memory until accepted.
+        request_end = end
+        last_size = end or len(pcm)
+        request_deadline = time.monotonic() + 15
+        next_preview = time.monotonic() + 0.8
+        pending = pool.submit(_dictation_text, bytes(pcm[:last_size]))
 
     try:
         _dictation_event("recording", label)
-        # Resolve the layered model configuration off the capture thread.
         pool.submit(_dictation_endpoint)
-        while time.monotonic() < deadline:
+        while True:
             seat.check(refresh=False)
             inputs = [0] + ([recorder.stdout] if recorder else [])
             ready, _, _ = select.select(inputs, [], [], 0.04)
@@ -942,20 +1004,16 @@ def dictate():
                 elif action == b"stop" and recorder:
                     _stop_recording(recorder, seat, pcm, vad)
                     recorder = None
-                    if not vad.speech_frames:
-                        _dictation_event("error", "No speech detected")
-                        return
-                    deadline = now + 30
                     _dictation_event("processing")
-                    # An in-flight preview is no longer authoritative.
-                    if pending:
-                        pending.cancel()
-                    pending = pool.submit(_dictation_text, bytes(pcm))
-                    pcm.clear()
                 elif action == b"insert" and transcript.ready:
-                    text, more = transcript.chunk()
+                    try:
+                        text, more = transcript.chunk()
+                    except ValueError:
+                        _dictation_event("error", "Word too long. Earlier words kept.")
+                        return
                     seat.check()
                     _dictation_event("commit", text, more=more)
+                    typed = True
                     if not more:
                         return
                     if transcript.ready:
@@ -965,40 +1023,71 @@ def dictate():
             if recorder and recorder.stdout in ready:
                 chunk = os.read(recorder.stdout.fileno(), 8192)
                 if not chunk:
-                    _dictation_event("error", "Microphone stopped or time limit reached")
+                    _dictation_event("error", "Microphone disconnected. Select a microphone to resume.")
                     return
                 _append_pcm(pcm, vad, chunk)
-            if (recorder and vad.speech_frames and pending is None and not transcript.ready
-                    and now >= next_preview and len(pcm) > last_size
-                    and (vad.is_speech_active or vad.speech_frames != last_preview
-                         or len(transcript.previous) > len(transcript.committed))):
-                paused = not vad.is_speech_active
-                last_preview = vad.speech_frames
-                last_size = len(pcm)
-                pending = pool.submit(_dictation_text, bytes(pcm))
-                next_preview = now + 0.8
-            if pending and pending.done() and not transcript.ready:
+                vad.trim_silence(pcm)
+            if len(pcm) > _BACKLOG_LIMIT:
+                _dictation_event("error", "Local recognition fell behind. Tap Mic to resume.")
+                return
+            if transcript.ready:
+                if now >= offer_deadline:
+                    _dictation_event("error", "Keyboard did not respond. Tap Mic to resume.")
+                    return
+                continue
+            if retired:
+                # Only retire a complete span after all its commits. Keep one
+                # spacing bit, never the previous phrase or any field text.
+                vad = _SpeechWindow.advance(pcm, retired)
+                transcript = _LiveTranscript(separate=typed)
+                retired = last_size = 0
+                if not recorder and len(pcm) % BYTES_PER_FRAME:
+                    tail = len(pcm) % BYTES_PER_FRAME
+                    vad.evaluate_frame(pcm[-tail:].ljust(BYTES_PER_FRAME, b"\0"))
+            if pending is not None:
+                if now >= request_deadline:
+                    _dictation_event("error", "Local recognition timed out. Tap Mic to retry.")
+                    return
+                if not pending.done():
+                    continue
                 seat.check()
+                task, pending = pending, None
+                if not request_end and (not recorder or vad.boundary):
+                    continue  # A complete span supersedes this preview.
                 try:
-                    text = pending.result()
+                    text = task.result()
                 except Exception:
-                    if not recorder:
-                        _dictation_event("error", "Local transcription failed")
+                    failures += 1
+                    if failures >= 2:
+                        _dictation_event("error", "Local recognition unavailable. Tap Mic to retry.")
                         return
-                else:
-                    try:
-                        preview = transcript.update(text, stopped=not recorder, paused=paused)
-                    except ValueError:
-                        _dictation_event("error", "Recognition changed. Earlier words kept.")
-                        return
-                    if transcript.ready:
-                        offer()
-                    elif not recorder:
-                        return  # The last pause already committed every word.
-                    if recorder:
-                        _dictation_event("partial", preview)
-                pending = None
-        _dictation_event("error", "Dictation timed out")
+                    if request_end:
+                        decode(request_end)
+                    continue
+                failures = 0
+                try:
+                    preview = transcript.update(text, stopped=bool(request_end), paused=False)
+                except ValueError:
+                    _dictation_event("error", "Recognition changed. Earlier words kept. Tap Mic to resume.")
+                    return
+                if request_end:
+                    retired = request_end
+                    transcript.last = not recorder and request_end == len(pcm)
+                if transcript.ready:
+                    offer()
+                if recorder:
+                    _dictation_event("partial", preview)
+                continue
+            if not vad.speech_frames:
+                if recorder:
+                    continue
+                if not typed:
+                    _dictation_event("error", "No speech detected")
+                return
+            if vad.boundary or not recorder:
+                decode(min(vad.boundary or len(pcm), len(pcm)))
+            elif now >= next_preview and len(pcm) > last_size:
+                decode(0)
     finally:
         if recorder:
             recorder.kill()

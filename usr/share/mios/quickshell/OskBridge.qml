@@ -164,7 +164,7 @@ QS.Scope {
     }
     readonly property bool sourcePresent: !!recordingSource && microphones.some(m =>
         m.node === recordingSource.node && m.id === recordingSource.id && m.serial === recordingSource.serial)
-    onSourcePresentChanged: if (!sourcePresent && recordingSource) cancelVoice()
+    // voiceBound includes sourcePresent, so disconnect and blur use the same revocation.
     property bool voiceStream: false
     property int voiceEpoch: -1
     property int voiceId: 0
@@ -189,8 +189,14 @@ QS.Scope {
         if (voiceState) voiceSend("cancel")
         voiceState = ""
         voiceText = ""
-        voiceTarget = ""
-        recordingSource = null
+        // Revoke synchronously. Clear the inputs to the voiceBound binding
+        // after its change notification, unless another recording has started.
+        const cancelled = voiceId
+        Qt.callLater(() => {
+            if (voiceId !== cancelled || voiceState) return
+            voiceTarget = ""
+            recordingSource = null
+        })
     }
     function voiceAction(action) {
         if (action === "cancel") { cancelVoice(); return }

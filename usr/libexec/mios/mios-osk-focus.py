@@ -16,16 +16,23 @@ ADDRESS = re.compile(r"0x[0-9a-fA-F]+\Z")
 OBJECT = re.compile(r"/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+\Z")
 BUS = re.compile(r":[0-9]+(?:\.[0-9]+)+\Z")
 FOCUSED, EDITABLE, DEFUNCT, ENABLED, SENSITIVE, READ_ONLY, ACTIVE = 12, 7, 6, 8, 24, 43, 1
-PASSWORD_TEXT = 40
+PASSWORD_TEXT, TEXT, ENTRY = 40, 61, 79
+SHOWING, VISIBLE = 25, 30
 FRAME_ROLES = {16, 23, 69}  # dialog, frame, window; require independently active ancestor
 NO_TARGET = ("", False)
 
 def state_set(words, bit):
     return len(words) > bit // 32 and bool(words[bit // 32] & (1 << (bit % 32)))
 
-def editable(words):
-    return all(state_set(words, b) for b in (FOCUSED, EDITABLE, ENABLED, SENSITIVE)) and not any(
-        state_set(words, b) for b in (DEFUNCT, READ_ONLY))
+def editable(words, role=None):
+    if not all(state_set(words, b) for b in (FOCUSED, EDITABLE, SENSITIVE)):
+        return False
+    if any(state_set(words, b) for b in (DEFUNCT, READ_ONLY)):
+        return False
+    # GTK4 reports sensitive, focused text controls without AT-SPI ENABLED.
+    # Only visible, showing text controls may use that narrower state set.
+    return state_set(words, ENABLED) or (
+        role in (PASSWORD_TEXT, TEXT, ENTRY) and state_set(words, SHOWING) and state_set(words, VISIBLE))
 
 def foreground():
     # Same trusted user runtime and compositor socket as this shell; bounded reply, no command dispatch.
@@ -73,6 +80,7 @@ class Focus:
     def __init__(self, front, owner, state, role, parent, emit):
         self.front,self.owner,self.state,self.role,self.parent,self.emit=front,owner,state,role,parent,emit
         self.current=None; self.target=NO_TARGET; self.generation=0
+        self.last_front=None; self.retry_at=0.0
     def clear(self):
         if self.current: self.generation+=1
         self.current=None; self.publish(NO_TARGET)
@@ -84,8 +92,8 @@ class Focus:
             front=self.front()
             if not front or not owner_matches(self.owner(sender),front[1]): return NO_TARGET
             words=self.state(sender,path)
-            if not editable(words): return NO_TARGET
             role=self.role(sender,path)
+            if not editable(words,role): return NO_TARGET
             # An active ancestor is needed when the same process owns several windows.
             seen={path}; cur=path
             for _ in range(32):
@@ -96,7 +104,8 @@ class Focus:
                 if self.role(sender,cur) in FRAME_ROLES:
                     if not state_set(self.state(sender,cur), ACTIVE): return NO_TARGET
                     # Re-check focus, ownership and exact foreground after async bus work.
-                    if self.front()!=front or not owner_matches(self.owner(sender),front[1]) or not editable(self.state(sender,path)):
+                    if (self.front()!=front or not owner_matches(self.owner(sender),front[1])
+                            or self.role(sender,path)!=role or not editable(self.state(sender,path),role)):
                         return NO_TARGET
                     if time.monotonic()>deadline: return NO_TARGET
                     return front[0],role==PASSWORD_TEXT
@@ -104,6 +113,8 @@ class Focus:
         except Exception: return NO_TARGET  # fail closed; do not log application metadata
     def admit(self,sender,path,result):
         target=(sender,path,result[0])
+        self.last_front=self.front()
+        self.retry_at=time.monotonic()+2.0
         if self.current!=target:
             self.current=target; self.generation+=1; self.target=result
             self.emit(*result,self.generation)
@@ -166,7 +177,24 @@ class Focus:
             sender,path,address=self.current
             result=self.check(sender,path)
             if result[0]!=address: self.clear()
+            elif result!=self.target: self.publish(result)
             else: self.emit(*result,self.generation)  # heartbeat: shell expires stale fallback evidence
+        return True
+
+    def reconcile(self, applications, matches):
+        """Recover an already focused editor after switching windows or attaching a late renderer."""
+        self.tick()
+        if self.current:
+            self.retry_at=time.monotonic()+2.0
+            return True
+        front=self.front()
+        now=time.monotonic()
+        if front!=self.last_front:
+            self.last_front=front
+            self.retry_at=now
+        if front and now>=self.retry_at:
+            self.retry_at=now+2.0
+            self.bootstrap(applications,matches)
         return True
 
 def failure(reason):
@@ -214,8 +242,8 @@ def main():
         r=call(bus,"org.a11y.atspi.Registry","/org/a11y/atspi/accessible/root",iface,"GetChildren",typ="(a(so))")
         return refs(r,128)
     def matches(s,p):
-        # Collection match rule: ALL focused/editable/enabled/sensitive states;
-        # empty attribute/role/interface criteria match all, no content returned.
+        # Collection returns at most two focused candidates. check() requires
+        # the final role/state, active ancestor and exact foreground PID again.
         state_bits=sum(1<<b for b in (FOCUSED,EDITABLE,ENABLED,SENSITIVE))
         rule=([state_bits,0],1,{},1,[0]*5,1,[],1,False)
         args=GLib.Variant("((aiia{ss}iaiiasib)uib)",(rule,1,2,True))
@@ -251,13 +279,11 @@ def main():
         signal.signal(sig,lambda *_:GLib.idle_add(stop,"requested"))
     if bus.is_closed():
         return failure("bus-closed")
-    GLib.timeout_add(300,f.tick)
+    GLib.timeout_add(300,f.reconcile,applications,matches)
     emit(*NO_TARGET,0)
-    # The bridge may start after hardware keyboard removal while a field is already
-    # focused. Query once, plus one bounded retry for late toolkit registration;
-    # ordinary focus events remain the persistent mechanism.
+    # Events are primary. Also reconcile the current foreground after a
+    # keyboard disconnect, when an editor can predate our subscription.
     GLib.idle_add(lambda:f.bootstrap(applications,matches))
-    GLib.timeout_add(750,lambda:f.bootstrap(applications,matches))
     loop.run()
     return 0 if stopped[0]=="requested" else failure("bus-closed")
 if __name__=="__main__":

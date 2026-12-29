@@ -34,9 +34,19 @@ class FocusTests(unittest.TestCase):
     def test_focus(self):
         self.event();self.assertEqual(self.events,[("0xabc",False,1)])
         self.model.tick(); self.assertEqual(self.events[-1],("0xabc",False,1))
+        # An existing editor can regain foreground without a fresh focus event.
+        self.front=("0xdef",101)
+        self.model.reconcile(lambda:[],lambda *_:[])
+        self.assertEqual(self.events[-1][0],"")
+        self.front=("0xabc",100)
+        self.model.reconcile(lambda:[(":1.2","/root")],lambda *_:[(":1.2","/entry1")])
+        self.assertEqual(self.events[-1],("0xabc",False,3))
     def test_noneditable(self):
         self.focused=flags(m.FOCUSED,m.ENABLED,m.SENSITIVE)
         self.event();self.assertFalse(self.events)
+        self.focused=flags(m.FOCUSED,m.EDITABLE,m.SENSITIVE,25,30)
+        self.role=39;self.event();self.assertFalse(self.events)
+        self.role=61;self.event();self.assertEqual(self.events[-1],("0xabc",False,1))
     def test_readonly(self):
         self.focused=flags(m.FOCUSED,m.EDITABLE,m.ENABLED,m.SENSITIVE,m.READ_ONLY)
         self.event();self.assertFalse(self.events)
@@ -176,6 +186,7 @@ let imBridge={active:true,local:true,keyboardVisible:false,targetAddress:'0x123'
 let focused='0x123';
 const Hyprland={dispatch:e=>sent.push(e),get activeToplevel(){return focused;}};
 const DockLamp={addressOf:x=>x};
+const Qt={callLater:fn=>queueMicrotask(fn)};
 """
         script+=fn(b,"commit")+"\n"+fn(v,"shortcutExpr")+"\n"+fn(v,"sendHyprShortcut")+"\n"
         for name in ("microphoneList", "chooseMic", "voiceSend", "voiceAction", "voiceEvent", "cancelVoice"):
