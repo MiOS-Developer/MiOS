@@ -54,7 +54,7 @@ class FocusDwellContract(unittest.TestCase):
         for condition in ('!g_pSessionLockManager->isSessionLocked()', '!PROTO::inputCapture->isCaptured()',
                           '!PROTO::data->dndActive()', '!g_layoutManager->dragController()->target()',
                           '!g_pSeatManager->m_seatGrab', '!isConstrained()', 'm_currentlyHeldButtons.empty()',
-                          'window->m_isMapped', '!window->isHidden()', 'window->shouldntFocus()',
+                          'window->mapped()', '!window->isHidden()', 'window->shouldntFocus()',
                           'noFollowMouse().valueOrDefault()', 'focusDwellWithinAnchor(getMouseCoordsInternal())',
                           'g_pSeatManager->m_state.pointerFocus == surface', 'pFoundWindow == m_focusDwellWindow.lock()',
                           'foundSurface == m_focusDwellSurface.lock()', '!pFoundLayerSurface',

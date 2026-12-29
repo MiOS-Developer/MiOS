@@ -103,7 +103,7 @@
 +            static auto DEADBAND = CConfigValue<Config::FLOAT>("input:follow_mouse_dwell_deadband_px");
 +            const auto window = m_focusDwellWindow.lock();
 +            const auto surface = m_focusDwellSurface.lock();
-+            if (m_focusDwellPending && window && surface && window->m_isMapped && !window->isHidden() &&
++            if (m_focusDwellPending && window && surface && window->mapped() && !window->isHidden() &&
 +                !window->shouldntFocus() && !window->m_ruleApplicator->noFollowMouse().valueOrDefault() &&
 +                focusDwellEligible() && focusDwellWithinAnchor(getMouseCoordsInternal()) &&
 +                *DWELL == m_focusDwellDurationMs && *DEADBAND == m_focusDwellDeadband &&
