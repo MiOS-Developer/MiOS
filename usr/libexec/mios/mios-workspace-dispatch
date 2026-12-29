@@ -9,10 +9,25 @@ import os
 from pathlib import Path
 import re
 import runpy
+import stat
 import subprocess
 import time
 
 API = None
+
+
+def workspace_socket(data):
+    # Older projections predate the terminal.desktop migration. Never route
+    # through the legacy name when an explicit namespace is invalid or differs.
+    terminal, legacy = data.get("terminal", {}), data.get("keybindings", {})
+    desktop = terminal.get("desktop", {}) if isinstance(terminal, dict) else None
+    if not isinstance(desktop, dict) or not isinstance(legacy, dict):
+        raise ValueError("invalid workspace socket settings")
+    name = desktop.get("namespace", legacy.get("socket_name"))
+    if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", name)
+            or legacy.get("socket_name", name) != name):
+        raise ValueError("invalid or conflicting workspace socket")
+    return name
 
 
 def configure(data):
@@ -29,8 +44,8 @@ def configure(data):
     values = [policy[k] for k in ("poll_s", "head_interval_s", "worker_interval_s", "busy_interval_s", "health_interval_s", "evidence_s", "deliverable_s")]
     if any(type(v) is not int or v <= 0 for v in values) or values[-1] <= values[-2]:
         raise ValueError("invalid workspace dispatch intervals")
-    socket, relative = data["terminal"]["desktop"]["namespace"], Path(data["mcp"]["agents"]["state_directory"])
-    if not re.fullmatch(r"[A-Za-z0-9_-]+", socket) or relative.is_absolute() or not relative.parts or ".." in relative.parts:
+    socket, relative = workspace_socket(data), Path(data["mcp"]["agents"]["state_directory"])
+    if relative.is_absolute() or not relative.parts or ".." in relative.parts:
         raise ValueError("invalid workspace socket or relay directory")
     POLL, HEAD_INTERVAL, WORKER_INTERVAL, BUSY_INTERVAL, PERIOD, EVIDENCE, DELIVERABLE = values
     wake, text, report = policy["wake"], policy["wake_text"], policy["undeliverable_text"]
@@ -360,7 +375,12 @@ class Roster(dict):
 
 def recipients(state, dry=False):
     global API
-    if not (Path(os.environ.get("TMUX_TMPDIR") or "/tmp") / f"tmux-{os.getuid()}" / SOCKET).is_socket():
+    path = Path(os.environ.get("TMUX_TMPDIR") or "/tmp") / f"tmux-{os.getuid()}" / SOCKET
+    try:
+        node = path.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISSOCK(node.st_mode) or node.st_uid != os.getuid():
         return
     fmt = "#{pane_id}|#{@mios-agent-role}|#{@mios-agent-kind}|#{pane_pid}|#{pane_dead}|#{@mios-workspace-head}|#{@mios-worker-launch-id}|#{@mios-workspace-worker}|#{@mios-mcp-owner}"
     try:

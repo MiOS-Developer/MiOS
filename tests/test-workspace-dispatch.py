@@ -763,8 +763,18 @@ class Dispatch(unittest.TestCase):
                 mock_tm.assert_any_call("set-option", "-p", "-t", "%1", "@mios-agent-state", expected)
 
     def test_recipients_worker_kind_fallback_and_adopted_exclusion(self):
-        import os
-        import time
+        import stat
+        namespace = mod["workspace_socket"]
+        current = {"terminal": {"desktop": {"namespace": "owned-1"}}}
+        legacy = {"keybindings": {"socket_name": "owned-1"}}
+        for data in (current, legacy, current | legacy):
+            self.assertEqual(namespace(data), "owned-1")
+        for name in ("", "../foreign", "other", None, 3):
+            with self.assertRaises(ValueError):
+                namespace(legacy | {"terminal": {"desktop": {"namespace": name}}})
+        for data in ({}, {"keybindings": {"socket_name": "../bad"}}, legacy | {"terminal": None}):
+            with self.assertRaises(ValueError):
+                namespace(data)
         pid = os.getpid()
         active_launch = "a" * 64
         adopted_launch = "b" * 64
@@ -803,8 +813,12 @@ class Dispatch(unittest.TestCase):
                     return "/run/tmux/sock"
                 return ""
             with patch.dict(env, API=fake_api, STATE=state_dir, tm=tm), \
-                 patch.object(pathlib.Path, "is_socket", return_value=True):
+                 patch.object(pathlib.Path, "lstat", return_value=Mock(st_mode=stat.S_IFSOCK, st_uid=os.getuid())) as node:
                 rows = list(mod["recipients"](state, dry=True))
+                node.return_value.st_uid += 1
+                self.assertFalse(list(mod["recipients"](state, dry=True)))
+                node.return_value = Mock(st_mode=stat.S_IFLNK, st_uid=os.getuid())
+                self.assertFalse(list(mod["recipients"](state, dry=True)))
         self.assertEqual(len(rows), 1)
         key, workers, head = rows[0]
         self.assertEqual(key, "head-key")
