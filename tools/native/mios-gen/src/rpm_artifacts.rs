@@ -674,6 +674,140 @@ fn checked_signature(out: &str, fingerprint: &str) -> Result<(), String> {
     }
     Ok(())
 }
+/// Build the reviewed Fedora source package and its SELinux companion in a
+/// disposable, unprivileged builder. This is deliberately outside signing,
+/// retention and installation: promotion requires separate enforcing evidence.
+pub fn build_fapolicyd(root: &Path, srpm: &Path, out: &Path) -> Result<String, String> {
+    #[cfg(unix)]
+    if account() == 0 {
+        return Err("run the fapolicyd build as an unprivileged user".into());
+    }
+    if !Path::new("/run/.containerenv").is_file() || std::env::consts::ARCH != "x86_64" {
+        return Err("fapolicyd requires an isolated x86_64 Fedora builder".into());
+    }
+    let data = mios_resolver::resolve_vendor_projection(root).map_err(|e| e.to_string())?;
+    let cfg = data
+        .get("build")
+        .and_then(|v| v.get("fapolicyd"))
+        .ok_or("missing build.fapolicyd")?;
+    let get = |k: &str| {
+        cfg.get(k)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("missing build.fapolicyd.{k}"))
+    };
+    let dist = text(command("rpm", &["-E", "%dist"]))?;
+    if dist != get("dist")? {
+        return Err("fapolicyd builder distribution mismatch".into());
+    }
+
+    let work = tempfile::Builder::new()
+        .prefix("mios-fapolicyd-")
+        .tempdir_in("/var/tmp")
+        .map_err(|e| e.to_string())?;
+    let top = work.path();
+    let sources = top.join("SOURCES");
+    let input = top.join("vendor.src.rpm");
+    copy_unique(srpm, &input, Some(get("source_sha256")?))?;
+    let mut keys = command("rpmkeys", &["--checksig", "--verbose"]);
+    keys.env("LC_ALL", "C").arg(&input);
+    checked_signature(&text(keys)?, get("source_fingerprint")?)?;
+    let (name, _, evr) = query(&input, false)?;
+    if name != "fapolicyd" || evr != get("source_evr")? {
+        return Err("unexpected fapolicyd source identity".into());
+    }
+
+    // Work only from the private copy whose digest and signature we verified.
+    mkdir(&sources)?;
+    let mut extract = command("rpm2cpio", &[]);
+    extract.arg(&input).stdout(Stdio::piped());
+    let mut rpm = extract.spawn().map_err(|e| e.to_string())?;
+    let unpack = command("cpio", &["-id", "--quiet", "--no-absolute-filenames"])
+        .current_dir(&sources)
+        .stdin(rpm.stdout.take().ok_or("rpm2cpio pipe")?)
+        .status();
+    if !rpm.wait().map_err(|e| e.to_string())?.success()
+        || !unpack.map_err(|e| e.to_string())?.success()
+    {
+        return Err("could not extract fapolicyd source".into());
+    }
+    let patch = get("patch")?;
+    if !artifact_name(patch, ".patch") {
+        return Err("invalid fapolicyd patch name".into());
+    }
+    copy_unique(
+        &root.join("tools/patches").join(patch),
+        &sources.join(patch),
+        Some(get("patch_sha256")?),
+    )?;
+    let spec = sources.join("fapolicyd.spec");
+    let before = fs::read_to_string(&spec).map_err(|e| e.to_string())?;
+    let suffix = get("release_suffix")?;
+    let after=before.replacen("Release: 1%{?dist}\n",&format!("Release: 1%{{?dist}}.{suffix}\n"),1)
+        .replacen("# Patch list end",&format!("# MiOS review backport: monotonic deferred permission rechecks.\nPatch: {patch}\n# Patch list end"),1);
+    if format!("{:x}", Sha256::digest(after.as_bytes())) != get("spec_sha256")? {
+        return Err("fapolicyd spec differs from the reviewed backport".into());
+    }
+    write(&spec, after.as_bytes())?;
+    let status = command(
+        "rpmbuild",
+        &[
+            "-ba",
+            "--define",
+            &format!("_topdir {}", top.display()),
+            "--define",
+            "_smp_mflags -j2",
+        ],
+    )
+    .arg(spec)
+    .current_dir(top)
+    .status()
+    .map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err(format!("fapolicyd build or vendor checks failed: {status}"));
+    }
+
+    // Publish only a complete unsigned set into a fresh review directory.
+    let version = evr.strip_prefix("0:").ok_or("unexpected source epoch")?;
+    let package = format!("fapolicyd-{version}.{suffix}.src.rpm");
+    let pair = [("fapolicyd", "x86_64"), ("fapolicyd-selinux", "noarch")];
+    let mut outputs = vec![top.join("SRPMS").join(&package)];
+    for (name, arch) in pair {
+        let path = top
+            .join("RPMS")
+            .join(arch)
+            .join(format!("{name}-{version}.{suffix}.{arch}.rpm"));
+        if query(&path, true)? != (name.into(), arch.into(), format!("{evr}.{suffix}")) {
+            return Err(format!("unexpected {name} build result"));
+        }
+        outputs.push(path);
+    }
+    let out = std::path::absolute(out).map_err(|e| e.to_string())?;
+    let parent = out.parent().ok_or("invalid output directory")?;
+    mkdir(parent)?;
+    if out.try_exists().map_err(|e| e.to_string())? {
+        return Err("use a new fapolicyd output directory".into());
+    }
+    let stage = tempfile::Builder::new()
+        .prefix("mios-review-")
+        .tempdir_in(parent)
+        .map_err(|e| e.to_string())?;
+    let mut records = Vec::new();
+    for path in outputs {
+        records.push(copy_unique(
+            &path,
+            &stage.path().join(path.file_name().ok_or("artifact name")?),
+            None,
+        )?);
+    }
+    json(&stage.path().join("unsigned.json"), &records)?;
+    fs::rename(stage.path(), &out).map_err(|e| e.to_string())?;
+    Ok(format!(
+        "Unsigned fapolicyd review set: {}\n",
+        out.display()
+    ))
+}
+
 /// Query one RPM file's identity; `binary` selects binary versus source package.
 fn query(rpm: &Path, binary: bool) -> Result<(String, String, String), String> {
     let mut c = command(

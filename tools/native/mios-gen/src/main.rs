@@ -571,6 +571,19 @@ enum Commands {
         check: bool,
     },
 
+    /// Build the Fedora fapolicyd fairness backport for isolated enforcing review.
+    #[command(name = "build-fapolicyd")]
+    BuildFapolicyd {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Original signed Fedora source RPM. Build dependencies must be installed.
+        #[arg(long)]
+        srpm: PathBuf,
+        /// New directory for the unsigned SRPM and both binary packages.
+        #[arg(long)]
+        out: PathBuf,
+    },
+
     /// Sign, retain and seal exact custom package outputs for verified mutable updates.
     #[command(name = "rpm-artifacts")]
     RpmArtifacts {
@@ -2676,6 +2689,17 @@ fn main() -> ExitCode {
                     .map_err(|e| (e, 1)),
             )
         }
+        Commands::BuildFapolicyd { root, srpm, out } => (
+            "build-fapolicyd",
+            "tools/patches",
+            rpm_artifacts::build_fapolicyd(&resolve_root(root), &srpm, &out)
+                .map(|msg| {
+                    if cli.format != "json" {
+                        print!("{msg}");
+                    }
+                })
+                .map_err(|e| (e, 1)),
+        ),
         Commands::RpmArtifacts {
             root,
             source_root,
