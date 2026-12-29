@@ -1,61 +1,47 @@
-# AI-hint: K3S-02 (task 3811, ADR-0031) multi-target OCI Containerfile packaging the six host venv services (agent-pipe, prefilter, arbiter, mcp, opencode-gateway, daemon-agent) from one shared venv-base image with per-service ENTRYPOINTs.
-# AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-venv-images, usr/share/mios/k3s/README.md, docs/design/doc-k3s-fleet-conversion.md
+# AI-hint: K3S-02 (task 3811, ADR-0031) shared OCI image for the host venv services declared in [k3s.venv_images.services.*]. Every service uses this one image and retains its host unit's ExecStart as the runtime command.
+# AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-venv-images, usr/share/mios/k3s/README.md
 
-ARG BASE_IMAGE=localhost/mios-sys:latest
+ARG BASE_IMAGE
 
-FROM ${BASE_IMAGE} AS venv-base
+FROM ${BASE_IMAGE} AS venv-services
 
 USER root
 WORKDIR /var/lib/mios
 
-# Copy the shared MiOS Python venv and service entrypoints from the FHS rootfs context.
+# Copy shared application payloads; the host unit supplies which service runs.
 COPY usr/lib/mios/agents /usr/lib/mios/agents
 COPY usr/lib/mios/agent-pipe /usr/lib/mios/agent-pipe
 COPY usr/libexec/mios/mios-policy-arbiter /usr/libexec/mios/mios-policy-arbiter
 COPY usr/libexec/mios/mcp-server-runner /usr/libexec/mios/mcp-server-runner
+COPY usr/libexec/mios/mios-model-router /usr/libexec/mios/mios-model-router
+COPY usr/libexec/mios/mios-daemon /usr/libexec/mios/mios-daemon
 
-RUN id -u mios-ai >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin mios-ai \
- && mkdir -p /var/lib/mios/agent-pipe /var/lib/mios/ai /run/mios-agent-pipe \
- && chown -R mios-ai:mios-ai /var/lib/mios/agent-pipe /var/lib/mios/ai /run/mios-agent-pipe
+RUN set -eu; \
+    for runtime in \
+        /usr/lib/mios/agents/.venv/bin/python3 \
+        /usr/bin/python3 \
+        /usr/libexec/mios/mcp-server-runner \
+        /usr/libexec/mios/mios-policy-arbiter \
+        /usr/libexec/mios/mios-model-router \
+        /usr/libexec/mios/mios-daemon; do \
+        test -x "$runtime" || { echo "[mios-venv-images] missing image runtime: $runtime" >&2; exit 1; }; \
+    done; \
+    for source in \
+        /usr/lib/mios/agent-pipe/server.py \
+        /usr/lib/mios/agents/opencode-gateway/server.py; do \
+        test -f "$source" || { echo "[mios-venv-images] missing image entrypoint: $source" >&2; exit 1; }; \
+    done; \
+    if ! id -u mios-ai >/dev/null 2>&1; then \
+        useradd --system --no-create-home --shell /usr/sbin/nologin mios-ai; \
+    fi; \
+    mkdir -p /var/lib/mios/agent-pipe /var/lib/mios/ai /run/mios-agent-pipe; \
+    chown -R mios-ai:mios-ai /var/lib/mios/agent-pipe /var/lib/mios/ai /run/mios-agent-pipe
 
 USER mios-ai
 ENV PYTHONUNBUFFERED=1 \
     PATH="/usr/lib/mios/agents/.venv/bin:/usr/libexec/mios:/usr/local/bin:/usr/bin:/bin"
 
-# --- Per-service targets (matching [k3s.venv_images.services.<name>]) ---
-
-FROM venv-base AS agent-pipe
-LABEL org.opencontainers.image.title="mios-agent-pipe" \
-      org.mios.k3s.venv_service="agent-pipe" \
-      org.mios.k3s.port_key="agent_pipe"
-ENTRYPOINT ["/usr/lib/mios/agents/.venv/bin/python3", "-u", "/usr/lib/mios/agent-pipe/server.py"]
-
-FROM venv-base AS prefilter
-LABEL org.opencontainers.image.title="mios-prefilter" \
-      org.mios.k3s.venv_service="prefilter" \
-      org.mios.k3s.port_key="prefilter"
-ENTRYPOINT ["/usr/lib/mios/agents/.venv/bin/python3", "-u", "/usr/lib/mios/agents/prefilter/server.py"]
-
-FROM venv-base AS arbiter
-LABEL org.opencontainers.image.title="mios-arbiter" \
-      org.mios.k3s.venv_service="arbiter" \
-      org.mios.k3s.port_key="arbiter"
-ENTRYPOINT ["/usr/bin/python3", "/usr/libexec/mios/mios-policy-arbiter"]
-
-FROM venv-base AS mcp
-LABEL org.opencontainers.image.title="mios-mcp" \
-      org.mios.k3s.venv_service="mcp" \
-      org.mios.k3s.port_key="mcp"
-ENTRYPOINT ["/usr/libexec/mios/mcp-server-runner"]
-
-FROM venv-base AS opencode-gateway
-LABEL org.opencontainers.image.title="mios-opencode-gateway" \
-      org.mios.k3s.venv_service="opencode-gateway" \
-      org.mios.k3s.port_key="opencode_gateway"
-ENTRYPOINT ["/usr/lib/mios/agents/.venv/bin/python3", "-u", "/usr/lib/mios/agents/opencode-gateway/server.py"]
-
-FROM venv-base AS daemon-agent
-LABEL org.opencontainers.image.title="mios-daemon-agent" \
-      org.mios.k3s.venv_service="daemon-agent" \
-      org.mios.k3s.port_key="daemon_agent"
-ENTRYPOINT ["/usr/lib/mios/agents/.venv/bin/python3", "-u", "/usr/lib/mios/agents/daemon-agent/server.py"]
+# The base image must not impose a service command: each host unit's ExecStart
+# selects the service executable and arguments for this shared image.
+ENTRYPOINT []
+CMD []
