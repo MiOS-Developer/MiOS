@@ -65,9 +65,9 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1793 |
+| pending | 1791 |
 | in_progress | 82 |
-| completed | 1953 |
+| completed | 1955 |
 | incomplete | 21 |
 | cancelled | 25 |
 | total | 3874 |
@@ -723,7 +723,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3406` Wire the placement-failover resolver into role-apply -- completed · P1 · size M
 - `task_3559` P1-12: fleet updates -- staged rollout with a disruption budget, signatures enforced first (WS-BLADE | P1 | M) -- pending · P1 · size M · depends_on task_3536
 - `task_3810` K3S-01: mios-gen k3s projection + k3s-manifest template + drift gate; retire generate-k3s-manifests.* -- completed · P1 · size L
-- `task_3811` K3S-02: package the host venv services (agent-pipe, prefilter, arbiter, mcp, opencode-gateway, daemon-agent) as OCI images -- pending · P1 · size L
+- `task_3811` K3S-02: package the host venv services (agent-pipe, prefilter, arbiter, mcp, opencode-gateway, daemon-agent) as OCI images -- pending · owner mios-winget-owner · P1 · size L
 - `task_3812` K3S-03: [k3s.cluster] membership SSOT -- three servers on three SSD Blades, agents elsewhere, one launch path, k3s_api port drift fixed -- completed · owner mios-inert-table-gate · P0 · size L
 - `task_3813` K3S-04: tailnet naming -- Tailscale operator ProxyGroup, tag/ACL policy, one-publisher-per-name gate -- completed · owner mios-inert-table-gate · P1 · size M
 - `task_3814` K3S-05: stateful strategy (pgvector, forge) -- pin+backup, then replicate; ceph-csi after task_933 -- pending · owner mios-metal-doc-dedup · P2 · size L
@@ -4627,11 +4627,11 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 ### No epic
 
-- `task_3838` REPO-01: move the Windows winget package list to the bootstrap repository -- pending · P3 · size S
+- `task_3838` REPO-01: move the Windows winget package list to the bootstrap repository -- completed · owner mios-winget-owner · P3 · size S
 - `task_3839` HW-01: one SSOT deployment role key gates hardware services baked into core -- pending · owner mios-launcher-pane-tags · P1 · size M
 - `task_3840` SIZE-01: measure core and set a shrink-only size ceiling -- pending · P2 · size S
 - `task_3845` BOOT-01: bring mios-bootstrap and -dev-loop in step with the one-core-image change -- pending · P1 · size M
-- `task_3865` IDE-01: the IDE container's PID 1 does not reap orphans, so defunct processes fill the process limit -- pending · P0 · size S
+- `task_3865` IDE-01: the IDE container's PID 1 does not reap orphans, so defunct processes fill the process limit -- completed · owner mios-winget-owner · P0 · size S
 
 ## gates
 
@@ -4641,7 +4641,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3841` REG-MAIN-03: standing drift gates are red on unmutated main, so their negatives prove nothing -- pending · owner mios-metal-doc-dedup · P0 · size L
 - `task_3842` NEG-01: dead and padded negatives in tests/drift-gate-negatives.sh -- pending · P1 · size M
 - `task_3866` LAW-17: law 17 names an enforcer that does not exist -- pending · owner mios-law-enforcement · P1 · size S
-- `task_3867` GEN-01: generated count rows make every open PR conflict with main -- pending · P1 · size M
+- `task_3867` GEN-01: generated count rows make every open PR conflict with main -- pending · owner mios-manifest-rows · P1 · size M
 - `task_3868` DUP-01: check_no_duplicate_value_key is red on main with 714 groups against a ledger of 577 -- pending · P1 · size L
 - `task_3869` CLEAN-01: gates that read rendered, git-ignored files are red on a fresh checkout -- pending · P1 · size M
 
@@ -4674,7 +4674,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 ### No epic
 
-- `task_3837` NAME-01: rename the shared name rdp-gnome to rdp-desktop -- pending · P2 · size M
+- `task_3837` NAME-01: rename the shared name rdp-gnome to rdp-desktop -- pending · owner mios-rdp-shared · P2 · size M
 - `task_3843` BKP-01: the off-Blade backup runs as root but the mesh SSH identity belongs to the login account -- completed · owner mios-backup-transport · P1 · size M
 - `task_3844` TPL-01: the k3s-manifest template type (Law 16) that mios-gen k3s renders from -- pending · P2 · size M
 
