@@ -243,7 +243,10 @@ class TestQml(unittest.TestCase):
 
     def test_island_scroll_volume(self):
         t = read(os.path.join(QS, "PanelWindow.qml"))
-        self.assertRegex(t, r"WheelHandler\s*\{[^}]*pill\.volumeWheel\(event\.angleDelta\.y\)")
+        wheel = t[t.index("WheelHandler {"):t.index("id: row", t.index("WheelHandler {"))]
+        self.assertIn("brightnessGlyph.contains(brightnessGlyph.mapFromItem(island, event.x, event.y))", wheel)
+        self.assertIn("pill.brightnessWheel(event.angleDelta.y)", wheel)
+        self.assertIn("pill.volumeScroll && (pill.volumeWheel(event.angleDelta.y)", wheel)
         self.assertIn("id: levelShade", t)
         self.assertIn("function volumeWheel(deltaY: int): int", t)  # IPC
         for k in ("volume_scroll", "volume_scroll_step_pct", "volume_max_pct", "volume_osd_ms"):
@@ -255,8 +258,118 @@ class TestQml(unittest.TestCase):
         t = read(os.path.join(QS, "PanelWindow.qml"))
         self.assertIn("function batteryLevelIcon(d)", t)
         self.assertIn("function batteryGlyphs(d)", t)
-        self.assertIn("text: pill.batteryGlyphs(modelData)", t)
-        self.assertIn("text: pill.batteryGlyphs(batteryRow.modelData)", t)
+        self.assertIn("glyph: level ? batteryGlyphs(d)", t)
+        self.assertIn("text: deviceCard.modelData.glyph", t)
+        self.assertIn("batteryPlugged(d)", t[t.index("function batteryGlyphs(d)"):t.index("function batteryColor(d)")])
+        colors = t[t.index("function batteryColor(d)"):t.index("function batteryLabel(d)")]
+        self.assertIn("theme.warning", colors)
+        self.assertIn("theme.success", colors)
+        cells = t[t.index("id: deviceButton"):t.index("id: sysmonItems")]
+        self.assertIn(r"modelData.glyph.trim().split(/\s+/)", cells)
+        for fragment in ("width: deviceButton.cellWidth", "width + deviceButton.gutter", "inkBox.tightBoundingRect",
+                         "pill.deviceSummary(modelData)", "clip: true"):
+            self.assertIn(fragment, cells)
+
+    def test_device_capabilities_and_identity(self):
+        """Exercise the shipped parsers using capability records without hardware identifiers."""
+        import shutil
+        if not shutil.which("node"):
+            self.skipTest("node is needed to run the QML helpers")
+        q = read(os.path.join(QS, "PanelWindow.qml"))
+        functions = q[q.index("function cleanName("):q.index("    FolderListModel {\n        id: usbFiles")]
+        js = r"""
+const assert = require("node:assert/strict");
+const UPowerDeviceType = new Proxy({}, {get:(_,name)=>name});
+const qsTr=s=>s, theme={fg:"fg",warning:"low"}, lowCharge=0.1;
+const batteryKind=d=>d.type, batteryIcon=d=>d.type, batteryLevelIcon=d=>"charge";
+""" + functions + r"""
+for(const icon of ["phone","smartphone","phone-symbolic","cellphone"])
+    assert.equal(companionType(icon),"Phone");
+assert.equal(companionType("audio-headphones"),"Headphones");
+assert.notEqual(companionType("audio-input-microphone"),"Phone");
+const rows=peripheralRows([],[
+    {connected:true,icon:"input-gaming",batteryAvailable:true,battery:0.06},
+    {connected:true,icon:"audio-headphones",batteryAvailable:false},
+    {connected:false,icon:"phone"}],[]);
+assert.equal(rows.length,2);
+assert.equal(rows[0].ink,"low");
+assert.equal(rows[1].level,-1);
+assert.equal(rows[1].phone,false);
+const adapter=usbRow("E:ID_USB_INTERFACES=:020d00:");
+assert.equal(adapter.phone,false);
+assert.equal(adapter.files,false);
+assert.equal(adapter.kind,"USB network");
+assert.equal(usbRow("E:ID_USB_INTERFACES=:090000:"),null);
+const mtp=usbRow("E:ID_MTP_DEVICE=1\nE:ID_USB_INTERFACES=:060101:e00103:");
+assert.equal(mtp.files,true);
+assert.equal(mtp.connection,"USB · MTP + RNDIS");
+assert.equal(usbRow("E:ID_GPHOTO2=1").connection,"USB · PTP");
+const handset=usbRow("E:ID_USBMUX_SUPPORTED=1");
+assert.equal(handset.phone,true);
+assert.equal(handset.files,true);
+"""
+        subprocess.run(["node", "-"], input=js, text=True, check=True, timeout=10)
+
+    def test_layout_and_popup_fallbacks_match_vendor_defaults(self):
+        import json
+        with open(os.path.join(ROOT, "usr/share/mios/mios.toml"), "rb") as f:
+            dock = tomllib.load(f)["desktop"]["dock"]
+        q = read(os.path.join(QS, "DockLamp.qml"))
+        default_layout = q.split("readonly property var layoutSchema: ({", 1)[1].split("})", 1)[0]
+        for name in ("hud", "dock"):
+            rows = re.search(r"\b" + name + r":\s*(\[\[.*?\]\])", default_layout, re.S)
+            self.assertIsNotNone(rows)
+            self.assertEqual(json.loads(rows[1]), dock["layout"][name])
+        pop = read(os.path.join(QS, "DockPopup.qml"))
+        step = re.search(r'DockConfig.num\(DockConfig.table, "popup_max_step_ms", (\d+)\)', pop)
+        curve = re.search(r'DockConfig.spline\(DockConfig.table, "popup_curve", (\[.*?\])\)', pop)
+        self.assertEqual(int(step[1]), dock["popup_max_step_ms"])
+        self.assertEqual(json.loads(curve[1]), sum(dock["popup_curve"], []) + [1, 1])
+        self.assertEqual(pop.count("motionSpline: popups.tileSpline"), 2)
+        self.assertEqual(pop.count("maxStepMs: popups.popupStepMs"), 2)
+        self.assertIn("duration: DockConfig.motionDuration(mp.duration)", read(os.path.join(QS, "MeltPopup.qml")))
+
+    def test_compact_clock_and_date_stay_centered_during_volume_reveal(self):
+        """Exercise the actual row planner with and without the meter and device button."""
+        import shutil
+        if not shutil.which("node"):
+            self.skipTest("node is needed to run the QML helpers")
+        q = read(os.path.join(QS, "PanelWindow.qml"))
+        plan = q.split("readonly property var plan: {", 1)[1].split("function pos(key)", 1)[0].rstrip()
+        self.assertTrue(plan.endswith("}"))
+        js = r"""
+const assert = require("node:assert/strict");
+const Glass = {hairline:1, gap:8, bar:28}, spacing=2;
+const elements = {}, soundGlyph={visible:true, width:28, fullWidth:57};
+const pill={compactHud:true, mobile:false, outputWidth:2560, ui:1,
+    hudGroups:[["fps","brightness","sound"],["clock","date"],["batteries","settings","power","notifications"]]};
+for (const [name,width] of Object.entries({fps:52,brightness:28,clock:62,date:47,batteries:28,settings:28,power:28,notifications:28}))
+    elements[name]={visible:true,width};
+elements.sound=soundGlyph;
+function planRow(){
+""" + plan + r"""
+for (const meter of [false,true]) for(const device of [false,true]) {
+    elements.fps.visible=pill.sharingMeter=meter;
+    elements.batteries.visible=device;
+    let stable;
+    for(let width=28;width<=57;width++){
+        soundGlyph.width=width;
+        elements.fps.width=52-(meter ? width-28 : 0);
+        const p=planRow(), x=p.x;
+        if (stable===undefined)stable=p.width;
+        assert.equal(p.width,stable);
+        assert.ok(Math.abs((x.clock+x.date+elements.date.width)/2-p.width/2)<=1);
+        let end=0;
+        for(const key of pill.hudGroups.flat()){
+            if(!elements[key].visible)continue;
+            assert.ok(x[key]>=end);
+            end=x[key]+elements[key].width;
+        }
+        assert.ok(end<=p.width+0.5);
+    }
+}
+"""
+        subprocess.run(["node", "-"], input=js, text=True, check=True, timeout=10)
 
     def test_glass_surfaces(self):
         for name in SURFACES:

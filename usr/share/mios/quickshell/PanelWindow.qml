@@ -40,6 +40,9 @@ import Quickshell.Wayland
 import Quickshell.Networking
 import Quickshell.Services.Pipewire
 import Quickshell.Services.UPower
+import Quickshell.Bluetooth
+import Qt.labs.folderlistmodel
+import "Brightness.js" as Brightness
 
 QS.PanelWindow {
     id: pill
@@ -52,7 +55,21 @@ QS.PanelWindow {
     property string popup: ""   // "", "calendar" or "power"
     readonly property int popupMs: bar.popup_ms !== undefined ? bar.popup_ms : 200
     readonly property bool onFocusedScreen: !Hyprland.focusedMonitor || Hyprland.focusedMonitor.name === screen.name
+    readonly property var hudGroups: DockLamp.activeLayout.hud
+    readonly property var baseHud: DockLamp.layoutDefaults.hud
+    readonly property var baseDock: DockLamp.layoutDefaults.dock
+    // One band of fixed touch cells on each side. The meter lends its secondary
+    // digits to the volume readout, keeping the center and outside edges still.
+    readonly property bool compactHud: !mobile && !remoteFrames
+    readonly property bool sharingMeter: compactHud && fpsGlyph.visible && soundGlyph.visible
+        && hudGroups.some(keys => keys.includes("fps") && keys.includes("sound"))
+    readonly property real meterLoan: sharingMeter ? soundGlyph.width - Glass.bar : 0
+    readonly property string compactFps: outputFps < 0 ? "—"
+        : String(outputFps) + (soundGlyph.revealAmount > 0 ? "" : windowFps >= 0 ? "/" + windowFps : " FPS")
     function shown(key) {
+        if (editor.editing && typeof editor.hidden[key] === "boolean") return editor.hidden[key]
+        if (editor.editing && editor.visibilityPage && typeof editor.seedVisible[key] === "boolean")
+            return editor.seedVisible[key]
         if (headerOn && Array.isArray(statusCfg.hide) && statusCfg.hide.indexOf(key) >= 0) return false
         return typeof shellState.topbarShown === "function" ? shellState.topbarShown(key) : (!bar.visibility || bar.visibility[key] !== false)
     }
@@ -63,6 +80,8 @@ QS.PanelWindow {
     readonly property string fpsText: (remoteFrames ? (outputFps >= 0 ? outputFps.toFixed(1) + " RDP FPS" : "RDP FPS —")
                                                     : (outputFps >= 0 ? outputFps + " FPS" : "FPS —"))
                                       + (windowFps >= 0 ? "/" + windowFps + " FPS" : "")
+    // Reserve the digit columns, keeping the sampled strings and their visibility unchanged.
+    readonly property real fpsSlotWidth: Math.ceil(fpsMetrics.advanceWidth)
     readonly property bool remoteFrames: typeof shellState.isRemoteOutput === "function" && shellState.isRemoteOutput(screen.name)
     property bool batteryHoverOpen: false
     property bool batteryPanelHovered: false
@@ -290,9 +309,9 @@ QS.PanelWindow {
         if (!mobile || !islandGoal || !(islandGoal.w > 0)) return []
         const gap = row.spacing, sep = Glass.hairline + gap, has = {
             workspaces: shown("workspaces") ? workspaceGlyph.implicitWidth + gap : 0,
-            sound: shown("sound") && sink && sink.audio ? soundGlyph.implicitWidth + gap : 0,
+            sound: shown("sound") && sink && sink.audio ? soundGlyph.fullWidth + gap : 0,
             brightness: shown("brightness") && brightness !== null ? brightnessGlyph.implicitWidth + gap : 0,
-            fps: shown("fps") ? fpsGlyph.implicitWidth + gap : 0,
+            fps: shown("fps") ? fpsSlotWidth + gap : 0,
             date: shown("date") ? dateGlyph.implicitWidth + gap : 0,
             notifications: shown("notifications") ? Glass.bar + gap : 0 }
         let need = 2 * sep + 2 * Glass.gap + Glass.bar + (shown("power") ? Glass.bar + gap : 0)
@@ -310,15 +329,20 @@ QS.PanelWindow {
     // Width of the row's other visible items and their gaps (mobile: what the monitor items must leave room for).
     readonly property real rowFixedWidth: {
         let w = 0, n = 0
-        for (const c of row.children) {
-            if (c === sysmonItems || !c.visible) continue
-            w += c.width; n++
+        for (const key of Object.keys(row.elements)) {
+            const c = row.elements[key]
+            if (c === sysmonItems || !c.visible || !(c.width > 0)) continue
+            w += c === soundGlyph ? soundGlyph.fullWidth : c.width
+            n++
         }
-        return w + n * row.spacing
+        return w + n * row.spacing + 2 * (Glass.hairline + row.spacing)
     }
     // Desktop: hovering the monitor items opens their details (no focus grab) after one popup_ms of intent; leaving
     // both the items and the popup closes them. A tap or click pins them (popup "sysmon", dismissed like the others).
-    readonly property bool sysmonHovering: sysmonItems.hovered || sysmonPanelHover.hovered
+    // A desktop FPS button already opens the monitor. Keep its statistics in that
+    // popup as late sensor data arrives rather than growing the entire island.
+    readonly property bool meterDetails: compactHud && fpsGlyph.visible && shown("sysmon")
+    readonly property bool sysmonHovering: sysmonItems.hovered || sysmonPanelHover.hovered || (meterDetails && fpsHover.hovered)
     property bool sysmonHoverOpen: false
     onSysmonHoveringChanged: {
         if (sysmonHovering) { sysmonLeave.stop(); if (!mobile && Sysmon.hoverDetails) sysmonEnter.restart() }
@@ -402,7 +426,7 @@ QS.PanelWindow {
     anchors.right: mobile
     margins.top: islandTop
     implicitWidth: mobile ? outputWidth
-                          : Math.min(Math.ceil((row.implicitWidth + Glass.bar) * ui), outputWidth - Math.round(2 * Glass.gap * ui))
+                          : Math.min(Math.ceil((row.implicitWidth + (compactHud ? 2 * Glass.gap : Glass.bar)) * ui), outputWidth - Math.round(2 * Glass.gap * ui))
     implicitHeight: islandHeight
     // Design language ([theme.shell]): the zone is the bar row itself and the compositor adds margins.top, so a window
     // under the row starts at edge margin + bar -- its controls tab (bar tall, hyprbars) rises exactly into the row and
@@ -489,6 +513,184 @@ QS.PanelWindow {
     readonly property bool hasBattery: battery && battery.isPresent && battery.isLaptopBattery
     readonly property var batteryDevices: UPower.devices.values.filter(d => d.ready && d.isPresent
         && d.type !== UPowerDeviceType.LinePower && (d.state !== UPowerDeviceState.Unknown || d.percentage > 0))
+    // Prefer charge and power information from UPower. BlueZ fills in connected
+    // devices without batteries, and attaches its transport to matching power rows.
+    function cleanName(name, fallback) {
+        const v = String(name || "").replace(/_/g, " ").replace(/[\x00-\x1f]/g, " ").trim()
+        return v && !/^(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}$/i.test(v) ? v : fallback
+    }
+    function commonName(a, b) {
+        const left = String(a || "").toLowerCase().replace(/[^a-z0-9]/g, "")
+        const right = String(b || "").toLowerCase().replace(/[^a-z0-9]/g, "")
+        return left.length > 0 && left === right
+    }
+    function companionType(icon) {
+        if (/(^|[-_])(smartphone|cellphone|phone)([-_]|$)/i.test(icon)) return UPowerDeviceType.Phone
+        if (/input-gaming|gamepad|joystick/.test(icon)) return UPowerDeviceType.GamingInput
+        if (/keyboard/.test(icon)) return UPowerDeviceType.Keyboard
+        if (/mouse|touchpad/.test(icon)) return UPowerDeviceType.Mouse
+        if (/headset/.test(icon)) return UPowerDeviceType.Headset
+        if (/headphone/.test(icon)) return UPowerDeviceType.Headphones
+        if (/audio|speaker/.test(icon)) return UPowerDeviceType.Speakers
+        if (/tablet/.test(icon)) return UPowerDeviceType.Tablet
+        if (/computer/.test(icon)) return UPowerDeviceType.Computer
+        return UPowerDeviceType.BluetoothGeneric
+    }
+    function peripheralRows(power, wireless, usb) {
+        const rows = []
+        for (const d of power) {
+            const kind = batteryKind(d)
+            const title = cleanName(d.model, kind)
+            const level = Number.isFinite(d.percentage) && d.percentage >= 0 && d.percentage <= 1
+                && (d.percentage > 0 || d.state === UPowerDeviceState.Empty || d.state === UPowerDeviceState.Discharging)
+            const state = d.state === UPowerDeviceState.Unknown ? "" : UPowerDeviceState.toString(d.state)
+            rows.push({ title: title, kind: kind, type: d.type, power: d, bluetooth: false, usb: false, phone: d.type === UPowerDeviceType.Phone,
+                level: level ? d.percentage : -1, plugged: batteryPlugged(d), primary: !!d.isLaptopBattery,
+                glyph: level ? batteryGlyphs(d) : (batteryIsSystem(d) ? "\u{f0091}" : batteryIcon(d)),
+                ink: level ? batteryColor(d) : theme.fg, connection: "", state: state })
+        }
+        for (const device of wireless) {
+            if (!device.connected) continue
+            const type = companionType(device.icon || "")
+            const kind = batteryKind({type: type})
+            const title = cleanName(device.name || device.deviceName, kind)
+            const addr = String(device.address || "").replace(/:/g, "").toLowerCase()
+            const existing = rows.find(r => r.power && !r.bluetooth
+                && ((addr.length === 12 && String(r.power.nativePath || "").replace(/[^0-9a-f]/gi, "").toLowerCase().includes(addr))
+                    || (r.power.model && commonName(r.power.model, title))))
+            if (existing) {
+                existing.bluetooth = true
+                existing.connection = "Bluetooth"
+                if (type === UPowerDeviceType.Phone) existing.phone = true
+                continue
+            }
+            const level = device.batteryAvailable && Number.isFinite(device.battery) && device.battery >= 0 && device.battery <= 1 ? device.battery : -1
+            rows.push({ title: title, kind: kind, type: type, bluetooth: true, usb: false, phone: type === UPowerDeviceType.Phone,
+                level: level, plugged: false, primary: false,
+                glyph: batteryIcon({type: type}) + (level >= 0 ? " " + batteryLevelIcon({percentage: level}) : ""),
+                ink: level >= 0 && level <= lowCharge ? theme.warning : theme.fg, connection: "Bluetooth", state: "" })
+        }
+        for (const u of usb) {
+            if (!u) continue
+            // Either provider can prefix the controller model with its product family.
+            // Pair by a unique model suffix only, never by just the device class.
+            const suffix = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "")
+            const controller = rows.filter(r => !r.usb && !r.bluetooth && r.type === UPowerDeviceType.GamingInput
+                && r.power && r.power.model && Math.min(suffix(r.power.model).length, suffix(u.title).length) >= 8
+                && (suffix(u.title).endsWith(suffix(r.power.model)) || suffix(r.power.model).endsWith(suffix(u.title))))
+            const exact = rows.find(r => !r.usb && !r.bluetooth && commonName(r.title, u.title))
+            const existing = exact || (controller.length === 1 ? controller[0] : null)
+            if (existing) {
+                existing.usb = true
+                existing.phone = existing.phone || u.phone
+                existing.files = u.files
+                existing.connection = [existing.connection, u.connection === qsTr("Connected") ? "USB" : u.connection].filter(Boolean).join(" · ")
+            } else rows.push(u)
+        }
+        return rows
+    }
+    // Consume advertised capabilities only. No device nodes, mounted data or
+    // transfer contents are opened, and hardware identifiers stay out of the UI.
+    function usbRow(text) {
+        const fields = {}
+        for (const line of String(text || "").split("\n")) {
+            const m = /^E:(ID_USB_INTERFACES|ID_MTP_DEVICE|ID_GPHOTO2|ID_USBMUX_SUPPORTED|ID_USB_MODEL|ID_MODEL_FROM_DATABASE)=(.*)$/.exec(line)
+            if (m) fields[m[1]] = m[2]
+        }
+        const intf = fields.ID_USB_INTERFACES || ""
+        const mtp = fields.ID_MTP_DEVICE === "1"
+        const ptp = !mtp && (fields.ID_GPHOTO2 === "1" || intf.includes(":060101:"))
+        const ios = fields.ID_USBMUX_SUPPORTED === "1"
+        const ncm = intf.includes(":020d00:"), rndis = intf.includes(":e00103:")
+        const hid = /:03[0-9a-f]{4}:/i.test(intf), audio = /:01[0-9a-f]{4}:/i.test(intf)
+        const modes = []
+        if (mtp) modes.push("MTP")
+        if (ptp) modes.push("PTP")
+        if (ios) modes.push("USB multiplexing")
+        if (ncm) modes.push("NCM")
+        if (rndis) modes.push("RNDIS")
+        if (!hid && !audio && !modes.length) return null
+        // A network interface by itself does not identify a handset.
+        const phone = ios
+        const kind = phone ? qsTr("Mobile device") : mtp ? qsTr("Media device") : ptp ? qsTr("Camera")
+            : ncm || rndis ? qsTr("USB network") : audio ? qsTr("USB audio") : qsTr("USB input")
+        const name = cleanName(fields.ID_USB_MODEL || fields.ID_MODEL_FROM_DATABASE, kind)
+        return {title: name, kind: kind, bluetooth: false, usb: true, phone: phone, files: mtp || ptp || ios,
+            level: -1, plugged: false, primary: false, glyph: phone || mtp ? "\u{f011c}" : ncm || rndis ? "\u{f06f3}" : ptp ? "\u{f0100}" : audio ? "\u{f04c3}" : "\u{f0553}",
+            ink: theme.fg, connection: modes.length ? "USB · " + modes.join(" + ") : qsTr("Connected"), state: ""}
+    }
+    FolderListModel {
+        id: usbFiles
+        folder: "file:///run/udev/data"
+        nameFilters: ["c189:*"]
+        showDirs: false
+    }
+    Instantiator {
+        id: usbRecords
+        active: !pill.remoteFrames && pill.shown("batteries")
+        model: usbFiles
+        delegate: FileView {
+            required property string filePath
+            property var device: null
+            path: filePath
+            watchChanges: true
+            printErrors: false
+            preload: true
+            onLoaded: device = pill.usbRow(text())
+            onFileChanged: reload()
+            onLoadFailed: device = null
+        }
+    }
+    readonly property var usbDevices: {
+        const items = []
+        for (let i = 0; i < usbRecords.count; ++i) {
+            const f = usbRecords.objectAt(i)
+            if (f && f.device) items.push(f.device)
+        }
+        return items
+    }
+    readonly property var devices: peripheralRows(batteryDevices, remoteFrames ? [] : Bluetooth.devices.values, usbDevices)
+    readonly property var leadingDevice: devices.find(d => d.primary && d.level >= 0 && d.level <= lowCharge)
+        || devices.find(d => d.type === UPowerDeviceType.GamingInput) || devices.find(d => d.primary)
+        || devices.find(d => d.phone) || (devices.length ? devices[0] : null)
+    readonly property var shownDevices: !shown("batteries") ? [] : compactHud ? (leadingDevice ? [leadingDevice] : []) : devices
+    readonly property bool mobileDevice: devices.some(d => d.phone || d.files)
+    readonly property bool hasWireless: devices.some(d => d.bluetooth)
+    readonly property bool fileDevice: devices.some(d => d.files)
+    property string tetherType: ""
+    property string tetherLink: ""
+    readonly property bool connectedTether: !!tetherLink && Networking.devices.values.some(d => d.name === tetherLink && d.connected)
+    function refreshTether() {
+        if (!remoteFrames && !tetherRead.running) tetherRead.running = true
+    }
+    Process {
+        id: tetherRead
+        command: ["/usr/libexec/mios/mios-tether-android", "status"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const hit = /^state=(?:ok|degraded) protocol=(ncm|rndis) link=([a-zA-Z0-9_.-]+)/m.exec(text)
+                pill.tetherType = hit ? hit[1].toUpperCase() : ""
+                pill.tetherLink = hit ? hit[2] : ""
+            }
+        }
+    }
+    function deviceSummary(row, omitLevel) {
+        const parts = [row.kind, row.connection]
+        if (!omitLevel && row.level >= 0) parts.push(Math.round(row.level * 100) + "%")
+        if (row.state) parts.push(row.state)
+        if (row.plugged) parts.push(qsTr("Plugged in"))
+        return parts.filter(x => !!x).join(" · ")
+    }
+    function runDeviceApp(entry) {
+        if (!entry) return
+        popup = ""
+        batteryHoverOpen = false
+        entry.execute()
+    }
+    readonly property var filesApp: QS.DesktopEntries.byId("org.gnome.Nautilus") || QS.DesktopEntries.byId("org.gnome.Nautilus.Devel")
+    readonly property var sendApp: QS.DesktopEntries.byId("bluetooth-sendto")
+    readonly property var sharingApp: QS.DesktopEntries.byId("gnome-sharing-panel")
+
     function batteryName(d) { return d.model || UPowerDeviceType.toString(d.type) }
     function batteryKind(d) {
         if (d.type === UPowerDeviceType.Ups) return "UPS"
@@ -522,12 +724,40 @@ QS.PanelWindow {
     // charging). A laptop/system battery is shown by this glyph alone; every other device (controller, mouse, headset,
     // phone ...) by its device glyph followed by this one, so the kind and the level read at a glance.
     function batteryLevelIcon(d) {
-        if (d.state === UPowerDeviceState.Charging) return "\u{f0084}"
         const level = Math.max(0, Math.min(10, Math.round(d.percentage * 10)))
         return level >= 10 ? "\u{f0079}" : level <= 0 ? "\u{f008e}" : String.fromCodePoint(0xf007a + level - 1)
     }
     function batteryIsSystem(d) { return d.type === UPowerDeviceType.Battery || d.type === UPowerDeviceType.Unknown }
-    function batteryGlyphs(d) { return batteryIsSystem(d) ? batteryLevelIcon(d) : batteryIcon(d) + " " + batteryLevelIcon(d) }
+    readonly property real lowCharge: batteryPolicy.threshold
+    FileView {
+        id: batteryPolicy
+        property real threshold: 0
+        path: "/etc/UPower/UPower.conf"
+        preload: true
+        printErrors: false
+        onLoaded: {
+            const match = /^\s*PercentageLow\s*=\s*(\d+(?:\.\d+)?)\s*$/m.exec(text())
+            if (match && Number(match[1]) <= 100) threshold = Number(match[1]) / 100
+        }
+    }
+    function batteryPlugged(d) {
+        return (d.isLaptopBattery && d.powerSupply && !UPower.onBattery)
+            || d.state === UPowerDeviceState.Charging || d.state === UPowerDeviceState.PendingCharge
+    }
+    function batteryGlyphs(d) {
+        return (batteryIsSystem(d) ? "" : batteryIcon(d) + " ") + batteryLevelIcon(d)
+            + (batteryPlugged(d) ? " \u{f06a5}" : "")
+    }
+    function batteryColor(d) {
+        if (d.state === UPowerDeviceState.Charging) return theme.success
+        if (d.state === UPowerDeviceState.Empty || d.percentage <= lowCharge
+                || /-(caution|low)(-|$)/.test(d.iconName || "")) return theme.warning
+        return theme.fg
+    }
+    function batteryLabel(d) {
+        return batteryName(d) + ", " + Math.round(d.percentage * 100) + "%, " + UPowerDeviceState.toString(d.state)
+            + (batteryPlugged(d) ? qsTr(", plugged in") : "")
+    }
 
     // ---- scroll volume ([desktop.topbar] volume_scroll*, volume_osd_ms) ------------------------------------------------
     // The wheel anywhere on the island steps the default sink's volume (one step per wheel notch; high-resolution
@@ -581,8 +811,62 @@ QS.PanelWindow {
                 && (oldRaw !== brightnessSeenRaw || oldFraction !== brightnessSeenFraction))
             showLevelOsd("brightness")
     }
-    readonly property string brightnessText: brightness === null ? "" : "\u{f00e0} " + brightness.mode + " " + brightness.percent + "%"
-    readonly property string volumeText: volumePct < 0 ? "" : volumeIcon(volumePct, volumeMuted) + " " + (volumeMuted ? "muted" : volumePct + "%")
+    readonly property string displayMode: {
+        const output = (shellState.displayOutputs || []).find(o => screen && o.name === screen.name && !o.disabled)
+        if (output && (output.color_mode === "SDR" || output.color_mode === "HDR")) return output.color_mode
+        return brightness ? brightness.mode : ""
+    }
+    readonly property string brightnessText: displayMode ? "\u{f00e0} " + displayMode : ""
+    property real displayWheelAcc: 0
+    property int pendingBrightnessSteps: 0
+    function brightnessWheel(deltaY) {
+        if (!deltaY || !screen || !brightness || brightness.kind !== "hdr") return
+        displayWheelAcc += deltaY
+        const notches = Math.trunc(displayWheelAcc / 120)
+        if (!notches) return
+        displayWheelAcc -= notches * 120
+        pendingBrightnessSteps += notches
+        flushBrightness()
+    }
+    function flushBrightness() {
+        if (!pendingBrightnessSteps || !screen || measureBrightness.running || adjustBrightness.running) return
+        measureBrightness.outputName = screen.name
+        measureBrightness.running = true
+    }
+    // Read the hardware range afresh and leave an unconfirmed Displays change alone.
+    // A display wheel event never falls through to the audio sink.
+    Process {
+        id: measureBrightness
+        property string outputName: ""
+        property string reply: ""
+        command: ["/usr/bin/mios-displays", "list"]
+        stdout: StdioCollector { onStreamFinished: measureBrightness.reply = text }
+        onExited: (code, status) => {
+            const steps = pill.pendingBrightnessSteps
+            pill.pendingBrightnessSteps = 0
+            const raw = reply
+            reply = ""
+            if (code || !steps || !pill.screen || pill.screen.name !== outputName) return
+            try {
+                const state = JSON.parse(raw)
+                if (!state.ok || state.pending || !Array.isArray(state.monitors)) return
+                const o = state.monitors.find(m => m.name === outputName && !m.disabled)
+                if (!o || !o.hdr || o.hdr.bitdepth !== 10 || !["hdr", "hdredid"].includes(o.hdr.cm)) return
+                const prior = Brightness.normalizeOutput(o)
+                if (!prior || prior.kind !== "hdr") return
+                const value = Brightness.percentToRaw(prior.percent + steps, o.hdr_sdr_range)
+                if (value === null || value === prior.raw) return
+                adjustBrightness.command = ["/usr/bin/mios-displays", "apply", outputName,
+                    "--sdr-brightness", String(value), "--confirm", "0"]
+                adjustBrightness.running = true
+            } catch (e) { return }
+        }
+    }
+    Process {
+        id: adjustBrightness
+        onExited: (code, status) => Qt.callLater(pill.flushBrightness)
+    }
+    readonly property string volumeText: volumePct < 0 ? "" : volumeIcon(volumePct, volumeMuted) + (soundGlyph.expanded ? " " + volumePct + "%" : "")
     // One wheel event (angleDelta.y, 120 per notch); returns the new level in percent, -1 when nothing changed.
     function volumeWheel(deltaY) {
         if (!volumeScroll || !sink || !sink.audio || !deltaY) return -1
@@ -667,24 +951,103 @@ QS.PanelWindow {
             HoverHandler { onHoveredChanged: if (pill.reveal) pill.reveal.islandHovered = hovered }
             // The wheel anywhere on the island steps the volume (items with their own wheel action keep it).
             WheelHandler {
-                enabled: pill.volumeScroll
+                enabled: pill.volumeScroll || brightnessGlyph.visible
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                onWheel: event => { event.accepted = pill.volumeWheel(event.angleDelta.y) >= 0 || !!pill.sink }
+                onWheel: event => {
+                    if (brightnessGlyph.visible && brightnessGlyph.contains(brightnessGlyph.mapFromItem(island, event.x, event.y))) {
+                        event.accepted = true
+                        pill.brightnessWheel(event.angleDelta.y)
+                    } else event.accepted = pill.volumeScroll && (pill.volumeWheel(event.angleDelta.y) >= 0 || !!pill.sink)
+                }
             }
 
-            Row {
+            Item {
                 id: row
                 anchors.centerIn: parent
-                spacing: pill.mobile ? Math.round(Glass.gap / 2) : Glass.gap
+                height: Glass.bar
+                implicitWidth: plan.width
+                readonly property real spacing: pill.compactHud ? Math.max(Glass.hairline, Math.round(Glass.gap / 4)) : pill.mobile ? Math.round(Glass.gap / 2) : Glass.gap
+                readonly property var elements: ({
+                    workspaces: workspaceGlyph, network: netGlyph, remote: remoteGlyph, sound: soundGlyph,
+                    brightness: brightnessGlyph, batteries: batteryItems, sysmon: sysmonItems, fps: fpsGlyph,
+                    clock: timeGlyph, date: dateGlyph, settings: settingsGlyph, power: powerGlyph, notifications: notificationsGlyph
+                })
+                // Reserve the full volume readout in this calculation, so a hover never resizes
+                // a Wayland surface. Only the clipped readout and its neighbours change position.
+                readonly property var plan: {
+                    const gap = spacing, items = elements
+                    function measure(keys) {
+                        const active = []
+                        let width = 0, space = 0
+                        for (const key of keys) {
+                            const item = items[key]
+                            if (!item || !item.visible || !(item.width > 0)) continue
+                            if (active.length) { width += gap; space += gap }
+                            active.push(key)
+                            width += item.width
+                            space += key === "sound" && !pill.sharingMeter ? soundGlyph.fullWidth : item.width
+                        }
+                        return { keys: active, width: width, space: space, step: gap }
+                    }
+                    const groups = pill.hudGroups
+                    const left = measure(groups[0]), middle = measure(groups[1]), right = measure(groups[2])
+                    // A late status glyph can use spare gaps before the two flanks grow.
+                    // Keep the row centered and keep every existing hit rectangle intact.
+                    function pack(group, other) {
+                        if (!pill.compactHud || group.keys.length < 2 || group.space <= other.space) return
+                        const slots = group.keys.length - 1
+                        const excess = group.space - other.space
+                        if (excess > slots * (gap - Glass.hairline / 2)) return
+                        group.step -= excess / slots
+                        group.space = other.space
+                        group.width -= excess
+                    }
+                    pack(left, right)
+                    pack(right, left)
+                    const positions = {}
+                    function place(group, start) {
+                        for (const key of group.keys) {
+                            positions[key] = Math.round(start)
+                            start += items[key].width + group.step
+                        }
+                    }
+                    const split = 2 * gap + Glass.hairline
+                    const flank = Math.max(left.space, right.space)
+                    const room = pill.mobile ? island.width - 2 * Glass.gap : pill.outputWidth / pill.ui - 2 * Glass.gap - Glass.bar
+                    const balanced = 2 * (flank + split) + middle.space
+                    const hasLeft = left.keys.length > 0, hasRight = right.keys.length > 0, hasMiddle = middle.keys.length > 0
+                    const divideLeft = hasMiddle && hasLeft, divideRight = hasMiddle && hasRight
+                    const natural = left.space + middle.space + right.space + (divideLeft ? split : 0)
+                        + (divideRight ? split : 0) + (!hasMiddle && hasLeft && hasRight ? gap : 0)
+                    const width = hasMiddle && (hasLeft || hasRight) && balanced <= room ? balanced : natural
+                    const center = Math.max(left.space + (divideLeft ? split : 0),
+                        Math.min((width - middle.space) / 2, width - middle.space - right.space - (divideRight ? split : 0)))
+                    place(left, 0)
+                    place(middle, center + (middle.space - middle.width) / 2)
+                    place(right, width - right.space)
+                    return { width: width, x: positions, middle: center + middle.space / 2,
+                             leftLine: divideLeft ? center - gap - Glass.hairline : -1,
+                             rightLine: divideRight ? center + middle.space + gap : -1 }
+                }
+                function pos(key) { return plan.x[key] || 0 }
+                function rectFor(key) {
+                    const it = elements[key]
+                    if (!it || !it.visible || !(it.width > 0)) return null
+                    const p = it.mapToItem(null, 0, 0)
+                    return [Math.round(pill.hudScreenX + p.x), Math.round(pill.islandTop + p.y),
+                            Math.round(it.width * pill.ui), Math.round(it.height * pill.ui)]
+                }
 
                 Glyph {
                     id: workspaceGlyph
+                    x: row.pos("workspaces")
                     visible: pill.shown("workspaces") && pill.fits("workspaces")
                     text: Hyprland.focusedWorkspace ? "\u{f0570} " + Hyprland.focusedWorkspace.id : ""
                     color: pill.theme.subtle
                 }
                 Glyph {
                     id: netGlyph
+                    x: row.pos("network")
                     visible: pill.shown("network")
                     text: pill.online ? "\u{f06f3}" : "\u{f06f4}"
                     color: pill.online ? pill.theme.fg : pill.theme.muted
@@ -694,6 +1057,7 @@ QS.PanelWindow {
                 // localhost/sessions, the topbar inbound/external/systems); the click opens the device's controls.
                 Glyph {
                     id: remoteGlyph
+                    x: row.pos("remote")
                     visible: pill.shown("remote") && pill.shellState.remoteAttached === true
                     text: "\u{f011c} " + String(((pill.shellState.rdpStats || {}).client || {}).peer || "")
                     textFormat: Text.PlainText
@@ -701,85 +1065,203 @@ QS.PanelWindow {
                     Accessible.name: "Remote device connected"
                     Hit { onClicked: if (typeof pill.shellState.phoneRequested === "function") pill.shellState.phoneRequested() }
                 }
-                Glyph {
+                Item {
                     id: soundGlyph
+                    x: row.pos("sound")
                     visible: pill.shown("sound") && !!pill.sink && !!pill.sink.audio && pill.fits("sound")
-                    text: pill.volumeText
-                    font.bold: pill.volumeOsd
-                    Accessible.name: !pill.sink || !pill.sink.audio ? "Sound" : "Volume " + Math.round(pill.sink.audio.volume * 100) + "%"
+                    height: Glass.bar
+                    readonly property real fullWidth: volumeIconText.width + Math.round(readoutSize.advanceWidth)
+                    readonly property bool expanded: volumeHover.hovered || activeFocus || pill.volumeOsd
+                    property real revealAmount: expanded ? 1 : 0
+                    Behavior on revealAmount {
+                        NumberAnimation {
+                            duration: DockConfig.motionDuration(pill.popupMs)
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: DockConfig.expandSpline
+                        }
+                    }
+                    implicitWidth: volumeIconText.width + Math.round(readoutSize.advanceWidth * revealAmount)
+                    Accessible.name: pill.volumeMuted ? qsTr("Volume muted, %1%").arg(pill.volumePct) : qsTr("Volume %1%").arg(pill.volumePct)
+                    Accessible.role: Accessible.Button
+                    Accessible.onPressAction: pill.togglePopup("sound", "sound")
+                    HoverHandler { id: volumeHover }
+                    TextMetrics { id: readoutSize; font: volumePctText.font; text: "888%" }
+                    Glyph {
+                        id: volumeIconText
+                        width: Glass.bar
+                        horizontalAlignment: Text.AlignHCenter
+                        text: pill.volumeIcon(pill.volumePct, pill.volumeMuted)
+                        color: pill.volumeMuted ? pill.theme.muted : pill.theme.fg
+                    }
+                    Item {
+                        x: volumeIconText.width
+                        width: parent.width - x
+                        height: parent.height
+                        clip: true
+                        opacity: soundGlyph.revealAmount
+                        Glyph {
+                            id: volumePctText
+                            text: pill.volumePct < 0 ? "" : pill.volumePct + "%"
+                            color: pill.volumeMuted ? pill.theme.muted : pill.theme.fg
+                        }
+                    }
                     Hit {
                         onClicked: mouse => {
                             if (mouse.button === Qt.RightButton && pill.sink.audio) pill.sink.audio.muted = !pill.sink.audio.muted
                             else pill.togglePopup("sound", "sound")
                         }
-                        onWheel: wheel => pill.volumeWheel(wheel.angleDelta.y)
                     }
                 }
                 Glyph {
                     id: brightnessGlyph
-                    visible: pill.shown("brightness") && pill.brightness !== null && pill.fits("brightness")
-                    text: pill.brightnessText
-                    Accessible.name: pill.brightness === null ? "Brightness unavailable" : pill.brightness.mode + " display brightness, " + pill.brightness.percent + "%"
+                    width: Math.max(Glass.bar, implicitWidth)
+                    horizontalAlignment: Text.AlignHCenter
+                    x: row.pos("brightness")
+                    visible: pill.shown("brightness") && pill.displayMode !== "" && pill.fits("brightness")
+                    text: pill.compactHud ? pill.displayMode : pill.brightnessText
+                    Accessible.name: pill.displayMode + (pill.brightness === null ? qsTr(" display") : qsTr(" display brightness, %1%").arg(pill.brightness.percent))
+                    Accessible.role: Accessible.Button
+                    Accessible.onPressAction: pill.run("display")
+                    Hit { onClicked: pill.run("display") }
                 }
                 Row {
                     id: batteryItems
+                    visible: implicitWidth > 0
+                    x: row.pos("batteries")
                     spacing: Glass.gap
                     HoverHandler { id: batteryItemsHover }
                     Repeater {
-                        model: pill.shown("batteries") ? pill.batteryDevices : []
+                        id: deviceGlyphs
+                        model: pill.shownDevices
                         delegate: Glyph {
+                            id: deviceButton
                             required property var modelData
-                            text: pill.batteryGlyphs(modelData) + " " + Math.round(modelData.percentage * 100) + "%"
+                            readonly property var symbols: pill.compactHud ? modelData.glyph.trim().split(/\s+/) : []
+                            readonly property real gutter: Math.max(Glass.hairline, Math.floor(Glass.gap / Math.max(2, symbols.length)))
+                            readonly property real cellWidth: (width - gutter * (symbols.length - 1)) / Math.max(1, symbols.length)
+                            text: pill.compactHud ? "" : modelData.glyph
+                            // Fallback icons may paint beyond their advance. Center each ink box in its own cell.
+                            Repeater {
+                                model: deviceButton.symbols
+                                delegate: Item {
+                                    id: iconCell
+                                    required property string modelData
+                                    required property int index
+                                    x: index * (width + deviceButton.gutter)
+                                    width: deviceButton.cellWidth
+                                    height: deviceButton.height
+                                    clip: true
+                                    TextMetrics {
+                                        id: inkBox
+                                        font: symbol.font
+                                        text: iconCell.modelData
+                                    }
+                                    Glyph {
+                                        id: symbol
+                                        text: iconCell.modelData
+                                        textFormat: Text.PlainText
+                                        color: deviceButton.color
+                                        Accessible.ignored: true
+                                        readonly property rect ink: inkBox.tightBoundingRect
+                                        transformOrigin: Item.TopLeft
+                                        scale: Math.min(1, iconCell.width / Math.max(1, ink.width))
+                                        x: (iconCell.width - scale * ink.width) / 2 - scale * ink.x
+                                        y: (iconCell.height - scale * ink.height) / 2 - scale * (baselineOffset + ink.y)
+                                    }
+                                }
+                            }
+                            width: pill.compactHud ? Glass.bar : Math.max(Glass.bar, implicitWidth)
+                            horizontalAlignment: Text.AlignHCenter
                             textFormat: Text.PlainText
-                            Accessible.name: pill.batteryName(modelData) + ", " + Math.round(modelData.percentage * 100) + "%"
-                            color: modelData.state === UPowerDeviceState.Charging ? pill.theme.success : pill.theme.fg
+                            Accessible.name: modelData.title + ", " + pill.deviceSummary(modelData)
+                                + (pill.devices.length > 1 && pill.compactHud ? qsTr(", %1 more devices").arg(pill.devices.length - 1) : "")
+                            Accessible.role: Accessible.Button
+                            Accessible.onPressAction: pill.popup = "batteries"
+                            color: modelData.ink
+                            Rectangle {
+                                visible: pill.compactHud && pill.devices.length > 1
+                                anchors.bottom: parent.bottom
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                anchors.bottomMargin: Glass.hairline
+                                width: Glass.inset
+                                height: 2 * Glass.hairline
+                                radius: height / 2
+                                color: pill.theme.subtle
+                            }
                             Hit { onClicked: pill.popup = pill.popup === "batteries" ? "" : "batteries" }
                         }
                     }
                 }
                 SysmonItems {
                     id: sysmonItems
+                    x: row.pos("sysmon")
                     visible: pill.shown("sysmon") && fitted.length > 0
                     theme: pill.theme
                     keys: pill.mobile ? Sysmon.mobileItems : Sysmon.items
-                    compact: pill.mobile
+                    compact: pill.mobile || pill.compactHud
                     // mobile: what is left of the island between the tabs after the other items
-                    maxWidth: pill.mobile ? Math.max(0, island.width - 2 * Glass.gap - pill.rowFixedWidth) : 1e6
+                    maxWidth: pill.mobile ? Math.max(0, island.width - 2 * Glass.gap - pill.rowFixedWidth)
+                        : pill.meterDetails ? 0 : pill.compactHud ? 3 * Glass.bar : 1e6
                     onTapped: pill.popup = pill.popup === "sysmon" ? "" : "sysmon"
+                }
+                TextMetrics {
+                    id: fpsMetrics
+                    font: fpsGlyph.font
+                    text: pill.compactHud ? "888/888" : pill.fpsText.replace(/\d+(?:\.\d+)?/g, n => n.replace(/^\d+/, v => v.padStart(3, "8")))
                 }
                 Glyph {
                     id: fpsGlyph
+                    x: row.pos("fps")
+                    width: pill.fpsSlotWidth - pill.meterLoan
+                    clip: true
+                    HoverHandler { id: fpsHover }
+                    Accessible.name: pill.fpsText + (pill.meterDetails ? qsTr(", system monitor") : "")
+                    Accessible.role: Accessible.Button
+                    Accessible.onPressAction: pill.popup = "sysmon"
+                    horizontalAlignment: Text.AlignHCenter
                     visible: pill.shown("fps") && pill.fits("fps")
-                    text: pill.fpsText
+                    text: pill.compactHud ? pill.compactFps : pill.fpsText
                     Hit { onClicked: pill.popup = pill.popup === "sysmon" ? "" : "sysmon" }
                 }
 
                 Rectangle {
-                    visible: (dateGlyph.visible || timeGlyph.visible) && (netGlyph.visible || remoteGlyph.visible || soundGlyph.visible || brightnessGlyph.visible || batteryItems.width > 0 || sysmonItems.visible || fpsGlyph.visible)
+                    visible: row.plan.leftLine >= 0
+                    x: row.plan.leftLine
                     width: Glass.hairline; height: Glass.control; y: (Glass.bar - height) / 2
                     color: pill.theme.outlineColor
                 }
+                TextMetrics { id: dateSize; font: dateGlyph.font; text: dateGlyph.text.replace(/^\d(?=\s)/, "88") }
+                TextMetrics { id: clockSize; font: timeGlyph.font; text: pill.timeText.replace(/^\d(?=:)/, "88") }
                 Glyph {
                     id: dateGlyph
+                    width: pill.compactHud ? Math.ceil(dateSize.advanceWidth) : implicitWidth
+                    horizontalAlignment: Text.AlignHCenter
+                    Accessible.name: Qt.formatDateTime(pill.now, pill.bar.date_format || "ddd d MMM")
+                    x: row.pos("date")
                     visible: pill.shown("date") && pill.fits("date")
-                    text: Qt.formatDateTime(pill.now, pill.mobile && pill.mobileCfg.island_date_format || pill.bar.date_format || "ddd d MMM")
+                    text: Qt.formatDateTime(pill.now, (pill.mobile || pill.compactHud) && pill.mobileCfg.island_date_format || pill.bar.date_format || "ddd d MMM")
                     color: pill.theme.subtle
                     Hit { onClicked: pill.popup = pill.popup === "calendar" ? "" : "calendar" }
                 }
                 Glyph {
                     id: timeGlyph
+                    width: pill.compactHud ? Math.ceil(clockSize.advanceWidth) : implicitWidth
+                    horizontalAlignment: Text.AlignHCenter
+                    x: row.pos("clock")
                     visible: pill.shown("clock")
                     text: pill.timeText
                     font.bold: true
                     Hit { onClicked: pill.popup = pill.popup === "calendar" ? "" : "calendar" }
                 }
                 Rectangle {
-                    visible: dateGlyph.visible || timeGlyph.visible || batteryItems.width > 0 || netGlyph.visible || soundGlyph.visible || brightnessGlyph.visible || sysmonItems.visible || fpsGlyph.visible
+                    visible: row.plan.rightLine >= 0
+                    x: row.plan.rightLine
                     width: Glass.hairline; height: Glass.control; y: (Glass.bar - height) / 2
                     color: pill.theme.outlineColor
                 }
                 Glyph {
                     id: notificationsGlyph
+                    x: row.pos("notifications")
                     visible: pill.shown("notifications") && pill.fits("notifications")
                     width: height
                     horizontalAlignment: Text.AlignHCenter
@@ -789,14 +1271,18 @@ QS.PanelWindow {
                 }
                 Glyph {
                     id: settingsGlyph
+                    x: row.pos("settings")
                     width: height
                     horizontalAlignment: Text.AlignHCenter
                     text: "\u{f0493}"
-                    Accessible.name: "HUD appearance"
+                    Accessible.name: qsTr("Settings, HUD and dock layout")
+                    Accessible.role: Accessible.Button
+                    Accessible.onPressAction: pill.popup = "settings"
                     Hit { onClicked: pill.popup = pill.popup === "settings" ? "" : "settings" }
                 }
                 Glyph {
                     id: powerGlyph
+                    x: row.pos("power")
                     visible: pill.shown("power")
                     width: height
                     horizontalAlignment: Text.AlignHCenter
@@ -1072,9 +1558,22 @@ QS.PanelWindow {
             return JSON.stringify({ popup: pill.popup, calendar: calendarPanel.progress, power: powerPanel.progress,
                                     sysmon: sysmonPanel.progress, sysmon_hover: pill.sysmonHoverOpen,
                                     sysmon_items: sysmonItems.fitted, island_width: pill.width, fps: pill.outputFps,
+                                    fps_slot: fpsGlyph.visible ? fpsGlyph.width : 0,
+                                    device_panel: { glyph_cells: deviceGlyphs.count ? deviceGlyphs.itemAt(0)?.symbols.length : 0,
+                                        cell_width: deviceGlyphs.count ? deviceGlyphs.itemAt(0)?.cellWidth : 0,
+                                        gutter: deviceGlyphs.count ? deviceGlyphs.itemAt(0)?.gutter : 0, linked: pill.devices.filter(d => d.usb && d.power).length, attached: pill.usbDevices.length, count: pill.devices.length, meters: pill.devices.filter(d => d.level >= 0).length,
+                                        phones: pill.devices.filter(d => d.phone).length, visible: batteriesPanel.visible,
+                                        open: batteriesPanel.open, rect: batteriesPanel.toScreenRect, progress: batteriesPanel.progress },
+                                    compact_hud: pill.compactHud,
+                                    hud_items: { fps: row.rectFor("fps"), brightness: row.rectFor("brightness"), sound: row.rectFor("sound"),
+                                        batteries: row.rectFor("batteries"), clock: row.rectFor("clock"), date: row.rectFor("date"),
+                                        settings: row.rectFor("settings"), power: row.rectFor("power"), notifications: row.rectFor("notifications"),
+                                        sound_reveal: soundGlyph.revealAmount, sound_expanded: soundGlyph.expanded },
+                                    popup_geometry: { origin: calendarPanel.sourceRect, destination: calendarPanel.toScreenRect, surface: calendarPanel.activeBox, glass: Qt.rect(calendarPanel.activeBox.x + calendarPanel.glassRect.x,
+                                        calendarPanel.activeBox.y + calendarPanel.glassRect.y, calendarPanel.glassRect.width, calendarPanel.glassRect.height) },
                                     window_fps: pill.windowFps, fps_text: fpsGlyph.visible ? fpsGlyph.text : "",
                                     fps_source: pill.remoteFrames ? "rdp-delivered" : "compositor",
-                                    visibility: pill.shellState.topbarConfig ? pill.shellState.topbarConfig.visibility : ({}),
+                                    visibility: (pill.shellState.topbarConfig ? pill.shellState.topbarConfig.visibility : ({})),
                                     batteries: pill.batteryDevices.map(d => ({name: pill.batteryName(d), kind: pill.batteryKind(d), icon: pill.batteryIcon(d),
                                                                                level_icon: pill.batteryLevelIcon(d), glyphs: pill.batteryGlyphs(d),
                                                                                percentage: Math.round(d.percentage * 100)})),
@@ -1088,7 +1587,12 @@ QS.PanelWindow {
                                     hud: { x: pill.hudScreenX, width: pill.width, alignment: pill.hudAlignment, shown: pill.visible,
                                            autohide: !!pill.reveal && pill.reveal.topActive, layer: pill.WlrLayershell.layer,
                                            settings: settingsPanel.fromScreenRect, power: powerPanel.fromScreenRect },
-                                    settings_rect: settingsPanel.fromScreenRect })
+                                    settings_rect: settingsPanel.fromScreenRect,
+                                    layout_editor: { active: editor.editing, rect: settingsPanel.toScreenRect, page: editor.page,
+                                        progress: settingsPanel.progress, groups: editor.bands.map(b => b.length), edits: editor.history.length,
+                                        dragging: editor.dragging, height: region.height, contents: region.contentHeight,
+                                        dock_preview: DockLamp.layoutOwner === editor, conflict: editor.editorError !== "" || editor.stalePins,
+                                        dirty: editor.dirty, apply_enabled: editor.canApply, saving: editor.saving } })
         }
     }
     // A click anywhere outside the island and its open popup dismisses the popup.
@@ -1099,25 +1603,82 @@ QS.PanelWindow {
     }
 
     component SettingsAction: GlassSurface {
-        id: action
+        id: tile
         property string label: ""
-        property bool selected: false
+        property string caption: label
         signal triggered()
-        width: parent.width
-        height: Glass.bar
-        color: actionHit.containsMouse ? pill.theme.withAlpha(pill.theme.accent, pill.theme.hoverOpacity) : "transparent"
+        onTapped: if (label) triggered()
+        property string description: caption
+        property int band: -1
+        property int pos: -1
+        property bool quiet: false
+        property bool chosen: movable && editor.selectedRow === band && editor.selectedIndex === pos
+        readonly property bool movable: band >= 0
+        signal tapped()
+        implicitWidth: tileLabel.implicitWidth + 3 * Glass.inset
+        implicitHeight: label ? Glass.bar : editor.rowSize
+        width: label ? parent.width : implicitWidth
+        activeFocusOnTab: enabled && visible
+        Accessible.role: Accessible.Button
+        Accessible.name: description
+        Accessible.description: movable ? qsTr("Select, then move with the arrow keys") : ""
+        Accessible.onPressAction: activate()
+        Keys.onReturnPressed: activate()
+        Keys.onEnterPressed: activate()
+        Keys.onSpacePressed: activate()
+        function activate() {
+            if (!enabled) return
+            forceActiveFocus()
+            if (movable) editor.choose(band, pos)
+            else tapped()
+        }
+        radius: Glass.cornerFor(height)
+        hairline: !label || activeFocus
+        borderColor: activeFocus ? pill.theme.fg : chosen ? pill.theme.subtle : pill.theme.outlineColor
+        color: chosen ? pill.theme.withAlpha(pill.theme.accent, pill.theme.selectionOpacity)
+            : tileHit.containsMouse && enabled ? pill.theme.withAlpha(pill.theme.accent, pill.theme.hoverOpacity)
+            : label ? "transparent" : pill.theme.withAlpha(pill.theme.subtle, pill.theme.outlineOpacity)
+        opacity: !enabled ? 0.5 : editor.dragging && movable && chosen ? 0.45 : 1
         Text {
+            id: tileLabel
             anchors.fill: parent
-            anchors.margins: Glass.gap
-            verticalAlignment: Text.AlignVCenter
-            text: action.label
+            anchors.leftMargin: Glass.inset; anchors.rightMargin: Glass.inset
+            text: tile.caption
             textFormat: Text.PlainText
-            color: action.enabled ? pill.theme.fg : pill.theme.muted
             font.family: pill.theme.fontFamily
             font.pixelSize: pill.theme.fontSize
+            font.bold: tile.chosen
+            color: tile.quiet && !tile.chosen ? pill.theme.subtle : pill.theme.fg
+            verticalAlignment: Text.AlignVCenter
+            horizontalAlignment: tile.label ? Text.AlignLeft : Text.AlignHCenter
             elide: Text.ElideRight
         }
-        MouseArea { id: actionHit; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: action.triggered() }
+        MouseArea {
+            id: tileHit
+            anchors.fill: parent
+            hoverEnabled: true
+            preventStealing: tile.movable && (!pill.mobile || editor.dragging)
+            onPressAndHold: mouse => {
+                if (tile.movable && pill.mobile) editor.dragTo(mapToItem(editor, mouse.x, mouse.y))
+            }
+            cursorShape: tile.movable ? (pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor) : Qt.PointingHandCursor
+            property point pressPoint
+            onPressed: mouse => {
+                pressPoint = Qt.point(mouse.x, mouse.y)
+                if (tile.movable) tile.activate()
+            }
+            onPositionChanged: mouse => {
+                if (pressed && tile.movable && (editor.dragging || Math.hypot(mouse.x - pressPoint.x, mouse.y - pressPoint.y) >= Glass.inset))
+                    editor.dragTo(mapToItem(editor, mouse.x, mouse.y))
+            }
+            onReleased: mouse => {
+                if (tile.movable && editor.dragging) {
+                    editor.dragTo(mapToItem(editor, mouse.x, mouse.y))
+                    editor.drop()
+                } else if (!tile.movable && containsMouse) tile.activate()
+            }
+            onCanceled: if (tile.movable) editor.cancelDrag()
+        }
     }
     MeltPopup {
         id: settingsPanel
@@ -1126,26 +1687,474 @@ QS.PanelWindow {
         trigger: settingsGlyph
         open: pill.popup === "settings"
         duration: pill.popupMs
-        panelWidth: 280
-        panelHeight: settingsRows.implicitHeight + 2 * Glass.panelPad
-        Column {
-            id: settingsRows
-            x: Glass.panelPad; y: x
-            width: settingsPanel.panelWidth - 2 * x
-            spacing: 0
-            Glyph { text: "HUD appearance · all outputs"; font.bold: true }
-            Repeater {
-                model: pill.shellState.topbarOptions || []
-                delegate: SettingsAction {
-                    required property var modelData
-                    label: (pill.shown(modelData.key) ? "✓  " : "○  ") + modelData.label
-                    onTriggered: pill.shellState.setTopbarShown(modelData.key, !pill.shown(modelData.key))
+        panelWidth: Math.min(Glass.bar * 20, pill.outputWidth - 2 * Glass.gap)
+        panelHeight: Math.min(editor.rowSize * 10 + 2 * Glass.panelPad + 4 * Glass.gap,
+            Math.max(Glass.bar, (pill.screen ? pill.screen.height : 0) - pill.islandTop - pill.islandHeight - 2 * Glass.gap))
+        WlrLayershell.keyboardFocus: open ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+        onOpenChanged: {
+            if (open) editor.begin()
+            else editor.finish()
+        }
+        FocusScope {
+            id: editor
+            enabled: !saving
+            anchors.fill: parent
+            anchors.margins: Glass.panelPad
+            focus: true
+            property int page: 0
+            property var draft: null
+            property string editorError: ""
+            onDraftChanged: {
+                if (!draft) { DockLamp.endLayout(editor); return }
+                const ok = DockLamp.previewLayout(editor, {version:1,hud:draft[0],dock:draft[1]}, draft[2][0], seedPins, moveHint)
+                editorError = ok ? "" : qsTr("Another editor is active. Close it before rearranging.")
+            }
+            Component.onDestruction: DockLamp.endLayout(editor)
+            property var history: []
+            property var seedPins: []
+            property var hidden: ({})
+            property var seedVisible: ({})
+            property var moveHint: null
+            property var saveFlags: null
+            property var initialDraft: null
+            readonly property bool stalePins: editing && !DockLamp.samePins(seedPins, DockLamp.effectivePinned(pill.theme.dockPinned))
+            readonly property bool dirty: editing && (!DockLamp.samePins(draft, initialDraft) || Object.keys(hidden).length > 0)
+            readonly property bool saving: saveFlags !== null
+            readonly property bool canApply: dirty && !dragging && !saving && !stalePins && !DockLamp.layoutBusy
+                && DockLamp.layoutOwner === editor
+            function apply() {
+                if (!canApply) return
+                const flags = Object.assign({}, hidden)
+                const options = pill.shellState.topbarOptions || []
+                const saved = pill.shellState.topbarConfig?.visibility || {}
+                for (const key of Object.keys(flags)) {
+                    if (typeof flags[key] !== "boolean" || !options.some(o => o.key === key)
+                            || typeof pill.shellState.setTopbarShown !== "function"
+                            || (saved[key] !== false) !== seedVisible[key]) {
+                        editorError = qsTr("Visibility changed. Reopen Settings to refresh.")
+                        return
+                    }
+                }
+                editorError = ""
+                saveFlags = flags
+                if (!DockLamp.applyLayout(editor, pill.theme.dockPinned)) {
+                    saveFlags = null
+                    editorError = qsTr("The layout changed. Reopen Settings to refresh.")
                 }
             }
-            Text {
-                width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                text: pill.shellState.topbarError || ""; visible: text !== ""
-                color: pill.theme.error; font.pixelSize: pill.theme.smallFontSize
+            Connections {
+                target: DockLamp
+                function onLayoutSaved(owner, success) {
+                    if (owner !== editor || !editor.saving) return
+                    const flags = editor.saveFlags
+                    editor.saveFlags = null
+                    if (!success) {
+                        editor.editorError = qsTr("Could not save your layout. Try Apply again.")
+                        return
+                    }
+                    for (const key of Object.keys(flags)) pill.shellState.setTopbarShown(key, flags[key])
+                    if (pill.popup === "settings") pill.popup = ""
+                }
+            }
+            property int selectedRow: -1
+            property int selectedIndex: -1
+            property bool dragging: false
+            property point pointer: Qt.point(0, 0)
+            property var hoverSlot: null
+            readonly property bool editing: settingsPanel.open && !!draft
+            readonly property bool visibilityPage: page === 3
+            readonly property var bands: !draft || visibilityPage ? [] : draft[page]
+            readonly property var captions: page === 0 ? [qsTr("Left"), qsTr("Center"), qsTr("Right")]
+                : page === 1 ? [qsTr("Start"), qsTr("Middle"), qsTr("End")] : [qsTr("Pinned")]
+            readonly property var titles: ({
+                fps: qsTr("FPS"), brightness: qsTr("Display"), sound: qsTr("Volume"), network: qsTr("Network"),
+                workspaces: qsTr("Workspace"), sysmon: qsTr("Monitor"), clock: qsTr("Time"), date: qsTr("Date"),
+                batteries: qsTr("Devices"), remote: qsTr("Remote"), settings: qsTr("Settings"), power: qsTr("Power"),
+                notifications: qsTr("Notifications"), drawer: qsTr("Apps"), keyboard: qsTr("Keyboard"),
+                provision: qsTr("Downloads"), pins: qsTr("Pins"), running: qsTr("Running"), minimized: qsTr("Minimized")
+            })
+            readonly property string selection: selectedRow < 0 || !bands[selectedRow] ? "" : selectedIndex < 0
+                ? captions[selectedRow] : label(bands[selectedRow][selectedIndex])
+            readonly property int rowSize: Math.max(Glass.bar, pill.mobile ? Glass.touchTarget : Glass.bar + Glass.inset)
+            readonly property int pad: Glass.gap
+            function label(key) {
+                if (!key) return ""
+                if (page !== 2) return titles[key] || key
+                const app = QS.DesktopEntries.heuristicLookup(key)
+                return app && app.name ? app.name : DockLamp.stripDesktop(key)
+            }
+            function copy(groups) { return groups.map(band => band.slice()) }
+            function begin() {
+                moveHint = null
+                editorError = ""
+                const saved = pill.shellState.topbarConfig?.visibility || {}
+                const flags = {}
+                for (const item of pill.shellState.topbarOptions || []) flags[item.key] = saved[item.key] !== false
+                seedVisible = flags
+                seedPins = DockLamp.effectivePinned(pill.theme.dockPinned).slice()
+                history = []
+                hidden = ({})
+                initialDraft = [copy(DockLamp.savedLayout.hud), copy(DockLamp.savedLayout.dock), [seedPins.slice()]]
+                draft = initialDraft
+                show(0)
+            }
+            function finish() {
+                cancelDrag()
+                history = []
+                hidden = ({})
+                draft = null
+                initialDraft = null
+                seedVisible = ({})
+                moveHint = null
+                seedPins = []
+                selectedRow = -1
+                selectedIndex = -1
+            }
+            function show(which) {
+                cancelDrag()
+                selectedRow = -1
+                selectedIndex = -1
+                page = which
+                region.contentY = 0
+            }
+            function choose(g, i) {
+                if (!bands[g] || (i < 0 && page === 2) || i >= bands[g].length) return
+                selectedRow = g
+                selectedIndex = i
+            }
+            function snapshot(move) {
+                moveHint = move || null
+                history = history.concat([{data:draft, hidden:hidden, page:page, row:selectedRow, index:selectedIndex, move:moveHint}])
+            }
+            function undo() {
+                if (!history.length) return
+                const prior = history[history.length - 1]
+                history = history.slice(0, -1)
+                show(prior.page)
+                moveHint = prior.move
+                draft = prior.data
+                hidden = prior.hidden
+                choose(prior.row, prior.index)
+            }
+            function resetPage() {
+                snapshot()
+                if (visibilityPage) hidden = ({})
+                else {
+                    const layout = draft.slice()
+                    layout[page] = page === 0 ? copy(pill.baseHud) : page === 1 ? copy(pill.baseDock) : [seedPins.slice()]
+                    draft = layout
+                }
+                show(page)
+            }
+            function toggle(key) {
+                if (typeof seedVisible[key] !== "boolean") return
+                const value = !pill.shown(key)
+                snapshot()
+                const changed = Object.assign({}, hidden)
+                if (value === seedVisible[key]) delete changed[key]
+                else changed[key] = value
+                hidden = changed
+            }
+            function move(g, i, to, slot) {
+                if (!Number.isInteger(g) || !Number.isInteger(i) || !Number.isInteger(to) || !Number.isInteger(slot)
+                        || !bands[g] || !bands[to] || i < -1 || i >= bands[g].length) return false
+                const parts = copy(bands)
+                let dest = -1
+                if (i === -1) {
+                    if (g === to || page === 2) return false
+                    parts.splice(to, 0, parts.splice(g, 1)[0])
+                } else {
+                    if (slot < 0 || slot > parts[to].length) return false
+                    dest = slot - (g === to && slot > i ? 1 : 0)
+                    if (to === g && dest === i) return false
+                    const key = parts[g].splice(i, 1)[0]
+                    parts[to].splice(dest, 0, key)
+                }
+                const next = draft.slice()
+                next[page] = parts
+                snapshot(page === 2 ? {pin:bands[g][i]}
+                    : page === 1 ? {sections:i < 0 ? bands[g].slice() : [bands[g][i]]} : null)
+                draft = next
+                choose(to, dest)
+                Qt.callLater(editor.focusSelection)
+                return true
+            }
+            function step(dx, dy) {
+                const g = selectedRow, i = selectedIndex
+                if (g < 0 || !bands[g]) return
+                if (i === -1) move(g, i, g + (dy || dx), 0)
+                else if (dy && bands[g + dy]) move(g, i, g + dy, Math.min(i, bands[g + dy].length))
+                else if (dx) move(g, i, g, i + (dx > 0 ? 2 : -1))
+            }
+            function revealCell(item) {
+                if (!editing || !item || !item.visible || dragging) return
+                const p = item.mapToItem(region.contentItem, 0, 0)
+                const edge = p.y + item.height
+                if (p.y < region.contentY) region.contentY = Math.max(0, p.y)
+                else if (edge > region.contentY + region.height) region.contentY = Math.max(0, edge - region.height)
+            }
+            function focusSelection() {
+                if (!editing || selectedRow < 0 || !bands[selectedRow]) return
+                const group = groupList.itemAt(selectedRow)
+                if (!group) return
+                const item = selectedIndex < 0 ? group.handle : group.cells.itemAt(selectedIndex)
+                if (item) { item.forceActiveFocus(); revealCell(item) }
+            }
+            function dragTo(point) {
+                dragging = true
+                pointer = point
+                hoverSlot = null
+                const inView = region.mapFromItem(editor, point.x, point.y)
+                if (!region.contains(inView)) return
+                for (let g = 0; g < groupList.count; ++g) {
+                    const target = groupList.itemAt(g)
+                    if (!target || !target.contains(target.mapFromItem(editor, point.x, point.y))) continue
+                    let slot = target.cells.count
+                    if (selectedIndex >= 0) {
+                        for (let i = 0; i < target.cells.count; ++i) {
+                            const tile = target.cells.itemAt(i)
+                            if (!tile) continue
+                            const p = tile.mapFromItem(editor, point.x, point.y)
+                            if (p.y < 0 || (p.y < tile.height && p.x < tile.width / 2)) { slot = i; break }
+                        }
+                    }
+                    hoverSlot = { row:g, index:slot }
+                    return
+                }
+            }
+            function drop() {
+                const slot = hoverSlot
+                cancelDrag()
+                if (slot) move(selectedRow, selectedIndex, slot.row, slot.index)
+            }
+            function cancelDrag() { dragging = false; hoverSlot = null }
+            Keys.onPressed: event => {
+                if (event.key === Qt.Key_Escape || event.key === Qt.Key_Back) {
+                    if (dragging) cancelDrag()
+                    else pill.popup = ""
+                } else if (selectedRow >= 0 && event.key === Qt.Key_Left) step(-1, 0)
+                else if (selectedRow >= 0 && event.key === Qt.Key_Right) step(1, 0)
+                else if (selectedRow >= 0 && event.key === Qt.Key_Up) step(0, -1)
+                else if (selectedRow >= 0 && event.key === Qt.Key_Down) step(0, 1)
+                else return
+                event.accepted = true
+            }
+            Item {
+                id: titlebar
+                width: parent.width
+                height: editor.rowSize
+                Glyph {
+                    anchors.left: parent.left
+                    anchors.right: cancelLayout.left
+                    anchors.rightMargin: Glass.gap
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("HUD & dock")
+                    elide: Text.ElideRight
+                    font.bold: true
+                    font.pixelSize: pill.theme.titleFontSize
+                }
+                SettingsAction {
+                    id: cancelLayout
+                    anchors.right: applyLayout.left
+                    anchors.rightMargin: Glass.gap
+                    width: Math.min(parent.width / 3, Math.max(implicitWidth, editor.rowSize * 2))
+                    caption: qsTr("Cancel")
+                    description: qsTr("Discard changes and close")
+                    onTapped: pill.popup = ""
+                }
+                SettingsAction {
+                    id: applyLayout
+                    anchors.right: parent.right
+                    width: Math.min(parent.width / 3, Math.max(implicitWidth, editor.rowSize * 2))
+                    caption: editor.saving ? qsTr("Saving…") : qsTr("Apply")
+                    description: qsTr("Save HUD, dock and pin changes")
+                    enabled: editor.canApply
+                    chosen: enabled
+                    onTapped: editor.apply()
+                }
+            }
+            Row {
+                id: layoutTabs
+                y: titlebar.height + editor.pad
+                width: parent.width
+                height: editor.rowSize
+                spacing: Glass.inset
+                Repeater {
+                    model: [qsTr("HUD"), qsTr("Dock"), qsTr("Pins"), pill.mobile ? qsTr("Show") : qsTr("Visibility")]
+                    delegate: SettingsAction {
+                        required property string modelData
+                        required property int index
+                        caption: modelData
+                        width: (layoutTabs.width - 3 * layoutTabs.spacing) / 4
+                        chosen: editor.page === index
+                        onTapped: editor.show(index)
+                    }
+                }
+            }
+            Flickable {
+                id: region
+                anchors.top: layoutTabs.bottom
+                anchors.topMargin: editor.pad
+                anchors.bottom: hint.top
+                anchors.bottomMargin: editor.pad
+                width: parent.width
+                contentWidth: width
+                contentHeight: Math.max(sections.implicitHeight, switches.visible ? switches.implicitHeight : 0)
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                Column {
+                    id: sections
+                    width: region.width - (region.contentHeight > region.height ? editor.pad : 0)
+                    spacing: editor.pad
+                    Repeater {
+                        id: groupList
+                        model: editor.bands
+                        delegate: GlassSurface {
+                            id: bandRow
+                            required property int index
+                            required property var modelData
+                            property alias cells: chips
+                            property alias handle: grip
+                            readonly property bool target: !!editor.hoverSlot && editor.hoverSlot.row === index
+                            width: sections.width
+                            height: Math.max(editor.rowSize, groupFlow.implicitHeight) + 2 * editor.pad
+                            radius: Glass.cornerFor(editor.rowSize + editor.pad)
+                            color: pill.theme.withAlpha(pill.theme.bg, pill.theme.panelOpacity)
+                            hairline: true
+                            borderColor: target ? pill.theme.fg : pill.theme.outlineColor
+                            SettingsAction {
+                                id: grip
+                                onActiveFocusChanged: if (activeFocus) editor.revealCell(this)
+                                x: editor.pad; y: editor.pad
+                                width: Math.min(bandRow.width / 3, editor.rowSize * 2 + 2 * editor.pad)
+                                caption: (editor.page === 2 ? "" : "⠿ ") + editor.captions[bandRow.index]
+                                description: qsTr("%1 group").arg(editor.captions[bandRow.index])
+                                band: editor.page === 2 ? -1 : bandRow.index
+                                enabled: editor.page !== 2
+                                quiet: true
+                            }
+                            Flow {
+                                id: groupFlow
+                                x: grip.x + grip.width + editor.pad
+                                y: editor.pad
+                                width: Math.max(1, parent.width - x - editor.pad)
+                                spacing: Glass.inset
+                                Repeater {
+                                    id: chips
+                                    model: bandRow.modelData
+                                    delegate: SettingsAction {
+                                        id: chip
+                                        onActiveFocusChanged: if (activeFocus) editor.revealCell(this)
+                                        required property string modelData
+                                        required property int index
+                                        caption: editor.label(modelData)
+                                        width: Math.min(groupFlow.width, Math.max(implicitWidth, pill.mobile ? Glass.touchTarget : 0))
+                                        band: bandRow.index
+                                        pos: index
+                                        quiet: editor.page === 0 && !pill.shown(modelData)
+                                        description: qsTr("%1, %2 group, %3 of %4").arg(caption).arg(editor.captions[band]).arg(index + 1).arg(bandRow.modelData.length)
+                                        Rectangle {
+                                            visible: bandRow.target && editor.selectedIndex >= 0 && !!editor.hoverSlot
+                                                && (editor.hoverSlot.index === chip.index || (editor.hoverSlot.index === chips.count && chip.index === chips.count - 1))
+                                            x: editor.hoverSlot && editor.hoverSlot.index === chips.count ? chip.width + Glass.hairline : -width - Glass.hairline
+                                            height: parent.height - 2 * Glass.inset
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: 2 * Glass.hairline
+                                            color: pill.theme.fg
+                                        }
+                                    }
+                                }
+                                Glyph {
+                                    visible: chips.count === 0
+                                    text: editor.page === 2 ? qsTr("No pinned apps") : qsTr("Drop here")
+                                    color: pill.theme.subtle
+                                }
+                            }
+                        }
+                    }
+                }
+                Flow {
+                    id: switches
+                    visible: editor.visibilityPage
+                    width: region.width - editor.pad
+                    spacing: Glass.inset
+                    Repeater {
+                        model: switches.visible ? pill.shellState.topbarOptions || [] : []
+                        delegate: SettingsAction {
+                            required property var modelData
+                            width: (switches.width - switches.spacing) / 2
+                            onActiveFocusChanged: if (activeFocus) editor.revealCell(this)
+                            chosen: pill.shown(modelData.key)
+                            caption: (chosen ? "✓  " : "○  ") + (editor.titles[modelData.key] || modelData.label)
+                            onTapped: editor.toggle(modelData.key)
+                        }
+                    }
+                }
+            }
+            Glyph {
+                id: hint
+                anchors.bottom: layoutTools.top
+                anchors.bottomMargin: editor.pad
+                width: parent.width
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                color: pill.theme.subtle
+                text: editor.editorError ? editor.editorError
+                    : editor.stalePins
+                        ? qsTr("Your pins changed. Reopen Settings to refresh them.")
+                    : editor.saving ? qsTr("Saving your layout…")
+                    : editor.dirty && DockLamp.layoutBusy ? qsTr("Finishing a pin update…")
+                    : editor.visibilityPage ? qsTr("Choose which controls appear on your HUD.")
+                    : editor.selection ? qsTr("%1  ·  Use the arrows to move it.").arg(editor.selection)
+                    : editor.page === 2 ? qsTr("Drag your pinned apps to reorder them.")
+                    : pill.mobile ? qsTr("Hold to drag, or use the arrows.")
+                    : qsTr("Drag an item or a whole group. Select one to use the arrows.")
+            }
+            Row {
+                id: layoutTools
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: editor.rowSize
+                spacing: pill.mobile ? Math.max(0, Math.min(Glass.inset, (width - 6 * Glass.touchTarget) / 5)) : Glass.inset
+                readonly property real freeWidth: width - 5 * spacing
+                readonly property real arrowWidth: pill.mobile ? Math.min(Glass.touchTarget, freeWidth / 6) : freeWidth / 8
+                readonly property real actionWidth: (freeWidth - 4 * arrowWidth) / 2
+                SettingsAction {
+                    caption: qsTr("Reset")
+                    width: layoutTools.actionWidth
+                    onTapped: editor.resetPage()
+                }
+                SettingsAction {
+                    caption: qsTr("Undo")
+                    width: layoutTools.actionWidth
+                    enabled: editor.history.length > 0
+                    onTapped: editor.undo()
+                }
+                Repeater {
+                    model: ["←", "→", "↑", "↓"]
+                    delegate: SettingsAction {
+                        required property string modelData
+                        required property int index
+                        caption: modelData
+                        description: [qsTr("Move left"), qsTr("Move right"), qsTr("Previous group"), qsTr("Next group")][index]
+                        width: layoutTools.arrowWidth
+                        enabled: editor.selectedRow >= 0 && (index < 2 || editor.page !== 2)
+                        onTapped: editor.step(index === 0 ? -1 : index === 1 ? 1 : 0, index === 2 ? -1 : index === 3 ? 1 : 0)
+                    }
+                }
+            }
+            GlassSurface {
+                visible: editor.dragging
+                x: Math.max(0, Math.min(editor.width - width, editor.pointer.x - width / 2))
+                y: Math.max(0, Math.min(editor.height - height, editor.pointer.y - height - Glass.gap))
+                width: Math.min(editor.width, dragName.implicitWidth + 2 * Glass.gap)
+                height: editor.rowSize
+                radius: Glass.cornerFor(height)
+                color: pill.theme.accent
+                hairline: true
+                borderColor: pill.theme.fg
+                Glyph { id: dragName; anchors.centerIn: parent; textFormat: Text.PlainText; text: editor.selection }
             }
         }
     }
@@ -1171,82 +2180,167 @@ QS.PanelWindow {
         anchor.window: pill
         theme: pill.theme
         trigger: batteryItems
-        open: pill.popup === "batteries" || pill.batteryHoverOpen
+        open: pill.popup === "batteries" || (pill.popup === "" && pill.batteryHoverOpen)
+        onOpenChanged: if (open) pill.refreshTether()
         duration: pill.popupMs
-        panelWidth: Math.min(340, pill.outputWidth - 2 * Glass.gap)
-        panelHeight: batteryRows.implicitHeight + 2 * Glass.panelPad
-        Column {
-            id: batteryRows
-            x: Glass.panelPad; y: x; width: batteriesPanel.panelWidth - 2 * x
+        panelWidth: Math.min(Glass.bar * 14, pill.outputWidth - 2 * Glass.gap)
+        panelHeight: Math.min(batteryRows.implicitHeight + 2 * Glass.panelPad,
+            Math.max(Glass.bar, (pill.screen ? pill.screen.height : 0) - pill.islandTop - pill.islandHeight - 2 * Glass.gap))
+        WlrLayershell.keyboardFocus: pill.popup === "batteries" ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+        Item {
+            anchors.fill: parent
             HoverHandler { onHoveredChanged: pill.batteryPanelHovered = hovered }
-            Glyph { text: "Device batteries"; font.bold: true }
-            Repeater {
-                model: pill.batteryDevices
-                delegate: Item {
-                    id: batteryRow
-                    required property var modelData
-                    width: batteryRows.width
-                    height: Math.max(Glass.bar, batteryDetails.implicitHeight + 2 * Glass.inset)
-                    GlassSurface {
-                        anchors.fill: parent
-                        color: batteryHit.containsMouse ? pill.theme.withAlpha(pill.theme.accent, pill.theme.hoverOpacity) : "transparent"
-                    }
-                    Glyph {
-                        id: deviceIcon
-                        x: Glass.gap
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: Math.max(Glass.bar, implicitWidth + Glass.gap)
-                        text: pill.batteryGlyphs(batteryRow.modelData)
-                        color: batteryRow.modelData.state === UPowerDeviceState.Charging ? pill.theme.success : pill.theme.fg
-                    }
-                    Column {
-                        id: batteryDetails
-                        anchors.left: deviceIcon.right
-                        anchors.right: parent.right
-                        anchors.rightMargin: Glass.gap
-                        anchors.verticalCenter: parent.verticalCenter
-                        Text {
-                            width: parent.width
-                            text: pill.batteryName(batteryRow.modelData)
-                            textFormat: Text.PlainText
-                            wrapMode: Text.Wrap
-                            font.family: pill.theme.fontFamily
-                            font.pixelSize: pill.theme.fontSize
-                            color: pill.theme.fg
-                        }
-                        Text {
-                            width: parent.width
-                            text: pill.batteryKind(batteryRow.modelData) + " · " + Math.round(batteryRow.modelData.percentage * 100) + "% · "
-                                + UPowerDeviceState.toString(batteryRow.modelData.state)
-                            textFormat: Text.PlainText
-                            wrapMode: Text.Wrap
-                            font.family: pill.theme.fontFamily
+            Flickable {
+                id: devicesViewport
+                anchors.fill: parent
+                anchors.margins: Glass.panelPad
+                clip: true
+                contentWidth: width
+                contentHeight: batteryRows.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                Column {
+                    id: batteryRows
+                    width: devicesViewport.width
+                    spacing: Glass.hairline
+                    Item {
+                        width: parent.width
+                        height: Glass.bar
+                        Glyph { x: Glass.gap; text: qsTr("Devices"); font.bold: true }
+                        Glyph {
+                            anchors.right: parent.right; anchors.rightMargin: Glass.gap
+                            text: qsTr("%1 connected").arg(pill.devices.length)
+                            color: pill.theme.subtle
                             font.pixelSize: pill.theme.smallFontSize
-                            color: pill.theme.muted
                         }
                     }
-                    MouseArea {
-                        id: batteryHit
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: pill.run("power_settings")
+                    Repeater {
+                        model: pill.devices
+                        delegate: GlassSurface {
+                            id: deviceCard
+                            required property var modelData
+                            width: batteryRows.width
+                            height: Math.max(Glass.bar, deviceDetails.implicitHeight + 2 * Glass.inset)
+                            readonly property bool actionable: !!modelData.power || modelData.bluetooth || (modelData.files && !!pill.filesApp)
+                            color: activeFocus || (actionable && deviceHit.containsMouse)
+                                ? pill.theme.withAlpha(pill.theme.accent, pill.theme.hoverOpacity) : "transparent"
+                            activeFocusOnTab: actionable
+                            Accessible.role: actionable ? Accessible.Button : Accessible.StaticText
+                            Accessible.name: modelData.title + ", " + pill.deviceSummary(modelData)
+                            Accessible.onPressAction: activate()
+                            function activate() {
+                                if (modelData.files && pill.filesApp) pill.runDeviceApp(pill.filesApp)
+                                else if (modelData.bluetooth) pill.run("bluetooth")
+                                else if (modelData.power) pill.run("power_settings")
+                            }
+                            Keys.onReturnPressed: activate()
+                            Keys.onSpacePressed: activate()
+                            Glyph {
+                                id: deviceIcon
+                                x: Glass.gap
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: Math.max(Glass.bar, implicitWidth)
+                                horizontalAlignment: Text.AlignHCenter
+                                text: deviceCard.modelData.glyph
+                                color: deviceCard.modelData.ink
+                            }
+                            Column {
+                                id: deviceDetails
+                                anchors.left: deviceIcon.right; anchors.leftMargin: Glass.gap
+                                anchors.right: levelMeter.left; anchors.rightMargin: Glass.gap
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: Glass.hairline
+                                Text {
+                                    width: parent.width
+                                    text: deviceCard.modelData.title
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    color: pill.theme.fg
+                                    font.family: pill.theme.fontFamily
+                                    font.pixelSize: pill.theme.fontSize
+                                }
+                                Text {
+                                    width: parent.width
+                                    text: pill.deviceSummary(deviceCard.modelData, true)
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.Wrap
+                                    color: pill.theme.subtle
+                                    font.family: pill.theme.fontFamily
+                                    font.pixelSize: pill.theme.smallFontSize
+                                }
+                            }
+                            Column {
+                                id: levelMeter
+                                visible: deviceCard.modelData.level >= 0
+                                width: visible ? Glass.bar * 2 : 0
+                                anchors.right: parent.right; anchors.rightMargin: Glass.gap
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: Glass.hairline
+                                Glyph {
+                                    width: parent.width
+                                    height: implicitHeight
+                                    text: levelMeter.visible ? Math.round(deviceCard.modelData.level * 100) + "%" : ""
+                                    horizontalAlignment: Text.AlignRight
+                                    font.pixelSize: pill.theme.smallFontSize
+                                    color: deviceCard.modelData.ink
+                                }
+                                Rectangle {
+                                    width: parent.width
+                                    height: Math.max(Glass.hairline, Glass.inset / 2)
+                                    radius: height / 2
+                                    color: pill.theme.outlineColor
+                                    Rectangle {
+                                        height: parent.height
+                                        radius: parent.radius
+                                        width: parent.width * Math.max(0, deviceCard.modelData.level)
+                                        color: deviceCard.modelData.ink
+                                    }
+                                }
+                            }
+                            MouseArea {
+                                id: deviceHit
+                                anchors.fill: parent
+                                enabled: deviceCard.actionable
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: deviceCard.activate()
+                            }
+                        }
                     }
+                    Rectangle { width: parent.width; height: Glass.hairline; color: pill.theme.outlineColor }
+                    Text {
+                        visible: pill.mobileDevice || !!pill.tetherType
+                        width: parent.width - 2 * Glass.gap
+                        x: Glass.gap
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: pill.theme.subtle
+                        font.family: pill.theme.fontFamily
+                        font.pixelSize: pill.theme.smallFontSize
+                        text: (pill.tetherType ? pill.tetherType + (pill.connectedTether ? qsTr(" tether connected. ") : qsTr(" interface detected. ")) : "")
+                            + qsTr("Choose the USB mode on the connected device. Unlock it and allow file access for transfers.")
+                    }
+                    Row {
+                        width: parent.width
+                        SettingsAction { width: parent.width / 2; label: qsTr("Bluetooth"); onTriggered: pill.run("bluetooth") }
+                        SettingsAction { width: parent.width / 2; label: qsTr("Power settings"); onTriggered: pill.run("power_settings") }
+                    }
+                    SettingsAction { visible: pill.fileDevice && !!pill.filesApp; label: qsTr("Browse files"); onTriggered: pill.runDeviceApp(pill.filesApp) }
+                    SettingsAction { visible: pill.hasWireless && !!pill.sendApp; label: qsTr("Send files via Bluetooth…"); onTriggered: pill.runDeviceApp(pill.sendApp) }
+                    SettingsAction { visible: pill.mobileDevice && !!pill.sharingApp; label: qsTr("Sharing settings"); onTriggered: pill.runDeviceApp(pill.sharingApp) }
+                    SettingsAction { visible: pill.mobileDevice || !!pill.tetherType; label: qsTr("Network and tethering"); onTriggered: pill.run("network") }
                 }
             }
         }
     }
-
-
-
 
     // System monitor details (SysmonDetails.qml), grown out of the monitor items.
     MeltPopup {
         id: sysmonPanel
         anchor.window: pill
         theme: pill.theme
-        trigger: sysmonItems
-        open: (pill.popup === "sysmon" || pill.sysmonHoverOpen) && sysmonItems.visible
+        trigger: sysmonItems.visible ? sysmonItems : fpsGlyph
+        open: pill.popup === "sysmon" || (pill.popup === "" && pill.sysmonHoverOpen && !pill.batteryHoverOpen && sysmonItems.visible)
         duration: pill.popupMs
         panelWidth: Math.min(sysmonDetails.implicitWidth + 2 * Glass.panelPad, pill.outputWidth - 2 * Glass.gap)
         panelHeight: sysmonDetails.implicitHeight + 2 * Glass.panelPad
@@ -1273,7 +2367,7 @@ QS.PanelWindow {
         id: calendarPanel
         anchor.window: pill
         theme: pill.theme
-        trigger: pill.mobile ? timeGlyph : dateGlyph
+        trigger: (pill.mobile && timeGlyph.visible) || !dateGlyph.visible ? timeGlyph : dateGlyph
         open: pill.popup === "calendar"
         duration: pill.popupMs
         panelWidth: calendar.implicitWidth + 2 * Glass.panelPad

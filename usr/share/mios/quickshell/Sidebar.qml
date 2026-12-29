@@ -355,12 +355,15 @@ QS.Scope {
     }
     // The dock's keyboard is the MiOS glass keyboard (VirtualKeyboard, KeyboardLayout.qml): one keyboard for the dock
     // toggle, mobile outputs and a focused text field, with the same layout and glass as the Portal Android app's.
-    function openAppMenu(entry, item) {
+    function openAppMenu(entry, item, drawerRect) {
+        const fromDrawer = Array.isArray(drawerRect) && drawerRect.length === 4
+            && drawerRect.every(v => Number.isFinite(v)) && drawerRect[2] > 0 && drawerRect[3] > 0
         const pt = item.mapToItem(null, item.width / 2, 0)
         const winLeft = Math.round((dock.screen.width - dock.width) / 2)
         const winTop = Math.round(dock.screen.height - dock.margins.bottom - dock.height)
         dockPopups.openContextMenu({ entry: entry, appId: entry.id, title: entry.name, icon: entry.icon,
-                                     windows: root.windowsForEntry(entry), rect: dock.rectForEntry(entry), sourceKind: "icon",
+                                     windows: root.windowsForEntry(entry), rect: fromDrawer ? drawerRect : dock.rectForEntry(entry),
+                                     sourceKind: fromDrawer ? "drawer" : "icon",
                                      screenX: winLeft + pt.x, screenY: winTop + pt.y })
     }
 
@@ -418,12 +421,110 @@ QS.Scope {
         property int keyboardHeldHeight: 0
         onKeyboardHeightChanged: if (keyboardHeight > 0) keyboardHeldHeight = keyboardHeight
         readonly property bool reserveNone: (root.autohide && !keyboardOpen) || !visible || root.fullscreen
-        readonly property real tileWidth: {
-            const usual = theme.dockHeight - Glass.gap
-            if (!root.mobile) return usual
-            const count = 1 + (keyboardSeat ? 1 : 0) + dockApps.length + minimizedTiles.length
-            return Math.max(Glass.control, Math.min(usual, Math.floor((screenW - 3 * Glass.gap) / count - Glass.gap)))
+        readonly property var rowPlan: {
+            const ids = DockLamp.displayedPins(theme.dockPinned).map(id => DockLamp.canonAppId(id).toLowerCase())
+            const ranks = {}
+            const pinned = dockApps.map((entry, index) => {
+                const rank = entry.runtimeOnly ? -1 : ids.indexOf(DockLamp.canonAppId(entry).toLowerCase())
+                ranks["app" + index] = rank
+                return rank >= 0
+            })
+            return DockLamp.arrangeTiles(DockLamp.activeLayout.dock, pinned, minimizedTiles.length,
+                keyboardSeat, provision.visible ? provision.implicitWidth : 0, theme.dockHeight - Glass.gap,
+                Glass.gap, screenW - 4 * Glass.gap, ranks)
         }
+        // Reorder only the painted row. A single clock interpolates the same delegates between
+        // two permutations. A second drag takes its starting points from the visible positions.
+        property var drawnRow: null
+        property var rowStarts: ({})
+        property real rowProgress: 1
+        property bool longSlide: false
+        property var passingTiles: ({})
+        readonly property bool reordering: rowProgress < 1
+        function tileX(key) {
+            const target = (drawnRow || rowPlan).x[key] || 0
+            if (rowProgress >= 1 || rowStarts[key] === undefined) return target
+            return rowStarts[key] + (target - rowStarts[key]) * rowProgress
+        }
+        // Duck under the row before the first crossing. The same position clock
+        // governs depth, scale and baseline, including a reversal in mid-slide.
+        property var rowDepths: ({})
+        property real entryFraction: 0.5
+        function blendDepth(t) {
+            const v = Math.max(0, Math.min(1, t))
+            return v * v * (3 - 2 * v)
+        }
+        function tileDepth(key) {
+            if (!reordering) return 0
+            const start = rowDepths[key] || 0
+            if (!passingTiles[key]) return start * (1 - blendDepth(rowProgress / entryFraction))
+            const into = start + (1 - start) * blendDepth(rowProgress / entryFraction)
+            return into * blendDepth((1 - rowProgress) / entryFraction)
+        }
+        function tileScale(depth) {
+            return 1 - depth * Math.min(0.5, 2 * Glass.inset / Math.max(1, theme.appIcon))
+        }
+        // A one-slot swap moves both icons equally far. Follow the selected
+        // pin or section explicitly, independent of direction and model order.
+        function crossingTiles(next, starts, fallback) {
+            const move = DockLamp.activeLayout.move
+            const below = {}
+            function mark(key) {
+                if (starts[key] !== undefined && Math.abs(starts[key] - next.x[key]) > 0)
+                    below[key] = true
+            }
+            if (move && move.pin) {
+                const pin = DockLamp.canonAppId(move.pin).toLowerCase()
+                for (const key of next.parts.pins) {
+                    const entry = dockApps[Number(key.slice(3))]
+                    if (DockLamp.canonAppId(entry).toLowerCase() === pin) mark(key)
+                }
+            } else if (move && move.sections) {
+                for (const section of move.sections) for (const key of next.parts[section] || []) mark(key)
+            }
+            if (fallback && !Object.keys(below).length) mark(fallback)
+            return below
+        }
+        function slideToPlan() {
+            const next = rowPlan, old = drawnRow
+            if (old && old.row === next.row && old.width === next.width && old.widget === next.widget
+                    && old.order.length === next.order.length && next.order.every(k => old.x[k] === next.x[k])) return
+            const compatible = old && old.row === next.row && old.width === next.width && old.widget === next.widget
+                && old.order.length === next.order.length && next.order.every(k => old.x[k] !== undefined)
+            const span = DockConfig.motionDuration(DockConfig.expandMs)
+            const starts = {}, depths = {}
+            let leader = "", farthest = 0
+            if (compatible && visible && span > 0 && !expanded && !keyboardOpen) {
+                for (const key of next.order) {
+                    const start = tileX(key), distance = Math.abs(start - next.x[key])
+                    starts[key] = start
+                    depths[key] = tileDepth(key)
+                    if (distance > farthest) { leader = key; farthest = distance }
+                }
+            }
+            rowMotion.stop()
+            rowStarts = starts
+            rowDepths = depths
+            entryFraction = Math.min(0.5, (next.width + next.gap) / Math.max(1, farthest))
+            passingTiles = crossingTiles(next, starts, leader)
+            drawnRow = next
+            if (farthest < Glass.hairline) { rowProgress = 1; return }
+            // A long crossing needs room to accelerate. A single step retains the normal dock response.
+            longSlide = farthest > next.width + next.gap
+            rowProgress = 0
+            rowMotion.duration = Math.max(1, Math.round(span * Math.min(1, Math.sqrt(farthest / (next.width + next.gap)))))
+            rowMotion.start()
+        }
+        onRowPlanChanged: Qt.callLater(dock.slideToPlan)
+        NumberAnimation {
+            id: rowMotion
+            target: dock
+            property: "rowProgress"
+            from: 0; to: 1
+            easing.type: dock.longSlide ? Easing.InOutSine : Easing.BezierSpline
+            easing.bezierCurve: DockConfig.expandSpline
+        }
+        readonly property real tileWidth: rowPlan.width
         property int hoveredAppIndex: -1
         property int hoveredMinIndex: -1
         // Hover grows the ICON only ([desktop.dock].hover_scale). The tile, its hit area and the rect published to
@@ -570,6 +671,11 @@ QS.Scope {
         }
         function reserveDiag() {
             return { visual: [visualRect.width, visualRect.height], target: [Math.round(ui * targetWidth), Math.round(ui * targetHeight)],
+                     row: { width: rowPlan.row, drawer: rowPlan.x.drawer, count: rowPlan.order.length,
+                         moving: reordering, drawn: drawerSlot.x,
+                         underneath: drawerSlot.z < 0, depth: drawerSlot.depth,
+                         gentle: longSlide && rowMotion.easing.type === Easing.InOutSine,
+                         preview: !!DockLamp.layoutOwner, positions: rowPlan.order.map(k => rowPlan.x[k]) },
                      surface: [dock.width, dock.height], settled: atTarget, zone: exclusiveZone, mode: exclusionMode, layer: WlrLayershell.layer, visible: visible, nudge: reserveNudge,
                      fullscreen: root.fullscreen, autohide: root.autohide, ui: ui, height: compactHeight, margin: Glass.gap }
         }
@@ -584,11 +690,9 @@ QS.Scope {
 
         // ---- Magic-lamp geometry publication (contract (a): global layout coordinates) ------------------------------
         function buildTileDescriptors() {
-            // The same tiles, in the same order, as the Row draws (drawer, keyboard seat, apps, minimized windows): an
-            // undrawn tile here shifted every published icon rect by half a tile, so previews, menus and the minimize
-            // animation opened 28 px beside their icon.
-            const list = [{ kind: "drawer", scale: 1 }]
-            if (dock.keyboardSeat) list.push({ kind: "keyboard", scale: 1 })
+            // Reorder the descriptors with the very same map that positions their live delegates.
+            const descriptors = { drawer:{kind:"drawer",scale:1}, keyboard:{kind:"keyboard",scale:1},
+                                  provision:{kind:"provision",scale:1} }
             const apps = dock.dockApps || []
             for (let i = 0; i < apps.length; i++) {
                 const e = apps[i]
@@ -606,25 +710,21 @@ QS.Scope {
                         if (m.initialClass) extra.push(m.initialClass)
                     }
                 })
-                list.push({
+                descriptors["app" + i] = {
                     kind: "icon",
                     app_id: appId,
                     desktop_id: desktopId,
                     classes: DockLamp.classesForEntry(e, extra),
                     scale: 1
-                })
+                }
             }
             const mins = dock.minimizedTiles || []
             for (let j = 0; j < mins.length; j++) {
                 const m = mins[j]
                 if (!m || !m.address) continue
-                list.push({
-                    kind: "minimized",
-                    address: m.address,
-                    scale: 1
-                })
+                descriptors["min" + j] = {kind:"minimized", address:m.address, scale:1}
             }
-            return list
+            return dock.rowPlan.order.map(key => descriptors[key])
         }
 
         property var lampGeometry: DockLamp.computeOutputGeometry({
@@ -638,6 +738,7 @@ QS.Scope {
             dockRevealPx: dock.theme.dockRevealPx,
             visible: dock.visible,
             edge: "bottom",
+            rowPlan: dock.rowPlan,
             tiles: dock.buildTileDescriptors()
         })
 
@@ -786,14 +887,27 @@ QS.Scope {
                     navActive: dock.keyboardOpen && !!root.oskBridge && root.oskBridge.routed
                 }
 
-                Row {
+                Item {
                     id: tiles
                     anchors.bottom: parent.bottom
                     anchors.horizontalCenter: parent.horizontalCenter
                     height: dock.theme.dockHeight
-                    spacing: Glass.gap
+                    implicitWidth: dock.rowPlan.row
+                    enabled: !dock.reordering
 
                     Item {
+                        id: drawerSlot
+                        readonly property string slotKey: "drawer"
+                        x: dock.tileX(slotKey)
+                        readonly property real depth: dock.tileDepth(slotKey)
+                        z: depth > 0 ? -1 : 0
+                        y: Glass.gap * depth
+                        transform: Scale {
+                            origin.x: drawerSlot.width / 2
+                            origin.y: drawerSlot.height / 2
+                            xScale: dock.tileScale(drawerSlot.depth)
+                            yScale: xScale
+                        }
                         width: dock.tileWidth
                         height: dock.theme.dockHeight
                         GlassSurface {
@@ -819,6 +933,18 @@ QS.Scope {
                         }
                     }
                     Item {
+                        id: keyboardSlot
+                        readonly property string slotKey: "keyboard"
+                        x: dock.tileX(slotKey)
+                        readonly property real depth: dock.tileDepth(slotKey)
+                        z: depth > 0 ? -1 : 0
+                        y: Glass.gap * depth
+                        transform: Scale {
+                            origin.x: keyboardSlot.width / 2
+                            origin.y: keyboardSlot.height / 2
+                            xScale: dock.tileScale(keyboardSlot.depth)
+                            yScale: xScale
+                        }
                         visible: dock.keyboardSeat
                         width: dock.tileWidth
                         height: dock.theme.dockHeight
@@ -835,6 +961,20 @@ QS.Scope {
                         }
                     }
                     ModelProvision {
+                        id: provision
+                        readonly property string slotKey: "provision"
+                        x: dock.tileX(slotKey)
+                        readonly property real depth: dock.tileDepth(slotKey)
+                        z: depth > 0 ? -1 : 0
+                        y: Glass.gap * depth
+                        transform: Scale {
+                            origin.x: provision.width / 2
+                            origin.y: provision.height / 2
+                            xScale: dock.tileScale(provision.depth)
+                            yScale: xScale
+                        }
+                        transformOrigin: Item.Left
+                        scale: implicitWidth > 0 && visible ? dock.rowPlan.widget / implicitWidth : 1
                         theme: dock.theme
                     }
                     Repeater {
@@ -842,6 +982,17 @@ QS.Scope {
                         model: dock.dockApps
                         delegate: Item {
                             id: appTile
+                            readonly property string slotKey: "app" + index
+                            x: dock.tileX(slotKey)
+                            readonly property real depth: dock.tileDepth(slotKey)
+                            z: depth > 0 ? -1 : 0
+                            y: Glass.gap * depth
+                            transform: Scale {
+                                origin.x: appTile.width / 2
+                                origin.y: appTile.height / 2
+                                xScale: dock.tileScale(appTile.depth)
+                                yScale: xScale
+                            }
                             required property var modelData
                             required property int index
                             property var running: root.runningWindow(modelData)
@@ -992,19 +1143,7 @@ QS.Scope {
                                     }
                                     if (mouse.button === Qt.RightButton) {
                                         hoverPreviewTimer.stop()
-                                        const r = dock.rectForEntry(modelData)
-                                        const localCx = (r[0] - root.monX) + r[2] / 2
-                                        dockPopups.openContextMenu({
-                                            entry: modelData,
-                                            appId: modelData.id || modelData.appId,
-                                            title: modelData.name,
-                                            icon: modelData.icon,
-                                            windows: appTile.allWindows,
-                                            rect: r,
-                                            sourceKind: "icon",
-                                            screenX: localCx,
-                                            screenY: (r[1] - root.monY) - 12
-                                        })
+                                        root.openAppMenu(modelData, appTile)
                                         return
                                     }
                                     if (DockLamp.reorderMode) return
@@ -1065,6 +1204,17 @@ QS.Scope {
                         model: dock.minimizedTiles
                         delegate: Item {
                             id: minTile
+                            readonly property string slotKey: "min" + index
+                            x: dock.tileX(slotKey)
+                            readonly property real depth: dock.tileDepth(slotKey)
+                            z: depth > 0 ? -1 : 0
+                            y: Glass.gap * depth
+                            transform: Scale {
+                                origin.x: minTile.width / 2
+                                origin.y: minTile.height / 2
+                                xScale: dock.tileScale(minTile.depth)
+                                yScale: xScale
+                            }
                             required property var modelData
                             required property int index
                             readonly property var entry: modelData.appId ? QS.DesktopEntries.heuristicLookup(modelData.appId) : null

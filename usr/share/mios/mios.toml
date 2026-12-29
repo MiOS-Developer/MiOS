@@ -4024,6 +4024,10 @@ fields = [
   { key = "desktop.dock.collapse_ms", label = "Dock/keyboard collapse animation (ms)", min = 0, max = 2000 },
   { key = "desktop.dock.expand_curve", label = "Dock ease-out Bezier control points [[x1,y1],[x2,y2]]" },
   { key = "desktop.dock.collapse_curve", label = "Dock ease-in Bezier control points [[x1,y1],[x2,y2]]" },
+  { key = "desktop.dock.popup_curve", label = "Dock menu and preview Bezier control points [[x1,y1],[x2,y2]]" },
+  { key = "desktop.dock.popup_max_step_ms", label = "Maximum menu animation step in milliseconds (0 turns off the limit)", min = 0 },
+  { key = "desktop.dock.layout.hud", label = "Default HUD groups from left to right" },
+  { key = "desktop.dock.layout.dock", label = "Default dock sections from start to end" },
   { key = "desktop.dock.label_lines", label = "App name lines", min = 1, max = 4 },
   { key = "desktop.dock.label_min_font_px", label = "App name smallest font (pixels)", min = 1, max = 32 },
   { key = "desktop.dock.tooltip_delay_ms", label = "Full app name tooltip delay (ms)", min = 0 },
@@ -33761,6 +33765,8 @@ expand_ms = 260                   # dock/keyboard enter animation (ms; ease-out)
 collapse_ms = 220                 # dock/keyboard exit animation (ms; ease-in)
 expand_curve = [[0.22, 0.61], [0.36, 1.0]]    # monotone cubic Bezier control points; endpoints (0,0), (1,1)
 collapse_curve = [[0.64, 0.0], [0.78, 0.39]]  # mirror of enter: (1-x2,1-y2),(1-x1,1-y1); no overshoot
+popup_curve = [[0.37, 0.0], [0.63, 1.0]]  # Dock menus and previews ease gently at both ends.
+popup_max_step_ms = 18            # Limit travel after a late animation tick. Zero uses the native clock.
 label_lines = 2                   # app names wrap to this many lines...
 label_min_font_px = 9             # ...and shrink down to this size before anything is cut; the tooltip shows the full name
 tooltip_delay_ms = 450            # hover or controller/keyboard focus this long shows the full app name
@@ -33769,6 +33775,12 @@ hover_ms = 145                    # icon-only hover entry / indicator animation 
 hover_out_ms = 120                # icon-only hover exit (ms)
 pins_sync_ms = 30000              # how often the dock asks the shared login database for this person's pins; 0: this machine keeps its own
 reorder_idle_ms = 8000            # rearranging the dock ends by itself after this long without a touch, a click or a move
+
+# The layout editor stores stable element names in the user's dock preferences.
+# Each known name occurs once across three groups. Visibility and pin identity stay independent.
+[desktop.dock.layout]
+hud = [["fps", "brightness", "sound", "network", "workspaces", "sysmon"], ["clock", "date"], ["batteries", "remote", "settings", "power", "notifications"]]
+dock = [["drawer", "keyboard", "provision"], ["pins", "running"], ["minimized"]]
 
 # Expanded grid only. Folders come from categories and package roles, never a hardcoded app list; the order below is
 # category priority as well as folder order. User-installed apps and optional sidecar apps stay loose.

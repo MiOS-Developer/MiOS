@@ -71,10 +71,29 @@ FocusScope {
         openFolder = ""
         selectStable(folderReturnId)
     }
+    // The grid is inside scaled, bottom-aligned glass. Its local width and height
+    // are not the layer size. Map the visible tile once, before launch dismisses it.
+    // The lamp consumes compositor coordinates, including a nonzero monitor origin.
+    function tileRect(tile) {
+        const layer = dockRoot.dockWindow
+        if (!tile || !tile.visible || !appGrid.visible || !layer || !dockRoot.screen) return null
+        const bounds = tile.mapToItem(appGrid, Qt.rect(0, 0, tile.width, tile.height))
+        const x = Math.max(0, bounds.x), y = Math.max(0, bounds.y)
+        const w = Math.min(appGrid.width, bounds.x + bounds.width) - x
+        const h = Math.min(appGrid.height, bounds.y + bounds.height) - y
+        if (w <= 0 || h <= 0) return null
+        const mapped = appGrid.mapToItem(null, Qt.rect(x, y, w, h))
+        const sw = dockRoot.viewportWidth > 0 ? dockRoot.viewportWidth : dockRoot.screen.width
+        const sh = dockRoot.viewportHeight > 0 ? dockRoot.viewportHeight : dockRoot.screen.height
+        const left = Math.round((sw - layer.width) / 2)
+        const top = sh - layer.margins.bottom - layer.height
+        return [Math.round(dockRoot.monX + left + mapped.x), Math.round(dockRoot.monY + top + mapped.y),
+                Math.max(1, Math.round(mapped.width)), Math.max(1, Math.round(mapped.height))]
+    }
     function activateSelected() {
         if (modelRefreshing || appGrid.currentIndex < 0) return
         const row = appRows[appGrid.currentIndex]
-        if (row && row.id === selectedAppId) activateApp(row,null)
+        if (row && row.id === selectedAppId) activateApp(row, tileRect(appGrid.currentItem))
     }
     function activateApp(row, rect) {
         if (!row || !appRows.some(entry => entry.id === row.id)) return
@@ -220,7 +239,7 @@ FocusScope {
                     font: search.font
                 }
                 Keys.onDownPressed: ex.section = 1
-                onAccepted: if (appGrid.count > 0) ex.activateApp(appGrid.model[0], null)
+                onAccepted: if (appGrid.count > 0) ex.activateApp(appGrid.model[0], ex.tileRect(appGrid.itemAtIndex(0)))
             }
             Item {
                 id: oskToggle
@@ -555,11 +574,12 @@ FocusScope {
                     hoverEnabled: true
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
                     onClicked: mouse => {
-                        if (mouse.button === Qt.RightButton) { if (!tile.modelData.folder && !tile.modelData.folderBack && (!tile.modelData.agentApp || tile.modelData.agentNative)) ex.dockRoot.openAppMenu(tile.modelData.agentNative || tile.modelData, tile); return }
-                        const pt = tile.mapToItem(null, 0, 0)
-                        const winLeft = Math.round(ex.screen ? (ex.screen.width - ex.width) / 2 : 0)
-                        const winTop = Math.round(ex.screen ? (ex.screen.height - ex.height - Glass.gap) : 0)
-                        const rect = [winLeft + pt.x, winTop + pt.y, Math.round(tile.width), Math.round(tile.height)]
+                        const rect = ex.tileRect(tile)
+                        if (mouse.button === Qt.RightButton) {
+                            if (!tile.modelData.folder && !tile.modelData.folderBack && (!tile.modelData.agentApp || tile.modelData.agentNative))
+                                ex.dockRoot.openAppMenu(tile.modelData.agentNative || tile.modelData, tile, rect)
+                            return
+                        }
                         ex.activateApp(tile.modelData, rect)
                     }
                 }
