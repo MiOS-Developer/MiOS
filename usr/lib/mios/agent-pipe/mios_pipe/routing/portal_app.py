@@ -630,6 +630,186 @@ if(covering){
 }
 """
 
+_BROWSER_PIP_JS = r"""
+// Only the interactive, same-origin client is a PiP source. Never create a
+// second tunnel or sample a login screen, an iframe surface or the browser UI.
+(function desktopPictureInPicture(){
+  var button=$("pip"),active=null,root=document.documentElement;
+  if(!button||cfg.embed||!cfg.signedIn)return;
+  function nativeView(){return root.hasAttribute("data-mios-native-dock");}
+  function live(){
+    if(nativeView()||document.body.dataset.stage!=="ok"||!state.hidden||!navigator.onLine)return null;
+    try{
+      if(f.contentWindow.location.origin!==location.origin||Array.from(f.contentDocument.querySelectorAll("input[type=password]")).some(function(n){return n.getClientRects().length;}))return null;
+      var g=guac(),m=g&&g.managed;
+      if(!m||m.requiredParameters||!m.clientState||m.clientState.connectionState!=="CONNECTED")return null;
+      var d=m.client.getDisplay();
+      return d&&typeof d.flatten==="function"&&d.getWidth()>0&&d.getHeight()>0?d:null;
+    }catch(e){return null;}
+  }
+  function method(v){
+    if(!HTMLCanvasElement.prototype.captureStream)return "";
+    if(document.pictureInPictureEnabled&&typeof v.requestPictureInPicture==="function")return "standard";
+    try{
+      if(typeof v.webkitSupportsPresentationMode==="function"&&typeof v.webkitSetPresentationMode==="function"&&
+          v.webkitSupportsPresentationMode("picture-in-picture"))return "webkit";
+    }catch(e){}
+    return "";
+  }
+  function present(v){
+    return document.pictureInPictureElement===v||v.webkitPresentationMode==="picture-in-picture";
+  }
+  function refresh(){
+    button.hidden=nativeView()||document.body.dataset.stage!=="ok";
+    if(active&&(!live()||live()!==active.display))stop(active,false);
+  }
+  function unavailable(){
+    button.textContent="PiP unavailable here";button.setAttribute("aria-pressed","false");
+    button.title="This browser or Home Screen app could not show live video in picture-in-picture.";
+    button.setAttribute("aria-label",button.title);
+    wake();
+  }
+  function stop(s,fail){
+    if(!s||s!==active)return;
+    active=null;
+    clearInterval(s.tick);clearTimeout(s.deadline);
+    if(s.auth)s.auth.abort();
+    if(s.lock)s.lock.abort();
+    var v=s.video;
+    // Clear first, so a browser retaining its last frame cannot expose it.
+    if(s.ctx){s.ctx.fillStyle="black";s.ctx.fillRect(0,0,s.canvas.width,s.canvas.height);}
+    try{
+      if(document.pictureInPictureElement===v)document.exitPictureInPicture().catch(function(){});
+      else if(v.webkitPresentationMode==="picture-in-picture")v.webkitSetPresentationMode("inline");
+    }catch(e){}
+    v.pause();
+    if(s.stream)s.stream.getTracks().forEach(function(track){track.stop();});
+    v.srcObject=null;v.remove();s.canvas.width=s.canvas.height=0;
+    button.textContent="Picture in picture";button.removeAttribute("title");
+    button.removeAttribute("aria-label");button.setAttribute("aria-pressed","false");
+    if(fail)unavailable();
+  }
+  function proof(s){
+    if(s.auth||s!==active)return;
+    // This resource is protected by the Portal session even on older servers.
+    // Conditional GET checks authorization before the ETag, never a second login.
+    var req=s.auth=new AbortController(),headers=s.tag?{"If-None-Match":s.tag}:{};
+    var timeout=setTimeout(function(){req.abort();},4000);
+    fetch("/portal/home.js",{credentials:"same-origin",mode:"same-origin",redirect:"error",
+        cache:"no-store",signal:req.signal,headers:headers}).then(function(r){
+      if(s!==active)return;
+      if(r.body)r.body.cancel().catch(function(){});
+      if(!(r.status===304&&s.tag)&&!(r.status===200&&/javascript/.test(r.headers.get("Content-Type")||""))){
+        stop(s,true);return;
+      }
+      s.tag=r.headers.get("ETag")||s.tag;s.valid=Date.now()+10000;
+    }).catch(function(){stop(s,true);}).finally(function(){clearTimeout(timeout);s.auth=null;});
+  }
+  function draw(s){
+    if(s!==active)return;
+    if(live()!==s.display||Date.now()>s.valid||s.stream&&!s.stream.active){stop(s,true);return;}
+    if(s.valid-Date.now()<5000)proof(s);
+    var d=s.display,w=d.getWidth(),h=d.getHeight();
+    if(!w||!h||w*h>4194304||Math.max(w,h)>4096){stop(s,true);return;}
+    var now=performance.now();
+    // Bound both the flattened source and output. At most six frames/sec,
+    // and at most eight megapixels of source compositing per second.
+    if(now<s.next||!s.valid)return;
+    s.next=now+Math.max(1000/6,w*h/8000);
+    try{
+      var picture=d.flatten(),c=s.canvas,x=s.ctx;
+      var scale=Math.min(c.width/w,c.height/h),dw=w*scale,dh=h*scale;
+      x.fillStyle="black";x.fillRect(0,0,c.width,c.height);
+      x.drawImage(picture,(c.width-dw)/2,(c.height-dh)/2,dw,dh);
+      // A foreign-origin layer taints the output. Stop instead of serving a stale frame.
+      x.getImageData(0,0,1,1);
+      if(!s.stream){
+        s.stream=c.captureStream(6);
+        var track=s.stream.getVideoTracks()[0];
+        if(!track)throw Error();
+        track.addEventListener("ended",function(){stop(s,true);});
+        s.video.srcObject=s.stream;
+        s.video.play().catch(function(){stop(s,true);});
+      }
+    }catch(e){stop(s,true);}
+  }
+  function entered(s){
+    if(s!==active||!present(s.video))return;
+    clearTimeout(s.deadline);s.entered=true;
+    button.textContent="Exit picture in picture";button.setAttribute("aria-pressed","true");
+    menus("");
+  }
+  function open(s){
+    if(s!==active||live()!==s.display||!s.valid||Date.now()>s.valid||document.hidden){stop(s,true);return;}
+    var v=s.video;
+    if(v.readyState<1)return;
+    var api=method(v);
+    if(!api){stop(s,true);return;}
+    clearTimeout(s.deadline);
+    s.deadline=setTimeout(function(){if(!present(v))stop(s,true);else entered(s);},3500);
+    try{
+      if(api==="standard")v.requestPictureInPicture().then(function(){entered(s);},function(){stop(s,true);});
+      else v.webkitSetPresentationMode("picture-in-picture");
+    }catch(e){stop(s,true);}
+  }
+  button.addEventListener("click",function(e){
+    if(!e.isTrusted||document.hidden||nativeView())return;
+    if(active){
+      if(active.entered||present(active.video))stop(active,false);
+      else if(active.ready)open(active);
+      return;
+    }
+    var d=live(),v=document.createElement("video");
+    if(!d||!HTMLCanvasElement.prototype.captureStream||
+       (!document.pictureInPictureEnabled&&!v.webkitSetPresentationMode)){unavailable();return;}
+    var c=document.createElement("canvas"),w=d.getWidth(),h=d.getHeight();
+    var ratio=Math.min(1,960/Math.max(w,h),Math.sqrt(518400/(w*h)));
+    c.width=Math.max(1,Math.floor(w*ratio));c.height=Math.max(1,Math.floor(h*ratio));
+    var s=active={display:d,canvas:c,ctx:c.getContext("2d",{alpha:false}),video:v,
+        next:0,valid:0,stream:null,tag:"",entered:false,ready:false};
+    if(!s.ctx){stop(s,true);return;}
+    v.muted=true;v.defaultMuted=true;v.playsInline=true;v.autoplay=false;v.controls=false;
+    v.setAttribute("aria-hidden","true");v.tabIndex=-1;
+    v.style.cssText="position:fixed;inset:0;width:1px;height:1px;opacity:0;pointer-events:none";
+    document.body.appendChild(v);
+    button.textContent="Preparing PiP…";button.removeAttribute("aria-label");
+    v.addEventListener("loadedmetadata",function(){
+      if(active!==s)return;
+      s.ready=true;button.textContent="Open picture in picture";wake();
+      // Some WebKit versions consume activation while the first frame is prepared.
+      // In that case require another deliberate tap, never an automatic retry.
+      if(navigator.userActivation&&navigator.userActivation.isActive)open(s);
+    },{once:true});
+    v.addEventListener("enterpictureinpicture",function(){entered(s);});
+    v.addEventListener("leavepictureinpicture",function(){stop(s,false);});
+    v.addEventListener("webkitpresentationmodechanged",function(){
+      if(present(v))entered(s);else if(s.entered)stop(s,false);
+    });
+    v.addEventListener("error",function(){stop(s,true);});
+    s.deadline=setTimeout(function(){stop(s,true);},15000);
+    proof(s);s.tick=setInterval(function(){if(s.valid)draw(s);else if(live()!==d)stop(s,true);},100);
+    // Use only pre-existing idle-detection permission, never request a new grant.
+    if(window.IdleDetector&&navigator.permissions)navigator.permissions.query({name:"idle-detection"}).then(function(p){
+      if(s!==active||p.state!=="granted")return;
+      var lock=new IdleDetector();s.lock=new AbortController();
+      lock.addEventListener("change",function(){if(lock.screenState==="locked")stop(s,false);});
+      lock.start({threshold:60000,signal:s.lock.signal}).catch(function(){stop(s,false);});
+    }).catch(function(){});
+  });
+  new MutationObserver(refresh).observe(document.body,{attributes:true,attributeFilter:["data-stage"]});
+  new MutationObserver(refresh).observe(root,{attributes:true,attributeFilter:["data-mios-native-dock"]});
+  function end(){stop(active,false);}
+  window.addEventListener("pagehide",end);window.addEventListener("offline",end);
+  document.addEventListener("freeze",end);
+  f.addEventListener("load",end);
+  document.addEventListener("visibilitychange",function(){
+    if(document.hidden&&active&&!present(active.video))end();
+    else if(active)draw(active);
+  });
+  refresh();
+})();
+"""
+
 # The glass on-screen keyboard's CSS, injected once by MiosOsk.mount. Only shared Portal variables (glass_head or
 # /portal/glass.css must be on the page): the panel is the Portal glass, the keys its inner surfaces.
 _OSK_CSS = (
@@ -864,7 +1044,7 @@ def desktop_html(src: str, cfg: Json, palette: Json, title: str, signed_in: bool
     if embed:
         allow, controls, script = "autoplay", "", _EMBED_JS
     else:
-        allow, script = "clipboard-read; clipboard-write; fullscreen; keyboard-map; microphone; autoplay", _CONTROLS_JS
+        allow, script = "clipboard-read; clipboard-write; fullscreen; keyboard-map; microphone; autoplay", _CONTROLS_JS + _BROWSER_PIP_JS
         controls = (
             f'<nav id="bar" data-place="{place}" aria-label="Desktop toolbar">'
             '<button type="button" id="handle" aria-label="Show the toolbar" aria-expanded="true">&#8943;</button>'
@@ -880,6 +1060,7 @@ def desktop_html(src: str, cfg: Json, palette: Json, title: str, signed_in: bool
             '<button type="button" id="menu" aria-label="Guacamole menu: clipboard, files to download, input">Menu</button>'
             '<button type="button" id="again" aria-label="Reconnect">Reconnect</button>'
             '<button type="button" id="layout" aria-pressed="false">Fill screen (crop)</button>'
+            '<button type="button" id="pip" aria-pressed="false" hidden>Picture in picture</button>'
             '<button type="button" id="full" hidden>Full screen</button></div>'
             '<span id="mic" hidden role="status">' + MIC_ACTIVE_GLYPH + ' Microphone</span></nav>'
             '<textarea id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Type into the desktop"></textarea>'

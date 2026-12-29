@@ -327,6 +327,7 @@ class TestIosPortalThemesAndParity(unittest.TestCase):
         wv = _read("tools/mios-portal-ios/Sources/MiOSPortalApp/Web/PortalWebView.swift")
         self.assertIn("javaScriptCanOpenWindowsAutomatically = false", wv)
         self.assertIn("allowsLinkPreview = false", wv)
+        self.assertIn("allowsPictureInPictureMediaPlayback = true", wv)
         self.assertIn("cancelAuthenticationChallenge", wv)
         self.assertIn("PortalUriPolicy.evaluate", wv)
         self.assertIn("webViewWebContentProcessDidTerminate", wv)

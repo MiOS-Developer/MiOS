@@ -10,6 +10,8 @@ import java.nio.file.Paths;
 
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertThrows;
 
 /**
  * Static manifest and fast-start invariant gate for the MiOS Glass Android Launcher.
@@ -166,6 +168,15 @@ public class LauncherManifestInvariantsTest {
         assertFalse(css.contains("html:not(:has(.mh-shell)) body{"));
         assertTrue(css.contains("scroll-padding-top:56px;"));
         assertTrue(css.contains("scroll-padding-bottom:104px;"));
+    }
+
+    @Test
+    public void desktopPipPreservesAspectAndClampsExtremeWindows() {
+        assertArrayEquals(new int[]{1440,3120}, DesktopPip.aspect(1440,3120));
+        assertArrayEquals(new int[]{239,100}, DesktopPip.aspect(3200,600));
+        assertArrayEquals(new int[]{100,239}, DesktopPip.aspect(600,3200));
+        assertArrayEquals(new int[]{100,239}, DesktopPip.aspect(100,239));
+        assertThrows(IllegalArgumentException.class, () -> DesktopPip.aspect(0,1080));
     }
 
     @Test

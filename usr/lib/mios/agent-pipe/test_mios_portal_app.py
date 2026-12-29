@@ -569,6 +569,13 @@ else{
   window.remoteFrame=function(width,height){w=width;h=height;layer.width=w;layer.height=h;
     var x=layer.getContext("2d");x.fillStyle="#000";x.fillRect(0,0,w,h);};
   window.keys=[];
+  window.composites=0;
+  display.flatten=function(){
+    var copy=document.createElement("canvas");
+    copy.width=w;copy.height=h;copy.getContext("2d").drawImage(layer,0,0);
+    window.composites++;
+    return copy;
+  };
   var client={client:{sendKeyEvent:function(p,k){keys.push([p,k]);},getDisplay:function(){return display;}},
               clientState:{connectionState:"CONNECTING"},clientProperties:{autoFit:true,minScale:0.1,maxScale:3,scale:0.1}};
   window.guacProps=client.clientProperties;
@@ -712,6 +719,75 @@ class TestPhoneBrowser(unittest.TestCase):
             self.assertEqual(page.locator("body").get_attribute("data-display-adaptive"),"unverified")
             page.tap("#morebtn");page.tap("#layout")
             self.assertFalse(frame.evaluate("()=>window.guacProps.autoFit"))
+        finally:
+            ctx.close()
+
+    def test_pip_composites_the_current_display_and_releases_on_revocation(self):
+        ctx = self.browser.new_context(viewport={"width":1100,"height":700})
+        try:
+            page = ctx.new_page()
+            authorized = [True]
+            page.route("**/portal/home.js", lambda route: route.fulfill(
+                status=200 if authorized[0] else 401, content_type="application/javascript", body=""))
+            # Only the host PiP transition is simulated. The canvas, captured
+            # video track, compositing and original Guacamole fixture are real.
+            page.add_init_script("""(() => {
+                Object.defineProperty(document,'pictureInPictureEnabled',{value:true});
+                Object.defineProperty(document,'pictureInPictureElement',{get:()=>window.pipVideo||null});
+                HTMLVideoElement.prototype.requestPictureInPicture=function(){
+                    window.pipVideo=this;
+                    window.pipTrack=this.srcObject.getVideoTracks()[0];
+                    this.dispatchEvent(new Event('enterpictureinpicture'));
+                    return Promise.resolve({});
+                };
+                document.exitPictureInPicture=async()=>{
+                    const video=window.pipVideo;window.pipVideo=null;
+                    video.dispatchEvent(new Event('leavepictureinpicture'));
+                };
+            })()""")
+            page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/wide.html")
+            page.wait_for_function("document.body.dataset.stage==='ok'")
+            frame=page.frame_locator("#stream").locator("body")
+            identity=frame.evaluate("()=>performance.timeOrigin")
+            self.assertEqual(frame.evaluate("()=>window.composites"),0)
+            page.locator("#handle").click()
+            page.locator("#pip").click()
+            page.wait_for_function("window.pipVideo || document.querySelector('#pip').textContent==='Open picture in picture'",timeout=6000)
+            if not page.evaluate("!!window.pipVideo"):
+                page.locator("#handle").click()
+                page.locator("#pip").click()
+            page.wait_for_function("window.pipVideo && window.pipVideo.videoWidth>0 && window.pipVideo.muted",timeout=5000)
+            page.wait_for_function("document.querySelector('#stream').contentWindow.composites>=3",timeout=5000)
+            self.assertEqual(page.evaluate("document.querySelectorAll('iframe').length"),1)
+            self.assertEqual(page.evaluate("pipTrack.readyState"),"live")
+            self.assertLessEqual(page.evaluate("pipVideo.videoWidth*pipVideo.videoHeight"),518400)
+            authorized[0]=False
+            page.wait_for_function("!window.pipVideo && !document.querySelector('video')",timeout=12000)
+            self.assertEqual(page.evaluate("pipTrack.readyState"),"ended")
+            self.assertEqual(frame.evaluate("()=>performance.timeOrigin"),identity)
+        finally:
+            ctx.close()
+
+    def test_webkit_pip_rejection_never_claims_visibility(self):
+        ctx = self.browser.new_context(viewport={"width":1100,"height":700})
+        try:
+            page=ctx.new_page()
+            page.route("**/portal/home.js",lambda route:route.fulfill(status=200,content_type="application/javascript",body=""))
+            page.add_init_script("""(() => {
+                Object.defineProperty(document,'pictureInPictureEnabled',{value:false});
+                HTMLVideoElement.prototype.webkitSupportsPresentationMode=()=>true;
+                HTMLVideoElement.prototype.webkitSetPresentationMode=function(){throw Error("Unavailable");};
+            })()""")
+            page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/wide.html")
+            page.wait_for_function("document.body.dataset.stage==='ok'")
+            page.locator("#handle").click();page.locator("#pip").click()
+            page.wait_for_function("!document.querySelector('video') || document.querySelector('#pip').textContent==='Open picture in picture'",timeout=6000)
+            if page.evaluate("!!document.querySelector('video')"):
+                page.locator("#handle").click();page.locator("#pip").click()
+            page.wait_for_function("document.querySelector('#pip').textContent==='PiP unavailable here'", timeout=6000)
+            self.assertEqual(page.locator("#pip").get_attribute("aria-pressed"),"false")
+            self.assertEqual(page.locator("video").count(),0)
+            self.assertEqual(page.locator("iframe").count(),1)
         finally:
             ctx.close()
 

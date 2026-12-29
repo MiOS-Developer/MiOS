@@ -182,4 +182,7 @@
     <string name="portal_media_permission_granted">Access allowed. Tap Start to begin this session.</string>
     <string name="portal_media_permission_denied">Access denied. No capture started.</string>
     <string name="portal_media_unavailable">Device unavailable. Check Android privacy controls or choose a different camera.</string>
+    <string name="desktop_pip">PiP</string>
+    <string name="desktop_pip_description">Open desktop in picture-in-picture</string>
+    <string name="desktop_pip_unavailable">Picture-in-picture is unavailable for this desktop</string>
 </resources>

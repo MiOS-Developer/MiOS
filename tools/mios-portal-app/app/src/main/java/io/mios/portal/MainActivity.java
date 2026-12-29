@@ -176,6 +176,11 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private FrameLayout bottomDockWrap;
     private boolean desktopOwnsDock;
     private String desktopGrid;
+    private DesktopPip desktopPip;
+
+    private boolean pinningDesktop() {
+        return desktopPip != null && desktopPip.busy();
+    }
     private FrameLayout bottomDock;
     private LinearLayout dockRow;
     private LinearLayout mediaDockRow;
@@ -361,6 +366,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         super.onResume();
         if (mediaPreview != null) mediaPreview.setForeground(true);
         resumed = true;
+        if (desktopPip != null) desktopPip.resumed(true);
         observeHomeNetwork();
         updateNativeWallpaper();
         updateLivingPulseSchedule();
@@ -379,6 +385,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     @Override
     protected void onPause() {
         resumed = false;
+        if (desktopPip != null) desktopPip.resumed(false);
         stopObservingHomeNetwork();
         uiHandler.removeCallbacks(nativeWallpaperIdle);
         nativeWallpaperInteracting = false;
@@ -398,6 +405,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (pinningDesktop()) return; // do not replace a pinned, authenticated client
         setIntent(intent);
         if (intent != null && ACTION_OPEN_PORTAL_HOME.equals(intent.getAction())) {
             openLauncherPortalHome();
@@ -418,6 +426,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        if (pinningDesktop()) return;
         closeMediaPreview();
         dockCropView = null;
         tokens = MiOSThemeTokens.resolve(this, prefs.getThemeMode(), prefs.isReducedTransparency());
@@ -430,6 +439,36 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             rebuildToolsPane();
         }
         scheduleBackdropCapture(60);
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean inPip, Configuration configuration) {
+        super.onPictureInPictureModeChanged(inPip, configuration);
+        if (desktopPip == null) return;
+        desktopPip.mode(inPip);
+        if (!inPip && !isFinishing()) {
+            tokens = MiOSThemeTokens.resolve(this, prefs.getThemeMode(), prefs.isReducedTransparency());
+            applyThemeAndGlass();
+            refreshChrome();
+            root.requestApplyInsets();
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        if (pinningDesktop()) desktopPip.conceal();
+        super.onStop();
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        return pinningDesktop() || super.dispatchTouchEvent(event);
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (pinningDesktop() && !event.isSystem()) return true;
+        return super.dispatchKeyEvent(event);
     }
 
     @Override
@@ -454,6 +493,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     @Override
     protected void onDestroy() {
         destroyed = true;
+        if (desktopPip != null) desktopPip.destroy();
         if (mediaPreview != null) mediaPreview.destroy();
         Choreographer.getInstance().removeFrameCallback(firstFrameCallback);
         uiHandler.removeCallbacksAndMessages(null);
@@ -1177,6 +1217,17 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         chromeOverlay.addView(bottomDockWrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         root.addView(chromeOverlay, matchParent());
+        if (DesktopPip.supported(this)) {
+            TextView pip = new TextView(this);
+            pip.setText(R.string.desktop_pip);
+            pip.setContentDescription(getString(R.string.desktop_pip_description));
+            pip.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsSmSp);
+            pip.setGravity(Gravity.CENTER);
+            pip.setFocusable(true);
+            root.addView(pip);
+            desktopPip = new DesktopPip(this, root, webContainer, chromeOverlay, pip);
+            desktopPip.place(insetTop, insetRight, tokens);
+        }
         root.addView(buildOmniboxOverlay(), matchParent());
         root.addView(buildTabSwitcherOverlay(), matchParent());
         root.addView(buildToolsOverlay(), matchParent());
@@ -1959,6 +2010,10 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     @SuppressWarnings("deprecation")
     private void setupInsets() {
         root.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (pinningDesktop()) {
+                return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                        ? WindowInsets.CONSUMED : insets.consumeSystemWindowInsets();
+            }
             boolean keyboardOpen;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 android.graphics.Insets sys = insets.getInsets(
@@ -1977,6 +2032,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 keyboardOpen = insetBottom > tokens.dp(120f);
             }
             chromeOverlay.setPadding(insetLeft, insetTop, insetRight, insetBottom);
+            if (desktopPip != null) desktopPip.place(insetTop, insetRight, tokens);
             // 100% edge-to-edge top-to-bottom WebView canvas behind status bar, cutout, and gesture bar
             webContainer.setPadding(0, 0, 0, keyboardOpen ? insetBottom : 0);
             webContainer.dispatchApplyWindowInsets(insets);
@@ -1986,6 +2042,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             }
             // Floating sheets must use the same IME state as the dock.
             applyOverlayInsets();
+            updateDesktopDock();
             applyWebSafeAreaInsetsToAll();
             scheduleBackdropCapture(32);
             return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
@@ -2262,6 +2319,10 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
 
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                if (pinningDesktop() && tabId == tabModel.getActiveTabId()) {
+                    desktopPip.conceal();
+                    return;
+                }
                 if (view == disconnectedHome) disconnectedHome = null;
                 if (view == firstPaintView && !PortalNativeBackdrop.isExactHomeGet(
                         firstPaintGetUrl, url, prefs.getPortalOrigin())) clearFirstPaintWatch(view);
@@ -2357,6 +2418,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
 
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                if (pinningDesktop() && tabId == tabModel.getActiveTabId()) desktopPip.conceal();
                 clearNativeWallpaper(view, false);
                 clearFirstPaintWatch(view);
                 webContainer.removeView(view);
@@ -2600,6 +2662,9 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         boolean changed = desktopOwnsDock != owns;
         desktopOwnsDock = owns;
         bottomDockWrap.setVisibility(imeVisible || owns ? View.GONE : View.VISIBLE);
+        if (desktopPip != null) {
+            desktopPip.select(owns && !imeVisible ? view : null, prefs.getPortalOrigin());
+        }
         if (changed && view != null) applyWebSafeAreaInsets(view);
     }
 
