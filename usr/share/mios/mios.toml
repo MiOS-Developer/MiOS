@@ -19132,6 +19132,17 @@ extra = []
 [deploy.artifacts.iso]
 minsize = "150 GiB"
 
+[build.fapolicyd]
+# Source-only backport. Keep signing, image admission and running policy separate.
+dist = ".fc45"
+source_evr = "0:2.0.2-1.fc45"
+source_fingerprint = "4F50A6114CD5C6976A7F1179655A4B02F577861E"
+source_sha256 = "b6f4282f384aa709dafc27ac8b5c9eafc7fcfc6d46b3472943833daefec06661"
+patch = "fapolicyd-v2.0.2-monotonic-defer-sweep.patch"
+patch_sha256 = "6bf59e2811f107376f504b56ed18fbef90aa2b1ce5f0941f9bde00135fd9a805"
+release_suffix = "mios1"
+spec_sha256 = "cdc777f3205b99729c548fb745ae604c4b7d143d630d87948e8e3028c0b61c0e"
+
 # Exact custom RPMs remain available for verified mutable RPMDB transactions.
 # The public key identifies the local fleet build authority; private material is
 # provided only through the named Podman build secret and never enters source.

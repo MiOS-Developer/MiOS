@@ -1,0 +1,215 @@
+diff --git a/src/daemon/decision-worker.c b/src/daemon/decision-worker.c
+index 145697b..8e11b0a 100644
+--- a/src/daemon/decision-worker.c
++++ b/src/daemon/decision-worker.c
+@@ -349,6 +349,60 @@ static int report_dequeue_timeout(struct decision_worker *worker,
+ 	return 1;
+ }
+ 
++/*
++ * defer_recheck_due - maintain the per-worker monotonic defer deadline.
++ * @deadline: next sweep time; zero means no sweep is scheduled.
++ * @now: current CLOCK_MONOTONIC time.
++ * @pending: whether the worker has deferred permission events.
++ *
++ * A successful dequeue must not move a pending deadline. Otherwise a
++ * busy queue of unrelated subjects can starve a deferred BUILDING eviction.
++ * Returns 1 to run a sweep, 0 to leave it scheduled.
++ */
++static int defer_recheck_due(struct timespec *deadline,
++		const struct timespec *now, int pending)
++{
++	if (!pending) {
++		*deadline = (struct timespec){ 0 };
++		return 0;
++	}
++
++	if (now->tv_sec < deadline->tv_sec ||
++	    (now->tv_sec == deadline->tv_sec &&
++	     now->tv_nsec < deadline->tv_nsec))
++		return 0;
++
++	*deadline = *now;
++	deadline->tv_sec += DEFER_RECHECK_INTERVAL_SEC;
++	return 1;
++}
++
++/*
++ * recheck_deferred_events - run a due sweep even on busy queue iterations.
++ * @worker: owner of the subject/defer state being checked.
++ * @rpt_is_stale: interval report dirty flag.
++ * @deadline: per-worker monotonic deadline.
++ *
++ * Avoid clock reads when there are no deferred events. On clock failure,
++ * retain progress by checking immediately rather than stranding events.
++ * Returns nothing.
++ */
++static void recheck_deferred_events(struct decision_worker *worker,
++		int *rpt_is_stale, struct timespec *deadline)
++{
++	int pending = decision_defer_has_events(worker_defer_queue(worker));
++	struct timespec now = { 0 };
++
++	if (pending && clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
++		*deadline = (struct timespec){ 0 };
++		release_ready_deferred_events(worker, rpt_is_stale);
++		return;
++	}
++
++	if (defer_recheck_due(deadline, &now, pending))
++		release_ready_deferred_events(worker, rpt_is_stale);
++}
++
+ /*
+  * setup_decision_worker - initialize one worker slot before threads start.
+  * @conf: daemon configuration.
+@@ -1694,6 +1748,16 @@ int test_notify_report_dequeue_timeout(const struct timespec *report_timeout,
+ 				      timeout);
+ }
+ 
++/*
++ * test_notify_defer_recheck_due - exercise the production monotonic schedule.
++ * Returns 1 if a sweep is due, 0 otherwise.
++ */
++int test_notify_defer_recheck_due(struct timespec *deadline,
++		const struct timespec *now, int pending)
++{
++	return defer_recheck_due(deadline, now, pending);
++}
++
+ /*
+  * test_notify_report_timer_destroy - release report timer state after tests.
+  *
+@@ -1765,6 +1829,7 @@ static void *decision_worker_main(void *arg)
+ 	// interval reporting state
+ 	int rpt_is_stale = 0;
+ 	struct timespec rpt_timeout;
++	struct timespec defer_deadline = { 0 };
+ 
+ 	// if an interval was configured, reports are enabled
+ 	if (owns_reports && rpt_interval)
+@@ -1788,18 +1853,22 @@ static void *decision_worker_main(void *arg)
+ 		 */
+ 		decision_timing_process_requests(&config);
+ 
++		/*
++		 * Check the independent monotonic deadline after both busy and
++		 * idle queue iterations, before waiting for another event.
++		 */
++		recheck_deferred_events(worker, &rpt_is_stale, &defer_deadline);
++
+ 		// if an interval has been configured
+ 		if (owns_reports && rpt_interval) {
+ 			struct timespec timeout;
+-			int timed_for_defer, timed_out;
++			int timed_out;
+ 
+ 			/*
+-			 * Never wait directly on rpt_timeout here. Deferred
+-			 * permission events need their independent stale-
+-			 * BUILDING recheck deadline.
++			 * Bound an idle wait by the defer recheck cadence.
++			 * The next loop checks the monotonic sweep deadline.
+ 			 */
+-			timed_for_defer = report_dequeue_timeout(worker,
+-					&rpt_timeout, &timeout);
++			report_dequeue_timeout(worker, &rpt_timeout, &timeout);
+ 			errno = 0;
+ 			rc = q_timed_dequeue(worker->queue, &event,
+ 					     &timeout);
+@@ -1849,15 +1918,11 @@ static void *decision_worker_main(void *arg)
+ 					}
+ 					rpt_timeout.tv_sec += rpt_interval;
+ 				}
+-				if (timed_for_defer && timed_out)
+-					release_ready_deferred_events(
+-						worker, &rpt_is_stale);
+ 				continue;
+ 			}
+ 			if (rc < 0)
+ 				continue;
+ 		} else {
+-			int timed_for_defer = 0;
+ 			struct timespec timeout;
+ 			unsigned int timeout_sec = HEALTH_MONITOR_INTERVAL_SEC;
+ 
+@@ -1869,8 +1934,6 @@ static void *decision_worker_main(void *arg)
+ 				errno = 0;
+ 				rc = q_timed_dequeue(worker->queue, &event,
+ 						     &timeout);
+-				timed_for_defer = decision_defer_has_events(
+-					&worker->context->defer_queue);
+ 			} else {
+ 				rc = q_dequeue(worker->queue, &event);
+ 			}
+@@ -1881,9 +1944,6 @@ static void *decision_worker_main(void *arg)
+ 							    memory_order_relaxed)) {
+ 					state_report_write(STATE_REPORT_SIGNAL);
+ 				}
+-				if (timed_for_defer && errno == ETIMEDOUT)
+-					release_ready_deferred_events(
+-						worker, &rpt_is_stale);
+ 				continue;
+ 			}
+ 			if (rc < 0)
+diff --git a/src/daemon/decision-worker.h b/src/daemon/decision-worker.h
+index d6b24c2..9d0f446 100644
+--- a/src/daemon/decision-worker.h
++++ b/src/daemon/decision-worker.h
+@@ -70,6 +70,8 @@ int test_notify_report_timer_init(unsigned int interval, struct timespec *timeou
+ 		struct itimerspec *timer);
+ int test_notify_report_dequeue_timeout(const struct timespec *report_timeout,
+ 		struct timespec *timeout);
++int test_notify_defer_recheck_due(struct timespec *deadline,
++		const struct timespec *now, int pending);
+ void test_notify_report_timer_destroy(void);
+ void test_notify_report_timer_disable(void);
+ int test_notify_report_timer_fd(void);
+diff --git a/src/tests/notify_test.c b/src/tests/notify_test.c
+index 2ca95c3..7a447c9 100644
+--- a/src/tests/notify_test.c
++++ b/src/tests/notify_test.c
+@@ -1269,6 +1269,8 @@ static void test_interval_report_defer_deadline(void)
+ {
+ 	decision_event_t event = { 0 };
+ 	struct timespec now, report_timeout, selected_timeout;
++	struct timespec monotonic = { .tv_sec = 100, .tv_nsec = 700000000 };
++	struct timespec deadline = { 0 };
+ 
+ 	CHECK(test_notify_defer_reset(1) == 0, 202,
+ 	      "[ERROR:202] report deadline defer reset failed");
+@@ -1300,6 +1302,34 @@ static void test_interval_report_defer_deadline(void)
+ 	      selected_timeout.tv_sec <= now.tv_sec + 1, 209,
+ 	      "[ERROR:209] report wait did not use defer recheck deadline");
+ 
++	/*
++	 * The same monotonic schedule is checked for each queue iteration
++	 * with or without a report timer. Simulate successful unrelated
++	 * dequeues throughout a defer interval: they cannot reset it.
++	 */
++	CHECK(!test_notify_defer_recheck_due(&deadline, &monotonic, 0) &&
++	      deadline.tv_sec == 0 && deadline.tv_nsec == 0, 220,
++	      "[ERROR:220] empty defer queue armed a sweep");
++	CHECK(test_notify_defer_recheck_due(&deadline, &monotonic, 1),
++	      221, "[ERROR:221] first deferred event missed sweep");
++	for (unsigned int i = 0; i < 10; i++) {
++		monotonic.tv_nsec += 100000000;
++		if (monotonic.tv_nsec == 1000000000) {
++			monotonic.tv_sec++;
++			monotonic.tv_nsec = 0;
++		}
++		CHECK(test_notify_defer_recheck_due(&deadline, &monotonic, 1)
++		      == (i == 9), 222,
++		      "[ERROR:222] busy iterations changed defer cadence");
++	}
++	CHECK(!test_notify_defer_recheck_due(&deadline, &monotonic, 1),
++	      223, "[ERROR:223] duplicate sweep within defer interval");
++	CHECK(!test_notify_defer_recheck_due(&deadline, &monotonic, 0) &&
++	      deadline.tv_sec == 0 && deadline.tv_nsec == 0, 224,
++	      "[ERROR:224] empty defer queue retained deadline");
++	CHECK(test_notify_defer_recheck_due(&deadline, &monotonic, 1),
++	      225, "[ERROR:225] new deferred queue did not rearm sweep");
++
+ 	test_notify_defer_destroy();
+ }
+ 
