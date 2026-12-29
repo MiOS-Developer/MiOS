@@ -417,7 +417,6 @@ QS.Scope {
         }
         property int keyboardHeldHeight: 0
         onKeyboardHeightChanged: if (keyboardHeight > 0) keyboardHeldHeight = keyboardHeight
-        readonly property real compactVisualHeight: theme.dockHeight + keyboardReveal
         readonly property bool reserveNone: (root.autohide && !keyboardOpen) || !visible || root.fullscreen
         readonly property real tileWidth: {
             const usual = theme.dockHeight - Glass.gap
@@ -499,19 +498,44 @@ QS.Scope {
         margins.bottom: Math.round(Glass.gap * ui)
         visible: !reserveRebuild && ((root.revealed && (!root.fullscreen || root.fullscreenReveal)) || expanded || drawerProgress > 0
                                      || keyboardReveal > 0)
-        // Expanding keeps the bar's width ([desktop.dock].expand_min_width_px floor) and grows the panel upward from the
-        // bar to DockConfig.expandedHeight (an SSOT fraction of the output, clamped, never past the top bar).
-        readonly property real barWidth: keyboardReveal > 0 ? screenW - 2 * Glass.gap : Math.min(screenW - 2 * Glass.gap, tiles.implicitWidth + 2 * Glass.gap)
+        // The layer geometry has one semantic target for each axis; animated drawer/keyboard values only draw content.
+        // In particular, keyboardReveal > 0 switched the bar to fullscreen on the first animation tick, then changed
+        // the drawer's own width and height targets again on every tick. Keep the two transitions independent.
+        readonly property real barWidth: keyboardOpen ? screenW - 2 * Glass.gap : Math.min(screenW - 2 * Glass.gap, tiles.implicitWidth + 2 * Glass.gap)
         readonly property real expandedWidth: Math.min(screenW - 2 * Glass.gap, Math.max(barWidth, DockConfig.expandMinWidth))
         readonly property real expandedReserved: theme.topHeight + 4 * Glass.gap
         readonly property real expandedHeight: DockConfig.expandedHeight(screenH, expandedReserved)
         // An open keyboard adds its height to the expanded dock, still never past the top bar, so the panel's rows (search,
         // targets, windows, the Apps / Services / Swarm / Terminals tabs) stay above the keyboard instead of under it.
         readonly property bool toggleKeyboardShown: root.oskWanted && !keyboardHeight
-        readonly property real expandedTarget: Math.min(expandedHeight + keyboardReveal + (toggleKeyboardShown ? DockConfig.oskHeight : 0),
+        readonly property real expandedTarget: Math.min(expandedHeight + keyboardHeight + (toggleKeyboardShown ? DockConfig.oskHeight : 0),
                                                         Math.max(expandedHeight, screenH - expandedReserved))
-        implicitWidth: Math.round(ui * (barWidth + (expandedWidth - barWidth) * drawerProgress))
-        implicitHeight: Math.round(ui * (compactVisualHeight + Math.max(0, expandedTarget - compactVisualHeight) * drawerProgress))
+        readonly property real targetWidth: expanded ? expandedWidth : barWidth
+        readonly property real targetHeight: expanded ? Math.max(compactHeight, expandedTarget) : compactHeight
+        property real visualWidth: targetWidth
+        property real visualHeight: targetHeight
+        // Qt retargets from the current value on an interruption. No target reads either animated progress; the
+        // compositor receives one width/height trajectory even while focus opens or dismisses the dock's keyboard.
+        Behavior on visualWidth {
+            id: widthMotion
+            readonly property bool entering: widthMotion.targetValue > dock.visualWidth
+            NumberAnimation {
+                duration: DockConfig.motionDuration(widthMotion.entering ? DockConfig.expandMs : DockConfig.collapseMs)
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: widthMotion.entering ? DockConfig.expandSpline : DockConfig.collapseSpline
+            }
+        }
+        Behavior on visualHeight {
+            id: heightMotion
+            readonly property bool entering: heightMotion.targetValue > dock.visualHeight
+            NumberAnimation {
+                duration: DockConfig.motionDuration(heightMotion.entering ? DockConfig.expandMs : DockConfig.collapseMs)
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: heightMotion.entering ? DockConfig.expandSpline : DockConfig.collapseSpline
+            }
+        }
+        implicitWidth: Math.round(ui * visualWidth)
+        implicitHeight: Math.round(ui * visualHeight)
         // Windows sit above the dock; the drawer morph overlays them (the drawer never grows the zone). The keyboard
         // does: while it is open the zone covers it, auto-hide included, so tiled windows shrink above it.
         // Auto-hide otherwise reserves nothing here: DockHotZone holds one edge margin so windows stop where the top gap does.
@@ -698,16 +722,14 @@ QS.Scope {
                 // Expanded: the panel grows upward out of the bar at the bar's width (DockExpanded.qml).
                 DockExpanded {
                     id: expandedPanel
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.top: parent.top
-                    // Above the text-field keyboard while it shows. Not anchored to the keyboard item: that keeps its last
-                    // height after it closes, which left a keyboard-sized gap under the panel.
+                    // Lay out the grid and live previews at target dimensions, not every intermediate layer configure.
+                    // The expanding glass clips that stable layout. The keyboard may move it, but never reflows it at
+                    // animation cadence. Keep the settled geometry and bottom attachment identical to the old layout.
+                    anchors.horizontalCenter: parent.horizontalCenter
                     anchors.bottom: tiles.top
                     anchors.bottomMargin: dock.keyboardReveal
-                    anchors.leftMargin: Glass.gap
-                    anchors.rightMargin: Glass.gap
-                    anchors.topMargin: Glass.gap
+                    width: Math.max(0, dock.expandedWidth - 2 * Glass.gap)
+                    height: Math.max(0, Math.max(dock.compactHeight, dock.expandedTarget) - dock.compactHeight - Glass.gap)
                     visible: dock.drawerProgress > 0
                     opacity: dock.drawerProgress
                     theme: dock.theme
@@ -722,8 +744,9 @@ QS.Scope {
 
                 VirtualKeyboard {
                     id: mobileKeys
-                    anchors.left: parent.left
-                    anchors.right: parent.right
+                    // Keep key geometry stable while the dock reveals it; the visual glass clips the keyboard.
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: Math.max(0, dock.screenW - 2 * Glass.gap)
                     anchors.bottom: tiles.top
                     height: dock.keyboardHeldHeight
                     visible: dock.keyboardReveal > 0
