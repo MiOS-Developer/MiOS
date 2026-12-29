@@ -7607,7 +7607,7 @@ shoulder_dot_px = 14
 app_menu = true
 island_motion = "fadeIn"
 island_date_format = "d MMM"
-island_yield = ["workspaces", "fps", "date", "sound", "notifications"]
+island_yield = ["workspaces", "sysmon", "network", "power", "notifications", "brightness", "sound", "fps", "batteries", "remote", "settings", "date", "clock"]
 island_hold = ["windowsOut", "fadeOut"]
 window_controls = [
 { label = "Close", icon = "✕", action = "hyprctl dispatch 'hl.dsp.window.close({window = \"address:{address}\"})'" },
@@ -7620,7 +7620,7 @@ applies_to = ["remote"]
 min_aspect = 2.0
 keyboard_max_aspect = 1.6
 height_per_width = 0.127
-hide = ["clock", "network"]
+hide = []
 [desktop.mobile.remote_effects]
 enabled = false
 applies_to = ["remote"]

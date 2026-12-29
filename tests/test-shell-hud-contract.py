@@ -160,7 +160,7 @@ WHEEL_CASES = [  # (label, volume, muted, max, deltas) -> expected (volume, mute
 
 def function_text(qml: str, name: str) -> str:
     """The source of `function <name>(...) { ... }` (brace-matched) from a QML file."""
-    start = re.search(r"\n\s*function " + re.escape(name) + r"\(deltaY\)\s*\{", qml)
+    start = re.search(r"\n\s*function " + re.escape(name) + r"\([^()]*\)\s*\{", qml)
     if not start:
         raise AssertionError(f"function {name} not found")
     i = qml.index("{", start.start())
@@ -330,44 +330,115 @@ assert.equal(handset.files,true);
         self.assertIn("duration: DockConfig.motionDuration(mp.duration)", read(os.path.join(QS, "MeltPopup.qml")))
 
     def test_compact_clock_and_date_stay_centered_during_volume_reveal(self):
-        """Exercise the actual row planner with and without the meter and device button."""
+        """Use the real QML admission and placement code for narrow and wide HUDs."""
+        import json
         import shutil
         if not shutil.which("node"):
             self.skipTest("node is needed to run the QML helpers")
         q = read(os.path.join(QS, "PanelWindow.qml"))
         plan = q.split("readonly property var plan: {", 1)[1].split("function pos(key)", 1)[0].rstrip()
         self.assertTrue(plan.endswith("}"))
-        js = r"""
+        mobile = ssot()["desktop"]["mobile"]
+        self.assertEqual(mobile["status_area"]["hide"], [])
+        self.assertNotIn("statusCfg.hide", q)
+        self.assertIn("headerOn ? statusInset", q)
+        self.assertIn("Mobile.statusInset(screen.name)", q)
+        self.assertNotIn("Sysmon.mobileItems", q)
+        self.assertIn("text: pill.displayMode", q)
+        self.assertIn("readonly property bool compactHud: true", q)
+        self.assertIn("model: morePanel.entries", q)
+        js = function_text(q, "fitHud") + "\nconst priority=" + json.dumps(mobile["island_yield"]) + r"""
 const assert = require("node:assert/strict");
 const Glass = {hairline:1, gap:8, bar:28}, spacing=2;
-const elements = {}, soundGlyph={visible:true, width:28, fullWidth:57};
-const pill={compactHud:true, mobile:false, outputWidth:2560, ui:1,
-    hudGroups:[["fps","brightness","sound"],["clock","date"],["batteries","settings","power","notifications"]]};
-for (const [name,width] of Object.entries({fps:52,brightness:28,clock:62,date:47,batteries:28,settings:28,power:28,notifications:28}))
-    elements[name]={visible:true,width};
-elements.sound=soundGlyph;
+const elements={}, soundGlyph={visible:true, width:28, fullWidth:57};
+const pill={hudGroups:[["fps","brightness","sound","network","workspaces","sysmon"],
+    ["clock","date"],["batteries","remote","settings","power","notifications"]]};
 function planRow(){
 """ + plan + r"""
-for (const meter of [false,true]) for(const device of [false,true]) {
-    elements.fps.visible=pill.sharingMeter=meter;
-    elements.batteries.visible=device;
+function verify(sizes, room, groups=pill.hudGroups) {
+    pill.hudRoom=room;
+    pill.fittedHud=fitHud(groups,sizes,room,spacing,Glass.bar,Glass.hairline,soundGlyph.fullWidth,priority);
+    const {groups:visible,overflow}=pill.fittedHud;
+    const active=visible.flat(), keys=groups.flat().filter(k=>sizes[k]>0);
+    assert.deepEqual(active.filter(k=>k!=="more").concat(overflow).sort(),keys.slice().sort());
+    assert.equal(active.includes("more"),overflow.length>0);
+    assert.deepEqual(overflow,keys.filter(k=>!active.includes(k)));
+    for (let i=0;i<3;i++) assert.deepEqual(visible[i].filter(k=>k!=="more"),
+        groups[i].filter(k=>active.includes(k)));
+    pill.sharingMeter=visible.some(b=>b.includes("fps") && b.includes("sound"));
+    for (const k of active) elements[k]={visible:true,width:k==="more"?Glass.bar:sizes[k]};
     let stable;
     for(let width=28;width<=57;width++){
-        soundGlyph.width=width;
-        elements.fps.width=52-(meter ? width-28 : 0);
+        if(active.includes("sound")) elements.sound.width=width;
+        if(active.includes("fps")) elements.fps.width=sizes.fps-(pill.sharingMeter?width-28:0);
         const p=planRow(), x=p.x;
-        if (stable===undefined)stable=p.width;
+        if(stable===undefined) stable=p.width;
         assert.equal(p.width,stable);
-        assert.ok(Math.abs((x.clock+x.date+elements.date.width)/2-p.width/2)<=1);
+        assert.ok(p.width<=room,JSON.stringify({p,room,sizes,visible}));
+        if (visible[1].length===2 && visible[1][0]==="clock" && visible[1][1]==="date")
+            assert.ok(Math.abs((x.clock+x.date+elements.date.width)/2-p.width/2)<=1);
         let end=0;
-        for(const key of pill.hudGroups.flat()){
-            if(!elements[key].visible)continue;
-            assert.ok(x[key]>=end);
+        for(const key of active){
+            assert.ok(elements[key].width>=Glass.bar);
+            assert.ok(x[key]>=end,JSON.stringify({p,visible,end,key}));
             end=x[key]+elements[key].width;
         }
         assert.ok(end<=p.width+0.5);
     }
+    return pill.fittedHud;
 }
+const saved={sysmon:28,clock:39,date:47,remote:28,settings:28,power:28,notifications:28};
+for (const room of [366-16-12,393-16-12,1174,2528]) {
+    const p=verify(saved,room);
+    assert.deepEqual(p.overflow,[]);
+    assert.deepEqual(p.groups,[["sysmon"],["clock","date"],["remote","settings","power","notifications"]]);
+}
+for(const fps of [0,57]) for(const batteries of [0,28]) for(const remote of [0,28]) {
+    const sizes={fps,brightness:28,sound:28,network:28,clock:65,date:47,
+                 batteries,remote,settings:28,power:28,notifications:28};
+    for (const room of [28,60,95,140,180,206,238,282,338,365,490,2528]) {
+        const p=verify(sizes,room);
+        if (room>=180) assert.deepEqual(p.groups[1],["clock","date"]);
+        if (room>=490) assert.deepEqual(p.overflow,[]);
+    }
+}
+const custom=[["notifications","network"],["date","clock"],["power","remote","settings","sysmon"]];
+for(const room of [64,192,338,600])verify(saved,room,custom);
+"""
+        subprocess.run(["node", "-"], input=js, text=True, check=True, timeout=10)
+
+    def test_remote_output_rate_is_scoped_to_its_source(self):
+        import shutil
+        if not shutil.which("node"):
+            self.skipTest("node is needed to run the QML helpers")
+        q = read(os.path.join(QS, "Config.qml"))
+        js = "\n".join(function_text(q, n) for n in ("isRemoteOutput", "reportsDelivery", "fpsFor"))
+        js += r"""
+const assert = require("node:assert/strict");
+const rdpOutput="rdp", MiOS={Mobile:{outputs:{desk:{origin:"local"},phone:{origin:"remote"}}}};
+let remoteAttached=false, rdpStats={output:"rdp",fps:59.94};
+const frameOutputs=[{name:"desk",rendered_fps:144},{name:"phone",rendered_fps:28.6},
+                    {name:"rdp",rendered_fps:120},{name:"bad",rendered_fps:null}];
+assert.equal(fpsFor("desk"),144);
+assert.equal(fpsFor("phone"),29);
+assert.equal(fpsFor("rdp"),-1);
+assert.equal(fpsFor("unknown"),-1);
+assert.equal(fpsFor("bad"),-1);
+remoteAttached=true;
+assert.equal(fpsFor("rdp"),59.94);
+assert.equal(fpsFor("rdp-other"),-1);
+assert.equal(fpsFor("phone"),29);
+rdpStats.output="phone";
+assert.equal(fpsFor("phone"),59.94);
+assert.equal(fpsFor("desk"),144);
+for(const rate of [null,-1,Infinity,"",undefined]){
+    rdpStats.fps=rate;
+    assert.equal(fpsFor("phone"),-1);
+}
+rdpStats.fps=0;
+assert.equal(fpsFor("phone"),0);
+remoteAttached=false;
+assert.equal(fpsFor("phone"),29);
 """
         subprocess.run(["node", "-"], input=js, text=True, check=True, timeout=10)
 

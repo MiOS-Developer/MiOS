@@ -21407,8 +21407,8 @@ poweroff       = "systemctl poweroff"
 [desktop.topbar.sysmon]
 enabled             = true
 interval_ms         = 1000                                  # one sample per tick (>= 500); 1 Hz keeps the shell's cost negligible
-items               = ["cpu", "ram", "gpu", "temp", "net"]  # desktop island
-mobile_items        = ["cpu", "ram", "gpu", "temp", "net"]  # mobile island (compact); dropped from the end when the room between the window tabs is too narrow
+items               = ["cpu", "ram", "gpu", "temp", "net"]  # full monitor readings
+mobile_items        = ["cpu", "ram", "gpu", "temp", "net"]  # compact monitor and terminal readout
 hover_details       = true                                  # desktop: hovering the items opens their details (a click or tap always toggles them)
 warn_pct            = 85                                    # cpu/ram/gpu at or above: [colors] warning
 warn_temp_c         = 85                                    # hottest temperature at or above: [colors] warning
@@ -21522,7 +21522,7 @@ app_menu             = true             # right dot opens the focused app's expo
 # the island_hold leaves have run, so it never runs under a tab.
 island_motion        = "fadeIn"                   # [desktop.hyprland] animations leaf the island moves on (the curve the tabs rise on)
 island_date_format   = "d MMM"                    # the island's date, shorter than [desktop.topbar].date_format to fit between the tabs
-island_yield         = ["workspaces", "fps", "date", "sound", "brightness", "notifications"]   # island items that give way, in this order, where the room between the tabs is too small for all
+island_yield         = ["workspaces", "sysmon", "network", "power", "notifications", "brightness", "sound", "fps", "batteries", "remote", "settings", "date", "clock"]   # prefer moving these controls to More, keeping the clock and date last
 island_hold          = ["windowsOut", "fadeOut"]  # leaves that must have run (a closing window and its tabs melting) before it widens
 # Left-dot window controls, in order. {address} is the target window (0x...), validated by the shell.
 window_controls = [
@@ -21543,7 +21543,7 @@ applies_to          = ["remote"]             # which outputs: "local" and/or "re
 min_aspect          = 2.0                    # upright and at least this height / width = a whole phone screen with a cutout
 keyboard_max_aspect = 1.6                    # shorter than this after a whole screen = the phone's keyboard is open; the cutout is still there
 height_per_width    = 0.127                  # height of the phone's status line as a share of the output's width
-hide                = ["clock", "network"]   # island items the phone's status line already shows
+hide                = []                     # retained for older readers. Visibility comes from desktop.topbar.visibility
 
 # Cheaper glass for windows on remote outputs (the RDP display): rendered and captured up to [remote.rdp].target_hz
 # while HDMI keeps its refresh, so it must cost less GPU per frame. mios-gen defines hyprglass preset `preset` as a copy of

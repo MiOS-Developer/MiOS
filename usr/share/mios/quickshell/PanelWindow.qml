@@ -1,10 +1,9 @@
-// AI-hint: MiOS status island. Width follows its live contents: drawer mark, workspace, network/sound/battery, system
-// monitor (Sysmon.qml: CPU, RAM, GPU, hottest temperature, network rate, [desktop.topbar.sysmon]; hover or tap opens
-// its details), frames per second ("<output> FPS/<focused window> FPS", the window part from mios-pacing's
-// focused-window meter, hidden when unknown), brief date (opens a native calendar),
-// SSOT 12/24-hour clock, and a power menu with settings and account. Every command and format
-// resolves from [desktop.topbar] through the SSOT bridge. Popups grow out of their trigger and melt
-// back into it (MeltPopup.qml, [desktop.topbar] popup_ms); IPC target "topbar" opens them headlessly.
+// AI-hint: One status island for every output. The user's three HUD groups keep a centered clock and date,
+// display mode, volume, frame meter, device status and actions. Overflow opens below the island. A system
+// monitor button (or the frame meter) opens the full readings without replacing the HUD with sensor values.
+// A named remote stream reports delivered FPS. Other seats report only that output's renderer.
+// Commands, formats and visibility resolve through [desktop.topbar]. Popups use MeltPopup.qml and
+// [desktop.topbar] popup_ms. The "topbar" IPC target reports the rendered controls and their geometry.
 // Mobile layout profile ([desktop.mobile], Mobile.qml): on a portrait or phone-sized output the surface spans the
 // output's top row and the island fills the room between the window-controls tabs of the windows shown there, one
 // global edge margin clear of each tab ([theme.shell] edge_margin_px), at the global top margin and bar height, with
@@ -52,37 +51,43 @@ QS.PanelWindow {
     property QtObject theme: Theme {}
     readonly property var bar: theme.topbar || ({})
     readonly property var commands: bar.commands || ({})
-    property string popup: ""   // "", "calendar" or "power"
+    property string popup: ""   // the single pinned HUD panel
     readonly property int popupMs: bar.popup_ms !== undefined ? bar.popup_ms : 200
     readonly property bool onFocusedScreen: !Hyprland.focusedMonitor || Hyprland.focusedMonitor.name === screen.name
     readonly property var hudGroups: DockLamp.activeLayout.hud
     readonly property var baseHud: DockLamp.layoutDefaults.hud
     readonly property var baseDock: DockLamp.layoutDefaults.dock
-    // One band of fixed touch cells on each side. The meter lends its secondary
-    // digits to the volume readout, keeping the center and outside edges still.
-    readonly property bool compactHud: !mobile && !remoteFrames
-    readonly property bool sharingMeter: compactHud && fpsGlyph.visible && soundGlyph.visible
-        && hudGroups.some(keys => keys.includes("fps") && keys.includes("sound"))
+    // One compact layout on every output. A remote client's delivered rate is
+    // distinct from the renderer for its virtual monitor and from a local monitor.
+    readonly property bool compactHud: true
+    readonly property bool sharingMeter: fittedHud.groups.some(keys => keys.includes("fps") && keys.includes("sound"))
     readonly property real meterLoan: sharingMeter ? soundGlyph.width - Glass.bar : 0
     readonly property string compactFps: outputFps < 0 ? "—"
-        : String(outputFps) + (soundGlyph.revealAmount > 0 ? "" : windowFps >= 0 ? "/" + windowFps : " FPS")
+        : sharingMeter && soundGlyph.revealAmount > 0 ? String(Math.round(outputFps))
+        : remoteFrames ? outputFps.toFixed(1) : String(outputFps) + (windowFps >= 0 ? "/" + windowFps : " FPS")
     function shown(key) {
         if (editor.editing && typeof editor.hidden[key] === "boolean") return editor.hidden[key]
         if (editor.editing && editor.visibilityPage && typeof editor.seedVisible[key] === "boolean")
             return editor.seedVisible[key]
-        if (headerOn && Array.isArray(statusCfg.hide) && statusCfg.hide.indexOf(key) >= 0) return false
         return typeof shellState.topbarShown === "function" ? shellState.topbarShown(key) : (!bar.visibility || bar.visibility[key] !== false)
     }
-    readonly property real outputFps: typeof shellState.fpsFor === "function" ? shellState.fpsFor(screen.name) : -1
-    // The focused window's own frame rate beside the output's: "<host> FPS/<window> FPS"; the window part is hidden
-    // when unknown and on mobile, which shows one window (mios-pacing's focused-window meter; only the island of the window's output shows it).
-    readonly property real windowFps: !mobile && typeof shellState.windowFpsFor === "function" ? shellState.windowFpsFor(screen.name) : -1
+    readonly property bool remoteFrames: !!screen && (typeof shellState.reportsDelivery === "function"
+        ? shellState.reportsDelivery(screen.name) : typeof shellState.isRemoteOutput === "function" && shellState.isRemoteOutput(screen.name))
+    readonly property bool remoteSeat: remoteFrames || (!!screen && Mobile.outputs[screen.name]?.origin === "remote")
+    readonly property bool attachedHere: shellState.remoteAttached === true
+        && (!remoteSeat || (!!screen && (shellState.rdpStats || {}).output === screen.name))
+    readonly property bool remoteAwake: remoteSeat && hyprMonitor?.lastIpcObject?.dpmsStatus === true
+    readonly property string remoteLabel: attachedHere ? qsTr("Remote device connected")
+        : remoteAwake ? qsTr("Remote display active") : qsTr("Remote display")
+    readonly property real outputFps: screen && typeof shellState.fpsFor === "function" ? shellState.fpsFor(screen.name) : -1
+    readonly property real windowFps: !remoteSeat && screen && typeof shellState.windowFpsFor === "function" ? shellState.windowFpsFor(screen.name) : -1
     readonly property string fpsText: (remoteFrames ? (outputFps >= 0 ? outputFps.toFixed(1) + " RDP FPS" : "RDP FPS —")
                                                     : (outputFps >= 0 ? outputFps + " FPS" : "FPS —"))
                                       + (windowFps >= 0 ? "/" + windowFps + " FPS" : "")
-    // Reserve the digit columns, keeping the sampled strings and their visibility unchanged.
-    readonly property real fpsSlotWidth: Math.ceil(fpsMetrics.advanceWidth)
-    readonly property bool remoteFrames: typeof shellState.isRemoteOutput === "function" && shellState.isRemoteOutput(screen.name)
+    readonly property string fpsLabel: remoteSeat && !remoteFrames ? qsTr("Remote render · %1").arg(fpsText) : fpsText
+    readonly property real fpsSlotWidth: Math.max(Math.ceil(fpsMetrics.advanceWidth),
+        shown("sound") && sink && sink.audio && hudGroups.some(b => b.includes("fps") && b.includes("sound"))
+            ? soundGlyph.fullWidth : Glass.bar)
     property bool batteryHoverOpen: false
     property bool batteryPanelHovered: false
     readonly property bool batteryHovering: batteryItemsHover.hovered || batteryPanelHovered
@@ -143,9 +148,7 @@ QS.PanelWindow {
     readonly property real islandHeight: Math.round(rowHeight * ui)
     readonly property real tabBarHeight: Glass.barHeight
     // ---- the phone's status line over the picture ([desktop.mobile.status_area], Mobile.statusInset) --------------
-    // The bar is the usual one, moved down under the phone's own clock, camera cutout and battery; the wallpaper shows
-    // behind those. It leaves out the items the phone already shows.
-    readonly property var statusCfg: (screen ? Mobile.statusCfg(screen.name) : null) || ({})
+    // The cutout changes the usable rectangle only. Item visibility belongs to the shared HUD profile.
     readonly property int statusInset: screen ? Mobile.statusInset(screen.name) : 0
     readonly property bool headerOn: mobile && statusInset > 0 && !overFullscreen
     // The controls-tab boxes (fillets excluded) of a window from its goal geometry, by the plugin's own rule
@@ -302,50 +305,115 @@ QS.PanelWindow {
     Timer { id: islandHold; interval: Math.max(1, pill.islandHoldMs); onTriggered: pill.animateIsland() }
     // The focused window's tabs anchor the window-menu popups (and are drawn here in the fallback).
     readonly property var targetTabs: tabsOf(target)
-    // Mobile: every item of the desktop's island stands in the row; where the room between the tabs is too small for all
-    // of them, those of [desktop.mobile].island_yield give way, in that order.
-    readonly property var yielded: {
-        const order = Array.isArray(mobileCfg.island_yield) ? mobileCfg.island_yield : []
-        if (!mobile || !islandGoal || !(islandGoal.w > 0)) return []
-        const gap = row.spacing, sep = Glass.hairline + gap, has = {
-            workspaces: shown("workspaces") ? workspaceGlyph.implicitWidth + gap : 0,
-            sound: shown("sound") && sink && sink.audio ? soundGlyph.fullWidth + gap : 0,
-            brightness: shown("brightness") && brightness !== null ? brightnessGlyph.implicitWidth + gap : 0,
-            fps: shown("fps") ? fpsSlotWidth + gap : 0,
-            date: shown("date") ? dateGlyph.implicitWidth + gap : 0,
-            notifications: shown("notifications") ? Glass.bar + gap : 0 }
-        let need = 2 * sep + 2 * Glass.gap + Glass.bar + (shown("power") ? Glass.bar + gap : 0)
-                 + (shown("clock") ? timeGlyph.implicitWidth + gap : 0) + (shown("network") ? netGlyph.implicitWidth + gap : 0)
-                 + (remoteGlyph.visible ? remoteGlyph.implicitWidth + gap : 0) + (batteryItems.implicitWidth > 0 ? batteryItems.implicitWidth + gap : 0)
-        for (const k in has) need += has[k]
-        const out = []
-        for (const k of order) {
-            if (need <= islandGoal.w / ui) break
-            if (has[k] > 0) { out.push(k); need -= has[k] }
-        }
-        return out
+    // All seats use the same three bands. Plan from intrinsic cell sizes and the
+    // *available* span, never the mapped surface's width or an animated readout.
+    // Only the geometry between the two controls tabs is specific to a phone.
+    readonly property bool paired: shown("clock") && shown("date") && hudGroups[1].length === 2
+        && hudGroups[1].includes("clock") && hudGroups[1].includes("date")
+    readonly property real datePad: paired ? Math.max(0, Glass.gap - row.spacing) / 2 : 0
+    readonly property real hudRoom: {
+        const span = mobile ? Math.min(islandW, islandGoal.w) / ui : outputWidth / ui - 2 * Glass.gap
+        const padding = mobile ? Glass.inset : Glass.gap - datePad
+        return Math.max(0, span - Math.min(2 * padding, Math.max(0, span - Glass.bar)))
     }
-    function fits(key) { return yielded.indexOf(key) < 0 }
-    // Width of the row's other visible items and their gaps (mobile: what the monitor items must leave room for).
-    readonly property real rowFixedWidth: {
-        let w = 0, n = 0
-        for (const key of Object.keys(row.elements)) {
-            const c = row.elements[key]
-            if (c === sysmonItems || !c.visible || !(c.width > 0)) continue
-            w += c === soundGlyph ? soundGlyph.fullWidth : c.width
-            n++
+    readonly property var hudWidths: ({
+        workspaces: shown("workspaces") && workspaceGlyph.text ? workspaceGlyph.width : 0,
+        network: shown("network") ? Glass.bar : 0,
+        sound: shown("sound") && sink && sink.audio ? Glass.bar : 0,
+        brightness: shown("brightness") && displayMode ? brightnessGlyph.width : 0,
+        fps: shown("fps") ? fpsSlotWidth : 0,
+        sysmon: shown("sysmon") && Sysmon.enabled && !shown("fps") ? Glass.bar : 0,
+        clock: shown("clock") ? timeGlyph.width : 0,
+        date: shown("date") ? dateGlyph.width : 0,
+        batteries: shownDevices.length ? Glass.bar : 0,
+        remote: shown("remote") && (remoteSeat || attachedHere) ? Glass.bar : 0,
+        settings: Glass.bar,
+        power: shown("power") ? Glass.bar : 0,
+        notifications: shown("notifications") ? Glass.bar : 0
+    })
+    // Put More on the shorter flank. Preserve the user's relative order and keep
+    // time/date together as long as a full-size action cell fits beside them.
+    function fitHud(groups, sizes, room, gap, cell, line, soundWidth, priority) {
+        const active = groups.map(band => band.filter(k => sizes[k] > 0))
+        const keys = active[0].concat(active[1], active[2])
+        const order = (priority || []).concat(keys.slice().reverse())
+            .filter(k => k !== "clock" && k !== "date").concat(["date", "clock"])
+        const split = 2 * gap + line
+        function width(band) {
+            let w = Math.max(0, band.length - 1) * gap
+            for (const k of band)
+                w += k === "more" ? cell : k === "sound" && !band.includes("fps") ? soundWidth : sizes[k]
+            return w
         }
-        return w + n * row.spacing + 2 * (Glass.hairline + row.spacing)
+        function arrange(bands, more) {
+            const out = bands.map(b => b.slice())
+            if (more) out[width(out[0]) < width(out[2]) ? 0 : 2].push("more")
+            const l = width(out[0]), c = width(out[1]), r = width(out[2])
+            const need = c && (l || r) ? c + 2 * (Math.max(l, r) + split)
+                : l + c + r + (l && r ? gap : 0)
+            return { bands: out, need: need }
+        }
+        let current = arrange(active, false)
+        const hidden = []
+        while (current.need > room && hidden.length < keys.length) {
+            // Do not remove an item from the smaller side to make space on the larger one.
+            let pick = "", best = Infinity
+            for (const k of order) {
+                if (!keys.includes(k) || hidden.includes(k)) continue
+                if (pick && (k === "clock" || k === "date")) break
+                const next = arrange(active.map(b => b.filter(v => v !== k)), true)
+                if (next.need < best) { best = next.need; pick = k }
+                if (next.need <= room || next.need < current.need) break
+            }
+            if (!pick) break
+            hidden.push(pick)
+            for (const b of active) if (b.includes(pick)) b.splice(b.indexOf(pick), 1)
+            current = arrange(active, true)
+        }
+        return { groups: current.need <= room ? current.bands : [[], [], []],
+                 overflow: keys.filter(k => hidden.includes(k)) }
     }
-    // Desktop: hovering the monitor items opens their details (no focus grab) after one popup_ms of intent; leaving
-    // both the items and the popup closes them. A tap or click pins them (popup "sysmon", dismissed like the others).
-    // A desktop FPS button already opens the monitor. Keep its statistics in that
-    // popup as late sensor data arrives rather than growing the entire island.
-    readonly property bool meterDetails: compactHud && fpsGlyph.visible && shown("sysmon")
+    readonly property var fittedHud: fitHud(hudGroups, hudWidths, hudRoom, row.spacing, Glass.bar,
+        Glass.hairline, soundGlyph.fullWidth, mobileCfg.island_yield)
+    function fits(key) { return fittedHud.groups.some(band => band.includes(key)) }
+    onFittedHudChanged: {
+        // Release the grab if a resize or a disconnected device removed the last extra action.
+        if (popup === "more" && !fittedHud.overflow.length) popup = ""
+    }
+    function activateHudItem(key) {
+        if (key === "brightness") { run("display"); return }
+        if (key === "remote" && attachedHere && typeof shellState.phoneRequested === "function") {
+            popup = ""
+            shellState.phoneRequested()
+            return
+        }
+        if (key === "sound" || key === "network") { togglePopup(key, key); return }
+        const nextPopup = key === "clock" || key === "date" ? "calendar" : key === "fps" ? "sysmon" : key
+        if (nextPopup === "sysmon") {
+            sysmonEnter.stop()
+            sysmonHoverOpen = false
+        }
+        popup = popup === nextPopup ? "" : nextPopup
+    }
+    function hudDetail(key) {
+        if (key === "clock") return timeText
+        if (key === "date") return dateGlyph.text
+        if (key === "remote") return remoteLabel
+        if (key === "network") return online ? qsTr("Online") : qsTr("Offline")
+        if (key === "workspaces") return workspaceGlyph.text
+        if (key === "fps") return fpsLabel
+        if (key === "sound") return volumeMuted ? qsTr("Muted") : volumeText
+        if (key === "brightness") return displayMode
+        if (key === "batteries" && leadingDevice) return deviceSummary(leadingDevice)
+        return ""
+    }
+    // One monitor control for every output. Hover for a preview or tap to pin.
+    // The frame meter doubles as this control when both are enabled.
+    readonly property bool meterDetails: fpsGlyph.visible && shown("sysmon") && Sysmon.enabled
     readonly property bool sysmonHovering: sysmonItems.hovered || sysmonPanelHover.hovered || (meterDetails && fpsHover.hovered)
     property bool sysmonHoverOpen: false
     onSysmonHoveringChanged: {
-        if (sysmonHovering) { sysmonLeave.stop(); if (!mobile && Sysmon.hoverDetails) sysmonEnter.restart() }
+        if (sysmonHovering) { sysmonLeave.stop(); if (Sysmon.hoverDetails && !popup) sysmonEnter.restart() }
         else { sysmonEnter.stop(); sysmonLeave.restart() }
     }
     Timer { id: sysmonEnter; interval: Math.max(1, pill.popupMs); onTriggered: pill.sysmonHoverOpen = true }
@@ -426,7 +494,7 @@ QS.PanelWindow {
     anchors.right: mobile
     margins.top: islandTop
     implicitWidth: mobile ? outputWidth
-                          : Math.min(Math.ceil((row.implicitWidth + (compactHud ? 2 * Glass.gap : Glass.bar)) * ui), outputWidth - Math.round(2 * Glass.gap * ui))
+                          : Math.min(Math.ceil((row.implicitWidth + 2 * (Glass.gap - datePad)) * ui), outputWidth - Math.round(2 * Glass.gap * ui))
     implicitHeight: islandHeight
     // Design language ([theme.shell]): the zone is the bar row itself and the compositor adds margins.top, so a window
     // under the row starts at edge margin + bar -- its controls tab (bar tall, hyprbars) rises exactly into the row and
@@ -653,7 +721,7 @@ QS.PanelWindow {
     readonly property var leadingDevice: devices.find(d => d.primary && d.level >= 0 && d.level <= lowCharge)
         || devices.find(d => d.type === UPowerDeviceType.GamingInput) || devices.find(d => d.primary)
         || devices.find(d => d.phone) || (devices.length ? devices[0] : null)
-    readonly property var shownDevices: !shown("batteries") ? [] : compactHud ? (leadingDevice ? [leadingDevice] : []) : devices
+    readonly property var shownDevices: shown("batteries") && leadingDevice ? [leadingDevice] : []
     readonly property bool mobileDevice: devices.some(d => d.phone || d.files)
     readonly property bool hasWireless: devices.some(d => d.bluetooth)
     readonly property bool fileDevice: devices.some(d => d.files)
@@ -966,11 +1034,11 @@ QS.PanelWindow {
                 anchors.centerIn: parent
                 height: Glass.bar
                 implicitWidth: plan.width
-                readonly property real spacing: pill.compactHud ? Math.max(Glass.hairline, Math.round(Glass.gap / 4)) : pill.mobile ? Math.round(Glass.gap / 2) : Glass.gap
+                readonly property real spacing: Math.max(Glass.hairline, Math.round(Glass.gap / 4))
                 readonly property var elements: ({
                     workspaces: workspaceGlyph, network: netGlyph, remote: remoteGlyph, sound: soundGlyph,
                     brightness: brightnessGlyph, batteries: batteryItems, sysmon: sysmonItems, fps: fpsGlyph,
-                    clock: timeGlyph, date: dateGlyph, settings: settingsGlyph, power: powerGlyph, notifications: notificationsGlyph
+                    clock: timeGlyph, date: dateGlyph, settings: settingsGlyph, power: powerGlyph, notifications: notificationsGlyph, more: moreGlyph
                 })
                 // Reserve the full volume readout in this calculation, so a hover never resizes
                 // a Wayland surface. Only the clipped readout and its neighbours change position.
@@ -989,12 +1057,12 @@ QS.PanelWindow {
                         }
                         return { keys: active, width: width, space: space, step: gap }
                     }
-                    const groups = pill.hudGroups
+                    const groups = pill.fittedHud.groups
                     const left = measure(groups[0]), middle = measure(groups[1]), right = measure(groups[2])
                     // A late status glyph can use spare gaps before the two flanks grow.
                     // Keep the row centered and keep every existing hit rectangle intact.
                     function pack(group, other) {
-                        if (!pill.compactHud || group.keys.length < 2 || group.space <= other.space) return
+                        if (group.keys.length < 2 || group.space <= other.space) return
                         const slots = group.keys.length - 1
                         const excess = group.space - other.space
                         if (excess > slots * (gap - Glass.hairline / 2)) return
@@ -1013,7 +1081,7 @@ QS.PanelWindow {
                     }
                     const split = 2 * gap + Glass.hairline
                     const flank = Math.max(left.space, right.space)
-                    const room = pill.mobile ? island.width - 2 * Glass.gap : pill.outputWidth / pill.ui - 2 * Glass.gap - Glass.bar
+                    const room = pill.hudRoom
                     const balanced = 2 * (flank + split) + middle.space
                     const hasLeft = left.keys.length > 0, hasRight = right.keys.length > 0, hasMiddle = middle.keys.length > 0
                     const divideLeft = hasMiddle && hasLeft, divideRight = hasMiddle && hasRight
@@ -1041,34 +1109,43 @@ QS.PanelWindow {
                 Glyph {
                     id: workspaceGlyph
                     x: row.pos("workspaces")
-                    visible: pill.shown("workspaces") && pill.fits("workspaces")
+                    visible: pill.fits("workspaces")
+                    width: Math.max(Glass.bar, implicitWidth)
+                    horizontalAlignment: Text.AlignHCenter
                     text: Hyprland.focusedWorkspace ? "\u{f0570} " + Hyprland.focusedWorkspace.id : ""
                     color: pill.theme.subtle
                 }
                 Glyph {
                     id: netGlyph
                     x: row.pos("network")
-                    visible: pill.shown("network")
+                    visible: pill.fits("network")
+                    width: Glass.bar
+                    horizontalAlignment: Text.AlignHCenter
+                    Accessible.name: pill.online ? qsTr("Network online") : qsTr("Network offline")
+                    Accessible.role: Accessible.Button
+                    Accessible.onPressAction: pill.activateHudItem("network")
                     text: pill.online ? "\u{f06f3}" : "\u{f06f4}"
                     color: pill.online ? pill.theme.fg : pill.theme.muted
                     Hit { onClicked: pill.togglePopup("network", "network") }
                 }
-                // Inbound: a remote device attached to this session (RDP). Moved here from the dock (the dock is
-                // localhost/sessions, the topbar inbound/external/systems); the click opens the device's controls.
+                // Keep the peer address out of the HUD. Only an attached client has a control surface.
                 Glyph {
                     id: remoteGlyph
                     x: row.pos("remote")
-                    visible: pill.shown("remote") && pill.shellState.remoteAttached === true
-                    text: "\u{f011c} " + String(((pill.shellState.rdpStats || {}).client || {}).peer || "")
-                    textFormat: Text.PlainText
-                    color: pill.theme.success
-                    Accessible.name: "Remote device connected"
-                    Hit { onClicked: if (typeof pill.shellState.phoneRequested === "function") pill.shellState.phoneRequested() }
+                    visible: pill.fits("remote")
+                    width: Glass.bar
+                    horizontalAlignment: Text.AlignHCenter
+                    text: "\u{f011c}"
+                    color: pill.attachedHere ? pill.theme.success : pill.remoteAwake ? pill.theme.fg : pill.theme.subtle
+                    Accessible.name: pill.remoteLabel
+                    Accessible.role: Accessible.Button
+                    Accessible.onPressAction: pill.activateHudItem("remote")
+                    Hit { onClicked: pill.activateHudItem("remote") }
                 }
                 Item {
                     id: soundGlyph
                     x: row.pos("sound")
-                    visible: pill.shown("sound") && !!pill.sink && !!pill.sink.audio && pill.fits("sound")
+                    visible: pill.fits("sound")
                     height: Glass.bar
                     readonly property real fullWidth: volumeIconText.width + Math.round(readoutSize.advanceWidth)
                     readonly property bool expanded: volumeHover.hovered || activeFocus || pill.volumeOsd
@@ -1117,8 +1194,8 @@ QS.PanelWindow {
                     width: Math.max(Glass.bar, implicitWidth)
                     horizontalAlignment: Text.AlignHCenter
                     x: row.pos("brightness")
-                    visible: pill.shown("brightness") && pill.displayMode !== "" && pill.fits("brightness")
-                    text: pill.compactHud ? pill.displayMode : pill.brightnessText
+                    visible: pill.fits("brightness")
+                    text: pill.displayMode
                     Accessible.name: pill.displayMode + (pill.brightness === null ? qsTr(" display") : qsTr(" display brightness, %1%").arg(pill.brightness.percent))
                     Accessible.role: Accessible.Button
                     Accessible.onPressAction: pill.run("display")
@@ -1126,7 +1203,7 @@ QS.PanelWindow {
                 }
                 Row {
                     id: batteryItems
-                    visible: implicitWidth > 0
+                    visible: pill.fits("batteries")
                     x: row.pos("batteries")
                     spacing: Glass.gap
                     HoverHandler { id: batteryItemsHover }
@@ -1136,10 +1213,10 @@ QS.PanelWindow {
                         delegate: Glyph {
                             id: deviceButton
                             required property var modelData
-                            readonly property var symbols: pill.compactHud ? modelData.glyph.trim().split(/\s+/) : []
+                            readonly property var symbols: modelData.glyph.trim().split(/\s+/)
                             readonly property real gutter: Math.max(Glass.hairline, Math.floor(Glass.gap / Math.max(2, symbols.length)))
                             readonly property real cellWidth: (width - gutter * (symbols.length - 1)) / Math.max(1, symbols.length)
-                            text: pill.compactHud ? "" : modelData.glyph
+                            text: ""
                             // Fallback icons may paint beyond their advance. Center each ink box in its own cell.
                             Repeater {
                                 model: deviceButton.symbols
@@ -1170,16 +1247,16 @@ QS.PanelWindow {
                                     }
                                 }
                             }
-                            width: pill.compactHud ? Glass.bar : Math.max(Glass.bar, implicitWidth)
+                            width: Glass.bar
                             horizontalAlignment: Text.AlignHCenter
                             textFormat: Text.PlainText
                             Accessible.name: modelData.title + ", " + pill.deviceSummary(modelData)
-                                + (pill.devices.length > 1 && pill.compactHud ? qsTr(", %1 more devices").arg(pill.devices.length - 1) : "")
+                                + (pill.devices.length > 1 ? qsTr(", %1 more devices").arg(pill.devices.length - 1) : "")
                             Accessible.role: Accessible.Button
                             Accessible.onPressAction: pill.popup = "batteries"
                             color: modelData.ink
                             Rectangle {
-                                visible: pill.compactHud && pill.devices.length > 1
+                                visible: pill.devices.length > 1
                                 anchors.bottom: parent.bottom
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 anchors.bottomMargin: Glass.hairline
@@ -1192,22 +1269,26 @@ QS.PanelWindow {
                         }
                     }
                 }
-                SysmonItems {
+                // The monitor stays reachable when the FPS meter is switched off.
+                // Its sensor readings belong in the details popup on every seat.
+                Glyph {
                     id: sysmonItems
                     x: row.pos("sysmon")
-                    visible: pill.shown("sysmon") && fitted.length > 0
-                    theme: pill.theme
-                    keys: pill.mobile ? Sysmon.mobileItems : Sysmon.items
-                    compact: pill.mobile || pill.compactHud
-                    // mobile: what is left of the island between the tabs after the other items
-                    maxWidth: pill.mobile ? Math.max(0, island.width - 2 * Glass.gap - pill.rowFixedWidth)
-                        : pill.meterDetails ? 0 : pill.compactHud ? 3 * Glass.bar : 1e6
-                    onTapped: pill.popup = pill.popup === "sysmon" ? "" : "sysmon"
+                    visible: pill.fits("sysmon")
+                    width: Glass.bar
+                    horizontalAlignment: Text.AlignHCenter
+                    text: "\u{f0430}"
+                    readonly property bool hovered: sysmonHover.hovered
+                    HoverHandler { id: sysmonHover }
+                    Accessible.name: qsTr("System monitor")
+                    Accessible.role: Accessible.Button
+                    Accessible.onPressAction: pill.activateHudItem("sysmon")
+                    Hit { onClicked: pill.activateHudItem("sysmon") }
                 }
                 TextMetrics {
                     id: fpsMetrics
                     font: fpsGlyph.font
-                    text: pill.compactHud ? "888/888" : pill.fpsText.replace(/\d+(?:\.\d+)?/g, n => n.replace(/^\d+/, v => v.padStart(3, "8")))
+                    text: "888/888"
                 }
                 Glyph {
                     id: fpsGlyph
@@ -1215,13 +1296,13 @@ QS.PanelWindow {
                     width: pill.fpsSlotWidth - pill.meterLoan
                     clip: true
                     HoverHandler { id: fpsHover }
-                    Accessible.name: pill.fpsText + (pill.meterDetails ? qsTr(", system monitor") : "")
+                    Accessible.name: pill.fpsLabel + (pill.meterDetails ? qsTr(", system monitor") : "")
                     Accessible.role: Accessible.Button
-                    Accessible.onPressAction: pill.popup = "sysmon"
+                    Accessible.onPressAction: pill.activateHudItem("fps")
                     horizontalAlignment: Text.AlignHCenter
-                    visible: pill.shown("fps") && pill.fits("fps")
-                    text: pill.compactHud ? pill.compactFps : pill.fpsText
-                    Hit { onClicked: pill.popup = pill.popup === "sysmon" ? "" : "sysmon" }
+                    visible: pill.fits("fps")
+                    text: pill.compactFps
+                    Hit { onClicked: pill.activateHudItem("fps") }
                 }
 
                 Rectangle {
@@ -1234,24 +1315,33 @@ QS.PanelWindow {
                 TextMetrics { id: clockSize; font: timeGlyph.font; text: pill.timeText.replace(/^\d(?=:)/, "88") }
                 Glyph {
                     id: dateGlyph
-                    width: pill.compactHud ? Math.ceil(dateSize.advanceWidth) : implicitWidth
+                    width: Math.max(Glass.bar, Math.ceil(dateSize.advanceWidth) + pill.datePad)
+                    leftPadding: pill.hudGroups[1][0] === "date" ? 0 : pill.datePad
+                    rightPadding: pill.hudGroups[1][0] === "date" ? pill.datePad : 0
                     horizontalAlignment: Text.AlignHCenter
                     Accessible.name: Qt.formatDateTime(pill.now, pill.bar.date_format || "ddd d MMM")
                     x: row.pos("date")
-                    visible: pill.shown("date") && pill.fits("date")
-                    text: Qt.formatDateTime(pill.now, (pill.mobile || pill.compactHud) && pill.mobileCfg.island_date_format || pill.bar.date_format || "ddd d MMM")
+                    visible: pill.fits("date")
+                    text: Qt.formatDateTime(pill.now, pill.mobileCfg.island_date_format || pill.bar.date_format || "ddd d MMM")
                     color: pill.theme.subtle
-                    Hit { onClicked: pill.popup = pill.popup === "calendar" ? "" : "calendar" }
+                    Accessible.role: Accessible.Button
+                    Accessible.onPressAction: pill.activateHudItem("date")
+                    Hit { onClicked: pill.activateHudItem("date") }
                 }
                 Glyph {
                     id: timeGlyph
-                    width: pill.compactHud ? Math.ceil(clockSize.advanceWidth) : implicitWidth
+                    width: Math.max(Glass.bar, Math.ceil(clockSize.advanceWidth) + pill.datePad)
+                    leftPadding: pill.hudGroups[1][0] === "clock" ? 0 : pill.datePad
+                    rightPadding: pill.hudGroups[1][0] === "clock" ? pill.datePad : 0
                     horizontalAlignment: Text.AlignHCenter
                     x: row.pos("clock")
-                    visible: pill.shown("clock")
+                    visible: pill.fits("clock")
                     text: pill.timeText
                     font.bold: true
-                    Hit { onClicked: pill.popup = pill.popup === "calendar" ? "" : "calendar" }
+                    Accessible.name: text
+                    Accessible.role: Accessible.Button
+                    Accessible.onPressAction: pill.activateHudItem("clock")
+                    Hit { onClicked: pill.activateHudItem("clock") }
                 }
                 Rectangle {
                     visible: row.plan.rightLine >= 0
@@ -1262,15 +1352,18 @@ QS.PanelWindow {
                 Glyph {
                     id: notificationsGlyph
                     x: row.pos("notifications")
-                    visible: pill.shown("notifications") && pill.fits("notifications")
+                    visible: pill.fits("notifications")
                     width: height
                     horizontalAlignment: Text.AlignHCenter
                     text: NotifModel.dnd ? "\u{f009b}" : NotifModel.historyList.length > 0 ? "\u{f009a}" : "\u{f009c}"
                     Accessible.name: NotifModel.historyList.length + " notifications" + (NotifModel.dnd ? ", do not disturb" : "")
-                    Hit { onClicked: pill.popup = pill.popup === "notifications" ? "" : "notifications" }
+                    Accessible.role: Accessible.Button
+                    Accessible.onPressAction: pill.activateHudItem("notifications")
+                    Hit { onClicked: pill.activateHudItem("notifications") }
                 }
                 Glyph {
                     id: settingsGlyph
+                    visible: pill.fits("settings")
                     x: row.pos("settings")
                     width: height
                     horizontalAlignment: Text.AlignHCenter
@@ -1283,14 +1376,31 @@ QS.PanelWindow {
                 Glyph {
                     id: powerGlyph
                     x: row.pos("power")
-                    visible: pill.shown("power")
+                    visible: pill.fits("power")
                     width: height
                     horizontalAlignment: Text.AlignHCenter
                     text: "\u{f0425}"
                     Accessible.name: "This computer: power and session"
-                    Hit { onClicked: pill.popup = pill.popup === "power" ? "" : "power" }
+                    Accessible.role: Accessible.Button
+                    Accessible.onPressAction: pill.activateHudItem("power")
+                    Hit { onClicked: pill.activateHudItem("power") }
                 }
-
+                Glyph {
+                    id: moreGlyph
+                    visible: pill.fits("more")
+                    x: row.pos("more")
+                    width: Glass.bar
+                    horizontalAlignment: Text.AlignHCenter
+                    text: "\u{f01d8}"
+                    Accessible.name: qsTr("More HUD controls")
+                    Accessible.role: Accessible.Button
+                    Accessible.onPressAction: pill.activateHudItem("more")
+                    activeFocusOnTab: visible
+                    Keys.onReturnPressed: pill.activateHudItem("more")
+                    Keys.onEnterPressed: pill.activateHudItem("more")
+                    Keys.onSpacePressed: pill.activateHudItem("more")
+                    Hit { onClicked: pill.activateHudItem("more") }
+                }
             }
             // The glass shade originates at the lower edge, never covering the top island.
             Item {
@@ -1521,10 +1631,10 @@ QS.PanelWindow {
                                               px: { x: pill.islandX, width: pill.islandW, y: pill.islandTop, height: pill.islandHeight },
                                               goal: pill.islandGoal, margin: pill.islandMargin, animating: islandAnim.running || islandHold.running,
                                               motion: pill.islandMotion, hold_ms: pill.islandHoldMs },
-                                    yielded: pill.yielded, header: { on: pill.headerOn, status_inset: pill.statusInset, zone: pill.exclusiveZone },
+                                    yielded: pill.fittedHud.overflow, header: { on: pill.headerOn, status_inset: pill.statusInset, zone: pill.exclusiveZone },
                                     tab_rects: pill.tabRects, surface: { width: pill.width, height: pill.height },
                                     windows: (pill.screenWindows || []).map(t => { const o = t.lastIpcObject || {}; return { address: o.address || "", at: o.at || null, size: o.size || null, hidden: o.hidden === true } }),
-                                    sysmon: { keys: sysmonItems.fitted, width: sysmonItems.width, max_width: sysmonItems.maxWidth },
+                                    sysmon: { keys: [], width: sysmonItems.visible ? sysmonItems.width : 0, max_width: Glass.bar },
                                     tabs: { renderer: pill.barsTabs ? "hyprbars" : "shell", height: pill.rowHeight, width: Glass.mobileTabWidth,
                                             touch_target: Glass.touchTarget, left_x: leftTab.x + leftTab.rf, right_x: rightTab.x + rightTab.rf,
                                             window_left: pill.windowLeft, window_right: pill.windowRight },
@@ -1557,22 +1667,27 @@ QS.PanelWindow {
         function state(): string {
             return JSON.stringify({ popup: pill.popup, calendar: calendarPanel.progress, power: powerPanel.progress,
                                     sysmon: sysmonPanel.progress, sysmon_hover: pill.sysmonHoverOpen,
-                                    sysmon_items: sysmonItems.fitted, island_width: pill.width, fps: pill.outputFps,
+                                    sysmon_items: [], island_width: pill.width, fps: pill.outputFps,
                                     fps_slot: fpsGlyph.visible ? fpsGlyph.width : 0,
                                     device_panel: { glyph_cells: deviceGlyphs.count ? deviceGlyphs.itemAt(0)?.symbols.length : 0,
                                         cell_width: deviceGlyphs.count ? deviceGlyphs.itemAt(0)?.cellWidth : 0,
                                         gutter: deviceGlyphs.count ? deviceGlyphs.itemAt(0)?.gutter : 0, linked: pill.devices.filter(d => d.usb && d.power).length, attached: pill.usbDevices.length, count: pill.devices.length, meters: pill.devices.filter(d => d.level >= 0).length,
                                         phones: pill.devices.filter(d => d.phone).length, visible: batteriesPanel.visible,
                                         open: batteriesPanel.open, rect: batteriesPanel.toScreenRect, progress: batteriesPanel.progress },
-                                    compact_hud: pill.compactHud,
+                                    compact_hud: pill.compactHud, hud_overflow: pill.fittedHud.overflow,
+                                    overflow_rect: morePanel.toScreenRect, overflow_open: morePanel.open,
+                                    hud_groups: pill.fittedHud.groups, hud_room: pill.hudRoom,
+                                    remote_seat: pill.remoteSeat, remote_attached: pill.attachedHere, remote_awake: pill.remoteAwake,
                                     hud_items: { fps: row.rectFor("fps"), brightness: row.rectFor("brightness"), sound: row.rectFor("sound"),
                                         batteries: row.rectFor("batteries"), clock: row.rectFor("clock"), date: row.rectFor("date"),
                                         settings: row.rectFor("settings"), power: row.rectFor("power"), notifications: row.rectFor("notifications"),
+                                        remote: row.rectFor("remote"), network: row.rectFor("network"), more: row.rectFor("more"),
+                                        workspaces: row.rectFor("workspaces"), sysmon: row.rectFor("sysmon"),
                                         sound_reveal: soundGlyph.revealAmount, sound_expanded: soundGlyph.expanded },
                                     popup_geometry: { origin: calendarPanel.sourceRect, destination: calendarPanel.toScreenRect, surface: calendarPanel.activeBox, glass: Qt.rect(calendarPanel.activeBox.x + calendarPanel.glassRect.x,
                                         calendarPanel.activeBox.y + calendarPanel.glassRect.y, calendarPanel.glassRect.width, calendarPanel.glassRect.height) },
                                     window_fps: pill.windowFps, fps_text: fpsGlyph.visible ? fpsGlyph.text : "",
-                                    fps_source: pill.remoteFrames ? "rdp-delivered" : "compositor",
+                                    fps_source: pill.remoteFrames ? "rdp-delivered" : pill.remoteSeat ? "remote-rendered" : "compositor",
                                     visibility: (pill.shellState.topbarConfig ? pill.shellState.topbarConfig.visibility : ({})),
                                     batteries: pill.batteryDevices.map(d => ({name: pill.batteryName(d), kind: pill.batteryKind(d), icon: pill.batteryIcon(d),
                                                                                level_icon: pill.batteryLevelIcon(d), glyphs: pill.batteryGlyphs(d),
@@ -1597,7 +1712,7 @@ QS.PanelWindow {
     }
     // A click anywhere outside the island and its open popup dismisses the popup.
     HyprlandFocusGrab {
-        windows: [pill, calendarPanel, powerPanel, soundPanel, networkPanel, controlsPanel, appMenuPanel, sysmonPanel, settingsPanel, batteriesPanel, notificationsPanel]
+        windows: [pill, morePanel, calendarPanel, powerPanel, soundPanel, networkPanel, controlsPanel, appMenuPanel, sysmonPanel, settingsPanel, batteriesPanel, notificationsPanel]
         active: pill.popup !== ""
         onCleared: pill.popup = ""
     }
@@ -1678,6 +1793,53 @@ QS.PanelWindow {
                 } else if (!tile.movable && containsMouse) tile.activate()
             }
             onCanceled: if (tile.movable) editor.cancelDrag()
+        }
+
+    }
+
+    // A full-size cell opens the controls that did not fit. It uses the same
+    // centered, clipped popup and navigation as Settings, without editing the layout.
+    MeltPopup {
+        id: morePanel
+        anchor.window: pill
+        theme: pill.theme
+        trigger: showingRemote ? remoteGlyph : moreGlyph
+        readonly property bool showingRemote: pill.popup === "remote"
+        readonly property var entries: showingRemote ? ["remote"] : pill.fittedHud.overflow
+        readonly property int itemHeight: Math.max(Glass.bar, Glass.touchTarget)
+        open: (pill.popup === "more" || showingRemote) && entries.length > 0
+        duration: pill.popupMs
+        panelWidth: Math.min(Glass.bar * 11, pill.outputWidth - 2 * Glass.gap)
+        panelHeight: Math.min(entries.length * itemHeight + 2 * Glass.panelPad,
+            Math.max(Glass.bar, (pill.screen ? pill.screen.height : 0) - pill.islandTop - pill.islandHeight - 2 * Glass.gap))
+        WlrLayershell.keyboardFocus: open ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+        ListView {
+            id: extraItems
+            anchors.fill: parent
+            anchors.margins: Glass.panelPad
+            clip: true
+            focus: true
+            model: morePanel.entries
+            boundsBehavior: Flickable.StopAtBounds
+            Keys.onEscapePressed: pill.popup = ""
+            Keys.onReturnPressed: if (currentItem) currentItem.activate()
+            Keys.onEnterPressed: if (currentItem) currentItem.activate()
+            Keys.onSpacePressed: if (currentItem) currentItem.activate()
+            delegate: SettingsAction {
+                required property string modelData
+                width: extraItems.width
+                height: morePanel.itemHeight
+                chosen: ListView.isCurrentItem && extraItems.activeFocus
+                label: editor.titles[modelData] || modelData
+                readonly property string detail: morePanel.showingRemote
+                    ? pill.remoteLabel + (pill.shown("fps") ? " · " + pill.fpsLabel : "") : pill.hudDetail(modelData)
+                caption: morePanel.showingRemote ? detail : label + (detail ? "   " + detail : "")
+                description: caption
+                onTriggered: {
+                    if (morePanel.showingRemote || modelData === "workspaces") pill.popup = ""
+                    else pill.activateHudItem(modelData)
+                }
+            }
         }
     }
     MeltPopup {
@@ -2340,7 +2502,7 @@ QS.PanelWindow {
         anchor.window: pill
         theme: pill.theme
         trigger: sysmonItems.visible ? sysmonItems : fpsGlyph
-        open: pill.popup === "sysmon" || (pill.popup === "" && pill.sysmonHoverOpen && !pill.batteryHoverOpen && sysmonItems.visible)
+        open: pill.popup === "sysmon" || (pill.popup === "" && pill.sysmonHoverOpen && !pill.batteryHoverOpen && (sysmonItems.visible || pill.meterDetails))
         duration: pill.popupMs
         panelWidth: Math.min(sysmonDetails.implicitWidth + 2 * Glass.panelPad, pill.outputWidth - 2 * Glass.gap)
         panelHeight: sysmonDetails.implicitHeight + 2 * Glass.panelPad

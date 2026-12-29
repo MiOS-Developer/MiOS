@@ -36,7 +36,7 @@ def _blocks() -> dict[str, str]:
             return f.read()
     out = {n: read(n) for n in ("Glass.qml", "ControlsTab.qml", "ControlDot.qml")}
     panel = read("PanelWindow.qml")
-    out["PanelWindow.qml#tabs"] = panel[panel.index("component Tab"):panel.index("Row {\n                id: row")]
+    out["PanelWindow.qml#tabs"] = panel[panel.index("component Tab"):panel.index("id: row", panel.index("id: island\n"))]
     side = read("Sidebar.qml")
     i = side.index("property real fillOpacity")
     out["Sidebar.qml#dock"] = side[i:side.index("focus: dock.expanded", i)]
@@ -76,10 +76,11 @@ class Static(unittest.TestCase):
 FIXTURE = {
     "colors": {"bg": "#101820", "fg": "#f0e0d0", "error": "#123456", "warning": "#223344", "success": "#334455",
                "subtle": "#654321"},
-    "theme": {"opacity": 40},
+    "theme": {"shell": {"inset_px": 7, "fill_opacity_pct": 40}},
     "desktop.hyprland.config.decoration": {"rounding": 17},
     "desktop.hyprland.hyprbars": {
-        "config": {"bar_height": 28, "pill_palette": "bg", "pill_alpha": "theme.opacity", "pill_padding": 7,
+        "config": {"bar_height": 28, "pill_palette": "bg", "pill_alpha": "theme.shell.fill_opacity_pct",
+                   "pill_padding": "theme.shell.inset_px",
                    "bar_button_padding": 5, "icon_on_hover": True, "glass_preset": "fx"},
         "buttons": [{"palette": "warning", "icon_palette": "fg", "size": 12, "icon": "-", "action": "hl.dsp.window.move()"},
                     {"palette": "error", "icon_palette": "fg", "size": 11, "icon": "x", "action": "hl.dsp.window.close()"}],
@@ -88,7 +89,7 @@ FIXTURE = {
                                    "presets": {"fx": {"dark": {"palette_fresnel": "subtle"}}}},
     "desktop.mobile": {},
 }
-# tab: drawn 25 x 28 (button 11 + 2 x pill_padding 7, bar_height 28), touch_target 46 x 46, corner min(17, 28) / 2, fillet min(17 / 2, 14)
+# tab: drawn 25 x 28 (button 11 + 2 x inset_px 7, bar_height 28), touch_target 46 x 46, corner min(17, 28) / 2, fillet min(17 / 2, 14)
 EXPECT = {"loaded": True, "fill": "#66101820", "rc": 8.5, "rf": 8.5, "tab_w": 25, "tab_h": 28, "touch_w": 46, "touch_h": 46,
           "close": "#123456", "close_size": 11, "menu": "#654321", "menu_size": 11, "dot_x": 8.5 + (25 - 11) / 2, "icon": "#f0e0d0",
           "menu_icon_color": "#f0e0d0", "inset": 17 + 8.5}
@@ -152,6 +153,14 @@ def probe(qs_dir: str, fixture: dict | None, mutate=None) -> dict:
                 f.write(STUB)
             os.chmod(stub, 0o755)
             env["MIOS_TOML_GET"] = stub
+            # Theme.qml reads the design tokens and opacity from the theme bridge.
+            # Leave the unreadable fixture empty and never inherit the host's bridge.
+            shell = fixture.get("theme", {}).get("shell", {})
+            bridge = {"design": {"inset_px": shell["inset_px"]},
+                      "opacity_pct": shell["fill_opacity_pct"]} if shell else {}
+            env["MIOS_THEME_BRIDGE"] = os.path.join(d, "bridge.json")
+            with open(env["MIOS_THEME_BRIDGE"], "w") as f:
+                json.dump(bridge, f)
         out = subprocess.run(["quickshell", "--path", os.path.join(qs, "GlassProbe.qml")], capture_output=True,
                              text=True, timeout=60, env=env, cwd=d)
     line = next((l for l in (out.stdout + out.stderr).splitlines() if "PROBE " in l), None)

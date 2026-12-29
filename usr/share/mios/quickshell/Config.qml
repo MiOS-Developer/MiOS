@@ -247,12 +247,21 @@ QS.ShellRoot {
             }
             return null
         }
+        // An own-desktop stream can use the session's output name. Only
+        // a current, exact-output RDP sample can turn it into a delivered rate.
+        function reportsDelivery(name) {
+            return isRemoteOutput(name) || (remoteAttached && rdpStats.output === name
+                && MiOS.Mobile.outputs[name]?.origin === "remote")
+        }
         function fpsFor(name) {
-            if (isRemoteOutput(name)) {
+            if (reportsDelivery(name)) {
                 const s = rdpStats
-                return s.output === name && s.attached && Math.abs(frameSampleTime - Number(s.time)) < 10 && isFinite(s.fps) ? Number(s.fps) : -1
+                return remoteAttached && s.output === name && Number.isFinite(s.fps) && s.fps >= 0 ? s.fps : -1
             }
-            for (const output of frameOutputs) if (output.name === name && isFinite(output.rendered_fps)) return Math.round(output.rendered_fps)
+            for (const output of frameOutputs) {
+                if (output.name === name && Number.isFinite(output.rendered_fps) && output.rendered_fps >= 0)
+                    return Math.round(output.rendered_fps)
+            }
             return -1
         }
         // The focused window's committed frames per second on the island of the output it is on; -1 = unknown (no
