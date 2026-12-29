@@ -136,6 +136,9 @@ pub fn plan(
         return Err("RPM preparation requires full artifact and mutable host".into());
     }
     let desired = m::array(&manifest["packages"])?;
+    if m::enforcement_change(desired, m::array(&live["packages"])?) {
+        return Err(m::ENFORCEMENT_HOLD.into());
+    }
     if desired.is_empty() {
         return Err("empty desired package set".into());
     }
@@ -189,6 +192,8 @@ pub fn plan(
             protected.insert(m::s(p, "name")?.to_owned());
         }
     }
+    // Exclude unchanged cohort members even from incidental solver changes.
+    protected.extend(m::ENFORCEMENT_RPMS.map(str::to_owned));
     let required: Vec<Value> = desired
         .iter()
         .filter(|p| !protected.contains(p["name"].as_str().unwrap_or("")))
@@ -294,7 +299,13 @@ pub fn check_transaction(transaction: &Value, plan: &Value) -> Result<Value> {
             .get(&n)
             .or_else(|| installed.get(&n))
             .ok_or_else(|| format!("transaction contains non-image NEVRA: {n}"))?;
-        if protected.contains(m::s(package, "name")?) {
+        // Independently reject stale or edited plans, including same-NEVRA
+        // reinstalls that still execute the daemon restart scriptlet.
+        let name = m::s(package, "name")?;
+        if m::ENFORCEMENT_RPMS.contains(&name) {
+            return Err(m::ENFORCEMENT_HOLD.into());
+        }
+        if protected.contains(name) {
             return Err(format!("transaction touches protected package: {n}").into());
         }
         match action {
@@ -519,6 +530,7 @@ pub fn prepare(plan: &Value) -> Result<Value> {
     if expected["required"] != plan["required"]
         || expected["installed"] != plan["installed"]
         || expected["phase"] != plan["phase"]
+        || expected["activation"] != plan["activation"]
         || expected["solve_command"] != plan["solve_command"]
         || expected["availability_command"] != plan["availability_command"]
         || expected["protected_packages"] != plan["protected_packages"]
@@ -626,7 +638,7 @@ pub fn prepare(plan: &Value) -> Result<Value> {
             m::sha(&p)?,
         );
     }
-    let receipt = json!({"schema":1,"prepared":true,"target_writes":false,"activated":false,"plan_sha256":m::hash(plan)?,"transaction_path":transaction,"transaction_sha256":m::sha(&transaction)?,"packages_sha256":packages,"trusted_key_fingerprints":imported_keys,"verification":checked,"next_step":plan["activation"]});
+    let receipt = json!({"schema":1,"prepared":true,"target_writes":false,"activated":false,"plan_sha256":m::hash(plan)?,"transaction_path":transaction,"transaction_sha256":m::sha(&transaction)?,"packages_sha256":packages,"trusted_key_fingerprints":imported_keys,"verification":checked,"next_step":expected["activation"]});
     m::atomic_json(&workspace.join("receipt.json"), &receipt)?;
     Ok(receipt)
 }

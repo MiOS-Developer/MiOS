@@ -150,7 +150,10 @@ class Dispatch(unittest.TestCase):
         team = mod["Roster"]()
         team["w"] = ("%3","headless-waiting",12,"/wt","orig")
         team.launches["w"] = "launch"
-        state = dict(agents={"h":{}, "w":{}},messages=[])
+        team.generation = "g"
+        state = dict(agents={"h":dict(runtime_pid=70, runtime_start=71, expires=10**11), "w":{}},messages=[])
+        client = Mock()
+        client.process_identity.return_value = (123,42)
         keys = []
         def tm(cmd,*args):
             if cmd == "display-message":return "%1|0|0|head|%1|123|100"
@@ -160,10 +163,11 @@ class Dispatch(unittest.TestCase):
         exe.name = "codex"
         exe.stat.return_value.st_uid = 0
         last = {}
-        def tick():
-            mod["wake_stalled"]("h",team,("%1","codex",5,"/head","head"),state,last,10000)
+        def tick(now=10000):
+            mod["wake_stalled"]("h",team,("%1","codex",5,"/head","head"),state,last,now)
         with patch.dict(env,tm=tm,chat=Mock(return_value="t"),read=Mock(return_value=state),
-                        queue_busy=Mock(return_value=True),record=Mock(),API={"mios_worker_launch":Mock()}), patch.object(pathlib.Path,"resolve",return_value=exe):
+                        queue_busy=Mock(return_value=True),record=Mock(),renewal_witness=Mock(return_value=True),
+                        API={"mios_worker_launch":client}), patch.object(pathlib.Path,"resolve",return_value=exe):
             state["agents"]["h"]["paused"] = True
             tick()
             state["agents"]["h"]["paused"] = False
@@ -174,7 +178,11 @@ class Dispatch(unittest.TestCase):
             state["messages"] = [dict(to="busy",status="received",created=9999,**{"from":"h"})]
             tick()
             tick()
-            self.assertEqual(keys,[("-t","%1","-l",mod["REFILL_WAKE"]),("-t","%1","Enter")])
+            self.assertEqual(keys,[("-t","%1","-l",mod["REFILL_WAKE"])])
+            tick(10000 + env["EVIDENCE"])
+            self.assertEqual(env["record"].call_args.args[0]["status"],"feeder-draft-blocked")
+            self.assertEqual(len(keys),1)
+            self.assertNotIn("draft:h",last)
             state["messages"] = []
             keys.clear()
             last.clear()
@@ -182,11 +190,10 @@ class Dispatch(unittest.TestCase):
             draft = wrapped
             tick()
             self.assertEqual(keys[-1], ("-t","%1","Tab"))
-            draft = original
             del team["busy"]
             keys.clear()
             last.clear()
-            for suffix in ("", " edited"):
+            for suffix in ("", " edited", " ", "\nextra line"):
                 keys.clear()
                 last.clear()
                 def redraw(cmd,*args):
@@ -196,7 +203,18 @@ class Dispatch(unittest.TestCase):
                 with patch.dict(env,tm=redraw):
                     tick()
                 self.assertEqual(len(keys),1)
-                self.assertIn("draft:h",last)
+                held = last["draft:h"]
+                for who in ("h","w"):
+                    state["agents"][who]["paused"] = True
+                    tick()
+                    state["agents"][who]["paused"] = False
+                for gate in ("queue_busy","renewal_witness"):
+                    with patch.dict(env,{gate:Mock(return_value=False)}):
+                        tick()
+                with patch.dict(env,read=Mock(side_effect=OSError)):
+                    tick()
+                self.assertIs(last["draft:h"],held)
+                self.assertEqual(len(keys),1)
                 original = draft
                 draft = draft.replace("pauses.", "pauses."+suffix)
                 tick()
@@ -204,6 +222,20 @@ class Dispatch(unittest.TestCase):
                 tick()
                 self.assertEqual(len(keys),1 if suffix else 2)
                 self.assertNotIn("draft:h",last)
+            for mismatch in ("restart","generation","start","thread"):
+                keys.clear()
+                last.clear()
+                with patch.dict(env,tm=redraw):
+                    tick()
+                if mismatch=="restart":last.clear()
+                if mismatch=="generation":team.generation="changed"
+                if mismatch=="start":client.process_identity.return_value=(123,43)
+                with patch.dict(env,chat=Mock(return_value="changed" if mismatch=="thread" else "t")):
+                    tick()
+                self.assertNotIn("draft:h",last)
+                self.assertEqual(len(keys),1)
+                team.generation="g"
+                client.process_identity.return_value=(123,42)
             keys.clear()
             last.clear()
             with patch.dict(env,chat=Mock(side_effect=["t","t","changed"])):
@@ -731,8 +763,18 @@ class Dispatch(unittest.TestCase):
                 mock_tm.assert_any_call("set-option", "-p", "-t", "%1", "@mios-agent-state", expected)
 
     def test_recipients_worker_kind_fallback_and_adopted_exclusion(self):
-        import os
-        import time
+        import stat
+        namespace = mod["workspace_socket"]
+        current = {"terminal": {"desktop": {"namespace": "owned-1"}}}
+        legacy = {"keybindings": {"socket_name": "owned-1"}}
+        for data in (current, legacy, current | legacy):
+            self.assertEqual(namespace(data), "owned-1")
+        for name in ("", "../foreign", "other", None, 3):
+            with self.assertRaises(ValueError):
+                namespace(legacy | {"terminal": {"desktop": {"namespace": name}}})
+        for data in ({}, {"keybindings": {"socket_name": "../bad"}}, legacy | {"terminal": None}):
+            with self.assertRaises(ValueError):
+                namespace(data)
         pid = os.getpid()
         active_launch = "a" * 64
         adopted_launch = "b" * 64
@@ -771,8 +813,12 @@ class Dispatch(unittest.TestCase):
                     return "/run/tmux/sock"
                 return ""
             with patch.dict(env, API=fake_api, STATE=state_dir, tm=tm), \
-                 patch.object(pathlib.Path, "is_socket", return_value=True):
+                 patch.object(pathlib.Path, "lstat", return_value=Mock(st_mode=stat.S_IFSOCK, st_uid=os.getuid())) as node:
                 rows = list(mod["recipients"](state, dry=True))
+                node.return_value.st_uid += 1
+                self.assertFalse(list(mod["recipients"](state, dry=True)))
+                node.return_value = Mock(st_mode=stat.S_IFLNK, st_uid=os.getuid())
+                self.assertFalse(list(mod["recipients"](state, dry=True)))
         self.assertEqual(len(rows), 1)
         key, workers, head = rows[0]
         self.assertEqual(key, "head-key")
@@ -1125,7 +1171,7 @@ class PrivateWorkspace(unittest.TestCase):
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="mios-wake-kinds-")).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.socket = "mios-wake-kinds-%d" % os.getpid()
-        self.assertNotEqual(self.socket, cfg["keybindings"]["socket_name"])
+        self.assertNotEqual(self.socket, cfg["terminal"]["desktop"]["namespace"])
         self.shell_env = {"PATH": os.environ["PATH"], "HOME": str(self.tmp), "TMUX_TMPDIR": str(self.tmp)}
         self.assertNotEqual(str(self.tmp/("tmux-%d" % os.getuid())/self.socket), LIVE_SOCKET)
         (self.tmp/"stub.py").write_text(STUB)
@@ -1431,7 +1477,7 @@ class SelfStart(unittest.TestCase):
 class SelfExit(PrivateWorkspace):
     def run_main(self):
         merged = copy.deepcopy(cfg)
-        merged["keybindings"]["socket_name"] = self.socket
+        merged["terminal"]["desktop"]["namespace"] = self.socket
         merged["mcp"]["tmux"]["workspace"]["dispatch"].update(idle_exit_s=1, poll_s=1)
         api = {"mios_toml": Mock(load_merged=Mock(return_value=merged))}
         relay = self.state_dir.parent/"xdg"/merged["mcp"]["agents"]["state_directory"]

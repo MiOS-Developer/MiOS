@@ -67,9 +67,54 @@ fn subjects(root: &Path) -> Result<Vec<String>, String> {
     Ok(files)
 }
 
+// On Linux pwsh runs commands on a small fixed-stack pipeline thread.
+// The analyzer can exhaust it walking the generated globals AST. Keep the
+// entire census and the same script in one runspace on a bounded stack.
+const ANALYZER_HOST: &str = r#"
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Threading;
+using System.Management.Automation;
+using System.Management.Automation.Runspaces;
+
+public static class MiOSAnalyzer {
+    public static string Run(string script) {
+        string receipt = null;
+        var worker = new Thread(() => {
+            try {
+                using (var runspace = RunspaceFactory.CreateRunspace())
+                using (var shell = PowerShell.Create()) {
+                    runspace.ThreadOptions = PSThreadOptions.UseCurrentThread;
+                    runspace.Open();
+                    shell.Runspace = runspace;
+                    var rows = shell.AddScript(script).Invoke();
+                    if (!shell.HadErrors && rows.Count == 1)
+                        receipt = rows[0].ToString();
+                }
+            } catch (Exception) { /* Report failure without source snippets. */ }
+        }, 64 * 1024 * 1024);
+        worker.Start();
+        worker.Join();
+        return receipt;
+    }
+}
+'@
+$result = [MiOSAnalyzer]::Run($env:GATE_ANALYZER_SCRIPT)
+if ([string]::IsNullOrEmpty($result)) { exit 2 }
+$result
+"#;
+
 fn execute(root: &Path, files: &[String], analyze: bool, binary: &str) -> Result<Report, String> {
-    let output = Command::new(binary)
-        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+    let mut interpreter = Command::new(binary);
+    let command = if analyze && cfg!(target_os = "linux") {
+        interpreter.env("GATE_ANALYZER_SCRIPT", SCRIPT);
+        ANALYZER_HOST
+    } else {
+        SCRIPT
+    };
+    let output = interpreter
+        .args(["-NoProfile", "-NonInteractive", "-Command", command])
         .env(
             "GATE_INPUTS_JSON",
             serde_json::to_string(files).map_err(|e| e.to_string())?,
