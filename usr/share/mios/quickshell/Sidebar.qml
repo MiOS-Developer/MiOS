@@ -534,8 +534,27 @@ QS.Scope {
                 easing.bezierCurve: heightMotion.entering ? DockConfig.expandSpline : DockConfig.collapseSpline
             }
         }
-        implicitWidth: Math.round(ui * visualWidth)
-        implicitHeight: Math.round(ui * visualHeight)
+        // Hold the largest requested extent through a reversal. Never configure a
+        // Wayland buffer for each interpolated size. Release after both axes settle.
+        property real heldWidth: 0
+        property real heldHeight: 0
+        readonly property bool atTarget: visualWidth === targetWidth && visualHeight === targetHeight
+        function holdExtent() {
+            heldWidth = Math.max(heldWidth, visualWidth, targetWidth)
+            heldHeight = Math.max(heldHeight, visualHeight, targetHeight)
+            Qt.callLater(settleExtent)
+        }
+        function settleExtent() {
+            if (!atTarget) return
+            heldWidth = targetWidth
+            heldHeight = targetHeight
+        }
+        onTargetWidthChanged: holdExtent()
+        onTargetHeightChanged: holdExtent()
+        onAtTargetChanged: if (atTarget) Qt.callLater(settleExtent)
+        implicitWidth: Math.round(ui * Math.max(heldWidth, targetWidth))
+        implicitHeight: Math.round(ui * Math.max(heldHeight, targetHeight))
+        mask: QS.Region { item: visualRect }
         // Windows sit above the dock; the drawer morph overlays them (the drawer never grows the zone). The keyboard
         // does: while it is open the zone covers it, auto-hide included, so tiled windows shrink above it.
         // Auto-hide otherwise reserves nothing here: DockHotZone holds one edge margin so windows stop where the top gap does.
@@ -550,7 +569,8 @@ QS.Scope {
             return z > 0 ? z + Math.round(Glass.gap * ui) : 0
         }
         function reserveDiag() {
-            return { zone: exclusiveZone, mode: exclusionMode, layer: WlrLayershell.layer, visible: visible, nudge: reserveNudge,
+            return { visual: [visualRect.width, visualRect.height], target: [Math.round(ui * targetWidth), Math.round(ui * targetHeight)],
+                     surface: [dock.width, dock.height], settled: atTarget, zone: exclusiveZone, mode: exclusionMode, layer: WlrLayershell.layer, visible: visible, nudge: reserveNudge,
                      fullscreen: root.fullscreen, autohide: root.autohide, ui: ui, height: compactHeight, margin: Glass.gap }
         }
         function nudgeReserve() { reserveNudge = 1; reserveNudgeBack.restart() }
@@ -688,7 +708,7 @@ QS.Scope {
         }
 
         onLampGeometryChanged: publishLampGeometry()
-        Component.onCompleted: { publishLampGeometry(); if (root.reveal) root.reveal.bottomSurface = dock }
+        Component.onCompleted: { holdExtent(); publishLampGeometry(); if (root.reveal) root.reveal.bottomSurface = dock }
         Component.onDestruction: {
             if (root.reveal && root.reveal.bottomSurface === dock) root.reveal.bottomSurface = null
             if (root.screen && root.screen.name) DockLamp.removeOutput(root.screen.name)
@@ -704,9 +724,18 @@ QS.Scope {
         }
 
         Item {
+            id: visualRect
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            width: Math.round(dock.visualWidth * dock.ui)
+            height: Math.round(dock.visualHeight * dock.ui)
+        }
+        Item {
             id: content
-            width: dock.width / dock.ui
-            height: dock.height / dock.ui
+            x: visualRect.x
+            y: visualRect.y
+            width: visualRect.width / dock.ui
+            height: visualRect.height / dock.ui
             scale: dock.ui
             transformOrigin: Item.TopLeft
             GlassSurface {
