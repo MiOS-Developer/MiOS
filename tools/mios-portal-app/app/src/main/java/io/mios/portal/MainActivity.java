@@ -174,6 +174,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     // Bottom-bar-only chrome overlay (middleHost + single 56dp floating bottomDockWrap)
     private LinearLayout chromeOverlay;
     private FrameLayout bottomDockWrap;
+    private boolean desktopOwnsDock;
     private FrameLayout bottomDock;
     private LinearLayout dockRow;
     private LinearLayout mediaDockRow;
@@ -533,6 +534,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                     ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                     : View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
             updateDockProgress();
+            updateDesktopDock();
             updateNativeWallpaperAnimation();
         }
         if (mediaPreview.getBackdropBitmap() == null
@@ -1979,7 +1981,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             webContainer.dispatchApplyWindowInsets(insets);
             if (keyboardOpen != imeVisible) {
                 imeVisible = keyboardOpen;
-                bottomDockWrap.setVisibility(imeVisible ? View.GONE : View.VISIBLE);
+                updateDesktopDock();
             }
             // Floating sheets must use the same IME state as the dock.
             applyOverlayInsets();
@@ -2308,7 +2310,10 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             @Override
             public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
                 // Same-document navigation may not invoke onPageStarted.
-                if (!isReload && tabId == tabModel.getActiveTabId()) updateNativeWallpaper();
+                if (!isReload && tabId == tabModel.getActiveTabId()) {
+                    updateNativeWallpaper();
+                    updateDesktopDock();
+                }
             }
 
             @Override
@@ -2392,7 +2397,8 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         // The container already loses the IME's height. Do not reserve it twice.
         int dockClearCss = imeVisible
                 ? 0
-                : (int) Math.ceil((insetBottom + tokens.dockHeightPx + tokens.edgeMarginPx * 2f) / d);
+                : (int) Math.ceil((insetBottom + (desktopOwnsDock ? 0f
+                        : tokens.dockHeightPx + tokens.edgeMarginPx * 2f)) / d);
         String css = buildSafeAreaCss(topCss, rightCss, leftCss, dockClearCss);
         String js = "(function(){"
                 + nativeDockPresentationScript(prefs.getPortalOrigin())
@@ -2436,6 +2442,12 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 + "html[data-mios-native-dock=true]:has(#view>#stream){"
                 + "--mios-safe-top:var(--mh-safe-top);--mios-safe-right:var(--mh-safe-right);"
                 + "--mios-safe-left:var(--mh-safe-left);--mios-safe-bottom:var(--mh-safe-bottom);}"
+                // Match the hosted viewer even during a rolling server update.
+                + "html[data-mios-native-dock=true] body:not([data-embed]) #view:has(>#stream){"
+                + "top:var(--mios-safe-top);right:var(--mios-safe-right);left:var(--mios-safe-left);"
+                + "bottom:var(--mios-safe-bottom);width:auto;height:auto;}"
+                + "html[data-mios-native-dock=true] body.osk-docked:not([data-embed]) #view:has(>#stream){"
+                + "bottom:max(var(--mios-safe-bottom),var(--mios-osk-h,0px));}"
                 + "html[data-mios-native-dock=true]:not(:has(.mh-shell,#view>#stream)) body{"
                 + "padding-top:max(env(safe-area-inset-top,0px)," + safeTop + "px);"
                 + "padding-right:max(env(safe-area-inset-right,0px)," + safeRight + "px);"
@@ -2528,10 +2540,47 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         navigateTab(active.id, target, false);
     }
 
+    // The desktop supplies its own navigation handle, HUD and dock. Keep the
+    // browser controls on the picker, authentication and all other origins.
+    static boolean isDesktopStream(String url, PortalUriPolicy.Origin origin) {
+        if (origin == null || !"https".equals(origin.scheme) || url == null) return false;
+        PortalUriPolicy.Evaluation check = PortalUriPolicy.evaluate(url, origin);
+        if (!check.isPortal()) return false;
+        try {
+            java.net.URI uri = new java.net.URI(check.normalizedUrl);
+            if (!"/portal/desktop".equals(uri.getRawPath())) return false;
+            String query = uri.getRawQuery();
+            if (query == null) return false;
+            boolean stream = false;
+            for (String pair : query.split("&")) {
+                if ("embed=1".equals(pair)) return false;
+                if ((pair.startsWith("c=") && pair.length() > 2) || "own=1".equals(pair)) stream = true;
+            }
+            return stream;
+        } catch (java.net.URISyntaxException e) {
+            return false;
+        }
+    }
+
+    private void updateDesktopDock() {
+        if (bottomDockWrap == null || tabModel == null || prefs == null) return;
+        TabModel.Tab active = tabModel.getActiveTab();
+        WebView view = active == null ? null : webViews.get(active.id);
+        boolean owns = view != null && tabCommitted.get(active.id)
+                && active.errorKind == TabModel.ErrorKind.NONE
+                && (mediaPreview == null || !mediaPreview.isOpen())
+                && isDesktopStream(view.getUrl(), prefs.getPortalOrigin());
+        boolean changed = desktopOwnsDock != owns;
+        desktopOwnsDock = owns;
+        bottomDockWrap.setVisibility(imeVisible || owns ? View.GONE : View.VISIBLE);
+        if (changed && view != null) applyWebSafeAreaInsets(view);
+    }
+
     private void showActiveTab() {
         TabModel.Tab active = tabModel.getActiveTab();
         if (active == null) return;
         updateLoadingPlaceholderVisibility(active);
+        updateDesktopDock();
         for (int i = 0; i < webViews.size(); i++) {
             int id = webViews.keyAt(i);
             WebView wv = webViews.valueAt(i);

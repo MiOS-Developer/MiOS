@@ -161,9 +161,25 @@ public class LauncherManifestInvariantsTest {
         assertTrue(css.contains(".mh-top{margin-top:calc(var(--mh-shell-gap,8px) + 48px) !important;"));
         assertTrue(css.contains("html[data-mios-native-dock=true]:not(:has(.mh-shell,#view>#stream)) body{"));
         assertTrue(css.contains("--mios-safe-bottom:var(--mh-safe-bottom);"));
+        assertTrue(css.contains("bottom:var(--mios-safe-bottom);width:auto;height:auto;"));
+        assertTrue(css.contains("bottom:max(var(--mios-safe-bottom),var(--mios-osk-h,0px))"));
         assertFalse(css.contains("html:not(:has(.mh-shell)) body{"));
         assertTrue(css.contains("scroll-padding-top:56px;"));
         assertTrue(css.contains("scroll-padding-bottom:104px;"));
+    }
+
+    @Test
+    public void onlyTheConfiguredInteractiveDesktopCanReplaceBrowserControls() {
+        String base = "https://portal.example";
+        PortalUriPolicy.Origin o = PortalUriPolicy.parsePortalOrigin(base + "/");
+        assertTrue(MainActivity.isDesktopStream(base + "/portal/desktop?c=YQ%3D%3D", o));
+        assertTrue(MainActivity.isDesktopStream(base + "/portal/desktop?own=1", o));
+        for (String path : new String[] {"/", "/login", "/portal/desktop", "/portal/desktop?c=",
+                "/portal/desktop?c=abc&embed=1", "/portal/desktop-other?c=a", "/#/portal/desktop?c=a"})
+            assertFalse(MainActivity.isDesktopStream(base + path, o));
+        assertFalse(MainActivity.isDesktopStream("https://portal.example.net/portal/desktop?c=a", o));
+        assertFalse(MainActivity.isDesktopStream("https://portal.example:8443/portal/desktop?c=a", o));
+        assertFalse(MainActivity.isDesktopStream(null, o));
     }
 
     @Test

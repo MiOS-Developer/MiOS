@@ -267,6 +267,14 @@ _PAGE_CSS = (
     "body.osk-docked #view{height:calc(100vh - var(--mios-osk-h));height:calc(100dvh - var(--mios-osk-h))}"
     "@media (display-mode: standalone),(display-mode: fullscreen){#view{height:100vh;height:100lvh}"
     "body.osk-docked #view{height:calc(100lvh - var(--mios-osk-h))}}"
+    # Android reports its actual control clearance. Resize the stream itself
+    # so Guacamole renegotiates the framebuffer above any native dock. A PWA
+    # has no native dock and continues to paint its whole installed viewport.
+    ":root[data-mios-native-dock=true] body:not([data-embed]) #view{"
+    "top:var(--mios-safe-top,env(safe-area-inset-top));right:var(--mios-safe-right,env(safe-area-inset-right));"
+    "left:var(--mios-safe-left,env(safe-area-inset-left));bottom:var(--mios-safe-bottom,env(safe-area-inset-bottom));width:auto;height:auto}"
+    ":root[data-mios-native-dock=true] body.osk-docked:not([data-embed]) #view{"
+    "bottom:max(var(--mios-safe-bottom,env(safe-area-inset-bottom)),var(--mios-osk-h,0px))}"
     "#stream{position:absolute;left:0;top:0;width:100%;height:100%;border:0;display:block;transform-origin:0 0;background:var(--bg)}"
     "#state{position:fixed;z-index:3;left:50%;top:50%;transform:translate(-50%,-50%);max-width:calc(100vw - 2 * var(--mh-sp-10));box-sizing:border-box;"
     "padding:var(--mh-sp-8) var(--mh-sp-9);border-radius:var(--mh-rad);text-align:center;background:var(--mh-raised);box-shadow:var(--mh-g-edge);"

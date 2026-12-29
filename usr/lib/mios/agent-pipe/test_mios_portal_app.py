@@ -703,6 +703,30 @@ class TestPhoneBrowser(unittest.TestCase):
         finally:
             ctx.close()
 
+    def test_android_desktop_tracks_controls_without_reloading_the_frame(self):
+        ctx = self.browser.new_context(viewport={"width": 484, "height": 1048}, is_mobile=True, has_touch=True)
+        try:
+            page = ctx.new_page()
+            page.add_init_script("""document.addEventListener('DOMContentLoaded', () => {
+                const root=document.documentElement;
+                root.setAttribute('data-mios-native-dock','true');
+                root.style.setProperty('--mios-safe-top','49px');
+                root.style.setProperty('--mios-safe-bottom','96px');
+            });""")
+            page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/draw.html")
+            page.wait_for_function("document.body.dataset.stage==='ok'")
+            stream = page.frame_locator("#stream").locator("body")
+            first = stream.evaluate("()=>performance.timeOrigin")
+            for bottom in (96, 24, 96):
+                page.evaluate("b=>document.documentElement.style.setProperty('--mios-safe-bottom',b+'px')", bottom)
+                page.wait_for_function("""b=>{const view=document.getElementById('view').getBoundingClientRect(),
+                    picture=document.getElementById('stream').getBoundingClientRect();
+                    return view.top===49 && view.bottom===innerHeight-b && Math.abs(picture.height-view.height)<4}""", arg=bottom)
+                self.assertEqual(stream.evaluate("()=>performance.timeOrigin"), first)
+                self.assertFalse(page.is_visible(".mios-osk"))
+        finally:
+            ctx.close()
+
     def test_home_screen_fullscreen_starts_without_keys_and_refits_real_frame(self):
         ctx = self.browser.new_context(**self.pw.devices["iPhone 13"])
         try:
