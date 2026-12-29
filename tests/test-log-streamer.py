@@ -211,6 +211,27 @@ class TestLogStreamer(unittest.TestCase):
         self.assertNotEqual(batch[0]["emb"], batch[2]["emb"])
         self.assertTrue(all(r["emb_version"] for r in batch))
 
+        # The same message in an up-to-date batch must bypass any remaining
+        # backfill delay. Unknown pressure still leaves a finite catch-up budget.
+        from unittest.mock import Mock, patch
+        pacer = log_streamer.CatchUp(5.0)
+        pacer.initialized = True
+        pacer.interval = 2.0
+        pacer.sampler = Mock()
+        with patch.object(log_streamer.time, "time", return_value=100.0), \
+             patch.object(log_streamer.time, "monotonic", return_value=100.0), \
+             patch.object(log_streamer.time, "sleep") as sleep:
+            for level, expected in (("NORMAL", 2), ("WARNING", 5), ("CRITICAL", 7)):
+                pacer.sampler.sample_once.return_value.level = level
+                pacer.committed()
+                self.assertTrue(pacer.wait("1970-01-01T00:00:01+00:00"))
+                sleep.assert_called_with(expected)
+            sleep.reset_mock()
+            self.assertFalse(pacer.wait("1970-01-01T00:01:40+00:00"))
+            sleep.assert_not_called()
+            self.assertTrue(pacer.wait("1970-01-01T00:00:01+00:00"))
+            sleep.assert_not_called()
+
     def test_own_unit_lines_are_skipped(self):
         rec = {"PRIORITY": "3", "MESSAGE": "embed failed",
                "_SYSTEMD_UNIT": "mios-log-streamer.service"}

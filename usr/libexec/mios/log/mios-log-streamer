@@ -264,6 +264,60 @@ def format_sql_insert(records: List[Dict[str, Any]]) -> str:
     return sql
 
 
+class CatchUp:
+    """Pace consecutive old batches only. A fresh batch always goes straight through."""
+
+    def __init__(self, flush_s: float):
+        self.flush_s = flush_s
+        self.ready_at = 0.0
+        self.sampler = None
+        self.interval = flush_s
+        self.initialized = False
+
+    def wait(self, newest: str) -> bool:
+        # The journal is ordered. One old entry must not delay a batch that has
+        # caught up to the live edge. Count idle time toward the previous gap.
+        if time.time() - datetime.datetime.fromisoformat(newest).timestamp() <= self.flush_s:
+            self.ready_at = 0.0
+            return False
+        remaining = self.ready_at - time.monotonic()
+        if remaining > 0:
+            time.sleep(remaining)
+        return True
+
+    def committed(self) -> None:
+        if not self.initialized:
+            self.initialized = True
+            try:
+                # Use the shipped sampler's CPU corroboration and hysteresis.
+                # No background thread or request to a possibly overloaded gateway.
+                lib = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../lib/mios/agent-pipe"))
+                if lib not in sys.path:
+                    sys.path.insert(0, lib)
+                from mios_psi import PsiSampler
+                sampler = PsiSampler()
+                if math.isfinite(sampler.sample_interval_s):
+                    self.sampler = sampler
+                    self.interval = sampler.sample_interval_s
+            except (ImportError, KeyError, ValueError, OSError, TypeError, OverflowError):
+                # Without usable settings, still limit catch-up to the configured flush cadence.
+                pass
+
+        # Missing kernel samples are NORMAL in the shared governor. Normal still
+        # budgets one batch per sample. Warning waits a full flush interval and
+        # critical also yields one more sample before the next embedding call.
+        try:
+            level = self.sampler.sample_once().level if self.sampler else "NORMAL"
+        except (ValueError, OSError, OverflowError):
+            level = "NORMAL"
+        gap = self.interval
+        if level in ("WARNING", "CRITICAL"):
+            gap = max(gap, self.flush_s)
+        if level == "CRITICAL":
+            gap += self.interval
+        self.ready_at = time.monotonic() + min(gap, 300.0)
+
+
 class PgLogWriter:
     """One authenticated, idle-autocommit connection for this streamer.
 
@@ -618,9 +672,12 @@ def main() -> int:
     last_flush_time = time.monotonic()
     writer = PgLogWriter(args.db_host, args.db_port, args.db_name, args.db_user)
 
+    pacing = CatchUp(args.flush_interval)
+
     def flush_pending(batch: List[Dict[str, Any]]) -> bool:
         """Retain this one batch until both insert and cursor are confirmed."""
         nonlocal errors, batches_flushed
+        backlog = not args.mock_db and pacing.wait(batch[-1]["ts"])
         enrich_log_batch(batch, args.endpoint, args.model, args.mock_embeddings)
         committed = False
         retry_s = max(5.0, min(args.flush_interval, 300.0))
@@ -638,6 +695,8 @@ def main() -> int:
                     # just because the local cursor file could not be synced.
                     reason = "journal_cursor_write_failed"
                 else:
+                    if backlog:
+                        pacing.committed()
                     batches_flushed += 1
                     return True
             errors += 1
