@@ -1004,6 +1004,66 @@ fn unique_inputs(paths: &[PathBuf], what: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// This review covers one unsigned binary pair only. It does not admit either
+/// name to the general signing, installed-package retention or sealing policy.
+const FAIRNESS_SOURCE: &str = "4b95f98d306c8424dcd13197ac05f51c527ae1ad";
+const FAIRNESS_PAIR: [(&str, &str, &str); 2] = [
+    (
+        "fapolicyd",
+        "x86_64",
+        "4c0742b8d2ba045559fec011d2338c86d152e8f433d3277d89f8d054773998c7",
+    ),
+    (
+        "fapolicyd-selinux",
+        "noarch",
+        "0aa5982e1d2c8c2c18a05e1f78fa22ad291b1b40b4d6496c87a37fe72c7de36e",
+    ),
+];
+
+fn reviewed_pair(
+    p: &Policy,
+    revision: &str,
+    rpms: &[PathBuf],
+    sources: &[PathBuf],
+    stage: &Path,
+) -> Result<Vec<PathBuf>, String> {
+    if revision != FAIRNESS_SOURCE
+        || rpms.len() != FAIRNESS_PAIR.len()
+        || !sources.is_empty()
+        || read_bounded(&p.public_key, MAX_KEY)?
+            != include_bytes!("../../../../usr/share/mios/pki/mios-local-fleet-rpm.asc")
+    {
+        return Err("expected the reviewed fapolicyd pair, source commit and fleet key".into());
+    }
+    let mut approved = BTreeSet::new();
+    let mut copies = Vec::new();
+    for rpm in rpms {
+        let hash = sha(rpm)?;
+        let &(name, arch, digest) = FAIRNESS_PAIR
+            .iter()
+            .find(|row| row.2 == hash)
+            .ok_or("unreviewed fapolicyd RPM bytes")?;
+        if !approved.insert(name) {
+            return Err("duplicate fapolicyd pair member".into());
+        }
+        // Only these private copies can reach rpmsign. Recheck while copying
+        // so a replacement after the first read cannot inherit the approval.
+        let copy = stage.join(rpm.file_name().ok_or("missing RPM basename")?);
+        copy_unique(rpm, &copy, Some(digest))?;
+        let (actual, target, evr) = query(&copy, true)?;
+        let version = evr.strip_prefix("0:").ok_or("unexpected fapolicyd epoch")?;
+        let filename = format!("{name}-{version}.{arch}.rpm");
+        if actual != name
+            || target != arch
+            || copy.file_name().and_then(|n| n.to_str()) != Some(&filename)
+        {
+            return Err("incorrect fapolicyd pair identity".into());
+        }
+        copies.push(copy);
+    }
+    Ok(copies)
+}
+
 pub fn run(
     root: &Path,
     source_root: &Path,
@@ -1021,14 +1081,31 @@ pub fn run(
             return Err("at least one exact custom RPM is required".into());
         }
         unique_inputs(rpms, "RPM")?;
+        let mut scope = p.clone();
+        let (stage, approved);
+        let inputs = if producer == Some("fapolicyd") {
+            stage = state_directory()?;
+            approved = reviewed_pair(&p, &revision, rpms, sources, stage.path())?;
+            scope.packages = FAIRNESS_PAIR.iter().map(|row| row.0.to_owned()).collect();
+            scope.optional_packages.clear();
+            approved.as_slice()
+        } else {
+            rpms
+        };
         let mut checked = Vec::new();
-        for rpm in rpms {
-            checked.push(package(rpm, &p)?);
+        for rpm in inputs {
+            checked.push(package(rpm, &scope)?);
         }
         let keys = Keys::new(&p, true)?;
-        for (rpm, unsigned) in rpms.iter().zip(&checked) {
-            keys.sign(rpm)?;
-            let signed = sha(rpm)?;
+        for ((rpm, input), unsigned) in rpms.iter().zip(inputs).zip(&checked) {
+            keys.sign(input)?;
+            let signed = sha(input)?;
+            if input != rpm {
+                if sha(rpm)? != unsigned.sha256 {
+                    return Err("fapolicyd output changed during signing".into());
+                }
+                write(rpm, &read_bounded(input, MAX_RPM)?)?;
+            }
             if signed == unsigned.sha256 || sha(rpm)? != signed {
                 return Err(format!(
                     "{}: signing did not produce one new signed artifact",
@@ -1289,6 +1366,11 @@ mod tests {
         );
         assert_eq!(p.directory, Path::new("/usr/share/mios/artifacts/rpm"));
         assert_eq!(p.secret, Path::new("/run/secrets/mios_rpm_signing_key"));
+        for (name, _, hash) in FAIRNESS_PAIR {
+            assert!(!p.accepts(name));
+            assert!(sha256_text(hash));
+        }
+        assert!(reviewed_pair(&p, FAIRNESS_SOURCE, &[], &[], Path::new("/")).is_err());
         let mut optional_bad = d.clone();
         optional_bad["build"]["rpm_artifacts"]["optional_packages"] =
             Value::String("hyprland-devel".into());
