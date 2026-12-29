@@ -5828,11 +5828,6 @@ ai.sglang.load_format  MIOS_AI_SGLANG_LOAD_FORMAT  MIOS_SGLANG_LOAD_FORMAT
 ai.sglang.hierarchical_cache  MIOS_AI_SGLANG_HIERARCHICAL_CACHE  MIOS_SGLANG_ENABLE_HIERARCHICAL_CACHE
 ai.sglang.unified_radix_tree  MIOS_AI_SGLANG_UNIFIED_RADIX_TREE  MIOS_SGLANG_ENABLE_UNIFIED_RADIX_TREE
 packages.sections  MIOS_PACKAGES_SECTIONS
-packages.windows.enable  MIOS_PACKAGES_WINDOWS_ENABLE
-packages.windows.pkgs  MIOS_PACKAGES_WINDOWS_PKGS
-packages.windows.verify_probes  MIOS_PACKAGES_WINDOWS_VERIFY_PROBES
-packages.windows.bin_map  MIOS_PACKAGES_WINDOWS_BIN_MAP
-packages.windows.btop_config_dir  MIOS_PACKAGES_WINDOWS_BTOP_CONFIG_DIR
 browser_ai.enable  MIOS_BROWSER_AI_ENABLE
 browser_ai.smart_window  MIOS_BROWSER_AI_SMART_WINDOW
 browser_ai.package  MIOS_BROWSER_AI_PACKAGE

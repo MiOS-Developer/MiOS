@@ -3956,11 +3956,14 @@ function Install-MiOSServiceShortcuts {
 
 function Get-MiosVendorContent {
     [CmdletBinding()] param(
-        [Parameter(Mandatory)] [string] $RelPath
+        [Parameter(Mandatory)] [string] $RelPath,
+        [switch] $Bootstrap
     )
-    if ($Script:MiosRawBase -match '^[A-Za-z]:') {
+    $base = if ($Bootstrap) { $Script:MiosBootstrapRaw } else { $Script:MiosRawBase }
+    $relative = if ($Bootstrap) { $RelPath } else { "usr/share/mios/$RelPath" }
+    if ($base -match '^[A-Za-z]:') {
         try {
-            $localPath = Join-Path $Script:MiosRawBase "usr/share/mios/$RelPath"
+            $localPath = Join-Path $base $relative
             if (Test-Path $localPath) {
                 return [IO.File]::ReadAllText($localPath, (New-Object System.Text.UTF8Encoding($false)))
             }
@@ -3970,7 +3973,7 @@ function Get-MiosVendorContent {
     }
     try {
         $cb  = [int][double]::Parse((Get-Date -UFormat %s))
-        $url = "$($Script:MiosRawBase)/usr/share/mios/$RelPath" + "?cb=$cb"
+        $url = "$base/$relative" + "?cb=$cb"
         $headers = @{ 'Cache-Control' = 'no-cache, no-store, max-age=0'; 'Pragma' = 'no-cache' }
         $resp = Invoke-WebRequest -Uri $url -Headers $headers -UseBasicParsing -ErrorAction Stop
         if ($resp.Content -is [byte[]]) {
@@ -3978,7 +3981,7 @@ function Get-MiosVendorContent {
         }
         return [string]$resp.Content
     } catch {
-        throw "Get-MiosVendorContent: cannot resolve '$RelPath' from raw.githubusercontent.com mios.git origin/main. MiOS self-replication requires reachable origin -- no local fallback (per operator: 'ORIGIN = web entries/repos only'). Underlying: $($_.Exception.Message)"
+        throw "Get-MiosVendorContent: cannot resolve '$relative' from the configured repository. $($_.Exception.Message)"
     }
 }
 
@@ -4049,47 +4052,23 @@ foreach ($mod in $psModules) {
         Write-Host "  [!] winget not available; skipping CLI extras." -ForegroundColor Yellow
         return
     }
-    $wingetTools = @()
-    $tomlFetchOk = $false
-    $tomlSource  = 'fresh system repository SSOT'
-    $tomlText    = Resolve-MiosVendorTomlText
+    # Pass 1 precedes the clone. Read only the Windows catalog from bootstrap,
+    # keeping the image and all other settings on the system vendor layer.
     try {
-        if (-not $tomlText) { throw 'no toml source resolved' }
-        # Regex-extract `[packages.windows] ... pkgs = [ ... ]`. Multiline
-        # DOTALL across the TOML section. Stop at the next `[section]`
-        # header so we don't accidentally swallow [packages.dev_vm_essentials]
-        # right below.
-        $rx = '(?ms)^\[packages\.windows\]\s*$.*?^\s*pkgs\s*=\s*\[(?<list>.*?)\]\s*$'
-        $m  = [regex]::Match($tomlText, $rx)
-        if ($m.Success) {
-            # Strip TOML inline comments PER LINE first, then split by
-            # comma. Doing it the other way around lets `# comment` text
-            # bleed into the next entry because PS regex `$` without (?m)
-            # matches end-of-string, eating across newlines.
-            $stripped = ($m.Groups['list'].Value -split "`n" |
-                         ForEach-Object { ($_ -replace '#.*$', '').Trim() }) -join ' '
-            $wingetTools = @(
-                $stripped -split ',' |
-                ForEach-Object {
-                    $s = $_.Trim().Trim('"', "'", ' ', "`t", "`r", "`n")
-                    if ($s) { $s }
-                }
-            )
-            if ($wingetTools.Count -gt 0) { $tomlFetchOk = $true }
-        }
+        $tomlText = Get-MiosVendorContent -RelPath 'mios.toml' -Bootstrap
+        $section = [regex]::Match($tomlText, '(?ms)^\[packages\.windows\][ \t]*\r?\n(?<body>.*?)(?=^\[|\z)')
+        $list = [regex]::Match($section.Groups['body'].Value, '(?ms)^[ \t]*pkgs\s*=\s*\[(?<list>.*?)\][ \t]*(?:#[^\r\n]*)?\r?$')
+        $items = ($list.Groups['list'].Value -split "`n" | ForEach-Object { ($_ -replace '#.*$', '').Trim() }) -join ' '
+        $wingetTools = @($items -split ',' | ForEach-Object {
+            $id = $_.Trim().Trim('"', "'", ' ', "`t", "`r", "`n")
+            if ($id) { $id }
+        })
+        if (-not $wingetTools.Count) { throw 'Empty or missing [packages.windows].pkgs in bootstrap mios.toml' }
     } catch {
-        Write-Host "  [!] Failed to fetch [packages.windows] from mios.toml: $($_.Exception.Message)" -ForegroundColor Yellow
-        Write-Host "      Falling back to a minimal hardcoded set; re-run after fixing the network for the full SSOT list." -ForegroundColor DarkGray
+        Write-Warning 'Unable to read [packages.windows].pkgs from bootstrap mios.toml. Skipping optional Windows CLI packages.'
+        return
     }
-    if (-not $tomlFetchOk) {
-        $wingetTools = @(
-            'Git.Git', 'Microsoft.PowerShell', 'Microsoft.WSL',
-            'Microsoft.WindowsTerminal', '7zip.7zip',
-            'Microsoft.VCRedist.2015+.x64'
-        )
-    } else {
-        Write-Host "  [+] Sourced $($wingetTools.Count) winget packages from $tomlSource [packages.windows]" -ForegroundColor DarkGray
-    }
+    Write-Host "  [+] Sourced $($wingetTools.Count) winget packages from bootstrap mios.toml [packages.windows]" -ForegroundColor DarkGray
     foreach ($pkg in $wingetTools) {
         try {
             $probe = & winget list --id $pkg --exact 2>$null
