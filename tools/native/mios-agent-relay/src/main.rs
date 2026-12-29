@@ -3003,6 +3003,77 @@ fn workspace_remote_viewer(socket: &str, session: &str, w: usize) -> Result<bool
     Ok(workspace_pid_is_remote_in(Path::new("/proc"), pid))
 }
 
+/// The observer can be parked by the native grid. Its pane tag is the role
+/// witness: unlike a worker it need not have a CLI or an agent-role option.
+fn launch_observer(
+    socket: &str,
+    server: &str,
+    session: &str,
+    window: &str,
+    head: &str,
+    observer: &str,
+) -> bool {
+    if observer == head
+        || !observer
+            .strip_prefix('%')
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    let Ok(rows) = workspace_tmux(socket, &[
+        "list-panes", "-a", "-F",
+        "#{@mios-workspace-observer-for}|#{pane_id}|#{pane_dead}|#{pid}|#{pane_pid}|#{window_id}|#{session_name}|#{session_id}|#{@mios-agent-role}|#{@mios-workspace-worker}|#{@mios-mcp-owner}",
+    ]) else {
+        return false;
+    };
+    let mut tagged = rows
+        .lines()
+        .filter(|row| row.split('|').next() == Some(head));
+    let Some(row) = tagged.next() else {
+        return false;
+    };
+    let fields: Vec<_> = row.split('|').collect();
+    let [_, pane, "0", pid, process, win, owner, storage_id, "" | "observer" | "monitor", "", ""] =
+        fields.as_slice()
+    else {
+        return false;
+    };
+    if tagged.next().is_some()
+        || *pane != observer
+        || *pid != server
+        || !process
+            .parse()
+            .ok()
+            .is_some_and(|p| workspace_process_start(p).is_ok())
+    {
+        return false;
+    }
+    // Query the options at their owning scopes; a similarly named window
+    // option must never substitute for the storage session's owner.
+    let owned = |args: &[&str]| workspace_tmux(socket, args).ok().as_deref() == Some(head);
+    if !owned(&[
+        "show-options",
+        "-pv",
+        "-t",
+        observer,
+        "@mios-workspace-observer-for",
+    ]) {
+        return false;
+    }
+    if *win == window {
+        return *owner == session;
+    }
+    let storage = format!("mios-workspace-{}", head.trim_start_matches('%'));
+    *owner == storage
+        && owned(&[
+            "show-options",
+            "-v",
+            "-t",
+            storage_id,
+            "@mios-workspace-storage-for",
+        ])
+}
+
 fn workspace_process_start(pid: u32) -> Result<u64, String> {
     let path = PathBuf::from(format!("/proc/{pid}"));
     if !owned_path(&path) {
@@ -3958,10 +4029,7 @@ fn workspace(request: &Value) -> Result<Value, String> {
             return Ok(json!({"managed":false,"blocker":"workspace_capacity"}));
         };
         let observer = fields[5];
-        if !observer.starts_with('%') || !observer[1..].chars().all(|c| c.is_ascii_digit())
-            || tmux(&["display-message", "-p", "-t", observer,
-                "#{window_id}|#{pane_id}|#{@mios-workspace-observer-for}"]).ok().as_deref()
-                != Some(format!("{window}|{observer}|{head}").as_str()) {
+        if !launch_observer(socket, witness[0], fields[0], window, &head, observer) {
             return Ok(json!({"managed":false,"blocker":"workspace_not_visible"}));
         }
         let launch_id = string(request, "launch_id")?;
