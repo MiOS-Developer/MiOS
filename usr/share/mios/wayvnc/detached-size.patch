@@ -42,3 +42,68 @@ index 86b55d5..911408b 100644
  	nvnc_set_log_fn_thread_local(NULL);
  
  out:
+
+diff --git a/src/output-management.c b/src/output-management.c
+index a70934c..5bc37c6 100644
+--- a/src/output-management.c
++++ b/src/output-management.c
+@@ -34,6 +34,7 @@ struct output_manager_head {
+ 	struct wl_list modes;
+ 	char* name;
+ 	bool enabled;
++	uint32_t scale_120;
+ };
+ 
+ static struct wl_list heads;
+@@ -88,6 +89,8 @@ static void output_head_enabled(void* data,
+ 	nvnc_trace("Got head enabled: %s", enabled ? "yes" : "no");
+ 	struct output_manager_head* head = data;
+ 	head->enabled = !!enabled;
++	if (!enabled)
++		head->scale_120 = 0;
+ }
+ 
+ static void output_head_current_mode(void* data,
+@@ -112,6 +115,9 @@ static void output_head_transform(void* data,
+ static void output_head_scale(void* data,
+ 		struct zwlr_output_head_v1* output_head, wl_fixed_t scale_f)
+ {
++	struct output_manager_head* head = data;
++	head->scale_120 = scale_f > 0
++		? ((uint64_t)scale_f * 120 + 128) / 256 : 0;
+ #ifndef NDEBUG
+ 	double scale = wl_fixed_to_double(scale_f);
+ 	nvnc_trace("Got head scale: %.2f", scale);
+@@ -323,6 +329,9 @@ bool wlr_output_manager_configure_output(
+ 	// TODO: This could be synced to --max-fps
+ 	int refresh_rate = 0;
+ 
++	if (!width || !height)
++		return false;
++
+ 	if (!output_is_headless(output)) {
+ 		nvnc_log(NVNC_LOG_INFO,
+ 			"not resizing output %s: not a headless one",
+@@ -346,6 +355,11 @@ bool wlr_output_manager_configure_output(
+ 		zwlr_output_configuration_head_v1_set_custom_mode(
+ 			config_head, width, height, refresh_rate);
+ 
++		if (!head->scale_120 || width * 120u % head->scale_120 ||
++				height * 120u % head->scale_120)
++			zwlr_output_configuration_head_v1_set_scale(
++				config_head, wl_fixed_from_int(1));
++
+ 		zwlr_output_configuration_head_v1_set_position(config_head,
+ 				x, y);
+ 
+@@ -371,7 +385,9 @@ bool wlr_output_manager_resize_output(struct output* output,
+ 	if (!config)
+ 		return false;
+ 	if (!wlr_output_manager_configure_output(config, output, width, height,
+-				0, 0))
++				0, 0)) {
++		wlr_output_manager_abort_config(config);
+ 		return false;
++	}
+ 	return wlr_output_manager_commit_config(config);
+ }
