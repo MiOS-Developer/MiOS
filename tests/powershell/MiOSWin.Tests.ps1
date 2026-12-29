@@ -145,3 +145,130 @@ Describe 'MiOS OS-control window-op verdict' {
         $result.error | Should -Be 'no visible window matches'
     }
 }
+
+Describe 'MiOS OS-control request body boundary' {
+    BeforeAll {
+        $source = Join-Path $PSScriptRoot '../../usr/share/mios/windows/mios-oscontrol-server.ps1'
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($source, [ref]$null, [ref]$null)
+        # Load only the policy, reader and dispatch loop. No listener, Win32 or installer code.
+        $statements = $ast.EndBlock.Statements
+        $ConfigPath = Join-Path $TestDrive 'oscontrol-policy.json'
+        $Uninstall = $false
+        foreach ($node in $statements) {
+            # Exercise startup order and a runtime override, independent of the shipped limit.
+            if ($node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+                $node.Left.Extent.Text -eq '$script:OscPolicy') {
+                . ([scriptblock]::Create($node.Extent.Text))
+                $policy = $script:OscPolicy.Clone()
+                $policy.max_body_bytes = 24
+                $policy.max_type_chars = 4
+                @{windows=@{oscontrol=$policy}} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $ConfigPath
+            }
+            if ($node -is [System.Management.Automation.Language.IfStatementAst] -and
+                $node.Extent.Text -match 'Import-MiosOscontrolPolicy') {
+                . ([scriptblock]::Create($node.Extent.Text))
+            }
+            if ($node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+                $node.Name -in @('Import-MiosOscontrolPolicy','Read-JsonBody','Test-MiosAddressInCidr','Test-MiosSourceAllowed','Test-MiosTypeText')) {
+                . ([scriptblock]::Create($node.Extent.Text))
+            }
+        }
+        $loop = $statements | Where-Object { $_ -is [System.Management.Automation.Language.WhileStatementAst] -and
+            $_.Condition.Extent.Text -eq '$listener.IsListening' }
+        $dispatch = [scriptblock]::Create($loop.Extent.Text)
+
+        function Invoke-TestRequest([string]$Path, [byte[]]$Bytes, [long]$Declared = -1,
+                                    [string]$Address = '127.0.0.1', [hashtable]$Headers = @{}) {
+            $stream = [pscustomobject]@{ Bytes=$Bytes; Offset=0; Closed=$false }
+            $stream | Add-Member ScriptMethod Read {
+                param($buffer, $start, $count)
+                # Force short reads, including splits inside UTF-8 sequences.
+                $n = [Math]::Min(2, [Math]::Min([int]$count, $this.Bytes.Length - $this.Offset))
+                [Array]::Copy($this.Bytes, $this.Offset, $buffer, $start, $n)
+                $this.Offset += $n
+                return $n
+            }
+            $stream | Add-Member ScriptMethod Close { $this.Closed = $true }
+            $request = @{ HttpMethod='POST'; Url=@{AbsolutePath=$Path}; Headers=$Headers
+                          RemoteEndPoint=@{Address=$Address}; ContentLength64=$Declared; InputStream=$stream }
+            $ctx = @{ Request=$request; Code=0; Actions=0; Value='' }
+            $listener = [pscustomobject]@{ IsListening=$true; Context=$ctx }
+            $listener | Add-Member ScriptMethod GetContext { $this.IsListening = $false; return $this.Context }
+            function Write-JsonResponse($ctx, $code, $obj) { $ctx.Code = $code }
+            function Invoke-LaunchAndVerify($app) { $ctx.Actions++; $ctx.Value = $app; @{fired=$true; launched=$true} }
+            function Invoke-Click { $ctx.Actions++; @{} }
+            function Invoke-TypeText($text) { $ctx.Actions++; $ctx.Value = $text; @{} }
+            function Out-File { }
+            $logFile = ''
+            & $dispatch
+            return $ctx
+        }
+    }
+    It 'accepts an exact-limit object and forwards the parsed launch once' {
+        $script:OscPolicy.max_body_bytes | Should -Be 24
+        $bytes = [Text.Encoding]::UTF8.GetBytes('{"app":"notepad"}'.PadRight(24))
+        foreach ($length in @(-1, 24)) {
+            $result = Invoke-TestRequest /launch $bytes $length
+            $result.Code | Should -Be 200
+            $result.Actions | Should -Be 1
+            $result.Value | Should -Be 'notepad'
+            $result.Request.InputStream.Closed | Should -BeTrue
+        }
+    }
+    It 'rejects a declared oversize before reading or invoking an action' {
+        $result = Invoke-TestRequest /launch ([byte[]]@(1)) 25
+        $result.Code | Should -Be 413
+        $result.Request.InputStream.Offset | Should -Be 0
+        $result.Actions | Should -Be 0
+    }
+    It 'stops at the first extra byte before parsing or dispatching any route' {
+        $bytes = [Text.Encoding]::UTF8.GetBytes('{"app":"notepad"}'.PadRight(200))
+        foreach ($path in @('/launch','/input/click','/window/close','/ui/click','/ui/set-value')) {
+            $result = Invoke-TestRequest $path $bytes
+            $result.Code | Should -Be 413
+            $result.Request.InputStream.Offset | Should -Be 25
+            $result.Request.InputStream.Closed | Should -BeTrue
+            $result.Actions | Should -Be 0
+        }
+    }
+    It 'counts bytes independently of characters and the declared length' {
+        $text = [string][char]0x20ac
+        $bytes = [Text.Encoding]::UTF8.GetBytes('{"text":"' + $text + '"}')
+        $result = Invoke-TestRequest /input/type $bytes
+        $result.Code | Should -Be 200
+        $result.Value | Should -Be $text
+        $bytes = [Text.Encoding]::UTF8.GetBytes('{"text":"' + ($text * 5) + '"}')
+        foreach ($length in @(-1, 16)) {
+            $result = Invoke-TestRequest /input/type $bytes $length
+            $result.Code | Should -Be 413
+            $result.Actions | Should -Be 0
+        }
+    }
+    It 'rejects empty, malformed, non-object, truncated and invalid UTF-8 input before clicks' {
+        foreach ($json in @('', '{"x":', 'null', '[{}]', '"text"')) {
+            $result = Invoke-TestRequest /input/click ([Text.Encoding]::UTF8.GetBytes($json))
+            $result.Code | Should -Be 400
+            $result.Actions | Should -Be 0
+        }
+        $invalid = [byte[]]@(123,34,120,34,58,34,255,34,125)
+        $result = Invoke-TestRequest /input/click $invalid
+        $result.Code | Should -Be 400
+        $result.Actions | Should -Be 0
+        $result = Invoke-TestRequest /input/click ([byte[]]@(123,125)) 10
+        $result.Code | Should -Be 400
+        $result.Actions | Should -Be 0
+    }
+    It 'keeps the source and browser checks ahead of reads and the type cap ahead of input' {
+        $bytes = [Text.Encoding]::UTF8.GetBytes('{"text":"hello"}')
+        $outside = Invoke-TestRequest /input/type $bytes -Address '192.0.2.5'
+        $browser = Invoke-TestRequest /input/type $bytes -Headers @{ Origin='https://example.invalid' }
+        foreach ($result in @($outside, $browser)) {
+            $result.Code | Should -Be 403
+            $result.Request.InputStream.Offset | Should -Be 0
+            $result.Actions | Should -Be 0
+        }
+        $result = Invoke-TestRequest /input/type $bytes
+        $result.Code | Should -Be 400
+        $result.Actions | Should -Be 0
+    }
+}
