@@ -7,6 +7,8 @@
         tests/fixtures/with-postgres.sh '$PY tests/test-login-db-copy.py'
 """
 import atexit
+import concurrent.futures
+import hashlib
 import os
 import pathlib
 import shutil
@@ -170,6 +172,69 @@ def main():
     code, out = a.copy("store", env={**a.env, "MIOS_HOST_TOML": str(alone)})
     check("without [shared_login].machines nothing happens", code == 0 and "is empty" in out
           and a.sql("SELECT count(*) FROM machine_copy WHERE machine = 'a'") == "2", out)
+
+    print("-- legacy bytea and transactional chunk storage")
+    again = subprocess.run(["psql", "-h", a.dir / "server", "-p", "8610", "-U", "postgres", "-d", "login",
+                            "-Xqv", "ON_ERROR_STOP=1", "-f", a.dir / "machines.sql"], capture_output=True)
+    check("reapplying the shared login migration preserves the existing copies",
+          again.returncode == 0 and a.sql("SELECT count(*) FROM machine_copy") == "3")
+    old = os.urandom(2 * 1024 * 1024 + 31)
+    with psycopg2.connect(host=str(a.dir / "server"), port=8610, dbname="login", user="postgres") as db, db.cursor() as c:
+        c.execute("INSERT INTO machine_copy(machine,taken,dump) VALUES ('a','2026-11-01 UTC',%s)", (old,))
+    db.close()
+    code, out = b.copy("restore", "a", "20261101T000000Z", str(TMP / "legacy"))
+    check("old bytea is streamed by its exact UTC identity", code == 0 and (TMP / "legacy").read_bytes() == old, out)
+    a.sql("DELETE FROM machine_copy WHERE taken='2026-11-01 UTC'")
+    stamp = "20261206T003000Z"
+    source = a.backups / f"mios-pgvector-{stamp}.sql.gz"
+    with source.open("xb") as f:
+        for _ in range(160):
+            f.write(os.urandom(1024 * 1024))
+        f.write(b"last piece")
+    def limited(machine, *args):
+        return subprocess.run(["prlimit", "--as=150994944", "--", sys.executable, COPY, *args], env=machine.env,
+                              cwd=machine.dir, capture_output=True, text=True, timeout=150)
+    where = "machine='a' AND taken='2026-12-06 00:30 UTC'"
+    check("interrupt trigger installed", a.sql("""
+        CREATE FUNCTION interrupt_copy() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'interrupted'; END $$;
+        CREATE TRIGGER interrupt_copy BEFORE INSERT ON machine_copy_chunk FOR EACH ROW
+        WHEN (NEW.ordinal=2) EXECUTE FUNCTION interrupt_copy()""") == "")
+    broken = limited(a, "store")
+    check("interruption rolls back manifest and chunks and preserves both prior copies",
+          broken.returncode != 0 and "interrupted" in broken.stderr
+          and a.sql("SELECT count(*) FROM machine_copy WHERE machine='a'") == "2"
+          and a.sql("SELECT count(*) FROM machine_copy_chunk WHERE " + where) == "0", broken.stderr[-300:])
+    a.sql("DROP TRIGGER interrupt_copy ON machine_copy_chunk; DROP FUNCTION interrupt_copy()")
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        jobs = [pool.submit(limited, a, "store") for _ in range(2)]
+        runs = [job.result() for job in jobs]
+    check("concurrent 160 MiB writers under 144 MiB each publish once",
+          all(r.returncode == 0 for r in runs) and sum("was stored before" in r.stdout for r in runs) == 1
+          and a.sql("SELECT count(*) FROM machine_copy_chunk WHERE " + where) == "161",
+          [r.stderr[-300:] for r in runs])
+    check("retention cascades only for this machine", a.sql("SELECT count(*) FROM machine_copy WHERE machine='a'") == "2"
+          and a.sql("SELECT count(*) FROM machine_copy_chunk WHERE machine='a' AND taken='2026-12-03 00:30 UTC'") == "0"
+          and a.sql("SELECT count(*) FROM machine_copy_chunk WHERE machine='b'") == "1")
+    check("a peer cannot append chunks to another machine", str(b.as_machine(
+        "INSERT INTO machine_copy_chunk VALUES ('a','2026-12-06 00:30 UTC',161,'bad')")).startswith("error"))
+    target = TMP / "large"
+    restored = limited(b, "restore", "a", stamp, str(target))
+    def digest(f):
+        with f.open("rb") as data:
+            return hashlib.file_digest(data, "sha256").hexdigest()
+    check("bounded cross-machine restore, exact total and SHA, private result",
+          restored.returncode == 0 and digest(source) == digest(target) and target.stat().st_mode & 0o777 == 0o600,
+          restored.stderr[-300:])
+    with source.open("r+b") as f:
+        first = f.read(1)
+        f.seek(0)
+        f.write(bytes([first[0] ^ 1]))
+    check("same identity with different content is refused", limited(a, "store").returncode != 0)
+    a.sql("UPDATE machine_copy_chunk SET payload=set_byte(payload,0,get_byte(payload,0)#1) WHERE ordinal=0 AND " + where)
+    hidden = TMP / "corrupt"
+    check("a changed chunk never publishes a restore", limited(b, "restore", "a", stamp, str(hidden)).returncode != 0
+          and not hidden.exists())
 
     on[0] = False
     a.proc.terminate()

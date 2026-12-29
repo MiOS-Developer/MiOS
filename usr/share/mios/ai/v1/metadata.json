@@ -3,7 +3,7 @@
   "total_files_scanned": 5946,
   "total_metadata_entries": 4479,
   "total_hints": 4473,
-  "total_functions_indexed": 3647,
+  "total_functions_indexed": 3646,
   "total_related_links": 9986,
   "entries": [
     {
@@ -38308,7 +38308,7 @@
     },
     {
       "path": "usr/libexec/mios/db/mios-pgvector-copy.py",
-      "hint": "Keeps the newest nightly dump of this machine's own database (mios-pgvector) in the shared login database, table machine_copy, as the last [pgvector].copies per machine, and writes one back to a file to restore a lost machine on another. Only reads the dump file; never touches the running mios-pgvector.",
+      "hint": "Transfer a finished nightly dump in bounded chunks through the shared login database.",
       "related": [
         "usr/share/mios/mios.toml [pgvector]",
         "[shared_login]",
@@ -38318,11 +38318,10 @@
         "tests/test-login-db-copy.py"
       ],
       "functions": [
-        "newest_dump",
         "connect",
+        "stream",
         "store",
         "restore",
-        "listing",
         "main"
       ],
       "doc": null,

@@ -7956,7 +7956,31 @@ _mios_input MIOS_SERVICES_WHISPER_USER MIOS_WHISPER_USER || { return 1 2>/dev/nu
 : "${MIOS_SGLANG_SERVED_NAME:=mios-heavy}"
 : "${MIOS_SGLANG_TOOL_PARSER:=qwen25}"
 : "${MIOS_SGLANG_VERSION:=latest}"
-[ -n "${MIOS_SHARED_LOGIN_ADDITIONS+x}" ] || MIOS_SHARED_LOGIN_ADDITIONS='-- The dock'"'"'s pinned apps of each person, in order: the same on every machine (mios_pipe/dock_pins.py).
+[ -n "${MIOS_SHARED_LOGIN_ADDITIONS+x}" ] || MIOS_SHARED_LOGIN_ADDITIONS='-- Shared dump format 2. Keep format 1 rows in place, including their original TOAST storage.
+DO $copies$ BEGIN
+    IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = '"'"'machine_copy'"'"'::regclass
+                   AND attname = '"'"'copy_version'"'"' AND NOT attisdropped) THEN
+        ALTER TABLE machine_copy ALTER COLUMN dump DROP NOT NULL,
+            ADD COLUMN copy_version smallint NOT NULL DEFAULT 1,
+            ADD COLUMN total_bytes bigint, ADD COLUMN sha256 bytea,
+            ADD CONSTRAINT machine_copy_format CHECK (
+                (copy_version = 1 AND dump IS NOT NULL AND total_bytes IS NULL AND sha256 IS NULL)
+                OR (copy_version = 2 AND dump IS NULL AND total_bytes IS NOT NULL AND total_bytes > 0
+                    AND sha256 IS NOT NULL AND octet_length(sha256) = 32));
+        CREATE TABLE machine_copy_chunk (
+            machine text NOT NULL, taken timestamptz NOT NULL,
+            ordinal bigint NOT NULL CHECK (ordinal >= 0),
+            payload bytea NOT NULL CHECK (octet_length(payload) BETWEEN 1 AND 1048576),
+            PRIMARY KEY (machine, taken, ordinal),
+            FOREIGN KEY (machine, taken) REFERENCES machine_copy ON DELETE CASCADE
+        );
+        ALTER TABLE machine_copy_chunk ENABLE ROW LEVEL SECURITY;
+        CREATE POLICY every_machine_reads ON machine_copy_chunk FOR SELECT USING (true);
+        CREATE POLICY adds_its_own ON machine_copy_chunk FOR INSERT WITH CHECK (machine = current_user);
+        GRANT SELECT, INSERT ON machine_copy_chunk TO portal;
+    END IF;
+END $copies$;
+-- The dock'"'"'s pinned apps of each person, in order: the same on every machine (mios_pipe/dock_pins.py).
 CREATE TABLE IF NOT EXISTS desktop_dock_pins (
     account_name text PRIMARY KEY REFERENCES account (name) ON DELETE CASCADE ON UPDATE CASCADE,
     revision     bigint NOT NULL CHECK (revision BETWEEN 1 AND 9007199254740991),
