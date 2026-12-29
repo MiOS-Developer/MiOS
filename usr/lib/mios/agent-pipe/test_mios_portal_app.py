@@ -414,6 +414,18 @@ class TestPageScript(unittest.TestCase):
             self.assertGreaterEqual(r["width"] * r["scale"], w - 1e-6)
             self.assertGreaterEqual(r["height"] * r["scale"], h - 1e-6)
 
+    def test_fractional_dpr_grid_matches_the_wire_and_headless_scale(self):
+        from pathlib import Path
+        fallback = Path(_HERE).parents[3] / "tools/mios-portal-app/app/src/main/assets/desktop-grid.js"
+        self.assertIn(portal_app._PHONE_GRID_JS, fallback.read_text())
+        got = _node("""console.log(JSON.stringify([[484.0336,1048.7395],[1048.7395,484.0336]].map(
+            ([w,h]) => phoneGrid(w,h,2.975000143,1600,1600,360))))""")
+        for i,r in enumerate(got):
+            self.assertEqual(r["pixels"], [[642,1392],[1392,642]][i])
+            self.assertEqual([int(r[k]*2.975000143) for k in ("width","height")], r["pixels"])
+            self.assertTrue(all(n*120 % 180 == 0 for n in r["pixels"]))
+            self.assertTrue(0 <= r["left"] < 0.01 and 0 <= r["top"] < 0.01)
+
     def test_turning_the_phone_never_asks_for_a_square_desktop(self):
         # 440 x 956 CSS px turned: the page is wide already while the visual viewport is still tall, and the reverse.
         got = _node(
@@ -724,6 +736,10 @@ class TestPhoneBrowser(unittest.TestCase):
                     return view.top===49 && view.bottom===innerHeight-b && Math.abs(picture.height-view.height)<4}""", arg=bottom)
                 self.assertEqual(stream.evaluate("()=>performance.timeOrigin"), first)
                 self.assertFalse(page.is_visible(".mios-osk"))
+            page.evaluate("document.documentElement.setAttribute('data-mios-native-desktop','true')")
+            page.wait_for_function("document.getElementById('view').getBoundingClientRect().top===0")
+            self.assertEqual(page.locator("#view").bounding_box()["height"], 1048)
+            self.assertEqual(stream.evaluate("()=>performance.timeOrigin"), first)
         finally:
             ctx.close()
 

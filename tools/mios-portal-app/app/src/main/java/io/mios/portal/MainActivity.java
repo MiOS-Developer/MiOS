@@ -175,6 +175,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private LinearLayout chromeOverlay;
     private FrameLayout bottomDockWrap;
     private boolean desktopOwnsDock;
+    private String desktopGrid;
     private FrameLayout bottomDock;
     private LinearLayout dockRow;
     private LinearLayout mediaDockRow;
@@ -2388,6 +2389,19 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
      * display cutout and scroll content clears the floating 56dp bottom dock while preserving
      * 100% edge-to-edge full-bleed backgrounds behind system bars.
      */
+    private String desktopGridScript() {
+        if (desktopGrid != null) return desktopGrid;
+        try (java.io.InputStream in = getAssets().open("desktop-grid.js");
+             java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream()) {
+            byte[] chunk = new byte[4096];
+            for (int n; (n = in.read(chunk)) != -1;) bytes.write(chunk, 0, n);
+            desktopGrid = bytes.toString("UTF-8");
+        } catch (java.io.IOException missing) {
+            desktopGrid = ""; // The hosted desktop can still negotiate its own viewport.
+        }
+        return desktopGrid;
+    }
+
     private void applyWebSafeAreaInsets(WebView wv) {
         if (wv == null || tokens == null) return;
         float d = tokens.density > 0f ? tokens.density : 1f;
@@ -2400,6 +2414,17 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 : (int) Math.ceil((insetBottom + (desktopOwnsDock ? 0f
                         : tokens.dockHeightPx + tokens.edgeMarginPx * 2f)) / d);
         String css = buildSafeAreaCss(topCss, rightCss, leftCss, dockClearCss);
+        PortalUriPolicy.Origin origin = prefs.getPortalOrigin();
+        boolean desktop = desktopOwnsDock && isDesktopStream(wv.getUrl(), origin);
+        // The document can navigate between the Java callback and JS execution.
+        // Restrict the fallback to the top-level trusted interactive desktop.
+        String grid = desktop
+                ? "if(window.top===window&&location.origin===" + quoteJsString(origin.display())
+                    + "&&location.pathname==='/portal/desktop'&&document.querySelector('#view>#stream')"
+                    + "&&!document.body.hasAttribute('data-embed')){"
+                    + "document.documentElement.setAttribute('data-mios-native-desktop','true');"
+                    + "(function(){" + desktopGridScript() + "})();}"
+                : "document.documentElement.removeAttribute('data-mios-native-desktop');";
         String js = "(function(){"
                 + nativeDockPresentationScript(prefs.getPortalOrigin())
                 + "var css=" + quoteJsString(css) + ";"
@@ -2407,7 +2432,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 + "if(!s){s=document.createElement('style');s.id='mios-native-safe-area';"
                 + "(document.head||document.documentElement).appendChild(s);}"
                 + "if(s.textContent!==css){s.textContent=css;}"
-                + "})();";
+                + grid + "})();";
         try {
             wv.evaluateJavascript(js, null);
         } catch (RuntimeException ignored) {
@@ -2448,6 +2473,8 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 + "bottom:var(--mios-safe-bottom);width:auto;height:auto;}"
                 + "html[data-mios-native-dock=true] body.osk-docked:not([data-embed]) #view:has(>#stream){"
                 + "bottom:max(var(--mios-safe-bottom),var(--mios-osk-h,0px));}"
+                + "html[data-mios-native-desktop] body:not([data-embed]):not(.osk-docked) #view:has(>#stream){"
+                + "inset:0;width:auto;height:auto;}"
                 + "html[data-mios-native-dock=true]:not(:has(.mh-shell,#view>#stream)) body{"
                 + "padding-top:max(env(safe-area-inset-top,0px)," + safeTop + "px);"
                 + "padding-right:max(env(safe-area-inset-right,0px)," + safeRight + "px);"

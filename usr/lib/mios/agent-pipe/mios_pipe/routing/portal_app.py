@@ -108,6 +108,7 @@ def app_config(merged: Json) -> Json:
         "toolbar": place if place in _PLACES else _PLACES[0],
         "osk": {"dvh": _osk_value(merged, "osk_dvh"), "px": _osk_value(merged, "osk_px"),
                 "repeat": _osk_value(merged, "repeat_ms")},
+        "logical_short": _layered_int(merged, ("desktop","scaling"), "min_logical_short_px", 1, 4096, 360),
         "phone_max": _layered_int(merged, ("portal", "home"), "phone_max_px", 240, 4096, 760),
         "short_at": int(short) if type(short) in (int, float) and short > 0 else 520,
     }
@@ -166,7 +167,37 @@ async def guacamole_token(merged: Json, user: str, password: str, timeout: float
 # fit: the frame's CSS size for a w x h CSS px canvas at dpr, capped to maxW x maxH device px (0 = no limit), then
 # scaled UNIFORMLY back up and centred: never stretched, whatever the rotation. A capped size is even in both
 # directions: a desktop can only draw at scale 2 when both divide by 2, so 735 px wide would leave its apps at 1.5.
-_FIT_JS = """function fit(w,h,dpr,maxW,maxH){
+# Keep the Android client fallback in sync while hosted upgrades drain.
+_PHONE_GRID_JS = """function phoneGrid(w,h,dpr,maxW,maxH,minShort){
+  // Guacamole truncates CSS pixels * DPR on the wire. Choose the iframe first,
+  // then check its actual transport size on Hyprland's 1/120 scale lattice.
+  var portrait=h>=w,short=Math.min(w,h),long=Math.max(w,h);
+  if(![w,h,dpr,minShort].every(function(n){return Number.isFinite(n)&&n>0;})||minShort<1||minShort>4096||short<minShort||dpr<1.25)return null;
+  var capW=maxW>0?Math.min(w,maxW/dpr):w,capH=maxH>0?Math.min(h,maxH/dpr):h;
+  var end=Math.floor(Math.min(portrait?capW:capH,(portrait?capH:capW)*short/long));
+  var target=Math.max(minShort,Math.min(short*7/8,minShort*1.25)),best=null,score=Infinity;
+  for(var a=Math.ceil(minShort/dpr);a<=Math.min(end, Math.floor(3*target/dpr));a++){
+    var b=Math.round(a*long/short),iw=portrait?a:b,ih=portrait?b:a;
+    if(iw>capW||ih>capH)continue;
+    var rw=Math.floor(iw*dpr),rh=Math.floor(ih*dpr),small=Math.min(rw,rh);
+    if(small<minShort||rw%2||rh%2)continue;
+    var k=Math.min(300,Math.floor(small*120/minShort));
+    while(k>120&&(rw*120%k||rh*120%k))k--;
+    if(k<120||k%30!==0)continue;
+    var logical=small*120/k;
+    if(logical<minShort||logical>short*1.1)continue;
+    // A single uniform scale keeps input coordinates and the complete picture.
+    var scale=Math.min(w/iw,h/ih),gap=Math.max(w-iw*scale,h-ih*scale);
+    var error=Math.abs(rw*h-rh*w)/small;
+    if(gap>1||error>2)continue;
+    var cost=Math.abs(logical-target)+gap*16+error*4+Math.abs(k-180)/6;
+    if(cost>=score)continue;
+    score=cost;
+    best={width:iw,height:ih,scale:scale,left:(w-iw*scale)/2,top:(h-ih*scale)/2,pixels:[rw,rh]};
+  }
+  return best;
+}"""
+_FIT_JS = _PHONE_GRID_JS + "\n" + """function fit(w,h,dpr,maxW,maxH){
   var s=1;
   if(maxW>0&&w*dpr>maxW)s=Math.min(s,maxW/(w*dpr));
   if(maxH>0&&h*dpr>maxH)s=Math.min(s,maxH/(h*dpr));
@@ -275,6 +306,9 @@ _PAGE_CSS = (
     "left:var(--mios-safe-left,env(safe-area-inset-left));bottom:var(--mios-safe-bottom,env(safe-area-inset-bottom));width:auto;height:auto}"
     ":root[data-mios-native-dock=true] body.osk-docked:not([data-embed]) #view{"
     "bottom:max(var(--mios-safe-bottom,env(safe-area-inset-bottom)),var(--mios-osk-h,0px))}"
+    # Native desktop mode has no browser dock. System bars overlay the image;
+    # the safe-area variables continue to protect the handle, menus and keys.
+    ":root[data-mios-native-desktop] body:not([data-embed]):not(.osk-docked) #view{inset:0;width:auto;height:auto}"
     "#stream{position:absolute;left:0;top:0;width:100%;height:100%;border:0;display:block;transform-origin:0 0;background:var(--bg)}"
     "#state{position:fixed;z-index:3;left:50%;top:50%;transform:translate(-50%,-50%);max-width:calc(100vw - 2 * var(--mh-sp-10));box-sizing:border-box;"
     "padding:var(--mh-sp-8) var(--mh-sp-9);border-radius:var(--mh-rad);text-align:center;background:var(--mh-raised);box-shadow:var(--mh-g-edge);"
@@ -346,7 +380,13 @@ function size(){raf=0;
   }
   if(w<1||h<1)return;
   lastW=w;lastH=h;lastX=origin.x;lastY=origin.y;
-  var dpr=window.devicePixelRatio||1,r=fit(w,h,dpr,cfg.maxW,cfg.maxH),key=w+"x"+h+"@"+dpr+"@"+origin.x+","+origin.y;
+  var dpr=window.devicePixelRatio||1,rect=view.getBoundingClientRect(),vv=window.visualViewport,
+      nativePhone=!cfg.embed&&document.documentElement.hasAttribute("data-mios-native-desktop")&&
+        Math.min(window.innerWidth,window.innerHeight)<=cfg.phoneMax&&
+        !document.body.classList.contains("osk-docked")&&(!vv||vv.height+1>=rect.height),
+      grid=nativePhone&&phoneGrid(rect.width,rect.height,dpr,cfg.maxW,cfg.maxH,cfg.logicalShort),
+      r=grid||fit(w,h,dpr,cfg.maxW,cfg.maxH),
+      key=w+"x"+h+"@"+dpr+"@"+origin.x+","+origin.y+"@"+(grid?r.pixels.join("x"):"auto");
   if(key===last)return;last=key;
   document.documentElement.style.setProperty("--mh-device-px",1/dpr+"px");
   document.documentElement.style.setProperty("--mios-view-x",origin.x+"px");
@@ -361,7 +401,7 @@ window.addEventListener("resize",later);
 if(window.visualViewport){window.visualViewport.addEventListener("resize",later);window.visualViewport.addEventListener("scroll",later);}
 if(typeof ResizeObserver==="function")new ResizeObserver(later).observe(view);
 window.addEventListener("pageshow",later);
-if(typeof MutationObserver==="function")new MutationObserver(later).observe(document.documentElement,{attributes:true,attributeFilter:["data-mios-native-dock"]});
+if(typeof MutationObserver==="function")new MutationObserver(later).observe(document.documentElement,{attributes:true,attributeFilter:["data-mios-native-dock","data-mios-native-desktop"]});
 window.addEventListener("orientationchange",function(){later();setTimeout(later,250);setTimeout(later,700);});
 if(screen.orientation&&screen.orientation.addEventListener)screen.orientation.addEventListener("change",later);
 size();
@@ -806,6 +846,8 @@ def desktop_html(src: str, cfg: Json, palette: Json, title: str, signed_in: bool
             "mode": cfg.get("touch_mode", "touchpad"),
             "reconnectS": cfg.get("reconnect_s", 0),
             "firstFrameS": cfg.get("first_frame_s", 20),
+            "nativeGrid": 1,
+            "logicalShort": cfg.get("logical_short", 360),
             "phoneMax": cfg.get("phone_max", 0),
             "shortAt": cfg.get("short_at", 0),
             "signedIn": bool(signed_in),
