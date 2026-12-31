@@ -851,6 +851,7 @@ pub const CASES: &[Case] = &[
         session.close()
     }),
     ("every window shows the edge light", || {
+        Host::here()?;
         needs(&["alacritty", "grim"])?;
         let plugin = format!("{:?}", plugin("hyprglass")?);
         // One picture pixel for each logical one: the light is a few pixels wide.
@@ -904,6 +905,7 @@ pub const CASES: &[Case] = &[
         session.close()
     }),
     ("closing or losing captured windows ends nothing", || {
+        Host::here()?;
         needs(&["quickshell"])?;
         let mut session = Session::open()?;
         let capture = |session: &mut Session, name: &str| {

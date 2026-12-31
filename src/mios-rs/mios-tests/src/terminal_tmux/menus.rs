@@ -133,9 +133,8 @@ impl Tmux {
 /// The controller opens the MiOS menu with `send-keys -c CLIENT -K` and the words the server publishes; the bare
 /// `mios-menu` alias opens the root menu on a client tmux picks, and cannot be aimed.
 fn the_menu_opens_on_the_client_that_asked() -> Check {
-    if !installed("tmux") {
-        return skip("tmux is not installed");
-    }
+    // An older tmux does not give a popup the keys sent this way.
+    super::tmux_os::need(&["miosd"])?;
     let tmux = Tmux::new(text(KEYS), ("100", "40"));
     let (a, b) = (
         tmux.client("xterm-256color")?,
@@ -171,7 +170,10 @@ fn the_menu_opens_on_the_client_that_asked() -> Check {
     for client in [&a, &b] {
         lacks(&tmux.screen(client)?, &[menu])?;
     }
-    // The command only returns once the menu is closed.
+    // tmux 3.8 draws a menu for every client of its window, so each client gets a window of its own.
+    tmux.inner(&["new-session", "-d", "-s", "u2"])?;
+    tmux.inner(&["switch-client", "-c", &a.name, "-t", "u2"])?;
+    // Before tmux 3.8 the command only returns once the menu is closed.
     let bare = "tmux -S \"$1\" mios-menu >/dev/null 2>&1 &";
     let socket = tmux.dir.path().join("inner");
     run("sh")

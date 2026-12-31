@@ -635,6 +635,11 @@ pub const CASES: &[Case] = &[
                 .permissions()
                 .mode();
             assert_eq!(mode & 0o111, 0o111);
+            let load = "import sys; sys.path.insert(0, sys.argv[1]); import mios_toml";
+            run("python3")
+                .args(["-B", "-c", load])
+                .args([good.join("usr/lib/mios")])
+                .ok()?;
 
             let source = tree(&["usr/share/mios/mios.toml"]);
             let asset = setting(&["mcp", "tmux", "assets", std::env::consts::ARCH, "path"]);

@@ -227,7 +227,9 @@ fn booted(check: fn(&Path) -> Check) -> Check {
     }
     let own: Vec<&str> = own
         .lines()
-        .filter(|p| p.starts_with(&format!("/{SYSTEM}/")) && Path::new(p).exists())
+        .filter(|p| p.starts_with(&format!("/{SYSTEM}/")))
+        // cp takes a folder with all its files; naming those files again makes it link each to itself.
+        .filter(|p| fs::symlink_metadata(p).is_ok_and(|m| !m.is_dir()) && Path::new(p).exists())
         .collect();
     if own.is_empty() {
         return skip("needs systemd's own units from a package");

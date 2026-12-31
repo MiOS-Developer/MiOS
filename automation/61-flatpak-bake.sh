@@ -138,7 +138,8 @@ for raw in "${REFS[@]}"; do
     esac
 
     _known_remotes="$(flatpak remote-list --system --show-disabled --columns=name)"
-    if ! printf '%s\n' "$_known_remotes" | grep -Fxq -- "$remote"; then
+    # Not through a pipe: grep -q ends at its match, and pipefail would then call the remote unknown.
+    if ! grep -Fxq -- "$remote" <<< "$_known_remotes"; then
         case "$remote" in
             flathub)
                 flatpak remote-add --system --if-not-exists flathub \
