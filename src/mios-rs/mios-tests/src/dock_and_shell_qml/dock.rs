@@ -1,5 +1,5 @@
 // AI-hint: The Dock: pins, popups, drawer and keys, as rows of the dock_and_shell_qml table.
-// AI-related: src/mios-rs/mios-tests/src/dock_and_shell_qml.rs, src/mios-rs/mios-tests/src/support.rs
+// AI-related: src/mios-rs/mios-tests/src/dock_and_shell_qml.rs, src/mios-rs/mios-tests/src/support.rs, tests/fixtures/desktop-inventory.py
 mod live;
 
 use crate::support::*;
@@ -22,6 +22,8 @@ pub const CASES: &[Case] = &[
     ("the dock's fallback values are the shipped ones", fallbacks),
     ("every dock setting is on the Settings page", settings_page),
     ("app folders come from categories, with one fallback and one mesh folder", folder_groups),
+    ("system apps go to their category's folder and a person's own apps stay loose", inventory),
+    ("RetroArch ships with the full system, not with core or dev", retroarch),
     ("the dock's files pass qmllint", qmllint),
     ("the session starts one packaged shell", shell_service),
     ("fifty questions at once leave the shell small", live::many_questions),
@@ -365,6 +367,70 @@ fn folder_groups() -> Check {
     assert!(groups
         .iter()
         .any(|g| categories(g).contains("\"Development\"")));
+    Ok(())
+}
+
+/// Where usr/lib/mios/desktop_inventory.py puts these apps, with the shipped folders or others.
+fn inventory() -> Check {
+    need("python3")?;
+    let dir = tempfile::tempdir()?;
+    let apps = [
+        ("user-app", "Utility;", "user", "loose"),
+        ("mios-term", "TerminalEmulator;", "source", "development"),
+        ("vendor", "WebBrowser;", "rpm", "network"),
+        ("org.libretro.RetroArch", "Game;Emulator;", "rpm", "games"),
+    ];
+    let (mut files, mut origins) = (Vec::new(), json!({}));
+    for (name, categories, origin, _) in apps {
+        let file = dir.path().join(format!("{name}.desktop"));
+        let entry =
+            format!("[Desktop Entry]\nType=Application\nName={name}\nCategories={categories}\n");
+        write(&file, &entry);
+        files.push(file);
+        origins[format!("{name}.desktop")] = json!(origin);
+    }
+    let sort = |groups: Value| {
+        let settings = json!({"desktop": {"dock": {"app_inventory": {"groups": groups}}}});
+        let ask = json!({"settings": settings, "files": files, "origins": origins, "source": ["mios-term.desktop"]});
+        run("python3")
+            .args(["-B", "tests/fixtures/desktop-inventory.py"])
+            .input(&ask.to_string())
+    };
+    let shipped = setting(&["desktop", "dock", "app_inventory", "groups"]);
+    let mut sorted: Value = serde_json::from_str(&sort(json!(shipped)).ok()?)?;
+    sorted["folders"]["loose"] = sorted["loose"].take();
+    for (folder, rows) in sorted["folders"].as_object().unwrap() {
+        let found: Vec<_> = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| &row["id"])
+            .collect();
+        let wanted = apps.iter().filter(|app| app.3 == folder);
+        let wanted: Vec<_> = wanted.map(|app| format!("{}.desktop", app.0)).collect();
+        assert_eq!(json!(found), json!(wanted), "{folder}");
+    }
+    let named = json!([{"id": "system", "name": "System", "ids": ["mios-terminal"], "categories": ["System"]}]);
+    sort(named).refused("must not hardcode individual app lists")?;
+    Ok(())
+}
+
+fn retroarch() -> Check {
+    let lists = |path: &[&str], name| {
+        let list = setting(path).as_array().unwrap();
+        list.iter().any(|one| one.as_str() == Some(name))
+    };
+    assert!(lists(&["packages", "gaming", "pkgs"], "retroarch"));
+    for on in [
+        ["packages", "gaming", "enable"],
+        ["profiles", "full", "all"],
+    ] {
+        assert_eq!(setting(&on).as_bool(), Some(true), "{on:?}");
+    }
+    for profile in ["core", "dev"] {
+        let sections = ["profiles", profile, "package_sections"];
+        assert!(!lists(&sections, "gaming"), "{profile}");
+    }
     Ok(())
 }
 
