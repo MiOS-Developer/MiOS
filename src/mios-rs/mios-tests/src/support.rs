@@ -262,6 +262,27 @@ pub struct Done {
     pub err: String,
 }
 
+/// The path that tools/lib/native.sh would start this program from.
+pub fn native_path(program: &str) -> Result<PathBuf, String> {
+    let script = r#"exec() { printf %s "$1"; exit; }; . tools/lib/native.sh "$0""#;
+    let mut bash = Command::new("bash");
+    let asked = bash.args(["-c", script, program]).current_dir(repo());
+    let done = asked.output().map_err(|e| e.to_string())?;
+    if !done.status.success() {
+        return Err(String::from_utf8_lossy(&done.stderr).trim().into());
+    }
+    Ok(String::from_utf8_lossy(&done.stdout).into_owned().into())
+}
+
+/// This checkout's settings reader, for scripts that otherwise start the installed one. The program itself:
+/// a launcher in bash takes a second to load what the build scripts export.
+fn settings_reader() -> &'static Path {
+    static READER: OnceLock<PathBuf> = OnceLock::new();
+    READER.get_or_init(|| {
+        native_path("mios-toml-get").unwrap_or_else(|_| "/usr/bin/mios-toml-get".into())
+    })
+}
+
 pub fn run(program: impl AsRef<std::ffi::OsStr>) -> Run {
     let home = tempfile::tempdir().unwrap();
     let mut command = Command::new(program);
@@ -269,7 +290,8 @@ pub fn run(program: impl AsRef<std::ffi::OsStr>) -> Run {
         .current_dir(repo())
         .env_clear()
         .env("HOME", home.path())
-        .env("LC_ALL", "C.UTF-8");
+        .env("LC_ALL", "C.UTF-8")
+        .env("MIOS_TOML_GET", settings_reader());
     for keep in ["PATH", "MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR"] {
         if let Some(value) = std::env::var_os(keep) {
             command.env(keep, value);

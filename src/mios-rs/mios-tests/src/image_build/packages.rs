@@ -487,6 +487,7 @@ fn signature_gate(repo_file: &str, force: &str) -> Res<Done> {
     write(&dir.path().join("a.repo"), repo_file);
     let gate = function(REPOS, "rpm_gpg_gate");
     bash(&format!("{gate}\nrpm_gpg_gate \"$REPO_DIR\""))
+        .dir(&repo().join("automation")) // where the script itself finds this checkout
         .env("REPO_DIR", dir.path())
         .env("MIOS_SSOT_TOML", repo().join("usr/share/mios/mios.toml"))
         .env("MIOS_RPM_GPG_ENFORCE", force)
@@ -718,8 +719,8 @@ esac
 case "$RESOLVER" in failed) exit 1 ;; empty) ;; *) echo "${RESOLVER:-$2}" ;; esac
 "#;
     stand_in(&bin, "resolver", resolver_program);
-    let mirrors = "#!/bin/sh\necho '{\"digest_mirrors\":{\"docker.io\":\"mirror.example\"}}'\n";
-    stand_in(&bin, "toml-get", mirrors);
+    let mirrors = "[build.float.digest_mirrors]\n\"docker.io\" = \"mirror.example\"\n";
+    write(&dir.path().join("mios.toml"), mirrors);
     let check = function("automation/build.sh", "_post_image_digests")
         .replace("/usr/share/containers/systemd/", &format!("{at}/vendor/"))
         .replace("/etc/containers/systemd/", &format!("{at}/host/"))
@@ -727,7 +728,7 @@ case "$RESOLVER" in failed) exit 1 ;; empty) ;; *) echo "${RESOLVER:-$2}" ;; esa
             "/usr/libexec/mios/mios-bake-plan",
             &format!("{at}/bin/resolver"),
         )
-        .replace("/usr/bin/mios-toml-get", &format!("{at}/bin/toml-get"));
+        .replace("/usr/bin/mios-toml-get", "$MIOS_TOML_GET");
     let script = format!(
         r#"record_version() {{ printf '%s|%s|%s\n' "$@" >> {at}/versions; }}
 _finding() {{ echo "$*" >&2; }}
@@ -741,6 +742,7 @@ _post_image_digests"#
         .env("RESOLVER", resolver)
         .env("DIGEST", DIGEST)
         .env("ASKED", dir.path().join("asked"))
+        .env("MIOS_TOML", dir.path().join("mios.toml"))
         .done()?;
     let versions = fs::read_to_string(dir.path().join("versions")).unwrap_or_default();
     Ok((done, versions, lines(&dir.path().join("asked"))))

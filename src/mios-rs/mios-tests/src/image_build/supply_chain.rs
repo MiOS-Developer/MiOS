@@ -317,7 +317,7 @@ fn kargs_calls(calls: &mut Calls, dir: &Path) {
         (
             "10-type.toml",
             "match-architectures = ['x86_64']",
-            not_strings,
+            "10-type.toml: mios-toml-get: kargs is not set",
         ),
     ] {
         calls.fail(root(calls, false, file, content, ""), why);
@@ -498,19 +498,19 @@ fn owner_login() -> Check {
             "vendor",
             BROKEN,
             "",
-            format!("/vendor/{SSOT}: does not parse as TOML"),
+            format!("/vendor/{SSOT}:1: does not parse as TOML"),
         ),
         (
             "host",
             vendor,
             BROKEN,
-            format!("/host/{HOST}: does not parse as TOML"),
+            format!("/host/{HOST}:1: does not parse as TOML"),
         ),
         (
             "nobody",
             "[image]\n",
             "",
-            "username is missing or empty".into(),
+            "'identity.username' is missing or empty".into(),
         ),
     ] {
         let safe = [(owner, LOCKED), ("mios", LOCKED)];

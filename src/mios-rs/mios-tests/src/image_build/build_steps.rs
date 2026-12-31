@@ -609,6 +609,11 @@ const IMAGE_STAGES: &[Case] = &[
     }),
     ("the heavy model is baked only when chosen", || {
         const MODEL: &str = "org/heavy";
+        const HUB: &str = r#"curl() { echo curl >> "$CALLS"
+            case "$*" in
+                *blobs=true) echo '{"sha":"r1","siblings":[{"rfilename":"weights"}]}' ;;
+                *) while [ "$1" != -o ]; do shift; done; echo x > "$2" ;;
+            esac; }"#;
         for (engine, model, baked) in [
             ("", MODEL, false),
             ("auto", MODEL, false),
@@ -619,11 +624,7 @@ const IMAGE_STAGES: &[Case] = &[
             let root = Root::new();
             root.put("usr/share/mios/llamacpp/models/a.gguf", "x");
             let said = root
-                .stage(
-                    "73-model-prep",
-                    "python3() { echo python3 >> \"$CALLS\"; }\ncurl() { :; }",
-                    false,
-                )
+                .stage("73-model-prep", HUB, false)
                 .env("MIOS_LLAMACPP_BAKE_MODELS", "a.gguf=o/r:a")
                 .env(
                     "MIOS_LLAMACPP_MODELS_DIR",
@@ -634,7 +635,7 @@ const IMAGE_STAGES: &[Case] = &[
                 .ok()?;
             assert_eq!(
                 root.calls(),
-                if baked { "python3\n" } else { "" },
+                if baked { "curl\ncurl\n" } else { "" },
                 "{engine}"
             );
             let done = format!("Baked {MODEL}");
