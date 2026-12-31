@@ -1,0 +1,299 @@
+//// Quickshell/qmldir
+module Quickshell
+PanelWindow 1.0 PanelWindow.qml
+ExclusionMode 1.0 ExclusionMode.qml
+singleton Quickshell 1.0 Quickshell.qml
+singleton DesktopEntries 1.0 DesktopEntries.qml
+//// Quickshell/PanelWindow.qml
+import QtQuick
+Item {
+    component Edges: QtObject { property real top: 0; property real left: 0 }
+    property Edges margins: Edges {}
+    property var screen: ({ name: "A", width: 1600 })
+    property color color
+    property int exclusiveZone
+    property int exclusionMode
+}
+//// Quickshell/ExclusionMode.qml
+import QtQuick
+QtObject { enum Mode { Ignore } }
+//// Quickshell/Quickshell.qml
+pragma Singleton
+import QtQuick
+QtObject {
+    property var started: []
+    function env(name) { return "" }
+    function execDetached(argv) { started = started.concat([argv.join(" ")]) }
+}
+//// Quickshell/DesktopEntries.qml
+pragma Singleton
+import QtQuick
+QtObject { function heuristicLookup(id) { return id === "org.mios.App" ? { name: "The <b>App" } : null } }
+//// Quickshell/Hyprland/qmldir
+module Quickshell.Hyprland
+singleton Hyprland 1.0 Hyprland.qml
+HyprlandFocusGrab 1.0 HyprlandFocusGrab.qml
+//// Quickshell/Hyprland/Hyprland.qml
+pragma Singleton
+import QtQuick
+QtObject {
+    property var toplevels: ({ values: [] })
+    property var activeToplevel: null
+    property var focusedMonitor: null
+    property var sent: []
+    signal rawEvent(var event)
+    function dispatch(text) { sent = sent.concat([text]) }
+    function monitorFor(screen) { return { x: 0, y: 0, width: 1600 } }
+}
+//// Quickshell/Hyprland/HyprlandFocusGrab.qml
+import QtQuick
+QtObject { property var windows; property bool active; signal cleared() }
+//// Quickshell/Io/qmldir
+module Quickshell.Io
+FileView 1.0 FileView.qml
+IpcHandler 1.0 IpcHandler.qml
+//// Quickshell/Io/FileView.qml
+import QtQuick
+QtObject {
+    property string path
+    property bool watchChanges
+    property bool preload
+    property bool printErrors
+    signal fileChanged()
+    signal loaded()
+    signal loadFailed()
+    signal textChanged()
+}
+//// Quickshell/Io/IpcHandler.qml
+import QtQuick
+QtObject { property string target; property bool enabled }
+//// Quickshell/Wayland/qmldir
+module Quickshell.Wayland
+singleton ToplevelManager 1.0 ToplevelManager.qml
+//// Quickshell/Wayland/ToplevelManager.qml
+pragma Singleton
+import QtQuick
+QtObject { property var activeToplevel: null }
+//// qmldir
+singleton Glass 1.0 Glass.qml
+singleton DockLamp 1.0 DockLamp.qml
+singleton Mobile 1.0 Mobile.qml
+singleton ShellGeometry 1.0 ShellGeometry.qml
+//// Glass.qml
+pragma Singleton
+import QtQuick
+QtObject {
+    property real gap: 8
+    property real bar: 32
+    property real hairline: 1
+    property real panelPad: 8
+    property real rounding: 12
+    property color fill: "#80202020"
+    function tabFillet(bar, rounding) { return 4 }
+}
+//// DockLamp.qml
+pragma Singleton
+import QtQuick
+QtObject {
+    function addressOf(toplevel) { return toplevel.address }
+    function normAddress(address) { return address }
+}
+//// Mobile.qml
+pragma Singleton
+import QtQuick
+QtObject {
+    property string output: ""
+    function isMobile(name) { return name === output }
+}
+//// ShellGeometry.qml
+pragma Singleton
+import QtQuick
+QtObject { property var islands: ({ A: { x: 700 } }) }
+//// Theme.qml
+import QtQuick
+QtObject {
+    property var topbar: ({ popup_ms: 0 })
+    property var hyprbars: ({ reveal_ms: 0 })
+    property color accent: "blue"
+    property color fg: "white"
+    property color muted: "gray"
+    property color subtle: "silver"
+    property color outlineColor: "black"
+    property string fontFamily: "monospace"
+    property int fontSize: 12
+    property real selectionOpacity: 0.5
+    property real hoverOpacity: 0.2
+    function withAlpha(color, alpha) { return Qt.rgba(color.r, color.g, color.b, alpha) }
+}
+//// GlassSurface.qml
+import QtQuick
+Rectangle {}
+//// MeltPopup.qml
+import QtQuick
+Item {
+    component AnchorSpec: QtObject { property var window }
+    readonly property AnchorSpec anchor: AnchorSpec {}
+    property QtObject theme
+    property Item trigger
+    property string align
+    property bool open
+    property int duration
+    property real hostScreenX
+    property real panelWidth
+    property real panelHeight
+    readonly property real progress: open ? 1 : 0
+    y: 40
+    width: panelWidth
+    height: panelHeight
+    visible: open
+}
+//// tst_appmenu.qml
+import QtQuick
+import QtTest
+import Quickshell
+import Quickshell.Hyprland
+import Quickshell.Wayland
+import "."
+
+Item {
+    id: root
+    width: 1600
+    height: 600
+    QtObject {
+        id: shell
+        property bool listed: true
+        function topbarShown(key) { return key !== "app_menu" || listed }
+    }
+    TestCase {
+        name: "AppMenu"
+        when: windowShown
+        property var menus
+        property var ipc
+        readonly property var exported: ({ app_id: "org.mios.App", address: "0x1", menus: [
+            { id: "1", label: "File", enabled: true, items: [
+                { id: "f1", label: "Disabled", enabled: false },
+                { id: "f2", label: "Open", enabled: true, shortcut: "Ctrl+O" },
+                { id: "f3", label: "Recent", enabled: true, separator_before: true, submenu: [{ id: "f4", label: "one.txt", enabled: true }] }] },
+            { id: "2", label: "View", enabled: true, items: [
+                { id: "v1", label: "Grid", enabled: true, toggle: "check", checked: true, shortcut: "Ctrl+G" },
+                { id: "v2", label: "Zoom", enabled: true, toggle: "radio" }] },
+            { id: "3", label: "Main Menu", enabled: true, items: [], action: "a11y:9" }] })
+
+        function show(app, address, workspace) {
+            const top = { appId: app }
+            const seen = { wayland: top, address: address, workspace: { name: workspace || "1" } }
+            Hyprland.toplevels = { values: [seen] }
+            Hyprland.activeToplevel = seen
+            ToplevelManager.activeToplevel = app ? top : null
+        }
+        function init() {
+            Hyprland.sent = []; Quickshell.started = []
+            Hyprland.focusedMonitor = { name: "A", activeWorkspace: { name: "1" } }
+            shell.listed = true; Mobile.output = ""
+            show("org.mios.App", "0x1")
+            start()
+        }
+        function start() {
+            const bar = Qt.createComponent("AppMenu.qml")
+            compare(bar.errorString(), "")
+            menus = createTemporaryObject(bar, root, { shellState: shell })
+            verify(menus)
+            ipc = Array.from(menus.data).find(o => o.target === "appmenu" && o.state)
+            menus.parse(JSON.stringify(exported))
+        }
+        function state() { return JSON.parse(ipc.state()) }
+        function texts(item) {   // every text on screen, in drawing order
+            if (!item.visible) return []
+            const own = item.textFormat !== undefined && item.text ? [item] : []
+            return Array.from(item.children).reduce((all, child) => all.concat(texts(child)), own)
+        }
+        function find(text) { return texts(menus).find(t => t.text === text) }
+        function click(text) { waitForRendering(menus); const t = find(text); verify(t, text); mouseClick(t) }
+        function keys(...all) { for (const key of all) { keyClick(key); wait(0) } }   // a submenu opens one turn later
+
+        function test_pills_only_for_the_window_that_exported_them() {
+            const all = ["File", "View", "Main Menu"]
+            compare(texts(menus).map(t => t.text), ["The <b>App"].concat(all))
+            verify(texts(menus).every(t => t.textFormat === Text.PlainText))
+            const at = state()
+            verify(at.visible && at.app_id === "org.mios.App" && at.width > 0); compare(at.menus, all)
+            for (const [app, address] of [["org.mios.App", "0x2"], ["org.mios.Other", "0x1"], ["org.mios.Bare", "0x3"]]) {
+                show(app, address)
+                compare(state().menus, [], app + address); verify(state().visible)
+            }
+            compare(texts(menus).map(t => t.text), ["org.mios.Bare"])
+            show("org.mios.App", "0x1"); compare(state().menus, all)
+            for (const broken of ["{", "null", "{\"menus\": 3}"]) { menus.parse(broken); compare(state().menus, []) }
+        }
+        function test_hidden_when_not_wanted() {
+            shell.listed = false; verify(!state().visible); shell.listed = true; verify(state().visible)
+            Mobile.output = "A"; start(); verify(!state().visible)
+            Mobile.output = ""; show("", ""); start(); verify(!state().visible)
+        }
+        function test_pointer() {
+            click("File")
+            compare(state().open_menu, 0); compare(state().dropdown, 1)
+            compare(texts(menus).slice(4).map(t => t.text).slice(0, 4), ["Disabled", "Open", "Ctrl+O", "Recent"])
+            click("Disabled"); compare(Quickshell.started, []); compare(state().open_menu, 0)
+            click("Recent"); click("one.txt")
+            compare(Quickshell.started, ["/usr/bin/miosd appmenu activate org.mios.App f4 --window 0x1"])
+            compare(state().open_menu, -1); verify(!find("Open"))
+            click("View"); click("View"); compare(state().open_menu, -1)
+            click("Main Menu")
+            compare(Quickshell.started[1], "/usr/bin/miosd appmenu activate org.mios.App a11y:9 --window 0x1")
+            compare(state().open_menu, -1)
+        }
+        function test_the_apps_own_states_are_drawn() {
+            ipc.openMenu(1)
+            compare(JSON.parse(ipc.rows()).map(r => [r.label, r.toggle, r.checked, r.shortcut]),
+                    [["Grid", "check", true, "Ctrl+G"], ["Zoom", "radio", false, ""]])
+            compare(texts(menus).slice(4).map(t => t.text), ["\u{f0132}", "Grid", "Ctrl+G", "\u{f043d}", "Zoom"])
+        }
+        function test_keyboard() {
+            keys(Qt.Key_Down); compare(state().cursor, -1)   // nothing open, nothing taken
+            ipc.openMenu(0);
+            const cursor = (...all) => { keys(...all); const r = menus.rows[state().cursor]; return r ? r.item.label : null }
+            wait(0)
+            compare(cursor(Qt.Key_Down), "Open")   // past the disabled one
+            compare(cursor(Qt.Key_Down), "Recent")
+            compare(cursor(Qt.Key_Down), "Recent")
+            compare(cursor(Qt.Key_Right), "one.txt")
+            compare(cursor(Qt.Key_Left), "Recent"); compare(menus.rows.length, 3)
+            compare(cursor(Qt.Key_Home), "Open"); compare(cursor(Qt.Key_End), "Recent"); compare(cursor(Qt.Key_Up), "Open")
+            compare(cursor(Qt.Key_Right), "Grid")   // the next menu
+            compare(cursor(Qt.Key_Tab), "Open")     // past the button pill, round to the first
+            compare(cursor(Qt.Key_Left), "Grid")
+            keys(Qt.Key_Home); keyPress(Qt.Key_Down); compare(state().cursor, 1)   // acts while the key is still down
+            keyRelease(Qt.Key_Down)
+            keys(Qt.Key_Escape); compare(state().open_menu, -1); compare(Quickshell.started, [])
+            ipc.openMenu(1); wait(0); keys(Qt.Key_Down, Qt.Key_Return)
+            compare(Quickshell.started, ["/usr/bin/miosd appmenu activate org.mios.App v1 --window 0x1"])
+            compare(state().open_menu, -1)
+            ipc.openMenu(1); verify(ipc.key("down") && !ipc.key("other")); ipc.close(); verify(!ipc.key("down"))
+        }
+        function test_a_refresh_keeps_the_open_dropdown_of_the_same_menu() {
+            const next = JSON.parse(JSON.stringify(exported))
+            next.menus[1].items[0].checked = false
+            ipc.openMenu(1); menus.parse(JSON.stringify(next))
+            compare(state().open_menu, 1); verify(!JSON.parse(ipc.rows())[0].checked)
+            next.menus[1].label = "Other"; menus.parse(JSON.stringify(next)); compare(state().open_menu, -1)
+            ipc.openMenu(0); show("org.mios.Bare", "0x3"); compare(state().open_menu, -1)
+        }
+        function test_the_keyboard_goes_back_to_the_window_after_the_bar_maps() {
+            tryCompare(Hyprland, "sent", ["hl.dsp.focus({window = \"address:0x1\"})"])
+            Hyprland.sent = []
+            show("org.mios.App", "0x1", "2"); start(); wait(400); compare(Hyprland.sent, [])
+            show("org.mios.App", "0x1"); Hyprland.focusedMonitor = null; start(); wait(200)
+            Hyprland.focusedMonitor = { name: "A", activeWorkspace: { name: "1" } }   // known only later
+            tryCompare(Hyprland, "sent", ["hl.dsp.focus({window = \"address:0x1\"})"])
+        }
+        function test_pills_step_aside_for_a_raised_window_tab() {
+            compare(state().shown_left, 8)
+            const tab = data => { Hyprland.rawEvent({ name: "hyprbarstab", data: data }); wait(20) }
+            tab("0x1,1,0,8,100,32,0"); compare(state().shown_left, 104); compare(menus.margins.left, 104)
+            ipc.openMenu(0); tab("0x1,0,0,8,100,32,0"); compare(state().shown_left, 104)   // not under an open menu
+            ipc.close(); tryVerify(() => state().shown_left === 8)
+            tab("0x1,1,0,400,100,32,0"); compare(state().shown_left, 8)   // a tab below the bar row
+        }
+    }
+}

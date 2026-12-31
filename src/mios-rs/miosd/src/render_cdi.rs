@@ -292,7 +292,8 @@ pub fn run(a: RenderCdiArgs) -> Result<(), String> {
             None => ssot
                 .pointer("/gpu/cdi")
                 .and_then(Value::as_table)
-                .map(|t| t.keys().cloned().collect())
+                // [gpu.cdi.scope] beside the vendors limits mios-cdi-gen and names no device.
+                .map(|t| t.iter().filter(|(_, v)| v.get("device").is_some()).map(|(k, _)| k.clone()).collect())
                 .unwrap_or_default(),
         };
         let spec_dir = text(ssot.pointer("/gpu/render_cdi/spec_dir"), "etc/cdi");

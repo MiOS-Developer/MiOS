@@ -1,0 +1,75 @@
+diff -ru a/src/plugins/platforms/wayland/qwaylandintegration.cpp b/src/plugins/platforms/wayland/qwaylandintegration.cpp
+--- a/src/plugins/platforms/wayland/qwaylandintegration.cpp	2026-12-23 16:12:28.865598800 -0500
++++ b/src/plugins/platforms/wayland/qwaylandintegration.cpp	2026-12-23 16:15:33.897784827 -0500
+@@ -3,6 +3,7 @@
+ // Qt-Security score:significant reason:default
+ 
+ #include "qwaylandintegration_p.h"
++#include <QtCore/QVariant>
+ 
+ #include "qwaylanddisplay_p.h"
+ #include "qwaylandshmwindow_p.h"
+@@ -212,6 +213,10 @@
+ void QWaylandIntegration::initialize()
+ {
+     initializePlatform();
++    // MiOS optional per-surface color receipt ABI, not a global HDR switch.
++    if (auto *app = QCoreApplication::instance())
++        app->setProperty("_mios_wayland_hdr_receipt_abi", 1);
++
+ 
+     // Call this after initializing event thread for QWaylandDisplay::flushRequests()
+     QAbstractEventDispatcher *dispatcher = QGuiApplicationPrivate::eventDispatcher;
+diff -ru a/src/plugins/platforms/wayland/qwaylandwindow.cpp b/src/plugins/platforms/wayland/qwaylandwindow.cpp
+--- a/src/plugins/platforms/wayland/qwaylandwindow.cpp	2026-12-23 16:12:28.818598022 -0500
++++ b/src/plugins/platforms/wayland/qwaylandwindow.cpp	2026-12-23 16:15:33.898260497 -0500
+@@ -215,14 +215,33 @@
+         mSurface->commit();
+ }
+ 
++// An opt-in native client can correlate Qt's actual ready/assignment callback
++// to this QWindow's platform-surface lifetime. No second color-manager object.
++static void miosInvalidateColorReceipt(QWindow *window)
++{
++    if (!window || !window->property("_mios_wayland_hdr_receipt_requested").toBool())
++        return;
++    const qulonglong current = window->property("_mios_wayland_hdr_epoch").toULongLong();
++    window->setProperty("_mios_wayland_hdr_epoch", QVariant::fromValue(current + 1));
++    window->setProperty("_mios_wayland_hdr_assigned_epoch", QVariant{});
++}
++
+ void QWaylandWindow::setPendingImageDescription()
+ {
+     mColorManagementSurface->setImageDescription(mPendingImageDescription.get());
++    if (window()->property("_mios_wayland_hdr_receipt_requested").toBool()
++        && window()->requestedFormat().colorSpace() == QColorSpace(QColorSpace::SRgbLinear)) {
++        // Association is queued in Wayland. Presentation of a matching buffer
++        // must be confirmed independently; this is NOT a commit/present receipt.
++        window()->setProperty("_mios_wayland_hdr_assigned_epoch",
++                              window()->property("_mios_wayland_hdr_epoch"));
++    }
+ }
+ 
+ void QWaylandWindow::initializeWlSurface(bool colorSpace)
+ {
+     Q_ASSERT(!mSurface);
++    miosInvalidateColorReceipt(window());
+     {
+         QWriteLocker lock(&mSurfaceLock);
+         mSurface.reset(new QWaylandSurface(mDisplay));
+@@ -323,6 +342,7 @@
+ 
+ void QWaylandWindow::reset()
+ {
++    miosInvalidateColorReceipt(window());
+     resetSurfaceRole();
+ 
+     if (mSurface) {
+@@ -1507,6 +1527,7 @@
+     if (!newScreen || newScreen->screen() == window()->screen())
+         return;
+ 
++    miosInvalidateColorReceipt(window());
+     QWindowSystemInterface::handleWindowScreenChanged<QWindowSystemInterface::SynchronousDelivery>(window(), newScreen->QPlatformScreen::screen());
+ 
+     if (fixedToplevelPositions && !QPlatformWindow::parent() && window()->type() != Qt::Popup

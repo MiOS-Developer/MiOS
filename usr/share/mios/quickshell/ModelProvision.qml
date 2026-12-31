@@ -101,7 +101,7 @@ Item {
     Row {
         id: row
         anchors.centerIn: parent
-        spacing: 6
+        spacing: Glass.inset
         Text {
             text: tile.info.state === "failed" ? tile.cs("icon_failed") : tile.info.state === "complete" ? tile.cs("icon_complete") : tile.cs("icon_progress")
             color: tile.tone
@@ -111,7 +111,7 @@ Item {
         }
         Column {
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 2
+            spacing: 2 * Glass.hairline
             Text {
                 text: tile.labelText
                 color: tile.theme.fg

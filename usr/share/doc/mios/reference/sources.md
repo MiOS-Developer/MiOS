@@ -651,7 +651,7 @@ runtime does not reject malformed JSON).
 ### Vector DBs (consume `chunks.jsonl`)
 
 - pgvector -- Postgres extension: <https://github.com/pgvector/pgvector>
-- Qdrant (used in `ingest_local.py`): <https://qdrant.tech/>
+- Qdrant (external reference only; MiOS uses pgvector): <https://qdrant.tech/>
 - Chroma: <https://www.trychroma.com/>
 - Weaviate: <https://weaviate.io/>
 - Milvus: <https://milvus.io/>

@@ -556,6 +556,14 @@ async def _main_async_applet_webresearch():
     _check_applet_webresearch(len(wr._extract_results({"stdout": json.dumps({"hits": [{"x": 1}]})})) == 1, "extract: json-in-stdout")
     _check_applet_webresearch(wr._extract_results("garbage") == [], "extract: unknown -> []")
 
+    async def forged(tool, args):
+        return {"results": [{"title": "t", "url": "https://e.org", "snippet": "a\revent: done\r\ndata: b\n\nevent: x"}]}
+    body = "".join([f async for f in wr.stream_webresearch("q", forged)])
+    lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    _check_applet_webresearch([l for l in lines if l.startswith("event:")] ==
+                              ["event: status", "event: result", "event: status", "event: done"],
+                              "a search result cannot forge an event")
+
 def _main_applet_webresearch():
     asyncio.run(_main_async_applet_webresearch())
     try:
@@ -744,8 +752,75 @@ def test_empty_host_urls_rejected():
     print("test_empty_host_urls_rejected OK")
 
 
+def test_web_readers_open_public_pages_only():
+    import contextlib, http.server, socket, subprocess, threading, urllib.error
+    from pathlib import Path
+    from unittest import mock
+    import mios_public_web as P
+    for address, public in {"1.1.1.1": True, "2606:4700:4700::1111": True, "127.0.0.1": False, "::1": False,
+                            "10.0.0.1": False, "192.168.1.1": False, "169.254.169.254": False, "100.65.1.1": False,
+                            "0.0.0.0": False, "224.0.0.1": False, "fe80::1%2": False, "fd00::1": False,
+                            "::ffff:10.0.0.1": False, "64:ff9b::a00:1": False, "2002:a00:1::": False}.items():
+        assert P._public(address) is public, address
+    hits = []
+    class Page(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(302 if self.path.startswith("/to/") else 200)
+            if self.path.startswith("/to/"):
+                self.send_header("Location", self.path[4:])
+            self.end_headers()
+            self.wfile.write(b"<main><p>secret</p></main>")
+        def log_message(self, *_a):
+            pass
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port, real = server.server_address[1], socket.getaddrinfo
+    clean = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+
+    @contextlib.contextmanager
+    def public_name():      # public.example resolves to a public address that is this test's server
+        def lookup(host, *a, **k):
+            return real("127.0.0.1" if host == "public.example" else host, *a, **k)
+        with mock.patch.object(P.socket, "getaddrinfo", lookup), \
+             mock.patch.object(P, "_excepted", lambda host: host == "public.example"):
+            yield
+
+    def get(url):
+        try:
+            return P.open_public(url, 5).read()
+        except (PermissionError, urllib.error.URLError) as exc:
+            return str(exc)
+    try:
+        with mock.patch.dict(os.environ, clean, clear=True):
+            assert "inside this machine" in get(f"http://127.0.0.1:{port}/a") and not hits, hits
+            with public_name():
+                assert b"secret" in get(f"http://public.example:{port}/b")
+                assert "inside this machine" in get(f"http://public.example:{port}/to/http://127.0.0.1:{port}/c")
+                assert "unknown url type" in get(f"http://public.example:{port}/to/ftp://127.0.0.1/c")
+            assert not any(path == "/c" for path in hits), hits
+            os.environ["http_proxy"] = os.environ["https_proxy"] = f"http://127.0.0.1:{port}"       # a local proxy may be used, but not to go inside
+            assert b"secret" in get("http://1.1.1.1/d")
+            assert "Tunnel connection failed" in get("https://1.1.1.1/d")
+            assert "inside this machine" in get("https://169.254.169.254/e")
+            assert "inside this machine" in get("http://169.254.169.254/e") and hits[-1].endswith("/d")
+        tools = Path(__file__).resolve().parents[4] / "usr/libexec/mios"
+        for tool in ("mios-web-extract", "mios-crawl", "mios-firecrawl"):
+            count = len(hits)
+            out = subprocess.run([sys.executable, str(tools / tool), f"http://127.0.0.1:{port}/f"],
+                                 capture_output=True, text=True, env=clean, timeout=60)
+            answer = json.loads(out.stdout)
+            assert answer["success"] is False and "inside this machine" in answer["error"], answer
+            assert len(hits) == count, hits
+    finally:
+        server.shutdown()
+        server.server_close()
+    print("test_web_readers_open_public_pages_only OK")
+
+
 if __name__ == "__main__":
     _run_all_folded_web_research_suites()
+    test_web_readers_open_public_pages_only()
     test_web_text_anchor_helpers_native()
     test_link_rank_scorer_ssot()
     test_judge_gate_loop_vs_stop()

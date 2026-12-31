@@ -18,7 +18,7 @@ Read it before touching anything live. The older RDP/Codex handoff is
   - `mios-gen mem-admit [--wait]` refuses below `[system.memory_admission].min_available_mb`. Every nested-session launch runs the same check.
 - **Document portal**
   - The drop-in `xdg-document-portal.service.d/10-mios-restart.conf` restarts it on failure.
-  - Root cause of the deaths: a private `dbus-daemon --session` that inherited the operator's `XDG_RUNTIME_DIR`. Guarded by `tests/test-document-portal-isolation.py`.
+  - Root cause of the deaths: a private `dbus-daemon --session` that inherited the operator's `XDG_RUNTIME_DIR`. Guarded by `src/mios-rs/mios-tests/src/theme_and_apps/portal.rs`.
 - **Open crash**
   - Hyprland 0.56.2 segfaults in `CScreenshareSession::init` when any toplevel-export client captures a window: dock previews, OBS/xdph capture, screen share.
   - The operator chose to patch Hyprland. The fix is in the dock lane (branch `mios-hyprland-capture-guard`) and applies at an operator-chosen compositor restart.

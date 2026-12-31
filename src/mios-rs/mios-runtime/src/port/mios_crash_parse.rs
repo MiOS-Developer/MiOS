@@ -1,6 +1,9 @@
 // AI-hint: Reads one web page through the local crawl service, or the page reader when that is down, and prints it as markdown in JSON.
 // AI-related: usr/libexec/mios/mios-crawl, usr/lib/mios/crawl4ai/mios-crawl4ai-service.py, usr/libexec/mios/mios-web-extract
-use crate::support::{self, Json, Outcome};
+use crate::{
+    shared::mios_public_web::{self, WEB},
+    support::{self, Json, Outcome},
+};
 use std::time::Duration;
 
 pub const TOOLS: &[crate::Tool] = &[("mios-crawl", main)];
@@ -214,6 +217,9 @@ fn crawl(service: &str, args: &Args) -> (Json, i32) {
                      (use web_search to find a URL first)";
         return (refused(error.into()), 64);
     }
+    if let Err(error) = mios_public_web::check(&WEB, &args.url) {
+        return (refused(error.to_string()), 64);
+    }
     let reply = match ask_service(service, args) {
         Ok(reply) => reply,
         Err(error) => {
@@ -285,7 +291,7 @@ fn main(args: &[String]) -> i32 {
         format!("http://127.0.0.1:{}", port.unwrap_or("8810"))
     });
     let (page, code) = crawl(service.trim_end_matches('/'), &args);
-    // Only the refusal of a non-URL is written as ASCII.
+    // Only a refused address is written as ASCII.
     println!("{}", page.dumps(false, code == 64));
     code
 }
@@ -380,12 +386,29 @@ mod tests {
                 "{label}"
             );
         }
-        // A query is refused before any request.
-        let (page, code) = crawl("", &args(&["é query"]).unwrap().unwrap());
-        assert_eq!(code, 64);
-        assert_eq!(
-            page.dumps(false, true),
-            r#"{"success": false, "engine": "none", "url": "\u00e9 query", "markdown": "", "error": "crawl needs an absolute http(s) URL, not a query (use web_search to find a URL first)"}"#
-        );
+        // A query or an address inside is refused before any request.
+        for (url, shown, expected) in [
+            (
+                "é query",
+                r"\u00e9 query",
+                "crawl needs an absolute http(s) URL, not a query (use web_search to find a URL first)",
+            ),
+            (
+                "http://127.0.0.1:1/é",
+                r"http://127.0.0.1:1/\u00e9",
+                "127.0.0.1 is an address inside this machine or its networks; the web reader opens only public \
+                 pages ([security].web_fetch_private_hosts names exceptions)",
+            ),
+        ] {
+            let (page, code) = crawl(&service, &args(&[url]).unwrap().unwrap());
+            assert_eq!(code, 64, "{url}");
+            assert_eq!(
+                page.dumps(false, true),
+                format!(
+                    r#"{{"success": false, "engine": "none", "url": "{shown}", "markdown": "", "error": "{expected}"}}"#
+                )
+            );
+        }
+        assert!(server.try_recv().unwrap().is_none());
     }
 }

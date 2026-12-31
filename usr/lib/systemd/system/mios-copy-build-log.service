@@ -3,11 +3,11 @@
 [Unit]
 Description='MiOS' Build Log Copy Service
 After=var.mount
-ConditionPathExists=/usr/libexec/mios/copy-build-log.sh
+ConditionPathExists=/usr/bin/miosd
 
 [Service]
 Type=oneshot
-ExecStart=/usr/libexec/mios/copy-build-log.sh
+ExecStart=/usr/bin/miosd build-log-copy
 RemainAfterExit=yes
 
 [Install]

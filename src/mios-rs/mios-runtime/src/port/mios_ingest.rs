@@ -1,6 +1,6 @@
 // AI-hint: Files local notes (md, txt, rst, org) into the pgvector knowledge table with a title, an overview and an embedding.
 // AI-related: usr/libexec/mios/mios-summarize, usr/libexec/mios/mios-pg-query
-use crate::support::{self, Json, Outcome, float_repr};
+use crate::support::{self, float_repr, Json, Outcome};
 use std::{
     fs,
     io::{self, Write},

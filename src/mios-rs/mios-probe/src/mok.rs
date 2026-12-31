@@ -287,14 +287,15 @@ pub fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let root = PathBuf::from(std::env::var("MIOS_ROOT").unwrap_or_else(|_| "/".into()));
     let usage = "usage: mios-mok gen [KEY_DIR] | enroll [--key DER] | enroll-ublue | status [--key DER]";
-    let Some(sub) = args.first() else { eprintln!("{usage}"); return ExitCode::from(2) };
+    let Some(mut sub) = args.first().map(String::as_str) else { eprintln!("{usage}"); return ExitCode::from(2) };
     let mut key: Option<String> = None;
     let mut pos: Vec<String> = Vec::new();
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--key" => key = it.next().cloned(),
-            "--status" => {}
+            // enroll-mok.sh takes it after --key too; ignored, a question would enroll the key.
+            "--status" => sub = "status",
             x if x.starts_with('-') => { eprintln!("Unknown option: {x}"); return ExitCode::from(1) }
             x => pos.push(x.to_string()),
         }
@@ -303,7 +304,7 @@ pub fn main() -> ExitCode {
         Ok(c) => c,
         Err(e) => { eprintln!("mios-mok: {e}"); return ExitCode::from(1) }
     };
-    let r = match sub.as_str() {
+    let r = match sub {
         "gen" => gen(&root, &cfg, pos.first().map(String::as_str)).map(|_| 0),
         "enroll" => enroll(&root, &cfg, key.as_deref()),
         "enroll-ublue" => enroll_ublue(&root, &cfg),

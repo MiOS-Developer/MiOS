@@ -238,6 +238,40 @@ pub fn native(program: &str) -> Run {
     run("bash").args(["tools/lib/native.sh", program])
 }
 
+/// The miosd to test with: the one named, else the newest built here, as tools/lib/miosd.sh finds it.
+fn built_miosd() -> Option<PathBuf> {
+    let named = std::env::var_os("MIOS_MIOSD_BIN").map(PathBuf::from);
+    let native = std::env::var_os("MIOS_NATIVE_BIN_DIR").map(|dir| Path::new(&dir).join("miosd"));
+    let chosen = [named, native]
+        .into_iter()
+        .flatten()
+        .find(|bin| bin.is_file());
+    let target = repo().join("src/mios-rs/target");
+    let arches = [
+        "",
+        "x86_64-unknown-linux-musl",
+        "aarch64-unknown-linux-musl",
+    ];
+    let built = arches.iter().flat_map(|arch| {
+        ["release", "debug"].map(|kind| target.join(arch).join(kind).join("miosd"))
+    });
+    chosen.or_else(|| built.max_by_key(|bin| bin.metadata().and_then(|m| m.modified()).ok()))
+}
+
+/// Where an image phase calls the installed programs the script gets this checkout's miosd, which is
+/// also the settings reader when started through the link made in `dir`.
+pub fn with_programs(run: Run, dir: &Path) -> Run {
+    let Some(miosd) = built_miosd().filter(|bin| bin.is_file()) else {
+        return run;
+    };
+    let reader = dir.join("mios-toml-get");
+    fs::create_dir_all(dir).unwrap();
+    fs::remove_file(&reader).ok();
+    std::os::unix::fs::symlink(&miosd, &reader).unwrap();
+    run.env("MIOS_MIOSD_BIN", miosd)
+        .env("MIOS_TOML_GET", reader)
+}
+
 impl Run {
     pub fn args<S: AsRef<std::ffi::OsStr>>(mut self, args: impl IntoIterator<Item = S>) -> Run {
         self.command.args(args);

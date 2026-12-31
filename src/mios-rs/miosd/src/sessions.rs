@@ -916,7 +916,7 @@ fn shell_quote(s: &str) -> String {
 
 /// Machine records retain UTF-8 and field separators even for a C-locale caller.
 /// Human attach/new-session clients keep their own terminal encoding policy.
-fn tmux_query_command() -> Command {
+pub(crate) fn tmux_query_command() -> Command {
     let mut command = Command::new("tmux");
     command.arg("-u");
     command

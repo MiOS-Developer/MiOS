@@ -3952,6 +3952,10 @@ candidate_tag = "mios-place-game-candidate"
         assert!(!forza_x11_role(&[1, 7], &[], false, 1, 2, 3));
         assert!(!forza_x11_role(&[1], &[7], false, 1, 2, 3));
         assert!(!forza_x11_role(&[1], &[], true, 1, 2, 3));
+        let lua = forza_lower_lua("0x2");
+        assert!(lua.contains("alter_zorder"));
+        assert!(!lua.contains("focus"));
+        assert!(!lua.contains("dsp.focus"));
     }
 
     #[test]

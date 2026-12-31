@@ -1,13 +1,26 @@
-// AI-hint: Tests of the image build, as one table of cases.
+// AI-hint: Tests of the image build: one topic per file, each a table of cases.
 // AI-related: src/mios-rs/mios-tests/src/support.rs, usr/share/mios/mios.toml
-use crate::support::*;
-
+mod build_steps;
+mod formats;
+mod machines;
+mod packages;
 mod ported_tools;
 mod steps;
+mod supply_chain;
 mod versions;
 
 #[test]
-fn image_build() {
+fn ported_tools() {
+    crate::support::table(ported_tools::CASES);
+}
+
+#[test]
+fn versions() {
+    crate::support::table(versions::CASES);
+}
+
+#[test]
+fn steps() {
     use steps::*;
     let steps = [
         bakes::CASES,
@@ -18,5 +31,5 @@ fn image_build() {
         hermes::CASES,
         tools::CASES,
     ];
-    table(&[ported_tools::CASES, versions::CASES, &steps.concat()].concat());
+    crate::support::table(&steps.concat());
 }

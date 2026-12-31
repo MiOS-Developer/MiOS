@@ -608,7 +608,8 @@ class _LiveAgentPipe:
         try:
             self.send(conn, path, method, body, **headers)
             resp = conn.getresponse()
-            return resp.status, dict(resp.getheaders()), b"" if resp.status == 101 else resp.read()
+            headers = dict(reversed(resp.getheaders()))        # the first of a repeated one: a sign-in sets its cookie first
+            return resp.status, headers, b"" if resp.status == 101 else resp.read()
         finally:
             conn.close()
 

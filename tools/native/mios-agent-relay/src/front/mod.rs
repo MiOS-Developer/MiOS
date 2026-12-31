@@ -61,7 +61,7 @@ pub fn dispatch(args: &[String]) -> Option<i32> {
         Some(program) => Some(program(&args[2..])),
         None => {
             eprintln!(
-                "usage: mios-agent-relay run mios-mcp-server|mios|mios-workspace-dispatch [ARGS]"
+                "usage: mios-agent-relay run mios-mcp-server|mios|mios-workspace-dispatch|mios-agent-pipe|mios-opencode-gateway|mios-embed-backfill|mios-portal-edge [ARGS]"
             );
             Some(2)
         }

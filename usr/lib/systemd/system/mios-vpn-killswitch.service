@@ -3,7 +3,7 @@
 
 [Unit]
 Description=MiOS Declarative nftables VPN Kill-Switch and Split-Tunnel Guard
-Documentation=man:nft(8) https://github.com/mios-dev/mios
+Documentation=man:nft(8) https://github.com/mios-developer/mios
 After=network-pre.target
 Before=network.target
 

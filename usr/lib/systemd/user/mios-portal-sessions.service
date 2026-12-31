@@ -3,6 +3,7 @@
 [Unit]
 Description=MiOS session inventory for the Portal home
 ConditionGroup=mios-ai
+ConditionUser=!mios-ai
 ConditionPathExists=/usr/bin/miosd
 
 [Service]

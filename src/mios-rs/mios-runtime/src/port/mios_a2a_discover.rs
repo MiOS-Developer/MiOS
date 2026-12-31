@@ -565,6 +565,68 @@ mod tests {
         assert_eq!(plain(&Json::Null), "None");
     }
 
+    /// The 15-minute refresh in a process of its own. A file written without a change would fill the record of settings
+    /// changes ([security.config_watch]).
+    #[test]
+    fn a_second_refresh_writes_nothing_and_a_damaged_list_is_made_anew() {
+        use std::os::unix::fs::MetadataExt;
+        if let Some(out) = std::env::var_os("MIOS_TEST_REFRESH") {
+            let tools = [TOOLS, crate::port::mios_flatpak_lockdown::TOOLS].concat();
+            for tool in ["mios-gen-role-system", "mios-a2a-discover"] {
+                let (_, main) = tools.iter().find(|(name, _)| *name == tool).unwrap();
+                assert_eq!(main(&[]), 0, "{tool}");
+            }
+            return std::fs::write(out, "").unwrap();
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let at = |name: &str| folder.path().join(name);
+        let (peers, roles, done) = (at("peers.json"), at("roles"), at("done"));
+        let refresh = || {
+            let name = "port::mios_a2a_discover::tests::a_second_refresh_writes_nothing_and_a_damaged_list_is_made_anew";
+            let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+            let again = again
+                .args(["--exact", name])
+                .env("MIOS_TEST_REFRESH", &done)
+                .env(
+                    "MIOS_ROOT",
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                )
+                .env(
+                    "MIOS_TOML_ROOT",
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                )
+                .env("MIOS_AGENT_PIPE", "http://127.0.0.1:9")
+                .env("MIOS_A2A_SELF", "http://127.0.0.1:9")
+                .env("MIOS_A2A_PEERS", &peers)
+                .env("MIOS_ROLE_SYSTEMS_DIR", &roles)
+                .output()
+                .unwrap();
+            assert!(again.status.success(), "{again:?}");
+            std::fs::remove_file(&done).expect("it ran");
+            let mut files: Vec<_> = std::fs::read_dir(&roles)
+                .unwrap()
+                .map(|file| file.unwrap().path())
+                .collect();
+            files.sort();
+            files.push(peers.clone());
+            let held = |path: std::path::PathBuf| {
+                let held = std::fs::metadata(&path).unwrap();
+                (path, held.ino(), held.mtime(), held.mtime_nsec())
+            };
+            files.into_iter().map(held).collect::<Vec<_>>()
+        };
+        let first = refresh();
+        assert!(first.len() > 1);
+        assert_eq!(refresh(), first);
+        std::fs::write(&peers, "{").unwrap();
+        refresh();
+        let list = std::fs::read_to_string(&peers).unwrap();
+        assert_eq!(
+            Json::parse(&list).unwrap(),
+            Json::parse(r#"{"peers": []}"#).unwrap()
+        );
+    }
+
     #[test]
     fn nodes_are_live_only_with_a_card_and_the_browse_cache_expires() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();

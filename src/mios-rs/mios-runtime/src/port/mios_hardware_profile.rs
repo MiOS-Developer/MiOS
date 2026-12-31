@@ -1,5 +1,5 @@
 // AI-hint: Classifies the host into a hardware tier, derives its inference, mesh and desktop profile, and verifies live guest graphics.
-// AI-related: usr/libexec/mios/mios-hardware-profile, automation/20-hardware.sh, tests/test-hardware-target-profiling.sh
+// AI-related: usr/libexec/mios/mios-hardware-profile, automation/20-hardware.sh
 use crate::support::{quiet_pipe, run, Json};
 use std::{
     fs, io,
@@ -886,7 +886,51 @@ mod tests {
         ] {
             assert_eq!(classify(&host), tier, "{label}");
         }
-        assert_eq!(TIERS[4].memory_limit_mb(1 << 20), 3072);
+        assert!(tier_named(classify(&detect()), "").is_ok());
+        let desktop = "quickshell-wayland";
+        for (name, limits, facts) in [
+            (
+                "prosumer-server",
+                [16384, 891289],
+                "wan-gateway headless performance vllm",
+            ),
+            (
+                "consumer-pc",
+                [8192, 32768],
+                "mesh-member desktop performance llama-swap",
+            ),
+            (
+                "laptop",
+                [4096, 16384],
+                "mesh-member desktop battery-saver llama-swap",
+            ),
+            (
+                "nas",
+                [2048, 8192],
+                "mesh-member headless balanced llama-swap-cpu",
+            ),
+            (
+                "smartphone",
+                [1024, 3072],
+                "edge-client mobile-pwa battery-saver mobile-npu",
+            ),
+        ] {
+            let tier = tier_named(name, "").ok().unwrap();
+            let extremes = [1, 1 << 20].map(|total| tier.memory_limit_mb(total));
+            assert_eq!(extremes, limits, "{name}");
+            let (json, env) = (tier.json(&host()), tier.env(16087));
+            let facts = facts.replace("desktop", desktop);
+            for fact in facts.split(' ').chain([name]) {
+                assert!(json.contains(&format!("\"{fact}\"")), "{name}: {fact}");
+                assert!(env.contains(&format!("='{fact}'\n")), "{name}: {fact}");
+            }
+            let frameless = name == "smartphone";
+            assert!(json.contains(&format!("\"frameless\": {frameless}")));
+            assert!(env.contains(&format!("MIOS_FRAMELESS_UI='{frameless}'")));
+            // The model is the tier picker's choice ([[llamacpp.tiers.*]]), never this profile's.
+            assert!(!(json + &env).to_lowercase().contains("model"), "{name}");
+            assert_eq!(enroll(tier), 0, "{name}");
+        }
 
         let root = tempfile::tempdir().unwrap();
         let profile = tier_named("nas", "").ok().unwrap();

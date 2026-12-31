@@ -236,10 +236,11 @@ if ($LASTEXITCODE -ne 0 -or $check -notcontains 'native-ready') { throw 'Install
 foreach ($value in $config['colors'].Values) {
     if ($value -notmatch '^#[0-9a-fA-F]{6}$') { throw 'Invalid SSOT terminal color; existing projections preserved' }
 }
-$renderPrompt = 'import sys,json;sys.path.insert(0,"/usr/lib/mios");sys.path.insert(0,"/usr/libexec/mios/ux");import mios_toml,theme_sync;d=mios_toml.load_merged();print(json.dumps({"local":theme_sync.render_prompt(d),"remote":theme_sync.render_prompt(d,remote=True)}))'
-$promptBundle = ((& wsl.exe -d $Distro -u $LinuxUser -- python3 -c $renderPrompt) -join "`n") | ConvertFrom-Json
-$promptJson = $promptBundle.local
+$themeSync = @('-d', $Distro, '-u', $LinuxUser, '--', '/usr/libexec/mios/ux/theme_sync.py', '--render-prompt')
+$promptJson = (& wsl.exe @themeSync) -join "`n"
 if ($LASTEXITCODE -ne 0) { throw 'Could not project the native Oh My Posh theme' }
+$remotePromptJson = (& wsl.exe @themeSync --remote) -join "`n"
+if ($LASTEXITCODE -ne 0) { throw 'Could not project the remote Oh My Posh theme' }
 $null = $promptJson | ConvertFrom-Json
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
 $changed = [Collections.Generic.List[string]]::new()
@@ -405,7 +406,7 @@ foreach ($path in @(
 Write-MiosFile (Join-Path $env:LOCALAPPDATA 'MiOS\themes\mios-remote.omp.json') ($promptJson + "`n")
 # Refresh the cache used by sessions opened before the remote-theme migration.
 $legacyRemote = Join-Path $env:LOCALAPPDATA 'MiOS\themes\mios-ascii.omp.json'
-if (Test-Path -LiteralPath $legacyRemote) { Write-MiosFile $legacyRemote $promptBundle.remote }
+if (Test-Path -LiteralPath $legacyRemote) { Write-MiosFile $legacyRemote ($remotePromptJson + "`n") }
 
 # Persist MiOS palette, font, and VT settings to Windows Console registry targets
 # Ensures standard cmd.exe, OpenSSH (ConPTY), and PowerShell sessions default to MiOS SSOT

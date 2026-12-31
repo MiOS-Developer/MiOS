@@ -1,0 +1,52 @@
+diff -ru a/usr/share/mios/quickshell/CaptureGlow.qml b/usr/share/mios/quickshell/CaptureGlow.qml
+--- a/usr/share/mios/quickshell/CaptureGlow.qml	2026-12-23 16:23:00.088051870 -0500
++++ b/usr/share/mios/quickshell/CaptureGlow.qml	2026-12-23 16:23:00.112054922 -0500
+@@ -12,6 +12,8 @@
+     required property real shadowOpacity
+     required property real phase
+     required property var paletteStops
++    // Only a native admitted linear surface may select this branch.
++    property bool hdrLinearActive: false
+ 
+     width: windowWidth + 2 * bloomWidth
+     height: windowHeight + 2 * bloomWidth
+@@ -38,6 +40,13 @@
+         }
+         const a = rgba(first), b = rgba(second)
+         if (!a || !b) return Qt.vector4d(0, 0, 0, 0)
++        function linear(v) { return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4) }
++        if (halo.hdrLinearActive) {
++            for (let i = 0; i < 3; ++i) { a[i] = linear(a[i]); b[i] = linear(b[i]) }
++        }
++        // The shader multiplies RGB by coverage after this transfer decode.
++        // No display brightness multiplier: the compositor anchors reference
++        // white from the admitted image description.
+         return Qt.vector4d(...a.map((v, i) => v + (b[i] - v) * f))
+     }
+ }
+diff -ru a/usr/share/mios/quickshell/Config.qml b/usr/share/mios/quickshell/Config.qml
+--- a/usr/share/mios/quickshell/Config.qml	2026-12-23 16:23:00.030050909 -0500
++++ b/usr/share/mios/quickshell/Config.qml	2026-12-23 16:23:00.118101688 -0500
+@@ -549,6 +549,14 @@
+             QS.PanelWindow {
+                 id: captureGlow
+                 screen: outputScope.modelData
++                // On ordinary/unpatched Quickshell this remains an SDR
++                // transparent window; only the dedicated glow is a complete
++                // dual-encoding authored scene at this stage.
++                readonly property bool nativeLinearAdmission: captureGlow["hdrLinearActive"] === true
++                readonly property bool nativeHdrApi: typeof captureGlow["hdrLinearActive"] === "boolean"
++                surfaceFormat: nativeHdrApi && MiOS.Glass.nativeHdrOptIn
++                    ? ({opaque: false, nativeHdrPermitted: true, nativeHdrLinearAuthored: true})
++                    : ({opaque: false})
+                 anchors.top: true
+                 anchors.bottom: true
+                 anchors.left: true
+@@ -630,6 +638,7 @@
+                         shadowOpacity: captureGlow.shadowOpacity
+                         phase: captureGlow.phase / 360
+                         paletteStops: captureGlow.glowPalette
++                        hdrLinearActive: captureGlow.nativeLinearAdmission
+                     }
+                 }
+             }

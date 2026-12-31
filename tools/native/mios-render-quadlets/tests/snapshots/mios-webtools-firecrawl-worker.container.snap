@@ -43,6 +43,7 @@ WantedBy=multi-user.target default.target
 [Service]
 Delegate=yes
 EnvironmentFile=/etc/mios/install.env
+NFTSet=cgroup:inet:mios_isolation:svc_webtools_firecrawl_worker
 Restart=on-failure
 RestartSec=10s
 TimeoutStartSec=180s

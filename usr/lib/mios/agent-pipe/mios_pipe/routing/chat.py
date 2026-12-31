@@ -2206,7 +2206,8 @@ async def responses_api_logic(request: Request) -> Any:
 
     streaming = bool(body.get("stream", False))
     _port = str(agent_pipe_port())
-    headers = {"Content-Type": "application/json"}
+    from mios_callers import passed_on
+    headers = {"Content-Type": "application/json", **passed_on()}
     authorization = request.headers.get("authorization")
     if authorization:
         headers["Authorization"] = authorization

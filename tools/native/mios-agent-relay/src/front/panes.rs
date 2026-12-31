@@ -283,7 +283,15 @@ impl Desktop {
                 return Ok((claimed.s("pane").to_owned(), place));
             }
         }
-        let directory = self.show(head, "#{pane_current_path}")?;
+        // tmux knows no directory for a pane in the moment that its foreground program ends.
+        let mut directory = self.show(head, "#{pane_current_path}")?;
+        for _ in 0..20 {
+            if !directory.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            directory = self.show(head, "#{pane_current_path}")?;
+        }
         if !directory.starts_with('/') || !Path::new(&directory).is_dir() {
             return fail("desktop head working directory is unavailable");
         }

@@ -1,5 +1,5 @@
 // AI-hint: Prints this node's mesh announcement, lists discovered peers, or writes the WireGuard configuration for the edge mesh.
-// AI-related: usr/lib/systemd/system/mios-mdns-mesh.service, usr/lib/tmpfiles.d/50-mios.conf, tests/test-mdns-wireguard-mesh.py
+// AI-related: usr/lib/systemd/system/mios-mdns-mesh.service, usr/lib/tmpfiles.d/50-mios.conf
 use crate::support::{Json, Outcome};
 use std::{
     fs,
@@ -338,6 +338,9 @@ PersistentKeepalive = 25
             "[mdns-mesh] Rendered WireGuard configuration with 2 peers.\n"
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), MOCK_CONF);
+        let shown = opts(&format!("--render-config --mock --json --output={name}")).unwrap();
+        let shown = Json::parse(&report(&shown).unwrap()).unwrap();
+        assert_eq!(shown.get("config"), Some(&text(MOCK_CONF)));
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
 

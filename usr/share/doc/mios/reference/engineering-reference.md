@@ -126,7 +126,7 @@ identifier used in paths, env vars, package names, and code.
 │   └── api/                       # Sample OpenAI v1 API payloads
 ├── var/                           # Mostly tmpfiles-declared placeholders
 │   └── lib/mios/
-│       ├── embeddings/            # RAG: chunks.jsonl, vector_store.import.jsonl, ingest_local.py
+│       ├── embeddings/            # RAG: chunks.jsonl, vector_store.import.jsonl (no ingest_local.py ships)
 │       ├── training/              # Fine-tune datasets (sft.jsonl, dpo.jsonl)
 │       ├── llamacpp/              # mios-llm-light KV slot-save dir (per-conversation KV paging)
 │       ├── pgvector/              # PostgreSQL + pgvector PGDATA (agent datastore)
@@ -321,7 +321,6 @@ of aborting. Critical packages are post-validated via `rpm -q` against the
 | 35 | 35-init-service.sh | mios-init.service formal target transitions |
 | 36 | 36-akmod-guards.sh | akmods.service condition gating |
 | 36 | 36-tools.sh | Operator utility install (htop, jq, etc.) |
-| 37 | 37-aichat.sh | aichat / aichat-ng binary download |
 | 37 | 37-flatpak-env.sh | /usr/lib/mios/env.d/flatpaks.env capture |
 | 37 | 38-selinux.sh | semanage booleans + fcontext rules |
 | 38 | 38-vm-gating.sh | Hyper-V vsock + GNOME-RD setup |
@@ -345,10 +344,10 @@ of aborting. Critical packages are post-validated via `rpm -q` against the
 | 99 | 99-postcheck.sh | Build-time invariant validation (see §15) |
 
 Skipped under in-Containerfile build: `01-system-files-overlay.sh` runs
-pre-pipeline directly from the Containerfile. The heavy-lane weight bakes
-(`38-sglang-prep.sh`, `38-vllm-prep.sh`) are **opt-in and empty by default** --
-they only fetch multi-GB weights when `[ai.sglang].bake_model` /
-`[ai.vllm].bake_model` is set, so no model bloats a default image.
+pre-pipeline directly from the Containerfile. The separate `38-sglang-prep.sh`
+and `38-vllm-prep.sh` scripts no longer ship in `automation/`; opt-in heavy-lane
+weight baking is handled by `automation/73-model-prep.sh` when
+`[ai].heavy_engine` resolves to `vllm|sglang` and a model is set.
 
 ### Sub-phase numbering
 The numeric prefix encodes execution order. Multiple scripts share a prefix
@@ -431,7 +430,6 @@ by dnf5.
 | **k3s-selinux policy** | `automation/37-k3s-selinux.sh` | k3s-io/k3s-selinux |
 | **Custom SELinux modules** | `usr/share/selinux/packages/mios/*.te` | Compiled per-rule, shipped, NOT loaded at build (loaded post-build via systemd) |
 | **cosign v2** | `automation/42-cosign-policy.sh` | github.com/sigstore/cosign releases |
-| **aichat / aichat-ng** | `automation/37-aichat.sh` | github.com/sigoden/aichat + blob42/aichat-ng |
 | **Bibata cursor theme** | `automation/10-gnome.sh` | tarball download |
 
 ### LAW-relevant from-source policy
@@ -491,10 +489,11 @@ rbd
 ### tmpfiles.d (`usr/lib/tmpfiles.d/*.conf`)
 Every `/var/*` and `/run/*` directory used by 'MiOS' is declared here, including
 the AI-plane data dirs (`mios-pgvector.conf` for the PostgreSQL PGDATA parent,
-`mios-llamacpp.conf` for the KV slot-save dir). Files include: `mios.conf`,
+and the KV slot-save dir — now consolidated in `50-mios.conf`; no standalone
+`mios-llamacpp.conf` ships). Files include: `mios.conf`,
 `mios-backup.conf`, `mios-ceph.conf`, `mios-cpu.conf`, `mios-crowdsec.conf`,
 `mios-freeipa.conf`, `mios-gpu.conf`, `mios-grd.conf`, `mios-infra.conf`,
-`mios-iommu.conf`, `mios-ipa.conf`, `mios-k3s.conf`, `mios-llamacpp.conf`,
+`mios-iommu.conf`, `mios-ipa.conf`, `mios-k3s.conf`,
 `mios-nfs.conf`, `mios-pgvector.conf`, `mios-pxe.conf`, `mios-virtio.conf`,
 `mios-wsl2-hacks.conf`.
 
@@ -523,8 +522,14 @@ in `50-mios-services.conf`:
 - `mios-llamacpp` (UID **827**) -- owns `/var/lib/mios/llamacpp` (the
   mios-llm-light KV slot-save dir); member of `mios-ai`.
 - Legacy `mios-hermes` (820) + `mios-agent-pipe` (822) accounts are RETAINED
-  inert. `mios-ollama` (815) is retained inert as a historical GPU-inference
-  sibling (Ollama itself is removed; see Appendix B).
+  inert. The former `mios-ollama` (815) account has no sysusers entry in
+  `usr/lib/sysusers.d/50-mios.conf` (only a comment noting the retired sibling
+  slot `815`). The base `[containers.mios-llm-heavy.Container]` table in
+  `usr/share/mios/mios.toml` defaults `Group` to `${MIOS_LLM_HEAVY_GID:-815}`
+  and `User` to `${MIOS_LLM_HEAVY_UID:-0}`; the `llama.cpp` engines
+  (`engine.llamacpp`, `engine.llamacpp-vulkan`, `engine.auto`) and rendered
+  `usr/share/containers/systemd/mios-llm-heavy.container` override both to
+  `827`/`827` (`mios-llamacpp`).
 - Service sidecars (guacamole/guacd/postgres/pxe-hub/crowdsec) occupy the
   810-819 range.
 
@@ -1107,12 +1112,13 @@ The early Ollama / the legacy datastore / Qdrant stack is **fully removed**. Cur
 | `mios-llama-worker@` | `mios-llm-worker@` |
 | the legacy datastore agent store (BSL 1.1) | PostgreSQL + pgvector (`mios-pgvector`, `:5432`; `mios-pg-query` / `mios-db --pg`) |
 | Qdrant vector store | pgvector (the same Postgres engine) |
-| `37-ollama-prep.sh` model bake | removed; `38-vllm-prep.sh` (opt-in, gated) |
+| `37-ollama-prep.sh` model bake | removed (no `38-vllm-prep.sh` script ships in `automation/`; models are declared in `usr/share/mios/llamacpp/mios-llm-light.yaml`) |
 
 Ollama survives only as an *upstream API-compat reference* (the lanes speak the
 OpenAI/Ollama-compatible API, and `mios-llm-light`'s model map uses Ollama-style
 tags) and in historical migration notes -- not as a live MiOS backend. The
-`mios-ollama` (815) sysusers account is retained inert.
+former `mios-ollama` (815) sysusers account has been removed (no entry remains in
+`usr/lib/sysusers.d/50-mios.conf`).
 
 ### Stale references collapsed/removed
 - `~/.config/mios/env.toml`, `images.toml`, `build.toml`, `flatpaks.list`,

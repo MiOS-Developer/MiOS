@@ -1035,6 +1035,51 @@ fn devcontainer_violations(body: &str, image_ref: &str) -> Res<Vec<String>> {
     Ok(out)
 }
 
+/// The repository of an OCI reference: no digest, no tag.
+fn image_repository(image: &str) -> &str {
+    let name = image.split('@').next().unwrap_or_default();
+    match name.rsplit_once(':') {
+        Some((head, tail)) if !tail.contains('/') => head,
+        _ => name,
+    }
+}
+
+/// [image].ref and the dev Containerfile's default must pull a repository that is published.
+fn image_release_violations(image: &Table, dev_default: Option<&str>) -> Vec<String> {
+    let released = image.get("released").and_then(Value::as_array);
+    let released: Option<Vec<_>> = released.and_then(|names| {
+        let names = names
+            .iter()
+            .map(|name| name.as_str().filter(|n| !n.is_empty()));
+        names.collect()
+    });
+    let Some(released) = released.filter(|names| !names.is_empty()) else {
+        return vec!["[image].released must list the published, verified repositories -- an absent release record is a broken gate, not an open one".into()];
+    };
+    let target = image.get("name").and_then(Value::as_str);
+    let default = format!("{DEV_CONTAINERFILE} ARG MIOS_IMAGE_REF default");
+    let shipped = image.get("ref").and_then(Value::as_str).unwrap_or_default();
+    let mut consumers = vec![("[image].ref", shipped)];
+    consumers.extend(dev_default.map(|image| (default.as_str(), image)));
+    consumers.retain(|(_, image)| !released.contains(&image_repository(image)));
+    let say = |(label, image): (&str, &str)| {
+        let why = if Some(image_repository(image)) == target {
+            format!(
+                "it is the publication target [image].name {}, which is not yet released",
+                repr_str(target.unwrap_or_default())
+            )
+        } else {
+            "that repository is not in [image].released".into()
+        };
+        format!(
+            "{label} {} does not pull a released image: {why}; consume a repository in [image].released {} until the new image is published and verified",
+            repr_str(image),
+            repr_list(&released)
+        )
+    };
+    consumers.into_iter().map(say).collect()
+}
+
 /// The repo's dev Containerfile against the SSOT, and the local build's layering.
 fn devcontainer_check(root: &Path, ssot: &Table) -> Res<Vec<String>> {
     let image = sub(ssot, "image")?;
@@ -1047,7 +1092,14 @@ fn devcontainer_check(root: &Path, ssot: &Table) -> Res<Vec<String>> {
     if !path.is_file() {
         return Ok(vec![format!("{DEV_CONTAINERFILE} is missing")]);
     }
-    let mut out = devcontainer_violations(&text(&path)?, &show(image_ref))?;
+    let body = text(&path)?;
+    let mut out = devcontainer_violations(&body, &show(image_ref))?;
+    let default = rx(r"(?im)^\s*ARG\s+MIOS_IMAGE_REF=(\S+)")?.captures(&body);
+    let default = default.and_then(|found| found.get(1));
+    out.extend(image_release_violations(
+        &image,
+        default.map(|found| unquoted(found.as_str())),
+    ));
     let images = sub(&sub(ssot, "build")?, "images")?;
     let args = sub(&sub(&images, "devcontainer")?, "build_args")?;
     let base = args.get("MIOS_IMAGE_REF");
@@ -1407,7 +1459,9 @@ mod tests {
 
     const CI: &str = r#"
 [image]
+name = "example/next"
 ref = "example/os:1"
+released = ["example/os"]
 [image.streams]
 dated_format = "day"
 testing = { tag = "testing" }
@@ -1969,6 +2023,53 @@ ENV",
                 &[&format!("--dnf-options: {why}")],
             );
         }
+        let unreleased = |reference: &str| {
+            [
+                format!("[image].ref '{reference}'"),
+                format!(".devcontainer/Containerfile ARG MIOS_IMAGE_REF default '{reference}'"),
+            ]
+        };
+        let target =
+            "it is the publication target [image].name 'example/next', which is not yet released";
+        let other = "that repository is not in [image].released";
+        for (released, reference, why) in [
+            ("[\"example/os\"]", "example/os@sha256:0", None),
+            ("[\"a:5000/os\"]", "a:5000/os", None),
+            ("[\"example/os\"]", "example/next:1", Some(target)),
+            ("[\"example/os\"]", "example/old:1", Some(other)),
+        ] {
+            let said = checked(&[
+                Swap(
+                    SSOT,
+                    "released = [\"example/os\"]",
+                    &format!("released = {released}"),
+                ),
+                Swap(
+                    SSOT,
+                    "ref = \"example/os:1\"",
+                    &format!("ref = \"{reference}\""),
+                ),
+                Swap(DEV_CONTAINERFILE, "=example/os:1", &format!("={reference}")),
+            ]);
+            let named = unreleased(reference).map(|label| {
+                let why = why.unwrap_or_default();
+                format!("{label} does not pull a released image: {why}; consume a repository in [image].released ['example/os'] until the new image is published and verified")
+            });
+            let want = match why {
+                None => vec![CLEAN],
+                Some(_) => named.iter().map(String::as_str).collect(),
+            };
+            table.row(&format!("pulling {reference}"), &said, &want);
+        }
+        for bad in [
+            "",
+            "released = []",
+            "released = \"example/os\"",
+            "released = [\"\"]",
+        ] {
+            let said = checked(&[Swap(SSOT, "released = [\"example/os\"]", bad)]);
+            table.row(&format!("release record: {bad:?}"), &said, &["[image].released must list the published, verified repositories -- an absent release record is a broken gate, not an open one"]);
+        }
         table.done();
     }
 
@@ -2203,6 +2304,13 @@ ENV",
             "a torn membership",
             &[torn],
             &["cannot establish CPU cgroup membership: malformed line '0:'"],
+        );
+        let escaped =
+            cgroup_quota("0::/../escape", "1 0 0:1 / /c rw - cgroup2 cgroup rw").unwrap_err();
+        table.row(
+            "a membership outside the root",
+            &[escaped],
+            &["CPU cgroup membership is not a rooted kernel path"],
         );
         for (minimum, requested, host, want) in ADMISSIONS {
             let ssot = format!("[bootstrap.dev_vm]\nminimum_cpus = {minimum}\n");

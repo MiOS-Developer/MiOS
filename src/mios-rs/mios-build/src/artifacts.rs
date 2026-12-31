@@ -1335,6 +1335,48 @@ mod tests {
         assert!(duration("25").is_err());
     }
 
+    /// The settings and recipes MiOS ships, not the sample above.
+    #[test]
+    fn the_shipped_formats_render_and_name_a_vm_that_boots() {
+        let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."));
+        let settings = std::fs::read_to_string(root.join("usr/share/mios/mios.toml")).unwrap();
+        let shipped: toml::Value = toml::from_str(&settings).unwrap();
+        let account = credential(&shipped, &env(&[("MIOS_USER_PASSWORD_HASH", HASH)])).unwrap();
+        for (name, bib_type) in [
+            ("vhdx", "vhd"),
+            ("qcow2", "qcow2"),
+            ("raw", "raw"),
+            ("iso", "iso"),
+        ] {
+            let format = disk_format(&shipped, name).unwrap();
+            assert_eq!(format.bib_type, bib_type);
+            // Refuses a recipe with a committed credential, and a root floor that is no number.
+            assert!(render(&shipped, root, &format, &account)
+                .unwrap()
+                .contains(HASH));
+        }
+        assert!(!string_list(&shipped, "testing.boot.probes")
+            .unwrap()
+            .is_empty());
+
+        assert!(vm_shape(&shipped, "oci").unwrap_err().contains("no VM"));
+        for name in ["vhdx", "qcow2", "raw"] {
+            vm_shape(&shipped, name).unwrap();
+            for (key, bad) in [
+                ("generation", 1.into()),
+                ("processors", 0.into()),
+                ("memory", "1GB".into()),
+                ("memory", "1MB".into()),
+                ("switch", "".into()),
+            ] {
+                let mut config = shipped.clone();
+                config["deploy"]["formats"][name]["vm"][key] = bad;
+                let why = vm_shape(&config, name).unwrap_err();
+                assert!(why.contains(key), "{name} {key}: {why}");
+            }
+        }
+    }
+
     #[test]
     fn the_boot_command_matches_the_shape_and_never_writes_the_disk() {
         let config = ssot();

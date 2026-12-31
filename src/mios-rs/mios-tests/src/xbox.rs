@@ -254,7 +254,7 @@ fn pins(name: &str, text: &str) -> Vec<String> {
 
 /// The bootstrap repository's old image scripts; where conform.rs looks for them, or beside this checkout.
 fn old_scripts() -> Got<PathBuf> {
-    let tree = std::env::var("MIOS_BOOTSTRAP_TREE").unwrap_or_default();
+    let tree = std::env::var("MIOS_BOOTSTRAP_ROOT").unwrap_or_default();
     let beside = here("../mios-bootstrap");
     let places = [
         &tree,
@@ -267,7 +267,7 @@ fn old_scripts() -> Got<PathBuf> {
     if let Some(found) = places.find(|place| place.join("MiOS-Provision.lib.ps1").is_file()) {
         return Ok(found);
     }
-    skip("no mios-bootstrap checkout: set MIOS_BOOTSTRAP_TREE")?;
+    skip("no mios-bootstrap checkout: set MIOS_BOOTSTRAP_ROOT")?;
     unreachable!()
 }
 

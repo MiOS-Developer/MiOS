@@ -5,6 +5,8 @@
 > System Reference: [`mios_vision_redact.py`](file:///usr/lib/mios/agent-pipe/mios_vision_redact.py), [`test-vision-redact.py`](file:///tests/test-vision-redact.py)
 > Task Reference: `task_483` / `task_2716`
 
+> **Status: not connected.** No screenshot tool calls this module, so desktop captures reach the model unmasked. On Wayland the accessibility bus reports window-relative positions, so the blur would land in the wrong place until they are mapped through the compositor. The text below describes the module, not what the desktop does today.
+
 This chapter details the architecture, accessibility tree inspection mechanics, coordinate transformation algorithms, and image redaction filters implemented in `mios_vision_redact.py`. This subsystem protects user privacy and credential boundaries by detecting on-screen password fields, secret tokens, and sensitive input widgets via the Linux Assistive Technology Service Provider Interface (AT-SPI) and applying mathematical blur filters to captured Wayland frame buffers before multimodal AI models or computer-use agents can ingest visual data.
 
 ---
