@@ -1138,7 +1138,7 @@ fn bootstrap() -> Got<PathBuf> {
 const SHIMS: &[Pair] = &[
     ("shims/git", "case \"$*\" in *https://*|*ssh://*) exit 23;; esac\nexec /usr/bin/git \"$@\""),
     ("shims/bash", "export DEPTH=$(( ${DEPTH:-0} + 1 ))\n[ $DEPTH -le 8 ] || exit 99\nexec /usr/bin/bash \"$@\""),
-    ("shims/curl", "[[ \"$*\" == *raw.githubusercontent.com/mios-dev/mios-bootstrap/main/install.sh* ]] || exit 22\ncat \"$SERVED\""),
+    ("shims/curl", "[[ \"$*\" == *raw.githubusercontent.com/mios-developer/mios-bootstrap/main/install.sh* ]] || exit 22\ncat \"$SERVED\""),
     ("shims/bootc", "exit 1"),
     ("elsewhere/install.sh", "echo SHADOW; exit 88"),
     ("elsewhere/field/MiOS-Field.sh", "echo SHADOW; exit 88"),

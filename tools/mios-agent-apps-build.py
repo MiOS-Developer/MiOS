@@ -230,7 +230,7 @@ def build(config, selection, artifacts, apply, storage_config=None, parent_image
             "ENV HOME=/home/app",
             'CMD ["/usr/bin/false"]',
         ]
-        (context / "Containerfile").write_text("\n".join(lines) + "\n")
+        (context / "Containerfile").write_text("\n".join(lines) + "\n", newline="\n")
         # Fetch only exact admitted platform digest, never latest. Avoid even
         # an unnecessary remote lookup if the verified base is already local.
         if not parent_image and pod("image", "exists", result["base"], check=False).returncode != 0:

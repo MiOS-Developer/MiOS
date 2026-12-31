@@ -177,6 +177,7 @@ jobs:
           done
           ln -sfn "$native_root/usr/bin/miosd" /usr/bin/miosd
           ln -sfn "$native_root/usr/bin/mios-gen" /usr/bin/mios-gen
+          ln -sfn "$(PATH="$native_root/usr/bin:$native_root/usr/libexec/mios" type -P mios-toml-get)" /usr/bin/mios-toml-get
 
       - name: Base images are the newest stable release
         # Every MiOS image shares [image].machine_os_repo; a newer stable tag fails here.
