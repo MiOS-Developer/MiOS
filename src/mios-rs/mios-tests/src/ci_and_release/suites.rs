@@ -1297,9 +1297,10 @@ fn smoke_backend(host: &str, port: u16, exit: &str) -> Result<(Done, bool), Box<
     let dir = tempfile::tempdir()?;
     let ran = dir.path().join("ran");
     let config = dir.path().join("mios.toml");
+    // Nothing listens on the database's port, so the settings come from this file.
     write(
         &config,
-        "[portal]\nrequire_login = true\n[ports]\nagent_pipe = 8700\n[ci]\nsuite_timeout_s = 20\n",
+        "[portal]\nrequire_login = true\n[ports]\nagent_pipe = 8700\npgvector = 1\n[ci]\nsuite_timeout_s = 20\n",
     );
     let build = stand_in(
         dir.path(),

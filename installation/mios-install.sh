@@ -551,7 +551,7 @@ require_root() {
 }
 
 detect_host_kind() {
-    if command -v bootc >/dev/null 2>&1 && bootc status --format=json 2>/dev/null | grep -q '"booted"'; then
+    if command -v bootc >/dev/null 2>&1 && bootc status --format=json 2>/dev/null | grep -Eq '"booted": *\{'; then
         echo "bootc"
     else
         mios_os_release_kind /etc/os-release

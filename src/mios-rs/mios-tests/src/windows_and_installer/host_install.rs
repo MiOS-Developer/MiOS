@@ -1364,8 +1364,9 @@ fn older_entries() -> Check {
     let (_keep, shims) = temp();
     let clone = format!("cp -a {}/. \"${{@: -1}}\"", from.path().display());
     stand_in(&shims, "git", &format!("#!/bin/bash\n{clone}\n"));
-    for (booted, target) in [("", "fedora"), ("booted", "bootc")] {
-        let status = format!("#!/bin/bash\necho '{{\"{booted}\": {{}}}}'\n");
+    // An installed bootc that did not boot this machine reports null.
+    for (booted, target) in [("null", "fedora"), ("{}", "bootc")] {
+        let status = format!("#!/bin/bash\necho '{{\"booted\": {booted}}}'\n");
         stand_in(&shims, "bootc", &status);
         let piped = run("bash").args(["-s", "--"]).input(text(&entries[0]));
         let files = entries
