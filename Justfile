@@ -679,7 +679,7 @@ gate-rust-coverage mode="check":
 # Default explicitly selects all native applications and fails closed until all
 # chosen payloads and the immutable Debian base have passed admission.
 agent-apps-plan selection="all":
-    python3 tools/mios-agent-apps-plan.py --config usr/share/mios/mios.toml --select {{quote(selection)}}
+    ./tools/lib/native.sh miosd agent-apps plan --config usr/share/mios/mios.toml --select {{quote(selection)}}
 
 build-agent-apps selection="all" artifacts=".":
-    python3 tools/mios-agent-apps-build.py --config usr/share/mios/mios.toml --select {{quote(selection)}} --artifacts {{quote(artifacts)}} --apply
+    ./tools/lib/native.sh miosd agent-apps build --config usr/share/mios/mios.toml --select {{quote(selection)}} --artifacts {{quote(artifacts)}} --apply

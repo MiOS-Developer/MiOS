@@ -802,7 +802,7 @@ enum Commands {
         #[arg(long, default_value = "/")]
         root: String,
     },
-    /// Optional graphical agent app catalog, broker preflight and disposable canary
+    /// The optional private image of graphical agent apps: plan, build, catalog, store and disposable canary
     #[cfg(target_os = "linux")]
     AgentApps {
         #[command(subcommand)]
@@ -2821,10 +2821,7 @@ async fn run(args: Vec<String>) {
         }
         #[cfg(target_os = "linux")]
         Commands::AgentApps { action } => {
-            if let Err(error) = agent_apps::run(action) {
-                eprintln!("[miosd] agent-apps: {error}");
-                std::process::exit(1);
-            }
+            std::process::exit(agent_apps::run(action));
         }
         #[cfg(target_os = "linux")]
         Commands::Launcher { action } => {
