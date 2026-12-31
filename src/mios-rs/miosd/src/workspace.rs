@@ -2100,9 +2100,10 @@ opaque = ["usr/lib/mios/mios.d"]
             let key = var.strip_prefix("MIOS_URLS_").unwrap().to_lowercase();
             // A [urls] key may itself name the key that declares the remote
             // ([urls].bootstrap_repo names [bootstrap].bootstrap_repo).
-            let declared = urls.get(&key).and_then(Value::as_str).map(|raw| {
-                mios_resolver::emit::resolve_sole_reference(&merged, raw).unwrap()
-            });
+            let declared = urls
+                .get(&key)
+                .and_then(Value::as_str)
+                .map(|raw| mios_resolver::emit::resolve_sole_reference(&merged, raw).unwrap());
             assert_eq!(
                 declared.as_deref(),
                 Some(r.url.as_str()),

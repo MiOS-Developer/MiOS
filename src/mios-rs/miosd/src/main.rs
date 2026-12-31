@@ -4,9 +4,9 @@
 
 #![warn(clippy::unwrap_used, clippy::panic, clippy::todo)]
 
-mod android;
 #[cfg(target_os = "linux")]
 mod agent_apps;
+mod android;
 #[cfg(target_os = "linux")]
 mod appmenu;
 mod build_log_copy;

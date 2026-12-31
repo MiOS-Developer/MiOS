@@ -1,4 +1,4 @@
-// AI-hint: Root helper around a GameMode session: writes an overlay of the peer endpoints that answer 2xx, stops heavy non-protected units, tunes oom_score_adj, reclaims RAM, and undoes it all at the end.
+// AI-hint: Root helper around a GameMode session: once a game window is mapped it writes an overlay of the peer endpoints that answer 2xx, stops heavy non-protected units, tunes oom_score_adj and reclaims RAM, and it undoes it all when the last game process is gone.
 // AI-related: usr/share/mios/mios.toml [gaming.offload], etc/gamemode.ini, usr/libexec/mios/mios-gamemode, usr/libexec/mios/mios-gamemode-watch
 use crate::support::{http, quiet_pipe, run, Json, Outcome};
 use std::{
@@ -15,6 +15,8 @@ pub const TOOLS: &[crate::Tool] = &[("mios-gamemode-helper", main)];
 const USAGE: &str = "usage: mios-gamemode-helper [-h] [--root ROOT] [--proc-root PROC_ROOT] [--state-dir STATE_DIR] [--overlay-path OVERLAY_PATH] [--mesh-lanes-path MESH_LANES_PATH] [--systemctl SYSTEMCTL] [--game-pid GAME_PID] [--dry-run] {start,end}";
 const AGENT: &str = "mios-gamemode-helper/1";
 const COMMAND_LIMIT: Duration = Duration::from_secs(15);
+/// Holds each user's runtime directory, where mios-gamemode-watch puts its stamp.
+const USER_RUNTIME: &str = "/run/user";
 
 /// Units that must keep running whatever the configuration asks.
 const PROTECTED: &str = "mios-k3s mios-k3s-cluster-config mios-system-pod mios-gamemode-start mios-gamemode-end systemd-journald systemd-logind dbus dbus-broker polkit firewalld";
@@ -30,6 +32,9 @@ state_dir = "/run/mios-power"
 active_marker = "/run/mios-power/gamemode.active"
 paused_units_file = "/run/mios-power/gamemode-paused-units.json"
 status_file = "/run/mios-power/gamemode-status.json"
+placed_stamp = "/run/mios-power/gamemode.placed"
+require_placement = true
+zram_pressure_swap_free_frac = 0.15
 probe_timeout_s = 1.5
 drop_caches = true
 compact_memory = true
@@ -140,6 +145,7 @@ impl Config {
                     ("active_marker", "gamemode.active"),
                     ("paused_units_file", "gamemode-paused-units.json"),
                     ("status_file", "gamemode-status.json"),
+                    ("placed_stamp", "gamemode.placed"),
                 ] {
                     cfg.insert(key.into(), format!("{value}/{file}").into());
                 }
@@ -280,17 +286,22 @@ fn read_lossy(path: PathBuf) -> std::io::Result<String> {
     Ok(String::from_utf8_lossy(&fs::read(path)?).into_owned())
 }
 
-/// MemAvailable and SwapFree in KiB; 0 when unknown.
-fn read_meminfo(proc_root: &Path) -> (i64, i64) {
+/// Fields of /proc/meminfo in KiB; 0 when unknown.
+fn meminfo<const N: usize>(proc_root: &Path, keys: [&str; N]) -> [i64; N] {
     let info = read_lossy(proc_root.join("meminfo")).unwrap_or_default();
-    let field = |key: &str| {
+    keys.map(|key| {
         info.lines()
             .filter_map(|line| line.split_once(':'))
             .find(|row| row.0 == key)
             .and_then(|row| row.1.split_whitespace().next()?.parse().ok())
             .unwrap_or(0)
-    };
-    (field("MemAvailable"), field("SwapFree"))
+    })
+}
+
+/// Dropping caches would only push more pages into a zram swap that is nearly full.
+fn zram_under_pressure(cfg: &Config, proc_root: &Path) -> Outcome<bool> {
+    let [total, free] = meminfo(proc_root, ["SwapTotal", "SwapFree"]);
+    Ok(total > 0 && (free as f64 / total as f64) < cfg.number("zram_pressure_swap_free_frac")?)
 }
 
 /// `work` over `items` on at most eight threads, results in order.
@@ -554,12 +565,22 @@ fn write_oom_adj(proc_dir: &Path, value: i64, dry_run: bool) -> bool {
     dry_run || fs::write(proc_dir.join("oom_score_adj"), format!("{value}\n")).is_ok()
 }
 
-/// Pids of the games and of the configured background hogs, each in order.
+/// Pids of the games and of the configured background hogs, each in order; chat apps are in neither.
 fn classify(
+    cfg: &Config,
     proc_root: &Path,
-    background: &HashSet<String>,
     named: &HashSet<i64>,
 ) -> (BTreeSet<i64>, BTreeSet<i64>) {
+    let lower =
+        |key: &str| -> HashSet<String> { cfg.strings(key).map(str::to_lowercase).collect() };
+    let (background, preserved) = (lower("bg_process_names"), lower("preserved_process_names"));
+    let chat = |name: &str| {
+        !name.is_empty()
+            && (preserved.contains(name)
+                || ["vesktop", "com.openai.chat"].contains(&name)
+                || name.starts_with("discord")
+                || name.starts_with("chatgpt"))
+    };
     let (mut games, mut hogs) = (BTreeSet::new(), BTreeSet::new());
     for entry in fs::read_dir(proc_root).into_iter().flatten().flatten() {
         let Some(pid) = entry
@@ -578,6 +599,9 @@ fn classify(
         let (comm, comm_lower) = (comm.trim(), comm.trim().to_lowercase());
         let argv0 = cmdline.split('\0').next().unwrap_or_default();
         let argv0 = argv0.rsplit('/').next().unwrap_or_default().to_lowercase();
+        if chat(&comm_lower) || chat(&argv0) {
+            continue;
+        }
         let windows_game = || {
             let line = cmdline.to_lowercase();
             comm_lower.ends_with(".exe")
@@ -604,11 +628,7 @@ fn classify(
 fn tune_oom_scores(cfg: &Config, args: &Args) -> Outcome<(BTreeSet<i64>, Vec<Json>)> {
     let game_adj = cfg.number("game_oom_score_adj")? as i64;
     let hog_adj = cfg.number("bg_oom_score_adj")? as i64;
-    let background = cfg
-        .strings("bg_process_names")
-        .map(str::to_lowercase)
-        .collect();
-    let (mut games, hogs) = classify(&args.proc_root, &background, &args.game_pids);
+    let (mut games, hogs) = classify(cfg, &args.proc_root, &args.game_pids);
     let dir = |pid: i64| args.proc_root.join(pid.to_string());
     games.retain(|pid| write_oom_adj(&dir(*pid), game_adj, args.dry_run));
     let mut records = Vec::new();
@@ -630,19 +650,36 @@ fn tune_oom_scores(cfg: &Config, args: &Args) -> Outcome<(BTreeSet<i64>, Vec<Jso
     Ok((games, records))
 }
 
-fn reclaim_memory(cfg: &Config, args: &Args) -> Json {
-    if !args.dry_run {
+fn reclaim_memory(cfg: &Config, args: &Args) -> Outcome<Json> {
+    let pressed = !args.dry_run && zram_under_pressure(cfg, &args.proc_root)?;
+    let act = !args.dry_run && !pressed;
+    if act {
         // SAFETY: sync() takes no arguments and cannot fail.
         unsafe { libc::sync() };
     }
     let put = |key: &str, value: &str| {
         let file = args.proc_root.join("sys/vm").join(key);
-        Json::Bool(!args.dry_run && cfg.on(key) && fs::write(file, value).is_ok())
+        Json::Bool(act && cfg.on(key) && fs::write(file, value).is_ok())
     };
-    Json::Dict(rows([
+    Ok(Json::Dict(rows([
         ("drop_caches", put("drop_caches", "3\n")),
         ("compact_memory", put("compact_memory", "1\n")),
-    ]))
+        ("skipped_zram_pressure", Json::Bool(pressed)),
+    ])))
+}
+
+/// Where a mapped game window is on record: the configured stamp, and for the live state directory each user's own.
+fn placement_stamps(cfg: &Config, user_runtime: &Path) -> Vec<PathBuf> {
+    let text = |key: &str| cfg.0.get(key).and_then(toml::Value::as_str).unwrap_or("");
+    let configured = Some(text("placed_stamp")).filter(|path| !path.is_empty());
+    let live = Path::new(text("state_dir")) == Path::new("/run/mios-power");
+    let users = live.then(|| fs::read_dir(user_runtime));
+    let users = users.into_iter().flatten().flatten().flatten();
+    configured
+        .map(PathBuf::from)
+        .into_iter()
+        .chain(users.map(|user| user.path().join("mios/gamemode.placed")))
+        .collect()
 }
 
 /// The state files, with the session lock held until this is dropped.
@@ -686,6 +723,7 @@ fn refresh(cfg: &Config, args: &Args, session: &Session) -> Outcome<()> {
         write_marker(&session.marker, started)?;
     }
     let mut status = read_state(&session.status);
+    status.retain(|row| !row.0.starts_with("pending_"));
     set(&mut status, "active", Json::Bool(true));
     set(&mut status, "refreshed_at", text(now_iso()));
     let known = items(&status, "oom_adjusted_game_pids").iter();
@@ -717,10 +755,23 @@ fn start(cfg: &Config, args: &Args) -> Outcome<()> {
         return Ok(());
     }
     let session = Session::open(cfg)?;
+    let placed = || {
+        let stamps = placement_stamps(cfg, Path::new(USER_RUNTIME));
+        stamps.iter().any(|stamp| stamp.is_file())
+    };
+    if cfg.on("require_placement") && !placed() {
+        let waiting = rows([
+            ("active", Json::Bool(false)),
+            ("pending_placement", Json::Bool(true)),
+            ("checked_at", text(now_iso())),
+        ]);
+        return write_state(&session.status, waiting);
+    }
     if session.paused.is_file() {
         return refresh(cfg, args, &session);
     }
-    let (mem_before, swap_before) = read_meminfo(&args.proc_root);
+    let memory = || meminfo(&args.proc_root, ["MemAvailable", "SwapFree"]);
+    let [mem_before, swap_before] = memory();
     let started_at = text(now_iso());
     write_marker(&session.marker, started_at.clone())?;
 
@@ -770,8 +821,8 @@ fn start(cfg: &Config, args: &Args) -> Outcome<()> {
         change_units(&args.systemctl, "stop", &to_stop)?
     };
 
-    let reclaim = reclaim_memory(cfg, args);
-    let (mem_after, swap_after) = read_meminfo(&args.proc_root);
+    let reclaim = reclaim_memory(cfg, args)?;
+    let [mem_after, swap_after] = memory();
     let urls: Vec<&str> = healthy.iter().map(|peer| peer.url.as_str()).collect();
     write_state(
         &session.status,
@@ -801,8 +852,19 @@ fn start(cfg: &Config, args: &Args) -> Outcome<()> {
 
 fn end(cfg: &Config, args: &Args) -> Outcome<()> {
     let session = Session::open(cfg)?;
+    let (games, _) = classify(cfg, &args.proc_root, &HashSet::new());
+    if !games.is_empty() {
+        let mut status = read_state(&session.status);
+        set(&mut status, "active", Json::Bool(session.marker.is_file()));
+        set(&mut status, "pending_exit", Json::Bool(true));
+        set(&mut status, "checked_at", text(now_iso()));
+        return write_state(&session.status, status);
+    }
     remove_if_file(&session.overlay)?;
     remove_if_file(&session.marker)?;
+    for stamp in placement_stamps(cfg, Path::new(USER_RUNTIME)) {
+        let _ = remove_if_file(&stamp);
+    }
 
     let paused = read_state(&session.paused);
     let (mut to_restore, mut unhealthy, mut hogs) = (Vec::new(), Vec::new(), Vec::new());
@@ -841,8 +903,9 @@ fn end(cfg: &Config, args: &Args) -> Outcome<()> {
     }
     remove_if_file(&session.paused)?;
 
-    let (mem, swap) = read_meminfo(&args.proc_root);
+    let [mem, swap] = meminfo(&args.proc_root, ["MemAvailable", "SwapFree"]);
     let mut status = read_state(&session.status);
+    status.retain(|row| !row.0.starts_with("pending_"));
     for (key, value) in rows([
         ("active", Json::Bool(false)),
         ("ended_at", text(now_iso())),
@@ -929,7 +992,13 @@ quiesce_system_units = ["mios-whisper.service", "mios-cpu-node.service", "mios-g
             fs::create_dir_all(at(name).parent().unwrap()).unwrap();
             fs::write(at(name), text).unwrap();
         };
-        for (pid, comm, cgroup) in [("11", "g", "app-steam-app7.scope"), ("22", "Codex", "")] {
+        for (pid, comm, cgroup) in [
+            ("11", "g", "app-steam-app7.scope"),
+            ("22", "Codex", ""),
+            // Started from Steam, but still a chat app.
+            ("33", "Discord", "app-steam-app7.scope"),
+            ("44", "chatgpt", ""),
+        ] {
             let stat = format!("{pid} (a) b) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 {pid}5 0 0");
             for (file, text) in [
                 ("comm", format!("{comm}\n").as_str()),
@@ -942,6 +1011,11 @@ quiesce_system_units = ["mios-whisper.service", "mios-cpu-node.service", "mios-g
             }
         }
         put("root/etc/mios/mios.toml", CONFIG);
+        put(
+            "proc/meminfo",
+            "SwapTotal: 7000000 kB\nSwapFree: 500000 kB\n",
+        );
+        put("proc/sys/vm/drop_caches", "");
         put("systemctl", STUB);
         fs::set_permissions(at("systemctl"), fs::Permissions::from_mode(0o755)).unwrap();
         let helper = |action: &str| {
@@ -973,6 +1047,25 @@ quiesce_system_units = ["mios-whisper.service", "mios-cpu-node.service", "mios-g
         // Nothing listens on the discard port.
         mesh += "[nodes.gone]\nendpoint = \"http://127.0.0.1:9/v1\"\nrole = \"r\"\n";
         put("mesh.toml", &mesh);
+        let status = |key: &str| {
+            let status = Json::parse(&read("state/gamemode-status.json")).unwrap();
+            status.get(key).cloned()
+        };
+        let (yes, no) = (Some(Json::Bool(true)), Some(Json::Bool(false)));
+
+        // Nothing changes before a game window is up.
+        assert_eq!(helper("start"), 0);
+        assert_eq!(
+            (status("active"), status("pending_placement")),
+            (no.clone(), yes.clone())
+        );
+        for later in ["gamemode.active", "gamemode-paused-units.json"] {
+            assert!(!at("state").join(later).exists(), "{later}");
+        }
+        assert_eq!(read("proc/11/oom_score_adj"), "17\n");
+        assert!(!at("systemctl.calls").exists());
+
+        put("state/gamemode.placed", "");
         assert_eq!(helper("start"), 0);
         assert!(at("state/gamemode.active").is_file());
         let [up, _] = peers.map(|(address, lane)| {
@@ -984,14 +1077,35 @@ quiesce_system_units = ["mios-whisper.service", "mios-cpu-node.service", "mios-g
         )));
         assert_eq!(read("proc/11/oom_score_adj"), "-500\n");
         assert_eq!(read("proc/22/oom_score_adj"), "300\n");
+        for chat in ["33", "44"] {
+            assert_eq!(read(&format!("proc/{chat}/oom_score_adj")), "17\n");
+        }
+        // Swap is nearly full.
+        let reclaim = |key: &str| status("reclaim").unwrap().get(key).cloned();
+        assert_eq!(
+            (reclaim("skipped_zram_pressure"), reclaim("drop_caches")),
+            (yes.clone(), no.clone())
+        );
+        assert_eq!(read("proc/sys/vm/drop_caches"), "");
         let paused = read("state/gamemode-paused-units.json");
         assert!(paused.ends_with(PAUSED), "{paused}");
         assert_eq!(helper("start"), 0);
         assert_eq!(read("state/gamemode-paused-units.json"), paused);
 
+        // The game still runs.
+        assert_eq!(helper("end"), 0);
+        assert_eq!(
+            (status("active"), status("pending_exit")),
+            (yes.clone(), yes)
+        );
+        assert_eq!(read("proc/22/oom_score_adj"), "300\n");
+        assert!(at("overlay.toml").is_file() && at("state/gamemode.placed").is_file());
+
+        fs::remove_dir_all(at("proc/11")).unwrap();
         assert_eq!(helper("end"), 0);
         assert_eq!(read("proc/22/oom_score_adj"), "17\n");
         for gone in [
+            "state/gamemode.placed",
             "overlay.toml",
             "state/gamemode.active",
             "state/gamemode-paused-units.json",
@@ -1009,22 +1123,51 @@ quiesce_system_units = ["mios-whisper.service", "mios-cpu-node.service", "mios-g
             "start mios-whisper.service",
         ];
         assert_eq!(acted, want);
-        let status = Json::parse(&read("state/gamemode-status.json")).unwrap();
         for (key, want) in [
-            ("active", Json::Bool(false)),
-            ("restored_units", texts(&["mios-whisper.service"])),
-            ("skipped_unhealthy_units", texts(&["mios-cpu-node.service"])),
+            ("active", no.clone()),
+            ("pending_exit", None),
+            ("restored_units", Some(texts(&["mios-whisper.service"]))),
+            (
+                "skipped_unhealthy_units",
+                Some(texts(&["mios-cpu-node.service"])),
+            ),
         ] {
-            assert_eq!(status.get(key), Some(&want), "{key}");
+            assert_eq!(status(key), want, "{key}");
         }
 
         // The units to restore stay on record when systemctl is missing at the end.
         fs::remove_file(at("mesh.toml")).unwrap();
+        put("state/gamemode.placed", "");
+        put(
+            "proc/meminfo",
+            "SwapTotal: 7000000 kB\nSwapFree: 5000000 kB\n",
+        );
         assert_eq!(helper("start"), 0);
+        assert_eq!(reclaim("skipped_zram_pressure"), no);
+        assert_eq!(read("proc/sys/vm/drop_caches"), "3\n");
         fs::remove_file(at("systemctl")).unwrap();
         assert_eq!(helper("end"), 1);
         assert!(at("state/gamemode-paused-units.json").is_file());
         assert_eq!(helper("stop"), 2);
+    }
+
+    #[test]
+    fn only_the_live_state_directory_reads_the_users_stamps() {
+        let users = tempfile::tempdir().unwrap();
+        fs::create_dir(users.path().join("1000")).unwrap();
+        for (options, theirs) in [
+            (&[][..], 1),
+            (&["--state-dir=/run/mios-power/"], 1),
+            (&["--state-dir=/run/mios-power/x"], 0),
+        ] {
+            let mut argv = vec!["start".to_owned(), "--root=/nonexistent".into()];
+            argv.extend(options.iter().map(|option| option.to_string()));
+            let cfg = Config::load(&parse_args(&argv).unwrap()).unwrap();
+            let state = cfg.path("state_dir").unwrap();
+            let mut want = vec![state.join("gamemode.placed")];
+            want.extend((0..theirs).map(|_| users.path().join("1000/mios/gamemode.placed")));
+            assert_eq!(placement_stamps(&cfg, users.path()), want);
+        }
     }
 
     #[test]

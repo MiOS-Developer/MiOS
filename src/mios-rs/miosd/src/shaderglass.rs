@@ -3731,11 +3731,10 @@ mod tests {
         let mut source = vendor();
         let cfg = Config::from_ssot(&source).unwrap();
         assert_eq!(cfg.wine.max_fps, 30);
-        assert!(
-            cfg.profile
-                .iter()
-                .any(|(k, v)| k == "FrameSkip" && v == "2")
-        );
+        assert!(cfg
+            .profile
+            .iter()
+            .any(|(k, v)| k == "FrameSkip" && v == "2"));
         let wine = &mut source["desktop"]["shaderglass"]["wine"];
         wine["max_fps"] = Value::Integer(60);
         let cfg = Config::from_ssot(&source).unwrap();
@@ -3743,24 +3742,18 @@ mod tests {
         let child = wine::command("/bin/sh", &cfg, None);
         assert!(child.get_envs().any(|(k, v)| k == "DXVK_CONFIG"
             && v == Some(std::ffi::OsStr::new("dxgi.maxFrameRate = 60"))));
-        assert!(
-            child
-                .get_envs()
-                .any(|(k, v)| k == "DXVK_FRAME_RATE" && v == Some(std::ffi::OsStr::new("60")))
-        );
+        assert!(child
+            .get_envs()
+            .any(|(k, v)| k == "DXVK_FRAME_RATE" && v == Some(std::ffi::OsStr::new("60"))));
         source["desktop"]["shaderglass"]["wine"]["d3d"] = Value::String("wined3d".into());
         let cfg = Config::from_ssot(&source).unwrap();
         let child = wine::command("/bin/sh", &cfg, None);
-        assert!(
-            child
-                .get_envs()
-                .any(|(k, v)| k == "DXVK_CONFIG" && v.is_none())
-        );
-        assert!(
-            child
-                .get_envs()
-                .any(|(k, v)| k == "DXVK_FRAME_RATE" && v.is_none())
-        );
+        assert!(child
+            .get_envs()
+            .any(|(k, v)| k == "DXVK_CONFIG" && v.is_none()));
+        assert!(child
+            .get_envs()
+            .any(|(k, v)| k == "DXVK_FRAME_RATE" && v.is_none()));
         for bad in [
             Value::Integer(0),
             Value::Integer(61),
@@ -3776,18 +3769,15 @@ mod tests {
                 Value::String(mnemonic.into());
             let cfg = Config::from_ssot(&source).unwrap();
             let expected = if mnemonic == "0" { "2" } else { mnemonic };
-            assert!(
-                cfg.profile
-                    .iter()
-                    .any(|(k, v)| k == "FrameSkip" && v == expected)
-            );
+            assert!(cfg
+                .profile
+                .iter()
+                .any(|(k, v)| k == "FrameSkip" && v == expected));
         }
         source["desktop"]["shaderglass"]["profile"]["FrameSkip"] = Value::String("11".into());
-        assert!(
-            Config::from_ssot(&source)
-                .unwrap_err()
-                .contains("FrameSkip")
-        );
+        assert!(Config::from_ssot(&source)
+            .unwrap_err()
+            .contains("FrameSkip"));
         let mut win = Win::from_json(
             &json!({"address":"0x123","pid":11,"at":[0,0],"size":[800,600],"mapped":true}),
         )

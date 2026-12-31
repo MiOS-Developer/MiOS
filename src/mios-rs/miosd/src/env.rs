@@ -39,13 +39,16 @@ pub fn parse_layer(text: &str) -> Vec<(String, String)> {
             continue;
         }
         let t = t.strip_prefix("export ").map(str::trim_start).unwrap_or(t);
-        let Some((k, v)) = t.split_once('=') else { continue };
+        let Some((k, v)) = t.split_once('=') else {
+            continue;
+        };
         if k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             continue;
         }
         let v = v.trim_end();
         let v = if v.len() >= 2
-            && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\'')))
+            && ((v.starts_with('"') && v.ends_with('"'))
+                || (v.starts_with('\'') && v.ends_with('\'')))
         {
             &v[1..v.len() - 1]
         } else {
@@ -72,7 +75,9 @@ pub fn resolve(
         vars.insert(k, v);
     }
     for f in &layers.files {
-        let Ok(text) = std::fs::read_to_string(f) else { continue };
+        let Ok(text) = std::fs::read_to_string(f) else {
+            continue;
+        };
         for (k, v) in parse_layer(&text) {
             if k.starts_with("MIOS_") {
                 source.insert(k.clone(), f.display().to_string());
@@ -111,7 +116,9 @@ pub fn shell_quote(s: &str) -> String {
     }
     let mut o = String::new();
     for (i, c) in s.chars().enumerate() {
-        let safe = c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c) || (!c.is_ascii() && c != '\u{a0}');
+        let safe = c.is_ascii_alphanumeric()
+            || "_@%+=:,./-".contains(c)
+            || (!c.is_ascii() && c != '\u{a0}');
         if !safe || (i == 0 && c == '~') {
             o.push('\\');
         }
@@ -121,7 +128,10 @@ pub fn shell_quote(s: &str) -> String {
 }
 
 fn json_escape(v: &str) -> String {
-    v.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\t', "\\t")
+    v.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\t', "\\t")
 }
 
 pub const HELP: &str = "mios env: inspect the layered MIOS_* environment.\n\
@@ -147,30 +157,56 @@ pub fn render(arg: Option<&str>, r: &Resolved) -> (String, String, i32) {
         Some("--explain") => {
             let mut o = String::new();
             for (k, v) in &r.vars {
-                let src = r.source.get(k).map(String::as_str).unwrap_or("runtime/default");
+                let src = r
+                    .source
+                    .get(k)
+                    .map(String::as_str)
+                    .unwrap_or("runtime/default");
                 o.push_str(&format!("{k:<32} = {v:<30} [{src}]\n"));
             }
             (o, String::new(), 0)
         }
-        Some("--unset") => (r.vars.keys().map(|k| format!("unset {k}\n")).collect(), String::new(), 0),
-        None | Some("") => (
-            r.vars.iter().map(|(k, v)| format!("{k}={}\n", shell_quote(v))).collect(),
+        Some("--unset") => (
+            r.vars.keys().map(|k| format!("unset {k}\n")).collect(),
             String::new(),
             0,
         ),
-        Some(a) if a.starts_with("MIOS_") => {
-            (format!("{}\n", r.vars.get(a).map(String::as_str).unwrap_or("")), String::new(), 0)
-        }
-        Some(a) => (String::new(), format!("mios-env: unknown argument {} (try --help)\n", shell_quote(a)), 2),
+        None | Some("") => (
+            r.vars
+                .iter()
+                .map(|(k, v)| format!("{k}={}\n", shell_quote(v)))
+                .collect(),
+            String::new(),
+            0,
+        ),
+        Some(a) if a.starts_with("MIOS_") => (
+            format!("{}\n", r.vars.get(a).map(String::as_str).unwrap_or("")),
+            String::new(),
+            0,
+        ),
+        Some(a) => (
+            String::new(),
+            format!(
+                "mios-env: unknown argument {} (try --help)\n",
+                shell_quote(a)
+            ),
+            2,
+        ),
     }
 }
 
 pub fn run(arg: Option<String>) -> i32 {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     let layers = Layers::discover(&home, Path::new("/etc/mios"));
-    let known = matches!(arg.as_deref(), None | Some("") | Some("--json" | "--explain" | "--unset"))
-        || arg.as_deref().is_some_and(|a| a.starts_with("MIOS_"));
-    let toml = if known { mios_resolver::resolve_env(None).unwrap_or_default() } else { BTreeMap::new() };
+    let known = matches!(
+        arg.as_deref(),
+        None | Some("") | Some("--json" | "--explain" | "--unset")
+    ) || arg.as_deref().is_some_and(|a| a.starts_with("MIOS_"));
+    let toml = if known {
+        mios_resolver::resolve_env(None).unwrap_or_default()
+    } else {
+        BTreeMap::new()
+    };
     let r = resolve(std::env::vars(), &layers, toml);
     let (out, err, code) = render(arg.as_deref(), &r);
     print!("{out}");
@@ -191,6 +227,12 @@ mod tests {
     #[test]
     fn layer_parse() {
         let v = parse_layer("# c\nexport MIOS_A=\"x y\"\nMIOS_B='1'\nbad line\n");
-        assert_eq!(v, vec![("MIOS_A".into(), "x y".into()), ("MIOS_B".into(), "1".into())]);
+        assert_eq!(
+            v,
+            vec![
+                ("MIOS_A".into(), "x y".into()),
+                ("MIOS_B".into(), "1".into())
+            ]
+        );
     }
 }

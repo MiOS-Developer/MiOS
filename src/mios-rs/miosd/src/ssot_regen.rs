@@ -20,8 +20,14 @@ pub fn env_for(root: &Path) -> Vec<(&'static str, PathBuf)> {
     vec![
         ("MIOS_TOML", root.join("usr/share/mios/mios.toml")),
         ("MIOS_AGENT_PIPE_DIR", root.join("usr/lib/mios/agent-pipe")),
-        ("MIOS_VERB_MANIFEST", root.join("usr/share/mios/ai/v1/tools.generated.json")),
-        ("MIOS_CAPS_OUT", root.join("usr/share/mios/ai/v1/capabilities.generated.json")),
+        (
+            "MIOS_VERB_MANIFEST",
+            root.join("usr/share/mios/ai/v1/tools.generated.json"),
+        ),
+        (
+            "MIOS_CAPS_OUT",
+            root.join("usr/share/mios/ai/v1/capabilities.generated.json"),
+        ),
     ]
 }
 
@@ -54,8 +60,14 @@ pub fn plan(root: &Path, mios_gen: Option<PathBuf>) -> Vec<Step> {
     for index in ["roadmap-index", "gate-index"] {
         steps.push(Step {
             label: format!("mios-gen {index}"),
-            program: mios_gen.clone().unwrap_or_else(|| PathBuf::from("mios-gen")),
-            args: vec![index.into(), "--root".into(), root.to_string_lossy().into_owned()],
+            program: mios_gen
+                .clone()
+                .unwrap_or_else(|| PathBuf::from("mios-gen")),
+            args: vec![
+                index.into(),
+                "--root".into(),
+                root.to_string_lossy().into_owned(),
+            ],
         });
     }
     steps.push(Step {
@@ -72,9 +84,14 @@ pub fn execute(root: &Path, steps: &[Step], mios_gen_found: bool) -> Vec<String>
     let mut failed = Vec::new();
     for step in steps {
         let is_gen = step.label.starts_with("mios-gen");
-        let script_missing = step.program.extension().is_some_and(|e| e == "sh") && !step.program.is_file()
+        let script_missing = step.program.extension().is_some_and(|e| e == "sh")
+            && !step.program.is_file()
             || OWN_TOOLS.contains(&step.label.as_str())
-                && root.join("usr/libexec/mios").join(&step.label).symlink_metadata().is_err();
+                && root
+                    .join("usr/libexec/mios")
+                    .join(&step.label)
+                    .symlink_metadata()
+                    .is_err();
         if (is_gen && !mios_gen_found) || script_missing {
             eprintln!("[ssot-regen] ERROR: {} is unavailable", step.label);
             failed.push(step.label.clone());
@@ -126,8 +143,20 @@ mod tests {
     #[test]
     fn plan_order_and_env() {
         let root = Path::new("/r");
-        let labels: Vec<_> = plan(root, Some("/b/mios-gen".into())).into_iter().map(|s| s.label).collect();
-        assert_eq!(labels, ["mios-ai-manifest-gen", "mios-ai-capabilities-gen", "mios-gen roadmap-index", "mios-gen gate-index", "mios-dup-report"]);
+        let labels: Vec<_> = plan(root, Some("/b/mios-gen".into()))
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "mios-ai-manifest-gen",
+                "mios-ai-capabilities-gen",
+                "mios-gen roadmap-index",
+                "mios-gen gate-index",
+                "mios-dup-report"
+            ]
+        );
         assert_eq!(env_for(root).len(), 4);
     }
 
@@ -146,9 +175,17 @@ mod tests {
         let step = |label: &str, code: u8| Step {
             label: label.into(),
             program: "/bin/sh".into(),
-            args: vec!["-c".into(), format!("echo {label} $MIOS_TOML >> {}; exit {code}", log.display())],
+            args: vec![
+                "-c".into(),
+                format!("echo {label} $MIOS_TOML >> {}; exit {code}", log.display()),
+            ],
         };
-        let steps = [step("a", 0), step("mios-gen b", 4), step("c", 3), step("d", 0)];
+        let steps = [
+            step("a", 0),
+            step("mios-gen b", 4),
+            step("c", 3),
+            step("d", 0),
+        ];
         assert_eq!(execute(td.path(), &steps, true), ["mios-gen b", "c"]);
         let ran = std::fs::read_to_string(&log).unwrap();
         assert_eq!(ran.lines().count(), 4);
