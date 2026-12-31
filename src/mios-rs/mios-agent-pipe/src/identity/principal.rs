@@ -154,7 +154,9 @@ pub(crate) fn b64decode(text: &str) -> Result<Vec<u8>, String> {
 fn routing_attestation_claim(value: &Value, agent: &str, peer: &str) -> Option<Value> {
     let value = value.as_object()?;
     let number = |name| value.get(name).filter(|value| !value.is_boolean());
-    let count = |name| number(name).and_then(py::int).filter(|count| *count >= 0);
+    // `py::int` caps what is larger: no such count is real, and the capped one would be signed as if it were.
+    let real = |count: &i64| (0..i64::MAX).contains(count);
+    let count = |name| number(name).and_then(py::int).filter(real);
     let named = |name, wanted| value.get(name).and_then(Value::as_str) == Some(wanted);
     let (successes, failures) = (count("observed_successes")?, count("observed_failures")?);
     let quality = number("quality").and_then(py::float)?;
@@ -643,6 +645,7 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
             (r#"{"observed_successes": 2.9}"#, "9c7df933bb51", bad),
             (r#"{"observed_successes": "3"}"#, "c83537491c67", bad),
             (r#"{"observed_successes": false}"#, bare, bad),
+            (r#"{"observed_successes": 1e300}"#, bare, bad),
             (r#"{"observed_failures": null}"#, bare, bad),
             (r#"{"observed_failures": [1]}"#, bare, bad),
             (r#"{"peer_id": "peer2"}"#, bare, bad),
