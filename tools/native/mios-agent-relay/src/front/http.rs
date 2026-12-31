@@ -112,6 +112,10 @@ impl Headers {
         let found = self.0.iter().find(|row| row.0 == name)?;
         Some(&found.1)
     }
+    /// What the caller may not do. Each header counts, so a second one takes nothing back.
+    fn held(&self) -> String {
+        self.all(WITHOUT).collect::<Vec<_>>().join(",")
+    }
     /// Whether the client takes JSON, and whether it takes an event stream.
     fn accepts(&self) -> (bool, bool) {
         let given = self.get("accept").unwrap_or_default().to_lowercase();
@@ -994,7 +998,7 @@ impl Front {
             }
         };
         let http = HttpInfo {
-            without: headers.all(WITHOUT).last().unwrap_or_default().to_owned(),
+            without: headers.held(),
             control_user: None,
         };
         let mut call = Call {
@@ -2068,6 +2072,15 @@ mod tests {
                 Ok(head) => assert!(waits && head.is_none(), "{start:?}"),
                 Err(_) => assert!(!waits, "{start:?}"),
             }
+        }
+
+        for (given, held) in [
+            ("x=1", ""),
+            ("mios-without=desktop", "desktop"),
+            ("mios-without=desktop|mios-without=", "desktop,"),
+            ("mios-without=|mios-without=desktop", ",desktop"),
+        ] {
+            assert_eq!(Headers(rows(given)).held(), held, "{given}");
         }
 
         // A body ends where it says.

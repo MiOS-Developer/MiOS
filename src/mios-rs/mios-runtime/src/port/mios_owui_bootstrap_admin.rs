@@ -210,6 +210,7 @@ fn reconcile(
     };
     let now = chrono::Utc::now().timestamp();
     // Before the look-up: hashing is slow, and nobody may sign up between the count and the insert.
+    // It takes the first 72 bytes of a longer password, as Open WebUI's sign-in does.
     let hash = text(&bcrypt::hash(password, 12)?);
     if let Some((id, email)) = found {
         let address = format!("(SELECT email FROM user WHERE id={id})");
@@ -453,12 +454,15 @@ mod tests {
         // The account from before the MiOS accounts keeps its address, whatever its id holds.
         let renamed =
             "UPDATE user SET id='u''; --', email='old@x.y', role='user';\nDELETE FROM auth;\n";
+        let long = "\u{e9}".repeat(20) + &"x".repeat(60);
         let foreign = "UPDATE user SET email='other@x';\n";
+        let back = "UPDATE user SET email='old@x.y';\nUPDATE auth SET active=0;\n";
         #[rustfmt::skip]
         let cases = [
             ("no user", "DELETE FROM user;\n", "it's", Some(true), "it's", "op@localhost"),
             ("the older account", renamed, "new", Some(false), "new", "old@x.y"),
             ("only a stranger", foreign, "x", None, "new", "other@x"),
+            ("over 72 bytes, switched off", back, &long, Some(false), &long[..72], "old@x.y"),
         ];
         for (label, before, given, created, valid, email) in cases {
             sql(before).unwrap();
@@ -467,6 +471,8 @@ mod tests {
             let hash = sql("SELECT password FROM auth;\n").unwrap().concat();
             assert!(hash.starts_with("$2b$12$"), "{label}: {hash}");
             assert!(bcrypt::verify(valid, &hash).unwrap(), "{label}");
+            let shorter = &valid[..valid.len() - 1];
+            assert!(!bcrypt::verify(shorter, &hash).unwrap(), "{label}");
             let row = "SELECT json_array(name, u.email, role, oauth, active, u.id=a.id) FROM user u, auth a;\n";
             let expected = format!(r#"["Op","{email}","admin",null,1,1]"#);
             assert_eq!(sql(row).unwrap(), [expected], "{label}");
