@@ -1,6 +1,6 @@
 // AI-hint: Dock and Cage login share this local-only MiOS keyboard and contact tracking.
 // Callers own all input routing. This component has no IPC or compositor dependency.
-// AI-related: VirtualKeyboard.qml, ../greeter/LoginKeyboard.qml, tests/test-greeter.py
+// AI-related: VirtualKeyboard.qml, ../greeter/LoginKeyboard.qml, src/mios-rs/mios-tests/src/dock_and_shell_qml/greeter_and_install.rs
 import QtQuick
 
 Item {

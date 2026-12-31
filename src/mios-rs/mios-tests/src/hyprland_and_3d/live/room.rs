@@ -220,7 +220,7 @@ fn recentered(before: f64, path: &[f64]) -> bool {
 }
 
 /// The shipped settings with the room plugin under test.
-fn plan() -> Fallible<Plan> {
+pub(super) fn plan() -> Fallible<Plan> {
     Host::here()?;
     let path = format!("{:?}", plugin("hypr3d")?);
     Ok(Plan::default().set("desktop.hyprland.hypr3d", "path", &path))

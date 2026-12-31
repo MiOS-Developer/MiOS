@@ -310,7 +310,7 @@ impl Drop for Greeter {
     }
 }
 impl Greeter {
-    /// Later arguments and settings win over the usual ones.
+    /// Later arguments and settings win over the usual ones; a `--` in `args` brings another text greeter.
     fn start(args: &[&str], env: &[(&str, &str)]) -> Greeter {
         let dir = tempfile::Builder::new().prefix("mg").tempdir().unwrap(); // socket paths have to be short
         let at = |name: &str| dir.path().join(name);
@@ -336,10 +336,12 @@ impl Greeter {
             .arg("--sessions")
             .arg(repo().join(SESSIONS))
             .args(["--default-session", "hyprland", "--start-timeout", "45"])
-            .args(args)
-            .arg("--")
-            .arg(text_greeter)
-            .args(["--time", "--cmd", "/usr/bin/start me"])
+            .args(args);
+        if !args.contains(&"--") {
+            let login = ["--time", "--cmd", "/usr/bin/start me"];
+            command.arg("--").arg(text_greeter).args(login);
+        }
+        command
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("LC_ALL", "C.UTF-8")
@@ -364,10 +366,14 @@ impl Greeter {
             asked,
         }
     }
-    /// The real greeter in the real compositor, once it shows its window, and a keyboard on it.
+    /// The real glass greeter in the real compositor.
     fn shown(args: &[&str], env: &[(&str, &str)]) -> Any<(Greeter, Keys)> {
         need(&["cage", "qs", "pgrep"])?;
-        let greeter = Greeter::start(args, env);
+        Greeter::start(args, env).with_keys()
+    }
+    /// The greeter once it shows its window, and a keyboard on it.
+    fn with_keys(self) -> Any<(Greeter, Keys)> {
+        let greeter = self;
         if !wait(50, || {
             greeter
                 .status()
@@ -494,6 +500,63 @@ fn boot_card(profile: &str, session: &str, remembered: &str) -> Check {
         return Err(format!("started {command}").into());
     }
     Ok(())
+}
+
+/// The two graphics cards of a machine.
+struct Cards {
+    /// The PCI addresses of the integrated and the discrete one.
+    pci: [String; 2],
+    igpu: String,
+    dgpu: String,
+    dgpu_render: String,
+}
+/// The cards that MiOS has names for below `root`; a case without both is skipped.
+fn cards(root: &Path) -> Any<Cards> {
+    let node = |pci: &str, kind: &str| {
+        let nodes = fs::read_dir(root.join("sys/class/drm")).ok()?.flatten();
+        let mut names = nodes.filter_map(|node| {
+            let device = fs::canonicalize(node.path().join("device")).ok()?;
+            let name = node.file_name().into_string().ok()?;
+            // card1-DP-1 is a connector of card1.
+            let same = name.starts_with(kind) && !name.contains('-') && device.ends_with(pci);
+            same.then(|| format!("/dev/dri/{name}"))
+        });
+        names.next()
+    };
+    let find = || {
+        let pci = |name: &str| fs::read_to_string(root.join("etc/mios/hyprland").join(name));
+        let pci = |name: &str| Some(pci(name).ok()?.trim().to_owned()).filter(|p| !p.is_empty());
+        let pci = [pci("igpu-pci")?, pci("dgpu-pci")?];
+        Some(Cards {
+            igpu: node(&pci[0], "card")?,
+            dgpu: node(&pci[1], "card")?,
+            dgpu_render: node(&pci[1], "renderD")?,
+            pci,
+        })
+    };
+    let none = "needs a machine with the two graphics cards named in /etc/mios/hyprland";
+    find().ok_or_else(|| skip(none).unwrap_err())
+}
+
+/// What mios-gen plans for these cards with the shipped settings, `from` in them replaced by `to`.
+fn card_plan(cards: &Cards, command: &[&str], from: &str, to: &str) -> Any<Value> {
+    let settings = "usr/share/mios/mios.toml";
+    has(text(settings), &[from])?;
+    let dir = tempfile::tempdir()?;
+    let at = |name: &str| dir.path().join(name);
+    write(&at(settings), &text(settings).replacen(from, to, 1));
+    for (name, pci) in ["igpu", "dgpu"].iter().zip(&cards.pci) {
+        write(
+            &at(&format!("etc/mios/hyprland/{name}-pci")),
+            &format!("{pci}\n"),
+        );
+    }
+    for program in [LAUNCHER, "usr/bin/cage", "usr/bin/alacritty"] {
+        stand_in(dir.path(), program, "#!/bin/sh\n");
+    }
+    let plan = native("mios-gen").args(command).args(["--dry-run"]);
+    let plan = plan.args(["--root".as_ref(), dir.path()]).limit(120).ok()?;
+    Ok(serde_json::from_str(&plan)?)
 }
 
 // ---- the keyboard link and the shell's files ---------------------------------------------------
@@ -862,6 +925,70 @@ pub const CASES: &[Case] = &[
     }),
     ("booting on the graphics card starts its desktop whatever was used last", || {
         boot_card("dgpu", "mios-desktop-dgpu", "hyprland")
+    }),
+    ("the two graphics cards of a machine are found by their stored addresses", || {
+        let dir = tempfile::tempdir()?;
+        let at = |name: &str| dir.path().join(name);
+        let nodes = [("card0", "a"), ("card2", "b"), ("card2-DP-1", "b"), ("renderD128", "a"), ("renderD129", "b"),
+            ("card3-DP-1", "connector"), ("renderD130", "connector")];
+        for (node, pci) in nodes {
+            fs::create_dir_all(at(&format!("sys/class/drm/{node}")))?;
+            fs::create_dir_all(at(pci))?;
+            symlink(at(pci), at(&format!("sys/class/drm/{node}/device")))?;
+        }
+        write(&at("etc/mios/hyprland/igpu-pci"), "a\n");
+        assert!(cards(dir.path()).is_err(), "one stored address is not enough");
+        for wrong in ["c", "connector"] {
+            write(&at("etc/mios/hyprland/dgpu-pci"), wrong);
+            assert!(cards(dir.path()).is_err(), "no card has the address {wrong}");
+        }
+        write(&at("etc/mios/hyprland/dgpu-pci"), "b\n");
+        let found = cards(dir.path())?;
+        assert_eq!(found.pci, ["a", "b"]);
+        assert_eq!([found.igpu, found.dgpu, found.dgpu_render], ["card0", "card2", "renderD129"].map(|n| format!("/dev/dri/{n}")));
+        Ok(())
+    }),
+    ("a desktop session lights its own card and leaves the other dark unless told", || {
+        let cards = cards(Path::new("/"))?;
+        let (igpu, dgpu) = (&cards.igpu, &cards.dgpu);
+        let session = |profile, from: &str, to: &str| {
+            card_plan(&cards, &["hyprland-session", "--hardware-profile", profile], from, to)
+        };
+        let plan = session("dgpu", "", "")?;
+        let lit = json!([plan["devices"], plan["headless_devices"], plan["render_node"]]);
+        assert_eq!(lit, json!([[dgpu], [igpu], cards.dgpu_render]));
+        assert_eq!(session("igpu", "", "")?["devices"], json!([igpu]));
+        let only = "include_other_devices = false\n# The login greeter on this GPU";
+        let plan = session("dgpu", only, &only.replace("false", "true"))?;
+        assert_eq!(json!([plan["devices"], plan["headless_devices"]]), json!([[dgpu, igpu], []]));
+        Ok(())
+    }),
+    ("a login typed into the text greeter on the graphics card starts its desktop", || {
+        let cards = cards(Path::new("/"))?;
+        need(&["cage", "alacritty", "/usr/bin/tuigreet"])?;
+        let plan = ["hyprland-greeter", "--kind", "tuigreet", "--hardware-profile", "dgpu"];
+        let plan = card_plan(&cards, &plan, "", "")?;
+        let dir = tempfile::tempdir()?;
+        let config = dir.path().join("terminal.toml");
+        write(&config, plan["terminal_config_text"].as_str().ok_or("no terminal settings")?);
+        let built = std::env::var("MIOS_NATIVE_BIN_DIR").unwrap_or_default();
+        let host = format!("#!/bin/sh\nexport MIOS_NATIVE_BIN_DIR='{built}'\nexec bash '{}' mios-gen \"$@\"\n",
+            repo().join("tools/lib/native.sh").display());
+        let host = stand_in(dir.path(), "host", &host);
+        let terminal = run("sh").args(["-c", "command -v alacritty"]).ok()?;
+        let args = ["--client", "terminal", "--start-timeout", "20", "--terminal", terminal.trim(), "--terminal-config",
+            config.to_str().unwrap(), "--drm-device", &cards.dgpu, "--", "/usr/bin/tuigreet", "--time", "--asterisks",
+            "--cmd", "/usr/bin/mios-gen hyprland-session --hardware-profile dgpu"];
+        let env = [("MIOS_GREETER_HOST_CHILD", host.to_str().unwrap())];
+        let (mut greeter, mut keys) = Greeter::start(&args, &env).with_keys()?;
+        sleep(Duration::from_secs(2)); // the terminal is up before tuigreet reads keys
+        keys.press("=mios Enter")?;
+        sleep(Duration::from_millis(800));
+        keys.press("=hunter2")?;
+        keys.press("Enter").ok();
+        has(&greeter.session()?.0.to_string(), &["hyprland-session"])?;
+        has(&greeter.log(), &["started terminal greeter", &format!("DRM {}", cards.dgpu)])?;
+        lacks(&greeter.log(), &["starting text greeter"])
     }),
     ("a controller signs in on the glass keyboard, and its input program stops with the greeter", || {
         let dir = tempfile::tempdir()?;

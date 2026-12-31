@@ -7,7 +7,7 @@
 // Status protocol with the launcher (MIOS_GREETER_STATUS file): "ready" once the window is up,
 // "launched" after greetd accepted start_session, "fallback" when the operator asks for text login.
 // AI-related: usr/libexec/mios/mios-greeter-session, tools/native/mios-gen/src/greeter.rs,
-//   usr/share/mios/mios.toml [desktop.greeter], tests/greeter/
+//   usr/share/mios/mios.toml [desktop.greeter], src/mios-rs/mios-tests/src/dock_and_shell_qml/greeter_and_install.rs
 import QtQuick
 import QtQuick.Shapes
 import Quickshell
