@@ -145,11 +145,30 @@ def rights():
           people and all(re.fullmatch(r"(INSERT|UPDATE) \([a-z_, ]+\) ON account", t) and "password" not in t for t in people), people)
 
 
+def port_without_environment():
+    """The settings may ask the database, whose login asks the settings for its port: that must not loop."""
+    stub = pathlib.Path(tempfile.mkdtemp())
+    for name in ("psycopg", "psycopg2"):
+        (stub / f"{name}.py").write_text("def connect(*a, **k):\n    raise OSError('refused')\n")
+    env = {"PATH": os.environ["PATH"], "HOME": str(stub), "PYTHONPATH": str(stub), "MIOS_TOML": str(ROOT / NEEDS[0])}
+    code = f"import sys; sys.path.insert(1, {str(ROOT / 'usr/lib/mios')!r}); import mios_db_login; print(mios_db_login._ssot_port())"
+    try:
+        done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=30)
+        port = done.stdout.strip()
+        detail = done.stderr[-300:]
+    except subprocess.TimeoutExpired:
+        port, detail = "", "no answer in 30 s"
+    shutil.rmtree(stub)
+    expected = str(tomllib.loads((ROOT / NEEDS[0]).read_text())["ports"]["pgvector"])
+    check("the login finds its port from the files when the environment lacks it and the database refuses", port == expected, detail or port)
+
+
 def main():
     tmp = pathlib.Path(tempfile.mkdtemp())
     steps(tmp, installations(tmp))
     logins()
     rights()
+    port_without_environment()
     shutil.rmtree(tmp)
     print(f"{len(failed)} failed")
     return bool(failed)
