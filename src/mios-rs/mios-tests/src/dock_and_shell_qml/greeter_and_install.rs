@@ -501,18 +501,26 @@ fn boot_card(profile: &str, session: &str, remembered: &str) -> Check {
 /// Runs one case of qml_functions.js on the shell in this folder.
 fn qml_functions(case: &str, shell: &Path) -> Any<Run> {
     need(&["node"])?;
-    Ok(run("node").args([
+    let mobile = serde_json::to_string(setting(&["desktop", "mobile"]))?;
+    let args = [
         Path::new(FIXTURES).join("qml_functions.js"),
         shell.into(),
         case.into(),
-    ]))
+    ];
+    Ok(run("node").args(args).env("MOBILE", mobile))
 }
 
 /// The case holds for the shipped files, and fails when `from` in one of them becomes `to`.
 fn qml_case(case: &str, breaks: &[(&str, &str, &str, &str)]) -> Check {
     qml_functions(case, &repo().join(QUICKSHELL))?.ok()?;
-    let files = ["OskBridge", "VirtualKeyboard", "Config", "PortalLoginPopup"]
-        .map(|f| format!("{QUICKSHELL}/{f}.qml"));
+    let files = [
+        "OskBridge",
+        "VirtualKeyboard",
+        "Config",
+        "PortalLoginPopup",
+        "Mobile",
+    ]
+    .map(|f| format!("{QUICKSHELL}/{f}.qml"));
     for (file, from, to, why) in breaks {
         let broken = tree(&files.each_ref().map(|f| &f[..]));
         let (dir, path) = (
@@ -985,6 +993,30 @@ pub const CASES: &[Case] = &[
             ],
         )?;
         has(text(&format!("{QUICKSHELL}/OskBridge.qml")), &["onFallbackEligibleChanged: syncFallback()", "onTriggered: bridge.syncFallback()"])
+    }),
+    ("a phone's status line keeps its place while its keyboard is open, and a turn drops it", || {
+        qml_case(
+            "a phone's status line keeps its place while its keyboard is open, and a turn drops it",
+            &[
+                ("Mobile", "h / w >= a.min_aspect", "true", "a browser tab"),
+                ("Mobile", "a.applies_to.indexOf(o.origin) >= 0", "true", "a local screen"),
+                ("Mobile", "!(o.logical_height > o.logical_width) || ", "", "a phone on its side"),
+                ("Mobile", " && cutouts[name]) seen", " && false) seen", "the keyboard open"),
+                ("Mobile", " || !cutouts[name]) return 0", ") return 0", "a browser tab"),
+            ],
+        )
+    }),
+    ("the keyboard and the seat of this machine do not count for a person on a phone", || {
+        qml_case(
+            "the keyboard and the seat of this machine do not count for a person on a phone",
+            &[
+                ("OskBridge", "onPhone ? false : hostKeyboard", "hostKeyboard", "strictly"),
+                ("OskBridge", "hostLocal || (onPhone && available)", "hostLocal", "strictly"),
+                ("OskBridge", "(onPhone && available)", "onPhone", "is no seat"),
+                ("Mobile", " && outputs[name].origin === \"remote\"", "", "who is on a phone"),
+                ("Config", "MiOS.Mobile.onPhone(", "MiOS.Mobile.isMobile(", "the shell's own link"),
+            ],
+        )
     }),
     ("a keyboard opened by hand keeps the controller only on the window it was opened for", || {
         qml_case(

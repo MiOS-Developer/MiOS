@@ -1,8 +1,6 @@
--- Exercise exact generator-owned helper text with a mock compositor.
-local root=arg[1] or "."
-local f=assert(io.open(root.."/tools/native/mios-gen/src/render.rs","r"))
-local source=f:read("*a"); f:close()
-local helper=assert(source:match('const MONITOR_PROFILE_HELPERS: &str = r#"(.-)"#;'))
+-- AI-hint: Runs the monitor rule helpers mios-gen writes (standard input) under a stand-in compositor: a changed mode, scale or turn keeps the output's colour profile.
+-- AI-related: src/mios-rs/mios-tests/src/hyprland_and_3d/bindings.rs, tools/native/mios-gen/src/render.rs
+local helper=io.read("*a")
 local prefix=[[
 local mios_monitor_base={output="",mode="preferred",scale=1,cm="srgb",bitdepth=8,vrr=0}
 local mios_monitor_profiles={
@@ -36,4 +34,3 @@ MIOS_APPLY_MONITOR_RULE{output="HDMI",disabled=true}
 assert(last.disabled==true and last.cm=="hdr")
 MIOS_APPLY_MONITOR_RULE{output="HDMI",disabled=false}
 assert(last.disabled==false and last.cm=="hdr")
-print("monitor profile geometry: 10 mocked transitions passed")

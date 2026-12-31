@@ -73,6 +73,7 @@ pub mod mios_generate_icons;
 pub mod mios_handoff;
 pub mod mios_hardware_fallback;
 pub mod mios_hardware_profile;
+pub mod mios_hdr_probe;
 pub mod mios_hermes_discord_reactions_patch;
 pub mod mios_ide_native_preflight;
 pub mod mios_ide_ssh;
@@ -260,6 +261,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_handoff::TOOLS,
     mios_hardware_fallback::TOOLS,
     mios_hardware_profile::TOOLS,
+    mios_hdr_probe::TOOLS,
     mios_hermes_discord_reactions_patch::TOOLS,
     mios_ide_native_preflight::TOOLS,
     mios_ide_ssh::TOOLS,

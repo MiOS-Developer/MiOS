@@ -29997,7 +29997,6 @@ lint = [
 ]
 # Behavioural suites. Each asserts something about the tree it ships from.
 unit = [
-    "tests/test-qs-hdr-alpha-probe.py",
     "tests/test-task-927-ship-real-evaluation-suites.py",
     "tests/test-directory-dispatch.sh",
     "tests/test-osk-qa-matrix.py",
@@ -30018,7 +30017,6 @@ unit = [
     "tests/test-gamemode-placement-gate.py",
     "tests/test-forza-companion-stack.py",
     "tests/test-pip-launch-anchor.py",
-    "tests/test-monitor-profile-geometry.sh",
     "tests/test-theme-merge.py",
     "tests/test-cdi-gen.py",
     "tests/test-cdi-device-isolate.sh",
@@ -30179,7 +30177,6 @@ unit = [
     "tests/test-portal-terminal-init.py",
     "tests/test-credential-ssot.py",
     "tests/test-sign-in-pam.py",
-    "tests/test-android-portal-cold-home.py",
     "tests/test-mios-rdp-bridge.py",
     "tests/test-mios-rdp-gnome.py",
     "tests/test-notify-island.py",
