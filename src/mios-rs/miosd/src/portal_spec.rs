@@ -1,5 +1,5 @@
 // AI-hint: miosd portal-spec: the root writer of the Portal status view's spec.json (mios.status.spec.v1: bootc deployments, work-tree dirt). Git runs as the throwaway account, never root. The ExecStopPost=- of mios-podman-ps.service.
-// AI-related: usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, usr/share/mios/mios.toml, usr/lib/systemd/system/mios-podman-ps.service, tests/test-task-3790-port-portal-spec-snapshot.py
+// AI-related: usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, usr/share/mios/mios.toml, usr/lib/systemd/system/mios-podman-ps.service
 // AI-functions: run, write_spec, settings, bootc_block, git_dirty, private_index, count_dirty, span_s, merge
 
 use serde_json::{json, Map, Value};
@@ -117,6 +117,7 @@ pub fn settings(root: &Path) -> Option<Settings> {
     })
 }
 
+/// Display text: control and bidi characters stripped, home paths folded to ~.
 fn clean(value: Option<&Value>, limit: usize) -> Value {
     let text: String = value
         .and_then(Value::as_str)
@@ -128,9 +129,10 @@ fn clean(value: Option<&Value>, limit: usize) -> Value {
                 && !('\u{202a}'..='\u{202e}').contains(c)
                 && !('\u{2066}'..='\u{2069}').contains(c)
         })
-        .take(limit)
         .collect();
-    let text = text.trim();
+    let home = regex::Regex::new(r"/(?:var/)?home/[^/\s]+");
+    let text = home.map_or_else(|_| text.clone(), |home| home.replace_all(&text, "~").into());
+    let text: String = text.trim().chars().take(limit).collect();
     if text.is_empty() {
         Value::Null
     } else {
@@ -468,6 +470,31 @@ pub fn run(root: &Path) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The wanted blocks are what the Python writer printed for these answers.
+    #[test]
+    fn the_images_show_as_plain_text() {
+        let image =
+            |name: Value| json!({"image": {"image": {"image": name}, "imageDigest": "sha256:abc"}});
+        let status = json!({"status": {
+            "booted": image(json!("  /var/home/ada/oci\u{200b}:x /home/bob  ")),
+            "staged": image(json!(7)),
+            "rollback": image(json!(format!(" {}", "a".repeat(400)))),
+        }});
+        assert_eq!(
+            bootc_block(Some(&status.to_string())),
+            json!({"state": "booted", "booted_image": "~/oci:x ~", "booted_digest": "sha256:abc",
+                   "staged_image": null, "rollback_image": "a".repeat(300)})
+        );
+        for (answer, state) in [
+            (Some(r#"{"status": {}}"#), "not-bootc"),
+            (Some("{}"), "unavailable"),
+            (Some("no"), "unavailable"),
+            (None, "unavailable"),
+        ] {
+            assert_eq!(bootc_block(answer)["state"], state, "{answer:?}");
+        }
+    }
 
     #[test]
     fn the_private_index_is_refreshed_once_and_copied_again_when_the_source_changes() {

@@ -1107,7 +1107,7 @@ CapabilityBoundingSet = ""
 WantedBy = "multi-user.target"
 
 [units."mios-podman-ps.service".Unit]
-comment = "# AI-hint: Root oneshot writing a world-readable JSON snapshot of all podman containers for non-root readers (agent-pipe, dashboard, SSH users), then, whatever podman returned, the Portal status view's deployed-spec snapshot.\n# AI-related: /usr/lib/mios/agent-pipe/mios_pipe/portal_spec.py, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, mios-podman-ps.timer, mios.toml [portal.status]\n# AI-doc: usr/share/doc/mios/manual/system.md"
+comment = "# AI-hint: Root oneshot writing a world-readable JSON snapshot of all podman containers for non-root readers (agent-pipe, dashboard, SSH users), then, whatever podman returned, the Portal status view's deployed-spec snapshot.\n# AI-related: src/mios-rs/miosd/src/portal_spec.rs, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, mios-podman-ps.timer, mios.toml [portal.status]\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' rootful podman snapshot for the agent-pipe portal/dashboard"
 Documentation = "file:///usr/lib/mios/agent-pipe/server.py"
 After = "podman.socket"
@@ -14005,7 +14005,7 @@ ask_tool_rounds = { low = 6, medium = 8, high = 20, max = 40 }
 theme = "colors"                          # the SSOT table its colours come from
 vision_fallback_allowed = true
 portal_glass = "svc:portal/portal/glass.css"   # the Portal's shared glass stylesheet the viewer loads ([theme.portal_style] +
-                                         # hyprglass, /portal/glass.css); svc:<label>/<path> via MagicDNS, or https://...; "" = off
+                                         # hyprglass, /portal/glass.css); svc:<label>/<path> via MagicDNS, or https://...; "off" = the viewer's own glass
 # The panel's tiled panes. Geometry (radii, gaps, margins, bar and control heights, corner curve, glass, blur,
 # shadow, font) is NOT set here: mios-nanokvm-render takes it from the design language ([theme.shell],
 # [desktop.hyprland.config.decoration], [desktop.hyprland.placement]) so the panel matches every MiOS window.
@@ -29242,7 +29242,6 @@ ai_hint = "Desktop entry for the SearXNG metasearch proxy; used by agents to ide
 mirror_files = [
   "Get-MiOS.ps1",
   "LICENSE",
-  "automation/lib/MiOS.Toml.psm1",   # the settings reader that every Windows installer script loads
   "build-mios.ps1",
   # The settings reader both entry scripts load; a fetched entry fetches it from MiOS main.
   "automation/lib/MiOS.Toml.psm1",
@@ -35276,7 +35275,7 @@ WantedBy = 'multi-user.target'
 [units."mios-hermes-browser-worker.service".Unit]
 comment = "# AI-hint: Systemd unit for a SECOND headless ChromeDev flatpak providing a dedicated CDP endpoint at 127.0.0.1:9223 (own profile dir profile-w2) for the Hermes WORKER (:8643), so the worker's browser_* tool loop never stomps the primary...\n# AI-doc: usr/share/doc/mios/manual/system.md"
 comment_1 = "# /usr/lib/systemd/system/mios-hermes-browser-worker.service\n#\n# A SECOND headless ChromeDev (com.google.ChromeDev flatpak) with CDP on\n# 127.0.0.1:9223 -- the dedicated browser for the Hermes WORKER (:8643).\n# Distinct from the primary :9222 browser (mios-hermes-browser.service): the CDP\n# supervisor attaches to the FIRST page target (Target.getTargets ->\n# next(type=='page')) over a shared browser-level socket, so two workers sharing\n# one browser would stomp each other's navigation/DOM/cookies. The launcher's\n# HERMES_BROWSER_CDP_PORT + HERMES_BROWSER_PROFILE_DIR overrides + profile-scoped\n# kill_existing make a second instance cleanly isolatable."
-Description = "'MiOS' Hermes-Browser-Worker (ChromeDev CDP :${MIOS_PORTS_CHROME_CDP_WORKER} for the worker)"
+Description = "'MiOS' Hermes-Browser-Worker (ChromeDev CDP for the worker)"
 Documentation = 'https://chromedevtools.github.io/devtools-protocol/'
 After = 'hermes-worker.service'
 Wants = 'hermes-worker.service'

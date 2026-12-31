@@ -2441,12 +2441,12 @@ def _unit(path):
 def _stop_writer(service):
     """The spec writer lines of a [Service] table: an ExecStopPost=- (it runs whatever ExecStart returned)
     and never an ExecStartPost (which is skipped when podman ps fails)."""
-    stop = [v for v in service.get("ExecStopPost", []) if "mios_pipe.portal_spec --write-spec" in v]
-    start = [v for v in service.get("ExecStartPost", []) if "mios_pipe.portal_spec --write-spec" in v]
+    stop = [v for v in service.get("ExecStopPost", []) if "miosd portal-spec" in v]
+    start = [v for v in service.get("ExecStartPost", []) if "miosd portal-spec" in v]
     return stop if len(stop) == 1 and stop[0].startswith("-") and not start else []
 
 def test_portal_status_producer_units():
-    """The spec writer rides mios-podman-ps (15s) as ExecStopPost=-, fits its stop budget, runs -P, the unit is
+    """The spec writer rides mios-podman-ps (15s) as ExecStopPost=-, fits its stop budget, is the static miosd verb, the unit is
     declared in [units.*] (so its budget sits in the SSOT), and snapshot_dir binds everywhere."""
     st, system = _VENDOR["portal"]["status"], _ROOT / "usr/lib/systemd/system"
     path = system / "mios-podman-ps.service"
@@ -2460,8 +2460,8 @@ def test_portal_status_producer_units():
         planted.write_text(path.read_text().replace("ExecStopPost=-", "ExecStartPost=-"))
         check("producer units (negative): a writer planted back as ExecStartPost is caught",
               _stop_writer(_unit(planted).get("Service", {})) == [])
-    check("producer units: the root writer runs python3 -P (the / work tree stays off sys.path)",
-          bool(writer) and " -P -m mios_pipe.portal_spec" in writer[0], str(writer))
+    check("producer units: the root writer is the static miosd (no interpreter reads the / work tree)",
+          writer == ["-/usr/bin/miosd portal-spec"], str(writer))
     declared = _VENDOR["units"]["mios-podman-ps.service"]["Service"]
     check("producer units: [units.\"mios-podman-ps.service\"] declares the writer and its TimeoutStopSec",
           bool(writer) and declared.get("ExecStopPost") == writer[0]
