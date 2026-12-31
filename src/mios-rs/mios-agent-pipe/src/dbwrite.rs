@@ -135,6 +135,23 @@ pub fn db_create(app: &Arc<App>, table: &str, fields: &Value, options: Create<'_
     sql + ";"
 }
 
+/// A conversation key names one chat of one front end ("openwebui:<chat id>"). It also becomes the session of the taint
+/// and approval checks, so it carries no other characters.
+pub fn is_session_key(key: &str) -> bool {
+    (1..=200).contains(&key.len())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+}
+
+/// The session for a statement of `db::post`: as it is when it can only be a name, else as a string.
+pub fn session_literal(session: &str) -> String {
+    match is_session_key(session) {
+        true => session.to_owned(),
+        false => py::dumps(&session.into()),
+    }
+}
+
 /// `db_create` for one tool's run, tied to the session it ran in ("" for none), where the firewall looks for taints.
 pub fn tool_call_sql(app: &Arc<App>, row: &Value, session_id: &str) -> String {
     let session = session_id.trim();
@@ -153,11 +170,7 @@ pub fn tool_call_sql(app: &Arc<App>, row: &Value, session_id: &str) -> String {
 fn link_session(sql: String, session: &str) -> String {
     // The link becomes part of the statement, so only a conversation key's own characters may be in it. PostgreSQL
     // gets the id as a parameter, whatever it holds.
-    let is_key = (1..=200).contains(&session.len())
-        && session
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b));
-    if !is_key {
+    if !is_session_key(session) {
         return sql;
     }
     let open = sql.trim_end().trim_end_matches(';');
@@ -211,7 +224,8 @@ mod tests {
             assert_eq!(db_create(&app, "note", &row, options), sql, "{options:?}");
         }
 
-        // Only a conversation key is spliced into the statement; the row names any session.
+        // Only a conversation key is spliced into the statement; the row names any session. Elsewhere another key is a
+        // string.
         let long = "a".repeat(201);
         for (session, stored, linked) in [
             ("a:b.c-1_", "a:b.c-1_", true),
@@ -221,8 +235,15 @@ mod tests {
             ("a;b", "a;b", false),
             ("é", "\\u00e9", false),
             ("a b", "a b", false),
+            ("a\nb", "a\\nb", false),
+            ("x\" OR true", "x\\\" OR true", false),
             ("", "", false),
         ] {
+            let literal = match linked {
+                true => stored.to_owned(),
+                false => format!("\"{stored}\""),
+            };
+            assert_eq!(session_literal(session.trim()), literal, "{session:?}");
             let mut sql = "CREATE tool_call SET ts = time::now(), a = 1".to_owned();
             if !stored.is_empty() {
                 sql += &format!(", session_id = \"{stored}\"");

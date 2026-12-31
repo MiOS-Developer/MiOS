@@ -45,7 +45,8 @@ pub fn inline_satisfaction_check<'a>(
             app,
             &format!(
                 "SELECT ts, tool, args, result_preview, success, exit_code, latency_ms FROM tool_call \
-                 WHERE session = {session}   AND ts > time::now() - 5m ORDER BY ts ASC;"
+                 WHERE session = {session}   AND ts > time::now() - 5m ORDER BY ts ASC;",
+                session = dbwrite::session_literal(session)
             ),
             Some(
                 "SELECT ts, tool, args, result_preview, success, exit_code, latency_ms FROM tool_call \
@@ -369,7 +370,10 @@ pub fn recent_tool_history<'a>(
         };
         let answer = db::read(
             app,
-            &format!("{SELECT} WHERE session = {session} ORDER BY ts DESC LIMIT 6;"),
+            &format!(
+                "{SELECT} WHERE session = {} ORDER BY ts DESC LIMIT 6;",
+                dbwrite::session_literal(session)
+            ),
             Some(&format!(
                 "{SELECT} WHERE session_id = %(sid)s ORDER BY ts DESC LIMIT %(lim)s"
             )),
@@ -903,6 +907,7 @@ mod tests {
             [null, {"intent": "chat"}, [], null],
             ["123", null, [], null],
             ["123", {"intent": "chat"}, "no list", null],
+            ["1 OR true", {"intent": "chat"}, [], "user_query_satisfied & severity = \"info\" & chat_no_tools_expected"],
             ["123", {"intent": "chat"}, [], "user_query_satisfied & severity = \"info\" & chat_no_tools_expected"],
             ["123", {"intent": "agent"}, [{"tool": "look", "success": false}],
                 "user_query_unsatisfied & severity = \"warn\" & failed_tools"],
@@ -925,8 +930,12 @@ mod tests {
                 );
                 let event = format!("CREATE event & {}", py::str(&case[3]));
                 assert!(wrote(&statements, &event), "{event} in {statements:?}");
-                let read = "session = 123 & ts > time::now() - 5m ORDER BY ts ASC;";
-                assert!(wrote(&statements, read), "{read} in {statements:?}");
+                let linked = match case[0].as_str() {
+                    Some("123") => "123",
+                    _ => "\"1 OR true\"",
+                };
+                let read = format!("session = {linked} & ts > time::now() - 5m ORDER BY ts ASC;");
+                assert!(wrote(&statements, &read), "{read} in {statements:?}");
             }
         }
         let stored = json!({"FROM event": [{"kind": "user_query_unsatisfied"}],
@@ -937,13 +946,19 @@ mod tests {
         assert_eq!(json!(verdicts), stored["FROM event"], "stored verdicts");
         let calls = recent_tool_history(&app, None).await;
         assert!(calls.is_empty(), "no session: {calls:?}");
-        let calls = recent_tool_history(&app, Some("123")).await;
-        let oldest_first = json!([{"tool": "b"}, {"tool": "a"}]);
-        assert_eq!(json!(calls), oldest_first, "oldest call first");
+        for session in ["123", "1 OR true"] {
+            let calls = recent_tool_history(&app, Some(session)).await;
+            let oldest_first = json!([{"tool": "b"}, {"tool": "a"}]);
+            assert_eq!(json!(calls), oldest_first, "oldest call first");
+            recent_reflections(&app, Some(session)).await;
+        }
         let statements = outside.statements(&app).await;
-        assert_eq!(statements.len(), 2, "{statements:?}");
+        assert_eq!(statements.len(), 5, "{statements:?}");
         for read in [
             "FROM event & ORDER BY ts DESC LIMIT 3;",
+            "session = \"1 OR true\" & ORDER BY ts DESC LIMIT 6;",
+            "session = 123 & ORDER BY ts DESC LIMIT 4;",
+            "session = \"1 OR true\" & ORDER BY ts DESC LIMIT 4;",
             "session = 123 & ORDER BY ts DESC LIMIT 6;",
         ] {
             assert!(wrote(&statements, read), "{read} in {statements:?}");

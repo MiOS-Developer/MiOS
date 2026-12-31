@@ -319,6 +319,9 @@ pub(crate) mod tests {
                     "100.64.0.9" | "fd7a::9" => {
                         json!({"Node": {"Tags": null}, "UserProfile": {"LoginName": "owner@example.com"}})
                     }
+                    "100.64.0.10" => {
+                        json!({"Node": {"Tags": null}, "UserProfile": {"LoginName": "guest@example.com"}})
+                    }
                     "100.64.0.11" => {
                         json!({"Node": {"Tags": ["tag:mios-admin"]}, "UserProfile": {"LoginName": "tagged-devices"}})
                     }
@@ -420,6 +423,7 @@ pub(crate) mod tests {
         let policy = offbox_policy(&app);
         for (address, want) in [
             ("100.64.0.9", "tailnet:owner@example.com"),
+            ("100.64.0.10", ""),
             ("100.64.0.11", "tailnet:tag:mios-admin"),
             ("100.64.0.12", ""),
             ("100.64.0.99", ""),
