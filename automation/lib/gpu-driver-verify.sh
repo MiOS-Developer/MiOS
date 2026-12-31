@@ -20,30 +20,14 @@ mios_verify_gpu_modules() {
     declare -F mios_warn >/dev/null && _w=mios_warn
     declare -F mios_ok >/dev/null && _o=mios_ok
     [[ -r "$toml" ]] || { "$_w" "GPU driver verify: $toml unreadable"; return 0; }
-    local plan
-    plan="$(python3 -I - "$toml" <<'PY'
-import sys, tomllib
-t = tomllib.load(open(sys.argv[1], "rb"))["build"]
-g = t.get("host_gpu_drivers", {})
-auth = t.get("module_signing", {}).get("authority", "")
-signed = set(g.get("mios_signed", []))
-print("strict", "1" if g.get("strict") else "0")
-print("authority", auth)
-for vendor in ("nvidia", "amd", "intel"):
-    for m in g.get(vendor, []):
-        print("mod", vendor, m, "1" if m in signed else "0")
-PY
-)" || { "$_w" "GPU driver verify: could not parse $toml"; return 0; }
-    local strict=0 auth="" kind a b c signer present=0 bad=0
-    while read -r kind a b c; do
-        case "$kind" in
-            strict) strict="$a" ;;
-            authority) auth="$a $b $c" ; auth="${auth%"${auth##*[![:space:]]}"}" ;;
-        esac
-    done <<<"$plan"
-    local vendor mod need
-    while read -r kind vendor mod need; do
-        [[ "$kind" == mod ]] || continue
+    local get=("${MIOS_TOML_GET:-/usr/bin/mios-toml-get}" --from "$toml") table=build.host_gpu_drivers
+    "${get[@]}" --value build >/dev/null || { "$_w" "GPU driver verify: could not parse $toml"; return 0; }
+    local strict auth mios_signed vendor mod signer present=0 bad=0
+    strict="$("${get[@]}" --value "$table.strict" false)"
+    auth="$("${get[@]}" --value build.module_signing.authority "")"
+    mios_signed="$("${get[@]}" --lines "$table.mios_signed?")"
+    while read -r vendor mod; do
+        [[ -n "$mod" ]] || continue
         if ! "$modinfo" -k "$kver" -n "$mod" >/dev/null 2>&1; then
             "$_w" "GPU driver verify: $vendor/$mod not present for $kver"; continue
         fi
@@ -51,13 +35,13 @@ PY
         signer="$("$modinfo" -k "$kver" -F signer "$mod" 2>/dev/null | head -1)"
         if [[ -z "$signer" ]]; then
             "$_w" "GPU driver verify: $vendor/$mod is UNSIGNED"; bad=$((bad+1))
-        elif [[ "$need" == 1 && "$signer" != *"${auth%% *}"* ]]; then
+        elif [[ $'\n'"$mios_signed"$'\n' == *$'\n'"$mod"$'\n'* && "$signer" != *"${auth%% *}"* ]]; then
             "$_w" "GPU driver verify: $vendor/$mod signed by '$signer', not the MiOS module authority"; bad=$((bad+1))
         else
             "$_o" "GPU driver verify: $vendor/$mod signed by '$signer'"
         fi
-    done <<<"$plan"
-    if (( bad )) && [[ "$strict" == 1 ]]; then return 1; fi
+    done < <(for vendor in nvidia amd intel; do "${get[@]}" --lines "$table.$vendor?" | sed "s/^/$vendor /"; done)
+    if (( bad )) && [[ "$strict" != @(|0|false) ]]; then return 1; fi
     "$_o" "GPU driver verify: $present module(s) present for $kver, $bad failing"
     return 0
 }

@@ -70,13 +70,15 @@ impl Part for Policy {
         if permission_tiers.is_empty() {
             permission_tiers = ["read", "write", "interactive"].map(String::from).to_vec();
         }
+        let port = py::int(&toml_section(app, "ports")["arbiter"])
+            .filter(|port| *port != 0)
+            .unwrap_or(8760);
+        // The shipped address names the port by its variable.
         let mut hitl_arbiter_url = text("hitl_arbiter_url");
         if hitl_arbiter_url.is_empty() {
-            let port = py::int(&toml_section(app, "ports")["arbiter"])
-                .filter(|port| *port != 0)
-                .unwrap_or(8760);
-            hitl_arbiter_url = format!("http://127.0.0.1:{port}");
+            hitl_arbiter_url = "http://127.0.0.1:${MIOS_PORTS_ARBITER}".into();
         }
+        let hitl_arbiter_url = hitl_arbiter_url.replace("${MIOS_PORTS_ARBITER}", &port.to_string());
         Policy {
             permission_tiers,
             hitl_mode: word("hitl_mode", "off"),
@@ -1162,6 +1164,8 @@ mod tests {
         }
 
         let port = "[ports]\narbiter = 9";
+        let named =
+            format!("{port}\n[ai]\nhitl_arbiter_url = 'http://far:${{MIOS_PORTS_ARBITER}}/x'");
         for (label, app, url) in [
             (
                 "nothing configured",
@@ -1172,6 +1176,11 @@ mod tests {
                 "[ports].arbiter",
                 App::for_test(port, &[]),
                 "http://127.0.0.1:9",
+            ),
+            (
+                "the port by its variable",
+                App::for_test(&named, &[]),
+                "http://far:9/x",
             ),
             (
                 "shipped mios.toml",
@@ -1190,7 +1199,7 @@ mod tests {
         let app = stub::shipped();
         let shipped = |section: &str, key: &str| toml_section(&app, section)[key].clone();
         let url = format!("http://127.0.0.1:{}", shipped("ports", "arbiter"));
-        assert_eq!(shipped("ai", "hitl_arbiter_url"), url);
+        assert_eq!(app.part::<Policy>().hitl_arbiter_url, url);
         assert_eq!(shipped("ai", "hitl_arbiter_fail"), "closed");
         let hosts = shipped("security", "allowlist_hosts");
         let hosts = hosts
