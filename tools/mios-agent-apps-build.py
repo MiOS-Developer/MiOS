@@ -29,6 +29,24 @@ def run(*args, **kwargs):
     return subprocess.run(args, **kwargs)
 
 
+def fetch(apps, artifacts):
+    """Download the pinned vendor files that are not there yet. Nothing unverified gets the final name."""
+    artifacts.mkdir(parents=True, exist_ok=True)
+    for app in apps:
+        asset = app["asset"]
+        algorithm = "sha512" if "sha512" in asset else "sha256"
+        dest = artifacts / asset["filename"]
+        if dest.is_file() and digest(dest, algorithm) == asset[algorithm]:
+            continue
+        part = dest.with_name(dest.name + ".part")
+        run("curl", "--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https",
+            "--retry", "3", "--output", str(part), asset["url"])
+        if digest(part, algorithm) != asset[algorithm]:
+            part.unlink()
+            raise ValueError(f"{app['id']}: the downloaded file does not match its pinned checksum")
+        part.replace(dest)
+
+
 def validate_tar(path, root):
     """Reject escaping paths, device/fifo and archive link traversal."""
     entries = {}
@@ -78,7 +96,7 @@ def recipe_hash(config, result, legacy=False):
     return hashlib.sha256(json.dumps(material,sort_keys=True,separators=(",",":")).encode()).hexdigest()
 
 
-def build(config, selection, artifacts, apply, storage_config=None, parent_image=None, parent_selection=None):
+def build(config, selection, artifacts, apply, storage_config=None, parent_image=None, parent_selection=None, download=False):
     if os.geteuid() == 0:
         raise ValueError("agent-apps builds must be rootless")
     result = PLAN(config, selection, platform.machine())
@@ -105,7 +123,13 @@ def build(config, selection, artifacts, apply, storage_config=None, parent_image
     if rootless.stdout.strip() != "true":
         raise ValueError("selected Podman engine is not rootless")
     if pod("image", "exists", tag, check=False).returncode == 0:
-        raise ValueError(f"candidate tag already exists: {tag}; no overwrite")
+        have = pod("image", "inspect", tag, "--format",
+                   '{{.Id}} {{index .Labels "io.mios.agent-apps.recipe"}}', capture_output=True, text=True)
+        image_id, _, label = have.stdout.strip().partition(" ")
+        if label != recipe_id:
+            raise ValueError(f"candidate tag already exists with another recipe: {tag}; no overwrite")
+        return {"built": False, "candidate": tag, "image_id": image_id, "recipe": recipe_id,
+                "reason": "this exact image is already built"}
     base = result["base"]
     new_apps = result["apps"]
     parent_members = []
@@ -137,6 +161,8 @@ def build(config, selection, artifacts, apply, storage_config=None, parent_image
         if not new_apps:
             raise ValueError("requested expansion has no new apps")
         base = parent_image
+    if download:
+        fetch(new_apps, artifacts)
     artifacts = artifacts.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="mios-agent-apps-", dir=artifacts.parent) as temp:
         context = Path(temp)
@@ -242,7 +268,7 @@ def build(config, selection, artifacts, apply, storage_config=None, parent_image
             "-f", str(context / "Containerfile"), str(context))
         proof = pod("image", "inspect", tag, "--format", "{{.Id}}", capture_output=True, text=True)
     return {"built": True, "candidate": tag, "image_id": proof.stdout.strip(),
-            "recipe": recipe_id, "activation": "not started; mediated graphics admission required"}
+            "recipe": recipe_id, "activation": "not installed; just install-agent-apps"}
 
 
 def main():
@@ -253,11 +279,12 @@ def main():
     p.add_argument("--parent-image")
     p.add_argument("--parent-selection")
     p.add_argument("--storage-config", type=Path, help="caller-owned isolated graph/run storage configuration")
+    p.add_argument("--fetch", action="store_true", help="download the pinned vendor files that are missing")
     p.add_argument("--apply", action="store_true", help="build exact admitted packages from local files")
     args = p.parse_args()
     try:
         with args.config.open("rb") as f:
-            result = build(tomllib.load(f), args.select, args.artifacts, args.apply, args.storage_config, args.parent_image, args.parent_selection)
+            result = build(tomllib.load(f), args.select, args.artifacts, args.apply, args.storage_config, args.parent_image, args.parent_selection, args.fetch)
     except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as exc:
         p.exit(3, f"agent-apps: {exc}\n")
     print(json.dumps(result, indent=2))

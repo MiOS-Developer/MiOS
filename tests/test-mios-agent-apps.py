@@ -28,6 +28,32 @@ class AgentAppsTests(unittest.TestCase):
         self.assertEqual(p["distribution"], "local-private-only")
         self.assertTrue(p["blocked"])
 
+    def test_admitted_leaves_out_the_quarantined(self):
+        for arch in ("x86_64", "aarch64"):
+            p = PLAN(CFG, "admitted", arch)
+            self.assertEqual(p["blocked"], [])
+            self.assertEqual(len(p["apps"]), 9)
+            self.assertFalse({"vibe", "zcode"} & {a["id"] for a in p["apps"]})
+
+    def test_fetch_keeps_only_a_file_with_the_pinned_checksum(self):
+        with tempfile.TemporaryDirectory() as name:
+            store = pathlib.Path(name)
+            app = {"id": "x", "asset": {"filename": "x.deb", "url": "https://example.com/x.deb",
+                                        "sha256": hashlib.sha256(b"good").hexdigest()}}
+            served = {"data": b"bad"}
+            scope = BUILD["fetch"].__globals__
+            real = scope["run"]
+            scope["run"] = lambda *a, **k: pathlib.Path(a[a.index("--output") + 1]).write_bytes(served["data"])
+            try:
+                with self.assertRaisesRegex(ValueError, "pinned checksum"):
+                    BUILD["fetch"]([app], store)
+                self.assertEqual(list(store.iterdir()), [])
+                served["data"] = b"good"
+                BUILD["fetch"]([app], store)
+                self.assertEqual((store / "x.deb").read_bytes(), b"good")
+            finally:
+                scope["run"] = real
+
     def test_aliases_deduplicate(self):
         p = PLAN(CFG, "cursor,grok,grok-build,copilot,gh-agent-task,codex,codex-cloud", "amd64")
         self.assertEqual([a["id"] for a in p["apps"]], ["grok-build", "copilot", "chatgpt"])

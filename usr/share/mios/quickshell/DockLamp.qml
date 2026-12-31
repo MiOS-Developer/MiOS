@@ -181,10 +181,11 @@ Singleton {
         return !meta || meta.visible !== false
     }
 
-    // Local sidecar receipt is display-only. It is never an executable, URL or launch authority.
+    // Written by the root service mios-agent-apps.service. It is never an executable, URL or launch authority: an app
+    // that opens (launch_admitted) comes in as an ordinary desktop entry, and only one that cannot shows as a preview.
     property var agentApps: []
     property FileView agentAppsView: FileView {
-        path: Quickshell.env("MIOS_AGENT_APPS_CATALOG") || (lamp.runtimeDir + "/mios-agent-apps-catalog.json")
+        path: Quickshell.env("MIOS_AGENT_APPS_CATALOG") || "/run/mios-agent-apps/catalog.json"
         watchChanges: true
         preload: true
         printErrors: false
@@ -206,7 +207,7 @@ Singleton {
                 const name = String(app.title || app.id).slice(0,100)
                 const icon = /^[a-zA-Z0-9_.+-]{1,100}$/.test(app.icon || "") ? app.icon : "application-x-executable-symbolic"
                 rows.push({ id: app.desktop_id, agentId: app.id, name: name, icon: icon, aliases: aliases,
-                    agentApp: true, agentAdmitted: false, agentReason: String(app.reason || "Container launch not admitted").slice(0,180),
+                    agentApp: true, agentAdmitted: app.launch_admitted === true, agentReason: String(app.reason || "Container launch not admitted").slice(0,180),
                     runtimeOnly: true, keywords: ["AI","container"] })
                 seen.add(app.id)
             }
@@ -256,6 +257,8 @@ Singleton {
             if (url) return url
             if (service && /^[a-zA-Z0-9_.+-]{1,100}$/.test(service.theme || "")) return Quickshell.iconPath(service.theme,true)
         }
+        const own = /^\/run\/mios-agent-apps\/icons\/[a-z][a-z0-9-]*\.png$/.exec(entry.icon || "")
+        if (own) return "file://" + own[0]
         return Quickshell.iconPath(entry.icon || "application-x-executable-symbolic",true)
     }
 
@@ -263,6 +266,12 @@ Singleton {
         const rows = apps.slice()
         for (const sidecar of lamp.agentApps) {
             const aliases = new Set(sidecar.aliases.map(id => lamp.canonAppId(id).toLowerCase()))
+            if (sidecar.agentAdmitted) {
+                // One tile per app: a copy installed on the machine itself wins over the container's.
+                const own = rows.findIndex(row => lamp.canonAppId(row) === lamp.canonAppId(sidecar))
+                if (own >= 0 && rows.some(row => aliases.has(lamp.canonAppId(row).toLowerCase()))) rows.splice(own, 1)
+                continue
+            }
             const index = rows.findIndex(row => aliases.has(lamp.canonAppId(row).toLowerCase()))
             if (index < 0) rows.push(sidecar)
             else {
@@ -1547,7 +1556,7 @@ Singleton {
                 starred_apps: lamp.starredApps,
                 mesh_catalog: { ready: lamp.catalogReady, rows: lamp.serviceCatalog.map(row => ({ id: row.id, state: row.state })) },
                 app_folders: lamp.folderSnapshot(),
-                agent_apps: lamp.agentApps.map(app => ({ id: app.agentId, payload_present: true, launch_admitted: false })),
+                agent_apps: lamp.agentApps.map(app => ({ id: app.agentId, payload_present: true, launch_admitted: app.agentAdmitted })),
                 verified_icons: { agent: Object.keys(lamp.iconAssets.agent).filter(id => !!lamp.verifiedIcon(lamp.iconAssets.agent[id],"mios-agent-apps-icons",id)),
                     mesh: Object.keys(lamp.iconAssets.services).filter(id => !!lamp.verifiedIcon(lamp.iconAssets.services[id],"mios-dock-service-icons",id)),
                     sources: Object.keys(lamp.iconAssets.services).map(id => ({id:id,source:lamp.iconAssets.services[id].source})) },

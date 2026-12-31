@@ -87,6 +87,15 @@ ShellRoot {
               payload_present:true,launch_admitted:false,reason:"Preview only",native_aliases:[]},
               {id:"quarantine",desktop_id:"mios-agent-apps.quarantine.desktop",title:"Not admitted",payload_present:false}] }))
        }
+       function admitted():void {
+          const entry = (id,name) => ({id:id,name:name,genericName:"",icon:"/run/mios-agent-apps/icons/x.png",keywords:[]})
+          apps=apps.concat([entry("mios-agent-apps.chatgpt.desktop","ChatGPT container"),entry("chatgpt.desktop","ChatGPT"),
+            entry("mios-agent-apps.grok-bot.desktop","Grok Bot")])
+          DockLamp.parseAgentApps(JSON.stringify({schema_version:1,image_id:"sha256:"+"a".repeat(64),image_digest:"sha256:"+"b".repeat(64),
+            apps:["chatgpt","grok-bot","unlisted"].map(id=>({id:id,desktop_id:"mios-agent-apps."+id+".desktop",title:id,icon:"/run/mios-agent-apps/icons/x.png",
+              payload_present:true,launch_admitted:true,native_aliases:id==="chatgpt"?["chatgpt.desktop"]:[]}))}))
+       }
+       function openAdmitted():void { grid.activateApp(grid.appRows.find(r=>r.id==="mios-agent-apps.grok-bot.desktop"), null) }
        function blocked():void { grid.activateApp(grid.appRows.find(r=>r.id==="mios-agent-apps.bot.desktop"), null) }
     }
 }
@@ -132,6 +141,11 @@ ShellRoot {
                     ids=[r["id"] for r in v["rows"]]
                     self.assertIn("mios-agent-apps-claude.desktop",ids);self.assertNotIn("mios-agent-apps.claude.desktop",ids);self.assertNotIn("mios-agent-apps.quarantine.desktop",ids)
                     call("blocked");self.assertEqual(wait(lambda v:True)["launched"],"mios-portal.desktop")
+                    call("admitted");v=wait(lambda v:any(r["id"]=="mios-agent-apps.grok-bot.desktop" for r in v["rows"]))
+                    ids=[r["id"] for r in v["rows"]]
+                    # The machine's own ChatGPT wins; an app without a desktop entry gets no dead tile.
+                    self.assertIn("chatgpt.desktop",ids);self.assertNotIn("mios-agent-apps.chatgpt.desktop",ids);self.assertNotIn("mios-agent-apps.unlisted.desktop",ids)
+                    call("openAdmitted");self.assertEqual(wait(lambda v:v["launched"]!="mios-portal.desktop")["launched"],"mios-agent-apps.grok-bot.desktop")
                 finally:
                     proc.terminate(); proc.wait(timeout=10)
 
