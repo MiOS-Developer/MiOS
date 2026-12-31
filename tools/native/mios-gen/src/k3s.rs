@@ -2339,4 +2339,236 @@ service = "store"
             assert!(err.contains(name), "{name}: {err}");
         }
     }
+
+    fn romm_ssot() -> Value {
+        parse(
+            r#"
+license = "AGPL-3.0-only"
+image = "ghcr.io/rommapp/romm@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+topology = "k3s-gen-sync"
+tailscale_magicdns = "romm.mios.ts.net"
+public_ingress = false
+acl_expansion = false
+vault_mount = "/mnt/network-vault"
+vault_mount_mode = "ro"
+saves_root = "/var/lib/mios/romm/saves"
+modes = ["native_launch", "web_stream"]
+"#,
+        )
+    }
+
+    #[test]
+    fn romm_policy_validates_constraints_and_blocks_live_digest_without_provenance() {
+        let cfg = romm_ssot();
+        let tbl = validate_romm_policy(&cfg, false).unwrap();
+        assert_eq!(
+            tbl.get("vault_mount_mode").and_then(Value::as_str),
+            Some("ro")
+        );
+
+        let err = validate_romm_policy(&cfg, true).unwrap_err();
+        assert!(err.contains("historic placeholder digest"), "{err}");
+
+        let mut real_digest = cfg.clone();
+        real_digest.as_table_mut().unwrap().insert(
+            "image".to_string(),
+            Value::String(format!("ghcr.io/rommapp/romm@sha256:{}", "a".repeat(64))),
+        );
+        validate_romm_policy(&real_digest, false).unwrap();
+        let err = validate_romm_policy(&real_digest, true).unwrap_err();
+        assert!(err.contains("live deployment is blocked"), "{err}");
+
+        for (key, val, want) in [
+            ("license", Value::String("MIT".into()), "strict AGPL-3.0"),
+            (
+                "image",
+                Value::String("ghcr.io/rommapp/romm:latest".into()),
+                "digest-pinned",
+            ),
+            ("public_ingress", Value::Boolean(true), "public_ingress"),
+            ("acl_expansion", Value::Boolean(true), "tailnet ACLs"),
+            (
+                "tailscale_magicdns",
+                Value::String("romm.example.com".into()),
+                "MagicDNS",
+            ),
+            (
+                "vault_mount_mode",
+                Value::String("rw".into()),
+                "read-only ('ro')",
+            ),
+            (
+                "topology",
+                Value::String("standalone-docker".into()),
+                "k3s-gen-sync",
+            ),
+            (
+                "saves_root",
+                Value::String("/mnt/network-vault/saves".into()),
+                "disjoint",
+            ),
+            (
+                "saves_root",
+                Value::String("relative/saves".into()),
+                "absolute path",
+            ),
+            (
+                "modes",
+                Value::Array(vec![
+                    Value::String("native_launch".into()),
+                    Value::String("native_launch".into()),
+                ]),
+                "duplicate RomM mode",
+            ),
+        ] {
+            let mut bad = cfg.clone();
+            bad.as_table_mut().unwrap().insert(key.to_string(), val);
+            let err = validate_romm_policy(&bad, false).unwrap_err();
+            assert!(err.contains(want), "{key}: {err}");
+        }
+    }
+
+    #[test]
+    fn romm_save_paths_isolate_accounts_and_reject_traversal_and_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let saves_root = dir.path().join("saves");
+        let vault_mount = dir.path().join("vault");
+        fs::create_dir_all(&saves_root).unwrap();
+        fs::create_dir_all(&vault_mount).unwrap();
+
+        let mut cfg = romm_ssot();
+        let tbl = cfg.as_table_mut().unwrap();
+        tbl.insert(
+            "saves_root".to_string(),
+            Value::String(saves_root.to_string_lossy().into_owned()),
+        );
+        tbl.insert(
+            "vault_mount".to_string(),
+            Value::String(vault_mount.to_string_lossy().into_owned()),
+        );
+
+        let alice = resolve_romm_user_save_path(&cfg, "alice", "ridge_racer", "saves").unwrap();
+        let bob = resolve_romm_user_save_path(&cfg, "bob", "ridge_racer", "saves").unwrap();
+        assert_ne!(alice, bob);
+        assert!(alice.ends_with("alice/saves/ridge_racer"), "{alice:?}");
+        assert!(bob.ends_with("bob/saves/ridge_racer"), "{bob:?}");
+
+        let err = resolve_romm_user_save_path(&cfg, "../root", "ridge_racer", "saves").unwrap_err();
+        assert!(err.contains("invalid account_id"), "{err}");
+        let err = resolve_romm_user_save_path(&cfg, "alice", "../escape", "saves").unwrap_err();
+        assert!(err.contains("invalid game_id"), "{err}");
+        let err = resolve_romm_user_save_path(&cfg, "alice", "ridge_racer", "roms").unwrap_err();
+        assert!(err.contains("invalid save kind"), "{err}");
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&vault_mount, saves_root.join("mallory")).unwrap();
+            let err =
+                resolve_romm_user_save_path(&cfg, "mallory", "ridge_racer", "saves").unwrap_err();
+            assert!(err.contains("symlink alias not permitted"), "{err}");
+        }
+    }
+
+    #[test]
+    fn romm_launch_descriptors_and_stdin_json_enforce_isolation_and_bounds() {
+        let cfg = romm_ssot();
+        let native =
+            build_romm_launch_descriptor(&cfg, "native_launch", "alice", "ridge_racer").unwrap();
+        assert_eq!(native["uses_native_launcher"].as_bool(), Some(true));
+        assert_eq!(native["uses_web_stream"].as_bool(), Some(false));
+        assert_eq!(native["vault_mount"]["mode"].as_str(), Some("ro"));
+        assert_eq!(native["public_ingress"].as_bool(), Some(false));
+        assert_eq!(native["acl_expansion"].as_bool(), Some(false));
+        assert_eq!(native["image_digest_verified"].as_bool(), Some(false));
+        assert_eq!(native["live_deploy_allowed"].as_bool(), Some(false));
+
+        let web =
+            build_romm_launch_descriptor(&cfg, "web_stream", "alice", "ridge_racer").unwrap();
+        assert_eq!(web["uses_web_stream"].as_bool(), Some(true));
+        assert_eq!(web["uses_native_launcher"].as_bool(), Some(false));
+
+        let err =
+            build_romm_launch_descriptor(&cfg, "unknown_mode", "alice", "ridge_racer").unwrap_err();
+        assert!(err.contains("unsupported or disabled RomM play mode"), "{err}");
+
+        let valid_json = serde_json::to_string(&cfg).unwrap();
+        let validated =
+            run_romm_preview_stdin_json(&valid_json, "validate", None, None, None, None).unwrap();
+        assert_eq!(validated["vault_mount"]["mode"].as_str(), Some("ro"));
+        assert_eq!(validated["live_deploy_allowed"].as_bool(), Some(false));
+
+        let save = run_romm_preview_stdin_json(
+            &valid_json,
+            "resolve-save",
+            None,
+            Some("alice"),
+            Some("ridge_racer"),
+            Some("states"),
+        )
+        .unwrap();
+        assert!(save["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("/alice/states/ridge_racer"));
+
+        let err = run_romm_preview_stdin_json(
+            &valid_json,
+            "verify-digest",
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(err.contains("live deployment is blocked"), "{err}");
+
+        let dup = r#"{"license":"AGPL-3.0-only","license":"MIT"}"#;
+        let err = run_romm_preview_stdin_json(dup, "validate", None, None, None, None).unwrap_err();
+        assert!(err.contains("duplicate JSON key"), "{err}");
+
+        let wrapped = format!(r#"{{"services":{{"romm":{valid_json}}}}}"#);
+        let err =
+            run_romm_preview_stdin_json(&wrapped, "validate", None, None, None, None).unwrap_err();
+        assert!(err.contains("without a 'services' wrapper"), "{err}");
+
+        let whitespace = " ".repeat(ROMM_STDIN_JSON_MAX_BYTES + 1);
+        let err = run_romm_preview_stdin_json(&whitespace, "validate", None, None, None, None)
+            .unwrap_err();
+        assert!(err.contains("must not be empty"), "{err}");
+
+        let oversized_json = format!(r#"{{"k":"{}"}}"#, "a".repeat(ROMM_STDIN_JSON_MAX_BYTES));
+        let err = run_romm_preview_stdin_json(&oversized_json, "validate", None, None, None, None)
+            .unwrap_err();
+        assert!(err.contains("exceeds"), "{err}");
+    }
+
+    #[test]
+    fn romm_k3s_workload_fails_closed_with_and_without_policy() {
+        let mut data = parse(SSOT);
+        let source = table(&data, "k3s.workloads")
+            .unwrap()
+            .get("web")
+            .unwrap()
+            .clone();
+        data.get_mut("k3s")
+            .and_then(Value::as_table_mut)
+            .and_then(|k| k.get_mut("workloads"))
+            .and_then(Value::as_table_mut)
+            .unwrap()
+            .insert("romm".to_string(), source);
+
+        let err = plan(&data).unwrap_err();
+        assert!(
+            err.contains("cannot be emitted without verified [services.romm] provenance"),
+            "{err}"
+        );
+
+        let mut services = toml::Table::new();
+        services.insert("romm".to_string(), romm_ssot());
+        data.as_table_mut()
+            .unwrap()
+            .insert("services".to_string(), Value::Table(services));
+        let err = plan(&data).unwrap_err();
+        assert!(err.contains("live deployment is blocked"), "{err}");
+    }
 }
