@@ -1,6 +1,9 @@
 // AI-hint: Reads a page's rendered title and text from the DevTools browser as one JSON line, and writes the CephFS client cache settings into the [client] section of ceph.conf.
 // AI-related: usr/libexec/mios/mios-cdp-fetch, usr/libexec/mios/mios-ceph-configure, usr/libexec/mios/mios-hermes-browser
-use crate::support::{self, at, config, float_repr, quiet_pipe, standard_flags, Json, Outcome};
+use crate::{
+    shared::mios_public_web::{self, WEB},
+    support::{self, at, config, float_repr, quiet_pipe, standard_flags, Json, Outcome},
+};
 use serde_json::{json, Value};
 use std::{
     env, fs,
@@ -67,6 +70,7 @@ fn fetch(base: &str, url: &str, max_chars: &str) -> Outcome<String> {
         .trim()
         .parse()
         .map_err(|_| format!("max_chars is not a number: {max_chars}"))?;
+    mios_public_web::check(&WEB, url)?;
     if !ensure_browser(base) {
         return Err(format!("CDP browser not available on {base}").into());
     }
@@ -79,7 +83,11 @@ fn fetch(base: &str, url: &str, max_chars: &str) -> Outcome<String> {
         // The answer is Chrome's plain-text notice, or an error no caller can act on.
         let _ = devtools(base, "PUT", &format!("/json/close/{id}"));
     }
-    let (title, text) = page?;
+    let (title, text, location) = page?;
+    // The page may have sent the browser inside. A page that did not load shows the browser's own error page.
+    if !location.starts_with("chrome-error:") {
+        mios_public_web::check(&WEB, &location)?;
+    }
     let row = |key: &str, value: &str| (key.to_owned(), Json::Str(value.to_owned()));
     Ok(Json::Dict(vec![
         row("url", url),
@@ -132,7 +140,8 @@ fn ensure_browser(base: &str) -> bool {
     })
 }
 
-fn read_page(url: &str, max_chars: i64) -> Outcome<(String, String)> {
+/// The page's title, text and address.
+fn read_page(url: &str, max_chars: i64) -> Outcome<(String, String, String)> {
     let request = url.into_client_request()?;
     let uri = request.uri();
     if uri.scheme_str() != Some("ws") {
@@ -171,6 +180,7 @@ fn read_page(url: &str, max_chars: i64) -> Outcome<(String, String)> {
     Ok((
         text(41, "document.title.toWellFormed()")?,
         text(42, &TEXT.replace("MAX", &max_chars.to_string()))?,
+        text(43, "location.href")?,
     ))
 }
 
@@ -389,7 +399,13 @@ mod tests {
     #[test]
     fn a_page_is_read_and_its_tab_always_closed() {
         let title = json!("Títle 😀");
-        let (base, worker) = browser(vec![json!(0), json!(51), title, json!("a\n\"b\"")]);
+        let (base, worker) = browser(vec![
+            json!(0),
+            json!(51),
+            title,
+            json!("a\n\"b\""),
+            json!("http://1.1.1.1/"),
+        ]);
         assert_eq!(
             fetch(&base, "http://h/pagé 1?q=\"c\"&d=%20#f", " 40 ").unwrap(),
             r#"{"url": "http://h/pag\u00e9 1?q=\"c\"&d=%20#f", "title": "T\u00edtle \ud83d\ude00", "text": "a\n\"b\""}"#
@@ -409,6 +425,39 @@ mod tests {
         assert!(fetch(&base, "http://h/", "6000").is_err());
         assert_eq!(worker.join().unwrap().last().unwrap(), "PUT /json/close/T1");
         assert!(fetch(&base, "http://h/", "1x").is_err());
+
+        // Where the browser ended up.
+        let refusal = "127.0.0.1 is an address inside this machine or its networks";
+        for (location, expected) in [
+            (json!("http://127.0.0.1:8700/x"), refusal),
+            (json!("http://127.0.0.1./"), refusal),
+            (json!("file:///etc/passwd"), "names no plain host"),
+            (json!("about:blank"), "names no plain host"),
+            (json!(null), "names no plain host"),
+            (json!("chrome-error://chromewebdata/"), ""),
+        ] {
+            let page = vec![json!(51), json!("t"), json!("secret"), location.clone()];
+            let (base, worker) = browser(page);
+            let error =
+                fetch(&base, "http://h/", "9").map_or_else(|e| e.to_string(), |_| "".into());
+            assert!(
+                error.contains(expected) && error.is_empty() == expected.is_empty(),
+                "{location}: {error}"
+            );
+            assert_eq!(worker.join().unwrap().last().unwrap(), "PUT /json/close/T1");
+        }
+        // Refused before any browser is asked.
+        for (url, expected) in [
+            ("http://127.0.0.1:1/", refusal),
+            ("http://%3127.0.0.1/", "names no plain host"),
+            ("file://localhost/etc/passwd", "unknown url type: file"),
+            ("chrome://settings/", "unknown url type: chrome"),
+        ] {
+            let error = fetch("http://127.0.0.1:1", url, "9")
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(expected), "{url}: {error}");
+        }
     }
 
     /// The rewritten texts are what the Python's configparser wrote for these files.

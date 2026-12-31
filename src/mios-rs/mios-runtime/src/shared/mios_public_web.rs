@@ -1,7 +1,9 @@
 // AI-hint: Keeps the web readers (web_extract, crawl, web_scrape) on the public web: a page, a search result or a prompt can name an address inside this machine or its networks, and it is refused, also when a public name or a redirect leads there. [security].web_fetch_private_hosts names the exceptions.
-// AI-related: src/mios-rs/mios-runtime/src/port/mios_web_extract.rs, src/mios-rs/mios-runtime/src/port/mios_crash_parse.rs, src/mios-rs/mios-runtime/src/port/mios_firecrawl.rs, usr/share/mios/mios.toml
+// AI-related: src/mios-rs/mios-runtime/src/port/mios_web_extract.rs, src/mios-rs/mios-runtime/src/port/mios_crash_parse.rs, src/mios-rs/mios-runtime/src/port/mios_firecrawl.rs, src/mios-rs/mios-runtime/src/port/mios_cdp_fetch.rs, usr/share/mios/mios.toml
 use crate::support::{self, Outcome};
 use std::{
+    collections::BTreeSet,
+    future::Future,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs},
     process::Command,
 };
@@ -79,18 +81,24 @@ pub struct Web<'a> {
 
 /// As the settings and the environment say; without readable settings there is no exception.
 pub const WEB: Web = Web {
-    excepted: &|host| support::config().is_ok_and(|settings| listed(&settings, host)),
+    excepted: &|host| exceptions().contains(&plain(host)),
     proxy: &support::proxy,
 };
 
-fn listed(settings: &toml::Value, host: &str) -> bool {
-    let plain = |name: &str| name.to_lowercase().trim_end_matches('.').to_owned();
-    support::at(settings, "security.web_fetch_private_hosts")
-        .and_then(toml::Value::as_array)
-        .is_some_and(|hosts| {
-            let mut hosts = hosts.iter().filter_map(toml::Value::as_str);
-            hosts.any(|name| plain(name) == plain(host))
-        })
+fn plain(host: &str) -> String {
+    host.to_lowercase().trim_end_matches('.').to_owned()
+}
+
+/// The hosts that may be opened although they are inside.
+pub fn exceptions() -> Vec<String> {
+    support::config().map_or(Vec::new(), |settings| listed(&settings))
+}
+
+fn listed(settings: &toml::Value) -> Vec<String> {
+    let hosts = support::at(settings, "security.web_fetch_private_hosts");
+    let hosts = hosts.and_then(toml::Value::as_array).into_iter().flatten();
+    let hosts: BTreeSet<_> = hosts.filter_map(toml::Value::as_str).map(plain).collect();
+    hosts.into_iter().collect()
 }
 
 /// The host and port of an http(s) URL, read as a browser reads it: `127.1` and `%3127.0.0.1` are 127.0.0.1.
@@ -113,25 +121,87 @@ fn target(url: &str) -> Outcome<(String, u16)> {
     Ok((host, parsed.port_or_known_default().unwrap_or(443)))
 }
 
-/// `found`, what `host` resolves to, unless any of it is not public.
-fn admitted(web: &Web, host: &str, found: Vec<SocketAddr>) -> Outcome<Vec<SocketAddr>> {
-    if !found.iter().all(|at| public(at.ip())) && !(web.excepted)(host) {
-        return Err(format!(
+/// What a host resolves to. A dot at its end changes nothing for a browser, but can hide a name from the lookup.
+fn addresses(host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+    let host = host.trim_end_matches('.');
+    Ok((host, port).to_socket_addrs()?.collect())
+}
+
+/// Why `host` may not be opened at the addresses `found`.
+fn refusal(web: &Web, host: &str, found: &[SocketAddr]) -> Option<String> {
+    let closed = !found.iter().all(|at| public(at.ip())) && !(web.excepted)(host);
+    closed.then(|| {
+        format!(
             "{host} is an address inside this machine or its networks; the web reader opens only public pages \
              ([security].web_fetch_private_hosts names exceptions)"
         )
-        .into());
-    }
-    Ok(found)
+    })
 }
 
-/// For a page that another program opens. A name only that program can resolve is left to it.
-pub fn check(web: &Web, url: &str) -> Outcome<()> {
-    let (host, port) = target(url)?;
-    match (host.as_str(), port).to_socket_addrs() {
-        Ok(found) => admitted(web, &host, found.collect()).map(drop),
-        Err(_) => Ok(()),
+/// Whether the URL names its host in letters that every program reads alike.
+fn names_plain_host(url: &str) -> bool {
+    let rest = url.split_once(':').map_or("", |(_, rest)| rest);
+    let named = rest.strip_prefix("//").unwrap_or_default();
+    let named = named.split(['/', '?', '#']).next().unwrap_or_default();
+    let odd = |c: char| matches!(c, '\\' | '%' | '\0'..='\x1f') || c.is_whitespace();
+    !named.is_empty() && !named.contains(odd)
+}
+
+/// Why a readable URL may not be opened.
+fn refused(web: &Web, url: &str) -> Outcome<Option<String>> {
+    if !names_plain_host(url) {
+        let shown: String = url.chars().take(200).collect();
+        return Ok(Some(format!(
+            "'{}' names no plain host",
+            shown.escape_debug()
+        )));
     }
+    let (host, port) = target(url)?;
+    let found = addresses(&host, port);
+    Ok(found.map_or(None, |found| refusal(web, &host, &found)))
+}
+
+/// For a page that another program opens. A name only that program can resolve is left to it. An address that a
+/// browser reads in another way than other programs is refused.
+pub fn check(web: &Web, url: &str) -> Outcome<()> {
+    refused(web, url)?.map_or(Ok(()), |why| Err(why.into()))
+}
+
+/// Whether the address leads to this machine's own loopback or link, whose services ask nobody to sign in.
+pub fn on_this_machine(web: &Web, url: &str) -> Outcome<bool> {
+    let (host, port) = target(url)?;
+    if (web.excepted)(&host) {
+        return Ok(false);
+    }
+    let found = addresses(&host, port).map_err(|error| format!("{host}: {error}"))?;
+    Ok(found.iter().any(|at| match at.ip().to_canonical() {
+        IpAddr::V4(ip) => ip.is_loopback() || ip.is_link_local() || ip.is_unspecified(),
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unicast_link_local() || ip.is_unspecified(),
+    }))
+}
+
+/// Follows redirects: `get` opens one address and gives its answer and where that redirects to, if it does. Only an
+/// address inside this machine or its networks may lead to another one there: a public page may not. Gives the last
+/// answer and whether it came from inside.
+pub async fn get_following<A, F>(url: &str, mut get: impl FnMut(String) -> F) -> Outcome<(A, bool)>
+where
+    F: Future<Output = Outcome<(A, Option<String>)>>,
+{
+    let (mut url, mut inside) = (url.to_owned(), false);
+    for hop in 0..10 {
+        let asked = url.clone();
+        let why = tokio::task::spawn_blocking(move || refused(&WEB, &asked)).await??;
+        match why {
+            Some(why) if hop > 0 && !inside => return Err(why.into()),
+            why => inside = why.is_some(),
+        }
+        let next = match get(url.clone()).await? {
+            (answer, None) => return Ok((answer, inside)),
+            (_, Some(next)) => next,
+        };
+        url = Url::parse(&url)?.join(&next)?.into();
+    }
+    Err("too many redirects".into())
 }
 
 /// curl's name for the checked addresses. Nobody can register it, so curl alone finds nothing under it.
@@ -152,10 +222,10 @@ pub fn curl(web: &Web, url: &str) -> Outcome<Command> {
         curl.args(["--noproxy", ""]);
         return Ok(curl);
     }
-    let found = (host.as_str(), port)
-        .to_socket_addrs()
-        .map_err(|error| format!("{host}: {error}"))?;
-    let found = admitted(web, &host, found.collect())?;
+    let found = addresses(&host, port).map_err(|error| format!("{host}: {error}"))?;
+    if let Some(why) = refusal(web, &host, &found) {
+        return Err(why.into());
+    }
     let found: Vec<_> = found
         .iter()
         .map(|at| match at.ip() {
@@ -220,6 +290,7 @@ mod tests {
         }
 
         let refusal = "is an address inside this machine or its networks";
+        let odd = " names no plain host";
         for (url, expected) in [
             ("http://1.1.1.1/", ""),
             ("https://[2606:4700:4700::1111]:8443/", ""),
@@ -232,13 +303,27 @@ mod tests {
             // Spellings that a browser reads as 127.0.0.1.
             ("http://127.1/", refusal),
             ("http://2130706433/", refusal),
-            ("http://%3127.0.0.1/", refusal),
             ("http://\u{ff11}27\u{3002}0.0.1/", refusal),
+            // A browser drops a dot at the end.
+            ("http://127.0.0.1./", refusal),
+            ("http://127.0.0.1../", refusal),
+            ("http://localhost.:1/", refusal),
+            ("http://1.1.1.1./", ""),
             // A browser and other programs read different hosts.
-            ("http://127.0.0.1\\@1.1.1.1/", "a backslash in the host"),
-            ("http://1.1.1.1\\@127.0.0.1/", "a backslash in the host"),
-            ("http:///1.1.1.1\\@127.0.0.1/", "a backslash in the host"),
-            ("http://1.1.1.1/a\\b?c\\d", ""),
+            ("http://%3127.0.0.1/", odd),
+            ("http://127.0.0.1\\@1.1.1.1/", odd),
+            ("http://1.1.1.1\\@127.0.0.1/", odd),
+            ("http:///127.0.0.1/", odd),
+            ("http:/127.0.0.1/", odd),
+            ("http:127.0.0.1//1.1.1.1/", odd),
+            (
+                "http://127.0.\n0.1/",
+                "'http://127.0.\\n0.1/' names no plain host",
+            ),
+            ("http://1.1.1.1 /", odd),
+            ("about:blank", odd),
+            ("", odd),
+            ("https://1.1.1.1/a%20b?c=\\d", ""),
             ("http://h:99999/", "invalid port number"),
             ("ftp://1.1.1.1/", "unknown url type: ftp"),
         ] {
@@ -262,23 +347,87 @@ mod tests {
             assert_eq!(curl.get_args().next().unwrap(), "-q", "{proxy:?}");
         }
 
-        for (settings, host, expected) in [
+        for (settings, expected) in [
             (
-                "security.web_fetch_private_hosts = ['a', 'NAS.lan.']",
-                "nas.LAN",
-                true,
+                "security.web_fetch_private_hosts = ['b', 'NAS.lan.', 'nas.LAN', 1]",
+                &["b", "nas.lan"][..],
             ),
-            (
-                "security.web_fetch_private_hosts = ['a', 'nas.lan']",
-                "x.nas.lan",
-                false,
-            ),
-            ("security.web_fetch_private_hosts = []", "a", false),
-            ("security.web_fetch_private_hosts = 'a'", "a", false),
-            ("", "a", false),
+            ("security.web_fetch_private_hosts = []", &[]),
+            ("security.web_fetch_private_hosts = 'a'", &[]),
+            ("", &[]),
         ] {
-            let table = toml::from_str(settings).unwrap();
-            assert_eq!(listed(&table, host), expected, "{settings} {host}");
+            assert_eq!(
+                listed(&toml::from_str(settings).unwrap()),
+                expected,
+                "{settings}"
+            );
+        }
+
+        for (url, expected) in [
+            ("http://127.0.0.1:8700/v1", Some(true)),
+            ("http://named.example@127.1/", Some(true)),
+            ("http://localhost./", Some(true)),
+            ("http://169.254.169.254/", Some(true)),
+            ("http://0.0.0.0/", Some(true)),
+            ("http://[::ffff:127.0.0.1]/", Some(true)),
+            ("http://[fe80::1]/", Some(true)),
+            // The hosts of the mesh and the home network may be told.
+            ("http://100.64.0.9/", Some(false)),
+            ("http://10.0.0.1/", Some(false)),
+            ("https://1.1.1.1/", Some(false)),
+            ("http://excepted.invalid/", Some(false)),
+            ("http://nowhere.invalid/", None),
+            ("http://127.0.0.1\\@1.1.1.1/", None),
+        ] {
+            let web = Web {
+                excepted: &|host| host == "excepted.invalid",
+                ..WEB
+            };
+            assert_eq!(on_this_machine(&web, url).ok(), expected, "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_an_inside_address_leads_inside() {
+        let refusal = "is an address inside this machine or its networks";
+        for (url, expected, asked) in [
+            ("https://1.1.1.1/in", Err(refusal), 1),
+            ("https://1.1.1.1/odd", Err(refusal), 1),
+            (
+                "https://1.1.1.1/dir/moved",
+                Ok(("https://1.1.1.1/end", false)),
+                2,
+            ),
+            // The person's own picture server.
+            ("http://10.0.0.5/a", Ok(("http://10.0.0.6/b", true)), 2),
+            ("http://10.0.0.5/out", Ok(("https://1.1.1.1/end", false)), 2),
+            ("http://10.0.0.5/out-and-in", Err(refusal), 2),
+            ("https://1.1.1.1/loop", Err("too many redirects"), 10),
+            ("ftp://1.1.1.1/", Err("unknown url type: ftp"), 0),
+        ] {
+            let mut seen = 0;
+            let done = get_following(url, |url| {
+                seen += 1;
+                let next = match url.as_str() {
+                    "https://1.1.1.1/in" => Some("http://127.0.0.1:8700/x"),
+                    "https://1.1.1.1/odd" => Some("http://%3127.0.0.1\\@1.1.1.1/"),
+                    "https://1.1.1.1/dir/moved" => Some("../end"),
+                    "http://10.0.0.5/a" => Some("http://10.0.0.6/b"),
+                    "http://10.0.0.5/out" => Some("https://1.1.1.1/end"),
+                    "http://10.0.0.5/out-and-in" => Some("https://1.1.1.1/in"),
+                    "https://1.1.1.1/loop" => Some("/loop"),
+                    "https://1.1.1.1/end" | "http://10.0.0.6/b" => None,
+                    other => panic!("{other}"),
+                };
+                async move { Ok((url, next.map(str::to_owned))) }
+            });
+            let done = done.await.map_err(|error| error.to_string());
+            match (&done, expected) {
+                (Ok((url, inside)), Ok(expected)) => assert_eq!((&**url, *inside), expected),
+                (Err(error), Err(expected)) => assert!(error.contains(expected), "{url}: {error}"),
+                _ => panic!("{url}: {done:?}"),
+            }
+            assert_eq!(seen, asked, "{url}");
         }
     }
 }
