@@ -257,7 +257,7 @@ subset and serves as the canonical local spec anchor for each named surface.
 | Intel | Xe / i915 kernel + mesa-vulkan-drivers + `intel-compute-runtime` (oneAPI) | <https://www.intel.com/content/www/us/en/developer/tools/oneapi/overview.html> |
 | AMD | amdgpu kernel + Mesa RADV + ROCm/HIP runtime | <https://rocm.docs.amd.com/> |
 | Looking Glass | Low-latency VFIO display via shared memory | <https://looking-glass.io/> |
-| KVMFR | Looking Glass kernel module (built in-image via `automation/52-bake-kvmfr.sh`) | <https://looking-glass.io/docs/B7/install_kvmfr/> |
+| KVMFR | Looking Glass kernel module (built in-image via `automation/68-bake-kvmfr.sh`) | <https://looking-glass.io/docs/B7/install_kvmfr/> |
 
 ## 15. Virtualization / VFIO
 

@@ -22,8 +22,13 @@ QS.Scope {
     property int activationGeneration: 0
     property string purpose: "none"
     property bool sensitive: false
-    property var physicalKeyboard: null   // true / false / null (unknown: never taken as "no keyboard")
-    property bool local: false
+    // The desktop is being used from a phone (Mobile.onPhone): the keyboards and the seat of this machine are not that
+    // person's, so neither keeps the glass keyboard from opening over their text field.
+    property bool onPhone: false
+    property var hostKeyboard: null       // true / false / null (unknown: never taken as "no keyboard")
+    property bool hostLocal: false
+    readonly property var physicalKeyboard: onPhone ? false : hostKeyboard
+    readonly property bool local: hostLocal || (onPhone && available)
     property bool routed: false
     // To the bridge: whether the keyboard that takes the controller is shown.
     property bool keyboardVisible: false
@@ -124,8 +129,8 @@ QS.Scope {
             if (typeof msg.activation_generation === "number") activationGeneration = msg.activation_generation
             purpose = typeof msg.purpose === "string" ? msg.purpose : "none"
             sensitive = msg.sensitive === true
-            physicalKeyboard = typeof msg.physical_keyboard === "boolean" ? msg.physical_keyboard : null
-            local = msg.local === true
+            hostKeyboard = typeof msg.physical_keyboard === "boolean" ? msg.physical_keyboard : null
+            hostLocal = msg.local === true
             routed = msg.routed === true
         } else if (msg.type === "control" && typeof msg.control === "string") {
             bridge.control(msg.control, msg.pressed === true)
@@ -133,7 +138,7 @@ QS.Scope {
     }
     function reset() {
         available = false; active = false; purpose = "none"; sensitive = false
-        physicalKeyboard = null; local = false; routed = false
+        hostKeyboard = null; hostLocal = false; routed = false
     }
     // Keep old bridge visibility messages compatible during a staged rollout:
     // an old binary rejects the new navigation-only message but still sees visibility.

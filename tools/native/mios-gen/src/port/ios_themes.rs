@@ -2004,4 +2004,96 @@ outline_opacity_pct = 10
         }
         assert_eq!(mix(0xFF00_0000, 0xFFFF_FFFF, 50.0), 0xFF80_8080);
     }
+
+    /// Every colour, optic and layout token must be the Android Portal's, whatever the settings.
+    #[test]
+    fn tokens_equal_the_android_ones() {
+        use super::super::android_themes::{render_all, tests as android};
+        let camel = |name: &str| {
+            let mut words = name.split('_');
+            let first = words.next().unwrap().to_string();
+            words.fold(first, |out, word| {
+                let (head, rest) = word.split_at(1);
+                out + &head.to_uppercase() + rest
+            })
+        };
+        let field = Regex::new(r"(?m)^ +(?:public static let )?(\w+)(?:: (?:Double|Int|Bool) =|:) (MiOSColorRGBA\(argb: 0x)?([\w.]+)").unwrap();
+        // As shipped the drawer margin equals another size, which would hide a swap.
+        let margin = "theme.shell.drawer_pane_margin_px = 47";
+        for changes in ["", android::NAMED_PALETTE, margin] {
+            let data = android::shipped_with(changes);
+            let files = render(&data, None).unwrap();
+            let theirs = render_all(&data, &android::repo(), false).unwrap();
+            let theirs = ["values", "values-night"].map(|folder| -> BTreeMap<String, String> {
+                let values = android::values(&theirs, folder).into_iter();
+                values.map(|(name, value)| (camel(&name), value)).collect()
+            });
+            let swift = std::str::from_utf8(&files[TOKENS]).unwrap();
+            let (mut dark, mut colours, mut numbers) = (false, 0, 0);
+            for line in swift
+                .lines()
+                .skip_while(|l| !l.contains("static let light ="))
+            {
+                if line.contains("static let") {
+                    dark = line.contains("static let dark =");
+                }
+                let Some(found) = field
+                    .captures(line)
+                    .filter(|_| !line.contains("public let"))
+                else {
+                    continue;
+                };
+                let (name, value) = (&found[1], &found[3]);
+                let theirs = |name: &str| {
+                    let night = theirs[1].get(name).filter(|_| dark);
+                    night.or_else(|| theirs[0].get(name))
+                };
+                let short = name.strip_suffix("Pt").unwrap_or(name);
+                let want = match short {
+                    "saturation" | "brightness" | "contrast" | "fillPct" | "outlinePct"
+                    | "frostSigma" => theirs(&camel(&format!("glass_{short}"))),
+                    _ => theirs(short),
+                };
+                let want = want.unwrap_or_else(|| panic!("Android has no {name}"));
+                if found.get(2).is_some() {
+                    let opaque = if want.len() == 7 { "FF" } else { "" };
+                    assert_eq!(
+                        *value,
+                        format!("{opaque}{}", &want[1..]),
+                        "{name}, dark: {dark}"
+                    );
+                    let asset = camel(&format!("mios_{name}"));
+                    let asset =
+                        files[&format!("{CATALOG}/{asset}.colorset/Contents.json")].as_slice();
+                    let asset: serde_json::Value = serde_json::from_slice(asset).unwrap();
+                    assert_eq!(asset["colors"].as_array().unwrap().len(), 2, "{name}");
+                    colours += 1;
+                } else {
+                    let number = |text: &str| {
+                        text.trim_end_matches("dp")
+                            .trim_end_matches("sp")
+                            .parse::<f64>()
+                    };
+                    match (number(value), number(want)) {
+                        (Ok(have), Ok(want)) => assert!(
+                            (have - want).abs() < 5e-5,
+                            "{name}, dark: {dark}: {have} {want}"
+                        ),
+                        _ => assert_eq!(value, want, "{name}, dark: {dark}"),
+                    }
+                    numbers += 1;
+                }
+            }
+            assert_eq!((colours, numbers), (2 * 39, 2 * 32 + 39));
+            let brand = |key: &str| at(&data, &format!("desktop.portal.gecko.{key}")).unwrap();
+            for wanted in [
+                format!("appName = {}", brand("name")),
+                format!("appShortName = {}", brand("short_name")),
+                "defaultPortalURL = \"https://mios.your-tailnet.ts.net/\"".into(),
+                "\"https://portal.taildd86d0.ts.net/\"".into(),
+            ] {
+                assert!(swift.contains(&wanted), "{wanted}");
+            }
+        }
+    }
 }

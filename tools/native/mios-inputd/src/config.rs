@@ -2399,7 +2399,8 @@ BTN_TR2 = [250, 90]
                 t.insert(path[path.len() - 1].into(), value);
             }
         };
-        let cases: Vec<(Box<dyn FnOnce(&mut toml::Value)>, &str)> = vec![
+        type Edit = Box<dyn FnOnce(&mut toml::Value)>;
+        let cases: Vec<(Edit, &str)> = vec![
             (Box::new(set(&["osk", "controls", "BTN_FOO"], "up".into())), "unknown button"),
             (Box::new(set(&["osk", "controls", "BTN_SOUTH"], "click".into())), "one of up"),
             (Box::new(set(&["osk", "socket"], "/run/x.sock".into())), "relative path"),

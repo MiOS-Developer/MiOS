@@ -1,5 +1,5 @@
 <!-- AI-hint: Conceptual documentation of the Computer-Use Federation, defining the unified MCP/A2A architecture for Linux/Wayland desktop control via the `cu_*` verb catalog, `mios-computer-use` executor, and `mios-pc-vision` grounding.
-     AI-related: /usr/libexec/mios/mios-computer-use, /usr/libexec/mios/mios-pc-vision, /usr/libexec/mios/mios-computer-use-server, /etc/mios/ai/v1/mcp.json, /etc/mios/ai/v1/a2a-peers.json, mios-computer-use, mios-pc-vision, mios-computer-use-server, mios-pc-control, mios-llm-light, mios-llm-heavy-alt -->
+     AI-related: /usr/libexec/mios/mios-computer-use, /usr/libexec/mios/mios-pc-vision, /usr/libexec/mios/mios-computer-use-server, /etc/mios/ai/v1/mcp.json, /etc/mios/ai/v1/a2a-peers.json, mios-computer-use, mios-pc-vision, mios-computer-use-server, mios-pc-control, mios-llm-light, mios-llm-heavy -->
 # Computer-Use Federation (MCP + A2A)
 
 **Status:** shipped 2026-06-04. Linux/Wayland desktop computer-use delivered
@@ -16,8 +16,9 @@ stack behind one OpenAI-compatible endpoint: the **agent-pipe** orchestrator
 (port key `agent_pipe`) refines and fans a request across a council/swarm;
 **MiOS-Hermes** (port key `hermes`) is the tool-loop gateway; **pgvector**
 (`:5432`) is the unified agent memory; the **inference lanes**
-(`mios-llm-light`, port key `llm_light`, primary, the gated
-`mios-llm-heavy`/`mios-llm-heavy-alt` GPU lanes) do generation and embeddings;
+(`mios-llm-light`, port key `llm_light`, primary, and the gated
+`mios-llm-heavy` GPU lane on port key `llm_heavy`, `8520`) do generation and
+embeddings;
 **MCP** exposes the tool surface and **A2A** federates peer agents.
 
 Computer-use is the part of that whole that lets the agent **act on a graphical
@@ -35,7 +36,7 @@ desktop -- the executor adapts by environment, never the caller.
 |---|---|---|
 | **Executor** | `/usr/libexec/mios/mios-computer-use` | Environment-adaptive Linux/Wayland desktop driver. Backends: RemoteDesktop portal (libei) + Screenshot portal + AT-SPI grounding; self-written uinput fallback (no ydotool/AGPL). On WSLg it delegates to `mios-pc-control`; with a configured `executor_endpoint` it routes to a remote desktop. |
 | **Verbs** | `mios.toml [verbs.cu_*]` | `cu_screenshot`, `cu_ground`, `cu_atspi_query`, `cu_window_list`, `cu_click`, `cu_type`, `cu_key`, `cu_key_combo`. Each enters `_VERB_CATALOG` and auto-projects to **MCP** (`/v1/verbs`), **OpenAI tools** (the agent loop), and **A2A skills** (the agent card) -- one SSOT, three projections, no per-protocol code. |
-| **Grounding** | `/usr/libexec/mios/mios-pc-vision` | AT-SPI-first; vision fallback on `qwen3-vl:4b` (served by `mios-llm-light` on `:11450`, JSON coords) or the gated vLLM `mios-grounding` lane (`mios-llm-heavy-alt`, UI-TARS-1.5-7B, Action-DSL). Auto-selects parser by model name. |
+| **Grounding** | `/usr/libexec/mios/mios-pc-vision` | AT-SPI-first; vision fallback on `qwen3-vl:4b` (served by `mios-llm-light`, port key `llm_light`, `:8500` on Linux / `win_llm_light` `:11450` on Windows, JSON coords) or the gated `mios-grounding` model on `mios-llm-heavy` (port key `llm_heavy`, `:8520`, e.g. `[ai].heavy_engine = "vllm"`, UI-TARS-1.5-7B, Action-DSL). Auto-selects parser by model name. |
 | **Node server** | `/usr/libexec/mios/mios-computer-use-server` | Dual **MCP + A2A + REST-executor** server (FastAPI/uvicorn) that a desktop runs so the central pipe CONSUMES it. `systemd --user` service gated to `graphical-session.target`. |
 | **Skill** | `usr/share/mios/hermes/skills/desktop-control/SKILL.md` | The agent-facing decision tree (AT-SPI first, vision fallback, cu_* vs pc_*). |
 
@@ -164,7 +165,8 @@ the security classifier blocks the fetch for the assistant), then `cu_ground`'s
 vision fallback activates with no endpoint change.
 
 The accuracy upgrade is **UI-TARS-1.5-7B** (Apache-2.0) served as
-`mios-grounding` on the gated vLLM lane `mios-llm-heavy-alt` (`:11440`); it
+`mios-grounding` on the gated `mios-llm-heavy` lane (port key `llm_heavy`,
+`:8520`, e.g. with `[ai].heavy_engine = "vllm"`); it
 stays disabled until the dGPU has free VRAM (the shared 4090 is held by the
 Windows host). `mios-pc-vision` auto-switches its coordinate parser by model
 name, so enabling the heavy lane needs no code change -- just bake the weights +

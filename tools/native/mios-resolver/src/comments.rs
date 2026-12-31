@@ -1370,6 +1370,45 @@ def g():
         }
     }
 
+    #[test]
+    fn verdicts_under_the_shipped_settings() {
+        let shipped = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let settings = std::fs::read_to_string(shipped).unwrap().parse().unwrap();
+        let policy = Policy::from_toml(&settings).unwrap();
+        let two_lines = "Exposes the local port to the tailnet through the funnel, for a guest.\n\
+                         Requires an active and signed in daemon on this host and on the other one.";
+        for (path, kind, text, expected) in [
+            (
+                "automation/lib/globals.sh",
+                "line",
+                "Generated constants file",
+                "DROP",
+            ),
+            (
+                "usr/share/mios/prompts/system.md",
+                "docstring",
+                "System prompt text",
+                "READONLY",
+            ),
+            ("a.ps1", "line", two_lines, "STAY"),
+            ("a.py", "inline", "Set fallback timeout to 5s", "STAY"),
+        ] {
+            let body: Vec<String> = text.lines().map(str::to_owned).collect();
+            let block = super::block(
+                path,
+                (1, body.len()),
+                (kind, "#"),
+                &body,
+                "pre-code",
+                "x = 1",
+            );
+            assert_eq!(classify(&block, &policy, None).cls, expected, "{path}");
+        }
+    }
+
     fn git(root: &str, args: &[&str], input: &str) {
         let line = "cd \"$0\" && printf %s \"$1\" | { shift; git \"$@\"; }";
         let done = Command::new("sh")

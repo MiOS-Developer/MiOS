@@ -1335,59 +1335,6 @@ mod tests {
     }
 
     #[test]
-    fn test_header_risk_ps1() {
-        let mut stranded = vec![0u8; 100];
-        stranded[10..13].copy_from_slice(BOM);
-        assert!(header_risk(&stranded, "test.ps1").is_some());
-
-        let mut valid = vec![0u8; 100];
-        valid[0..3].copy_from_slice(BOM);
-        assert!(header_risk(&valid, "test.ps1").is_none());
-
-        let no_bom = b"Write-Host 'hello'";
-        assert!(header_risk(no_bom, "test.ps1").is_none());
-    }
-
-    #[test]
-    fn test_header_risk_sh() {
-        let bad_sh = b"# Header\n#!/bin/bash\necho ok";
-        assert_eq!(
-            header_risk(bad_sh, "script.sh"),
-            Some("shebang not on line 1 (a header/comment is above it)")
-        );
-
-        let good_sh = b"#!/bin/bash\n# Header\necho ok";
-        assert!(header_risk(good_sh, "script.sh").is_none());
-
-        let no_shebang = b"# Sourced library\necho ok";
-        assert!(header_risk(no_shebang, "script.sh").is_none());
-    }
-
-    #[test]
-    fn test_routable_ip() {
-        assert!(is_routable_ip("8.8.8.8"));
-        assert!(is_routable_ip("1.1.1.1"));
-        assert!(is_routable_ip("198.51.100.1"));
-
-        // Loopback and zero
-        assert!(!is_routable_ip("127.0.0.1"));
-        assert!(!is_routable_ip("0.0.0.0"));
-
-        // Private RFC 1918
-        assert!(!is_routable_ip("10.0.0.1"));
-        assert!(!is_routable_ip("10.255.255.255"));
-        assert!(!is_routable_ip("172.16.0.1"));
-        assert!(!is_routable_ip("172.31.255.255"));
-        assert!(!is_routable_ip("192.168.1.1"));
-        assert!(!is_routable_ip("192.168.0.100"));
-
-        // CGNAT RFC 6598
-        assert!(!is_routable_ip("100.64.0.1"));
-        assert!(!is_routable_ip("100.127.255.255"));
-        assert!(is_routable_ip("100.128.0.1")); // Outside CGNAT
-    }
-
-    #[test]
     fn configured_tailnet_host_passes_and_empty_default_grants_no_exception() {
         let root = SourceFixture::new(false);
         let ssot = root.file(
@@ -1463,161 +1410,243 @@ exempt_patterns = ["^host="]
         );
     }
 
-    #[test]
-    fn test_comment_start() {
-        assert_eq!(comment_start("# comment"), Some(0));
-        assert_eq!(comment_start("echo 'hello' # comment"), Some(13));
-        assert_eq!(comment_start("echo \"#not_comment\" # comment"), Some(20));
-        assert_eq!(comment_start("#!/bin/bash"), None);
+    const BOM_RISK: &str = "0: HEADER: UTF-8 BOM stranded in PS1 head";
+    const SHEBANG_RISK: &str = "0: HEADER: shebang not on line 1";
+    const DATED: &str = "DATE-IN-COMMENT";
+
+    /// What `scan` says about these files, as `LINE: FINDING`, and how many files it read.
+    fn findings(files: &[(&str, &[u8])]) -> (Vec<String>, usize) {
+        let root = SourceFixture::new(false);
+        for (name, content) in files {
+            fs::write(root.file(name, ""), content).unwrap();
+        }
+        let (found, scanned) = scan(&[root.0.to_string_lossy().into_owned()]).unwrap();
+        let found = found
+            .iter()
+            .map(|(_, line, what)| format!("{line}: {what}"));
+        (found.collect(), scanned)
     }
 
     #[test]
-    fn test_python_date_attribution_vs_value() {
-        let text = r#"
-# Valid value: quote-led
-VERSION = "2026-10-06"
-SLUG = "release/2026-10-06"
-PREFIXED = "date-2026-10-06"
-
-# Invalid: prose attribution preceded by whitespace
-MSG = "Modified on 2026-10-06 by team"
-"#;
-        let tokens = tokenize_python(text);
-        let lines: Vec<&str> = text.split('\n').collect();
-        let date_rx = Regex::new(r"\b20[0-9]{2}-[01][0-9]-[0-3][0-9]\b").unwrap();
-
-        let mut string_violations = Vec::new();
-        for t in &tokens {
-            if t.is_string {
-                let s = &t.text;
-                for m in date_rx.find_iter(s) {
-                    let i = m.start();
-                    if i > 0
-                        && s[..i]
-                            .chars()
-                            .next_back()
-                            .is_some_and(|c| c.is_whitespace())
-                    {
-                        let nl_count = s[..i].matches('\n').count();
-                        let ln = t.start_line + nl_count;
-                        let snip = lines[ln - 1].trim();
-                        string_violations.push((ln, snip.to_string()));
-                    }
+    fn every_kind_of_file_gets_exactly_its_findings() {
+        const SHELLS: &[&str] = &["a.sh", "a.bash"];
+        const PLAIN: &[&str] = &["a.sh", "a.ps1"];
+        const UNITS: &[&str] = &["a.service", "a.socket", "a.container"];
+        const PY: &[&str] = &["a.py"];
+        let dated = |line: usize| format!("{line}: {DATED}: ");
+        let string = |line: usize| format!("{line}: DATE-IN-STRING: ");
+        let hard = |line: usize, what: &str| format!("{line}: HARDCODED-PORT/IP: {what}");
+        let tailnet = |line: usize, ip: &str| format!("{line}: HARDCODED-TAILNET-IP: {ip} ");
+        let bom = || BOM_RISK.to_string();
+        let shebang = || SHEBANG_RISK.to_string();
+        // The names one content is given, the content, and what each name's file must report.
+        let rows: Vec<(&[&str], &[u8], Vec<String>)> = vec![
+            (&["a.ps1"], b"\xef\xbb\xbfWrite-Host 1\n", vec![]),
+            (&["a.ps1"], b"#\xef\xbb\xbfWrite-Host 1\n", vec![bom()]),
+            (&["a.ps1"], b"# c\n\xef\xbb\xbfWrite-Host 1\n", vec![bom()]),
+            (PY, br"_BOM = b'\xef\xbb\xbf'", vec![]),
+            (SHELLS, b"#!/bin/bash\n# c\necho 'hi'\n", vec![]),
+            (SHELLS, b"#!/bin/bash\r\n# c\r\necho hi\r\n", vec![]),
+            (SHELLS, b"# sourced\nf() { echo 1; }\n", vec![]),
+            (SHELLS, b"# c\n#!/bin/bash\n", vec![shebang()]),
+            (SHELLS, b"\n#!/bin/bash\n", vec![shebang()]),
+            (SHELLS, b"\n# c\n#!/bin/bash\n", vec![shebang()]),
+            (SHELLS, b"# c\r\n#!/bin/bash\r\n", vec![shebang()]),
+            (
+                &["a.ps1", "a.py", "a.sh"],
+                b"\xef\xbb\xbf# on 2026-10-06\n",
+                vec![dated(1)],
+            ),
+            (
+                &["a.sh", "a.ps1", "a.toml", "a.yaml"],
+                b"a = 1\nb = \"2026-10-06\"\nc = \"# 2026-10-06\"\nd = \"on 2026-10-06\"\n\
+                  e = '#' # 2026-10-06\n# Last 2026-10-06",
+                vec![dated(5), dated(6)],
+            ),
+            (SHELLS, b"#!/x/2026-10-06/bash\n", vec![]),
+            (UNITS, b"# on 2026-10-06\n[Service]\nExecStart=/x\n", vec![]),
+            (
+                &["a.py", "a.sh", "a.service"],
+                b"# This file is GENERATED.\n#\n# x\n# DO NOT EDIT it.\n# 2026-10-06\nx=1\n",
+                vec![],
+            ),
+            (PLAIN, b"# DO NOT EDIT\n# 2026-10-06\n", vec![dated(2)]),
+            (PY, b"# DO NOT EDIT\n# 2026-10-06\n", vec![dated(2)]),
+            (
+                PY,
+                br#""""See https://example.com/2026-10-06/."""
+x = 10  # modified 2026-10-06 by dev
+def f():
+    """In "2026-10-06"."""
+class C:
+    """Example:
+    date = "2026-10-06"
+    """
+async def g():
+    """On 2026-10-06."""
+"#,
+                vec![dated(1), dated(2), dated(4), dated(7), dated(10), string(10)],
+            ),
+            (
+                PY,
+                br#"A = "2026-10-06"
+B = r"2026-10-06"
+C = "mios-release-2026-10-06.tar.gz"
+D = "See [archive](https://example.com/2026-10-06/index.html)"
+E = """2026-10-06 notes"""
+F = "Updated on 2026-10-06 by x"
+G = r"Updated on 2026-10-06"
+H = "See [snapshot 2026-10-06](https://example.com)"
+I = """
+Notice:
+    2026-10-06 notes
+"""
+"#,
+                vec![string(6), string(7), string(8), string(11)],
+            ),
+            (
+                PY,
+                br#"A = "http://localhost:9999/api"
+B = "10.1.2.3:8443"
+C = "localhost:65535"
+D = "localhost:65536 localhost:0"
+E = [8080, x[8080], -8540, +8540, 185409123, "[::1]:8080]", "::1 2001:db8::1", "http://localhost:80/api"]
+F = """http://localhost:9090"""
+G = f'''http://localhost:9090/status'''
+"#,
+                vec![
+                    hard(1, ":9999"),
+                    hard(2, ":8443"),
+                    hard(3, "localhost:65535"),
+                    hard(3, ":65535"),
+                    hard(7, ":9090"),
+                ],
+            ),
+            (
+                PLAIN,
+                b"nc -l :8080\nurl=\"http://localhost:9000/api\"\nx=127.0.0.1:53\nip=\"${X:-203.0.113.5}\"\n\
+                  x=${MIOS_PORT:-8080} [::1]:8080] [8080]\nx=3 + 8080 # :8080\n",
+                vec![
+                    hard(1, ":8080"),
+                    hard(2, "localhost:9000"),
+                    hard(2, ":9000"),
+                    hard(3, "127.0.0.1:53"),
+                    hard(4, "203.0.113.5"),
+                ],
+            ),
+            (
+                UNITS,
+                br"# was on :8080
+[Unit]
+Description=Runs on :8080 at 198.51.100.9
+[Service]
+Environment=HINTS=${MIOS_PORT_IGPU:-11436},${MIOS_PORT_WIN:-11450}
+ExecStart=/x --bind ${BIND:-0.0.0.0}:${PORT:-8080}
+ExecStart=/x --port 8080
+ExecStart=/x :8080
+ListenStream=0.0.0.0:8090
+ExecStart=/x \
+  :8081
+url = http://localhost:9999
+",
+                vec![hard(8, ":8080"), hard(9, ":8090"), hard(11, ":8081")],
+            ),
+            (
+                &["a.py", "a.sh"],
+                b"a='127.0.0.1 0.0.0.0 10.0.0.1 10.255.255.255 172.16.0.1 172.31.255.255 192.168.1.1'\n\
+                  b='8.8.8.8 1.1.1.1 198.51.100.1 172.15.255.1 172.32.0.1 192.167.1.1 192.169.1.1'\n\
+                  c='100.63.0.1 100.128.0.1 100.64.0.1 100.127.255.255'\n",
+                [tailnet(3, "100.64.0.1"), tailnet(3, "100.127.255.255")]
+                    .into_iter()
+                    .chain(
+                        "8.8.8.8 1.1.1.1 198.51.100.1 172.15.255.1 172.32.0.1 192.167.1.1 192.169.1.1"
+                            .split(' ')
+                            .map(|ip| hard(2, ip)),
+                    )
+                    .chain([hard(3, "100.63.0.1"), hard(3, "100.128.0.1")])
+                    .collect(),
+            ),
+            (
+                &["usr/share/mios/ventoy/autorun/a.sh"],
+                b"echo \"root:secret1\" | chpasswd\nchpasswd < /tmp/file\n",
+                vec!["1: PLAINTEXT-CHPASSWD: echo \"root:secret1\" | chpasswd".into()],
+            ),
+            (PLAIN, b"echo \"root:secret1\" | chpasswd\n", vec![]),
+            (
+                PY,
+                b"my_var_8540_suffix = 1\nclass A:\n class B:\n  def f(self):\n   '''Made 2026-10-06.'''\n",
+                vec![dated(5), string(5)],
+            ),
+            (PY, b"def broken(\n   x = 1\n# unclosed\n", vec![]),
+            (PY, b"\x00\xff\xfe\x01\x80\x99\xaa\n", vec![]),
+            (
+                PY,
+                b"s = \"\"\"\xf0\x9f\x98\x80\non 2026-10-06\n",
+                vec![string(2)],
+            ),
+        ];
+        let mut wrong = Vec::new();
+        let mut check = |names: &[&str], content: &[u8], wanted: &[String]| {
+            for name in names {
+                let (found, scanned) = findings(&[(name, content)]);
+                let same = found.len() == wanted.len()
+                    && found.iter().zip(wanted).all(|(f, w)| f.starts_with(w));
+                if !same || scanned != 1 {
+                    let content = String::from_utf8_lossy(content);
+                    wrong.push(format!(
+                        "{name}: {content}\nfound {found:#?}\nnot {wanted:#?}"
+                    ));
                 }
             }
+        };
+        for (names, content, wanted) in &rows {
+            check(names, content, wanted);
         }
-
-        assert_eq!(string_violations.len(), 1);
-        assert!(string_violations[0]
-            .1
-            .contains("Modified on 2026-10-06 by team"));
+        // Only a byte order mark wholly inside the first 256 bytes breaks the script.
+        for (offset, wanted) in [(50, true), (253, true), (254, false), (300, false)] {
+            let content = [&vec![b'#'; offset], BOM, b"Write-Host 1"].concat();
+            check(&["a.ps1"], &content, &vec![bom(); wanted.into()]);
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]
-    fn test_python_docstring_detection() {
-        let text = r#"
-"""Module docstring 2026-10-06."""
-
-def compute():
-    """Function docstring 2026-10-06."""
-    return 42
-
-class Runner:
-    """Class docstring 2026-10-06."""
-    pass
-"#;
-        let tokens = tokenize_python(text);
-        let docstrings: Vec<&PyToken> = tokens.iter().filter(|t| t.is_docstring).collect();
-        assert_eq!(docstrings.len(), 3);
-        assert!(docstrings[0].text.contains("Module docstring"));
-        assert!(docstrings[1].text.contains("Function docstring"));
-        assert!(docstrings[2].text.contains("Class docstring"));
-    }
-
-    #[test]
-    fn test_port_patterns() {
-        let allowlist = Allowlist {
-            exempt_files: Vec::new(),
-            exempt_patterns: Vec::new(),
-            exempt_patterns_rx: Vec::new(),
-        };
-        let port_patterns = vec![
-            Regex::new(r"localhost:(\d+)").unwrap(),
-            Regex::new(r"127\.0\.0\.1:(\d+)").unwrap(),
-            Regex::new(r":(\d{4,5})\b").unwrap(),
-        ];
-        let ip_pattern = Regex::new(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b").unwrap();
-
-        let text = "nc -l :8080\ncurl http://localhost:9000/api\n";
-        let violations =
-            check_ports_ips_generic(text, false, &allowlist, &port_patterns, &ip_pattern);
-        assert!(!violations.is_empty());
-        assert!(violations.iter().any(|(_, s)| s == ":8080"));
-        assert!(violations.iter().any(|(_, s)| s == "localhost:9000"));
-
-        // Bracketed IPv6 should not trigger port violation
-        let v_bracketed = check_ports_ips_generic(
-            "[::1]:8080]",
-            false,
-            &allowlist,
-            &port_patterns,
-            &ip_pattern,
+    fn the_allowlist_exempts_whole_numbers_and_listed_files_only() {
+        let settings: &[u8] = br"[security.nohc_allowlist]
+exempt_files = ['f0\.py$', '.*\.service$']
+exempt_patterns = ['9090', 'localhost:80(?![0-9])', '203\.0\.113']
+";
+        let (found, scanned) = findings(&[
+            ("usr/share/mios/mios.toml", settings),
+            ("f0.py", b"U = 'localhost:8001' # 2026-10-06\n"),
+            ("f1.service", b"ListenStream=0.0.0.0:9999\n"),
+            (
+                "f2.sh",
+                b"a=:9090\nb=203.0.113.5\nc=localhost:80/api\nd=localhost:8001\ne=:19090\n",
+            ),
+        ]);
+        let mut found: Vec<_> = found.iter().map(String::as_str).collect();
+        found.sort_unstable();
+        assert_eq!(scanned, 4);
+        assert_eq!(
+            found,
+            [
+                "1: DATE-IN-COMMENT: # 2026-10-06",
+                "4: HARDCODED-PORT/IP: :8001",
+                "4: HARDCODED-PORT/IP: localhost:8001",
+                "5: HARDCODED-PORT/IP: :19090"
+            ]
         );
-        assert!(v_bracketed.is_empty());
-
-        // Systemd unit directives vs comments
-        let unit_bad = "[Service]\nExecStart=/usr/bin/daemon :8080\n";
-        let v_unit =
-            check_ports_ips_generic(unit_bad, true, &allowlist, &port_patterns, &ip_pattern);
-        assert!(!v_unit.is_empty());
-
-        let unit_comment =
-            "# Historical note: previously ran on :8080\n[Service]\nExecStart=/usr/bin/daemon\n";
-        let v_comment =
-            check_ports_ips_generic(unit_comment, true, &allowlist, &port_patterns, &ip_pattern);
-        assert!(v_comment.is_empty());
     }
 
     #[test]
-    fn test_ventoy_chpasswd() {
-        let chpasswd_rx =
-            Regex::new(r#"echo\s+["'][a-zA-Z0-9_-]+:[a-zA-Z0-9_-]+["']\s*\|\s*chpasswd"#).unwrap();
-        let bad = "echo 'admin:secret123' | chpasswd";
-        assert!(chpasswd_rx.is_match(bad));
-
-        let good = "chpasswd < /tmp/file";
-        assert!(!chpasswd_rx.is_match(good));
-    }
-
-    #[test]
-    fn test_unclosed_multibyte_string_no_panic() {
-        let text = "s = \"\"\"😀\n";
-        let tokens = tokenize_python(text);
-        assert!(!tokens.is_empty());
-        let str_tok = tokens.iter().find(|t| t.is_string);
-        assert!(str_tok.is_some());
-        assert_eq!(str_tok.unwrap().text, "\"\"\"😀\n");
-    }
-
-    #[test]
-    fn test_fstring_triple_quote_port_flagged() {
-        let text = "def f(): return f'''http://localhost:9090'''\n";
-        let tokens = tokenize_python(text);
-        let lines: Vec<&str> = text.split('\n').collect();
-        let allowlist = Allowlist {
-            exempt_files: Vec::new(),
-            exempt_patterns: Vec::new(),
-            exempt_patterns_rx: Vec::new(),
-        };
-        let port_patterns = vec![
-            Regex::new(r"localhost:(\d+)").unwrap(),
-            Regex::new(r"127\.0\.0\.1:(\d+)").unwrap(),
-            Regex::new(r":(\d{4,5})\b").unwrap(),
+    fn documents_and_empty_files_are_not_scanned() {
+        let files: &[(&str, &[u8])] = &[
+            ("README.txt", b"text"),
+            ("data.csv", b"1,2"),
+            ("a.py", b""),
+            ("a.sh", b""),
         ];
-        let ip_pattern = Regex::new(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b").unwrap();
-        let violations =
-            check_ports_ips_py(&tokens, &lines, &allowlist, &port_patterns, &ip_pattern);
-        assert!(!violations.is_empty());
-        assert!(violations.iter().any(|(_, s)| s.contains("9090")));
+        assert_eq!(findings(files), (vec![], 0));
     }
 }

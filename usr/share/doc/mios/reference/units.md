@@ -41,6 +41,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-bootc-switch.path` | `usr/lib/systemd/system` | MiOS' watch for Forgejo Runner build output -> bootc switch |
 | `mios-bootc-switch.service` | `usr/lib/systemd/system` | MiOS' bootc-switch from local build sentinel |
 | `mios-bound-images-firstboot.service` | `usr/lib/systemd/system` | First-boot Bound Images Provisioner |
+| `mios-bound-images-firstboot.timer` | `usr/lib/systemd/system` | Retry first-boot bound-image provisioning |
 | `mios-cdi-detect.service` | `usr/lib/systemd/system` | MiOS' CDI spec detection (WSL vs bare metal vs VM) |
 | `mios-ceph-bootstrap.service` | `usr/lib/systemd/system` | MiOS' Ceph Cluster Bootstrap |
 | `mios-ceph-snap.service` | `usr/lib/systemd/system` | MiOS CephFS Subvolume Snapshot Service |
@@ -115,7 +116,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-headscale-firstboot.service` | `usr/lib/systemd/system` | MiOS' Headscale mesh VPN coordinator first-boot config generator |
 | `mios-headscale.container` | `usr/share/containers/systemd` | MiOS' Headscale Mesh VPN Control Plane Coordinator |
 | `mios-heavy-engine.service` | `usr/lib/systemd/system` | MiOS' heavy engine image projection |
-| `mios-hermes-browser-worker.service` | `usr/lib/systemd/system` | MiOS' Hermes-Browser-Worker (ChromeDev CDP :9223 for the worker) |
+| `mios-hermes-browser-worker.service` | `usr/lib/systemd/system` | MiOS' Hermes-Browser-Worker (ChromeDev CDP :${MIOS_PORTS_CHROME_CDP_WORKER} for the worker) |
 | `mios-hermes-browser.service` | `usr/lib/systemd/system` | MiOS' Hermes-Browser (ChromeDev w/ CDP for Hermes-Agent) |
 | `mios-hermes-firstboot.service` | `usr/lib/systemd/system` | MiOS' Hermes-Agent first-boot config + key generation |
 | `mios-hermes-tail.service` | `usr/lib/systemd/system` | MiOS' Hermes journal tail (in-flight status -> OWUI emitter) |
@@ -225,7 +226,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-searxng.container` | `usr/share/containers/systemd` | MiOS' SearXNG metasearch (privacy-respecting search proxy) |
 | `mios-secret-init.service` | `usr/lib/systemd/system` | MiOS Quadlet Secrets Environment Initialization |
 | `mios-security-report.service` | `usr/lib/systemd/system` | MiOS': security report |
-| `mios-security-report.timer` | `usr/lib/systemd/system` | MiOS': daily security report |
+| `mios-security-report.timer` | `usr/lib/systemd/system` | MiOS': hourly security report |
 | `mios-self-heal.service` | `usr/lib/systemd/system` | MiOS Autonomous Self-Healing Code Remediation Agent |
 | `mios-selinux-init.service` | `usr/lib/systemd/system` | MiOS' SELinux Policy Loader |
 | `mios-session-resume.service` | `usr/lib/systemd/user` | MiOS desktop resume: what was open opens again where it was ([desktop.resume]) |
@@ -327,5 +328,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (319 unit(s)) -->
+<!-- derived from tracked unit files (320 unit(s)) -->
 <!-- /MIOS-GEN:units -->

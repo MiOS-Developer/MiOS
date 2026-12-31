@@ -193,3 +193,29 @@ pub fn run_capture(args: &[String]) -> i32 {
     }
     i32::from(failed > 0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn good_rows_reach_both_files_and_bad_ones_neither() {
+        let dir = tempfile::tempdir().unwrap();
+        let tsv = dir.path().join("v.tsv");
+        let json = dir.path().join("v.tsv.json");
+        for bad in [["", "1", ""], ["a", " ", ""], ["a\tb", "1", ""], ["a", "1\n2", ""], ["a", "1", "x\ry"]] {
+            assert!(record(&tsv, bad[0], bad[1], bad[2], "now").is_err(), "{bad:?}");
+        }
+        assert_eq!(run_record(&["only".into()]), 2);
+        assert!(!tsv.exists() && !json.exists());
+
+        record(&tsv, "kernel", "6.1", "from base", "now").unwrap();
+        record(&tsv, "mios", "1.0", "", "later").unwrap();
+        let written = fs::read_to_string(&tsv).unwrap();
+        assert_eq!(written, format!("{HEADER}\nkernel\t6.1\tfrom base\tnow\nmios\t1.0\t\tlater\n"));
+        let listed: serde_json::Value = serde_json::from_str(&fs::read_to_string(&json).unwrap()).unwrap();
+        assert_eq!(listed[0]["component"], "kernel");
+        assert_eq!(listed[1]["recorded_at"], "later");
+        assert_eq!(listed.as_array().unwrap().len(), 2);
+    }
+}

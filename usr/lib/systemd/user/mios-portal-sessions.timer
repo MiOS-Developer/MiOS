@@ -3,6 +3,7 @@
 [Unit]
 Description=MiOS session inventory refresh for the Portal home
 ConditionGroup=mios-ai
+ConditionUser=!mios-ai
 
 [Timer]
 OnActiveSec=5s

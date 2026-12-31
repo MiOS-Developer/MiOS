@@ -108,6 +108,19 @@ case "${MIOS_PGVECTOR_LISTEN_LOOPBACK:-true}" in
     false|False|FALSE|0|no|off) export MIOS_PG_BIND_ADDR="${MIOS_NETWORK_BIND_ALL:-0.0.0.0}" ;;
     *)                          export MIOS_PG_BIND_ADDR="${MIOS_NETWORK_LOOPBACK:-127.0.0.1}" ;;
 esac
+# Off-loopback bind needs a non-default password ([pgvector].offbox_require_password / default_passwords); else stay on loopback.
+if [[ "${MIOS_PG_BIND_ADDR}" != "${MIOS_NETWORK_LOOPBACK:-127.0.0.1}" ]]; then
+    case "${MIOS_PGVECTOR_OFFBOX_REQUIRE_PASSWORD:-true}" in
+        false|False|FALSE|0|no|off) ;;
+        *)
+            _pw="${MIOS_PGVECTOR_PASS-}"
+            if [[ -z "$_pw" || " ${MIOS_PGVECTOR_DEFAULT_PASSWORDS//,/ } " == *" $_pw "* ]]; then
+                echo "userenv: refusing off-loopback pgvector bind without a non-default [pgvector].pass; using loopback" >&2
+                export MIOS_PG_BIND_ADDR="${MIOS_NETWORK_LOOPBACK:-127.0.0.1}"
+            fi
+            unset _pw ;;
+    esac
+fi
 
 _mios_legacy_get() {
     local file="$1" key="$2"

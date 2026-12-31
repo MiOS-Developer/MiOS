@@ -68,8 +68,9 @@ fn bake() -> Check {
         true => (QUADLETS, "Container"),
         false => (UNITS, "Service"),
     };
-    let mut copied =
-        files(r"^(usr/lib/sysusers\.d|automation/(lib/|33-generate-q|34-render-q|48-mios-d))");
+    let mut copied = files(
+        r"^(usr/lib/sysusers\.d|tools/lib/(miosd|native)\.sh|automation/(lib/|33-generate-q|34-render-q|48-mios-d))",
+    );
     copied.extend([TOML, "usr/lib/mios/log.sh"]);
     let (build, image, bin) = (tree(&copied), tree(&[TOML]), tempfile::tempdir()?);
     let find = |unit: &str| image.path().join(kind(unit).0).join(unit);

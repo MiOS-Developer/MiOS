@@ -1,6 +1,9 @@
 // AI-hint: Scrapes one web page to markdown JSON through the local Firecrawl API, falling back to mios-crawl, then mios-web-extract.
 // AI-related: usr/libexec/mios/mios-firecrawl, usr/libexec/mios/mios-crawl, usr/libexec/mios/mios-web-extract
-use crate::support::{self, Json, Outcome};
+use crate::{
+    shared::mios_public_web::{self, WEB},
+    support::{self, Json, Outcome},
+};
 use std::{
     net::{TcpStream, ToSocketAddrs},
     time::{Duration, Instant},
@@ -364,6 +367,16 @@ fn fallback_extract(url: &str, max_chars: i64) -> Option<Json> {
     ]))
 }
 
+/// Why the URL is not opened at all.
+fn refused(url: &str) -> Option<String> {
+    let lower = url.to_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        return Some("pass a concrete http(s) URL, not a query".into());
+    }
+    let refusal = mios_public_web::check(&WEB, url).err()?;
+    Some(refusal.to_string())
+}
+
 fn main(args: &[String]) -> i32 {
     let (url, max_chars, timeout) = match parse(args) {
         Ok(Some(asked)) => asked,
@@ -377,9 +390,7 @@ fn main(args: &[String]) -> i32 {
             return 2;
         }
     };
-    let lower = url.to_lowercase();
-    if !lower.starts_with("http://") && !lower.starts_with("https://") {
-        let error = "pass a concrete http(s) URL, not a query".into();
+    if let Some(error) = refused(&url) {
         let refusal = dict([
             ("success", Json::Bool(false)),
             ("engine", Json::Str("firecrawl".into())),
@@ -533,6 +544,18 @@ mod tests {
                 .map(|asked| asked.map(|(url, chars, seconds)| (url.to_owned(), chars, seconds)))
                 .map_err(str::to_owned);
             assert_eq!(parsed, expected, "{args:?}");
+        }
+        let inside = "127.0.0.1 is an address inside this machine or its networks; the web reader opens only public \
+                      pages ([security].web_fetch_private_hosts names exceptions)";
+        for (url, expected) in [
+            ("a query", Some("pass a concrete http(s) URL, not a query")),
+            ("HTTP://127.0.0.1:1/f", Some(inside)),
+            ("https://1.1.1.1/f", None),
+        ] {
+            assert_eq!(refused(url).as_deref(), expected, "{url}");
+            if expected.is_some() {
+                assert_eq!(main(&[url.to_owned()]), 64, "{url}");
+            }
         }
         // Python's line ends; a failed command or invalid UTF-8 is refused.
         for (script, expected) in [

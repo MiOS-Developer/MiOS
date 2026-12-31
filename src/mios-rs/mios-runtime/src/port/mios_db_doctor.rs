@@ -708,6 +708,19 @@ mod tests {
             let names: Vec<_> = fields.iter().map(|field| field.0.as_str()).collect();
             assert_eq!(names.join(" "), keys);
         }
+        for (line, status, detail) in [
+            ("--mock", "healthy", r#""corrupted_blocks": 0"#),
+            (
+                "--mock --repair",
+                "repaired",
+                r#""action": "reindex_database""#,
+            ),
+        ] {
+            let (report, sound) = asked(line).diagnose().unwrap();
+            let postgres = report.get("postgres").unwrap();
+            assert!(sound && shown(postgres, "status") == Some(status), "{line}");
+            assert!(postgres.pretty(2, false, true).contains(detail), "{line}");
+        }
         assert!(summary(&report).starts_with(
             "[mios-db-doctor] Mode: REPAIR | Status: HEALTHY\n[mios-db-doctor] Checked 2 SQLite databases:\n  - /var/lib/mios/kanban.sqlite: healthy ("
         ));
@@ -754,17 +767,62 @@ mod tests {
             let db = rusqlite::Connection::open(&path).unwrap();
             db.execute_batch("CREATE TABLE t(a);").unwrap();
             assert!(given.find_sqlite().contains(&path), "{path:?}");
+            let before = fs::read(&path).unwrap();
             assert!(given.diagnose().unwrap().1, "{path:?}");
+            let row = Json::Dict(given.repair_sqlite(&path).unwrap());
+            assert_eq!(shown(&row, "action"), Some("none_needed"));
+            assert!(shown(&row, "message").unwrap().contains("skipping repair"));
+            let row = Json::Dict(given.check_sqlite(&path));
+            for check in ["quick_check", "integrity_check"] {
+                assert_eq!(shown(&row, check), Some("ok"), "{path:?}");
+            }
+            assert_eq!(fs::read(&path).unwrap(), before, "{path:?}");
             assert!(
                 sqlite(&path, true, "CREATE TABLE u(a);").is_err(),
                 "{path:?}"
             );
         }
+        // No copy is made of a healthy database.
+        assert_eq!(fs::read_dir(&sound).unwrap().count(), 2);
     }
 
     #[test]
-    fn an_index_that_lost_a_row_is_repaired() {
+    fn damage_is_repaired_or_reported_beside_a_copy() {
         let dir = tempfile::tempdir().unwrap();
+        // The first page of the table is overwritten.
+        let path = dir.path().join("damaged.db");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT); CREATE INDEX i ON t(a);
+             INSERT INTO t(a) VALUES('x'),('y'),('z');",
+        )
+        .unwrap();
+        drop(db);
+        let mut damaged = fs::read(&path).unwrap();
+        damaged[4096..4352].copy_from_slice(&[0xde, 0xad, 0xbe, 0xef].repeat(64));
+        fs::write(&path, &damaged).unwrap();
+        let args = [
+            "--db-type",
+            "sqlite",
+            "--sqlite-path",
+            path.to_str().unwrap(),
+        ];
+        assert_eq!(main(&args.map(String::from)), 1);
+        let mut given = asked("--db-type sqlite");
+        given.sqlite_paths = vec![path.to_str().unwrap().into()];
+        let row = Json::Dict(given.check_sqlite(&path));
+        assert_eq!(shown(&row, "status"), Some("corrupt"));
+        assert!(matches!(row.get("errors"), Some(Json::List(errors)) if !errors.is_empty()));
+        let row = Json::Dict(given.repair_sqlite(&path).unwrap());
+        let sound = healthy(&Json::Dict(given.check_sqlite(&path)));
+        let status = if sound { "repaired" } else { "unrecoverable" };
+        assert_eq!(shown(&row, "status"), Some(status));
+        let copy = fs::read(shown(&row, "backup_path").unwrap()).unwrap();
+        assert!(copy == damaged, "the copy is not the damaged file");
+        let repair = [&args[..], &["--repair"]].concat();
+        let code = main(&repair.into_iter().map(String::from).collect::<Vec<_>>());
+        assert_eq!(code, i32::from(!sound));
+
         let path = dir.path().join("x.db");
         let db = rusqlite::Connection::open(&path).unwrap();
         db.execute_batch(

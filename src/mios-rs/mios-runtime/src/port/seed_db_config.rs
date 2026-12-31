@@ -41,7 +41,7 @@ pub const SECTIONS: &str = "\
     supply_chain system tailscale tasks template_exclude template_gate template_registry \
     template_script_rules template_validation templates templates_parity terminal testing \
     testlib tests theme tools ttyd tune typing uki unit_bases unit_projection unit_templates \
-    units updates urls user user_preset user_units variants verify_snapshot verity versions vfio \
+    units updates urls user user_units variants verify_snapshot verity versions vfio \
     virt vm web_research windows windows_quadlets worker_tools workspace wsl2";
 
 /// The sections also kept in system_config, one row per key.
@@ -727,6 +727,51 @@ mod tests {
         ] {
             assert_eq!(whole(Some(&value)).ok(), expected, "{value}");
         }
+    }
+
+    #[test]
+    fn from_test_mios_firstboot_seeders() {
+        let shipped = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let text = std::fs::read_to_string(shipped).unwrap();
+        let mut whole: Table = text.parse().unwrap();
+        let secret = mios_resolver::names::secret_projection(&Value::Table(whole.clone())).0;
+        assert!(secret.contains("identity.default_password"));
+
+        // Every section of the shipped file is stored whole, but for its credentials.
+        for path in &secret {
+            let (parents, leaf) = path.rsplit_once('.').unwrap();
+            let table = parents.split('.').fold(&mut whole, |table, key| {
+                table.get_mut(key).unwrap().as_table_mut().unwrap()
+            });
+            table.remove(leaf);
+        }
+        let mut expected = Vec::new();
+        for (scope, table) in &whole {
+            for (key, value) in table.as_table().into_iter().flatten() {
+                if scope != "verbs" || (key != "_defaults" && value.is_table()) {
+                    expected.push((scope.as_str(), key.as_str(), json(value).unwrap()));
+                }
+            }
+        }
+        let data = load(shipped).unwrap();
+        assert!(
+            rows(&data).unwrap() == expected,
+            "a shipped section is not stored whole"
+        );
+
+        // Without the list of credentials the password would be stored.
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let list = whole["security"].as_table_mut().unwrap();
+        list.insert("secret_keys".into(), Value::Table(Table::new()));
+        let identity = whole["identity"].as_table_mut().unwrap();
+        identity.insert("default_password".into(), "hunter2".into());
+        std::fs::write(file.path(), whole.to_string()).unwrap();
+        let data = load(&file.path().to_string_lossy()).unwrap();
+        let password = ("identity", "default_password", json!("hunter2"));
+        assert!(rows(&data).unwrap().contains(&password));
     }
 
     #[test]

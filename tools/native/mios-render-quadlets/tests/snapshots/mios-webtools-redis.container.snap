@@ -29,6 +29,7 @@ WantedBy=multi-user.target default.target
 
 [Service]
 Delegate=yes
+NFTSet=cgroup:inet:mios_isolation:svc_webtools_redis
 Restart=on-failure
 RestartSec=10s
 TimeoutStartSec=60s

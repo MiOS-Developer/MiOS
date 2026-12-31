@@ -28,9 +28,7 @@ belong to the same deployment and rollback.
    here starts at HyprGlass 1.3.0 (`11c0dd6a3f8ce7ecfb22471a67931244b24ce367`).
 
 ```sh
-python3 tests/test-hyprglass-surface-decorations.py
-python3 tests/test-hyprglass-edge-pass.py
-python3 tests/test-hypr3d-glass-snapshot-scope.py
+(cd src/mios-rs && cargo test -p mios-tests hyprland_and_3d)   # glass.rs and live/shaderglass.rs
 mios-gen build-hyprland --root "$PWD" --srpm "$SRPM" --out "$OUT" --check
 ```
 

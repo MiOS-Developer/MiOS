@@ -578,7 +578,27 @@ mod tests {
             (text, meta.mode(), meta.mtime(), meta.mtime_nsec())
         };
         let before = state();
-        call(&["create", volume, "--name", "s1"]).unwrap();
+        for name in 0..30 {
+            fs::write(root.join(format!("d/{name}")), "kept").unwrap();
+        }
+        // One slow run on a busy machine says nothing, so the fastest of five is held to the target.
+        let fastest = |action: &str, latency: &str| {
+            let run = |n: u8| {
+                let name = format!("s{n}");
+                let shown = call(&[action, volume, "--name", &name, "--json"]).unwrap();
+                let shown = Json::parse(&shown).unwrap();
+                let Some(Json::Float(ms)) = shown.get(latency) else {
+                    panic!("no {latency}: {shown:?}")
+                };
+                let in_time = shown.get("meets_latency_sla");
+                assert_eq!(in_time, Some(&Json::Bool(*ms < 10.0)), "{action} {ms}");
+                *ms
+            };
+            let best = (1..=5).map(run).fold(f64::MAX, f64::min);
+            assert!(best < 10.0, "{action} took {best} ms");
+        };
+        fastest("create", "creation_latency_ms");
+        fs::remove_file(root.join("d/7")).unwrap();
         fs::remove_file(&file).unwrap();
         fs::write(&file, "new").unwrap();
         fs::write(root.join("extra"), "").unwrap();
@@ -588,6 +608,9 @@ mod tests {
             shown.get("status").and_then(Json::as_str),
             Some("rolled_back")
         );
+        assert_eq!(state(), before);
+        assert_eq!(fs::read_to_string(root.join("d/7")).unwrap(), "kept");
+        fastest("rollback", "rollback_latency_ms");
         assert_eq!(state(), before);
         assert_eq!(
             fs::read_link(root.join("d/dangling")).unwrap(),
@@ -651,6 +674,15 @@ mod tests {
             "[mios-ceph-snap] Pruned 3 snapshots, 2 remaining"
         );
         assert_eq!(sorted(&snaps), [".p3.meta.json", "a-link", "p3"]);
+        fs::remove_file(snaps.join("a-link")).unwrap();
+        for name in 0..25 {
+            fs::create_dir(snaps.join(format!("q{name}"))).unwrap();
+        }
+        let day = ["--hourly", "12", "--daily", "7", "--weekly", "4"];
+        assert_eq!(
+            call(&[&["prune", volume][..], &day].concat()).unwrap(),
+            "[mios-ceph-snap] Pruned 14 snapshots, 12 remaining"
+        );
     }
 
     #[test]

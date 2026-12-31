@@ -8,7 +8,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
-const EXEMPT_VALUES: [&str; 10] = ["", "true", "false", "0", "1", "80", "443", "8080", "53", "22"];
+const EXEMPT_VALUES: [&str; 10] = [
+    "", "true", "false", "0", "1", "80", "443", "8080", "53", "22",
+];
 const KEEP_DISTINCT_MIN_REASON: usize = 20;
 const CAP: usize = 15;
 
@@ -58,7 +60,10 @@ pub fn parse_aliases(text: &str) -> Vec<Alias> {
             continue;
         };
         let rest = parts[2..].join("\t");
-        let reason = rest.split_once('#').map(|(_, r)| r.trim().to_string()).unwrap_or_default();
+        let reason = rest
+            .split_once('#')
+            .map(|(_, r)| r.trim().to_string())
+            .unwrap_or_default();
         rows.push(Alias {
             canonical: parts[0].trim().to_string(),
             alias: parts[1].trim().to_string(),
@@ -125,9 +130,19 @@ fn rep(names: &BTreeSet<String>, sources: &BTreeMap<String, String>) -> String {
             let body: String = path
                 .to_uppercase()
                 .chars()
-                .map(|c| if c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_' { c } else { '_' })
+                .map(|c| {
+                    if c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
                 .collect();
-            let canon = if body.starts_with("MIOS_") { body } else { format!("MIOS_{body}") };
+            let canon = if body.starts_with("MIOS_") {
+                body
+            } else {
+                format!("MIOS_{body}")
+            };
             if names.contains(&canon) {
                 return canon;
             }
@@ -152,7 +167,9 @@ pub fn live_groups(
     }
     let distinct: Vec<(&str, &str)> = aliases
         .iter()
-        .filter(|r| r.disposition == "keep-distinct" && r.reason.chars().count() >= KEEP_DISTINCT_MIN_REASON)
+        .filter(|r| {
+            r.disposition == "keep-distinct" && r.reason.chars().count() >= KEEP_DISTINCT_MIN_REASON
+        })
         .map(|r| (r.canonical.as_str(), r.alias.as_str()))
         .collect();
     let mut groups = BTreeMap::new();
@@ -163,7 +180,10 @@ pub fn live_groups(
         }
         let mut decls: BTreeMap<Shape, BTreeSet<String>> = BTreeMap::new();
         for k in keys {
-            decls.entry(shape(k, sources)).or_default().insert(k.to_string());
+            decls
+                .entry(shape(k, sources))
+                .or_default()
+                .insert(k.to_string());
         }
         if decls.len() < 2 {
             continue;
@@ -177,8 +197,11 @@ pub fn live_groups(
             })
             .map(|(_, b)| shape(b, sources))
             .collect();
-        let residual: Vec<&BTreeSet<String>> =
-            decls.iter().filter(|(i, _)| !explained.contains(*i)).map(|(_, n)| n).collect();
+        let residual: Vec<&BTreeSet<String>> = decls
+            .iter()
+            .filter(|(i, _)| !explained.contains(*i))
+            .map(|(_, n)| n)
+            .collect();
         if residual.len() > 1 {
             let mut reps: Vec<String> = residual.iter().map(|n| rep(n, sources)).collect();
             reps.sort();
@@ -187,7 +210,10 @@ pub fn live_groups(
             coincidental += 1;
         }
     }
-    Live { groups, coincidental }
+    Live {
+        groups,
+        coincidental,
+    }
 }
 
 fn unesc(text: &str) -> String {
@@ -196,10 +222,22 @@ fn unesc(text: &str) -> String {
     while let Some(c) = it.next() {
         if c == '\\' {
             match it.peek() {
-                Some('t') => { out.push('\t'); it.next(); }
-                Some('r') => { out.push('\r'); it.next(); }
-                Some('#') => { out.push('#'); it.next(); }
-                Some('\\') => { out.push('\\'); it.next(); }
+                Some('t') => {
+                    out.push('\t');
+                    it.next();
+                }
+                Some('r') => {
+                    out.push('\r');
+                    it.next();
+                }
+                Some('#') => {
+                    out.push('#');
+                    it.next();
+                }
+                Some('\\') => {
+                    out.push('\\');
+                    it.next();
+                }
                 _ => out.push(c),
             }
         } else {
@@ -221,7 +259,9 @@ pub fn parse_ledger(text: &str) -> Result<Ledger, String> {
         let n = i + 1;
         if let Some(rest) = raw.strip_prefix("#!ceiling\t") {
             ceiling = Some(
-                rest.trim().parse::<usize>().map_err(|_| format!("ledger line {n}: malformed #!ceiling directive"))?,
+                rest.trim()
+                    .parse::<usize>()
+                    .map_err(|_| format!("ledger line {n}: malformed #!ceiling directive"))?,
             );
             continue;
         }
@@ -230,12 +270,19 @@ pub fn parse_ledger(text: &str) -> Result<Ledger, String> {
         }
         let parts: Vec<&str> = raw.split('\t').collect();
         if parts.len() != 3 {
-            return Err(format!("ledger line {n}: expected 3 tab-separated fields, found {}", parts.len()));
+            return Err(format!(
+                "ledger line {n}: expected 3 tab-separated fields, found {}",
+                parts.len()
+            ));
         }
         let declared = parts[1]
             .parse::<usize>()
             .map_err(|_| format!("ledger line {n}: key_count field is not an integer"))?;
-        let mut keys: Vec<String> = parts[2].split(',').filter(|k| !k.is_empty()).map(String::from).collect();
+        let mut keys: Vec<String> = parts[2]
+            .split(',')
+            .filter(|k| !k.is_empty())
+            .map(String::from)
+            .collect();
         if declared != keys.len() {
             return Err(format!(
                 "ledger line {n}: key_count {declared} disagrees with the {} keys listed",
@@ -253,11 +300,20 @@ fn emit(msg: &str) {
 }
 
 /// Verdict lines (without prefix). Empty means pass. Without a ledger every live group is a violation.
-pub fn verdict(live: &Live, ledger: Option<&Ledger>, sources: &BTreeMap<String, String>, nenv: usize) -> Vec<String> {
+pub fn verdict(
+    live: &Live,
+    ledger: Option<&Ledger>,
+    sources: &BTreeMap<String, String>,
+    nenv: usize,
+) -> Vec<String> {
     let mut out = Vec::new();
     let empty = BTreeMap::new();
     let base = ledger.map(|l| &l.rows).unwrap_or(&empty);
-    let new_groups: Vec<&String> = live.groups.keys().filter(|v| !base.contains_key(*v)).collect();
+    let new_groups: Vec<&String> = live
+        .groups
+        .keys()
+        .filter(|v| !base.contains_key(*v))
+        .collect();
     for val in new_groups.iter().take(CAP) {
         out.push(format!(
             "NEW duplicate-value group, not on the ratchet ledger: '{}' is declared by {} -- collapse it to one declaration, or, only if they are distinct facts, register the pair keep-distinct with its reason in value-aliases.tsv",
@@ -266,16 +322,30 @@ pub fn verdict(live: &Live, ledger: Option<&Ledger>, sources: &BTreeMap<String, 
         ));
     }
     if new_groups.len() > CAP {
-        out.push(format!("... and {} further new groups", new_groups.len() - CAP));
+        out.push(format!(
+            "... and {} further new groups",
+            new_groups.len() - CAP
+        ));
     }
     let mut grown = Vec::new();
     let mut shrunk = Vec::new();
     for (val, keys) in &live.groups {
-        let Some(had_keys) = base.get(val) else { continue };
+        let Some(had_keys) = base.get(val) else {
+            continue;
+        };
         let have: BTreeMap<Shape, &String> = keys.iter().map(|k| (shape(k, sources), k)).collect();
-        let had: BTreeMap<Shape, &String> = had_keys.iter().map(|k| (shape(k, sources), k)).collect();
-        let added: Vec<String> = have.iter().filter(|(s, _)| !had.contains_key(*s)).map(|(_, k)| (*k).clone()).collect();
-        let removed: Vec<String> = had.iter().filter(|(s, _)| !have.contains_key(*s)).map(|(_, k)| (*k).clone()).collect();
+        let had: BTreeMap<Shape, &String> =
+            had_keys.iter().map(|k| (shape(k, sources), k)).collect();
+        let added: Vec<String> = have
+            .iter()
+            .filter(|(s, _)| !had.contains_key(*s))
+            .map(|(_, k)| (*k).clone())
+            .collect();
+        let removed: Vec<String> = had
+            .iter()
+            .filter(|(s, _)| !have.contains_key(*s))
+            .map(|(_, k)| (*k).clone())
+            .collect();
         if !added.is_empty() {
             grown.push((val, added));
         }
@@ -284,20 +354,40 @@ pub fn verdict(live: &Live, ledger: Option<&Ledger>, sources: &BTreeMap<String, 
         }
     }
     for (val, added) in grown.iter().take(CAP) {
-        out.push(format!("group '{}' GREW: {} now also declare it", val, added.join(", ")));
+        out.push(format!(
+            "group '{}' GREW: {} now also declare it",
+            val,
+            added.join(", ")
+        ));
     }
     if grown.len() > CAP {
-        out.push(format!("... and {} further grown groups", grown.len() - CAP));
+        out.push(format!(
+            "... and {} further grown groups",
+            grown.len() - CAP
+        ));
     }
-    let gone: Vec<&String> = base.keys().filter(|v| !live.groups.contains_key(*v)).collect();
+    let gone: Vec<&String> = base
+        .keys()
+        .filter(|v| !live.groups.contains_key(*v))
+        .collect();
     for val in gone.iter().take(CAP) {
-        out.push(format!("ledger records a group for '{}' that no longer exists -- tighten the ledger", val));
+        out.push(format!(
+            "ledger records a group for '{}' that no longer exists -- tighten the ledger",
+            val
+        ));
     }
     for (val, removed) in shrunk.iter().take(CAP) {
-        out.push(format!("group '{}' SHRANK: {} no longer resolve to it -- tighten the ledger", val, removed.join(", ")));
+        out.push(format!(
+            "group '{}' SHRANK: {} no longer resolve to it -- tighten the ledger",
+            val,
+            removed.join(", ")
+        ));
     }
     if gone.len() + shrunk.len() > CAP {
-        out.push(format!("... and {} further stale ledger rows", gone.len() + shrunk.len() - CAP));
+        out.push(format!(
+            "... and {} further stale ledger rows",
+            gone.len() + shrunk.len() - CAP
+        ));
     }
     if let Some(l) = ledger {
         let n = live.groups.len();
@@ -319,7 +409,10 @@ pub fn verdict(live: &Live, ledger: Option<&Ledger>, sources: &BTreeMap<String, 
 }
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .map(String::as_str)
 }
 
 pub fn run(args: &[String]) -> i32 {
@@ -357,7 +450,10 @@ pub fn run(args: &[String]) -> i32 {
         None => BTreeMap::new(),
     };
     let ledger = match flag(args, "--baseline") {
-        Some(p) => match fs::read_to_string(p).map_err(|e| format!("ratchet ledger unreadable: {e}")).and_then(|t| parse_ledger(&t)) {
+        Some(p) => match fs::read_to_string(p)
+            .map_err(|e| format!("ratchet ledger unreadable: {e}"))
+            .and_then(|t| parse_ledger(&t))
+        {
             Ok(l) => Some(l),
             Err(e) => {
                 emit(&e);

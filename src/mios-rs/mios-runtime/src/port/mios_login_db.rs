@@ -793,6 +793,17 @@ fullname = ""
         }
         let fourth = view("machine = \"a\"", "machine = \"d\"");
         assert_eq!(vote_settings(&fourth, INSIDE).unwrap(), None);
+        let fourth = view(
+            "\"a\"\nmachines = {",
+            "\"d\"\nmachines = { d = \"100.64.0.4\",",
+        );
+        let asks = compact(&yml(&fourth, WATCHDOG).unwrap());
+        assert!(
+            asks.contains(r#""hosts":["a:8670","b:8670","c:8670"]"#),
+            "{asks}"
+        );
+        let other = view("127.0.0.1\"\n[k3s]", "127.0.0.9\"\n[k3s]");
+        assert!(hosts(&other).unwrap().starts_with("127.0.0.9 localhost\n"));
 
         let ports = [8610, 8660, 8670, 8680];
         let ipset = [("ipv4", "ipset=\"cluster\"")];

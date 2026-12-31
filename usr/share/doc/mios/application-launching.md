@@ -1,5 +1,5 @@
 <!-- AI-hint: Shared desktop application launch policy, native sandbox and portal recovery, startup failures and opt-in verification. -->
-<!-- AI-related: tools/native/mios-gen/src/app_preflight.rs, usr/share/mios/quickshell/AppLaunch.qml, usr/share/mios/mios.toml [desktop.launch], tests/test-app-launch-health.py, tests/test-app-launch-qml.py -->
+<!-- AI-related: tools/native/mios-gen/src/app_preflight.rs, usr/share/mios/quickshell/AppLaunch.qml, usr/share/mios/mios.toml [desktop.launch], src/mios-rs/mios-tests/src/theme_and_apps/portal.rs, tests/test-app-launch-qml.py -->
 
 # Application launching
 
@@ -30,6 +30,6 @@ Each command emits JSON and exits nonzero on failure. `--all` checks every insta
 
 ## Verification
 
-The Rust tests exercise actual subprocess failures, bounded timeouts, process-group cleanup, large diagnostic output, desktop-entry parsing and mount detection. `tests/test-app-launch-health.py` adds compiled-binary controls for missing runtime dependencies, disabled recovery, invalid IDs, concurrent recovery and a stuck sandbox. Its activating test buses are born with private homes and runtime directories, so they cannot unmount the operator's document portal.
+The Rust tests exercise actual subprocess failures, bounded timeouts, process-group cleanup, large diagnostic output, desktop-entry parsing and mount detection. `src/mios-rs/mios-tests/src/theme_and_apps/apps.rs` launches stand-in apps through the real scripts, broker and `mios-gen`, and covers disabled recovery and invalid IDs. `src/mios-rs/mios-tests/src/theme_and_apps/portal.rs` starts two launches at once on a private bus and checks that the portal restarts once. Its buses have their own home and runtime directory, so they cannot unmount the operator's document portal.
 
 `tests/test-app-launch-qml.py` runs the actual shared launcher offscreen and records dispatches, duplicate clicks, terminal argv, environment cleanup, failures and timeouts. Opt in as the desktop operator with `MIOS_APP_LAUNCH_LIVE=1`; the tests launch synthetic subprocesses. `MIOS_APP_LAUNCH_BIN` can select an isolated candidate for the native tests. Live application checks additionally verify mapped windows rather than treating successful sandbox probes as proof that a GUI opened.

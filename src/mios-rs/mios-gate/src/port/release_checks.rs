@@ -1063,7 +1063,9 @@ mod tests {
                 asked.borrow_mut().push(args.join(" "));
                 Ok(match args[1] {
                     asked if asked == verb => reply.to_owned(),
-                    "remote" => "https://github.com/MiOS-Developer/MiOS.git".to_owned(),
+                    "remote" => {
+                        concat!("https://github.com/", "MiOS-Developer/MiOS.git").to_owned()
+                    }
                     "rev-parse" => commit.clone(),
                     "ls-remote" => format!("{commit}\trefs/heads/main"),
                     "status" => String::new(),

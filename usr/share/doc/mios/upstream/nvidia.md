@@ -1,5 +1,5 @@
 <!-- AI-hint: Documentation of the NVIDIA GPU stack on MiOS, detailing the ucore-hci `:stable-nvidia` driver lineage, akmod build + MOK signing under kernel lockdown, NVIDIA-safe kargs, and CDI-based container GPU access — the plumbing that lets both VFIO guest passthrough and the local inference lanes (mios-llm-light/heavy) reach the discrete GPU.
-     AI-related: mios-gpu, mios-llm-light, mios-llm-heavy, mios-gpu.conf, 34-gpu-detect.sh -->
+     AI-related: mios-gpu, mios-llm-light, mios-llm-heavy, mios-gpu.conf, mios-cdi-detect -->
 # NVIDIA on MiOS
 
 > **Purpose.** MiOS is a single immutable bootc/OCI Fedora workstation image that
@@ -15,7 +15,7 @@
 > plus CDI is the path for containerized GPU workloads.
 > Source: `usr/share/doc/mios/concepts/architecture.md` §Pillars / §Hardware-acceleration,
 > `usr/share/doc/mios/guides/security.md` §Kargs, `usr/share/doc/mios/upstream/ucore-hci.md`,
-> `automation/34-gpu-detect.sh`.
+> `mios-cdi-detect.service`.
 
 ## Where the GPU fits in the whole system
 
@@ -28,12 +28,12 @@ The discrete NVIDIA GPU is a shared resource between MiOS's two faces:
 - **Agentic AI OS** — the local inference lanes offload generation to the same GPU
   through CDI: `mios-llm-light` (port key `llm_light`, the primary llama.cpp lane behind the
   upstream llama-swap proxy image — everyday models, the `mios-opencode` coder model, and
-  embeddings), and the gated heavy lanes `mios-llm-heavy` (vLLM, port key `vllm`) and
-  `mios-llm-heavy-alt` (SGLang, port key `sglang`). These feed the agent stack — agent-pipe
+  embeddings), and the gated heavy lane `mios-llm-heavy` (port key `llm_heavy`, `8520`;
+  `[ai].heavy_engine` defaults to `"auto"` using `llama.cpp`, with `"vllm"`/`"sglang"` options). These feed the agent stack — agent-pipe
   (port key `agent_pipe`) → MiOS-Hermes (port key `hermes`) → pgvector memory — behind one
   OpenAI-compatible endpoint (`MIOS_AI_ENDPOINT`, Architectural Law 5).
 
-The same CDI plumbing serves both paths, and `automation/34-gpu-detect.sh` arbitrates
+The same CDI plumbing serves both paths, and `mios-cdi-detect.service` arbitrates
 at boot which GPU is eligible for passthrough versus left for the host/inference.
 
 ## Stack
@@ -98,7 +98,7 @@ podman run --rm --device nvidia.com/gpu=all \
 The CDI spec lists every GPU by UUID; admins can pin specific GPUs to specific
 containers via `/etc/cdi/<override>.yaml` (e.g. "GPU 0 for the inference lanes, GPU 1
 reserved for VFIO passthrough"). This is exactly how the gated heavy lanes
-(`mios-llm-heavy` / `mios-llm-heavy-alt`) are bound to the dGPU once enabled.
+(`mios-llm-heavy`) is bound to the dGPU once enabled.
 
 - NVIDIA Container Toolkit: <https://github.com/NVIDIA/nvidia-container-toolkit>
 - CDI spec: <https://github.com/cncf-tags/container-device-interface>
@@ -108,7 +108,7 @@ reserved for VFIO passthrough"). This is exactly how the gated heavy lanes
 For passthrough to a guest VM, see `usr/share/doc/mios/guides/security.md` §Kargs
 (IOMMU/VFIO kargs: `iommu=pt`, `amd_iommu=on`, `intel_iommu=on`, the
 `13-rtx50-vfio-workaround.toml` reset fix). The host detects passthrough-eligible
-devices at runtime via `automation/34-gpu-detect.sh` writing
+devices at runtime via `mios-cdi-detect.service` writing
 `/run/mios/gpu-passthrough.status`; the actual logic lives in
 `/usr/libexec/mios/gpu-detect`. The boot kargs in `00-mios.toml` blacklist `nouveau`
 (`rd.driver.blacklist=nouveau` / `modprobe.blacklist=nouveau`) so the proprietary

@@ -6040,13 +6040,14 @@ mod skills_archive {
             let raw = tar(&members).unwrap();
             assert_eq!(raw.len() % RECORD, 0);
             assert_eq!(&raw[..6], b"D/a.md");
-            assert_eq!(&raw[100..108], b"0000644\0");
+            // Mode, owner and group.
+            assert_eq!(&raw[100..124], b"0000644\x000000000\x000000000\0");
             assert_eq!(&raw[136..148], b"00000000000\0");
             let mut defects = Vec::new();
             assert_eq!(super::members("t", &raw, &mut defects), members);
             assert!(defects.is_empty(), "{defects:?}");
             assert_eq!(gzip(&raw), gzip(&raw));
-            assert_eq!(&gzip(&raw)[4..10], &[0, 0, 0, 0, 2, 3]);
+            assert_eq!(&gzip(&raw)[3..10], &[0, 0, 0, 0, 0, 2, 3]);
         }
 
         #[test]
@@ -6055,6 +6056,146 @@ mod skills_archive {
             let h = header(&long, 0).unwrap();
             assert_eq!(&h[345..465], "d".repeat(120).as_bytes());
             assert!(header(&"x".repeat(101), 0).is_err());
+        }
+
+        #[test]
+        fn the_archive_is_exactly_its_sources() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let put = |path: &str, text: &str| {
+                fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+                fs::write(root.join(path), text).unwrap();
+            };
+            let git = |args: &[&str]| {
+                let done = Command::new("git").arg("-C").arg(root).args(args).output();
+                assert!(done.unwrap().status.success(), "{args:?}");
+            };
+            let defects = || match run(root, true) {
+                Ok(_) => Vec::new(),
+                Err(Failure::Violations(found)) => found,
+                Err(Failure::CannotRun(why)) => panic!("{why}"),
+            };
+            let pack = || {
+                assert!(run(root, false).is_ok());
+                assert!(defects().is_empty());
+            };
+            let (skill, note) = (".agents/skills/demo/SKILL.md", ".agents/skills/demo/new.md");
+            let (archive, sum) = ("SKILLS/demo.tar.gz", "SKILLS/demo.tar.gz.sha256");
+            for path in [
+                skill,
+                "proc.json",
+                "LICENSE",
+                "SKILLS/README.md",
+                archive,
+                sum,
+            ] {
+                put(path, path);
+            }
+            let inventory = serde_json::json!({
+                "skills": [
+                    {"name": "demo", "format": "SKILL.md", "source": "/.agents/skills/demo", "destination": "definitions/demo"},
+                    {"name": "proc", "format": "procedure-json", "source": "/proc.json", "destination": "catalog/proc.json"}],
+                "source_files": [{"path": "LICENSE", "source": "/LICENSE", "kind": "license"}],
+                "publication": {"repository_directory": "SKILLS", "archive_path": archive, "checksum_path": sum}});
+            put(INVENTORY, &inventory.to_string());
+            git(&["init", "-q"]);
+            git(&["add", "-f", "."]);
+            pack();
+            let first = fs::read(root.join(archive)).unwrap();
+            let mut raw = Vec::new();
+            let mut gz = flate2::read::GzDecoder::new(&first[..]);
+            gz.read_to_end(&mut raw).unwrap();
+            let packed = super::members("t", &raw, &mut Vec::new());
+            assert!(packed.keys().eq([
+                "SKILLS/LICENSE",
+                "SKILLS/MANIFEST.json",
+                "SKILLS/README.md",
+                "SKILLS/SHA256SUMS",
+                "SKILLS/catalog/proc.json",
+                "SKILLS/definitions/demo/SKILL.md"
+            ]));
+            fs::remove_file(root.join(archive)).unwrap();
+            pack();
+            assert_eq!(fs::read(root.join(archive)).unwrap(), first);
+
+            let expect = |wanted: &[&str]| {
+                let found = defects();
+                assert_eq!(found.len(), wanted.len(), "{found:#?}");
+                for want in wanted {
+                    assert!(
+                        found.iter().any(|f| f.starts_with(want)),
+                        "{want}: {found:#?}"
+                    );
+                }
+            };
+            let (list, sums) = ("SKILLS/MANIFEST.json: source_files", "SKILLS/SHA256SUMS");
+            let member = |what: &str| format!("{archive}: {what}");
+            let differs = |name: &str| member(&format!("member {name} differs from its source"));
+            let (manifest, sums) = (differs(INVENTORY), differs(sums));
+
+            // Edited sources that were not packed again.
+            put(skill, "edited");
+            let demo = differs("SKILLS/definitions/demo/SKILL.md");
+            let record = format!("{list} definitions/demo/SKILL.md records");
+            expect(&[&record, &demo, &manifest, &sums]);
+            put(skill, skill);
+            put("SKILLS/README.md", "edited");
+            expect(&[&differs("SKILLS/README.md"), &sums]);
+            put("SKILLS/README.md", "SKILLS/README.md");
+            expect(&[]);
+
+            // A skill gains a file, then loses it again.
+            put(note, "new");
+            git(&["add", note]);
+            let (record, omits) = (
+                format!("{list} omits definitions/demo/new.md (source /{note})"),
+                member(&format!(
+                    "omits SKILLS/definitions/demo/new.md (source /{note})"
+                )),
+            );
+            expect(&[&record, &omits, &manifest, &sums]);
+            let stale = fs::read_to_string(root.join(sum)).unwrap();
+            pack();
+            put(sum, &stale);
+            expect(&[&format!("{sum}: records")]);
+            git(&["rm", "-qf", note]);
+            let extra = member("member SKILLS/definitions/demo/new.md is not generated from");
+            let record = format!("{list} lists definitions/demo/new.md, which no source provides");
+            expect(&[
+                &format!("{sum}: records"),
+                &record,
+                &extra,
+                &manifest,
+                &sums,
+            ]);
+            pack();
+
+            // An archive changed by hand, with a checksum that fits it.
+            let store = |tar: &[u8]| {
+                let data = gzip(tar);
+                fs::write(root.join(archive), &data).unwrap();
+                put(sum, &format!("{}  demo.tar.gz\n", hex(&data)));
+            };
+            let mut stray = packed.clone();
+            stray.insert("SKILLS/stray.md".into(), Vec::new());
+            store(&tar(&stray).unwrap());
+            expect(&[&member(
+                "member SKILLS/stray.md is not generated from the sources",
+            )]);
+            stray.remove("SKILLS/stray.md");
+            stray.remove("SKILLS/LICENSE");
+            store(&tar(&stray).unwrap());
+            expect(&[&member("omits SKILLS/LICENSE (source /LICENSE)")]);
+            raw.resize(raw.len() + RECORD, 0);
+            store(&raw);
+            expect(&[&member("same members, but not the canonical packing")]);
+            pack();
+
+            put("SKILLS/definitions/demo/SKILL.md", skill);
+            git(&["add", "-f", "SKILLS"]);
+            expect(&["SKILLS/definitions/demo/SKILL.md: tracked beside the archive"]);
+            put(INVENTORY, r#"{"publication": {}}"#);
+            expect(&["SKILLS/MANIFEST.json: publication must name"]);
         }
 
         #[test]

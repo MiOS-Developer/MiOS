@@ -20,7 +20,9 @@ pub fn find(name: &str) -> Option<Tool> {
 
 /// This process's arguments. One that is not UTF-8 is read lossily, where std::env::args() panics.
 pub fn arguments() -> Vec<String> {
-    std::env::args_os().map(|arg| arg.to_string_lossy().into_owned()).collect()
+    std::env::args_os()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect()
 }
 
 /// Run the tool `args` names, or return None when this is an ordinary miosd call.

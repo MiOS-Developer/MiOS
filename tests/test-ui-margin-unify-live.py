@@ -1,39 +1,12 @@
 #!/usr/bin/env python3
-# AI-hint: Automated E2E verification test suite for TopBar, Dock, and Window Margin & Glass Unification across MiOS.
-# Tests positive and negative controls in isolated nested sessions (mios-gen nested-session --layout pip)
-# and validates static standing gates (design language, shell lifecycle, template drift).
-# AI-related: usr/share/mios/quickshell/PanelWindow.qml, usr/share/mios/quickshell/Sidebar.qml,
-# usr/share/mios/quickshell/Theme.qml, usr/share/mios/theme/templates/quickshell-Theme.qml.tmpl,
-# usr/libexec/mios/mios-dotfiles-render, tools/native/mios-gen/src/render.rs, tests/test-shell-reserve.py, tests/test-design-language.py
-"""MiOS P0 TopBar/Dock/Window Margin & Glass Unification Automated Verification Suite.
-
-Validates:
-  1. Preflight Memory Admission Guard (/usr/sbin/mios-gen mem-admit --wait)
-  2. Static Standing Gates:
-     - python3 tests/test-design-language.py (100% design-token adherence)
-     - python3 -m unittest tests/test-shell-reserve.py -k TestShellLifecycle (KillMode=process preserved)
-     - tools/lib/miosd.sh mios-dotfiles-render check quickshell (drift is reported, a tool that fails to run fails)
-  3. Negative Control:
-     - Identifies pre-fix defect where zoneFor(..., 0, ui) creates 0px TopBar-to-window gap
-     - Asserts that pre-fix gap_top == 0 and fails symmetry requirements
-  4. Positive Control (Isolated Nested Session):
-     - TopBar reservation: 44px
-     - Dock reservation: 72px
-     - Maximized window top: y = 44px
-     - Maximized window bottom: y = 1008px (on 1080p, H - 72)
-     - TopBar bottom edge: y = 36px
-     - Dock top edge: y = 1016px (on 1080p, H - 64)
-     - topbar_to_window_gap == 8px
-     - dock_to_window_gap == 8px
-     - abs(topbar_to_window_gap - dock_to_window_gap) <= 1
-     - Screen insets: topbar_screen_inset == dock_screen_inset == 8px
-     - Visual verification: captures screenshot via grim to /tmp/test-ui-margin-unify.png
-"""
+# AI-hint: Live check of the room between the top bar, a maximized window and the dock, measured in an isolated nested Hyprland session on a running MiOS desktop.
+# AI-related: usr/share/mios/quickshell/PanelWindow.qml, usr/share/mios/quickshell/Sidebar.qml, src/mios-rs/mios-tests/src/dock_and_shell_qml/design.rs
+"""Needs a running MiOS desktop session (mios-gen nested-session). What needs none is in design.rs: the same gaps
+computed from the shell's own zones, and the design-token rules."""
 
 import argparse
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -45,7 +18,6 @@ ROOT = Path(__file__).resolve().parents[1]
 UID = 1000
 LIVE_RUNTIME = Path(f"/run/user/{UID}")
 GEN_BIN = Path("/usr/sbin/mios-gen") if Path("/usr/sbin/mios-gen").is_file() else Path("/usr/bin/mios-gen")
-MIOSD = ROOT / "tools/lib/miosd.sh"
 
 
 def log(msg: str) -> None:
@@ -57,7 +29,7 @@ def run_cmd(cmd: list[str], env: dict | None = None, cwd: str | None = None, che
 
 
 # ==============================================================================
-# 1. Preflight Memory Admission Guard
+# Preflight Memory Admission Guard
 # ==============================================================================
 def check_preflight() -> bool:
     log("Running Preflight: /usr/sbin/mios-gen mem-admit --wait ...")
@@ -77,134 +49,7 @@ def check_preflight() -> bool:
 
 
 # ==============================================================================
-# 2. Static Standing Gate Checks
-# ==============================================================================
-def check_static_gates(worktree_root: Path | None = None) -> bool:
-    log("Running Static & Standing Gates ...")
-    all_ok = True
-    check_root = worktree_root if worktree_root and worktree_root.exists() else ROOT
-
-    # Gate 1: Design Language Conformance
-    log("Checking Gate 1: python3 tests/test-design-language.py ...")
-    res1 = run_cmd([sys.executable, str(check_root / "tests/test-design-language.py")], cwd=str(check_root))
-    if res1.returncode == 0:
-        log("  -> Gate 1 (Design Language): PASS (100% design-token adherence)")
-    else:
-        log(f"  -> Gate 1 (Design Language): FAIL:\n{res1.stdout}\n{res1.stderr}")
-        all_ok = False
-
-    # Gate 2: Shell Lifecycle Unit Gate
-    log("Checking Gate 2: python3 -m unittest tests/test-shell-reserve.py -k TestShellLifecycle ...")
-    res2 = run_cmd([sys.executable, "-m", "unittest", "tests/test-shell-reserve.py", "-k", "TestShellLifecycle"], cwd=str(check_root))
-    if res2.returncode == 0:
-        log("  -> Gate 2 (Shell Lifecycle): PASS (KillMode=process verified)")
-    else:
-        log(f"  -> Gate 2 (Shell Lifecycle): FAIL:\n{res2.stdout}\n{res2.stderr}")
-        all_ok = False
-
-    # Gate 3: Theme Template Drift Gate
-    log("Checking Gate 3: mios-dotfiles-render check quickshell ...")
-    env = dict(os.environ)
-    env["MIOS_THEME_ROOT"] = str(check_root)
-    res3 = run_cmd([str(MIOSD), "mios-dotfiles-render", "check", "quickshell"], env=env, cwd=str(check_root))
-    if res3.returncode == 0 and "PASS:" in res3.stdout:
-        log(f"  -> Gate 3 (Template Drift at {check_root.name}): PASS (0 drift from SSOT)")
-    elif res3.returncode == 127:
-        log(f"  -> Gate 3 (Template Drift at {check_root.name}): SKIPPED: {res3.stderr.strip()}")
-    elif res3.returncode != 1 or "drifted from SSOT projection" not in res3.stderr:
-        log(f"  -> Gate 3 (Template Drift at {check_root.name}): FAIL: exit {res3.returncode}: {res3.stderr.strip()}")
-        all_ok = False
-    else:
-        log(f"  -> Gate 3 (Template Drift at {check_root.name}): Status: {res3.stderr.strip()}")
-        # If running against root prior to Milestone 2 sync, note context
-        if check_root == ROOT:
-            log("     (Note: Root template sync is planned for Milestone 2 deployment)")
-
-    return all_ok
-
-
-# ==============================================================================
-# 3. Negative Control (Pre-Fix Defect Proof)
-# ==============================================================================
-def run_negative_control() -> bool:
-    log("Running Negative Control (Pre-Fix Defect Detection) ...")
-    
-    # 1. Mathematical and static verification of pre-fix formula:
-    # Pre-fix PanelWindow.qml passed margin 0: zoneFor(overFullscreen, rowHeight, 0, ui)
-    row_height = 28
-    margin_prefix = 0
-    ui_scale = 1.0
-    gap_token = 8
-    screen_h = 1080
-
-    exclusive_zone_prefix = round((row_height + margin_prefix) * ui_scale)  # 28px
-    island_top = round(gap_token * ui_scale)                               # 8px
-    topbar_bottom = island_top + round(row_height * ui_scale)               # 36px
-    workarea_top_prefix = island_top + exclusive_zone_prefix               # 36px
-
-    gap_top_prefix = workarea_top_prefix - topbar_bottom                  # 0px
-
-    dock_height = 56
-    dock_margin = 8
-    dock_zone = round((dock_height + dock_margin) * ui_scale)             # 64px
-    workarea_bottom = screen_h - (dock_margin + dock_zone)                 # 1008px
-    dock_top = screen_h - (dock_margin + dock_height)                      # 1016px
-    gap_bottom = dock_top - workarea_bottom                                # 8px
-
-    log(f"Pre-fix Geometry Calculation: TopBar bottom={topbar_bottom}px, Window top={workarea_top_prefix}px")
-    log(f"Pre-fix Gap: top={gap_top_prefix}px, bottom={gap_bottom}px")
-
-    # Assert defect condition: TopBar gap is exactly 0px and asymmetric against Dock gap
-    assert gap_top_prefix == 0, f"Negative control expected gap_top == 0, got {gap_top_prefix}"
-    delta = abs(gap_top_prefix - gap_bottom)
-    assert delta == 8, f"Negative control expected gap asymmetry delta == 8px, got {delta}"
-
-    # Verify that positive control assertions correctly fail against this state
-    try:
-        assert gap_top_prefix > 0, "TopBar gap must be > 0"
-        assert abs(gap_top_prefix - gap_bottom) <= 1, "TopBar gap must match Dock gap within 1px"
-        raise RuntimeError("Negative control failed: assertions unexpectedly passed on pre-fix geometry!")
-    except AssertionError as e:
-        log(f"  -> Caught expected assertion failure: '{e}'")
-
-    # 2. Live Compositor Check (if live host has pre-fix state)
-    live_sig = None
-    hypr_dir = LIVE_RUNTIME / "hypr"
-    if hypr_dir.is_dir():
-        sigs = [d.name for d in hypr_dir.iterdir() if d.is_dir() and d.name.startswith("release-")]
-        if sigs:
-            live_sig = sigs[0]
-
-    if live_sig:
-        env = {
-            "XDG_RUNTIME_DIR": str(LIVE_RUNTIME),
-            "HYPRLAND_INSTANCE_SIGNATURE": live_sig,
-        }
-        res_m = run_cmd(["sudo", "-u", "mios", "env", f"XDG_RUNTIME_DIR={env['XDG_RUNTIME_DIR']}", f"HYPRLAND_INSTANCE_SIGNATURE={env['HYPRLAND_INSTANCE_SIGNATURE']}", "hyprctl", "-j", "monitors"])
-        res_l = run_cmd(["sudo", "-u", "mios", "env", f"XDG_RUNTIME_DIR={env['XDG_RUNTIME_DIR']}", f"HYPRLAND_INSTANCE_SIGNATURE={env['HYPRLAND_INSTANCE_SIGNATURE']}", "hyprctl", "-j", "layers"])
-        if res_m.returncode == 0 and res_l.returncode == 0:
-            try:
-                mons = json.loads(res_m.stdout)
-                layers = json.loads(res_l.stdout)
-                m0 = mons[0]
-                m_name = m0["name"]
-                m_res = m0["reserved"]
-                tb = next((l for l in layers.get(m_name, {}).get("levels", {}).get("3", []) if l["namespace"] == "mios-topbar"), None)
-                if tb:
-                    tb_bot = tb["y"] + tb["h"]
-                    live_gap_top = m_res[1] - tb_bot
-                    log(f"Live Host Inspection: Monitor {m_name} reserved top={m_res[1]}px, TopBar bottom={tb_bot}px -> gap={live_gap_top}px")
-                    if live_gap_top == 0:
-                        log("  -> Confirmed live host currently exhibits the exact 0px defect reported by operator.")
-            except Exception as e:
-                log(f"Live query non-fatal parsing note: {e}")
-
-    log(">> NEGATIVE CONTROL PASSED: Defect detected with 100% reliability.")
-    return True
-
-
-# ==============================================================================
-# 4. Positive Control (Unified Margins in Isolated Nested Session)
+# Positive control (Unified Margins in Isolated Nested Session)
 # ==============================================================================
 def run_positive_control(worktree_root: Path | None = None, screenshot_path: str = "/tmp/test-ui-margin-unify.png", timeout: int = 30) -> bool:
     log(f"Running Positive Control (Isolated Nested Session, screenshot -> {screenshot_path}) ...")
@@ -401,10 +246,8 @@ shell_entry = "{stage_dir}/Nested.qml"
 # ==============================================================================
 def main() -> int:
     parser = argparse.ArgumentParser(description="MiOS P0 TopBar/Dock/Window Margin & Glass Unification E2E Verification Suite")
-    parser.add_argument("--all", action="store_true", help="Run full suite (Preflight + Static Gates + Negative + Positive controls)")
+    parser.add_argument("--all", action="store_true", help="Run both (the default)")
     parser.add_argument("--preflight", action="store_true", help="Run memory admission preflight only")
-    parser.add_argument("--static", action="store_true", help="Run static standing gates only")
-    parser.add_argument("--negative", action="store_true", help="Run negative control verification only")
     parser.add_argument("--positive", action="store_true", help="Run positive control verification only")
     parser.add_argument("--worktree", type=str, default="/.worktrees/mios-ui-margin-unify", help="Path to worktree under test")
     parser.add_argument("--screenshot", type=str, default="/tmp/test-ui-margin-unify.png", help="Path for visual screenshot output")
@@ -414,7 +257,7 @@ def main() -> int:
     wt_path = Path(args.worktree) if args.worktree else None
 
     # Default to --all if no specific mode specified
-    run_all = args.all or not (args.preflight or args.static or args.negative or args.positive)
+    run_all = args.all or not (args.preflight or args.positive)
 
     log("=" * 72)
     log("MiOS P0 TopBar, Dock, and Window Margin & Glass Unification E2E Suite")
@@ -425,18 +268,6 @@ def main() -> int:
         if run_all or args.preflight:
             if not check_preflight():
                 log("Preflight failed. Aborting.")
-                return 1
-
-        # Static Gates
-        if run_all or args.static:
-            if not check_static_gates(worktree_root=wt_path):
-                log("Static gates failed. Aborting.")
-                return 1
-
-        # Negative Control
-        if run_all or args.negative:
-            if not run_negative_control():
-                log("Negative control failed.")
                 return 1
 
         # Positive Control

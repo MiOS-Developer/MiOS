@@ -1,28 +1,336 @@
-<!-- AI-hint: Global input SSOT, ownership contract, final controller and keyboard map, native Rust port and verification. -->
-<!-- AI-related: usr/share/mios/mios.toml [keybindings.global], tools/native/mios-inputd, tools/native/mios-resolver/src/keybindings.rs, src/mios-rs/mios-gate/src/keybinds.rs, tools/native/mios-controls, [keybindings.tmux], tools/native/mios-unit-gen/src/tmux_os.rs, usr/share/mios/tmux/mios-keys.tmux.conf -->
+<!-- AI-hint: The one global binding table (row schema, device columns, token grammar, intent x device matrix), Guide and controller touchpads, the ownership contract, the controller and keyboard maps, the native bridge and verification. -->
+<!-- AI-related: usr/share/mios/mios.toml [keybindings.global], usr/share/mios/hyprland/hyprland.lua, tools/native/mios-resolver/src/keybindings.rs, src/mios-rs/mios-gate/src/keybinds.rs, tools/native/mios-gen/src/global_bindings.rs, tools/native/mios-unit-gen/src/tmux_os.rs, tools/native/mios-controls, tools/native/mios-inputd, usr/share/mios/quickshell/DockHotZone.qml, usr/share/mios/tmux/mios-keys.tmux.conf -->
 # MiOS global input bindings
 
-`/usr/share/mios/mios.toml` declares the vendor map under `[keybindings]` and
-`[keybindings.global]`, and the room map under `[desktop.hyprland.hypr3d.controller]`.
-The native resolver merges these layers in order:
-1. vendor fragments;
-2. the host `/etc/mios/mios.toml` and its fragments;
-3. the user's `~/.config/mios/mios.toml` and its fragments.
+One table binds every global action on every device:
+`[[keybindings.global.bindings]]` in `/usr/share/mios/mios.toml`. A row is one
+action. Its columns say how each device reaches it: keyboard, mouse,
+touchscreen, touchpad, controller, the text console and remote clients.
+`"none"` in a column means that device has no binding for the action.
 
-An empty user file keeps the vendor defaults. Merging follows two rules:
-- Tables merge key by key.
-- **Arrays replace.** A tier that declares one `[[keybindings.global.bindings]]` row,
-  or sets `reserved_terminal`, replaces the whole vendor array. Restate every entry
-  you want to keep.
+| Reader | What it does with the rows |
+|---|---|
+| `mios-gate keybind-collisions` | validates every row and column, and compares them with the generated session and with the matrix in this file |
+| `mios-gen` | renders the compositor binds, the touchpad gestures and the Super+Escape keymap overlay into `hyprland.lua` |
+| `mios-unit-gen` | renders the Tmux OS root keys from `console.tmux` into `mios-keys.tmux.conf` |
+| the shell (`DockHotZone.qml`) | senses the one touchscreen gesture and reports it to the session policy |
+| `mios-controls` | lists and edits the columns |
+| `mios-inputd` | reads the keyboard rows and their actions. For the controller it reads `[keybindings.global.controller]`, which stays the source (see "Controller column") |
 
-An empty string never overrides a value. To unbind a controller input, write `"none"`.
+Everything else in this file describes behavior around the table: who owns input
+(section 1), the full controller map (section 3), the keyboard and Tmux OS keys
+(section 4) and the bridge (section 6).
 
 Desktop keyboard bindings remain native Hyprland bindings. The input daemon never
 grabs keyboards and never replaces terminal line discipline.
 
-**Status markers.** A row marked `[step X]` is declared in the SSOT patch but not yet
-implemented. The commit that implements it removes the marker. Unmarked rows describe
-shipped behavior.
+**Status.** The table and its matrix describe this branch as built. Nothing here
+has run on a real machine: the Quickshell touch strip, the compositor gestures
+and the controller touchpad replay were checked by tests and against upstream
+source only. Items that are decided but not built are listed under "Pending".
+
+## The binding table
+
+### Row schema
+
+| Field | Required | Meaning |
+|---|---|---|
+| `id` | yes | unique name of the row |
+| `label` | no | the name shown in the keymap overlay and in the Tmux OS key list |
+| `tier` | yes | 1 desktop and window manager, 2 VM and remote clients, 3 terminal, 4 controller. Metadata only |
+| `action` | yes | `<namespace>:<verb>`, with a namespace from `action_namespaces` |
+| `chord` | yes | the keyboard chord |
+| `also` | no | a list of more keyboard chords for the same action |
+| `bypass` | no | a keyboard chord on `bypass_mod` (Super+Ctrl) that still works over a captured app or a VM |
+| `trigger` | no | `press` (default) or `release`. `release` is for a modifier-only chord (the Tmux OS launcher) |
+| `contexts` | no | where the keyboard chords apply. Missing means every graphical context |
+| `passthrough` | no | contexts where the keyboard chords are left to the focused window |
+| `realized_by` | no | `"hyprland"`: the generated session must bind this row, and the gate checks that it does |
+| `scope` | no | `host` (default), or `app` for a shortcut the focused application owns. An `app` row documents; it installs nothing |
+| `note` | no | free text |
+| `mouse`, `touch`, `touchpad` | host rows | a device chord, or `"none"` |
+| `controller` | host rows | a controller token, a list of tokens, or `"none"` |
+| `console` | host rows | `{ tmux, native, plain }`, or `"none"` for all three |
+| `remote` | no | `{ rdp_touch, portal_web, android, windows }` |
+
+A host row must carry all five device columns (`mouse`, `touch`, `touchpad`,
+`controller`, `console`). The gate reports a missing one, so an unbound device is
+always a stated `"none"`, never an omission.
+
+**Mouse, touch and touchpad columns.** The short form is a string. The long
+form is a table:
+
+```toml
+mouse = "SUPER+CTRL+mouse_up"
+touchpad = { chord = "touchpad:swipe:4:up", passthrough = ["vm-passthrough"] }
+```
+
+The table takes `chord`, `bypass`, `passthrough` and `contexts`. A device chord
+states its own `passthrough`: the row's `passthrough` covers the keyboard chords
+only. A device chord that is active in VM passthrough must either list
+`vm-passthrough` in its own `passthrough` or start with `bypass_mod`.
+
+**Controller column.** This column documents the binding. `mios-inputd` reads
+the controller from `[keybindings.global.controller]` (the Guide keys, the
+`system_layer`, `nav` and `room` tables), and the shipped daemon rejects unknown
+keys there. The gate compares each token with those tables and reports a column
+that claims a binding the tables do not have. To change what a button does, edit
+the controller tables, then make the column agree.
+
+**Console column.**
+
+| Key | Where | Value |
+|---|---|---|
+| `tmux` | every Tmux OS client: a terminal on the desktop, a bare console, SSH | one tmux key with Ctrl (`C-`) or Alt (`M-`). It is bound in the tmux root table and runs the row's `native` verb, so `native` must be a `tmux:` verb |
+| `native` | a bare console (VT) whose client is tmux | a verb that needs no compositor: `tmux:`, `key:`, `mios:graphical-vt` or `"none"`. It must equal the entry for the row's action in `controller.nav.console_actions` |
+| `plain` | a bare console without tmux | `key:`, `mios:graphical-vt` or `"none"` |
+
+**Remote column.** `rdp_touch` is `"touch"` (touch over remote desktop arrives
+as touchscreen input, so it follows the `touch` column) or `"none"`.
+`portal_web`, `android` and `windows` take a chord or `"none"`. Every shipped
+row has `"none"` for those three: no remote projection reads them yet.
+
+### Token grammar
+
+`"none"` is the only unbind word in every column. An empty string is refused.
+
+| Column | Token | Limits |
+|---|---|---|
+| keyboard | modifiers + one key, such as `SUPER+CTRL+Space`. Steps of a sequence are separated by `chord_sep` (a space): `CTRL+x CTRL+e` | modifiers are ordered `SUPER`, `CTRL`, `ALT`, `SHIFT`; key names compare in lower case |
+| `mouse` | modifiers + `mouse:N` | `N` is a pointer button code from 272 to 279: 272 left, 273 right, 274 middle |
+| `mouse` | modifiers + `mouse_up`, `mouse_down`, `mouse_left`, `mouse_right` | the wheel. A mouse chord needs at least one modifier: a bare click or wheel turn belongs to the application |
+| `touch` | `touch:edge:<left\|right\|top\|bottom>:<up\|down\|left\|right>` | a swipe that starts at a screen edge. It may not point off the screen |
+| `touch` | `touch:swipe:<3-5>:<direction>`, `touch:tap:<2-5>`, `touch:hold:<2-5>` | accepted by the grammar, but nothing realizes them: see below |
+| `touchpad` | `touchpad:swipe:<3-5>:<up\|down\|left\|right>` | one- and two-finger motion stays with the application |
+| `touchpad` | `touchpad:pinch:<2-5>:<in\|out>` | |
+| `touchpad` | `touchpad:hold:<3-5>` | accepted by the grammar, but nothing realizes it |
+| `controller` | `guide:tap`, `guide:double`, `guide:hold` | the Guide button alone |
+| `controller` | `guide:<key>` | Guide held + a system-layer key: a button (`BTN_TL`) or a stick flick (`LS_UP`) |
+| `controller` | `BTN_X`, `BTN_X:tap`, `BTN_X:hold`, `BTN_A+BTN_B` | a button, an edge of it, or a button chord |
+| `console.tmux` | a tmux key name with `C-` or `M-`, such as `M-Space` | not the tmux prefix, not the agent accept chord, not a `reserved_terminal` chord, and not a key another row took |
+
+A gesture needs something that senses it. The gate reports a row that declares
+one nothing senses:
+
+- **Touchscreen.** The compositor binds no touchscreen gestures. The shell
+  senses exactly one, `touch:edge:bottom:up`, without modifiers. Any other
+  touch token is a finding, so it stays `"none"`.
+- **Touchpad.** The compositor binds swipes and pinches. A hold is a finding.
+
+One gesture has one row. The compositor registers a gesture once, so a second
+row on the same fingers, modifiers and direction is a finding in every context.
+Up and down on the same fingers are two gestures.
+
+### The matrix: action by device
+
+This table restates the shipped rows. The gate compares the code spans in each
+cell with the registry, so a cell that drifts from `mios.toml` fails
+`mios-gate keybind-collisions`. Words outside the code spans are free.
+
+| Id | Intent | Keyboard | Mouse | Touch | Touchpad | Controller | Console |
+|---|---|---|---|---|---|---|---|
+| `app-drawer` | Dock | `SUPER+Space`, `SUPER+r`; over a capture `SUPER+CTRL+Space` | Super + middle click `SUPER+mouse:274` | swipe up from the bottom edge `touch:edge:bottom:up` | 4 fingers up `touchpad:swipe:4:up` | Guide tap `guide:tap` | Tmux OS key `M-Space`; VT with tmux: Tmux OS launcher `tmux:menu` |
+| `terminal` | Terminal | `SUPER+Return`, `SUPER+q`; over a capture `SUPER+CTRL+Return` | none | none | none | Guide + West `guide:BTN_WEST` | VT with tmux: new terminal float `tmux:desktop new` |
+| `close-window` | Close window | `SUPER+c` | none | none | none | Guide + East `guide:BTN_EAST` | VT with tmux: close the float `tmux:desktop close` |
+| `toggle-placement` | Toggle floating window | `SUPER+v` | none | none | none | none | none |
+| `fullscreen` | Fullscreen | `SUPER+F11`; over a capture `SUPER+CTRL+F11` | none | none | none | none | none |
+| `hypr3d-toggle` | 3D mode | `SUPER+F12` | Super+Shift + middle click `SUPER+SHIFT+mouse:274` | none | 4 fingers down `touchpad:swipe:4:down` | Guide double tap `guide:double`, or hold Guide alone `guide:hold` | none |
+| `keymap` | Keybind map | `SUPER+Escape`; over a capture `SUPER+CTRL+Escape` | none | none | none | hold Select `BTN_SELECT:hold` | VT with tmux: keymap popup `tmux:keymap` |
+| `workspace-prev` | Previous workspace | `SUPER+Prior` | none | none | 3 fingers left `touchpad:swipe:3:left` | Guide + LB `guide:BTN_TL` | VT with tmux: previous session `tmux:session-prev` |
+| `workspace-next` | Next workspace | `SUPER+Next` | none | none | 3 fingers right `touchpad:swipe:3:right` | Guide + RB `guide:BTN_TR` | VT with tmux: next session `tmux:session-next` |
+| `tmux-os-launcher` | Tmux OS launcher | `SUPER+CTRL+Super_L` (on release) | none | none | none | none | none |
+| `session-scale-up` | Scale up | `SUPER+CTRL+equal` | Super+Ctrl + wheel up `SUPER+CTRL+mouse_up` | none | none | none | none |
+| `session-scale-down` | Scale down | `SUPER+CTRL+minus` | Super+Ctrl + wheel down `SUPER+CTRL+mouse_down` | none | none | none | none |
+| `session-scale-reset` | Scale reset | `SUPER+CTRL+0` | none | none | none | none | none |
+| `screenshot-region` | Screenshot region | `Print`; over a capture `SUPER+CTRL+Print` | none | none | none | none | none |
+| `vm-passthrough-toggle` | VM passthrough | `SUPER+CTRL+p` | none | none | none | Guide + R3 `guide:BTN_THUMBR` | none |
+| `vm-fullscreen` | VM fullscreen | `SUPER+CTRL+f` | none | none | none | none | none |
+| `vm-command-modifier` | VM command key | `SUPER+CTRL+m` | none | none | none | none | none |
+
+How to read the columns:
+
+- **Keyboard.** "Over a capture" is the row's `bypass`: it works while an app
+  or a VM owns the keyboard. `Prior` and `Next` are the PageUp and PageDown
+  keys. Rows whose chord already starts with Super+Ctrl (session scale, the VM
+  keys, the Tmux OS launcher) work over a capture as they are. The Dock's
+  Super+Space also works there, because its action is in
+  `always_active_actions`.
+- **Mouse.** A compositor bind. It follows the row's contexts like a keyboard
+  chord. Super + middle click and Super+Shift + middle click do nothing over a
+  captured app or a VM. The session-scale wheel chords are on Super+Ctrl, so
+  they work there.
+- **Touch** (touchscreen). The swipe must start on the strip under the Dock and
+  travel up at least the height of the Dock.
+- **Touchpad.** Fires once, when the fingers lift, and never for a swipe the
+  compositor reports as cancelled. None of the shipped gestures is a bypass, so
+  none fires over a captured app or a VM.
+- **Controller.** Guide + a button means Guide held. The full controller map is
+  in section 3.
+- **Console.** "Tmux OS key" works in every Tmux OS client, on the desktop, on
+  a bare console and over SSH. "VT with tmux" is what the controller's same
+  action does on a bare console whose client is tmux. No shipped row has a
+  binding for a bare console without tmux.
+- **Remote** (not a matrix column, identical on every row): touch over remote
+  desktop follows the Touch column; the Portal web page, the Android app and
+  the Windows app have `"none"`.
+
+Two rows are application shortcuts (`scope = "app"`) and are not host bindings:
+`terminal-editor-handoff` (`CTRL+x CTRL+e`, edit the command line in the
+editor) and `terminal-draft-stash` (`ALT+s`, stash the draft). Both apply in
+terminals only and have `"none"` in every device column.
+
+Compositor binds that have no row (Super+arrows, Super+1..0, the ShaderGlass
+and screenshot keys and others) are listed in section 4. The gate audits them
+without a row. Add a row only when a chord needs another device, a bypass or
+contexts.
+
+### The Guide button
+
+| Press | Does | Source |
+|---|---|---|
+| one tap | opens the Dock | `controller.nav.desktop.BTN_MODE`, `controller.room.BTN_MODE` |
+| two taps within 300 ms | turns 3D mode on or off | `controller.guide_double_press_ms`, `guide_double_press_action` |
+| held + a button, d-pad, stick flick or trigger | the system layer (section 3.2) | `controller.system_layer` |
+| held + fingers on the controller's touchpad | 3- and 4-finger gestures (next heading) | `controller.touchpad` |
+
+A tap is a release before 500 ms (`capture_hold_ms`) with no other button,
+stick or trigger in between. Because a second tap may follow, a single tap acts
+only after the 300 ms window has passed. A Guide press that ran a system-layer
+action, or that was used with the touchpad, is not a tap.
+
+The exceptions to "one tap opens the Dock", as coded:
+
+| Where | One tap | Two taps |
+|---|---|---|
+| desktop window, plain terminal, uncaptured game or VM window, the 3D room | Dock | 3D mode |
+| the Dock or search already has focus | sends Escape to it (`nav.shell`) | 3D mode |
+| a terminal running Tmux OS | the Tmux OS launcher, not the Dock (`nav.terminal_tmux`, `tmux:menu`) | 3D mode |
+| a captured app | the app receives the Guide press | 3D mode |
+| a captured terminal | as an uncaptured terminal: captured terminals keep navigation (`capture_navigation_contexts`) | 3D mode |
+| bare console (VT) with tmux | the Tmux OS launcher | nothing: 3D mode has no console form (`console_actions.room_toggle` is `"none"`) |
+| bare console (VT) without tmux | nothing (`nav.console_plain`) | nothing |
+
+To reach the Dock from a captured app with the controller, detach first
+(L3+R3). The keyboard reaches it with Super+Space or Super+Ctrl+Space.
+
+The gate (`mios-gate keybind-collisions`) holds two of these fixed for the
+shipped defaults: the Guide tap on the desktop must run the action of the
+`app-drawer` row, and a row whose `controller` column says `guide:tap`,
+`guide:double` or `guide:hold` must name the action those keys run.
+
+Holding Guide alone for `capture_hold_ms` (500 ms) and letting go also turns 3D
+mode on or off (`guide_hold_action`; `"none"` turns it off). Another button, a
+stick flick or a touch on the controller's touchpad during the hold cancels it.
+It works everywhere the double tap does.
+
+You may move or unbind the Guide tap in your own layer
+(`controller.nav.desktop.BTN_MODE = "none"`, or another action). The pad
+follows the controller tables, not the `controller` column. `mios-controls
+check` does not apply the Dock rule to your layers, and it prints a column
+that a hand-edited table left stale as a `NOTE`, not a finding. A
+`mios-controls` edit that would itself create such a disagreement is still
+refused.
+
+### Controller touchpads
+
+A DualSense or DualShock 4 touchpad is an ordinary touchpad to the desktop. It
+moves the pointer and clicks in every graphical context, a captured app
+included. No device rule excludes it from the gestures in the Touchpad column.
+
+The hardware reports at most two fingers, so a 3- or 4-finger swipe cannot be
+made on it directly. Holding Guide adds fingers
+(`[keybindings.global.controller.touchpad]`, `guide_mirror = true`,
+`extra_fingers = 2`):
+
+| On the controller touchpad | Counts as | Shipped action |
+|---|---|---|
+| Guide held + 1 finger, swipe left / right | 3-finger swipe | previous / next workspace |
+| Guide held + 2 fingers, swipe up | 4-finger swipe | Dock |
+| Guide held + 2 fingers, swipe down | 4-finger swipe | 3D mode |
+
+How it works: while Guide is held, `mios-inputd` takes the controller's
+touchpad and replays it on a virtual touchpad (`mios-vctl-touchpad-<eventN>`)
+with the extra fingers following the first one. The compositor then sees an
+ordinary 3- or 4-finger swipe, so these are the same rows and the same policy
+as any touchpad. Releasing Guide lifts the added fingers and gives the touchpad
+back. A finger already down when Guide went down is not replayed. Only the
+desktop's own bridge does this: not the greeter and not a nested session.
+
+`extra_fingers` is 1 to 3. `finger_spacing_mm` and `width_mm` place the added
+fingers. The motion sensors are not forwarded.
+
+### Host and user overrides
+
+Three layers merge in order: the vendor file and its fragments, then
+`/etc/mios/mios.toml` and its fragments, then `~/.config/mios/mios.toml` and
+its fragments. An empty user file keeps the vendor defaults.
+
+- Tables merge key by key.
+- **Arrays replace.** `[[keybindings.global.bindings]]` is an array. A layer
+  that declares one row replaces the whole vendor table. Restate every row you
+  want to keep, with all of its columns. The same holds for `reserved_terminal`.
+- An empty string never overrides a value. To unbind, write `"none"`.
+- The controller tables are tables, so a layer changes one key there (one
+  `system_layer` button, one `nav` profile value) without restating the rest.
+
+`mios-controls` writes the user layer for you and keeps the previous file.
+
+### Add or change a binding
+
+1. **Edit the row.** In the repository that is `usr/share/mios/mios.toml`. On a
+   host, use `mios-controls`:
+
+   ```sh
+   mios-controls set app-drawer --touchpad touchpad:swipe:5:up          # prints the draft
+   mios-controls set app-drawer --touchpad touchpad:swipe:5:up --apply  # writes it
+   mios-controls set hypr3d-toggle --mouse none --apply                 # unbind one device
+   ```
+
+   `mios-controls add ID --chord C --action A` starts a new row with every
+   device column `"none"`, and `mios-controls remove ID` drops one.
+
+   The column flags are `--label`, `--also`, `--mouse`, `--touch`, `--touchpad`
+   (each also with `.bypass`, `.passthrough`, `.contexts`), `--controller`,
+   `--console.tmux`, `--console.native`, `--console.plain` and
+   `--remote.<client>`. A draft that adds a finding is not written. The
+   configurator (`/usr/share/mios/configurator/mios.html`) edits the same
+   columns.
+   Two older keys can still bind a Dock or 3D-mode chord:
+   `[desktop.hyprland].launcher_keys` and
+   `[desktop.hyprland.hypr3d].toggle_key`. The shipped defaults no longer set
+   them, so the `app-drawer` and `hypr3d-toggle` rows are the only source and
+   removing a chord from the row unbinds it. If a host or user layer still
+   sets one, the compositor binds it beside the row; the gate and
+   `mios-controls check` report every such chord that the row does not
+   declare in `chord` or `also`. Remove the key from that layer, or list its
+   chords in the row.
+2. **For a controller change, edit the controller tables too**
+   (`mios-controls pad BUTTON ACTION`, `mios-controls room BUTTON ACTION`, or
+   the `nav` tables in TOML). The column alone changes nothing on the pad.
+3. **Regenerate.** `mios-gen sync` (in the repository:
+   `bash tools/sync-generated.sh`) rewrites `hyprland.lua`, the keymap overlay
+   and `mios-keys.tmux.conf`.
+4. **Update the matrix above** so its row matches.
+5. **Check.** `mios-gate keybind-collisions --root .` must report 0 findings.
+   `mios-controls check` runs the same audit on your resolved layers.
+
+What the gate reports: a chord or gesture bound twice in overlapping contexts,
+a prefix clash between sequences, a bypass that is not on `bypass_mod`, a host
+binding that leaks into VM passthrough, a stolen `reserved_terminal` chord, a
+`realized_by` row the generated session does not bind (keyboard, mouse or
+touchpad gesture), a generated gesture no row declares, a gesture nothing
+senses, a missing device column, a bad token, a `controller` or
+`console.native` column that disagrees with the controller tables, a
+`launcher_keys` or `toggle_key` chord its row does not declare, and a matrix
+cell in this file that disagrees with the registry.
+
+### Pending, not shipped
+
+| Item | State |
+|---|---|
+| Touchscreen 3-finger swipe down = 3D mode | not buildable today: the compositor binds no touchscreen gestures and the shell sees only touches that start on its own strip. `hypr3d-toggle` keeps `touch = "none"` |
+| Windows app, Android app, Portal web page | `remote.windows`, `remote.android` and `remote.portal_web` are `"none"` on every row, and nothing reads them yet |
+| A gesture of their own for controller touchpads | not decided. The grammar allows a two-finger pinch (`touchpad:pinch:2:in`); no row uses it |
 
 ## 1. The ownership contract
 
@@ -53,7 +361,8 @@ below. Native focused zoom requires the witnessed per-client tmux capability; an
 server or missing client/pane witness consumes it without selecting another client.
 
 - **Capture.** Any of these captures a window:
-  - native fullscreen (`capture_fullscreen = true`, fullscreen mode 2);
+  - native fullscreen (fullscreen mode 2), only where a tier sets `capture_fullscreen = true`.
+    The vendor value is `false`: fullscreen keeps navigation, and North captures;
   - the window tag `capture_tag = "mios-input-captured"`;
   - the Hypr3D room's input owner.
 
@@ -83,8 +392,9 @@ server or missing client/pane witness consumes it without selecting another clie
     connected controller.
 - **While captured, the controller belongs to the app.** Every button, stick, trigger and
   Guide press reaches it through the `mios-vctl-*` virtual gamepad. A Guide tap is
-  replayed to the app. There are two exceptions:
+  replayed to the app. There are three exceptions:
   - the L3+R3 chord (release);
+  - a Guide double tap, which turns 3D mode on or off ("The Guide button" above);
   - `mode_override_chord` (Guide+Select), which enters **half-capture**:
     - the right stick moves the host pointer;
     - the left stick scrolls;
@@ -98,10 +408,13 @@ server or missing client/pane witness consumes it without selecting another clie
   `bypass_mod = "SUPER+CTRL"` reach the host: mios-gen marks every compositor handle
   whose chord starts with `bypass_mod` as an escape (the declared bypass chords, the
   session-scale chords, the VM escape handles and any literal bind on `bypass_mod`).
-  Nothing else does, whatever the window kind.
+  The main chord of an action in `always_active_actions` is an escape too: the vendor list
+  holds the Dock, so Super+Space reaches the host. Nothing else does, whatever the window
+  kind. The same rule covers mouse chords and touchpad gestures.
   Every capture and release re-evaluates the keyboard policy in the same transaction, so
   a tag-only capture or release changes the host chords at once. The keyboard projection
-  uses the same capture predicate as the controller (fullscreen mode 2, `capture_tag` or
+  uses the same capture predicate as the controller (fullscreen mode 2 where
+  `capture_fullscreen` is on, `capture_tag` or
   the room input owner, each cancelled by `release_tag`), so a controller release also
   returns the keyboard to MiOS.
 - **Notice.** Every capture the compositor confirms shows "Controller -> <app>. Hold
@@ -121,7 +434,7 @@ server or missing client/pane witness consumes it without selecting another clie
 | `desktop-2d` | uncaptured GUI window |
 | `terminal` | uncaptured `mios-terminal`, Alacritty, kitty or foot |
 | `desktop-3d` | the Hypr3D room is active and no window owns input |
-| `app-capture` | fullscreen, `capture_tag` or room input owner |
+| `app-capture` | `capture_tag`, the room input owner, or fullscreen where `capture_fullscreen = true` |
 | `game`, `vm-passthrough` | class lists in `[keybindings.global.contexts]`; keyboard passthrough only, the controller follows capture like any window |
 | `console` | no compositor, or this user's active seat session is a tty |
 
@@ -229,9 +542,9 @@ with, and that placed pose is the one the room remembers. Every turn is eased (`
 and `face_hysteresis` keeps a viewer on the boundary from flapping. The keys are in
 `[desktop.hyprland.hypr3d.config.windows]`.
 
-DualSense touchpad: libinput drives it as an ordinary touchpad in every graphical context,
-including captured apps, where it acts like any mouse. MiOS does not bind it. The motion
-sensors are not forwarded.
+Controller touchpad (DualSense, DualShock 4): see "Controller touchpads" at the top. It is an
+ordinary touchpad in every graphical context, and Guide held + 1 or 2 fingers makes the 3- and
+4-finger gestures. The motion sensors are not forwarded.
 
 ### 3.2 Captured, Guide layer and VT
 
@@ -307,6 +620,8 @@ On a VT:
 | `[keybindings.global.controller.console]` | the VT tmux mouse bridge: `bridge`, pointer source (`mouse`, `gpm_socket`, `pointer_names`, `cell_px`), `keymap_argv` |
 | `[keybindings.global.controller.quirks.<name>]` | per-driver code fixups (see 3.4) |
 | `[keybindings.global.controller.agent_pad]` | the agent virtual controller (see 3.5) |
+| `[keybindings.global.controller.touchpad]` | the controller's own touchpad while Guide is held ("Controller touchpads" at the top) |
+| `[keybindings.global.controller.osk]` and `.osk.controls` | the glass keyboard buttons |
 | `[desktop.hyprland.hypr3d.controller]` | room camera, movement, grab/resize, CRT, face buttons, toggle chord |
 
 How a nav value is written:
@@ -337,6 +652,58 @@ The nav and room tables are TOML-only. `mios-controls list` (and `list --json`) 
 with the toggle chord, the half-capture chord and the room buttons, and `mios-controls
 check` audits the resolved user projection with the same controller audit as the gate.
 
+### 3.4 Any pad, mapped by evdev codes
+
+MiOS reads every controller by its Linux evdev codes in the positional gamepad layout: the
+top face button is BTN_NORTH (capture), the left one BTN_WEST, and the d-pad is a HAT or
+BTN_DPAD_*. A driver that reports differently gets a quirk in
+`[keybindings.global.controller.quirks.<name>]`: `drivers` (the kernel driver) or `ids`
+(`vvvv:pppp`) select the pads, and `remap` maps each reported code to the positional one
+(button names or hex codes, one-to-one). The vendor `xpad` quirk swaps the Xbox face
+buttons (Y reports BTN_WEST, X reports BTN_NORTH) and turns xpad's d-pad buttons
+(BTN_TRIGGER_HAPPY1..4) into BTN_DPAD_*. A DualSense needs none. The remap only steers
+MiOS: a captured game still receives the pad's own codes. `enabled = false` in a higher
+tier turns a vendor quirk off.
+
+### 3.5 The agent virtual controller
+
+`mios-inputd vpad <op>` gives an agent (or a script) a controller of its own: a virtual
+gamepad that moves smoothly. Every stick or trigger change is an eased ramp
+(`[keybindings.global.controller.agent_pad]`: `rate_hz`, `ease`, `ramp_ms`, `min_ms`), so a
+Hypr3D camera driven by it speeds up and slows down instead of jumping. Each op prints JSON;
+the agent tool `virtual_controller` runs the same command.
+
+```sh
+mios-inputd vpad create --pad agent                    # a pad the session's own bridge routes
+mios-inputd vpad stick --pad agent --stick left --y -1 --ms 600 --hold-ms 1000   # walk forward, then stop
+mios-inputd vpad stick --pad agent --stick right --x 0.5 --ms 400 --wait         # turn, and wait for it
+mios-inputd vpad button --pad agent --button BTN_SOUTH # tap (also press / release)
+mios-inputd vpad dpad --pad agent --dir left
+mios-inputd vpad release --pad agent                   # everything back to rest
+mios-inputd vpad destroy --pad agent                   # (or it exits after idle_exit_s at rest)
+```
+
+A nested session gets its own controller:
+
+```sh
+mios-inputd vpad create --seat p2                      # named for seat p2 ([desktop.nested.devices].virtual_pad_name)
+mios-gen nested-session --layout pip --seat p2 --device virtual-pad
+mios-inputd vpad assign --pad p2                       # route it into that session
+```
+
+`assign` runs `mios-inputd bridge --nested p2`, which follows only that session: its
+compositor, its own Hypr3D room packet, and only the pads assigned to it. The same works for
+a physical pad: `--device /dev/input/eventN` on the session, then
+`mios-inputd bridge --nested p2`. While an app inside the session captures the pad, the
+bridge lets go of it and the app reads it directly; the held L3+R3 still releases it. The
+desktop's own bridge never takes a pad that a nested session holds, or a seat's pad.
+
+Several pads of one seat share one bridge: the second `assign` joins the running one, and the
+bridge stops only when the last pad of the seat is unassigned or destroyed. A pad that goes away
+leaves the bridge serving the session's other controllers. The bridge's actions keep the
+desktop's PipeWire and user bus (`PIPEWIRE_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`), so Guide +
+left stick sets the volume from a nested seat too.
+
 ## 4. Keyboard
 
 | Chord | Action |
@@ -353,6 +720,7 @@ check` audits the resolved user projection with the same controller audit as the
 | Super+Escape | keymap overlay (bypass Super+Ctrl+Escape). The overlay is generated from the same tables: compositor binds with their global remaps, every global row and its bypass, the toggle chord, North, Start, the half-capture chord, the system layer and the nav / room tables |
 | Super+G, Super+Shift+G, Super+Alt+G | ShaderGlass toggle, cycle, setup (in the room: CRT toggle and picker) |
 | Super+1..0, Super+Shift+1..0 | workspace, move to workspace (emitted as literal binds, so the gate audits each one) |
+| Super+PageUp / Super+PageDown | previous / next workspace (rows `workspace-prev` / `workspace-next`) |
 | Super+F12 | Hypr3D room |
 | Print, Super+Shift+S / Shift+Print / Alt+Print / Ctrl+Print | screenshot region / output / window / all (bypass Super+Ctrl+Print over captured apps and VMs; Print keeps exactly one handle) |
 | Ctrl+Alt+Shift+T / A / G / M | terminal / AI / agents / system monitor |
@@ -360,6 +728,7 @@ check` audits the resolved user projection with the same controller audit as the
 | Super+Ctrl+P / F / M | VM passthrough latch / VM fullscreen / Looking Glass command key (held) |
 | Ctrl+Super (press both, release, no other key) | the tmux-os launcher (section 4.2): the focused terminal's tmux-os client, else a new terminal |
 | tmux `Ctrl-b` + one key | MiOS-Tmux prefix table (section 4.1); `Ctrl-b Space` opens the tmux-os launcher |
+| tmux Alt+Space | the tmux-os launcher without the prefix: the `console.tmux` key of the `app-drawer` row, in every Tmux OS client |
 | tmux Shift+Enter | agent accept |
 | tmux command `mios-menu` | the MiOS menu (the same items as the right-click menu), centred: `tmux -L <socket_name> mios-menu`. The controller opens it without a prefix key |
 
@@ -377,7 +746,9 @@ step after the prefix cannot shadow a `reserved_terminal` chord, so the prefix
 table may use any key. The **root table** holds only:
 
 - `[keybindings.agent].accept_chord` (Shift+Enter);
-- the right-click menus, which are mouse events.
+- the right-click menus, which are mouse events;
+- the `console.tmux` key of each registry row that has one (shipped: Alt+Space on the
+  `app-drawer` row). Such a key needs Ctrl or Alt, because a bare key is the pane's typing.
 
 `mios-unit-gen keybindings` refuses a root key that normalises to a
 `reserved_terminal` chord. The prefix itself is exempt, because it is the
@@ -535,21 +906,34 @@ sessions`) of the session's own tmux namespace: its instances, the TUIs, the
 apps and a new Tmux-OS session. It never attaches a tmux-os session straight
 away. `selector_tailnet = true` also lists the tailnet nodes.
 
+### 4.3 Mouse, touchpad and touchscreen
+
+A registry row binds the other pointing devices in its own columns (`mouse`, `touchpad`,
+`touch`). The matrix at the top lists the shipped bindings. How each device is realized:
+
+- A mouse chord is an ordinary compositor bind and follows the row's contexts like a
+  keyboard chord.
+- A touchpad gesture is one `hl.gesture` in the generated `hyprland.lua`. It runs once, when
+  the fingers lift, and never when the compositor reports the swipe as cancelled. The
+  compositor skips it while a client holds a keyboard-shortcuts inhibitor, unless it is
+  the row's `bypass` gesture or carries the bypass modifier.
+- The compositor binds no touchscreen gestures, so the shell senses the one that exists:
+  the strip under the dock (`DockHotZone.qml`) reports one contact that starts on it and
+  ends at least a dock height higher. The strip exists only while a row's `touch` column
+  states `touch:edge:bottom:up`. A touchscreen gesture that starts anywhere else (such as a
+  3-finger swipe down) has no realizer, and the gate reports a row that declares one.
+- Every gesture goes through the same policy as the chords (`MIOS_INPUT_POLICY.gesture`):
+  the row's contexts and passthrough, and in captured apps and VM passthrough only a
+  gesture the row marks as a bypass.
+- One gesture has one row in every context: the compositor registers a gesture once, so the
+  gate reports a second row on the same fingers, modifiers and direction. Opposite
+  directions on one axis are two gestures.
+
 ## 5. Binding data and normalization
 
-Each `[[keybindings.global.bindings]]` entry has these fields:
-- a unique `id`;
-- `tier`, from 1 to 4;
-- `chord`;
-- a namespaced `action`;
-- optional `contexts`, `passthrough`, `bypass`, `scope` and `note`.
-
-A missing `scope` means `host`. `scope = "app"` documents an application-owned shortcut
-and never installs a host interception. Tiers are metadata:
-1. desktop and window manager;
-2. VM and remote clients;
-3. terminal;
-4. controller.
+The row fields, the device columns and their token grammar are in "The binding table" at the
+top. A missing `scope` means `host`. `scope = "app"` documents an application-owned shortcut
+and never installs a host interception.
 
 Literal compositor binds are audited without a row. Add a row only to give a chord a
 bypass or contexts.
@@ -578,58 +962,6 @@ VM commands revalidate address, PID and class in the compositor transaction:
 - Looking Glass uses the configured escape keysym.
 - X11 FreeRDP uses its native Right Ctrl escape.
 - Other clients get host fullscreen without guessing their capture protocol.
-
-### 3.4 Any pad, mapped by evdev codes
-
-MiOS reads every controller by its Linux evdev codes in the positional gamepad layout: the
-top face button is BTN_NORTH (capture), the left one BTN_WEST, and the d-pad is a HAT or
-BTN_DPAD_*. A driver that reports differently gets a quirk in
-`[keybindings.global.controller.quirks.<name>]`: `drivers` (the kernel driver) or `ids`
-(`vvvv:pppp`) select the pads, and `remap` maps each reported code to the positional one
-(button names or hex codes, one-to-one). The vendor `xpad` quirk swaps the Xbox face
-buttons (Y reports BTN_WEST, X reports BTN_NORTH) and turns xpad's d-pad buttons
-(BTN_TRIGGER_HAPPY1..4) into BTN_DPAD_*. A DualSense needs none. The remap only steers
-MiOS: a captured game still receives the pad's own codes. `enabled = false` in a higher
-tier turns a vendor quirk off.
-
-### 3.5 The agent virtual controller
-
-`mios-inputd vpad <op>` gives an agent (or a script) a controller of its own: a virtual
-gamepad that moves smoothly. Every stick or trigger change is an eased ramp
-(`[keybindings.global.controller.agent_pad]`: `rate_hz`, `ease`, `ramp_ms`, `min_ms`), so a
-Hypr3D camera driven by it speeds up and slows down instead of jumping. Each op prints JSON;
-the agent tool `virtual_controller` runs the same command.
-
-```sh
-mios-inputd vpad create --pad agent                    # a pad the session's own bridge routes
-mios-inputd vpad stick --pad agent --stick left --y -1 --ms 600 --hold-ms 1000   # walk forward, then stop
-mios-inputd vpad stick --pad agent --stick right --x 0.5 --ms 400 --wait         # turn, and wait for it
-mios-inputd vpad button --pad agent --button BTN_SOUTH # tap (also press / release)
-mios-inputd vpad dpad --pad agent --dir left
-mios-inputd vpad release --pad agent                   # everything back to rest
-mios-inputd vpad destroy --pad agent                   # (or it exits after idle_exit_s at rest)
-```
-
-A nested session gets its own controller:
-
-```sh
-mios-inputd vpad create --seat p2                      # named for seat p2 ([desktop.nested.devices].virtual_pad_name)
-mios-gen nested-session --layout pip --seat p2 --device virtual-pad
-mios-inputd vpad assign --pad p2                       # route it into that session
-```
-
-`assign` runs `mios-inputd bridge --nested p2`, which follows only that session: its
-compositor, its own Hypr3D room packet, and only the pads assigned to it. The same works for
-a physical pad: `--device /dev/input/eventN` on the session, then
-`mios-inputd bridge --nested p2`. While an app inside the session captures the pad, the
-bridge lets go of it and the app reads it directly; the held L3+R3 still releases it. The
-desktop's own bridge never takes a pad that a nested session holds, or a seat's pad.
-
-Several pads of one seat share one bridge: the second `assign` joins the running one, and the
-bridge stops only when the last pad of the seat is unassigned or destroyed. A pad that goes away
-leaves the bridge serving the session's other controllers. The bridge's actions keep the
-desktop's PipeWire and user bus (`PIPEWIRE_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`), so Guide +
-left stick sets the volume from a nested seat too.
 
 A sent escape is reported as `native_command_sent`. The client's capture state remains
 unknown.
@@ -693,10 +1025,17 @@ and [uinput interface](https://docs.kernel.org/input/uinput.html).
 /usr/libexec/mios/mios-inputd observe --seconds 10
 /usr/libexec/mios/mios-inputd context            # focused window, "released", "controller_owner": app|mios
 /usr/libexec/mios/mios-inputd window on          # the North capture transaction (on|fullscreen|off)
-/usr/bin/mios-gate keybind-collisions --root /
+/usr/bin/mios-gate keybind-collisions --root /   # rows, columns, generated session, the matrix in this file
+/usr/bin/mios-gen keymap-overlay                 # every row as the Super+Escape overlay lists it
+/usr/bin/mios-controls list                      # effective bindings with their device columns
 ```
 
 - `map` emits only the input configuration, never unrelated TOML credentials.
+- `keymap-overlay` prints one row per binding: `keys` and `label`, one column
+  per device (`keyboard`, `mouse`, `touch`, `touchpad`, `controller`,
+  `console`: the binding text, or `"none"`) and `device`, the column `keys`
+  belongs to. The theme bridge passes the rows through unchanged, so the
+  overlay and the compositor binds read the same registry rows.
 - `replay` takes bounded JSON events on stdin and reports the routed app and pointer
   input, the named actions and the 68-byte Hypr3D state. It does not execute commands.
 - Invalid configuration replacements keep the last validated policy.
@@ -708,10 +1047,11 @@ Run the real executable tests with explicit candidate paths:
 
 ```sh
 MIOS_CONTROLS=/path/to/mios-controls MIOS_GEN=/path/to/mios-gen python3 /tests/test-mios-controls.py
-MIOS_GEN=/path/to/mios-gen python3 /tests/test-keymap-overlay.py          # Super+Escape overlay
+(cd /src/mios-rs && cargo test -p mios-tests hyprland_and_3d)   # Super+Escape overlay
 MIOS_UNIT_GEN=/path/to/mios-unit-gen python3 /tests/test-tmux-menu-alias.py  # mios-menu, VT mouse
+python3 /tests/test-dock-touch-edge.py                                    # touchscreen bottom-edge swipe (needs node)
 MIOSD=/path/to/miosd python3 /tests/test-session-selector-controller.py   # Tab = new session
-MIOS_LIVE_NESTED=1 MIOS_GEN=/path/to/mios-gen python3 /tests/test-generators-g1-live.py
+(cd /src/mios-rs && MIOS_LIVE_NESTED=1 cargo test -p mios-tests hyprland_and_3d_live)   # keys in a nested session
 MIOS_INPUTD_BIN=/path/to/mios-inputd \
   MIOS_INPUTD_SSOT=/usr/share/mios/mios.toml \
   MIOS_INPUTD_UINPUT_TEST=1 python3 /tests/test-mios-inputd.py

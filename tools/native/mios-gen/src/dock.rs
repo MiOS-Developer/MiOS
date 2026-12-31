@@ -47,7 +47,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(unix)]
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 type Toml = toml::Value;
 
@@ -536,7 +536,7 @@ pub fn move_window(
             match mesh_receive(&data, &peer, Some(&policy.app_id), false) {
                 Ok(got) => Ok(json!({"target": target, "method": method, "moved": true, "live_state": false, "machine": machine, "address": got["address"], "class": got["class"]})),
                 Err(why) => Err(match open_flatpak(&policy.app_id, None) {
-                    Ok(()) => format!("{why}; opened {} here again", policy.app_id),
+                    Ok(_) => format!("{why}; opened {} here again", policy.app_id),
                     Err(e) => format!("{why}; opening {} here again failed too: {e}", policy.app_id),
                 }),
             }
@@ -819,9 +819,15 @@ fn mesh_receive(_: &Toml, peer: &Peer, _: Option<&str>, _: bool) -> Result<Json,
 
 /// Start a Flatpak app as a unit of this account's session manager: it gets the desktop's own environment and outlives
 /// the SSH call or dock that asked for it. `on` names the desktop where the session manager does not (a WSL guest's).
-fn open_flatpak(app: &str, on: Option<&Instance>) -> Result<(), String> {
+/// Returns the name of the unit the app runs in.
+fn open_flatpak(app: &str, on: Option<&Instance>) -> Result<String, String> {
+    let started = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let unit = format!("mios-dock-open-{}-{started}.service", std::process::id());
     let mut cmd = Command::new("systemd-run");
-    cmd.args(["--user", "--collect", "--quiet", "--slice=app.slice"]);
+    cmd.args(["--user", "--collect", "--quiet", "--slice=app.slice"])
+        .arg(format!("--unit={unit}"));
     if let Some(me) = on {
         let socket = me.wayland.file_name().unwrap_or_default().to_string_lossy();
         cmd.arg(format!("--setenv=WAYLAND_DISPLAY={socket}"))
@@ -834,10 +840,34 @@ fn open_flatpak(app: &str, on: Option<&Instance>) -> Result<(), String> {
         .output()
         .map_err(|e| format!("systemd-run: {e}"))?;
     if out.status.success() {
-        Ok(())
+        Ok(unit)
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
     }
+}
+
+/// The app has ended: its unit is gone, and no older copy of it runs that it could have handed the request to.
+fn app_ended(app: &str, unit_active: bool, flatpak_ps: Option<&str>) -> bool {
+    !unit_active && flatpak_ps.is_some_and(|ps| !ps.lines().any(|l| l.trim() == app))
+}
+
+/// Anything that cannot be asked counts as still running, so the caller falls back to its own time limit.
+fn flatpak_ended(app: &str, unit: &str) -> bool {
+    let active = Command::new("systemctl")
+        .args(["--user", "is-active", "--quiet", unit])
+        .status()
+        .map_or(true, |s| s.success());
+    if active {
+        return false;
+    }
+    let ps = Command::new("flatpak")
+        .args(["ps", "--columns=application"])
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    app_ended(app, active, ps.as_deref())
 }
 
 /// The desktop the session manager names; an SSH login has none of its own in its environment.
@@ -907,9 +937,10 @@ pub fn receive(root: &Path, app: Option<&str>, check: bool) -> Result<Json, Stri
         .iter()
         .filter_map(|c| c["address"].as_str().map(str::to_owned))
         .collect();
-    open_flatpak(app, Some(&me))?;
+    let unit = open_flatpak(app, Some(&me))?;
     let deadline = Instant::now()
         + Duration::from_millis(n(&data, "desktop.dock.targets.relaunch_timeout_ms", 15000) as u64);
+    let mut ended = false;
     loop {
         // By the app's own id, not the window class: many apps name their windows differently.
         if let Some(c) = clients()?.into_iter().find(|c| {
@@ -924,9 +955,14 @@ pub fn receive(root: &Path, app: Option<&str>, check: bool) -> Result<Json, Stri
         }) {
             return Ok(json!({"app": app, "address": c["address"], "class": c["class"]}));
         }
+        // Said only after one more look at the windows.
+        if ended {
+            return Err(format!("{app} closed or crashed before it showed a window"));
+        }
         if Instant::now() > deadline {
             return Err(format!("{app} started but showed no window in time"));
         }
+        ended = flatpak_ended(app, &unit);
         thread::sleep(Duration::from_millis(100));
     }
 }
@@ -1313,6 +1349,16 @@ mod tests {
             at += size;
         }
         v
+    }
+
+    #[test]
+    fn a_crashed_app_is_told_from_one_that_is_still_starting() {
+        let app = "org.example.App";
+        assert!(app_ended(app, false, Some("")));
+        assert!(app_ended(app, false, Some("org.example.App.Devel\n")));
+        assert!(!app_ended(app, true, Some("")));
+        assert!(!app_ended(app, false, Some("org.other.App\norg.example.App\n")));
+        assert!(!app_ended(app, false, None));
     }
 
     #[test]

@@ -4,6 +4,7 @@ mod agent_tui;
 mod menus;
 mod monitors;
 mod tmux_os;
+mod web_terminal;
 
 const NO_NAMESPACE: &str = "no private mount namespace here";
 /// The unshare options for a mount namespace of user 1000, whoever runs the tests.

@@ -1,8 +1,29 @@
 [
   {
+    "command": "mios.home",
+    "key": "ctrl+alt+h"
+  },
+  {
+    "command": "mios.terminal",
+    "key": "ctrl+alt+t"
+  },
+  {
+    "command": "mios.newTerminal",
+    "key": "ctrl+alt+n"
+  },
+  {
     "command": "workbench.action.terminal.toggleTerminal",
     "key": "ctrl+b t",
     "when": "!terminalFocus"
+  },
+  {
+    "command": "workbench.action.terminal.toggleTerminal",
+    "key": "ctrl+alt+t",
+    "when": "!mios.workspaceReady"
+  },
+  {
+    "command": "workbench.action.terminal.toggleTerminal",
+    "key": "ctrl+alt+shift+t"
   },
   {
     "args": {
@@ -26,6 +47,36 @@
         "workbench.action.terminal.new",
         {
           "args": {
+            "text": "mios ai\r"
+          },
+          "command": "workbench.action.terminal.sendSequence"
+        }
+      ]
+    },
+    "command": "runCommands",
+    "key": "ctrl+alt+a"
+  },
+  {
+    "args": {
+      "commands": [
+        "workbench.action.terminal.new",
+        {
+          "args": {
+            "text": "mios ai\r"
+          },
+          "command": "workbench.action.terminal.sendSequence"
+        }
+      ]
+    },
+    "command": "runCommands",
+    "key": "ctrl+alt+shift+a"
+  },
+  {
+    "args": {
+      "commands": [
+        "workbench.action.terminal.new",
+        {
+          "args": {
             "text": "mios agents --watch\r"
           },
           "command": "workbench.action.terminal.sendSequence"
@@ -35,6 +86,36 @@
     "command": "runCommands",
     "key": "ctrl+b g",
     "when": "!terminalFocus"
+  },
+  {
+    "args": {
+      "commands": [
+        "workbench.action.terminal.new",
+        {
+          "args": {
+            "text": "mios agents --watch\r"
+          },
+          "command": "workbench.action.terminal.sendSequence"
+        }
+      ]
+    },
+    "command": "runCommands",
+    "key": "ctrl+alt+g"
+  },
+  {
+    "args": {
+      "commands": [
+        "workbench.action.terminal.new",
+        {
+          "args": {
+            "text": "mios agents --watch\r"
+          },
+          "command": "workbench.action.terminal.sendSequence"
+        }
+      ]
+    },
+    "command": "runCommands",
+    "key": "ctrl+alt+shift+g"
   },
   {
     "args": {
@@ -53,15 +134,53 @@
     "when": "!terminalFocus"
   },
   {
-    "command": "mios.home",
-    "key": "ctrl+alt+h"
+    "args": {
+      "commands": [
+        "workbench.action.terminal.new",
+        {
+          "args": {
+            "text": "mios mon\r"
+          },
+          "command": "workbench.action.terminal.sendSequence"
+        }
+      ]
+    },
+    "command": "runCommands",
+    "key": "ctrl+alt+m"
   },
   {
-    "command": "mios.terminal",
-    "key": "ctrl+alt+t"
+    "args": {
+      "commands": [
+        "workbench.action.terminal.new",
+        {
+          "args": {
+            "text": "mios mon\r"
+          },
+          "command": "workbench.action.terminal.sendSequence"
+        }
+      ]
+    },
+    "command": "runCommands",
+    "key": "ctrl+alt+shift+m"
   },
   {
-    "command": "mios.newTerminal",
-    "key": "ctrl+alt+n"
+    "command": "workbench.action.showCommands",
+    "key": "ctrl+alt+p"
+  },
+  {
+    "command": "workbench.action.quickOpen",
+    "key": "ctrl+alt+o"
+  },
+  {
+    "command": "workbench.action.findInFiles",
+    "key": "ctrl+alt+f"
+  },
+  {
+    "command": "workbench.view.explorer",
+    "key": "ctrl+alt+e"
+  },
+  {
+    "command": "workbench.view.scm",
+    "key": "ctrl+alt+s"
   }
 ]

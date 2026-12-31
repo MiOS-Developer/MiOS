@@ -1,0 +1,34 @@
+---
+source: mios-render-quadlets/tests/quadlet_snapshots.rs
+expression: "std::fs::read_to_string(u).unwrap()"
+---
+# AI-hint: MiOS mios-agent-bridge container. (WS-7 pods-as-SSOT).
+# DO NOT EDIT -- regenerate via tools/generate-pod-quadlets.py from [containers.mios-agent-bridge] in mios.toml.
+# /usr/share/containers/systemd/mios-agent-bridge.container
+
+[Unit]
+After=network-online.target mios-webtools-firstboot.service
+ConditionPathIsDirectory=/etc/mios/agent-bridge/credentials
+Description='MiOS' agent-harness translation bridge (MCP server)
+Wants=network-online.target
+
+[Container]
+ContainerName=mios-agent-bridge
+EnvironmentFile=/etc/mios/install.env
+Exec=--listen 127.0.0.1:8960 --credentials /credentials
+GlobalArgs=--storage-opt=additionalimagestore=/usr/lib/bootc/storage
+Group=834
+Image=localhost/mios-agent-bridge:latest
+Label=org.opencontainers.image.title=mios-agent-bridge
+Network=host
+User=834
+Volume=/etc/mios/agent-bridge/credentials:/credentials:ro,Z
+
+[Install]
+WantedBy=multi-user.target default.target
+
+[Service]
+Delegate=yes
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=300s

@@ -70,7 +70,9 @@ FED-G6 verify-tier audit: emit ONE structured (JSON) record for a principal
 WS-A10 principal/cert revocation list, loaded from MIOS_CRL_PATH (a JSON
     list or {"revoked":[...]}) + cached by mtime. INERT BY DEFAULT: no CRL file
     -> an empty CRL (nothing revoked), so the revocation check is a no-op until an
-    operator publishes a CRL. Degrade-open.
+    operator publishes a CRL. Default: /var/lib/mios/agent-pipe/crl.json, where the
+    service can write. A damaged list keeps the last good one and logs an error; it
+    never blocks every caller.
 
 <!-- mios-src:e0b55c90dc58 from usr/lib/mios/agent-pipe/mios_pipe/federation/a2a.py:648-651 -->
 

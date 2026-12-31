@@ -145,6 +145,53 @@ fn the_disk_floor_comes_from_ssot_not_from_code() {
     );
 }
 
+/// `df -BG` rounds up, so one KiB short of the floor must still read as too little.
+#[test]
+fn free_disk_space_is_never_rounded_up() {
+    use std::os::unix::fs::PermissionsExt;
+    const GIB: u64 = 1024 * 1024;
+    for (floor, free, enough, shown) in [
+        (27, 27 * GIB - 1, false, "26G"),
+        (27, 27 * GIB, true, "27G"),
+        (27, 27 * GIB + GIB / 2, true, "27G"),
+        (1, GIB - 1, false, "0G"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let build = "[preflight.build]\nrequired_tools = [\"sh\"]\nmin_disk_free_gb = ";
+        let toml = FULL.replace(&format!("{build}1"), &format!("{build}{floor}"));
+        tree(d.path(), &toml);
+        fs::write(d.path().join("Containerfile"), "FROM scratch\n").unwrap();
+        let df = d.path().join("bin/df");
+        fs::create_dir_all(df.parent().unwrap()).unwrap();
+        let answer = format!(
+            "#!/bin/sh\ncase \"$*\" in *-BG*) set -- {}G ;; *) set -- {free} ;; esac\n\
+             echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'\n\
+             echo \"/dev/x 104857600 1 $1 70% /\"\n",
+            free.div_ceil(GIB)
+        );
+        fs::write(&df, answer).unwrap();
+        fs::set_permissions(&df, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            df.parent().unwrap().display(),
+            std::env::var("PATH").unwrap()
+        );
+        let out = Command::new(bin())
+            .args(["build", "--no-color", "--root"])
+            .arg(d.path())
+            .env("PATH", path)
+            .env("MIOS_USER_TOML", d.path().join("no-user/mios.toml"))
+            .env_remove("MIOS_VENDOR_TOML")
+            .env_remove("MIOS_HOST_TOML")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&out.stdout).to_string();
+        let line = out.lines().find(|l| l.contains("Disk space")).unwrap();
+        assert_eq!(line.contains("OK"), enough, "{line}");
+        assert!(line.contains(shown), "{line}");
+    }
+}
+
 #[test]
 fn a_missing_ssot_cannot_run_and_never_reads_as_ready() {
     let d = tempfile::tempdir().unwrap();
@@ -205,4 +252,30 @@ fn json_carries_the_same_verdict_per_probe() {
 fn an_unknown_probe_set_cannot_run() {
     let out = Command::new(bin()).arg("no-such-set").output().unwrap();
     assert_eq!(Some(2), out.status.code());
+}
+
+/// `enroll-mok.sh --key KEY --status` asks a question; it must not enroll the key.
+#[test]
+fn a_status_flag_turns_an_enrollment_into_a_question() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let dir = tempfile::tempdir().unwrap();
+    let ask = |more: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_mios-mok"))
+            .args(["enroll", "--key", "x.der"])
+            .args(more)
+            .env("PATH", "/none")
+            .env("MIOS_ROOT", &root)
+            .env("MIOS_MOK_LOG_DIR", dir.path())
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(ask(&["--status"]), "No-secureboot\n");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    assert!(ask(&[]).contains("=== 'MiOS' MOK Enrollment ==="));
+    assert_eq!(
+        fs::read_dir(&dir).unwrap().count(),
+        1,
+        "the log goes where it is told"
+    );
 }

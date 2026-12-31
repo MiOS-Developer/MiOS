@@ -13,13 +13,11 @@ Wants=network-online.target
 
 [Container]
 ContainerName=mios-otelcol
-Environment=COLLECTOR_OTLP_ENABLED=true
-Environment=COLLECTOR_OTLP_GRPC_HOST_PORT=:8575
-Environment=QUERY_HTTP_SERVER_HOST_PORT=:8580
 Environment=OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:8575
+Exec=--set=receivers.otlp.protocols.grpc.endpoint=:8575 --set=extensions.jaeger_query.http.endpoint=:8580
 GlobalArgs=--storage-opt=additionalimagestore=/usr/lib/bootc/storage
 Group=829
-Image=docker.io/jaegertracing/all-in-one:latest
+Image=docker.io/jaegertracing/jaeger:2.11.0
 Label=org.opencontainers.image.title=mios-otelcol
 Label=org.opencontainers.image.url=http://localhost:8580/
 Label=io.podman_desktop.openInBrowser=http://localhost:8580/
@@ -31,6 +29,7 @@ WantedBy=multi-user.target default.target
 
 [Service]
 Delegate=yes
+NFTSet=cgroup:inet:mios_isolation:svc_otelcol
 Restart=on-failure
 RestartSec=10s
 TimeoutStartSec=300s

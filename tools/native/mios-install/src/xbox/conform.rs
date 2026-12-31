@@ -1894,7 +1894,7 @@ net user Administrator /active:no
             assert!(!files.is_empty());
             assert_eq!(retired_in(&files, false), []);
         }
-        let other = std::env::var_os("MIOS_BOOTSTRAP_TREE")
+        let other = std::env::var_os("MIOS_BOOTSTRAP_ROOT")
             .map_or_else(
                 || "/var/lib/mios-build/repos/mios-bootstrap-build".into(),
                 PathBuf::from,

@@ -851,7 +851,16 @@ fn apply(ipc: &Ipc, cfg: &Cfg, w: &Value, mode: &str) -> Result<(), String> {
     } else {
         area.w * cfg.initial_width_frac
     };
-    if let Some(lua) = window::plan(w, mode, width)? {
+    let size = w.get("size").cloned().unwrap_or_default();
+    let aspect = {
+        let sw = num(&size, 0).max(1.0);
+        let sh = num(&size, 1).max(1.0);
+        sw / sh
+    };
+    let height = (width / aspect.max(0.1)).max(1.0);
+    let (ax, ay) = gravity::launch_anchor(area, width, height, p.margin);
+    let anchor = Some((ax.round() as i64, ay.round() as i64));
+    if let Some(lua) = window::plan(w, mode, width, anchor)? {
         let reply = ipc.send(&format!("/eval {lua}"))?;
         if !reply.contains("MIOS_PIP_APPLIED") {
             return Err(reply);
