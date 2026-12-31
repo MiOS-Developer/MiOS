@@ -124,6 +124,7 @@ source: miosd/tests/dotfiles_golden.rs
     "clock_24h": true,
     "commands": {
       "account": "env XDG_CURRENT_DESKTOP=GNOME gnome-control-center users",
+      "bluetooth": "/usr/libexec/mios/mios-bluetooth settings",
       "display": "/usr/bin/mios-displays gui",
       "lock": "hyprlock",
       "logout": "hyprctl dispatch 'hl.dsp.exit()'",

@@ -28,7 +28,7 @@ pub const SECTIONS: &str = "\
     env_alias_guard eval field finetune firewall flatpak frontier fs_watcher gaming gateway \
     generation generator git_pre_commit gitconfig gossip gpu graphics greenboot guacamole hardware \
     headscale hermes hitl host hostshim hwcaps ide identity image images install install_phases \
-    k3s kargs keybindings keymap knowledge lanes langx laws layers legibility llamacpp locale \
+    k3s kargs keybindings knowledge lanes langx laws layers legibility llamacpp locale \
     logging lsfs management_mesh materialize mcp memory messages meta metal migration mios \
     mios-find monitor mons mons_install mons_persistence mons_verify namespace_bijection namespace_census \
     nanokvm network networks node nodes observability offline open_terminal orchestration \
