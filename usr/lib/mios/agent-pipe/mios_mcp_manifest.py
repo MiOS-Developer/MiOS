@@ -1,44 +1,31 @@
-#!/usr/bin/env python3
-# AI-hint: Typed pydantic wire models for a remote MCP tools/list manifest; malformed entries are rejected, not parsed.
-# AI-related: mios_mcp, mios_mcp_schema
-"""Boundary types for MCP tool discovery.
+# AI-hint: Re-export shim for mios_pipe.transport.mcp_manifest
+import sys
+import types
+import importlib
 
-A remote MCP server advertises its tools as untyped JSON. This module validates
-one advertised tool at the boundary so the inventory builder keeps only shapes it
-can rely on. A rejection is a boolean, never an exception: discovery degrades
-open to "tools-list-failed" for that server and the rest of the fleet keeps
-working.
-"""
-from __future__ import annotations
+class _ShimModule(types.ModuleType):
+    def __init__(self, name, target_name):
+        super().__init__(name)
+        self.__dict__["_target_name"] = target_name
+        self.__dict__["_target_module"] = None
 
-from typing import Any, Dict, Optional
+    def _get_target(self):
+        m = self.__dict__["_target_module"]
+        if m is None:
+            m = importlib.import_module(self.__dict__["_target_name"])
+            self.__dict__["_target_module"] = m
+        return m
 
-from pydantic import BaseModel, ConfigDict, StrictStr, ValidationError, field_validator
+    def __getattr__(self, name):
+        return getattr(self._get_target(), name)
 
+    def __setattr__(self, name, value):
+        setattr(self._get_target(), name, value)
 
-class McpToolManifest(BaseModel):
-    """One tool entry from a remote `tools/list` result."""
+    def __delattr__(self, name):
+        delattr(self._get_target(), name)
 
-    model_config = ConfigDict(extra="allow")
+    def __dir__(self):
+        return dir(self._get_target())
 
-    name: StrictStr
-    description: Optional[StrictStr] = None
-    inputSchema: Dict[str, Any]
-    outputSchema: Optional[Dict[str, Any]] = None
-
-    @field_validator("name")
-    @classmethod
-    def _name_is_clean(cls, value: str) -> str:
-        if not value or value != value.strip():
-            raise ValueError("tool name must be non-empty and unpadded")
-        return value
-
-
-def validate_tool_manifest(raw: object) -> Optional[McpToolManifest]:
-    """Return the typed tool, or None when the advertisement is malformed."""
-    if not isinstance(raw, dict):
-        return None
-    try:
-        return McpToolManifest.model_validate(raw)
-    except ValidationError:
-        return None
+sys.modules[__name__] = _ShimModule(__name__, "mios_pipe.transport.mcp_manifest")

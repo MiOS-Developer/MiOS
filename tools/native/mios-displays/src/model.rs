@@ -146,35 +146,19 @@ impl Monitor {
         }
         let color_management = s("colorManagementPreset");
         let bitdepth = format_bitdepth(&s("currentFormat"));
-        let reported_hdr = HdrMapping::settings_from_monitor(v);
         let hdr_capable = hdr_hardware_capable(v);
         let active_hdr = matches!(color_management.as_str(), "hdr" | "hdredid") && bitdepth == 10;
-        let hdr_settings = if hdr_capable {
-            reported_hdr.as_ref().map(|settings| HdrMapping {
-                cm: if active_hdr {
-                    color_management.clone()
-                } else {
-                    settings.cm.clone()
-                },
-                bitdepth: if active_hdr {
-                    bitdepth
-                } else {
-                    settings.bitdepth
-                },
-                ..settings.clone()
-            })
-        } else {
-            None
-        };
-        let hdr = (active_color_mode(&color_management, bitdepth) == "HDR")
-            .then(|| {
-                reported_hdr.as_ref().map(|settings| HdrMapping {
-                    cm: color_management.clone(),
-                    bitdepth,
-                    ..settings.clone()
-                })
-            })
-            .flatten();
+        // Volatile values are current-mode readback only. They never synthesize
+        // an inactive HDR preset while the compositor is in SDR.
+        let hdr = active_hdr
+            .then(|| HdrMapping::settings_from_monitor(v))
+            .flatten()
+            .map(|settings| HdrMapping {
+                cm: color_management.clone(),
+                bitdepth,
+                ..settings
+            });
+        let hdr_settings = None;
         Ok(Monitor {
             description: s("description"),
             width: n("width").unwrap_or(0.0) as u32,
@@ -256,12 +240,12 @@ impl Monitor {
             "modes": self.modes().iter().map(Mode::render).collect::<Vec<_>>(),
             "physical_mm": [self.physical_w_mm, self.physical_h_mm],
             "hdr": self.hdr,
-            "hdr_settings": self.hdr_settings,
+            "hdr_settings": self.hdr_settings.as_ref().or(self.hdr.as_ref()),
             "hdr_capable": self.hdr_capable,
             "color_management": self.color_management,
             "bitdepth": self.bitdepth,
             "color_mode": active_color_mode(&self.color_management, self.bitdepth),
-            "hdr_sdr_range": self.hdr_settings.as_ref().map(|_| serde_json::json!({ "min": HDR_SDR_BRIGHTNESS_MIN, "max": HDR_SDR_BRIGHTNESS_MAX })),
+            "hdr_sdr_range": self.hdr_settings.as_ref().or(self.hdr.as_ref()).map(|_| serde_json::json!({ "min": HDR_SDR_BRIGHTNESS_MIN, "max": HDR_SDR_BRIGHTNESS_MAX })),
         })
     }
 }
@@ -593,6 +577,20 @@ pub fn fragment_toml(rules: &[Rule], primary: Option<&str>) -> Result<String, St
                     }
                 }
             }
+        }
+        if let Some(h) = &r.hdr {
+            let mut preset = toml::map::Map::new();
+            preset.insert("cm".into(), toml::Value::String(h.cm.clone()));
+            preset.insert("bitdepth".into(), toml::Value::Integer(h.bitdepth.into()));
+            for (key, val) in [
+                ("sdrbrightness", h.sdr_brightness),
+                ("sdrsaturation", h.sdr_saturation),
+                ("sdr_min_luminance", h.sdr_min_luminance),
+                ("sdr_max_luminance", h.sdr_max_luminance),
+            ] {
+                preset.insert(key.into(), toml::Value::Float(val));
+            }
+            t.insert("hdr_preset".into(), toml::Value::Table(preset));
         }
         if primary == Some(r.output.as_str()) {
             t.insert("primary".into(), toml::Value::Boolean(true));

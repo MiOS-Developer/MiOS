@@ -40,6 +40,11 @@ function MIOS_APPLY_MONITOR_RULE(change)
  end
  local merged = mios_copy_monitor_spec(mios_monitor_profiles[change.output] or mios_monitor_base)
  for k,v in pairs(change) do merged[k] = v end
+ merged.hdr_preset = nil
+ if merged.cm == 'srgb' then
+  merged.sdrbrightness = nil; merged.sdrsaturation = nil; merged.sdr_eotf = nil
+  merged.sdr_min_luminance = nil; merged.sdr_max_luminance = nil
+ end
  merged.output = change.output
  local result = hl.monitor(merged)
  mios_monitor_profiles[change.output] = mios_copy_monitor_spec(merged)
@@ -664,6 +669,7 @@ end
     position = string.format("%dx%d", tonumber(m.x) or 0, tonumber(m.y) or 0)}
    timers[name] = hl.timer(function()
     timers[name] = nil
+    local MIOS_APPLY_MONITOR_GEOMETRY = rawget(_G, "MIOS_APPLY_MONITOR_GEOMETRY") or hl.monitor
     local oka, e = pcall(MIOS_APPLY_MONITOR_GEOMETRY, spec)
     if not oka and io and io.stderr then io.stderr:write("MiOS: scale policy: " .. tostring(e) .. "\n") end
    end, {timeout = 1, type = "oneshot"})

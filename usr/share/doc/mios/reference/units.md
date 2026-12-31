@@ -8,7 +8,7 @@ This document is derived directly from the systemd unit files in the repository.
 | Unit | Directory | Description |
 |---|---|---|
 | `hermes-dashboard.service` | `usr/lib/systemd/system` | MiOS' Hermes-Agent Dashboard (kanban board + chat + skills UI) |
-| `hermes-worker-firstboot.service` | `usr/lib/systemd/system` | MiOS' Hermes-Worker first-boot config seed (:8643 non-thin worker) |
+| `hermes-worker-firstboot.service` | `usr/lib/systemd/system` | MiOS Hermes-Worker first-boot config seed |
 | `hermes-worker.path` | `usr/lib/systemd/system` | MiOS' watch for the Hermes venv -> (re)start hermes-worker |
 | `hermes-worker.service` | `usr/lib/systemd/system` | MiOS' Hermes gateway (native tool loop, port key `hermes`) |
 | `k3s-agent.service` | `usr/lib/systemd/system` | Lightweight Kubernetes agent (K3s) |
@@ -69,6 +69,8 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-desktop-session@.service` | `usr/lib/systemd/user` | MiOS desktop without a screen for remote connections (%i) |
 | `mios-desktop.target` | `usr/lib/systemd/system` | MiOS' Desktop Role |
 | `mios-desktop.target` | `usr/lib/systemd/user` | MiOS graphical user session |
+| `mios-diff-accrue.service` | `usr/lib/systemd/system` | MiOS' startup accrual and risk classification of boot-cycle diffs |
+| `mios-diff-bake.service` | `usr/lib/systemd/system` | MiOS' autonomous diff-bake and OCI image staging service |
 | `mios-diff-snapshot.service` | `usr/lib/systemd/system` | MiOS' pre-shutdown configuration and git diff snapshot hook |
 | `mios-displays-setup.service` | `usr/lib/systemd/user` | MiOS first-logon display setup (guided Displays app, once per user) |
 | `mios-doc-distill.service` | `usr/lib/systemd/system` | MiOS' daily comment-to-manual distillation |
@@ -119,12 +121,14 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-hermes-browser.service` | `usr/lib/systemd/system` | MiOS' Hermes-Browser (ChromeDev w/ CDP for Hermes-Agent) |
 | `mios-hermes-firstboot.service` | `usr/lib/systemd/system` | MiOS' Hermes-Agent first-boot config + key generation |
 | `mios-hermes-tail.service` | `usr/lib/systemd/system` | MiOS' Hermes journal tail (in-flight status -> OWUI emitter) |
+| `mios-hw-modules-load.service` | `usr/lib/systemd/system` | MiOS': load hardware kernel modules (not WSL) |
 | `mios-hybrid.target` | `usr/lib/systemd/system` | MiOS' Hybrid role (desktop + k3s-worker + ceph-osd) |
 | `mios-hyperv-enhanced.service` | `usr/lib/systemd/system` | MiOS' Hyper-V Enhanced Session Setup (gnome-remote-desktop) |
 | `mios-ibus.service` | `usr/lib/systemd/user` | MiOS input methods (IBus for Hyprland) |
 | `mios-ide-ssh.socket` | `usr/lib/systemd/user` | MiOS IDE container over ssh (keys only) |
 | `mios-ide-ssh@.service` | `usr/lib/systemd/user` | MiOS IDE container over ssh: one connection |
 | `mios-ide-web.socket` | `usr/lib/systemd/system` | MiOS' IDE address behind the MiOS sign-in |
+| `mios-inputd-broker.service` | `usr/lib/systemd/system` | MiOS physical controller input broker |
 | `mios-inputd.service` | `usr/lib/systemd/user` | MiOS native global input controller bridge |
 | `mios-k3s-cluster-config.service` | `usr/lib/systemd/system` | MiOS' K3s cluster role projection ([k3s.cluster]) |
 | `mios-k3s-master.target` | `usr/lib/systemd/system` | MiOS' K3s Master Role |
@@ -152,6 +156,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-luks-enroll.service` | `usr/lib/systemd/system` | Enroll LUKS keys automatically using TPM2 |
 | `mios-luks-rotate.service` | `usr/lib/systemd/system` | MiOS LUKS2 Drive Encryption Key Rotation Service |
 | `mios-luks-rotate.timer` | `usr/lib/systemd/system` | Monthly Automated LUKS2 Disk Encryption Key Rotation Timer |
+| `mios-matugen-render.service` | `usr/lib/systemd/user` | Render the MiOS Linux desktop palette with matugen |
 | `mios-mcp-gateway.service` | `usr/lib/systemd/system` | MiOS' MCP gateway behind the Portal's sign-in |
 | `mios-mcp.service` | `usr/lib/systemd/system` | MiOS' Agent Context Service (MCP) |
 | `mios-mdns-mesh.service` | `usr/lib/systemd/system` | MiOS Zero-Configuration mDNS Peer Discovery & WireGuard Peering Daemon |
@@ -330,5 +335,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (322 unit(s)) -->
+<!-- derived from tracked unit files (327 unit(s)) -->
 <!-- /MIOS-GEN:units -->

@@ -4805,6 +4805,31 @@ assert(pcall(preview) == false)
                     "desktop.hyprland.monitors.{output} must be a table"
                 ))?
                 .clone();
+            // mios-displays keeps an inactive HDR preset beside the active flat
+            // monitor rule; this metadata is consumed by mios-displays only and
+            // must never be sent to Hyprland.
+            spec.remove("hdr_preset");
+            let effective_cm = spec
+                .get("cm")
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    h.get("monitor")
+                        .and_then(Value::as_table)
+                        .and_then(|b| b.get("cm"))
+                        .and_then(Value::as_str)
+                });
+            let active_sdr = effective_cm == Some("srgb");
+            if active_sdr {
+                for key in [
+                    "sdrbrightness",
+                    "sdrsaturation",
+                    "sdr_eotf",
+                    "sdr_min_luminance",
+                    "sdr_max_luminance",
+                ] {
+                    spec.remove(key);
+                }
+            }
             if let Some(v) = spec.get("mode") {
                 let m = v.as_str().ok_or(format!(
                     "desktop.hyprland.monitors.{output}.mode must be a string"
@@ -4869,9 +4894,32 @@ assert(pcall(preview) == false)
             // (vrr = 0 for a capture output) still needs mode/position/scale: take them from the
             // catch-all [desktop.hyprland.monitor] rule.
             if let Some(base) = h.get("monitor").and_then(Value::as_table) {
-                for key in ["mode", "position", "scale", "transform", "vrr", "bitdepth", "cm",
-                            "sdrbrightness", "sdrsaturation", "sdr_eotf",
-                            "sdr_min_luminance", "sdr_max_luminance"] {
+                for key in [
+                    "mode",
+                    "position",
+                    "scale",
+                    "transform",
+                    "vrr",
+                    "bitdepth",
+                    "cm",
+                    "sdrbrightness",
+                    "sdrsaturation",
+                    "sdr_eotf",
+                    "sdr_min_luminance",
+                    "sdr_max_luminance",
+                ] {
+                    if active_sdr
+                        && matches!(
+                            key,
+                            "sdrbrightness"
+                                | "sdrsaturation"
+                                | "sdr_eotf"
+                                | "sdr_min_luminance"
+                                | "sdr_max_luminance"
+                        )
+                    {
+                        continue;
+                    }
                     if !spec.contains_key(key) {
                         if let Some(v) = base.get(key) {
                             spec.insert(key.into(), v.clone());
@@ -4901,6 +4949,11 @@ function MIOS_APPLY_MONITOR_RULE(change)
  end
  local merged = mios_copy_monitor_spec(mios_monitor_profiles[change.output] or mios_monitor_base)
  for k,v in pairs(change) do merged[k] = v end
+ merged.hdr_preset = nil
+ if merged.cm == 'srgb' then
+  merged.sdrbrightness = nil; merged.sdrsaturation = nil; merged.sdr_eotf = nil
+  merged.sdr_min_luminance = nil; merged.sdr_max_luminance = nil
+ end
  merged.output = change.output
  local result = hl.monitor(merged)
  mios_monitor_profiles[change.output] = mios_copy_monitor_spec(merged)
@@ -5874,6 +5927,7 @@ do
     position = string.format("%dx%d", tonumber(m.x) or 0, tonumber(m.y) or 0)}
    timers[name] = hl.timer(function()
     timers[name] = nil
+    local MIOS_APPLY_MONITOR_GEOMETRY = rawget(_G, "MIOS_APPLY_MONITOR_GEOMETRY") or hl.monitor
     local oka, e = pcall(MIOS_APPLY_MONITOR_GEOMETRY, spec)
     if not oka and io and io.stderr then io.stderr:write("MiOS: scale policy: " .. tostring(e) .. "\n") end
    end, {timeout = 1, type = "oneshot"})
@@ -10231,6 +10285,59 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
             assert!(rendered.contains("function MIOS_APPLY_MONITOR_GEOMETRY"));
             assert!(rendered.contains("if m then MIOS_APPLY_MONITOR_GEOMETRY"));
             assert!(rendered.contains("pcall(MIOS_APPLY_MONITOR_GEOMETRY, spec)"));
+        }
+        #[test]
+        fn active_sdr_monitor_strips_hdr_preset_and_sdr_luminance_keys() {
+            let path =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../usr/share/mios/mios.toml");
+            let mut data: Value = fs::read_to_string(path).unwrap().parse().unwrap();
+            let hypr = data["desktop"]["hyprland"].as_table_mut().unwrap();
+            let monitor = hypr
+                .get_mut("monitor")
+                .and_then(Value::as_table_mut)
+                .unwrap();
+            monitor.insert("cm".into(), Value::String("hdr".into()));
+            monitor.insert("bitdepth".into(), Value::Integer(10));
+            monitor.insert("sdrbrightness".into(), Value::Float(1.75));
+            monitor.insert("sdrsaturation".into(), Value::Float(1.15));
+            monitor.insert("sdr_eotf".into(), Value::Integer(1));
+            monitor.insert("sdr_min_luminance".into(), Value::Float(0.05));
+            monitor.insert("sdr_max_luminance".into(), Value::Float(450.0));
+            let layer: Value = toml::from_str(
+                r#"
+                [monitors.DP-1]
+                cm = "srgb"
+                bitdepth = 10
+                sdrbrightness = 1.6
+                [monitors.DP-1.hdr_preset]
+                cm = "hdredid"
+                bitdepth = 10
+                sdrbrightness = 1.9
+                "#,
+            )
+            .unwrap();
+            hypr.insert("monitors".into(), layer["monitors"].clone());
+            let rendered = project(&data).unwrap();
+            let rule = rendered
+                .lines()
+                .find(|l| l.starts_with("hl.monitor(") && l.contains("[\"output\"] = \"DP-1\""))
+                .unwrap();
+            assert!(rule.contains("[\"cm\"] = \"srgb\""), "{rule}");
+            assert!(rule.contains("[\"bitdepth\"] = 10"), "{rule}");
+            for leaked in [
+                "hdr_preset",
+                "sdrbrightness",
+                "sdrsaturation",
+                "sdr_eotf",
+                "sdr_min_luminance",
+                "sdr_max_luminance",
+            ] {
+                assert!(
+                    !rule.contains(leaked),
+                    "active SDR rule leaked {leaked}: {rule}"
+                );
+            }
+            assert!(rendered.contains("if merged.cm == 'srgb' then"));
         }
         #[test]
         fn animation_leaves_project_and_reject_bad_leaves() {
