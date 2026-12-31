@@ -492,8 +492,10 @@ const CASES: &[Case] = &[
         t.raw("\x1b")?;
         let status = "#{pane_dead} #{pane_dead_status}";
         t.until("exit 0", |_| {
-            t.tmux(&["display", "-p", status])
-                .is_ok_and(|s| s == "1 0\n")
+            // tmux 3.4 may miss the end of a pane's program until another child ends.
+            t.tmux(&["run-shell", "true"]).is_ok()
+                && t.tmux(&["display", "-p", status])
+                    .is_ok_and(|s| s == "1 0\n")
         })?;
         Ok(())
     }),

@@ -197,8 +197,13 @@ pub fn write(path: &Path, content: &str) {
 /// A stand-in program: an executable script `name` in `dir`. Put `dir` first in PATH with [`Run::path_first`].
 pub fn stand_in(dir: &Path, name: &str, script: &str) -> PathBuf {
     let path = dir.join(name);
-    write(&path, script);
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // Another process writes the file: one started here meanwhile would hold it open, and nobody could run it.
+    let mut text = tempfile::NamedTempFile::new().unwrap();
+    text.write_all(script.as_bytes()).unwrap();
+    let mut copy = Command::new("install");
+    let copied = copy.args(["-m755", "-T", "--"]).args([text.path(), &path]);
+    assert!(copied.status().unwrap().success(), "{}", path.display());
     path
 }
 
@@ -239,7 +244,8 @@ pub fn run(program: impl AsRef<std::ffi::OsStr>) -> Run {
     Run {
         command,
         input: Vec::new(),
-        limit: Duration::from_secs(60),
+        // Only against a hang: a busy machine can take over a minute for a script that asks the settings often.
+        limit: Duration::from_secs(180),
         home,
     }
 }
