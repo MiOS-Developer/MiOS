@@ -54,7 +54,7 @@ pub fn head_context() -> Option<Json> {
         return None;
     }
     let config = config().ok()?;
-    let name = config.at("keybindings.socket_name")?.as_str()?;
+    let name = config.at("terminal.desktop.namespace")?.as_str()?;
     if !matches("[A-Za-z0-9_-]+", name) {
         return None;
     }
