@@ -355,7 +355,7 @@ fn adapter() -> Check {
 
 /// GTK4 apps crash on a WSL guest's software Vulkan, and an app may start without a login shell.
 fn wsl_drawing() -> Check {
-    let dir = tempdir()?;
+    let dir = tempfile::tempdir()?;
     stand_in(dir.path(), "mios-gen", "#!/bin/sh\nexec env\n");
     let version = dir.path().join("version");
     let (wsl, metal) = ("6.18-microsoft-standard-WSL2", "6.18-300.fc45");
@@ -369,7 +369,8 @@ fn wsl_drawing() -> Check {
     ] {
         write(&version, &format!("Linux version {kernel}"));
         let start = format!("{set} exec sh usr/libexec/mios/mios-flatpak-run org.example.App");
-        let env = bash(dir.path(), &start)
+        let env = run("bash")
+            .args(["-c", &start])
             .path_first(dir.path())
             .env("HOME", dir.path())
             .env("MIOS_PROC_VERSION", &version)
