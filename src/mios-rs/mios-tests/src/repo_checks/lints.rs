@@ -189,7 +189,7 @@ pub const CASES: &[Case] = &[
         let (_dir, clean) = lint(Some(0))?;
         let clean = clean.done()?;
         assert_eq!(clean.code, 0, "{}", clean.err);
-        let select = format!("lint.select={:?}", rules("select"));
+        let select = format!("lint.select={:?}", rules("select")).replace(", ", ",");
         has(&clean.err, &[&select, "lint.per-file-ignores=", "/a.py"])?;
         let (_dir, failing) = lint(Some(1))?;
         failing.refused("ruff check reported violations")?;

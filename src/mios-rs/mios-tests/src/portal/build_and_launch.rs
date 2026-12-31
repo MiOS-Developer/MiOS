@@ -401,13 +401,13 @@ pub const CASES: &[Case] = &[
     ("the bake refuses a damaged or unproven build", || {
         let bake = Bake::new()?;
         let damages = r#"
-            mv stage.json .. => stage.json is missing
-            mv metrics.json .. => metrics.json is missing
-            mv install-overlay .. => install-overlay/ is missing
-            sed -i s/staged:/override:/ metrics.json => only a staged
-            sed -i 's/exit": 0/exit": 2/' metrics.json => not 0
-            sed -i 's/smoke": "0/smoke": "1/' metrics.json => never passed its smoke test
-            sed -i 's/smoke": "0/smoke": "skipped/' metrics.json => never passed its smoke test
+            mv stage.json .. => stage.json must be a regular artifact file
+            mv metrics.json .. => metrics.json: No such file
+            mv install-overlay .. => install-overlay must be an artifact directory
+            sed -i s/staged:/override:/ metrics.json => builder metrics require
+            sed -i 's/exit": 0/exit": 2/' metrics.json => builder metrics require
+            sed -i 's/smoke": "0/smoke": "1/' metrics.json => builder metrics require
+            sed -i 's/smoke": "0/smoke": "skipped/' metrics.json => builder metrics require
             echo x >>firefox-*.tar.xz => sha256 mismatch
             echo x >>install-overlay/mios-autoconfig.cfg => is not the staged
             echo x >install-overlay/extra.js => extra.js: in the artifact's install overlay, never staged
@@ -428,11 +428,11 @@ pub const CASES: &[Case] = &[
         let changes = "
             echo x >>mios-portal/install/mios-autoconfig.cfg => install/mios-autoconfig.cfg
             echo {} >mios-portal/install/distribution/extra.json => absent from the artifact's stage
-            mv mios-portal elsewhere => Stage hash check failed";
+            mv mios-portal elsewhere => Artifact check failed";
         for (change, why) in pairs(changes) {
             let bake = Bake::new()?;
             bash(change).dir(&bake.root().join("src")).ok()?;
-            let said = bake.phase(&bake.good()).refused("Stage hash check failed");
+            let said = bake.phase(&bake.good()).refused("Artifact check failed");
             has(&said.map_err(|e| format!("{change}: {e}"))?, &[why])?;
             assert!(!bake.dest().join("mios-portal").exists(), "{change}");
         }

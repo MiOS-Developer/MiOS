@@ -21,7 +21,9 @@ _miosd_run() { "${MIOS_MIOSD_BIN:-/usr/bin/miosd}" run "$@"; }
 # (root $1's usr/share/mios/mios.toml) is btrfs: xfs and ext4 refuse that
 # mount option and the root never mounts.
 # sources this.
-mios_postcheck_kargs() {
+mios_postcheck_kargs() (
+    # In a subshell without the 12,000 names common.sh exports: handing those on costs bash half a second a command.
+    export -n $(compgen -e)
     local dir="${1:-}/usr/lib/bootc/kargs.d" err="" root_fs="" file name list karg
     local ssot="${1:-}/usr/share/mios/mios.toml"
     [[ -d "$dir" ]] || die "Kargs.d missing: $dir"
@@ -31,7 +33,7 @@ mios_postcheck_kargs() {
     fi
     for file in "$dir"/*.toml; do
         name="${file##*/}"
-        list="$(_toml_get --from "$file" --value kargs 2>&1)" || { err+="$name: $list"$'\n'; continue; }
+        list="$(_toml_get --from "$file" --value "kargs?" 2>&1)" || { err+="$name: $list"$'\n'; continue; }
         # Without its strings a JSON list of strings is brackets and commas.
         [[ "$(sed -E 's/"([^"\\]|\\.)*"//g' <<<"$list")" =~ ^\[,*\]$ ]] || { err+="$name: kargs must be an array of strings"$'\n'; continue; }
         list="$(_toml_get --from "$file" --lines kargs)" || die "Kargs.d validator failed to run"
@@ -42,7 +44,7 @@ mios_postcheck_kargs() {
     done
     [[ -z "$err" ]] || die "Kargs.d invalid: ${err%$'\n'}"
     mios_ok "Kargs.d: $(compgen -G "$dir/*.toml" | wc -l) files valid"
-}
+)
 
 # Gate: /etc/shadow under root $1 carries NO password for the owner ([identity].username): the
 # login is locked ("!*") and mios-owner-password fills it from the login database on the first
