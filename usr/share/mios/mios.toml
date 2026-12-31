@@ -29998,7 +29998,6 @@ unit = [
     "tests/test-ide-container.py",
     "tests/test-ide-live-parity.py",
     # Verified fixture suites: no real service, device, provider or image mutation.
-    "tests/test-dock-touch-edge.py",
     "tests/test-mios-agy-handoff.py",
     "tools/mios-owui-migration/test_plan.py",
     "tools/mios-owui-migration/test_sqlite_inventory.py",

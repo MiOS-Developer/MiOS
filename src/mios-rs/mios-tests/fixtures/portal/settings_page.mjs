@@ -234,6 +234,28 @@ const cases = {
     equal([s.kind, settings.withPart(m, one, 0, "controllers", "/dev/a, /dev/b")[0].controllers], ["rows", ["/dev/a", "/dev/b"]]);
     assert(!("ssh_host" in settings.withPart(m, one, 0, "ssh_host", "")[0]));
   },
+  device_columns() {
+    // Each shortcut names one chord per device beside its keys.
+    const m = model(), f = field(m, "keybindings.global.bindings"), row = (id) => f.value.findIndex((r) => r.id === id);
+    const html = settings.renderField(m, f.path), cols = ["mouse", "touch", "touchpad", "controller", "console", "remote"], text = JSON.stringify;
+    const shows = (i, k) => { const x = new RegExp('data-row="' + i + '" data-part="' + k + '" value="([^"]*)"').exec(html); return x ? plain(x[1]) : null; };
+    const part = (id, k, raw) => { try { return settings.withPart(m, f, row(id), k, raw)[row(id)][k]; } catch { return "refused"; } };
+    assert(f.value.length > 10);
+    f.value.forEach((r, i) => cols.forEach((k) => {
+      assert(shows(i, k) !== null, r.id + " does not show its " + k);
+      assert(toml.sameValue(settings.withPart(m, f, i, k, shows(i, k))[i][k], r[k]), r.id + " does not give back the " + k + " it shows");
+    }));
+    const none = { tmux: "none", native: "none", plain: "none" }, fresh = settings.emptyEntry(f);
+    equal(JSON.parse(text(cols.map((k) => fresh[k]))), ["none", "none", "none", "none", none, { rdp_touch: "touch", portal_web: "none", android: "none", windows: "none" }]);
+    const own = (chord) => '{ chord = "' + chord + '", passthrough = ["vm-passthrough"] }';
+    equal(cols.map((k) => shows(row("app-drawer"), k)), [own("SUPER+mouse:274"), own("touch:edge:bottom:up"), own("touchpad:swipe:4:up"), "guide:tap",
+      '{ tmux = "M-Space", native = "tmux:menu", plain = "none" }', '{ rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" }']);
+    for (const [id, k, raw, want] of [["app-drawer", "also", "SUPER+r, SUPER+t", ["SUPER+r", "SUPER+t"]], ["app-drawer", "mouse", "SUPER+mouse:275", "SUPER+mouse:275"], ["app-drawer", "touchpad", " none ", "none"],
+      ["hypr3d-toggle", "controller", "guide:double", ["guide:double"]], ["terminal", "console", '{ tmux = "none", native = "tmux:desktop new", plain = "key:ESC" }', { ...none, native: "tmux:desktop new", plain: "key:ESC" }],
+      ["terminal", "console", '"none"', "none"], ["terminal", "mouse", own("SUPER+mouse:275"), { chord: "SUPER+mouse:275", passthrough: ["vm-passthrough"] }], ["terminal", "mouse", "{ chord = ", "refused"],
+      ["terminal", "label", "{not a table", "{not a table"], ["terminal", "console", "tmux:menu", "refused"], ["terminal", "remote", "rdp_touch = touch", "refused"]])
+      equal(JSON.parse(text(part(id, k, raw))), want, id + "." + k + " = " + raw);
+  },
   screen() {
     const m = model(), id = "desktop.hyprland.monitors.DP-9.";
     for (const [k, v] of Object.entries(m.words.fields.get("desktop.hyprland.monitors").entry)) change(m, id + k, v);
