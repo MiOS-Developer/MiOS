@@ -636,7 +636,7 @@ const CASES: &[Case] = &[
             let arch = std::env::consts::ARCH;
             let keys = [
                 ("build.toolchain", "channel", "chan"),
-                ("build.toolchain", "components", "[\"lint\", \"fmt\"]"),
+                ("build.toolchain", "components", "lint\nfmt"),
                 ("build.toolchain", "rustup_home", "ROOT/rustup"),
                 ("build.toolchain", "cargo_home", "ROOT/cargo"),
                 ("build.native.linux", "linker", "some-lld"),
@@ -653,7 +653,7 @@ const CASES: &[Case] = &[
                 ("channel", "", "is empty"),
                 (arch, "", "is empty"),
                 ("linker", "", "is empty"),
-                ("components", "[]", "components is empty"),
+                ("components", "", "components is empty"),
                 ("rustup_home", "rustup", "must be absolute paths"),
             ] {
                 let stage = Stage::new();
@@ -670,7 +670,7 @@ const CASES: &[Case] = &[
                     stage.0.path(),
                     "getter",
                     &format!(
-                        "#!/bin/sh\n[ \"$1\" = --vendor ] && cat '{}'\"/$2 $3\"\n",
+                        "#!/bin/sh\n[ \"$1\" = --vendor ] && shift || exit 1\n[ \"$1\" != --lines ] || set -- \"${{2%.*}}\" \"${{2##*.}}\"\ncat '{}'\"/$1 $2\"\n",
                         stage.at("set")
                     ),
                 );

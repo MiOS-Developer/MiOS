@@ -473,7 +473,11 @@ fn debian_keeps_user_files() -> Check {
     write(&bin.join("cargo"), "the user's");
     let entries = || -> Got<Value> {
         let manifest = fs::read_to_string(dir.path().join("prefix/manifest.json"))?;
-        Ok(serde_json::from_str::<Value>(&manifest)?["entries"].take())
+        let mut entries = serde_json::from_str::<Value>(&manifest)?["entries"].take();
+        // Python run by another case may add this folder to the checkout meanwhile.
+        let list = entries.as_array_mut().ok_or("no entries")?;
+        list.retain(|entry| !entry["path"].as_str().unwrap().ends_with("__pycache__"));
+        Ok(entries)
     };
     assert_eq!(manage("stage")?.code, 2);
     let staged = entries()?;

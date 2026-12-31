@@ -148,10 +148,11 @@ const INDEX: &str = "paired backend/hermes_cli/web_dist/index.html";
 const SCRIPT: &str = "paired backend/hermes_cli/web_dist/assets/index.js";
 const RECEIPT: &str = "page/mios-dashboard-artifact.json";
 const HTML: &str = r#"<script type="module" src="/assets/index.js"></script><link rel="stylesheet" href="/assets/index.css">"#;
-/// Answers `--vendor --section ai|units` with this room's archive and page folder.
+/// Answers for this room's archive, its digest and the page folder.
 const PAGE_SETTINGS: &str = r#"#!/bin/sh
 case "$3" in
-ai) echo '{"hermes_dashboard_artifact": "'"$BOX"'/page.tar.gz", "hermes_dashboard_artifact_sha256": "'"$DIGEST"'"}' ;;
+ai.hermes_dashboard_artifact) echo "$BOX/page.tar.gz" ;;
+ai.hermes_dashboard_artifact_sha256) echo "$DIGEST" ;;
 units) echo '{"hermes-dashboard.service": {"Service": {"Environment": "A=b", "Environment#4": ["HERMES_WEB_DIST='"$BOX"'/page"]}}}' ;;
 esac
 "#;

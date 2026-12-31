@@ -734,7 +734,7 @@ mod tests {
         run(&schema, 0, "admin user created");
         assert_eq!(
             ran(&db, "SELECT email FROM auth;").unwrap(),
-            ["PLANTED@x.y"]
+            ["planted@x.y"]
         );
         // The key cannot be stored, which must not show it.
         let key = "INSERT INTO api_key SELECT id, 'planted-key', 1 FROM user;";
