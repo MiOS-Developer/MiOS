@@ -295,8 +295,8 @@
     {
       "path": "definitions/dev-loop/commands/spark/goal.md",
       "source": "/.agents/skills/dev-loop/commands/spark/goal.md",
-      "sha256": "85c74e7600a9420e18905740dbcb911ad31b509ca78331ff7875357d798bbda6",
-      "bytes": 1569,
+      "sha256": "d2dfb2c775b78f7bff4c5e18e2b47a52e6d0b5128d2763bc2ac25dec252c5805",
+      "bytes": 1571,
       "kind": "instruction-skill"
     },
     {
@@ -316,8 +316,8 @@
     {
       "path": "definitions/dev-loop/commands/spark/research.md",
       "source": "/.agents/skills/dev-loop/commands/spark/research.md",
-      "sha256": "e463dc445770e123fdbc0201e293c1196a37c815a31929f90ff337cb5ae48795",
-      "bytes": 834,
+      "sha256": "32a0a8d09a31bb19cc1d8b274f0d62204ce2d47fe870e81d6fe05e40a2fdb8e0",
+      "bytes": 836,
       "kind": "instruction-skill"
     },
     {
@@ -330,8 +330,8 @@
     {
       "path": "definitions/dev-loop/commands/spark/ship.md",
       "source": "/.agents/skills/dev-loop/commands/spark/ship.md",
-      "sha256": "953a6ddb0ba517562eebc751315aeae97e708e8d95e2271d37a14dae614bab95",
-      "bytes": 800,
+      "sha256": "9e7dcffe75eba0c3f5597b6e7bc341517b444d99ff13186edee2cbe10b5822e8",
+      "bytes": 802,
       "kind": "instruction-skill"
     },
     {
@@ -813,8 +813,8 @@
     {
       "path": "context/.agents/rules/AGENTS.md",
       "source": "/.agents/rules/AGENTS.md",
-      "sha256": "f05a4ac22a1716205403482e6d5909262e3e7e66d2b097fdc5c46cb4f6c4451b",
-      "bytes": 6856,
+      "sha256": "68776ab54cedbe687f31db758493d898b784f634c79a5e418d6c44823e568cc3",
+      "bytes": 6829,
       "kind": "context"
     },
     {

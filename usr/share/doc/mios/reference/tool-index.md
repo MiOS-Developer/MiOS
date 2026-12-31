@@ -105,6 +105,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-desktop-launch` | Native desktop dispatch adapter. Return the requested app's executable-start receipt; never wait for a GUI lifetime or repeat an unknown dispatch. |
 | `usr/libexec/mios/mios-dev-agents` | Provisions the agent catalog inside the development container only. |
 | `usr/libexec/mios/mios-diff-audit` | The operator-facing `mios diff audit` verb backend (ADR-0018, task_3213): review, approve or reject the boot-cycle diffs accrued by mios-diff-accrue and stage the approved ones for the image bake.... |
+| `usr/libexec/mios/mios-diff-bake` | Autonomous image rolling backend (ADR-0018, task_3214): commits operator-approved boot-cycle diffs to the local git root, triggers low-priority OCI synthesis, and stages the image via bootc switch... |
 | `usr/libexec/mios/mios-diff-snapshot` | Pre-shutdown/reboot hook that captures redacted, bounded configuration and git diff snapshots into /var/lib/mios/snapshots/boot-diffs (0700/0600, atomic publish, rotation, fail-open). |
 | `usr/libexec/mios/mios-directory-lookup` | Provides high-speed (<100ms) retrieval of the pgvector-cached directory map (parameterized pg via mios-db --pg-json) to allow agents to perform rapid file/directory lookups and navigation instead of... |
 | `usr/libexec/mios/mios-discord-send` | Python script for sending deterministic Discord messages or DMs to specific users/channels, providing the orchestrator with real-time success/failure JSON results instead of hallucinated outcomes. |
@@ -114,7 +115,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-docgen` | A headless document generation engine using Pandoc and LibreOffice to convert markdown/text into office binaries (docx, pptx, xlsx, pdf) or perform format conversions, gated by the... |
 | `usr/libexec/mios/mios-dock-app-inventory` | Read-only XDG desktop inventory joined to MiOS image/SSOT provenance; emits metadata only. |
 | `usr/libexec/mios/mios-docs-index` | Generates a unified index of all system documentation (.md files) across MiOS directories to allow agents to discover and selectively load specific documentation into context via grep or direct path... |
-| `usr/libexec/mios/mios-doctor` | A diagnostic tool for identifying system-level failures in MiOS, checking sudo permissions, hermes-agent status, and mount-namespace escapability to troubleshoot environment issues. |
+| `usr/libexec/mios/mios-doctor` | Compatibility entry point for workstation diagnostics. |
 | `usr/libexec/mios/mios-dotfiles` | Compatibility command for the authoritative `miosd dotfiles` dispatcher; Python projector selection is governed by [migration].use_rust_projector/[migration].rust_surfaces. |
 | `usr/libexec/mios/mios-dotfiles-render` | Python transition backend for the authoritative miosd dotfiles projector; [migration].use_rust_projector routes every surface and [migration].rust_surfaces routes named surface-only calls, with... |
 | `usr/libexec/mios/mios-egpu-hotplug` | Dynamic Thunderbolt/USB4 eGPU and PCIe accelerator hotplug handler and CDI refresher (task_439). |
@@ -138,6 +139,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-flatpak-run` | Runs a Flatpak app with the shared SSOT runtime environment and with safe standard streams. Scopes generated configuration exports to stay well within bwrap's 9000-argument limit, and guards standard... |
 | `usr/libexec/mios/mios-forgejo-runner-firstboot.sh` | bash Run `forgejo-runner register` once so /srv/mios/forge-runner/.runner AI-related: /usr/libexec/mios/mios-forgejo-runner-fir... |
 | `usr/libexec/mios/mios-freeipa-enroll.sh` | bash Bash oneshot run by mios-freeipa-enroll.service that joins the host to a FreeIPA domain via ipa-client-install; gated on /etc/mios/i... |
+| `usr/libexec/mios/mios-game-catalogue` | Game-centric one-entry-per-title catalogue & native launcher with verified ROM serials, SSOT trusted cores, and SMB/NFS->CephFS storage abstraction (task_3862). |
 | `usr/libexec/mios/mios-gamemode` | GameMode [custom] start/end hook; delegates to root helper via systemd units allowed by 50-mios-gamemode.rules. |
 | `usr/libexec/mios/mios-gamemode-helper` | Root helper for GameMode gameplay sessions: probes peer offload endpoints (only writes 2xx endpoints to 98-gamemode-offload.toml), quiesces non-protected heavy system units idempotently, tunes... |
 | `usr/libexec/mios/mios-gamemode-watch` | User-session daemon watching for Steam app scopes (app-steam-app*.scope), gamescope, and Hyprland steam_app_* windows; registers games with GameMode D-Bus and refreshes game OOM protection via... |
@@ -191,6 +193,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-luks-enroll` | Idempotent layered-SSOT LUKS2 enrollment; secrets stay on the operator terminal. |
 | `usr/libexec/mios/mios-manual` | The generative documentation CLI: builds the comment corpus ledger that makes "this comment's knowledge landed in a doc" machine-checkable and reports the census behind the documentation ratchet.... |
 | `usr/libexec/mios/mios-map` | A shim script that constructs and opens Google Maps URLs for locations or directions, providing a single-call interface for agents to bypass complex URL construction and browser-launch logic. |
+| `usr/libexec/mios/mios-matugen-render` | Render the Linux desktop palette with matugen using the layered MiOS SSOT accent. |
 | `usr/libexec/mios/mios-mcp-gateway` | The signed-in way from the tailnet to this machine's MCP servers: it asks the MiOS Portal about every request, then forwards /mcp to MiOS-MCP and /mcp/computer to the desktop control server. |
 | `usr/libexec/mios/mios-mcp-server` | Provides a Model Context Protocol (MCP) server that exposes MiOS verbs and resources through the upstream dual-era FOSS SDK. |
 | `usr/libexec/mios/mios-md` | A CLI shim that launches a local browser-based markdown editor and live previewer, converting local files or inline strings into a URL-encoded state for the standalone viewer at... |
@@ -312,6 +315,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-userdb-render` | Renders the people of the login database (account table) as systemd-userdb records in /etc/userdb/<name>.user, so getent passwd <name> and id <name> resolve them through nss-systemd without touching... |
 | `usr/libexec/mios/mios-v2v-import` | Virt-V2V guest import wrapper resolving storage pool, network, and output format from mios.toml [virt.v2v] SSOT. |
 | `usr/libexec/mios/mios-vendor-refresh` | One-command offline asset vendor refresh tool. Re-pulls vendored k3s, cursors, fonts, and wheels at LATEST tag resolution. |
+| `usr/libexec/mios/mios-venv-images` | K3S-02 (task 3811, ADR-0031) validates/builds the shared OCI image for [k3s.venv_images.services.*]. Every service keeps its host ExecStart as its container command; configuration, targets, runtimes... |
 | `usr/libexec/mios/mios-verify-launch` | Synchronously queries the mios-daemon-agent to verify if an app actually launched via a live window/process probe and historical failure logs, preventing agents from reporting false successes. |
 | `usr/libexec/mios/mios-version-lint` | NO-HARDCODE-VERSION law enforcement (Law 7 / ADR-0003). Scans the source tree for hand-pinned version literals in URLs, pip/npm pins, and @sha256 image digests. |
 | `usr/libexec/mios/mios-video-encoder-probe` | Multi-vendor hardware video encoder discovery and DMA-BUF capture bridge (task_479, task_2712). |
@@ -337,7 +341,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-wslg-env-import` | Injects WSLg display, Wayland, and PulseAudio environment variables into the systemd --user manager and D-Bus activation environment to ensure GUI applications and Flatpaks can reach the WSLg... |
 | `usr/libexec/mios/mios-xdp` | Native eBPF XDP network fastpath and WireGuard packet router manager (task_746). |
 
-<!-- derived from the AI-hint headers of 307 file(s) matching usr/libexec/mios/mios-* -->
+<!-- derived from the AI-hint headers of 311 file(s) matching usr/libexec/mios/mios-* -->
 <!-- /MIOS-GEN:index:usr/libexec/mios/mios-* -->
 
 ## Generators and repo tooling (`tools/`)
@@ -371,10 +375,13 @@ is generated, its generator is here.
 | `tools/drift-checks.py` | The three largest drift checks, lifted out of their shell heredocs so they can be imported, linted and tested. |
 | `tools/lib/generate-build-scripts.py` | Generates a consolidated markdown reference of all build scripts in execution order, used by agents to map the MiOS build pipeline, i... |
 | `tools/lib/generate-sbom.py` | Parses mios.toml to generate MiOS-SBOM.csv, aggregating package metadata, Quadlet image references, and environment defaults to provide a comp... |
+| `tools/lib/qemu_greenboot_runner.py` | Headless QEMU microVM boot + Greenboot health-receipt verifier (task_445). Fail-closed; pure functions, injectable process runner. |
 | `tools/mios-agent-apps-build.py` | Opt-in private graphical agent app image, canonical agent_cli.desktop_apps. |
 | `tools/mios-agent-apps-launch.py` | Opt-in private graphical agent app image, canonical agent_cli.desktop_apps. |
 | `tools/mios-agent-apps-plan.py` | Opt-in private graphical agent app image, canonical agent_cli.desktop_apps. |
+| `tools/mios-agent-apps-transport-canary.py` | Verify descriptor transfer to a rootless fixture over one private synthetic transport channel. |
 | `tools/mios-artifact-ingest.py` | the ingest validator for the daily out-of-loop artifact bundle. It alone may print ACCEPTED ([artifacts.daily].ingest_validator). |
+| `tools/mios-fleet-plan.py` | Resolve numbered task overrides to immutable task IDs before assigning workstreams to heads. |
 | `tools/mios-owui-migration/plan.py` | Pure, fail-closed manifest planner for Open WebUI consolidation. |
 | `tools/mios-owui-migration/sqlite_inventory.py` | Read-only Open WebUI SQLite inventory for consolidation planning; opens the DB read-only and the CLI emits aggregate counts, never records or credentials. |
 | `tools/mios-owui-migration/test_plan.py` | Synthetic checks for fail-closed Open WebUI consolidation planning. |
@@ -428,7 +435,7 @@ is generated, its generator is here.
 | `tools/verb-template-check.py` | Validates verb command templates against declared verb arguments and synonyms at build time. |
 | `tools/verify-images.py` | Verifies the built deployment artifacts against the SSOT format matrix; an empty or partial build tree is a failure that names the formats that produced nothing. |
 
-<!-- derived from the AI-hint headers of 79 file(s) matching tools/*.py -->
+<!-- derived from the AI-hint headers of 82 file(s) matching tools/*.py -->
 <!-- /MIOS-GEN:index:tools/*.py -->
 
 ## Libraries (`usr/lib/mios`)
@@ -472,7 +479,7 @@ is generated, its generator is here.
 | `usr/lib/mios/agent-pipe/mios_daemons.py` | Re-export shim for mios_pipe.kernel.daemons |
 | `usr/lib/mios/agent-pipe/mios_dag_exec.py` | Re-export shim for mios_pipe.routing.dag_exec |
 | `usr/lib/mios/agent-pipe/mios_dci.py` | Re-export shim for mios_pipe.routing.dci |
-| `usr/lib/mios/agent-pipe/mios_deliberate.py` | MiOS system and orchestration module providing mios deliberate capabilities. |
+| `usr/lib/mios/agent-pipe/mios_deliberate.py` | MiOS system and orchestration module providing mios deliberate capabilities, MAO-02 model-gated deliberation, and persisted Decision Packet validation. |
 | `usr/lib/mios/agent-pipe/mios_dispatch.py` | Verb->bash DISPATCH chokepoint extracted VERBATIM from server.py (refactor R7 wave). |
 | `usr/lib/mios/agent-pipe/mios_dispatcher.py` | Re-export shim for mios_pipe.routing.dispatcher |
 | `usr/lib/mios/agent-pipe/mios_drain_handler.py` | Graceful worker shutdown and SIGTERM drain handler in server.py. |
@@ -503,11 +510,12 @@ is generated, its generator is here.
 | `usr/lib/mios/agent-pipe/mios_manifest.py` | Re-export shim for mios_pipe.lifecycle.manifest |
 | `usr/lib/mios/agent-pipe/mios_manifest_rag.py` | Manifest-guided tree retrieval: prune node summaries top-down, then rank surviving leaves by vector similarity. |
 | `usr/lib/mios/agent-pipe/mios_mcp.py` | Re-export shim for mios_pipe.transport.mcp_gateway |
-| `usr/lib/mios/agent-pipe/mios_mcp_manifest.py` | Typed pydantic wire models for a remote MCP tools/list manifest; malformed entries are rejected, not parsed. |
+| `usr/lib/mios/agent-pipe/mios_mcp_manifest.py` | Re-export shim for mios_pipe.transport.mcp_manifest |
 | `usr/lib/mios/agent-pipe/mios_mcp_schema.py` | Re-export shim for mios_pipe.transport.mcp_schema |
 | `usr/lib/mios/agent-pipe/mios_mcp_transport.py` | Re-export shim for mios_pipe.transport.mcp_transport |
 | `usr/lib/mios/agent-pipe/mios_memguard.py` | Re-export shim for mios_pipe.access.memguard |
 | `usr/lib/mios/agent-pipe/mios_memory.py` | Re-export shim for mios_pipe.memory.memory |
+| `usr/lib/mios/agent-pipe/mios_memory_distill.py` | task_719 deterministic memory distillation + non-blocking vector reindex contract. |
 | `usr/lib/mios/agent-pipe/mios_mesh_distributor.py` | Multi-node dynamic AI workload partitioner and capability-aware task router (task_481, task_2714). |
 | `usr/lib/mios/agent-pipe/mios_native_loop.py` | Re-export shim for mios_pipe.routing.native_loop |
 | `usr/lib/mios/agent-pipe/mios_native_sharing.py` | Consume only the native SSHSIG shared-pool lease carried on existing cluster health. Never infer routing authority from HTTP metadata alone. |
@@ -565,10 +573,10 @@ is generated, its generator is here.
 | `usr/lib/mios/agent-pipe/mios_pipe/federation/agentcard.py` | A2A v1.0 AgentCard schema (pydantic) and pure builder, extracted from federation/a2a.py. |
 | `usr/lib/mios/agent-pipe/mios_pipe/federation/agentcard_sign.py` | Pure A2A AgentCard JWS/JCS signing and verification module. |
 | `usr/lib/mios/agent-pipe/mios_pipe/federation/http_caps.py` | ADVERTISED-SURFACE / capability + read-only admin route-handler LOGIC extracted VERBATIM from server.py (refactor R-CAPS wave). |
+| `usr/lib/mios/agent-pipe/mios_pipe/federation/lake_spice.py` | H6 LAKE federated pgvector Spice.ai Rust engine SSOT contract validator and OpenAI-compatible query router (task_77). |
 | `usr/lib/mios/agent-pipe/mios_pipe/federation/mcp.py` | Compatibility import for the canonical MCP federation router and SDK transports. |
 | `usr/lib/mios/agent-pipe/mios_pipe/federation/passport.py` | Open Agent Passport and AGNTCY/OASF manifest builders, extracted from federation/a2a.py. |
 | `usr/lib/mios/agent-pipe/mios_pipe/federation/payload_negotiation.py` | Pure A2A payload negotiation -- reasoning-profile AgentCard metadata and the compact semantic-frame delegation payload, with text fallback for legacy peers. |
-| `usr/lib/mios/agent-pipe/mios_pipe/health.py` | Health and status endpoint response builder module for MiOS agent-pipe. |
 | `usr/lib/mios/agent-pipe/mios_pipe/host_guard.py` | DNS-rebinding guard for agent-pipe: refuse a Host or Origin outside the SSOT allowlist (task_3562). |
 | `usr/lib/mios/agent-pipe/mios_pipe/identity/__init__.py` | identity manager package |
 | `usr/lib/mios/agent-pipe/mios_pipe/identity/crl.py` | WS-A10 certificate/token revocation list (CRL). Pure-stdlib revocation set: load revoked token-ids / principal-ids from a list (or a caller-t... |
@@ -581,7 +589,7 @@ is generated, its generator is here.
 | `usr/lib/mios/agent-pipe/mios_pipe/kernel/config.py` | Pure config-constant + SSOT-reader layer extracted from server.py (refactor WS R1). |
 | `usr/lib/mios/agent-pipe/mios_pipe/kernel/daemons.py` | BACKGROUND async daemon-loop bodies extracted VERBATIM from server.py AI-related: ./server.py, ./mios_config.py, ./mios_gossip.py, ./mios_p... |
 | `usr/lib/mios/agent-pipe/mios_pipe/kernel/gossip.py` | WS-A18 federated agent discovery -- the PURE epidemic-gossip + SWIM-style anti-entropy core (the transport-free half; mios_reputation alread... |
-| `usr/lib/mios/agent-pipe/mios_pipe/kernel/httpclient.py` | The ONE shared outbound httpx.AsyncClient for the whole pipe, extracted verbatim from server.py, plus the WS-A6/task_206 batch-coalescing c... |
+| `usr/lib/mios/agent-pipe/mios_pipe/kernel/httpclient.py` | Shared HTTP client factory for outbound inference and isolated direct HTTPS discovery. |
 | `usr/lib/mios/agent-pipe/mios_pipe/kernel/kernel.py` | WS-A11/WS-3 server.py decomposition -- Stage 1b: the pure Kernel facade. |
 | `usr/lib/mios/agent-pipe/mios_pipe/kernel/outbound.py` | One-shot JSON POST that rides the shared pooled client from httpclient._get_client, degrading open to a per-call client only when the pool is unset. |
 | `usr/lib/mios/agent-pipe/mios_pipe/lifecycle/__init__.py` | lifecycle manager package |
@@ -591,11 +599,10 @@ is generated, its generator is here.
 | `usr/lib/mios/agent-pipe/mios_pipe/lifecycle/selfimprove.py` | Pure self-improvement ANALYZER (#64) -- improvement signals from local outcome data. |
 | `usr/lib/mios/agent-pipe/mios_pipe/lifecycle/selfimprove_act.py` | Pure self-improvement ACT-half decision core (task_64 ACT + task_66 proof-of-utility). |
 | `usr/lib/mios/agent-pipe/mios_pipe/lifecycle/verity.py` | Anti-fabrication POLISH/VERITY cluster extracted verbatim from server.py (refactor R6 wave). |
-| `usr/lib/mios/agent-pipe/mios_pipe/mcp_dispatch.py` | MCP tool call dispatch module for MiOS agent-pipe. |
 | `usr/lib/mios/agent-pipe/mios_pipe/memory/__init__.py` | memory manager package |
 | `usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill.py` | WS-A2 embedding-version hygiene -- the pure decision core for an off-hot-path re-embed (backfill) job. |
 | `usr/lib/mios/agent-pipe/mios_pipe/memory/knowledge.py` | Tiered pgvector KNOWLEDGE memory subsystem extracted verbatim from server.py (refactor R6 wave). |
-| `usr/lib/mios/agent-pipe/mios_pipe/memory/memory.py` | WS-A15 pluggable MemoryProvider seam for the agent-pipe. Wraps the pgvector recall/store path behind a small MemoryProvider interface (retri... |
+| `usr/lib/mios/agent-pipe/mios_pipe/memory/memory.py` | WS-A15 MemoryProvider seam plus the STD26-04 MemoryBlock abstraction for typed pgvector-backed memory. |
 | `usr/lib/mios/agent-pipe/mios_pipe/memory/pg.py` | Provides a PostgreSQL and pgvector client for the agent plane (WS-9), offering a standalone, SQL-injection-safe datastore client using parameter... |
 | `usr/lib/mios/agent-pipe/mios_pipe/memory/worker_tools.py` | BM25/RRF/MMR tool reranker + tool-priority ranking helpers extracted verbatim from server.py (refactor R4 worker-tools wave). |
 | `usr/lib/mios/agent-pipe/mios_pipe/mockname.py` | Mock helper module for agent-pipe testing and drift verification. |
@@ -604,6 +611,7 @@ is generated, its generator is here.
 | `usr/lib/mios/agent-pipe/mios_pipe/observability/cost.py` | WS-RES-GOV cost/energy accounting core (the PURE half, CLASSic "Cost" axis). |
 | `usr/lib/mios/agent-pipe/mios_pipe/observability/drift_monitor.py` | Pure Jensen-Shannon divergence monitor over agent-plane verdict/intent/score histograms (CONS-02). |
 | `usr/lib/mios/agent-pipe/mios_pipe/observability/events.py` | pydantic models for the audit / trace / cost-ledger records; model_dump() == the stored JSON shape. |
+| `usr/lib/mios/agent-pipe/mios_pipe/observability/run_history.py` | Durable, ordered event history for swarm and DAG runs, stored in the PostgreSQL event ledger. |
 | `usr/lib/mios/agent-pipe/mios_pipe/observability/session_events.py` | Session-event emitter + tool-text sanitizer extracted from server.py. |
 | `usr/lib/mios/agent-pipe/mios_pipe/observability/trace.py` | WS-A8 per-request trace/span observability primitive for the agent-pipe. |
 | `usr/lib/mios/agent-pipe/mios_pipe/portal_spec.py` | Root writer of the Portal status view's spec.json (bootc deployments, work-tree dirt; git runs as the throwaway account) and the [portal.status] validation portal_status imports. |
@@ -682,6 +690,7 @@ is generated, its generator is here.
 | `usr/lib/mios/agent-pipe/mios_pipe/routing/toolexec_results.py` | Tool-result helpers of the tool-call execution primitive: the OpenAI-shaped error a failed verb returns to the model, the fetched-page text extraction, and the search-engine-result and... |
 | `usr/lib/mios/agent-pipe/mios_pipe/routing/toolsearch.py` | Embedding TOOL/APP semantic-search core extracted verbatim from server.py (refactor R10 toolsearch wave). |
 | `usr/lib/mios/agent-pipe/mios_pipe/routing/toolsurface.py` | Worker-tool surface assembly + child-tool selection extracted from server.py. |
+| `usr/lib/mios/agent-pipe/mios_pipe/routing/topology_selector.py` | MAO-08 SSOT fan-out topology and debate protocol selector (task_162); resolves star/ring/mesh/tree topology and debate/critique rounds strictly from layered MiOS SSOT with fail-closed validation and... |
 | `usr/lib/mios/agent-pipe/mios_pipe/routing/turn.py` | PER-TURN message-prep + agent-selection helpers extracted VERBATIM from AI-related: ./server.py, ./mios_config.py, ./test_mios_turn.py AI-fun... |
 | `usr/lib/mios/agent-pipe/mios_pipe/routing/verbcatalog.py` | VERB/RECIPE CATALOG loader + 3-projection SSOT source, extracted verbatim from server.py (refactor R2 leaf wave). |
 | `usr/lib/mios/agent-pipe/mios_pipe/routing/vision.py` | VISION + CLIENT-TOOLS responders extracted VERBATIM from server.py (refactor R9 wave). |
@@ -706,6 +715,7 @@ is generated, its generator is here.
 | `usr/lib/mios/agent-pipe/mios_pipe/streaming.py` | Extracted module for streaming.py. |
 | `usr/lib/mios/agent-pipe/mios_pipe/transport/__init__.py` | transport plane package (MCP gateway, strict schema and SDK client transports) |
 | `usr/lib/mios/agent-pipe/mios_pipe/transport/mcp_gateway.py` | Declarative MCP server lifecycle manager and dynamic tool schema converter in agent-pipe. |
+| `usr/lib/mios/agent-pipe/mios_pipe/transport/mcp_manifest.py` | Typed pydantic wire models for a remote MCP tools/list manifest; malformed entries are rejected, not parsed. |
 | `usr/lib/mios/agent-pipe/mios_pipe/transport/mcp_schema.py` | Strict OpenAI tool schemas and caller-owned function/custom namespace projection. |
 | `usr/lib/mios/agent-pipe/mios_pipe/transport/mcp_transport.py` | Upstream FOSS MCP SDK v2 client transports for stdio, Streamable HTTP and legacy SSE. |
 | `usr/lib/mios/agent-pipe/mios_pipe/vram_scheduler.py` | Extracted module for vram_scheduler.py. |
@@ -756,6 +766,7 @@ is generated, its generator is here.
 | `usr/lib/mios/agent-pipe/mios_toolconflict.py` | Re-export shim for mios_pipe.routing.toolconflict |
 | `usr/lib/mios/agent-pipe/mios_toolexec.py` | Re-export shim for mios_pipe.routing.toolexec |
 | `usr/lib/mios/agent-pipe/mios_toolsearch.py` | Re-export shim for mios_pipe.routing.toolsearch |
+| `usr/lib/mios/agent-pipe/mios_topology_selector.py` | Re-export shim for mios_pipe.routing.topology_selector (task_162 MAO-08). |
 | `usr/lib/mios/agent-pipe/mios_trace.py` | Re-export shim for mios_pipe.observability.trace |
 | `usr/lib/mios/agent-pipe/mios_turn.py` | Re-export shim for mios_pipe.routing.turn |
 | `usr/lib/mios/agent-pipe/mios_verbcatalog.py` | Re-export shim for mios_pipe.routing.verbcatalog |
@@ -823,6 +834,7 @@ is generated, its generator is here.
 | `usr/lib/mios/agent-pipe/test_mios_endpoints.py` | Stdlib unit tests for mios_endpoints (refactor R-wave leaf extraction). |
 | `usr/lib/mios/agent-pipe/test_mios_evict.py` | Stdlib unit tests for mios_evict (WS-A3 parameterized-pg eviction cutover). |
 | `usr/lib/mios/agent-pipe/test_mios_fanout.py` | Stdlib unit tests for mios_fanout (model-driven council and swarm selection). |
+| `usr/lib/mios/agent-pipe/test_mios_fed_consume_loopback.py` | Loopback round-trip self-test for FED-CONSUME A2A and MCP client halves (task_22). |
 | `usr/lib/mios/agent-pipe/test_mios_firewall.py` | Stdlib unit tests for mios_firewall (provenance-taint and semantic firewall). |
 | `usr/lib/mios/agent-pipe/test_mios_fleet_runtime.py` | Regression checks for fleet image runtime ownership, service recipes and the bounded Firecrawl ELF repair. |
 | `usr/lib/mios/agent-pipe/test_mios_gateway_queue.py` | Stdlib unit tests for mios_gateway_queue (CONV-03 gateway queueing). |
@@ -934,8 +946,8 @@ is generated, its generator is here.
 | `usr/lib/mios/agent-pipe/test_mios_worker_tools.py` | Standalone assert-script unit test for mios_worker_tools (refactor R4 worker-tools reranker extraction). Pure stdlib, n... |
 | `usr/lib/mios/agent-pipe/test_mios_worktree.py` | Unit test for mios_worktree.py |
 | `usr/lib/mios/agent-pipe/test_server_import.py` | Near-runtime agent-pipe import, exact re-export identity and dependency-injection gate with substitution negative controls. |
-| `usr/lib/mios/agent-pipe/tests/test_mios_health.py` | Unit test for mios_pipe.health module. |
-| `usr/lib/mios/agent-pipe/tests/test_mios_mcp_dispatch.py` | Unit test for mios_pipe.mcp_dispatch module. |
+| `usr/lib/mios/agent-pipe/tests/test_mios_health.py` | Unit tests for the real mios_pipe.kernel.clusterhealth.health_logic seam (task_1164). |
+| `usr/lib/mios/agent-pipe/tests/test_mios_mcp_dispatch.py` | Unit tests for the real mios_pipe.transport.mcp_gateway.mcp_dispatch_logic seam (task_1165). |
 | `usr/lib/mios/agents/opencode-gateway/server.py` | Provides an OpenAI-compatible HTTP shim for the opencode CLI, exposing /v1/models and /v1/chat/completions endpoints to in... |
 | `usr/lib/mios/ai/cuda_graphs.py` | Static CUDA Graph capture manager and multi-batch hardware replay buffer (task_653, task_654). |
 | `usr/lib/mios/ai/fp8_kv_quant.py` | MiOS system and orchestration module providing fp8 kv quant capabilities. |
@@ -997,7 +1009,7 @@ is generated, its generator is here.
 | `usr/lib/mios/test_mios_people.py` | Tests that the people of MiOS come from mios.toml (SSOT ADDS USERS): [users.<name>] is checked against [accounts.people], the login database follows it (added, updated, switched off, never deleted,... |
 | `usr/lib/mios/test_mios_userdb_render.py` | Tests that mios-userdb-render makes the people of the login database resolve through nss-systemd: records written only when [accounts].apply names "userdb", never the owner, a local name, a service... |
 
-<!-- derived from the AI-hint headers of 560 file(s) matching usr/lib/mios/*.py -->
+<!-- derived from the AI-hint headers of 565 file(s) matching usr/lib/mios/*.py -->
 <!-- /MIOS-GEN:index:usr/lib/mios/*.py -->
 
 ## Cross-refs

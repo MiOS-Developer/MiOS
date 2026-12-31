@@ -961,29 +961,29 @@ fn merged_fragment(
                     .get("bitdepth")
                     .and_then(toml::Value::as_integer)
                     .is_some_and(|v| matches!(v, 8 | 10));
-            if active_sdr && !current.contains_key("hdr_preset") {
-                if old
+            if active_sdr
+                && !current.contains_key("hdr_preset")
+                && old
                     .get("cm")
                     .and_then(toml::Value::as_str)
                     .is_some_and(|cm| matches!(cm, "hdr" | "hdredid"))
-                    && old.get("bitdepth").and_then(toml::Value::as_integer) == Some(10)
-                {
-                    let mut preset = toml::map::Map::new();
-                    for key in [
-                        "cm",
-                        "bitdepth",
-                        "sdrbrightness",
-                        "sdrsaturation",
-                        "sdr_eotf",
-                        "sdr_min_luminance",
-                        "sdr_max_luminance",
-                    ] {
-                        if let Some(value) = old.get(key) {
-                            preset.insert(key.into(), value.clone());
-                        }
+                && old.get("bitdepth").and_then(toml::Value::as_integer) == Some(10)
+            {
+                let mut preset = toml::map::Map::new();
+                for key in [
+                    "cm",
+                    "bitdepth",
+                    "sdrbrightness",
+                    "sdrsaturation",
+                    "sdr_eotf",
+                    "sdr_min_luminance",
+                    "sdr_max_luminance",
+                ] {
+                    if let Some(value) = old.get(key) {
+                        preset.insert(key.into(), value.clone());
                     }
-                    current.insert("hdr_preset".into(), toml::Value::Table(preset));
                 }
+                current.insert("hdr_preset".into(), toml::Value::Table(preset));
             }
             for (key, value) in old {
                 if active_sdr
@@ -1693,10 +1693,7 @@ mod save_tests {
             return PathBuf::from(bin);
         }
         let exe = env::current_exe().unwrap();
-        let profile = if exe
-            .components()
-            .any(|c| c.as_os_str() == "release")
-        {
+        let profile = if exe.components().any(|c| c.as_os_str() == "release") {
             "release"
         } else {
             "debug"
@@ -1737,7 +1734,12 @@ mod save_tests {
         ]
         .into_iter()
         .find(|p| p.is_file())
-        .unwrap_or_else(|| panic!("workspace mios-gen binary missing under {}", target_dir.display()))
+        .unwrap_or_else(|| {
+            panic!(
+                "workspace mios-gen binary missing under {}",
+                target_dir.display()
+            )
+        })
     }
 
     /// The real projection over a temp host tier, using the workspace mios-gen.
@@ -1838,7 +1840,8 @@ mod save_tests {
             return;
         }
         let t = TempTiers::new("real");
-        let project = |s: Option<&Tiers>| projection_lines_with(&mios_gen, Some(s.unwrap_or(&t.tiers)));
+        let project =
+            |s: Option<&Tiers>| projection_lines_with(&mios_gen, Some(s.unwrap_or(&t.tiers)));
         let good = migrated;
         let (path, _, lines) = save_to(
             &t.tiers,
