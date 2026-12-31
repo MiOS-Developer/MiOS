@@ -119,24 +119,25 @@ fn rows_of(bytes: &[u8]) -> Option<Vec<Json>> {
 /// The people live in the login database that the machines share, once there is one. Its copies answer too, so a machine
 /// knows everyone its own PostgreSQL never saw.
 pub fn from_database() -> Option<Vec<Json>> {
-    let links = shared_links(mios_resolver::resolve_below_user(None).ok(), SHARED);
+    let links = shared_links(mios_resolver::resolve_below_user(None).ok(), SHARED).ok()?;
     let key = format!("{SHARED}/key");
     ask(&links, |link| ask_shared(link, &key, SQL), &pg_query())
 }
 
 /// How to reach the shared login database, this machine's own copy first. None when there is none or this program may
-/// not read the machine's key, as only root may. A broken settings file must not take anyone's access away.
-fn shared_links(view: Option<toml::Value>, folder: &str) -> Vec<String> {
+/// not read the machine's key, as only root may, or the settings file is broken. An error when only [shared_login] is:
+/// this machine's own PostgreSQL may not know everyone.
+fn shared_links(view: Option<toml::Value>, folder: &str) -> Outcome<Vec<String>> {
     let Some(view) = view else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    let mut links = shared(&view, folder).unwrap_or_default();
+    let mut links = shared(&view, folder)?;
     if fs::File::open(format!("{folder}/key")).is_err() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let me = at(&view, "shared_login.machine").and_then(toml::Value::as_str);
     links.sort_by_key(|(name, _)| Some(name.as_str()) != me);
-    links.into_iter().map(|(_, link)| link).collect()
+    Ok(links.into_iter().map(|(_, link)| link).collect())
 }
 
 /// The rows from the first of `links` that answers, or from `program` when there are no links.
@@ -394,7 +395,7 @@ mod tests {
         };
         let three = "machine = 'ps5'\nmachines = { b550 = '100.64.0.1', x570 = '100.64.0.2', ps5 = '100.64.0.3' }";
         let found = |login: &str| {
-            let links = shared_links(view(login), at);
+            let links = shared_links(view(login), at).unwrap();
             let start = |link: &String| link.split(" port=").next().unwrap().to_owned();
             links.iter().map(start).collect::<Vec<_>>()
         };
@@ -406,13 +407,10 @@ mod tests {
             "host=x570 hostaddr=100.64.0.2",
         ];
         assert_eq!(found(three), [own, others[0], others[1]]);
-        for none in [
-            "machine = ''\nmachines = {}",
-            "machines = 'x'",
-            "broken = = ",
-        ] {
+        for none in ["machine = ''\nmachines = {}", "broken = = "] {
             assert!(found(none).is_empty(), "{none}");
         }
+        assert!(shared_links(view("machines = 'x'"), at).is_err());
 
         let owner = r#"[{"name":"kabu","uid":1000,"password_hash":"$6$a$b"}]"#;
         let both = owner.replace(
