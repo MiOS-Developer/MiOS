@@ -159,7 +159,12 @@ fn the_menu_opens_on_the_client_that_asked() -> Check {
     lacks(&tmux.screen(&a)?, &[launcher, menu])?;
     tmux.inner(&["split-window", "-d", "-t", "u1"])?;
     assert_eq!(tmux.ask("u1", "#{window_zoomed_flag}")?, "0");
-    send(&b, &["z"])?;
+    // In tmux 3.4 alone a popup reads an injected key as NUL, so there it is typed at b's terminal.
+    if run("tmux").args(["-V"]).ok()?.trim() == "tmux 3.4" {
+        tmux.outer(&["send-keys", "-t", &b.window, "z"])?;
+    } else {
+        send(&b, &["z"])?;
+    }
     until("its Zoom row acts", || {
         Ok(tmux.ask("u1", "#{window_zoomed_flag}")? == "1")
     })?;

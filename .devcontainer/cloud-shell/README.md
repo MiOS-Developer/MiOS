@@ -246,8 +246,8 @@ package manager; install what has a candidate, record the rest. Two traps:
 ### Step 7: tools the generated config needs
 
 - **tmux >= 3.5.** MiOS's generated `tmux.conf` sets `extended-keys-format`; tmux 3.4
-  (Ubuntu noble) rejects it and every `mios_tmux_*` tool fails with "Connection
-  closed". Build the upstream release into `/usr/local` and verify the tarball
+  (Ubuntu noble) has no such option and ignores the line, so modified keys reach the
+  programs in the older format. Build the upstream release into `/usr/local` and verify the tarball
   against an independent digest (Fedora dist-git `sources` SHA-512). Do not copy a
   Blade-built tmux: it is dynamically linked against a newer glibc.
 - **code-server:** take `[image.sidecars].code_server` (an OCI ref): pull, record the
