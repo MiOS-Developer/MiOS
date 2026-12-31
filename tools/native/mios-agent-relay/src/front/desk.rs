@@ -47,7 +47,7 @@ fn policy() -> Res<Arc<Json>> {
     for name in fixed.into_iter().flatten().filter_map(toml::Value::as_str) {
         let parts: Vec<&str> = name.split('.').collect();
         // The sections this module reads.
-        if ["keybindings", "mcp", "terminal"].contains(&parts[0]) {
+        if ["mcp", "terminal"].contains(&parts[0]) {
             restore(
                 &mut data,
                 &parts,
@@ -124,7 +124,7 @@ pub fn human_tmux_context(socket: Option<&str>, pane: Option<&str>) -> Res<Optio
         return Ok(super::ancestry::head_context());
     }
     let data = policy()?;
-    let keys = need(&data, "keybindings")?;
+    let namespace = need(&data, "terminal.desktop.namespace")?.as_str();
     // Rebuilding from components drops repeated and trailing slashes.
     let path: PathBuf = Path::new(&socket).components().collect();
     // Exactly two leading slashes are a root of their own, never a resolved path.
@@ -134,7 +134,7 @@ pub fn human_tmux_context(socket: Option<&str>, pane: Option<&str>) -> Res<Optio
         .filter(|held| held.0 == socket && env("TMUX_PANE").as_ref() == Some(&pane))
         .and_then(|held| held.1)
         .filter(|pid| is_number(pid));
-    let native = path.file_name().and_then(|n| n.to_str()) == need(keys, "socket_name")?.as_str();
+    let native = path.file_name().and_then(|n| n.to_str()) == namespace;
     let indirect = odd_root
         || path.components().any(|part| part == Component::ParentDir)
         || path.ancestors().any(Path::is_symlink);
@@ -339,7 +339,7 @@ pub fn workspace_call(action: &str, ui: Option<&Json>, arguments: Json) -> Res<J
     let ui = ui.filter(|ui| ui.truthy());
     let bound = |key| ui.map(|ui| ui.s(key)).filter(|v| !v.is_empty());
     let here = ambient();
-    let mut session = need(&data, "keybindings.terminal_session")?.clone();
+    let mut session = need(&data, "terminal.desktop.session")?.clone();
     if let Some(name) = bound("session") {
         session = name.to_json();
     } else if let Some((socket, _)) = &here {
@@ -348,7 +348,7 @@ pub fn workspace_call(action: &str, ui: Option<&Json>, arguments: Json) -> Res<J
         }
     }
 
-    let name = need(&data, "keybindings.socket_name")?;
+    let name = need(&data, "terminal.desktop.namespace")?;
     let socket = Some(arguments.s("socket"))
         .filter(|v| !v.is_empty())
         .or(bound("socket"))
@@ -357,10 +357,15 @@ pub fn workspace_call(action: &str, ui: Option<&Json>, arguments: Json) -> Res<J
         .or_else(|| here.map(|h| h.0).filter(|socket| !socket.is_empty()))
         .unwrap_or_else(|| human_socket(name.as_str().unwrap_or_default()));
 
+    // The layout keys live with the desktop, the rest with the MCP workspace.
+    let layout = data.at("terminal.desktop.layout.workspace");
+    let workspace = need(&data, "mcp.tmux.workspace")?
+        .clone()
+        .with(layout.unwrap_or(&obj! {}));
     let (python, adapter) = server_command();
     let mut request = obj! {
         "action" => action, "adapter" => adapter, "adapter_python" => python,
-        "workspace" => need(&data, "mcp.tmux.workspace")?, "human_socket" => name,
+        "workspace" => workspace, "human_socket" => name,
         "session" => session,
     }
     .with(&arguments);
@@ -371,7 +376,7 @@ pub fn workspace_call(action: &str, ui: Option<&Json>, arguments: Json) -> Res<J
             Some(dir) => dir.to_owned(),
             None => std::env::current_dir()?.to_string_lossy().into_owned(),
         };
-        let start = data.at("terminal.start_directory");
+        let start = data.at("terminal.desktop.start_directory");
         let start = start.map_or("/", |dir| dir.as_str().unwrap_or_default());
         let dir = [dir, start.into()].into_iter().find(usable);
         request.put("directory", dir.unwrap_or_else(|| "/tmp".into()));
@@ -408,10 +413,9 @@ mod tests {
     use std::{fs, os::unix::fs::PermissionsExt};
 
     const POLICY: &str = r#"
-[keybindings]
-terminal_session = "mios"
-socket_name = "mios-human"
-[terminal]
+[terminal.desktop]
+session = "mios"
+namespace = "mios-human"
 start_directory = "/"
 [mcp]
 [mcp.agents]
@@ -744,16 +748,18 @@ self_start = true
 
         // A person cannot change what the host fixed.
         let fixed = r#"[settings_page]
-fixed = ["mcp.agents.binary", "mcp.tmux.workspace.worker_panes", "mcp.tmux.workspace.extra", "keybindings"]
+fixed = ["mcp.agents.binary", "mcp.tmux.workspace.worker_panes", "mcp.tmux.workspace.extra", "terminal.desktop.session"]
 "#;
-        let own = r#"[keybindings]
-terminal_session = "mine"
+        let own = r#"[terminal.desktop]
+session = "mine"
+[terminal.desktop.layout.workspace]
+free = 2
 [mcp.agents]
 binary = "/nowhere/relay"
 [mcp.tmux.workspace]
 worker_panes = 99
 extra = 1
-free = 2
+free = 1
 "#;
         fs::write(desk.file("host.toml"), fixed).unwrap();
         for unfix in ["", "settings_page = { fixed = [] }\n"] {
@@ -772,7 +778,7 @@ free = 2
 
         // A broken overlay costs only its own settings; the shipped file is not optional.
         let desk = Desk::new("ops-human");
-        let host = "[keybindings]\nsocket_name = \"ops-human\"\nterminal_session = \"ops\"\n";
+        let host = "[terminal.desktop]\nnamespace = \"ops-human\"\nsession = \"ops\"\n";
         fs::write(desk.file("host.toml"), host).unwrap();
         fs::write(desk.file("user.toml"), "x = = 1\n").unwrap();
         assert_eq!(desk.context(&desk.socket, "%0", &[]).s("window"), "@0");

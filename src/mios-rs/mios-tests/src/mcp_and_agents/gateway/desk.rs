@@ -20,7 +20,9 @@ struct Desk {
 }
 impl Desk {
     fn new(home: Home) -> Res<Desk> {
-        let name = setting(&["keybindings", "socket_name"]).as_str().unwrap();
+        let name = setting(&["terminal", "desktop", "namespace"])
+            .as_str()
+            .unwrap();
         Desk::sized(home, name, 180, 48)
     }
     fn sized(home: Home, socket: &str, width: u16, height: u16) -> Res<Desk> {
@@ -31,7 +33,7 @@ impl Desk {
         let mut desk = Desk {
             socket: home.at(socket),
             home,
-            session: setting(&["keybindings", "terminal_session"])
+            session: setting(&["terminal", "desktop", "session"])
                 .as_str()
                 .unwrap(),
             own: String::new(),
@@ -123,7 +125,7 @@ impl Desk {
         let server = format!("{} mios-agent-relay run mios-mcp-server", server.display());
         let mut request = json!({"action": action, "adapter": server, "adapter_python": "/usr/bin/env",
             "workspace": setting(&["mcp", "tmux", "workspace"]),
-            "human_socket": setting(&["keybindings", "socket_name"]),
+            "human_socket": setting(&["terminal", "desktop", "namespace"]),
             "session": self.session, "directory": self.home.dir.path(), "socket": self.socket});
         request["workspace"]["resource_command"] = NOTHING.into();
         if let Some(head) = head {
@@ -404,7 +406,9 @@ pub const CASES: &[Case] = &[
     (
         "a small terminal shows the head and the monitor, and one workspace is reused",
         || {
-            let name = setting(&["keybindings", "socket_name"]).as_str().unwrap();
+            let name = setting(&["terminal", "desktop", "namespace"])
+                .as_str()
+                .unwrap();
             let desk = Desk::sized(home!(), name, 80, 20)?;
             let head = desk.head()?;
             assert_eq!(desk.panes(&head)?.len(), 2);
