@@ -1,6 +1,7 @@
 // AI-hint: The routes server.py defines itself: CephFS and LoRA state, AST diff and review, verdict drift, the agent directory, kernel pressure, manifest retrieval, webhooks and the event stream; plus load shedding.
 // AI-related: usr/lib/mios/agent-pipe/server.py, src/mios-rs/mios-agent-pipe/src/psi.rs, src/mios-rs/mios-agent-pipe/src/events.rs, src/mios-rs/mios-agent-pipe/src/manifest_rag.rs
 use crate::{
+    access::authn,
     app::{App, Part},
     ast_diff::{self, TwoPeerReviewGate},
     auth, db,
@@ -885,13 +886,14 @@ fn ws_ping(app: &App) -> (Duration, Duration) {
 async fn events_websocket(
     State(app): State<Arc<App>>,
     Query(query): Query<HashMap<String, String>>,
-    headers: HeaderMap,
+    conn: Parts,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
     let Ok(upgrade) = upgrade else {
         return reply(404, json!({"detail": "Not Found"}));
     };
-    let bearer = headers
+    let bearer = conn
+        .headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok());
     let token = query
@@ -899,8 +901,18 @@ async fn events_websocket(
         .map(String::as_str)
         .filter(|token| !token.is_empty())
         .or(bearer);
+    // The HTTP gates do not see a websocket, so it asks for the credential of the other /v1 routes itself.
+    let scope = auth::scope(&conn);
+    let known = || {
+        let token = token.unwrap_or("");
+        let token = token.strip_prefix("Bearer ").unwrap_or(token);
+        authn::check_inbound_principal(&app, token).is_some()
+    };
+    let open = !app.part::<Settings>().api_require_auth
+        || scope.principal.is_some()
+        || scope.is_unix_socket;
     let hub = app.part::<AgentEventHub>();
-    if !hub.authenticate(token) {
+    if !(open || known()) || !hub.authenticate(token) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let (every, patience) = ws_ping(&app);
@@ -991,7 +1003,7 @@ mod tests {
     use super::*;
     use futures_util::{SinkExt, StreamExt};
     use std::os::unix::fs::symlink;
-    use tokio_tungstenite::tungstenite;
+    use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
     use tower::ServiceExt;
 
     #[track_caller]
@@ -1325,6 +1337,69 @@ mod tests {
         let stream = tokio::net::TcpStream::connect(&address).await.unwrap();
         let client = tokio_tungstenite::client_async(format!("ws://{address}/"), stream).await;
         (client.unwrap().0, sender)
+    }
+
+    /// The HTTP gates do not see a websocket, so what they would refuse must be refused here.
+    #[tokio::test]
+    async fn events_ask_for_a_credential_like_the_other_routes() {
+        let mut keys = tempfile::NamedTempFile::new().unwrap();
+        std::io::Write::write_all(&mut keys, br#"{"keys": {"good": "worker"}}"#).unwrap();
+        let keys = keys.path().to_str().unwrap();
+        // The event stream's own key (or none), whether sign-in is required, query, header, caller, answer.
+        for row in "
+            -    | false | -                  | -             | tcp   | 101
+            -    | true  | -                  | -             | tcp   | 403
+            -    | true  | ?token=            | -             | tcp   | 403
+            -    | true  | ?token=bad         | -             | tcp   | 403
+            -    | true  | ?token=good        | -             | tcp   | 101
+            -    | true  | ?token=Bearer%20good | -           | tcp   | 101
+            -    | true  | ?token=Bearer%20   | Bearer good   | tcp   | 403
+            -    | true  | ?token=bad         | Bearer good   | tcp   | 403
+            -    | true  | -                  | Bearer good   | tcp   | 101
+            -    | true  | -                  | good          | tcp   | 101
+            -    | true  | -                  | Bearer bad    | tcp   | 403
+            -    | true  | -                  | bearer good   | tcp   | 403
+            -    | true  | -                  | -             | unix  | 101
+            -    | true  | -                  | -             | known | 101
+            both | true  | -                  | Bearer both   | tcp   | 101
+            both | true  | -                  | Bearer good   | tcp   | 403
+            both | true  | -                  | -             | unix  | 403
+            both | false | -                  | -             | tcp   | 403
+            both | false | ?token=both        | -             | tcp   | 101"
+            .trim()
+            .lines()
+        {
+            let cells: Vec<_> = row.split('|').map(str::trim).collect();
+            let [key, gated, query, header, caller, want] = cells[..] else {
+                panic!("{row}");
+            };
+            let mut env = vec![("MIOS_CALLER_KEYS_PATH", keys)];
+            if key != "-" {
+                env.extend([("MIOS_AI_KEY", key), ("MIOS_AGENT_PIPE_BACKEND_KEY", key)]);
+            }
+            let app = App::for_test(&format!("[security]\napi_require_auth = {gated}"), &env);
+            let scope = auth::Scope {
+                is_unix_socket: caller == "unix",
+                principal: (caller == "known").then(|| json!({"principal": "ann"})),
+                ..Default::default()
+            };
+            let router = router().layer(axum::Extension(scope)).with_state(app);
+            let address = listen(router).await;
+            let query = if query == "-" { "" } else { query };
+            let url = format!("ws://{address}/v1/events/ws{query}");
+            let mut request = url.into_client_request().unwrap();
+            if header != "-" {
+                let header = header.parse().unwrap();
+                request.headers_mut().insert(header::AUTHORIZATION, header);
+            }
+            let stream = tokio::net::TcpStream::connect(&address).await.unwrap();
+            let got = match tokio_tungstenite::client_async(request, stream).await {
+                Ok((_, answer)) => answer.status().as_u16(),
+                Err(tungstenite::Error::Http(answer)) => answer.status().as_u16(),
+                Err(why) => panic!("{row}: {why}"),
+            };
+            same(row, got.to_string(), want);
+        }
     }
 
     #[tokio::test]

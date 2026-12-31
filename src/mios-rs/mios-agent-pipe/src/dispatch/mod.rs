@@ -734,6 +734,18 @@ fn caught(
     ))
 }
 
+/// Whether the ledger of tool calls or the session's own scratchpad holds untrusted text.
+async fn session_tainted(app: &Arc<App>, session: Option<&str>) -> bool {
+    if read_untrusted_before(app, session).await {
+        return true;
+    }
+    let Some(id) = session.filter(|_| sqlite_vec_enable(app)) else {
+        return false;
+    };
+    let dir = app.env().get("MIOS_CONVERGE_MEMORY_SCRATCHPAD_DIR");
+    has_tainted(app, id, dir.map_or("/tmp", String::as_str)).await
+}
+
 async fn rule_of_two_gate(
     app: &Arc<App>,
     tool: &str,
@@ -746,7 +758,7 @@ async fn rule_of_two_gate(
     }
     let catalog = app.part::<VerbCatalog>();
     let verb = &catalog.verbs[tool];
-    let tainted = read_untrusted_before(app, session).await;
+    let tainted = session_tainted(app, session).await;
     let tier = py::str_or_empty(&verb["permission"]);
     let verdict = ruleof2::evaluate(tainted, &tier, py::truthy(&verb["sensitive"]), mode);
     if !verdict.all_three() {
@@ -768,13 +780,7 @@ async fn quarantine_gate(
     }
     let catalog = app.part::<VerbCatalog>();
     let verb = &catalog.verbs[tool];
-    let mut tainted = read_untrusted_before(app, session).await;
-    if let Some(id) = session.filter(|_| !tainted) {
-        if sqlite_vec_enable(app) {
-            let dir = app.env().get("MIOS_CONVERGE_MEMORY_SCRATCHPAD_DIR");
-            tainted = has_tainted(app, id, dir.map_or("/tmp", String::as_str)).await;
-        }
-    }
+    let tainted = session_tainted(app, session).await;
     let mut tier = py::str_or_empty(&verb["permission"]);
     let url = args.get("url").map_or_else(String::new, py::str);
     if ruleof2::is_state_change(&tier) || (tool == "open_url" && is_external_url(app, &url)) {
