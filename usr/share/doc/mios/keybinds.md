@@ -1049,7 +1049,7 @@ Run the real executable tests with explicit candidate paths:
 MIOS_CONTROLS=/path/to/mios-controls MIOS_GEN=/path/to/mios-gen python3 /tests/test-mios-controls.py
 (cd /src/mios-rs && cargo test -p mios-tests hyprland_and_3d)   # Super+Escape overlay
 MIOS_UNIT_GEN=/path/to/mios-unit-gen python3 /tests/test-tmux-menu-alias.py  # mios-menu, VT mouse
-python3 /tests/test-dock-touch-edge.py                                    # touchscreen bottom-edge swipe (needs node)
+(cd /src/mios-rs && cargo test -p mios-tests dock_and_shell_qml)   # touchscreen bottom-edge swipe (needs node)
 MIOSD=/path/to/miosd python3 /tests/test-session-selector-controller.py   # Tab = new session
 (cd /src/mios-rs && MIOS_LIVE_NESTED=1 cargo test -p mios-tests hyprland_and_3d_live)   # keys in a nested session
 MIOS_INPUTD_BIN=/path/to/mios-inputd \

@@ -338,6 +338,7 @@ const breaks = {
         ["PanelWindow", "+ (overFullscreen ? 0 : reserveNudge)", "+ reserveNudge", "nudged or not: fullscreen"],
         ["PanelWindow", "headerOn ? statusInset : ", "", "below a phone's status line"],
         ["PanelWindow", "statusInset > 0 && !overFullscreen", "statusInset > 0", "a phone's whole screen"],
+        ["PanelWindow", "return z > 0 ? z + islandTop : 0", "return z > 0 ? z + Math.round(Glass.gap * ui) : 0", "below a phone's status line"],
         ["PanelWindow", "&& !reserveRebuild", "&& (!reserveRebuild || true)", "a rebuild takes the surface away"],
         ["Sidebar", "+ (reserveNudge > 0 && !reserveNone ? reserveNudge : 0)", "", "a nudge sends a new zone"],
         ["Sidebar", "(root.autohide && !keyboardOpen) || !visible", "!visible", "nudged or not: autohide"],
