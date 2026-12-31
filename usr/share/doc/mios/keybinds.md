@@ -1046,7 +1046,7 @@ and [uinput interface](https://docs.kernel.org/input/uinput.html).
 Run the real executable tests with explicit candidate paths:
 
 ```sh
-MIOS_CONTROLS=/path/to/mios-controls MIOS_GEN=/path/to/mios-gen python3 /tests/test-mios-controls.py
+(cd /tools/native && cargo build -p mios-gen && cargo test -p mios-controls)   # the binding editor
 (cd /src/mios-rs && cargo test -p mios-tests hyprland_and_3d)   # Super+Escape overlay
 MIOS_UNIT_GEN=/path/to/mios-unit-gen python3 /tests/test-tmux-menu-alias.py  # mios-menu, VT mouse
 (cd /src/mios-rs && cargo test -p mios-tests dock_and_shell_qml)   # touchscreen bottom-edge swipe (needs node)
