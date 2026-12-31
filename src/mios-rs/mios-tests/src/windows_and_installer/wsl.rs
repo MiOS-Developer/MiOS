@@ -219,10 +219,10 @@ fn keep_alive(value: &str, powershell: &str) -> Result<Done, Box<dyn Error>> {
     stand_in(bin.path(), "mios-toml-get", &get);
     let path = "#!/bin/sh\ncase $1 in -m) printf //wsl.localhost/podman-Guest;; *) printf W:;; esac\nprintf %s \"$2\"\n";
     stand_in(bin.path(), "wslpath", path);
-    run("sh")
-        .args(["-c", line.as_str().unwrap()])
-        .path_first(bin.path())
-        .done()
+    // Its tools are named by their full path: a system service has no /usr/libexec/mios on PATH.
+    let tools = format!("{}/", bin.path().display());
+    let line = line.as_str().unwrap().replace("/usr/libexec/mios/", &tools);
+    run("sh").args(["-c", &line]).path_first(bin.path()).done()
 }
 
 const CASES: &[Case] = &[

@@ -971,12 +971,14 @@ mod tests {
         };
         assert_eq!(patch("\0\x01").unwrap_err(), "binary file");
         assert_eq!(
-            patch("alias ll=\"ls -l\"\npassword = hunter2\npsk=correct horse\n").unwrap(),
+            patch("alias ll=\"ls -l\"\npassword = hunter2\nkey-mgmt=wpa-psk\npsk=correct horse\n")
+                .unwrap(),
             [
                 "--- /dev/null",
                 "+++ b/etc/skel/.bashrc",
                 "+alias ll=\"ls -l\"",
                 "+password = [REDACTED]",
+                "+key-mgmt=wpa-psk",
                 "+psk=[REDACTED]"
             ]
         );
@@ -986,9 +988,14 @@ mod tests {
             assert_eq!(support::run(&argv, None, None).unwrap().code, 0, "{tail}");
         }
         // A line separator inside a secret does not expose its tail.
-        let text = patch("psk=abc\u{c}tail\npin=1\u{2028}tail\npassword\u{1f}=tail\n");
+        let text =
+            patch("alias ll=\"ls -l\"\npsk=abc\u{c}tail\npin=1\u{2028}tail\npassword\u{1f}=tail\n");
         let text = text.unwrap().join("\n");
         assert!(text.starts_with("diff --git ") && text.contains("+psk=[REDACTED]"));
+        assert!(
+            text.contains("\n alias ll="),
+            "an unchanged line is context"
+        );
         assert!(!text.contains("tail"), "{text}");
         assert_eq!(
             redact("+-----BEGIN RSA PRIVATE KEY-----\n+x\n-----END RSA PRIVATE KEY-----\n")
@@ -1022,29 +1029,57 @@ mod tests {
         ] {
             assert!(text.contains(part), "{text}");
         }
-        let (code, text) = play("s u s u y");
+        // A typed yes approves it, an undecided diff is pending again and a skipped one stays approved.
+        let (code, text) = play("a yes u s s y");
+        assert_eq!(code, 0);
+        assert!(
+            text.contains(" 2 approved, 0 rejected, 2 pending\n  + etc/pam.d/system-auth\n  + etc/skel/.bashrc\n[diff-auditor] Manifest written"),
+            "{text}"
+        );
+        let (code, text) = play("u u s u y");
         assert_eq!(code, 0);
         assert!(text.ends_with(&format!("{WITHDRAWN}\n")), "{text}");
         assert!(!staged());
 
+        let (code, text) = play("s s s d s");
+        assert!(code == 0 && text.contains("+psk=[REDACTED]") && !text.contains("tail"));
+        assert_eq!(decide("--approve-all --dry-run").unwrap().counts, [4, 0, 0]);
+        // The leading dot is part of the name.
+        assert!(decide("--approve config/mios/theme.toml").is_err());
+        assert!(!staged());
+
         for (extra, counts) in [
+            ("--approve srv/x.conf --reject etc/skel/.bashrc", [1, 1, 2]),
+            ("--approve-safe", [2, 0, 2]),
+            ("--approve-all --reject etc/pam.d/system-auth", [3, 1, 0]),
+            // Without --keep-prior the earlier decisions are gone.
+            ("--reject etc/pam.d/system-auth", [0, 1, 3]),
             (
                 "--approve ./.config/mios/theme.toml --approve-safe --reject srv/x.conf etc/skel/.bashrc",
                 [1, 2, 1],
             ),
             ("--approve srv/x.conf --keep-prior", [2, 1, 1]),
         ] {
-            assert_eq!(decide(extra).unwrap().counts, counts, "{extra}");
+            let done = decide(extra).unwrap();
+            assert_eq!(done.counts, counts, "{extra}");
+            let ready = ("bake_ready", Json::Bool(counts[0] > 0));
+            assert!(done.written && done.manifest.contains(&ready), "{extra}");
         }
-        // A diff observed again is pending again.
-        let text = fs::read_to_string(&ledger).unwrap().replace("t1", "t2");
+        // Only the diff observed again is pending again.
+        let text = fs::read_to_string(&ledger).unwrap().replacen("t1", "t2", 1);
         fs::write(&ledger, text).unwrap();
-        assert!(prior_decisions(&args, &load_entries(&args).unwrap()).is_empty());
+        let prior = prior_decisions(&args, &load_entries(&args).unwrap());
+        assert!(prior
+            .into_keys()
+            .eq([".config/mios/theme.toml", "srv/x.conf"]));
         assert!(reset(&args).unwrap());
         assert!(!reset(&args).unwrap());
 
         fs::write(&ledger, "{ not json").unwrap();
         assert!(load_entries(&args).is_err());
         assert!(!staged());
+        fs::remove_file(&ledger).unwrap();
+        let (code, text) = play("");
+        assert!(code == 0 && text.contains("No accrued diffs"), "{text}");
     }
 }

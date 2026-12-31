@@ -75,7 +75,7 @@ pipelines remain required work.
 Every OpenAI-compatible client resolves through `MIOS_AI_ENDPOINT`, `MIOS_AI_MODEL`, and `MIOS_AI_KEY`. The supported public shapes include `/v1/chat/completions`, `/v1/responses`, `/v1/embeddings`, and `/v1/models`, with function calls and MCP tools. The [agent contract](usr/share/mios/ai/INDEX.md) and [API reference](usr/share/doc/mios/reference/api.md) describe the local interface.
 
 - `mios-llm-light` is the primary local inference and embeddings lane, with model selection in [`llama-swap.yaml`](usr/share/mios/llamacpp/llama-swap.yaml).
-- Heavy GPU inference lanes are gated by the resolved configuration.
+- `mios-llm-heavy` is the single gated heavy GPU lane (port key `llm_heavy`, `8520`); `[ai].heavy_engine` selects its engine (`"auto"` default using `llama.cpp`, with `"llamacpp"`, `"llamacpp-vulkan"`, `"vllm"`, and `"sglang"` options).
 - Agent routing and tool work run through agent-pipe and the local gateway; PostgreSQL with pgvector holds durable agent memory.
 - MCP exposes tools, while A2A connects agents. Service ports and enablement come from `mios.toml`.
 

@@ -1,0 +1,32 @@
+<!doctype html>
+<!-- AI-hint: Test card for the MiOS-Portal browser: red and blue markers around the centre, a one-pixel grating, three text rows, a marker in each corner. -->
+<!-- AI-related: src/mios-rs/mios-tests/src/hyprland_and_3d/live/spawn.rs -->
+<html><head><meta charset="utf-8"><title>spawn-card</title><style>
+html, body { margin: 0; height: 100%; overflow: hidden; background: #fff; color: #000; }
+div, canvas { position: fixed; }
+.m { width: 40px; height: 40px; } .c { width: 20px; height: 20px; }
+.t { white-space: nowrap; font: 16px/24px "Geist"; } .mono { font: 12px/18px "GeistMono Nerd Font Mono"; }
+</style></head><body>
+<div id="r" class="m" style="background:#f00"></div><div id="b" class="m" style="background:#00f"></div>
+<canvas id="g"></canvas>
+<div id="la" class="t">MiOS Hypr3D 0123 xhg</div><div id="lb" class="t">xxxx vvvv wwww zzzz</div>
+<div id="lc" class="t mono">The quick brown fox jumps</div>
+<div class="c" style="left:0;top:0;background:#ff0"></div><div class="c" style="right:0;top:0;background:#0ff"></div>
+<div class="c" style="left:0;bottom:0;background:#f0f"></div><div class="c" style="right:0;bottom:0;background:#0f0"></div>
+<script>
+// everything on whole device pixels around the viewport centre: red 40x40 at (-140,-110), blue at (+100,+70),
+// a 1-device-pixel grating right of red, text rows 50 / 80 / 110 CSS px under red's top
+function put(id, x, y) { const e = document.getElementById(id); e.style.left = x + "px"; e.style.top = y + "px"; }
+function lay() {
+  const d = window.devicePixelRatio || 1, snap = v => Math.round(v * d) / d;
+  const cx = snap(Math.floor(innerWidth / 2)), cy = snap(Math.floor(innerHeight / 2));
+  put("r", cx - 140, cy - 110); put("b", cx + 100, cy + 70);
+  put("la", cx - 140, cy - 60); put("lb", cx - 140, cy - 30); put("lc", cx - 140, cy);
+  const g = document.getElementById("g"); put("g", cx - 90, cy - 110);
+  g.style.width = "120px"; g.style.height = "40px"; g.width = Math.round(120 * d); g.height = Math.round(40 * d);
+  const k = g.getContext("2d"); k.fillStyle = "#fff"; k.fillRect(0, 0, g.width, g.height); k.fillStyle = "#000";
+  for (let x = 0; x < g.width; x += 2) k.fillRect(x, 0, 1, g.height);
+  document.title = "spawn-card " + innerWidth + "x" + innerHeight + "@" + d;
+}
+addEventListener("resize", lay); matchMedia("(resolution: 1dppx)").addEventListener("change", lay); lay();
+</script></body></html>

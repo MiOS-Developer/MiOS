@@ -44,9 +44,12 @@ SSOT (env rendered from mios.toml [crawl] block via globals/userenv):
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import os
+import socket
 from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI
 from pydantic import BaseModel
@@ -87,6 +90,30 @@ app = FastAPI(title="mios-crawl4ai", lifespan=lifespan)
 class CrawlReq(BaseModel):
     url: str
     force_camoufox: bool | None = None
+    private_hosts: list[str] = []       # [security].web_fetch_private_hosts, from mios-crawl
+
+async def _open(page, url: str, private_hosts, timeout: int) -> tuple[str, str]:
+    """(html, title) of a public page. mios-crawl checked the first name; here every address the browser itself
+    connected to on the way counts, so no redirect and no second lookup leads inside this machine or its networks."""
+    steps = []
+    page.on("response", lambda r: steps.append(r) if r.request.is_navigation_request()
+            and r.frame == page.main_frame else None)
+    await page.goto(url, wait_until="domcontentloaded", timeout=timeout)
+    html = await page.content()
+    try:
+        title = await page.title()
+    except Exception:
+        title = ""
+    for step in steps:
+        host = (urlsplit(step.url).hostname or "").rstrip(".")
+        at = (await step.server_addr() or {}).get("ipAddress", "")
+        if not at:      # a page from the browser's cache came from no address
+            at = (await asyncio.get_running_loop().getaddrinfo(host, 443, type=socket.SOCK_STREAM))[0][4][0]
+        address = ipaddress.ip_address(at.strip("[]").split("%")[0])
+        address = getattr(address, "ipv4_mapped", None) or address
+        if host not in private_hosts and (not address.is_global or address.is_multicast):
+            raise PermissionError(f"{host} is an address inside this machine or its networks")
+    return html, title
 
 def _md_ok(md: str) -> bool:
     return bool(md) and len(md.strip()) >= MIN_CHARS
@@ -101,7 +128,7 @@ async def _ensure_crawler() -> AsyncWebCrawler:
                 _crawler = c
     return _crawler
 
-async def _crawl_cdp(url: str) -> dict:
+async def _crawl_cdp(url: str, private_hosts=()) -> dict:
     """PRIMARY: drive the EXISTING Chrome over CDP via Playwright DIRECTLY,
     with a hard timeout so a CDP stall can NEVER block the camoufox fallback.
 
@@ -117,25 +144,17 @@ async def _crawl_cdp(url: str) -> dict:
     from crawl4ai.markdown_generation_strategy import DefaultMarkdownGenerator
 
     async def _do() -> tuple[str, str]:
-        _html = ""
-        _title = ""
         async with async_playwright() as pw:
             browser = await pw.chromium.connect_over_cdp(CDP_URL)
             ctx = browser.contexts[0] if browser.contexts else await browser.new_context()
             page = await ctx.new_page()
             try:
-                await page.goto(url, wait_until="domcontentloaded", timeout=30000)
-                _html = await page.content()
-                try:
-                    _title = await page.title()
-                except Exception:
-                    _title = ""
+                return await _open(page, url, private_hosts, 30000)
             finally:
                 try:
                     await page.close()   # close the tab only; leave Chrome up
                 except Exception:
                     pass
-        return _html, _title
 
     html, title = await asyncio.wait_for(_do(), timeout=float(
         os.environ.get("MIOS_CRAWL_CDP_TIMEOUT", "5")))
@@ -151,23 +170,15 @@ async def _crawl_cdp(url: str) -> dict:
         "external_links": 0,
     }
 
-async def _crawl_camoufox(url: str) -> dict:
+async def _crawl_camoufox(url: str, private_hosts=()) -> dict:
     """FAIL-RETRY: stealth Firefox via camoufox -> rendered HTML -> markdown.
     camoufox is imported lazily so the service runs even before
     `python -m camoufox fetch` has pulled its Firefox (CDP-only mode)."""
     from camoufox.async_api import AsyncCamoufox
     from crawl4ai.markdown_generation_strategy import DefaultMarkdownGenerator
 
-    html = ""
-    title = ""
     async with AsyncCamoufox(headless=True, geoip=True) as browser:
-        page = await browser.new_page()
-        await page.goto(url, wait_until="domcontentloaded", timeout=45000)
-        html = await page.content()
-        try:
-            title = await page.title()
-        except Exception:
-            title = ""
+        html, title = await _open(await browser.new_page(), url, private_hosts, 45000)
     gen = DefaultMarkdownGenerator()
     md_res = gen.generate_markdown(input_html=html, base_url=url)
     markdown = (getattr(md_res, "raw_markdown", None) or "").strip()
@@ -197,19 +208,21 @@ async def crawl(req: CrawlReq) -> dict:
 
     if not force_cam:
         try:
-            r = await _crawl_cdp(url)
+            r = await _crawl_cdp(url, req.private_hosts)
             if r["ok"] and _md_ok(r["markdown"]):
                 return {"success": True, "engine": "chrome-cdp", "url": r["url"],
                         "title": r["title"], "markdown": r["markdown"],
                         "links": r["internal_links"] + r["external_links"]}
             cdp_err = "blocked or near-empty markdown"
+        except PermissionError as e:
+            return {"success": False, "engine": "none", "url": url, "title": "", "markdown": "", "links": 0, "error": str(e)}
         except Exception as e:
             log.warning("CDP crawl failed: %s", e)
             cdp_err = "CDP crawl unavailable"
 
     if force_cam or CAMOUFOX_ON:
         try:
-            r = await _crawl_camoufox(url)
+            r = await _crawl_camoufox(url, req.private_hosts)
             if r["ok"] and _md_ok(r["markdown"]):
                 return {"success": True, "engine": "camoufox", "url": r["url"],
                         "title": r["title"], "markdown": r["markdown"],

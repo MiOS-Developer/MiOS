@@ -58,6 +58,9 @@ fn cannot_run(why: &str) -> Report {
     }
 }
 
+/// Comments, strings and characters of Rust source, which may hold any brace.
+const RUST_TEXT: &str = r###"(?s)//[^\n]*|/\*.*?\*/|\br##".*?"##|\br#".*?"#|\br"[^"]*"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])'"###;
+
 /// 1-based line numbers inside Rust `#[cfg(test)]` items; `.rs` only, else empty.
 ///
 /// A version literal in a Rust test module is test DATA -- an upstream tag handed
@@ -66,15 +69,16 @@ fn cannot_run(why: &str) -> Report {
 /// requiring each to equal the canonical version would make the test assert
 /// nothing. Only NON-canonical literals are ever reported, so a test hardcoding
 /// the real version was never flagged and no coverage is lost.
-///
-/// Brace-matched. Braces inside string literals are not parsed, so an unbalanced
-/// one ends a range EARLY -- scanning more lines, never fewer, so this can
-/// over-flag but never miss a real hardcoded version.
-fn cfg_test_lines(rel: &str, lines: &[&str]) -> HashSet<usize> {
+fn cfg_test_lines(rel: &str, body: &str, text: &Regex) -> HashSet<usize> {
     let mut out: HashSet<usize> = HashSet::new();
     if !rel.ends_with(".rs") {
         return out;
     }
+    // Only the braces of the code itself count; every line keeps its number.
+    let code = text.replace_all(body, |found: &regex::Captures| {
+        "\n".repeat(found[0].matches('\n').count())
+    });
+    let lines: Vec<&str> = code.split('\n').collect();
     let n = lines.len();
     let mut i = 0usize;
     while i < n {
@@ -88,7 +92,8 @@ fn cfg_test_lines(rel: &str, lines: &[&str]) -> HashSet<usize> {
         while j < n {
             depth += lines[j].matches('{').count() as i64 - lines[j].matches('}').count() as i64;
             opened = opened || lines[j].contains('{');
-            if opened && depth <= 0 {
+            // `mod x;` and `use x;` have no braces of their own.
+            if (opened && depth <= 0) || (!opened && lines[j].trim_end().ends_with(';')) {
                 break;
             }
             j += 1;
@@ -98,6 +103,46 @@ fn cfg_test_lines(rel: &str, lines: &[&str]) -> HashSet<usize> {
             out.insert(l);
         }
         i = end + 1;
+    }
+    out
+}
+
+/// Whether a whole file is test data: `test_*.py`, or a Rust module that its parent declares under `#[cfg(test)]`.
+fn is_test_file(root: &Path, rel: &str) -> bool {
+    let (dir, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+    if name.starts_with("test_") && name.ends_with(".py") {
+        return true;
+    }
+    let Some(module) = name.strip_suffix(".rs") else {
+        return false;
+    };
+    let declares = |parent: String| {
+        let parent = std::fs::read_to_string(root.join(parent)).unwrap_or_default();
+        parent.split("#[cfg(test)]").skip(1).any(|after| {
+            let item = after.trim_start().split(';').next().unwrap_or_default();
+            matches!(item.split_once("mod "), Some(("" | "pub " | "pub(crate) " | "pub(super) ", found)) if found == module)
+        })
+    };
+    ["/mod.rs", "/lib.rs", "/main.rs", ".rs"]
+        .iter()
+        .any(|parent| declares(format!("{dir}{parent}")))
+}
+
+/// 1-based line numbers of the dependency tables of a Cargo.toml: those versions are of other projects.
+fn dependency_lines(rel: &str, lines: &[&str]) -> HashSet<usize> {
+    let mut inside = false;
+    let mut out = HashSet::new();
+    if rel.rsplit('/').next() != Some("Cargo.toml") {
+        return out;
+    }
+    for (index, line) in lines.iter().enumerate() {
+        if let Some(header) = line.trim_start().strip_prefix('[') {
+            let header = header.split(']').next().unwrap_or_default();
+            inside = header.split('.').any(|part| part.ends_with("dependencies"));
+        }
+        if inside {
+            out.insert(index + 1);
+        }
     }
     out
 }
@@ -247,7 +292,9 @@ fn scan(root: &Path, git: &str, given: Option<&str>) -> Report {
     if files.is_empty() {
         return cannot_run("the tracked corpus is empty, so this check proved nothing");
     }
-    let Ok(pat) = Regex::new(r"\bv?0\.[0-9]+\.[0-9]+\b") else {
+    let patterns =
+        Regex::new(r"\bv?0\.[0-9]+\.[0-9]+\b").and_then(|p| Ok((p, Regex::new(RUST_TEXT)?)));
+    let Ok((pat, rust_text)) = patterns else {
         return cannot_run("the version-literal pattern did not compile");
     };
     let merged = match mios_resolver::resolve_projection(root) {
@@ -283,8 +330,12 @@ fn scan(root: &Path, git: &str, given: Option<&str>) -> Report {
         };
         let text = String::from_utf8_lossy(&body).into_owned();
         let lines: Vec<&str> = text.lines().collect();
-        let skip = cfg_test_lines(rel, &lines);
         scanned += 1;
+        if is_test_file(root, rel) {
+            continue;
+        }
+        let mut skip = cfg_test_lines(rel, &text, &rust_text);
+        skip.extend(dependency_lines(rel, &lines));
         for (idx, line) in lines.iter().enumerate() {
             if matches!(
                 rel.as_str(),
@@ -552,15 +603,45 @@ mod tests {
                 Ok(&["automation/x.sh:3 [0.9.1]", "tools/x.py:3 [0.9.1]"]),
             ),
             (
-                "a brace in a string ends the skip early, which can only add findings",
+                "a brace in a string, a character or a comment ends nothing",
                 case(
                     "",
                     &[(
                         "tools/a.rs",
-                        "#[cfg(test)]\nmod t { let s = \"}\";\nlet v = \"v0.9.9\";\n",
+                        "#[cfg(test)]\nmod t { let s = (\"}\", r#\"\"}\"#, '}'); // }\nlet v = \"v0.9.8\";\n}\n// {\nlet v = \"v0.9.9\";\n",
                     )],
                 ),
-                Ok(&["tools/a.rs:3 [v0.9.9]"]),
+                Ok(&["tools/a.rs:6 [v0.9.9]"]),
+            ),
+            (
+                "an item without braces ends at its semicolon",
+                case("", &[("tools/a.rs", "#[cfg(test)]\nmod t;\nconst V: &str = \"0.9.1\";\nfn a() {}\n")]),
+                Ok(&["tools/a.rs:3 [0.9.1]"]),
+            ),
+            (
+                "a file that is a test module holds test data, one beside it does not",
+                case(
+                    "",
+                    &[
+                        ("tools/a/mod.rs", "#[cfg(test)]\npub(crate) mod fake;\nmod real;\n#[cfg(test)]\nmod t {}\n"),
+                        ("tools/a/fake.rs", "0.9.1"),
+                        ("tools/a/real.rs", "0.9.2"),
+                        ("usr/libexec/test_a.py", "0.9.3"),
+                        ("usr/libexec/a_test_a.py", "0.9.4"),
+                    ],
+                ),
+                Ok(&["tools/a/real.rs:1 [0.9.2]", "usr/libexec/a_test_a.py:1 [0.9.4]"]),
+            ),
+            (
+                "a dependency has a version of its own, the package has ours",
+                case(
+                    "",
+                    &[(
+                        "tools/a/Cargo.toml",
+                        "[package]\nversion = \"0.9.1\"\n[target.x.dependencies]\na = \"0.9.2\"\n[dev-dependencies.b]\nversion = \"0.9.3\"\n[package.metadata]\nx = \"0.9.4\"\n",
+                    )],
+                ),
+                Ok(&["tools/a/Cargo.toml:2 [0.9.1]", "tools/a/Cargo.toml:8 [0.9.4]"]),
             ),
             // cargo-vet's store lists third-party versions.
             (

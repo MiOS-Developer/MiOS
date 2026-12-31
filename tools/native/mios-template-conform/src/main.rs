@@ -1624,7 +1624,7 @@ mod tests {
         let ssot = fs::read_to_string(root.join("usr/share/mios/mios.toml")).unwrap();
         let value: toml::Value = toml::from_str(&ssot).unwrap();
         let templates = value["templates"].as_table().expect("templates table");
-        check_template_registry(&root, templates).expect("current templates match the registry");
+        check_template_registry(root, templates).expect("current templates match the registry");
     }
 
     #[test]

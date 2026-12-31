@@ -345,12 +345,15 @@ fn golden_masters_match() {
     let bless = std::env::var_os("MIOS_PC_CONTROL_BLESS").is_some();
     for (name, v) in cases() {
         let path = dir.join(format!("{name}.json"));
-        let got = serde_json::to_string_pretty(&Value::Array(v)).unwrap() + "\n";
+        let got = Value::Array(v);
         if bless {
-            std::fs::write(&path, &got).unwrap();
+            std::fs::write(&path, serde_json::to_string_pretty(&got).unwrap() + "\n").unwrap();
         }
-        let want =
-            std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("missing golden {name}"));
+        // Compared as values: the key order of a map depends on which crates share the build.
+        let want: Value = serde_json::from_str(
+            &std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("missing golden {name}")),
+        )
+        .unwrap();
         assert_eq!(got, want, "golden drift in {name}");
     }
 }

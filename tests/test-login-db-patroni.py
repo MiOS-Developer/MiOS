@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: The login database on three machines with Patroni and the etcd vote, against real servers: what mios-login-db.py writes at two and at three voters, the switch from script mode to Patroni on the same data, confirmed saves, the takeover by command and an old server that comes back.
+# AI-hint: The login database on three machines with Patroni and the etcd vote, against real servers: the switch from script mode to Patroni on the same data, confirmed saves, the takeover by command and an old server that comes back.
 # AI-related: usr/share/mios/postgres/login-db.sh, usr/libexec/mios/db/mios-login-db.py, usr/share/mios/mios.toml [shared_login], [ports.categories.login], usr/share/mios/login-db/Containerfile, tests/fixtures/with-postgres.sh
 """Needs Patroni and etcd, so it runs in the login database's own image:
 
@@ -7,7 +7,7 @@
     MIOS_TEST_ETCD_IMAGE=<[image.sidecars].etcd> MIOS_TEST_HOSTS="a=127.0.0.2 b=127.0.0.3 c=127.0.0.4" \\
         tests/fixtures/with-postgres.sh '$PY tests/test-login-db-patroni.py'
 
-Without them only the files are checked, and the servers are reported NOT RUN. The Rust module tests its firewall rules.
+Without them it is NOT RUN. The files it writes are tested in src/mios-rs/mios-tests/src/database_and_storage/login.rs.
 """
 import atexit
 import json
@@ -20,7 +20,6 @@ import sys
 import tempfile
 import threading
 import time
-import types
 
 if os.geteuid() == 0:       # as in CI; PostgreSQL refuses to run as root
     os.setgroups([])
@@ -51,119 +50,16 @@ def wait(until, seconds=150):
     return False
 
 
-def toml_list(names):
-    return "[" + ", ".join(f'"{n}"' for n in names) + "]"
-
-
-def host_toml(me, cluster, machines=ADDRESS, takeover="command", extra="", patroni=True):
-    pairs = ", ".join(f'{n} = "{a}"' for n, a in machines.items())
-    address = machines.get(me, "127.0.0.9")
+def host_toml(me, cluster):
+    pairs = ", ".join(f'{n} = "{a}"' for n, a in ADDRESS.items())
+    address = ADDRESS[me]
     return (f'[network]\nloopback = "{address}"\n'          # each test machine has its own address for "loopback"
-            f'[k3s]\nmachines = {toml_list(cluster)}\n'
-            f'[shared_login]\nmachine = "{me}"\nmachines = {{ {pairs} }}\ntakeover = "{takeover}"\nuse_patroni = {str(patroni).lower()}\n'
+            f'[k3s]\nmachines = {json.dumps(cluster)}\n'
+            f'[shared_login]\nmachine = "{me}"\nmachines = {{ {pairs} }}\ntakeover = "command"\nuse_patroni = true\n'
             f'[shared_login.settings]\nlisten_addresses = "{address}"\nshared_buffers = "16MB"\nmax_connections = "30"\n'
             # Slower than on real machines: the test shares two cores with everything else on its machine.
             f'[shared_login.vote]\nheartbeat_ms = 1000\nelection_ms = 10000\n'
-            f'[shared_login.patroni]\nttl = 30\nloop_wait = 3\nretry_timeout = 10\n{extra}')
-
-
-def view_of(text):
-    path = TMP / f"view-{abs(hash(text))}.toml"
-    path.write_text(text)
-    old = os.environ.get("MIOS_HOST_TOML")
-    os.environ["MIOS_HOST_TOML"] = str(path)
-    try:
-        return mios_toml.derive_ports(mios_toml.base_view())
-    finally:
-        os.environ.pop("MIOS_HOST_TOML") if old is None else os.environ.update(MIOS_HOST_TOML=old)
-
-
-def written(text):
-    """The files that `server` and `vote` of a machine with this host.toml write, and what they said."""
-    folder = pathlib.Path(tempfile.mkdtemp(dir=TMP))
-    (folder / "host.toml").write_text(text)
-    env = {**os.environ, "MIOS_HOST_TOML": str(folder / "host.toml")}
-    done = {name: subprocess.run([*LOGIN_DB, name, folder], env=env, capture_output=True, text=True) for name in ("server", "vote")}
-    read = lambda name: (folder / name).read_text() if (folder / name).exists() else None  # noqa: E731
-    patroni, vote = (json.loads(read(name) or "null") for name in ("patroni.yml", "vote.yml"))
-    return types.SimpleNamespace(server=done["server"], vote_run=done["vote"], patroni=patroni, vote=vote, hosts=read("hosts"))
-
-
-def script_mode(got):
-    """No Patroni and no vote: `server` still works, and `vote` skips its service."""
-    return got.server.returncode == 0 and got.vote_run.returncode == 1 and got.patroni is None and got.vote is None
-
-
-def files():
-    """What mios-login-db.py writes, without any server."""
-    print("-- the files at two and at three voters")
-    view = view_of(host_toml("a", []))
-    check("the new ports have their own band, outside the retired numbers",
-          [view["ports"][k] for k in ("login_db_api", "login_db_vote", "login_db_vote_peer")] == [8660, 8670, 8680]
-          and not {8660, 8670, 8680} & set(view["docs"]["retired_ports"]))
-    two = written(host_toml("a", ["a", "b"]))
-    three = written(host_toml("a", ["a", "b", "c", "d"]))
-    check("two machines in [k3s] have no vote", script_mode(two), two)
-    check("three in [k3s] and [shared_login] still mean script mode until [shared_login].use_patroni = true",
-          script_mode(written(host_toml("a", ["a", "b", "c"], patroni=False))))
-    check("a machine of [k3s] that does not hold the login database means no vote", script_mode(written(host_toml("a", ["a", "b", "x"]))))
-    fourth = written(host_toml("d", ["a", "b", "c", "d"], machines={**ADDRESS, "d": "127.0.0.5"}))
-    check("the fourth machine does not vote", fourth.server.returncode == 0 and fourth.vote_run.returncode == 1 and fourth.vote is None
-          and fourth.patroni["etcd3"]["hosts"] == ["a:8670", "b:8670", "c:8670"], fourth)
-
-    config = three.patroni
-    if not config or not three.vote:
-        check("a voter gets its patroni.yml and vote.yml", False, three)
-        return
-    dcs = config["bootstrap"]["dcs"]
-    check("Patroni keeps every confirmed save", (dcs["synchronous_mode"], dcs["synchronous_mode_strict"],
-          dcs["synchronous_node_count"], dcs["failsafe_mode"]) == (True, True, 1, False), dcs)
-    check("Patroni asks the first three machines, with the machines' certificates",
-          config["etcd3"]["hosts"] == ["a:8670", "b:8670", "c:8670"] and config["etcd3"]["protocol"] == "https"
-          and config["etcd3"]["cert"] == "/login/crt" and config["etcd3"]["cacert"] == "/login/machines", config["etcd3"])
-    check("its API listens on the tailnet address and asks for a machine's certificate",
-          config["restapi"]["listen"] == "127.0.0.2:8660" and config["restapi"]["verify_client"] == "required"
-          and config["restapi"]["connect_address"] == "a:8660", config["restapi"])
-    check("it runs on the same data folder and settings as script mode",
-          config["postgresql"]["data_dir"] == "/login/server/data" and config["postgresql"]["custom_conf"] == "/login/postgresql.conf"
-          and config["postgresql"]["listen"] == "127.0.0.2:8610", config["postgresql"])
-    check("it never makes a new database", config["bootstrap"]["method"] == "mios_never"
-          and config["bootstrap"]["mios_never"]["command"] == "false")
-    check("copies take over only by command", config["tags"] == {"nofailover": True})
-    automatic = written(host_toml("a", ["a", "b", "c"], takeover="automatic")).patroni
-    check("and by themselves with takeover = automatic", automatic["tags"] == {"nofailover": False})
-    check("Patroni uses the watchdog only where there is one",
-          config["watchdog"]["mode"] == ("automatic" if os.path.exists("/dev/watchdog") else "off"), config["watchdog"])
-    for rule, value in (("synchronous_mode_strict", "false"), ("synchronous_node_count", "2"), ("failsafe_mode", "true")):
-        loose = written(host_toml("a", ["a", "b", "c"], extra=f"{rule} = {value}\n"))
-        check(f"a patroni.yml with {rule} = {value} is refused",
-              loose.server.returncode == 1 and rule in loose.server.stderr and loose.patroni is None, loose)
-
-    vote = three.vote
-    check("the vote is a static cluster of the three, with TLS for clients and peers",
-          vote["initial-cluster"] == "a=https://a:8680,b=https://b:8680,c=https://c:8680" and vote["data-dir"] == "/login/vote"
-          and vote["client-transport-security"]["client-cert-auth"] and vote["peer-transport-security"]["trusted-ca-file"] == "/login/machines",
-          vote)
-    real = written(host_toml("a", ["a", "b", "c"]).replace('loopback = "127.0.0.2"', 'loopback = "127.0.0.1"'))
-    check("it listens on the tailnet address and loopback",
-          real.vote["listen-client-urls"] == "https://127.0.0.2:8670,https://127.0.0.1:8670")
-    check("the names of the machines are their tailnet addresses",
-          "127.0.0.3 b\n" in three.hosts and three.hosts.startswith("127.0.0.2 localhost\n"), three.hosts)
-
-    print("-- the containers")
-    quadlets = ROOT / "usr/share/containers/systemd"
-    vote_unit = (quadlets / "mios-login-vote.container").read_text() if (quadlets / "mios-login-vote.container").exists() else ""
-    db_unit = (quadlets / "mios-login-db.container").read_text()
-    sidecars = mios_toml.base_view()["image"]["sidecars"]
-    level = next((l for l in db_unit.splitlines() if l.startswith("PodmanArgs=--security-opt=label=level:")), "missing")
-    check("the vote runs etcd from [image.sidecars] on the host network, only where `vote` says so",
-          f"Image={sidecars['etcd']}\n" in vote_unit and "Network=host\n" in vote_unit
-          and "ExecCondition=/usr/libexec/mios/db/mios-login-db.py vote\n" in vote_unit
-          and "Exec=/usr/local/bin/etcd --config-file /login/vote.yml\n" in vote_unit and "User=826\n" in vote_unit, vote_unit)
-    check("both containers know the machines' names and share the folder's SELinux level",
-          all("Volume=/var/lib/mios/login/hosts:/etc/hosts:ro\n" in u and level + "\n" in u for u in (vote_unit, db_unit)), level)
-    check("the login database runs its own image", f"Image={sidecars['login_db']}\n" in db_unit
-          and sidecars["login_db"].startswith("localhost/mios-login-db"), db_unit)
+            f'[shared_login.patroni]\nttl = 30\nloop_wait = 3\nretry_timeout = 10\n')
 
 
 class Machine:
@@ -183,8 +79,8 @@ class Machine:
         self.votelog = open(self.dir / "vote.log", "a")
         self.prepare()
 
-    def settings(self, cluster, takeover="command"):
-        (self.dir / "host.toml").write_text(host_toml(self.name, cluster, takeover=takeover))
+    def settings(self, cluster):
+        (self.dir / "host.toml").write_text(host_toml(self.name, cluster))
 
     def prepare(self):
         subprocess.run([*LOGIN_DB, "server", self.dir, self.dir], env=self.env, check=True, stdout=self.log)
@@ -357,22 +253,21 @@ def main():
     if built.returncode == 127:
         print(f"NOT RUN: {built.stderr.strip()}")
         return 77
-    files()
     if not shutil.which("patroni") or not shutil.which("etcd") or not shutil.which("initdb"):
         print("NOT RUN: Patroni, etcd and PostgreSQL servers. See the usage at the top of this file.")
-    else:
-        try:
-            servers()
-        finally:
-            if failed:
-                for name in ADDRESS:
-                    print(f"=== {name}\n" + (TMP / name / "log").read_text()[-6000:])
-            for pid in os.listdir("/proc"):         # whatever of the test's machines still runs
-                try:
-                    if pid.isdigit() and str(TMP).encode() in pathlib.Path(f"/proc/{pid}/cmdline").read_bytes():
-                        os.kill(int(pid), signal.SIGKILL)
-                except OSError:
-                    pass
+        return 0        # no host has them, and run-suites.sh takes 77 only from [ci.tool_skips]
+    try:
+        servers()
+    finally:
+        if failed:
+            for name in ADDRESS:
+                print(f"=== {name}\n" + (TMP / name / "log").read_text()[-6000:])
+        for pid in os.listdir("/proc"):         # whatever of the test's machines still runs
+            try:
+                if pid.isdigit() and str(TMP).encode() in pathlib.Path(f"/proc/{pid}/cmdline").read_bytes():
+                    os.kill(int(pid), signal.SIGKILL)
+            except OSError:
+                pass
     print(f"{len(failed)} failed")
     return bool(failed)
 

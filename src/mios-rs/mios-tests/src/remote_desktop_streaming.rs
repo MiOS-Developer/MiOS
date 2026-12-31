@@ -2,8 +2,18 @@
 // AI-related: src/mios-rs/mios-tests/src/support.rs, usr/share/mios/mios.toml
 use crate::support::*;
 
-const CASES: &[Case] = &[];
+mod looking_glass;
+mod remote_sessions;
+mod streaming;
+
 #[test]
 fn remote_desktop_streaming() {
-    table(CASES);
+    table(
+        &[
+            looking_glass::CASES,
+            remote_sessions::CASES,
+            streaming::CASES,
+        ]
+        .concat(),
+    );
 }

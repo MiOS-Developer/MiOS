@@ -101,7 +101,7 @@ The validator recognizes both standard and specification magic identifiers:
 
 #### Overview
 
-The build pipeline script `automation/93-composefs-seal.sh` automates filesystem sealing during bake:
+The build pipeline script `automation/77-composefs-verity.sh` configures composefs verity during bake:
 1. **prepare-root.conf Configuration**:
    Configures `/usr/lib/ostree/prepare-root.conf` and `/etc/ostree/prepare-root.conf`:
    ```ini
@@ -134,7 +134,7 @@ The build pipeline script `automation/93-composefs-seal.sh` automates filesystem
 |---|---|---|
 | `EIO: Input/output error` on boot | Physical block tampering or bit-rot in `.cfs` descriptor | Re-deploy via `bootc switch` or boot previous ostree deployment |
 | `Invalid magic header (0x...)` | Truncated image or non-composefs format file | Run `mios-composefs-validator inspect` to check header bytes |
-| `Descriptor digest mismatch` | Descriptor regenerated without updating `50-composefs.toml` | Re-run `automation/93-composefs-seal.sh` to synchronize digest |
+| `Descriptor digest mismatch` | Descriptor regenerated without updating `50-composefs.toml` | Re-run `automation/77-composefs-verity.sh` to synchronize digest |
 
 #### Guidelines & Best Practices
 

@@ -168,6 +168,33 @@ impl Json {
     }
 }
 
+/// Python's repr() of a text: its quotes, backslashes and unprintable characters show.
+pub fn repr(text: &str) -> Result<String, regex::Error> {
+    let mark = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let hidden = regex::Regex::new(r"[\p{C}\p{Z}--\x20]")?;
+    let mut out = String::from(mark);
+    for c in text.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ if c == '\\' || c == mark => out.extend(['\\', c]),
+            _ if hidden.is_match(c.encode_utf8(&mut [0; 4])) => out.push_str(&match c as u32 {
+                code @ ..=0xff => format!("\\x{code:02x}"),
+                code @ ..=0xffff => format!("\\u{code:04x}"),
+                code => format!("\\U{code:08x}"),
+            }),
+            _ => out.push(c),
+        }
+    }
+    out.push(mark);
+    Ok(out)
+}
+
 /// Python's repr() of a float: shortest round-trip digits, exponent below 1e-4 and from 1e16.
 pub fn float_repr(value: f64) -> String {
     if value.is_nan() {
@@ -412,7 +439,7 @@ pub fn http(
     if url.starts_with("https://") {
         return curl(method, url, headers, body, timeout, None);
     }
-    if let Some(proxy) = http_proxy(url) {
+    if let Some(proxy) = proxy(url) {
         return curl(method, url, headers, body, timeout, Some(&proxy));
     }
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -440,17 +467,18 @@ pub fn http(
     })
 }
 
-/// urllib's rule for http:// URLs: http_proxy, unless no_proxy names the host.
-fn http_proxy(url: &str) -> Option<String> {
+/// urllib's rule: http_proxy or https_proxy, as the URL's scheme says, unless no_proxy names the host. A variable in
+/// lower case goes before the one in capitals, also when it is empty.
+pub fn proxy(url: &str) -> Option<String> {
     let env = |name: &str| {
-        [name.to_owned(), name.to_uppercase()]
-            .iter()
-            .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+        let value = std::env::var(name).or_else(|_| std::env::var(name.to_uppercase()));
+        value.ok().filter(|value| !value.is_empty())
     };
-    let host = url.split("://").nth(1).unwrap_or_default();
+    let (scheme, host) = url.split_once("://").unwrap_or_default();
     let host = host.split(['/', '?', '#']).next().unwrap_or_default();
     let host = host.rsplit('@').next().unwrap_or_default().to_lowercase();
-    env("http_proxy").filter(|_| !bypasses(&env("no_proxy").unwrap_or_default(), &host))
+    env(&format!("{}_proxy", scheme.to_lowercase()))
+        .filter(|_| !bypasses(&env("no_proxy").unwrap_or_default(), &host))
 }
 
 /// `urllib.request.proxy_bypass_environment()` for a lower-case `host[:port]`.

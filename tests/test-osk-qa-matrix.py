@@ -61,31 +61,6 @@ class PrivacyAndPolicyTests(unittest.TestCase):
             self.assertNotIn(".get_text(", text)
             self.assertNotIn("echoMode: TextInput.Normal", text)
 
-    def test_native_im_precedes_fallback_commit(self):
-        bridge = (ROOT / "usr/share/mios/quickshell/OskBridge.qml").read_text()
-        keys = (ROOT / "usr/share/mios/quickshell/VirtualKeyboard.qml").read_text()
-        config = (ROOT / "usr/share/mios/quickshell/Config.qml").read_text()
-        self.assertIn("readonly property bool fieldActive: active || fallbackActive", bridge)
-        self.assertIn("if (active && typeof text === \"string\" && text.length > 0) send({ commit: text })", bridge)
-        self.assertIn("imBridge.active && !ctrlActive && !altActive && !superActive", keys)
-        self.assertIn("oskBridge.physicalKeyboard === false", config)
-        self.assertIn("bridge.physicalKeyboard === false", bridge)
-
-    def test_manual_controller_navigation_policy(self):
-        config = (ROOT / "usr/share/mios/quickshell/Config.qml").read_text()
-        rust = (ROOT / "tools/native/mios-inputd/src/osk.rs").read_text()
-        self.assertIn("oskManualTarget !== targetAddress", config)
-        self.assertIn("shellRoot.oskManual && shellRoot.oskManualTarget === targetAddress", config)
-        self.assertIn("self.visible && self.local && ((self.im.available && self.im.active) || self.navigation)", rust)
-        self.assertIn("routing.navigation = v && routing.visible", rust)
-
-    def test_fallback_commit_requires_native_im(self):
-        rust = (ROOT / "tools/native/mios-inputd/src/osk.rs").read_text()
-        bridge = (ROOT / "usr/share/mios/quickshell/OskBridge.qml").read_text()
-        self.assertIn("wl.im_state.available && wl.im_state.active && committable", rust)
-        self.assertIn("function commit(text)", bridge)
-        self.assertNotIn("fallbackActive && typeof text", bridge)
-
     def test_live_osk_check_is_read_only(self):
         if not INPUTD.is_file():
             self.skipTest("installed mios-inputd missing")

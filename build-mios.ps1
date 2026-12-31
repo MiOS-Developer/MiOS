@@ -267,15 +267,23 @@ function Disable-ConsoleQuickEdit {
 Disable-ConsoleQuickEdit
 
 # Import MiOS.Build sub-modules
-$buildModuleDir = Join-Path $PSScriptRoot 'automation\lib\MiOS.Build'
+# A fetched script runs as a script block: it has no folder of its own, and its settings reader is fetched too.
+$Script:MiosEntryRoot = if ($PSScriptRoot) { $PSScriptRoot } else { $PSHOME }
+$buildModuleDir = Join-Path $Script:MiosEntryRoot 'automation\lib\MiOS.Build'
 if (Test-Path $buildModuleDir) {
     Get-ChildItem -Path $buildModuleDir -Filter '*.psm1' -ErrorAction SilentlyContinue | ForEach-Object {
         Import-Module $_.FullName -Force -ErrorAction SilentlyContinue
     }
 }
 
-Import-Module (Join-Path $PSScriptRoot 'automation\lib\MiOS.Toml.psm1') -Force -DisableNameChecking -ErrorAction Stop
-$script:MiosTomlSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'automation\lib\MiOS.Toml.psm1'))   # compiled into the elevated worker
+$_tomlModule = Join-Path $Script:MiosEntryRoot 'automation\lib\MiOS.Toml.psm1'
+$Script:MiosTomlSource = if (Test-Path -LiteralPath $_tomlModule -PathType Leaf) { [IO.File]::ReadAllText($_tomlModule) }
+else {
+    [string](Invoke-RestMethod -Uri 'https://raw.githubusercontent.com/mios-developer/MiOS/main/automation/lib/MiOS.Toml.psm1' `
+        -Headers @{ 'Cache-Control' = 'no-cache' } -ErrorAction Stop)
+}
+if ($Script:MiosTomlSource -notmatch '(?m)^function Get-MiosTomlValue\b') { throw 'The MiOS settings reader could not be fetched.' }
+New-Module -Name 'MiOS.Toml' -ScriptBlock ([scriptblock]::Create($Script:MiosTomlSource)) | Import-Module -Force -DisableNameChecking -ErrorAction Stop
 $script:_MiosTomlCache = @{}
 function Resolve-MiosTomlLayers {
     if ($script:_MiosTomlCache.ContainsKey('_layers')) { return $script:_MiosTomlCache['_layers'] }
@@ -4176,10 +4184,10 @@ if ($ImportWsl) {
     if (-not $archive) {
         $candidates = @(
             (Join-Path $script:MiosDistroDir "artifacts\mios-wsl2.tar"),
-            (Join-Path $PSScriptRoot "artifacts\mios-wsl2.tar"),
-            (Join-Path $PSScriptRoot "output\disk.wsl2"),
-            (Join-Path $PSScriptRoot "output\disk.vhdx"),
-            (Join-Path $PSScriptRoot "build\artifacts\mios-wsl2.tar"),
+            (Join-Path $Script:MiosEntryRoot "artifacts\mios-wsl2.tar"),
+            (Join-Path $Script:MiosEntryRoot "output\disk.wsl2"),
+            (Join-Path $Script:MiosEntryRoot "output\disk.vhdx"),
+            (Join-Path $Script:MiosEntryRoot "build\artifacts\mios-wsl2.tar"),
             "M:\MiOS-images\mios-wsl2.tar"
         )
         foreach ($cand in $candidates) {
@@ -4649,7 +4657,7 @@ function Set-MiosWslConfig {
     $lines    = (Get-Content $wslCfg)
     $inWsl2   = $false
     $patched  = [System.Collections.Generic.List[string]]::new()
-    $inserted = [System.Collections.Generic.HashSet[string]]::new()
+    $inserted = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $effectiveRam = "${RamGB}GB"
     $effectiveCpus = "$Cpus"
     $effectiveNetMode = $targetNetMode
@@ -6543,7 +6551,7 @@ if (`$args.Count -eq 0) {
 "@ -Encoding UTF8
 
     $userTomlHelperPath = @(
-        (Join-Path $PSScriptRoot 'Get-MiOS.ps1')
+        (Join-Path $Script:MiosEntryRoot 'Get-MiOS.ps1')
         (Join-Path $MiosBootstrapShadow 'Get-MiOS.ps1')
         (Join-Path $MiosRepoDir 'Get-MiOS.ps1')
     ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1

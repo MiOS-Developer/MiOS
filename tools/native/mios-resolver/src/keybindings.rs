@@ -273,6 +273,285 @@ pub fn lua_dispatcher_realizes(ssot: &toml::Value, action: &str, dispatcher: &st
     }
 }
 
+// ---- Device binding columns of a [[keybindings.global.bindings]] row ---------------------------------------------------
+// One grammar for the gate, the generators and the editors. A row carries one column per device beside its keyboard
+// `chord`: `mouse`, `touch`, `touchpad` (a device chord: modifiers + exactly one device token) and `controller` (a
+// Guide or button token). "none" is the only unbind word; "" is never a value. Vectors: chord-vectors.json
+// `device_cases`.
+
+/// The only unbind word of every binding column.
+pub const UNBOUND: &str = "none";
+/// The columns that take a device chord (modifiers + one device token).
+pub const CHORD_DEVICES: &[&str] = &["mouse", "touch", "touchpad"];
+/// The wheel tokens of the mouse column (the compositor's own spelling; also accepted in a keyboard `chord`).
+pub const MOUSE_WHEEL: &[&str] = &["mouse_up", "mouse_down", "mouse_left", "mouse_right"];
+
+const DIRECTIONS: &[&str] = &["up", "down", "left", "right"];
+
+fn fingers(raw: &str, range: std::ops::RangeInclusive<u8>, what: &str) -> Result<(), String> {
+    match raw.parse::<u8>() {
+        Ok(n) if range.contains(&n) && raw.len() == 1 => Ok(()),
+        _ => Err(format!(
+            "{what} takes {}..={} fingers, not {raw:?}",
+            range.start(),
+            range.end()
+        )),
+    }
+}
+fn direction(raw: &str) -> Result<(), String> {
+    if DIRECTIONS.contains(&raw) {
+        Ok(())
+    } else {
+        Err(format!("unknown direction {raw:?} (up, down, left, right)"))
+    }
+}
+
+/// Whether `token` (already lowercase) is a mouse token: `mouse:N` (an evdev pointer button, BTN_LEFT 272 ..= BTN_TASK
+/// 279) or a wheel token ([`MOUSE_WHEEL`]).
+pub fn is_mouse_token(token: &str) -> bool {
+    MOUSE_WHEEL.contains(&token)
+        || token.strip_prefix("mouse:").is_some_and(|n| {
+            n.len() == 3
+                && n.bytes().all(|b| b.is_ascii_digit())
+                && n.parse::<u16>().is_ok_and(|n| (272..=279).contains(&n))
+        })
+}
+
+/// Check one lowercase device token (no modifiers); one touch finger and two touchpad fingers stay the application's:
+/// - mouse:    `mouse:N` (272..=279), `mouse_up|down|left|right`
+/// - touch:    `touch:swipe:<3-5>:<dir>`, `touch:edge:<edge>:<dir>` (never outward), `touch:tap|hold:<2-5>`
+/// - touchpad: `touchpad:swipe:<3-5>:<dir>`, `touchpad:pinch:<2-5>:<in|out>`, `touchpad:hold:<3-5>`
+pub fn device_token(device: &str, token: &str) -> Result<(), String> {
+    let parts: Vec<&str> = token.split(':').collect();
+    match (device, parts.as_slice()) {
+        ("mouse", _) if is_mouse_token(token) => Ok(()),
+        ("mouse", _) => Err(format!(
+            "{token:?} is not a mouse token (mouse:272..=279, {})",
+            MOUSE_WHEEL.join(", ")
+        )),
+        ("touch", ["touch", "swipe", n, d]) => fingers(n, 3..=5, "touch:swipe").and(direction(d)),
+        ("touch", ["touch", "edge", edge, d]) => {
+            let outward = match *edge {
+                "left" => "left",
+                "right" => "right",
+                "top" => "up",
+                "bottom" => "down",
+                _ => return Err(format!("unknown edge {edge:?} (left, right, top, bottom)")),
+            };
+            direction(d)?;
+            if *d == outward {
+                return Err(format!("touch:edge:{edge}:{d} swipes off the screen"));
+            }
+            Ok(())
+        }
+        ("touch", ["touch", "tap", n]) => fingers(n, 2..=5, "touch:tap"),
+        ("touch", ["touch", "hold", n]) => fingers(n, 2..=5, "touch:hold"),
+        ("touchpad", ["touchpad", "swipe", n, d]) => {
+            fingers(n, 3..=5, "touchpad:swipe").and(direction(d))
+        }
+        ("touchpad", ["touchpad", "pinch", n, d]) => {
+            fingers(n, 2..=5, "touchpad:pinch")?;
+            if matches!(*d, "in" | "out") {
+                Ok(())
+            } else {
+                Err(format!("touchpad:pinch takes in or out, not {d:?}"))
+            }
+        }
+        ("touchpad", ["touchpad", "hold", n]) => fingers(n, 3..=5, "touchpad:hold"),
+        ("touch" | "touchpad", _) => Err(format!("{token:?} is not a {device} gesture token")),
+        _ => Err(format!("unknown binding device {device:?}")),
+    }
+}
+
+/// Normalize the value of a `mouse`, `touch` or `touchpad` column: `Ok(None)` for "none", else the canonical device
+/// chord (modifiers in [`normalize_chord`] order, then the one device token). Rejects "", a multi-step chord, a
+/// keyboard key, a controller button and a token of another device.
+pub fn normalize_device_chord(device: &str, chord: &str) -> Result<Option<String>, String> {
+    if !CHORD_DEVICES.contains(&device) {
+        return Err(format!("unknown binding device {device:?}"));
+    }
+    if chord.is_empty() {
+        return Err("\"\" is not a value; use \"none\" to unbind".into());
+    }
+    if chord == UNBOUND {
+        return Ok(None);
+    }
+    let canonical = normalize_chord(chord, "\0")?;
+    let token = canonical.rsplit('+').next().unwrap_or("");
+    device_token(device, token)?;
+    Ok(Some(canonical))
+}
+
+/// The modifier part of a canonical single-step chord (`SUPER+CTRL` of `SUPER+CTRL+mouse:274`); "" when it has none.
+pub fn chord_modifiers(canonical: &str) -> &str {
+    canonical.rsplit_once('+').map_or("", |(mods, _)| mods)
+}
+
+/// Normalize one `controller` column token (`Ok(None)` for "none"). The column documents the binding;
+/// [keybindings.global.controller] stays the source mios-inputd reads.
+/// - `guide:tap|double|hold`: the Guide button alone;
+/// - `guide:<key>`: Guide held + a system-layer key ([`system_layer_code`]);
+/// - `<BTN>[+<BTN>...][:tap|:hold]`: a button or a button chord.
+pub fn normalize_controller_binding(token: &str) -> Result<Option<String>, String> {
+    if token.is_empty() {
+        return Err("\"\" is not a value; use \"none\" to unbind".into());
+    }
+    if token == UNBOUND {
+        return Ok(None);
+    }
+    if let Some(rest) = token.strip_prefix("guide:") {
+        if matches!(rest, "tap" | "double" | "hold") {
+            return Ok(Some(token.to_owned()));
+        }
+        let code = system_layer_code(rest)?;
+        let key = if is_stick_pseudo(code) {
+            rest.to_owned()
+        } else {
+            normalize_step(rest)?
+        };
+        return Ok(Some(format!("guide:{key}")));
+    }
+    let (buttons, edge) = match token.rsplit_once(':') {
+        Some((b, e @ ("tap" | "hold"))) => (b, Some(e)),
+        Some((_, e)) => return Err(format!("unknown controller edge {e:?} (tap, hold)")),
+        None => (token, None),
+    };
+    if buttons.is_empty() || !buttons.split('+').all(|b| b.starts_with("BTN_")) {
+        return Err(format!(
+            "{token:?} is not a controller token (guide:tap|double|hold, guide:<key>, BTN_*[:tap|:hold])"
+        ));
+    }
+    let chord = normalize_step(buttons)?;
+    Ok(Some(match edge {
+        Some(e) => format!("{chord}:{e}"),
+        None => chord,
+    }))
+}
+
+#[cfg(test)]
+mod device_tests {
+    use super::*;
+    #[test]
+    fn device_chords_normalize_and_foreign_tokens_are_refused() {
+        assert_eq!(normalize_device_chord("mouse", "none"), Ok(None));
+        assert_eq!(
+            normalize_device_chord("mouse", "ctrl + super + mouse:274")
+                .unwrap()
+                .as_deref(),
+            Some("SUPER+CTRL+mouse:274")
+        );
+        assert_eq!(
+            normalize_device_chord("mouse", "SUPER+mouse_up")
+                .unwrap()
+                .as_deref(),
+            Some("SUPER+mouse_up")
+        );
+        assert_eq!(
+            normalize_device_chord("touch", "touch:edge:bottom:up")
+                .unwrap()
+                .as_deref(),
+            Some("touch:edge:bottom:up")
+        );
+        assert_eq!(
+            normalize_device_chord("touchpad", "SUPER+touchpad:swipe:4:down")
+                .unwrap()
+                .as_deref(),
+            Some("SUPER+touchpad:swipe:4:down")
+        );
+        assert_eq!(chord_modifiers("SUPER+CTRL+mouse:274"), "SUPER+CTRL");
+        assert_eq!(chord_modifiers("touch:tap:3"), "");
+        for (device, bad) in [
+            ("mouse", ""),
+            ("mouse", "SUPER+a"),
+            ("mouse", "SUPER+mouse:1"),
+            ("mouse", "SUPER+mouse:280"),
+            ("mouse", "SUPER+mouse:0272"),
+            ("mouse", "SUPER+mouse_wheel"),
+            ("mouse", "SUPER+mouse:272 SUPER+mouse:273"),
+            ("mouse", "touch:tap:3"),
+            ("mouse", "BTN_MODE"),
+            ("touch", "touch:swipe:2:up"),
+            ("touch", "touch:swipe:3:north"),
+            ("touch", "touch:edge:bottom:down"),
+            ("touch", "touch:edge:middle:up"),
+            ("touch", "touch:tap:1"),
+            ("touch", "touchpad:swipe:3:up"),
+            ("touchpad", "touchpad:swipe:2:up"),
+            ("touchpad", "touchpad:pinch:2:up"),
+            ("touchpad", "touch:tap:3"),
+            ("touchpad", "SUPER"),
+            ("keyboard", "SUPER+a"),
+        ] {
+            assert!(
+                normalize_device_chord(device, bad).is_err(),
+                "{device} {bad:?} must be rejected"
+            );
+        }
+    }
+    #[test]
+    fn controller_tokens_normalize_and_unknown_ones_are_refused() {
+        assert_eq!(normalize_controller_binding("none"), Ok(None));
+        for (raw, want) in [
+            ("guide:tap", "guide:tap"),
+            ("guide:double", "guide:double"),
+            ("guide:hold", "guide:hold"),
+            ("guide:BTN_WEST", "guide:BTN_WEST"),
+            ("guide:BTN_A", "guide:BTN_SOUTH"),
+            ("guide:LS_UP", "guide:LS_UP"),
+            ("BTN_SELECT:hold", "BTN_SELECT:hold"),
+            ("BTN_THUMBR+BTN_THUMBL", "BTN_THUMBL+BTN_THUMBR"),
+            ("BTN_THUMBR+BTN_THUMBL:tap", "BTN_THUMBL+BTN_THUMBR:tap"),
+        ] {
+            assert_eq!(
+                normalize_controller_binding(raw).unwrap().as_deref(),
+                Some(want),
+                "{raw}"
+            );
+        }
+        for bad in [
+            "",
+            "guide",
+            "guide:",
+            "guide:triple",
+            "guide:BTN_NOT_REAL",
+            "BTN_SELECT:double",
+            "LS_UP",
+            "SUPER+a",
+            "BTN_NOT_REAL",
+            "BTN_A+BTN_A",
+            "tap",
+        ] {
+            assert!(
+                normalize_controller_binding(bad).is_err(),
+                "{bad:?} must be rejected"
+            );
+        }
+    }
+    /// The shared device vectors (usr/share/mios/keybinds/chord-vectors.json `device_cases`): every reader of a device
+    /// column normalizes through these functions, so the file pins them.
+    #[test]
+    fn shared_device_vectors_hold() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../usr/share/mios/keybinds/chord-vectors.json");
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let cases = v["device_cases"].as_array().unwrap();
+        assert!(cases.len() >= 12);
+        for c in cases {
+            let (device, input) = (c["device"].as_str().unwrap(), c["input"].as_str().unwrap());
+            let got = if device == "controller" {
+                normalize_controller_binding(input)
+            } else {
+                normalize_device_chord(device, input)
+            };
+            match c.get("expect") {
+                Some(e) => assert_eq!(got.unwrap().as_deref(), e.as_str(), "{device} {input:?}"),
+                None => assert!(got.is_err(), "{device} {input:?} must be rejected"),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod realization_tests {
     use super::*;

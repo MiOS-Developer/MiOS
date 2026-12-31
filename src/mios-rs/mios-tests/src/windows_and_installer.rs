@@ -3,5 +3,6 @@
 
 mod disks_and_media;
 mod host_install;
+mod pester;
 mod powershell;
 mod wsl;

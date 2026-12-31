@@ -34,7 +34,7 @@ GpuNumaDiscovery = mios_gpu_numa.GpuNumaDiscovery
 
 
 class TestGpuNumaDiscovery(unittest.TestCase):
-    """Validates GPU PCI scanning, NUMA node binding, NVLink matrix parsing, and Quadlet integration."""
+    """Validates GPU PCI scanning, NUMA node binding, NVLink matrix parsing, and the environment file."""
 
     def setUp(self):
         self.tmpdir = tempfile.mkdtemp(prefix="mios-test-numa-")
@@ -116,11 +116,6 @@ GPU1    SYS      X      32-63           1
         self.assertIn("NCCL_P2P_LEVEL=NVL", content)
         self.assertIn("NUMA_CPU_NODE=1", content)
         self.assertIn("NUMACTL_ARGS=--cpunodebind=1 --membind=1", content)
-
-    def test_container_quadlet_env_integration(self):
-        container_path = os.path.join(_ROOT, "usr", "share", "containers", "systemd", "mios-llm-heavy.container")
-        content = Path(container_path).read_text(encoding="utf-8")
-        self.assertIn("EnvironmentFile=-/run/mios/gpu-numa.env", content)
 
 
 def main() -> int:

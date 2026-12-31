@@ -5,7 +5,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-toml.workspace = true
+# preserve_order: walk() yields the document's order, as mios_toml.walk() does.
+toml = { workspace = true, features = ["preserve_order"] }
 
 [dev-dependencies]
 proptest = "1.4"

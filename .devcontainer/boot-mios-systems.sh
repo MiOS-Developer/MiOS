@@ -94,28 +94,16 @@ mios_core() {
     # Cargo reports actual executable paths, including configured target triples
     # and custom CARGO_TARGET_DIR locations. A target/release glob silently kept
     # the baked tools when tools/native built its configured musl target instead.
-    if executables="$(python3 - "${artifacts}" <<'PY'
-import json, sys
-executables = {}
-for line in open(sys.argv[1], encoding="utf-8"):
-    artifact = json.loads(line)
-    target = artifact.get("target", {})
-    name = target.get("name", "")
-    executable = artifact.get("executable")
-    if (artifact.get("reason") == "compiler-artifact" and "bin" in target.get("kind", [])
-            and (name.startswith("mios") or name == "generate-names-registry") and executable):
-        executables[name] = executable
-if not {"miosd", "mios-gen"}.issubset(executables):
-    raise SystemExit("[devcontainer:core] Cargo did not report the required miosd and mios-gen executables")
-print("\n".join(executables.values()))
-PY
-    )"; then
+    if ! executables="$(jq -rn '[inputs | select(.reason == "compiler-artifact" and .executable
+                and (.target.kind | index("bin")) and (.target.name | test("^mios|^generate-names-registry$")))
+            | {(.target.name): .executable}] | add // {}
+        | if has("miosd") and has("mios-gen") then .[]
+          else "[devcontainer:core] Cargo did not report the required miosd and mios-gen executables\n" | halt_error(1) end' \
+        "${artifacts}")"; then
         rm -f "${artifacts}"
-    else
-        status=$?
-        rm -f "${artifacts}"
-        return "$status"
+        return 1
     fi
+    rm -f "${artifacts}"
     sudo install -d -m 0755 "${install_dir}"
     while IFS= read -r binary; do
         [[ -n "${binary}" ]] || continue
@@ -221,18 +209,14 @@ start_mios_mcp_gateway() {
 
 connect_remote_agy_blade() {
     local root="${1:-/workspaces/MiOS}"
-    local mcp_py="/usr/lib/mios/mcp/.venv/bin/python3"
     local state_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/mios"
     mkdir -p "$state_dir"
-    local blade_host="${MIOS_BLADE_HOST:-}"
-    if [[ -z "$blade_host" ]] && command -v tailscale >/dev/null 2>&1 && [[ -x "$mcp_py" ]]; then
-        blade_host="$(MIOS_MCP_TAILNET_DISCOVER=1 "$mcp_py" -c '
-import sys
-sys.path.insert(0, "/workspaces/MiOS/usr/lib/mios")
-import mios_mcp_federation as fed
-peers = fed.discover_tailnet_upstreams()
-print(peers[0]["ip"] if peers else "")
-' 2>/dev/null || true)"
+    local blade_host="${MIOS_BLADE_HOST:-}" peers
+    if [[ -z "$blade_host" ]] && peers="$(timeout 5 tailscale status --json 2>/dev/null)"; then
+        # The first online peer's address in the tailnet's own range, 100.64.0.0/10.
+        blade_host="$(jq -r '[.Peer[]? | select(.Online) | .TailscaleIPs[]? | strings
+            | select(test("^100[.](6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])[.][0-9]+[.][0-9]+$"))][0] // empty' \
+            2>/dev/null <<<"$peers" || true)"
     fi
     if [[ -n "$blade_host" ]]; then
         # The Blade serves the same [ports] the checkout declares; an env export

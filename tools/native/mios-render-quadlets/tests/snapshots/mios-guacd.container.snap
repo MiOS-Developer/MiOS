@@ -30,5 +30,6 @@ WantedBy=multi-user.target default.target
 
 [Service]
 Delegate=yes
+NFTSet=cgroup:inet:mios_isolation:svc_guacd
 Restart=on-failure
 RestartSec=10

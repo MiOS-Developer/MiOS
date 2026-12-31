@@ -145,6 +145,12 @@ fn glob_match(pattern: &str, text: &str) -> bool {
     p[pi..].iter().all(|&c| c == '*')
 }
 
+/// The two forms of the lint that Law 4 asks for as an image's last instruction.
+const FINAL_LINT: [&str; 2] = [
+    "RUN bootc container lint",
+    "RUN bootc container lint --fatal-warnings",
+];
+
 pub struct LintIsFinalCheck;
 impl Check for LintIsFinalCheck {
     fn id(&self) -> &'static str {
@@ -180,12 +186,18 @@ impl Check for LintIsFinalCheck {
                 let bootc = lines.iter().any(|s| label.is_match(s));
                 if bootc {
                     count += 1;
-                    if lines.last().copied() != Some("RUN bootc container lint") {
+                    // A line that continues the one above it is no instruction of its own.
+                    let last = match lines.as_slice() {
+                        [.., above, _] if above.ends_with('\\') => "",
+                        [.., last] => *last,
+                        [] => "",
+                    };
+                    if !FINAL_LINT.contains(&last) {
                         errors.push(format!(
-                            "{path}: final instruction must be RUN bootc container lint"
+                            "{path}: final instruction must be RUN bootc container lint, with or without --fatal-warnings"
                         ));
                     }
-                } else if lines.iter().any(|s| s.contains("RUN bootc container lint")) {
+                } else if lines.iter().any(|s| s.contains(FINAL_LINT[0])) {
                     errors.push(format!(
                         "{path}: non-bootc image invokes bootc container lint"
                     ));
@@ -340,7 +352,7 @@ globs = ['src/x/*', 'lib/?.go']
                 ),
             ],
         );
-        const LAST: &str = "Containerfile: final instruction must be RUN bootc container lint";
+        const LAST: &str = "Containerfile: final instruction must be RUN bootc container lint, with or without --fatal-warnings";
         let tree = [(
             "Containerfile",
             "FROM x\nLABEL containers.bootc=1\nRUN bootc container lint\n",
@@ -356,6 +368,39 @@ globs = ['src/x/*', 'lib/?.go']
                     Ok("1 subject"),
                 ),
                 (
+                    "lint comes last and warnings are fatal",
+                    &[Swap("Containerfile", "lint\n", "lint --fatal-warnings\n")],
+                    Ok("1 subject"),
+                ),
+                (
+                    "lint with another flag",
+                    &[Swap("Containerfile", "lint\n", "lint --skip var-log\n")],
+                    Err(&[LAST]),
+                ),
+                (
+                    "lint with a flag after the known one",
+                    &[Swap(
+                        "Containerfile",
+                        "lint\n",
+                        "lint --fatal-warnings --skip var-log\n",
+                    )],
+                    Err(&[LAST]),
+                ),
+                (
+                    "lint whose failure is swallowed",
+                    &[Swap(
+                        "Containerfile",
+                        "lint\n",
+                        "lint --fatal-warnings || true\n",
+                    )],
+                    Err(&[LAST]),
+                ),
+                (
+                    "lint that is only an argument of the line above",
+                    &[Swap("Containerfile", "RUN bootc", "RUN echo \\\nRUN bootc")],
+                    Err(&[LAST]),
+                ),
+                (
                     "no lint",
                     &[Swap("Containerfile", "RUN bootc container lint\n", "")],
                     Err(&[LAST]),
@@ -363,6 +408,14 @@ globs = ['src/x/*', 'lib/?.go']
                 (
                     "an instruction after lint",
                     &[Add("Containerfile", "RUN rm -rf /x\n")],
+                    Err(&[LAST]),
+                ),
+                (
+                    "an instruction after lint with fatal warnings",
+                    &[
+                        Swap("Containerfile", "lint\n", "lint --fatal-warnings\n"),
+                        Add("Containerfile", "RUN rm -rf /x\n"),
+                    ],
                     Err(&[LAST]),
                 ),
                 (

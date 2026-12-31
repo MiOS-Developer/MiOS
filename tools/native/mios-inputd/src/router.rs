@@ -236,6 +236,9 @@ struct GuidePending {
     at: u64,
     elapsed: f64,
     single: GuideSingle,
+    /// The second press came inside the window: the first tap waits for that press's release (a double tap is two
+    /// clicks whose second press, not release, falls in the window), or for it to turn into a hold or a chord.
+    second: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GlobalGesture {
@@ -1378,12 +1381,17 @@ impl Router {
                 && elapsed < self.global.controller.capture_hold_ms as f64
         });
         if !self.guide_double_enabled() || !clean || self.repairing {
+            // A first tap held for this press is a tap of its own, ahead of this one.
+            if let Some(pending) = self.guide_single.take_if(|p| p.second) {
+                self.deliver_guide_single(pending.single, out);
+            }
             self.deliver_guide_single(single, out);
             return;
         }
         if self.guide_single.take().is_some_and(|pending| {
-            now.saturating_sub(pending.at) < self.global.controller.guide_double_press_ms
-                && pending.elapsed < self.global.controller.guide_double_press_ms as f64
+            pending.second
+                || (now.saturating_sub(pending.at) < self.global.controller.guide_double_press_ms
+                    && pending.elapsed < self.global.controller.guide_double_press_ms as f64)
         }) {
             out.actions
                 .push(self.global.controller.guide_double_press_action.clone());
@@ -1392,6 +1400,7 @@ impl Router {
                 at: now,
                 elapsed: 0.0,
                 single,
+                second: false,
             });
         }
     }
@@ -1426,7 +1435,8 @@ impl Router {
             self.guide_long = None;
         }
         if self.guide_single.as_ref().is_some_and(|pending| {
-            now.saturating_sub(pending.at) >= self.global.controller.guide_double_press_ms
+            !pending.second
+                && now.saturating_sub(pending.at) >= self.global.controller.guide_double_press_ms
         }) {
             let pending = self.guide_single.take().unwrap();
             self.deliver_guide_single(pending.single, &mut out);
@@ -1441,10 +1451,22 @@ impl Router {
             self.guide_gesture = false;
             self.guide_clean = self.pressed.is_empty().then_some((now, 0.0));
             self.guide_long = self.guide_clean;
+            // A pending first tap is still inside its window here (the check above delivered a late one).
+            if let Some(pending) = &mut self.guide_single {
+                pending.second = self.guide_clean.is_some();
+            }
         } else if (e.kind == EV_KEY && e.code != guide && e.value != 0) || self.guide_motion(e) {
             self.guide_clean = None;
             self.guide_long = None;
-            self.guide_single = None;
+            // A chord or a flick cancels a first tap still inside its window; one already past it, held only for a
+            // second press, was a whole tap and is delivered.
+            if let Some(pending) = self.guide_single.take() {
+                if pending.second
+                    && now.saturating_sub(pending.at) >= self.global.controller.guide_double_press_ms
+                {
+                    self.deliver_guide_single(pending.single, &mut out);
+                }
+            }
         }
         // The long press is its action alone: never a tap, half a double tap, or a Guide handed to a captured app.
         let long = e.kind == EV_KEY && e.code == guide && e.value == 0 && self.guide_hold_due(now);
@@ -1452,6 +1474,10 @@ impl Router {
             self.guide_tap = None;
             self.guide_clean = None;
             self.guide_gesture = true;
+            // A first tap held for this press: the press became a hold, so that tap stands on its own.
+            if let Some(pending) = self.guide_single.take() {
+                self.deliver_guide_single(pending.single, &mut out);
+            }
         }
         out.extend(self.event_inner(e, now));
         if long {
@@ -1461,6 +1487,11 @@ impl Router {
         if e.kind == EV_KEY && e.code == guide && e.value == 0 {
             self.guide_clean = None;
             self.guide_long = None;
+            // A second press that ended without finishing the pair (a hold, a gesture): the first tap stands on its
+            // own, and the window's timeout delivers it.
+            if let Some(pending) = &mut self.guide_single {
+                pending.second = false;
+            }
         }
         out
     }
@@ -2119,12 +2150,17 @@ impl Router {
             *elapsed += dt * 1000.0;
             if *elapsed >= self.global.controller.capture_hold_ms as f64 {
                 self.guide_clean = None;
-                self.guide_single = None;
+                // A first tap held for this press: the press became a hold, so that tap stands on its own (below).
+                if let Some(pending) = &mut self.guide_single {
+                    pending.second = false;
+                }
             }
         }
         if let Some(pending) = &mut self.guide_single {
             pending.elapsed += dt * 1000.0;
-            if pending.elapsed >= self.global.controller.guide_double_press_ms as f64 {
+            if !pending.second
+                && pending.elapsed >= self.global.controller.guide_double_press_ms as f64
+            {
                 let pending = self.guide_single.take().unwrap();
                 self.deliver_guide_single(pending.single, &mut o);
             }
@@ -2347,6 +2383,10 @@ impl Router {
     pub fn guide_used(&mut self) {
         self.guide_tap = None;
         self.guide_clean = None;
+        // A first tap held for this press stands on its own; the window's timeout delivers it.
+        if let Some(pending) = &mut self.guide_single {
+            pending.second = false;
+        }
         self.guide_long = None;
         self.guide_gesture = true;
     }
@@ -6044,6 +6084,86 @@ mod guide_dock_contract {
             assert!(
                 wait(&mut router, 400).actions.is_empty(),
                 "{context}: no delayed first menu"
+            );
+        }
+    }
+    /// A double tap counts the gap from the first release to the second PRESS, as a double click does: a second tap
+    /// pressed inside guide_double_press_ms but released after it is still a double tap (PS5, Dec 22: one of three
+    /// double taps fell apart into two taps). A second press after the window, or one that becomes a hold or a chord
+    /// after the window, leaves the first tap on its own and never a double.
+    #[test]
+    fn a_double_tap_counts_to_the_second_press_not_its_release() {
+        const SOUTH: u16 = 0x130;
+        const ROOM: &str = "mios:hyprland-3d-toggle";
+        let room = |o: &Output| o.actions.iter().filter(|a| *a == ROOM).count();
+        for context in ["desktop-2d", "terminal", "desktop-3d", "app-capture"] {
+            let make = || {
+                let mut r = router(context);
+                r.global.controller.captured_system_layer = false;
+                r.global.controller.guide_double_press_action = ROOM.into();
+                r
+            };
+            let window = make().global.controller.guide_double_press_ms;
+            let mut lone = make();
+            let mut alone = tap(&mut lone, GUIDE, 100);
+            alone.extend(wait(&mut lone, 600));
+            // Event clock: second press 270 ms after the first release, its release 390 ms after it.
+            let mut r = make();
+            let mut out = key(&mut r, GUIDE, 1, 100);
+            out.extend(key(&mut r, GUIDE, 0, 130));
+            out.extend(key(&mut r, GUIDE, 1, 130 + window - 30));
+            out.extend(key(&mut r, GUIDE, 0, 130 + window + 90));
+            out.extend(wait(&mut r, 600));
+            assert_eq!(out.actions, [ROOM], "{context}: event clock");
+            assert!(
+                !out.app.iter().any(|e| e.kind == EV_KEY && e.code == GUIDE),
+                "{context}: a double tap reaches no captured app"
+            );
+            // Tick clock (the live loop): the event clock stands still, the ticks pass the window mid-press.
+            let mut r = make();
+            let mut out = key(&mut r, GUIDE, 1, 100);
+            out.extend(key(&mut r, GUIDE, 0, 100));
+            out.extend(wait(&mut r, window - 30));
+            out.extend(key(&mut r, GUIDE, 1, 100));
+            out.extend(wait(&mut r, 150));
+            out.extend(key(&mut r, GUIDE, 0, 100));
+            out.extend(wait(&mut r, 600));
+            assert_eq!(out.actions, [ROOM], "{context}: tick clock");
+            // Control: the second press 1 ms after the window is two plain taps.
+            let mut r = make();
+            let mut out = key(&mut r, GUIDE, 1, 100);
+            out.extend(key(&mut r, GUIDE, 0, 130));
+            out.extend(key(&mut r, GUIDE, 1, 130 + window + 1));
+            out.extend(key(&mut r, GUIDE, 0, 130 + window + 40));
+            out.extend(wait(&mut r, 600));
+            assert_eq!(room(&out), 0, "{context}: late second press: {:?}", out.actions);
+            let twice: Vec<String> = alone.actions.iter().chain(&alone.actions).cloned().collect();
+            assert_eq!(out.actions, twice, "{context}: two separate taps");
+            // NEGATIVE: a second press in the window that becomes a hold leaves the first tap on its own.
+            let mut r = make();
+            let mut out = key(&mut r, GUIDE, 1, 100);
+            out.extend(key(&mut r, GUIDE, 0, 100));
+            out.extend(wait(&mut r, window - 30));
+            out.extend(key(&mut r, GUIDE, 1, 100));
+            out.extend(wait(&mut r, 700));
+            out.extend(key(&mut r, GUIDE, 0, 100));
+            out.extend(wait(&mut r, 600));
+            assert_eq!(room(&out), 0, "{context}: second press held: {:?}", out.actions);
+            assert_eq!(out.actions, alone.actions, "{context}: the first tap still happens");
+            // NEGATIVE: Guide + South on the second press after the window: the first tap, then the chord, no double.
+            let mut r = make();
+            let mut out = key(&mut r, GUIDE, 1, 100);
+            out.extend(key(&mut r, GUIDE, 0, 130));
+            out.extend(key(&mut r, GUIDE, 1, 130 + window - 30));
+            out.extend(key(&mut r, SOUTH, 1, 130 + window + 20));
+            out.extend(key(&mut r, SOUTH, 0, 130 + window + 40));
+            out.extend(key(&mut r, GUIDE, 0, 130 + window + 60));
+            out.extend(wait(&mut r, 600));
+            assert_eq!(room(&out), 0, "{context}: chord: {:?}", out.actions);
+            assert!(
+                out.actions.starts_with(&alone.actions),
+                "{context}: the first tap comes first: {:?}",
+                out.actions
             );
         }
     }

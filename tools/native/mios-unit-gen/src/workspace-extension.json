@@ -2,7 +2,7 @@
   "name": "mios-workspace",
   "displayName": "MiOS Workspace",
   "publisher": "mios",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -39,7 +39,7 @@
         "mios.startInTerminal": {
           "type": "boolean",
           "default": false,
-          "description": "Open the maximized MiOS terminal on workspace startup."
+          "description": "Open the maximized MiOS terminal instead of the MiOS start page on workspace startup."
         }
       }
     }

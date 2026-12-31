@@ -3,7 +3,7 @@
 
 [Unit]
 Description=MiOS Local OCI Distribution Registry (task_454)
-Documentation=https://github.com/mios-dev/mios
+Documentation=https://github.com/mios-developer/mios
 After=network-online.target podman.service
 Wants=network-online.target
 StartLimitIntervalSec=300

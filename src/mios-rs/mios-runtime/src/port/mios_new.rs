@@ -491,6 +491,7 @@ emit = "directory"
             (&["adr"][..], 1),
             (&["--help"], 0),
             (&["placeholders", "x"], 1),
+            (&["no-such-type", "x"], 1),
             // Registered, but without a template file.
             (&["python-tool", "x"], 1),
             (&["adr", "x", "-d", "-foo"], 2),
@@ -658,22 +659,48 @@ emit = "directory"
         }
     }
 
+    /// A file's text, or every file of a folder under its own `== path` line.
+    fn made(out: &Path) -> String {
+        if out.is_file() {
+            return fs::read_to_string(out).unwrap();
+        }
+        let (mut folders, mut found) = (vec![out.to_path_buf()], Vec::new());
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    let name = path.strip_prefix(out).unwrap().display().to_string();
+                    found.push(format!("== {name}\n{}", fs::read_to_string(path).unwrap()));
+                }
+            }
+        }
+        found.sort();
+        found.concat()
+    }
+
     #[test]
-    fn from_test_conformance_golden() {
+    fn every_registered_template_matches_its_golden() {
         let (checkout, config) = checkout();
-        let golden = fs::read_to_string(checkout.join("tests/templates/golden.snap")).unwrap();
-        let mut sections = golden.split("--8<-- ");
-        assert_eq!(sections.next(), Some(""));
-        let sections: Vec<_> = sections.map(|s| s.split_once('\n').unwrap()).collect();
-        let mut kinds: Vec<_> = sections.iter().map(|(kind, _)| *kind).collect();
+        let mut goldens = std::collections::BTreeMap::new();
+        for file in ["golden.snap", "golden-extra.snap"] {
+            let text = fs::read_to_string(checkout.join("tests/templates").join(file)).unwrap();
+            let mut sections = text.split("--8<-- ");
+            assert_eq!(sections.next(), Some(""), "{file}");
+            for (kind, want) in sections.map(|s| s.split_once('\n').unwrap()) {
+                let twice = goldens.insert(kind.to_owned(), want.to_owned());
+                assert!(twice.is_none(), "{kind} has two sections");
+            }
+        }
+        let templates = checkout.join(TEMPLATES);
+        let mut kinds: Vec<_> = config["templates"].as_table().unwrap().keys().collect();
+        kinds.retain(|kind| templates.join(kind).exists());
         kinds.sort_unstable();
-        assert_eq!(
-            kinds.join(" "),
-            "adr automation-step bash bash-tool bash-verb drift-check json-schema markdown-doc \
-             powershell python-module python-test python-tool quadlet roadmap roadmap-ws rust \
-             systemd-unit toml-config typescript yaml"
-        );
-        for (kind, want) in sections {
+        assert!(kinds.len() >= 30);
+        assert_eq!(kinds, goldens.keys().collect::<Vec<_>>());
+        let mut drifted = Vec::new();
+        for (kind, want) in &goldens {
             let dir = tempfile::tempdir().unwrap();
             let out = dir.path().join("out").join(kind);
             let name = if kind == "adr" {
@@ -682,12 +709,14 @@ emit = "directory"
                 "sample-test"
             };
             let args = [kind, name, "--out", out.to_str().unwrap()].map(String::from);
-            let templates = checkout.join(TEMPLATES);
             let code = scaffold(&args, &config, dir.path(), &templates, "2026-07-17").unwrap();
             assert_eq!(code, 0, "{kind}");
             // The snapshot keeps {{path}} open: it depends on where the file is written.
             let want = want.replace("{{path}}", &format!("/out/{kind}"));
-            assert_eq!(fs::read_to_string(&out).unwrap(), want, "{kind}");
+            if made(&out) != want {
+                drifted.push(kind);
+            }
         }
+        assert!(drifted.is_empty(), "drifted from the golden: {drifted:?}");
     }
 }

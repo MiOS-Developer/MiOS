@@ -118,6 +118,14 @@ fn local_image(unit: &str) -> bool {
         })
 }
 
+/// Whether the unit's image ships with the OS, so that no unit has to build it first. The generator
+/// points only such a Quadlet at the OS image store; check_bound_image_store proves the image is bound.
+fn ships_with_os(unit: &str) -> bool {
+    unit.lines()
+        .filter_map(|line| line.trim().strip_prefix("GlobalArgs="))
+        .any(|value| value.contains("--storage-opt=additionalimagestore="))
+}
+
 pub struct DAGIntegrityCheck;
 impl Check for DAGIntegrityCheck {
     fn id(&self) -> &'static str {
@@ -154,7 +162,9 @@ impl Check for DAGIntegrityCheck {
                     let bytes =
                         std::fs::read(ctx.root.join(path)).map_err(|e| format!("{path}: {e}"))?;
                     let body = String::from_utf8_lossy(&bytes);
-                    if local_image(&body) || path.ends_with("/mios-webtools.pod") {
+                    if (local_image(&body) && !ships_with_os(&body))
+                        || path.ends_with("/mios-webtools.pod")
+                    {
                         let required = "mios-webtools-firstboot.service";
                         let ordered = body
                             .lines()
@@ -273,6 +283,8 @@ mod tests {
                 clean(2),
             ),
             row("ordered by Requires", vec![unit("z.container", &format!("[Unit]\nRequires = mios-webtools-firstboot.service\n{image}"))], clean(1)),
+            row("an image that ships with the OS", vec![unit("z.container", &format!("{image}GlobalArgs=--storage-opt=additionalimagestore=/s\n"))], clean(1)),
+            row("an image store that is commented out", vec![unit("z.container", &format!("{image}#GlobalArgs=--storage-opt=additionalimagestore=/s\n"))], unordered("z.container")),
             row("no ordering", vec![unit("z.container", image)], unordered("z.container")),
             row("ordering that is commented out", vec![unit("z.container", &format!("[Unit]\n# After=mios-webtools-firstboot.service\n{image}"))], unordered("z.container")),
             row("ordering after something else", vec![unit("z.container", &format!("[Unit]\nAfter=network-online.target\n{image}"))], unordered("z.container")),

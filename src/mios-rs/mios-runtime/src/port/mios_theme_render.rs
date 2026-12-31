@@ -1191,6 +1191,7 @@ bg = "#123456"
         );
         for (from, to) in [
             ("Operator Font", "bad,name"),
+            ("Operator Font", ""),
             ("15.5", "0"),
             ("15.5", "true"),
             ("15.5", "nan"),

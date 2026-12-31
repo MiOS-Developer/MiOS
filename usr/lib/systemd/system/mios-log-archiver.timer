@@ -3,7 +3,7 @@
 
 [Unit]
 Description=Hourly MiOS Journal Log Parquet Compaction Timer
-Documentation=https://github.com/mios-dev/mios
+Documentation=https://github.com/mios-developer/mios
 
 [Timer]
 OnCalendar=hourly

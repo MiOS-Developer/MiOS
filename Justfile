@@ -143,19 +143,15 @@ lint-shell:
     @echo "[lint-shell] Running shellcheck"
     bash ./automation/lint-shell.sh
 
-drift-parity:
-    @echo "[drift-parity] Running differential parity harness"
-    bash ./tests/drift-parity.sh
-
 # Law 15: registry, templates and fixtures byte-identical in mios.git and the sibling mios-bootstrap.
 verify-both-repos:
     ./tools/lib/native.sh mios-gate check-cross-repo-equivalence.py
 
 ps-gate:
-    @echo "[ps-gate] Running PowerShell AST parse, PSScriptAnalyzer, Pester, and Signature gates"
+    @echo "[ps-gate] Running PowerShell AST parse, PSScriptAnalyzer and Pester"
     bash ./automation/lint-powershell.sh
     bash ./automation/lint-ps-analyzer.sh
-    bash ./tests/powershell/run-pester.sh
+    cargo test --manifest-path src/mios-rs/Cargo.toml -p mios-tests pester
 
 # Regenerate every SSOT projection in dependency order. Run this before
 # committing any change under automation/ or tools/ -- several drift gates
@@ -221,7 +217,8 @@ agent-pipe-check:
 # task_2030: cargo deny + cargo audit per [rust.supply_chain].workspaces. Missing tools skip
 # unless MIOS_DRIFT_REQUIRE_TOOLS=1 (then they fail).
 supply-chain:
-    @for ws in $(python3 -c 'import tomllib;print(" ".join(tomllib.load(open("usr/share/mios/mios.toml","rb"))["rust"]["supply_chain"]["workspaces"]))'); do \
+    @workspaces="$(./tools/lib/native.sh mios-toml-get --from usr/share/mios/mios.toml --lines rust.supply_chain.workspaces)" || exit 1; \
+    for ws in $workspaces; do \
         for tool in deny audit; do \
             if ! cargo "$tool" --version >/dev/null 2>&1; then \
                 if [ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" = 1 ]; then echo "[supply-chain] cargo-$tool missing" >&2; exit 1; fi; \
@@ -274,38 +271,22 @@ drift-gate: agent-pipe-check
             else echo "  [FAIL] $t"; fails=$((fails + 1)); fi; \
         done; \
         if [ "$fails" -gt 0 ]; then echo "[drift-gate] $fails tools test(s) failed" >&2; exit 1; fi
-    @echo "[drift-gate] 98-drift-checks.sh"
-    bash ./automation/98-drift-checks.sh
+    @echo "[drift-gate] 98-drift-checks.sh, which must also leave no new file behind"
+    @before="$(git status --porcelain)"; bash ./automation/98-drift-checks.sh || exit; \
+        [ "$before" = "$(git status --porcelain)" ] || { git status --short; echo "[drift-gate] the gate changed the tree" >&2; exit 1; }
+    @echo "[drift-gate] cargo test -p mios-tests"
+    cd src/mios-rs && cargo test -p mios-tests
     @echo "[drift-gate] tests/drift-gate-negatives.sh"
     bash ./tests/drift-gate-negatives.sh
-    @echo "[drift-gate] tests/drift-gate-readonly.sh"
-    bash ./tests/drift-gate-readonly.sh
-    @echo "[drift-gate] tests/test-bake-group.sh"
-    bash ./tests/test-bake-group.sh
-    @echo "[drift-gate] tests/test-firstboot-prestage.sh"
-    bash ./tests/test-firstboot-prestage.sh
-    @echo "[drift-gate] tests/test-pgvector-major-upgrade.sh"
-    bash ./tests/test-pgvector-major-upgrade.sh
-    @echo "[drift-gate] tests/test-powershell-flatten.sh"
-    bash ./tests/test-powershell-flatten.sh
     @echo "[drift-gate] tests/test-sandbox-seccomp.sh"
     bash ./tests/test-sandbox-seccomp.sh
     @echo "[drift-gate] usr/lib/mios/test_mios_comments.py"
     python3 ./usr/lib/mios/test_mios_comments.py
-    @echo "[drift-gate] tests/test-mios-manual-harvest.sh"
-    bash ./tests/test-mios-manual-harvest.sh
-    @echo "[drift-gate] tests/doc-production-evidence.sh"
-    bash ./tests/doc-production-evidence.sh
     @echo "[drift-gate] automation/lint-python.sh"
     bash ./automation/lint-python.sh
-    @echo "[drift-gate] tests/test-lint-coverage.sh"
-    bash ./tests/test-lint-coverage.sh
     @echo "[drift-gate] tests/test-theme-merge.py"
     @py_exec="python3"; [ -x /usr/lib/mios/agents/.venv/bin/python3 ] && py_exec="/usr/lib/mios/agents/.venv/bin/python3"; \
         "$py_exec" ./tests/test-theme-merge.py
-    @echo "[drift-gate] tests/test-owui-pipe-endpoints.py"
-    @py_exec="python3"; [ -x /usr/lib/mios/agents/.venv/bin/python3 ] && py_exec="/usr/lib/mios/agents/.venv/bin/python3"; \
-        "$py_exec" ./tests/test-owui-pipe-endpoints.py
 
 
 
@@ -349,11 +330,14 @@ build: preflight flight-status
 # of .staged-portal: it then stages an empty one instead of building the browser.
 build-core:
     _get() { MIOS_VENDOR_TOML="{{justfile_directory()}}/usr/share/mios/mios.toml" usr/libexec/mios/mios-toml-get "$@"; }; \
-    _profile="$(python3 -c 'import sys, tomllib; p = tomllib.load(open(sys.argv[1], "rb"))["profiles"]; print(next(k for k, v in p.items() if isinstance(v, dict) and v.get("floor") is True))' "{{justfile_directory()}}/usr/share/mios/mios.toml")" \
+    _toml() { ./tools/lib/native.sh mios-toml-get --from "{{justfile_directory()}}/usr/share/mios/mios.toml" "$@"; }; \
+    _profile="$(_toml --rows profiles @ --where floor=true | head -n1)"; [ -n "$_profile" ] \
         || { echo "[FAIL] SSOT [profiles] has no floor profile" >&2; exit 3; }; \
     _tag="$(_get image core_local_tag)" || { echo "[FAIL] SSOT [image].core_local_tag unresolved" >&2; exit 3; }; \
-    _portal="$(python3 -c 'import sys, tomllib; d = tomllib.load(open(sys.argv[1], "rb")); script = d["desktop"]["portal"]["gecko"]["phase_script"]; names = {p["name"] for p in d["build"]["phases"]["list"] if p.get("script") == script}; prof = d["profiles"][sys.argv[2]]; print("required" if prof.get("all") or names & set(prof.get("phases", [])) else "skip")' "{{justfile_directory()}}/usr/share/mios/mios.toml" "$_profile")" \
+    { _script="$(_toml --value desktop.portal.gecko.phase_script)" \
+        && _phases="$(MIOS_ROOT="{{justfile_directory()}}" ./tools/lib/native.sh miosd build --list --profile "$_profile")"; } \
         || { echo "[FAIL] SSOT Portal phase ([desktop.portal.gecko].phase_script) unresolved" >&2; exit 3; }; \
+    case "$_phases" in *"$_script:"*) _portal=required ;; *) _portal=skip ;; esac; \
     MIOS_LOCAL_TAG="$_tag" MIOS_PROFILES_DEFAULT="$_profile" MIOS_BAKE_BOUND_IMAGES=0 MIOS_BUILD_RPM_SIGNING=skip MIOS_BUILD_PORTAL="$_portal" just build
 
 # MiOS-PS5 (usr/share/doc/mios/ps5.md): Containerfile.ps5 layered over the image `build`
@@ -457,7 +441,7 @@ portal-build *ARGS:
     ./usr/libexec/mios/mios-portal-build build {{ARGS}}
 
 # Install a MiOS-Portal artifact on THIS host exactly as the image does: phase 67 proves the run's
-# stage equals the current src/mios-portal (verify-stage), lays the tarball and the run's own
+# stage equals the current src/mios-portal (verify-run), lays the tarball and the run's own
 # install-overlay into [desktop.portal.gecko].install_dir root-owned, and proves the result equals
 # the artifact (verify-install --root-owned). `just portal-install <artifact_root>/<ts>`; no argument
 # = the newest run (which must still pass every check).
@@ -684,27 +668,13 @@ native-lint: native-fmt native-clippy
 # usr/share/mios/mios.toml [testing.rust_coverage]; `just gate-rust-coverage ratchet`
 # raises them, never lowers. Needs cargo-llvm-cov (rustup llvm-tools-preview).
 gate-rust-coverage mode="check":
-    #!/usr/bin/env python3
-    import json, re, subprocess, sys, tomllib
-    mode = "{{mode}}"
-    path = "usr/share/mios/mios.toml"
-    text = open(path).read()
-    crates = tomllib.loads(text)["testing"]["rust_coverage"]["crates"]
-    bad = 0
-    for name, c in crates.items():
-        r = subprocess.run(["cargo", "llvm-cov", "--summary-only", "--json", "-p", c["package"]],
-                           cwd=c["workspace"], capture_output=True, text=True)
-        if r.returncode:
-            sys.exit(f"gate-rust: cargo llvm-cov failed for {name}:\n{r.stderr[-800:]}")
-        got = json.loads(r.stdout)["data"][0]["totals"]["lines"]["percent"]
-        floor = float(c["floor"])
-        print(f"gate-rust: {name} lines {got:.1f}% (floor {floor:.1f}%)")
-        if got + 1e-9 < floor:
-            print(f"gate-rust: FAIL {name} fell below its floor"); bad = 1
-        elif mode == "ratchet" and int(got * 10) / 10 > floor:
-            new = int(got * 10) / 10
-            text = re.sub(r'(\[testing\.rust_coverage\.crates\.%s\][^\[]*?floor\s*=\s*)[0-9.]+' % re.escape(name),
-                          lambda m: f"{m.group(1)}{new:.1f}", text, count=1)
-    if mode == "ratchet" and not bad:
-        open(path, "w").write(text)
-    sys.exit(bad)
+    @./tools/lib/miosd.sh mios-build-step rust-coverage "{{mode}}"
+
+# Optional native agent apps sidecar. No ordinary build depends on this recipe.
+# Default explicitly selects all native applications and fails closed until all
+# chosen payloads and the immutable Debian base have passed admission.
+agent-apps-plan selection="all":
+    python3 tools/mios-agent-apps-plan.py --config usr/share/mios/mios.toml --select {{quote(selection)}}
+
+build-agent-apps selection="all" artifacts=".":
+    python3 tools/mios-agent-apps-build.py --config usr/share/mios/mios.toml --select {{quote(selection)}} --artifacts {{quote(artifacts)}} --apply

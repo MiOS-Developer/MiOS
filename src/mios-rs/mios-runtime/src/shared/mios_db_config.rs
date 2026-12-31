@@ -13,12 +13,14 @@ use mios_resolver::{
 use std::{
     collections::BTreeSet,
     path::PathBuf,
-    sync::{
-        mpsc::{channel, Receiver, RecvTimeoutError, TryRecvError},
-        Arc, Mutex, MutexGuard, PoisonError,
-    },
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
+use tokio::{
+    runtime::{Builder, Runtime},
+    time::timeout,
+};
+use tokio_postgres::{Client, Config, NoTls, Row};
 use toml::{Table, Value};
 
 pub const TOOLS: &[crate::Tool] = &[];
@@ -45,7 +47,6 @@ const OPTIONAL: [&str; 6] = [
     "params",
 ];
 
-type Attempt = Result<postgres::Client, postgres::Error>;
 type Cached = Mutex<Option<Arc<Value>>>;
 static FILES: Cached = Mutex::new(None);
 static DATABASE: Cached = Mutex::new(None);
@@ -263,61 +264,69 @@ fn keep_fixed(merged: &mut Value, trusted: &Value) {
     }
 }
 
-/// Connect within the limit. The driver's own limit ends with the TCP connection, and a server that then
-/// says nothing would hold us; such an attempt is waited for again next time instead of making another.
-/// Callers take turns, and one that waited while another gave up gives up too.
-fn connect(mut config: postgres::Config) -> Outcome<postgres::Client> {
-    static OPEN: Mutex<(Option<Receiver<Attempt>>, Option<Instant>)> = Mutex::new((None, None));
+/// Connect within the limit. Callers take turns, and one that waited while another gave up gives up too.
+/// An attempt that is given up is closed: the server may be gone, and one that is back needs a new connection.
+fn connect(runtime: &Runtime, mut config: Config) -> Outcome<Client> {
+    static GAVE_UP: Mutex<Option<Instant>> = Mutex::new(None);
+    let silent = "the database gives no answer";
     let asked = Instant::now();
-    let mut open = lock(&OPEN);
-    if open.1.is_some_and(|gave_up| gave_up >= asked) {
-        return Err("the database gives no answer".into());
+    let mut gave_up = lock(&GAVE_UP);
+    if gave_up.is_some_and(|at| at >= asked) {
+        return Err(silent.into());
     }
-    // One that ended meanwhile is not used: its connection may be dead by now.
-    let waiting =
-        |answer: &Receiver<Attempt>| matches!(answer.try_recv(), Err(TryRecvError::Empty));
-    let answer = open.0.take().filter(waiting).unwrap_or_else(|| {
-        config.connect_timeout(CONNECT_LIMIT);
-        // A host that vanished ends the attempt in a minute, not in the two hours of the system's default.
-        config.keepalives_idle(Duration::from_secs(30));
-        config.keepalives_interval(Duration::from_secs(10));
-        config.keepalives_retries(3);
-        let (done, answer) = channel();
-        std::thread::spawn(move || {
-            let _ = done.send(config.connect(postgres::NoTls));
-        });
-        answer
-    });
-    match answer.recv_timeout(CONNECT_LIMIT) {
-        Ok(client) => Ok(client?),
-        Err(error) => {
-            open.1 = Some(Instant::now());
-            if error == RecvTimeoutError::Timeout {
-                open.0 = Some(answer);
+    // A host that vanished ends the queries in a minute, not in the two hours of the system's default.
+    config.keepalives_idle(Duration::from_secs(30));
+    config.keepalives_interval(Duration::from_secs(10));
+    config.keepalives_retries(3);
+    runtime.block_on(async {
+        match timeout(CONNECT_LIMIT, config.connect(NoTls)).await {
+            Ok(connected) => {
+                let (client, connection) = connected?;
+                tokio::spawn(connection);
+                Ok(client)
             }
-            Err(error.into())
+            Err(_) => {
+                *gave_up = Some(Instant::now());
+                Err(silent.into())
+            }
         }
-    }
+    })
 }
 
+/// Blocks, on a thread of its own because a thread that runs async tasks may not wait for others.
 fn read_database() -> Outcome<Value> {
-    let mut client = connect(url(&login()?).parse()?)?;
-    let value = |row: &postgres::Row, column: usize| -> Outcome<Json> {
-        let found: Option<postgres::types::Json<Json>> = row.try_get(column)?;
+    let config = url(&login()?).parse()?;
+    std::thread::scope(|threads| {
+        let work = threads.spawn(|| {
+            let runtime = Builder::new_current_thread().enable_all().build()?;
+            let data = connect(&runtime, config).and_then(|client| runtime.block_on(read(&client)));
+            // Does not wait for a name that is still being looked up.
+            runtime.shutdown_background();
+            data
+        });
+        work.join()
+            .unwrap_or_else(|_| Err("the database query stopped early".into()))
+    })
+}
+
+async fn read(client: &Client) -> Outcome<Value> {
+    let value = |row: &Row, column: usize| -> Outcome<Json> {
+        let found: Option<tokio_postgres::types::Json<Json>> = row.try_get(column)?;
         Ok(found.map_or(Json::Null, |json| json.0))
     };
-    let settings = client.query(SETTINGS, &[])?;
-    let settings = settings
-        .iter()
-        .map(|row| Ok((row.try_get(0)?, row.try_get(1)?, value(row, 2)?)));
-    let settings = settings.collect::<Outcome<_>>()?;
-    let mut named = |query: &str| -> Outcome<Vec<(String, Json)>> {
-        let rows = client.query(query, &[])?;
+    let named = |rows: Vec<Row>| -> Outcome<Vec<(String, Json)>> {
         rows.iter()
             .map(|row| Ok((row.try_get(0)?, value(row, 1)?)))
             .collect()
     };
-    build(settings, named(DOMAINS)?, named(VERBS)?)
+    let settings = client.query(SETTINGS, &[]).await?;
+    let settings = settings
+        .iter()
+        .map(|row| Ok((row.try_get(0)?, row.try_get(1)?, value(row, 2)?)));
+    let settings = settings.collect::<Outcome<_>>()?;
+    let domains = named(client.query(DOMAINS, &[]).await?)?;
+    let verbs = named(client.query(VERBS, &[]).await?)?;
+    build(settings, domains, verbs)
 }
 
 /// One configuration of the rows of the three queries, the settings in the order of their layers.
@@ -542,26 +551,43 @@ mod tests {
                 "{label}: {log}"
             );
         }
+    }
 
-        // A silent server is given up, and holds one connection however many ask.
-        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        silent.set_nonblocking(true).unwrap();
-        let port = silent.local_addr().unwrap().port();
-        let mut config = postgres::Config::new();
+    #[test]
+    fn a_silent_server_is_given_up_and_found_when_it_is_back() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut config = Config::new();
+        let port = server.local_addr().unwrap().port();
         config.host("127.0.0.1").port(port).user("mios");
+        let ask = || {
+            let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+            connect(&runtime, config.clone()).is_ok()
+        };
+        // Those that wait while one gives up do not each make an attempt of their own.
         let begun = Instant::now();
         std::thread::scope(|callers| {
             for _ in 0..8 {
-                callers.spawn(|| assert!(connect(config.clone()).is_err()));
+                callers.spawn(|| assert!(!ask()));
             }
         });
         assert!(begun.elapsed() < 2 * CONNECT_LIMIT);
-        let held = silent.accept().unwrap();
-        assert!(connect(config.clone()).is_err());
-        assert!(silent.accept().is_err());
-        drop(held);
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(connect(config).is_err());
-        assert!(silent.accept().is_ok());
+        let closed = server.accept().unwrap().0.read_to_end(&mut Vec::new());
+        assert!(closed.is_ok());
+        server.set_nonblocking(true).unwrap();
+        assert!(server.accept().is_err());
+        server.set_nonblocking(false).unwrap();
+
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                let mut client = server.accept().unwrap().0;
+                assert!(client.read(&mut [0; 512]).unwrap() > 0);
+                // Signed in, and ready for queries.
+                client
+                    .write_all(b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I")
+                    .unwrap();
+            });
+            assert!(ask());
+        });
     }
 }

@@ -5,9 +5,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-if ! command -v python3 >/dev/null 2>&1; then
-    echo "[lint-json] WARNING: python3 is missing, skipping JSON syntax check" >&2
-    exit 0
+read_json() { "$ROOT/tools/lib/native.sh" mios-toml-get --from "$1" --value .; }
+if ! read_json - <<<'{}' >/dev/null; then
+    echo "[lint-json] FAIL: mios-toml-get did not run, so no JSON file was checked" >&2
+    exit 1
 fi
 
 files=()
@@ -36,7 +37,7 @@ echo "[lint-json] Checking ${#files[@]} JSON files..."
 failed=0
 
 for f in "${files[@]}"; do
-    if ! python3 -c "import sys, json; json.load(open(sys.argv[1], 'r', encoding='utf-8-sig'))" "$f" >/dev/null 2>&1; then
+    if ! read_json "$f" >/dev/null 2>&1; then
         echo "[lint-json] ERROR: Invalid JSON syntax in $f" >&2
         failed=$((failed + 1))
     fi

@@ -15,11 +15,5 @@ regex.workspace = true
 toml.workspace = true
 walkdir.workspace = true
 
-[features]
-# Opt-in differential parity harness (proptest vs the frozen Python oracle);
-# run with `cargo test --features difftest`. Never part of the default gate.
-difftest = []
-
 [dev-dependencies]
-proptest = "1.4"
 tempfile.workspace = true

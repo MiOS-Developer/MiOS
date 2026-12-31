@@ -4,7 +4,8 @@ $ErrorActionPreference = 'Stop'
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $tomlModule = Join-Path $scriptDir 'MiOS.Toml.psm1'
-if (Test-Path -LiteralPath $tomlModule) {
+# A reader the caller already set up is kept: loading it again would drop the layers registered with it.
+if (-not (Get-Command Get-MiosTomlValue -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $tomlModule)) {
     Import-Module $tomlModule -Force -ErrorAction SilentlyContinue
 }
 
@@ -35,10 +36,19 @@ function Get-MiosPalette {
         subtle  = @(183,201,215)
     }
 
+    # A caller that registered no settings layers gets the built-in colours.
+    $readable = [bool](Get-Command Get-MiosTomlValue -ErrorAction SilentlyContinue)
+    if (Get-Command Get-MiosTomlLayers -ErrorAction SilentlyContinue) {
+        try { $null = Get-MiosTomlLayers } catch {
+            if ("$_" -notlike 'No mios.toml layer provider registered*') { throw }
+            $readable = $false
+        }
+    }
+
     $pal = @{}
     foreach ($k in $defaults.Keys) {
         $defHex = '#{0:X2}{1:X2}{2:X2}' -f $defaults[$k][0], $defaults[$k][1], $defaults[$k][2]
-        $hex = if (Get-Command Get-MiosTomlValue -ErrorAction SilentlyContinue) {
+        $hex = if ($readable) {
             Get-MiosTomlValue 'colors' $k $defHex
         } else {
             $defHex

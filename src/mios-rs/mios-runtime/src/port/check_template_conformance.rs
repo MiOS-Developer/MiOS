@@ -859,6 +859,44 @@ required_ordered = ['[Unit]', '[Install]']
     }
 
     #[test]
+    fn a_run_prints_its_count_and_every_problem() {
+        const UNIT: &str = "etc/systemd/system/a.service";
+        let ssot = format!("# AI-hint: x\n[ai_tag]\nmax_unconforming = 0\n{TYPE}");
+        let no_hint = GOOD.split_once('\n').unwrap().1;
+        let no_install = GOOD.replace("[Install]", "");
+        let header = "Missing AI-hint header (required by unit)";
+        let marker = "Missing required body marker '[Install]' (required by unit)";
+        #[rustfmt::skip]
+        let rows = [
+            (GOOD, "", None, 2, 0, None),
+            (no_hint, "", None, 2, 0, Some(header)),
+            (no_install.as_str(), "", None, 2, 0, Some(marker)),
+            (no_hint, "", Some(1), 2, 1, Some(header)),
+            (no_hint, UNIT, None, 1, 0, None),
+        ];
+        for (body, grandfathered, flag, checked, ceiling, problem) in rows {
+            let dir = plant(&[(SSOT, &ssot, 0o644), (UNIT, body, 0o644)]);
+            let list = "usr/share/mios/templates/conformance-grandfathered.list";
+            let list = dir.path().join(list);
+            fs::create_dir_all(list.parent().unwrap()).unwrap();
+            fs::write(list, format!("{grandfathered}\n")).unwrap();
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let config = || Ok(ssot.parse()?);
+            let root = dir.path();
+            let done = audit(root, root, flag, true, config, &mut out, &mut err);
+            let bad = i64::from(problem.is_some());
+            let count =
+                format!("[conformance] checked={checked} unconforming={bad} ceiling={ceiling}\n");
+            assert_eq!(String::from_utf8(out).unwrap(), count);
+            let list = problem.map(|why| format!("Non-conforming files:\n    {UNIT}: {why}\n"));
+            assert_eq!(String::from_utf8(err).unwrap(), list.unwrap_or_default());
+            let over = "1 unconforming files exceeds ceiling 0".to_owned();
+            let failed = done.map_err(|why| why.to_string());
+            assert_eq!(failed, if bad > ceiling { Err(over) } else { Ok(0) });
+        }
+    }
+
+    #[test]
     fn from_test_task_1693_preserve_ai_hint_discoverability() {
         let config =
             "# AI-hint: x\n[templates.bash-tool]\nmatch = '^usr/libexec/mios/mios-[\\w-]+$'\n\

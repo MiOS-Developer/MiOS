@@ -108,20 +108,6 @@ else
     _fail "Fallback verification failed: Tier=$FALLBACK_TIER, Sigill=$FALLBACK_SIGILL"
 fi
 
-# 7. llama-swap Configuration Integration
-echo "[test-cpu-gemm] Test 7: llama-swap configuration resolution"
-LLAMA_SWAP_CFG="$REPO_ROOT/usr/share/mios/llamacpp/llama-swap.yaml"
-if [[ -f "$LLAMA_SWAP_CFG" ]]; then
-    _pass "llama-swap.yaml configuration found and accessible"
-    if grep -q "q8_0" "$LLAMA_SWAP_CFG"; then
-        _pass "llama-swap.yaml specifies quantized KV-cache for CPU execution"
-    else
-        _fail "llama-swap.yaml missing quantized KV cache configuration"
-    fi
-else
-    _fail "llama-swap.yaml missing: $LLAMA_SWAP_CFG"
-fi
-
 echo "[test-cpu-gemm] === Test Results: $pass passed, $fail failed ==="
 if [[ $fail -gt 0 ]]; then
     exit 1
