@@ -209,15 +209,38 @@ check_alpha() {
 check_beta() {
     true
 }
+check_one_liner() { _run_py_check check_one_liner tools/tool.py; }
+check_sub_command() { _run_py_check check_sub_command "tools/multi.py a-subcommand"; }
+check_flagged() { _run_py_check check_flagged "tools/tool.py --check"; }
+check_elided() { _run_py_check check_elided tools/elided.py; }
+# --- a later check ---
+check_later() {
+    echo "[98-drift-checks] a later echo"
+}
 main() {
-    check_alpha
+    _run_check check_alpha
     check_beta
+    echo 'check_quoted'
+    check_one_liner
+    check_sub_command
+    _run_check check_flagged
+    check_elided
+    check_later
 }
 check_alias() {
     check_alpha
 }
 "#;
         fs::write(auto_dir.join("98-drift-checks.sh"), script_content).unwrap();
+        fs::create_dir(root.join("tools")).unwrap();
+        for (tool, hint) in [
+            ("tool", "Gate for a thing. And more"),
+            ("multi", "Runs many checks"),
+            ("elided", "A hint cut off mid-sent..."),
+        ] {
+            let text = format!("#!/usr/bin/env python3\n# AI-hint: {hint}\n");
+            fs::write(root.join(format!("tools/{tool}.py")), text).unwrap();
+        }
 
         // 1. Generation mode
         let out = Command::new(bin())
@@ -231,7 +254,10 @@ check_alias() {
         let tsv_path = ref_dir.join("drift-gate-index.tsv");
         assert!(tsv_path.is_file());
         let content = fs::read_to_string(&tsv_path).unwrap();
-        let expected = "# Ordinal\tCheck Function\tDescription\n1\tcheck_alpha\tcheck alpha desc\n2\tcheck_beta\tcheck beta desc\n";
+        // A one-liner never takes the next check's echo, nor a subcommand its module's hint.
+        let expected = "# Ordinal\tCheck Function\tDescription\n1\tcheck_alpha\tcheck alpha desc\n2\tcheck_beta\tcheck beta desc\n\
+            3\tcheck_one_liner\tGate for a thing\n4\tcheck_sub_command\tsub command\n5\tcheck_flagged\tGate for a thing\n\
+            6\tcheck_elided\telided\n7\tcheck_later\ta later check\n";
         assert_eq!(content, expected);
 
         // 2. Check mode - clean

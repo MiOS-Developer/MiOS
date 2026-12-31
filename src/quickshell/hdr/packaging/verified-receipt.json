@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "platform": "fedora-45-x86_64",
+  "qt_evr": "6.12.1-1.fc45",
+  "scope": "private-sdr-abi-canary-only",
+  "linear": "unsupported-fail-closed",
+  "proof_archive_sha256": "dafd87711e58965816e86b5e3d5f2286c9ec218d224b08f27c3a61b613f8f99b",
+  "files": {
+    "qt-nested-final.log": "988e0b41bca61df2ef5be5da771f681675010bc25cb931515366e7db95367f82",
+    "qt-nested7-systemd-receipt.txt": "3fca57d58ace38d2987b9b9cab160b81b1e8bed6b7b49e69ce41a3154416c68e",
+    "qt-abi-retry.log": "d5a4e1e30b993ed0ecdc7b5d9efc3dc01e7c09a7f870be0edcca8278b847f45b",
+    "qt-hdr-stage/sha256": "4596ec4df1e097fd52c3afc77cb07d83cfb1b422daebdec053a47fef28139bb1",
+    "qt-nested-proof/stock.log": "9def1a2c5f7d5d939ad942d5a10678e05341f1d42770ade65c1b5c779a63e595",
+    "qt-nested-proof/candidate.log": "fe1ec8f07545fde051b98a333830bc091eb3f117aba80c7fb478af26371edee4",
+    "qt-nested-proof/linear-receipt.log": "81257fb198d100a666ab9cb5c68daad81c7fac528341d5d2a1a7300cf4db9299",
+    "qt-nested-proof/linear-exit-status": "6e2ae11dad0616f66bbb2b6e6556f580bb987fd911d7132aa6bee2bfc7cc7b52",
+    "qt-nested-proof/isolated-candidate/qt.conf": "9129a135f98a874bde1cd902cc077073e991ec5eee497c926de13239893729d5"
+  },
+  "binaries": {
+    "lib/libQt6WaylandClient.so.6.12.1": "eb0f9eecb8782bf738ffc3540def26f2e3d1289d0a6f299bd8cce8727ac88ba5",
+    "plugins/platforms/libqwayland.so": "fc1e79ffe2deb758ae2edbb29582f78e15e619edb3cbd34331057bf076b77219"
+  }
+}

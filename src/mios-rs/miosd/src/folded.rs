@@ -19,7 +19,9 @@ pub const PROGRAMS: &[Program] = &[
     #[cfg(target_os = "linux")]
     ("mios-compositor-exec", || compositor_exec::main().report()),
     #[cfg(target_os = "linux")]
-    ("mios-diagnostics", || mios_diagnostics::cli::main().report()),
+    ("mios-diagnostics", || {
+        mios_diagnostics::cli::main().report()
+    }),
     #[cfg(target_os = "linux")]
     ("mios-displays", || mios_displays::main().report()),
     ("mios-edge-status", || mios_edge_status::main().report()),
@@ -33,8 +35,11 @@ pub const PROGRAMS: &[Program] = &[
     ("mios-mcp-runner", || mios_mcp_runner::main().report()),
     #[cfg(target_os = "linux")]
     ("mios-mok", || mios_probe::mok::main().report()),
+    ("mios-mon", || mios_mon::main().report()),
     #[cfg(target_os = "linux")]
-    ("mios-open-terminal-shell", || open_terminal_shell::main().report()),
+    ("mios-open-terminal-shell", || {
+        open_terminal_shell::main().report()
+    }),
     #[cfg(windows)]
     ("mios-pc-control", || mios_pc_control::main().report()),
     #[cfg(target_os = "linux")]
@@ -57,11 +62,15 @@ pub const PROGRAMS: &[Program] = &[
 mod tests {
     #[test]
     fn every_folded_name_is_answered() {
-        let ssot: toml::Value = include_str!("../../../../usr/share/mios/mios.toml").parse().unwrap();
+        let ssot: toml::Value = include_str!("../../../../usr/share/mios/mios.toml")
+            .parse()
+            .unwrap();
         let native = &ssot["build"]["native"];
         let names = |value: &toml::Value| -> Vec<String> {
             let names = value.as_array().unwrap().iter();
-            names.map(|name| name.as_str().unwrap().to_owned()).collect()
+            names
+                .map(|name| name.as_str().unwrap().to_owned())
+                .collect()
         };
         let mut declared = names(&native["folded"]["miosd"]);
         if cfg!(windows) {

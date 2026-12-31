@@ -138,12 +138,7 @@ impl Shells {
         let failed = |error: &str| dict(vec![("ok", Json::Bool(false)), ("error", text(error))]);
         self.ensure(key).map_err(|error| failed(&error))?;
         let nonce = nonce().map_err(|error| failed(&format!("no random source: {error}")))?;
-        // The marker is printed in two pieces, so an echo of the command line never reads as one.
-        let framed = format!(
-            "printf '%s%s\\n' \"{MARKER}\" \"{nonce}-BEGIN\"\n{command}\n\
-             printf '%s%s\\n' \"{MARKER}\" \"{nonce} $? $PWD\"\n"
-        );
-        self.tmux(&["send-keys", "-t", key, &framed, "Enter"]);
+        self.tmux(&["send-keys", "-t", key, &framed(command, &nonce), "Enter"]);
         let limit = if timeout == 0.0 {
             self.number("timeout_s", 120.0)
         } else {
@@ -240,6 +235,14 @@ fn nonce() -> std::io::Result<String> {
     let mut bytes = [0; 16];
     fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
+}
+
+/// The marker is printed in two pieces, so an echo of the command line never reads as one.
+fn framed(command: &str, nonce: &str) -> String {
+    format!(
+        "printf '%s%s\\n' \"{MARKER}\" \"{nonce}-BEGIN\"\n{command}\n\
+         printf '%s%s\\n' \"{MARKER}\" \"{nonce} $? $PWD\"\n"
+    )
 }
 
 /// A missing or unreadable timestamp is not idle: bad bookkeeping never kills a session.
@@ -494,6 +497,9 @@ mod tests {
     #[test]
     fn requests_names_and_results_are_read_and_framed() {
         let (long, cut) = ("z".repeat(70), format!("mios-{}-de12288a", "z".repeat(39)));
+        // The same first 80 letters, and still two shells.
+        let [alpha, beta] = ["-alpha", "-beta"].map(|end| "s".repeat(80) + end);
+        let [a, b] = ["5d9fd56e", "fd20febd"].map(|end| format!("mios-{}-{end}", "s".repeat(39)));
         for (id, key) in [
             ("default", "mios-default"),
             ("a/../b", "mios-a-b"),
@@ -502,6 +508,10 @@ mod tests {
             ("", "mios-e3b0c44298fc1c14"),
             ("日本", "mios-cf2abf0c5be326cb"),
             (&long, &cut),
+            (&alpha, &a),
+            (&beta, &b),
+            ("../../etc/passwd", "mios-etc-passwd"),
+            ("a; rm -rf /", "mios-a-rm--rf"),
         ] {
             assert_eq!(session_key(id), key, "{id}");
         }
@@ -512,13 +522,43 @@ mod tests {
         let ended = format!("{running}{MARKER}{n} 7 /a b\n\n");
         let output = format!("hi\n{MARKER}{old} 0 /x");
         let echoed = format!("{MARKER}{n} $? $PWD");
+        let zero =
+            format!("prompt$ x\n{MARKER}{n}-BEGIN\nline one\nline two\n{MARKER}{n} 0 /tmp\n");
+        let missing = format!("{MARKER}{n}-BEGIN\nboom\n{MARKER}{n} 127 /home/u\n");
+        let twice = format!(
+            "{MARKER}{n}-BEGIN\n{MARKER}{n} 1 /old\nmore real output\n{MARKER}{n} 0 /new\n"
+        );
+        let kept = format!("{MARKER}{n} 1 /old\nmore real output");
+        let bare = format!("here is the literal prefix {MARKER} and no nonce\n");
         for (label, pane, result) in [
             ("only another nonce ended", &running, None),
             ("ended", &ended, Some((output.as_str(), Some(7), "/a b"))),
             ("echoed, so no exit code", &echoed, Some(("", None, "$PWD"))),
+            (
+                "exit 0",
+                &zero,
+                Some(("line one\nline two", Some(0), "/tmp")),
+            ),
+            ("exit 127", &missing, Some(("boom", Some(127), "/home/u"))),
+            (
+                "the last end counts",
+                &twice,
+                Some((&kept, Some(0), "/new")),
+            ),
+            ("a prefix without a nonce", &bare, None),
+            ("nothing yet", &String::new(), None),
         ] {
             assert_eq!(parse_result(pane, &n), result, "{label}");
         }
+        assert_eq!(
+            framed("echo hi", &n),
+            format!(
+                "printf '%s%s\\n' \"{MARKER}\" \"{n}-BEGIN\"\necho hi\n\
+                 printf '%s%s\\n' \"{MARKER}\" \"{n} $? $PWD\"\n"
+            )
+        );
+        let [one, two] = [nonce().unwrap(), nonce().unwrap()];
+        assert!(one != two && one.len() == 32 && one.chars().all(|c| c.is_ascii_hexdigit()));
 
         let lines: Vec<_> = (1..=5000).map(|n| n.to_string()).collect();
         let text = elide(&lines.join("\n"), 0, 10);

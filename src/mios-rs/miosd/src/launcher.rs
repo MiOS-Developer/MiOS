@@ -2256,11 +2256,11 @@ fn control_environment_key(key: &str) -> bool {
     ) || key.starts_with("LC_")
 }
 
-fn tmux(timeout: Duration, sock: &str, args: &[&str]) -> Result<String, String> {
+fn control_command(sock: &str, args: &[&str]) -> Command {
     // A control query does not need the expanded MiOS configuration environment.
     // Sending it all during tmux IDENTIFY can fill IPC buffers before the query
     // is even dispatched. The target server/client retains its own app state.
-    let mut command = Command::new("tmux");
+    let mut command = crate::sessions::tmux_query_command();
     command.arg("-S").arg(sock).args(args).env_clear();
     for (key, value) in std::env::vars_os() {
         if control_environment_key(&key.to_string_lossy()) {
@@ -2268,6 +2268,11 @@ fn tmux(timeout: Duration, sock: &str, args: &[&str]) -> Result<String, String> 
         }
     }
     command.stdin(Stdio::null());
+    command
+}
+
+fn tmux(timeout: Duration, sock: &str, args: &[&str]) -> Result<String, String> {
+    let mut command = control_command(sock, args);
     let interactive = matches!(
         args.first().copied(),
         Some("display-popup" | "display-menu" | "command-prompt")
@@ -2967,6 +2972,23 @@ mod tests {
         ] {
             assert!(!control_environment_key(key));
         }
+    }
+
+    #[test]
+    fn control_queries_keep_their_tabs_without_a_utf8_locale() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("s");
+        let ask = |args: &[&str]| {
+            let mut command = control_command(sock.to_str().unwrap(), args);
+            command.env_remove("LANG").env_remove("LC_CTYPE");
+            command.env("LC_ALL", "C").output()
+        };
+        if ask(&["-f", "/dev/null", "new-session", "-d", "sleep 60"]).is_err() {
+            return println!("skipped: tmux is not installed");
+        }
+        let size = ask(&["display-message", "-p", "80\t24"]).unwrap();
+        ask(&["kill-server"]).unwrap();
+        assert_eq!(String::from_utf8_lossy(&size.stdout), "80\t24\n");
     }
 
     fn cfg() -> Cfg {

@@ -1,5 +1,5 @@
 // AI-hint: mios-node wire layer: the 16-byte-header binary frame protocol, the zero-copy frame buffer pool and the async Tokio TCP frame reader/writer and network actor (task_337).
-// AI-related: usr/libexec/mios/node/buffer_pool.py, tests/test-node.py, src/mios-rs/mios-node/src/lib.rs, tests/test-node-mesh.py
+// AI-related: usr/libexec/mios/node/buffer_pool.py, tests/test-node.py, src/mios-rs/mios-node/src/lib.rs
 
 pub mod protocol {
     // AI-hint: 16-byte fixed header binary wire protocol parser and generator for mios-node.
@@ -186,6 +186,8 @@ pub mod protocol {
         pub input_data: Vec<u8>,
         pub signature: Option<Vec<u8>>, // Ed25519 signature for Tier 2 native binaries
         pub public_key: Option<Vec<u8>>, // Ed25519 public key
+        #[serde(default)]
+        pub priority: Option<u8>, // Optional TaskPriority (0=Critical..3=Low); absent defaults to Normal
     }
 
     #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -218,36 +220,52 @@ pub mod protocol {
             let header = Header::new(MessageType::Heartbeat, 101, 64, 0x12345678);
             let mut buf = [0u8; HEADER_SIZE];
             header.encode(&mut buf).unwrap();
-
-            let decoded = Header::decode(&buf).unwrap();
-            assert_eq!(header, decoded);
+            assert_eq!(
+                buf,
+                [0x4D, 0x49, 1, 1, 0, 0, 0, 101, 0, 0, 0, 64, 0x12, 0x34, 0x56, 0x78]
+            );
+            assert_eq!(header, Header::decode(&buf).unwrap());
         }
 
         #[test]
         fn test_frame_encode_decode_with_crc() {
-            let payload_data = b"Hello MiOS edge node protocol!".to_vec();
-            let frame = Frame::new(MessageType::TaskOffload, 42, payload_data.clone());
-
-            let encoded = frame.encode().unwrap();
-            let decoded = Frame::decode(&encoded).unwrap();
-
-            assert_eq!(decoded.header.node_id, 42);
-            assert_eq!(decoded.header.msg_type, MessageType::TaskOffload);
-            assert_eq!(decoded.payload, payload_data);
+            for opcode in 0x01..=0x07 {
+                let kind = MessageType::try_from(opcode).unwrap();
+                for payload in [b"Hello MiOS edge node protocol!".to_vec(), Vec::new()] {
+                    let encoded = Frame::new(kind, 42, payload.clone()).encode().unwrap();
+                    assert_eq!(encoded.len(), HEADER_SIZE + payload.len());
+                    let decoded = Frame::decode(&encoded).unwrap();
+                    assert_eq!(decoded.header.node_id, 42);
+                    assert_eq!(decoded.header.msg_type as u8, opcode);
+                    assert_eq!(decoded.payload, payload);
+                    assert_eq!(decoded.header.checksum == 0, payload.is_empty());
+                }
+            }
         }
 
         #[test]
-        fn test_crc_corruption_detection() {
-            let payload_data = b"Sensitive task data".to_vec();
-            let frame = Frame::new(MessageType::TaskOffload, 1, payload_data);
-
-            let mut encoded = frame.encode().unwrap();
-            let last_idx = encoded.len() - 1;
-            encoded[last_idx] ^= 0xFF;
-
-            let result = Frame::decode(&encoded);
-            assert!(result.is_err());
-            assert!(result.unwrap_err().to_string().contains("CRC32 mismatch"));
+        fn broken_frames_are_refused_for_the_right_reason() {
+            let good = Frame::new(MessageType::TaskOffload, 1, b"Sensitive task data".to_vec())
+                .encode()
+                .unwrap();
+            let end = good.len() - 1;
+            // The byte to change, the bits to flip, how many bytes arrive, why it is refused.
+            for (at, flip, len, why) in [
+                (0, 0xFF, good.len(), "Invalid MiOS magic"),
+                (2, 0x08, good.len(), "Unsupported MiOS protocol version"),
+                (3, 0xF0, good.len(), "Unknown MiOS message opcode"),
+                (0, 0, 3, "Buffer too small"),
+                (0, 0, good.len() - 5, "Incomplete payload"),
+                (HEADER_SIZE, 0x01, good.len(), "CRC32 mismatch"),
+                (HEADER_SIZE + 9, 0x80, good.len(), "CRC32 mismatch"),
+                (end, 0xFF, good.len(), "CRC32 mismatch"),
+            ] {
+                let mut bytes = good.clone();
+                bytes[at] ^= flip;
+                let error = Frame::decode(&bytes[..len]).unwrap_err().to_string();
+                assert!(error.contains(why), "expected {why}, got {error}");
+            }
+            assert!(Frame::decode(&good).is_ok());
         }
     }
 }
@@ -604,6 +622,14 @@ pub mod buffer_pool {
                 assert_eq!(stats2.pool_hits, 1);
                 assert_eq!(stats2.active_leased, 1);
             }
+
+            // What comes back beyond the limit is freed, not kept.
+            let limit = BucketTier::Small.max_pool_capacity();
+            let leased: Vec<_> = (0..limit + 10)
+                .map(|_| pool.acquire_exact(BucketTier::Small))
+                .collect();
+            drop(leased);
+            assert_eq!(pool.bucket_depths().0, limit);
         }
 
         #[test]
@@ -935,46 +961,117 @@ pub mod net {
             assert_eq!(received.payload, b"{\"uptime_secs\":120}");
         }
 
-        #[tokio::test]
-        async fn test_stream_buffer_chunked_feeding() {
-            let mut buf = FrameStreamBuffer::new();
+        #[test]
+        fn test_stream_buffer_chunked_feeding() {
+            let frames: Vec<Frame> = (0..50usize)
+                .map(|i| {
+                    let kind = MessageType::try_from((i % 7) as u8 + 1).unwrap();
+                    Frame::new(kind, 1000 + i as u32, vec![i as u8; i * 131 % 1024])
+                })
+                .collect();
+            let raw: Vec<u8> = frames.iter().flat_map(|f| f.encode().unwrap()).collect();
 
-            let frame1 = Frame::new(MessageType::TaskOffload, 42, b"TASK_CHUNK_1".to_vec());
-            let frame2 = Frame::new(MessageType::StateSync, 42, b"STATE_CHUNK_2".to_vec());
-
-            let mut raw = frame1.encode().unwrap();
-            raw.extend_from_slice(&frame2.encode().unwrap());
-
-            // Feed byte-by-byte
-            let mut popped = Vec::new();
-            for byte in raw {
-                buf.feed(&[byte]);
-                while let Ok(Some(f)) = buf.try_pop_frame() {
-                    popped.push(f);
+            for sizes in [&[1][..], &[1, 7, 3, 2, 8, 4, 15, 37, 1, 5, 20, 10], &[4096]] {
+                let (mut buf, mut popped, mut rest) = (FrameStreamBuffer::new(), 0, &raw[..]);
+                for size in sizes.iter().cycle() {
+                    let (chunk, later) = rest.split_at(rest.len().min(*size));
+                    buf.feed(chunk);
+                    while let Some(frame) = buf.try_pop_frame().unwrap() {
+                        assert_eq!(frame.header, frames[popped].header);
+                        assert_eq!(frame.payload, frames[popped].payload);
+                        popped += 1;
+                    }
+                    rest = later;
+                    if rest.is_empty() {
+                        break;
+                    }
                 }
+                assert_eq!(popped, frames.len(), "chunks of {sizes:?}");
+                assert!(buf.is_empty());
             }
-
-            assert_eq!(popped.len(), 2);
-            assert_eq!(popped[0].header.msg_type, MessageType::TaskOffload);
-            assert_eq!(popped[0].payload, b"TASK_CHUNK_1");
-            assert_eq!(popped[1].header.msg_type, MessageType::StateSync);
-            assert_eq!(popped[1].payload, b"STATE_CHUNK_2");
         }
 
         #[tokio::test]
-        async fn test_stream_buffer_invalid_magic() {
-            let mut buf = FrameStreamBuffer::new();
-            let mut corrupted = [0u8; 16];
-            corrupted[0] = 0xAA;
-            corrupted[1] = 0xBB;
-            buf.feed(&corrupted);
+        async fn broken_streams_are_refused_for_the_right_reason() {
+            let good = Frame::new(MessageType::Heartbeat, 10, b"DATA".to_vec())
+                .encode()
+                .unwrap();
+            let mut too_long = good.clone();
+            too_long[8..12].copy_from_slice(&(64 * 1024 * 1024 + 1u32).to_be_bytes());
+            let flipped = |at: usize| {
+                let mut bytes = good.clone();
+                bytes[at] ^= 0xFF;
+                bytes
+            };
+            for (bytes, why) in [
+                (flipped(0), "Invalid MiOS magic"),
+                (flipped(2), "Unsupported MiOS protocol version"),
+                (flipped(3), "Unknown MiOS message opcode"),
+                (flipped(good.len() - 1), "CRC32 mismatch"),
+                (too_long, "exceeds maximum allowed ceiling"),
+            ] {
+                let mut buf = FrameStreamBuffer::new();
+                buf.feed(&bytes);
+                let buffered = buf.try_pop_frame().unwrap_err().to_string();
+                let read = AsyncFrameCodec::read_frame(&mut &bytes[..]).await;
+                for error in [buffered, read.unwrap_err().to_string()] {
+                    assert!(error.contains(why), "expected {why}, got {error}");
+                }
+            }
+        }
 
-            let result = buf.try_pop_frame();
-            assert!(result.is_err());
-            assert!(result
-                .unwrap_err()
-                .to_string()
-                .contains("Invalid MiOS magic"));
+        #[tokio::test]
+        async fn the_network_actor_serves_many_peers_over_tcp() {
+            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = free.local_addr().unwrap();
+            drop(free);
+            let (incoming, mut received) = mpsc::channel(8);
+            let (reply, outbound) = mpsc::channel(8);
+            let actor = NetActor::new(1, addr, incoming);
+            let server = tokio::spawn(async move { actor.run(Some(outbound)).await });
+            let answers = tokio::spawn(async move {
+                while let Some(NetMessage { frame, peer_addr }) = received.recv().await {
+                    let payload = [b"ACK:", &frame.payload[..]].concat();
+                    let frame = Frame::new(MessageType::StateAck, frame.header.node_id, payload);
+                    reply.send(NetMessage { frame, peer_addr }).await.unwrap();
+                }
+            });
+
+            let peers = (100..130u32).map(|id| {
+                tokio::spawn(async move {
+                    let mut stream = loop {
+                        match TcpStream::connect(addr).await {
+                            Ok(stream) => break stream,
+                            Err(_) => {
+                                tokio::time::sleep(std::time::Duration::from_millis(10)).await
+                            }
+                        }
+                    };
+                    // One peer sends a payload far larger than a socket buffer.
+                    let size = if id == 100 { 256 * 1024 } else { 20 };
+                    let sent: Vec<Vec<u8>> = (0..10).map(|n| vec![id as u8 ^ n; size]).collect();
+                    for payload in &sent {
+                        let frame = Frame::new(MessageType::TaskOffload, id, payload.clone());
+                        AsyncFrameCodec::write_frame(&mut stream, &frame)
+                            .await
+                            .unwrap();
+                        let answer = AsyncFrameCodec::read_frame(&mut stream).await.unwrap();
+                        assert_eq!(answer.header.msg_type, MessageType::StateAck);
+                        assert_eq!(answer.header.node_id, id);
+                        assert_eq!(answer.payload, [b"ACK:", &payload[..]].concat());
+                    }
+                })
+            });
+            let all = async {
+                for peer in peers.collect::<Vec<_>>() {
+                    peer.await.unwrap();
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(30), all)
+                .await
+                .expect("every peer is answered");
+            server.abort();
+            answers.abort();
         }
     }
 }

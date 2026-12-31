@@ -652,7 +652,7 @@ pub fn load_config(data: &Value, profile: &str) -> Result<Value, ResolveError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xbox::testing::{live, repo};
+    use crate::xbox::testing::live;
     use std::{cell::RefCell, net::TcpListener};
 
     /// Plays its answers in turn, repeats the last one, and notes the waits.
@@ -900,9 +900,8 @@ mod tests {
         }
     }
 
-    /// The version pins in a [windows.xbox] table and in pipeline files, as (rule, place). A line with the marker
-    /// `pin-gate:allow` is skipped: the gates' own deny lists.
-    fn pins(xbox: &Value, files: &[(String, String)]) -> Vec<(String, String)> {
+    /// The version pins in a [windows.xbox] table, as (rule, place).
+    fn pins(xbox: &Value) -> Vec<(String, String)> {
         const CHANNELS: &str =
             "latest stable evergreen dev beta releasepreview retail canary current detect";
         let rules = [
@@ -925,10 +924,6 @@ mod tests {
                 r"(?i)\b(commit|checkout|rev|revision|ref)\b\W{0,6}[0-9a-f]{40}\b",
             ),
             ("release-url", r"/releases/download/v?\d[\w.\-]*/"),
-            (
-                "version-literal",
-                r#"(?i)\b[\w\-]*version\b['"]?\s*[:=]\s*['"]v?\d+(\.\d+){1,3}['"]"#,
-            ),
         ];
         let rules = rules.map(|(id, form)| (id, fancy_regex::Regex::new(form).unwrap()));
         let build_key = Regex::new("(?i)(?:^|_)(?:uup_?)?build$").unwrap();
@@ -957,92 +952,35 @@ mod tests {
             }
             for (id, rule) in &rules {
                 // A build number is a pin only where it selects the build, not in an "available from" note.
-                let applies =
-                    *id != "version-literal" && (*id != "uup-build" || build_key.is_match(key));
+                let applies = *id != "uup-build" || build_key.is_match(key);
                 if applies && rule.is_match(node.text()).unwrap() {
                     found.push((format!("ssot-{id}"), path.clone()));
                 }
-            }
-        }
-        for (name, text) in files {
-            for (n, line) in text
-                .lines()
-                .enumerate()
-                .filter(|row| !row.1.contains("pin-gate:allow"))
-            {
-                let hits = rules.iter().filter(|rule| rule.1.is_match(line).unwrap());
-                found.extend(hits.map(|rule| (rule.0.to_owned(), format!("{name}:{}", n + 1))));
             }
         }
         found
     }
 
     #[test]
-    fn settings_and_pipeline_files_pin_no_version() {
-        let ids = |toml: &str, line: &str| {
+    fn settings_pin_no_version() {
+        let ids = |toml: &str| {
             let tree = toml.parse::<toml::Table>().unwrap();
-            let found = pins(
-                &toml::Value::Table(tree).into(),
-                &[("f".into(), line.into())],
-            );
+            let found = pins(&toml::Value::Table(tree).into());
             found.into_iter().map(|pin| pin.0).collect::<Vec<_>>()
         };
         const DRIVERS: &str = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads";
-        let commit = "0123456789abcdef0123456789abcdef01234567";
-        for (toml, line) in [
-            ("source = {channel = 'dev', build = 'latest'}", "$build = $Spec.source.build   # resolved at build time"),
-            (&format!("drivers.virtio_win = {{upstream = '{DRIVERS}/latest-virtio/virtio-win.iso', channel = 'latest'}}"), &format!("Resolve -Channel 'latest' -Feed '{DRIVERS}/latest-virtio/'")),
-            ("guest_tools.looking_glass_host.channel = 'stable'", "Write-Host \"host 10.0.2.15 build $($Manifest.windows.build)\""),
-            ("x_1 = {id = 1, builds = '26300.8553+'}", "$u = 'stable-virtio'   # pin-gate:allow (a deny-list pattern)"),
-        ] {
-            assert_eq!(ids(toml, line), [""; 0], "{toml} {line}");
-        }
         for (toml, want) in [
-            (
-                format!("drivers.virtio_win.upstream = '{DRIVERS}/stable-virtio/virtio-win.iso'"),
-                &["ssot-stable-virtio"][..],
-            ),
-            (
-                "source.build = '29683.1000'".into(),
-                &["ssot", "ssot-uup-build"],
-            ),
+            ("source = {channel = 'dev', build = 'latest'}".into(), &[][..]),
+            (format!("drivers.virtio_win = {{upstream = '{DRIVERS}/latest-virtio/virtio-win.iso', channel = 'latest'}}"), &[]),
+            ("guest_tools.looking_glass_host.channel = 'stable'".into(), &[]),
+            ("x_1 = {id = 1, builds = '26300.8553+'}".into(), &[]),
+            (format!("drivers.virtio_win.upstream = '{DRIVERS}/stable-virtio/virtio-win.iso'"), &["ssot-stable-virtio"]),
+            ("source.build = '29683.1000'".into(), &["ssot", "ssot-uup-build"]),
             ("guest_tools.qemu_ga.version = '105.0.2'".into(), &["ssot"]),
-            (
-                format!("drivers.looking_glass_idd.commit = '{commit}'"),
-                &["ssot"],
-            ),
+            ("drivers.looking_glass_idd.commit = '0123456789abcdef0123456789abcdef01234567'".into(), &["ssot"]),
         ] {
-            assert_eq!(ids(&toml, ""), want, "{toml}");
+            assert_eq!(ids(&toml), want, "{toml}");
         }
-        for (want, line) in [
-            ("stable-virtio", &*format!("$u = '{DRIVERS}/stable-virtio/virtio-win.iso'")),
-            ("virtio-version", &format!("$u = '{DRIVERS}/archive-virtio/virtio-win-0.1.285-1/virtio-win.iso'")),
-            ("uup-build", "$UupBuild = '29683.1000'"),
-            ("uup-build", r"& .\mios-uup-fetch.ps1 -Build 29683"),
-            ("looking-glass", "$lg = 'https://looking-glass.io/artifact/B7/host'"),
-            ("commit", &format!("git checkout {commit}")),
-            ("release-url", "$w = 'https://github.com/winfsp/winfsp/releases/download/v2.1/winfsp-2.1.25156.msi'"),
-            ("version-literal", "$qemuGaVersion = \"105.0.2\""),
-        ] {
-            assert!(ids("", line).iter().any(|id| id == want), "{line}");
-        }
-
-        let mut files = vec![repo().join("automation/21-virt.sh")];
-        for dir in ["build", "xbox"] {
-            let rows = std::fs::read_dir(repo().join("usr/share/mios/windows").join(dir)).unwrap();
-            files.extend(
-                rows.map(|row| row.unwrap().path())
-                    .filter(|path| path.is_file()),
-            );
-        }
-        let files: Vec<_> = files
-            .iter()
-            .map(|path| {
-                let text = String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned();
-                (path.display().to_string(), text)
-            })
-            .collect();
-        assert!(files.len() > 2);
-        assert_eq!(pins(&live().0["windows"]["xbox"], &files), []);
+        assert_eq!(pins(&live().0["windows"]["xbox"]), []);
     }
 }

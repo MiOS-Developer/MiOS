@@ -370,6 +370,10 @@ mod runtime {
             assert_eq!(rendered["provider"]["custom"], input["provider"]["custom"]);
             assert!(rendered["providers"].get("local").is_none());
             assert!(rendered["providers"].get("other").is_some());
+            let legacy = json!({"providers":{"local":{"name":"Local MiOS"}}});
+            assert!(opencode(legacy, "http://localhost:9200/v1", "chosen")?
+                .get("providers")
+                .is_none());
             assert_eq!(
                 opencode(rendered.clone(), "http://localhost:9200/v1", "chosen")?,
                 rendered

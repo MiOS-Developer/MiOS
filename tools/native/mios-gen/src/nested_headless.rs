@@ -584,6 +584,14 @@ mod tests {
             assert!(!lua.contains(word), "{word} in the configuration");
         }
         assert!(lua.contains("output=\"HEADLESS-MIOS\""));
+        // client_scale draws its programs at the size the remote screen needs; the live desktop's remote outputs stay
+        assert!(lua.contains("apply_local = false, apply_remote = true"));
+        let mut plain = data.clone();
+        plain["desktop"]["nested"]["targets"]["headless"]["client_scale"] = toml::Value::Boolean(false);
+        let off = crate::nested_session::project_headless(&plain).unwrap();
+        assert!(off.contains("apply_local = false, apply_remote = false"));
+        let live = crate::render::render_hyprland::project(&data).unwrap();
+        assert!(live.contains("apply_local = true, apply_remote = false"));
     }
 
     /// One byte once the display is on; a closed connection is a client that left.

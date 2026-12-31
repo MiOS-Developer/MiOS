@@ -923,4 +923,225 @@ mod tests {
         }
         assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
+
+    const TMPFILES: &str = "usr/lib/tmpfiles.d/50-mios.conf";
+
+    /// What keeps the Portal's status files from being written, or fresh, on a machine set up from this tree.
+    /// It judges the units as [units] declares them; that the unit files agree is `ssot-units`' to say.
+    fn status_writer_faults(root: &Path) -> Vec<String> {
+        let ssot = support::ssot(root).unwrap();
+        let status = &ssot["portal"]["status"];
+        let number = |key: &str| status[key].as_integer().unwrap();
+        let folder = status["snapshot_dir"].as_str().unwrap();
+        let units = ssot["units"].as_table().unwrap();
+        let agents = &ssot["user_units"]["mios-status-agents.service"]["Service"];
+        let (writer, timer) = (
+            &units["mios-podman-ps.service"]["Service"],
+            &units["mios-podman-ps.timer"]["Timer"],
+        );
+        let values = |section: &Value, key: &str| match section.get(key) {
+            Some(Value::Array(lines)) => lines.iter().map(string).collect(),
+            line => Vec::from_iter(line.map(string)),
+        };
+        let seconds = |section: &Value, key: &str| -> Option<i64> {
+            let value = section.get(key).map(string)?;
+            let digits = value.trim_end_matches(|c: char| !c.is_ascii_digit());
+            let unit = match value[digits.len()..].trim() {
+                "s" | "sec" => 1,
+                "min" => 60,
+                "h" => 3600,
+                _ => return None,
+            };
+            Some(digits.parse::<i64>().ok()? * unit)
+        };
+        let writes = |key: &str| -> Vec<String> {
+            let mut lines = values(writer, key);
+            lines.retain(|line| line.contains("portal-spec") || line.contains("portal_spec"));
+            lines
+        };
+        let tmpfiles = support::text(&root.join(TMPFILES)).unwrap();
+        let mut made = tmpfiles
+            .lines()
+            .filter(|l| l.starts_with("d ") && l.contains("/status"))
+            .filter_map(|l| l.split_whitespace().nth(1));
+        let barred = |section: &Value| {
+            let grants = values(section, "ReadWritePaths").join(" ");
+            values(section, "ProtectSystem")
+                .last()
+                .is_some_and(|v| v == "strict")
+                && !grants.split_whitespace().any(|g| g == folder)
+        };
+        let faults = [
+            (
+                "the writer is not the one ExecStopPost=- line",
+                writes("ExecStopPost") != ["-/usr/bin/miosd portal-spec"]
+                    || !writes("ExecStartPost").is_empty(),
+            ),
+            (
+                "the timer is slower than stale_after_s",
+                seconds(timer, "OnUnitActiveSec").is_none_or(|s| s >= number("stale_after_s")),
+            ),
+            (
+                "two probes do not fit in TimeoutStopSec",
+                seconds(writer, "TimeoutStopSec")
+                    .is_none_or(|s| 2 * number("probe_timeout_s") >= s),
+            ),
+            (
+                "a retired mios-status-spec unit is back",
+                units.keys().any(|u| u.starts_with("mios-status-spec")),
+            ),
+            (
+                "tmpfiles does not make exactly snapshot_dir",
+                made.next() != Some(folder) || made.next().is_some(),
+            ),
+            ("the spec writer may not write snapshot_dir", barred(writer)),
+            (
+                "the agents writer may not write snapshot_dir",
+                barred(agents),
+            ),
+        ];
+        let faults = faults.iter().filter(|(_, bad)| *bad);
+        faults.map(|(what, _)| (*what).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_portal_status_writers_fit_their_settings() {
+        const NO_WRITER: &str = "the writer is not the one ExecStopPost=- line";
+        const NO_ROOM: &str = "two probes do not fit in TimeoutStopSec";
+        const AGENTS: &str = "[user_units.\"mios-status-agents.service\".Service]\n";
+        const HOST: &str = "[units.\"mios-podman-ps.service\".Service]\n";
+        const TIMER: &str = "[units.\"mios-podman-ps.timer\".Timer]\n";
+        const EVERY: &str = "OnBootSec = \"10s\"\nOnUnitActiveSec = \"15s\"";
+        const STOP: &str = "miosd portal-spec\"\nTimeoutStopSec = \"60s\"";
+        let strict = |table: &str, grants: &str| {
+            format!("{table}ProtectSystem = \"strict\"\nReadWritePaths = \"{grants}\"\n")
+        };
+        // Case, file, what is replaced by what in it, the faults wanted.
+        let rows: &[(&str, &str, &str, &str, &[&str])] = &[
+            ("the shipped settings", SSOT, "", "", &[]),
+            (
+                "a writer that a failing podman skips",
+                SSOT,
+                "ExecStopPost = \"-/usr/bin/miosd portal",
+                "ExecStartPost = \"-/usr/bin/miosd portal",
+                &[NO_WRITER],
+            ),
+            (
+                "a writer that can fail the unit",
+                SSOT,
+                "\"-/usr/bin/miosd portal",
+                "\"/usr/bin/miosd portal",
+                &[NO_WRITER],
+            ),
+            (
+                "no room for two probes",
+                SSOT,
+                "\nprobe_timeout_s = 20 ",
+                "\nprobe_timeout_s = 30 ",
+                &[NO_ROOM],
+            ),
+            (
+                "no time limit",
+                SSOT,
+                STOP,
+                "miosd portal-spec\"",
+                &[NO_ROOM],
+            ),
+            (
+                "a timer as slow as the limit",
+                SSOT,
+                EVERY,
+                "OnUnitActiveSec = \"2min\"",
+                &["the timer is slower than stale_after_s"],
+            ),
+            (
+                "a retired unit",
+                SSOT,
+                TIMER,
+                &format!("[units.\"mios-status-spec.timer\".Timer]\n{TIMER}"),
+                &["a retired mios-status-spec unit is back"],
+            ),
+            (
+                "another status directory",
+                TMPFILES,
+                "d /run/mios/status ",
+                "d /run/mios/status2 ",
+                &["tmpfiles does not make exactly snapshot_dir"],
+            ),
+            (
+                "a strict spec writer without the grant",
+                SSOT,
+                HOST,
+                &strict(HOST, "/run/other"),
+                &["the spec writer may not write snapshot_dir"],
+            ),
+            (
+                "a strict agents writer without the grant",
+                SSOT,
+                AGENTS,
+                &strict(AGENTS, "/run/other"),
+                &["the agents writer may not write snapshot_dir"],
+            ),
+            (
+                "a strict agents writer with the grant",
+                SSOT,
+                AGENTS,
+                &strict(AGENTS, "/run/other /run/mios/status"),
+                &[],
+            ),
+        ];
+        let text = |rel: &str| support::text(&shipped().join(rel)).unwrap();
+        let (ssot, tmpfiles) = (text(SSOT), text(TMPFILES));
+        for (case, file, from, to, want) in rows {
+            let plant = |rel: &str, text: &str| {
+                assert!(rel != *file || text.contains(from), "{case}: {from}");
+                let times = usize::from(rel == *file);
+                text.replacen(from, to, times)
+            };
+            let (ssot, tmpfiles) = (plant(SSOT, &ssot), plant(TMPFILES, &tmpfiles));
+            let dir = tree(&[&[(SSOT, &ssot), (TMPFILES, &tmpfiles)]]);
+            assert_eq!(status_writer_faults(dir.path()), *want, "{case}");
+        }
+    }
+
+    /// The Settings page's own code, run on the shipped mios.toml: which of these settings it shows.
+    #[test]
+    fn the_settings_page_offers_the_status_poll_rate_and_no_host_constant() {
+        const PAGE: &str = r##"
+import { readFileSync } from "node:fs";
+const [root, ...ids] = process.argv.slice(1);
+const toml = await import(root + "/usr/lib/mios/ts/portal/toml.ts");
+const page = await import(root + "/usr/lib/mios/ts/portal/settings.ts");
+const shipped = readFileSync(root + "/usr/share/mios/mios.toml", "utf8");
+const model = page.makeModel(shipped, toml.parseToml(shipped), null);
+for (const id of ids) {
+  const path = page.splitPath(id);
+  const mark = 'data-field="' + toml.pathId(path).replace(/"/g, "&quot;") + '"';
+  // A small table is shown on the page of the table above it.
+  const homes = [path.slice(0, -1), path.slice(0, -2)].map((p) => toml.pathId(p));
+  if (homes.some((home) => home && (page.settingsPage(model, "#", home, "", -1) || "").includes(mark))) console.log(id);
+}"##;
+        let keys = [
+            "snapshot_dir",
+            "repo_root",
+            "probe_timeout_s",
+            "request_timeout_s",
+            "refresh_s",
+        ];
+        let out = Command::new("node")
+            .args(["--no-warnings", "--input-type=module", "-e", PAGE, "--"])
+            .arg(shipped().canonicalize().unwrap())
+            .args(keys.map(|key| format!("portal.status.{key}")))
+            .output();
+        let out = match out {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                eprintln!("skipped: node is not installed");
+                return;
+            }
+            out => out.unwrap(),
+        };
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert_eq!(text(&out.stdout), "portal.status.refresh_s\n");
+    }
 }

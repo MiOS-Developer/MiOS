@@ -1,19 +1,13 @@
 # AI-hint: Pester characterization tests for MiOS.Console.psm1 console formatting module.
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-
-$scriptDir = $PSScriptRoot
-$consoleModulePath = Join-Path $scriptDir '../../automation/lib/MiOS.Console.psm1'
-
+# AI-related: automation/lib/MiOS.Console.psm1, automation/lib/MiOS.Toml.psm1
 Describe "MiOS.Console.psm1 Module" {
-    # Top-level Import-Module runs during Pester 5 DISCOVERY, not run; the
-    # imported commands are not reliably visible to the It blocks.
     BeforeAll {
-        # Pester 5 runs BeforeAll in a different scope from the
-        # discovery-phase top level, so recompute paths here.
-        $consoleModulePath = Join-Path $PSScriptRoot '../../automation/lib/MiOS.Console.psm1'
-        Import-Module $consoleModulePath -Force -Global
+        $script:Lib = Join-Path $PSScriptRoot '../../automation/lib'
+        # Another suite may have left its own settings reader behind.
+        Remove-Module MiOS.Console, MiOS.Toml -Force -ErrorAction SilentlyContinue
+        Import-Module (Join-Path $Lib 'MiOS.Console.psm1') -Force -Global
     }
+    AfterAll { Remove-Module MiOS.Console, MiOS.Toml -Force -ErrorAction SilentlyContinue }
 
     It "Should resolve palette RGB tuples" {
         $pal = Get-MiosPalette
@@ -24,5 +18,15 @@ Describe "MiOS.Console.psm1 Module" {
     It "Should format bold text" {
         $b = B "test"
         $b | Should -Match "test"
+    }
+
+    It "Should take a colour from the settings its caller registered" {
+        Remove-Module MiOS.Console, MiOS.Toml -Force -ErrorAction SilentlyContinue
+        Import-Module (Join-Path $Lib 'MiOS.Toml.psm1') -Force -Global -DisableNameChecking
+        Set-MiosTomlLayerProvider { [pscustomobject]@{ Path = 'case'; Tier = 'user'; Text = "[colors]`naccent = `"0A0B0C`"`n" } }
+        Import-Module (Join-Path $Lib 'MiOS.Console.psm1') -Force -Global
+        $pal = Get-MiosPalette
+        $pal.accent | Should -Be @(10, 11, 12)
+        $pal.error | Should -Be @(220, 39, 27)
     }
 }

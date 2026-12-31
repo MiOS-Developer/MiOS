@@ -277,5 +277,49 @@ fn test_walk_still_fails_unregistered_real_file() {
     assert!(!out.status.success(), "unregistered file must still fail");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("real-unregistered: Not registered in mios.toml [templates.*]"));
-    assert!(!stderr.contains("x~:"), "leftover must not be reported: {stderr}");
+    assert!(
+        !stderr.contains("x~:"),
+        "leftover must not be reported: {stderr}"
+    );
+}
+
+#[test]
+fn a_broken_template_is_refused_by_the_validator_of_its_type() {
+    const TOML: &str = "../mios.toml";
+    let source = get_repo_root().join("usr/share/mios");
+    #[rustfmt::skip]
+    let rows: [(&str, &str, &str, &[&str]); 11] = [
+        ("rust", "pub fn hello() {", "pub fn hello( {", &["rust", "unclosed"]),
+        ("typescript", "console.log(\"Hello", "console.log(\"Hello\n", &["typescript", "unterminated"]),
+        ("powershell", "param()", "param(", &["powershell", "unclosed"]),
+        ("systemd-unit", "[Service]", "[Servce]", &["systemd-unit", "unknown section"]),
+        ("systemd-unit", "Type=simple", "Type simple", &["systemd-unit", "not Key=Value"]),
+        ("quadlet-container", "Image={{image}}\n", "", &["quadlet-container", "Image="]),
+        ("adr", "## Decision", "## Decide", &["adr", "## Decision"]),
+        ("roadmap", "<!-- ROADMAP_INDEX_END -->", "", &["roadmap", "ROADMAP_INDEX"]),
+        // A type with neither a validator nor a reason to go without one.
+        (TOML, "\n[templates.rust]\n", "\n[templates.newtype]\nmatch = 'x'\n[templates.rust]\n",
+            &["newtype", "fail-closed"]),
+        (TOML, "\npam = \"PAM ", "\n# pam = \"PAM ", &["pam", "fail-closed"]),
+        (TOML, "[template_validation.unvalidated]\n",
+            "[template_validation.unvalidated]\nrust = 'x'\nyaml = ''\n",
+            &["stale allowlist entry", "no reason"]),
+    ];
+    for (file, old, new, wanted) in rows {
+        let fixture = fixture_root(&source);
+        let templates_dir = fixture.path().join("usr/share/mios/templates");
+        if new.contains("newtype") {
+            fs::write(templates_dir.join("newtype"), "x\n").unwrap();
+        }
+        let path = templates_dir.join(file);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(old), "{file} has no {old}");
+        fs::write(&path, text.replacen(old, new, 1)).unwrap();
+        let out = check(fixture.path());
+        let printed = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        assert_eq!(out.status.code(), Some(1), "{file}: {printed}");
+        for text in wanted {
+            assert!(printed.contains(text), "{file}: no {text} in {printed}");
+        }
+    }
 }

@@ -186,6 +186,13 @@ def _section_task_1712():
             env = dict(os.environ, MIOS_USR_DIR=str(d / "usr"), MIOS_TOML=str(toml),
                        MIOS_SBOM_PY_FREEZE_FILE=str(f), MIOS_SBOM_PY_ONLY="1",
                        MIOS_VERSION_OVERRIDE="9.9.9")
+            # The script starts the installed programs; here their places are taken by this checkout's.
+            built = os.environ.get("MIOS_MIOSD_BIN", "")
+            for name, code in (("MIOS_TOML_GET", f"exec bash '{ROOT}/tools/lib/native.sh' mios-toml-get"),
+                               ("MIOS_MIOSD_BIN", f"shift; MIOS_MIOSD_BIN='{built}' exec bash '{ROOT}/tools/lib/miosd.sh'")):
+                (d / name).write_text(f'#!/bin/sh\n{code} "$@"\n')
+                (d / name).chmod(0o755)
+                env[name] = str(d / name)
             p = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=120)
             art = d / "usr" / "artifacts" / "sbom"
             lock = art / "constraints.lock"

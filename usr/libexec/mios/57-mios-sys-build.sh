@@ -323,13 +323,13 @@ PYVERIFYFORGE
 SBOM_DIR="${SBOM_DIR:-/usr/share/mios/artifacts/sbom}"
 # Validate every local producer output before changing any SBOM or provenance file.
 _sbom_images=("localhost/mios-base:latest" "localhost/mios-sys:latest" "localhost/mios-cuda:latest"
-  "localhost/mios-piper:latest" "$_sunshine_image" "$_node_image" "$_native_image" "$_forge_image")
-_sbom_groups=(base sys cuda sys sys sys sys sys)
+  "localhost/mios-piper:latest" "$_sunshine_image" "$_node_image" "$_native_image" "$_forge_image"
+  "$_login_db_image")
+_sbom_groups=(base sys cuda sys sys sys sys sys sys)
 _sbom_digests=()
 for _image in "${_sbom_images[@]}"; do
     if ! _digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect "$_image" --format '{{.Digest}}')" \
         || [[ ! "$_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-_login_db_digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect "$_login_db_image" --format '{{.Digest}}')"
         log "ERROR: local producer image $_image has no valid SHA-256 digest; refusing SBOM update"
         exit 1
     fi
@@ -341,7 +341,6 @@ _native_digest="${_sbom_digests[6]}"; _forge_digest="${_sbom_digests[7]}"
 install -d -m 0755 "$SBOM_DIR"
 # Both spellings are emitted by the bake-plan generator; keep their verified
 # digests in sync so later plan regeneration cannot restore a placeholder.
-printf '%s\t%s\t%s\n' "$_login_db_image" "${_login_db_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
 _sbom_images+=("localhost/mios-sys" "localhost/mios-cuda")
 _sbom_groups+=(sys cuda)
 _sbom_digests+=("$_sys_digest" "$_cuda_digest")

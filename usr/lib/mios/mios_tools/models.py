@@ -38,6 +38,7 @@ class Migration(_Closed):
     use_rust_tune: Optional[StrictBool] = None
     use_rust_names_registry: Optional[StrictBool] = None
     use_rust_version_check: Optional[StrictBool] = None
+    use_rust_value_dup: Optional[StrictBool] = None
     use_rust_projector: Optional[StrictBool] = None
     rust_surfaces: Optional[List[str]] = None
     max_bash_scripts: Optional[int] = Field(default=None, ge=0)

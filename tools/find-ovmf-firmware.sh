@@ -1,6 +1,6 @@
 #!/bin/bash
 # AI-hint: Shared OVMF firmware library + discovery UI: finds OVMF CODE/VARS pairs under /usr/share, proves Secure Boot capability and enrollment from content (qemu descriptors, bounded EDK2 varstore parser) and rejects incompatible pairs.
-# AI-functions: find_vars_for_code, ovmf_share_root, ovmf_fwdesc_dir, ovmf_file_format, ovmf_descriptor_pairs, ovmf_vars_enrollment, ovmf_sb_capability, ovmf_pair_status, ovmf_enroll_with_virt_fw_vars, ovmf_install_verified_vars, ovmf_repair_menu
+# AI-functions: find_vars_for_code, ovmf_share_root, ovmf_fwdesc_dir, ovmf_file_format, ovmf_descriptor_pairs, ovmf_vars_enrollment, ovmf_step, ovmf_sb_capability, ovmf_pair_status, ovmf_enroll_with_virt_fw_vars, ovmf_install_verified_vars, ovmf_repair_menu
 #
 # Incompatible = a cross-build, size or format mismatch. Sourced by tools/get-secureboot-ovmf.sh,
 # tools/check-ovmf-enrollment.sh and tools/fix-ovmf-enrollment.sh; run directly for the discovery report.
@@ -33,6 +33,13 @@ NC='\033[0m'
 # Library (sourced by get-secureboot-ovmf.sh / check-ovmf-enrollment.sh /
 # fix-ovmf-enrollment.sh). Everything below is pure until ovmf_main runs.
 # ---------------------------------------------------------------------------
+
+OVMF_TOOLS=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+
+# A step of `miosd run mios-build-step` that reads firmware files; it never writes one.
+ovmf_step() {
+    "$OVMF_TOOLS/lib/miosd.sh" mios-build-step "$@"
+}
 
 ovmf_share_root() {
     echo "${OVMF_SHARE_ROOT:-/usr/share}"
@@ -72,38 +79,7 @@ ovmf_descriptor_pairs() {
     local desc_dir
     desc_dir=$(ovmf_fwdesc_dir)
     [ -d "$desc_dir" ] || return 0
-    python3 - "$desc_dir" <<'PYEOF' 2>/dev/null || true
-import glob, json, sys
-for p in sorted(glob.glob(sys.argv[1] + '/*.json')):
-    try:
-        d = json.load(open(p, encoding='utf-8'))
-    except Exception:
-        continue
-    if not isinstance(d, dict):
-        continue
-    m = d.get('mapping', {})
-    if not isinstance(m, dict):
-        continue
-    if m.get('device') != 'flash' or m.get('mode', 'split') != 'split':
-        continue
-    exe = m.get('executable', {}) or {}
-    nv = m.get('nvram-template', {}) or {}
-    if not isinstance(exe, dict) or not isinstance(nv, dict):
-        continue
-    code = exe.get('filename', '')
-    vars_ = nv.get('filename', '')
-    if not code or not vars_:
-        continue
-    formats = (exe.get('format'), nv.get('format'))
-    features = d.get('features', [])
-    if not all(fmt in ('raw', 'qcow2') for fmt in formats) or not isinstance(features, list) or not all(isinstance(item, str) and item and all(c.isalnum() or c in '-_' for c in item) for item in features):
-        continue
-    fields = [p, code, vars_, d.get('description', '')]
-    if not all(isinstance(item, str) and not any(c in item for c in '\t\r\n') for item in fields):
-        continue
-    feats = ','.join(sorted(features)) or '-'
-    print('\t'.join([p, code, vars_, feats, ':'.join(formats), d.get('description', '') or '-']))
-PYEOF
+    ovmf_step ovmf-descriptors "$desc_dir" 2>/dev/null || true
 }
 
 # Determine the enrollment state of a VARS file from its CONTENT.
@@ -141,154 +117,22 @@ ovmf_vars_enrollment() {
 ovmf_vars_enrollment_raw() {
     # Human-readable virt-fw-vars output lists names and cannot prove that a
     # variable is live, correctly namespaced, nonempty, and structurally valid.
-    # One parser owns this decision; a tool's successful print is no fallback.
-    ovmf_parse_varstore_python "$1"
+    # One bounded EDK2 parser owns this decision, for authenticated and standard GUID variable stores;
+    # a tool's successful print is no fallback. Runtime enforcement is not measured.
+    local state rc
+    state=$(ovmf_step ovmf-varstore "$1")
+    rc=$?
+    echo "${state:-UNKNOWN varstore parser not available}"
+    return "$rc"
 }
 
-# Bounded EDK2 parser for authenticated and standard GUID variable stores.
-# Enrollment and enable intent are offline evidence; runtime enforcement is not measured.
-ovmf_parse_varstore_python() {
-    if ! command -v python3 &>/dev/null; then
-        echo "UNKNOWN python3 not available for varstore parsing"
-        return 1
-    fi
-    python3 - "$1" <<'PYEOF'
-import struct, sys, uuid
-
-def report(state, detail):
-    print(f"{state} {detail}")
-    sys.exit(0 if state in ("ENROLLED", "BLANK") else 1)
-
-def guid(value):
-    return uuid.UUID(value).bytes_le
-
-try:
-    with open(sys.argv[1], 'rb') as stream:
-        d = stream.read(64 * 1024 * 1024 + 1)
-except OSError as error:
-    report('UNKNOWN', f'unreadable: {error}')
-if len(d) < 72 or len(d) > 64 * 1024 * 1024 or d[40:44] != b'_FVH':
-    report('UNKNOWN', 'invalid or unsupported firmware-volume image')
-fvlen, = struct.unpack_from('<Q', d, 32)
-hlen, = struct.unpack_from('<H', d, 48)
-if hlen < 72 or hlen % 2 or not hlen + 28 <= fvlen <= len(d):
-    report('UNKNOWN', 'truncated firmware volume or invalid header length')
-if d[54:56] != b'\x00\x02' or sum(struct.unpack_from('<' + 'H' * (hlen // 2), d)) & 0xffff:
-    report('UNKNOWN', 'invalid firmware-volume revision/checksum')
-total = 0
-for block_at in range(56, hlen-7, 8):
-    count, block_size = struct.unpack_from('<II', d, block_at)
-    if count == block_size == 0:
-        break
-    if not count or not block_size:
-        report('UNKNOWN', 'invalid firmware block map')
-    total += count * block_size
-else:
-    report('UNKNOWN', 'unterminated firmware block map')
-if total != fvlen:
-    report('UNKNOWN', 'firmware block map disagrees with volume length')
-size, = struct.unpack_from('<I', d, hlen + 16)
-end = hlen + size
-if size < 28 or end > fvlen or d[hlen+20:hlen+22] != b'\x5a\xfe':
-    report('UNKNOWN', 'truncated, unformatted, or unhealthy variable store')
-store_guid = d[hlen:hlen+16]
-if store_guid == guid('aaf32c78-947b-439a-a180-2e144ec37792'):
-    hdr, sizes_at, vendor_at = 60, 36, 44
-elif store_guid == guid('ddcf3616-3275-4164-98b6-fe85707ffe7d'):
-    hdr, sizes_at, vendor_at = 32, 8, 16
-else:
-    report('UNKNOWN', 'unsupported variable-store signature')
-p = (hlen + 28 + 3) & ~3
-active = {}
-while p < end:
-    if all(byte == 0xff for byte in d[p:end]):
-        break
-    if p + hdr > end or struct.unpack_from('<H', d, p)[0] != 0x55aa:
-        report('UNKNOWN', f'truncated or invalid variable header at {p:#x}')
-    state = d[p+2]
-    ns, ds = struct.unpack_from('<II', d, p + sizes_at)
-    data_at = p + hdr + ns
-    next_p = (data_at + ds + 3) & ~3
-    if ns < 2 or ns % 2 or ns > 4096 or ds > 262144 or data_at + ds > end:
-        report('UNKNOWN', f'invalid or truncated variable sizes at {p:#x}')
-    name_bytes = d[p+hdr:data_at]
-    try:
-        if name_bytes[-2:] != b'\x00\x00':
-            raise ValueError('missing terminator')
-        name = name_bytes[:-2].decode('utf-16-le')
-        if '\x00' in name:
-            raise ValueError('embedded terminator')
-    except (UnicodeDecodeError, ValueError):
-        report('UNKNOWN', f'invalid variable name at {p:#x}')
-    if state == 0x3f:  # VAR_ADDED; obsolete/header-only records are not keys.
-        key = (name, d[p+vendor_at:p+vendor_at+16])
-        if key in active:
-            report('UNKNOWN', f'ambiguous duplicate live variable {name}')
-        active[key] = (d[data_at:data_at+ds], struct.unpack_from('<I', d, p+4)[0])
-    elif state not in (0x3c, 0x3d, 0x3e, 0x7f):
-        report('UNKNOWN', f'unsupported variable state {state:#x}')
-    p = next_p
-
-global_guid = guid('8be4df61-93ca-11d2-aa0d-00e098032b8c')
-db_guid = guid('d719b2cb-3d3a-4596-a3bc-dad00e67656f')
-enable_guid = guid('f0a30bc7-af08-4556-99c4-001009c93a44')
-required = [('PK', global_guid), ('KEK', global_guid), ('db', db_guid)]
-seen = [name for name, vendor in required if (name, vendor) in active]
-if not seen:
-    report('BLANK', 'no live PK/KEK/db in their UEFI namespaces')
-if len(seen) != len(required):
-    report('UNKNOWN', 'incomplete live PK/KEK/db enrollment: ' + ','.join(seen))
-
-# EFI_SIGNATURE_LIST: strict bounds, complete nonempty entries, supported
-# signature types. Certificate parsing proves DER content, not trust policy.
-def validate_signatures(name, data):
-    offset, entries = 0, 0
-    rsa = guid('3c5766e8-269c-4e34-aa14-ed776e85b3b6')
-    x509 = guid('a5c059a1-94e4-4aa7-87b5-ab155c2bf072')
-    sha256 = guid('c1c41626-504c-4092-aca9-41f936934328')
-    while offset < len(data):
-        if offset + 28 > len(data):
-            report('UNKNOWN', f'{name} signature list header truncated')
-        kind = data[offset:offset+16]
-        size, header, signature = struct.unpack_from('<III', data, offset+16)
-        count_bytes = size - 28 - header
-        if size < 28 or header != 0 or signature <= 16 or count_bytes <= 0 or count_bytes % signature or offset + size > len(data):
-            report('UNKNOWN', f'{name} signature list size invalid')
-        if kind not in (rsa, x509, sha256) or (name == 'PK' and kind not in (rsa, x509)):
-            report('UNKNOWN', f'{name} unsupported signature type')
-        for entry in range(offset+28, offset+size, signature):
-            payload = data[entry+16:entry+signature]
-            if kind == rsa and (len(payload) != 256 or not any(payload) or not payload[-1] & 1):
-                report('UNKNOWN', f'{name} invalid RSA2048 entry')
-            if kind == sha256 and len(payload) != 32:
-                report('UNKNOWN', f'{name} invalid SHA256 entry')
-            if kind == x509:
-                try:
-                    from cryptography.x509 import load_der_x509_certificate
-                    load_der_x509_certificate(payload)
-                except (ImportError, ValueError):
-                    report('UNKNOWN', f'{name} certificate invalid or cryptography unavailable')
-            entries += 1
-        offset += size
-    if not entries or (name == 'PK' and entries != 1):
-        report('UNKNOWN', f'{name} must contain valid signature entries')
-
-for name, vendor in required:
-    data, attrs = active[(name, vendor)]
-    if not data or attrs & 0x27 != 0x27:
-        report('UNKNOWN', f'{name} empty or missing authenticated NV/BS/RT attributes')
-    validate_signatures(name, data)
-if ('dbx', db_guid) in active:
-    data, attrs = active[('dbx', db_guid)]
-    if data:
-        validate_signatures('dbx', data)
-if active.get(('SetupMode', global_guid), (b'\x00', 0))[0] != b'\x00':
-    report('UNKNOWN', 'SetupMode contradicts enrollment')
-enabled = active.get(('SecureBootEnable', enable_guid), active.get(('SecureBoot', global_guid), (None, 0)))[0]
-if enabled != b'\x01':
-    report('UNKNOWN', 'Secure Boot enable intent absent or disabled')
-report('ENROLLED', 'live authenticated PK+KEK+db signature lists and enable intent verified; runtime enforcement is not measured')
-PYEOF
+# Whether `qemu-img info` describes a qcow2 image of 1 byte to 64 MiB that reads no other file.
+ovmf_plain_qcow2() {
+    local get=("$OVMF_TOOLS/lib/native.sh" mios-toml-get --from - --value) read
+    read=$("${get[@]}" 'format?' <<< "$1" && "${get[@]}" 'backing-filename?' <<< "$1" \
+        && "${get[@]}" 'virtual-size?' <<< "$1") || return 1
+    # Compared as one text, because $() on one value would drop its closing line breaks.
+    [[ "$read" =~ ^qcow2$'\n\n'([1-9][0-9]{0,7})$ ]] && [ "${BASH_REMATCH[1]}" -le $((64 * 1024 * 1024)) ]
 }
 
 # Secure Boot CAPABILITY of a CODE image (distinct from enrollment!).
@@ -297,13 +141,12 @@ PYEOF
 # A name or firmware-volume signature alone cannot identify compiled features.
 ovmf_validate_image() {
     local image=$1 expected=$2 raw=$1 work="" info
-    command -v python3 &>/dev/null || { echo "REJECT PYTHON_MISSING"; return 1; }
     [ -f "$image" ] || { echo "REJECT IMAGE_MISSING"; return 1; }
     [ "$(ovmf_file_format "$image")" = "$expected" ] || { echo "REJECT FORMAT_MISMATCH"; return 1; }
     if [ "$expected" = qcow2 ]; then
         command -v qemu-img &>/dev/null || { echo "REJECT QCOW2_UNVERIFIED qemu-img missing"; return 1; }
         info=$(qemu-img info --output=json "$image" 2>/dev/null) || { echo "REJECT QCOW2_INVALID"; return 1; }
-        if ! python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("format")=="qcow2" and 0<d.get("virtual-size",0)<=64*1024*1024 and not d.get("backing-filename") else 1)' <<< "$info"; then
+        if ! ovmf_plain_qcow2 "$info"; then
             echo "REJECT QCOW2_BACKING_OR_FORMAT"; return 1
         fi
         qemu-img check -f qcow2 "$image" >/dev/null 2>&1 || { echo "REJECT QCOW2_METADATA"; return 1; }
@@ -312,37 +155,7 @@ ovmf_validate_image() {
         raw=$work
     fi
     local result rc
-    result=$(python3 - "$raw" <<'PYEOF'
-import struct, sys
-try:
-    with open(sys.argv[1], 'rb') as stream:
-        d=stream.read(64 * 1024 * 1024 + 1)
-    if not 72 <= len(d) <= 64 * 1024 * 1024 or d[40:44] != b'_FVH':
-        raise ValueError('invalid firmware-volume signature/size')
-    length,=struct.unpack_from('<Q',d,32)
-    header,=struct.unpack_from('<H',d,48)
-    if not 72 <= header <= length <= len(d) or header % 2 or d[54:56] != b'\x00\x02':
-        raise ValueError('invalid firmware-volume bounds/revision')
-    if sum(struct.unpack_from('<'+'H'*(header//2),d)) & 0xffff:
-        raise ValueError('invalid firmware-volume checksum')
-    total=0
-    for p in range(56,header-7,8):
-        count,size=struct.unpack_from('<II',d,p)
-        if count==size==0:
-            break
-        if not count or not size:
-            raise ValueError('invalid block map')
-        total += count * size
-    else:
-        raise ValueError('unterminated block map')
-    if total != length:
-        raise ValueError('block map disagrees with volume length')
-    print('OK verified firmware-volume header and block map')
-except (OSError, ValueError, struct.error) as error:
-    print(f'REJECT INVALID_FIRMWARE {error}')
-    sys.exit(1)
-PYEOF
-)
+    result=$(ovmf_step ovmf-volume "$raw")
     rc=$?
     [ -z "$work" ] || rm -f -- "$work"
     echo "${result:-REJECT IMAGE_UNVERIFIABLE}"

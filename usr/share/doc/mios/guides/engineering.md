@@ -55,9 +55,10 @@ when adding new scripts. See `CLAUDE.md` for the sub-phase ranges.
 
 > **Inference note.** MiOS no longer bakes or runs Ollama. Local inference and
 > embeddings are served by `mios-llm-light` (llama.cpp behind the upstream
-> llama-swap proxy image, port key `llm_light`), with optional heavy GPU lanes
-> (`mios-llm-heavy`, vLLM, port key `vllm`; `mios-llm-heavy-alt`, SGLang, port
-> key `sglang`). Any historical "ollama-prep" model-bake step is retired — model
+> llama-swap proxy image, port key `llm_light`), with one optional heavy GPU lane
+> (`mios-llm-heavy`, port key `llm_heavy`, `8520`; `[ai].heavy_engine` defaults
+> to `"auto"` using `llama.cpp`, with `"llamacpp"`, `"llamacpp-vulkan"`, `"vllm"`,
+> and `"sglang"` options). Any historical "ollama-prep" model-bake step is retired — model
 > provisioning now targets the GGUF map at
 > `usr/share/mios/llamacpp/mios-llm-light.yaml`.
 
@@ -101,7 +102,7 @@ before `automation/build.sh` runs.
 - No `--squash-all` -- strips OCI metadata (`ostree.final-diffid`) bootc/BIB need.
 - Kernel rule: only add `kernel-modules-extra`, `kernel-devel`, `kernel-headers`,
   `kernel-tools`. Never upgrade `kernel`/`kernel-core` in-container --
-  `automation/01-repos.sh:65,68` excludes them explicitly.
+  `automation/05-repos.sh` excludes them explicitly.
 - dnf option: `install_weak_deps=False` (underscore). `install_weakdeps` is
   silently ignored by dnf5.
 
@@ -144,9 +145,10 @@ and tool talks to one brain.
   the agent-pipe (port key `agent_pipe`) → the MiOS-Hermes gateway (port key
   `hermes`, sessions / tool-calling / skills) → the inference lanes
   (`mios-llm-light` on the `llm_light` port for everyday models *and*
-  embeddings via `nomic-embed-text`/`/v1/embeddings`; the gated heavy lanes
-  `mios-llm-heavy` vLLM on the `vllm` port and `mios-llm-heavy-alt` SGLang on
-  the `sglang` port). The prefilter (port key `prefilter`), Open WebUI
+  embeddings via `nomic-embed-text`/`/v1/embeddings`; the one gated heavy lane
+  `mios-llm-heavy` on port key `llm_heavy`, `8520`, with engine selected by
+  `[ai].heavy_engine`: `"auto"` default using `llama.cpp`, or `"llamacpp"`,
+  `"llamacpp-vulkan"`, `"vllm"`, `"sglang"`). The prefilter (port key `prefilter`), Open WebUI
   front-end (port key `open_webui`), and SearXNG search (port key `searxng`)
   round out the surface. The point of LAW 5 is that any OpenAI-API-compatible
   client speaks to this whole chain without knowing which lane answered.

@@ -39,6 +39,8 @@ logging.basicConfig(
     format="[mios-agent-pipe] %(asctime)s %(levelname)s %(message)s",
     stream=sys.stdout,
 )
+from mios_pipe.redact import redact_log_handlers  # noqa: E402
+redact_log_handlers()
 log = logging.getLogger("mios-agent-pipe")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -5082,6 +5084,7 @@ def main() -> int:
                 proxy_headers=False,    # TailnetSignIn reads them
                 http=http_cls,
                 log_level="info",
+                log_config=None,    # through the root handler, which redacts
                 access_log=False,
                 **ws_ping,
             )
@@ -5095,6 +5098,7 @@ def main() -> int:
             port=PORT,
             http=http_cls,
             log_level="info",
+            log_config=None,    # through the root handler, which redacts
             access_log=False,
             **ws_ping,
         )
@@ -5117,6 +5121,7 @@ def main() -> int:
                     uds=uds_path,
                     http=http_cls,
                     log_level="info",
+                    log_config=None,    # through the root handler, which redacts
                     access_log=False,
                     **ws_ping,
                 )

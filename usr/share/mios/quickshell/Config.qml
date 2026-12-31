@@ -420,6 +420,7 @@ QS.ShellRoot {
     MiOS.OskBridge {
         id: oskBridge
         serving: MiOS.DockConfig.loaded && MiOS.DockConfig.oskEnabled
+        onPhone: !!Hyprland.focusedMonitor && MiOS.Mobile.onPhone(Hyprland.focusedMonitor.name)
         keyboardVisible: oskPresentation.routeVisible
         onFieldActiveChanged: shellRoot.oskDismissed = false
         onActivationGenerationChanged: if (active) shellRoot.oskDismissed = false

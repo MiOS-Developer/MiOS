@@ -36,32 +36,19 @@ while [ $# -gt 0 ]; do
 done
 case "$store" in root|user) ;; *) echo "ps5-verify-image: --store must be root or user" >&2; exit 2 ;; esac
 
+ps5get() { "$here/lib/native.sh" mios-toml-get --from "$config" "$@"; }
+
 ps5cfg() { # key default  (env MIOS_PS5_<KEY> wins, then the TOML [ps5] table)
     local env="MIOS_PS5_$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')"
     if [ -n "${!env:-}" ]; then printf '%s' "${!env}"; return; fi
-    python3 -I - "$config" "$1" "$2" <<'PY'
-import sys, tomllib
-try:
-    with open(sys.argv[1], "rb") as fh:
-        v = tomllib.load(fh).get("ps5", {}).get(sys.argv[2])
-except (OSError, tomllib.TOMLDecodeError):
-    v = None
-print(sys.argv[3] if v in (None, "") else v, end="")
-PY
+    local value; value="$(ps5get --value "ps5.$1" "")"
+    printf '%s' "${value:-$2}"
 }
 
 root_label="$(ps5cfg root_label mios-ps5-m2)"
 rescue_label="$(ps5cfg rescue_label mios-ps5-rescue)"
 [ -n "$image" ] || image="$(ps5cfg image localhost/mios-ps5:latest)"
-read -r -a kargs_want < <(python3 -I - "$config" <<'PY'
-import sys, tomllib
-try:
-    with open(sys.argv[1], "rb") as fh:
-        print(" ".join(tomllib.load(fh).get("ps5", {}).get("kargs", [])))
-except (OSError, tomllib.TOMLDecodeError):
-    print("")
-PY
-)
+read -r -d '' -a kargs_want < <(ps5get --lines ps5.kargs)
 
 scratch="$(mktemp -d "${MIOS_PS5_VERIFY_TMP:-${TMPDIR:-/var/tmp}}/ps5-verify.XXXXXX")" || exit 2
 mounted=""
@@ -257,6 +244,7 @@ check boot-labels labels
 kargs_check() {
     local f="$R/usr/lib/bootc/kargs.d/10-mios-ps5.toml" k miss=""
     [ -s "$f" ] || { echo "missing usr/lib/bootc/kargs.d/10-mios-ps5.toml"; return 1; }
+    [ "${#kargs_want[@]}" -gt 0 ] || { echo "no [ps5].kargs in $config"; return 1; }
     for k in "${kargs_want[@]}"; do grep -qF "\"$k\"" "$f" || miss+=" $k"; done
     [ -z "$miss" ] || { echo "kargs missing:$miss"; return 1; }
     echo "${#kargs_want[@]} [ps5].kargs present"

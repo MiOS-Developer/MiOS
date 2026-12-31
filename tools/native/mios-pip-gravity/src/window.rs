@@ -123,7 +123,12 @@ fn tag_op(tag: &str, on: bool) -> String {
         q(&format!("{}{tag}", if on { "+" } else { "-" }))
     )
 }
-pub fn plan(w: &Value, mode: &str, pip_width: f64) -> Result<Option<String>, String> {
+pub fn plan(
+    w: &Value,
+    mode: &str,
+    pip_width: f64,
+    anchor: Option<(i64, i64)>,
+) -> Result<Option<String>, String> {
     let id = Identity::read(w)?;
     let managed = has_tag(w, MANAGED);
     let on = match mode {
@@ -150,6 +155,9 @@ pub fn plan(w: &Value, mode: &str, pip_width: f64) -> Result<Option<String>, Str
         lua += &format!(
             "dispatch(hl.dsp.window.resize({{window=target,x={width},y={height},exact=true}}));"
         );
+        if let Some((x, y)) = anchor {
+            lua += &format!("dispatch(hl.dsp.window.move({{window=target,x={x},y={y}}}));");
+        }
         lua += &tag_op(MANAGED, true);
         lua += &tag_op(OPT_OUT, false);
         lua += "dispatch(hl.dsp.window.alter_zorder({window=target,mode='top'}));";
@@ -315,18 +323,21 @@ mod tests {
     #[test]
     fn toggle_keeps_original_flags_and_geometry_on_the_window() {
         let mut w = win();
-        let on = plan(&w, "on", 460.0).unwrap().unwrap();
+        let on = plan(&w, "on", 460.0, Some((1452, 8))).unwrap().unwrap();
         assert!(on.contains("mios-pip-origin:1:0:0:120:180:960:692"));
+        assert!(on.contains("move({window=target,x=1452,y=8})"));
         w["tags"] = json!([MANAGED, Origin::from_window(&w).unwrap().tag()]);
-        let off = plan(&w, "off", 460.0).unwrap().unwrap();
+        let off = plan(&w, "off", 460.0, None).unwrap().unwrap();
         assert!(off.contains("x=960,y=692"));
         assert!(off.contains("x=120,y=180"));
-        assert!(plan(&w, "on", 460.0).unwrap().is_none());
+        assert!(plan(&w, "on", 460.0, None).unwrap().is_none());
     }
     #[test]
     fn any_window_maximized_tiled_and_floating_transition_cleanly() {
         let mut max_tiled = json!({"address":"0x5590a3d0d680","pid":5112,"stableId":"18000001","at":[0,0],"size":[1920,1080],"floating":false,"pinned":false,"fullscreen":1,"tags":[]});
-        let on_max = plan(&max_tiled, "on", 460.0).unwrap().unwrap();
+        let on_max = plan(&max_tiled, "on", 460.0, Some((1452, 8)))
+            .unwrap()
+            .unwrap();
         assert!(on_max.contains("mode='maximized',action='unset'"));
         assert!(on_max.contains("mode='fullscreen',action='unset'"));
         assert!(on_max.contains("float({window=target,action='enable'})"));
@@ -337,7 +348,7 @@ mod tests {
         assert!(on_max.contains("alter_zorder({window=target,mode='top'})"));
 
         max_tiled["tags"] = json!([MANAGED, "mios-pip-origin:0:0:1:0:0:1920:1080"]);
-        let off_max = plan(&max_tiled, "off", 460.0).unwrap().unwrap();
+        let off_max = plan(&max_tiled, "off", 460.0, None).unwrap().unwrap();
         assert!(off_max.contains("pin({window=target,action='disable'})"));
         assert!(off_max.contains("resize({window=target,x=1920,y=1080,exact=true})"));
         assert!(off_max.contains("move({window=target,x=0,y=0})"));
@@ -348,26 +359,28 @@ mod tests {
         assert!(off_max.contains("+mios-pip-disabled"));
 
         let mut fs_win = json!({"address":"0x5590a3d0d680","pid":5112,"stableId":"18000001","at":[0,0],"size":[2560,1440],"floating":false,"pinned":false,"fullscreen":2,"tags":[]});
-        let on_fs = plan(&fs_win, "on", 460.0).unwrap().unwrap();
+        let on_fs = plan(&fs_win, "on", 460.0, Some((2092, 8)))
+            .unwrap()
+            .unwrap();
         assert!(on_fs.contains("mode='maximized',action='unset'"));
         assert!(on_fs.contains("mode='fullscreen',action='unset'"));
         assert!(on_fs.contains("mios-pip-origin:0:0:2:0:0:2560:1440"));
 
         fs_win["tags"] = json!([MANAGED, "mios-pip-origin:0:0:2:0:0:2560:1440"]);
-        let off_fs = plan(&fs_win, "off", 460.0).unwrap().unwrap();
+        let off_fs = plan(&fs_win, "off", 460.0, None).unwrap().unwrap();
         assert!(off_fs.contains("fullscreen({window=target,mode='fullscreen',action='set'})"));
         assert!(off_fs.contains("float({window=target,action='disable'})"));
 
         let unmanaged = json!({"address":"0x5590a3d0d680","pid":5112,"stableId":"18000001","at":[0,0],"size":[1920,1080],"floating":false,"pinned":false,"fullscreen":1,"tags":[]});
-        let on_alias_pin = plan(&unmanaged, "pin", 460.0).unwrap().unwrap();
-        let on_alias_enable = plan(&unmanaged, "enable", 460.0).unwrap().unwrap();
+        let on_alias_pin = plan(&unmanaged, "pin", 460.0, None).unwrap().unwrap();
+        let on_alias_enable = plan(&unmanaged, "enable", 460.0, None).unwrap().unwrap();
         assert_eq!(
             on_alias_pin,
-            plan(&unmanaged, "on", 460.0).unwrap().unwrap()
+            plan(&unmanaged, "on", 460.0, None).unwrap().unwrap()
         );
         assert_eq!(
             on_alias_enable,
-            plan(&unmanaged, "on", 460.0).unwrap().unwrap()
+            plan(&unmanaged, "on", 460.0, None).unwrap().unwrap()
         );
     }
 }

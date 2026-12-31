@@ -625,9 +625,21 @@ fn main(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    /// 1.5 s of the phrase's four sounds (`wake`) or of a steady harmonic voice, over a hiss.
-    fn signal(wake: bool) -> Vec<u8> {
-        let (mut seed, count) = (1u32, 24000);
+    #[derive(Clone, Copy, PartialEq)]
+    enum Sound {
+        /// The phrase's four sounds.
+        Phrase,
+        /// A steady harmonic voice.
+        Voice,
+        /// Mains hum, as from a fan.
+        Hum,
+        /// Nothing but the hiss.
+        Hiss,
+    }
+
+    /// 16-bit samples of a sound over a hiss of this loudness.
+    fn signal(sound: Sound, seconds: f64, loudness: f64) -> Vec<u8> {
+        let (mut seed, count) = (1u32, (seconds * RATE as f64) as u32);
         let mut bytes = Vec::new();
         for i in 0..count {
             seed = seed.wrapping_mul(1103515245).wrapping_add(12345) & 0x7fff_ffff;
@@ -635,7 +647,11 @@ mod tests {
             let at = i as f64 / f64::from(count);
             let tone = |hz: f64| (2.0 * PI * hz * i as f64 / RATE as f64).sin();
             let swell = |from: f64, length: f64| (PI * (at - from) / length).sin();
-            let value = if !wake {
+            let value = if sound == Sound::Hiss {
+                0.0
+            } else if sound == Sound::Hum {
+                0.04 * tone(120.0) + 0.02 * tone(60.0)
+            } else if sound == Sound::Voice {
                 let voice = tone(130.0) + 0.7 * tone(260.0) + 0.5 * tone(390.0);
                 (voice + 0.8 * tone(800.0) + 0.6 * tone(1200.0)) * 0.25 * swell(0.0, 1.0).powi(2)
             } else if at < 0.25 {
@@ -650,7 +666,7 @@ mod tests {
                 let hiss = 0.4 * tone(600.0) + 0.56 * noise + 0.24 * tone(6000.0);
                 hiss * swell(0.75, 0.25) * 0.35
             };
-            let sample = ((value + noise * 0.02) * 32767.0 + 0.5).floor() as i16;
+            let sample = ((value + noise * loudness) * 32767.0 + 0.5).floor() as i16;
             bytes.extend(sample.to_le_bytes());
         }
         bytes
@@ -689,7 +705,7 @@ mod tests {
 
     #[test]
     fn the_phrase_is_found_in_audio_files() {
-        let raw = signal(true);
+        let raw = signal(Sound::Phrase, 1.5, 0.02);
         let phrase = report(&raw, THRESHOLD).unwrap();
         let found = heard(&phrase);
         // The scores of the Python version for the same samples.
@@ -708,7 +724,7 @@ mod tests {
         }
         let stereo: Vec<u8> = raw.chunks(2).flat_map(|s| [s, s].concat()).collect();
         let scan = |bytes: &[u8], threshold| report(bytes, threshold).unwrap();
-        let voice = scan(&signal(false), THRESHOLD);
+        let voice = scan(&signal(Sound::Voice, 1.5, 0.02), THRESHOLD);
         for (label, result, expected) in [
             ("mono", &scan(&wave(1, 16, &raw), THRESHOLD), &found[..]),
             ("stereo", &scan(&wave(2, 16, &stereo), THRESHOLD), &found),
@@ -750,6 +766,77 @@ mod tests {
         ] {
             assert_eq!(wave_data(bytes), expected, "{label}");
         }
+    }
+
+    /// The status after the last frame of these samples.
+    fn last(samples: &[u8]) -> Status {
+        let mut pipeline = Pipeline::new(THRESHOLD, VAD_THRESHOLD);
+        for frame in samples.as_chunks::<{ FRAME * 2 }>().0 {
+            pipeline.process(from_fn(|i| {
+                f64::from(i16::from_le_bytes([frame[2 * i], frame[2 * i + 1]])) / 32768.0
+            }));
+        }
+        pipeline.finish()
+    }
+
+    #[test]
+    fn noise_and_other_speech_are_told_from_the_phrase() {
+        for step in 0..5 {
+            let (seconds, hiss) = (1.3 + 0.05 * step as f64, 0.01 + 0.006 * step as f64);
+            let result = report(&signal(Sound::Phrase, seconds, hiss), 0.55).unwrap();
+            assert!(!heard(&result).is_empty(), "{seconds} s with hiss {hiss}");
+            let Some(Json::List(events)) = result.get("detections") else {
+                panic!("no detections list");
+            };
+            let shown =
+                ["event", "model"].map(|key| events[0].get(key).unwrap().dumps(false, true));
+            assert_eq!(shown, [r#""wakeword_detected""#, r#""Hey MiOS""#]);
+            assert!(matches!(events[0].get("timestamp"), Some(Json::Float(at)) if *at > 1e9));
+        }
+        for (label, sound, loudness) in [
+            ("voice", Sound::Voice, 0.03),
+            ("hum", Sound::Hum, 0.03),
+            ("near silence", Sound::Hiss, 0.0015),
+        ] {
+            let result = report(&signal(sound, 1.2, loudness), THRESHOLD).unwrap();
+            assert_eq!(heard(&result), [], "{label}");
+        }
+
+        let frame = FRAME * 2;
+        let quiet = |frames: usize| [3u8, 0].repeat(FRAME * frames);
+        let voice = signal(Sound::Voice, 0.5, 0.02);
+        let middle = voice.len() / 4 * 2;
+        let word = &voice[middle..middle + frame];
+        let after = |frames| [word, &quiet(frames)].concat();
+        for (label, samples, active, probability) in [
+            ("silence", &quiet(1)[..], false, 0.0..0.2),
+            ("hum", &signal(Sound::Hum, 0.03, 0.03), false, 0.0..0.5),
+            ("rising voice", &voice[..middle], true, 0.5..1.0),
+            ("one frame of voice", word, true, 0.5..1.0),
+            ("a short gap", &after(1), true, 0.0..0.2),
+            ("the longest gap", &after(HANGOVER as usize), true, 0.0..0.2),
+            (
+                "the voice ended",
+                &after(HANGOVER as usize + 1),
+                false,
+                0.0..0.2,
+            ),
+        ] {
+            let status = last(samples);
+            assert_eq!(status.vad_active, active, "{label}");
+            let seen = status.vad_probability;
+            assert!(probability.contains(&seen), "{label}: {seen}");
+        }
+
+        // Noise loses more than 1 dB on average; a voice keeps more than a tenth of its energy.
+        let hum = signal(Sound::Hum, 0.3, 0.08);
+        let losses = (1..=10).map(|frames| last(&hum[..frames * frame]).denoise_db);
+        assert!(losses.sum::<f64>() / 10.0 > 1.0);
+        assert!(last(word).denoise_db < 10.0);
+
+        // Nothing carries over to the next run.
+        let fresh = last(&[]);
+        assert_eq!((fresh.frames, fresh.denoise_db), (0, 0.0));
     }
 
     #[test]

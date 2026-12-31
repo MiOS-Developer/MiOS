@@ -625,7 +625,7 @@ fn owui(database: &str) -> Sqlite<'_> {
 }
 
 /// A consistent copy of Open WebUI's database, taken while Open WebUI writes, private to root. Returns its path; the
-/// newest `keep` copies are kept (0 keeps all).
+/// newest `keep` copies are kept (0 keeps all). One that is not complete has another name and does not count.
 pub fn backup(database: &str, folder: &str, keep: usize) -> Outcome<String> {
     let folder = Path::new(folder);
     if let Some(parent) = folder.parent() {
@@ -637,23 +637,39 @@ pub fn backup(database: &str, folder: &str, keep: usize) -> Outcome<String> {
         .create(folder)?;
     fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
     let (prefix, form) = ("webui.db.", "%Y%m%dT%H%M%S%6fZ");
-    let target = folder.join(format!("{prefix}{}", chrono::Utc::now().format(form)));
+    let now = chrono::Utc::now();
+    let target = folder.join(format!("{prefix}{}", now.format(form)));
+    let part = std::path::PathBuf::from(format!("{}.part", target.display()));
     // SQLite writes a journal beside the copy, and leaves it when the disk is full or this process dies.
     let journal = |copy: &Path| fs::remove_file(format!("{}-journal", copy.display()));
     let mut new = fs::OpenOptions::new();
-    new.write(true).create_new(true).mode(0o600).open(&target)?;
-    let copied = owui(database).copy_to(&target);
+    new.write(true).create_new(true).mode(0o600).open(&part)?;
+    let copied = owui(database).copy_to(&part);
     if let Err(wrong) = copied {
-        let _ = (fs::remove_file(&target), journal(&target));
+        let _ = (fs::remove_file(&part), journal(&part));
         return Err(format!("{database} cannot be copied: {wrong}").into());
     }
-    let mut old: Vec<_> = fs::read_dir(folder)?
-        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-        .filter(|name| {
-            let stamp = name.strip_prefix(prefix);
-            stamp.is_some_and(|s| chrono::NaiveDateTime::parse_from_str(s, form).is_ok())
-        })
-        .collect();
+    fs::rename(&part, &target)?;
+    File::open(folder)?.sync_all()?;
+    let made = |stamp: &str| chrono::NaiveDateTime::parse_from_str(stamp, form).ok();
+    let mut old = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let Ok(name) = entry?.file_name().into_string() else {
+            continue;
+        };
+        let Some(stamp) = name.strip_prefix(prefix) else {
+            continue;
+        };
+        if made(stamp).is_some() {
+            old.push(name);
+        } else if let Some(begun) = stamp.strip_suffix(".part").and_then(made) {
+            // Another run may be busy with a newer one.
+            if now.naive_utc() - begun > chrono::TimeDelta::days(1) {
+                let left = folder.join(&name);
+                let _ = (journal(&left), fs::remove_file(&left));
+            }
+        }
+    }
     old.sort_unstable();
     if keep > 0 {
         for name in &old[..old.len().saturating_sub(keep)] {
@@ -1163,10 +1179,17 @@ mod tests {
         let (beside, other) = (format!("{good}-journal"), format!("{copies}/webui.db.mine"));
         fs::write(&beside, "x").unwrap();
         fs::write(&other, "x").unwrap();
+        // An unfinished copy never counts. It goes after a day: a newer one may still be written.
+        let busy = format!("{copies}/webui.db.99990101T000000000000Z.part");
+        fs::write(&busy, "x").unwrap();
+        for end in ["", "-journal"] {
+            let dead = format!("{copies}/webui.db.20200101T000000000000Z.part{end}");
+            fs::write(dead, "x").unwrap();
+        }
         let second = backup(&database, &copies, 2).unwrap();
-        let kept = [good, beside, second.clone(), other.clone()];
+        let kept = [good, beside, second.clone(), other.clone(), busy.clone()];
         assert_eq!(there(), kept.into());
         let third = backup(&database, &copies, 2).unwrap();
-        assert_eq!(there(), [second, third, other].into());
+        assert_eq!(there(), [second, third, other, busy].into());
     }
 }

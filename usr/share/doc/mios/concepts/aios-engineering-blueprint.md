@@ -34,8 +34,8 @@ unified + least-privileged.
 | Tool Manager (per-verb conflict/parallel-limit) | `mios_toolconflict.py` `ConflictGate` (per-verb Semaphore + conflict_group mutex; deadlock-free fixed acquire order) | wired-live |
 | Access Manager (PDP: RBAC + HITL + risk tier) | `mios_pdp.py` `resolve_ceiling()` fail-closed; gates surface-build **and** dispatch | wired-live |
 | Inference lanes (LiteLLM-shaped resolver) | `mios_lanes.py` `LaneResolver` + `[ai].heavy_engine` collapsing SGLang/vLLM/light; TTL health cache + per-lane cooldown, never 404s | wired-live |
-| Immutable OS (bootc/ostree/composefs) | `Containerfile` single-stage bootc + bound-images bake; `kargs.d/*.toml`; `automation/40-composefs-verity.sh` ([security].composefs_mode) | wired-live |
-| Multi-vendor GPU passthrough (CDI/VFIO) | `automation/41-gpu-cdi-toolkits.sh` (amd-ctk + intel-cdi), `35-gpu-passthrough.sh` (VFIO), kargs `iommu=pt`; `mios-cdi-detect` | wired-live |
+| Immutable OS (bootc/ostree/composefs) | `Containerfile` single-stage bootc + bound-images bake; `kargs.d/*.toml`; `automation/77-composefs-verity.sh` ([security].composefs_mode) | wired-live |
+| Multi-vendor GPU passthrough (CDI/VFIO) | `automation/25-gpu-cdi-toolkits.sh` (amd-ctk + intel-cdi), `23-gpu-passthrough.sh` (VFIO), kargs `iommu=pt`; `mios-cdi-detect` | wired-live |
 | Three-projection capability surface (verbs/MCP/A2A) | `mios.toml [verbs.*]` SSOT → MCP (`ai/v1/mcp.json`, opt-in) + A2A (`[agents.*]`); `mios_manifest.py` projection | wired-live; **unify recipes/skills DAG pending — WS-2/#11** |
 | Unified endpoint orchestrator | `mios-agent-pipe.service` (port key `agent_pipe`, Law-5 `MIOS_AI_ENDPOINT`); refine→route→council→dispatch→verify→polish | wired-live |
 

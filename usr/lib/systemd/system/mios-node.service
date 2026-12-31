@@ -21,6 +21,7 @@ Environment=MIOS_LOG_LEVEL=info
 LimitNOFILE=65536
 NoNewPrivileges=true
 ProtectSystem=strict
+StateDirectory=mios/node
 PrivateTmp=true
 
 [Install]

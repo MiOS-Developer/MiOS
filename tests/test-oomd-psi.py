@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-# AI-hint: Automated unit test suite for Systemd OOMD PSI Memory Pressure & Service Protection (task_595, task_596).
+# AI-hint: Automated unit test suite for Systemd OOMD PSI Memory Pressure & Service Protection.
 # AI-related: usr/libexec/mios/kernel/oomd_psi.py, tests/test-oomd-psi.py
 """Automated unit test suite for MiOS Systemd OOMD PSI Manager."""
 
+import json
 import os
+import subprocess
 import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "usr", "libexec", "mios", "kernel"))
 
+import oomd_psi
 from oomd_psi import OOMDPressureManager
 
 class TestOOMDPSI(unittest.TestCase):
@@ -34,6 +37,19 @@ class TestOOMDPSI(unittest.TestCase):
         )
         self.assertEqual(act.action_taken, "kill")
         self.assertEqual(act.victim_unit, "worker-build.service")
+
+    def test_eviction_is_logged_with_its_cgroup(self):
+        self.mgr.evaluate_pressure_stall("subagent.slice", 90.0, ["worker-ai.service"], duration_sec=1.2)
+        event = self.mgr.get_logged_events()[0]
+        self.assertEqual((event["event_type"], event["psi_pct"]), ("OOM_EVICTION", 90.0))
+        self.assertIn("subagent.slice/worker-ai.service", event["attribution"])
+
+    def test_balloon_simulation(self):
+        out = subprocess.run([sys.executable, oomd_psi.__file__, "--test-balloon", "--slice", "subagent.slice", "--victim",
+                              "worker-balloon.service", "--pressure", "95.0"], capture_output=True, text=True, check=True).stdout
+        data = json.loads(out)
+        self.assertLess(data["eviction_duration_sec"], 5.0)
+        self.assertTrue(data["victim_evicted"] and data["protected_services_intact"])
 
 if __name__ == "__main__":
     unittest.main()

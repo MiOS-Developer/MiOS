@@ -17,6 +17,9 @@ pub enum Action {
     Render,
     /// Load the rules, or remove them when mode is off
     Apply,
+    /// Attach the services that run now, keeping the counters. Their units may lack NFTSet=: container
+    /// files are written with the image, not by an install onto a running machine.
+    Join,
     /// Remove the rules
     Remove,
 }
@@ -164,6 +167,19 @@ pub fn render(m: &Matrix, running: &dyn Fn(&str) -> bool) -> String {
     out
 }
 
+/// Puts exactly the running services in their sets, in one step.
+fn join(m: &Matrix, running: &dyn Fn(&str) -> bool) -> String {
+    let mut out = String::new();
+    for source in m.allow.keys() {
+        let set = format!("inet {TABLE} {}", set_name(source));
+        let _ = writeln!(out, "flush set {set}");
+        if running(source) {
+            let _ = writeln!(out, "add element {set} {{ \"{SLICE}/{}\" }}", unit(source));
+        }
+    }
+    out
+}
+
 fn is_running(source: &str) -> bool {
     Path::new("/sys/fs/cgroup")
         .join(SLICE)
@@ -197,8 +213,15 @@ pub fn run(doc: &toml::Value, action: Action) -> Result<i32, String> {
             println!("[isolation] removed");
         }
         Action::Render => print!("{}", render(&parse(doc)?, &is_running)),
-        Action::Apply => {
+        Action::Apply | Action::Join => {
             let m = parse(doc)?;
+            // Rules that are missing or name other services are loaded whole instead.
+            if matches!(action, Action::Join)
+                && (m.mode == Mode::Off
+                    || tool("nft", &["-f", "-"], &join(&m, &is_running)).is_ok())
+            {
+                return Ok(0);
+            }
             if let Err(e) = tool("nft", &["-f", "-"], &render(&m, &is_running)) {
                 return match impossible() {
                     Some(why) if m.mode == Mode::Observe => {
@@ -304,6 +327,17 @@ mod tests {
         assert!(!observe.contains("reject") && !observe.contains("drop"));
         assert!(render_mode("enforce").contains("counter reject with tcp reset"));
         assert!(!render_mode("off").contains("chain"));
+    }
+
+    #[test]
+    fn join_attaches_what_runs_and_drops_what_stopped() {
+        let m = parse(&doc("observe", "db_a = [\"db\"]\nweb = []")).expect("m");
+        assert_eq!(
+            join(&m, &|s| s == "db_a"),
+            "flush set inet mios_isolation svc_db_a\n\
+             add element inet mios_isolation svc_db_a { \"system.slice/mios-db-a.service\" }\n\
+             flush set inet mios_isolation svc_web\n"
+        );
     }
 
     #[test]

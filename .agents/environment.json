@@ -1,0 +1,3 @@
+{
+  "install": "bash .devcontainer/cloud-shell/agent-environment.sh install"
+}

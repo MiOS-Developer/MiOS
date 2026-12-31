@@ -33,7 +33,7 @@ Firewall rules isolate host services and control outbound networks.
 - **Before enforcing**: run in `observe`, then read `journalctl -k -g mios-isolation` and `miosd security status`. A line there is either a missing row or a service reaching where it should not.
 
 ## What is really in force
-`miosd security status` measures each security feature on the running machine: boot chain, image signature, attestation, container isolation, the settings watch, graphics memory and the security services. `mios-security-report.timer` writes it to `/run/mios/security.json` every day. `miosd security config-watch report` names the program and the person behind each change to the MiOS settings files. `Off` with "not possible here" means the machine cannot do it: the WSL kernel has no nftables socket match, so container isolation cannot run there, and it refuses audit rules.
+`miosd security status` measures each security feature on the running machine: boot chain, image signature, attestation, container isolation, the settings watch, graphics memory and the security services. `mios-security-report.timer` writes it to `/run/mios/security.json` every hour, after attaching the services that run to the isolation rules: container files on a machine that was not installed from an image may predate the rules, and then systemd does not attach them. `miosd security config-watch report` names the program and the person behind each change to the MiOS settings files. `Off` with "not possible here" means the machine cannot do it: the WSL kernel has no nftables socket match, so container isolation cannot run there, and it refuses audit rules.
 
 #### System References
 

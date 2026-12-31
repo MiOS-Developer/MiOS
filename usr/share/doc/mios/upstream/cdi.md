@@ -71,7 +71,7 @@ devices:
 CDI specs are regenerated on every boot — never baked — so the image stays
 hardware-agnostic and the spec always matches the host it landed on.
 
-1. **GPU detection.** `mios-gpu-detect` (bridged by `automation/34-gpu-detect.sh`,
+1. **GPU detection.** `mios-gpu-detect` (bridged by `mios-cdi-detect.service` / `/usr/libexec/mios/mios-cdi-detect`,
    enabled via the systemd preset) blocks NVIDIA modules inside VMs, enables the
    hardware renderer on bare metal, and flags the RTX 50-series VFIO reset bug. It
    writes `/run/mios/gpu-passthrough.status`.
@@ -90,7 +90,7 @@ hardware-agnostic and the spec always matches the host it landed on.
      emits JSON, not YAML).
    - **Intel** via `intel-cdi-specs-generator`
      (`/usr/libexec/mios/intel-cdi-specs-generator`, fetched best-effort by
-     `automation/41-gpu-cdi-toolkits.sh`) → `/run/cdi/intel.yaml`.
+     `automation/25-gpu-cdi-toolkits.sh`) → `/run/cdi/intel.yaml`.
    - **WSL2 iGPUs.** AMD APUs and Intel iGPUs are exposed under WSL2 via
      `/dev/dxg` (not `/dev/kfd` or `renderD*`); for those, `mios-cdi-detect`
      writes a hand-rolled `wsl2-<vendor>.yaml` spec instead of relying on the
@@ -134,8 +134,8 @@ AddDevice=nvidia.com/gpu=all
 ```
 
 That one CDI reference is what lets `llama-server` offload to CUDA inside the
-container; the heavy GPU lanes (`mios-llm-heavy`, vLLM on the `vllm` port;
-`mios-llm-heavy-alt`, SGLang) consume the same CDI surface when enabled. From
+container; the heavy GPU lane (`mios-llm-heavy`, port key `llm_heavy`, `8520`; engine
+selected by `[ai].heavy_engine`) consumes the same CDI surface when enabled. From
 there the generation/embeddings produced over the GPU flow up the AI plane —
 agent-pipe (port key `agent_pipe`) orchestration, MiOS-Hermes (port key `hermes`) tool-loop, and
 pgvector (`:5432`) memory — so CDI is the bottom rung of the whole agentic stack.

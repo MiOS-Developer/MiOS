@@ -237,6 +237,8 @@ class TestPortalHome(unittest.TestCase):
         decoration = merged["desktop"]["hyprland"]["config"]["decoration"]
         self.assertEqual(got["radius"], decoration["rounding"])
         self.assertEqual(got["page"], merged["theme"]["web"]["page_opacity_pct"])
+        self.assertEqual(got["fill"], shell["glass_states"]["focused_pct"])
+        self.assertEqual(got["outline"], shell["outline_opacity_pct"])
         decoration["rounding"] = 37
         shell["glass_states"]["focused_pct"] = 19
         merged["theme"]["portal_style"]["radius_px"] = 13
@@ -325,7 +327,7 @@ class TestPortalHome(unittest.TestCase):
         look = got[merged["theme"]["mode"]]
         self.assertEqual(got["theme"], merged["theme"]["mode"])
         self.assertAlmostEqual(look["frost"], 4 * preset["blur_strength"] * preset["blur_iterations"] ** 0.5, places=4)
-        self.assertAlmostEqual(look["frost"], 1.4142, places=4)
+        self.assertEqual((got["dark"]["frost"], got["light"]["frost"]), (1.4142, 1.4142))
         for key in ("specular_strength", "specular_angle", "bevel_strength", "bevel_shadow", "bevel_size", "bevel_angle",
                     "fresnel_strength"):
             self.assertEqual(look[key], preset[key], key)
@@ -459,7 +461,8 @@ class TestPortalHome(unittest.TestCase):
         self.assertIn("--mh-g-filter:blur(calc(1.4142 * var(--mh-device-px,1px)))", ts[0])
         self.assertIn(".mios-glass{background:var(--mh-glass)", ts[0])
         self.assertIn("--mh-gap:21.5px;", ts[1])
-        self.assertIn("radial-gradient(ellipse 66% 24px at 77% 8%", ts[1])
+        self.assertIn("radial-gradient(ellipse var(--mh-rim-spread) 24px at 77% 8%", ts[1])
+        self.assertIn("--mh-rim-spread:66%;", ts[1])
 
     def test_wallpaper_projects_only_ssot_palette_and_motion(self):
         merged = _vendor()

@@ -14,8 +14,8 @@ ships GNOME/Wayland, GPU wiring (NVIDIA + ROCm + iGPU via CDI), KVM/libvirt
 passthrough, and a one-node k3s+Ceph path also runs a full local inference and
 agent stack — the `mios-llm-light` primary lane (port key `llm_light`, llama.cpp behind the
 `mios-llm-light` proxy, serving everyday models, the `mios-opencode` coder model, and
-`nomic-embed-text` embeddings), the gated heavy GPU lanes (`mios-llm-heavy` vLLM,
-port key `vllm`; `mios-llm-heavy-alt` SGLang, port key `sglang`), the agent-pipe
+`nomic-embed-text` embeddings), the one gated heavy GPU lane (`mios-llm-heavy`, port key `llm_heavy`, `8520`;
+`[ai].heavy_engine` default `"auto"` using `llama.cpp`, or `"llamacpp"`, `"llamacpp-vulkan"`, `"vllm"`, `"sglang"`), the agent-pipe
 orchestrator, and a PostgreSQL+pgvector agent memory.
 
 Much of that workload is SIMD-heavy: BLAS and numeric kernels under inference,

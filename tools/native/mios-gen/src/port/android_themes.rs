@@ -32,7 +32,7 @@ struct Args {
 
 type Rgb = [u8; 3];
 type Palette = BTreeMap<String, Rgb>;
-type Files = BTreeMap<String, Vec<u8>>;
+pub(super) type Files = BTreeMap<String, Vec<u8>>;
 
 const WHITE: Rgb = [0xFF; 3];
 
@@ -1235,7 +1235,7 @@ fn lanczos(x: f64) -> f64 {
     }
 }
 
-fn render_all(data: &Value, root: &Path, include_icons: bool) -> Result<Files, String> {
+pub(super) fn render_all(data: &Value, root: &Path, include_icons: bool) -> Result<Files, String> {
     let icon_bg = support::at(data, "colors.bg").map_or(Some([0x36, 0x34, 0x50]), parse_hex);
     let icon_bg = icon_bg.ok_or("missing or invalid [colors].bg for launcher icon background")?;
     let mut files = Files::new();
@@ -1341,8 +1341,48 @@ fn main(argv: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    pub fn repo() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+    }
+
+    /// The shipped settings with `changes` (TOML) laid over them.
+    pub fn shipped_with(changes: &str) -> Value {
+        let mut data = vendor_tree(&repo()).unwrap();
+        mios_resolver::merge::deep_merge(&mut data, changes.parse().unwrap());
+        mios_resolver::palette::apply_named(&mut data);
+        data
+    }
+
+    pub const NAMED_PALETTE: &str = r##"
+[theme]
+palette_name = "custom"
+shell.corner_power = 3.2
+[theme.palettes.custom]
+bg = "#111827"
+fg = "#F9FAFB"
+canvas = "#111827"
+accent = "#1F2937"
+silver = "#F3F4F6"
+light = { bg = "colors.silver", fg = "colors.bg", canvas = "colors.silver" }
+"##;
+
+    /// The named values of one resource folder, without their `mios_`.
+    pub fn values(files: &Files, folder: &str) -> BTreeMap<String, String> {
+        let entry = regex::Regex::new(r#"<\w+ name="(?:mios_)?(\w+)"[^>]*>([^<]*)</"#).unwrap();
+        files
+            .iter()
+            .filter(|(path, _)| path.starts_with(&format!("{folder}/")))
+            .flat_map(|(_, text)| {
+                let text = std::str::from_utf8(text).unwrap();
+                entry
+                    .captures_iter(text)
+                    .map(|c| (c[1].into(), c[2].into()))
+            })
+            .collect()
+    }
 
     const SSOT: &str = r##"
 [colors]
@@ -1447,6 +1487,7 @@ dark.tint_alpha = 0.33333
         assert!(text.contains(from), "{from}");
         std::fs::write(&path, text.replacen(from, to, 1)).unwrap();
         let error = run(dir.path(), &args(&dir, false)).unwrap_err();
+        assert!(!dir.path().join("res").exists(), "a refusal writes nothing");
         error.replace(&format!("{}/", dir.path().display()), "")
     }
 
@@ -1596,5 +1637,168 @@ dark.tint_alpha = 0.33333
         assert_eq!(round4(0.03125), 0.0312);
         assert_eq!(trimmed(-0.0), "-0");
         assert_eq!(trimmed(100.0), "100");
+    }
+
+    #[test]
+    fn the_committed_resources_match_the_ssot() {
+        let args = Args {
+            out: repo().join("tools/mios-portal-app/app/src/main/res"),
+            check: true,
+            no_icons: false,
+        };
+        run(&repo(), &args).unwrap();
+    }
+
+    #[test]
+    fn the_shipped_look_and_glyphs() {
+        const LOOK: &str = "
+            corner_radius 28dp 28dp
+            corner_radius_sm 22dp 22dp
+            portal_radius 20dp 20dp
+            dock_height 56dp 56dp
+            top_height 28dp 28dp
+            top_width 640dp 640dp
+            app_icon_size 32dp 32dp
+            app_tile_size 88dp 88dp
+            drawer_pane_margin 48dp 48dp
+            hero_size 48dp 48dp
+            panel_pinned_gap 2dp 2dp
+            panel_min_height 224dp 224dp
+            agent_glow_bloom 0dp 0dp
+            panel_transition_ms 220 220
+            agent_glow_paused_alpha_pct 45 45
+            agent_glow_enabled true true
+            edge_pass_width 8dp 8dp
+            blur_vibrancy_darkness 0.08 0.08
+            inactive_opacity 0.93 0.93
+            dim_strength 0.05 0.05
+            shell_scrim_pct 60 60
+            edge_pass 1 1
+            refraction_flow 0.6 0.6
+            glass_frost_sigma 1.4142 1.4142
+            blur_contrast 1.08 1.08
+            blur_brightness 0.88 0.88
+            adaptive_dim 0 0.1
+            tint_alpha 0 0.08
+            glass_brightness 1.12 1
+            glass_contrast 0.92 1
+        ";
+        let data = shipped_with("");
+        let files = render_all(&data, &repo(), false).unwrap();
+        let (light, dark) = (values(&files, "values"), values(&files, "values-night"));
+        for line in LOOK.trim().lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let day = &light[words[0]];
+            let night = dark.get(words[0]).unwrap_or(day);
+            assert_eq!([day, night], words[1..], "{line}");
+        }
+        for (name, key) in [("app_name", "name"), ("app_short_name", "short_name")] {
+            let want = support::at(&data, &format!("desktop.portal.gecko.{key}"));
+            assert_eq!(want.and_then(Value::as_str), Some(&*light[name]));
+        }
+
+        let colour = regex::Regex::new("^#([0-9A-F]{6}|[0-9A-F]{8})$").unwrap();
+        let colours = |all: &BTreeMap<String, String>| -> Vec<String> {
+            let mut names: Vec<String> = all
+                .iter()
+                .filter(|(_, v)| v.starts_with('#'))
+                .inspect(|(name, v)| assert!(colour.is_match(v), "{name} {v}"))
+                .map(|(name, _)| name.clone())
+                .collect();
+            names.retain(|name| name != "icon_bg");
+            names
+        };
+        assert_eq!(colours(&light), colours(&dark));
+        for name in "glass_fill glass_tint glass_outline glass_specular glass_bevel_light glass_bevel_shadow \
+            glass_fresnel glass_chroma_top glass_elevation_shadow backdrop_glow_panel backdrop_glow_ok \
+            agent_glow_0 agent_glow_1 agent_glow_2"
+            .split_whitespace()
+        {
+            assert!(colours(&light).iter().any(|n| n == name), "{name}");
+        }
+        for name in ["page_bg", "text_primary"] {
+            assert_ne!(light[name], dark[name], "{name}");
+        }
+
+        let catalog = repo().join("usr/share/mios/theme/application-glyphs.json");
+        let catalog: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(catalog).unwrap()).unwrap();
+        let path = regex::Regex::new(r#"pathData="([^"]*)""#).unwrap();
+        let glyphs = files.iter().filter_map(|(file, text)| {
+            let name = file
+                .strip_prefix("drawable/portal_glyph_")?
+                .strip_suffix(".xml")?;
+            Some((name.replace('_', "-"), std::str::from_utf8(text).unwrap()))
+        });
+        let mut count = 0;
+        for (name, xml) in glyphs {
+            let paths: Vec<&str> = path
+                .captures_iter(xml)
+                .map(|c| c.get(1).unwrap().as_str())
+                .collect();
+            assert_eq!(json!(paths), catalog["glyphs"][&name], "{name}");
+            assert!(xml.contains(r#"android:width="24dp" android:height="24dp""#));
+            let turns = ["back", "forward"].contains(&&*name);
+            assert_eq!(xml.contains(r#"autoMirrored="true""#), turns, "{name}");
+            let width = format!(r#"strokeWidth="{}""#, catalog["strokeWidth"]);
+            assert_eq!(xml.matches(&width).count(), paths.len(), "{name}");
+            count += 1;
+        }
+        assert_eq!(count, 15);
+    }
+
+    /// Changed settings, and the light and dark values they must give.
+    #[test]
+    fn settings_reach_the_resources() {
+        let frost = |strength: f64, passes: f64| {
+            format!("[desktop.hyprland.hyprglass.presets.mios]\nblur_strength = {strength:?}\nblur_iterations = {passes:?}")
+        };
+        let both = |name: &'static str, want: &'static str| (name, want, want);
+        for (changes, wanted) in [
+            (
+                "[desktop.topbar]\nclock_24h = false\nvisibility = { network = true, clock = false, date = false }",
+                vec![
+                    both("launcher_show_network", "true"),
+                    both("launcher_show_date", "false"),
+                    both("launcher_clock_24h", "false"),
+                ],
+            ),
+            (
+                "[theme]\nacrylic = false\n[theme.shell]\nfill_opacity_pct = 31\n\
+                 selection_opacity_pct = 47\nglass_states.focused_pct = 80",
+                vec![
+                    both("keyboard_panel_pct", "31"),
+                    both("keyboard_selection_pct", "47"),
+                    both("glass_fill_pct", "80"),
+                    both("keyboard_acrylic", "false"),
+                ],
+            ),
+            (
+                NAMED_PALETTE,
+                vec![
+                    ("keyboard_bg", "#F3F4F6", "#111827"),
+                    both("corner_power", "3.2"),
+                ],
+            ),
+            (&frost(0.0, 3.0), vec![both("glass_frost_sigma", "0")]),
+            (&frost(1.0, 0.2), vec![both("glass_frost_sigma", "4")]),
+            (&frost(1.0, 99.0), vec![both("glass_frost_sigma", "8.9443")]),
+        ] {
+            let files = render_all(&shipped_with(changes), &repo(), false).unwrap();
+            let (light, dark) = (values(&files, "values"), values(&files, "values-night"));
+            for (name, day, night) in wanted {
+                assert_eq!(light[name], day, "{name} with {changes}");
+                assert_eq!(dark.get(name).unwrap_or(&light[name]), night, "{name} at night with {changes}");
+            }
+        }
+        let pinned = "theme.shell.dock_pinned = ['mios-ai', 'mios-portal', 'mios-terminal']";
+        let files = render_all(&shipped_with(pinned), &repo(), false).unwrap();
+        let layout = &files["values/mios_launcher_layout_generated.xml"];
+        let items: Vec<&str> = std::str::from_utf8(layout)
+            .unwrap()
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("<item>")?.strip_suffix("</item>"))
+            .collect();
+        assert_eq!(items, ["mios-ai", "mios-portal", "mios-terminal"]);
     }
 }

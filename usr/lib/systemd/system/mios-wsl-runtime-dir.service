@@ -2,7 +2,7 @@
 # AI-related: systemd-sysusers.service, user@.service, local-fs.target, multi-user.target
 [Unit]
 Description='MiOS' WSL2 user-runtime-dir fallback
-Documentation=https://github.com/mios-dev/MiOS
+Documentation=https://github.com/mios-developer/MiOS
 ConditionVirtualization=wsl
 # 'MiOS' WSL2 user-runtime-directory fallback.
 # pam_systemd creates /run/user/<uid> on a real PAM login session. WSL2's

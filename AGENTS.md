@@ -251,7 +251,7 @@ ships in production MiOS, so the build pipeline's tests and the
 self-development workflow have the full runtime surface available.
 Representative Quadlet units under `usr/share/containers/systemd/` (inference
 and datastore lanes are described in §11): `mios-llm-light`,
-`mios-llm-heavy` / `mios-llm-heavy-alt`, `mios-pgvector`, `mios-open-webui`,
+`mios-llm-heavy`, `mios-pgvector`, `mios-open-webui`,
 `mios-searxng`, `mios-guacamole` (with `mios-guacd`, `mios-guacamole-postgres`),
 `mios-forge` / `mios-forgejo-runner`, `mios-cockpit-link`, `mios-code-server`,
 the `mios-webtools-*` pod, `mios-adguard`, `mios-crowdsec-dashboard`, and the
@@ -301,8 +301,10 @@ units / `mios.toml`):
   `mios-opencode` coder model, **and embeddings** (`nomic-embed-text`,
   OpenAI-compat `/v1/embeddings`). Model map:
   `usr/share/mios/llamacpp/llama-swap.yaml`.
-* **mios-llm-heavy** (port key `vllm`, served-name `mios-heavy`) / **mios-llm-heavy-alt**
-  (port key `sglang`) — gated heavy GPU lanes (vLLM / SGLang), off by default on VRAM grounds.
+* **mios-llm-heavy** (port key `llm_heavy`, `8520`, served-name `mios-heavy`) — the one
+  gated heavy GPU lane; `[ai].heavy_engine` selects its engine (`"auto"`, the default,
+  uses `llama.cpp` detecting CUDA or Vulkan at start; `"llamacpp"`, `"llamacpp-vulkan"`,
+  `"vllm"`, and `"sglang"` are options). There is no `mios-llm-heavy-alt` container.
 * **opencode-gateway** (port key `opencode_gateway`) — opencode → OpenAI `/v1` shim; a real `/v1`
   council peer (loopback).
 * **OWUI** (port key `open_webui`) — Open WebUI front-end; **SearXNG** (port key `searxng`) backs

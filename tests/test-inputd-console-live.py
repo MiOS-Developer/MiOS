@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: LIVE opt-in test (MIOS_LIVE_NESTED=1) of mios-inputd step I3 in an owned nested MiOS PiP session: one fixture bridge follows the nested compositor AND a private logind state, so the same pad press lands in the nested window while this user's graphical session is active, in a pty standing in for the VT while the tty session is active (console bytes, O-6 West hold, C-17 VT switch instead of the room), nowhere (and ungrabbed) while the greeter owns the seat, and in the nested window again after; then a VT tmux client behind the C-18 console bridge gets tmux verbs and an evdev-pointer click as an SGR report. The pre-I3 binary is the negative control.
+# AI-hint: LIVE opt-in test (MIOS_LIVE_NESTED=1) of mios-inputd step I3 in an owned nested MiOS PiP session: one fixture bridge follows the nested compositor AND a private logind state, so the same pad press lands in the nested window while this user's graphical session is active, in a pty standing in for the VT while the tty session is active (console bytes, O-6 West hold, L3+R3 consumed: no VT switch, no room), nowhere (and ungrabbed) while the greeter owns the seat, and in the nested window again after; then a VT tmux client behind the C-18 console bridge gets tmux verbs and an evdev-pointer click as an SGR report. The pre-I3 binary is the negative control.
 # AI-related: tools/native/mios-inputd/src/runtime.rs, tools/native/mios-inputd/src/console.rs, tests/test-inputd-console.py, tests/test-inputd-nav-live.py, docs/design/mios-global-bindings-tests.md (I3)
 # AI-functions: check, Nested, Pad, Bridge, Probe, Vt
 # Environment: MIOS_LIVE_NESTED=1 (else skip), MIOS_INPUTD_BIN = candidate (default installed), MIOS_INPUTD_OLD_BIN +
@@ -27,7 +27,7 @@ SSOT = Path(os.environ.get('MIOS_VENDOR_TOML', str(TREE / 'usr/share/mios/mios.t
 BIN = os.environ.get('MIOS_INPUTD_BIN', '/usr/libexec/mios/mios-inputd')
 OLD = os.environ.get('MIOS_INPUTD_OLD_BIN', '')
 OLD_SSOT = os.environ.get('MIOS_INPUTD_OLD_SSOT', '')
-SOUTH, EAST, WEST, NORTH, LB, RB, L3, R3 = 0x130, 0x131, 0x134, 0x133, 0x136, 0x137, 0x13d, 0x13e
+SOUTH, EAST, WEST, NORTH, LB, RB, GUIDE, L3, R3 = 0x130, 0x131, 0x134, 0x133, 0x136, 0x137, 0x13c, 0x13d, 0x13e
 EVIOCGRAB = 0x40044590
 res = []
 
@@ -64,7 +64,8 @@ def private_root(name, ssot):
     r = tmp / name
     (r / 'usr/share/mios').mkdir(parents=True)
     text = Path(ssot).read_text()
-    text = text.replace('tmux_sockets = ["mios-human", "mios-nested"]', f'tmux_sockets = ["{sock}"]')
+    text, swapped = re.subn(r'(?m)^tmux_sockets = \[.*\]', f'tmux_sockets = ["{sock}"]', text)
+    assert swapped == 1 or name != 'root', 'the private tmux socket must replace the shipped ones'
     text = re.sub(r'capture_osd_argv = \[.*\]', 'capture_osd_argv = ["/usr/bin/logger", "--no-act", "-s", "{message}"]', text)
     (r / 'usr/share/mios/mios.toml').write_text(text)
     return r
@@ -327,13 +328,16 @@ try:
     pad.send((1, L3, 1), (1, R3, 1), hold=0.1); pad.send((1, L3, 0), (1, R3, 0), hold=0.5)
     sw = br.records('vt_switch')[ns:]
     room = [r for r in br.records('action') if r.get('action') == 'mios:hyprland-3d-toggle']
-    check('C-17: L3+R3 on the VT switches to the graphical VT (Ctrl+Alt+F2), never the room',
-          [(r['vt_switch'], r['submitted']) for r in sw] == [('CTRL+ALT+F2', True)] and not room, (sw, room))
+    check('L3+R3 on a bare VT is the global attach/detach with no pane to attach: no VT switch, never the room',
+          not sw and not room and vt.since(mv) == gv and gui.since(m) == b'', (sw, room))
 
     seat('gr')
     check('INV-8: the greeter owns the seat -> the grab is released', wait(lambda: br.seat() == 'released', 5) and pad.grab_free(), br.records('seat')[-2:])
     m, mv = gui.mark(), vt.mark()
+    other = os.open(pad.path, os.O_RDONLY | os.O_NONBLOCK)  # the other session's reader: a fixture pad only emits while grabbed
+    fcntl.ioctl(other, EVIOCGRAB, 1)
     pad.tap(SOUTH)
+    os.close(other)
     got, gv = gui.since(m), vt.since(mv)
     check('INV-8: nothing is synthesized for another session', got == b'' and gv == b'', (got, gv))
 
@@ -364,10 +368,10 @@ try:
     check('candidate bridge up (VT tmux)', br.up and wait(lambda: any(r['seat'] == 'console' for r in br.records('seat')), 5), br.log[-3:])
     time.sleep(1.5)
     sess = lambda: tmux('list-clients', '-F', '#{client_session}').stdout.strip()
-    pad.tap(LB)
-    check('console_tmux: LB = previous tmux session for the VT client', wait(lambda: sess() == 's1', 3), (sess(), br.records('tmux')[-1:]))
-    pad.tap(RB)
-    check('console_tmux: RB = next tmux session', wait(lambda: sess() == 's2', 3), sess())
+    pad.send((1, GUIDE, 1)); pad.tap(LB); pad.send((1, GUIDE, 0))
+    check('console_tmux: Guide+LB = previous tmux session for the VT client', wait(lambda: sess() == 's1', 3), (sess(), br.records('tmux')[-1:]))
+    pad.send((1, GUIDE, 1)); pad.tap(RB); pad.send((1, GUIDE, 0))
+    check('console_tmux: Guide+RB = next tmux session', wait(lambda: sess() == 's2', 3), sess())
     pane = lambda: tmux('display', '-p', '-t', 's2', '#{pane_index}').stdout.strip()
     bl = lambda: [json.loads(l) for l in blog.read_text().splitlines() if l.strip()] if blog.exists() else []
     check('C-18: the console bridge holds the evdev pointer while tmux tracks the mouse', wait(lambda: any(r.get('evdev') == 'open' for r in bl()), 5), bl()[-2:])

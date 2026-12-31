@@ -2,9 +2,8 @@
 
 Each `<case>.toml` is a trycmd cmd fixture (`args`, `status.code`, `stdout`,
 `stderr`, optional `[env.add]`); `<case>.in/` is its scan root and the working
-directory. Expected output was captured from the frozen Python reference
-(`_ORACLE_SOURCE` in `tests/test_hardcode_lint_parity.py`, the former
-`usr/libexec/mios/mios-hardcode-lint`), not from the native binary. The native
+directory. Expected output was captured from the former Python program
+`usr/libexec/mios/mios-hardcode-lint`, not from the native binary. The native
 binary must reproduce every fixture byte for byte.
 
 Input files carry a `.fixture` suffix so the repository lint never scans them;
@@ -14,6 +13,5 @@ Cases: pass, date-in-comment-py/-sh, date-in-string-py, header-bom-ps1,
 header-shebang-sh, port-py, port-ip-generic, chpasswd-ventoy, soft
 (`MIOS_HARDCODE_LINT_SOFT=1`, exit 0), missing-root, empty-root.
 
-Re-capture: `python3 tests/test-task-2097-capture-golden-master-trycmd.py --capture`
-Verify: `python3 tests/test-task-2097-capture-golden-master-trycmd.py`
-(set `MIOS_HARDCODE_LINT_BIN` to also replay the native binary).
+`tests/cli.rs` replays every case: `cargo test -p mios-hardcode-lint --test cli`.
+After a deliberate change, edit the case's `stdout`, `stderr` and `status.code`.

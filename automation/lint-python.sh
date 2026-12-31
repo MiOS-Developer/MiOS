@@ -38,10 +38,8 @@ if command -v git >/dev/null 2>&1 && git -C "$ROOT" rev-parse --git-dir >/dev/nu
             '#!'*python*) ;;
             *) continue ;;
         esac
-        if head -c 4096 "$f" 2>/dev/null | tail -c +2 | grep -qa 'PK\x03\x04' 2>/dev/null \
-           || python3 -c 'import sys,zipfile; sys.exit(0 if zipfile.is_zipfile(sys.argv[1]) else 1)' "$f" 2>/dev/null; then
-            continue   # zipapp
-        fi
+        # A zipapp: the archive starts right after the shebang line, which no Python source can.
+        cmp -s <(tail -n +2 "$f" | head -c 4) <(printf 'PK\3\4') && continue
         files+=("$f")
     done < <(git -C "$ROOT" ls-files)
 else
@@ -143,25 +141,27 @@ if [ "${#RUFF[@]}" -eq 0 ]; then
     echo "[lint-python] SKIP: ruff absent -- curated rule pass not run"
 else
     ruff_args=()
-    # Vendor layer first, host override second: later layers win key-by-key.
-    mapfile -t ruff_args < <(python3 - "${ROOT}/usr/share/mios/mios.toml" /etc/mios/mios.toml <<'PYEOF'
-import json, sys, tomllib
-cfg = {}
-for path in sys.argv[1:]:
-    try:
-        with open(path, "rb") as fh:
-            cfg.update(tomllib.load(fh).get("ci", {}).get("python", {}).get("ruff", {}))
-    except (OSError, tomllib.TOMLDecodeError):
-        pass
-for key in ("select", "ignore"):
-    if key in cfg:
-        print("--config"); print("lint.%s=%s" % (key, json.dumps(cfg[key])))
-if cfg.get("per_file_ignores"):
-    print("--config"); print("lint.per-file-ignores=%s" % json.dumps(cfg["per_file_ignores"]))
-PYEOF
-)
+    toml_get=("$ROOT/tools/lib/native.sh" mios-toml-get)
+    [ -f "${toml_get[0]}" ] || toml_get=("${MIOS_TOML_GET:-/usr/bin/mios-toml-get}")
+    # ignore goes first: ruff drops an ignore that follows its select.
+    # Key by key the host layer wins over the vendor one; a file that does not parse is named and left out.
+    for key in ignore select per_file_ignores; do
+        for file in /etc/mios/mios.toml "${ROOT}/usr/share/mios/mios.toml"; do
+            [ -r "$file" ] || continue
+            rc=0
+            value="$("${toml_get[@]}" --from "$file" --value "ci.python.ruff.$key" "")" || rc=$?
+            if [ "$rc" -gt 1 ]; then
+                echo "[lint-python] FAIL: mios-toml-get did not run, so the ruff rules are unknown" >&2
+                exit 1
+            fi
+            [ -n "$value" ] || continue
+            # ruff wants TOML: a list reads the same in both, a table has = where JSON has a colon.
+            [ "$value" = "{}" ] || ruff_args+=(--config "lint.${key//_/-}=${value//\":[/\"=[}")
+            break
+        done
+    done
     if [ "${#ruff_args[@]}" -eq 0 ]; then
-        ruff_args=(--config 'lint.select=["F","B","S","E"]' --config 'lint.ignore=["E501"]')
+        ruff_args=(--config 'lint.ignore=["E501"]' --config 'lint.select=["F","B","S","E"]')
     fi
     echo "[lint-python] ruff check over ${#files[@]} Python files"
     if ! "${RUFF[@]}" check --no-cache "${ruff_args[@]}" "${files[@]}" >&2; then

@@ -258,7 +258,7 @@ export function readControl(f: SettingField, raw: string | boolean, was: TomlVal
     return lines.map((l) => {
       const item = f.kind === "apps" ? l.replace(/^https?:\/\/(?:dl\.)?flathub\.org\/apps\/(?:details\/)?/i, "").split("/")[0] : l;
       if (f.kind === "apps" && !/^([a-z0-9-]+:)?[A-Za-z][\w-]*(\.[\w-]+){2,}$/.test(item)) throw new Error("“" + item + "” is no name of a program, such as org.gnome.Maps.");
-      if (nums && !/^[+-]?\d+(\.\d+)?$/.test(item)) throw new Error("“" + item + "” is not a number.");
+      if (nums && !/^([+-]?\d+(\.\d+)?|0x[0-9A-Fa-f]+)$/.test(item)) throw new Error("“" + item + "” is not a number.");
       return nums ? new TomlNum(item) : item;
     });
   }
@@ -659,9 +659,15 @@ export function withPart(m: SettingsModel, f: SettingField, row: number, part: s
   const r = list[row];
   const like = partLike(f, r, part);
   const spare = f.words.more?.includes(part) || (!(part in (f.words.entry || {})) && tables(f.value).some((x) => !(part in x)));
+  // A part that is a word in a new entry and a table in some entry (a shortcut's device: "none", a chord, or
+  // { chord, ... }) takes either: text in braces is read as a table, any other text is the word itself.
+  const either = typeof (f.words.entry || {})[part] === "string" && tables(f.value).some((x) => isTable(x[part]));
+  const braced = either && typeof raw === "string" && raw.trim().startsWith("{");
   if (typeof raw === "boolean") r[part] = raw;
   else if (raw === "" && isSecret(m, f.path.concat(part), r[part])) return list;
   else if (raw.trim() === "" && (spare || r[part] === undefined)) delete r[part];
+  else if (braced) r[part] = readControl({ ...f, words: { key: part }, kind: "raw" }, raw, like) as TomlValue;
+  else if (either) r[part] = raw.trim();
   else if (like === undefined || typeof like === "string") r[part] = raw;
   else if (isNames(like)) r[part] = raw.split(",").map((x) => x.trim()).filter(Boolean);
   else r[part] = readControl({ ...f, words: { key: part }, kind: like instanceof TomlNum ? (/[.eE]/.test(like.raw) ? "number" : "whole") : "raw" }, raw, like) as TomlValue;

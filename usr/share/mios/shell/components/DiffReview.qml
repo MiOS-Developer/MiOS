@@ -183,7 +183,7 @@ QS.PanelWindow {
     // Scrim: a press outside the card does not dismiss a review in progress.
     Rectangle {
         anchors.fill: parent
-        color: review.theme.withAlpha("#000000", review.theme.scrimOpacity)
+        color: review.theme.withAlpha(review.theme.bg, review.theme.scrimOpacity)
         MouseArea { anchors.fill: parent }
 
         GlassSurface {

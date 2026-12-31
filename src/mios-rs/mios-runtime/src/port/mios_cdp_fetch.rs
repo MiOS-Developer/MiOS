@@ -1,6 +1,9 @@
 // AI-hint: Reads a page's rendered title and text from the DevTools browser as one JSON line, and writes the CephFS client cache settings into the [client] section of ceph.conf.
 // AI-related: usr/libexec/mios/mios-cdp-fetch, usr/libexec/mios/mios-ceph-configure, usr/libexec/mios/mios-hermes-browser
-use crate::support::{self, at, config, float_repr, quiet_pipe, standard_flags, Json, Outcome};
+use crate::{
+    shared::mios_public_web::{self, WEB},
+    support::{self, at, config, float_repr, quiet_pipe, standard_flags, Json, Outcome},
+};
 use serde_json::{json, Value};
 use std::{
     env, fs,
@@ -24,7 +27,8 @@ const DOC: &str = "mios-cdp-fetch <url> [max_chars]
 
 Opens the url in a new tab of the DevTools browser (started when it is down), waits for
 its text, prints one JSON line {url, title, text} and closes the tab. The text starts
-with the first long paragraph and is cut to max_chars (default 6000).";
+with the first long paragraph and is cut to max_chars (default 6000). Only public pages are
+read: no address inside this machine or its networks, also when a page leads there.";
 
 /// The main text, led by its first real paragraph. `toWellFormed` replaces an emoji the cut split in half.
 const TEXT: &str = "(function(){var e=document.querySelector(\
@@ -67,6 +71,7 @@ fn fetch(base: &str, url: &str, max_chars: &str) -> Outcome<String> {
         .trim()
         .parse()
         .map_err(|_| format!("max_chars is not a number: {max_chars}"))?;
+    mios_public_web::check(&WEB, url)?;
     if !ensure_browser(base) {
         return Err(format!("CDP browser not available on {base}").into());
     }
@@ -168,10 +173,13 @@ fn read_page(url: &str, max_chars: i64) -> Outcome<(String, String)> {
         let value = evaluate(&mut socket, id, expression)?;
         Ok(value.as_str().unwrap_or_default().to_owned())
     };
-    Ok((
+    let page = (
         text(41, "document.title.toWellFormed()")?,
         text(42, &TEXT.replace("MAX", &max_chars.to_string()))?,
-    ))
+    );
+    // Where redirects and the page's own scripts led by the time its text was read.
+    mios_public_web::check(&WEB, &text(43, "location.href")?)?;
+    Ok(page)
 }
 
 /// The value of `expression` in the page; null when the page threw or has none.
@@ -389,7 +397,13 @@ mod tests {
     #[test]
     fn a_page_is_read_and_its_tab_always_closed() {
         let title = json!("Títle 😀");
-        let (base, worker) = browser(vec![json!(0), json!(51), title, json!("a\n\"b\"")]);
+        let (base, worker) = browser(vec![
+            json!(0),
+            json!(51),
+            title,
+            json!("a\n\"b\""),
+            json!("http://1.1.1.1/moved"),
+        ]);
         assert_eq!(
             fetch(&base, "http://h/pagé 1?q=\"c\"&d=%20#f", " 40 ").unwrap(),
             r#"{"url": "http://h/pag\u00e9 1?q=\"c\"&d=%20#f", "title": "T\u00edtle \ud83d\ude00", "text": "a\n\"b\""}"#
@@ -404,11 +418,56 @@ mod tests {
             ]
         );
 
-        // A tab that hangs up.
-        let (base, worker) = browser(Vec::new());
-        assert!(fetch(&base, "http://h/", "6000").is_err());
-        assert_eq!(worker.join().unwrap().last().unwrap(), "PUT /json/close/T1");
-        assert!(fetch(&base, "http://h/", "1x").is_err());
+        let inside = "127.0.0.1 is an address inside this machine or its networks";
+        for (label, values, wanted) in [
+            ("a tab that hangs up", vec![], ""),
+            (
+                "a page that went inside",
+                vec![
+                    json!(51),
+                    json!("t"),
+                    json!("secret"),
+                    json!("http://127.0.0.1:8700/"),
+                ],
+                inside,
+            ),
+            (
+                "a page that went nowhere",
+                vec![json!(51), json!("t"), json!("secret"), json!("about:blank")],
+                "'about:blank' names no plain host",
+            ),
+            (
+                "a page that does not say where it is",
+                vec![json!(51), json!("t"), json!("secret"), json!(null)],
+                "'' names no plain host",
+            ),
+        ] {
+            let (base, worker) = browser(values);
+            let error = fetch(&base, "http://1.1.1.1/", "6000")
+                .unwrap_err()
+                .to_string();
+            assert!(error.starts_with(wanted), "{label}: {error}");
+            assert_eq!(
+                worker.join().unwrap().last().unwrap(),
+                "PUT /json/close/T1",
+                "{label}"
+            );
+        }
+        // Refused before the browser is asked: nothing listens at this base, and nothing is started.
+        for (url, max_chars, wanted) in [
+            ("http://h/", "1x", "max_chars is not a number: 1x"),
+            ("http://127.0.0.1:8700/", "6000", inside),
+            (
+                "file:///etc/passwd",
+                "6000",
+                "'file:///etc/passwd' names no plain host",
+            ),
+        ] {
+            let error = fetch("http://127.0.0.1:1", url, max_chars)
+                .unwrap_err()
+                .to_string();
+            assert!(error.starts_with(wanted), "{url}: {error}");
+        }
     }
 
     /// The rewritten texts are what the Python's configparser wrote for these files.

@@ -23,6 +23,7 @@ fn repo_checks() {
             generators::CASES,
             hardcode::CASES,
             hygiene::CASES,
+            hygiene::GATES,
             lints::CASES,
             native_tools::CASES,
             templates::CASES,

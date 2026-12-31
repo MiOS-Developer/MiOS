@@ -1,5 +1,5 @@
 // AI-hint: [remote.device_forwarding] consumer: one capability report for every generic-USB forwarding path MiOS has (RDP URBDRC -> USB/IP vhci, USB/IP, SPICE usbredir, nested-session evdev binding), per-session target selection (targets.json under $XDG_RUNTIME_DIR, read by mios-rdp-server) and the SPICE usbredir filter rendered from the shared allow/deny policy. Read-only probes: never loads a module, claims a device or inspects an excluded VM.
-// AI-related: usr/share/mios/mios.toml, src/mios-rdp-server/crates/mios-rdp-server/src/remote_usb.rs, tools/native/mios-gen/src/nested_devices.rs, tests/test-device-forwarding.py, usr/share/doc/mios/remote-usb.md
+// AI-related: usr/share/mios/mios.toml, src/mios-rdp-server/crates/mios-rdp-server/src/remote_usb.rs, tools/native/mios-gen/src/nested_devices.rs, usr/share/doc/mios/remote-usb.md
 // AI-functions: run_report, run_select, spice_filter, Policy, probe_vhci, session_targets
 //! `mios-gen device-forwarding report|select|spice-filter`.
 //!
@@ -567,6 +567,29 @@ pub fn select(data: &Value, runtime: &Path, session: &str, target: &str) -> Resu
     Ok(doc)
 }
 
+/// The SPICE filter of the policy, or of one session: a session set to `none` forwards nothing.
+fn session_filter(data: &Value, runtime: &Path, session: Option<&str>) -> Result<String, String> {
+    let df = data
+        .get("remote")
+        .and_then(|r| r.get("device_forwarding"))
+        .ok_or("[remote.device_forwarding] missing")?;
+    let policy = Policy::from_ssot(df)?;
+    if let Some(s) = session {
+        validate_session(s, &strings(df.get("exclude_domains"), "exclude_domains")?)?;
+        if native_transport(s) != Some("spice-usbredir") {
+            return Err(format!("{s:?} is not a spice:<domain> session"));
+        }
+        let targets = read_targets(&targets_path(df, runtime)?);
+        let chosen = targets["sessions"][s]["target"]
+            .as_str()
+            .or_else(|| df.get("default_target").and_then(Value::as_str));
+        if chosen == Some("none") {
+            return Ok("-1,-1,-1,-1,0".to_owned());
+        }
+    }
+    Ok(spice_filter(&policy))
+}
+
 pub fn run(
     root: &Path,
     action: &str,
@@ -604,41 +627,7 @@ pub fn run(
             Ok(())
         }
         "spice-filter" => {
-            let df = data
-                .get("remote")
-                .and_then(|r| r.get("device_forwarding"))
-                .ok_or("[remote.device_forwarding] missing")?;
-            let policy = Policy::from_ssot(df)?;
-            let deny_all = match session {
-                Some(s) => {
-                    validate_session(s, &strings(df.get("exclude_domains"), "exclude_domains")?)?;
-                    if native_transport(s) != Some("spice-usbredir") {
-                        return Err(format!("{s:?} is not a spice:<domain> session"));
-                    }
-                    let t = read_targets(&targets_path(df, &runtime)?);
-                    let sel = t
-                        .pointer(&format!(
-                            "/sessions/{}/target",
-                            s.replace('~', "~0").replace('/', "~1")
-                        ))
-                        .and_then(Json::as_str)
-                        .map(str::to_owned);
-                    sel.as_deref().unwrap_or(
-                        df.get("default_target")
-                            .and_then(Value::as_str)
-                            .unwrap_or("auto"),
-                    ) == "none"
-                }
-                None => false,
-            };
-            println!(
-                "{}",
-                if deny_all {
-                    "-1,-1,-1,-1,0".to_owned()
-                } else {
-                    spice_filter(&policy)
-                }
-            );
+            println!("{}", session_filter(&data, &runtime, session)?);
             Ok(())
         }
         other => Err(format!(
@@ -715,6 +704,15 @@ mod tests {
             fs::metadata(&f).unwrap().permissions().mode() & 0o777,
             0o600
         );
+        // A session set to "none" gets a filter that lets nothing through; the others keep the policy.
+        let filter = |session| session_filter(&d, &rt, session);
+        let policy = filter(None).unwrap();
+        assert!(policy.starts_with("0x09,-1,-1,-1,0|"), "{policy}");
+        assert_eq!(filter(Some("spice:lab")).unwrap(), policy);
+        select(&d, &rt, "spice:lab", "none").unwrap();
+        assert_eq!(filter(Some("spice:lab")).unwrap(), "-1,-1,-1,-1,0");
+        assert_eq!(filter(Some("spice:other")).unwrap(), policy);
+        assert!(filter(Some("rdp")).is_err() && filter(Some("spice:mios-xbox")).is_err());
         let _ = fs::remove_dir_all(&rt);
     }
 
@@ -753,11 +751,21 @@ mod tests {
             "kernel/drivers/usb/usbip/vhci-hcd.ko.xz: kernel/drivers/usb/usbip/usbip-core.ko.xz\n",
         )
         .unwrap();
-        let r = report(&ssot(""), &probe).unwrap();
-        assert_eq!(
-            r["transports"]["usbip_vhci"]["vhci"]["module"],
-            "available_not_loaded"
+        let mut closed = ssot("");
+        closed["remote"]["rdp"]["redirect"]["usb"] = false.into();
+        let r = report(&closed, &probe).unwrap();
+        let (vhci, rdp) = (
+            &r["transports"]["usbip_vhci"]["vhci"],
+            &r["transports"]["rdp_urbdrc"],
         );
+        assert_eq!(vhci["module"], "available_not_loaded");
+        for (told, why) in [
+            (&vhci["reason"], "never loads"),
+            (&rdp["reason"], "usb = false"),
+            (&rdp["clients"], "iOS/iPadOS"),
+        ] {
+            assert!(told.as_str().unwrap().contains(why), "{told}");
+        }
         let dir = sys.join("devices/platform/vhci_hcd.0");
         fs::create_dir_all(&dir).unwrap();
         fs::create_dir_all(sys.join("module/vhci_hcd")).unwrap();

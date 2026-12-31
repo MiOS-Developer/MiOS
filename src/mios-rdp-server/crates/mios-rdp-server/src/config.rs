@@ -564,6 +564,31 @@ mod tests {
     }
 
     #[test]
+    fn usb_forwarding_defaults_are_the_shipped_settings() {
+        let settings = include_str!("../../../../../usr/share/mios/mios.toml");
+        let default = serde_json::to_value(DeviceForwarding::default()).unwrap();
+        for (table, want) in [("", &default), (".usb", &default["usb"])] {
+            let head = format!("\n[remote.device_forwarding{table}]\n");
+            let rows = settings.split_once(&head).unwrap().1;
+            let rows = rows.split("\n[").next().unwrap().lines();
+            // A TOML text, number or list of texts is also JSON.
+            let shipped = |key: &str| {
+                let mut rows = rows.clone().filter_map(|row| row.split_once('='));
+                let value = rows.find(|row| row.0.trim() == key).unwrap().1;
+                serde_json::from_str::<serde_json::Value>(value.split(" #").next().unwrap()).unwrap()
+            };
+            if !table.is_empty() {
+                let known = |row: &&str| row.split_once('=').is_some_and(|(key, _)| want.get(key.trim()).is_some());
+                let written = |row: &&str| !row.trim().is_empty() && !row.starts_with('#');
+                assert!(rows.clone().filter(written).all(|row| known(&row)), "a setting the server does not know");
+            }
+            for (key, value) in want.as_object().unwrap().iter().filter(|row| !row.1.is_object()) {
+                assert_eq!(&shipped(key), value, "[remote.device_forwarding{table}].{key}");
+            }
+        }
+    }
+
+    #[test]
     fn microphone_endpoint_settings_are_bounded() {
         for packets in [1, 8, 128] {
             let mut cfg = Config::default(); cfg.native.microphone_queue_packets = packets;

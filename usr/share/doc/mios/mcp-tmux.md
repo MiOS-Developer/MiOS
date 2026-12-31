@@ -308,6 +308,14 @@ the selected match, **Tab** opens its options, and **Esc** clears search or back
 out. The launcher preserves the original application target through filtering.
 The `terminal-shell` catalogue entry opens a persistent terminal window.
 
+Alt+Space is not declared in the tmux tables. It is the `console.tmux` column
+of the `app-drawer` row in `[[keybindings.global.bindings]]`, the one binding
+table (see [keybinds.md](keybinds.md), "The binding table"). `mios-unit-gen`
+binds each row's `console.tmux` key in the tmux root table and runs the row's
+`console.native` verb, so the key works in every Tmux OS client: a desktop
+terminal, a bare console and SSH. To move it, edit that column, run
+`mios-gen sync`, then `mios-gate keybind-collisions`.
+
 Window titles show the application command with left-side **[x] [_] [+]**
 controls for confirmed close, minimize and maximize. Drag a top border to move
 a floating window; drag its edge or corner to resize it. Right-click a border
@@ -456,8 +464,8 @@ navigation; raw gamepad forwarding to remote graphical applications uses the
 existing device-forwarding or nested-session path.
 
 
-Captured terminals retain navigation through
-`keybindings.global.controller.capture_navigation_contexts = ["terminal"]`.
+Captured terminals and native console panes retain navigation through
+`keybindings.global.controller.capture_navigation_contexts = ["terminal", "console"]`.
 The capture receipt identifies the selected window process and its actual tmux
 client and pane. Pending input is cancelled on release, focus loss, target loss
 or seat changes. Existing tagged captures recover through a fresh read-only
@@ -476,6 +484,27 @@ long press, `guide_hold_action` (also 3D mode); another button, a stick flick
 or a controller-touchpad contact during the hold cancels it. The dock action
 remains available on Super+Space and Ctrl+Super+Space through
 `keybindings.global.always_active_actions`.
+
+The single tap has three exceptions:
+
+| Where | A Guide tap |
+|---|---|
+| a terminal running Tmux OS, or a bare console with tmux | opens the Tmux OS launcher (`tmux:menu`), not the dock |
+| a captured app | goes to the app; detach with L3+R3 to reach the dock |
+| a bare console without tmux | does nothing |
+
+On a bare console the double tap and the long press do nothing: 3D mode has no
+console form.
+
+The dock and 3D mode are the `app-drawer` and `hypr3d-toggle` rows of
+`[[keybindings.global.bindings]]`. Each row states its binding for every
+device: keyboard, mouse, touchscreen, touchpad, controller, console and remote
+clients. The dock also opens with Super + middle click, a 4-finger touchpad
+swipe up and a touchscreen swipe up from the bottom edge; 3D mode also toggles
+with Super+Shift + middle click and a 4-finger touchpad swipe down. A
+controller's own touchpad reports two fingers at most, so Guide held + 2
+fingers makes those 4-finger swipes. The full table is in
+[keybinds.md](keybinds.md).
 
 The shell publishes a short, atomic input lease in its private runtime
 directory. While the dock or search surface has focus, controller arrows,

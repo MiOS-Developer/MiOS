@@ -164,7 +164,9 @@ fn identity(data: &toml::Value) -> Identity {
             .filter(|text: &String| !text.is_empty())
     };
     let username = get("identity.username");
-    let before = get("identity.email").unwrap_or_else(|| "admin@mios.local".into());
+    // Open WebUI stores addresses in lower case and looks them up whatever their case.
+    let before = get("identity.email").map(|email| email.trim().to_lowercase());
+    let before = before.unwrap_or_else(|| "admin@mios.local".into());
     let enabled = at(data, "owui.accounts.enabled").and_then(toml::Value::as_bool) == Some(true);
     let email = match (&username, get("owui.accounts.email_domain")) {
         (Some(name), Some(domain)) if enabled => format!("{}@{domain}", name.to_lowercase()),
@@ -210,7 +212,7 @@ fn reconcile(
     // Before the look-up: hashing is slow, and nobody may sign up between the count and the insert.
     let hash = text(&bcrypt::hash(password, 12)?);
     if let Some((id, email)) = found {
-        let address = text(email);
+        let address = format!("(SELECT email FROM user WHERE id={id})");
         let restore = if has("archived_at") {
             format!("UPDATE user SET archived_at=NULL, archived_by=NULL WHERE id={id};\n")
         } else {
@@ -390,7 +392,7 @@ pub(super) fn usable_key(stored: &str) -> Option<&str> {
 /// The id of the user with this address, as an SQL expression.
 fn find_user(db: &Sqlite, email: &str) -> Outcome<Option<String>> {
     let rows = db.write(&format!(
-        "SELECT hex(id) FROM user WHERE email={} LIMIT 1",
+        "SELECT hex(id) FROM user WHERE lower(email)=lower({0}) ORDER BY email={0} DESC LIMIT 1",
         text(email)
     ))?;
     let hex = first(&rows).pop();
@@ -583,6 +585,32 @@ mod tests {
                 [r#"["op@localhost","op@localhost","admin",null,null]"#],
                 "{before}"
             );
+        }
+    }
+
+    #[test]
+    fn capitals_in_an_address_do_not_count() {
+        let home = tempfile::tempdir().unwrap();
+        let db = home.path().join("webui.db");
+        let sql = |script: &str| ran(&db, script);
+        sql(SCHEMA).unwrap();
+        let columns = user_columns(&at(&db)).unwrap();
+        let config = toml::from_str("identity = { username = 'Op', email = ' Op@Mios.Local' }");
+        let who = identity(&config.unwrap());
+        for (before, stored) in [
+            ("", "op@mios.local"),
+            ("UPDATE user SET email='OP@mios.local'", "OP@mios.local"),
+            // The exact address wins.
+            (
+                "INSERT INTO user(id,email) VALUES('b','op@mios.local')",
+                "op@mios.local",
+            ),
+        ] {
+            sql(before).unwrap();
+            assert!(reconcile(&at(&db), &columns, &who, "x").unwrap().is_some());
+            let row = "SELECT json_array(u.email, a.email) FROM user u JOIN auth a USING(id) ORDER BY u.rowid DESC LIMIT 1";
+            let expected = format!(r#"["{stored}","{stored}"]"#);
+            assert_eq!(sql(row).unwrap(), [expected], "{before}");
         }
     }
 

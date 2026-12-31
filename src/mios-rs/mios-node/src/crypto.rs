@@ -1,5 +1,5 @@
 // AI-hint: Ed25519 mutual handshake, X25519 ECDH key exchange, HKDF-SHA256 key derivation, and ChaCha20-Poly1305 wire AEAD for mios-node.
-// AI-related: src/mios-rs/mios-node/src/wire.rs, tests/test-node-mesh.py
+// AI-related: src/mios-rs/mios-node/src/wire.rs
 //! MiOS Node Cryptographic Handshake & Wire Encryption Engine (task_332 / task_2565)
 //!
 //! Provides mutual identity authentication using Ed25519 signatures, forward secrecy via X25519
@@ -653,6 +653,195 @@ impl CryptoHandshake {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::{MessageType, HEADER_SIZE};
+
+    fn hex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn node(id: u32) -> (NodeIdentity, [u8; 32]) {
+        (
+            NodeIdentity::from_bytes(id, &random_bytes().unwrap()),
+            random_bytes().unwrap(),
+        )
+    }
+
+    fn sessions(a: u32, b: u32) -> (NodeCryptoSession, NodeCryptoSession) {
+        let ((id_a, eph_a), (id_b, eph_b)) = (node(a), node(b));
+        let init = CryptoHandshake::create_init(&id_a, &eph_a);
+        let (resp, b) = CryptoHandshake::process_init_and_respond(&id_b, &eph_b, &init).unwrap();
+        (
+            CryptoHandshake::finalize_init(&id_a, &eph_a, &resp).unwrap(),
+            b,
+        )
+    }
+
+    #[test]
+    fn key_agreement_and_derivation_match_the_published_vectors() {
+        // RFC 7748 section 5.2: feed the result back in as the next scalar.
+        let (mut k, mut u) = (X25519_BASEPOINT, X25519_BASEPOINT);
+        for round in 1..=1000 {
+            (k, u) = (x25519(&k, &u), k);
+            if round == 1 {
+                let once = "422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079";
+                assert_eq!(k.to_vec(), hex(once));
+            }
+        }
+        let thousandth = "684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51";
+        assert_eq!(k.to_vec(), hex(thousandth));
+
+        // RFC 5869 appendix A.1.
+        let (salt, info): (Vec<u8>, Vec<u8>) = ((0..=0x0c).collect(), (0xf0..=0xf9).collect());
+        let okm =
+            "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865";
+        assert_eq!(hkdf_sha256(&salt, &[0x0b; 22], &info, 42), hex(okm));
+    }
+
+    #[test]
+    fn forged_handshakes_are_refused() {
+        let ((id_a, eph_a), (id_b, eph_b), (stranger, eph_s)) = (node(1), node(2), node(9));
+        let init = CryptoHandshake::create_init(&id_a, &eph_a);
+        let (resp, _) = CryptoHandshake::process_init_and_respond(&id_b, &eph_b, &init).unwrap();
+        // The answer has the same fields and the same check, so every forgery is tried both ways.
+        let refused = |key: [u8; 32], ephemeral: [u8; 32], signature: &[u8], why: &str| {
+            let forged = HandshakeInitPacket {
+                sender_node_id: 1,
+                id_pubkey: key,
+                ephemeral_pubkey: ephemeral,
+                signature: signature.to_vec(),
+            };
+            let answer = HandshakeRespPacket {
+                sender_node_id: 1,
+                id_pubkey: key,
+                ephemeral_pubkey: ephemeral,
+                signature: signature.to_vec(),
+            };
+            for error in [
+                CryptoHandshake::process_init_and_respond(&id_b, &eph_b, &forged).err(),
+                CryptoHandshake::finalize_init(&id_b, &eph_b, &answer).err(),
+            ] {
+                let error = error.expect("a forged handshake is refused").to_string();
+                assert!(error.contains(why), "expected {why}, got {error}");
+            }
+        };
+
+        let bad = "signature verification failed";
+        for (key, ephemeral, signature) in [
+            (init.id_pubkey, init.ephemeral_pubkey, &init.signature),
+            (resp.id_pubkey, resp.ephemeral_pubkey, &resp.signature),
+        ] {
+            for at in 0..64 {
+                for mask in [0x01, 0x80, 0xFF] {
+                    let mut flipped = signature.clone();
+                    flipped[at] ^= mask;
+                    refused(key, ephemeral, &flipped, bad);
+                }
+            }
+        }
+        let theirs = x25519_public_key(&eph_s);
+        // Another ephemeral key, another identity, and a stranger signing as the first node.
+        refused(init.id_pubkey, theirs, &init.signature, bad);
+        refused(
+            stranger.public_key_bytes(),
+            init.ephemeral_pubkey,
+            &init.signature,
+            bad,
+        );
+        refused(init.id_pubkey, theirs, &stranger.sign(&theirs), bad);
+        refused(
+            init.id_pubkey,
+            init.ephemeral_pubkey,
+            &stranger.sign(&init.ephemeral_pubkey),
+            bad,
+        );
+        for length in [0, 1, 16, 32, 63, 65, 100, 128] {
+            let short = vec![0; length];
+            refused(
+                init.id_pubkey,
+                init.ephemeral_pubkey,
+                &short,
+                "Invalid signature length",
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_refuses_replays_other_sessions_and_tampering() {
+        let ((mut a, mut b), (mut again, _), (mut c, _)) =
+            (sessions(1, 2), sessions(1, 2), sessions(3, 2));
+        assert_eq!((a.local_node_id, a.remote_node_id), (1, 2));
+        assert_eq!((b.local_node_id, b.remote_node_id), (2, 1));
+        assert_eq!((a.tx_key, a.rx_key), (b.rx_key, b.tx_key));
+        assert_ne!(a.tx_key, a.rx_key, "a peer's own frame must not come back");
+        assert_ne!(a.tx_key, again.tx_key, "every handshake makes fresh keys");
+
+        let sent: Vec<_> = (0..4u8).map(|n| a.encrypt_payload(&[n; 20])).collect();
+        assert_eq!((a.tx_nonce, b.rx_nonce), (4, 0));
+        // A refused frame uses up its number, so frame 2 still opens and frame 1 no longer does.
+        for (packet, opens) in [(0, true), (0, false), (2, true), (1, false)] {
+            let before = b.rx_nonce;
+            let got = b.decrypt_payload(&sent[packet]).ok();
+            assert_eq!(got, opens.then(|| vec![packet as u8; 20]), "frame {packet}");
+            assert_eq!(b.rx_nonce, before + 1);
+        }
+
+        let (mut a, mut b) = sessions(1, 2);
+        for foreign in [&mut again, &mut c] {
+            b.rx_nonce = 0;
+            assert!(b.decrypt_payload(&foreign.encrypt_payload(b"x")).is_err());
+        }
+
+        // The checksum catches damage on the way; a forged checksum still leaves the seal.
+        b.rx_nonce = 0;
+        let sealed = a
+            .encrypt_frame(&Frame::new(MessageType::TaskOffload, 1, b"command".into()))
+            .unwrap();
+        let mut wire = sealed.encode().unwrap();
+        assert_eq!(wire.len(), HEADER_SIZE + b"command".len() + TAG_SIZE);
+        wire[HEADER_SIZE + 5] ^= 0x55;
+        let error = Frame::decode(&wire).unwrap_err().to_string();
+        assert!(error.contains("CRC32 mismatch"), "{error}");
+        let forged = Frame::new(MessageType::TaskOffload, 1, wire[HEADER_SIZE..].to_vec());
+        let forged = Frame::decode(&forged.encode().unwrap()).unwrap();
+        let error = b.decrypt_frame(&forged).unwrap_err().to_string();
+        assert!(error.contains("MAC mismatch"), "{error}");
+        b.rx_nonce = 0;
+        let opened = b.decrypt_frame(&sealed).unwrap();
+        assert_eq!(opened.header.msg_type, MessageType::TaskOffload);
+        assert_eq!(
+            (opened.header.node_id, &opened.payload[..]),
+            (1, &b"command"[..])
+        );
+    }
+
+    #[test]
+    fn parallel_sessions_carry_every_payload_size_both_ways() {
+        const SIZES: [usize; 16] = [
+            0, 1, 7, 15, 16, 17, 31, 32, 63, 64, 65, 128, 1024, 4096, 16384, 65536,
+        ];
+        std::thread::scope(|scope| {
+            for pair in 0..10u32 {
+                scope.spawn(move || {
+                    let (mut x, mut y) = sessions(pair * 2, pair * 2 + 1);
+                    // The large sizes once are enough; the small ones make up the volume.
+                    let sizes = SIZES.iter().chain(SIZES[..12].iter().cycle().take(100));
+                    for (n, size) in sizes.enumerate() {
+                        let plain: Vec<u8> = (0..*size).map(|at| (at + n) as u8).collect();
+                        for (from, to) in [(0, 1), (1, 0)] {
+                            let ends = [&mut x, &mut y];
+                            let sealed = ends[from].encrypt_payload(&plain);
+                            assert_eq!(sealed.len(), size + TAG_SIZE);
+                            assert_eq!(ends[to].decrypt_payload(&sealed).unwrap(), plain);
+                        }
+                    }
+                    assert_eq!((x.tx_nonce, y.rx_nonce, x.rx_nonce), (116, 116, 116));
+                });
+            }
+        });
+    }
 
     #[test]
     fn test_x25519_diffie_hellman() {
