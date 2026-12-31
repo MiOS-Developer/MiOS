@@ -78,10 +78,6 @@ def t_to_dict() -> None:
            d["privileged"] is True and d["bites"] is True
            and d["mode"] == Q.MODE_ENFORCE and d["action"] == Q.ACT_GATE, str(d))
 
-def t_seam_stub() -> None:
-    _check("seam: quarantined_extract -> None (stubbed)", Q.quarantined_extract("attacker text") is None)
-    _check("seam: quarantined_extract(schema) -> None", Q.quarantined_extract("x", schema={"k": 1}) is None)
-
 def t_decide_quarantine() -> None:
     _check("decide: quarantine_block -> BLOCK", mios_hitl.decide(quarantine_block=True) == mios_hitl.BLOCK)
     _check("decide: quarantine_block + approved -> OBSERVE",
@@ -335,7 +331,7 @@ def t_semantic_firewall_t33() -> None:
 
 def main() -> int:
     for t in (t_normalize_mode, t_evaluate_bite_matrix, t_evaluate_privileged,
-              t_evaluate_action_matrix, t_evaluate_total, t_to_dict, t_seam_stub,
+              t_evaluate_action_matrix, t_evaluate_total, t_to_dict,
               t_decide_quarantine,
               t_enforce_blocks_tainted_sensitive, t_enforce_blocks_tainted_write,
               t_enforce_proceeds_non_bite, t_what_a_chat_read_counts_without_a_session, t_audit_non_blocking, t_off_byte_identical,

@@ -88,8 +88,4 @@ def route(refined: Optional[dict]) -> RouteDecision:
     """Module-level convenience: route via a shared stateless Router."""
     return _ROUTER.route(refined)
 
-def should_fanout(refined: Optional[dict]) -> bool:
-    """True when the refined plan routes to a parallel fan-out."""
-    return route(refined).fanout
-
 _ROUTER = Router()

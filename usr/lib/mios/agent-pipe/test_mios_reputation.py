@@ -101,16 +101,14 @@ def t_persistence() -> None:
 def t_federation_reexport() -> None:
     """Every check above runs on mios_pipe.identity.reputation's PeerReputation:
     mios_reputation re-exports it for the A2A daemons, which call .score(),
-    .restore() and .rows() on it. Aliasing it to the task_288 session
-    ReputationEngine once removed that API from the federation path."""
+    .restore() and .rows() on it. A re-export of another class once removed that
+    API from the federation path."""
     _check("reexport: PeerReputation is identity.reputation's class",
            R.PeerReputation is identity_reputation.PeerReputation)
     _check("reexport: NEUTRAL is identity.reputation's", R.NEUTRAL == identity_reputation.NEUTRAL)
     api = ("record", "score", "rank", "snapshot", "rows", "restore")
     missing = [a for a in api if not callable(getattr(R.PeerReputation, a, None))]
     _check("reexport: the federation API is all there", not missing, str(missing))
-    _check("reexport: not aliased to the session ReputationEngine",
-           R.PeerReputation is not getattr(R, "ReputationEngine", None))
 
 def main() -> int:
     for t in (t_neutral, t_scoring, t_recent_penalty, t_rank_stable,

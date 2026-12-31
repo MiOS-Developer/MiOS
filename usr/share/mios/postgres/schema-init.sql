@@ -1557,7 +1557,7 @@ CREATE TRIGGER mios_pending_action_notify_trigger
 -- mios-gate schema-consumers verifies each named tracked file addresses
 -- the table in SQL keyword position (optional schema qualifier) or as a quoted name.
 -- A table with no line and no [schema].unconsumed entry is dead, whatever words collide.
--- consumer: knowledge automation/support/reattach-knowledge.sh
+-- consumer: knowledge usr/lib/mios/agent-pipe/mios_pipe/kernel/daemons.py
 -- consumer: agent_memory usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill.py
 -- consumer: event usr/lib/mios/agent-pipe/mios_pipe/access/hitlflow.py
 -- consumer: tool_call usr/lib/mios/agent-pipe/mios_pipe/access/firewall.py

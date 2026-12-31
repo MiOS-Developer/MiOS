@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Unit and integration tests for NetworkManager offline keyfile pre-seeder.
-# AI-related: usr/libexec/mios/net/nm_preseed.py, usr/share/mios/mios.toml, usr/libexec/mios/ux/firstboot_wizard.py
+# AI-related: usr/libexec/mios/net/nm_preseed.py, usr/share/mios/mios.toml
 """Unit and integration test suite for NetworkManagerPreseedEngine and CLI."""
 
 from __future__ import annotations

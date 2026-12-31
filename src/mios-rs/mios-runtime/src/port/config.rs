@@ -1,5 +1,5 @@
 // AI-hint: Checked reads of [ports] and [security.secret_keys] from a merged mios.toml; a mistyped value is an error, never a default.
-// AI-related: usr/lib/mios/mios_tools/config.py, usr/lib/mios/mios_tools/models.py, usr/share/mios/mios.toml
+// AI-related: usr/share/mios/mios.toml
 use crate::support::{at, Outcome};
 use std::collections::BTreeMap;
 use toml::{Table, Value};

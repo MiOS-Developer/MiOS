@@ -37,12 +37,6 @@ class Identity(unittest.TestCase):
         with self.assertRaises(Exception):
             M.Principal(principal_id="")
 
-    def test_crl_strict_fails_closed(self):
-        from mios_pipe.identity.errors import MalformedCRLError
-        with self.assertRaises(MalformedCRLError):
-            CRL.load("garbage", strict=True)
-        self.assertEqual(len(CRL.load({"revoked": ["a", "b"]}, strict=True)), 2)
-
     def test_golden_signature_and_tamper(self):
         from cryptography.hazmat.primitives import serialization
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey

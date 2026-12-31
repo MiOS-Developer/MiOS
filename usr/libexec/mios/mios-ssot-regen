@@ -1,9 +1,0 @@
-#!/usr/bin/env bash
-# AI-hint: One-command regeneration of every mios.toml-derived projection the drift-gate verifies; the generators and their order live in `miosd ssot-regen`, which names each failure and exits non-zero
-# AI-related: src/mios-rs/miosd/src/ssot_regen.rs, tools/lib/native.sh
-set -euo pipefail
-
-root="${MIOS_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
-miosd=("${MIOS_MIOSD:-$(command -v miosd || true)}")
-[[ -n "${miosd[0]}" ]] || miosd=("$root/tools/lib/native.sh" miosd)
-exec "${miosd[@]}" ssot-regen --root "$root" "$@"

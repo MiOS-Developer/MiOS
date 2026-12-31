@@ -1,5 +1,5 @@
 // AI-hint: The MiOS micro-model daemon: follows the journal, judges refusals, fires cron gates, verifies launches, collects nudges, indexes directories and serves the daemon-agent /v1 endpoint, publishing one state.json.
-// AI-related: usr/lib/systemd/system/mios-daemon.service, /etc/mios/daemon/cron.toml, usr/share/mios/mios.toml, usr/libexec/mios/mios-db, usr/share/mios/owui/pipes/mios_sidecar_filter.py
+// AI-related: usr/lib/systemd/system/mios-daemon.service, /etc/mios/daemon/cron.toml, usr/share/mios/mios.toml, usr/libexec/mios/mios-db
 use crate::shared::sqlite::Sqlite;
 use crate::support::{at, config, http, run, Json, Outcome};
 use regex::Regex;

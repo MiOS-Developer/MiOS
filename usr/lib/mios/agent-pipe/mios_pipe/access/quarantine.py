@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 import mios_ruleof2 as _ruleof2_shim
 
@@ -68,7 +68,3 @@ def evaluate(*, session_tainted: object, permission_tier: object,
         sensitive=sensitive,
         state_change=mios_ruleof2.is_state_change(permission_tier),
         mode=mode)
-
-def quarantined_extract(untrusted_content: object, *,
-                        schema: Optional[Dict[str, Any]] = None) -> None:
-    return None

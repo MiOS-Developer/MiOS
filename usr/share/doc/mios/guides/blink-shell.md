@@ -186,8 +186,8 @@ listening there, the row is a notice that gives the reason.
 **IDE (code-server)** tile has the same links and commands, resolved by the same
 catalogue (`miosd remote-session resolve --entry ide --transport code-server`).
 
-**Older helpers.** The `snip mios-web code` helper and `usr/share/mios/blink/ssh_config`
-predate this path and carry fixed addresses. Use the generated values in section 4 instead.
+**Older helper.** `usr/share/mios/blink/ssh_config` predates this path and carries
+fixed addresses. Use the generated values in section 4 instead.
 
 **Blink's `code` and Safari.** Blink's `code` command opens only addresses it
 recognizes as VS Code or code-server workbenches. If it refuses the host, or the

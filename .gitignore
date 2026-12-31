@@ -316,7 +316,6 @@ docs/design/w10-live-boot/*
 !/Justfile
 !/LICENSE
 !/MiOS.md
-!/MiOS-SBOM.csv
 !/README.md
 !/SECURITY.md
 !/VERSION
@@ -1394,10 +1393,6 @@ usr/share/mios/virtio/*.iso
 !/tools/patches/portal/b550-installed-ios-frame-20261208.patch
 !/tools/patches/portal/b550-installed-mobile-fill-20261208.patch
 !/tools/patches/portal/x570-installed-ios-frame-20261208.patch
-!/tools/patches/portal/phone_mode.py
-!/tools/patches/portal/private_output_apply.py
-!/tools/patches/portal/test_phone_mode.py
-!/tools/patches/portal/test_private_output_apply.py
 
 !/usr/share/mios/node/
 !/usr/share/mios/node/Containerfile

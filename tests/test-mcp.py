@@ -86,8 +86,8 @@ class TestMcpGatewayHandshake(unittest.TestCase):
     # 1. Declarative TOML Server Discovery
     # -----------------------------------------------------------------------
 
-    def test_load_servers_from_toml_dict(self):
-        """Verify parsing [mcp.servers] from a dictionary source."""
+    def test_load_registry_from_toml(self):
+        """Verify the registry read of [mcp.servers] from mios.toml."""
         toml_dict = {
             "mcp": {
                 "protocol_version": "2025-11-25",
@@ -120,10 +120,13 @@ class TestMcpGatewayHandshake(unittest.TestCase):
             }
         }
 
-        specs = mios_mcp.load_servers_from_toml(toml_dict)
-        self.assertEqual(len(specs), 3)
+        from mios_pipe.transport import mcp_gateway
+        with patch.object(mcp_gateway, "_MCP_REGISTRY_PATHS", []), \
+                patch.object(mcp_gateway, "_toml_section", lambda name: toml_dict[name]):
+            servers = mios_mcp._mcp_load_registry()
+        self.assertEqual(len(servers), 3)
 
-        spec_map = {s.id: s for s in specs}
+        spec_map = {s["id"]: mios_mcp.McpServerSpec.from_dict(s) for s in servers}
         self.assertIn("playwright", spec_map)
         self.assertIn("weather_api", spec_map)
         self.assertIn("disabled_svc", spec_map)
@@ -146,55 +149,6 @@ class TestMcpGatewayHandshake(unittest.TestCase):
 
         d = spec_map["disabled_svc"]
         self.assertFalse(d.enabled)
-
-    def test_load_servers_from_toml_string(self):
-        """Verify parsing raw TOML string syntax into McpServerSpec instances."""
-        toml_text = """
-[mcp]
-protocol_version = "2025-11-25"
-
-[mcp.servers.duckdb]
-enabled = true
-transport = "stdio"
-command = "uvx"
-args = ["mcp-server-motherduck", "--db-path", ":memory:"]
-tier = "rare"
-namespace = "duckdb_"
-
-[mcp.servers.remote_hub]
-enabled = true
-transport = "http"
-url = "http://localhost:9090/mcp"
-"""
-        specs = mios_mcp.load_servers_from_toml(toml_text)
-        self.assertEqual(len(specs), 2)
-        spec_map = {s.id: s for s in specs}
-
-        self.assertIn("duckdb", spec_map)
-        self.assertIn("remote_hub", spec_map)
-        self.assertEqual(spec_map["duckdb"].command, "uvx")
-        self.assertEqual(spec_map["remote_hub"].transport, "http")
-
-    def test_load_servers_from_toml_file(self):
-        """Verify loading MCP server definitions from a temporary TOML file on disk."""
-        with tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False, encoding="utf-8") as f:
-            f.write("""
-[mcp.servers.disk_server]
-enabled = true
-transport = "stdio"
-command = "python"
-args = ["-m", "disk_mcp"]
-""")
-            temp_path = f.name
-
-        try:
-            specs = mios_mcp.load_servers_from_toml(temp_path)
-            self.assertEqual(len(specs), 1)
-            self.assertEqual(specs[0].id, "disk_server")
-            self.assertEqual(specs[0].command, "python")
-        finally:
-            if os.path.exists(temp_path):
-                os.remove(temp_path)
 
     def test_spec_serialization_roundtrip(self):
         """Verify McpServerSpec to_dict() and from_dict() fidelity."""
@@ -487,10 +441,9 @@ for line in sys.stdin:
                 self.assertEqual(add_tool["namespace"], "calc_")
 
                 # 4. Dispatch tool call: add_numbers
-                res_add = await mios_mcp.dispatch_tool_call(
-                    server_id="calc_srv",
-                    tool_name="add_numbers",
-                    arguments={"a": 15.5, "b": 24.5},
+                res_add = await mios_mcp._mcp_call_tool(
+                    "mcp.calc_srv.add_numbers",
+                    {"a": 15.5, "b": 24.5},
                 )
                 self.assertNotIn("error", res_add)
                 self.assertEqual(res_add["content"][0]["text"], "40.0")
@@ -504,10 +457,9 @@ for line in sys.stdin:
                 self.assertEqual(res_greet["content"][0]["text"], "HELLO DEVELOPER!")
 
                 # 6. Dispatch tool call with default optional argument
-                res_greet_default = await mios_mcp.dispatch_tool_call(
-                    server_id="calc_srv",
-                    tool_name="format_greeting",
-                    arguments={"name": "Alice"},
+                res_greet_default = await mios_mcp._mcp_call_tool(
+                    "mcp.calc_srv.format_greeting",
+                    {"name": "Alice"},
                 )
                 self.assertNotIn("error", res_greet_default)
                 self.assertEqual(res_greet_default["content"][0]["text"], "Hello Alice!")
@@ -570,10 +522,9 @@ for line in sys.stdin:
             self.assertEqual(srv_state["status"], "ready")
             self.assertEqual(srv_state["tools_count"], 1)
 
-            res = await mios_mcp.dispatch_tool_call(
-                server_id="geo_hub",
-                tool_name="lookup_ip",
-                arguments={"ip": "192.168.1.1"},
+            res = await mios_mcp._mcp_call_tool(
+                "mcp.geo_hub.lookup_ip",
+                {"ip": "192.168.1.1"},
             )
             self.assertNotIn("error", res)
             self.assertIn("192.168.1.1", res["content"][0]["text"])
@@ -589,14 +540,12 @@ for line in sys.stdin:
     def test_dispatch_unknown_server_or_tool(self):
         """Verify proper error structure when querying unknown servers or tools."""
         async def _run_test():
-            res = await mios_mcp.dispatch_tool_call(
-                server_id="nonexistent_srv",
-                tool_name="missing_tool",
-                arguments={},
+            res = await mios_mcp._mcp_call_tool(
+                "mcp.nonexistent_srv.missing_tool",
+                {},
             )
             self.assertIn("error", res)
-            self.assertEqual(res["code"], -32601)
-            self.assertIn("unknown MCP server", res["error"])
+            self.assertIn("unknown MCP tool", res["error"])
 
         _run_async(_run_test())
 
@@ -618,44 +567,7 @@ for line in sys.stdin:
         _run_async(_run_test())
 
     # -----------------------------------------------------------------------
-    # 6. Declarative McpGateway Full Lifecycle
-    # -----------------------------------------------------------------------
-
-    def test_mcp_gateway_lifecycle(self):
-        """Verify McpGateway management, schema queries, and shutdown lifecycle."""
-        gateway = mios_mcp.McpGateway()
-        toml_content = """
-[mcp.servers.local_tool]
-enabled = true
-transport = "stdio"
-command = "echo"
-args = ["test"]
-"""
-        gateway.load_from_toml(toml_content)
-        self.assertIn("local_tool", gateway.specs)
-
-        mios_mcp._MCP_CLIENT_TOOLS["mcp.local_tool.sample"] = {
-            "server_id": "local_tool",
-            "tool": "sample",
-            "description": "Sample test tool",
-            "inputSchema": {
-                "type": "object",
-                "properties": {"val": {"type": "string"}},
-                "required": ["val"],
-            },
-        }
-
-        openai_tools = gateway.get_openai_tools()
-        self.assertTrue(len(openai_tools) >= 1)
-        sample_tool = next(t for t in openai_tools if t["function"]["name"] == "mcp.local_tool.sample")
-        self.assertEqual(sample_tool["function"]["strict"], True)
-        self.assertEqual(sample_tool["function"]["description"], "Sample test tool")
-
-        _run_async(gateway.shutdown())
-        self.assertEqual(len(mios_mcp._MCP_STDIO_CLIENTS), 0)
-
-    # -----------------------------------------------------------------------
-    # 7. Allowed Tools Filter & Environment Rendering
+    # 6. Allowed Tools Filter & Environment Rendering
     # -----------------------------------------------------------------------
 
     def test_stdio_allowed_tools_filtering(self):
@@ -1106,4 +1018,3 @@ class TestVendoredMember(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

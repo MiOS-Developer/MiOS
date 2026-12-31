@@ -290,35 +290,3 @@ class _McpStdioClient:
     async def close(self) -> None:
         async with self._lock:
             await self._close_unlocked()
-
-
-async def _mcp_http_rpc(url: str, headers: dict, method: str,
-                        params: Optional[dict] = None, rid: int = 1,
-                        timeout_s: float = 30.0) -> dict:
-    """Compatibility entry for callers; SDK owns the wire and negotiation."""
-    del rid
-    client = _McpHttpClient("", url, headers)
-    try:
-        init = await client.initialize()
-        if not client._inited:
-            return init
-        if method == "initialize":
-            return {"result": init}
-        if method == "notifications/initialized":
-            return {}
-        if method == "tools/list":
-            return await client.list_tools((params or {}).get("cursor"))
-        if method == "tools/call":
-            payload = params or {}
-            return await client.call_tool(
-                payload.get("name", ""), payload.get("arguments") or {}, timeout_s,
-            )
-        if method == "ping":
-            try:
-                result = await client._sdk.ping()
-                return {"result": result.model_dump(by_alias=True, exclude_none=True)}
-            except Exception as error:
-                return _failure(error)
-        return {"error": {"code": -32601, "message": f"unsupported MCP method: {method}"}}
-    finally:
-        await client.close()

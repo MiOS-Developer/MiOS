@@ -322,17 +322,6 @@ Inject server-side deps under their EXACT original names (one-way boundary).
 
 <!-- mios-src:9a804c054c4c from usr/lib/mios/agent-pipe/mios_pipe/routing/chat.py:286-291 -->
 
-### Cap each system-prefix block for a SLOW lane ("add per-lane...
-
-Cap each system-prefix block for a SLOW lane ("add
-    per-lane context trimming") so a slow-prefill node (iGPU / phone / remote
-    accelerator) finishes within its read budget instead of being abandoned
-    mid-compute by the big ~7K pipeline web-research block. The gist survives
-    (top stories / top RAG hits lead each block); the tail is dropped. gpu + cpu
-    (local) keep the FULL prefix. Returns the list unchanged for a fast lane.
-
-<!-- mios-src:a3e8a0e9c572 from usr/lib/mios/agent-pipe/mios_pipe/routing/chat.py:330-335 -->
-
 ### Generate the conversational reply for an intent=chat turn....
 
 Generate the conversational reply for an intent=chat turn.
@@ -1111,23 +1100,6 @@ module with a fake clock + fake probe, no agent-pipe runtime deps.
 
 <!-- mios-src:bf2e92aad965 from usr/lib/mios/agent-pipe/mios_pipe/routing/lanes.py:4-22 -->
 
-### Ordered preference chain of lane ids from the...
-
-Ordered preference chain of lane ids from the [ai].heavy_engine selector.
-
-    ``available`` -- iterable of the lane ids the resolver was given (e.g.
-    ``{'sglang','vllm','light'}``).
-    ``heavy_engine`` -- either a single preferred engine (``'sglang'`` | ``'vllm'`` |
-    ``'light'``) OR an explicit comma-list (``'sglang,vllm,light'``, honoured
-    verbatim). Empty/None defaults to ``'sglang'`` (the SSOT default).
-
-    Rules: drop ids that are not available; dedupe preserving order; keep the
-    ``light`` terminal lane LAST when it is present (the always-on floor) but never
-    add it if an explicit comma-chain omitted it (respect the operator's choice).
-    ``'light'`` as a single engine forces a light-only chain (no heavy).
-
-<!-- mios-src:97fdd80013b3 from usr/lib/mios/agent-pipe/mios_pipe/routing/lanes.py:45-56 -->
-
 ### Health-aware lane picker. Construct with...
 
 Health-aware lane picker. Construct with::
@@ -1435,7 +1407,7 @@ recipe / agent catalogs (rendered server-side and injected via
 :func:`configure`) so the planner only emits real verbs / agents.
 ``decompose_intent`` calls the planner LLM and returns a validated DAG of
 dispatch-verb / sub-agent nodes (or ``None`` to fall through to the backend).
-``_topological_order`` / ``_dag_levels`` order that DAG for the executor.
+``_dag_levels`` orders that DAG for the executor.
 
 ``_planner_system_for`` / ``_action_domain_verbs`` narrow that prompt to a
 single routed domain's verb slice (Stage-2 of the domain router); they live
@@ -1485,8 +1457,7 @@ Group nodes into concurrent execution LEVELS (Kahn layering): each
     satisfied, so every node in a level can run CONCURRENTLY. A level only
     starts after all earlier levels finish, preserving topological order
     (so ReWOO #E<id> refs resolve). Cyclic / dangling deps degrade to one
-    forced node per round (declaration order) so the DAG never hangs --
-    same safety stance as _topological_order.
+    forced node per round (declaration order) so the DAG never hangs.
 
 <!-- mios-src:96292ba56b64 from usr/lib/mios/agent-pipe/mios_pipe/routing/planner.py:418-424 -->
 
@@ -2919,17 +2890,6 @@ Interruptible chunked decode (WS-A12). Enforces unified lock order
     falls back to one completion of the whole budget; the partial is never lost.
 
 <!-- mios-src:4358e2ec6536 from usr/lib/mios/agent-pipe/mios_pipe/routing/agent_call.py:984-989 -->
-
-### Ordered lane ids for a route. The heavy lane is one lane...
-
-Ordered lane ids for a route. The heavy lane is one lane whatever engine
-    [ai].heavy_engine runs on it, so the value only steers the ROUTE: "light"
-    skips the heavy lane, a comma list is an explicit order, and anything else
-    (an engine name such as "vllm"/"sglang", or empty) puts the heavy lane first.
-    Inside a comma list an engine name -- any id that is not an available lane --
-    means the heavy lane. "light" is always the terminal floor.
-
-<!-- mios-src:e6bdb1072ec4 from usr/lib/mios/agent-pipe/mios_pipe/routing/lanes.py:25-30 -->
 
 ### (url, model) for the client-tools loop -- delegated to the...
 

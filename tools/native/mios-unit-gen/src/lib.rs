@@ -22,7 +22,6 @@ pub mod tmux_desktop;
 pub mod tmux_os;
 pub mod unit_base;
 pub mod unit_bases;
-pub mod windows_quadlet;
 use tmux_os::render_tmux_keys;
 
 #[derive(Error, Debug)]

@@ -1008,9 +1008,7 @@ after the rule is installed: replug the pad, or run
   `/dev/input` access (SSH-only logins, containers), re-checking every `scan_ms`.
 - On a bridge error it exits non-zero, and systemd restarts it under the unit's start
   limit (`StartLimitIntervalSec=60`, `StartLimitBurst=5`).
-- `recovery_argv` is retired: `check` rejects it if a tier plants it. The legacy
-  `mios-gamepad-hypr3d` daemon has no unit; run by hand, the bridge refuses to share
-  pads with it.
+- `recovery_argv` is retired: `check` rejects it if a tier plants it.
 
 The kernel releases grabs when a descriptor closes, including after the process is
 killed. See the kernel's [event protocol](https://docs.kernel.org/input/event-codes.html)

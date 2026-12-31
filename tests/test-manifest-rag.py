@@ -28,8 +28,8 @@ def _build_tree() -> ManifestRAG:
         summary="AI inference adapters, CUDA and ROCm backends",
         children=[],
         leaf_docs=[
-            {"id": "cuda_graphs.py",   "summary": "CUDA graph capture replay"},
-            {"id": "rocm_paged_attn.py", "summary": "ROCm paged attention"},
+            {"id": "cuda_lane.py",   "summary": "CUDA graph capture replay"},
+            {"id": "rocm_lane.py", "summary": "ROCm paged attention"},
         ],
     )
     rag = ManifestRAG(root_node=root, top_k=5)

@@ -2288,10 +2288,7 @@
    "dest_dir": "C:\\Program Files\\MiOS",
    "not_shipped": [
     "deploy-mios-hyperv-m.ps1",
-    "mios-tailscale-serve.ps1",
     "mios-wsl-keepalive.ps1",
-    "mios-wsl-session-task.ps1",
-    "mios-ai-node.ps1",
     "mios-ai.ps1"
    ],
    "ship": [

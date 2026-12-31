@@ -1,5 +1,5 @@
-// AI-hint: `miosd summary`: colorized one-screen system overview (CPU, memory, GPU, IOMMU, KVM, security, network, readiness). Port of usr/libexec/mios/system-summary.sh (task 1683); /proc and /sys are read natively, lspci/df/lsblk/ip only where no file exposes the data.
-// AI-related: usr/libexec/mios/system-summary.sh, src/mios-rs/miosd/src/env.rs, src/mios-rs/miosd/src/cli.rs
+// AI-hint: `miosd summary`: colorized one-screen system overview (CPU, memory, GPU, IOMMU, KVM, security, network, readiness). /proc and /sys are read natively, lspci/df/lsblk/ip only where no file exposes the data.
+// AI-related: src/mios-rs/miosd/src/env.rs, src/mios-rs/miosd/src/cli.rs
 
 use std::path::Path;
 use std::process::Command;

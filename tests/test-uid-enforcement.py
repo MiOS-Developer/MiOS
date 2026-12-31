@@ -23,7 +23,7 @@ class TestIdentityGuard(unittest.TestCase):
 
     ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     WINDOWS = os.path.join(ROOT, "usr", "share", "mios", "windows")
-    CALLERS = ("mios-native-client-setup.ps1", "mios-claude-mcp-setup.ps1")
+    CALLER = "mios-native-client-setup.ps1"
 
     def probe(self, name):
         import re
@@ -38,9 +38,6 @@ class TestIdentityGuard(unittest.TestCase):
                 with open(os.path.join(self.WINDOWS, name), encoding="utf-8") as fh:
                     self.assertNotIn("getpwuid(1000)", fh.read(), f"{name} resolves the login by uid")
 
-    def test_one_guard_in_every_caller(self):
-        self.assertEqual(len({self.probe(name) for name in self.CALLERS}), 1, "the callers' guards differ")
-
     @unittest.skipUnless(os.name == "posix", "the guard runs on the Linux builder")
     def test_guard_accepts_only_a_login_account(self):
         import pwd, subprocess, tempfile
@@ -52,7 +49,7 @@ class TestIdentityGuard(unittest.TestCase):
         good = next((e.pw_name for e in accounts if login(e)), None)
         system = next((e.pw_name for e in accounts if 0 < e.pw_uid < uid_min), None)
         nologin = next((e.pw_name for e in accounts if e.pw_uid >= uid_min and not login(e)), None)
-        probe = self.probe(self.CALLERS[0])
+        probe = self.probe(self.CALLER)
         with tempfile.TemporaryDirectory() as tmp:
             vendor = os.path.join(tmp, "mios.toml")
             env = dict(os.environ, MIOS_VENDOR_TOML=vendor, MIOS_HOST_TOML=os.path.join(tmp, "absent.toml"),

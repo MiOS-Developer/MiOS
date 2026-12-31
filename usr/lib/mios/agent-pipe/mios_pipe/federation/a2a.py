@@ -369,9 +369,6 @@ _CRL_CACHE: dict = {"mtime": -1.0, "crl": None}
 def _load_crl() -> "mios_crl.CRL":
     return _crl.load_crl(_CRL_PATH, _CRL_CACHE)
 
-def _crl_reload() -> "mios_crl.CRL":
-    return _crl.crl_reload(_CRL_PATH, _CRL_CACHE)
-
 def _crl_persist_revoke(ids) -> int:
     return _crl.crl_persist_revoke(_CRL_PATH, _CRL_CACHE, ids)
 

@@ -312,4 +312,3 @@ Because `test-thermal-governor-recovery.sh` automatically provisions isolated sy
 #### Complementary Hardware Test Suites
 The thermal governor is further covered in unit and adversarial tests in [`tests/test-hw.py`](file:///tests/test-hw.py):
 - `ahp_TestAdversarialGPUThermalWatchdog`: Stress-tests junction temperature telemetry parsing, non-zero fan floor preservation, and fan curve stepping.
-- `ahp_TestThermalGovernorManager`: Validates the lightweight standalone EPP stepping logic in [`usr/libexec/mios/hw/thermald.py`](file:///usr/libexec/mios/hw/thermald.py).

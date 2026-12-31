@@ -29,10 +29,6 @@ def bypassed_pct() -> float:
         return 0.0
     return round(100.0 * _STATS["aggregator_bypassed"] / tot, 2)
 
-def reset_stats() -> None:
-    _STATS["aggregator_total"] = 0
-    _STATS["aggregator_bypassed"] = 0
-
 def _sim_matrix(vectors: Sequence[Any], cosine: Cosine = _cosine) -> list[list[float]]:
     """Full symmetric pairwise cosine matrix (diagonal = 1.0). O(k^2) cosine over
     the CACHED vectors -- NOT O(k^2) model calls (the vectors are embedded once)."""

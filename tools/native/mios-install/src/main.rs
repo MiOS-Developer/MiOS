@@ -1,5 +1,5 @@
 // AI-hint: Rust CLI entry point for mios-install -- installs [image].ref to a disk, a mounted root, or over the running root through the image's own bootc.
-// AI-related: tools/native/mios-install/src/lib.rs, usr/share/mios/mios.toml, usr/libexec/mios/deploy/baremetal_install.py
+// AI-related: tools/native/mios-install/src/lib.rs, usr/share/mios/mios.toml
 // AI-functions: main, run, parse, ssot
 
 #![forbid(unsafe_code)]

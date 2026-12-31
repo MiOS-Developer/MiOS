@@ -227,9 +227,6 @@ fi
 # ==============================================================================
 log "Test Group 3: Kernel Lockdown Mode & /dev/mem Access Lockdown (EPERM)"
 
-LOCKDOWN_PROBE="${ROOT}/usr/libexec/mios/sec/lockdown_probe.py"
-[[ -f "$LOCKDOWN_PROBE" ]] || die "lockdown_probe.py not found at ${LOCKDOWN_PROBE}"
-
 # 3.1 /dev/mem lockdown probe, same code for host and fixtures. Exit 0 refused under
 # lockdown, 2 violation, 3 SKIP (never a pass), 1 error.
 DEVMEM_PROBE="${TMP_DIR}/devmem_probe.py"
@@ -310,43 +307,7 @@ case "$devmem_result" in
     *) fail "Error testing /dev/mem access (rc=$devmem_result): $devmem_out" ;;
 esac
 
-# 3.2 Positive Control: lockdown_probe in mock mode with integrity (canonical MiOS mode)
-set +e
-probe_integ_out="$("$PYTHON_BIN" "$LOCKDOWN_PROBE" --mock --mock-mode integrity --require-mode integrity --json 2>&1)"
-probe_integ_rc=$?
-set -e
-
-if [[ $probe_integ_rc -eq 0 ]] && grep -q '"compliant": true' <<< "$probe_integ_out"; then
-    ok "Lockdown probe satisfies required integrity mode (compliant: true)"
-else
-    fail "Lockdown probe failed in integrity mock mode (rc=$probe_integ_rc): $probe_integ_out"
-fi
-
-# 3.3 Positive Control 2: confidentiality also satisfies integrity minimum when explicitly mocked
-set +e
-probe_conf_out="$("$PYTHON_BIN" "$LOCKDOWN_PROBE" --mock --mock-mode confidentiality --require-mode integrity --json 2>&1)"
-probe_conf_rc=$?
-set -e
-
-if [[ $probe_conf_rc -eq 0 ]] && grep -q '"compliant": true' <<< "$probe_conf_out"; then
-    ok "Lockdown probe satisfies integrity minimum under explicit confidentiality mode (compliant: true)"
-else
-    fail "Lockdown probe failed integrity minimum under explicit confidentiality mode (rc=$probe_conf_rc): $probe_conf_out"
-fi
-
-# 3.4 Negative Control: mode 'none' fails when 'integrity' is required
-set +e
-probe_none_out="$("$PYTHON_BIN" "$LOCKDOWN_PROBE" --mock --mock-mode none --require-mode integrity --json 2>&1)"
-probe_none_rc=$?
-set -e
-
-if [[ $probe_none_rc -ne 0 ]] && grep -q '"compliant": false' <<< "$probe_none_out"; then
-    ok "Negative control: 'none' mode rejected when 'integrity' is required (compliant: false)"
-else
-    fail "Negative control failed: 'none' mode was accepted when integrity was required (rc=$probe_none_rc)"
-fi
-
-# 3.5 Live host lockdown status if available
+# 3.2 Live host lockdown status if available
 if [[ -r /sys/kernel/security/lockdown ]]; then
     active_mode="$(cat /sys/kernel/security/lockdown 2>/dev/null || true)"
     log "Live kernel /sys/kernel/security/lockdown: $active_mode"

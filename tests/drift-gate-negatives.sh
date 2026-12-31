@@ -4801,15 +4801,20 @@ test_install_uninstall_symmetry() {
 
 test_ps_port_fallback_ssot() {
     log "Testing check_ps_port_fallback_ssot"
-    local f="${ROOT}/usr/share/mios/windows/mios-tailscale-serve.ps1"
-    local bak="${f}.negbak"
-    cp "$f" "$bak"
-    # Drift one last-resort literal away from mios.toml [ports].cockpit.
-    rm -f "$f" 2>/dev/null || true
-    sed "s/'cockpit' 8110/'cockpit' 9090/" "$bak" > "$f"
-    _neg_gate check_ps_port_fallback_ssot && die "check_ps_port_fallback_ssot passed despite a drifted port fallback"
-    rm -f "$f" 2>/dev/null || true
-    cp "$bak" "$f" && rm -f "$bak"
+    # No shipped script carries a port fallback, so the sample is planted.
+    local f="${ROOT}/usr/share/mios/windows/mios-negtest-port.ps1"
+    printf "\$p = Get-PortFromSsot 'ports' 'cockpit' 8110\n" > "$f"
+    if ! _neg_gate check_ps_port_fallback_ssot; then
+        rm -f "$f"
+        die "check_ps_port_fallback_ssot failed on a fallback equal to mios.toml [ports].cockpit: $_NEG_GATE_OUT"
+    fi
+    # Drift the last-resort literal away from mios.toml [ports].cockpit.
+    printf "\$p = Get-PortFromSsot 'ports' 'cockpit' 9090\n" > "$f"
+    if _neg_gate check_ps_port_fallback_ssot; then
+        rm -f "$f"
+        die "check_ps_port_fallback_ssot passed despite a drifted port fallback"
+    fi
+    rm -f "$f"
     _neg_gate check_ps_port_fallback_ssot \
         || die "check_ps_port_fallback_ssot failed after restoration"
     log "check_ps_port_fallback_ssot negative test passed"
@@ -5646,7 +5651,7 @@ test_unwired_tools() {
     [[ "$_NEG_GATE_OUT" == *"negtest_unwired.py: nothing starts it"* ]] || _uw_fail "check_unwired_tools failed without naming the tool: $_NEG_GATE_OUT"
     git -C "$ROOT" rm -q --cached -f -- "$tool"; rm -f "$tool"
     # A list entry for a tool that is gone.
-    sed -i 's|^  "usr/libexec/mios/sec/uki_enroll.py",$|&\n  "usr/libexec/mios/sec/negtest_gone.py",|' "$toml"
+    sed -i 's|^  "usr/libexec/mios/sec/fido2_manager.py",$|&\n  "usr/libexec/mios/sec/negtest_gone.py",|' "$toml"
     _neg_gate check_unwired_tools && _uw_fail "check_unwired_tools passed with a stale list entry"
     [[ "$_NEG_GATE_OUT" == *"negtest_gone.py"* ]] || _uw_fail "check_unwired_tools failed without naming the stale entry"
     cp "$bak" "$toml"; rm -f "$bak"
@@ -6146,7 +6151,7 @@ test_bootstrap_sync() {
         || die "check_bootstrap_sync failed without naming the absent checkout: ${_NEG_GATE_OUT}"
     if [ -n "$had_root" ]; then export MIOS_BOOTSTRAP_ROOT="$saved_root"; else unset MIOS_BOOTSTRAP_ROOT; fi
 
-    # Sibling resolution as tools/sync-bootstrap.py does it (task_970). The old
+    # The sibling checkout that check_bootstrap_sync finds (task_970). The old
     # MSYS-only /c/ default skipped every local run.
     local boot="${MIOS_BOOTSTRAP_ROOT:-}"
     if [ -z "$boot" ]; then
@@ -8241,15 +8246,15 @@ test_ci_workflow_parity() {
 test_agentpipe_mypy() {
     log "Testing check_agentpipe_mypy"
     _neg_gate check_agentpipe_mypy || die "check_agentpipe_mypy is red before the probe: $_NEG_GATE_OUT"
-    local arbiter="${ROOT}/usr/lib/mios/agent-pipe/mios_pipe/access/arbiter.py"
-    local backup; backup="$(mktemp)"; cp -p "$arbiter" "$backup"
-    # Plant intentional type violation into arbiter.py
-    printf '\n_bad_type_probe: int = "type_error_probe"\n' >> "$arbiter"
+    local strict="${ROOT}/usr/lib/mios/agent-pipe/mios_pipe/context/compact.py"
+    local backup; backup="$(mktemp)"; cp -p "$strict" "$backup"
+    # Plant intentional type violation into a file under strict checking
+    printf '\n_bad_type_probe: int = "type_error_probe"\n' >> "$strict"
     if _neg_gate check_agentpipe_mypy; then
-        cp -p "$backup" "$arbiter" && rm -f "$backup"
-        die "check_agentpipe_mypy passed despite planted type error in arbiter.py"
+        cp -p "$backup" "$strict" && rm -f "$backup"
+        die "check_agentpipe_mypy passed despite planted type error in compact.py"
     fi
-    cp -p "$backup" "$arbiter" && rm -f "$backup"
+    cp -p "$backup" "$strict" && rm -f "$backup"
     _neg_gate check_agentpipe_mypy || die "check_agentpipe_mypy failed after restoration: $_NEG_GATE_OUT"
     log "check_agentpipe_mypy negative test passed"
 }

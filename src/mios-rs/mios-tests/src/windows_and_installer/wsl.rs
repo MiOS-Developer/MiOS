@@ -86,52 +86,6 @@ fn wsl_boot(action: &str, root: &TempDir) -> Run {
     run.args([root.path()]).path_first(&root.path().join("bin"))
 }
 
-/// Fails where a Windows Quadlet differs from the Linux one and `[windows_quadlets]` does not allow it.
-fn quadlet(name: &str, file: &str) -> Check {
-    let spec = setting(&["windows_quadlets", name]);
-    let text = |key: &str| spec[key].as_str().unwrap();
-    let (kind, item) = text("source").split_once('.').unwrap();
-    let (source, allowed) = (setting(&[kind, item]), values(spec, "platform_keys"));
-    let mut same = match kind {
-        "containers" => vec![("Container", "Image"), ("Container", "ContainerName")],
-        _ => ["Gateway", "Subnet", "Label"]
-            .map(|k| ("Network", k))
-            .to_vec(),
-    };
-    let mut section = "";
-    for line in file.lines().filter(|line| !line.starts_with('#')) {
-        match line.split_once('=') {
-            Some((key, _)) if !allowed.iter().any(|k| k == key) => same.push((section, key)),
-            None if line.starts_with('[') => section = line.trim_matches(['[', ']']),
-            _ => {}
-        }
-    }
-    for (section, key) in same {
-        let linux = match key {
-            "Image" => format!("engine.{}.{section}.{key}", text("image_engine")),
-            _ => format!("{section}.{key}"),
-        };
-        let shipped = unit_values(file, section, key);
-        let good = !shipped.is_empty() && shipped == values(source, &linux);
-        must(good, &format!("{section}.{key} differs: {shipped:?}"))?;
-    }
-    if kind == "containers" {
-        let shipped = |key| unit_values(file, "Container", key).join(" ");
-        let image = Regex::new(r"^\$\{[A-Z0-9_]+:-[^}@]*\}$")?;
-        must(image.is_match(&shipped("Image")), "a fixed image")?;
-        let port = format!(r"\$\{{{}(:-\d+)?\}}", text("port_key"));
-        let linux = values(source, "Container.Exec").concat();
-        must(Regex::new(&port)?.is_match(&linux), "a fixed Linux port")?;
-        let float = Regex::new(&port.replace(")?", ")"))?;
-        must(float.is_match(&shipped("Exec")), "a fixed port")?;
-        let library = format!("LD_LIBRARY_PATH={}", text("wsl_ld_library_path"));
-        let mut paths = unit_values(file, "Container", "Environment");
-        paths.retain(|v| v.starts_with("LD_LIBRARY_PATH="));
-        must(paths == [library], "wrong LD_LIBRARY_PATH")?;
-    }
-    Ok(())
-}
-
 fn entrypoints(shell: &str, powershell: &str) -> Check {
     let known = setting(&["bootstrap", "entrypoints"]);
     let urls = ["raw_install_url", "raw_getmios_url"].map(|key| known[key].as_str().unwrap());
@@ -329,55 +283,6 @@ const CASES: &[Case] = &[
         ] {
             let shell = run("/bin/sh").args(["-c", &code.replace("/mnt/wslg", wslg)]);
             assert_eq!(shell.env("PATH", "/usr/bin").ok()?, wanted);
-        }
-        Ok(())
-    }),
-    ("Windows Quadlets differ only where declared", || {
-        let specs = setting(&["windows_quadlets"]).as_table().unwrap();
-        let file = |name: &str| text(specs[name]["file"].as_str().unwrap());
-        for name in specs.keys() {
-            quadlet(name, file(name))?;
-        }
-        let sources = specs.values().map(|s| s["source"].as_str().unwrap());
-        assert!(sources.eq(["containers.mios-llm-light", "networks.mios"]));
-        let planted = "
-                mios-llm-light | ${MIOS_LLM_LIGHT_IMAGE:- | ${X:- | Container.Image differs
-                mios-llm-light | swap:cuda} | swap@sha256:abc} | Container.Image differs
-                mios-llm-light | ContainerName= | Label= | Container.ContainerName differs
-                mios-llm-light | ${MIOS_PORTS_LLM_LIGHT:-8500} | 11450 | a fixed port
-                mios-llm-light | /usr/lib/wsl/lib | /usr/lib/other | wrong LD_LIBRARY_PATH
-                mios-llm-light | Delegate=yes | TimeoutStopSec=5 | Service.TimeoutStopSec differs
-                mios-network | 10.89.0.0/24 | 10.99.0.0/24 | Network.Subnet differs";
-        for line in planted.trim().lines() {
-            let [name, old, new, why] = fields(line);
-            has(file(name), &[old])?;
-            refused_for(quadlet(name, &file(name).replace(old, new)), why);
-        }
-        Ok(())
-    }),
-    ("Windows Quadlets are what is rendered", || {
-        let light = "usr/share/mios/windows/quadlets/mios-llm-light.container";
-        let network = "usr/share/mios/windows/quadlets/mios.network";
-        let tree = tree(&["usr/share/mios/mios.toml", light, network]);
-        let generate = || {
-            let run = native("mios-unit-gen").args(["windows-quadlets", "--root"]);
-            run.args([tree.path()])
-        };
-        generate().args(["--write"]).ok()?;
-        generate().ok()?;
-        // The published header leaves out a unit that exists only in a built image.
-        let related = Regex::new("(?m)^# AI-related:.*$")?;
-        for file in [light, network] {
-            let path = tree.path().join(file);
-            let rendered = fs::read_to_string(&path)?;
-            assert_eq!(
-                related.replace(&rendered, ""),
-                related.replace(text(file), "")
-            );
-            has(rendered.lines().next().unwrap(), &["DO NOT EDIT"])?;
-            write(&path, &rendered.replace("DO NOT EDIT", "edit"));
-            generate().refused(&format!("DRIFTED {file}"))?;
-            write(&path, &rendered);
         }
         Ok(())
     }),

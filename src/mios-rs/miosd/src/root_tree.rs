@@ -1,4 +1,4 @@
-// AI-hint: `miosd root verify|git-init|sync [apply|check|dry-run]`: Rust port of usr/libexec/mios/{verify-root.sh,git-root-init.sh,mios-sync-to-root} (task_1700). verify fails CLOSED (any mismatch or unreadable input exits non-zero). sync keeps the mutable-vs-immutable gate exactly: refuse (exit 2) when /run/ostree-booted exists and DEST/usr is not writable. The bash tools stay as fallback until parity is proven.
+// AI-hint: `miosd root verify|git-init|sync [apply|check|dry-run]`: keeps the root folder as a git checkout. verify fails CLOSED (any mismatch or unreadable input exits non-zero). sync keeps the mutable-vs-immutable gate exactly: refuse (exit 2) when /run/ostree-booted exists and DEST/usr is not writable. The bash tools stay as fallback until parity is proven.
 // AI-related: usr/lib/systemd/system/mios-verify-root.service, usr/lib/systemd/system/mios-git-root-init.service, usr/libexec/mios/mios-sync-to-root, tests/test-task-1700-port-root-git-tree.py
 
 use std::collections::BTreeSet;

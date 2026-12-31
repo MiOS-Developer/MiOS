@@ -1,109 +1,48 @@
-<!-- AI-hint: Chapter 80: Multi-Vendor Hardware Video Encoder Discovery and DMA-BUF Capture Bridge (task_479, task_2712). Details hardware ASIC probing (QuickSync, NVENC, AMF), AV1 > HEVC > AVC codec priority hierarchy, Wayland PipeWire DMA-BUF zero-copy architecture, and Sunshine streaming host containerization. -->
+<!-- AI-hint: Chapter 80: Hardware Video Encoding and the Sunshine Streaming Host (task_479, task_2712). Covers how a host proves that it owns a GPU encoder, who picks the codec, portal and PipeWire capture, the user-scope Sunshine container, its ports and firewall, pairing, and the session selector's launch hints. -->
 
-# Chapter 80: Multi-Vendor Hardware Video Encoder Discovery and DMA-BUF Capture Bridge
+# Chapter 80: Hardware Video Encoding and the Sunshine Streaming Host
 
 > Part VIII: Substrate Daemons, Resilient Clustering & Hardware Acceleration of the [MiOS manual](../manual.md).
 
-This chapter documents the architecture, multi-vendor GPU encoder discovery, zero-copy DMA-BUF capture pipeline, and low-latency Sunshine/Moonlight streaming host integration implemented in [`usr/libexec/mios/mios-video-encoder-probe`](file:///usr/libexec/mios/mios-video-encoder-probe) and the Quadlet container [`usr/share/containers/systemd/mios-sunshine.container`](file:///usr/share/containers/systemd/mios-sunshine.container).
+This chapter documents how MiOS streams a desktop to Moonlight clients: which hosts may stream, how the desktop is captured, and how the Sunshine container, its ports and its pairing work.
 
 ```mermaid
-flowchart TD
-    subgraph Compositor ["Wayland Desktop Compositor"]
-        WL["Wayland Compositor (GNOME Mutter / wlroots)"] --> Portal["xdg-desktop-portal-gnome / wlr"]
-        Portal --> PW["PipeWire ScreenCast Portal Service"]
-    end
-
-    subgraph MemoryBridge ["Zero-Copy DMA-BUF Memory Bridge"]
-        PW -->|DMA-BUF FD Export| DMABUF["DMA-BUF Linux Kernel File Descriptors"]
-        DMABUF -->|Zero-Copy GPU Buffer Share| VENC["Hardware Video Encoder Pipeline"]
-    end
-
-    subgraph HardwareEncoders ["Multi-Vendor Hardware Video ASICs"]
-        VENC -->|VA-API / QSV /dev/dri/renderD128| Intel["Intel QuickSync Video (iHD)"]
-        VENC -->|NVENC /dev/nvidia0| Nvidia["NVIDIA NVENC (Ada / RTX)"]
-        VENC -->|AMF / ROCm /dev/dri/renderD129| AMD["AMD AMF / Video Core Next (VCN)"]
-        VENC -.->|CPU Software Fallback| SW["Software Encoder (libx264/libx265)"]
-    end
-
-    subgraph CodecPriority ["Codec Hierarchy Negotiation"]
-        Intel --> CodecSel{"Codec Priority Engine"}
-        Nvidia --> CodecSel
-        AMD --> CodecSel
-        CodecSel -->|1st Priority| AV1["AV1 (AOMedia Video 1)"]
-        CodecSel -->|2nd Priority| HEVC["HEVC (H.265 Main/Main10)"]
-        CodecSel -->|3rd Priority| AVC["AVC (H.264 High/Main)"]
-    end
-
-    subgraph StreamingHost ["Containerized Low-Latency Streaming"]
-        AV1 --> Sunshine["mios-sunshine.container (Sunshine/Moonlight)"]
-        HEVC --> Sunshine
-        AVC --> Sunshine
-        Sunshine -->|RTP/UDP Low-Latency Stream| Client["Moonlight Client (Mobile / Tablet / PC)"]
-    end
+flowchart LR
+    Desktop["Wayland desktop"] --> Portal["xdg-desktop-portal ScreenCast"]
+    Portal --> PW["PipeWire"]
+    PW --> Sunshine["mios-sunshine (user-scope container)"]
+    GPU["GPU encoder (Intel, AMD or NVIDIA)"] --- Sunshine
+    Sunshine -->|tailnet only| Client["Moonlight client"]
 ```
 
 ---
 
-### <a name="80_hardware_encoder_discovery"></a>80.Multi-Vendor Hardware Video Encoder Discovery
+### <a name="80_hardware_encoder_discovery"></a>80.Hardware Encoder Discovery: Proof That a Host Owns an Encoder
 
 > Path Reference: `/usr/share/doc/mios/manual.md#80_hardware_encoder_discovery`
 
-MiOS implements automated detection of hardware video encoding capabilities across all major workstation GPU vendors without requiring manual driver or device configuration:
+`_gpu_encoder_owned` in `usr/lib/mios/blade.sh` decides whether a host has a hardware encoder. Both conditions must hold:
 
-#### 1. Intel QuickSync Video (QSV / VA-API)
-- **Device Node Discovery**: Scans `/dev/dri/renderD[0-9]*` and validates the PCI vendor identifier at `/sys/class/drm/renderD*/device/vendor` matching `0x8086`.
-- **Driver Transport**: Inspects the VA-API driver (`Intel iHD` driver for Gen Graphics or legacy `i965`).
-- **Profile Querying**: Executes `vainfo --display drm --device /dev/dri/renderD*` and parses supported slice-encoding entrypoints (`VAEntrypointEncSlice` and `VAEntrypointEncSliceLP`).
-- **Supported Codecs**: Detects `VAProfileAV1Profile0` (AV1), `VAProfileHEVCMain` / `VAProfileHEVCMain10` (HEVC/H.265), and `VAProfileH264High` / `VAProfileH264Main` (AVC/H.264).
+- The host is bare metal (`systemd-detect-virt` says `none`).
+- A DRM render node (`/sys/class/drm/renderD*`) has a PCI vendor listed in `[streaming.encoder].vendors`: AMD `0x1002`, Intel `0x8086` or NVIDIA `0x10de`.
 
-#### 2. NVIDIA NVENC
-- **Device Node Discovery**: Detects character nodes `/dev/nvidia0`, `/dev/nvidiactl`, or Microsoft DirectX Graphics (`/dev/dxg` in WSL2 environments).
-- **GPU Architecture Querying**: Queries `nvidia-smi --query-gpu=name,driver_version,compute_cap` or NVML interfaces.
-- **Generation Detection**:
-  - *Ada Lovelace & Blackwell* (RTX 40-series, RTX 50-series, L4, L40): Supports dual hardware AV1, HEVC, and AVC encoders.
-  - *Ampere, Turing & Pascal* (RTX 30-series, RTX 20-series, GTX 16-series, GTX 10-series): Supports HEVC and AVC encoders.
-  - *Kepler & Maxwell*: Baseline AVC encoding.
-
-#### 3. AMD AMF / Video Core Next (VCN)
-- **Device Node Discovery**: Scans `/dev/dri/renderD[0-9]*` and verifies PCI vendor identifier `0x1002`.
-- **Driver Transport**: Interrogates the Mesa Gallium driver (`radeonsi`) and AMD Advanced Media Framework (AMF) or ROCm acceleration.
-- **VCN Encoding Detection**: Parses `vainfo` for `VAEntrypointEncSlice` entries across RDNA2/RDNA3 architectures, identifying VCN 3.0/4.0 encode blocks for AV1, HEVC, and AVC.
+The check does not list codecs or encoder generations. Sunshine tests the encoders itself when it starts, and its log names the ones it found. A host without a proven encoder does not hold `stream-host`, so MiOS does not start Sunshine there.
 
 ---
 
-### <a name="80_codec_priority_hierarchy"></a>80.Codec Priority Hierarchy: AV1 > HEVC > AVC
+### <a name="80_codec_priority_hierarchy"></a>80.Codec Choice: Sunshine and the Client
 
 > Path Reference: `/usr/share/doc/mios/manual.md#80_codec_priority_hierarchy`
 
-Video compression efficiency directly impacts both network bandwidth utilization and frame delivery latency in remote workstation streaming. `mios-video-encoder-probe` enforces a strict resolution hierarchy:
-
-$$\text{AV1} \succ \text{HEVC (H.265)} \succ \text{AVC (H.264)}$$
-
-| Codec | Relative Efficiency | Bitrate Target (4K60) | Minimum GPU Hardware Generation |
-| :--- | :--- | :--- | :--- |
-| **AV1** | **Baseline (100%)** | 18 - 25 Mbps | Intel Arc (Alchemist+), NVIDIA RTX 40-series+, AMD RX 7000+ (RDNA3+) |
-| **HEVC (H.265)** | **+30% Bandwidth** | 25 - 35 Mbps | Intel Skylake+, NVIDIA GTX 960+ / Pascal+, AMD Polaris+ / RDNA1+ |
-| **AVC (H.264)** | **+70% Bandwidth** | 45 - 60 Mbps | Universal hardware compatibility on any GPU manufactured after 2012 |
-
-When multiple encoders or codecs are detected, the probe automatically selects the highest available tier to maximize quality and minimize streaming latency.
+MiOS sets no codec order. Sunshine offers the codecs its encoder supports (H.264, and HEVC or AV1 where the GPU has them), and Moonlight picks one of them. To force a codec, change the video codec setting in Moonlight.
 
 ---
 
-### <a name="80_dmabuf_zero_copy_architecture"></a>80.Wayland PipeWire DMA-BUF Zero-Copy Capture Pipeline
+### <a name="80_dmabuf_zero_copy_architecture"></a>80.Desktop Capture: Portal and PipeWire
 
 > Path Reference: `/usr/share/doc/mios/manual.md#80_dmabuf_zero_copy_architecture`
 
-Traditional desktop streaming captures frames by copying pixels from GPU VRAM to host system RAM, and then re-uploading them to the hardware encoder. In 4K at 60 FPS, this creates massive memory bus bottlenecks:
-
-$$\text{Throughput} = 3840 \times 2160 \times 4 \text{ bytes} \times 60 \text{ Hz} \approx 1.99 \text{ GB/s}$$
-
-MiOS eliminates this overhead via kernel Direct Memory Access Buffers (DMA-BUF):
-
-1. **Wayland Compositor Frame Surface**: The compositor renders desktop frames directly into GPU VRAM backed by a DRM framebuffer object.
-2. **PipeWire ScreenCast Negotiation**: Through the XDG Desktop Portal (`xdg-desktop-portal`), PipeWire requests a ScreenCast session with DMA-BUF modifier negotiation (`SPA_POD_CHOICE`).
-3. **File Descriptor Handshake**: Instead of copying pixel memory, PipeWire passes an open DMA-BUF file descriptor (`dma_buf_fd`) over a Unix domain socket.
-4. **Hardware ASIC Ingestion**: The Sunshine capture bridge imports the file descriptor directly into the hardware encoder (VA-API / NVENC / AMF).
-5. **Zero-Copy Encoding**: Hardware encoding occurs in-place within GPU memory, achieving sub-4ms capture-to-encode latency with 0% CPU memory copy overhead.
+Sunshine runs with `capture=portal`: it asks xdg-desktop-portal for a ScreenCast session and receives the frames through PipeWire. Whether frames travel as DMA-BUF handles or as copies in shared memory is negotiated between the compositor, PipeWire and Sunshine; MiOS does not configure it.
 
 ---
 
@@ -310,30 +249,10 @@ filled for that host and `available` is `null`: the caller checks that host's ow
 
 ---
 
-### <a name="80_cli_modes_and_telemetry"></a>80.CLI Modes, Telemetry & Fallback Governance
+### <a name="80_cli_modes_and_telemetry"></a>80.Status and Logs
 
 > Path Reference: `/usr/share/doc/mios/manual.md#80_cli_modes_and_telemetry`
 
-The probe CLI [`usr/libexec/mios/mios-video-encoder-probe`](file:///usr/libexec/mios/mios-video-encoder-probe) provides three primary subcommands:
-
-1. **`probe [--json]`**:
-   Discovers available GPU hardware ASICs and outputs the structured capability matrix.
-   ```bash
-   mios-video-encoder-probe probe --json
-   ```
-2. **`configure [--output <path>]`**:
-   Generates optimal Sunshine/Moonlight streaming configuration files (`sunshine.conf` or `sunshine.json`), writing to `/var/lib/mios/sunshine/sunshine.json` or `/etc/sunshine/sunshine.conf` with fallback to stdout.
-   ```bash
-   mios-video-encoder-probe configure --output /etc/sunshine/sunshine.conf
-   ```
-3. **`status`**:
-   Renders human-readable summary of detected hardware ASICs, supported codecs, and active capture pipelines.
-   ```bash
-   mios-video-encoder-probe status
-   ```
-
-#### Software Fallback Governance
-In virtualized or GPU-less environments without physical video encoding ASICs (e.g. headless hypervisors, cloud devcontainers), the probe engages software fallback:
-- **Encoder**: Reverts to CPU software encoding (`libx264` / `libx265`).
-- **Capture Bridge**: Switches from DMA-BUF zero-copy to PipeWire shared-memory (`pipewire-shm`) frame transport.
-- **System Stability**: Prevents container crash loops while clearly logging fallback diagnostics in system telemetry.
+- `systemctl --user status mios-sunshine.service` shows whether the streaming host runs in this session.
+- `journalctl --user -u mios-sunshine.service` shows the encoder and the codecs Sunshine found.
+- `ls /etc/mios/blade.d/stream-host` shows whether this host holds the streaming capability.

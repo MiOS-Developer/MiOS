@@ -1,5 +1,5 @@
 // AI-hint: Tests: signed boot, kernel arguments and crash records, as one table of cases.
-// AI-related: src/mios-rs/mios-tests/src/support.rs, usr/lib/greenboot/check/required.d/52-mios-composefs.sh, usr/lib/systemd/system-generators/mios-wsl-journald, usr/libexec/mios/mios-kdump
+// AI-related: src/mios-rs/mios-tests/src/support.rs, usr/lib/greenboot/check/required.d/52-mios-composefs.sh, usr/lib/systemd/system-generators/mios-wsl-journald
 use crate::support::*;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, error::Error, fs, os::unix::fs::PermissionsExt, path::Path};
@@ -516,35 +516,6 @@ const CASES: &[Case] = &[
                 .lines()
                 .any(|line| line.starts_with("d /var/crash ")));
             assert!(executable("automation/28-kdump-config.sh"));
-            Ok(())
-        },
-    ),
-    (
-        "mios-kdump reports the reservation and compresses a dump",
-        || {
-            let kdump = |args: &[&str]| -> Fallible<Value> {
-                let done = run(repo().join("usr/libexec/mios/mios-kdump"))
-                    .env("MIOS_ROOT", repo())
-                    .args(args)
-                    .args(["--json"]);
-                Ok(serde_json::from_str(&done.ok()?)?)
-            };
-            let status = kdump(&["status"])?;
-            for (key, value) in [
-                ("status", json!("ready")),
-                ("crashkernel_reserved", json!(true)),
-                ("config_present", json!(true)),
-                ("compression", json!("zstd")),
-            ] {
-                assert_eq!(status[key], value, "{key}");
-            }
-            let dir = tempfile::tempdir()?;
-            let core = dir.path().join("vmcore-test");
-            write(&core, &"CORE".repeat(3000));
-            let packed = kdump(&["compress", core.to_str().unwrap()])?;
-            assert_eq!(packed["status"], "success");
-            let size = fs::metadata(packed["compressed_path"].as_str().unwrap())?.len();
-            assert!((1..12000).contains(&size) && !core.exists());
             Ok(())
         },
     ),

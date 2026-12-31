@@ -271,16 +271,6 @@ _emit_projection_evidence() {
     fi
 }
 
-_require_python3() {
-    if command -v python3 >/dev/null 2>&1; then
-        return 0
-    fi
-    if _template_conformance_is_strict; then
-        _violation "python3 is required by critical security/law checks but absent (MIOS_DRIFT_REQUIRE_TOOLS=1; )"
-    fi
-    return 1
-}
-
 echo "[98-drift-checks] source-tree AI-plane drift fitness-functions"
 echo "[98-drift-checks]   root: $ROOT"
 
@@ -5452,8 +5442,7 @@ check_wsl_distro_resolution() {
         [[ -f "$f" ]] || continue
         n=$(( n + 1 ))
         # Compliant means the distro is DERIVED, not asserted: either via
-        # the shared Resolve-MiosDistro, or by the Lxss registry walk that
-        # resolver was lifted from (mios-claude-mcp-setup.ps1 owns it).
+        # the shared Resolve-MiosDistro, or by the same Lxss registry walk.
         # The literal is allowed only as the last-resort default.
         if grep -q "podman-MiOS-DEV" "$f"; then
             if ! grep -q "Resolve-MiosDistro" "$f" && ! grep -q "CurrentVersion\\\\Lxss" "$f"; then

@@ -16,7 +16,7 @@ import json
 import logging
 import os
 import time
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional
 
 import httpx
 from fastapi import APIRouter, Request
@@ -37,7 +37,6 @@ from mios_pipe.transport.mcp_transport import (       # noqa: F401 -- re-exporte
     MCP_SANDBOX_GATEKEEPER,
     _MCP_ENV_RE,
     _mcp_render_headers,
-    _mcp_http_rpc,
     _McpHttpClient,
     _McpStdioClient,
 )
@@ -177,44 +176,6 @@ class McpServerSpec:
             examples=examples,
             note=d.get("note"),
         )
-
-def load_servers_from_toml(toml_data: Union[dict, str, bytes]) -> List[McpServerSpec]:
-    """Parse [mcp.servers] / [tools.mcp_servers] declarations from mios.toml.
-    Accepts parsed dictionary, TOML string, or filesystem path."""
-    parsed: dict = {}
-    if isinstance(toml_data, (str, bytes)):
-        content = toml_data.decode("utf-8") if isinstance(toml_data, bytes) else toml_data
-        try:
-            import tomllib
-            if os.path.isfile(content):
-                with open(content, "rb") as f:
-                    parsed = tomllib.load(f)
-            else:
-                parsed = tomllib.loads(content)
-        except Exception:
-            parsed = {}
-    elif isinstance(toml_data, dict):
-        parsed = toml_data
-
-    servers_section = (
-        parsed.get("mcp", {}).get("servers")
-        or parsed.get("mcp_servers")
-        or parsed.get("tools", {}).get("mcp_servers")
-        or parsed.get("servers")
-        or {}
-    )
-
-    specs: List[McpServerSpec] = []
-    if isinstance(servers_section, dict):
-        for sid, cfg in servers_section.items():
-            if isinstance(cfg, dict):
-                specs.append(McpServerSpec.from_dict(cfg, sid=sid))
-    elif isinstance(servers_section, list):
-        for item in servers_section:
-            if isinstance(item, dict):
-                specs.append(McpServerSpec.from_dict(item))
-
-    return specs
 
 def _mcp_load_registry() -> list:
     """Layered registry read: vendor < /etc < user < mios.toml.
@@ -571,26 +532,6 @@ async def _mcp_client_startup() -> None:
 # Dynamic Tool Call Dispatcher
 # ---------------------------------------------------------------------------
 
-async def dispatch_tool_call(server_id: str, tool_name: str, arguments: dict, timeout_s: float = 120.0) -> dict:
-    """Dispatch an execution call directly to a target MCP server by ID and tool name."""
-    sid = server_id.strip()
-    tn = tool_name.strip()
-
-    # Handle namespaced tool name if server_id omitted
-    if not sid and tn.startswith("mcp."):
-        parts = tn.split(".", 2)
-        if len(parts) >= 3:
-            sid = parts[1]
-            tn = parts[2]
-
-    key = f"mcp.{sid}.{tn}" if sid else tn
-    async with _MCP_CLIENT_LOCK:
-        info = _MCP_CLIENT_TOOLS.get(key)
-    if not info:
-        return {"error": f"unknown MCP server or tool: {sid}.{tn}", "code": -32601,
-                "tool": tn, "server_id": sid}
-    return await _mcp_call_tool(key, arguments, timeout_s=timeout_s)
-
 async def _mcp_call_tool(key: str, args: dict, timeout_s: float = 120.0, *, from_model: bool = False) -> dict:
     """Forward a tools/call to the MCP server that owns this namespaced tool."""
     async with _MCP_CLIENT_LOCK:
@@ -628,69 +569,6 @@ async def _mcp_call_tool(key: str, args: dict, timeout_s: float = 120.0, *, from
             result["outcome"] = "unknown_effect"
         return result
     return resp.get("result") or {}
-
-# ---------------------------------------------------------------------------
-# Declarative MCP Gateway Manager Class
-# ---------------------------------------------------------------------------
-
-class McpGateway:
-    """Encapsulated Declarative MCP Server Lifecycle Manager and Schema Converter."""
-
-    def __init__(self, specs: Optional[List[McpServerSpec]] = None):
-        self.specs: Dict[str, McpServerSpec] = {}
-        if specs:
-            for s in specs:
-                self.specs[s.id] = s
-
-    def add_server(self, spec: McpServerSpec) -> None:
-        self.specs[spec.id] = spec
-
-    def load_from_toml(self, toml_source: Union[dict, str, bytes]) -> None:
-        for spec in load_servers_from_toml(toml_source):
-            self.specs[spec.id] = spec
-
-    async def startup(self) -> None:
-        for s in self.specs.values():
-            await _mcp_probe_server(s.to_dict())
-
-    async def shutdown(self) -> None:
-        for cli in list(_MCP_STDIO_CLIENTS.values()):
-            try:
-                await cli.close()
-            except Exception:
-                pass
-        _MCP_STDIO_CLIENTS.clear()
-        for cli in list(_MCP_HTTP_CLIENTS.values()):
-            try:
-                await cli.close()
-            except Exception:
-                pass
-        _MCP_HTTP_CLIENTS.clear()
-
-    def get_servers(self) -> List[dict]:
-        return [dict(v) for v in _MCP_CLIENT_SERVERS.values()]
-
-    def get_tools(self) -> List[dict]:
-        return [
-            {
-                "name": k,
-                "description": v.get("description"),
-                "inputSchema": v.get("inputSchema"),
-                "server_id": v.get("server_id"),
-                "tier": v.get("tier"),
-                "namespace": v.get("namespace"),
-            }
-            for k, v in current_mcp_inventory_items(_MCP_CLIENT_TOOLS)
-        ]
-
-    def get_openai_tools(self) -> List[dict]:
-        return [
-            _mcp_tool_to_openai_tool(k, v)
-            for k, v in current_mcp_inventory_items(_MCP_CLIENT_TOOLS)
-        ]
-
-    async def dispatch(self, server_id: str, tool_name: str, arguments: dict) -> dict:
-        return await dispatch_tool_call(server_id, tool_name, arguments)
 
 # ---------------------------------------------------------------------------
 # FastAPI Router & Endpoint Logic

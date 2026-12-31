@@ -887,7 +887,7 @@ fn the_cli_advertises_its_modes_and_rejects_incomplete_options() {
     assert!(advertised.status.success());
     assert_eq!(
         String::from_utf8(advertised.stdout).unwrap(),
-        "blade-dropins\nblade-karg\nuki-cmdline\ncockpit\nha-backend-preset\nipa-enroll\nbootc-install\nkeybindings\nwindows-quadlets\nrole-units\n"
+        "blade-dropins\nblade-karg\nuki-cmdline\ncockpit\nha-backend-preset\nipa-enroll\nbootc-install\nkeybindings\nrole-units\n"
     );
     for options in [&["--root"][..], &["--toml", "--check"], &["--unknown"]] {
         let result = cli([&["blade-karg"], options].concat(), scratch.path());

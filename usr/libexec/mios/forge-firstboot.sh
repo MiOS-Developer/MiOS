@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # AI-hint: Bootstrap the configured Forgejo operator/repository through stdin-only credentials, preserve runner registration, and queue local image Git activation.
-# AI-related: usr/lib/mios/mios_credentials.py, git-root-init.sh, mios-forgejo-runner-firstboot.sh
+# AI-related: usr/lib/mios/mios_credentials.py, mios-forgejo-runner-firstboot.sh
 # AI-doc: usr/share/doc/mios/manual/mios.md
 set -euo pipefail
 

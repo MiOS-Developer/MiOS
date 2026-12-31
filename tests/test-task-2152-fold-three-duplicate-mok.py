@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Task 2152 -- the three MOK scripts are shims over one compiled `mios-mok` verb whose constants come from [security.secureboot]; drives the binary against a scratch root with a stub mokutil.
+# AI-hint: Task 2152 -- the MOK scripts are shims over one compiled `mios-mok` verb whose constants come from [security.secureboot]; drives the binary against a scratch root with a stub mokutil.
 import os, re, shutil, stat, subprocess, tempfile, unittest
 from pathlib import Path
 
@@ -76,8 +76,7 @@ class Base(unittest.TestCase):
 class Shims(unittest.TestCase):
     def test_scripts_are_short_shims_to_the_binary(self):
         for rel, verb in (("automation/generate-mok-key.sh", "mios-mok gen"),
-                          ("automation/enroll-mok.sh", "mios-mok enroll"),
-                          ("usr/libexec/mios/sec/mios-enroll-secure-boot", "mios-mok enroll-ublue")):
+                          ("automation/enroll-mok.sh", "mios-mok enroll")):
             lines = (REPO / rel).read_text().splitlines()
             self.assertLessEqual(len(lines), 3, rel)
             self.assertIn(verb, "\n".join(lines), rel)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Two-sided behaviour tests for task_281: the [routing] keys router_ctx,
 # prefilter_classify_timeout_s and prefilter_conversational_bypass_mode reach the
-# agent-pipe layer-1 classify calls through the real layered mios.toml loader,
+# agent-pipe layer-1 classify call through the real layered mios.toml loader,
 # and unusable values are rejected (logged, legacy default restored, no crash).
 # AI-related: usr/share/mios/mios.toml, usr/lib/mios/agent-pipe/mios_pipe/kernel/config.py
 #             agent-pipe mios_pipe/routing/classify.py.
@@ -9,15 +9,15 @@
 
 Every behaviour case runs a child interpreter against the shipped vendor
 mios.toml, the real tier loader, the real config layer and the real
-classify_intent / _route_domain call sites. A private host tier and the child
+_route_domain call site. A private host tier and the child
 environment plant the values under test; only the HTTP client and the
-inference-lane picker are faked. The child reports what each classify call
+inference-lane picker are faked. The child reports what the classify call
 actually sent (timeout and user text), so a value that is read but never used
 fails here.
 
-Positive controls: shipped and overridden values change what the calls send.
-Negative controls: unusable values are rejected with a warning, and each call
-keeps its legacy budget (ROUTER_TIMEOUT_S / PLANNER_TIMEOUT_S, the 2000-char
+Positive controls: shipped and overridden values change what the call sends.
+Negative controls: unusable values are rejected with a warning, and the call
+keeps its legacy budget (PLANNER_TIMEOUT_S, the 2000-char
 head, the "model" bypass mode). A value that crashed config import in the first
 draft of this change (router_ctx = inf from the environment) must not.
 """
@@ -66,7 +66,7 @@ sys.modules["psycopg"] = None          # the optional DB is unavailable offline
 import mios_config as c
 from mios_pipe.routing import classify as live
 
-verdict, text = sys.argv[1], sys.argv[2]
+text = sys.argv[1]
 calls = []
 
 class Response:
@@ -86,10 +86,10 @@ class Client:
     async def post(self, url, **kwargs):
         body = kwargs["json"]
         name = ((body.get("response_format") or {}).get("json_schema") or {}).get("name")
-        which = {"mios_route": "classify_intent", "route": "_route_domain"}.get(name, name)
+        which = {"route": "_route_domain"}.get(name, name)
         calls.append({"call": which, "timeout": self.timeout,
                       "user_chars": len(body["messages"][1]["content"])})
-        return Response(verdict if which == "classify_intent" else '{"domain": "web"}')
+        return Response('{"domain": "web"}')
 
 async def backend(endpoint, model, **kwargs):
     return endpoint, model
@@ -105,15 +105,14 @@ live.configure(verb_catalog={"web_search": {}},
                routing_enable=True,
                db_create=lambda *a, **k: {}, db_post=lambda row: row,
                db_fire=lambda row: None)
-intent = asyncio.run(live.classify_intent(text))
 domain = asyncio.run(live._route_domain(text))
 names = ("PREFILTER_CLASSIFY_TIMEOUT_S", "ROUTER_CTX", "PREFILTER_CLASSIFY_INPUT_CHARS",
          "PREFILTER_CONVERSATIONAL_BYPASS_MODE")
 print(json.dumps({
     "config": {n: getattr(c, n, "<missing>") for n in names},
-    "legacy": {"classify_intent": c.ROUTER_TIMEOUT_S, "_route_domain": c.PLANNER_TIMEOUT_S},
+    "legacy": {"_route_domain": c.PLANNER_TIMEOUT_S},
     "canary_router_model": c.ROUTER_MODEL,
-    "intent": intent, "domain": domain,
+    "domain": domain,
     "calls": {call["call"]: call for call in calls},
     "n_calls": len(calls)}))
 '''
@@ -123,8 +122,7 @@ class _ChildHarness(unittest.TestCase):
     """Runs the child with a private host tier and a scrubbed environment."""
 
     def _probe(self, host_toml: str = "", env: dict | None = None,
-               text: str = _LONG_TEXT,
-               verdict: str = '{"action": "chat", "reply": "hi"}') -> dict:
+               text: str = _LONG_TEXT) -> dict:
         with tempfile.TemporaryDirectory(prefix="mios-t281-") as tmp:
             host = pathlib.Path(tmp) / "host.toml"
             host.write_text(host_toml, encoding="utf-8")
@@ -138,7 +136,7 @@ class _ChildHarness(unittest.TestCase):
                 MIOS_VENDOR_TOML_D=tmp + "/vendor.d", MIOS_HOST_TOML_D=tmp + "/host.d",
                 MIOS_USER_TOML_D=tmp + "/user.d", MIOS_DB_AUTHORITATIVE="false")
             child_env.update(env or {})
-            proc = subprocess.run([sys.executable, "-c", _CHILD, verdict, text],
+            proc = subprocess.run([sys.executable, "-c", _CHILD, text],
                                   env=child_env, capture_output=True, text=True,
                                   timeout=60)
         self.assertEqual(proc.returncode, 0,
@@ -146,11 +144,11 @@ class _ChildHarness(unittest.TestCase):
         out = json.loads(proc.stdout)
         out["stderr"] = proc.stderr
         # Assert the harness did work: the real loader read the shipped SSOT,
-        # and both classify calls reached the transport.
+        # and the classify call reached the transport.
         self.assertEqual(out["canary_router_model"], _SSOT["ai"]["micro_model"],
                          "harness: the real config layer did not load the shipped mios.toml")
-        self.assertEqual(out["n_calls"], 2, f"harness: expected both classify calls, got {out}")
-        self.assertEqual(set(out["calls"]), {"classify_intent", "_route_domain"})
+        self.assertEqual(out["n_calls"], 1, f"harness: expected one classify call, got {out}")
+        self.assertEqual(set(out["calls"]), {"_route_domain"})
         return out
 
     def _timeouts(self, out) -> dict:
@@ -169,14 +167,14 @@ class _ChildHarness(unittest.TestCase):
 
 
 class ShippedSsotReachesTheCalls(_ChildHarness):
-    """Positive: the vendor values are what both live classify calls send."""
+    """Positive: the vendor values are what the live classify call sends."""
 
-    def test_shipped_values_reach_both_classify_calls(self):
+    def test_shipped_values_reach_the_classify_call(self):
         routing = _SSOT["routing"]
         out = self._probe()
         want_t = float(routing["prefilter_classify_timeout_s"])
         self.assertEqual(self._timeouts(out),
-                         {"classify_intent": want_t, "_route_domain": want_t},
+                         {"_route_domain": want_t},
                          "a classify call ignored [routing].prefilter_classify_timeout_s")
         self.assertEqual(out["config"]["PREFILTER_CLASSIFY_TIMEOUT_S"], want_t)
         self.assertNotEqual(want_t, float(out["legacy"]["_route_domain"]),
@@ -184,61 +182,47 @@ class ShippedSsotReachesTheCalls(_ChildHarness):
                             "case cannot tell them apart")
         self.assertEqual(out["config"]["ROUTER_CTX"], routing["router_ctx"])
         self.assertEqual(self._user_chars(out),
-                         {"classify_intent": 2000, "_route_domain": 2000})
+                         {"_route_domain": 2000})
         self.assertEqual(out["config"]["PREFILTER_CONVERSATIONAL_BYPASS_MODE"],
                          routing["prefilter_conversational_bypass_mode"])
-        self.assertEqual(out["intent"], {"action": "chat", "reply": "hi"})
         self.assertNotIn("routing: rejected", out["stderr"])
 
 
 class OverridesChangeBehaviour(_ChildHarness):
     """Positive: a non-default value at any layer changes what the calls send."""
 
-    def test_host_tier_timeout_reaches_both_calls(self):
+    def test_host_tier_timeout_reaches_the_call(self):
         out = self._probe("[routing]\nprefilter_classify_timeout_s = 2.5\n")
         self.assertEqual(self._timeouts(out),
-                         {"classify_intent": 2.5, "_route_domain": 2.5})
+                         {"_route_domain": 2.5})
 
     def test_router_ctx_caps_the_classify_input(self):
         out = self._probe("[routing]\nrouter_ctx = 1024\n")
         self.assertEqual(self._user_chars(out),
-                         {"classify_intent": 512, "_route_domain": 512},
+                         {"_route_domain": 512},
                          "a classify call ignored [routing].router_ctx")
         self.assertEqual(out["config"]["ROUTER_CTX"], 1024)
 
     def test_router_ctx_never_raises_the_legacy_head(self):
         out = self._probe("[routing]\nrouter_ctx = 65536\n")
         self.assertEqual(self._user_chars(out),
-                         {"classify_intent": 2000, "_route_domain": 2000})
+                         {"_route_domain": 2000})
 
     def test_router_ctx_floor_keeps_a_prompt(self):
         out = self._probe("[routing]\nrouter_ctx = 10\n")
         self.assertEqual(self._user_chars(out),
-                         {"classify_intent": 256, "_route_domain": 256})
-
-    def test_bypass_off_turns_a_chat_verdict_into_agent(self):
-        out = self._probe('[routing]\nprefilter_conversational_bypass_mode = "off"\n',
-                          text="hello there")
-        self.assertEqual(out["intent"]["action"], "agent")
-        self.assertNotIn("reply", out["intent"])
-
-    def test_bypass_off_leaves_other_verdicts_alone(self):
-        verdict = '{"action": "dispatch", "tool": "web_search", "args": {}, "reason": "r"}'
-        out = self._probe('[routing]\nprefilter_conversational_bypass_mode = "off"\n',
-                          text="search the web", verdict=verdict)
-        self.assertEqual(out["intent"], json.loads(verdict))
+                         {"_route_domain": 256})
 
     def test_bypass_mode_is_case_and_space_insensitive(self):
         out = self._probe('[routing]\nprefilter_conversational_bypass_mode = "  OFF "\n',
                           text="hello there")
         self.assertEqual(out["config"]["PREFILTER_CONVERSATIONAL_BYPASS_MODE"], "off")
-        self.assertEqual(out["intent"]["action"], "agent")
 
     def test_canonical_env_wins_over_the_toml(self):
         out = self._probe("[routing]\nprefilter_classify_timeout_s = 2.5\n",
                           env={"MIOS_ROUTING_PREFILTER_CLASSIFY_TIMEOUT_S": "11"})
         self.assertEqual(self._timeouts(out),
-                         {"classify_intent": 11.0, "_route_domain": 11.0})
+                         {"_route_domain": 11.0})
 
     def test_alias_env_names_are_honoured(self):
         out = self._probe(env={"MIOS_PREFILTER_CLASSIFY_TIMEOUT_S": "4",
@@ -246,10 +230,9 @@ class OverridesChangeBehaviour(_ChildHarness):
                                "MIOS_PREFILTER_CONVERSATIONAL_BYPASS_MODE": "off"},
                           text="hello there " * 300)
         self.assertEqual(self._timeouts(out),
-                         {"classify_intent": 4.0, "_route_domain": 4.0})
+                         {"_route_domain": 4.0})
         self.assertEqual(self._user_chars(out),
-                         {"classify_intent": 512, "_route_domain": 512})
-        self.assertEqual(out["intent"]["action"], "agent")
+                         {"_route_domain": 512})
 
 
 class UnusableValuesAreRejected(_ChildHarness):
@@ -273,7 +256,7 @@ class UnusableValuesAreRejected(_ChildHarness):
                                   f"router_ctx = {bad}\n")
                 self._assert_legacy_timeouts(out, f"timeout {bad} took effect")
                 self.assertEqual(self._user_chars(out),
-                                 {"classify_intent": 2000, "_route_domain": 2000})
+                                 {"_route_domain": 2000})
 
     def test_non_finite_env_values_are_rejected(self):
         # Env values reach config verbatim. int(float("inf")) crashed config
@@ -285,23 +268,22 @@ class UnusableValuesAreRejected(_ChildHarness):
                 out = self._probe(env={"MIOS_ROUTING_PREFILTER_CLASSIFY_TIMEOUT_S": bad,
                                        "MIOS_ROUTING_ROUTER_CTX": bad})
                 self.assertEqual(self._timeouts(out),
-                                 {"classify_intent": want_t, "_route_domain": want_t})
+                                 {"_route_domain": want_t})
                 self.assertEqual(out["config"]["ROUTER_CTX"], routing["router_ctx"])
                 self._assert_rejected(out, "MIOS_ROUTING_PREFILTER_CLASSIFY_TIMEOUT_S")
                 self._assert_rejected(out, "MIOS_ROUTING_ROUTER_CTX")
 
-    def test_legacy_budget_is_per_call(self):
+    def test_legacy_budget_comes_from_the_planner(self):
         out = self._probe('[routing]\nprefilter_classify_timeout_s = "banana"\n',
-                          env={"MIOS_AGENT_PIPE_ROUTER_TIMEOUT_S": "17",
-                               "MIOS_AGENT_PIPE_PLANNER_TIMEOUT_S": "19"})
+                          env={"MIOS_AGENT_PIPE_PLANNER_TIMEOUT_S": "19"})
         self.assertEqual(self._timeouts(out),
-                         {"classify_intent": 17.0, "_route_domain": 19.0})
+                         {"_route_domain": 19.0})
 
     def test_bad_env_falls_back_to_the_toml(self):
         out = self._probe(env={"MIOS_ROUTING_PREFILTER_CLASSIFY_TIMEOUT_S": "banana"})
         want_t = float(_SSOT["routing"]["prefilter_classify_timeout_s"])
         self.assertEqual(self._timeouts(out),
-                         {"classify_intent": want_t, "_route_domain": want_t})
+                         {"_route_domain": want_t})
         self._assert_rejected(out, "MIOS_ROUTING_PREFILTER_CLASSIFY_TIMEOUT_S")
 
     def test_bad_router_ctx_restores_the_legacy_head(self):
@@ -310,7 +292,7 @@ class UnusableValuesAreRejected(_ChildHarness):
                 out = self._probe(f"[routing]\nrouter_ctx = {bad}\n")
                 self.assertEqual(out["config"]["ROUTER_CTX"], 16384)
                 self.assertEqual(self._user_chars(out),
-                                 {"classify_intent": 2000, "_route_domain": 2000},
+                                 {"_route_domain": 2000},
                                  f"router_ctx {bad} was not rejected")
                 self._assert_rejected(out, "[routing].router_ctx")
 
@@ -330,8 +312,6 @@ class UnusableValuesAreRejected(_ChildHarness):
                     text="hello there")
                 self.assertEqual(out["config"]["PREFILTER_CONVERSATIONAL_BYPASS_MODE"],
                                  "model")
-                self.assertEqual(out["intent"], {"action": "chat", "reply": "hi"},
-                                 f"bypass mode {bad} was not rejected")
                 self._assert_rejected(out, "[routing].prefilter_conversational_bypass_mode")
 
 

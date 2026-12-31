@@ -1,6 +1,6 @@
 # AI-hint: Manifest-guided tree retrieval: prune node summaries top-down, then rank surviving leaves by vector similarity.
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
-# AI-functions: from_dict, __init__, register_node, retrieve, retrieve_with_stats, select, rank, flat_retrieve, to_rows, from_rows, aretrieve, pg_retrieve, sync_to_pg, estimate_tokens, _keyword_pruner, load_manifest_tree, ManifestNode, ManifestRAG
+# AI-functions: from_dict, __init__, register_node, retrieve, retrieve_with_stats, select, rank, flat_retrieve, to_rows, from_rows, aretrieve, pg_retrieve, sync_to_pg, estimate_tokens, load_manifest_tree, ManifestNode, ManifestRAG
 
 """
 mios_manifest_rag.py — task_287 MAO-04
@@ -349,23 +349,6 @@ class ManifestRAG:
                                candidates, stats)
 
         candidates.extend(self._leaf_candidates(node))
-
-def _keyword_pruner(query: str,
-                    candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """
-    Simple keyword-match pruner for unit tests.
-    Keeps candidates whose summary contains any token from the query.
-    Falls back to all candidates when nothing matches.
-    """
-    tokens = set(query.lower().split())
-    scored = []
-    for c in candidates:
-        summary_tokens = set(c.get("summary", "").lower().split())
-        score = len(tokens & summary_tokens)
-        scored.append((score, c))
-    scored.sort(key=lambda x: -x[0])
-    relevant = [c for sc, c in scored if sc > 0]
-    return relevant or candidates
 
 async def aretrieve(rag: ManifestRAG, query: str, embed: AsyncEmbedder | None,
                     *, flat: bool = False, max_leaf_embeds: int = 64,

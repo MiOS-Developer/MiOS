@@ -42,7 +42,7 @@ pub const SECTIONS: &str = "\
     template_script_rules template_validation templates templates_parity terminal testing \
     testlib tests theme tools ttyd tune typing uki unit_bases unit_projection unit_templates \
     units updates urls user user_units variants verify_snapshot verity versions vfio \
-    virt vm web_research windows windows_quadlets worker_tools workspace wsl2";
+    virt vm web_research windows worker_tools workspace wsl2";
 
 /// The sections also kept in system_config, one row per key.
 const SYSTEM_SECTIONS: [&str; 11] = [

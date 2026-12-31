@@ -1,5 +1,5 @@
 // AI-hint: Per-controller input state machine: ownership contract first, then the nav projection of uncaptured windows (tap/hold, repeat, flicks, HAT fold, thumb/Guide disambiguation); system actions never enter app replay.
-// AI-related: usr/libexec/mios/mios-gamepad-hypr3d, keybindings.global.controller
+// AI-related: keybindings.global.controller
 use crate::config::{
     axis_code, button_code, system_layer_code, ControllerConfig, GlobalConfig, LegacyConfig,
     RoomAction,

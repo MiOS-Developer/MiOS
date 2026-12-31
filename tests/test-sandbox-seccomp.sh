@@ -47,13 +47,11 @@ ok "an unsupported architecture is refused, not silently unfiltered ($rc)"
 # Artifact assertions that need no bwrap, so the CI path stays a real gate.
 # Manual ch62.
 python3 - "$MIOSD" "${TMP}/f.bpf" "$ARCH" <<'PYEOF' || die "the emitted program does not match its own denylist"
-import os, struct, subprocess, sys
-sys.path.insert(0, os.path.join(os.getcwd(), "usr/lib/mios/agent-pipe"))
-from mios_pipe.access import seccomp as S
+import struct, subprocess, sys
 miosd, blob_path, arch = sys.argv[1], sys.argv[2], sys.argv[3]
 blob = open(blob_path, "rb").read()
 ins = [struct.unpack("<HBBI", blob[i:i + 8]) for i in range(0, len(blob), 8)]
-want_arch = S.AUDIT_ARCH[arch]
+want_arch = {"x86_64": 0xC000003E}[arch]  # AUDIT_ARCH_X86_64
 assert ins[1][3] == want_arch, f"arch word {ins[1][3]:#x} != {want_arch:#x}"
 out = subprocess.run(["bash", miosd, "mios-seccomp-filter", "--arch", arch, "--describe"], capture_output=True, text=True).stdout
 denied = int([w.split("=")[1] for w in out.split() if w.startswith("denied=")][0])
