@@ -58,7 +58,8 @@ fn unsettled(lua: &str, collisions: &[toml::Value]) -> Vec<String> {
     open
 }
 
-/// Runs mios-sync-theme for this user file with this generator; the overlay's rows as "KEYS label".
+/// Runs mios-sync-theme for this user file with this generator; the overlay's rows as "KEYS label | keyboard |
+/// mouse | touch | touchpad | controller | console".
 fn overlay(
     dir: &Path,
     user: &str,
@@ -87,9 +88,13 @@ fn overlay(
     let theme: Value = serde_json::from_str(&theme)?;
     let rows = theme["keymap"].as_array().ok_or("no keymap")?.iter();
     let word = |row: &Value, key: &str| row[key].as_str().unwrap().to_owned();
-    Ok(rows
-        .map(|row| word(row, "keys").replace(' ', "") + " " + &word(row, "label"))
-        .collect())
+    let devices = "keyboard mouse touch touchpad controller console";
+    let line = |row: &Value| {
+        let columns = devices.split(' ').map(|device| word(row, device));
+        let columns: String = columns.map(|column| format!(" | {column}")).collect();
+        word(row, "keys").replace(' ', "") + " " + &word(row, "label") + &columns
+    };
+    Ok(rows.map(line).collect())
 }
 
 /// What stops a wallpaper host from putting exactly one window on each screen.
@@ -184,6 +189,39 @@ pub const CASES: &[Case] = &[
                 "{tier}"
             );
         }
+        // What a click, a touch or a touchpad gesture does; every other row says "none".
+        let on = |row: &toml::Value| {
+            let of = |device: &str| {
+                let bound = &row[device];
+                bound
+                    .get("chord")
+                    .unwrap_or(bound)
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            };
+            let bound = ["mouse", "touch", "touchpad"].map(of);
+            let shown = format!("{}: {}", row["id"].as_str().unwrap(), bound.join(" "));
+            bound.iter().any(|chord| chord != "none").then_some(shown)
+        };
+        let host = |row: &&toml::Value| row.get("scope").and_then(|s| s.as_str()) != Some("app");
+        let mut bound: Vec<_> = list("bindings")
+            .iter()
+            .filter(host)
+            .filter_map(on)
+            .collect();
+        bound.sort();
+        assert_eq!(
+            bound,
+            [
+                "app-drawer: SUPER+mouse:274 touch:edge:bottom:up touchpad:swipe:4:up",
+                "hypr3d-toggle: SUPER+SHIFT+mouse:274 none touchpad:swipe:4:down",
+                "session-scale-down: SUPER+CTRL+mouse_down none none",
+                "session-scale-up: SUPER+CTRL+mouse_up none none",
+                "workspace-next: none none touchpad:swipe:3:right",
+                "workspace-prev: none none touchpad:swipe:3:left",
+            ]
+        );
         let pad = &global["controller"];
         assert!(pad["system_layer"].get("BTN_TL").is_some() && pad["exclusive_grab"].is_bool());
         assert!(
@@ -199,6 +237,58 @@ pub const CASES: &[Case] = &[
         let button = |sample: &Value| sample["input"].as_str().unwrap().starts_with("BTN_");
         assert!(samples.iter().any(|sample| !good(sample)));
         assert!(samples.iter().any(|sample| button(sample) && good(sample)));
+        Ok(())
+    }),
+    ("the input service ignores a row's device columns", || {
+        let check = |settings: &str| {
+            let root = tempfile::tempdir().unwrap();
+            write(&root.path().join(TOML), settings);
+            let tool = native("mios-inputd").args(["--root"]).args([root.path()]);
+            tool.args(["check"]).done().unwrap()
+        };
+        let shipped = check(text(TOML));
+        assert_eq!(shipped.code, 0, "{}", shipped.err);
+        let told: Value = serde_json::from_str(&shipped.out)?;
+        let rows = setting(&["keybindings", "global", "bindings"])
+            .as_array()
+            .unwrap();
+        assert_eq!(told["valid"], true);
+        assert_eq!(told["bindings"], rows.len());
+        assert_eq!(told["unresolved_actions"], serde_json::json!([]));
+        // It reads `chord` and the controller tables; other columns on the Dock's row leave its report as it was.
+        let head = "[[keybindings.global.bindings]]\nid = \"app-drawer\"\n";
+        let (before, rest) = text(TOML).split_once(head).ok_or("no Dock row")?;
+        let (mut row, after) = match rest.split_once("\n[[") {
+            Some((row, after)) => (row.to_owned(), after),
+            None => return Err("the Dock row is the last one".into()),
+        };
+        for (column, to) in [
+            ("mouse", "{ chord = \"SUPER+mouse:275\", bypass = \"SUPER+CTRL+mouse:275\", passthrough = [\"vm-passthrough\"] }"),
+            ("touch", "\"none\""),
+            ("touchpad", "{ chord = \"touchpad:swipe:5:up\", contexts = [\"desktop-2d\"] }"),
+            ("controller", "[\"guide:tap\", \"BTN_SELECT:hold\"]"),
+            ("console", "\"none\""),
+        ] {
+            let changed = change(&row, &format!("(?m)^{column} = .*$"), &format!("{column} = {to}"));
+            assert_ne!(changed, row, "{column}");
+            row = changed;
+        }
+        let bound = check(&format!("{before}{head}{row}\n[[{after}"));
+        assert_eq!((bound.code, &bound.out), (0, &shipped.out), "{}", bound.err);
+        // In a controller table a device column would be a setting nobody reads.
+        for table in ["osk", "agent_pad", "teleport"] {
+            let header = format!("[keybindings.global.controller.{table}]\n");
+            assert_eq!(text(TOML).matches(&header).count(), 1, "{table}");
+            for column in ["mouse = \"none\"", "touchpad = \"touchpad:swipe:4:up\""] {
+                let planted = text(TOML).replace(&header, &format!("{header}{column}\n"));
+                let told = check(&planted);
+                assert_ne!(told.code, 0, "{column} in {table}");
+                has(
+                    &(told.out + &told.err),
+                    &[column.split(' ').next().unwrap()],
+                )?;
+            }
+        }
         Ok(())
     }),
     ("the Super+Escape overlay follows the user's keys", || {
@@ -221,6 +311,18 @@ pub const CASES: &[Case] = &[
             assert!(starts("PadSelect+Start Zoom focused"), "{rows:?}");
             let over = rows.iter().any(|row| row.contains("over captured"));
             assert!(over, "{rows:?}");
+            // Every row names every device; "none" where the action has no binding there.
+            assert!(
+                rows.iter()
+                    .all(|row| !(row.clone() + " |").contains("|  |")),
+                "{rows:?}"
+            );
+            for line in [
+                "SUPER+Space App drawer | SUPER + Space | SUPER + mouse:274 | touch:edge:bottom:up | touchpad:swipe:4:up | Guide tap | tmux M-Space, native tmux:menu",
+                "PadGuide+East Close window | none | none | none | none | Guide + East | none",
+            ] {
+                assert!(rows.iter().any(|row| row == line), "{line}: {rows:#?}");
+            }
         }
         Ok(())
     }),
