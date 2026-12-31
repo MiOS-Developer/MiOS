@@ -94,21 +94,10 @@ esac
 # only from the source tree, byte for byte: not from /etc (host state) and not
 # from the destination (that would trust whatever is already installed). A key
 # path outside it (a base image's own key) must already exist in this root.
-mapfile -t _keys < <(python3 -I - "$_policy" <<'PY'
-import json, sys
-p = json.load(open(sys.argv[1], encoding="utf-8"))
-reqs = list(p.get("default", []))
-for scopes in p.get("transports", {}).values():
-    for rs in scopes.values():
-        reqs.extend(rs)
-seen = set()
-for r in reqs:
-    for k in ([r["keyPath"]] if "keyPath" in r else []) + list(r.get("keyPaths", [])):
-        if k not in seen:
-            seen.add(k)
-            print(k)
-PY
-)
+_trusted="$(jq -r '(.default // [])[], (.transports // {})[][][] | (select(has("keyPath")) | .keyPath), (.keyPaths // [])[]
+    | if type == "string" and . != "" then . else error("empty key path") end' "$_policy" | awk '!seen[$0]++')" \
+    || die "the keys that ${_policy} trusts could not be read"
+mapfile -t _keys < <(printf '%s' "$_trusted")
 for _dst in "${_keys[@]}"; do
     if [[ "$_dst" != "${_anchor_dir}/"* ]]; then
         [[ -s "$_dst" ]] || die "${_policy} trusts ${_dst}, which this root does not have"

@@ -363,6 +363,8 @@ desc = "legacy deprecated unused obsolete"
             (tool("mios_skill__web_search"), 3, 3, 3, false),
             (tool("a2a_send"), 4, 4, 4, false),
             (tool("mcp.x.y"), 4, 4, 4, false),
+            // Another host's tool is not core, even with the name of a core verb.
+            (tool("mcp.x__web_search"), 4, 4, 4, false),
         ] {
             let found = [&app, &unordered, &bare].map(|app| tool_priority(app, &tool));
             assert_eq!(

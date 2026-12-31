@@ -30,41 +30,20 @@ for p in wayvnc neatvnc aml; do
 done
 
 # This stage builds natively. A checkout can carry another CPU's executable,
-# and binfmt_misc can make its --version succeed under emulation. Compare the
-# actual ELF class, byte order and machine with the build interpreter instead.
-wayvnc_native_digest() {
-    python3 -I - "$1" <<'PYELF'
-import hashlib, sys
-
-def identity(stream):
-    head = stream.read(64)
-    if len(head) != 64 or head[:4] != b"\x7fELF" or head[4] not in (1, 2) or head[5] not in (1, 2) or head[6] != 1:
-        raise SystemExit(1)
-    if int.from_bytes(head[16:18], "little" if head[5] == 1 else "big") not in (2, 3):
-        raise SystemExit(1)
-    return head[4:6], head[18:20]
-
-with open(sys.executable, "rb") as native, open(sys.argv[1], "rb") as binary:
-    if identity(binary) != identity(native):
-        raise SystemExit(1)
-    binary.seek(0)
-    print(hashlib.file_digest(binary, "sha256").hexdigest())
-PYELF
+# and binfmt_misc can make its --version succeed under emulation: compare the ELF header instead.
+_step() { "${MIOS_MIOSD_BIN:-/usr/bin/miosd}" run mios-build-step "$@"; }
+wayvnc_native_digest() { _step native-executable "$1" && sha256sum <"$1" | cut -c1-64; }
+_receipt() {
+    local key
+    for key in arch patch sha256 {wayvnc,neatvnc,aml}.commit; do
+        "${MIOS_TOML_GET:-/usr/bin/mios-toml-get}" --from "$OUT_DIR/build.json" --value "$key" || return
+    done
 }
 
 if [[ -x "$OUT_DIR/wayvnc" && -r "$OUT_DIR/build.json" ]] \
    && digest="$(wayvnc_native_digest "$OUT_DIR/wayvnc")" \
-   && python3 -I - "$OUT_DIR/build.json" "${SHA[wayvnc]}" "${SHA[neatvnc]}" "${SHA[aml]}" "$PATCH_SHA" "$digest" <<'PY'
-import json, platform, sys
-try:
-    with open(sys.argv[1]) as f:
-        d = json.load(f)
-    match = (d.get("arch") == platform.machine() and
-             [d[p]["commit"] for p in ("wayvnc", "neatvnc", "aml")] + [d.get("patch"), d.get("sha256")] == sys.argv[2:])
-except (OSError, ValueError, KeyError, AttributeError, TypeError):
-    match = False
-sys.exit(0 if match else 1)
-PY
+   && receipt="$(_receipt 2>/dev/null)" \
+   && [[ "$receipt" == "$(printf '%s\n' "$(uname -m)" "$PATCH_SHA" "$digest" "${SHA[wayvnc]}" "${SHA[neatvnc]}" "${SHA[aml]}")" ]]
 then
     mios_ok "wayvnc-upstream already built from ${SHA[wayvnc]:0:12} (neatvnc ${SHA[neatvnc]:0:12}, aml ${SHA[aml]:0:12})"
     exit 0
@@ -116,27 +95,11 @@ install -d -m 0755 "$OUT_DIR"
 install -m 0755 ./build/wayvnc "$OUT_DIR/wayvnc.new"
 mv -f "$OUT_DIR/wayvnc.new" "$OUT_DIR/wayvnc"
 # Build output, not SSOT: the commits this binary was built from.
-python3 -I - "$OUT_DIR/build.json" "$VERSION" <<PY
-import json, os, platform, sys, time
-rec = {
-    "version": sys.argv[2],
-    "arch": platform.machine(),
-    "sha256": "$digest",
-    "built_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-    "wayvnc": {"repo": "${REPO[wayvnc]}", "commit": "${SHA[wayvnc]}"},
-    "neatvnc": {"repo": "${REPO[neatvnc]}", "commit": "${SHA[neatvnc]}"},
-    "aml": {"repo": "${REPO[aml]}", "commit": "${SHA[aml]}"},
-    "patch": "$PATCH_SHA",
-}
-tmp = sys.argv[1] + ".new"
-with open(tmp, "w") as f:
-    json.dump(rec, f, indent=2)
-    f.write("\n")
-    f.flush()
-    os.fsync(f.fileno())
-os.chmod(tmp, 0o644)
-os.replace(tmp, sys.argv[1])
-PY
+_step write-json "$OUT_DIR/build.json" "version=$VERSION" "arch=$(uname -m)" "sha256=$digest" \
+    "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    "wayvnc.repo=${REPO[wayvnc]}" "wayvnc.commit=${SHA[wayvnc]}" \
+    "neatvnc.repo=${REPO[neatvnc]}" "neatvnc.commit=${SHA[neatvnc]}" \
+    "aml.repo=${REPO[aml]}" "aml.commit=${SHA[aml]}" "patch=$PATCH_SHA"
 if command -v record_version >/dev/null 2>&1; then
     record_version wayvnc-upstream "$VERSION" "${REPO[wayvnc]%.git}/commit/${SHA[wayvnc]}" || true
 fi

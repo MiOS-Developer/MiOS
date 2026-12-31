@@ -4590,16 +4590,11 @@ echo '[{"dst":"default","dev":"tether0","metric":900},{"dst":"default","dev":"up
             ("host.toml", host.as_str()),
             ("status.json", &status),
             ("serve.json", "{}"),
+            ("prefs.json", "{}"),
             ("args", "--dry-run"),
         ] {
             fs::write(machine.at(name), text).unwrap();
         }
-        let fake = FAKE.replace(
-            "esac\nfor",
-            "  \"debug prefs\") echo '{}'; exit ;;\nesac\nfor",
-        );
-        assert_ne!(fake, FAKE);
-        fs::write(machine.at("bin/tailscale"), fake).unwrap();
         let (_, module) = module_path!().split_once("::").unwrap();
         let done = Command::new(std::env::current_exe().unwrap())
             .args([

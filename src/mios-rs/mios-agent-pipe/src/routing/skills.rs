@@ -722,7 +722,8 @@ mod tests {
         let expected = r#"{"type":"function","function":{"name":"mios_skill__rich___","description":"MiOS skill rich é!","strict":true,"parameters":{"type":"object","properties":{"u":{"type":"string","description":"URL"},"d":{"type":["string","null"],"description":"w","enum":["a"]},"l":{"type":"array","description":"value for $l","items":{"type":"integer"}},"x":{"type":"string","description":"value for $x"}},"required":["u","d","l","x"],"additionalProperties":false}},"x-mios-skill":"rich é!"}"#;
         assert_eq!(
             skill_to_openai_tool(&rich),
-            serde_json::from_str::<Value>(expected).unwrap()
+            serde_json::from_str::<Value>(expected).unwrap(),
+            "every kind of parameter"
         );
         let value = |of: &str| json!({"type": "string", "description": format!("value for ${of}")});
         for (case, body, properties, required) in [
@@ -768,17 +769,13 @@ mod tests {
         let params = params.as_object().unwrap();
         let args = json!({"a": "$x-$y$z $q", "b": ["$x"], "c": "$l", "d": "$n/page", "e": 5});
         let filled = json!({"a": "True-1.0$z $q", "b": ["$x"], "c": "['a', {'b': None}]", "d": "it/page", "e": 5});
-        assert_eq!(render_args(&args, params), filled);
-        let each = |from: Value, bind: Value| {
+        assert_eq!(render_args(&args, params), filled, "arguments");
+        let each = |from: &Value, bind: Value| {
             let args = json!({"t": "$app $True $item $n"});
             let step = json!({"verb": "v", "args": args, "expand_from": from, "bind_as": bind});
             // Steps that are no objects are passed over, but keep their place.
             let steps = expand(&[json!("junk"), step], params)?;
-            assert!(steps.iter().all(|step| step.get("bind_as").is_none()));
-            Ok(steps
-                .iter()
-                .map(|step| py::str(&step["args"]["t"]))
-                .collect::<Vec<_>>())
+            Ok(steps.into_iter().map(Value::Object).collect::<Vec<_>>())
         };
         for (case, from, bind, expected) in [
             (
@@ -825,26 +822,25 @@ mod tests {
                 Err((1, "bind_as must be a name")),
             ),
         ] {
-            let expected =
-                expected.map(|texts| texts.into_iter().map(String::from).collect::<Vec<_>>());
-            assert_eq!(each(from, bind), expected, "{case}");
+            let step =
+                |text: &str| json!({"verb": "v", "args": {"t": text}, "_expanded_from": from});
+            let expected = expected.map(|texts| texts.into_iter().map(step).collect::<Vec<_>>());
+            assert_eq!(each(&from, bind), expected, "{case}");
         }
 
         // A run is signed over the text that is stored.
         let nul = json!({"p": "a\0b"});
         for (session, stored) in [
-            (Some("s\0"), Some(json!("s\u{fffd}"))),
-            (Some(""), None),
-            (None, None),
+            (Some("s\0"), json!({"session": "s\u{fffd}"})),
+            (Some(""), json!({})),
+            (None, json!({})),
         ] {
             let signed = signed_fields(&app(&[]), &json!(7), nul.as_object().unwrap(), session);
-            assert_eq!(signed.get("session"), stored.as_ref(), "{session:?}");
-            assert_eq!(signed["params"], json!({"p": "a\u{fffd}b"}), "{session:?}");
-            assert_eq!(
-                (&signed["skill"], &signed["started_at"]),
-                (&json!(7), &json!("time::now()")),
-                "{session:?}"
-            );
+            let mut expected =
+                json!({"started_at": "time::now()", "skill": 7, "params": {"p": "a\u{fffd}b"}});
+            let fields = expected.as_object_mut().unwrap();
+            fields.extend(stored.as_object().unwrap().clone());
+            assert_eq!(signed, expected, "{session:?}");
         }
 
         let (long, cut) = (
@@ -1040,7 +1036,7 @@ mod tests {
         for step in [2, 3] {
             run.attribute(&app, &json!("tool_call:9"), step).await;
             let edge = json!({"invocation_id": run.row, "tool_call_id": "tool_call:9", "step_index": step});
-            assert_eq!(database.rows(edges).await, [edge]);
+            assert_eq!(database.rows(edges).await, [edge], "step {step}");
         }
         run.close(&app, true).await;
         (expected["success"], expected["ended"]) = (json!(true), json!(true));
@@ -1054,19 +1050,21 @@ mod tests {
                 ("MIOS_DB_URL", "http://127.0.0.1:1"),
             ],
         );
-        let run = Invocation::open(&away, &skill, &Map::new(), None).await;
-        assert!(
-            run.row.is_none() && run.id.starts_with("skill_invocation:pg-"),
-            "{}",
-            run.id
-        );
-        run.close(&app, false).await;
-        database
-            .until("SELECT count(*) FROM skill_invocation", 2)
-            .await;
-        let row = database.rows(all).await.remove(1);
-        let found = json!([row["skill"], row["success"], row["session_id"]]);
-        assert_eq!(found, json!(["skill:1", false, null]));
+        for (at, success) in [(1, false), (2, true)] {
+            let run = Invocation::open(&away, &skill, &Map::new(), None).await;
+            assert!(
+                run.row.is_none() && run.id.starts_with("skill_invocation:pg-"),
+                "{success}: {}",
+                run.id
+            );
+            run.close(&app, success).await;
+            database
+                .until("SELECT count(*) FROM skill_invocation", at + 1)
+                .await;
+            let row = database.rows(all).await.remove(at as usize);
+            let found = json!([row["skill"], row["success"], row["session_id"]]);
+            assert_eq!(found, json!(["skill:1", success, null]), "{success}");
+        }
     }
 
     #[tokio::test]
@@ -1275,7 +1273,8 @@ mod tests {
 
         assert_eq!(
             skill_list(&app, "all", Some("mi\"ned"), 5).await,
-            [json!({"name": "a"})]
+            [json!({"name": "a"})],
+            "listed skills"
         );
         let sql = events().pop().unwrap();
         assert!(sql.ends_with(r#"FROM skill WHERE source = "mi\"ned" ORDER BY name LIMIT 5;"#));

@@ -958,204 +958,188 @@ mod tests {
     }
 
     #[test]
-    fn kept_values_come_back_as_python_has_them() {
+    #[rustfmt::skip]
+    fn json_is_read_as_python_reads_it() {
+        // Bytes in any encoding, or Python's error text.
+        for (body, read) in [
+            (&b"\xef\xbb\xbf{\"a\": -0}"[..], Ok(json!({"a": 0}))),
+            (b"12345678901234567890", Ok(json!(12345678901234567890u64))),
+            (b"\xff\xfe[\x001\0]\0", Ok(json!([1]))),
+            (b"\0[\x001\0]", Ok(json!([1]))),
+            (b"[\0\0\0]\0\0\0", Ok(json!([]))),
+            (b"[NaN, 1e999, \"\\ud800\"]", Ok(json!([null, null, "\u{fffd}"]))),
+            (b"", Err("Expecting value: line 1 column 1 (char 0)")),
+            (b"{\"a\": 1,}", Err("Illegal trailing comma before end of object: line 1 column 8 (char 7)")),
+            (b"\"\xff", Err("'utf-8' codec can't decode byte 0xff in position 1: invalid start byte")),
+            (b"\"\xc3x", Err("'utf-8' codec can't decode byte 0xc3 in position 1: invalid continuation byte")),
+            (b"\"\xe2\x82", Err("'utf-8' codec can't decode bytes in position 1-2: unexpected end of data")),
+        ] {
+            assert_eq!(loads_bytes(body), read.map_err(str::to_owned), "{body:x?}");
+        }
+
+        // What a `Value` cannot hold is replaced as told; None is refused.
+        for (text, value) in [
+            (r#"{"a": [-0, -0.0, -1e-0], "b": "-0 \" NaN", "c": 18446744073709551615}"#,
+                Some(json!({"a": [0, -0.0, -1.0], "b": "-0 \" NaN", "c": u64::MAX}))),
+            ("[NaN, Infinity,-Infinity, 1e999, -1E+999, 1.5]", Some(json!([["nan"], ["inf"], ["-inf"], ["inf"], ["-inf"], 1.5]))),
+            ("[18446744073709551616, -9223372036854775808, -9223372036854775809]",
+                Some(json!([["18446744073709551616"], i64::MIN, ["-9223372036854775809"]]))),
+            ("123456789012345678901.5", Some(json!(123456789012345678901.5))),
+            ("[-0, -0.0, 1e16]", Some(json!([0, -0.0, 1e16]))),
+            (r#"{"\ud83d\ude00": "\ud800", "x\udc00\n": "\\ud800 \u00e9 \ufffd"}"#,
+                Some(json!({"😀": "\0", "x\0\n": "\\ud800 é \u{fffd}"}))),
+            ("[--0]", None),
+            ("[1-0]", None),
+            ("[-NaN]", None),
+            ("{NaN: 1}", None),
+            ("[-01e-0]", None),
+            ("[01e999]", None),
+            ("[1.e999]", None),
+            ("nan", None),
+            ("", None),
+            ("{123456789012345678901234567890: 1}", None),
+            (r#"["\u12"]"#, None),
+        ] {
+            assert_eq!(loads_with(text, '\0', |word| json!([word])).ok(), value, "{text}");
+        }
+
+        // A number that is an id keeps its digits.
+        let (long, longer) = ("9".repeat(4300), "9".repeat(4301));
+        for (text, value) in [
+            (r#"{"id": 123456789012345678901234567890, "x": "\\\" 18446744073709551616", "y": 1e30}"#,
+                Some(json!({"id": "123456789012345678901234567890", "x": "\\\" 18446744073709551616", "y": 1e30}))),
+            ("[-9223372036854775809,-9223372036854775808, 9223372036854775807]",
+                Some(json!(["-9223372036854775809", i64::MIN, i64::MAX]))),
+            ("[18446744073709551615, 18446744073709551616]", Some(json!([u64::MAX, "18446744073709551616"]))),
+            // `loads` rounds this one because of its neighbour.
+            ("[12345678901234567890, NaN, -Infinity, true]", Some(json!(["12345678901234567890", null, null, true]))),
+            (&long, Some(json!(long))),
+            ("{123456789012345678901234567890: 1}", None),
+            ("0123456789012345678901234567890", None),
+            (&longer, None),
+        ] {
+            assert_eq!(loads_ids(text).ok(), value, "{}", head(text, 90));
+        }
+
+        // Only a whole minus zero loses its sign, also after a string that never ends, and quickly.
+        let started = std::time::Instant::now();
+        let open = ["", "\\"].map(|end| format!("[-0, \"-0{}{end}", "1\\\"".repeat(20_000)));
+        let read = open.each_ref().map(|open| open.replacen("-0", "0 ", 1));
+        for (sent, read) in [
+            ("[-0,-0]", "[0 ,0 ]"),
+            ("-0", "0 "),
+            ("[--0]", "[--0]"),
+            (r#"{"-0\\\"": -0.0, "b": [-0e1, 1e-05, -0.5, "x\\", -0]}"#, r#"{"-0\\\"": -0.0, "b": [-0e1, 1e-05, -0.5, "x\\", 0 ]}"#),
+            (&open[0], &read[0]),
+            (&open[1], &read[1]),
+        ] {
+            assert!(whole_zeros(sent) == read, "{}", head(sent, 90));
+        }
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+        let table = from_toml(&toml::from_str("a = inf\nb = -inf\nc = nan").unwrap());
+        assert_eq!(table, json!({"a": "inf", "b": "-inf", "c": "nan"}));
+        assert_eq!(float(&table["b"]), Some(f64::NEG_INFINITY));
+
+        // Kept values come back as Python has them.
         let sent = br#"{"a":[18446744073709551616,NaN,-1e400,"it's"],"b":-0,"c":123456789012345678901234567890}"#;
         let kept = Kept::numbers(sent).unwrap();
-        assert_eq!(
-            kept.str(&kept.value["a"]),
-            r#"[18446744073709551616, nan, -inf, "it's"]"#
-        );
+        assert_eq!(kept.str(&kept.value["a"]), r#"[18446744073709551616, nan, -inf, "it's"]"#);
         assert_eq!(kept.str(&kept.value["c"]), "123456789012345678901234567890");
-        assert_eq!(
-            kept.json(&kept.value.to_string()),
-            r#"{"a":[18446744073709551616,null,null,"it's"],"b":0,"c":123456789012345678901234567890}"#
-        );
-        assert_eq!(
-            kept.plain(kept.value["a"].clone()),
-            json!(["18446744073709551616", null, null, "it's"])
-        );
+        assert_eq!(kept.json(&kept.value.to_string()),
+            r#"{"a":[18446744073709551616,null,null,"it's"],"b":0,"c":123456789012345678901234567890}"#);
+        assert_eq!(kept.plain(kept.value["a"].clone()), json!(["18446744073709551616", null, null, "it's"]));
+        assert!(Kept::whole(br#"{"\ud800":1}"#).unwrap().odd_key);
         // A mark never makes JSON of what is none.
-        for bad in [
-            &b"{NaN: 1}"[..],
-            b"[1 NaN]",
-            b"\"\\\xed\xa0\xbd\"",
-            b"\xed\xa0\xbd",
-            b"[\"\xff\"]",
-        ] {
+        for bad in [&b"{NaN: 1}"[..], b"[1 NaN]", b"\"\\\xed\xa0\xbd\"", b"\xed\xa0\xbd", b"[\"\xff\"]"] {
             assert!(Kept::whole(bad).is_err(), "{bad:x?}");
         }
-        assert!(Kept::whole(br#"{"\ud800":1}"#).unwrap().odd_key);
-    }
 
-    #[test]
-    fn a_part_is_exact_when_nothing_in_it_changed() {
-        for (part, exact) in [
-            (r#"[-0, 0.1, null, "\ufffd\ud83d\ude00", {"a": 1}]"#, true),
-            ("[18446744073709551615]", true),
-            ("[18446744073709551616]", false),
-            ("[-9223372036854775809]", false),
-            ("[[NaN]]", false),
-            ("[1e999]", false),
-            (r#"{"a": "\ud800"}"#, false),
-            (r#"{"a": {"\ud800": 1}}"#, false),
+        // A part is exact when nothing in it changed; a long text beside many odd values is looked through once.
+        let long = format!(r#"{{"odd":[{}0],"\ud800":0,"a":{{"\ufffd":1}},"text":"{}"}}"#, "NaN,".repeat(100_000), "a".repeat(1_000_000));
+        for (sent, part, exact) in [
+            (r#"[-0, 0.1, null, "\ufffd\ud83d\ude00", {"a": 1}]"#, "", true),
+            ("[18446744073709551615]", "", true),
+            ("[18446744073709551616]", "", false),
+            ("[-9223372036854775809]", "", false),
+            ("[[NaN]]", "", false),
+            ("[1e999]", "", false),
+            (r#"{"a": "\ud800"}"#, "", false),
+            (r#"{"a": {"\ud800": 1}}"#, "", false),
+            (&long, "/text", true),
+            (&long, "/a", false),
+            (&long, "/odd", false),
         ] {
-            let (kept, read) = (Kept::whole(part.as_bytes()).unwrap(), loads(part).unwrap());
-            assert_eq!(kept.exact(&kept.value, &read), exact, "{part}");
+            let (kept, read) = (Kept::whole(sent.as_bytes()).unwrap(), loads(sent).unwrap());
+            let started = std::time::Instant::now();
+            let part_of = |value: &Value| value.pointer(part).unwrap().clone();
+            let (value, read) = (part_of(&kept.value), part_of(&read));
+            assert_eq!(kept.exact(&value, &read), exact, "{} {part}", head(sent, 60));
+            assert!(part != "/text" || kept.has_str(&value), "{part}");
+            assert!(started.elapsed().as_secs() < 20, "{part}: {:?}", started.elapsed());
         }
     }
 
     #[test]
-    fn a_long_text_beside_many_odd_values_is_looked_through_once() {
-        let sent = format!(
-            r#"{{"odd":[{}0],"\ud800":0,"a":{{"\ufffd":1}},"text":"{}"}}"#,
-            "NaN,".repeat(100_000),
-            "a".repeat(1_000_000)
-        );
-        let (kept, read) = (Kept::whole(sent.as_bytes()).unwrap(), loads(&sent).unwrap());
-        let start = std::time::Instant::now();
-        let exact = |key: &str| kept.exact(&kept.value[key], &read[key]);
-        assert_eq!(["text", "a", "odd"].map(exact), [true, false, false]);
-        assert!(kept.has_str(&kept.value["text"]));
-        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
-    }
-
-    #[test]
-    fn a_body_is_read_as_python_reads_it() {
-        for (body, value) in [
-            (&b"\xef\xbb\xbf{\"a\": -0}"[..], json!({"a": 0})),
-            (b"12345678901234567890", json!(12345678901234567890u64)),
-            (b"\xff\xfe[\x001\0]\0", json!([1])),
-            (b"\0[\x001\0]", json!([1])),
-            (b"[\0\0\0]\0\0\0", json!([])),
-            (
-                b"[NaN, 1e999, \"\\ud800\"]",
-                json!([null, null, "\u{fffd}"]),
-            ),
+    #[rustfmt::skip]
+    fn values_convert_and_print_as_in_python() {
+        // int, float, and int as a JSON number.
+        for (given, whole, real) in [
+            (json!("１２"), Some(12), Some(12.0)),
+            (json!("१२.5"), None, Some(12.5)),
+            (json!(" -１_٣\u{a0}"), Some(-13), Some(-13.0)),
+            (json!("𝟗𝟘𝟿"), Some(909), Some(909.0)),
+            (json!("²"), None, None),
+            (json!("１__２"), None, None),
+            (json!(" 7 "), Some(7), Some(7.0)),
+            (json!(2.9), Some(2), Some(2.9)),
+            (json!("2.9"), None, Some(2.9)),
+            (json!("_1"), None, None),
+            (json!("1_"), None, None),
+            (json!("1__0"), None, None),
+            (json!("1_0"), Some(10), Some(10.0)),
         ] {
-            assert_eq!(loads_bytes(body), Ok(value));
+            assert_eq!((int(&given), float(&given)), (whole, real), "{given}");
+            assert_eq!(integer(&given), whole.map(Value::from), "{given}");
         }
-        for (body, why) in [
-            (&b""[..], "Expecting value: line 1 column 1 (char 0)"),
-            (
-                b"{\"a\": 1,}",
-                "Illegal trailing comma before end of object: line 1 column 8 (char 7)",
-            ),
-            (
-                b"\"\xff",
-                "'utf-8' codec can't decode byte 0xff in position 1: invalid start byte",
-            ),
-            (
-                b"\"\xc3x",
-                "'utf-8' codec can't decode byte 0xc3 in position 1: invalid continuation byte",
-            ),
-            (
-                b"\"\xe2\x82",
-                "'utf-8' codec can't decode bytes in position 1-2: unexpected end of data",
-            ),
+        for (given, number) in [
+            (json!(1e19), Some(json!(10000000000000000000u64))),
+            (json!(-1e19), Some(json!(-1e19))),
+            (json!(1e25), Some(json!(1e25))),
+            (json!(-2.9), Some(json!(-2))),
+            (json!(-0.5), Some(json!(0))),
+            (json!(u64::MAX), Some(json!(u64::MAX))),
+            (json!("18446744073709551615"), Some(json!(u64::MAX))),
+            (json!("+18446744073709551615"), Some(json!(u64::MAX))),
+            (json!("-9223372036854775808"), Some(json!(i64::MIN))),
+            (json!("123456789012345678901234567890"), Some(json!(123456789012345678901234567890f64))),
+            (json!(" \u{1c}1_000\u{1f}"), Some(json!(1000))),
+            (json!("1.5"), None),
+            (json!("1e3"), None),
+            (json!("-"), None),
+            (json!(""), None),
+            (json!(null), None),
+            (json!([]), None),
         ] {
-            assert_eq!(loads_bytes(body), Err(why.into()));
-        }
-    }
-
-    #[test]
-    fn digits_of_every_script_are_read() {
-        for (text, whole, real) in [
-            ("１２", Some(12), Some(12.0)),
-            ("१२.5", None, Some(12.5)),
-            (" -１_٣\u{a0}", Some(-13), Some(-13.0)),
-            ("𝟗𝟘𝟿", Some(909), Some(909.0)),
-            ("²", None, None),
-            ("１__２", None, None),
-        ] {
-            let value = json!(text);
-            assert_eq!(integer(&value), whole.map(Value::from), "{text}");
-            assert_eq!((int(&value), float(&value)), (whole, real), "{text}");
+            assert_eq!(integer(&given), number, "{given}");
         }
         let all = (0..=u32::from(char::MAX)).filter_map(char::from_u32);
         assert!(all.filter_map(digit).count() >= 670);
-    }
+        assert!(!truthy(&json!(0.0)) && truthy(&json!("0")));
 
-    #[test]
-    fn what_a_value_cannot_hold_is_replaced_as_told() {
-        let read = |text: &str| loads_with(text, '\0', |word| json!([word]));
-        for (text, value) in [
-            (
-                r#"{"a": [-0, -0.0, -1e-0], "b": "-0 \" NaN", "c": 18446744073709551615}"#,
-                json!({"a": [0, -0.0, -1.0], "b": "-0 \" NaN", "c": u64::MAX}),
-            ),
-            (
-                "[NaN, Infinity,-Infinity, 1e999, -1E+999, 1.5]",
-                json!([["nan"], ["inf"], ["-inf"], ["inf"], ["-inf"], 1.5]),
-            ),
-            (
-                "[18446744073709551616, -9223372036854775808, -9223372036854775809]",
-                json!([["18446744073709551616"], i64::MIN, ["-9223372036854775809"]]),
-            ),
-            ("123456789012345678901.5", json!(123456789012345678901.5)),
-            ("[-0, -0.0, 1e16]", json!([0, -0.0, 1e16])),
-            (
-                r#"{"\ud83d\ude00": "\ud800", "x\udc00\n": "\\ud800 \u00e9 \ufffd"}"#,
-                json!({"😀": "\0", "x\0\n": "\\ud800 é \u{fffd}"}),
-            ),
+        // What Python calls space, and slices by character.
+        for (text, stripped) in [
+            ("\u{1f}\u{85} a\u{1c}b\u{a0}\u{1c}", "a\u{1c}b"),
+            ("\u{200b}", "\u{200b}"),
+            ("\u{1c}\u{a0} a\u{0} b\t\u{85}\u{1f}", "a\u{0} b"),
+            ("\u{200b}a\u{7f}", "\u{200b}a\u{7f}"),
+            ("\u{1c} \u{85}a\u{1d}b\u{a0}\u{1f}", "a\u{1d}b"),
         ] {
-            assert_eq!(read(text), Ok(value), "{text}");
+            assert_eq!(strip(text), stripped, "{text:?}");
         }
-        for refused in [
-            "[--0]",
-            "[1-0]",
-            "[-NaN]",
-            "{NaN: 1}",
-            "[-01e-0]",
-            "[01e999]",
-            "[1.e999]",
-            "nan",
-            "",
-            "{123456789012345678901234567890: 1}",
-            r#"["\u12"]"#,
-        ] {
-            assert!(read(refused).is_err(), "{refused}");
-        }
-    }
-
-    #[test]
-    fn a_number_that_is_an_id_keeps_its_digits() {
-        let long = "9".repeat(4300);
-        for (text, value) in [
-            (
-                r#"{"id": 123456789012345678901234567890, "x": "\\\" 18446744073709551616", "y": 1e30}"#,
-                json!({"id": "123456789012345678901234567890", "x": "\\\" 18446744073709551616", "y": 1e30}),
-            ),
-            (
-                "[-9223372036854775809,-9223372036854775808, 9223372036854775807]",
-                json!(["-9223372036854775809", i64::MIN, i64::MAX]),
-            ),
-            (
-                "[18446744073709551615, 18446744073709551616]",
-                json!([u64::MAX, "18446744073709551616"]),
-            ),
-            // `loads` rounds this one because of its neighbour.
-            (
-                "[12345678901234567890, NaN, -Infinity, true]",
-                json!(["12345678901234567890", null, null, true]),
-            ),
-            (&long, json!(long)),
-        ] {
-            assert_eq!(loads_ids(text), Ok(value));
-        }
-        for text in [
-            "{123456789012345678901234567890: 1}",
-            "0123456789012345678901234567890",
-            &"9".repeat(4301),
-        ] {
-            assert!(loads_ids(text).is_err(), "{text}");
-        }
-        assert_eq!(strip("\u{1f}\u{85} a\u{1c}b\u{a0}\u{1c}"), "a\u{1c}b");
-        assert_eq!(strip("\u{200b}"), "\u{200b}");
         assert_eq!(squeeze("\u{1c} a\u{1c}b \u{1f} c"), "a b c");
-    }
+        assert_eq!((head("éab", 2), tail("éab", 2), tail("a", 5)), ("éa", "ab", "a"));
 
-    #[test]
-    fn a_pattern_without_case_reads_the_turkish_i() {
+        // A pattern without case reads the Turkish i.
         for (pattern, text, matches) in [
             (r"^in\b", "\u{131}n Oslo", true),
             (r"^in\b", "\u{130}N Oslo", true),
@@ -1165,111 +1149,23 @@ mod tests {
             (r"^(?i:an)$", "AN", true),
             (r"^on\b", "\u{131}n", false),
         ] {
-            let read = regex::Regex::new(&ignore_case(pattern)).unwrap();
+            let read = Regex::new(&ignore_case(pattern)).unwrap();
             assert_eq!(read.is_match(text), matches, "{pattern} {text}");
         }
-    }
 
-    #[test]
-    fn only_a_whole_minus_zero_loses_its_sign() {
-        for (sent, read) in [
-            ("[-0,-0]", "[0 ,0 ]"),
-            ("-0", "0 "),
-            ("[--0]", "[--0]"),
-            (
-                r#"{"-0\\\"": -0.0, "b": [-0e1, 1e-05, -0.5, "x\\", -0]}"#,
-                r#"{"-0\\\"": -0.0, "b": [-0e1, 1e-05, -0.5, "x\\", 0 ]}"#,
-            ),
-        ] {
-            assert_eq!(whole_zeros(sent), read);
-        }
-        let started = std::time::Instant::now();
-        for end in ["", "\\"] {
-            let open = format!("[-0, \"-0{}{end}", "1\\\"".repeat(20_000));
-            assert_eq!(whole_zeros(&open), open.replacen("-0", "0 ", 1));
-        }
-        assert!(started.elapsed().as_secs() < 5);
-        let table = toml::from_str("a = inf\nb = -inf\nc = nan").unwrap();
-        let table = from_toml(&table);
-        assert_eq!(table, json!({"a": "inf", "b": "-inf", "c": "nan"}));
-        assert_eq!(float(&table["b"]), Some(f64::NEG_INFINITY));
-    }
-
-    #[test]
-    fn strip_takes_what_python_calls_space() {
-        assert_eq!(strip("\u{1c}\u{a0} a\u{0} b\t\u{85}\u{1f}"), "a\u{0} b");
-        assert_eq!(strip("\u{200b}a\u{7f}"), "\u{200b}a\u{7f}");
-    }
-
-    #[test]
-    fn values_print_as_python_prints_them() {
+        // str and every form of json.dumps.
         let v = json!({"b": [1, 2.0, null, true], "a": "it's\n", "q": "é"});
-        assert_eq!(
-            str(&v),
-            "{'b': [1, 2.0, None, True], 'a': \"it's\\n\", 'q': 'é'}"
-        );
-        assert_eq!(
-            dumps(&v),
-            r#"{"b": [1, 2.0, null, true], "a": "it's\n", "q": "\u00e9"}"#
-        );
-        assert_eq!(
-            dumps(&json!([12345678901234567890u64, {}, [], {"é": -1}])),
-            r#"[12345678901234567890, {}, [], {"\u00e9": -1}]"#
-        );
-        let v = json!({"b": [u64::MAX, 1e22, []], "a": {"é": i64::MIN}, "c": {}});
-        assert_eq!(
-            json(&v).compact(true, true),
-            r#"{"a":{"\u00e9":-9223372036854775808},"b":[18446744073709551615,1e+22,[]],"c":{}}"#
-        );
-        assert_eq!(
-            json(&v).pretty(2, false, false),
-            "{\n  \"b\": [\n    18446744073709551615,\n    1e+22,\n    []\n  ],\n  \"a\": {\n    \"é\": -9223372036854775808\n  },\n  \"c\": {}\n}"
-        );
-        assert_eq!(
-            (head("éab", 2), tail("éab", 2), tail("a", 5)),
-            ("éa", "ab", "a")
-        );
-        assert_eq!(
-            (int(&json!(" 7 ")), int(&json!(2.9)), int(&json!("2.9"))),
-            (Some(7), Some(2), None)
-        );
-        for (given, number) in [
-            (json!(1e19), json!(10000000000000000000u64)),
-            (json!(-1e19), json!(-1e19)),
-            (json!(1e25), json!(1e25)),
-            (json!(-2.9), json!(-2)),
-            (json!(-0.5), json!(0)),
-            (json!(u64::MAX), json!(u64::MAX)),
-            (json!("18446744073709551615"), json!(u64::MAX)),
-            (json!("+18446744073709551615"), json!(u64::MAX)),
-            (json!("-9223372036854775808"), json!(i64::MIN)),
-            (
-                json!("123456789012345678901234567890"),
-                json!(123456789012345678901234567890f64),
-            ),
-            (json!(" \u{1c}1_000\u{1f}"), json!(1000)),
+        let w = json!({"b": [u64::MAX, 1e22, []], "a": {"é": i64::MIN}, "c": {}});
+        for (form, printed, expected) in [
+            ("str", str(&v), "{'b': [1, 2.0, None, True], 'a': \"it's\\n\", 'q': 'é'}"),
+            ("repr of odd characters", repr_str("a\u{a0}\u{200b}\u{e000}\u{e0001} é\u{7f}"), r"'a\xa0\u200b\ue000\U000e0001 é\x7f'"),
+            ("dumps", dumps(&v), r#"{"b": [1, 2.0, null, true], "a": "it's\n", "q": "\u00e9"}"#),
+            ("dumps of wide and empty", dumps(&json!([12345678901234567890u64, {}, [], {"é": -1}])), r#"[12345678901234567890, {}, [], {"\u00e9": -1}]"#),
+            ("compact and sorted", json(&w).compact(true, true), r#"{"a":{"\u00e9":-9223372036854775808},"b":[18446744073709551615,1e+22,[]],"c":{}}"#),
+            ("pretty", json(&w).pretty(2, false, false),
+                "{\n  \"b\": [\n    18446744073709551615,\n    1e+22,\n    []\n  ],\n  \"a\": {\n    \"é\": -9223372036854775808\n  },\n  \"c\": {}\n}"),
         ] {
-            assert_eq!(integer(&given), Some(number), "{given}");
+            assert_eq!(printed, expected, "{form}");
         }
-        for given in [
-            json!("1.5"),
-            json!("1e3"),
-            json!("-"),
-            json!(""),
-            json!(null),
-            json!([]),
-        ] {
-            assert_eq!(integer(&given), None, "{given}");
-        }
-        assert_eq!(strip("\u{1c} \u{85}a\u{1d}b\u{a0}\u{1f}"), "a\u{1d}b");
-        assert_eq!(
-            repr_str("a\u{a0}\u{200b}\u{e000}\u{e0001} é\u{7f}"),
-            r"'a\xa0\u200b\ue000\U000e0001 é\x7f'"
-        );
-        assert_eq!(
-            ["_1", "1_", "1__0", "1_0"].map(|s| float(&json!(s))),
-            [None, None, None, Some(10.0)]
-        );
-        assert!(!truthy(&json!(0.0)) && truthy(&json!("0")));
     }
 }
