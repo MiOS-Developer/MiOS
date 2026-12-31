@@ -18,7 +18,6 @@ mod image_equivalence;
 mod image_freshness;
 mod inert_tables;
 mod keybinds;
-mod laws;
 mod module_tests;
 mod negative_coverage;
 mod phases;
@@ -294,7 +293,6 @@ fn main() -> ExitCode {
         }),
         "image-freshness" => image_freshness::check(&root),
         "keybind-collisions" => keybinds::check(&root),
-        "law-enforcers" => laws::check(&root),
         "module-test-coverage" => module_tests::check(&root),
         "negative-coverage" => negative_coverage::check(&root),
         "no-inert-ssot-tables" => inert_tables::check(&root),

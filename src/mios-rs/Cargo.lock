@@ -3399,6 +3399,7 @@ dependencies = [
  "mios-ssot-lint",
  "mios-template-conform",
  "mios-toolchain-pin",
+ "mios-unit-gen",
  "mios-unit-sandbox-lint",
  "mios-version-check",
  "regex",
@@ -3665,7 +3666,6 @@ dependencies = [
 name = "mios-unit-gen"
 version = "0.3.0"
 dependencies = [
- "miette 5.10.0",
  "mios-resolver",
  "serde",
  "serde_json",

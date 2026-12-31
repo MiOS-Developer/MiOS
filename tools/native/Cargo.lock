@@ -3606,7 +3606,6 @@ dependencies = [
 name = "mios-unit-gen"
 version = "0.3.0"
 dependencies = [
- "miette",
  "mios-resolver",
  "proptest",
  "serde",

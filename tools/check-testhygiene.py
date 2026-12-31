@@ -31,7 +31,8 @@ tfc_MAKER = "mkdtemp"
 #     file that removes its own parameter, or a loop that removes each member of
 #     a container the name is added to. A local name must be removed inside the
 #     function that bound it; a module global or an attribute anywhere in the file;
-#   * or it is made inside (dir=) a directory that is itself removed;
+#   * or it is made inside (dir=) a directory that is itself removed, or a
+#     TemporaryDirectory, which removes itself;
 #   * or it is returned, and every call of the returning function in the file
 #     binds and removes the result;
 #   * or the module replaces <tempfile>.mkdtemp with a function of its own that
@@ -134,10 +135,17 @@ def tfc_uncleaned(source, failsafe=False):
                 and tfc__key(n.func.value) in containers):
             found.append((n, tfc__refs(n.args)))
 
+    def binds(top, key):
+        return any((isinstance(n, ast.Name) and n.id == key and isinstance(n.ctx, ast.Store)
+                    or isinstance(n, ast.arg) and n.arg == key) and scope(n) is top for n in ast.walk(top))
+
     def removed(key, site):
         if key.startswith("."):
             return any(key in refs for _, refs in found)
         top = scope(site)
+        if top is not tree and scope(top) is tree and not binds(top, key):
+            # The module's name, so not the local of another function that is called the same.
+            return any(key in refs and safe(r) and (scope(r) is tree or not binds(scope(r), key)) for r, refs in found)
         if top is not tree and any(isinstance(g, ast.Global) and key in g.names for g in ast.walk(top)):
             top = tree
         return any(key in refs and within(r, top) and safe(r) for r, refs in found)
@@ -158,6 +166,20 @@ def tfc_uncleaned(source, failsafe=False):
             n = up
         return isinstance(r, ast.Call) and tfc__name(r.func) in (
             "addCleanup", "addClassCleanup", "register", "enterContext", "callback")
+
+    # The names of a TemporaryDirectory: `with T() as d`, `d = T().name`, and `t = T()` with `d = t.name`.
+    def is_temporary(node):
+        return isinstance(node, ast.Call) and tfc__name(node.func) == "TemporaryDirectory"
+
+    assigned = [(t, n.value) for n in ast.walk(tree) if isinstance(n, ast.Assign) for t in n.targets]
+    objects = {(tfc__key(t), scope(t)) for t, v in assigned if is_temporary(v)}
+    temporary = {(tfc__key(t), scope(t)) for t, v in assigned if isinstance(v, ast.Attribute) and v.attr == "name"
+                 and (is_temporary(v.value) or (tfc__key(v.value), scope(t)) in objects)}
+    temporary |= {(tfc__key(n.optional_vars), scope(n)) for n in ast.walk(tree)
+                  if isinstance(n, ast.withitem) and n.optional_vars and is_temporary(n.context_expr)}
+
+    def in_temporary(key, site):
+        return any(key == k and (key.startswith(".") or top is scope(site)) for k, top in temporary)
 
     wrapped = any(
         isinstance(n, ast.Assign) and isinstance(n.value, ast.Name)
@@ -185,7 +207,7 @@ def tfc_uncleaned(source, failsafe=False):
             if wrapped and isinstance(call.func, ast.Attribute):
                 return True
             inside = [k.value for k in call.keywords if k.arg == "dir"] + call.args[2:3]
-            if any(removed(k, call) for k in tfc__refs(inside)):
+            if any(removed(k, call) or in_temporary(k, call) for k in tfc__refs(inside)):
                 return True
         up = holder(call)
         if isinstance(up, ast.Return):
@@ -204,7 +226,8 @@ def tfc_uncleaned(source, failsafe=False):
     def owner_removes(f, seen):
         if not isinstance(f, tfc__FUNCS) or f.name in seen:
             return False
-        sites = [n for n in calls if tfc__name(n.func) == f.name]
+        # A function of the same name in another scope has calls of its own.
+        sites = [n for n in calls if tfc__name(n.func) == f.name and within(n, scope(f))]
         return bool(sites) and all(cleaned(s, seen | {f.name}) for s in sites)
 
     return sorted(n.lineno for n in calls

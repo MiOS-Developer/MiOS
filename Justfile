@@ -168,6 +168,11 @@ sync:
 refresh-pins *args:
     MIOS_ROOT="{{justfile_directory()}}" mios-bake-plan refresh-pins {{args}}
 
+# Resolve every registry image of [build.bake].core to a digest and record them in the SBOM
+# ([build.bake.registry_proof]). Asks the registries, so it runs only on request.
+prove-bake-registry:
+    MIOS_BAKE_REGISTRY_PROOF=1 python3 tools/check-bake-registry.py --root "{{justfile_directory()}}"
+
 # Run the CI/CD pipeline automation suite (01-ingest, 02-distill, 03-build, 04-deploy, 05-run-agy-pipeline-agent).
 cicd:
     @echo "[cicd] Executing full MiOS CI/CD pipeline automation suite..."

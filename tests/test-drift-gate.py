@@ -932,7 +932,7 @@ _adopt("task_2037", _section_task_2037())
 # ---- cases moved unchanged from tests/test-task-2052-inert-migration-toggle-table.py ----
 def _section_task_2052():
     """Task 2052: inert [migration] toggles and check_migration_toggles."""
-    import re, subprocess, tempfile, tomllib, unittest
+    import os, shutil, subprocess, tempfile, tomllib, unittest
     from pathlib import Path
 
     ROOT = Path(__file__).resolve().parent.parent
@@ -943,18 +943,10 @@ def _section_task_2052():
 
 
     def run_check(toml_path):
-        """Run the real check_migration_toggles function against a given TOML."""
-        src = SCRIPT.read_text()
-        m = re.search(r"^check_migration_toggles\(\) \{.*?^\}\n", src, re.S | re.M)
-        if not m:
-            return 99, "check_migration_toggles not defined"
-        prog = (
-            'violations=0; _violation(){ echo "VIOLATION: $*"; violations=1; }\n'
-            '_violations_from(){ while IFS= read -r l; do [ -n "$l" ] && _violation "$1$l"; done <<<"$2"; }\n'
-            '_need_python(){ return 0; }\n' + m.group(0) +
-            'check_migration_toggles; exit $violations\n')
-        r = subprocess.run(["bash", "-c", prog], env={"PATH": "/usr/bin:/bin", "ROOT": str(ROOT),
-                           "MIOS_VENDOR_TOML": str(toml_path)}, capture_output=True, text=True)
+        """Run the real check_migration_toggles against a given TOML."""
+        r = subprocess.run(["bash", str(SCRIPT), "check_migration_toggles"],
+                           env={**os.environ, "MIOS_DRIFT_CHECK_ROOT": str(ROOT), "MIOS_VENDOR_TOML": str(toml_path)},
+                           capture_output=True, text=True)
         return r.returncode, r.stdout + r.stderr
 
 
@@ -975,6 +967,7 @@ def _section_task_2052():
 
         def _mutated(self, fn):
             d = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, d, True)
             p = Path(d) / "m.toml"
             p.write_text(fn(TOML.read_text()))
             return p
@@ -1267,7 +1260,7 @@ def _section_task_2148():
 Run: python3 tests/test-task-2148-no-curl-pipe-sh.py
 Stub curl/git/install first on PATH log their argv; nothing is downloaded or installed.
 """
-    import hashlib, io, os, subprocess, tarfile, tempfile, tomllib, unittest
+    import hashlib, io, os, shutil, subprocess, tarfile, tempfile, tomllib, unittest
     from pathlib import Path
 
     ROOT = Path(__file__).resolve().parent.parent
@@ -1353,7 +1346,7 @@ Stub curl/git/install first on PATH log their argv; nothing is downloaded or ins
 
         def run_stage(self, tamper=False):
             tmp = Path(tempfile.mkdtemp(prefix="mios-t2148-"))
-            self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(tmp)]))
+            self.addCleanup(shutil.rmtree, tmp, True)
             bio = io.BytesIO()
             with tarfile.open(fileobj=bio, mode="w:gz") as tf:
                 data = b"#!/bin/sh\necho syft\n"

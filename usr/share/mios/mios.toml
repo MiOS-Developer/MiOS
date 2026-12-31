@@ -2219,7 +2219,7 @@ fail_closed = true
 tables = [
   "agent_inbox", "agent_memory", "config_event", "directory_entry", "event",
   "fact_ledger", "gateway_sessions", "kanban", "knowledge",
-  "log_digest", "manifest_leaf", "manifest_node", "mios_rag", "peer_reputation", "pending_action",
+  "log_digest", "lsfs_entries", "manifest_leaf", "manifest_node", "mios_rag", "peer_reputation", "pending_action",
   "progress_ledger", "scratch", "session", "skill_invocation",
   "system_logs", "tasks", "threat_events", "tool_call",
 ]
@@ -5293,7 +5293,7 @@ laws = [
   { id = 14, slug = "TARGET-LANGUAGES",      applies_to = "both",  enforced_by = "98-drift-checks.sh:check_target_languages,check_agentpipe_mypy" },
   { id = 15, slug = "DOUBLE-REPO-TRIPLE-CHECK", applies_to = "both", enforced_by = "process:CLAUDE.md/AGENTS.md (both repos); parity via 98-drift-checks.sh checks 22+27" },
   { id = 16, slug = "ONE-TEMPLATE-PER-TYPE",    applies_to = "both", enforced_by = "98-drift-checks.sh:check_template_conformance,check_templates_compilation" },
-  { id = 17, slug = "NO-EVAL-ON-AGENT-ARGS",  applies_to = "both", enforced_by = "98-drift-checks.sh:check_no_eval_on_args; usr/libexec/mios/test_mios_subprocess_safety.py (candidate; mirrored in mios-bootstrap)" },
+  { id = 17, slug = "NO-EVAL-ON-AGENT-ARGS",  applies_to = "both", enforced_by = "98-drift-checks.sh:check_cli_eval_safety" },
   { id = 18, slug = "THIN-GLUE-BUDGET",          applies_to = "both", enforced_by = "98-drift-checks.sh:check_bash_thin_glue_budget" },
 ]
 
@@ -5409,6 +5409,9 @@ surfaces = [
   { generator = "tools/native/mios-gen/src/usb_storage.rs", check = "check_projection_self_checks", output = "usr/lib/udev/rules.d/99-mios-usb-storage-power.rules", self_check = { tool = "mios-gen", args = ["render-usb-storage", "--root", "{root}", "--check"] }, consumer = "udev-rules", consumer_paths = ["usr/lib/udev/rules.d/99-mios-usb-storage-power.rules"] },
   { generator = "tools/native/mios-gen/src/light_tiers.rs", check = "check_projection_self_checks", output = "usr/share/mios/llamacpp/mios-llm-light-cpu.yaml", self_check = { tool = "mios-gen", args = ["light-tiers", "--root", "{root}", "--check"] }, consumer = "yaml-parse", consumer_paths = ["usr/share/mios/llamacpp/mios-llm-light-cpu.yaml"] },
   { generator = "tools/render-mios-workspace-agent.py", check = "check_projection_self_checks", output = ".agents/subagents.json and each CLI's agent files (from .agents/agents/<role>.md and usr/share/mios/ai/mios-workspace-agent.md)", self_check = { script = "tools/render-mios-workspace-agent.py", args = ["--root", "{root}", "--check"] }, consumer = "json-parse", consumer_paths = [".agents/subagents.json"] },
+  { generator = "tools/render-application-glyphs.py", check = "check_projection_self_checks", output = "usr/lib/mios/ts/portal/application-glyphs-generated.ts, usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glyphs_generated.py, usr/share/icons/hicolor/scalable/actions/mios-app-*-symbolic.svg", self_check = { tool = "mios-gen", args = ["render-application-glyphs.py", "--root", "{root}", "--check"] }, consumer = "xml-parse", consumer_paths = ["usr/share/icons/hicolor/scalable/actions/mios-app-*.svg"] },
+  { generator = "tools/render-android-portal-themes.py", check = "check_projection_self_checks", output = "tools/mios-portal-app/app/src/main/res/ (theme, glass, brand, glyph and launcher resources)", self_check = { tool = "mios-gen", args = ["render-android-portal-themes.py", "--out", "{root}/tools/mios-portal-app/app/src/main/res", "--check"] }, consumer = "xml-parse", consumer_paths = ["tools/mios-portal-app/app/src/main/res/values*/*_generated.xml", "tools/mios-portal-app/app/src/main/res/drawable/portal_glyph_*.xml"] },
+  { generator = "tools/render-ios-portal-themes.py", check = "check_projection_self_checks", output = "tools/mios-portal-ios/ (MiOSThemeTokensGenerated.swift, the colorsets and AppIcon-1024.png)", self_check = { tool = "mios-gen", args = ["render-ios-portal-themes.py", "--out", "{root}/tools/mios-portal-ios", "--check"] }, consumer = "json-parse", consumer_paths = ["tools/mios-portal-ios/Resources/Assets.xcassets/*/Contents.json"] },
   { generator = "usr/libexec/mios/mios-theme-render", check = "check_dotfiles_projection", output = "etc/ (and various target registries)" },
   { generator = "usr/libexec/mios/mios-sync-toml", check = "check_toml_projection", output = "usr/share/mios/mios.toml.bak (and metadata)" },
   { generator = "automation/98-drift-checks.sh", check = "check_drift_projection", output = "stdout (drift assertions)" },
@@ -5489,7 +5492,7 @@ surfaces = [
 # The mios-gen crate is not globbed: it also holds runtime tools and libraries, and a
 # filename cannot tell them from a projector. Its scope is a fact: the modules a
 # [generation.sync] step reaches through `sync_dispatch` (an arm that calls no module
-# counts as the dispatcher file itself).
+# counts as the dispatcher file itself; a call with `check` or `--check` writes nothing).
 sync_tool = "mios-gen"
 sync_dispatch = "tools/native/mios-gen/src/main.rs"
 generator_globs = [
@@ -5577,6 +5580,10 @@ consumer_exempt = [
 [laws.projection_registry.consumers.json-parse]
 kind = "parse-json"
 
+[laws.projection_registry.consumers.xml-parse]
+kind = "exec"
+argv = ["xmllint", "--nonet", "--noout", "{file}"]
+
 [laws.projection_registry.consumers.toml-parse]
 kind = "parse-toml"
 
@@ -5610,7 +5617,14 @@ skip = ["signedIdentity"]   # its own `type` enum (matchRepository, ...) is a di
 
 [laws.projection_registry.consumers.nft]
 kind = "exec"
-argv = ["unshare", "-rn", "nft", "-c", "-f", "{file}"]   # -c parses and checks without loading; the private netns keeps it unprivileged
+# -c parses and checks without loading; the private namespaces keep it unprivileged. A ruleset
+# names accounts of the image, so the ones its sysusers.d declares stand in for the host's.
+argv = ["unshare", "-rnm", "sh", "-ec", '''
+t="$(mktemp)"
+{ cat /etc/passwd; sed -nE 's/^u!? +([^ ]+) +([0-9]+).*/\1:x:\2:\2::\/:/p' "${1%/usr/share/*}"/usr/lib/sysusers.d/*.conf; } > "$t"
+mount --bind "$t" /etc/passwd
+rm "$t"
+exec nft -c -f "$1"''', "nft", "{file}"]
 
 [laws.projection_registry.consumers.udev-rules]
 kind = "exec"
@@ -6817,7 +6831,6 @@ lanes = []
 # transitional unwired (imported-but-dead) status in check_unwired_modules.
 denylist = [
     "mios_ctxpack",
-    "mios_deliberate",
     "mios_embed_backfill",
     "mios_persona",
     "mios_provider_translate",
@@ -7126,7 +7139,7 @@ flow_enabled = false
 # Decision Packet to fact_ledger (source = "dci_decision_packet").
 deliberate_enabled = true
 deliberate_r_max   = 2
-# consequential_patterns = []   # regexes overriding the built-in high-consequence set
+consequential_patterns = []   # regexes overriding the built-in high-consequence set
 
 [verity]
 sentence_abbreviations = [
@@ -19646,24 +19659,20 @@ data    = "per-host"
 # name is data = "per-host" (each machine serves its own copy), so every k3s and pinned name is
 # pending. The gate refuses an entry that is delivered, and an undelivered name that is not listed.
 #
-# Open contradictions, recorded as the SSOT has them and not settled here:
-#   code-server, ttyd -- k3s records in [k3s.workloads], but docs/design/doc-k3s-fleet-conversion.md
-#                        section 1 keeps the IDE and the host terminals on each Blade;
-#   ai, agent-share   -- that design moves them to k3s, but no [k3s.workloads] record exists, so
-#                        one instance per Blade is what keeps them available today.
+# Each mode follows where the k3s tables place the name: [k3s.workloads], [k3s.stateful] or [k3s.per_blade].
 [tailscale.availability]
-pending = ["portal", "forge", "open-webui", "code-server", "ttyd"]
+pending = ["portal", "forge", "open-webui", "guacamole", "agent-share"]
 
 [tailscale.availability.names]
 portal      = "k3s-replicas"
 forge       = "pinned-restore"
 open-webui  = "k3s-replicas"
-code-server = "k3s-replicas"
-guacamole   = "per-blade"
+code-server = "per-blade"
+guacamole   = "k3s-replicas"
 cockpit     = "per-blade"
-ttyd        = "k3s-replicas"
+ttyd        = "per-blade"
 ai          = "per-blade"
-agent-share = "per-blade"
+agent-share = "k3s-replicas"
 rdp-gnome   = "per-blade"
 
 # Replicas in k3s, spread over nodes: a [k3s.workloads] record with more replicas than a drain must leave.
@@ -28475,7 +28484,7 @@ retired_ports = [11434, 11450, 11441, 3030, 8432, 8441, 8442, 8633, 8640, 8641, 
 # (so a moved lane moves its ban) plus these numbers that have no [ports] home any more.
 bare_port_lane_keys = ["win_llm_light", "igpu"]
 bare_port_extra_banned = [11441, 11440, 11451, 11434, 11435]
-# Replacement for each retired number: the [ports] KEY that now serves it (history: the pre-T-293
+# Replacement for each retired number: the [ports] KEY that now serves it (history: the older
 # CLAUDE.md/README port tables). Every retired port must have one and every value must be a [ports] key.
 retired_port_successors = { 11434 = "llm_light", 11450 = "llm_light", 11441 = "llm_heavy", 3030 = "open_webui", 8432 = "pgvector", 8441 = "llm_heavy", 8442 = "llm_heavy", 8633 = "opencode_gateway", 8640 = "agent_pipe", 8641 = "agent_pipe", 8642 = "hermes", 8888 = "searxng", 8899 = "searxng" }
 # Living contract docs that must reference [ports] KEYS, never the numbers above.
@@ -29713,7 +29722,7 @@ max_toplevel_ps1_tests = 3
 # suite for its domain (tests/test-drift-gate.py for a drift check), never into
 # a new per-task file; each domain merge lowers this to the measured count, and
 # it ends at 0. check_no_new_task_tests reads it; ratchet-direction refuses a raise.
-max_task_test_files = 441
+max_task_test_files = 335
 # Shrink-only. check_negatives_registered has always CLAIMED that every
 # drift check has a negative test; it only detected orphans. This is the
 # measured gap it never enforced: write a test, lower the number.
@@ -31433,7 +31442,7 @@ id = "globals.projection"
 calls = [{ tool = "mios-gen", args = ["render-globals", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "agent-interaction.projection"
-calls = [{ tool = "mios-gen", args = ["render-agent-interaction", "--root", "{root}"] }]
+calls = [{ tool = "mios-gen", args = ["render-agent-interaction", "--root", "{root}", "--check"] }]
 # [ide.agents] and [ide.extensions] against the catalog: each row selectable, installable, and served or explained.
 [[generation.sync.steps]]
 id = "ide-agents.catalog"
@@ -32887,7 +32896,7 @@ min_height = 48          # minimum packed-raster height for detailed mode
 hysteresis_percent = 15  # retain detailed mode through minor size fluctuations
 
 # Its own table: mios-mons refuses a key it does not know under [mons].
-[mons_verify]
+[tests.mons_verify]
 # Terminal-rendering verification matrix (tests/test-task-3705-verify-mios-mons-terminal.py).
 quit_key = "q"
 enter_sequence = "\u001b[?1049h"                        # alternate screen entered before the first frame

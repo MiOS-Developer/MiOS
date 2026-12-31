@@ -23,12 +23,12 @@ fn regex(pattern: &str) -> Result<Regex, String> {
 }
 
 /// Every line ending as `\n`, as Python's text mode reads it.
-fn newlines(text: &str) -> String {
+pub(super) fn newlines(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 /// `str.splitlines()` of text that went through `newlines`.
-fn lines(text: &str) -> impl Iterator<Item = &str> {
+pub(super) fn lines(text: &str) -> impl Iterator<Item = &str> {
     text.split_terminator([
         '\n', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
     ])
@@ -36,7 +36,7 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
 
 /// What git printed, or its complaint. Path listings are read by line, so a name git quotes
 /// stays quoted and matches no glob.
-fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+pub(super) fn git(root: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(root)

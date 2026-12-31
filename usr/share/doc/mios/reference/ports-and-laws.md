@@ -137,7 +137,7 @@ so a law's number is stable even as the registry grows.
 | 14 | TARGET-LANGUAGES | both | `98-drift-checks.sh:check_target_languages,check_agentpipe_mypy` |
 | 15 | DOUBLE-REPO-TRIPLE-CHECK | both | `process:CLAUDE.md/AGENTS.md (both repos); parity via 98-drift-checks.sh checks 22+27` |
 | 16 | ONE-TEMPLATE-PER-TYPE | both | `98-drift-checks.sh:check_template_conformance,check_templates_compilation` |
-| 17 | NO-EVAL-ON-AGENT-ARGS | both | `98-drift-checks.sh:check_no_eval_on_args; usr/libexec/mios/test_mios_subprocess_safety.py (candidate; mirrored in mios-bootstrap)` |
+| 17 | NO-EVAL-ON-AGENT-ARGS | both | `98-drift-checks.sh:check_cli_eval_safety` |
 | 18 | THIN-GLUE-BUDGET | both | `98-drift-checks.sh:check_bash_thin_glue_budget` |
 
 <!-- derived from usr/share/mios/mios.toml [laws].laws -->

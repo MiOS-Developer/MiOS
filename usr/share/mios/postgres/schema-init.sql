@@ -1588,6 +1588,7 @@ CREATE TRIGGER mios_pending_action_notify_trigger
 -- consumer: portal_session usr/lib/mios/agent-pipe/mios_pipe/auth.py
 -- consumer: fact_ledger usr/lib/mios/agent-pipe/mios_pipe/routing/dag_exec.py
 -- consumer: progress_ledger usr/lib/mios/agent-pipe/mios_pipe/routing/swarm.py
+-- consumer: lsfs_entries src/mios-rs/mios-runtime/src/port/mios_lsfs.rs
 -- consumer: config_layer usr/lib/mios/agent-pipe/test_mios_pg.py
 -- consumer: drift_snapshot usr/lib/mios/agent-pipe/server.py
 -- consumer: config_event usr/lib/mios/agent-pipe/test_mios_config.py

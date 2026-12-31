@@ -20,7 +20,10 @@ class Task2143(unittest.TestCase):
         cls.bin_dir = None
         if not os.path.isfile(os.path.join(CRATE, "Cargo.toml")):
             return
-        tgt = os.environ.get("CARGO_TARGET_DIR") or tempfile.mkdtemp(prefix="oscap2143-")
+        tgt = os.environ.get("CARGO_TARGET_DIR")
+        if not tgt:
+            tgt = tempfile.mkdtemp(prefix="oscap2143-")
+            cls.addClassCleanup(shutil.rmtree, tgt, True)
         env = dict(os.environ, CARGO_TARGET_DIR=tgt, CARGO_BUILD_JOBS="4",
                    PATH=TOOLCHAIN + os.pathsep + os.environ["PATH"])
         r = subprocess.run(["cargo", "build", "--offline", "--release", "-p", "mios-oscap-gate"],
