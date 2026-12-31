@@ -192,8 +192,9 @@ function zones() {
         assert.ok(shown(), "and brings it back")
     }
     let src = read("PanelWindow")
-    const pill = { rowHeight: theme.top_height_px, visible: true, overFullscreen: false, reveal: { islandShown: false } }
+    const pill = { rowHeight: theme.top_height_px, visible: true, overFullscreen: false, headerOn: false, reveal: { islandShown: false } }
     pill.pill = pill
+    live(pill, src, "islandTop", "readonly property real islandTop: ")
     shared(pill, src)
     const modes = src.match(/exclusionMode: .*/g).map(line => line.trim())
     same([...new Set(modes)], ["exclusionMode: QS.ExclusionMode.Normal"], "the mode is constant: a binding races the zone's own write")

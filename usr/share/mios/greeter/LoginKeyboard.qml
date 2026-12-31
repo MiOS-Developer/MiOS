@@ -1,6 +1,6 @@
 // AI-hint: Local-only keyboard for the Cage greeter. Edit only the active login
 // TextInput. Nothing leaves this process until the existing greetd form submits.
-// AI-related: usr/share/mios/greeter/shell.qml, GlassField.qml, tests/test-greeter.py
+// AI-related: usr/share/mios/greeter/shell.qml, GlassField.qml, src/mios-rs/mios-tests/src/dock_and_shell_qml/greeter_and_install.rs
 import QtQuick
 import Quickshell.Io
 
