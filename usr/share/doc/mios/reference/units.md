@@ -19,6 +19,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-additionalimagestores-perms.service` | `usr/lib/systemd/system` | MiOS': enforce world-readable perms on /usr/lib/containers/storage |
 | `mios-adguard-firstboot.service` | `usr/lib/systemd/system` | MiOS' AdGuard Home first-boot config generator |
 | `mios-adguard.container` | `usr/share/containers/systemd` | MiOS' AdGuard Home (DNS ad/tracker/malware sinkhole + resolver) |
+| `mios-agent-apps.service` | `usr/lib/systemd/system` | MiOS' graphical agent apps for every account |
 | `mios-agent-bridge.container` | `usr/share/containers/systemd` | MiOS' agent-harness translation bridge (MCP server) |
 | `mios-agent-pipe.service` | `usr/lib/systemd/system` | MiOS' Agent Pipe (router + refine + critic FastAPI; fronts hermes for every gateway) |
 | `mios-agent-pipe.socket` | `usr/lib/systemd/system` | MiOS Agent-Pipe Zero-Downtime Socket Activation |

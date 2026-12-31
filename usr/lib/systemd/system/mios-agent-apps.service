@@ -1,0 +1,18 @@
+# AI-hint: Boot oneshot that mounts the installed graphical agent apps image read-only for every account and publishes its desktop entries, icons and Dock catalog; does nothing on a machine without the image.
+# AI-doc: usr/share/doc/mios/guides/agent-apps.md
+# AI-related: src/mios-rs/miosd/src/agent_apps/attach.rs, usr/share/mios/mios.toml [agent_cli.desktop_apps]
+[Unit]
+Description='MiOS' graphical agent apps for every account
+After=local-fs.target
+ConditionPathExists=/usr/bin/podman
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/miosd agent-apps attach
+ExecStop=/usr/bin/miosd agent-apps detach
+NoNewPrivileges=yes
+RestrictRealtime=yes
+
+[Install]
+WantedBy=multi-user.target

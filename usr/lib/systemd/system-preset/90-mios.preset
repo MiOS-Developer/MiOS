@@ -438,6 +438,8 @@ disable mios-pgvector-backup.service
 enable mios-pgvector-optimize.timer
 disable mios-pgvector-optimize.service
 enable mios-podman-gc.timer
+# The graphical agent apps container ([agent_cli.desktop_apps]) for every account. No-op without the image.
+enable mios-agent-apps.service
 # Hardware health on bare metal (both skip in containers and WSL):
 # mios-storage-link flags a USB disk whose USB 3 link fell back to USB 2.0
 # under root, swap or the journal; rasdaemon records machine-check and EDAC
