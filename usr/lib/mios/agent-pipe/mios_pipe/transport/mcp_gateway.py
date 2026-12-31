@@ -25,7 +25,7 @@ from fastapi.responses import JSONResponse
 
 from mios_config import _toml_section
 from mios_pipe.kernel.config import env_str
-from mios_mcp_manifest import validate_tool_manifest
+from mios_pipe.transport.mcp_manifest import validate_tool_manifest
 from mios_pipe.transport.mcp_schema import (          # noqa: F401 -- re-exported: importers and tests use mios_mcp
     convert_mcp_to_openai_schema,
     canonical_mcp_arguments,
