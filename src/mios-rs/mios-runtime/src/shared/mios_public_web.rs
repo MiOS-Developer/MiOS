@@ -152,9 +152,16 @@ pub fn check(web: &Web, url: &str) -> Outcome<()> {
     let named = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let host = named.rsplit('@').next().unwrap_or_default();
     let odd = |c: char| matches!(c, '\\' | '%' | '\0'..='\x1f') || c.is_whitespace();
-    if host.is_empty() || host.starts_with(':') || named.contains(odd) {
+    let web_scheme = url.trim_start().split_once(':').is_some_and(|(s, _)| {
+        ["http", "https"]
+            .iter()
+            .any(|web| s.eq_ignore_ascii_case(web))
+    });
+    // A browser drops these characters wherever they stand.
+    let broken = url.trim().contains(['\t', '\r', '\n']);
+    if !web_scheme || broken || host.is_empty() || host.starts_with(':') || named.contains(odd) {
         let shown = repr(&url.chars().take(200).collect::<String>())?;
-        return Err(format!("{shown} names no plain host").into());
+        return Err(format!("{shown} is no plain web address").into());
     }
     let (host, port) = target(url)?;
     match lookup(&host, port) {
@@ -260,7 +267,7 @@ mod tests {
         }
 
         let refusal = "is an address inside this machine or its networks";
-        let odd = "names no plain host";
+        let odd = "is no plain web address";
         for (url, expected) in [
             ("http://1.1.1.1/", ""),
             ("https://[2606:4700:4700::1111]:8443/", ""),
@@ -284,7 +291,7 @@ mod tests {
             // A browser and other programs read different hosts.
             (
                 "http://127.0.0.1\\@1.1.1.1/",
-                r"'http://127.0.0.1\\@1.1.1.1/' names no plain host",
+                r"'http://127.0.0.1\\@1.1.1.1/' is no plain web address",
             ),
             ("http://1.1.1.1\\@127.0.0.1/", odd),
             ("http:///1.1.1.1\\@127.0.0.1/", odd),
@@ -295,7 +302,7 @@ mod tests {
             ("http://1.1.1.1\u{a0}/", odd),
             (
                 "http://1.1.\t1.1/",
-                r"'http://1.1.\t1.1/' names no plain host",
+                r"'http://1.1.\t1.1/' is no plain web address",
             ),
             ("http://1.1.1.1\x1f/", odd),
             ("http:///127.0.0.1/", odd),
@@ -304,19 +311,24 @@ mod tests {
             ("http:1.1.1.1", odd),
             ("http://u@:80/", odd),
             ("http://?//1.1.1.1/", odd),
-            ("about:blank", "'about:blank' names no plain host"),
-            ("", "'' names no plain host"),
+            ("about:blank", "'about:blank' is no plain web address"),
+            ("", "'' is no plain web address"),
             (
                 &format!("http:///{}", "é".repeat(200)),
-                &format!("'http:///{}' names", "é".repeat(192)),
+                &format!("'http:///{}' is no plain", "é".repeat(192)),
             ),
-            ("http://1.1.1.1/a\\b%20c d\t?c\\d", ""),
+            ("http://1.1.1.1/a\\b%20c d?c\\d", ""),
+            ("http://1.1.1.1/a\tb", odd),
+            ("http://1.1.1.1/?a\nb", odd),
+            ("http://1.1.1.1/#a\rb", odd),
+            ("http://1.1.1.1/a \r\n", ""),
             ("https://1.1.1.1/a%20b?c=\\d", ""),
             ("http://1.1.1.1?a%20\\", ""),
             ("http://1.1.1.1#a%20\\", ""),
             ("http://1.1.1.1./", ""),
             ("http://h:99999/", "invalid port number"),
-            ("ftp://1.1.1.1/", "unknown url type: ftp"),
+            ("ftp://1.1.1.1/", odd),
+            ("HTTP://1.1.1.1/", ""),
         ] {
             let web = Web {
                 exceptions: &|| vec!["localhost".into()],
