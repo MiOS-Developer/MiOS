@@ -21,6 +21,7 @@ mod controller;
 mod controls;
 mod framerate;
 mod games;
+mod inputd;
 mod nested;
 mod pip;
 mod room;
@@ -35,6 +36,8 @@ pub const CASES: &[&[Case]] = &[
     controls::CASES,
     framerate::CASES,
     games::CASES,
+    inputd::CASES,
+    inputd::pad::CASES,
     nested::CASES,
     pip::CASES,
     room::CASES,

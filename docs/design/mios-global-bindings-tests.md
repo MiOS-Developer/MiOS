@@ -38,7 +38,7 @@ Baseline that every step must keep: the gate reports 0 findings on `/` (today: 1
 | C-03 | unit: after `capture_window`, a snapshot without the tag within `context_stale_ms` keeps the override pending. A snapshot with the tag commits it. | A failing `input:window` child (exit 1) reverts the override. A pending capture that is never confirmed reverts after `context_stale_ms`, and the app does not keep the pad. |
 | C-04 | Property test: random event streams in every context. No frame has both a non-neutral pad.bin and a non-neutral vpad axis. | A mutant that forwards to the vpad in the room must fail the property. |
 | C-05 | `enabled=false` → serve exits 0. No seat (SSH login) → serve idles with exit 0 and no restart. Bridge error → exit 1, restart, and after 5 starts in 60 s the unit stops (start limit). | `mios-gamepad-hypr3d` is never executed: `recovery_argv` is absent, and check rejects it if it is planted. |
-| C-27 | The fixture uses `captured_system_layer=false` and passes. The L3+R3 hold in a captured window of any kind (a `game` class included) → `input:window off` once. Live: tests/test-inputd-ownership-live.py drives the same transcript for every window kind. | With the fixture flipped to `true`, the half-capture tests must fail, so the fixture choice matters. |
+| C-27 | The fixture uses `captured_system_layer=false` and passes. The L3+R3 hold in a captured window of any kind (a `game` class included) → `input:window off` once. Live: src/mios-rs/mios-tests/src/hyprland_and_3d/live/inputd.rs drives the same transcript for every window kind. | With the fixture flipped to `true`, the half-capture tests must fail, so the fixture choice matters. |
 
 ## G1 / U1: mios-gen and mios-unit-gen
 
@@ -58,7 +58,7 @@ Baseline that every step must keep: the gate reports 0 findings on `/` (today: 1
 Landed. Router unit tests `nav_contract` (C-08 timing, INV-6, R-23, R-26, C-11, C-13, grammar), runtime unit tests
 (C-09 discovery over a fake /proc, C-30 argv, C-32 text), tests/test-inputd-nav.py (real binary; with
 MIOS_INPUTD_UINPUT_TEST=1 a grabbed fixture keyboard, and a fixture pad driving the bridge against a fake compositor
-socket and a private tmux server), tests/test-inputd-nav-live.py (MIOS_LIVE_NESTED=1, an owned nested session).
+socket and a private tmux server), src/mios-rs/mios-tests/src/hyprland_and_3d/live/inputd.rs (MIOS_LIVE_NESTED=1, an owned nested session).
 Old-binary negative controls: MIOS_INPUTD_OLD_BIN = the I1 binary (uncaptured buttons reach the pad, cursor mode drops
 South, no OSD). Not provable here: "an SSH client attached to the same session never sees its focus changed" (tmux's
 active pane is per window, shared by every client of that window).
