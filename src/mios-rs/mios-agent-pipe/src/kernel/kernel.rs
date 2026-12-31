@@ -7,3 +7,13 @@ use serde_json::{json, Value};
 pub fn managers() -> Value {
     json!({"scheduler": true, "memory": true, "context": true, "tools": true, "access": true})
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_manager_the_python_wired_is_reported() {
+        let names = ["scheduler", "memory", "context", "tools", "access"];
+        let wired: serde_json::Value = names.map(|name| (name, true)).into_iter().collect();
+        assert_eq!(super::managers(), wired);
+    }
+}

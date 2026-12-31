@@ -388,8 +388,8 @@ pub fn git_dirty(root: &Path, index_dir: Option<&Path>, timeout: Duration) -> Op
     Some(count_dirty(root, &out, &readable))
 }
 
-fn bootc(timeout: Duration) -> Value {
-    let Some(exe) = which("bootc") else {
+fn bootc(exe: Option<&Path>, timeout: Duration) -> Value {
+    let Some(exe) = exe else {
         let mut out = bootc_block(None);
         out["state"] = json!("not-bootc");
         return out;
@@ -412,7 +412,7 @@ pub fn write_spec(s: &Settings, now: Option<u64>) -> std::io::Result<PathBuf> {
     let mut doc = Map::new();
     doc.insert("schema".into(), json!(SPEC_SCHEMA));
     doc.insert("ts".into(), json!(ts));
-    doc.insert("bootc".into(), bootc(timeout));
+    doc.insert("bootc".into(), bootc(which("bootc").as_deref(), timeout));
     doc.insert(
         "git_dirty".into(),
         git_dirty(&s.repo_root, s.index_dir.as_deref(), timeout).map_or(Value::Null, |n| json!(n)),
@@ -468,78 +468,320 @@ pub fn run(root: &Path) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
 
-    #[test]
-    fn the_private_index_is_refreshed_once_and_copied_again_when_the_source_changes() {
-        let place = std::env::temp_dir().join(format!("mios-portal-spec-{}", std::process::id()));
-        let (repo, dir) = (place.join("repo"), place.join("index"));
-        std::fs::create_dir_all(&repo).unwrap();
-        let git = |args: &[&str]| {
-            let done = Command::new("git")
-                .arg("-C")
-                .arg(&repo)
+    const LIMIT: Duration = Duration::from_secs(20);
+    /// Someone who is neither root nor the throwaway account.
+    const OTHER: u32 = 12345;
+
+    fn is_root() -> bool {
+        // SAFETY: geteuid has no preconditions.
+        unsafe { libc::geteuid() == 0 }
+    }
+
+    /// A repository with one commit whose clean filter notes the account of every run and whose fsmonitor hook notes
+    /// that it ran. The throwaway account can reach it.
+    struct Repo {
+        place: tempfile::TempDir,
+        root: PathBuf,
+    }
+
+    impl Repo {
+        fn new(files: &[&str]) -> Repo {
+            let place = tempfile::tempdir().unwrap();
+            let root = place.path().join("repo");
+            let repo = Repo { place, root };
+            mode(repo.place.path(), 0o755);
+            for (name, bits) in [("repo", 0o755), ("marks", 0o777)] {
+                std::fs::create_dir(repo.at(name)).unwrap();
+                mode(&repo.at(name), bits);
+            }
+            repo.git(&["init", "-q"]);
+            for file in files {
+                std::fs::write(repo.root.join(file), "1").unwrap();
+            }
+            for (name, setting, script) in [
+                (
+                    "clean",
+                    "filter.x.clean",
+                    "echo $(id -u; id -g; id -G) >>MARKS/reads\ncat\n",
+                ),
+                ("monitor", "core.fsmonitor", "touch MARKS/monitor\n"),
+            ] {
+                let path = repo.root.join(".git").join(name);
+                let marks = repo.at("marks");
+                let script = script.replace("MARKS", marks.to_str().unwrap());
+                std::fs::write(&path, format!("#!/bin/sh\n{script}")).unwrap();
+                mode(&path, 0o755);
+                repo.git(&["config", setting, path.to_str().unwrap()]);
+            }
+            std::fs::create_dir_all(repo.root.join(".git/info")).unwrap();
+            std::fs::write(repo.root.join(".git/info/attributes"), "* filter=x\n").unwrap();
+            repo.commit();
+            repo
+        }
+
+        fn at(&self, name: &str) -> PathBuf {
+            self.place.path().join(name)
+        }
+
+        fn write(&self, file: &str, text: &str) {
+            std::fs::write(self.root.join(file), text).unwrap();
+        }
+
+        fn git(&self, args: &[&str]) {
+            let done = git(&which("git").unwrap(), &self.root, None, None)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "maintenance.auto=false"])
                 .args(args)
                 .output()
                 .unwrap();
-            assert!(done.status.success(), "{args:?}");
-        };
-        git(&["init", "-q"]);
-        std::fs::write(repo.join("f"), "a").unwrap();
-        std::fs::write(repo.join("g"), "a").unwrap();
-        git(&["add", "f", "g"]);
-        git(&[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-qm",
-            "x",
-        ]);
-        // Another time and the same text, as a deployment leaves it, and one real change.
-        std::fs::File::open(repo.join("f"))
-            .unwrap()
-            .set_modified(UNIX_EPOCH)
-            .unwrap();
-        std::fs::write(repo.join("g"), "b!").unwrap();
-        let shared = std::fs::read(repo.join(".git/index")).unwrap();
-        let limit = Duration::from_secs(20);
-        let dirty = || git_dirty(&repo, Some(&dir), limit);
+            assert!(done.status.success(), "{args:?}: {done:?}");
+        }
 
-        assert_eq!(dirty(), Some(1));
+        fn commit(&self) {
+            self.git(&["add", "."]);
+            self.git(&["commit", "-qm", "x"]);
+            readable(&self.root);
+            self.reads();
+        }
+
+        /// Another time and the same text, as a deployment leaves a file.
+        fn stale(&self, file: &str) {
+            let file = std::fs::File::open(self.root.join(file)).unwrap();
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(1))
+                .unwrap();
+        }
+
+        /// The accounts ("uid gid groups") that have read a file through the filter since the last call.
+        fn reads(&self) -> Vec<String> {
+            let path = self.at("marks/reads");
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let _ = std::fs::remove_file(path);
+            text.lines().map(str::to_owned).collect()
+        }
+
+        fn dirty(&self, index: Option<&Path>) -> Option<u64> {
+            git_dirty(&self.root, index, LIMIT)
+        }
+
+        /// What `git status` itself says when it runs as `account`.
+        fn status_as(&self, account: (u32, u32)) -> Vec<u8> {
+            let mut cmd = git(&which("git").unwrap(), &self.root, None, Some(account));
+            cmd.args(["status", "--porcelain", "-z", "-uno"]);
+            capture(cmd, LIMIT).unwrap()
+        }
+    }
+
+    fn mode(path: &Path, bits: u32) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap();
+    }
+
+    /// Everything under `path`, whatever the umask of the test.
+    fn each(path: &Path, act: &dyn Fn(&Path)) {
+        act(path);
+        for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
+            each(&entry.path(), act);
+        }
+    }
+
+    fn readable(path: &Path) {
+        each(path, &|path| {
+            let run = path.is_dir() || path.metadata().unwrap().mode() & 0o111 != 0;
+            mode(path, if run { 0o755 } else { 0o644 });
+        });
+    }
+
+    #[test]
+    fn the_private_index_is_refreshed_once_and_copied_again_when_the_source_changes() {
+        let files = ["f0", "f1", "f2", "f3", "f4"];
+        let repo = Repo::new(&files);
+        files.iter().for_each(|file| repo.stale(file));
+        let shared = std::fs::read(repo.root.join(".git/index")).unwrap();
+        // (git_dirty, how many files were read)
+        let probe = |index: Option<&Path>| (repo.dirty(index), repo.reads().len());
+
+        for run in ["first", "second"] {
+            assert_eq!(probe(None), (Some(0), 5), "the shared index, {run} run");
+        }
+        let open = repo.at("open");
+        std::fs::create_dir(&open).unwrap();
+        mode(&open, 0o755);
+        assert_eq!(probe(Some(&open)), (Some(0), 5), "a directory others enter");
+        assert_eq!(
+            std::fs::read_dir(&open).unwrap().count(),
+            0,
+            "it stays empty"
+        );
+
+        let dir = repo.at("index");
         let own = || std::fs::read(dir.join("index")).unwrap();
-        let first = own();
-        assert_ne!(first, shared, "the time of f is not refreshed");
-        assert_eq!(std::fs::read(repo.join(".git/index")).unwrap(), shared);
-        assert_eq!(
-            std::fs::symlink_metadata(&dir).unwrap().mode() & 0o7777,
-            0o700
+        let seeded = || std::fs::metadata(dir.join("seed")).unwrap().mtime_nsec();
+        assert_eq!(probe(Some(&dir)), (Some(0), 5), "a new private index");
+        let first = (own(), seeded());
+        assert!(first.0 != shared, "the times are not refreshed");
+        let bits = std::fs::symlink_metadata(&dir).unwrap().mode() & 0o7777;
+        assert_eq!(bits, 0o700, "the private directory");
+        assert_eq!(probe(Some(&dir)), (Some(0), 0), "a refreshed private index");
+        assert!(
+            (own(), seeded()) == first,
+            "a refreshed index was copied again"
         );
-        let seeded = std::fs::metadata(dir.join("seed")).unwrap().mtime_nsec();
-        assert_eq!((dirty(), own()), (Some(1), first));
         assert_eq!(
-            std::fs::metadata(dir.join("seed")).unwrap().mtime_nsec(),
-            seeded
+            std::fs::read(repo.root.join(".git/index")).unwrap(),
+            shared,
+            "the shared index is never written"
         );
 
-        git(&["add", "g"]);
-        git(&[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-qm",
-            "y",
-        ]);
-        assert_eq!(dirty(), Some(0));
+        repo.write("f1", "changed");
+        assert_eq!(repo.dirty(Some(&dir)), Some(1), "a changed file");
+        repo.commit();
+        assert_eq!(repo.dirty(Some(&dir)), Some(0), "after its commit");
 
-        // A directory that others may enter is not used.
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // One that was private and no longer is.
+        mode(&dir, 0o755);
         let before = own();
-        std::fs::write(repo.join("f"), "c!").unwrap();
-        git(&["add", "f"]);
-        assert_eq!((dirty(), own()), (Some(1), before));
-        std::fs::remove_dir_all(&place).unwrap();
+        repo.write("f2", "changed");
+        repo.git(&["add", "f2"]);
+        readable(&repo.root);
+        assert_eq!(repo.dirty(Some(&dir)), Some(1), "a directory opened later");
+        assert!(own() == before, "a directory opened later was used");
+    }
+
+    #[test]
+    fn git_runs_as_the_throwaway_account_and_skips_what_that_cannot_read() {
+        // Without root: the same count, from a status that says which files differ.
+        let status = b" M private\0 M open\0R  new\0old\0";
+        let count = |reads: &dyn Fn(&Path) -> bool| count_dirty(Path::new("/r"), status, reads);
+        assert_eq!(count(&|_| true), 3, "all readable");
+        let private = Path::new("/r/private");
+        assert_eq!(count(&|path| path != private), 2, "one unreadable");
+
+        let nobody = account(GIT_USER);
+        let (true, Some(nobody)) = (is_root(), nobody) else {
+            eprintln!("SKIP: only root can run git as {GIT_USER}, which this host must have");
+            return;
+        };
+        let chown = |path: &Path, group| {
+            std::os::unix::fs::lchown(path, Some(OTHER), Some(group)).unwrap();
+        };
+        let ran_as = |(uid, gid): (u32, u32)| vec![format!("{uid} {gid} {gid}")];
+        for whose in ["the tree", "the configuration"] {
+            let repo = Repo::new(&["a", "b"]);
+            repo.stale("a");
+            repo.write("b", "22");
+            let wrong = if whose == "the tree" {
+                each(&repo.root, &|path| chown(path, 0));
+                (OTHER, 0)
+            } else {
+                for name in ["config", "info/attributes", "clean"] {
+                    chown(&repo.root.join(".git").join(name), OTHER);
+                }
+                (0, 0)
+            };
+            assert_eq!(repo.dirty(None), Some(1), "{whose} is another's");
+            assert_eq!(repo.reads(), ran_as(nobody), "{whose} is another's");
+            assert!(!repo.at("marks/monitor").exists(), "{whose} is another's");
+            // The filter does tell a wrong account.
+            repo.status_as(wrong);
+            assert_eq!(repo.reads(), ran_as(wrong), "{whose} is another's");
+        }
+
+        let repo = Repo::new(&["private", "open"]);
+        mode(&repo.root.join("private"), 0o600);
+        repo.stale("private");
+        assert_eq!(repo.dirty(None), Some(0), "only an unreadable file differs");
+        repo.write("open", "2");
+        assert_eq!(repo.dirty(None), Some(1), "a readable one beside it");
+        let raw = count_dirty(&repo.root, &repo.status_as(nobody), &|_| true);
+        assert_eq!(raw, 2, "git itself reports both");
+    }
+
+    #[test]
+    fn the_spec_is_written_whole_or_not_at_all() {
+        let repo = Repo::new(&["a"]);
+        repo.write("a", "22");
+        let snap = repo.at("status");
+        std::fs::create_dir(&snap).unwrap();
+        std::fs::create_dir_all(repo.at("usr/share/mios")).unwrap();
+        let spec = snap.join("spec.json");
+        // (exit code of the verb, the snapshot, the files in its directory)
+        let write = |dir: &Path, root: &str, timeout: u64| {
+            let _ = std::fs::remove_file(&spec);
+            let text = format!(
+                "[portal.status]\nsnapshot_dir = {dir:?}\nrepo_root = {:?}\nindex_dir = {:?}\n\
+                 probe_timeout_s = {timeout}\n\
+                 [units.\"mios-podman-ps.service\".Service]\nTimeoutStopSec = \"60s\"\n",
+                repo.at(root),
+                repo.at("index"),
+            );
+            std::fs::write(repo.at("usr/share/mios/mios.toml"), text).unwrap();
+            let code = run(repo.place.path());
+            let text = std::fs::read_to_string(&spec).ok();
+            let text = text.map(|text| serde_json::from_str::<Value>(&text).unwrap());
+            (code, text, std::fs::read_dir(&snap).unwrap().count())
+        };
+        let state = |state: &str| {
+            json!({"state": state, "booted_image": null, "booted_digest": null,
+                   "staged_image": null, "rollback_image": null})
+        };
+        for (root, dirty) in [("repo", json!(1)), ("none", Value::Null)] {
+            let (code, text, files) = write(&snap, root, 20);
+            let text = text.unwrap();
+            let ts = text["ts"].as_u64().unwrap();
+            let age = UNIX_EPOCH.elapsed().unwrap().as_secs() - ts;
+            assert!(age < 100, "{root}: {ts}");
+            let bootc = bootc(which("bootc").as_deref(), LIMIT);
+            assert_eq!(
+                text,
+                json!({"schema": "mios.status.spec.v1", "ts": ts, "bootc": bootc, "git_dirty": dirty}),
+                "{root}"
+            );
+            assert_eq!((code, files), (0, 1), "{root}");
+            assert_eq!(spec.metadata().unwrap().mode() & 0o7777, 0o640, "{root}");
+        }
+        for (what, dir, timeout) in [
+            ("two probes outlast the unit", &snap, 40),
+            ("no such directory", &snap.join("missing"), 20),
+        ] {
+            assert_eq!(write(dir, "repo", timeout), (1, None, 0), "{what}");
+        }
+        let usage = crate::Cli::try_parse_from(["miosd", "portal-spec", "--unknown"]);
+        let usage = usage.err().map(|error| error.exit_code());
+        assert_eq!(usage, Some(2), "an unknown argument");
+
+        let host = json!({"apiVersion": "org.containers.bootc/v1", "kind": "BootcHost", "status": {
+            "booted": {"image": {"image": {"image": "ghcr.io/example/mios:latest", "transport": "registry"},
+                                 "imageDigest": format!("sha256:{}", "a".repeat(64))}},
+            "staged": null,
+            "rollback": {"image": {"image": {"image": "ghcr.io/example/mios:prev"}}}}});
+        let booted = json!({"state": "booted", "booted_image": "ghcr.io/example/mios:latest",
+            "booted_digest": format!("sha256:{}", "a".repeat(64)), "staged_image": null,
+            "rollback_image": "ghcr.io/example/mios:prev"});
+        let exe = repo.at("bootc");
+        assert_eq!(bootc(None, LIMIT), state("not-bootc"), "no bootc");
+        for (says, want) in [
+            (format!("cat <<'EOF'\n{host}\nEOF"), booted),
+            (
+                r#"echo '{"status": {"booted": null}}'"#.into(),
+                state("not-bootc"),
+            ),
+            ("exit 1".into(), state("unavailable")),
+        ] {
+            // A child writes it, so that no other test's child still has it open for writing.
+            let script =
+                format!("#!/bin/sh\n[ \"$*\" = 'status --format json' ] || exit 1\n{says}\n");
+            let write = Command::new("sh")
+                .args([
+                    "-c",
+                    "printf %s \"$1\" >\"$2\" && chmod 755 \"$2\"",
+                    "sh",
+                    &script,
+                ])
+                .arg(&exe)
+                .status();
+            assert!(write.unwrap().success());
+            assert_eq!(bootc(Some(&exe), LIMIT), want, "{says}");
+        }
     }
 }

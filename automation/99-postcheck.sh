@@ -19,7 +19,7 @@ _miosd_run() { "${MIOS_MIOSD_BIN:-/usr/bin/miosd}" run "$@"; }
 # a kargs array of strings. A rootflags= karg carrying the btrfs-only
 # discard=async is rejected unless the SSOT [bootc_install].root_fs_type
 # (root $1's usr/share/mios/mios.toml) is btrfs: xfs and ext4 refuse that
-# mount option and the root never mounts. tests/test-postcheck-kargs.sh
+# mount option and the root never mounts.
 # sources this.
 mios_postcheck_kargs() {
     local dir="${1:-}/usr/lib/bootc/kargs.d" err="" root_fs="" file name list karg
@@ -50,7 +50,7 @@ mios_postcheck_kargs() {
 # baked hash. The account is the one automation/11-user.sh made: the caller's MIOS_IDENTITY_USERNAME
 # build input, else [identity].username from the layered SSOT of root $1 (vendor + mios.d < host < user,
 # mios-credential username, as in that phase). There is no literal fallback: an SSOT that is missing,
-# unreadable or names no account fails the gate, naming the file. tests/test-postcheck-kargs.sh sources this.
+# unreadable or names no account fails the gate, naming the file. The Rust image build tests source this.
 mios_postcheck_expired_password() {
     local root="${1:-}"
     local shadow="${root}/etc/shadow"

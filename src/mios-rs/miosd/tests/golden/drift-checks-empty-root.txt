@@ -350,7 +350,7 @@ Error: generate-render-globals: render-globals: <ROOT>/usr/share/mios/mios.toml 
 [98-drift-checks] VIOLATION: check_units_verify: no unit found under usr/lib/systemd/system, so nothing was verified
 [98-drift-checks] VIOLATION: check_preset_roster_complete:     [preset-roster-complete] Missing preset file: <ROOT>/usr/lib/systemd/system-preset/90-mios.preset
 [98-drift-checks] VIOLATION: check_var_closure: mios_var_closure.py absent -- a tracked deliverable is missing, so this check cannot run
-[98-drift-checks] VIOLATION: check_lint_is_final: a Containerfile's final instruction is invalid (Law 4 BOOTC-CONTAINER-LINT) -- bootc images must end with 'RUN bootc container lint'; non-bootc images must not run it
+[98-drift-checks] VIOLATION: check_lint_is_final: a Containerfile's final instruction is invalid (Law 4 BOOTC-CONTAINER-LINT) -- bootc images must end with 'RUN bootc container lint', with or without --fatal-warnings; non-bootc images must not run it
 [98-drift-checks] VIOLATION: check_firstboot_degrade_open: [miosd:drift] Running native drift checks at root: <ROOT>
 [98-drift-checks] VIOLATION: check_firstboot_degrade_open: [miosd:drift] [1/1 FAIL +0s] check_firstboot_degrade_open: usr/libexec/mios: firstboot scan root unreadable (No such file or directory (os error 2)); restore it or update the Law 12 scan roots
 [98-drift-checks] VIOLATION: check_firstboot_degrade_open: [miosd:drift] Summary: 1/1 | PASS 0 FAIL 1 MISSING 0 SKIP 0 | elapsed 0s | INCOMPLETE/FAILED
@@ -725,5 +725,5 @@ FAIL: cannot read <ROOT>/llms.txt: No such file or directory (os error 2)
 [98-drift-checks]   skipped: check_resolver_differential_proptest (cargo missing)
 [98-drift-checks]   skipped: check_bake_ref_defaults (no git repository)
 [98-drift-checks]   skipped: check_target_languages (no git repository)
-[98-drift-checks] FAIL: 345 drift violation above
+[98-drift-checks] FAIL: 344 drift violation above
 ---- exit 1 ----

@@ -22,7 +22,7 @@ fn versions() {
 #[test]
 fn steps() {
     use steps::*;
-    let steps = [
+    let cases = [
         bakes::CASES,
         checks::CASES,
         devcontainer::CASES,
@@ -31,5 +31,5 @@ fn steps() {
         hermes::CASES,
         tools::CASES,
     ];
-    crate::support::table(&steps.concat());
+    crate::support::table(&cases.concat());
 }

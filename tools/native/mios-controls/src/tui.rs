@@ -90,6 +90,8 @@ enum Field {
     UseAction,
     NewAction,
     TmuxCommand,
+    /// a device column of the selected binding (index into model::COLUMNS)
+    Column(usize),
 }
 
 struct Prompt {
@@ -140,6 +142,7 @@ pub enum Act {
     Search,
     Family,
     Rescan,
+    Columns,
     Quit,
 }
 
@@ -161,6 +164,8 @@ struct Picker {
 enum PickThen {
     ChangeAction(Use),
     NewOn(String, String),
+    /// pick one of the selected binding's device columns to edit
+    Column,
 }
 
 struct Theme {
@@ -463,7 +468,9 @@ impl App {
             for (i, u) in self.uses.iter().enumerate() {
                 let hit = chords.contains(&u.norm)
                     || match &u.source {
-                        Source::Global { id, .. } => !o.mentions(id).is_empty(),
+                        Source::Global { id, .. } | Source::Column { id, .. } => {
+                            !o.mentions(id).is_empty()
+                        }
                         Source::Guide { button } => o
                             .findings
                             .iter()
@@ -516,10 +523,14 @@ impl App {
     }
 
     /// Record an edit: the previous draft goes on the undo stack, redo is cleared, the map and checks refresh.
-    fn edit(&mut self, before: Draft, what: String) {
+    fn edit(&mut self, before: Draft, mut what: String) {
         if before == self.draft {
             self.status = format!("{what} (no change)");
             return;
+        }
+        // a Guide-layer, room or action change takes each row's `controller` column with it
+        for note in crate::model::reconcile_controller(&mut self.draft, &before, &self.merged) {
+            what.push_str(&format!("; {note}"));
         }
         self.undo.push((before, what.clone()));
         if self.undo.len() > self.undo_depth {
@@ -866,6 +877,11 @@ impl App {
                 let n = self.families.len();
                 self.family_override = Some(self.family_override.map(|i| (i + 1) % n).unwrap_or(0));
                 self.status = format!("controller drawing: {}", self.family().title);
+            }
+            Act::Columns => {
+                if self.view == View::Bindings {
+                    self.pick_column()
+                }
             }
             Act::Rescan => {
                 self.devices = crate::devices::scan();
@@ -1217,10 +1233,32 @@ impl App {
                     .to_string();
                 self.ask(Field::Tier, "tier 1..4", &tier)
             }
+            KeyCode::Char('o') => self.pick_column(),
             KeyCode::Char('n') => self.ask(Field::NewId, "new binding id [a-z0-9-]", ""),
             KeyCode::Char('d') | KeyCode::Delete => self.confirm = Some(Confirm::Delete),
             _ => {}
         }
+    }
+
+    /// The selected binding's other columns (label, alternate chords, mouse, touch, touchpad, controller, console,
+    /// remote) with their values: pick one to edit.
+    fn pick_column(&mut self) {
+        let Some(b) = self.draft.bindings.get(self.sel) else {
+            return;
+        };
+        let items = crate::model::COLUMNS
+            .iter()
+            .map(|c| {
+                let v = crate::model::column_text(b, c);
+                format!("{c} = {}", if v.is_empty() { "-" } else { v.as_str() })
+            })
+            .collect();
+        self.picker = Some(Picker {
+            title: format!("columns of {}", field(b, "id")),
+            items,
+            sel: 0,
+            then: PickThen::Column,
+        });
     }
 
     fn ask(&mut self, field: Field, label: &str, cur: &str) {
@@ -1353,6 +1391,7 @@ impl App {
                 b.insert("chord".into(), Value::String(String::new()));
                 b.insert("action".into(), Value::String(String::new()));
                 b.insert("passthrough".into(), list("vm-passthrough"));
+                crate::model::fill_unbound_columns(&mut b);
                 self.draft.bindings.push(b);
                 self.sel = self.draft.bindings.len() - 1;
                 self.edit(
@@ -1366,12 +1405,26 @@ impl App {
         }
         let before = self.draft.clone();
         let sep = self.sep.clone();
+        let namespaces = crate::model::action_namespaces(&self.merged);
         let b = self
             .draft
             .bindings
             .get_mut(self.sel)
             .ok_or("no binding selected")?;
         let id = field(b, "id").to_owned();
+        if let Field::Column(i) = f {
+            // the resolver's grammar decides: an unknown token leaves the draft as it was
+            let col = crate::model::COLUMNS.get(i).ok_or("no such column")?;
+            let stored = crate::model::set_column(b, col, v, &sep, &namespaces)?;
+            self.edit(
+                before,
+                format!(
+                    "{id}: {col} = {}",
+                    if stored.is_empty() { "-" } else { &stored }
+                ),
+            );
+            return Ok(());
+        }
         match f {
             Field::Chord => {
                 mios_resolver::keybindings::normalize_chord(v, &sep)?;
@@ -1531,6 +1584,31 @@ impl App {
         }
     }
 
+    /// The compositor table row that realizes a binding's chord moves with it (in the table's own "MOD + Key" style).
+    /// False when no table row carries the chord: the session binds it by itself.
+    fn move_realization(&mut self, id: &str, old_norm: &str, style: &str) -> Result<bool, String> {
+        let editable = self.layers.editable();
+        let mut moved = false;
+        for (path, entries) in self.draft.tables.iter_mut() {
+            for e in entries.iter_mut() {
+                if bindmap::split_chord(field(e, "key"), "\0")
+                    .map(|(p, m, k)| norm_of(&p, &m, &k))
+                    .as_deref()
+                    == Some(old_norm)
+                {
+                    if !editable.contains(path) {
+                        return Err(format!(
+                            "{id} is realized by [{path}], which is not editable here"
+                        ));
+                    }
+                    e.insert("key".into(), Value::String(style.to_owned()));
+                    moved = true;
+                }
+            }
+        }
+        Ok(moved)
+    }
+
     /// Move a use onto `target` within the draft (the caller records undo). Global bindings keep their compositor
     /// realization in step; Guide-layer and room entries swap with the target button.
     pub fn rebind(
@@ -1590,35 +1668,60 @@ impl App {
                 let realized =
                     field(&self.draft.bindings[i], "realized_by") == "hyprland" && !*bypass;
                 if realized {
-                    // the compositor row that realizes it moves too (in the table's own "MOD + Key" style)
-                    let editable = self.layers.editable();
                     let style = if tkind == "pad" {
                         new.clone()
                     } else {
                         chord_for(true)?
                     };
-                    let mut moved = false;
-                    for (path, entries) in self.draft.tables.iter_mut() {
-                        for e in entries.iter_mut() {
-                            if bindmap::split_chord(field(e, "key"), "\0")
-                                .map(|(p, m, k)| norm_of(&p, &m, &k))
-                                == Some(old_norm.clone())
-                            {
-                                if !editable.contains(path) {
-                                    return Err(format!(
-                                        "{id} is realized by [{path}], which is not editable here"
-                                    ));
-                                }
-                                e.insert("key".into(), Value::String(style.clone()));
-                                moved = true;
-                            }
-                        }
-                    }
-                    if !moved {
+                    if !self.move_realization(id, &old_norm, &style)? {
                         return Err(format!("{id} is realized by the compositor session's own bind ({}), which this editor cannot move; change it there", u.chord));
                     }
                 }
                 Ok(format!("{id}: {key} {} -> {new}", u.chord))
+            }
+            Source::Column { id, column } => {
+                let i = self
+                    .draft
+                    .index(id)
+                    .ok_or_else(|| format!("no binding {id}"))?;
+                let namespaces = crate::model::action_namespaces(&self.merged);
+                let b = &mut self.draft.bindings[i];
+                let realized = field(b, "realized_by") == "hyprland";
+                let new = match column.as_str() {
+                    "also" => {
+                        if tkind == "pad" {
+                            return Err("an alternate chord takes a key; controller buttons belong in the controller column".into());
+                        }
+                        let new = chord_for(false)?;
+                        let mut list = str_list(b.get("also"));
+                        let at = list
+                            .iter()
+                            .position(|c| {
+                                bindmap::split_chord(c, &sep).map(|(p, m, k)| norm_of(&p, &m, &k))
+                                    == Some(u.norm.clone())
+                            })
+                            .ok_or("no such alternate chord")?;
+                        list[at] = new.clone();
+                        crate::model::set_column(b, "also", &list.join(","), &sep, &namespaces)?;
+                        new
+                    }
+                    "mouse" | "mouse.bypass" => {
+                        if tkind != "mouse" {
+                            return Err("the mouse column takes a mouse button or the wheel".into());
+                        }
+                        crate::model::set_column(b, column, &chord_for(false)?, &sep, &namespaces)?
+                    }
+                    other => {
+                        return Err(format!(
+                            "{other} has no drawing to move on; edit it in the Bindings view (o)"
+                        ))
+                    }
+                };
+                if realized && !column.ends_with(".bypass") {
+                    // a table row on the old chord moves too; without one the session renders the column itself
+                    self.move_realization(id, &u.norm, &chord_for(true)?)?;
+                }
+                Ok(format!("{id}: {column} {} -> {new}", u.chord))
             }
             Source::Table { path, index } => {
                 let new = chord_for(true)?;
@@ -1794,7 +1897,10 @@ impl App {
             return;
         };
         match &u.source {
-            Source::Global { .. } | Source::Guide { .. } | Source::Room { .. } => {
+            Source::Global { .. }
+            | Source::Column { .. }
+            | Source::Guide { .. }
+            | Source::Room { .. } => {
                 let items = self.known_actions(Some(&u));
                 let cur = items.iter().position(|a| *a == u.action).unwrap_or(0);
                 self.picker = Some(Picker { title: format!("action for {}", u.chord), items, sel: cur, then: PickThen::ChangeAction(u) });
@@ -1806,6 +1912,21 @@ impl App {
     }
 
     fn picked(&mut self, then: PickThen, item: &str) {
+        if matches!(then, PickThen::Column) {
+            let col = item.split(" = ").next().unwrap_or("");
+            if let (Some(i), Some(b)) = (
+                crate::model::COLUMNS.iter().position(|c| *c == col),
+                self.draft.bindings.get(self.sel),
+            ) {
+                let cur = crate::model::column_text(b, col);
+                self.ask(
+                    Field::Column(i),
+                    &format!("{col}: {}", crate::model::column_hint(col)),
+                    &cur,
+                );
+            }
+            return;
+        }
         if item == "type an action..." {
             match then {
                 PickThen::ChangeAction(u) => self.ask(
@@ -1814,12 +1935,14 @@ impl App {
                     &u.action,
                 ),
                 PickThen::NewOn(..) => self.ask(Field::NewAction, "action <namespace>:<verb>", ""),
+                PickThen::Column => {}
             }
             return;
         }
         let res = match then {
             PickThen::ChangeAction(u) => self.set_use_action(&u, item),
             PickThen::NewOn(input, layer) => self.create_on(&input, &layer, item),
+            PickThen::Column => Ok(()),
         };
         if let Err(e) = res {
             self.status = e;
@@ -1832,7 +1955,7 @@ impl App {
         }
         let before = self.draft.clone();
         match &u.source {
-            Source::Global { id, .. } => {
+            Source::Global { id, .. } | Source::Column { id, .. } => {
                 let i = self.draft.index(id).ok_or("no such binding")?;
                 self.draft.bindings[i].insert("action".into(), Value::String(action.into()));
             }
@@ -1946,6 +2069,7 @@ impl App {
                 "passthrough".into(),
                 Value::Array(vec![Value::String("vm-passthrough".into())]),
             );
+            crate::model::fill_unbound_columns(&mut b);
             self.draft.bindings.push(b);
             let u = Use {
                 input: input.into(),
@@ -2012,6 +2136,31 @@ impl App {
                 Some(i) => {
                     self.draft.bindings.remove(i);
                     Ok(format!("deleted binding {id}"))
+                }
+                None => Err("no such binding".into()),
+            },
+            Source::Column { id, column } => match self.draft.index(id) {
+                Some(i) => {
+                    let (sep, ns) = (
+                        self.sep.clone(),
+                        crate::model::action_namespaces(&self.merged),
+                    );
+                    let b = &mut self.draft.bindings[i];
+                    // an alternate chord leaves the list, a bypass is dropped, a device or console key is unbound
+                    let value = match column.as_str() {
+                        "also" => str_list(b.get("also"))
+                            .into_iter()
+                            .filter(|c| {
+                                bindmap::split_chord(c, &sep).map(|(p, m, k)| norm_of(&p, &m, &k))
+                                    != Some(u.norm.clone())
+                            })
+                            .collect::<Vec<_>>()
+                            .join(","),
+                        c if c.ends_with(".bypass") => String::new(),
+                        _ => crate::model::UNBOUND.to_owned(),
+                    };
+                    crate::model::set_column(b, column, &value, &sep, &ns)
+                        .map(|_| format!("{id}: {column} {} removed", u.chord))
                 }
                 None => Err("no such binding".into()),
             },
@@ -2088,6 +2237,10 @@ impl App {
         }
         if self.view == View::Bindings && !self.draft.bindings.is_empty() {
             items.push(("Edit the chord".into(), Act::Enter));
+            items.push((
+                "Edit another device (mouse, touch, touchpad, controller, console, remote)".into(),
+                Act::Columns,
+            ));
             items.push(("Delete the binding".into(), Act::DeleteUse));
         }
         items.extend([
@@ -2945,7 +3098,7 @@ impl App {
                     lines.push(Line::styled(u.note.clone(), Style::new().fg(t.muted)));
                 }
                 if let Some(o) = &self.outcome {
-                    if let Source::Global { id, .. } = &u.source {
+                    if let Source::Global { id, .. } | Source::Column { id, .. } = &u.source {
                         for f in o.mentions(id) {
                             lines.push(Line::styled(f.clone(), Style::new().fg(t.error)));
                         }
@@ -2994,7 +3147,7 @@ impl App {
             .flagged
             .iter()
             .filter_map(|i| match &self.uses[*i].source {
-                Source::Global { id, .. } => Some(id.clone()),
+                Source::Global { id, .. } | Source::Column { id, .. } => Some(id.clone()),
                 _ => None,
             })
             .collect();
@@ -3037,9 +3190,18 @@ impl App {
                     ),
                     Cell::from(field(b, "chord").to_owned()),
                     Cell::from(field(b, "action").to_owned()),
+                    Cell::from(
+                        crate::model::bound_columns(b)
+                            .iter()
+                            .map(|(c, v)| format!("{c} {v}"))
+                            .collect::<Vec<_>>()
+                            .join("  "),
+                    )
+                    .style(Style::new().fg(t.muted)),
                     Cell::from(state).style(st),
                 ];
                 if self.compact {
+                    cells.remove(5);
                     cells.remove(2);
                 }
                 Row::new(cells)
@@ -3063,10 +3225,11 @@ impl App {
                     Constraint::Length(24),
                     Constraint::Length(4),
                     Constraint::Length(22),
-                    Constraint::Min(20),
+                    Constraint::Fill(3),
+                    Constraint::Fill(2),
                     Constraint::Length(6),
                 ],
-                vec!["", "id", "tier", "chord", "action", "here"],
+                vec!["", "id", "tier", "chord", "action", "other devices", "here"],
             )
         };
         let table = Table::new(rows, widths)
@@ -3110,6 +3273,60 @@ impl App {
                 lines.push(Line::from(format!("bypass {}", field(b, "bypass"))));
             }
             lines.push(Line::from(format!("action {}", field(b, "action"))));
+            // every other column of the row: "-" = the row does not carry it, "none" = unbound
+            let col = |c: &str| {
+                let v = crate::model::column_text(b, c);
+                if v.is_empty() {
+                    "-".to_owned()
+                } else {
+                    v
+                }
+            };
+            if self.compact {
+                lines.push(Line::from(format!(
+                    "mouse {}  touch {}  touchpad {}  pad {}  tmux {}  vt {}/{}",
+                    col("mouse"),
+                    col("touch"),
+                    col("touchpad"),
+                    col("controller"),
+                    col("console.tmux"),
+                    col("console.native"),
+                    col("console.plain"),
+                )));
+            } else {
+                for c in ["label", "also"] {
+                    if col(c) != "-" {
+                        lines.push(Line::from(format!("{c:<6} {}", col(c))));
+                    }
+                }
+                for d in crate::model::CHORD_DEVICES {
+                    let mut text = format!("{d:<10} {}", col(d));
+                    for (sub, word) in [
+                        ("bypass", "bypass"),
+                        ("passthrough", "passes"),
+                        ("contexts", "in"),
+                    ] {
+                        let v = col(&format!("{d}.{sub}"));
+                        if v != "-" {
+                            text.push_str(&format!("  {word} {v}"));
+                        }
+                    }
+                    lines.push(Line::from(text));
+                }
+                // one line per projection: the pane is narrow and a console verb can be long
+                for (c, name) in [
+                    ("controller", "controller"),
+                    ("console.tmux", "tmux root"),
+                    ("console.native", "vt + tmux"),
+                    ("console.plain", "vt plain"),
+                    ("remote.rdp_touch", "rdp touch"),
+                    ("remote.portal_web", "portal web"),
+                    ("remote.android", "android"),
+                    ("remote.windows", "windows"),
+                ] {
+                    lines.push(Line::from(format!("{name:<10} {}", col(c))));
+                }
+            }
             let ctxs = str_list(b.get("contexts"));
             lines.push(Line::from(format!(
                 "in     {}",
@@ -3139,7 +3356,7 @@ impl App {
                 }
             }
             lines.push(Line::styled(
-                "c chord  a action  x contexts  p passthrough  b bypass  t tier  n new  d delete",
+                "c chord  a action  x contexts  p passthrough  b bypass  t tier  o other devices  n new  d delete",
                 Style::new().fg(t.muted),
             ));
         }
@@ -3377,6 +3594,7 @@ impl App {
             "REBIND  r on a use, then move to the new input and press Enter (or press c and then the physical input). a changes the action (a list, or type one), n binds something new on the selected input, d deletes. Realized compositor binds move together with their global binding; Guide-layer and room buttons swap.".to_string(),
             "CAPTURE  c, then press a key, mouse button or wheel, controller button, trigger or stick: it is selected on its drawing. Esc cancels; it stops by itself after [desktop.controls].capture_timeout_ms.".to_string(),
             format!("TAKING CONTROL  Tap North: the window you aim at gets every control and you stay in the room. Hold North {hold} ms: fullscreen. Hold {} {hold} ms: control returns to the desktop.", self.release_label()),
+            "OTHER DEVICES  A binding is one action with a column per device. In the Bindings view o lists them (alternate chords, mouse, touch, touchpad, controller, the MiOS-Tmux root key, the verb on a VT with tmux and on a plain VT, remote) and edits one; none unbinds, and a token the binding grammar does not know is refused. Mouse chords and tmux root keys also show on the drawings.".to_string(),
             "SEARCH  / finds keys, buttons, actions and sources; Enter jumps to a result on its drawing.".to_string(),
             "DEVICES  the connected keyboards, mice and controllers with their family, buttons and a profile of what is bound; Enter shows that device's drawing (its missing buttons are dimmed). f cycles the controller drawing (Xbox, PlayStation, Nintendo, generic).".to_string(),
             "SAVING  Changes are a draft. u undoes, U redoes, z throws the draft away, R starts from the defaults. w applies only when the draft adds no conflict (the compositor session and tmux-os keys are re-rendered and checked first). e / i export or import the binding map.".to_string(),
@@ -3665,15 +3883,17 @@ pub fn run(layers: Layers) -> Result<(), String> {
     res
 }
 
-/// Find a use by a CLI reference: global:ID, bypass:ID, guide:BTN, room:BTN, tmux:KEY, table:PATH#N (1-based).
+/// Find a use by a CLI reference: global:ID, bypass:ID, a column of a binding (also:ID, mouse:ID, mouse.bypass:ID),
+/// guide:BTN, room:BTN, tmux:KEY, table:PATH#N (1-based).
 pub fn find_use<'a>(uses: &'a [Use], reference: &str) -> Result<&'a Use, String> {
     let (kind, rest) = reference.split_once(':').ok_or(
-        "a reference is global:ID, bypass:ID, guide:BTN, room:BTN, tmux:KEY or table:PATH#N",
+        "a reference is global:ID, bypass:ID, also:ID, mouse:ID, guide:BTN, room:BTN, tmux:KEY or table:PATH#N",
     )?;
     uses.iter()
         .find(|u| match (&u.source, kind) {
             (Source::Global { id, bypass: false }, "global") => id == rest,
             (Source::Global { id, bypass: true }, "bypass") => id == rest,
+            (Source::Column { id, column }, k) => id == rest && column == k,
             (Source::Guide { button }, "guide") => button == rest && u.layer == PAD_GUIDE,
             (Source::Room { button }, "room") => button == rest,
             (Source::Tmux { .. }, "tmux") => u.chord.split_once(' ').map(|(_, k)| k) == Some(rest),
@@ -4240,6 +4460,133 @@ mod tests {
         a.create_on("key:y", "CTRL+b then", "copy-mode").unwrap();
         assert_eq!(field(a.draft.tmux.last().unwrap(), "key"), "y");
         assert_eq!(a.undo.len(), 3, "each new binding is one undo step");
+    }
+
+    #[test]
+    fn bindings_view_shows_and_edits_device_columns_and_refuses_unknown_tokens() {
+        use crate::model::{column_text, COLUMNS};
+        let col = |c: &str| COLUMNS.iter().position(|x| *x == c).unwrap();
+        let mut a = app();
+        a.set_view(View::Bindings);
+        a.sel = 1;
+        // o lists every column of the selected row with its value; a row without the column shows "-"
+        key(&mut a, KeyCode::Char('o'));
+        let s = render(&mut a, 170, 46);
+        assert!(
+            s.contains("columns of close-window") && s.contains("console.tmux = -"),
+            "column picker:\n{s}"
+        );
+        a.picker.as_mut().unwrap().sel = col("mouse");
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(
+            a.prompt.as_ref().map(|p| p.field),
+            Some(Field::Column(col("mouse")))
+        );
+        // negative: an unknown token typed into the prompt is refused and nothing enters the draft
+        for c in "SUPER+mouse:999".chars() {
+            key(&mut a, KeyCode::Char(c));
+        }
+        key(&mut a, KeyCode::Enter);
+        assert!(a.status.contains("is not a mouse token"), "{}", a.status);
+        assert!(
+            !a.dirty() && a.undo.is_empty(),
+            "a refused edit is not a draft change"
+        );
+        for (c, bad) in [
+            ("touch", "touch:swipe:2:up"),
+            ("touch", "touchpad:swipe:3:up"),
+            ("touchpad", "SUPER+a"),
+            ("controller", "guide:triple"),
+            ("controller", ""),
+            ("console.tmux", "Space"),
+            ("console.native", "nosuch:verb"),
+            ("console.plain", "tmux:menu"),
+            ("remote.rdp_touch", "SUPER+a"),
+            ("mouse.bypass", "SUPER+CTRL+mouse:274"),
+        ] {
+            assert!(a.commit(Field::Column(col(c)), bad).is_err(), "{c} {bad:?}");
+        }
+        assert!(!a.dirty());
+        // positive: the resolver's canonical chord is stored, shown and indexed on the mouse drawing
+        a.commit(Field::Column(col("mouse")), "ctrl + super + mouse:274")
+            .unwrap();
+        a.commit(Field::Column(col("touchpad")), "touchpad:swipe:4:up")
+            .unwrap();
+        a.commit(
+            Field::Column(col("controller")),
+            "guide:BTN_A,BTN_SELECT:hold",
+        )
+        .unwrap();
+        a.commit(Field::Column(col("console.tmux")), "M-Space")
+            .unwrap();
+        a.commit(Field::Column(col("console.native")), "mios:graphical-vt")
+            .unwrap();
+        let b = a.draft.bindings[1].clone();
+        assert_eq!(column_text(&b, "mouse"), "SUPER+CTRL+mouse:274");
+        assert_eq!(
+            column_text(&b, "controller"),
+            "guide:BTN_SOUTH,BTN_SELECT:hold"
+        );
+        assert_eq!(
+            column_text(&b, "console.plain"),
+            "none",
+            "console becomes the full record"
+        );
+        let s = render(&mut a, 170, 46);
+        for want in [
+            "mouse      SUPER+CTRL+mouse:274",
+            "touchpad   touchpad:swipe:4:up",
+            "controller guide:BTN_SOUTH,BTN_SELECT:hold",
+            "tmux root  M-Space",
+            "vt + tmux  mios:graphical-vt",
+            "vt plain   none",
+            "rdp touch  -",
+            "other devices",
+        ] {
+            assert!(s.contains(want), "{want:?} in the Bindings view:\n{s}");
+        }
+        let m = use_of(&a, "mouse:274", "mouse");
+        assert_eq!(m.layer, "SUPER+CTRL");
+        assert_eq!(m.action, "hypr:killactive");
+        assert_eq!(use_of(&a, "key:space", "console").layer, "ALT");
+        assert_eq!(use_of(&a, "touchpad:swipe:4:up", "touchpad").layer, "");
+        // the mouse column moves on the mouse drawing only, and deleting its use unbinds it
+        assert!(a.rebind(&m, "key:x", "SUPER+CTRL", &[]).is_err());
+        a.rebind(&m, "mouse:275", "SUPER+CTRL", &[]).unwrap();
+        assert_eq!(
+            column_text(&a.draft.bindings[1], "mouse"),
+            "SUPER+CTRL+mouse:275"
+        );
+        a.refresh_uses();
+        assert_eq!(
+            find_use(&a.uses, "mouse:close-window").unwrap().input,
+            "mouse:275"
+        );
+        a.set_view(View::Mouse);
+        a.cursor[kind_index("mouse")] = "mouse:275".into();
+        a.layer[kind_index("mouse")] = a
+            .layer_list("mouse")
+            .iter()
+            .position(|l| l == "SUPER+CTRL")
+            .unwrap();
+        a.focus = Focus::Uses;
+        a.uses_sel = 0;
+        a.delete_use();
+        assert_eq!(column_text(&a.draft.bindings[1], "mouse"), "none");
+        // a new row starts with every device unbound (the gate's coverage rule)
+        a.set_view(View::Bindings);
+        a.commit(Field::NewId, "mine").unwrap();
+        let new = a.draft.bindings.last().unwrap();
+        for c in [
+            "mouse",
+            "touch",
+            "touchpad",
+            "controller",
+            "console.tmux",
+            "console.plain",
+        ] {
+            assert_eq!(column_text(new, c), "none", "{c}");
+        }
     }
 
     #[test]

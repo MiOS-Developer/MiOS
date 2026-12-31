@@ -151,9 +151,10 @@ fn installer_copy() -> Check {
     has(&check(dir.path()).ok()?, &["up-to-date"])?;
     edit(&copy, "\n[ports]\n", "\n[ports]\nplanted = 1\n");
     check(dir.path()).refused("[ports]")?;
-    let real = repo().join("../mios-bootstrap");
+    let real = std::env::var_os("MIOS_BOOTSTRAP_ROOT")
+        .map_or_else(|| repo().join("../mios-bootstrap"), Into::into);
     if !real.join("mios.toml").is_file() {
-        return skip("no mios-bootstrap checkout beside this one; its real copy was not compared");
+        return skip("no mios-bootstrap checkout: set MIOS_BOOTSTRAP_ROOT");
     }
     has(&check(&real).ok()?, &["up-to-date"])
 }

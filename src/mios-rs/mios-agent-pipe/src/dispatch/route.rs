@@ -12,7 +12,7 @@ use axum::{
 use mios_runtime::shared::mios_callers;
 use serde_json::{json, Value};
 
-use super::{dispatch_mios_verb, failed};
+use super::{dispatch_mios_verb, failed, has_inexact_number};
 use crate::{
     app::App,
     argval::strip,
@@ -101,34 +101,48 @@ pub(super) fn is_session_key(key: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_.:-".contains(&c))
 }
 
-/// The members of a request that this route reads; the rest of it may hold anything.
-const READ: [&str; 4] = ["tool", "args", "session_id", "conversation"];
+/// The members of a request that count as text, whatever they are. Only `args` is read besides them.
+const NAMES: [&str; 3] = ["tool", "session_id", "conversation"];
 
 /// `json.loads` for a request, or why not. What a `Value` cannot hold (a number that is not finite, a lone surrogate)
-/// may stand in a member nobody reads; None when this route would read it.
+/// may stand in a member nobody reads, and in a name as far as it has a text; None when it stands elsewhere.
+/// A whole number beyond 64 bits is rounded in `args`, which `dispatch_mios_verb` refuses.
 fn read_json(bytes: &[u8]) -> Result<Option<Value>, String> {
     let text = py::json_text(bytes)?;
-    if let Ok(value) = serde_json::from_str(&py::whole_zeros(&text)) {
-        return Ok(Some(value));
+    if let Ok(value) = serde_json::from_str::<Value>(&py::whole_zeros(&text)) {
+        if !NAMES.iter().any(|name| has_inexact_number(&value[*name])) {
+            return Ok(Some(value));
+        }
     }
     // Read in two ways, it shows by the difference.
     let read = |lone, odd: fn(&str) -> Value| {
         py::loads_with(&text, lone, |number| match number.parse::<f64>() {
-            Ok(rounded) if rounded.is_finite() => rounded.into(),
+            Ok(rounded) if number.ends_with(|c: char| c.is_ascii_digit()) => {
+                rounded.clamp(f64::MIN, f64::MAX).into()
+            }
             _ => odd(number),
         })
     };
-    let (mut value, mut other) = (read('\0', |odd| odd.into())?, read(' ', |_| 0.into())?);
-    if value.is_object() {
-        if !value["args"].is_object() {
-            value["args"] = json!({}); // whatever else stands there counts as no arguments
-            other["args"] = json!({});
-        }
-        // A name that is such a number itself reads as its text, "nan".
-        let same = |name: &&str| value[*name] == other[*name] || other[*name] == 0;
-        return Ok(READ.iter().all(same).then_some(value));
+    let (mut value, other) = (read('\0', |odd| odd.into())?, read(' ', |_| 0.into())?);
+    if !value.is_object() {
+        return Ok((value == other).then_some(value));
     }
-    Ok((value == other).then_some(value))
+    // Whatever else stands there counts as no arguments.
+    if value["args"].is_object() && value["args"] != other["args"] {
+        return Ok(None);
+    }
+    let kept = py::Kept::whole(bytes)?;
+    for name in NAMES {
+        let Some(said) = kept.value.get(name) else {
+            continue;
+        };
+        // No answer could name such a tool; a key with half a character is refused as a key.
+        if name == "tool" && !kept.has_str(said) {
+            return Ok(None);
+        }
+        value[name] = kept.named(said);
+    }
+    Ok(Some(value))
 }
 
 /// The JSON object of a request, or the answer that says what is wrong with it.
@@ -383,13 +397,18 @@ mod tests {
     }
 
     impl Rig {
+        /// Takes what this one of the three was sent since the last question.
+        fn took(&self, by: &str) -> Vec<String> {
+            let mut seen = self.seen.lock().unwrap();
+            let took = seen.iter().filter_map(|sent| sent.strip_prefix(by));
+            let took = took.map(str::to_owned).collect();
+            seen.retain(|sent| !sent.starts_with(by));
+            took
+        }
+
         /// What the broker ran since the last question.
         fn ran(&self) -> Vec<String> {
-            let mut seen = self.seen.lock().unwrap();
-            let ran = seen.iter().filter_map(|sent| sent.strip_prefix("broker "));
-            let ran = ran.map(str::to_owned).collect();
-            seen.retain(|sent| !sent.starts_with("broker "));
-            ran
+            self.took("broker ")
         }
 
         /// Waits for a statement with this text and takes it.
@@ -434,6 +453,34 @@ mod tests {
     #[tokio::test]
     async fn a_call_is_for_the_person_named_and_recorded_under_its_chat() {
         const CHAT: &str = "openwebui:chat-1";
+        // Which accounts are front ends is read once in a process, so this runs in one that has its own settings.
+        if std::env::var_os("ROUTE_TEST_ACCOUNTS").is_none() {
+            let root = tempfile::tempdir().unwrap();
+            let folder = root.path().join("usr/share/mios");
+            std::fs::create_dir_all(&folder).unwrap();
+            let toml = shipped("usr/share/mios/mios.toml");
+            let (served, own) = (
+                r#"front_ends = ["mios-open-webui"]"#,
+                r#"front_ends = ["817"]"#,
+            );
+            assert!(toml.contains(served));
+            std::fs::write(folder.join("mios.toml"), toml.replace(served, own)).unwrap();
+            let name = concat!(
+                module_path!(),
+                "::a_call_is_for_the_person_named_and_recorded_under_its_chat"
+            );
+            let ended = tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name.split_once("::").unwrap().1])
+                .env("MIOS_TOML_ROOT", root.path())
+                .env("ROUTE_TEST_ACCOUNTS", "817")
+                .output()
+                .await
+                .unwrap();
+            let told = [ended.stdout, ended.stderr].concat();
+            let told = String::from_utf8_lossy(&told);
+            assert!(told.contains(" 1 passed"), "{told}");
+            return;
+        }
         let rig = rig("", &[]).await;
         // A program behind which people sign in, or the page of someone who signed in here.
         let front_end = Scope::default;
@@ -441,9 +488,16 @@ mod tests {
             tailnet: true,
             ..Scope::default()
         };
+        let account = |uid: u32| Scope {
+            is_unix_socket: true,
+            peercred: Some((1, uid, uid)),
+            ..Scope::default()
+        };
         let id = ("X-OpenWebUI-User-Id", "u1");
         let pat = ("X-OpenWebUI-User-Name", "Pat%20Example");
         let sam = ("X-OpenWebUI-User-Email", "sam@example.test");
+        let ann = ("X-OpenWebUI-User-Name", "Ann%20Other");
+        let ann_at = ("X-OpenWebUI-User-Email", "ann@example.test");
         let page = json!({"tool": "open_url", "args": {"url": "https://x.test"}});
         let look = json!({"tool": "look"});
         let peek = json!({"tool": "peek"});
@@ -465,6 +519,37 @@ mod tests {
                 403,
                 "did not say who is signed in",
                 "",
+                "",
+            ),
+            (
+                "a front end's account, nobody",
+                &[],
+                page.clone(),
+                account(817),
+                403,
+                "did not say who is signed in",
+                "",
+                "",
+            ),
+            (
+                "a front end's account, by name",
+                &[id, pat],
+                page.clone(),
+                account(817),
+                200,
+                "",
+                "open https://x.test",
+                "",
+            ),
+            // One of MiOS's own programs asks for nobody.
+            (
+                "no front end",
+                &[],
+                peek.clone(),
+                account(850),
+                200,
+                "",
+                "peek",
                 "",
             ),
             (
@@ -546,6 +631,37 @@ mod tests {
                 200,
                 "not permitted for user 'sam@example.test'",
                 "",
+                "",
+            ),
+            // Of a name and an address together, neither is lost.
+            (
+                "rules by name, with an address",
+                &[id, pat, ann_at],
+                peek.clone(),
+                front_end(),
+                200,
+                "not permitted for user 'pat example'",
+                "",
+                "",
+            ),
+            (
+                "rules by address, with a name",
+                &[id, ann, sam],
+                peek.clone(),
+                front_end(),
+                200,
+                "not permitted for user '",
+                "",
+                "",
+            ),
+            (
+                "no rules for either",
+                &[id, ann, ann_at],
+                peek.clone(),
+                front_end(),
+                200,
+                "",
+                "peek",
                 "",
             ),
             (
@@ -734,6 +850,7 @@ mod tests {
             r#"{"allow":true}"#,
             r#"{"allow":false,"reason":"arbiter denied"}"#,
         );
+        let guarded = "[security]\nfirewall_high_privilege_verbs = [\"open_url\"]";
         let says = |answer: &str| json!({"command": answer});
         let ends = |code: i64| json!({"code": code});
         // The refusal, or "" and the exit code. Only the outer entry looks at the agent's rank.
@@ -791,6 +908,16 @@ mod tests {
                 false,
             ),
             ("", "plain", "look", ends(0), "", "", 0, true),
+            (
+                guarded,
+                "",
+                "open_url",
+                json!({"url": "https://x.test"}),
+                "dirty",
+                "firewall_block",
+                -1,
+                true,
+            ),
             // Neither sensitive nor a change, so the taint of the session is no reason to stop it.
             (injected, "", "look", ends(0), "dirty", "", 0, true),
             ("", "", "look", ends(1), "", "", 1, true),
@@ -815,7 +942,21 @@ mod tests {
                 let held = !refusal.is_empty();
                 assert_eq!(result["success"], !held && code == 0, "{case}: {result}");
                 assert_eq!(result["exit_code"], code, "{case}: {result}");
-                assert_eq!(result["hitl_blocked"] == true, held, "{case}: {result}");
+                let tainted = refusal == "firewall_block";
+                assert_eq!(result["tainted"] == true, tainted, "{case}: {result}");
+                assert_eq!(
+                    result["hitl_blocked"] == true,
+                    held && !tainted,
+                    "{case}: {result}"
+                );
+                // Each entry asks once, and a refusal ends it: the outer one hands an allowed call to the inner.
+                let asked = rig.took("/arbiter ").len();
+                let entries = if toml != arbiter {
+                    0
+                } else {
+                    1 + usize::from(outer && !held)
+                };
+                assert_eq!(asked, entries, "{case}: asked the arbiter");
                 let stderr = result["stderr"].as_str().unwrap();
                 let ran = rig.ran();
                 if held {

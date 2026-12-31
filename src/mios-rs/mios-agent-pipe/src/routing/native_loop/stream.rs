@@ -341,41 +341,36 @@ pub(super) fn local_state(app: &Arc<App>, turn: NativeTurn) -> TextStream {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_status_line_tells_its_detail() {
-        let app = App::for_test("", &[]);
-        let shown = |step: Value| {
-            let frame = step_frame(&app, &step, "c", "m")?;
-            let frame: Value = serde_json::from_str(frame.strip_prefix("data: ")?).ok()?;
-            Some((
-                frame["choices"][0]["delta"]["reasoning_content"].clone(),
-                frame["mios_status"].clone(),
-            ))
-        };
-        assert_eq!(
-            shown(json!({"label": "checking dated article evidence", "detail": "3 sources"})),
-            Some((
-                json!("checking dated article evidence · 3 sources\n"),
-                json!({"emoji": "·", "label": "checking dated article evidence · 3 sources", "done": false,
-                    "detail": "3 sources"})
-            ))
-        );
-        assert_eq!(
-            shown(json!({"emoji": "🔎", "label": "web", "detail": null})),
-            Some((
-                json!("🔎 web\n"),
-                json!({"emoji": "🔎", "label": "web", "done": false})
-            ))
-        );
-        assert_eq!(
-            shown(json!({"reasoning": "hm", "label": "x"})),
-            Some((json!("hm"), Value::Null))
-        );
-        assert_eq!(shown(json!({"detail": "x"})), None);
-    }
-
     #[tokio::test]
-    async fn progress_keeps_its_order_when_the_reader_empties_the_queue_in_between() {
+    async fn steps_are_shown_in_full_and_in_order() {
+        let app = App::for_test("", &[]);
+        for (step, shown) in [
+            (
+                json!({"label": "checking dated article evidence", "detail": "3 sources"}),
+                Some(json!(["checking dated article evidence · 3 sources\n",
+                    {"emoji": "·", "label": "checking dated article evidence · 3 sources", "done": false,
+                     "detail": "3 sources"}])),
+            ),
+            (
+                json!({"emoji": "🔎", "label": "web", "detail": null}),
+                Some(json!(["🔎 web\n", {"emoji": "🔎", "label": "web", "done": false}])),
+            ),
+            (
+                json!({"reasoning": "hm", "label": "x"}),
+                Some(json!(["hm", null])),
+            ),
+            (json!({"detail": "x"}), None),
+        ] {
+            let frame = step_frame(&app, &step, "c", "m").map(|frame| {
+                let frame = frame.strip_prefix("data: ").unwrap();
+                let frame: Value = serde_json::from_str(frame).unwrap();
+                let thought = &frame["choices"][0]["delta"]["reasoning_content"];
+                json!([thought, frame["mios_status"]])
+            });
+            assert_eq!(frame, shown, "{step}");
+        }
+
+        // Progress keeps its order when the reader empties the queue in between.
         let (live, mut events, late) = queue();
         (live.send)(json!("a word")).await;
         (live.progress)(json!("output"));

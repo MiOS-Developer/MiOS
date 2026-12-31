@@ -45,3 +45,24 @@ impl From<MiosConfigError> for String {
         error.to_string()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_names_the_setting_and_its_repair() {
+        for (key, help, shown) in [
+            (
+                "bg",
+                "use #RRGGBB",
+                "error: not a color\n  --> mios.toml [colors].bg\n  help: use #RRGGBB",
+            ),
+            ("bg", "", "error: not a color\n  --> mios.toml [colors].bg"),
+            ("", "", "error: not a color\n  --> mios.toml [colors]"),
+        ] {
+            let error = MiosConfigError::new("not a color", "colors", key, help);
+            assert_eq!(String::from(error), shown, "{key:?} {help:?}");
+        }
+    }
+}

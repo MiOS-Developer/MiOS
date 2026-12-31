@@ -141,6 +141,7 @@ fn state_binds(root: &Path) -> Result<(usize, Vec<String>), Box<dyn Error>> {
                 .iter()
                 .any(|c| c.contains("/mios-login-db.py "))
         });
+        let state = unit_values(&text, "Service", "StateDirectory").join(" ");
         for bind in unit_values(&text, "Container", "Volume") {
             let source = bind.split(':').next().unwrap().trim_end_matches('/');
             if !format!("{source}/").starts_with("/var/lib/mios/")
@@ -159,7 +160,10 @@ fn state_binds(root: &Path) -> Result<(usize, Vec<String>), Box<dyn Error>> {
                 });
             let own = login
                 && ["/var/lib/mios/login/hosts", "/var/lib/mios/login/vote"].contains(&source);
-            if !made.contains(folder) && !guarded && !own {
+            let state = state
+                .split_whitespace()
+                .any(|dir| source.strip_prefix("/var/lib/") == Some(dir));
+            if !made.contains(folder) && !guarded && !own && !state {
                 missing.push(format!("{unit}: {source}"));
             }
         }
@@ -616,8 +620,6 @@ const CASES: &[Case] = &[
                 );
             }
             for path in [
-                "usr/share/applications/mios-field.desktop",
-                "usr/share/applications/mios-winapp.desktop",
                 "usr/share/applications/hyprland-mimeapps.list",
                 "usr/share/mios/dropins/bare-metal-only.conf",
                 "usr/share/mios/dropins/mios-virt-gate.conf",

@@ -136,56 +136,85 @@ impl AgentEventHub {
 mod tests {
     use super::*;
 
+    fn hub(env: &[(&str, &str)]) -> std::sync::Arc<AgentEventHub> {
+        App::for_test("", env).part()
+    }
+
     #[test]
     fn a_key_is_asked_for_only_when_one_is_set() {
-        let hub = App::for_test("", &[("MIOS_AI_KEY", "k1"), ("MIOS_INGRESS_KEY", "k2")])
-            .part::<AgentEventHub>();
-        for good in ["k1", " k1 ", "Bearer k1", "bearer   k1"] {
-            assert!(hub.authenticate(Some(good)), "{good}");
-        }
-        for bad in [
-            None,
-            Some(""),
-            Some(" "),
-            Some("k2"),
-            Some("Bearer"),
-            Some("Bearer k"),
-            Some("ééééé"),
+        let both = &[("MIOS_AI_KEY", "k1"), ("MIOS_INGRESS_KEY", "k2")][..];
+        let empty = &[("MIOS_AI_KEY", ""), ("MIOS_INGRESS_KEY", "k2")];
+        let good = ["k1", " k1 ", "Bearer k1", "bearer   k1"].map(Some);
+        let bad = ["", " ", "k2", "Bearer", "Bearer k", "ééééé"].map(Some);
+        for (env, admitted, refused) in [
+            (both, &good[..], &[&bad[..], &[None]].concat()[..]),
+            (&both[1..], &[Some("k2")], &[Some("k1"), None]),
+            (empty, &[None, Some("x")], &[]),
+            (&[], &[None, Some("x")], &[]),
         ] {
-            assert!(!hub.authenticate(bad), "{bad:?}");
+            let hub = hub(env);
+            for (tokens, expected) in [(admitted, true), (refused, false)] {
+                for token in tokens {
+                    assert_eq!(hub.authenticate(*token), expected, "{env:?} {token:?}");
+                }
+            }
         }
-        assert!(App::for_test("", &[])
-            .part::<AgentEventHub>()
-            .authenticate(None));
     }
 
     #[test]
     fn events_reach_their_session_until_the_queue_is_full() {
-        let hub = App::for_test("", &[]).part::<AgentEventHub>();
-        let mut all = hub.register(None);
-        let mut one = hub.register(Some("s1"));
-        assert_eq!(hub.broadcast("chunk", &json!({"text": "é"}), Some("s2")), 1);
-        assert_eq!(hub.broadcast("psi", &json!({}), None), 2);
-        let text = all.messages.try_recv().unwrap();
-        assert!(text.starts_with(
-            r#"{"jsonrpc": "2.0", "method": "agent/event", "params": {"type": "chunk", "session_id": "s2", "timestamp": "#
-        ));
-        assert!(
-            text.ends_with(r#", "data": {"text": "\u00e9"}}}"#),
-            "{text}"
-        );
-        let event: Value = serde_json::from_str(&one.messages.try_recv().unwrap()).unwrap();
-        assert_eq!(event["params"]["session_id"], "default");
+        let hub = hub(&[]);
+        let mut clients = [None, Some("s1"), Some("s2"), Some("")].map(|id| hub.register(id));
+        let data = json!({"text": "é", "step": 3});
+        // Who gets it: the client of every session, of s1, of s2, and of the empty name, which is every session too.
+        for (kind, session, named, got) in [
+            ("token", Some("s1"), "s1", [true, true, false, true]),
+            ("thought", Some("s2"), "s2", [true, false, true, true]),
+            ("chunk", Some("s3"), "s3", [true, false, false, true]),
+            ("chunk", Some(""), "default", [true; 4]),
+            ("psi", None, "default", [true; 4]),
+        ] {
+            let before = py::now();
+            let delivered = got.iter().filter(|got| **got).count();
+            assert_eq!(
+                hub.broadcast(kind, &data, session),
+                delivered,
+                "{session:?}"
+            );
+            for (client, got) in clients.iter_mut().zip(got) {
+                let text = client.messages.try_recv().ok();
+                assert_eq!(text.is_some(), got, "{session:?} to {}", client.id);
+                let Some(text) = text else { continue };
+                let at = text.strip_prefix(&*format!(
+                    r#"{{"jsonrpc": "2.0", "method": "agent/event", "params": {{"type": "{kind}", "session_id": "{named}", "timestamp": "#
+                ));
+                let at = at
+                    .and_then(|at| at.strip_suffix(r#", "data": {"text": "\u00e9", "step": 3}}}"#));
+                let at: f64 = at.expect(&text).parse().unwrap();
+                assert!((before..=py::now()).contains(&at), "{text}");
+            }
+        }
 
+        let [mut all, mut one, two, unnamed] = clients;
+        hub.unregister(two.id);
+        hub.unregister(unnamed.id);
         for _ in 0..QUEUE {
             assert_eq!(hub.broadcast("chunk", &json!({}), Some("s1")), 2);
             all.messages.try_recv().unwrap();
         }
         // The slow client is dropped; what it had queued still arrives, then its stream ends.
         assert_eq!(hub.broadcast("chunk", &json!({}), Some("s1")), 1);
-        let left = std::iter::from_fn(|| one.messages.blocking_recv()).count();
+        let left = std::iter::from_fn(|| one.messages.try_recv().ok()).count();
         assert_eq!(left, QUEUE);
+        let ended = Err(mpsc::error::TryRecvError::Disconnected);
+        assert_eq!(one.messages.try_recv(), ended, "the slow client's stream");
         hub.unregister(all.id);
         assert_eq!(hub.broadcast("chunk", &json!({}), None), 0);
+
+        let _many: Vec<_> = (0..100).map(|_| hub.register(None)).collect();
+        assert_eq!(
+            hub.broadcast("tool_call", &json!({"tool": "bash"}), None),
+            100
+        );
     }
 }

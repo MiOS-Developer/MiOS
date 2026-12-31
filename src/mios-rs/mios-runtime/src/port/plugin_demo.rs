@@ -1,5 +1,5 @@
 // AI-hint: Sample dynamic plugin demonstrating plugin loader discovery and execution.
-// AI-related: usr/libexec/mios/plugins/plugin-demo.py, usr/lib/mios/cli/plugin_loader.py
+// AI-related: usr/libexec/mios/plugins/plugin-demo.py, tools/native/mios-agent-relay/src/front/verbs.rs
 use crate::support::Json;
 use std::io::Write;
 

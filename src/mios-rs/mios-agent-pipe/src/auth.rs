@@ -8,6 +8,7 @@ use crate::{
     dispatch::Without,
     kernel::config::{self, toml_section, Config},
     memory::pg,
+    native_sharing::of_tailnet,
     py,
     routing::{
         jsonsalvage::loads_lenient,
@@ -686,7 +687,7 @@ async fn tailnet_login(app: &Arc<App>, conn: &Parts, body: Body) -> Response {
             )
         }
         Need::Yes(_) if !wants_json => {
-            return approvals::start_step(app, conn, user, &place, &address).await
+            return approvals::start_step(app, conn, (user, stored), &place, &address).await
         }
         Need::Yes(settings) => {
             let code = form.get("code").map_or("", String::as_str);
@@ -759,7 +760,12 @@ pub fn device<'a>(app: &'a Arc<App>, address: &'a str) -> BoxFuture<'a, (String,
             let addresses = node.get("Addresses")?.as_array()?;
             Some((name, addresses.iter().map(own).collect::<Option<_>>()?))
         };
-        known.await.unwrap_or_else(|| (address.to_owned(), vec![]))
+        // A tailnet address names one device by itself.
+        let itself = || ip_address(address).filter(|ip| of_tailnet(*ip));
+        known.await.unwrap_or_else(|| {
+            let itself = itself().map(|ip| ip.to_string());
+            (address.to_owned(), itself.into_iter().collect())
+        })
     })
 }
 

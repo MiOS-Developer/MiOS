@@ -7,6 +7,8 @@ import collections
 import logging
 from typing import Any, Awaitable, Callable, Dict, Iterable, Optional, Set, Tuple
 
+from mios_pipe.dbwrite import session_literal
+
 log = logging.getLogger("mios-agent-pipe")
 
 _TAINT_VERBS: Set[str] = set()
@@ -105,7 +107,7 @@ async def _session_is_tainted(session_id: Optional[str]) -> tuple[bool, str]:
         return False, ""
     sql = (
         f"SELECT ts, tool, taint_reason FROM tool_call "
-        f"WHERE session = {session_id} AND tainted = true "
+        f"WHERE session = {session_literal(session_id)} AND tainted = true "
         f"ORDER BY ts ASC LIMIT 5;"
     )
     assert _db_read is not None, "firewall.configure(db_read=...) not called"

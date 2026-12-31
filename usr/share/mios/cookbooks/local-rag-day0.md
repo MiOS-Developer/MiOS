@@ -234,9 +234,9 @@ recipe above are unchanged. MiOS AI has one address and picks the lane itself:
 > The `mios-llm-light` map (`usr/share/mios/llamacpp/mios-llm-light.yaml`)
 > currently routes `qwen3.5:4b` (and other legacy role names) onto the served
 > reasoning GGUF via aliases; `nomic-embed-text` runs its own `--embedding`
-> `llama-server` so `/v1/embeddings` works on the same port. Heavy lanes stay
-> inert until enabled and reachable (`health_gate`), so leave the default on
-> the light lane unless you've explicitly brought a heavy lane up.
+> `llama-server` so `/v1/embeddings` works on the same port. The heavy lane
+> (`mios-llm-heavy`) stays inert until enabled and reachable (`health_gate`), so
+> leave the default on the light lane unless you've explicitly brought it up.
 
 The rest of the recipe is unchanged. **This is the Day-0 portability
 guarantee** — and it falls straight out of Law 5: one endpoint, swappable

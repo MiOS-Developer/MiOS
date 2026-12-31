@@ -235,16 +235,20 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// Only what a tool said or a source shows stays in an answer.
     #[test]
-    fn an_answer_that_says_nothing_is_a_punt_unless_it_names_a_fact() {
-        assert!(is_punt("  "));
-        assert!(is_punt("No information was found."));
-        assert!(!is_punt("No information before 2026 [1]"));
-        assert!(!is_punt("fine"));
-    }
+    fn an_answer_keeps_only_what_is_backed() {
+        // A punt says nothing, unless it names a fact.
+        for (answer, punt) in [
+            ("  ", true),
+            ("No information was found.", true),
+            ("No information before 2026 [1]", false),
+            ("fine", false),
+        ] {
+            assert_eq!(is_punt(answer), punt, "{answer}");
+        }
 
-    #[test]
-    fn made_up_tool_output_is_taken_out() {
+        // Tool output that no tool wrote is taken out.
         let made_up = "Here are the games installed on your system:\n\n🤝 apps output (truncated for brevity):\n\
             {\"success\": true, \"tool\": \"apps\", \"apps\": [{\"name\": \"example-app-1\"}]}";
         let guard = |answer: &str, raw, messages: &Value| {
@@ -266,10 +270,8 @@ mod tests {
         assert_eq!(guard(real, true, &messages).trim(), real);
         let other = real.replace("4242", "9999");
         assert!(!guard(&other, true, &messages).contains("9999"));
-    }
 
-    #[test]
-    fn names_and_numbers_are_what_a_source_must_show() {
+        // Names and numbers are what a source must show.
         assert_eq!(
             norm("STRASSE Straße, İx e\u{301}t ﬁn"),
             "strasse strasse i\u{307}x e t fin"
@@ -306,10 +308,8 @@ mod tests {
                 "foo.com"
             ]
         );
-    }
 
-    #[test]
-    fn only_a_section_without_a_source_is_taken_out() {
+        // Only a section without a source is taken out.
         let corpus = "In 2024, notable releases included Prince of Persia: The Lost Crown, a Metroidvania from \
             Ubisoft Montpellier, and Eiyuden Chronicle: Hundred Heroes. Source: Polygon.";
         let real = "## Notable 2024 Games\n\nPrince of Persia: The Lost Crown launched in January 2024, and Eiyuden \
@@ -320,7 +320,10 @@ mod tests {
         let guard =
             |answer: &str, corpus: &str| guard_entity_grounding(answer, corpus, 3, 0.34, "(note)");
         let kept = guard(&both, corpus);
-        assert!(kept.contains("Eiyuden Chronicle") && kept.ends_with("(note)"));
+        assert!(
+            kept.contains("Eiyuden Chronicle") && kept.ends_with("(note)"),
+            "a section without a source: {kept}"
+        );
         assert!(
             !kept.contains("Starfield") && !kept.contains("FIFA 26"),
             "{kept}"
