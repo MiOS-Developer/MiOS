@@ -660,5 +660,6 @@ hyprglass's fresnel provides the rim.
 Development sessions (`mios-gen nested-session`) run `Nested.qml`, which carries
 the same app-menu pills as the desktop shell. The nested shell shows them when
 `MIOS_NESTED_TOPBAR_ITEMS` lists `app_menu`. Live checks (opt-in, owned nested
-PiP session; `MIOS_LIVE_NESTED=1`): `tests/test-shell-hud-live.py`,
-`tests/test-shell-appmenu-live.py`, `tests/test-quickshell-candidate-live.py`.
+PiP session; `MIOS_LIVE_NESTED=1`):
+`src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell.rs`,
+`tests/test-shell-appmenu-live.py`.

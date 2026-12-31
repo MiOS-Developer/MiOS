@@ -64,7 +64,7 @@ fn fits(output: &Value) -> bool {
     let whole = |size: f64| (size / scale - (size / scale).round()).abs() < 1e-3;
     (scale - fit(w, h)).abs() < 1e-3 && whole(w) && whole(h)
 }
-fn shell_layers(layers: &Value) -> Vec<&Value> {
+pub(super) fn shell_layers(layers: &Value) -> Vec<&Value> {
     match layers {
         Value::Object(one) if one.contains_key("namespace") => vec![layers],
         Value::Object(all) => all.values().flat_map(shell_layers).collect(),

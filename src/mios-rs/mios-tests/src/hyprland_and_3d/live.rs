@@ -25,6 +25,7 @@ mod nested;
 mod pip;
 mod room;
 mod shaderglass;
+mod shell;
 mod spawn;
 
 /// Every live case, one topic file each.
@@ -38,6 +39,7 @@ pub const CASES: &[&[Case]] = &[
     pip::CASES,
     room::CASES,
     shaderglass::CASES,
+    shell::CASES,
     spawn::CASES,
 ];
 
@@ -731,12 +733,8 @@ impl Picture {
     }
 }
 
-/// Everything above that needs no desktop, with stand-ins for the launcher and hyprctl.
-const HELPERS: &[Case] = &[
-    ("a private session ends with its case", || {
-        let dir = tempfile::tempdir()?;
-        let at = |name: &str| dir.path().join(name).display().to_string();
-        let launcher = r#"#!/bin/sh
+/// A stand-in for the launcher: its session is a sleeping program.
+const LAUNCHER: &str = r#"#!/bin/sh
 [ "$3" = refuse ] && { echo "no such layout" >&2; exit 2; }
 d=$XDG_RUNTIME_DIR/mios-nested-desktop-$$
 mkdir "$d"; sleep 300 & c=$!
@@ -744,6 +742,11 @@ trap 'kill $c 2>/dev/null; rm -r "$d"; exit 0' TERM
 printf '{"runtime":"%s","parent_window":"0x1","instance":{"pid":%s,"instance":"inner","wl_socket":"wl-9"}}' "$d" "$c" > "$d/s"
 mv "$d/s" "$d/session.json"; wait $c; rm -r "$d"
 "#;
+/// Everything above that needs no desktop, with stand-ins for the launcher and hyprctl.
+const HELPERS: &[Case] = &[
+    ("a private session ends with its case", || {
+        let dir = tempfile::tempdir()?;
+        let at = |name: &str| dir.path().join(name).display().to_string();
         let hyprctl = r#"#!/bin/sh
 echo "$HYPRLAND_INSTANCE_SIGNATURE $*" >> "$CALLS"
 case "$*" in
@@ -767,7 +770,7 @@ esac
         ];
         let host = Host {
             env: env.map(|(k, v)| (k.into(), v.into())).into(),
-            launcher: stand_in(dir.path(), "mios-gen", launcher),
+            launcher: stand_in(dir.path(), "mios-gen", LAUNCHER),
         };
         let mut session = Session::begin(host, Plan::default(), None)?;
         let (pid, out) = (session.pid, session.out.clone());

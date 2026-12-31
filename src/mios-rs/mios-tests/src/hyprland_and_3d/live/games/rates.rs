@@ -31,8 +31,7 @@ fn client_rate(log: &str) -> Option<f64> {
 
 /// This checkout's top bar for a private session.
 fn shell() -> String {
-    let shell = repo().join("usr/share/mios/quickshell/Nested.qml");
-    shell.canonicalize().unwrap().display().to_string()
+    shell::qml("Nested.qml")
 }
 fn rate_plan(plugin: &str, shown: bool) -> Plan {
     let (plugin, shell) = (format!("{plugin:?}"), format!("{:?}", shell()));
