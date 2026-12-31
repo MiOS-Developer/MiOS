@@ -50,7 +50,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$compiledExe = Join-Path $PSScriptRoot '..\..\..\src\mios-ainode\mios-ainode.exe'
+$compiledExe = Join-Path $PSScriptRoot '..\..\..\..\src\mios-ainode\mios-ainode.exe'
 if (-not (Test-Path $compiledExe)) {
     $compiledExe = 'C:\MiOS\src\mios-ainode\mios-ainode.exe'
 }
@@ -69,8 +69,9 @@ $QuadletSrc = Join-Path $PSScriptRoot 'quadlets'
 
 # Dot-source mios-common.ps1 if Get-MiosSsotValue isn't available yet
 if (-not (Get-Command Get-MiosSsotValue -ErrorAction SilentlyContinue)) {
-    $commonScript = Join-Path $PSScriptRoot '..\..\..\installation\mios-common.ps1'
-    if (Test-Path $commonScript) { . $commonScript }
+    $commonScript = Join-Path $PSScriptRoot '..\..\..\..\installation\mios-common.ps1'
+    # It turns StrictMode on, which this script's reads of absent properties do not survive.
+    if (Test-Path $commonScript) { . $commonScript; Set-StrictMode -Off }
 }
 
 function Get-PortFromSsot([string]$envVar, [string]$key, [int]$default) {
@@ -347,7 +348,7 @@ systemctl daemon-reload
 
 # Deploy the model map config
 Info 'Deploying mios-llm-light.yaml config...'
-$yamlSrc = Resolve-Path (Join-Path $PSScriptRoot '../../llamacpp/mios-llm-light.yaml')
+$yamlSrc = Resolve-Path (Join-Path $PSScriptRoot '../llamacpp/mios-llm-light.yaml')
 if (-not (Test-Path $yamlSrc)) { Fail "Model map YAML not found: $yamlSrc" }
 $yamlContent = Get-Content $yamlSrc -Raw
 Write-MachineFile '/var/lib/mios/llamacpp/mios-llm-light.yaml' $yamlContent

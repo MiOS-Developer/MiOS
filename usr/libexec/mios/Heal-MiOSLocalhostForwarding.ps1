@@ -14,8 +14,9 @@ if (-not $isAdmin) {
 
 # Dot-source mios-common.ps1 if Get-MiosSsotValue isn't available yet
 if (-not (Get-Command Get-MiosSsotValue -ErrorAction SilentlyContinue)) {
-    $commonScript = Join-Path $PSScriptRoot '..\..\installation\mios-common.ps1'
-    if (Test-Path $commonScript) { . $commonScript }
+    $commonScript = Join-Path $PSScriptRoot '..\..\..\installation\mios-common.ps1'
+    # It turns StrictMode on; the probe below reads a Response that a failed request may not have.
+    if (Test-Path $commonScript) { try { . $commonScript } catch {}; Set-StrictMode -Off }
 }
 
 # Last-resort defaults MUST equal mios.toml [ports]; check_ps_port_fallback_ssot
@@ -40,16 +41,9 @@ foreach ($pk in $portKeys) {
     }
 }
 # SearXNG has no last-resort literal: the one [ports].searxng through the
-# layered Get-MiosSsotValue, loaded from <root>\installation in a child scope
-# so the rest of this script never sees the reader, or $null. Unresolved, it
-# is neither cleaned nor probed, and the warning names the key.
-$v = & {
-    if (-not (Get-Command Get-MiosSsotValue -ErrorAction SilentlyContinue)) {
-        $c = Join-Path $PSScriptRoot '..\..\..\installation\mios-common.ps1'
-        if (Test-Path $c) { try { . $c } catch {} }
-    }
-    if (Get-Command Get-MiosSsotValue -ErrorAction SilentlyContinue) { [string](Get-MiosSsotValue -Section 'ports' -Key 'searxng') }
-}
+# layered Get-MiosSsotValue, or $null. Unresolved, it is neither cleaned nor
+# probed, and the warning names the key.
+$v = if (Get-Command Get-MiosSsotValue -ErrorAction SilentlyContinue) { [string](Get-MiosSsotValue -Section 'ports' -Key 'searxng') }
 $searxngPort = $null
 if ($v -match '^\d{1,5}$' -and [int]$v -ge 1 -and [int]$v -le 65535) { $searxngPort = [int]$v }
 if ($null -ne $searxngPort) { $resolvedPorts['searxng'] = $searxngPort }

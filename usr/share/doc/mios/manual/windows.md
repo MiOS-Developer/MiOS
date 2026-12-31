@@ -74,15 +74,15 @@ launch (see below). Pass an explicit VulkanN to override.
 
 <!-- mios-src:e546c44939e2 from usr/share/mios/windows/mios-igpu-server.ps1:68-76 -->
 
-### resolve the AMD iGPU device by NAME (enumeration order is...
+### resolve the iGPU device by NAME (enumeration order is...
 
----- resolve the AMD iGPU device by NAME (enumeration order is unstable) -----
+---- resolve the iGPU device by NAME (enumeration order is unstable) ---------
 CRITICAL: Vulkan device INDICES are not stable across
 processes, so a fixed --device Vulkan0 sometimes pinned the RTX 4090 and ran
 the "iGPU" model on the dGPU (138 tok/s, stealing hermes's VRAM). Resolve the
 index by NAME here, in the SAME process context that will launch the server
-(so the enumeration it sees matches), picking the AMD/Radeon device and NEVER
-an NVIDIA one. `--list-devices` prints e.g. "  Vulkan1: AMD Radeon(TM) Graphics
+(so the enumeration it sees matches), picking the AMD/Radeon device, else an
+Intel or Qualcomm one, and NEVER an NVIDIA one. `--list-devices` prints e.g. "  Vulkan1: AMD Radeon(TM) Graphics
 (..)". Only runs for -Device auto; an explicit VulkanN is honoured as-is.
 
 <!-- mios-src:1f1a120d5fbf from usr/share/mios/windows/mios-igpu-server.ps1:262-269 -->

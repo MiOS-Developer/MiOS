@@ -596,6 +596,31 @@ mod tests {
         });
     }
 
+    /// The wanted blocks are what the Python writer printed for these answers.
+    #[test]
+    fn the_images_show_as_plain_text() {
+        let image =
+            |name: Value| json!({"image": {"image": {"image": name}, "imageDigest": "sha256:abc"}});
+        let status = json!({"status": {
+            "booted": image(json!("  /var/home/ada/oci\u{200b}:x /home/bob  ")),
+            "staged": image(json!(7)),
+            "rollback": image(json!(format!(" {}", "a".repeat(400)))),
+        }});
+        assert_eq!(
+            bootc_block(Some(&status.to_string())),
+            json!({"state": "booted", "booted_image": "~/oci:x ~", "booted_digest": "sha256:abc",
+                   "staged_image": null, "rollback_image": "a".repeat(300)})
+        );
+        for (answer, state) in [
+            (Some(r#"{"status": {}}"#), "not-bootc"),
+            (Some("{}"), "unavailable"),
+            (Some("no"), "unavailable"),
+            (None, "unavailable"),
+        ] {
+            assert_eq!(bootc_block(answer)["state"], state, "{answer:?}");
+        }
+    }
+
     #[test]
     fn the_private_index_is_refreshed_once_and_copied_again_when_the_source_changes() {
         let files = ["f0", "f1", "f2", "f3", "f4"];
