@@ -3,7 +3,7 @@
 use super::{adopt, common::*, fleet, headctx, ledger, mail, names::*, trust};
 use crate::obj;
 use mios_runtime::support::Json;
-use std::{cell::Cell, path::Path};
+use std::cell::Cell;
 
 const RUN_ID: (&str, &str) = ("run_id", "Run ID from fleet_workflow.");
 const GENERATION: (&str, &str) = ("generation", "Witnessed head generation.");
@@ -400,17 +400,17 @@ fn claim_and_split(
     row: &Json,
     split: &dyn Fn() -> Res<Json>,
 ) -> Res<Json> {
-    let tasks = fleet::fleet_dir().join("tasks.json");
+    let id = plan.s("run_id");
     let (task, worker) = (row.s("task_id"), row.s("worker_id"));
-    let authorized = |path: &Path| {
-        let (manifest, checksum) = fleet::fleet_document(path)?;
-        let run = fleet::fleet_authorized(ctx, &checksum, Some(row.s("agent")))?;
+    let authorized = || {
+        let checksum = fleet::fleet_load_run(id)?.1;
+        let run = fleet::fleet_authorized(ctx, &checksum, Some(row.s("agent")), id)?;
         let current = fleet::fleet_revision(ctx, run.s("baseline"))? == row.s("revision");
-        Ok::<_, Fail>((manifest, run, current))
+        Ok::<_, Fail>((run, current))
     };
     let root = fleet::fleet_registry(ctx)?;
     fleet::fleet_locked(|| {
-        if !authorized(&tasks)?.2 {
+        if !authorized()?.1 {
             return blocked("fleet_revision_changed");
         }
         fleet::fleet_task(&root, &fleet::claim_args(task, worker))
@@ -420,8 +420,8 @@ fn claim_and_split(
         return claim_failed();
     }
     fleet::fleet_locked(|| {
-        let (manifest, run, current) = authorized(&tasks)?;
-        if manifest.s("run_id") != plan.s("run_id") || run.s("node") != plan.s("node") || !current {
+        let (run, current) = authorized()?;
+        if run.s("node") != plan.s("node") || !current {
             return claim_failed();
         }
         split()
