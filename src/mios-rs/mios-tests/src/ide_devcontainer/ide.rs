@@ -358,7 +358,7 @@ const CASES: &[Case] = &[
         for (row, command) in keys.as_array().unwrap().iter().zip(commands) {
             let want = json!({"command": command, "key": row["key"].as_str()});
             // The global row leads; a later one only steps in while the workspace is not ready.
-            let same_key = |other: &&Value| other["key"] == row["key"];
+            let same_key = |other: &&Value| other["key"].as_str() == row["key"].as_str();
             let mut rows = skel.as_array().unwrap().iter().filter(same_key);
             assert_eq!(rows.next(), Some(&want));
             assert!(

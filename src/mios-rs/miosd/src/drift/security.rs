@@ -534,10 +534,7 @@ mod tests {
             put(verb("test_safety.py"), system),
             put(verb(".cache/stale.py"), system),
             // A compiled program, as a link to miosd is on a MiOS host: its text is not code.
-            put(
-                verb("native.sh"),
-                "\x7fELF\neval \"$1\"\nos.system('ls')\n",
-            ),
+            put(verb("native.sh"), "\x7fELF\neval \"$1\"\nos.system('ls')\n"),
         ]);
         let (all, files) = (MIN_SHELL_BACKENDS, MIN_SHELL_BACKENDS + 2);
 
