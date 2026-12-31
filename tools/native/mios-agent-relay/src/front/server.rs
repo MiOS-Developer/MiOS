@@ -479,7 +479,7 @@ pub fn workspace_witness() -> Option<String> {
 
 /// PLAIN: the ordinary local command without arguments, whose head may be found by process ancestry.
 pub fn bind_workspace_stdio(http: bool, plain: bool) {
-    ancestry::allow(plain && !http);
+    ancestry::allow(plain, http);
     bind_workspace(http, workspace_witness);
 }
 pub(super) fn bind_workspace(http: bool, witness: impl FnOnce() -> Option<String>) {

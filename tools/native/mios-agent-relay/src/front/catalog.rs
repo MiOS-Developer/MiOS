@@ -88,6 +88,10 @@ pub fn tool_scope() -> String {
 pub fn add_scope(scope: &str) {
     lock(&CLI_SCOPES).push(scope.into());
 }
+/// Whether this server's own arguments or its caller's identity set SCOPE.
+pub fn has_scope(scope: &str) -> bool {
+    lock(&CLI_SCOPES).iter().any(|held| held == scope)
+}
 pub fn active_scopes() -> Vec<String> {
     let mut tokens: Vec<String> = Vec::new();
     for raw in std::iter::once(&tool_scope()).chain(lock(&CLI_SCOPES).iter()) {

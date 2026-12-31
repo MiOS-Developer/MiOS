@@ -214,6 +214,8 @@ fn private_directory(path: &Path) -> Res<()> {
 fn git(directory: &Path, args: &[&str], timeout: u64) -> Res<()> {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(directory).args(args);
+    // Nobody is there to answer a login question.
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
     let done = capture(cmd, None, Duration::from_secs(timeout))?;
     if done.code != 0 {
         eprint!("{}", text(&done.stderr));
@@ -278,14 +280,8 @@ fn slug(name: &str, fallback: &str) -> String {
     }
 }
 
-/// A new detached worktree of BASE at REVISION in the configured root: (path, revision).
-fn add_worktree(
-    base: &str,
-    name: &str,
-    revision: &str,
-    data: &Json,
-    home: &str,
-) -> Res<(String, String)> {
+/// A new detached worktree of BASE at REVISION in the configured root.
+fn add_worktree(base: &str, name: &str, revision: &str, data: &Json, home: &str) -> Res<String> {
     let (root, _, _) = worktree_settings(data, Path::new(home))?;
     private_directory(&root)?;
     let target = root.join(format!("{name}-{}", token_hex(3)?));
@@ -296,14 +292,23 @@ fn add_worktree(
         30,
     )?;
     let made = real(&target)?;
-    let (revision, _) = worktree_identity(&made)?;
-    Ok((made, revision))
+    if worktree_identity(&made)? != (revision.to_owned(), worktree_identity(base)?.1) {
+        return blocked("worktree_revision_or_ownership_mismatch");
+    }
+    Ok(made)
 }
 
-/// (worktree, revision, created): the current directory when it is an owned repository root, else a new worktree.
+/// (worktree, revision, created): the current directory when it is an owned repository root, else a new worktree of what
+/// main is now at origin.
 pub fn ensure_head_worktree(agent: &str, data: &Json) -> Res<(String, String, bool)> {
     let current = real(&std::env::current_dir()?)?;
-    head_worktree_from(current, agent, data, &account_home().to_string_lossy())
+    head_worktree_from(
+        current,
+        agent,
+        data,
+        &account_home().to_string_lossy(),
+        true,
+    )
 }
 
 fn head_worktree_from(
@@ -311,20 +316,39 @@ fn head_worktree_from(
     agent: &str,
     data: &Json,
     home: &str,
+    latest: bool,
 ) -> Res<(String, String, bool)> {
     match worktree_identity(&current) {
         Ok((revision, _)) => Ok((current, revision, false)),
-        Err(_) => new_head_worktree(agent, data, home),
+        Err(_) => new_head_worktree(agent, data, home, latest),
     }
 }
 
-fn new_head_worktree(agent: &str, data: &Json, home: &str) -> Res<(String, String, bool)> {
+fn new_head_worktree(
+    agent: &str,
+    data: &Json,
+    home: &str,
+    latest: bool,
+) -> Res<(String, String, bool)> {
+    const MAIN: &str = "refs/remotes/origin/main";
     let base = base_repo(data, home)?;
+    if latest {
+        let to = format!("refs/heads/main:{MAIN}");
+        let quiet = ["fetch", "--no-tags", "--no-recurse-submodules"];
+        git(
+            Path::new(&base),
+            &[&quiet[..], &["origin", &to]].concat(),
+            45,
+        )?;
+    }
+    let named = format!("{}^{{commit}}", if latest { MAIN } else { "HEAD" });
+    let ask = ["git", "-C", &base, "rev-parse", "--verify", &named];
+    let revision = output(&ask, Duration::from_secs(5))?.trim().to_owned();
     let mut stamp = mios_service_core::headless::utc_stamp(now() as u64);
     stamp.retain(|c| c.is_ascii_digit());
     stamp.insert(8, '-');
     let name = format!("head-{}-{stamp}", slug(agent, "head"));
-    let (made, revision) = add_worktree(&base, &name, "HEAD", data, home)?;
+    let made = add_worktree(&base, &name, &revision, data, home)?;
     Ok((made, revision, true))
 }
 
@@ -340,7 +364,7 @@ pub fn ensure_worker_worktree(
         return blocked("worktree_revision_or_ownership_mismatch");
     }
     let name = format!("worker-{}", slug(worker_id, "worker"));
-    Ok(add_worktree(head_worktree, &name, revision, data, home)?.0)
+    add_worktree(head_worktree, &name, revision, data, home)
 }
 
 /// Every existing directory from PATH up to STOP is this account's, not a link, and closed to other writers.
@@ -768,6 +792,7 @@ fn scoped_trust(
     match agent {
         "agy" => {
             data.put("trustedWorkspaces", arr![canon_wt]);
+            data.put("useG1Credits", false);
             argv.splice(
                 at..at,
                 ["--settings".into(), written(&data.compact(false, true))],
@@ -1088,7 +1113,8 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let home = real(temp.path()).unwrap();
         let data = settings("~/ws/x");
-        let (head, revision, created) = new_head_worktree("AGY  CLI!", &data, &home).unwrap();
+        let (head, revision, created) =
+            new_head_worktree("AGY  CLI!", &data, &home, false).unwrap();
         assert!(created);
         let worker = ensure_worker_worktree(&head, "--W.1_", &revision, &data, &home).unwrap();
         for (path, name) in [
@@ -1130,7 +1156,7 @@ mod tests {
             obj! { "root" => format!("{home}/ws/x"), "primary" => head.rsplit('/').next() },
         );
         let (second, held, created) =
-            head_worktree_from(home.clone(), "agy", &data, &home).unwrap();
+            head_worktree_from(home.clone(), "agy", &data, &home, false).unwrap();
         assert!(
             created && second.starts_with(&format!("{home}/moved/")),
             "{second}"
@@ -1138,8 +1164,24 @@ mod tests {
         assert_eq!(worktree_identity(&second).unwrap(), (held, shared));
         let next = ensure_worker_worktree(&head, "w-2", &revision, &data, &home).unwrap();
         assert!(next.starts_with(&format!("{home}/moved/")), "{next}");
-        let kept = head_worktree_from(second.clone(), "agy", &data, &home).unwrap();
-        assert_eq!(kept, (second, revision.clone(), false));
+        let kept = head_worktree_from(second.clone(), "agy", &data, &home, true).unwrap();
+        assert_eq!(kept, (second.clone(), revision.clone(), false));
+        // A head that must start at main takes what origin has now, and starts nowhere without it.
+        let ask = || new_head_worktree("agy", &data, &home, true);
+        assert!(ask().is_err());
+        let (base, up) = (Path::new(&head), format!("{home}/up"));
+        for args in [
+            "init -q -b main {up}",
+            "-C {up} -c user.name=t -c user.email=t@t commit -q --allow-empty -m up",
+            "remote add origin {up}",
+        ] {
+            let args = args.replace("{up}", &up);
+            git(base, &args.split(' ').collect::<Vec<_>>(), 10).unwrap();
+        }
+        let up = worktree_identity(&up).unwrap().0;
+        let (third, held, _) = ask().unwrap();
+        assert!(up != revision && held == up);
+        assert_eq!(worktree_identity(&third).unwrap().0, up);
         let data = settings("~/ws/x");
         let named = configured_checkouts(&data, &home);
         assert_eq!(
@@ -1185,7 +1227,8 @@ mod tests {
         assert_eq!(known("vibe"), blocked(unsupported));
         assert_eq!(known("opencode"), Ok(()));
 
-        let agy = format!(r#"{{"trustedWorkspaces":["{wt}"],"theme":"d\u00e9"}}"#);
+        let agy =
+            format!(r#"{{"trustedWorkspaces":["{wt}"],"theme":"d\u00e9","useG1Credits":false}}"#);
         let codex = format!(r#"projects."{wt}".trust_level="trusted""#);
         for [agent, argv, expected, how] in table(
             "

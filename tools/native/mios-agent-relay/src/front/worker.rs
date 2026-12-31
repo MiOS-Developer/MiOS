@@ -47,7 +47,11 @@ fn receipt_schema() -> Json {
             "relay_status" => noted(one_of(&["not_requested", "outcome_unknown", "queued", "received"]), "Mailbox delivery only; not task acceptance or completion."),
             "exit_code" => noted(kind("integer"), "Process exit, not task review."),
             "cli_pid" => whole(1),
+            "interactive_mcp_evidence" => noted(one_of(&["context_receive_send_observed"]), "Historical successful interactive MCP context, inbox read and head-send receipt for this exact CLI; not current availability, ACK, task acceptance or provider authentication."),
+            "interactive_mcp_observed_ns" => noted(whole(1), "Timestamp of the observed MCP sequence."),
             "duplicate" => noted(kind("boolean"), "Existing receipt returned; launch was not replayed."),
+            "prior_generation" => kind("boolean"),
+            "stale" => kind("boolean"),
         }),
         &["state"],
     )
@@ -139,8 +143,13 @@ pub fn tool_rows() -> Vec<Json> {
                 ("task", "Bounded task brief, without credentials."),
                 ("head_token", "Existing private head relay lease, never persisted or echoed."),
             ],
-            obj! { "execution" => noted(one_of(&["interactive", "headless"]),
-            "Codex: omit or headless. interactive only on explicit operator request. headless streams a native goal in the visible worker pane.") },
+            obj! {
+                "execution" => noted(one_of(&["interactive", "headless"]),
+                "Codex: omit or headless. interactive only on explicit operator request. headless streams a native goal in the visible worker pane."),
+                "offline_fence" => obj! { "type" => "string", "pattern" => "^peer-[0-9a-f]{16}-members\\.json:[0-9a-f]{64}:[0-9a-f]{64}$" },
+                "adopt_manifest" => string("Private reviewed recovery manifest under /var/lib/mios/workspace/adopt."),
+                "adopt_manifest_sha256" => obj! { "type" => "string", "pattern" => "^[0-9a-f]{64}$" },
+            },
         ),
         row(
             STATUS,
@@ -363,22 +372,27 @@ fn launch(ctx: &Json, args: &Json) -> Res<Json> {
         let slots = adopt::worker_slot_budget(&store, ctx, slots)?;
         adopt::split_tile(ctx, &store, row, slots)
     };
-    ledger::admit(&store, &payload, &|row| match &fleet {
-        None => split(row),
-        Some(plan) => {
-            let splitting = Cell::new(false);
-            let result = claim_and_split(ctx, plan, row, &|| {
-                splitting.set(true);
-                split(row)
-            });
-            match result {
-                // A tile may exist once splitting began, and a silent command may have acted: outcome unknown.
-                Err(Fail::Other(_)) if !splitting.get() => claim_failed(),
-                Err(Fail::Blocked(_)) => claim_failed(),
-                result => result,
+    ledger::admit(
+        &store,
+        &payload,
+        &|row| match &fleet {
+            None => split(row),
+            Some(plan) => {
+                let splitting = Cell::new(false);
+                let result = claim_and_split(ctx, plan, row, &|| {
+                    splitting.set(true);
+                    split(row)
+                });
+                match result {
+                    // A tile may exist once splitting began, and a silent command may have acted: outcome unknown.
+                    Err(Fail::Other(_)) if !splitting.get() => claim_failed(),
+                    Err(Fail::Blocked(_)) => claim_failed(),
+                    result => result,
+                }
             }
-        }
-    })
+        },
+        None,
+    )
 }
 
 fn claim_failed() -> Res<Json> {
@@ -441,13 +455,13 @@ mod tests {
         // sha256 of json.dumps(tool_rows(), separators=(",", ":")) from the Python launcher
         // with the adopt description as it is here: Python's was over the limit checked below.
         let text = Json::List(rows.clone()).compact(false, true);
-        assert_eq!(text.len(), 11648, "{text}");
+        assert_eq!(text.len(), 13324, "{text}");
         assert_eq!(
             <sha2::Sha256 as sha2::Digest>::digest(&text)
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>(),
-            "a68318dd0ce6906f5b3398ca8565c8fe883e7338bda3f39d56cf5f12823a0f92"
+            "3cf5f03ba8ecc2a9bbbb8b4c2ca6099857a6d388dabf1d7661f8982464657f59"
         );
         // A session that is no head never lists the adopt row, so tests/test-ai-tool-catalogue.py misses it.
         let vendor = concat!(

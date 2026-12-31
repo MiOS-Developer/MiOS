@@ -71,8 +71,15 @@ pub fn ambient() -> Res<Json> {
         return blocked("visible_workspace_required");
     };
     let pane = ui.s("pane").to_owned();
+    own_pane(ui, &pane)
+}
+/// UI, once it binds PANE and this process runs in it.
+fn own_pane(ui: Json, pane: &str) -> Res<Json> {
+    if ui.s("pane") != pane {
+        return blocked("visible_workspace_required");
+    }
     let own = i64::from(std::process::id());
-    match show(&ui, &pane, "#{pane_pid}")?.parse() {
+    match show(&ui, pane, "#{pane_pid}")?.parse() {
         Ok(pid) if ledger::descendant(own, pid) => Ok(ui),
         _ => blocked("pane_process_not_owned"),
     }
@@ -128,6 +135,51 @@ fn generation_head_id(base: &str, generation: &str) -> String {
     } else {
         format!("{base}-{tag}")
     }
+}
+/// The part of HEAD_ID that outlives its generation; None when its tail names another one.
+fn base_head_id<'a>(head_id: &'a str, generation: &str) -> Option<&'a str> {
+    let base = if !generation.is_empty() {
+        head_id.strip_suffix(&generation_head_id("", generation))?
+    } else {
+        match head_id.rsplit_once('-') {
+            Some((base, tag)) if matches("[0-9a-f]{8}", tag) => base,
+            _ => head_id,
+        }
+    };
+    Some(base).filter(|base| !base.is_empty())
+}
+/// Whether ROW was made for an earlier generation of this head: the same tmux server, head name, account and repository.
+/// CTX is a head context, or the request of a new launch.
+pub fn same_lineage(row: &Json, ctx: &Json) -> bool {
+    let base = base_head_id(row.s("head_id"), row.s("generation"));
+    if row.s("socket").is_empty()
+        || row.s("socket") != ctx.s("socket")
+        || base.is_none()
+        || base != base_head_id(ctx.s("head_id"), ctx.s("generation"))
+    {
+        return false;
+    }
+    let same = || -> Res<bool> {
+        if row.get("profile").is_some_and(|held| *held != Json::Null) {
+            let home = account_home().to_string_lossy().into_owned();
+            let [held, now] = [row, ctx].map(ledger::without_local_runtime);
+            ledger::check_profile(&held?, &now?, &home)?;
+        }
+        let there = |path: &str| !path.is_empty() && std::fs::symlink_metadata(path).is_ok();
+        let mut paths = vec![row.s("worktree"), row.s("head_worktree")];
+        if ctx.s("head_worktree").is_empty() {
+            paths.push(ctx.s("worktree"));
+        }
+        paths.retain(|path| there(path));
+        // The head's own folder must exist.
+        paths.extend(Some(ctx.s("head_worktree")).filter(|path| !path.is_empty()));
+        let mut repositories = std::collections::BTreeSet::new();
+        for path in paths {
+            repositories.insert(ledger::worktree_identity(path)?.1);
+        }
+        Ok(repositories.len() <= 1)
+    };
+    same().unwrap_or(false)
 }
 
 /// Python's `_head_context` dict.
@@ -290,41 +342,149 @@ pub fn worker_window_allowed(ui: &Json, row: &Json) -> Res<bool> {
         || matches("[0-9]+", head) && ui.s("session") == format!("mios-workspace-{head}"))
 }
 
-/// The worker behind this process, from witnessed pane metadata and never a caller-selected receipt.
-/// None for an ordinary terminal client with no launch tag.
-pub fn find_worker() -> Res<Option<(Ledger, Json)>> {
-    let marker = raw_env("MIOS_WORKER_LAUNCH_ID");
-    let claims_worker = !marker.is_empty() || raw_env("MIOS_AGENT_ROLE") == "worker";
-    let unbound = |refuse: bool| {
-        if refuse {
-            blocked("worker_context_unavailable")
-        } else {
-            Ok(None)
+/// This process's own checkout root and its revision. Unlike a head, a worker may stand in a folder below the root.
+pub fn own_worktree() -> Res<(String, String)> {
+    let folder = std::env::current_dir()?.canonicalize()?;
+    let here = folder.to_string_lossy().into_owned();
+    match ledger::worktree_identity(&here) {
+        Ok((revision, _)) => Ok((here, revision)),
+        Err(Fail::Blocked(code)) if code == "worktree_root_required" => {
+            let ask = ["git", "-C", &here, "rev-parse", "--show-toplevel"];
+            let top = output(&ask, Duration::from_secs(3)).unwrap_or_default();
+            let top = top.trim().to_owned();
+            if top.is_empty() || !folder.starts_with(&top) {
+                return blocked("worktree_unverified");
+            }
+            let revision = ledger::worktree_identity(&top)?.0;
+            Ok((top, revision))
         }
-    };
-    let (tmux, pane) = (raw_env("TMUX"), raw_env("TMUX_PANE"));
-    if tmux.is_empty() || pane.is_empty() {
-        return unbound(claims_worker);
+        Err(error) => Err(error),
     }
-    let socket = tmux.rsplitn(3, ',').last().unwrap_or_default();
+}
+
+/// The pane a worker of this process would be in. The names of a pane prove nothing yet.
+struct WorkerPane {
+    pane: String,
+    /// Its binding; None when that cannot be read.
+    ui: Option<Json>,
+    /// Named by tmux itself, not by the launcher or the process tree.
+    ambient: bool,
+}
+fn marker() -> String {
+    raw_env("MIOS_WORKER_LAUNCH_ID")
+}
+/// None for an ordinary terminal client; refused when this process says it is a worker.
+fn no_worker<T>() -> Res<Option<T>> {
+    if !marker().is_empty() || raw_env("MIOS_AGENT_ROLE") == "worker" {
+        return blocked("worker_context_unavailable");
+    }
+    Ok(None)
+}
+fn worker_pane() -> Res<Option<WorkerPane>> {
+    let named = |socket, pane| Some((raw_env(socket), raw_env(pane)));
+    let given = |found: &(String, String)| !found.0.is_empty() && !found.1.is_empty();
+    let ambient = named("TMUX", "TMUX_PANE").filter(given);
+    let Some((socket, pane)) = ambient
+        .clone()
+        .or_else(|| named("MIOS_TMUX_UI_SOCKET", "MIOS_TMUX_UI_PANE").filter(given))
+    else {
+        return match ancestry::worker_context() {
+            Some(ui) => Ok(Some(WorkerPane {
+                pane: ui.s("pane").to_owned(),
+                ui: Some(ui),
+                ambient: false,
+            })),
+            None => no_worker(),
+        };
+    };
+    let ambient = ambient.is_some();
+    let socket = match ambient {
+        true => socket.rsplitn(3, ',').last().unwrap_or_default().to_owned(),
+        false => socket,
+    };
     if !is_pane(&pane) || !socket.starts_with('/') {
-        return unbound(!marker.is_empty());
+        return no_worker();
     }
     // An unreadable policy is an error, not proof that this pane has no worker.
     need(&*config()?, "keybindings.socket_name")?;
-    let Ok(Some(candidate)) = desk::human_tmux_context(Some(socket), Some(&pane)) else {
-        return unbound(claims_worker);
+    let ui = desk::human_tmux_context(Some(&socket), Some(&pane));
+    Ok(Some(WorkerPane {
+        ui: ui.unwrap_or(None),
+        pane,
+        ambient,
+    }))
+}
+
+/// The slot of a nested workflow this process works in, for a worker that no launch receipt names.
+pub fn slot_worker() -> Option<Json> {
+    if !marker().is_empty() {
+        return None;
+    }
+    let WorkerPane { pane, ui, ambient } = worker_pane().ok()??;
+    let ui = ui.filter(|ui| ui.s("pane") == pane)?;
+    if ambient {
+        self::ambient().ok()?;
+    }
+    let format = "#{pane_dead}|#{pane_pid}|#{@mios-workspace-head}|#{@mios-workspace-worker}|#{@mios-workspace-slot}|#{@mios-agent-role}|#{@mios-workspace-task-id}|#{@mios-mcp-owner}|#{@mios-worker-launch-id}";
+    let shown = show(&ui, &pane, format).ok()?;
+    let fields: Vec<&str> = shown.split('|').collect();
+    let ["0", pid, head, worker_of, slot, role, task, owner, ""] = fields[..] else {
+        return None;
+    };
+    let own = i64::from(std::process::id());
+    if head == pane
+        || !is_pane(worker_of)
+        || owner.is_empty()
+        || !(matches("[0-9]+", slot) || role == "worker")
+        || !(task.is_empty() || is_id(task))
+        || !pid.parse().is_ok_and(|pid| ledger::descendant(own, pid))
+    {
+        return None;
+    }
+    let (worktree, revision) = own_worktree().ok()?;
+    let mut found = obj! {
+        "source" => "nested_workflow", "head_pane" => worker_of, "pane" => pane, "worktree" => worktree,
+        "revision" => revision,
+    };
+    if let Ok(slot) = slot.parse::<i64>() {
+        found.put("slot", slot);
+    }
+    if !task.is_empty() {
+        found.put("task_id", task);
+        found.put("current_task_id", task);
+    }
+    let id = raw_env("MIOS_WORKER_AGENT_ID");
+    if is_id(&id) {
+        found.put("worker_id", id);
+    }
+    Some(found)
+}
+
+/// The worker behind this process, from witnessed pane metadata and never a caller-selected receipt.
+/// None for an ordinary terminal client with no launch tag.
+pub fn find_worker() -> Res<Option<(Ledger, Json)>> {
+    let marker = marker();
+    let Some(found) = worker_pane()? else {
+        return Ok(None);
+    };
+    let pane = found.pane;
+    let Some(candidate) = found.ui else {
+        return no_worker();
     };
     let Ok(tag) = show(&candidate, &pane, "#{@mios-worker-launch-id}") else {
-        return unbound(claims_worker);
+        return no_worker();
     };
-    if tag.is_empty() && !claims_worker {
+    if tag.is_empty() && marker.is_empty() {
         return Ok(None);
     }
     if !is_hex(&tag) || (!marker.is_empty() && marker != tag) {
         return blocked("worker_binding_changed");
     }
-    let ui = ambient()?;
+    let ui = if found.ambient {
+        ambient()?
+    } else {
+        own_pane(candidate, &pane)?
+    };
     let ledger = ledger(None)?;
     let row = match ledger.get(&tag)? {
         Some(row)
