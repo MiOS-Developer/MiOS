@@ -5,8 +5,8 @@ use crate::{arr, obj};
 use mios_runtime::support::{self, Json};
 use std::{
     collections::BTreeSet,
-    io::{ErrorKind, Write},
-    os::unix::fs::MetadataExt,
+    io::{ErrorKind, Read, Write},
+    os::unix::{fs::MetadataExt, net::UnixStream},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
@@ -18,8 +18,10 @@ pub const WIRE_VERSION: &str = "2026-07-28";
 pub const LEGACY_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 pub const WELL_KNOWN_CARD: &str = "/.well-known/mcp/server-card.json";
 pub const WELL_KNOWN_REGISTRY: &str = "/.well-known/mcp/registry.json";
+const AGENT_PIPE: &str = "unix:///run/mios-agent-pipe/agent-pipe.sock";
 const VENDOR_TOML: &str = "/usr/share/mios/mios.toml";
 const TIMEOUT_S: u64 = 60;
+const ANSWER_MAX: u64 = 256 << 20;
 
 const HEAD_TOOLS: [&str; 18] = [
     "mios_agent_next",
@@ -66,15 +68,11 @@ fn say(text: String) {
     let _ = writeln!(std::io::stderr(), "[mios-mcp] {text}");
 }
 
-/// Fails when no valid address is configured; the server must not start then.
-pub fn agent_pipe_url() -> Res<String> {
-    if let Some(named) = env("MIOS_AGENT_PIPE_URL") {
-        return Ok(named.trim_end_matches('/').into());
-    }
-    match config()?.at("ports.agent_pipe") {
-        Some(Json::Int(port @ 1..=65535)) => Ok(format!("http://localhost:{port}")),
-        _ => fail("[ports].agent_pipe is missing or invalid"),
-    }
+/// agent-pipe's own socket, where the kernel tells it the caller's account; an http address only when named.
+pub fn agent_pipe_url() -> String {
+    let named = env("MIOS_AGENT_PIPE_URL");
+    let url = named.as_deref().unwrap_or(AGENT_PIPE);
+    url.trim_end_matches('/').into()
 }
 
 static CLI_SCOPES: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -318,6 +316,12 @@ fn no_answer(error: &(dyn std::error::Error + Send + Sync + 'static)) -> NoAnswe
             return unreachable(what.into());
         }
     }
+    if let Some(cause) = error.downcast_ref::<std::io::Error>() {
+        return other(match cause.kind() {
+            ErrorKind::WouldBlock => "timed out".into(),
+            _ => errno(cause),
+        });
+    }
     match error.downcast_ref::<ureq::Error>() {
         Some(ureq::Error::Timeout(ureq::Timeout::Connect)) => unreachable("timed out".into()),
         Some(ureq::Error::Timeout(_)) => other("timed out"),
@@ -333,6 +337,47 @@ fn no_answer(error: &(dyn std::error::Error + Send + Sync + 'static)) -> NoAnswe
         },
         _ => other(text),
     }
+}
+/// One request over a Unix socket. In HTTP/1.0 the answer comes whole, never in chunks, and then the
+/// connection ends. The limit holds for each step.
+fn send_unix(
+    socket: &str,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    limit: Duration,
+) -> support::Outcome<support::Reply> {
+    let mut pipe = UnixStream::connect(socket)?;
+    pipe.set_read_timeout(Some(limit))?;
+    pipe.set_write_timeout(Some(limit))?;
+    let mut request = format!("{method} {path} HTTP/1.0\r\nHost: localhost\r\n");
+    for (name, value) in headers {
+        if value.contains(|c: char| c.is_control() && c != '\t') {
+            return Err(format!("invalid {name} header").into());
+        }
+        request += &format!("{name}: {value}\r\n");
+    }
+    let body = body.unwrap_or_default();
+    request += &format!("Content-Length: {}\r\n\r\n", body.len());
+    pipe.write_all(&[request.as_bytes(), body].concat())?;
+    let mut answer = Vec::new();
+    pipe.take(ANSWER_MAX + 1).read_to_end(&mut answer)?;
+    let short = "Remote end closed connection without response";
+    let end = answer.windows(4).position(|part| part == b"\r\n\r\n");
+    let head = String::from_utf8_lossy(&answer[..end.ok_or(short)?]).to_ascii_lowercase();
+    let status = head.split(' ').nth(1).and_then(|code| code.parse().ok());
+    let body = answer.split_off(end.unwrap_or_default() + 4);
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:"));
+    if length.is_some_and(|length| length.trim() != body.len().to_string()) {
+        return Err(format!("IncompleteRead({} bytes read)", body.len()).into());
+    }
+    Ok(support::Reply {
+        status: status.ok_or("the answer has no status")?,
+        body,
+    })
 }
 /// `support::http`, but straight to agent-pipe: a proxy in the environment must neither see tool
 /// arguments nor stand between two programs of this machine. The limit holds for each step.
@@ -367,7 +412,7 @@ fn send(
         body: response
             .body_mut()
             .with_config()
-            .limit(256 << 20)
+            .limit(ANSWER_MAX)
             .read_to_vec()?,
     })
 }
@@ -379,15 +424,15 @@ fn ask(
     body: Option<&Json>,
     timeout_s: u64,
 ) -> Result<Json, NoAnswer> {
-    let base = agent_pipe_url().map_err(|error| other(error.to_string()))?;
+    let base = agent_pipe_url();
+    let headers = [&[("Accept", "application/json")], headers].concat();
     let body = body.map(|body| body.dumps(false, true));
-    let reply = send(
-        method,
-        &format!("{base}{path}"),
-        &[&[("Accept", "application/json")], headers].concat(),
-        body.as_ref().map(|body| body.as_bytes()),
-        Duration::from_secs(timeout_s),
-    )
+    let body = body.as_ref().map(|body| body.as_bytes());
+    let limit = Duration::from_secs(timeout_s);
+    let reply = match base.strip_prefix("unix://") {
+        Some(socket) => send_unix(socket, method, path, &headers, body, limit),
+        None => send(method, &format!("{base}{path}"), &headers, body, limit),
+    }
     .map_err(|error| no_answer(error.as_ref()))?;
     let raw = String::from_utf8_lossy(&reply.body);
     match strict_json(&raw) {
@@ -1022,6 +1067,7 @@ args = ["path", ""]
     type Routes = Vec<(&'static str, u16, String)>;
     /// What each step of `script` gave and what the process said. agent-pipe answers a path with
     /// its routes in turn, the last one again and again; without routes nothing listens.
+    /// It listens on its socket, or on a port where `extra` has a proxy that must not matter.
     /// `expected` is the text of the steps in `shown`.
     fn play(
         script: &str,
@@ -1033,10 +1079,16 @@ args = ["path", ""]
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str| dir.path().join(name);
         std::fs::write(at("mios.toml"), FIXTURE).unwrap();
-        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let port = extra.iter().any(|row| row.0 == "HTTP_PROXY");
+        let server = match port {
+            true => tiny_http::Server::http("127.0.0.1:0"),
+            false => tiny_http::Server::http_unix(&at("pipe")),
+        };
+        let server = Arc::new(server.unwrap());
         let url = match routes.is_empty() {
             true => "http://127.0.0.1:1/".into(),
-            false => format!("http://{}", server.server_addr()),
+            false if port => format!("http://{}", server.server_addr()),
+            false => format!("unix://{}", at("pipe").display()),
         };
         let serving = server.clone();
         let pipe = std::thread::spawn(move || {
@@ -1317,7 +1369,7 @@ args = ["path", ""]
             vec![],
             &[
                 ("MIOS_USER_TOML", broken.to_str().unwrap()),
-                ("MIOS_AGENT_PIPE_URL", ""),
+                ("MIOS_AGENT_PIPE_URL", "http://localhost:2"),
                 ("MIOS_MCP_TOOL_SCOPE", "catalogue"),
             ],
             ..2,
@@ -1326,6 +1378,16 @@ args = ["path", ""]
         let Json::List(rows) = &seen[2] else { panic!() };
         assert!(rows[0].at("annotations").unwrap().is_true("openWorldHint"));
         assert_eq!(said.lines().count(), 1, "{said}");
+
+        // Python's words when nobody answers on the socket.
+        let gone = [("MIOS_AGENT_PIPE_URL", "unix:///nonexistent/pipe")];
+        play(
+            "call zfetch {}\nread q",
+            vec![],
+            &gone,
+            ..,
+            r#"[[-32000, "dispatch failed: [Errno 2] No such file or directory"], [-32000, "resource read failed: [Errno 2] No such file or directory"]]"#,
+        );
 
         // A partial or failed answer never replaces the last good catalog.
         let good = ["a", "b", "c", "mios_skill__x"];
@@ -1372,31 +1434,33 @@ args = ["path", ""]
         ];
         let script = "call zfetch {\"a\": \"é\"}\ncall mios_skill__my.s null\ncall mios_recipe__o {\"os\": \"linux\", \"p\": 1}\n\
                       call mios_recipe__o {\"os\": null}\ncall  {}\nresources\nread mios://a é~\nread q\nread ";
-        // A proxy is for the outside: agent-pipe is asked directly.
+        // The same over the socket and over a port. A proxy is for the outside: agent-pipe is asked directly.
         let proxy = [
             ("HTTPS_PROXY", "http://127.0.0.1:1"),
             ("HTTP_PROXY", "http://127.0.0.1:1"),
         ];
-        let (seen, _, _) = play(
-            script,
-            routes,
-            &proxy,
-            4..,
-            r#"[[-32602, "missing tool name"], [-32000, "db"], [{"text": "x"}], [-32002, "none"], [-32602, "missing resource uri"]]"#,
-        );
-        let sent: Vec<_> = seen[..4]
-            .iter()
-            .map(|row| row.get("structuredContent").unwrap())
-            .map(|row| [row.s("at"), row.s("without"), row.s("got")].join(" "))
-            .collect();
-        assert_eq!(
-            sent,
-            [
-                r#"/v1/dispatch desktop {"tool": "zfetch", "args": {"a": "\u00e9"}}"#,
-                r#"/skills/run desktop {"name": "my.s", "params": {}}"#,
-                r#"/v1/dispatch desktop {"tool": "os_recipe", "args": {"name": "o", "params": {"p": 1}, "os": "linux"}}"#,
-                r#"/v1/dispatch desktop {"tool": "os_recipe", "args": {"name": "o", "params": {}}}"#,
-            ]
-        );
+        for extra in [&proxy[..], &[]] {
+            let (seen, _, _) = play(
+                script,
+                routes.clone(),
+                extra,
+                4..,
+                r#"[[-32602, "missing tool name"], [-32000, "db"], [{"text": "x"}], [-32002, "none"], [-32602, "missing resource uri"]]"#,
+            );
+            let sent: Vec<_> = seen[..4]
+                .iter()
+                .map(|row| row.get("structuredContent").unwrap())
+                .map(|row| [row.s("at"), row.s("without"), row.s("got")].join(" "))
+                .collect();
+            assert_eq!(
+                sent,
+                [
+                    r#"/v1/dispatch desktop {"tool": "zfetch", "args": {"a": "\u00e9"}}"#,
+                    r#"/skills/run desktop {"name": "my.s", "params": {}}"#,
+                    r#"/v1/dispatch desktop {"tool": "os_recipe", "args": {"name": "o", "params": {"p": 1}, "os": "linux"}}"#,
+                    r#"/v1/dispatch desktop {"tool": "os_recipe", "args": {"name": "o", "params": {}}}"#,
+                ]
+            );
+        }
     }
 }
