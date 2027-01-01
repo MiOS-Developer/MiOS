@@ -2014,10 +2014,10 @@ automation/99-postcheck.sh			1	0	75a3dedb3323	DROP	banner		0				0
 automation/99-postcheck.sh			2	25	7662f85f70e1	STAY	local-scoped		0				0
 automation/99-postcheck.sh			1	1	7e8de760c1a6	DROP	commented-out-code		0				0
 automation/99-postcheck.sh	1	5	5	43	845010814b0e	STAY	ai-header		0	usr/share/doc/mios/manual/automation.md	mios-src:845010814b0e	43	1
-automation/99-postcheck.sh			2	19	865de700554c	STAY	local-scoped		0				0
 automation/99-postcheck.sh			1	4	a745dfc28176	STAY	inline-scoped		0				0
 automation/99-postcheck.sh			1	9	ae3d3c1e8a8e	STAY	local-scoped		0				0
 automation/99-postcheck.sh			3	48	af89f1acbbe7	STAY	midsize-why		0				0
+automation/99-postcheck.sh			3	34	ba9a5d79bdc8	MIGRATE	midsize-narrative		0				0
 automation/99-postcheck.sh			1	2	bd3a3e388485	STAY	inline-scoped		0				0
 automation/99-postcheck.sh			1	0	d0d93a858adc	DROP	banner		0				0
 automation/99-postcheck.sh			4	41	d1d6d7c2170c	STAY	midsize-why		0				0
@@ -4746,7 +4746,9 @@ src/mios-rs/mios-build/src/phase_log.rs			2	17	7bb6a846c097	STAY	local-scoped		0
 src/mios-rs/mios-build/src/postcheck.rs			1	5	0462ce9b6336	STAY	local-scoped		0				0
 src/mios-rs/mios-build/src/postcheck.rs			1	2	116bba871ac3	DROP	commented-out-code		0				0
 src/mios-rs/mios-build/src/postcheck.rs			3	2	1e5a15a2f7dd	STAY	midsize-why		0				0
+src/mios-rs/mios-build/src/postcheck.rs			4	56	25a3b19d3b60	STAY	midsize-why		0				0
 src/mios-rs/mios-build/src/postcheck.rs			1	9	28db865caba7	STAY	local-scoped		0				0
+src/mios-rs/mios-build/src/postcheck.rs			1	7	29cb5458ecfc	STAY	local-scoped		0				0
 src/mios-rs/mios-build/src/postcheck.rs			1	13	2ce90a2f6f0d	STAY	local-scoped		0				0
 src/mios-rs/mios-build/src/postcheck.rs			3	11	33442db8caf4	MIGRATE	midsize-narrative		0				0
 src/mios-rs/mios-build/src/postcheck.rs			3	2	3a25c9442b09	STAY	midsize-why		0				0
@@ -4757,9 +4759,11 @@ src/mios-rs/mios-build/src/postcheck.rs			3	2	589a50a4e156	STAY	midsize-why		0		
 src/mios-rs/mios-build/src/postcheck.rs			1	4	61abf7066767	STAY	inline-scoped		0				0
 src/mios-rs/mios-build/src/postcheck.rs			3	2	6480bebc54b0	STAY	midsize-why		0				0
 src/mios-rs/mios-build/src/postcheck.rs			3	2	65a2f3fdaaa2	STAY	midsize-why		0				0
+src/mios-rs/mios-build/src/postcheck.rs			2	24	65b89061bb9a	STAY	local-scoped		0				0
 src/mios-rs/mios-build/src/postcheck.rs			3	2	6fa6db61b5ee	STAY	midsize-why		0				0
 src/mios-rs/mios-build/src/postcheck.rs			1	0	71f9329a4098	DROP	commented-out-code		0				0
 src/mios-rs/mios-build/src/postcheck.rs			1	0	71f9329a4098	DROP	commented-out-code		0				0
+src/mios-rs/mios-build/src/postcheck.rs			1	12	756aa6973b49	STAY	local-scoped		0				0
 src/mios-rs/mios-build/src/postcheck.rs			3	2	7c433100d089	STAY	midsize-why		0				0
 src/mios-rs/mios-build/src/postcheck.rs			1	4	7c5e5f318135	STAY	local-scoped		0				0
 src/mios-rs/mios-build/src/postcheck.rs			2	20	856157e716fe	STAY	ai-header		0				0
@@ -19063,6 +19067,12 @@ tests/test-route-reload.py			1	10	2bf44e6f8b96	STAY	local-scoped		0				0
 tests/test-route-reload.py			1	5	2dc6f0432771	STAY	local-scoped		0				0
 tests/test-route-reload.py			1	9	786aed9c91b3	STAY	local-scoped		0				0
 tests/test-route-reload.py			3	15	f2d9f1436986	STAY	ai-header		0				0
+tests/test-rust-builder-embeds.py			1	13	0b93f28d0c88	STAY	local-scoped		0				0
+tests/test-rust-builder-embeds.py			5	52	0ec0afcd7246	STAY	midsize-why		0				0
+tests/test-rust-builder-embeds.py			2	23	6a5c4ed446ea	STAY	local-scoped		0				0
+tests/test-rust-builder-embeds.py			1	10	c855c9b642d0	STAY	local-scoped		0				0
+tests/test-rust-builder-embeds.py			1	10	c8ea8c7e6ab1	STAY	local-scoped		0				0
+tests/test-rust-builder-embeds.py			3	43	c91c3cf83dd9	STAY	ai-header		0				0
 tests/test-sample-tune.py			1	9	251dbc9f4bf8	STAY	local-scoped		0				0
 tests/test-sample-tune.py			1	11	85e068c80b77	STAY	local-scoped		0				0
 tests/test-sample-tune.py			3	14	f55196f09f9d	STAY	ai-header		0				0
@@ -23005,6 +23015,7 @@ tests/test-vision-redact.py			1	3	e83efec1480e	STAY	inline-scoped		0				0
 tests/test-vision-redact.py			1	10	e975246e24e2	STAY	local-scoped		0				0
 tests/test-vision-redact.py			1	6	e9c1759f9384	STAY	local-scoped		0				0
 tests/test-visual-glass-uniformity.py			1	13	083e9289bac3	STAY	local-scoped		0				0
+tests/test-visual-glass-uniformity.py			2	24	42ed3d6e4ef7	STAY	local-scoped		0				0
 tests/test-visual-glass-uniformity.py			8	45	5d4f96b783cb	STAY	ai-header		0				0
 tests/test-vpn-killswitch.py			1	8	03b648a3db26	STAY	local-scoped		0				0
 tests/test-vpn-killswitch.py			1	13	0701227f3b61	STAY	local-scoped		0				0
