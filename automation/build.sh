@@ -292,7 +292,7 @@ if [[ -d "$_libexec_dir" ]] && command -v python3 >/dev/null 2>&1; then
         if [[ "$(id -u)" -eq 0 ]] && grep -q 'refuse UID 0' "$_t" && command -v setpriv >/dev/null 2>&1; then
             _lx_as=(setpriv --reuid=65534 --regid=65534 --clear-groups env HOME=/tmp PYTHONDONTWRITEBYTECODE=1)
         fi
-        if _lxout="$( cd "$_libexec_dir" && { unset $(compgen -v MIOS_ 2>/dev/null); PYTHONIOENCODING=utf-8 "${_lx_as[@]}" python3 "$(basename "$_t")"; } 2>&1 )"; then
+        if _lxout="$( cd "$_libexec_dir" && { mapfile -t _lx_vars < <(compgen -v MIOS_); unset "${_lx_vars[@]}"; PYTHONIOENCODING=utf-8 "${_lx_as[@]}" python3 "$(basename "$_t")"; } 2>&1 )"; then
             _row "  [ OK ] $(basename "$_t")"
         else
             _row "  [FAIL] $(basename "$_t")"

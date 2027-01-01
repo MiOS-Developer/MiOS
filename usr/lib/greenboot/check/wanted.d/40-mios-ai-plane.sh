@@ -67,7 +67,7 @@ except (KeyError, OSError, TypeError, ValueError) as error:
     fi
     while IFS= read -r -d '' key && IFS= read -r -d '' value; do
         printf -v "$key" '%s' "$value"
-        export "$key"
+        export "${key?}"
     done < <(printf '%s' "$health" | python3 -I -c '
 import json, sys
 for name, value in json.load(sys.stdin).items():

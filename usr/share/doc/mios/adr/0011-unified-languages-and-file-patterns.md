@@ -91,7 +91,9 @@ Adopt a **language-per-domain contract** with bash demoted to thin glue, plus a
    - **C++** confined to compositor plugins (operator decision): Hyprland loads
      plugins through its C++ plugin ABI. The domain's globs live in
      `mios.toml [laws.target_languages.domains]`, read by
-     `check_target_languages`; C++ anywhere else stays a Law 14 violation.
+     `check_target_languages`. Two more C++ domains stand beside it: test fixtures,
+     and the wallpaper's HDR host, whose Qt interfaces exist in C++ only. C++
+     anywhere else stays a Law 14 violation.
    - **TOML** SSOT · **YAML** pipelines/quadlets (generated-only) · **Markdown**
      docs (template-compiled). **Batch eliminated (100%); C# `mios-launch.cs`
      folded into the Rust installer core.**

@@ -315,7 +315,7 @@ verify_install_env() {
     local _raw
     _install_env_safe "$_f" || _rc=1
     _raw="$(_native_env)" || return 1
-    local _secrets=",$(_read_security_array "secret_keys" | tr '\n' ',')"
+    local _secrets; _secrets=",$(_read_security_array "secret_keys" | tr '\n' ',')"
     while IFS= read -r _l; do
         [[ -z "$_l" || "$_l" == \#* || "$_l" != *=* ]] && continue
         _k="${_l%%=*}"; _v="${_l#*=}"
