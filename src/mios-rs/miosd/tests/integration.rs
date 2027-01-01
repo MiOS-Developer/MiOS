@@ -124,7 +124,7 @@ mod build_progress {
             "{}",
             String::from_utf8_lossy(&baseline.stderr)
         );
-        assert_eq!(String::from_utf8(baseline.stdout)?.lines().count(), 7);
+        assert_eq!(String::from_utf8(baseline.stdout)?.lines().count(), 6);
         std::fs::write(
             &path,
             source.replace(
@@ -162,6 +162,7 @@ mod build_progress {
             ("97-ssot-lint.sh", "ssot"),
             ("98-drift-checks.sh", "drift"),
             ("post-agent-tests", "agent_tests"),
+            ("post-libexec-tests", "libexec_tests"),
         ] {
             let readded = source.replace(
                 anchor,

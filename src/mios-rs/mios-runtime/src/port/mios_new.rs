@@ -308,7 +308,7 @@ fn destination(name: &str, entry: &Value, root: &Path) -> Option<PathBuf> {
     Some(dir.join(name))
 }
 
-/// One more than the highest number of a `width`-digit entry of `dir`; an unreadable `dir` has none.
+/// The lowest number from 1 that no `width`-digit entry of `dir` has; an unreadable `dir` has none.
 fn next_ordinal(dir: &Path, width: usize) -> u64 {
     let used = fs::read_dir(dir).into_iter().flatten().flatten();
     let used = used.filter_map(|entry| {
@@ -318,7 +318,8 @@ fn next_ordinal(dir: &Path, width: usize) -> u64 {
             .parse::<u64>()
             .ok()
     });
-    used.max().unwrap_or(0) + 1
+    let used: BTreeSet<u64> = used.collect();
+    (1..).find(|number| !used.contains(number)).unwrap_or(1)
 }
 
 /// First letter upper, the rest lower.
@@ -520,7 +521,7 @@ emit = "directory"
         }
         let [plain, taken] =
             ["d", "x/../adr/0002-taken.md"].map(|name| root.join(name).display().to_string());
-        // In order: an unnumbered adr takes the number after the highest the rows above it made.
+        // In order: an unnumbered adr takes the lowest number the rows above it left free.
         for (args, file, want) in [
             (
                 &["adr", "0002-taken"][..],
@@ -529,13 +530,13 @@ emit = "directory"
             ),
             (
                 &["adr", "My_New-thing"],
-                "adr/0003-My_New-thing.md",
-                "0003|My new thing|accepted|2026-01-02|/adr/0003-My_New-thing.md|1000\n",
+                "adr/0001-My_New-thing.md",
+                "0001|My new thing|accepted|2026-01-02|/adr/0001-My_New-thing.md|1000\n",
             ),
             (
                 &["adr", "--desc=q", "-z", "--", "-y"],
-                "adr/0004--y.md",
-                "0004|Y|accepted|2026-01-02|/adr/0004--y.md|1000\n",
+                "adr/0003--y.md",
+                "0003|Y|accepted|2026-01-02|/adr/0003--y.md|1000\n",
             ),
             // --out may replace a file.
             (
@@ -601,7 +602,8 @@ emit = "directory"
         for (label, listing, width, want) in [
             ("empty", &[][..], 4, 1),
             ("no gap", &["0001-a.md", "0002-b.md", "0003-c.md"], 4, 4),
-            ("a gap", &["0001-a.md", "0003-c.md"], 4, 4),
+            ("a gap", &["0001-a.md", "0003-c.md"], 4, 2),
+            ("a zero and a late start", &["0000-a.md", "0007-b.md"], 4, 1),
             ("no number", &["README.md", "0001-a.md"], 4, 2),
             ("another width", &["0001-a.md"], 2, 1),
         ] {
