@@ -46,7 +46,8 @@ impl Calls {
         for (name, value) in env {
             run = run.env(name, value);
         }
-        let out = run.ok()?;
+        let here = tempfile::tempdir()?;
+        let out = with_programs(run, here.path()).ok()?;
         let results: Vec<_> = out.split('\x1e').skip(1).collect();
         assert_eq!(results.len(), self.0.len(), "{out}");
         for ((call, pass, wanted), result) in self.0.iter().zip(results) {
@@ -83,8 +84,8 @@ fn generator() -> tempfile::TempDir {
 }
 
 fn generate(tree: &Path, usr: &Path) -> Run {
-    run("bash")
-        .args([tree.join(GENERATOR)])
+    let bash = run("bash").args([tree.join(GENERATOR)]);
+    with_programs(bash, &tree.join("programs"))
         .env("MIOS_USR_DIR", usr)
         .env("MIOS_TOML", repo().join(SSOT))
         .env("MIOS_SBOM_PY_FREEZE_FILE", "/dev/null")
@@ -317,7 +318,7 @@ fn kargs_calls(calls: &mut Calls, dir: &Path) {
         (
             "10-type.toml",
             "match-architectures = ['x86_64']",
-            not_strings,
+            "10-type.toml: mios-toml-get: kargs is not set",
         ),
     ] {
         calls.fail(root(calls, false, file, content, ""), why);
@@ -419,17 +420,11 @@ fn postcheck_gates() -> Check {
     ];
     has(text(POSTCHECK), &wired)?;
     let here = tempfile::tempdir()?;
-    let wrapper = format!(
-        "#!/bin/sh\nexec {}/tools/lib/native.sh miosd \"$@\"\n",
-        repo().display()
-    );
-    let wrapper = stand_in(here.path(), "miosd", &wrapper);
-    let miosd = std::env::var("MIOS_MIOSD_BIN").unwrap_or(wrapper.display().to_string());
     let mut calls = Calls::default();
     kargs_calls(&mut calls, &here.path().join("kargs"));
     sbom_calls(&mut calls, &here.path().join("sbom"));
     unit_calls(&mut calls, &here.path().join("units"));
-    calls.run(&repo().join(POSTCHECK), &[("MIOS_MIOSD_BIN", &miosd)])
+    calls.run(&repo().join(POSTCHECK), &[])
 }
 
 /// The owner's login ships locked, whichever settings layer names the owner.
@@ -498,19 +493,19 @@ fn owner_login() -> Check {
             "vendor",
             BROKEN,
             "",
-            format!("/vendor/{SSOT}: does not parse as TOML"),
+            format!("/vendor/{SSOT}:1: does not parse as TOML"),
         ),
         (
             "host",
             vendor,
             BROKEN,
-            format!("/host/{HOST}: does not parse as TOML"),
+            format!("/host/{HOST}:1: does not parse as TOML"),
         ),
         (
             "nobody",
             "[image]\n",
             "",
-            "username is missing or empty".into(),
+            "'identity.username' is missing or empty".into(),
         ),
     ] {
         let safe = [(owner, LOCKED), ("mios", LOCKED)];

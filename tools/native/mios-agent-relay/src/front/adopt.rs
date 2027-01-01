@@ -683,11 +683,12 @@ mod tests {
     }
 
     const POLICY: &str = r#"
-[keybindings]
-terminal_session = "ops"
-socket_name = "mios-human"
-[terminal]
+[terminal.desktop]
+session = "ops"
+namespace = "mios-human"
 start_directory = "/"
+[terminal.desktop.layout.workspace]
+worker_layout = "balanced"
 [mcp]
 python = "python3"
 [mcp.agents]

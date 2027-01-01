@@ -45,13 +45,12 @@ test("header and sidebar float separately on the shared glass, including the pho
   const css = homeCss(760, { radius: 24, inset: 6, fill: 22, outline: 14 }, STYLE);
   const top = css.match(/\.mh-top\{([^}]+)\}/)?.[1] ?? "";
   const side = css.match(/\.mh-side\{([^}]+)\}/)?.[1] ?? "";
-  const glass = css.match(/\n\.mh-top,[^{]*\{([^}]+)\}/)?.[1] ?? "";
-  for (const panel of [glass, side]) {
+  for (const panel of [top, side]) {
     assert.match(panel, /border:1px solid var\(--mh-line\);border-radius:var\(--mh-rad\)/);
     assert.match(panel, /background:var\(--mh-glass\)/);
   }
   assert.match(top, /margin:var\(--mh-shell-gap\) var\(--mh-shell-gap\) 0/);
-  assert.doesNotMatch(top, /overflow:(hidden|clip)|border|background/, "nothing undoes the glass or cuts off the menus");
+  assert.doesNotMatch(top, /overflow:(hidden|clip)/, "session and machine menus can extend below the bar");
   assert.match(side, /margin:var\(--mh-shell-gap\) 0 var\(--mh-shell-gap\) var\(--mh-shell-gap\)/);
   assert.match(css, /\.mh-shell\[data-embed="true"\]\{--mh-shell-gap:0px;grid-template-rows:0 minmax\(0,1fr\)/);
   assert.match(css, /\.mh-side\{position:fixed;[^}]*margin:var\(--mh-shell-gap\);/);

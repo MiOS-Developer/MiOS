@@ -183,6 +183,26 @@ def manifest_json(merged=None) -> str:
 _PORTAL_MANIFEST = manifest_json()
 
 
+# Install the window geometry in the initial HTML. On a Home Screen cold
+# launch WebKit can resolve percentages and dvh against a status-bar-short
+# viewport before the deferred bundle runs. Sizing only a child cannot grow
+# that root. Keep keyboard and safe-area offsets on the interactive content.
+INSTALLED_WINDOW_HEAD = (
+    '<style id="mios-installed-window">'
+    '@media(display-mode:standalone),(display-mode:fullscreen){'
+    'html:root:not([data-embed]),html:root:not([data-embed])>body{'
+    'margin:0;box-sizing:border-box;height:100vh;min-height:100vh}'
+    'html:root:not([data-embed]):not([data-mios-native-backdrop]){'
+    'background:var(--mh-backdrop,var(--c-page,var(--bg,Canvas)))}'
+    'html:root:not([data-embed]) #mh-root{min-height:100%}'
+    'html:root:not([data-embed]) #mh-living-wallpaper{height:100vh}'
+    'html:root[data-window-fit]:not([data-embed]):not([data-visual-fit]){--mh-viewport:100vh}'
+    'html:root[data-window-fit]:not([data-embed]) body:not(.osk-docked) #view,'
+    'html:root[data-window-fit]:not([data-embed]) .mh-over:not([style]){height:100vh;bottom:auto}'
+    '}</style>'
+)
+
+
 def pwa_head(merged=None) -> str:
     """The installed-app tags of a Portal page without the home shell: the manifest, the icons (apple-touch-icon for
     iOS), the standalone and status bar tags, and theme-color per colour scheme ([colors].bg dark, .fg light)."""
@@ -196,7 +216,7 @@ def pwa_head(merged=None) -> str:
             '<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes">'
             '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">'
             '<meta name="apple-mobile-web-app-title" content="' + _html.escape(manifest(merged)["short_name"], quote=True) + '">'
-            '<meta name="color-scheme" content="dark light">' + colour)
+            '<meta name="color-scheme" content="dark light">' + colour + INSTALLED_WINDOW_HEAD)
 
 
 # What the service worker keeps: the app shell, nothing a sign-in shows. /portal/home.js is kept only when it is fetched

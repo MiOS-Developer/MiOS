@@ -214,6 +214,7 @@ fn private_directory(path: &Path) -> Res<()> {
 fn git(directory: &Path, args: &[&str], timeout: u64) -> Res<()> {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(directory).args(args);
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
     let done = capture(cmd, None, Duration::from_secs(timeout))?;
     if done.code != 0 {
         eprint!("{}", text(&done.stderr));
@@ -318,13 +319,19 @@ fn head_worktree_from(
     }
 }
 
+/// A new head starts from what origin's main is now, never from an old local commit.
 fn new_head_worktree(agent: &str, data: &Json, home: &str) -> Res<(String, String, bool)> {
+    const MAIN: &str = "refs/remotes/origin/main";
     let base = base_repo(data, home)?;
+    let spec = format!("refs/heads/main:{MAIN}");
+    let fetch = ["fetch", "-q", "--no-tags", "--no-recurse-submodules"];
+    let fetch = [&fetch[..], &["origin", &spec]].concat();
+    git(Path::new(&base), &fetch, 45)?;
     let mut stamp = mios_service_core::headless::utc_stamp(now() as u64);
     stamp.retain(|c| c.is_ascii_digit());
     stamp.insert(8, '-');
     let name = format!("head-{}-{stamp}", slug(agent, "head"));
-    let (made, revision) = add_worktree(&base, &name, "HEAD", data, home)?;
+    let (made, revision) = add_worktree(&base, &name, MAIN, data, home)?;
     Ok((made, revision, true))
 }
 
@@ -1088,8 +1095,14 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let home = real(temp.path()).unwrap();
         let data = settings("~/ws/x");
+        // Without an origin there is no main to start from.
+        assert!(new_head_worktree("agy", &data, &home).is_err());
+        let base = base_repo(&data, &home).unwrap();
+        let there = Path::new(&base);
+        git(there, &["remote", "add", "origin", &base], 10).unwrap();
         let (head, revision, created) = new_head_worktree("AGY  CLI!", &data, &home).unwrap();
         assert!(created);
+        assert_eq!(worktree_identity(&base).unwrap().0, revision);
         let worker = ensure_worker_worktree(&head, "--W.1_", &revision, &data, &home).unwrap();
         for (path, name) in [
             (&head, "head-agy-cli-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}"),

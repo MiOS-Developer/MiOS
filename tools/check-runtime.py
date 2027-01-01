@@ -106,6 +106,33 @@ def rt_diff_exports(want, got, ignore, label):
     return out
 
 
+def rt_unresolved_references(exports, names):
+    return {name for name in names if name and name not in exports}
+
+
+def rt_resolver_tiers(root, env):
+    key = "MIOS_MIGRATION_USE_RUST_RESOLVER_SHELL"
+    tiers = [("userenv.sh Python fallback", dict(env, **{key: "false", "MIOS_USERENV_SCOPE": "full"}), None)]
+    exe = ".exe" if os.name == "nt" else ""
+    for label, rel, force_python in (("mios-resolver", "tools/native/target/debug/mios-resolver", False),
+                                     ("miosd", "src/mios-rs/target/debug/miosd", True)):
+        binary = os.path.join(root, rel + exe)
+        if not os.path.isfile(binary): continue
+        tier_env = dict(env)
+        tier_env.pop(key, None)
+        if force_python: tier_env[key] = "false"
+        tiers.append((label, tier_env, binary))
+    return tiers
+
+
+def rt_parse_env_output(output):
+    for line in reversed(output.splitlines()):
+        try:
+            value = json.loads(line)
+        except ValueError: continue
+        if isinstance(value, dict): return value
+    raise ValueError("userenv.sh did not emit an environment JSON object")
+
 def rt_main():
     root = os.environ.get("MIOS_DRIFT_ROOT")
     if not root:
@@ -131,8 +158,6 @@ def rt_main():
         print(f"Error: Could not import mios_toml: {e}", file=sys.stderr)
         sys.exit(1)
 
-    # The aliases both tiers are compared on come from one table; a rule that
-    # can never match would otherwise pass as two tiers agreeing on its absence.
     alias_errors = ca_table_errors(mios_toml)
     for m in alias_errors:
         print(f"  [resolver-twin] COMPAT-ALIAS {m}", file=sys.stderr)
@@ -170,39 +195,36 @@ def rt_main():
 
     userenv_script = os.path.join(root, 'usr/lib/mios/userenv.sh').replace('\\', '/')
     py_exec = sys.executable.replace('\\', '/')
-    dump = f"source {shlex.quote(userenv_script)} && {shlex.quote(py_exec)} -c \"import os, json; print(json.dumps({{k: v for k, v in os.environ.items() if k.startswith('MIOS_')}}))\""
+    dump = f"source {shlex.quote(userenv_script)} >/dev/null 2>&1 && {shlex.quote(py_exec)} -c \"import os, json; print(json.dumps({{k: v for k, v in os.environ.items() if k.startswith('MIOS_')}}))\""
 
     def bash_exports(tier_env):
         cmd = [bash_exe, "-c", dump]
         try:
             out = subprocess.check_output(cmd, env=tier_env, stderr=subprocess.STDOUT).decode("utf-8")
-            print(f"BASH OUTPUT: {out}", file=sys.stderr)
-            got = json.loads(out)
+            got = rt_parse_env_output(out)
             got.pop("MIOS_PYTHON_BIN", None)
             return got
         except subprocess.CalledProcessError as e:
             print("Error: userenv.sh execution failed:\n", e.output.decode("utf-8", errors="ignore"), file=sys.stderr)
             sys.exit(1)
-        except json.JSONDecodeError as e:
-            print(f"Error: Failed to parse env JSON: {e}\nOutput was:\n{out}", file=sys.stderr)
+        except ValueError as e:
+            print(f"Error: {e}", file=sys.stderr)
             sys.exit(1)
 
-    # The reference is pure Python: with mios-resolver on PATH, mios_toml loads
-    # its merged tree from the binary, and the gate would partly compare Rust
-    # with itself.
     os.environ["MIOS_RESOLVER_NATIVE"] = "0"
     mios_toml.clear_cache()
     exports_map = mios_toml.emit_exports()
     pure_exports = dict(exports_map)
 
     ref_path = os.path.join(root, "usr/share/mios/referenced_names.txt")
+    unresolved_refs = set()
     if os.path.isfile(ref_path):
         try:
             with open(ref_path, "r", encoding="utf-8") as f:
-                for line in f:
-                    v = line.strip()
-                    if v and v not in exports_map:
-                        exports_map[v] = ""
+                referenced = {line.strip() for line in f}
+                unresolved_refs = rt_unresolved_references(pure_exports, referenced)
+                for v in unresolved_refs:
+                    exports_map[v] = ""
         except Exception:
             pass
 
@@ -223,22 +245,9 @@ def rt_main():
         "MIOS_MIGRATION_USE_RUST_RESOLVER_SHELL",
         "MIOS_ENV_MIOS_MIGRATION_USE_RUST_RESOLVER_SHELL",
     }
+    ignore_vars.update(unresolved_refs)
 
-    # userenv.sh resolves through the first tier it finds: mios-resolver, then
-    # miosd, then mios_toml.py. Whatever this PATH offers is one run; each
-    # native resolver built in this tree is forced first in a run of its own,
-    # so CI (which has neither installed) still compares Rust with Python.
-    exe = ".exe" if os.name == "nt" else ""
-    tiers = [("default", env, None)]
-    for label, rel, skip_tier1 in (("mios-resolver", "tools/native/target/debug/mios-resolver", False),
-                                   ("miosd", "src/mios-rs/target/debug/miosd", True)):
-        binary = os.path.join(root, rel + exe)
-        if not os.path.isfile(binary):
-            continue
-        tier_env = dict(env)
-        if skip_tier1:
-            tier_env["MIOS_MIGRATION_USE_RUST_RESOLVER_SHELL"] = "false"
-        tiers.append((label, tier_env, binary))
+    tiers = rt_resolver_tiers(root, env)
 
     mismatches = []
     for label, tier_env, binary in tiers:
@@ -265,8 +274,6 @@ def rt_main():
             if k not in toml_vars:
                 mismatches.append(f"[{label}] Unexpected Var {k}: Bash resolved {actual!r}, Toml has no entry")
 
-    # mios_toml.py itself loads mios-resolver's merged tree when the binary is
-    # on PATH; its exports must not change with where the tree came from.
     native = next((b for t, _, b in tiers if t == "mios-resolver"), None)
     if native:
         saved_path = os.environ.get("PATH", "")
@@ -286,9 +293,6 @@ def rt_main():
             if k not in ignore_vars and pure_exports.get(k) != on_native.get(k):
                 mismatches.append(f"[mios_toml.py on mios-resolver's tree] Var {k}: pure Python {pure_exports.get(k)!r}, on the native tree {on_native.get(k)!r}")
 
-    # Third leg: the crate's own `--emit json` against pure Python, with no
-    # userenv.sh between them. Absent binary => the two-way python==bash result
-    # above stands. crate==python and python==bash together give crate==bash.
     direct = rt_direct_binary(root, native)
     if direct:
         try:

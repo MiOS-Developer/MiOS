@@ -208,6 +208,49 @@ def _run(body, headers=None):
     CALLS.clear()
     return asyncio.run(mios_chat.chat_completions_logic(FakeRequest(body, headers)))
 
+def _test_agent_slash_commands():
+    from mios_pipe.access import authn
+    from mios_pipe.routing import sse
+    dispatcher = mock.AsyncMock(return_value={"agents": []})
+    module = types.SimpleNamespace(dispatch_agent_command=dispatcher)
+    body = {"model": "m", "messages": [{"role": "user", "content": "/agent list"}]}
+    with mock.patch.dict(sys.modules, {"mios_mcp": module}):
+        _wire_common()
+        response = _run(body)
+        reply = json.loads(response.content["choices"][0]["message"]["content"])
+        check("agent command dispatches without inference", reply == {"agents": []}
+              and dispatcher.call_args.args == ("/agent list",) and not CALLS)
+        dispatcher.reset_mock()
+        _wire_common(_INGRESS_KEY="fixture-ingress")
+        with mock.patch.object(authn, "_check_inbound_principal", return_value=False):
+            response = _run(body)
+            check("agent command requires ingress authentication",
+                  response.status_code == 401 and not dispatcher.called)
+            response = _run(body, {"authorization": "Bearer fixture-ingress"})
+            check("authenticated agent command dispatches", dispatcher.call_count == 1)
+        dispatcher.reset_mock()
+        _wire_common()
+        response = _run(dict(body, tool_choice="none"))
+        check("tool-free request never dispatches agent command", not dispatcher.called)
+        _wire_common(_has_client_tools=lambda body: True)
+        response = _run(dict(body, messages=body["messages"] + [
+            {"role": "assistant", "content": "previous reply"}]))
+        check("historical command never repeats", not dispatcher.called and response is S_CLIENT)
+        _wire_common()
+        _apply(_sse_done=sse._sse_done)
+        response = _run(dict(body, stream=True))
+        async def collect():
+            return b"".join([part async for part in response.body_iterator])
+        payload = asyncio.run(collect())
+        check("agent command supports streaming", b"[DONE]" in payload
+              and dispatcher.call_count == 1 and not CALLS)
+        dispatcher.side_effect = RuntimeError("fixture-private-detail")
+        _wire_common()
+        response = _run(body)
+        check("agent command errors omit private exception details",
+              "fixture-private-detail" not in json.dumps(response.content))
+
+
 def _test_exact_action_fastpath():
     from mios_pipe.routing import routing as routes
     with mock.patch.multiple(routes, _FASTPATH_VERBS=frozenset({"open_app"}),
@@ -897,6 +940,8 @@ def main():
     check("trivial chat -> short-circuit reply, no heavy handler",
           reply == "hi there" and not (heavy & set(CALLS)),
           f"reply={reply!r} calls={CALLS}")
+
+    _test_agent_slash_commands()
 
     _test_exact_action_fastpath()
 

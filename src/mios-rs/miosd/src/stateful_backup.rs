@@ -23,11 +23,17 @@
 
 use clap::Subcommand;
 use sha2::{Digest, Sha256};
-use std::io::{Read, Write};
+use std::ffi::{CStr, CString};
+use std::io::{Read, Seek, SeekFrom, Write};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use toml::Value;
 
 const MANIFEST_SUFFIX: &str = ".manifest.json";
+const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 
 #[derive(Subcommand, Debug)]
 pub enum StatefulBackupCommand {
@@ -187,6 +193,17 @@ impl Config {
             if !table.is_table() {
                 continue;
             }
+            if name.is_empty()
+                || name == "."
+                || name == ".."
+                || name.contains('/')
+                || name.contains('\\')
+                || name.contains('\0')
+            {
+                return Err(format!(
+                    "[k3s.stateful.{name:?}]: service name must be a single path component"
+                ));
+            }
             let field = |key: &str| {
                 table
                     .get(key)
@@ -326,17 +343,30 @@ impl Config {
     }
 
     /// The rsync argv that delivers a staged snapshot directory to the peer. Built here, run
-    /// only by `backup`; the manifest sorts after its archive, so rsync sends it last.
+    /// only by `backup`; `--delay-updates` stages transfers off to the side until the whole
+    /// transfer succeeds so a failed run never publishes a partial archive or manifest and
+    /// verified prior snapshots remain intact.
+    #[cfg(test)]
     pub fn rsync_argv(&self, service: &Service, peer: &Peer, staged: &Path) -> Vec<String> {
+        self.rsync_argv_with_identity(service, peer, staged, &self.identity_file)
+    }
+
+    fn rsync_argv_with_identity(
+        &self,
+        service: &Service,
+        peer: &Peer,
+        staged: &Path,
+        identity_file: &str,
+    ) -> Vec<String> {
         vec![
             "rsync".into(),
-            "--archive".into(),
-            "--partial".into(),
+            "-rlt".into(),
+            "--delay-updates".into(),
             "--mkpath".into(),
             "--rsh".into(),
             format!(
-                "ssh -p {} -i {} -o BatchMode=yes",
-                peer.port, self.identity_file
+                "ssh -p {} -i {} -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o ConnectTimeout=15",
+                peer.port, identity_file
             ),
             format!("{}/", staged.display()),
             format!(
@@ -349,6 +379,280 @@ impl Config {
     }
 }
 
+#[derive(Debug, Clone)]
+struct DeliveryAccount {
+    login: String,
+    uid: libc::uid_t,
+    gid: libc::gid_t,
+    home: PathBuf,
+}
+
+fn has_unsafe_shell_chars(value: &str) -> bool {
+    value.chars().any(|c| {
+        c.is_control()
+            || c.is_whitespace()
+            || matches!(
+                c,
+                '\'' | '"' | '\\' | '$' | '`' | ';' | '|' | '&' | '<' | '>' | '(' | ')'
+            )
+    })
+}
+
+fn validate_login(login: &str) -> Result<(), String> {
+    if login.is_empty()
+        || login.starts_with('-')
+        || !login
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return Err(format!("invalid mesh SSH login {login:?}"));
+    }
+    if login == "root" {
+        return Err("mesh SSH login must not be \"root\"; refusing privileged transport".into());
+    }
+    Ok(())
+}
+
+fn validate_peer_host(host: &str) -> Result<(), String> {
+    if host.is_empty()
+        || host.starts_with('-')
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+    {
+        return Err(format!("invalid mesh SSH peer host {host:?}"));
+    }
+    Ok(())
+}
+
+fn resolve_login_account(login: &str) -> Result<DeliveryAccount, String> {
+    validate_login(login)?;
+    let c_login = CString::new(login).map_err(|_| format!("invalid mesh SSH login {login:?}"))?;
+    let mut pwd = std::mem::MaybeUninit::<libc::passwd>::uninit();
+    let mut buf = vec![0u8; 4096];
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: c_login is NUL-terminated; pwd, buf, and result are valid writable buffers.
+    let rc = unsafe {
+        libc::getpwnam_r(
+            c_login.as_ptr(),
+            pwd.as_mut_ptr(),
+            buf.as_mut_ptr().cast::<libc::c_char>(),
+            buf.len(),
+            &mut result,
+        )
+    };
+    if rc != 0 {
+        return Err(format!(
+            "failed to look up mesh SSH login {login:?}: {}",
+            std::io::Error::from_raw_os_error(rc)
+        ));
+    }
+    if result.is_null() {
+        return Err(format!(
+            "mesh SSH login {login:?} does not exist on this host"
+        ));
+    }
+    // SAFETY: getpwnam_r succeeded with non-null result pointing to initialized pwd.
+    let pwd = unsafe { pwd.assume_init() };
+    if pwd.pw_uid == 0 {
+        return Err(format!(
+            "mesh SSH login {login:?} resolves to uid 0; refusing privileged transport"
+        ));
+    }
+    if pwd.pw_dir.is_null() {
+        return Err(format!("mesh SSH login {login:?} has no home directory"));
+    }
+    // SAFETY: pw_dir is a non-null NUL-terminated C string inside buf.
+    let home_str = unsafe { CStr::from_ptr(pwd.pw_dir) }
+        .to_str()
+        .map_err(|_| format!("mesh SSH login {login:?} home directory is not valid UTF-8"))?;
+    let home = PathBuf::from(home_str);
+    if !home.is_absolute() {
+        return Err(format!(
+            "mesh SSH login {login:?} home directory {home_str:?} is not absolute"
+        ));
+    }
+    Ok(DeliveryAccount {
+        login: login.to_owned(),
+        uid: pwd.pw_uid,
+        gid: pwd.pw_gid,
+        home,
+    })
+}
+
+fn resolve_identity_file(identity_file: &str, home: &Path) -> Result<String, String> {
+    if identity_file.is_empty() || has_unsafe_shell_chars(identity_file) {
+        return Err(format!("invalid mesh SSH identity_file {identity_file:?}"));
+    }
+    let path = if let Some(rest) = identity_file.strip_prefix("~/") {
+        home.join(rest)
+    } else if identity_file.starts_with('~') {
+        return Err(format!(
+            "mesh SSH identity_file {identity_file:?} must use \"~/\" or an absolute path"
+        ));
+    } else {
+        PathBuf::from(identity_file)
+    };
+    if !path.is_absolute() {
+        return Err(format!(
+            "mesh SSH identity_file {} is not absolute",
+            path.display()
+        ));
+    }
+    let text = path.to_str().ok_or_else(|| {
+        format!(
+            "mesh SSH identity_file {} is not valid UTF-8",
+            path.display()
+        )
+    })?;
+    if has_unsafe_shell_chars(text) {
+        return Err(format!(
+            "resolved mesh SSH identity_file {text:?} contains unsafe characters"
+        ));
+    }
+    let meta = std::fs::metadata(&path).map_err(|e| {
+        format!(
+            "mesh SSH identity {} is missing or inaccessible ({e}); provision mesh trust first",
+            path.display()
+        )
+    })?;
+    if !meta.is_file() {
+        return Err(format!(
+            "mesh SSH identity {} is not a regular file",
+            path.display()
+        ));
+    }
+    Ok(text.to_owned())
+}
+
+fn verify_host_trust(home: &Path) -> Result<(), String> {
+    let candidates = [
+        PathBuf::from("/etc/ssh/ssh_known_hosts"),
+        home.join(".ssh/known_hosts"),
+    ];
+    let present = candidates.iter().any(|path| {
+        std::fs::metadata(path)
+            .map(|meta| meta.is_file() && meta.len() > 0)
+            .unwrap_or(false)
+    });
+    if !present {
+        return Err(format!(
+            "no non-empty SSH host trust file (/etc/ssh/ssh_known_hosts or {}) is present; refusing unverified delivery",
+            home.join(".ssh/known_hosts").display()
+        ));
+    }
+    Ok(())
+}
+
+fn chown_path(path: &Path, uid: libc::uid_t, gid: libc::gid_t) -> Result<(), String> {
+    let c_path = CString::new(path.to_string_lossy().as_bytes())
+        .map_err(|_| format!("{}: path contains NUL byte", path.display()))?;
+    // SAFETY: c_path is a valid NUL-terminated path; lchown never follows symlinks.
+    if unsafe { libc::lchown(c_path.as_ptr(), uid, gid) } != 0 {
+        return Err(format!(
+            "{}: lchown to {uid}:{gid} failed: {}",
+            path.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_real_dir(path: &Path) -> Result<std::fs::Metadata, String> {
+    let meta = std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.file_type().is_dir() {
+        return Err(format!("{}: not a real directory", path.display()));
+    }
+    Ok(meta)
+}
+
+fn is_traversable_by(path: &Path, account: &DeliveryAccount) -> Result<bool, String> {
+    let meta = ensure_real_dir(path)?;
+    let mode = meta.mode();
+    let ok = (meta.uid() == account.uid && (mode & 0o100) != 0)
+        || (meta.gid() == account.gid && (mode & 0o010) != 0)
+        || (mode & 0o001) != 0;
+    Ok(ok)
+}
+
+fn verify_ancestors_traversable(dir: &Path, account: &DeliveryAccount) -> Result<(), String> {
+    for ancestor in dir.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        if !is_traversable_by(ancestor, account)? {
+            return Err(format!(
+                "staging ancestor {} is not traversable by mesh login {:?} (uid {}, gid {}); declare receiver/store directory ownership before running backups",
+                ancestor.display(),
+                account.login,
+                account.uid,
+                account.gid
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn verify_trusted_outgoing_parent(
+    outgoing: &Path,
+    account: &DeliveryAccount,
+    euid: libc::uid_t,
+) -> Result<(), String> {
+    verify_ancestors_traversable(outgoing, account)?;
+    if euid == 0 {
+        let store_dir = outgoing
+            .parent()
+            .ok_or_else(|| format!("{} has no parent store directory", outgoing.display()))?;
+        for dir in [store_dir, outgoing] {
+            let meta = ensure_real_dir(dir)?;
+            let mode = meta.mode();
+            if meta.uid() != 0 {
+                return Err(format!(
+                    "{} must be a root-owned real directory (mode 0711) before staging",
+                    dir.display()
+                ));
+            }
+            if (mode & 0o022) != 0 {
+                return Err(format!(
+                    "{} must not be group- or world-writable (mode {:04o})",
+                    dir.display(),
+                    mode & 0o7777
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cleanup_staged(staged: &Path) {
+    let _ = std::fs::set_permissions(staged, std::fs::Permissions::from_mode(0o700));
+    let _ = std::fs::remove_dir_all(staged);
+}
+
+/// Hand off minimum read-only access to the finalized unique staging directory
+/// (`root:<account.gid>` 0550 dir, 0440 files) without ever chowning shared parents
+/// or granting write access to the unprivileged transport account.
+fn handoff_staged_readonly(staged: &Path, account: &DeliveryAccount) -> Result<(), String> {
+    for entry in std::fs::read_dir(staged).map_err(|e| format!("{}: {e}", staged.display()))? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        let meta =
+            std::fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if !meta.file_type().is_file() {
+            return Err(format!(
+                "{}: refusing to hand off non-regular file",
+                path.display()
+            ));
+        }
+        chown_path(&path, 0, account.gid)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o440))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    chown_path(staged, 0, account.gid)?;
+    std::fs::set_permissions(staged, std::fs::Permissions::from_mode(0o550))
+        .map_err(|e| format!("{}: {e}", staged.display()))?;
+    Ok(())
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Debug)]
 struct Manifest {
     service: String,
@@ -357,8 +661,22 @@ struct Manifest {
     sha256: String,
 }
 
-fn digest(path: &Path) -> Result<(u64, String), String> {
-    let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+fn open_regular_nofollow(path: &Path) -> Result<std::fs::File, String> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.file_type().is_file() {
+        return Err(format!("{}: not a regular file", path.display()));
+    }
+    Ok(file)
+}
+
+fn digest_file(file: &mut std::fs::File, path: &Path) -> Result<(u64, String), String> {
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 1 << 16];
     let mut size = 0u64;
@@ -380,14 +698,37 @@ fn digest(path: &Path) -> Result<(u64, String), String> {
     Ok((size, hex))
 }
 
+fn digest(path: &Path) -> Result<(u64, String), String> {
+    let mut file = open_regular_nofollow(path)?;
+    digest_file(&mut file, path)
+}
+
+fn is_valid_stamp(stamp: &str) -> bool {
+    let bytes = stamp.as_bytes();
+    bytes.len() == 16
+        && bytes[8] == b'T'
+        && bytes[15] == b'Z'
+        && bytes[..8].iter().all(u8::is_ascii_digit)
+        && bytes[9..15].iter().all(u8::is_ascii_digit)
+}
+
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let partial = path.with_extension("partial");
-    let mut file =
-        std::fs::File::create(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
+    let partial = path.with_extension(format!("partial.{}", std::process::id()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&partial)
         .map_err(|e| format!("{}: {e}", partial.display()))?;
-    std::fs::rename(&partial, path).map_err(|e| format!("{}: {e}", path.display()))
+    let write_res = file.write_all(bytes).and_then(|()| file.sync_all());
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&partial);
+        return Err(format!("{}: {e}", partial.display()));
+    }
+    if let Err(e) = std::fs::rename(&partial, path) {
+        let _ = std::fs::remove_file(&partial);
+        return Err(format!("{}: {e}", path.display()));
+    }
+    Ok(())
 }
 
 /// Archive `source` into `directory` as `<stamp>.tar` plus its manifest; returns the archive.
@@ -397,6 +738,12 @@ pub fn snapshot(
     directory: &Path,
     stamp: &str,
 ) -> Result<PathBuf, String> {
+    if !is_valid_stamp(stamp) {
+        return Err(format!(
+            "{}: stamp {stamp:?} is not a valid UTC snapshot stamp",
+            service.name
+        ));
+    }
     if !source.is_dir() {
         return Err(format!(
             "{}: backup_source {} is not a directory",
@@ -407,9 +754,12 @@ pub fn snapshot(
     std::fs::create_dir_all(directory).map_err(|e| format!("{}: {e}", directory.display()))?;
     let name = format!("{stamp}.tar");
     let archive = directory.join(&name);
-    let partial = directory.join(format!("{name}.partial"));
-    let file =
-        std::fs::File::create(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
+    let partial = directory.join(format!("{name}.partial.{}", std::process::id()));
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&partial)
+        .map_err(|e| format!("{}: {e}", partial.display()))?;
     let mut builder = tar::Builder::new(file);
     builder.follow_symlinks(false);
     builder
@@ -435,6 +785,17 @@ pub fn snapshot(
 /// Archives in `store` that have a manifest, newest first (stamps sort by time).
 fn snapshots(store: &Path) -> Result<Vec<PathBuf>, String> {
     let mut found = Vec::new();
+    match std::fs::symlink_metadata(store) {
+        Ok(meta) if meta.file_type().is_dir() => {}
+        Ok(_) => {
+            return Err(format!(
+                "{}: store is not a real directory",
+                store.display()
+            ))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(found),
+        Err(error) => return Err(format!("{}: {error}", store.display())),
+    }
     let entries = match std::fs::read_dir(store) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(found),
@@ -444,7 +805,11 @@ fn snapshots(store: &Path) -> Result<Vec<PathBuf>, String> {
         let path = entry.map_err(|e| e.to_string())?.path();
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if let Some(archive) = name.strip_suffix(MANIFEST_SUFFIX) {
-            found.push(store.join(archive));
+            if let Some(stamp) = archive.strip_suffix(".tar") {
+                if is_valid_stamp(stamp) {
+                    found.push(store.join(archive));
+                }
+            }
         }
     }
     found.sort();
@@ -452,18 +817,36 @@ fn snapshots(store: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(found)
 }
 
-/// A snapshot is good only if its manifest parses, names this service and archive, and the
-/// archive on disk has the recorded size and digest.
-pub fn verify(service: &Service, archive: &Path) -> Result<(), String> {
+/// Open and verify a snapshot in one step, returning the verified archive descriptor rewound
+/// to offset 0 so callers can unpack the exact descriptor that was verified (no reopen race).
+fn verify_open(service: &Service, archive: &Path) -> Result<std::fs::File, String> {
     let name = archive.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let Some(stamp) = name.strip_suffix(".tar") else {
+        return Err("archive name is not a valid snapshot".into());
+    };
+    if !is_valid_stamp(stamp) || name.contains('/') {
+        return Err("archive stamp is not a valid UTC snapshot stamp".into());
+    }
     let manifest_path = archive.with_file_name(format!("{name}{MANIFEST_SUFFIX}"));
-    let raw = std::fs::read(&manifest_path).map_err(|e| format!("manifest unreadable: {e}"))?;
+    let manifest_file =
+        open_regular_nofollow(&manifest_path).map_err(|e| format!("manifest unreadable: {e}"))?;
+    let mut raw = Vec::new();
+    manifest_file
+        .take(MAX_MANIFEST_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("manifest unreadable: {e}"))?;
+    if raw.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(format!("manifest exceeds {MAX_MANIFEST_BYTES} byte limit"));
+    }
     let manifest: Manifest =
         serde_json::from_slice(&raw).map_err(|e| format!("manifest is not valid: {e}"))?;
     if manifest.service != service.name || manifest.archive != name {
         return Err("manifest belongs to another snapshot".into());
     }
-    let (size, sha256) = digest(archive).map_err(|e| format!("archive unreadable: {e}"))?;
+    let mut archive_file =
+        open_regular_nofollow(archive).map_err(|e| format!("archive unreadable: {e}"))?;
+    let (size, sha256) =
+        digest_file(&mut archive_file, archive).map_err(|e| format!("archive unreadable: {e}"))?;
     if size != manifest.size {
         return Err(format!(
             "archive is {size} bytes, manifest records {}",
@@ -473,7 +856,16 @@ pub fn verify(service: &Service, archive: &Path) -> Result<(), String> {
     if sha256 != manifest.sha256 {
         return Err("archive digest differs from the manifest".into());
     }
-    Ok(())
+    archive_file
+        .seek(SeekFrom::Start(0))
+        .map_err(|e| format!("archive seek failed: {e}"))?;
+    Ok(archive_file)
+}
+
+/// A snapshot is good only if its manifest parses, names this service and archive, and the
+/// archive on disk has the recorded size and digest.
+pub fn verify(service: &Service, archive: &Path) -> Result<(), String> {
+    verify_open(service, archive).map(|_| ())
 }
 
 /// What a restore did: the snapshot used, and each newer snapshot it refused and why.
@@ -488,29 +880,40 @@ pub struct Restored {
 /// failure leaves the destination as it was.
 pub fn restore(service: &Service, store: &Path, into: &Path) -> Result<Restored, String> {
     let name = &service.name;
-    if into.exists()
-        && std::fs::read_dir(into)
-            .map_err(|e| format!("{}: {e}", into.display()))?
-            .next()
-            .is_some()
-    {
-        return Err(format!(
-            "{name}: {} is not empty; a restore never overwrites existing state",
-            into.display()
-        ));
+    match std::fs::symlink_metadata(into) {
+        Ok(meta) if meta.file_type().is_dir() => {
+            if std::fs::read_dir(into)
+                .map_err(|e| format!("{}: {e}", into.display()))?
+                .next()
+                .is_some()
+            {
+                return Err(format!(
+                    "{name}: {} is not empty; a restore never overwrites existing state",
+                    into.display()
+                ));
+            }
+        }
+        Ok(_) => {
+            return Err(format!(
+                "{name}: {} exists and is not a real directory; refusing to overwrite",
+                into.display()
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("{}: {error}", into.display())),
     }
     let mut refused = Vec::new();
     let mut chosen = None;
     for archive in snapshots(store)? {
-        match verify(service, &archive) {
-            Ok(()) => {
-                chosen = Some(archive);
+        match verify_open(service, &archive) {
+            Ok(file) => {
+                chosen = Some((archive, file));
                 break;
             }
             Err(reason) => refused.push((archive, reason)),
         }
     }
-    let Some(archive) = chosen else {
+    let Some((archive, file)) = chosen else {
         let detail: Vec<String> = refused
             .iter()
             .map(|(path, reason)| format!("{}: {reason}", path.display()))
@@ -534,10 +937,11 @@ pub fn restore(service: &Service, store: &Path, into: &Path) -> Result<Restored,
         into.file_name().and_then(|n| n.to_str()).unwrap_or(name),
         std::process::id()
     ));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&staging)
+        .map_err(|e| format!("{}: {e}", staging.display()))?;
     let unpack = || -> Result<(), String> {
-        std::fs::create_dir(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
-        let file =
-            std::fs::File::open(&archive).map_err(|e| format!("{}: {e}", archive.display()))?;
         let mut reader = tar::Archive::new(file);
         reader.set_preserve_permissions(true);
         reader.set_preserve_mtime(true);
@@ -547,8 +951,18 @@ pub fn restore(service: &Service, store: &Path, into: &Path) -> Result<Restored,
         reader
             .unpack(&staging)
             .map_err(|e| format!("{name}: unpacking {}: {e}", archive.display()))?;
-        if into.exists() {
-            std::fs::remove_dir(into).map_err(|e| format!("{}: {e}", into.display()))?;
+        match std::fs::symlink_metadata(into) {
+            Ok(meta) if meta.file_type().is_dir() => {
+                std::fs::remove_dir(into).map_err(|e| format!("{}: {e}", into.display()))?;
+            }
+            Ok(_) => {
+                return Err(format!(
+                    "{name}: {} is not a real directory; refusing to overwrite",
+                    into.display()
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{}: {error}", into.display())),
         }
         std::fs::rename(&staging, into).map_err(|e| format!("{}: {e}", into.display()))
     };
@@ -560,7 +974,8 @@ pub fn restore(service: &Service, store: &Path, into: &Path) -> Result<Restored,
 }
 
 /// Remove verified snapshots beyond `keep`, and unverifiable ones older than the newest
-/// good one. With no good snapshot nothing is removed. Returns the removed archives.
+/// good one. With no good snapshot nothing is removed. Unowned/orphan files without a
+/// manifest are never deleted. Returns the removed archives.
 pub fn prune(service: &Service, store: &Path) -> Result<Vec<PathBuf>, String> {
     let mut good = 0usize;
     let mut doomed = Vec::new();
@@ -651,21 +1066,75 @@ pub fn run(command: &StatefulBackupCommand) -> Result<(), String> {
                 );
                 return Ok(());
             }
-            let staged = config.store_dir.join(".outgoing").join(&service.name);
-            let _ = std::fs::remove_dir_all(&staged);
+            validate_peer_host(&peer.host).map_err(|e| format!("{name}: {e}"))?;
+            let account =
+                resolve_login_account(&config.login).map_err(|e| format!("{name}: {e}"))?;
+            // SAFETY: geteuid has no preconditions and cannot fail.
+            let euid = unsafe { libc::geteuid() };
+            if euid != 0 && euid != account.uid {
+                return Err(format!(
+                    "{name}: running as uid {euid}, cannot deliver as mesh login {:?} (uid {})",
+                    account.login, account.uid
+                ));
+            }
+            let identity_file = resolve_identity_file(&config.identity_file, &account.home)
+                .map_err(|e| format!("{name}: {e}"))?;
+            verify_host_trust(&account.home).map_err(|e| format!("{name}: {e}"))?;
+            let outgoing = config.store_dir.join(".outgoing");
+            verify_trusted_outgoing_parent(&outgoing, &account, euid)
+                .map_err(|e| format!("{name}: {e}"))?;
             let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
-            let archive = snapshot(service, &service.backup_source, &staged, &stamp)?;
-            let argv = config.rsync_argv(service, &peer, &staged);
-            let status = std::process::Command::new(&argv[0])
-                .args(&argv[1..])
+            let staged =
+                outgoing.join(format!("{}-{}-{}", service.name, std::process::id(), stamp));
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&staged)
+                .map_err(|e| {
+                    format!("{name}: creating private staging {}: {e}", staged.display())
+                })?;
+            let archive = match snapshot(service, &service.backup_source, &staged, &stamp) {
+                Ok(archive) => archive,
+                Err(error) => {
+                    cleanup_staged(&staged);
+                    return Err(error);
+                }
+            };
+            if euid == 0 {
+                if let Err(error) = handoff_staged_readonly(&staged, &account) {
+                    cleanup_staged(&staged);
+                    return Err(format!("{name}: {error}"));
+                }
+            }
+            let argv = config.rsync_argv_with_identity(service, &peer, &staged, &identity_file);
+            let mut cmd = std::process::Command::new(&argv[0]);
+            cmd.args(&argv[1..])
+                .env("HOME", &account.home)
+                .env("USER", &account.login)
+                .env("LOGNAME", &account.login);
+            if euid == 0 {
+                // CommandExt::uid clears supplementary groups before dropping uid.
+                cmd.gid(account.gid).uid(account.uid);
+                // SAFETY: only inspect the group count after the drop. No allocation or locks.
+                unsafe {
+                    cmd.pre_exec(|| match libc::getgroups(0, std::ptr::null_mut()) {
+                        0 => Ok(()),
+                        -1 => Err(std::io::Error::last_os_error()),
+                        _ => Err(std::io::Error::from_raw_os_error(libc::EPERM)),
+                    });
+                }
+            }
+            let status = cmd
                 .status()
                 .map_err(|e| format!("{name}: {}: {e}", argv[0]));
             // The staged copy is removed either way: it is on the holding Blade.
-            let _ = std::fs::remove_dir_all(&staged);
+            cleanup_staged(&staged);
             if !status?.success() {
                 return Err(format!(
-                    "{name}: delivery to {} failed; no backup was written",
-                    peer.node
+                    "{name}: delivery to {} ({}:{}) failed (receiver store {} unavailable or SSH trust rejected); no backup was written",
+                    peer.node,
+                    peer.host,
+                    peer.port,
+                    config.store(service).display()
                 ));
             }
             println!(

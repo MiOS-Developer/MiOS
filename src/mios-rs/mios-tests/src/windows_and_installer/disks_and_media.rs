@@ -107,7 +107,9 @@ impl Stick {
     fn bash(&self, args: &[&str], volumes: &[(&str, &str)]) -> Run {
         let path = format!("{}:{}", self.at("bin").display(), self.at("farm").display());
         let run = run("bash").args(args).dir(self.0.path());
-        let run = run.env("PATH", path).env("ROOT", repo());
+        // Without links: the calls it logs name files below it.
+        let root = repo().canonicalize().unwrap();
+        let run = run.env("PATH", path).env("ROOT", root);
         let volumes = volumes.iter();
         volumes.fold(run, |run, (name, dir)| run.env(name, self.at(dir)))
     }

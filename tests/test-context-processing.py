@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 # AI-hint: Automated unit test suite for MiOS Context & Prompt Processing domain (task_3353 / GATECAT-01).
-# AI-related: usr/lib/mios/agent-pipe/context_compactor.py, usr/lib/mios/agent-pipe/mios_pipe/context/ctxpack.py, usr/libexec/mios/prompt/pruning.py, usr/lib/mios/agent-pipe/mios_pipe/routing/turn.py
+# AI-related: usr/lib/mios/agent-pipe/mios_pipe/context/ctxpack.py, usr/libexec/mios/prompt/pruning.py, usr/lib/mios/agent-pipe/mios_pipe/routing/turn.py
 """Automated unit test suite for MiOS Context & Prompt Processing.
 
 Consolidates:
-- Semantic context compaction & invariant retention (test-context-compactor)
 - Priority context window packing & needle heuristics (test-context-trim)
 - Contextual prompt compression, code syntax preservation & CLI (test-prompt-pruning)
 - Chain-of-thought <think> reasoning tag stripping (test-think-stripper)
@@ -33,7 +32,6 @@ except ImportError:
 # Resolve prompt pruning path
 sys.path.insert(0, os.path.join(_ROOT, "usr", "libexec", "mios", "prompt"))
 
-from context_compactor import ContextCompactor, ConversationTurn
 from mios_pipe.context.ctxpack import pack
 from mios_pipe.routing.turn import _strip_think_tags, _split_think_tags
 
@@ -49,37 +47,6 @@ except ImportError:
         _spec.loader.exec_module(pruning)
     else:
         raise
-
-
-class TestContextCompactor(unittest.TestCase):
-    """Automated unit test suite for MiOS Context Compactor."""
-
-    def setUp(self):
-        self.compactor = ContextCompactor(max_context_tokens=8192, dry_run=True)
-
-    def test_pinned_invariants_preservation(self):
-        """Test pinned system invariants and architectural rules are strictly preserved."""
-        turns = [
-            ConversationTurn("system", "LAW: USR-OVER-ETC", 300, is_pinned=True),
-            ConversationTurn("user", "Hello world", 100, is_pinned=False),
-            ConversationTurn("assistant", "Hi", 100, is_pinned=False),
-        ]
-        res = self.compactor.compact_dialog(turns)
-        self.assertEqual(res.pinned_invariants_count, 1)
-        self.assertIn("Preserved 1 pinned system rules", res.recap_summary)
-
-    def test_100k_token_dialog_compaction_retains_constraints(self):
-        """Test long-horizon dialog compaction retains 100% of injected constraints."""
-        turns = [
-            ConversationTurn("system", "LAW: USR-OVER-ETC", 500, is_pinned=True),
-            ConversationTurn("user", "CONSTRAINT: Secret token is 9988", 200, is_pinned=False),
-            ConversationTurn("assistant", "Working on task...", 4000, is_pinned=False),
-            ConversationTurn("user", "CONSTRAINT: Never format NVMe", 200, is_pinned=False),
-            ConversationTurn("assistant", "Done.", 4000, is_pinned=False),
-        ]
-        res = self.compactor.compact_dialog(turns)
-        self.assertEqual(len(res.retained_constraint_keys), 3)
-        self.assertLess(res.compacted_token_count, res.original_token_count)
 
 
 class TestContextTrim(unittest.TestCase):

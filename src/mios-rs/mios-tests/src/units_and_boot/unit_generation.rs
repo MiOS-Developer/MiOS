@@ -298,8 +298,10 @@ const CASES: &[Case] = &[
         let body = gate.split("\ncheck_units_generated() {").nth(1).unwrap();
         let body = body.split("\n}\n").next().unwrap();
         let dir = tempfile::tempdir()?;
+        const TWINS: &str = "tools/check-unit-duplicates.sh";
+        let root = dir.path().display();
         let script = format!(
-            "ROOT=/tree\n_violation() {{ echo \"VIOLATION $*\"; }}\n_violations_from() {{ echo \"VIOLATION $*\"; }}\n_unit_gen_bin() {{ [ -x \"$BIN\" ] && echo \"$BIN\"; }}\ncheck() {{{body}\n}}\ncheck"
+            "ROOT='{root}'\n_violation() {{ echo \"VIOLATION $*\"; }}\n_violations_from() {{ echo \"VIOLATION $*\"; }}\n_unit_gen_bin() {{ [ -x \"$BIN\" ] && echo \"$BIN\"; }}\ncheck() {{{body}\n}}\ncheck"
         );
         let check = || {
             let run = run("bash")
@@ -313,12 +315,29 @@ const CASES: &[Case] = &[
             stand_in(dir.path(), "generator", &body);
         };
         stub("exit 0");
+        let missing = format!("{TWINS} is missing");
+        has(&check()?, &["VIOLATION", &missing])?;
+        stand_in(dir.path(), TWINS, text(TWINS));
+        let shipped = dir.path().join("usr/share/mios/systemd/a.service");
+        write(&shipped, "[Unit]\n");
+        let twin = dir.path().join("usr/lib/systemd/system/a.service");
+        write(&twin, "[Unit]\n");
         lacks(&check()?, &["VIOLATION"])?;
+        write(&twin, "[Unit]\n# edited\n");
+        has(
+            &check()?,
+            &["VIOLATION", "diverged unit copies: usr/share/mios/systemd/a.service != usr/lib/systemd/system/a.service"],
+        )?;
+        write(&twin, "[Unit]\n");
         stub("echo DRIFTED x.timer; exit 1");
         let said = check()?;
         has(
             &said,
-            &["VIOLATION", "--check --root /tree", "DRIFTED x.timer"],
+            &[
+                "VIOLATION",
+                &format!("--check --root {root}"),
+                "DRIFTED x.timer",
+            ],
         )?;
         lacks(&said, &["MIOS_PORTS_HERMES"])
     }),

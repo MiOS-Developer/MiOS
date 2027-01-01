@@ -27,7 +27,8 @@ The native target compile/link and separate ABI verification completed,
 including dynamic-symbol and feature-header parity. Archive/source
 provenance and matching Qt license files must be retained. Binary package
 assembly requires the original isolated builder, exact reviewed files at
-/receipts/qt-hdr-stage and receipts at /receipts, and the checked recipe.
+/receipts/qt-hdr-stage and receipts at /receipts, and the checked recipe
+in its MiOS checkout with a built miosd (or MIOS_MIOSD_BIN naming one).
 Run only after a separately authorized packaging resource window:
 
     bash package-qt-private.sh

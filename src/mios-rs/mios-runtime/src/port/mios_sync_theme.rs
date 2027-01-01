@@ -34,6 +34,8 @@ fn start(argv: &[&str], environment: &[(&str, &Path)], quiet: Quiet) -> Outcome<
             command
         }
     };
+    // A unit or a key binding starts this: no tool may wait for a terminal.
+    command.stdin(Stdio::null());
     if quiet == Quiet::Output {
         command.stdout(Stdio::null());
     }

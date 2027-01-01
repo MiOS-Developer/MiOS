@@ -17,6 +17,7 @@ ProtectHome=yes
 ReadWritePaths=/etc/userdb /var/lib/mios
 StateDirectory=mios
 ConfigurationDirectory=userdb
+ConfigurationDirectoryMode=0700
 
 [Install]
 WantedBy=multi-user.target

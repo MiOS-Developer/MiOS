@@ -246,17 +246,33 @@ fn raster(data: &[u8], ico: bool) -> Outcome<Vec<u8>> {
     if data.len() > MAX_BYTES {
         return Err("size".into());
     }
-    let mut image = if ico && data.starts_with(ICO_MAGIC) {
+    let image = if ico && data.starts_with(ICO_MAGIC) {
         ico_pixels(data).ok_or("not a usable ICO")?
     } else {
-        let mut image = png_pixels(data)?.into_rgba8();
-        // As before, a key colour of a 2 or 4-bit greyscale picture counts only when it is black.
-        if matches!(data.get(24..26), Some([2 | 4, 0])) {
-            let shades = image.pixels_mut().filter(|pixel| pixel[0] != 0);
-            shades.for_each(|pixel| pixel[3] = 255);
-        }
-        image
+        png_rgba(data)?
     };
+    Ok(small_png(image)?.0)
+}
+
+/// An untrusted still PNG as a PNG of at most `MAX_RASTER` a side without its text and other extras, and its size.
+pub fn png_icon(data: &[u8]) -> Outcome<(Vec<u8>, (u32, u32))> {
+    if png::PngDecoder::new(Cursor::new(data))?.is_apng()? {
+        return Err("animated source PNG".into());
+    }
+    small_png(png_rgba(data)?)
+}
+
+fn png_rgba(data: &[u8]) -> Outcome<RgbaImage> {
+    let mut image = png_pixels(data)?.into_rgba8();
+    // As before, a key colour of a 2 or 4-bit greyscale picture counts only when it is black.
+    if matches!(data.get(24..26), Some([2 | 4, 0])) {
+        let shades = image.pixels_mut().filter(|pixel| pixel[0] != 0);
+        shades.for_each(|pixel| pixel[3] = 255);
+    }
+    Ok(image)
+}
+
+fn small_png(mut image: RgbaImage) -> Outcome<(Vec<u8>, (u32, u32))> {
     let (width, height) = image.dimensions();
     if width.max(height) > MAX_RASTER {
         // Averaging colours weighted by alpha keeps hidden colours out of the edges.
@@ -290,7 +306,7 @@ fn raster(data: &[u8], ico: bool) -> Outcome<Vec<u8>> {
     if out.len() > MAX_BYTES {
         return Err("normalized size".into());
     }
-    Ok(out)
+    Ok((out, image.dimensions()))
 }
 
 fn asset_name(id: &str, sha: &str) -> String {

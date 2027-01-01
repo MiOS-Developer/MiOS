@@ -803,6 +803,10 @@ mod tests {
                 json!("Localhost, mios-hermes,, a.example."),
                 "a.example. localhost mios-hermes",
             ),
+            (
+                json!("mios-hermes, , explicit-override.example,"),
+                "explicit-override.example mios-hermes",
+            ),
             (json!("fe80::1%eth0"), "fe80::1%eth0"),
             (json!("1.2.3"), "1.2.3"),
             (json!("a.b"), "a.b"),

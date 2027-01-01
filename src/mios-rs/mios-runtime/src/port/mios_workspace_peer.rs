@@ -5,6 +5,7 @@ use regex::Regex;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     fs,
     io::{BufRead, BufReader, Read, Write},
     os::{
@@ -67,10 +68,13 @@ fn read_json(path: &Path) -> Outcome<Value> {
 }
 
 fn write_private(path: &Path, data: &Value) -> Outcome<()> {
-    let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    let directory = path.parent().unwrap_or(Path::new("."));
+    // The temporary file is made with mode 0600.
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
     file.write_all(data.to_string().as_bytes())?;
+    file.as_file().sync_all()?;
     file.persist(path)?;
-    Ok(())
+    Ok(fs::File::open(directory)?.sync_all()?)
 }
 
 // --- local build activity ---
@@ -286,28 +290,49 @@ fn generation_base(id: &str) -> &str {
 
 /// No single live workspace head to exchange mail for; one may open later.
 #[derive(Debug)]
-struct HeadMissing(&'static str);
+struct HeadMissing {
+    /// The word the status receipt gives for it.
+    reason: &'static str,
+    text: String,
+}
+
+fn head_missing(
+    reason: &'static str,
+    text: impl Into<String>,
+) -> Box<dyn std::error::Error + Send + Sync> {
+    let text = text.into();
+    HeadMissing { reason, text }.into()
+}
 
 impl std::fmt::Display for HeadMissing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.0)
+        f.write_str(&self.text)
     }
 }
 
 impl std::error::Error for HeadMissing {}
 
-/// `find()` once a workspace head exists. Its absence is normal and is reported once.
-fn wait_for<T>(mut find: impl FnMut() -> Outcome<T>, place: &str, pause: Duration) -> Outcome<T> {
+/// `find()` once a workspace head exists. Its absence is normal: `waiting` hears the reason each
+/// time, the log once.
+fn wait_for<T>(
+    mut find: impl FnMut() -> Outcome<T>,
+    place: &str,
+    pause: Duration,
+    waiting: impl Fn(&'static str),
+) -> Outcome<T> {
     let mut reported = false;
     loop {
-        match find() {
-            Err(error) if error.is::<HeadMissing>() => {
-                if !reported {
-                    eprintln!("waiting for a workspace head on {place}: {error}");
-                    reported = true;
-                }
-            }
-            found => return found,
+        let error = match find() {
+            Ok(found) => return Ok(found),
+            Err(error) => error,
+        };
+        let Some(missing) = error.downcast_ref::<HeadMissing>() else {
+            return Err(error);
+        };
+        waiting(missing.reason);
+        if !reported {
+            eprintln!("waiting for a workspace head on {place}: {missing}");
+            reported = true;
         }
         std::thread::sleep(pause);
     }
@@ -318,21 +343,34 @@ fn current_head(expected: &str, state: &Value, now: u64) -> Outcome<String> {
     let agents = state["agents"]
         .as_object()
         .ok_or("relay state has no agents")?;
-    let choices: Vec<&String> = agents
+    let base = generation_base(expected);
+    let roots: Vec<&String> = agents
         .iter()
-        .filter(|(who, row)| {
-            named(who)
-                && generation_base(who) == generation_base(expected)
-                && !truthy(&row["parent_agent_id"])
-                && live(row, now)
-        })
+        .filter(|(who, row)| named(who) && !truthy(&row["parent_agent_id"]) && live(row, now))
         .map(|(who, _)| who)
         .collect();
+    let family = |who: &&&String| generation_base(who) == base;
+    let choices: Vec<&String> = roots.iter().filter(family).copied().collect();
     match choices[..] {
-        _ if choices.iter().any(|who| *who == expected) => Ok(expected.into()),
-        [one] => Ok(one.clone()),
-        _ => Err(HeadMissing("workspace head missing or ambiguous").into()),
+        _ if choices.iter().any(|who| *who == expected) => return Ok(expected.into()),
+        [one] => return Ok(one.clone()),
+        [] => {}
+        _ => {
+            let text = "workspace head ambiguous";
+            return Err(head_missing("local_head_ambiguous", text));
+        }
     }
+    let heads = roots.iter().filter(|who| who.starts_with("head-"));
+    let other: BTreeSet<&str> = heads.map(|who| generation_base(who)).collect();
+    if other.is_empty() {
+        let text = "workspace head missing or ambiguous";
+        return Err(head_missing("local_head_missing", text));
+    }
+    let other = other.into_iter().collect::<Vec<_>>().join(", ");
+    Err(head_missing(
+        "local_head_family_mismatch",
+        format!("configured head family {base} does not match live local head family {other}"),
+    ))
 }
 
 fn public_turns(members: &Map<String, Value>, launches: &[Value]) -> Value {
@@ -530,6 +568,8 @@ fn lease(key: &Path) -> Outcome<String> {
     Ok(fs::read_to_string(key)?)
 }
 
+const ROTATED: &str = "workspace rotated; reconnect";
+
 struct Endpoint {
     head: String,
     peer: String,
@@ -616,7 +656,7 @@ impl Endpoint {
             .map(|path| read_json(&path))
             .collect::<Outcome<Vec<_>>>()?;
         if current_head(&self.head, &state, now())? != self.head {
-            return Err("workspace rotated; reconnect".into());
+            return Err(ROTATED.into());
         }
         self.members = roster(&state, &self.head, &launches, now())?;
         // Worker notes all go to the local head, whose inbox every transport reads: keep only
@@ -647,7 +687,8 @@ impl Endpoint {
         }))
     }
 
-    fn ingest(&mut self, packet: &Value) -> Outcome<()> {
+    /// Take one packet in. False: the peer named no members to exchange notes with.
+    fn ingest(&mut self, packet: &Value) -> Outcome<bool> {
         self.targets.clear();
         if packet["head"] != self.peer.as_str() || packet["peer"] != self.head.as_str() {
             return Err("unexpected workspace generation".into());
@@ -656,7 +697,7 @@ impl Endpoint {
         let remote = &packet["members"];
         let peers = remote.as_object().ok_or("peer packet has no members")?;
         if self.members.is_empty() || remote[&self.peer] != "head" {
-            return Ok(());
+            return Ok(false);
         }
         self.targets = peers.keys().cloned().collect();
         self.targets_from = Instant::now();
@@ -682,7 +723,7 @@ impl Endpoint {
             }
         }
         if self.notes.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
         let taken = packet["accepted"]
             .as_array()
@@ -699,7 +740,67 @@ impl Endpoint {
             self.route["sent"][mid] = now.into();
             eprintln!("transport accepted {mid}");
         }
-        self.save("route", &self.route)
+        self.save("route", &self.route)?;
+        Ok(true)
+    }
+}
+
+// --- the link's status ---
+
+/// What the status receipt of a link says about it. It holds no secret.
+struct Link<'a> {
+    directory: &'a Path,
+    /// The configured heads, until the live ones are known.
+    head: &'a str,
+    peer: &'a str,
+    ssh: &'a str,
+    port: i64,
+    destination: &'a str,
+}
+
+impl Link<'_> {
+    fn native(&self) -> bool {
+        NATIVE_SSH.contains(&self.ssh)
+    }
+
+    fn broken(&self) -> &'static str {
+        match self.native() {
+            true => "native_ssh_unverified",
+            false => "ssh_auth_or_connect_failed",
+        }
+    }
+
+    /// Write the private receipt. A receipt that cannot be written does not end the link.
+    fn record(&self, state: &str, reason: &str) {
+        if !self.directory.is_dir() {
+            return;
+        }
+        let family = generation_base(self.peer);
+        let gateway = format!("peer-status-{}", &digest(family)[..16]);
+        let host = self
+            .destination
+            .split_once('@')
+            .map_or("", |(_, host)| host);
+        let host = matches("[a-zA-Z0-9.-]{1,128}", host).then_some(host);
+        let status = json!({
+            "schema": "mios.workspace.peer_status.v1",
+            "gateway": gateway,
+            "local_family": generation_base(self.head),
+            "local_head": self.head,
+            "peer_family": family,
+            "peer_head": self.peer,
+            "state": state,
+            "reason": reason,
+            "transport": if self.native() { "tailscale-ssh" } else { "openssh" },
+            "destination_host": host.unwrap_or_default(),
+            "port": self.port,
+            "local_host": hostname().chars().take(128).collect::<String>(),
+            "sampled": now(),
+        });
+        let path = self.directory.join(format!("{gateway}.json"));
+        if let Err(error) = write_private(&path, &status) {
+            eprintln!("workspace peer status not written: {error}");
+        }
     }
 }
 
@@ -758,6 +859,27 @@ fn receive(stream: &mut BufReader<impl Read + AsRawFd>, end: Option<Instant>) ->
     Ok(serde_json::from_slice(&line)?)
 }
 
+fn validate_target(ssh: &str, port: i64, destination: &str) -> Outcome<()> {
+    if !Path::new(ssh).is_absolute() {
+        return Err("workspace peer SSH client must be an absolute path".into());
+    }
+    if !(1..=65535).contains(&port) {
+        return Err("invalid workspace peer SSH port".into());
+    }
+    if !matches(r"[a-z_][a-z0-9_-]*@[a-zA-Z0-9.-]+", destination) {
+        return Err("invalid workspace peer destination".into());
+    }
+    let label = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
+    let (user, host) = destination.split_once('@').unwrap_or_default();
+    let full = || matches(&format!(r"{label}\.{label}\.ts\.net"), host);
+    if NATIVE_SSH.contains(&ssh) && (port != 22 || user == "root" || !full()) {
+        return Err(
+            "native Tailscale SSH needs a non-root user, full MagicDNS name and port 22".into(),
+        );
+    }
+    Ok(())
+}
+
 /// The command that starts this program on the peer. `status` stands in for `tailscale status --json`.
 fn ssh_command(
     ssh: &str,
@@ -765,9 +887,7 @@ fn ssh_command(
     destination: &str,
     status: Option<Value>,
 ) -> Outcome<Vec<String>> {
-    if !matches(r"[a-z_][a-z0-9_-]*@[a-zA-Z0-9.-]+", destination) {
-        return Err("invalid workspace peer destination".into());
-    }
+    validate_target(ssh, port, destination)?;
     let options = [
         "-T",
         "-oBatchMode=yes",
@@ -784,13 +904,7 @@ fn ssh_command(
             &["-p", &port.to_string(), destination, REMOTE],
         ]));
     }
-    let label = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
-    let (user, host) = destination.split_once('@').unwrap_or_default();
-    if port != 22 || user == "root" || !matches(&format!(r"{label}\.{label}\.ts\.net"), host) {
-        return Err(
-            "native Tailscale SSH needs a non-root user, full MagicDNS name and port 22".into(),
-        );
-    }
+    let (_, host) = destination.split_once('@').unwrap_or_default();
     let status = match status {
         Some(status) => status,
         None => {
@@ -847,6 +961,8 @@ fn ssh_command(
     ]))
 }
 
+const WRONG_PEER: &str = "unexpected peer identity";
+
 fn resolve_remote(command: &[String], expected: &str, native: bool) -> Outcome<String> {
     let mut argv: Vec<&str> = command.iter().map(String::as_str).collect();
     argv.extend(["--resolve", expected]);
@@ -861,19 +977,21 @@ fn resolve_remote(command: &[String], expected: &str, native: bool) -> Outcome<S
         return Err(failed("timed out".into()).into());
     }
     if done.code == NO_HEAD {
-        return Err(HeadMissing("the peer has no live workspace head").into());
+        let text = "the peer has no live workspace head";
+        return Err(head_missing("peer_head_missing", text));
     }
     if done.code != 0 {
         return Err(failed(format!("status {}", done.code)).into());
     }
     let remote = String::from_utf8_lossy(&done.stdout).trim().to_owned();
     if !named(&remote) || generation_base(&remote) != generation_base(expected) {
-        return Err("unexpected peer identity".into());
+        return Err(WRONG_PEER.into());
     }
     Ok(remote)
 }
 
-fn connect(command: &[String], native: bool, endpoint: &mut Endpoint) -> Outcome<()> {
+fn connect(command: &[String], link: &Link, endpoint: &mut Endpoint) -> Outcome<()> {
+    let native = link.native();
     let mut child = Command::new(&command[0])
         .args(&command[1..])
         .stdin(Stdio::piped())
@@ -888,18 +1006,24 @@ fn connect(command: &[String], native: bool, endpoint: &mut Endpoint) -> Outcome
         return Err("no pipe to the workspace peer".into());
     };
     let mut from = BufReader::new(from);
-    let mut exchange = || -> Outcome<()> {
+    let mut exchange = || -> Outcome<bool> {
         let packet = endpoint.snapshot()?;
         let end = native.then(|| Instant::now() + Duration::from_secs(20));
         send(&mut to, &packet, end)?;
         endpoint.ingest(&receive(&mut from, end)?)
     };
     let error = loop {
-        if let Err(error) = exchange() {
-            break error;
+        match exchange() {
+            Ok(true) => link.record("ready", "connected"),
+            Ok(false) => link.record("waiting_peer_head", "peer_head_missing"),
+            Err(error) => break error,
         }
         std::thread::sleep(Duration::from_secs(5));
     };
+    match error.to_string() == ROTATED {
+        true => link.record("reconnecting", "workspace_rotated"),
+        false => link.record("transport_error", link.broken()),
+    }
     if native {
         let _ = child.kill();
     }
@@ -911,7 +1035,8 @@ fn connect(command: &[String], native: bool, endpoint: &mut Endpoint) -> Outcome
 fn resolve(expected: &str, directory: &Path) -> Outcome<String> {
     let state = directory.join("state.json");
     if !state.try_exists()? {
-        return Err(HeadMissing("no agent has registered on this relay yet").into());
+        let text = "no agent has registered on this relay yet";
+        return Err(head_missing("local_head_missing", text));
     }
     current_head(expected, &read_json(&state)?, now())
 }
@@ -1001,30 +1126,61 @@ fn exchange(options: Options) -> Outcome<()> {
             send(&mut std::io::stdout(), &local, None)?;
         }
     }
-    let mut command = ssh_command(&options.ssh, options.port, &options.connect, None)?;
-    let native = NATIVE_SSH.contains(&options.ssh.as_str());
+    validate_target(&options.ssh, options.port, &options.connect)?;
+    let link = Link {
+        directory: &directory,
+        head: pinned,
+        peer,
+        ssh: &options.ssh,
+        port: options.port,
+        destination: &options.connect,
+    };
+    let native = link.native();
     if native {
         // The wrapper looks ssh up on PATH; no other thread runs yet.
         std::env::set_var("PATH", "/usr/bin:/bin");
     }
     std::thread::spawn(sample_builds);
-    let here = || {
+    let here = |link: &Link| {
         wait_for(
             || resolve(pinned, &directory),
             "this machine",
             cadence("head_interval_s")?,
+            |reason| link.record("waiting_local_head", reason),
         )
     };
-    here()?;
+    let head = here(&link)?;
+    let link = Link {
+        head: &head,
+        ..link
+    };
+    // The peer is checked now, not before a wait for the local head that can last hours.
+    let mut command = ssh_command(&options.ssh, options.port, &options.connect, None)
+        .inspect_err(|_| link.record("transport_error", link.broken()))?;
     let remote = wait_for(
         || resolve_remote(&command, peer, native),
         &options.connect,
         cadence("health_interval_s")?,
-    )?;
+        |reason| link.record("waiting_peer_head", reason),
+    )
+    .inspect_err(|error| match error.to_string() == WRONG_PEER {
+        true => link.record("transport_error", "peer_identity_mismatch"),
+        false => link.record("transport_error", link.broken()),
+    })?;
     // The local head can rotate while the peer is waited for.
-    let mut endpoint = Endpoint::new(here()?, remote.clone())?;
-    command.extend([remote, endpoint.head.clone()]);
-    connect(&command, native, &mut endpoint)
+    let head = here(&Link {
+        head: pinned,
+        peer: &remote,
+        ..link
+    })?;
+    let mut endpoint = Endpoint::new(head.clone(), remote.clone())?;
+    let link = Link {
+        head: &head,
+        peer: &remote,
+        ..link
+    };
+    command.extend([remote.clone(), head.clone()]);
+    connect(&command, &link, &mut endpoint)
 }
 
 fn main(args: &[String]) -> i32 {
@@ -1108,6 +1264,17 @@ mod tests {
         ] {
             refused(port, to, good.clone());
         }
+        for (ssh, port, to) in [
+            ("ssh", 22, "user@node"),
+            ("/usr/bin/ssh", 0, "user@node"),
+            ("/usr/bin/ssh", 65536, "user@node"),
+            ("/usr/bin/ssh", 22, "node"),
+        ] {
+            assert!(
+                ssh_command(ssh, port, to, None).is_err(),
+                "{ssh} {to}:{port}"
+            );
+        }
         refused(22, to, json!({}));
         refused(22, to, json!({"Peer": {"a": peer, "b": peer}}));
         for (key, value) in [
@@ -1184,6 +1351,15 @@ mod tests {
         let head = |pinned: &str, state: &Value, now| current_head(pinned, state, now).ok();
         assert_eq!(head(gone, &state, 30).as_deref(), Some(one));
         assert_eq!(head(one, &state, 100), None);
+        let why = |pinned: &str, state: &Value, now| {
+            let error = current_head(pinned, state, now).unwrap_err();
+            error.downcast_ref::<HeadMissing>().unwrap().reason
+        };
+        assert_eq!(why(one, &state, 100), "local_head_missing");
+        assert_eq!(
+            why("head-new-11111111", &state, 30),
+            "local_head_family_mismatch"
+        );
 
         state["agents"]["w"]["parent_agent_id"] = one.into();
         let launches = [
@@ -1198,6 +1374,7 @@ mod tests {
 
         state["agents"][two] = row;
         assert_eq!(head(gone, &state, 30), None);
+        assert_eq!(why(gone, &state, 30), "local_head_ambiguous");
         assert_eq!(head(one, &state, 30).as_deref(), Some(one));
         state["agents"][one]["runtime_start"] = 1.into();
         assert_eq!(head(one, &state, 30).as_deref(), Some(two));
@@ -1253,10 +1430,15 @@ mod tests {
         let mut answers = [None, None, Some("head")].into_iter();
         let find = || {
             let answer = answers.next().unwrap();
-            answer.ok_or_else(|| HeadMissing("none").into())
+            answer.ok_or_else(|| head_missing("why", "none"))
         };
-        assert_eq!(wait_for(find, "here", Duration::ZERO).unwrap(), "head");
-        let broken = wait_for(|| Err::<(), _>("broken".into()), "here", Duration::ZERO);
+        let heard = std::cell::RefCell::new(Vec::new());
+        let waiting = |reason| heard.borrow_mut().push(reason);
+        let found = wait_for(find, "here", Duration::ZERO, waiting).unwrap();
+        assert_eq!((found, heard.take()), ("head", vec!["why", "why"]));
+        let broken = || Err::<(), _>("broken".into());
+        let broken = wait_for(broken, "here", Duration::ZERO, waiting);
+        assert!(heard.take().is_empty());
         assert_eq!(broken.unwrap_err().to_string(), "broken");
 
         let (from, mut to) = std::io::pipe().unwrap();
@@ -1312,10 +1494,10 @@ mod tests {
         let mut odd = packet(b, a, "head");
         odd["members"] = json!([b]);
         assert!(endpoint.ingest(&odd).is_err());
-        endpoint.ingest(&packet(b, a, "task")).unwrap();
+        assert!(!endpoint.ingest(&packet(b, a, "task")).unwrap());
         let record = root.join("peer-x-members.json");
         assert!(!record.exists() && endpoint.targets.is_empty());
-        endpoint.ingest(&packet(b, a, "head")).unwrap();
+        assert!(endpoint.ingest(&packet(b, a, "head")).unwrap());
         assert_eq!(read_json(&record).unwrap()["members"], json!({b: "head"}));
         assert_eq!(endpoint.targets, [b]);
         assert_eq!(mode(&record), 0o600);
@@ -1337,5 +1519,52 @@ mod tests {
             let ids: Vec<&Value> = sent.iter().map(|note| &note["mid"]).collect();
             assert_eq!(ids, offered, "members named {age}s ago");
         }
+    }
+    #[test]
+    fn a_link_leaves_a_private_status_without_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = Link {
+            directory: dir.path(),
+            head: "head-a-11111111",
+            peer: "head-b-22222222",
+            ssh: "/usr/bin/ssh",
+            port: 8100,
+            destination: "user@node.example",
+        };
+        link.record("ready", "connected");
+        let name = format!("peer-status-{}.json", &digest("head-b")[..16]);
+        let path = dir.path().join(name);
+        let mut held = read_json(&path).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        assert!(held["sampled"].take().as_u64().unwrap() <= now());
+        assert_eq!(
+            held,
+            json!({
+                "schema": "mios.workspace.peer_status.v1", "gateway": path.file_stem().unwrap().to_str(),
+                "local_family": "head-a", "local_head": "head-a-11111111", "peer_family": "head-b",
+                "peer_head": "head-b-22222222", "state": "ready", "reason": "connected",
+                "transport": "openssh", "destination_host": "node.example", "port": 8100,
+                "local_host": hostname(), "sampled": null,
+            })
+        );
+        // The next head of the same family takes over the same receipt.
+        let native = Link {
+            peer: "head-b-33333333",
+            ssh: TAILSCALE,
+            destination: "user@a/b?secret",
+            ..link
+        };
+        native.record("transport_error", native.broken());
+        let held = read_json(&path).unwrap();
+        assert_eq!(held["reason"], "native_ssh_unverified");
+        assert_eq!(held["transport"], "tailscale-ssh");
+        assert_eq!(held["destination_host"], "");
+        let absent = dir.path().join("absent");
+        let nowhere = Link {
+            directory: &absent,
+            ..native
+        };
+        nowhere.record("ready", "connected");
+        assert!(!absent.exists());
     }
 }

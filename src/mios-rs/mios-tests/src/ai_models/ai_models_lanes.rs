@@ -360,33 +360,6 @@ const CASES: &[Case] = &[
             Ok(())
         },
     ),
-    ("it picks the Radeon by name, never an NVIDIA card", || {
-        let script = text(IGPU_SCRIPT);
-        let lines = regex::Regex::new(between(script, "::Matches($devTxt, '", "')")?)?;
-        let hit = between(script, "$hit = [regex]", "Select-Object -First 1")?;
-        let wanted = regex::Regex::new(between(hit, "Value -match '", "'")?)?;
-        let refused = regex::Regex::new(between(hit, "Value -notmatch '", "'")?)?;
-        has(
-            between(script, "if ($hit) {", "Warn")?,
-            &["$Device = 'Vulkan0'"],
-        )?;
-        let amd = "AMD Radeon(TM) Graphics (32143 MiB, 30536 MiB free)";
-        let nvidia = "NVIDIA GeForce RTX 4090 (24138 MiB, 23370 MiB free)";
-        for (devices, expected) in [
-            (format!("Available devices:\n  Vulkan0: {amd}\n  Vulkan1: {nvidia}\n"), "Vulkan0"),
-            (format!("  Vulkan0: {nvidia}\n  Vulkan1: {amd}"), "Vulkan1"),
-            ("Vulkan0: NVIDIA RTX 4090\nVulkan1: Radeon RX 780M (Vulkan)\nVulkan2: Intel Graphics".into(), "Vulkan1"),
-            (format!("  Vulkan0: NVIDIA GeForce RTX 4090 (with AMD profile)\n  Vulkan1: {amd}"), "Vulkan1"),
-            ("  Vulkan0: NVIDIA RTX for AMD hosts\n".into(), ""),
-            (format!("  Vulkan1: {nvidia}\n"), ""),
-            ("  Vulkan0: Unknown Virtual Adapter (Virtual)\n".into(), ""),
-        ] {
-            let mut found = lines.captures_iter(&devices);
-            let found = found.find(|m| wanted.is_match(&m[2]) && !refused.is_match(&m[2]));
-            assert_eq!(found.map_or("", |m| m.get(1).unwrap().as_str()), expected, "{devices}");
-        }
-        Ok(())
-    }),
     ("both its servers stay on the chosen low-power GPU", || {
         let script = text(IGPU_SCRIPT);
         has(

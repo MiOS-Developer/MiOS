@@ -40,7 +40,9 @@ trait Pointer {
 impl Pointer for Value {
     /// `/a/b/c` table walk (toml::Value has no JSON-pointer lookup).
     fn pointer(&self, path: &str) -> Option<&Value> {
-        path.split('/').filter(|k| !k.is_empty()).try_fold(self, |v, k| v.get(k))
+        path.split('/')
+            .filter(|k| !k.is_empty())
+            .try_fold(self, |v, k| v.get(k))
     }
 }
 
@@ -75,7 +77,11 @@ pub fn load_ssot(root: &Path) -> Result<Value, String> {
 
 fn strs(v: Option<&Value>) -> Vec<String> {
     v.and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -84,7 +90,10 @@ fn text(v: Option<&Value>, default: &str) -> String {
 }
 
 fn quote(s: &str) -> String {
-    if s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-:=".contains(c)) && !s.is_empty() {
+    if s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/._-:=".contains(c))
+        && !s.is_empty()
+    {
         s.to_string()
     } else {
         format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
@@ -95,12 +104,19 @@ fn quote(s: &str) -> String {
 pub fn split_device(device: &str) -> Result<(String, String), String> {
     match device.split_once('=') {
         Some((k, n)) if k.contains('/') && !n.is_empty() => Ok((k.to_string(), n.to_string())),
-        _ => Err(format!("CDI device `{device}` is not vendor.tld/class=name")),
+        _ => Err(format!(
+            "CDI device `{device}` is not vendor.tld/class=name"
+        )),
     }
 }
 
 /// Deterministic spec: sorted, de-duplicated nodes and mounts, fixed key order.
-pub fn synth_spec(version: &str, device: &str, nodes: &[String], mounts: &[String]) -> Result<String, String> {
+pub fn synth_spec(
+    version: &str,
+    device: &str,
+    nodes: &[String],
+    mounts: &[String],
+) -> Result<String, String> {
     let (kind, name) = split_device(device)?;
     let mut nodes = nodes.to_vec();
     nodes.sort();
@@ -108,7 +124,12 @@ pub fn synth_spec(version: &str, device: &str, nodes: &[String], mounts: &[Strin
     let mut mounts = mounts.to_vec();
     mounts.sort();
     mounts.dedup();
-    let mut y = format!("---\ncdiVersion: {}\nkind: {}\ndevices:\n  - name: {}\n    containerEdits:\n", quote(version), quote(&kind), quote(&name));
+    let mut y = format!(
+        "---\ncdiVersion: {}\nkind: {}\ndevices:\n  - name: {}\n    containerEdits:\n",
+        quote(version),
+        quote(&kind),
+        quote(&name)
+    );
     y.push_str("      deviceNodes:\n");
     for n in &nodes {
         y.push_str(&format!("        - path: {}\n", quote(n)));
@@ -139,7 +160,9 @@ pub fn canonical(raw: &str) -> String {
 fn ctk_args(tool: &str, device_kind_vendor: &str) -> Vec<String> {
     let _ = device_kind_vendor;
     if tool.ends_with("nvidia-ctk") {
-        ["cdi", "generate", "--format=yaml", "--output=-"].map(String::from).to_vec()
+        ["cdi", "generate", "--format=yaml", "--output=-"]
+            .map(String::from)
+            .to_vec()
     } else {
         Vec::new()
     }
@@ -153,8 +176,11 @@ fn find_tool(tool: &str) -> Option<PathBuf> {
         let p = PathBuf::from(tool);
         return p.is_file().then_some(p);
     }
-    std::env::var_os("PATH")
-        .and_then(|paths| std::env::split_paths(&paths).map(|d| d.join(tool)).find(|p| p.is_file()))
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|d| d.join(tool))
+            .find(|p| p.is_file())
+    })
 }
 
 pub struct Spec {
@@ -165,16 +191,35 @@ pub struct Spec {
 }
 
 /// Replay, then live tool, then SSOT synthesis, then None (no GPU: not an error).
-pub fn render_vendor(root: &Path, ssot: &Value, vendor: &str, a: &RenderCdiArgs) -> Result<Option<Spec>, String> {
-    let cdi = ssot.pointer(&format!("/gpu/cdi/{vendor}")).ok_or_else(|| format!("no [gpu.cdi.{vendor}]"))?;
+pub fn render_vendor(
+    root: &Path,
+    ssot: &Value,
+    vendor: &str,
+    a: &RenderCdiArgs,
+) -> Result<Option<Spec>, String> {
+    let cdi = ssot
+        .pointer(&format!("/gpu/cdi/{vendor}"))
+        .ok_or_else(|| format!("no [gpu.cdi.{vendor}]"))?;
     let rc = ssot.pointer(&format!("/gpu/render_cdi/{vendor}"));
     let device = text(cdi.get("device"), "");
     split_device(&device)?;
     let version = text(ssot.pointer("/gpu/render_cdi/cdi_version"), "0.5.0");
     let file = text(rc.and_then(|r| r.get("file")), &format!("{vendor}.yaml"));
     let tool = text(rc.and_then(|r| r.get("tool")), "");
-    let recorded = a.replay.as_ref().map(|d| d.join(format!("{}.cdi.out", tool.rsplit('/').next().unwrap_or(&tool))));
-    let done = |yaml: String, source| Ok(Some(Spec { vendor: vendor.into(), file: file.clone(), yaml, source }));
+    let recorded = a.replay.as_ref().map(|d| {
+        d.join(format!(
+            "{}.cdi.out",
+            tool.rsplit('/').next().unwrap_or(&tool)
+        ))
+    });
+    let done = |yaml: String, source| {
+        Ok(Some(Spec {
+            vendor: vendor.into(),
+            file: file.clone(),
+            yaml,
+            source,
+        }))
+    };
     if let Some(p) = &recorded {
         if let Ok(raw) = fs::read_to_string(p) {
             return done(canonical(&raw), "replay");
@@ -211,11 +256,26 @@ pub fn render_vendor(root: &Path, ssot: &Value, vendor: &str, a: &RenderCdiArgs)
     done(synth_spec(&version, &device, &nodes, &mounts)?, "ssot")
 }
 
-fn enable_units(root: &Path, ssot: &Value, group: &str, a: &RenderCdiArgs, log: &mut Vec<String>) -> Result<(), String> {
+fn enable_units(
+    root: &Path,
+    ssot: &Value,
+    group: &str,
+    a: &RenderCdiArgs,
+    log: &mut Vec<String>,
+) -> Result<(), String> {
     let g = ssot.pointer(&format!("/gpu/render_cdi/{group}"));
-    let unit_dir = text(ssot.pointer("/gpu/render_cdi/unit_dir"), "usr/lib/systemd/system");
-    let wants = root.join(&unit_dir).join(text(ssot.pointer("/gpu/render_cdi/wants"), "multi-user.target.wants"));
-    let required = g.and_then(|x| x.get("required")).and_then(Value::as_bool).unwrap_or(false);
+    let unit_dir = text(
+        ssot.pointer("/gpu/render_cdi/unit_dir"),
+        "usr/lib/systemd/system",
+    );
+    let wants = root.join(&unit_dir).join(text(
+        ssot.pointer("/gpu/render_cdi/wants"),
+        "multi-user.target.wants",
+    ));
+    let required = g
+        .and_then(|x| x.get("required"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let required_units = strs(g.and_then(|x| x.get("required_units")));
     for u in &required_units {
         if required && !root.join(&unit_dir).join(u).is_file() {
@@ -238,7 +298,8 @@ fn enable_units(root: &Path, ssot: &Value, group: &str, a: &RenderCdiArgs, log: 
                 fs::create_dir_all(&wants).map_err(|e| e.to_string())?;
                 let link = wants.join(&u);
                 let _ = fs::remove_file(&link);
-                std::os::unix::fs::symlink(format!("../{u}"), &link).map_err(|e| format!("{}: {e}", link.display()))?;
+                std::os::unix::fs::symlink(format!("../{u}"), &link)
+                    .map_err(|e| format!("{}: {e}", link.display()))?;
             }
         } else {
             log.push(format!("skip {u} (not installed)"));
@@ -247,7 +308,12 @@ fn enable_units(root: &Path, ssot: &Value, group: &str, a: &RenderCdiArgs, log: 
     Ok(())
 }
 
-fn vm_gating(root: &Path, ssot: &Value, a: &RenderCdiArgs, log: &mut Vec<String>) -> Result<(), String> {
+fn vm_gating(
+    root: &Path,
+    ssot: &Value,
+    a: &RenderCdiArgs,
+    log: &mut Vec<String>,
+) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let g = ssot.pointer("/gpu/render_cdi/vm_gating");
     for (path, mode) in [("chmod_644", 0o644u32), ("chmod_755", 0o755)] {
@@ -256,12 +322,16 @@ fn vm_gating(root: &Path, ssot: &Value, a: &RenderCdiArgs, log: &mut Vec<String>
             if p.is_file() {
                 log.push(format!("chmod {mode:o} {rel}"));
                 if !a.dry_run {
-                    fs::set_permissions(&p, fs::Permissions::from_mode(mode)).map_err(|e| e.to_string())?;
+                    fs::set_permissions(&p, fs::Permissions::from_mode(mode))
+                        .map_err(|e| e.to_string())?;
                 }
             }
         }
     }
-    let conf = text(g.and_then(|x| x.get("modules_file")), "usr/lib/modules-load.d/mios.conf");
+    let conf = text(
+        g.and_then(|x| x.get("modules_file")),
+        "usr/lib/modules-load.d/mios.conf",
+    );
     let conf_path = root.join(conf.trim_start_matches('/'));
     let mut have = fs::read_to_string(&conf_path).unwrap_or_default();
     for m in strs(g.and_then(|x| x.get("modules"))) {
@@ -293,21 +363,36 @@ pub fn run(a: RenderCdiArgs) -> Result<(), String> {
                 .pointer("/gpu/cdi")
                 .and_then(Value::as_table)
                 // [gpu.cdi.scope] beside the vendors limits mios-cdi-gen and names no device.
-                .map(|t| t.iter().filter(|(_, v)| v.get("device").is_some()).map(|(k, _)| k.clone()).collect())
+                .map(|t| {
+                    t.iter()
+                        .filter(|(_, v)| v.get("device").is_some())
+                        .map(|(k, _)| k.clone())
+                        .collect()
+                })
                 .unwrap_or_default(),
         };
         let spec_dir = text(ssot.pointer("/gpu/render_cdi/spec_dir"), "etc/cdi");
         for v in vendors {
             match render_vendor(&a.root, &ssot, &v, &a)? {
-                None => eprintln!("[render-cdi] {v}: no GPU nodes under {}, no spec (ok)", a.root.display()),
+                None => eprintln!(
+                    "[render-cdi] {v}: no GPU nodes under {}, no spec (ok)",
+                    a.root.display()
+                ),
                 Some(s) if a.stdout => {
-                    std::io::stdout().write_all(s.yaml.as_bytes()).map_err(|e| e.to_string())?;
+                    std::io::stdout()
+                        .write_all(s.yaml.as_bytes())
+                        .map_err(|e| e.to_string())?;
                 }
                 Some(s) => {
                     let dir = a.root.join(spec_dir.trim_start_matches('/'));
                     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                     fs::write(dir.join(&s.file), &s.yaml).map_err(|e| e.to_string())?;
-                    eprintln!("[render-cdi] {}: wrote {} ({})", s.vendor, dir.join(&s.file).display(), s.source);
+                    eprintln!(
+                        "[render-cdi] {}: wrote {} ({})",
+                        s.vendor,
+                        dir.join(&s.file).display(),
+                        s.source
+                    );
                 }
             }
         }
@@ -340,7 +425,13 @@ mod tests {
 
     #[test]
     fn synth_is_sorted_and_deterministic() {
-        let a = synth_spec("0.5.0", "x.com/gpu=all", &["/dev/b".into(), "/dev/a".into(), "/dev/a".into()], &[]).unwrap();
+        let a = synth_spec(
+            "0.5.0",
+            "x.com/gpu=all",
+            &["/dev/b".into(), "/dev/a".into(), "/dev/a".into()],
+            &[],
+        )
+        .unwrap();
         assert!(a.find("/dev/a").unwrap() < a.find("/dev/b").unwrap());
         assert_eq!(a.matches("/dev/a").count(), 1);
     }

@@ -347,10 +347,10 @@ pub fn hid_applications(desc: &[u8]) -> Vec<(u16, u16)> {
     }
     out
 }
-/// Why the session must not read the hidraw node of this HID device beside the bridge, or None. `hid` is the node's
-/// HID device directory (`/sys/class/hidraw/hidrawN/device`). When the device already has input nodes, they decide:
-/// the raw node is held back only when one of them is a controller the bridge owns (the same `refusal` Device::open
-/// applies), so a flight stick or a keyboard's HID interface stays readable. hid-playstation and hid-nintendo register
+/// Why this physical hidraw node is broker-owned, or None. `hid` is the node's HID device directory
+/// (`/sys/class/hidraw/hidrawN/device`). When the device already has input nodes, they decide: only a controller the
+/// bridge accepts (the same `refusal` as `Device::open`) is held back, so a flight stick or keyboard HID interface
+/// stays readable. hid-playstation and hid-nintendo register
 /// hidraw before their input nodes, so a device with none yet is decided by its report descriptor (a top-level Generic
 /// Desktop Game Pad or Joystick application, ids not refused); the rules replay the hidraw node once an input node
 /// exists, and the input nodes decide then.
@@ -412,6 +412,33 @@ pub fn hidraw_claim(hid: &Path) -> Option<String> {
                 id.product
             )
         })
+}
+
+/// Approved physical controller event identity for udev. A touch or motion node is owned only when its exact sysfs
+/// input parent also registered a gamepad accepted by the same live bridge classifier as `Device::open`.
+pub fn event_claim(syspath: &Path) -> Option<String> {
+    let node = std::fs::canonicalize(syspath).ok()?;
+    let name = node.file_name()?.to_str()?;
+    if !["event", "js"].iter().any(|prefix| {
+        name.strip_prefix(prefix).is_some_and(|n| {
+            !n.is_empty() && n.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    }) {
+        return None;
+    }
+    let inputs = node.parent()?.parent()?;
+    for input in std::fs::read_dir(inputs).ok()?.flatten() {
+        for entry in std::fs::read_dir(input.path()).ok()?.flatten() {
+            let event = entry.file_name().to_string_lossy().into_owned();
+            if event.starts_with("event")
+                && event[5..].bytes().all(|byte| byte.is_ascii_digit())
+                && Device::open(&Path::new("/dev/input").join(&event), false).is_ok()
+            {
+                return Some(format!("{name} belongs to approved controller {event}"));
+            }
+        }
+    }
+    None
 }
 // --- Force feedback (rumble) through the virtual pad clone. A game uploads, plays and erases effects on the clone; the
 // kernel hands those to the clone's uinput owner (this bridge), which replays them on the grabbed physical pad.
@@ -851,24 +878,28 @@ impl Device {
         // Read-write so the bridge can play the pad's force feedback (an EV_FF write); a node this user may only read
         // still routes, without rumble.
         let flags = libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW;
-        let file = match OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(flags)
-            .open(path)
-        {
-            Err(e)
-                if matches!(
-                    e.raw_os_error(),
-                    Some(libc::EACCES | libc::EPERM | libc::EROFS)
-                ) =>
+        let file = if !fixture_only && crate::broker::client_enabled() {
+            crate::broker::open_event(path, path, true)?
+        } else {
+            match OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(flags)
+                .open(path)
             {
-                OpenOptions::new()
-                    .read(true)
-                    .custom_flags(flags)
-                    .open(path)?
+                Err(e)
+                    if matches!(
+                        e.raw_os_error(),
+                        Some(libc::EACCES | libc::EPERM | libc::EROFS)
+                    ) =>
+                {
+                    OpenOptions::new()
+                        .read(true)
+                        .custom_flags(flags)
+                        .open(path)?
+                }
+                opened => opened?,
             }
-            opened => opened?,
         };
         let fd = file.as_raw_fd();
         let name = name_of(fd)?;
@@ -1108,32 +1139,62 @@ impl Device {
     }
     pub fn read_events(&mut self) -> io::Result<Vec<Event>> {
         // A byte buffer avoids alignment and uninitialized-value assumptions.
+        const SYN_DROPPED: u16 = 3;
+        const MAX_READ_BATCHES: usize = 64;
         let size = std::mem::size_of::<InputEvent>();
         let mut bytes = vec![0u8; size * 64];
-        let len = match self.file.read(&mut bytes) {
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(vec![]),
-            r => r?,
-        };
-        if len == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "input device removed",
-            ));
-        }
-        if len % size != 0 {
-            return Err(io::Error::other("partial input_event"));
-        }
         let mut out = vec![];
-        for bytes in bytes[..len].chunks_exact(size) {
-            // SAFETY: input_event is plain integers/timeval and read_unaligned
-            // copies exactly one complete initialized kernel event.
-            let e = unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast::<InputEvent>()) };
-            let code = if e.kind == EV_KEY {
-                self.logical(e.code)
-            } else {
-                e.code
+        let mut dropped = false;
+        for _ in 0..MAX_READ_BATCHES {
+            let len = match self.file.read(&mut bytes) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                r => r?,
             };
-            out.push(Event::new(e.kind, code, e.value));
+            if len == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "input device removed",
+                ));
+            }
+            if len % size != 0 {
+                return Err(io::Error::other("partial input_event"));
+            }
+            for chunk in bytes[..len].chunks_exact(size) {
+                // SAFETY: input_event is plain integers/timeval and read_unaligned
+                // copies exactly one complete initialized kernel event.
+                let e = unsafe { std::ptr::read_unaligned(chunk.as_ptr().cast::<InputEvent>()) };
+                if e.kind == EV_SYN && e.code == SYN_DROPPED {
+                    dropped = true;
+                    continue;
+                }
+                let code = if e.kind == EV_KEY {
+                    self.logical(e.code)
+                } else {
+                    e.code
+                };
+                out.push(Event::new(e.kind, code, e.value));
+            }
+            if len < bytes.len() {
+                break;
+            }
+        }
+        if dropped {
+            // Evdev queue overflowed: resync logical key and axis state from the kernel
+            // so held buttons/sticks never wedge after SYN_DROPPED.
+            let (held, axes) = self.snapshot()?;
+            out.clear();
+            let mut seen_keys = BTreeSet::new();
+            for &raw_key in &self.keys {
+                let logical = self.logical(raw_key);
+                if seen_keys.insert(logical) {
+                    out.push(Event::new(EV_KEY, logical, i32::from(held.contains(&logical))));
+                }
+            }
+            for (code, axis) in axes {
+                out.push(Event::new(EV_ABS, code, axis.value));
+            }
+            out.push(Event::new(EV_SYN, SYN_REPORT, 0));
         }
         Ok(out)
     }
@@ -1143,8 +1204,8 @@ impl Drop for Device {
         self.release();
     }
 }
-/// A controller's own touchpad node, read only while Guide is held (touchpad.rs). Never a controller itself: the
-/// bridge does not route it, and it is grabbed only for the Guide gesture and released with Guide.
+/// A controller's own touchpad node (touchpad.rs). Never a controller itself: the bridge reads and grabs it while
+/// owning the desktop seat, then mirrors real contacts to libinput's virtual touchpad.
 pub struct TouchpadNode {
     file: File,
     pub path: PathBuf,
@@ -1153,12 +1214,80 @@ pub struct TouchpadNode {
     pub slots: usize,
     grabbed: bool,
 }
+
+/// A sibling controller event node that must stay behind the broker's EVIOCGRAB (for example the DualSense motion
+/// sensor). It is not projected to consumers; the virtual controller is the only public controller surface.
+pub struct ExclusiveInputNode {
+    file: File,
+    pub path: PathBuf,
+    grabbed: bool,
+}
+impl ExclusiveInputNode {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW)
+            .open(path)?;
+        Self::from_file(path, file)
+    }
+    pub fn open_for_controller(path: &Path, controller: &Path) -> io::Result<Self> {
+        let file = if crate::broker::client_enabled() {
+            crate::broker::open_event(path, controller, false)?
+        } else {
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW)
+                .open(path)?
+        };
+        Self::from_file(path, file)
+    }
+    fn from_file(path: &Path, file: File) -> io::Result<Self> {
+        let fd = file.as_raw_fd();
+        if name_of(fd)?.starts_with(VIRTUAL_PREFIX) {
+            return Err(io::Error::other("refusing a virtual controller node"));
+        }
+        Ok(Self { file, path: path.into(), grabbed: false })
+    }
+    pub fn grab(&mut self) -> io::Result<()> {
+        ioctl_int(self.file.as_raw_fd(), ioc(1, b'E', 0x90, 4), 1)?;
+        self.grabbed = true;
+        Ok(())
+    }
+    pub fn grabbed(&self) -> bool {
+        self.grabbed
+    }
+    pub fn release(&mut self) {
+        if self.grabbed {
+            let _ = ioctl_int(self.file.as_raw_fd(), ioc(1, b'E', 0x90, 4), 0);
+            self.grabbed = false;
+        }
+    }
+}
+impl Drop for ExclusiveInputNode {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
 impl TouchpadNode {
     pub fn open(path: &Path) -> io::Result<Self> {
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW)
             .open(path)?;
+        Self::from_file(path, file)
+    }
+    pub fn open_for_controller(path: &Path, controller: &Path) -> io::Result<Self> {
+        let file = if crate::broker::client_enabled() {
+            crate::broker::open_event(path, controller, false)?
+        } else {
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW)
+                .open(path)?
+        };
+        Self::from_file(path, file)
+    }
+    fn from_file(path: &Path, file: File) -> io::Result<Self> {
         let fd = file.as_raw_fd();
         if name_of(fd)?.starts_with(VIRTUAL_PREFIX) {
             return Err(io::Error::other("refusing a virtual touchpad: replay loop"));

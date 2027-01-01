@@ -3,8 +3,7 @@
 [Unit]
 Description='MiOS' Ceph Cluster Bootstrap
 Documentation=https://docs.ceph.com/en/latest/cephadm/
-ConditionVirtualization=no
-# The script writes this file once everything runs; until then it continues where it stopped
+# ceph-bootstrap.sh gates Hyper-V and bare metal through [storage.cephfs].enable.
 ConditionPathExists=!/var/lib/ceph/.bootstrapped
 After=network-online.target podman.socket
 Wants=network-online.target podman.socket

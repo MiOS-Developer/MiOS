@@ -39,31 +39,11 @@ elif [[ -f "/usr/lib/mios/log.sh" ]]; then
     source "/usr/lib/mios/log.sh"
 fi
 
-# mios_native_phase <phase> -- strangler-fig toggle (ADR-0032). Succeeds when the phase should run
-# its native miosd port: MIOS_NATIVE_<PHASE> wins, then MIOS_NATIVE, then 0 (the legacy bash body).
-# <phase> is an id such as 98-drift-checks or postcheck; non-alphanumerics map to "_".
-mios_native_phase() {
-    local _id _var _val
-    _id=$(printf '%s' "${1:?phase}" | tr 'a-z' 'A-Z' | tr -c 'A-Z0-9\n' '_')
-    _var="MIOS_NATIVE_${_id}"
-    _val="${!_var:-${MIOS_NATIVE:-0}}"
-    case "$_val" in 1|true|yes|on) return 0 ;; *) return 1 ;; esac
-}
-
 log_ts() { date '+%Y-%m-%d %H:%M:%S'; }
 log()  { printf '[%s] ==> %s\n' "$(log_ts)" "$*"; }
 warn() { printf '[%s] WARN: %s\n' "$(log_ts)" "$*" >&2; }
 die()  { printf '[%s] ERROR: %s\n' "$(log_ts)" "$*" >&2; exit 1; }
 diag() { printf '[%s] DIAG: %s\n' "$(log_ts)" "$*"; }
-
-# Opt-in native logging: MIOS_PHASE_RT names a `miosd` binary whose `phase-rt`
-# verbs emit byte-identical lines; unset keeps the bash definitions above.
-if [[ -n "${MIOS_PHASE_RT:-}" && -x "${MIOS_PHASE_RT}" ]]; then
-    log()  { "$MIOS_PHASE_RT" phase-rt log "$@"; }
-    warn() { "$MIOS_PHASE_RT" phase-rt warn "$@"; }
-    die()  { "$MIOS_PHASE_RT" phase-rt die "$@"; exit 1; }
-    diag() { "$MIOS_PHASE_RT" phase-rt diag "$@"; }
-fi
 
 # Native configuration projections share one resolver and fail on older tools.
 mios_project_config() {
@@ -194,4 +174,41 @@ SHIM
         chmod 0755 "$dir/$t"
     done < <(mios_hostshim_tools)
     export MIOS_HOSTSHIM_MODE="$mode" MIOS_HOSTSHIM_FIXTURES="$fixtures"
+}
+
+# Strangler-fig control plane (ADR-0032, task_1641): per-phase MIOS_NATIVE toggle.
+# Resolves ${MIOS_NATIVE_<PHASE>:-${MIOS_NATIVE:-0}} so each ported build phase
+# can switch cleanly between native Rust execution (1) and legacy bash (0).
+mios_native_phase_var() {
+    local phase="${1:-}"
+    [[ -n "$phase" ]] || return 1
+    local norm
+    norm="$(printf '%s' "$phase" | tr '[:lower:]-.' '[:upper:]__' | tr -cd 'A-Z0-9_')"
+    [[ -n "$norm" ]] || return 1
+    printf 'MIOS_NATIVE_%s' "$norm"
+}
+
+mios_native_enabled() {
+    local phase="${1:-}" var val
+    var="$(mios_native_phase_var "$phase")" || return 1
+    if [[ -n "${!var+x}" && -n "${!var}" ]]; then
+        val="${!var}"
+    else
+        val="${MIOS_NATIVE:-0}"
+    fi
+    case "$val" in
+        1|true|TRUE|yes|YES) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+mios_native_exec() {
+    local phase="${1:-}" bin="${2:-}"
+    shift 2 || return 2
+    mios_native_enabled "$phase" || return 1
+    if [[ -z "$bin" || ! -x "$bin" ]]; then
+        warn "[strangler] MIOS_NATIVE enabled for '${phase}' but native binary '${bin}' is not executable"
+        return 127
+    fi
+    "$bin" "$@"
 }

@@ -1,4 +1,4 @@
-"""Task 3811: every host venv service has an OCI image declaration in mios.toml."""
+"""Task 3811: every service supplies a host command for the shared OCI image."""
 import copy
 import tomllib
 import unittest
@@ -16,13 +16,20 @@ def check(cfg):
     ports = cfg.get("ports", {})
     svcs = vi.get("services", {})
     bad = [f"{n}: no image" for n in sorted(WANT - set(svcs))]
+    if set(vi.get("required_services", [])) != WANT:
+        bad.append("unexpected required service roster")
+    image = vi.get("image", "")
+    if not (image.startswith(vi["registry"] + "/") and image.endswith(":" + vi["tag"])):
+        bad.append("no shared image")
     for n, s in svcs.items():
-        if not s.get("image", "").startswith(vi.get("registry", "") + "/"):
-            bad.append(f"{n}: no image")
-        if s.get("port_key") and s["port_key"] not in ports:
-            bad.append(f"{n}: port_key {s['port_key']} not in [ports]")
-        if s.get("unit") and not (ROOT / "usr/lib/systemd/system" / s["unit"]).exists():
-            bad.append(f"{n}: unit {s['unit']} missing")
+        if s.get("image", image) != image:
+            bad.append(f"{n}: conflicting image")
+        if s.get("port_key") not in ports:
+            bad.append(f"{n}: port_key {s.get('port_key')} not in [ports]")
+        if not s.get("unit") or not (ROOT / "usr/lib/systemd/system" / s["unit"]).is_file():
+            bad.append(f"{n}: unit {s.get('unit')} missing")
+        if not s.get("exec"):
+            bad.append(f"{n}: missing service command")
     return bad
 
 

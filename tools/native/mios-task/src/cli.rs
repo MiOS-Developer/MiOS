@@ -15,12 +15,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-pub const VERBS: [&str; 14] = [
+pub const VERBS: [&str; 15] = [
     "check",
     "fmt",
     "render",
     "ready",
     "next",
+    "archive",
     "set",
     "claim",
     "release",
@@ -40,6 +41,7 @@ pub const USAGE: &str = "usage: mios-task <verb> [--root DIR] ...
   fmt [--check]                        rewrite every line canonically (fills missing fields, legacy -> OpenAI words)
   render                               write TASKS.md from tasks.jsonl, keeping the overrides block
   ready|next [--json] [--limit N]      pending and unblocked (overrides applied); next sorts by priority
+  archive [--json] [--limit N]         completed/cancelled tasks from the unified queue (QUEUE-01)
   set ID [--status S] [--owner O] [--evidence E] [--note TEXT] [--related ID[:TYPE]]... [--exact]
   claim ID LANE [--exact]              compare-and-set owner; exit 2 if another lane owns ID
   release ID LANE [--exact]            (an ID that is also a former id of another task needs --exact;
@@ -184,6 +186,7 @@ fn dispatch(verb: &str, a: &Args) -> Result<(), Fail> {
         "fmt" => cmd_fmt(&st, a),
         "render" => cmd_render(&st),
         "ready" | "next" => cmd_ready(&st, a, verb == "next"),
+        "archive" => cmd_archive(&st, a),
         "set" => cmd_set(&st, a),
         "claim" => cmd_claim(&st, a, true),
         "release" => cmd_claim(&st, a, false),
@@ -445,6 +448,56 @@ fn prio_rank(r: &Value) -> u8 {
         Some("P3") => 3,
         _ => 4,
     }
+}
+
+fn cmd_archive(st: &Store, a: &Args) -> Result<(), Fail> {
+    let state = State::load(st)?;
+    let eff = state.effective();
+    let mut out: Vec<&Value> = eff
+        .records
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.get("status").and_then(|x| x.as_str()),
+                Some("completed") | Some("cancelled") | Some("archived")
+            )
+        })
+        .collect();
+    let total = out.len();
+    let limit = match a.one("limit") {
+        Some(n) => n
+            .parse::<usize>()
+            .map_err(|_| Fail::Usage(format!("--limit {n} is not a number")))?,
+        None => total,
+    };
+    out.truncate(limit);
+    if a.has("--json") {
+        let v: Vec<Value> = out
+            .iter()
+            .map(|r| {
+                json!({
+                    "id": r["id"],
+                    "number": r["number"],
+                    "status": r["status"],
+                    "priority": r["priority"],
+                    "title": r["title"],
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({"total": total, "archived": v}))
+                .unwrap_or_default()
+        );
+    } else {
+        for r in out {
+            let id = r.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let status = r.get("status").and_then(|x| x.as_str()).unwrap_or("");
+            let title = r.get("title").and_then(|x| x.as_str()).unwrap_or("");
+            println!("{id}\t{status}\t{title}");
+        }
+    }
+    Ok(())
 }
 
 fn cmd_ready(st: &Store, a: &Args, next: bool) -> Result<(), Fail> {

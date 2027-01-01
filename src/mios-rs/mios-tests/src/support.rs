@@ -6,7 +6,7 @@ use std::{
     error::Error,
     fs,
     io::{Read, Write},
-    os::unix::{fs::PermissionsExt, process::CommandExt},
+    os::unix::process::CommandExt,
     panic::{catch_unwind, AssertUnwindSafe},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -32,10 +32,44 @@ impl std::fmt::Display for Skipped {
 impl Error for Skipped {}
 
 /// What CI cannot have, and why: how the reason of a skip starts. Every other skip fails there, as it names a tool that belongs in `[ci.fedora]`.
-const NEEDS_MACHINE: &[(&str, &str)] = &[(
-    "mios-apps would read this installed MiOS",
-    "CI installs the MCP server; only a machine without any MiOS file shows it",
-)];
+const NEEDS_MACHINE: &[(&str, &str)] = &[
+    (
+        "needs a MiOS desktop session and MIOS_LIVE_NESTED=1",
+        "opens windows in a real desktop with a graphics card",
+    ),
+    (
+        "needs an installed MiOS desktop session",
+        "reads the desktop somebody is signed in to",
+    ),
+    (
+        "needs /usr/lib64/mios/",
+        "only the image build makes our compositor plugins",
+    ),
+    (
+        "needs Hyprland",
+        "only the image build makes our compositor",
+    ),
+    (
+        "needs /usr/include/hyprland",
+        "only the image build makes our compositor",
+    ),
+    (
+        "needs hyprlock",
+        "only the image build makes our compositor's tools",
+    ),
+    (
+        "gnome-control-center is missing",
+        "compares the copy a MiOS desktop has installed",
+    ),
+    (
+        "needs openssl and MiOS's wayvnc",
+        "only the image build makes our wayvnc",
+    ),
+    (
+        "mios-apps would read this installed MiOS",
+        "CI installs the MCP server; only a machine without any MiOS file shows it",
+    ),
+];
 fn needs_machine(reason: &str) -> bool {
     NEEDS_MACHINE
         .iter()
@@ -47,11 +81,15 @@ pub fn skip(reason: impl Into<String>) -> Check {
     Err(Box::new(Skipped(reason.into())))
 }
 
-/// Runs every case, several at once, and names every one that failed. `MIOS_CASE=text` runs only the matching ones.
+/// Runs every case, several at once, and names every one that failed. `MIOS_CASE=text` runs only the matching ones, and fails if there are none.
 pub fn table<F: Fn() -> Check + Sync>(cases: &[(&'static str, F)]) {
     let wanted = std::env::var("MIOS_CASE").unwrap_or_default();
     let strict = std::env::var("MIOS_TESTS_REQUIRE_TOOLS").is_ok_and(|v| v == "1");
     let cases: Vec<&(&str, F)> = cases.iter().filter(|c| c.0.contains(&wanted)).collect();
+    assert!(
+        wanted.is_empty() || !cases.is_empty(),
+        "no case matches MIOS_CASE={wanted}"
+    );
     let mut names: Vec<&str> = cases.iter().map(|c| c.0).collect();
     names.sort_unstable();
     names.dedup();
@@ -146,6 +184,17 @@ pub fn setting(path: &[&str]) -> &'static toml::Value {
     here.unwrap_or_else(|| panic!("mios.toml has no {}", path.join(".")))
 }
 
+/// The shipped workspace policy: [mcp.tmux.workspace] with the desktop layout's own table over it.
+pub fn workspace_policy() -> &'static toml::Value {
+    static POLICY: OnceLock<toml::Value> = OnceLock::new();
+    POLICY.get_or_init(|| {
+        let table = |path: &[&str]| setting(path).as_table().unwrap().clone();
+        let mut policy = table(&["mcp", "tmux", "workspace"]);
+        policy.extend(table(&["terminal", "desktop", "layout", "workspace"]));
+        policy.into()
+    })
+}
+
 /// The values of KEY in [SECTION] of a unit, Quadlet or desktop file, in order.
 pub fn unit_values<'a>(file: &'a str, section: &str, key: &str) -> Vec<&'a str> {
     let (mut inside, mut found) = (false, Vec::new());
@@ -181,6 +230,13 @@ pub fn lacks(whole: &str, unwanted: &[&str]) -> Check {
 pub fn tree(paths: &[&str]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     for path in paths {
+        // A link to a program that is only built later stays a link.
+        if let (false, Ok(to)) = (repo().join(path).exists(), fs::read_link(repo().join(path))) {
+            let link = dir.path().join(path);
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(to, link).unwrap();
+            continue;
+        }
         write(&dir.path().join(path), text(path));
         let mode = fs::metadata(repo().join(path)).unwrap().permissions();
         fs::set_permissions(dir.path().join(path), mode).unwrap();
@@ -197,8 +253,13 @@ pub fn write(path: &Path, content: &str) {
 /// A stand-in program: an executable script `name` in `dir`. Put `dir` first in PATH with [`Run::path_first`].
 pub fn stand_in(dir: &Path, name: &str, script: &str) -> PathBuf {
     let path = dir.join(name);
-    write(&path, script);
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // Another process writes the file: one started here meanwhile would hold it open, and nobody could run it.
+    let mut text = tempfile::NamedTempFile::new().unwrap();
+    text.write_all(script.as_bytes()).unwrap();
+    let mut copy = Command::new("install");
+    let copied = copy.args(["-m755", "-T", "--"]).args([text.path(), &path]);
+    assert!(copied.status().unwrap().success(), "{}", path.display());
     path
 }
 
@@ -223,6 +284,27 @@ pub struct Done {
     pub err: String,
 }
 
+/// The path that tools/lib/native.sh would start this program from.
+pub fn native_path(program: &str) -> Result<PathBuf, String> {
+    let script = r#"exec() { printf %s "$1"; exit; }; . tools/lib/native.sh "$0""#;
+    let mut bash = Command::new("bash");
+    let asked = bash.args(["-c", script, program]).current_dir(repo());
+    let done = asked.output().map_err(|e| e.to_string())?;
+    if !done.status.success() {
+        return Err(String::from_utf8_lossy(&done.stderr).trim().into());
+    }
+    Ok(String::from_utf8_lossy(&done.stdout).into_owned().into())
+}
+
+/// This checkout's settings reader, for scripts that otherwise start the installed one. The program itself:
+/// a launcher in bash takes a second to load what the build scripts export.
+fn settings_reader() -> &'static Path {
+    static READER: OnceLock<PathBuf> = OnceLock::new();
+    READER.get_or_init(|| {
+        native_path("mios-toml-get").unwrap_or_else(|_| "/usr/bin/mios-toml-get".into())
+    })
+}
+
 pub fn run(program: impl AsRef<std::ffi::OsStr>) -> Run {
     let home = tempfile::tempdir().unwrap();
     let mut command = Command::new(program);
@@ -230,7 +312,8 @@ pub fn run(program: impl AsRef<std::ffi::OsStr>) -> Run {
         .current_dir(repo())
         .env_clear()
         .env("HOME", home.path())
-        .env("LC_ALL", "C.UTF-8");
+        .env("LC_ALL", "C.UTF-8")
+        .env("MIOS_TOML_GET", settings_reader());
     for keep in ["PATH", "MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR"] {
         if let Some(value) = std::env::var_os(keep) {
             command.env(keep, value);
@@ -239,7 +322,8 @@ pub fn run(program: impl AsRef<std::ffi::OsStr>) -> Run {
     Run {
         command,
         input: Vec::new(),
-        limit: Duration::from_secs(60),
+        // Only against a hang: a busy machine can take over a minute for a script that asks the settings often.
+        limit: Duration::from_secs(180),
         home,
     }
 }
@@ -250,6 +334,40 @@ pub fn miosd(tool: &str) -> Run {
 /// A program built from this checkout: mios-gate, mios-gen, mios-agent-relay...
 pub fn native(program: &str) -> Run {
     run("bash").args(["tools/lib/native.sh", program])
+}
+
+/// The miosd to test with: the one named, else the newest built here, as tools/lib/miosd.sh finds it.
+fn built_miosd() -> Option<PathBuf> {
+    let named = std::env::var_os("MIOS_MIOSD_BIN").map(PathBuf::from);
+    let native = std::env::var_os("MIOS_NATIVE_BIN_DIR").map(|dir| Path::new(&dir).join("miosd"));
+    let chosen = [named, native]
+        .into_iter()
+        .flatten()
+        .find(|bin| bin.is_file());
+    let target = repo().join("src/mios-rs/target");
+    let arches = [
+        "",
+        "x86_64-unknown-linux-musl",
+        "aarch64-unknown-linux-musl",
+    ];
+    let built = arches.iter().flat_map(|arch| {
+        ["release", "debug"].map(|kind| target.join(arch).join(kind).join("miosd"))
+    });
+    chosen.or_else(|| built.max_by_key(|bin| bin.metadata().and_then(|m| m.modified()).ok()))
+}
+
+/// Where an image phase calls the installed programs the script gets this checkout's miosd, which is
+/// also the settings reader when started through the link made in `dir`.
+pub fn with_programs(run: Run, dir: &Path) -> Run {
+    let Some(miosd) = built_miosd().filter(|bin| bin.is_file()) else {
+        return run;
+    };
+    let reader = dir.join("mios-toml-get");
+    fs::create_dir_all(dir).unwrap();
+    fs::remove_file(&reader).ok();
+    std::os::unix::fs::symlink(&miosd, &reader).unwrap();
+    run.env("MIOS_MIOSD_BIN", miosd)
+        .env("MIOS_TOML_GET", reader)
 }
 
 impl Run {
@@ -348,6 +466,14 @@ const SUPPORT: &[Case] = &[
         assert!(run.done().unwrap_err().to_string().contains("still ran"));
         Ok(())
     }),
+    ("a filter that matches no case is a failure", || {
+        let again = |wanted: &str| {
+            let this = run(std::env::current_exe().unwrap()).args(["--exact", "support::support"]);
+            this.env("MIOS_CASE", wanted)
+        };
+        again("no such case").refused("no case matches MIOS_CASE=no such case")?;
+        again("unit values keep").ok().map(drop)
+    }),
     ("the caller's settings do not leak in", || {
         let seen = run("sh")
             .args(["-c", "env; cat"])
@@ -403,7 +529,8 @@ const SUPPORT: &[Case] = &[
             let sources = files(r"^src/mios-rs/mios-tests/src/.*\.rs$");
             for (need, why) in NEEDS_MACHINE {
                 assert!(needs_machine(need) && !why.is_empty());
-                let asks = |f: &&&str| !f.ends_with("/support.rs") && text(f).contains(need);
+                let words = need.trim_start_matches("needs ");
+                let asks = |f: &&&str| !f.ends_with("/support.rs") && text(f).contains(words);
                 sources
                     .iter()
                     .find(asks)

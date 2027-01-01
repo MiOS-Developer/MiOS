@@ -13,19 +13,32 @@ if [[ -f ".env.mios" ]]; then
     set +a
 fi
 
-if [[ -f "tools/generate-ai-manifest.py" ]]; then
-    echo "[ai-bootstrap] Generating directory manifests"
-    python3 tools/generate-ai-manifest.py || echo "[ai-bootstrap] WARN: manifest generation failed"
-else
-    echo "[ai-bootstrap] WARN: tools/generate-ai-manifest.py not found"
-fi
+_mios_generate() {
+    local subcmd="$1"; shift
+    local bin=""
+    for cand in "${MIOS_GEN_BIN:-}" \
+                "$(command -v mios-gen 2>/dev/null || true)" \
+                "tools/native/target/release/mios-gen" \
+                "tools/native/target/debug/mios-gen" \
+                "/usr/libexec/mios/mios-gen"; do
+        if [[ -n "$cand" && -x "$cand" ]]; then
+            bin="$cand"
+            break
+        fi
+    done
+    if [[ -n "$bin" ]]; then
+        "$bin" "$subcmd" "$@"
+    else
+        echo "[ai-bootstrap] WARN: mios-gen not found; skipping $subcmd (build: cd tools/native && cargo build -p mios-gen)"
+        return 1
+    fi
+}
 
-if [[ -f "tools/sync-wiki.py" ]]; then
-    echo "[ai-bootstrap] Syncing Wiki"
-    python3 tools/sync-wiki.py || echo "[ai-bootstrap] WARN: wiki sync failed"
-else
-    echo "[ai-bootstrap] WARN: tools/sync-wiki.py not found"
-fi
+echo "[ai-bootstrap] Generating directory manifests"
+_mios_generate ai-manifest || echo "[ai-bootstrap] WARN: manifest generation failed"
+
+echo "[ai-bootstrap] Syncing Wiki"
+_mios_generate sync-wiki || echo "[ai-bootstrap] WARN: wiki sync failed"
 
 if [[ -L "usr/libexec/mios/mios-manual" ]]; then
     echo "[ai-bootstrap] Generating manual audit index"

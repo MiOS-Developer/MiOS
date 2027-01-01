@@ -1,5 +1,5 @@
 # AI-hint: MiOS Subagent Worker Slice with active ManagedOOMMemoryPressure=kill policy (task_764).
-# AI-related: etc/systemd/oomd.conf, usr/libexec/mios/kernel/oomd_psi.py, tests/test-systemd-oomd-psi.sh
+# AI-related: etc/systemd/oomd.conf, tests/test-systemd-oomd-psi.sh
 
 [Unit]
 Description=MiOS Subagent Worker Slice

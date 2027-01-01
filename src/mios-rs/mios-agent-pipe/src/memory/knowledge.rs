@@ -5,7 +5,7 @@ use crate::{
     app::App,
     context::grounding::get_client_env,
     ctx, db,
-    dbwrite::{db_create, db_fire, db_fire_post, pg_mirror, Create},
+    dbwrite::{db_create, db_fire, db_fire_post, pg_mirror, session_literal, Create},
     info,
     kernel::config::{env_set, env_str, is_on, toml_section, Config},
     memory::pg::{self, Recall},
@@ -268,7 +268,11 @@ async fn store_task(
         };
         let mut sql = db_create(app, &s.knowledge_table, &row, options);
         if let Some(session) = session_id.filter(|id| !id.is_empty()) {
-            sql = format!("{}, session = {session};", sql.trim_end_matches(';'));
+            sql = format!(
+                "{}, session = {};",
+                sql.trim_end_matches(';'),
+                session_literal(&session)
+            );
         }
         db::post(app, &sql).await;
     }
@@ -1068,14 +1072,22 @@ mod tests {
             assert_eq!(json!(kg_lookup(&app, phrase).await), want, "app {phrase:?}");
         }
 
-        store_knowledge(&app, " weather then? ", "rainy", Some("chat-1"), &[]);
-        let kept = sent(&asked, "CREATE knowledge", 1).await;
-        assert_eq!(kept.len(), 1, "{kept:?}");
-        assert!(
-            kept[0].contains(r#"q = "weather then?", answer = "rainy","#)
-                && kept[0].ends_with(", session = chat-1;"),
-            "{kept:?}"
-        );
+        for (at, (session, linked)) in [
+            ("chat-1", ", session = chat-1;"),
+            ("1; REMOVE", ", session = \"1; REMOVE\";"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            store_knowledge(&app, " weather then? ", "rainy", Some(session), &[]);
+            let kept = sent(&asked, "CREATE knowledge", at + 1).await;
+            assert_eq!(kept.len(), at + 1, "{kept:?}");
+            assert!(
+                kept[at].contains(r#"q = "weather then?", answer = "rainy","#)
+                    && kept[at].ends_with(linked),
+                "{kept:?}"
+            );
+        }
 
         let enforce = "[pgvector]\nrls_mode = 'enforce'\n";
         for (case, toml, person, want) in [

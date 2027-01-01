@@ -16,7 +16,11 @@ pub mod standardize_docs {
         "specs/knowledge",
     ];
 
+    pub const EXIT_VIOLATIONS: i32 = 1;
+    pub const EXIT_CANNOT_RUN: i32 = 2;
+
     #[allow(dead_code)]
+    #[derive(Debug)]
     pub struct StandardizeDocsResult {
         pub scanned: usize,
         pub modified: usize,
@@ -193,17 +197,20 @@ pub mod standardize_docs {
         root: &Path,
         check: bool,
         paths: &[PathBuf],
-    ) -> Result<StandardizeDocsResult, String> {
-        let version = get_version(root);
+    ) -> Result<StandardizeDocsResult, (String, i32)> {
         let target_files = collect_target_files(root, paths);
 
         if check && target_files.is_empty() {
-            return Err(format!(
-                "[standardize-docs] could not run: no Markdown files found under root '{}'",
-                root.display()
+            return Err((
+                format!(
+                    "[standardize-docs] could not run: no Markdown files found under root '{}'",
+                    root.display()
+                ),
+                EXIT_CANNOT_RUN,
             ));
         }
 
+        let version = get_version(root);
         let mut scanned = 0;
         let mut modified = 0;
         let mut violations = 0;
@@ -211,8 +218,12 @@ pub mod standardize_docs {
 
         for file_path in &target_files {
             scanned += 1;
-            let content = fs::read_to_string(file_path)
-                .map_err(|e| format!("Failed to read {}: {}", file_path.display(), e))?;
+            let content = fs::read_to_string(file_path).map_err(|e| {
+                (
+                    format!("Failed to read {}: {}", file_path.display(), e),
+                    EXIT_CANNOT_RUN,
+                )
+            })?;
 
             let standardized = standardize_content(&content, &version);
             let normalized_current = normalize_newlines(&content);
@@ -229,8 +240,12 @@ pub mod standardize_docs {
                     );
                     unstandardized.push(rel_str);
                 } else {
-                    fs::write(file_path, standardized.as_bytes())
-                        .map_err(|e| format!("Failed to write {}: {}", file_path.display(), e))?;
+                    fs::write(file_path, standardized.as_bytes()).map_err(|e| {
+                        (
+                            format!("Failed to write {}: {}", file_path.display(), e),
+                            EXIT_CANNOT_RUN,
+                        )
+                    })?;
                     println!("Standardizing {}...", rel_str);
                     modified += 1;
                 }
@@ -238,10 +253,13 @@ pub mod standardize_docs {
         }
 
         if check && violations > 0 {
-            return Err(format!(
-                "[standardize-docs] {} file(s) require standardization: {}",
-                violations,
-                unstandardized.join(", ")
+            return Err((
+                format!(
+                    "[standardize-docs] {} file(s) require standardization: {}",
+                    violations,
+                    unstandardized.join(", ")
+                ),
+                EXIT_VIOLATIONS,
             ));
         }
 
@@ -321,6 +339,54 @@ pub mod standardize_docs {
 
             let res2 = standardize_content(&res, "0.3.0");
             assert_eq!(res, res2);
+        }
+
+        #[test]
+        fn test_check_rejects_empty_and_nonexistent_scope_and_accepts_valid_scope() {
+            let dir = tempfile::tempdir().expect("create tempdir");
+            let root = dir.path();
+
+            // Nonexistent root: 0 files in scope -> could-not-run error naming the root
+            let missing_root = root.join("nonexistent-root");
+            let (err_missing, code_missing) = run_standardize_docs(&missing_root, true, &[])
+                .expect_err("nonexistent root must fail --check as could-not-run");
+            assert_eq!(code_missing, EXIT_CANNOT_RUN);
+            assert!(
+                err_missing.contains("could not run"),
+                "expected could-not-run error, got: {err_missing}"
+            );
+            assert!(
+                err_missing.contains(&missing_root.display().to_string()),
+                "expected error to name root {}, got: {err_missing}",
+                missing_root.display()
+            );
+
+            // Existing empty root (no specs/**/*.md): 0 files in scope -> could-not-run error naming the root
+            let (err_empty, code_empty) = run_standardize_docs(root, true, &[])
+                .expect_err("empty root must fail --check as could-not-run");
+            assert_eq!(code_empty, EXIT_CANNOT_RUN);
+            assert!(
+                err_empty.contains("could not run"),
+                "expected could-not-run error, got: {err_empty}"
+            );
+            assert!(
+                err_empty.contains(&root.display().to_string()),
+                "expected error to name root {}, got: {err_empty}",
+                root.display()
+            );
+
+            // Valid scope with a standardized markdown file under specs/core -> accepted
+            let spec_dir = root.join("specs/core");
+            fs::create_dir_all(&spec_dir).expect("create specs/core");
+            let version = get_version(root);
+            let standardized = standardize_content("# Valid Spec\n\nBody text.", &version);
+            fs::write(spec_dir.join("valid.md"), standardized).expect("write valid spec");
+
+            let ok = run_standardize_docs(root, true, &[])
+                .expect("valid standardized scope must pass --check");
+            assert_eq!(ok.scanned, 1);
+            assert_eq!(ok.violations, 0);
+            assert_eq!(ok.files, vec!["specs/core/valid.md".to_string()]);
         }
     }
 }

@@ -66,6 +66,7 @@ QS.Scope {
     // Card geometry: Top-center aligned, unified 8px margin below TopBar/HUD
     readonly property real cardWidth: Math.max(1, Math.min(NotifModel.width * ui, outputWidth - 2 * margin))
     readonly property real gap: Glass.gap * ui   // the MeltPopup gap below the bar (design language)
+    readonly property int motionMs: DockConfig.motionDuration(NotifModel.morphMs)
     readonly property real topbarHeight: Math.round(Glass.bar * ui)
     readonly property real topbarTopMargin: Math.round(Glass.gap * ui)
     readonly property real cardX: Math.round((outputWidth - cardWidth) / 2)
@@ -346,11 +347,15 @@ QS.Scope {
             // grown-in fraction of this card inside the blob (1 when it opened the blob itself)
             property real appear: 1
             property NumberAnimation growIn: NumberAnimation {
-                target: card; property: "appear"; to: 1; duration: NotifModel.morphMs; easing.type: Easing.OutCubic
+                target: card; property: "appear"; to: 1; duration: root.motionMs
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: DockConfig.expandSpline
                 onFinished: root.checkSettled()
             }
             property NumberAnimation growOut: NumberAnimation {
-                target: card; property: "appear"; to: 0; duration: NotifModel.morphMs; easing.type: Easing.InCubic
+                target: card; property: "appear"; to: 0; duration: root.motionMs
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: DockConfig.expandSpline
                 onFinished: { root.drop(card.uid); root.checkSettled() }
             }
             function leave() {
@@ -616,7 +621,8 @@ QS.Scope {
             Emerge {
                 id: blob
                 open: root.morphOpen
-                duration: NotifModel.morphMs
+                duration: root.motionMs
+                motionSpline: DockConfig.expandSpline
                 fromRect: root.islandRect
                 toRect: root.stackRect
                 fromRadius: root.islandRadius

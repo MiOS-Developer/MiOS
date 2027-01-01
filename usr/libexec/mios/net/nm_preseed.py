@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: NetworkManager offline connection keyfile pre-seeder enforcing strict 0600 permissions
-# AI-related: tests/test-nm-preseed.py, usr/share/mios/mios.toml, usr/libexec/mios/ux/firstboot_wizard.py
+# AI-related: tests/test-nm-preseed.py, usr/share/mios/mios.toml
 # AI-functions: NetworkManagerPreseedEngine, ConnectionProfile, generate_keyfile
 """
 MiOS NetworkManager Offline Connection Keyfile Pre-Seeder.

@@ -29,9 +29,12 @@ def _role():
 
 
 def _ssot_port():
-    """[ports].pgvector from the layered mios.toml: the fallback when the environment does not carry it."""
+    """[ports].pgvector from the files alone: the fallback when the environment does not carry it. The full view may
+    read the database, which would ask here for its port again without end."""
     import mios_toml
-    return mios_toml.resolved_export("MIOS_PORTS_PGVECTOR")
+    data = mios_toml.load_merged(layers=mios_toml.layer_paths())
+    mios_toml.overlay_inputs(data)
+    return mios_toml.emit_exports(data)["MIOS_PORTS_PGVECTOR"]
 
 
 def login(env=None):

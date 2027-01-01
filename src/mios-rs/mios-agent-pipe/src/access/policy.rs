@@ -70,13 +70,15 @@ impl Part for Policy {
         if permission_tiers.is_empty() {
             permission_tiers = ["read", "write", "interactive"].map(String::from).to_vec();
         }
+        let port = py::int(&toml_section(app, "ports")["arbiter"])
+            .filter(|port| *port != 0)
+            .unwrap_or(8760);
+        // The shipped address names the port by its variable.
         let mut hitl_arbiter_url = text("hitl_arbiter_url");
         if hitl_arbiter_url.is_empty() {
-            let port = py::int(&toml_section(app, "ports")["arbiter"])
-                .filter(|port| *port != 0)
-                .unwrap_or(8760);
-            hitl_arbiter_url = format!("http://127.0.0.1:{port}");
+            hitl_arbiter_url = "http://127.0.0.1:${MIOS_PORTS_ARBITER}".into();
         }
+        let hitl_arbiter_url = hitl_arbiter_url.replace("${MIOS_PORTS_ARBITER}", &port.to_string());
         Policy {
             permission_tiers,
             hitl_mode: word("hitl_mode", "off"),
@@ -679,11 +681,12 @@ pub(super) mod stub {
         panic!("{parts:?} not in {:?}", seen.lock().unwrap());
     }
 
-    /// An App with the mios.toml of the image.
+    /// An App with the mios.toml of the image, and the port its arbiter address names as install.env gives it.
     pub fn shipped() -> Arc<App> {
         let file = "/../../../usr/share/mios/mios.toml";
         let file = env!("CARGO_MANIFEST_DIR").to_owned() + file;
-        App::for_test(&std::fs::read_to_string(file).unwrap(), &[])
+        let toml = std::fs::read_to_string(file).unwrap();
+        App::for_test(&toml, &[("MIOS_PORTS_ARBITER", "8760")])
     }
 }
 
@@ -965,6 +968,14 @@ mod tests {
             })
             .await;
         }
+        let tiers = app(NOWHERE, "");
+        for (name, tier) in [(" service_status ", "read"), ("no-such", "interactive")] {
+            assert_eq!(
+                call_tier(&tiers, "os_recipe", Some(&recipe(name))).0,
+                tier,
+                "{name}"
+            );
+        }
 
         // The request says what to answer.
         let (at, seen) = stub::serve(|path, body| {
@@ -1153,6 +1164,8 @@ mod tests {
         }
 
         let port = "[ports]\narbiter = 9";
+        let named =
+            format!("{port}\n[ai]\nhitl_arbiter_url = 'http://far:${{MIOS_PORTS_ARBITER}}/x'");
         for (label, app, url) in [
             (
                 "nothing configured",
@@ -1163,6 +1176,11 @@ mod tests {
                 "[ports].arbiter",
                 App::for_test(port, &[]),
                 "http://127.0.0.1:9",
+            ),
+            (
+                "the port by its variable",
+                App::for_test(&named, &[]),
+                "http://far:9/x",
             ),
             (
                 "shipped mios.toml",
@@ -1181,7 +1199,7 @@ mod tests {
         let app = stub::shipped();
         let shipped = |section: &str, key: &str| toml_section(&app, section)[key].clone();
         let url = format!("http://127.0.0.1:{}", shipped("ports", "arbiter"));
-        assert_eq!(shipped("ai", "hitl_arbiter_url"), url);
+        assert_eq!(app.part::<Policy>().hitl_arbiter_url, url);
         assert_eq!(shipped("ai", "hitl_arbiter_fail"), "closed");
         let hosts = shipped("security", "allowlist_hosts");
         let hosts = hosts
@@ -1191,6 +1209,7 @@ mod tests {
             .map(py::str)
             .collect::<BTreeSet<_>>();
         assert!(hosts.contains("localhost") && hosts == app.part::<AllowlistHosts>().0);
+        assert!(!hosts.contains("mios-agents"), "taken off the list");
     }
 
     // Apart from the others because it needs a real PostgreSQL.

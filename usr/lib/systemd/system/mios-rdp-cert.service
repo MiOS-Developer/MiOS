@@ -1,0 +1,20 @@
+# AI-hint: Oneshot running `mios-rdp cert-renew`: installs the publicly trusted certificate of this machine's tailnet name into [remote.rdp].cert_dir once fewer than cert_renew_days remain; the native RDP server picks it up without a restart.
+# AI-related: /usr/libexec/mios/mios-rdp, /usr/share/mios/mios.toml, mios-rdp-cert.timer, tailscaled.service
+[Unit]
+Description=MiOS RDP certificate enrollment and renewal ([remote.rdp].cert_tailnet)
+Documentation=file:///usr/libexec/mios/mios-rdp
+After=network-online.target
+After=tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/mios/mios-rdp cert-renew
+TimeoutStartSec=5min
+UMask=0077
+ProtectSystem=full
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+
+# No WantedBy: started only by mios-rdp-cert.timer (WantedBy=timers.target); never enabled on its own.
+[Install]

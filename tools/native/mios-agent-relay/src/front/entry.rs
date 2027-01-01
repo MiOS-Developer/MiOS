@@ -341,7 +341,7 @@ fn launch(name: &str, mut user_args: Vec<String>) -> Res<i32> {
     } else {
         desk::agent_tmux_context()?
     };
-    let start = Start {
+    let mut start = Start {
         name,
         row,
         cfg: &cfg,
@@ -357,11 +357,20 @@ fn launch(name: &str, mut user_args: Vec<String>) -> Res<i32> {
     let (socket, pane) = (ui.s("socket"), ui.s("pane"));
     std::env::set_var("MIOS_TMUX_UI_SOCKET", socket);
     std::env::set_var("MIOS_TMUX_UI_PANE", pane);
-    let marks = "#{@mios-agent-role}|#{@mios-worker-launch-id}";
+    let marks = "#{@mios-agent-role}|#{@mios-worker-launch-id}|#{@mios-workspace-head}";
     let marks = tmux(socket, &["display-message", "-p", "-t", pane, marks])?;
     let launch_id = env("MIOS_WORKER_LAUNCH_ID");
-    if !owns_tags(&marks, wrapper_pane == pane, launch_id.as_deref()) {
+    let (marks, workspace_head) = marks.trim().rsplit_once('|').unwrap_or((marks.trim(), ""));
+    if !owns_tags(marks, wrapper_pane == pane, launch_id.as_deref()) {
         return start.run(None);
+    }
+    // A CLI started by hand in the workspace's own head pane is the head again.
+    if workspace_head == pane
+        && role.is_empty()
+        && launch_id.is_none()
+        && !argv::is_headless_invocation(name, &start.user_args)
+    {
+        start.role = "head";
     }
     // Ctrl-C must not end this process before the tags are cleared.
     let interrupted = Arc::new(AtomicBool::new(false));
@@ -437,8 +446,8 @@ impl Start<'_> {
                     head_args = brief;
                 }
                 if let Err(error) = enter_head_worktree(name, &data) {
-                    warn(&format!(
-                        "[mios-workspace] warning: head worktree setup skipped ({error})"
+                    return fail(format!(
+                        "Cannot establish verified MiOS head checkout from origin/main: {error}"
                     ));
                 }
                 if let Some((ui, _)) = tagged {
@@ -778,7 +787,7 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
         for waiter in ["absent", "waiter", "old-waiter"] {
             let table = format!(
                 "[agent_cli]\nlinux_prefix = \"{0}/cli\"\n[mcp.agents]\nbinary = \"{0}/{waiter}\"\n\
-                 [keybindings]\nsocket_name = \"mios-test-not-this-socket\"\n\
+                 [terminal.desktop]\nnamespace = \"mios-test-not-this-socket\"\n\
                  [mcp.tmux.workspace.head]\nprompt_file = \"{0}/brief.md\"\n\
                  [mcp.tmux.workspace.head.prompt_args]\nagy = [\"{{prompt}}\"]\ncodex = [\"{{prompt}}\"]\n",
                 dir.display()
@@ -840,6 +849,7 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
         let as_head = format!("MIOS_AGENT_ROLE=head {launch}");
         // Behind `--` a word is an operand, so this launch asks for no help.
         let operand = launch.replacen("opencode", "opencode|--|--help", 1);
+        let headless = launch.replacen("opencode", "opencode|run|x", 1);
         let (id, other) = ("a".repeat(64), "b".repeat(64));
         let foreign = format!("MIOS_WORKER_LAUNCH_ID={other} {launch}");
         // case, command, waiter, tags before, marked with the launch id, tags during the launch, tags after
@@ -853,6 +863,8 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
             own-foreign-launch-id foreign absent || no opencode|| ||
             own-agent-operand operand absent || no opencode|| ||
             own-head head absent || no opencode|head| ||
+            designated-head launch absent || no opencode|head| ||
+            designated-headless headless absent || no opencode|| ||
             own-agent-state-set launch absent ||running no opencode||running ||
             own-agent-old-waiter launch old-waiter || no opencode|| ||
             own-agent-waiter launch waiter || no opencode|| opencode||
@@ -868,6 +880,7 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
                 "head" => &as_head,
                 "foreign" => &foreign,
                 "operand" => &operand,
+                "headless" => &headless,
                 "plain" => &plain,
                 "tasked" => &tasked,
                 _ => &launch,
@@ -902,6 +915,9 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
             };
             for (tag, value) in names::PANE_TAGS.iter().zip(before.split('|')) {
                 mark(tag, value);
+            }
+            if case.starts_with("designated-") {
+                mark("@mios-workspace-head", &pane);
             }
             mark("@mios-worker-launch-id", if marked == "yes" { &id } else { "" });
             ask(&["wait-for", "-S", "go"]);

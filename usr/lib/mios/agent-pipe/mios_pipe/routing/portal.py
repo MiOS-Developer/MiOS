@@ -180,65 +180,51 @@ def _portal_unit_hidden(quadlet_file: str) -> bool:
         return False
 
 def _discover_portal_services() -> list[dict]:
-    """Scan the Quadlet *.container files for io.podman_desktop.openInBrowser
-    labels -> {name, port, local health URL}. Adds the host Cockpit service.
-    Deduped by port, sorted by name. SSOT: the quadlet labels, not a list.
-    Masked / condition-gated-OFF units are dropped (see _portal_unit_hidden)."""
+    """Scan Quadlet *.container labels -> {name, port, local health URL} + host services."""
     svcs: list[dict] = []
     seen: set[str] = set()
     for d in ("/etc/containers/systemd", "/usr/share/containers/systemd"):
         for f in sorted(glob.glob(os.path.join(d, "*.container"))):
             title = url = cname = ""
             try:
-                for line in open(f, encoding="utf-8", errors="replace"):
-                    s = line.strip()
-                    if "openInBrowser=" in s:
-                        url = s.split("openInBrowser=", 1)[1].strip()
-                    elif "image.title=" in s:
-                        title = s.split("image.title=", 1)[1].strip()
-                    elif s.startswith("ContainerName="):
-                        cname = s.split("=", 1)[1].strip()
+                with open(f, encoding="utf-8", errors="replace") as fh:
+                    for line in fh:
+                        s = line.strip()
+                        if "openInBrowser=" in s: url = s.split("openInBrowser=", 1)[1].strip()
+                        elif "image.title=" in s: title = s.split("image.title=", 1)[1].strip()
+                        elif s.startswith("ContainerName="): cname = s.split("=", 1)[1].strip()
             except OSError:
                 continue
             m = re.search(r"(https?)://[^:/]+:(\d+)(/\S*)?", url)
-            if not m or (m.group(3) or "").startswith("/v1"):   # an API behind MiOS AI, no page of its own
+            if not m or (m.group(3) or "").startswith("/v1") or m.group(2) in seen or _portal_unit_hidden(f):
                 continue
             scheme, port, path = m.group(1), m.group(2), (m.group(3) or "/")
-            if port in seen:
-                continue
-            if _portal_unit_hidden(f):
-                continue
             seen.add(port)
-            name = (title or os.path.basename(f).replace(".container", ""))
-            name = name.replace("mios-", "").replace("-", " ").strip().title()
-            if not cname:
-                cname = os.path.basename(f).replace(".container", "")
-            svcs.append({"name": name, "port": int(port), "path": path,
-                         "container_name": cname, "kind": "",
-                         "local": f"{scheme}://127.0.0.1:{port}{path}"})
-    host_svcs = {"cockpit": ("Cockpit", "http", ""),
-                 "hermes_dashboard": ("Hermes Dashboard", "http", ""),
-                 "code_server": ("Code Server", "http", ""),
-                 "ttyd_bash": ("Terminal · Bash", "http", "terminal"),
+            base = os.path.basename(f).replace(".container", "")
+            name = (title or base).replace("mios-", "").replace("-", " ").strip().title()
+            svcs.append({"name": name, "port": int(port), "path": path, "container_name": cname or base,
+                         "kind": "", "local": f"{scheme}://127.0.0.1:{port}{path}"})
+    host_svcs = {"cockpit": ("Cockpit", "http", ""), "hermes_dashboard": ("Hermes Dashboard", "http", ""),
+                 "code_server": ("Code Server", "http", ""), "ttyd_bash": ("Terminal · Bash", "http", "terminal"),
                  "ttyd_powershell": ("Terminal · PowerShell", "http", "terminal")}
     try:
         import mios_toml
-        merged = mios_toml.load_merged()
-        ports = mios_toml.section(merged, "ports")
+        ports = mios_toml.section(mios_toml.load_merged(), "ports")
     except Exception:
         ports = {}
     for key, (label, scheme, kind) in host_svcs.items():
         p = ports.get(key)
-        if not p or str(p) in seen:
-            continue
+        if not p or str(p) in seen: continue
         seen.add(str(p))
-        svcs.append({"name": label, "port": int(p), "path": "/",
-                     "container_name": "", "kind": kind,
-                     "local": f"{scheme}://127.0.0.1:{p}/"})
+        svcs.append({"name": label, "port": int(p), "path": "/", "container_name": "",
+                     "kind": kind, "local": f"{scheme}://127.0.0.1:{p}/"})
     svcs.sort(key=lambda s: (s.get("kind") != "terminal", s["name"].lower()))
     return svcs
 
 _PORTAL_SERVICES = portal_person.visible(_discover_portal_services())
+
+def _probe_client(timeout: float = 4.0) -> httpx.AsyncClient:
+    return httpx.AsyncClient(verify=_PROBE_VERIFY_TLS, timeout=timeout, follow_redirects=False)
 
 def _host_stats() -> dict:
     """Cheap host telemetry from /proc (no psutil dependency)."""
@@ -385,8 +371,7 @@ async def portal_stats_logic(request: Request) -> JSONResponse:
                 "state": cinfo.get("state", ""),
                 "image": cinfo.get("image", ""),
                 "url": pub_url, "embeddable": emb, "embed_url": emb_url}
-    async with httpx.AsyncClient(verify=_PROBE_VERIFY_TLS, timeout=4.0,
-                                 follow_redirects=False) as client:
+    async with _probe_client(4.0) as client:
         services = await asyncio.gather(
             *[_check(s, client) for s in _PORTAL_SERVICES])
     return JSONResponse({"host": _host_stats(), "services": services,
@@ -419,8 +404,7 @@ async def portal_service_detail_logic(port: int, request: Request) -> JSONRespon
             except: pass
             logs = ""
     ok = False
-    async with httpx.AsyncClient(verify=_PROBE_VERIFY_TLS, timeout=4.0,
-                                 follow_redirects=False) as client:
+    async with _probe_client(4.0) as client:
         try:
             r = await client.get(svc["local"])
             ok = r.status_code < 500
@@ -444,8 +428,7 @@ async def portal_swarm_logic(request: Request) -> JSONResponse:
     show up/down as they join/leave the swarm."""
     if not _portal_authed(request):
         return JSONResponse({"error": "auth required"}, status_code=401)
-    async with httpx.AsyncClient(verify=_PROBE_VERIFY_TLS, timeout=3.0,
-                                 follow_redirects=False) as client:
+    async with _probe_client(3.0) as client:
         agents = await asyncio.gather(
             *[sys.modules["mios_portal"]._portal_swarm_probe(n, c, client)
               for n, c in _AGENT_REGISTRY.items()])

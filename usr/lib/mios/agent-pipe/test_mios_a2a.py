@@ -610,7 +610,7 @@ class TestCallerKeyRevoke(unittest.TestCase):
     def _seed(self, revoked):
         with open(self._crl, "w", encoding="utf-8") as fh:
             json.dump({"revoked": revoked}, fh)
-        mios_a2a._crl_reload()        # load + cache (a CRL already present at startup)
+        mios_a2a._load_crl()        # load + cache (a CRL already present at startup)
 
     def test_revoke_appends_and_hot_reloads(self):
         self._seed(["seed-id"])

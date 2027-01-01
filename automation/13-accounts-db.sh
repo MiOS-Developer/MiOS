@@ -17,8 +17,6 @@ install -d -m 0755 /usr/libexec/mios/
 for _tool in mios-account-sync mios-people mios-first-password; do
     [[ "/usr/libexec/mios/$_tool" -ef /usr/bin/miosd ]] || ln -sfn ../../bin/miosd "/usr/libexec/mios/$_tool"
 done
-install -d -m 0755 /usr/lib/mios/
-_install_from_tree -m 0644 "$(dirname "$0")/../usr/lib/mios/mios_people.py" /usr/lib/mios/mios_people.py
 
 install -d -m 0755 /usr/lib/systemd/system/
 _install_from_tree -m 0644 "$(dirname "$0")/../usr/lib/systemd/system/mios-account-sync.service" /usr/lib/systemd/system/mios-account-sync.service

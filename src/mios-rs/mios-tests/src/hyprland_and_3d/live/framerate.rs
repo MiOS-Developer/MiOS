@@ -637,6 +637,7 @@ fn small_rates() -> Plan {
 }
 /// A desktop with those settings and its daemon. The daemon ends first.
 fn session() -> Fallible<(Session, Rates)> {
+    Host::here()?;
     needs(&["flock", "alacritty", "bwrap", "quickshell"])?;
     python()?;
     needs_path(QML)?;

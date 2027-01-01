@@ -1,5 +1,5 @@
 # AI-hint: Shared PowerShell module providing OCI image resolution, GHCR layer fetching, path conversion, and logging helpers for Windows image export scripts.
-# AI-related: mios-cloud-build.ps1, mios-windows-export.ps1, tools/windows/Build-MiOS.ps1
+# AI-related: mios-cloud-build.ps1, mios-windows-export.ps1
 
 function Write-Step([string]$Msg) { Write-Host ('▶ ' + $Msg) -ForegroundColor Cyan }
 function Write-Ok([string]$Msg)   { Write-Host ('  [+] ' + $Msg) -ForegroundColor Green }

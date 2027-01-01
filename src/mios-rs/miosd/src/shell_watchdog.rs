@@ -151,7 +151,10 @@ fn parse_unit_state(output: &str) -> UnitState {
             active_state = v.trim().to_owned();
         }
     }
-    UnitState { main_pid, active_state }
+    UnitState {
+        main_pid,
+        active_state,
+    }
 }
 
 // Dropping a timed-out wait also terminates the child, so a wedged manager
@@ -255,7 +258,8 @@ fn classify_owner(result: zbus::fdo::Result<u32>) -> Result<Option<u32>, ()> {
 async fn notifications_owner(conn: &Connection, timeout: Duration) -> Result<Option<u32>, ()> {
     let owner = async {
         let dbus = zbus::fdo::DBusProxy::new(conn).await.map_err(|_| ())?;
-        let name = zbus::names::BusName::try_from("org.freedesktop.Notifications").map_err(|_| ())?;
+        let name =
+            zbus::names::BusName::try_from("org.freedesktop.Notifications").map_err(|_| ())?;
         classify_owner(dbus.get_connection_unix_process_id(name).await)
     };
     tokio::time::timeout(timeout, owner).await.map_err(|_| ())?
@@ -388,7 +392,10 @@ mod tests {
     fn only_a_positive_no_owner_response_counts_as_no_notifications_daemon() {
         use zbus::fdo::Error;
         assert_eq!(classify_owner(Ok(42)), Ok(Some(42)));
-        assert_eq!(classify_owner(Err(Error::NameHasNoOwner("".into()))), Ok(None));
+        assert_eq!(
+            classify_owner(Err(Error::NameHasNoOwner("".into()))),
+            Ok(None)
+        );
         assert_eq!(classify_owner(Err(Error::NoReply("".into()))), Err(()));
         assert_eq!(classify_owner(Err(Error::AccessDenied("".into()))), Err(()));
     }
@@ -469,14 +476,33 @@ mod tests {
 
     #[test]
     fn dead_shell_recovery_decision_respects_transitions_and_ownership() {
-        assert_eq!(decide_dead_shell_probe("inactive", true, false), Probe::Missed);
-        assert_eq!(decide_dead_shell_probe("failed", true, false), Probe::Missed);
-        assert_eq!(decide_dead_shell_probe("active", true, false), Probe::Missed);
+        assert_eq!(
+            decide_dead_shell_probe("inactive", true, false),
+            Probe::Missed
+        );
+        assert_eq!(
+            decide_dead_shell_probe("failed", true, false),
+            Probe::Missed
+        );
+        assert_eq!(
+            decide_dead_shell_probe("active", true, false),
+            Probe::Missed
+        );
         for busy in ["activating", "deactivating", "reloading"] {
-            assert_eq!(decide_dead_shell_probe(busy, true, false), Probe::NotOurs, "{busy}");
+            assert_eq!(
+                decide_dead_shell_probe(busy, true, false),
+                Probe::NotOurs,
+                "{busy}"
+            );
         }
-        assert_eq!(decide_dead_shell_probe("inactive", false, false), Probe::NotOurs);
-        assert_eq!(decide_dead_shell_probe("inactive", true, true), Probe::NotOurs);
+        assert_eq!(
+            decide_dead_shell_probe("inactive", false, false),
+            Probe::NotOurs
+        );
+        assert_eq!(
+            decide_dead_shell_probe("inactive", true, true),
+            Probe::NotOurs
+        );
     }
 
     #[cfg(unix)]
@@ -488,7 +514,10 @@ mod tests {
         let sock_path = dir.path().join("wayland-1");
         let _listener = std::os::unix::net::UnixListener::bind(&sock_path).unwrap();
         assert!(compositor_socket_exists(dir.path(), "wayland-1"));
-        assert!(compositor_socket_exists(Path::new("/nonexistent"), sock_path.to_str().unwrap()));
+        assert!(compositor_socket_exists(
+            Path::new("/nonexistent"),
+            sock_path.to_str().unwrap()
+        ));
         let plain = dir.path().join("plain");
         std::fs::write(&plain, b"").unwrap();
         assert!(!compositor_socket_exists(dir.path(), "plain"));

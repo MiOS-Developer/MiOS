@@ -11,6 +11,7 @@ import os
 from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 import time
+import uuid
 from typing import Optional
 
 import httpx
@@ -18,6 +19,7 @@ import httpx
 import mios_tokenize
 from mios_config import _toml_section
 from mios_pipe.dbwrite import tool_call_sql
+from mios_pipe.observability.run_history import RunHistory
 from mios_agent_call import _call_agent_complete
 from mios_web_research import _web_research_enrich
 from mios_planner import _dag_levels
@@ -584,9 +586,25 @@ def _record_dag_node_row(res: dict, session_id: Optional[str]) -> None:
     }
     _db_fire(_db_post(tool_call_sql(_db_create, _row, session_id)))
 
+
+def _history_node_payload(node: dict, result: dict) -> dict:
+    """Keep a compact, redaction-ready outcome without storing tool arguments."""
+    output = _sanitize_tool_text(str(result.get("output") or ""))
+    return {
+        "node_id": str(result.get("node_id") or node.get("id") or ""),
+        "tool": str(result.get("tool") or node.get("tool") or
+                    (f"agent:{node.get('agent')}" if node.get("agent") else "")),
+        "success": bool(result.get("success")),
+        "latency_ms": int(result.get("latency_ms") or 0),
+        "attempts": int(result.get("attempts", result.get("retries", 0)) or 0),
+        "output_chars": len(output),
+        "output_sha256": hashlib.sha256(output.encode("utf-8", "replace")).hexdigest(),
+    }
+
 async def _execute_dag_saturated(dag: dict, *, session_id: Optional[str],
                                  event_q: "Optional[asyncio.Queue]" = None,
-                                 deepen_barrier: bool = False) -> dict:
+                                 deepen_barrier: bool = False,
+                                 history: Optional[RunHistory] = None) -> dict:
     nodes = [n for n in (dag.get("nodes") or [])
              if isinstance(n, dict) and "id" in n]
     summary = dag.get("summary", "")
@@ -618,6 +636,11 @@ async def _execute_dag_saturated(dag: dict, *, session_id: Optional[str],
         _record_dag_node_row(res, session_id)
         _scratchpad_note(res.get("tool") or f"agent:{node.get('agent') or '?'}",
                          str(res.get("output") or ""), phase="dag")
+        if history is not None:
+            await history.append("node.completed",
+                                 summary=f"DAG node {node.get('id')} completed",
+                                 payload=_history_node_payload(node, res),
+                                 severity="info" if res.get("success") else "warning")
         if event_q is not None:
             await event_q.put(("done", node, res))
 
@@ -656,6 +679,11 @@ async def _execute_dag_saturated(dag: dict, *, session_id: Optional[str],
             for nid in [x for x in pending if deps[x] <= succeeded]:
                 pending.discard(nid)
                 node = by_id[nid]
+                if history is not None:
+                    await history.append("node.started",
+                                         summary=f"DAG node {nid} started",
+                                         payload={"node_id": nid,
+                                                  "tool": _node_tool(node)})
                 if event_q is not None:
                     await event_q.put(("engage", node, None))
                 running[asyncio.create_task(_run_node(node))] = nid
@@ -664,6 +692,11 @@ async def _execute_dag_saturated(dag: dict, *, session_id: Optional[str],
                     nid = next(iter(pending))
                     pending.discard(nid)
                     node = by_id[nid]
+                    if history is not None:
+                        await history.append("node.started",
+                                             summary=f"DAG node {nid} started",
+                                             payload={"node_id": nid,
+                                                      "tool": _node_tool(node)})
                     if event_q is not None:
                         await event_q.put(("engage", node, None))
                     running[asyncio.create_task(_run_node(node))] = nid
@@ -713,7 +746,8 @@ from mios_pipe.routing.run_template import (   # task_205: capture+replay source
 
 async def execute_dag(dag: dict, *, session_id: Optional[str],
                       event_q: "Optional[asyncio.Queue]" = None,
-                      deepen_barrier: bool = False) -> dict:
+                      deepen_barrier: bool = False,
+                      run_id: Optional[str] = None) -> dict:
     _capture_run_template(dag, session_id)   # WS-6: additive, fire-and-forget
     try:
         from mios_pipe.routing.dag_validate import validate_dag
@@ -725,10 +759,38 @@ async def execute_dag(dag: dict, *, session_id: Optional[str],
     except Exception as _val_err:
         log.warning("DAG pre-execution validation error: %s", _val_err)
 
+    requested_run_id = run_id or dag.get("run_id")
+    run_id = str(requested_run_id or uuid.uuid4().hex)
+    history = RunHistory(run_id, session_id, resume=bool(requested_run_id))
+    plan_bytes = json.dumps(dag, sort_keys=True, separators=(",", ":"),
+                            ensure_ascii=False, default=str).encode("utf-8", "replace")
+    plan_hash = hashlib.sha256(plan_bytes).hexdigest()
+    prior_events = await history.load() if requested_run_id else []
+    prior_start = next((event for event in prior_events if event.kind == "dag.started"), None)
+    if prior_start and prior_start.payload.get("plan_hash") != plan_hash:
+        log.warning("DAG run %s was resumed with a different plan", run_id)
+        return {"success": False, "summary": dag.get("summary", ""),
+                "nodes_total": len(dag.get("nodes") or []), "nodes_executed": 0,
+                "node_results": [], "run_id": run_id,
+                "error": "run_id_plan_mismatch"}
+    await history.append("dag.started" if not prior_events else "dag.resumed",
+                         summary="DAG run started" if not prior_events else "DAG run resumed",
+                         payload={"plan_hash": plan_hash,
+                                  "nodes_total": len(dag.get("nodes") or [])})
+
     if SWARM_SATURATE:
-        return await _execute_dag_saturated(
+        result = await _execute_dag_saturated(
             dag, session_id=session_id, event_q=event_q,
-            deepen_barrier=deepen_barrier)
+            deepen_barrier=deepen_barrier, history=history)
+        result["run_id"] = run_id
+        await history.append("dag.completed",
+                             summary="DAG run completed" if result.get("success")
+                             else "DAG run completed with failures",
+                             payload={"success": bool(result.get("success")),
+                                      "nodes_total": result.get("nodes_total", 0),
+                                      "nodes_executed": result.get("nodes_executed", 0)},
+                             severity="info" if result.get("success") else "warning")
+        return result
     levels = _dag_levels(dag.get("nodes") or [])
     summary = dag.get("summary", "")
     results: list[dict] = []
@@ -738,12 +800,16 @@ async def execute_dag(dag: dict, *, session_id: Optional[str],
     client = await _get_client()
     for level_idx, level in enumerate(levels, start=1):
         superstep_id = f"superstep_{level_idx}"
-        checkpoint_key = f"{session_id}:{superstep_id}"
+        checkpoint_key = f"{session_id}:{run_id}:{superstep_id}"
         loaded_from_checkpoint = False
         if session_id and _db_read:
             try:
-                ckpt_sql = f"SELECT meta FROM session WHERE id = '{checkpoint_key}' AND kind = 'checkpoint'"
-                ckpt_rows = await _db_read(ckpt_sql, pg_sql=ckpt_sql)
+                ckpt_sql = ("SELECT meta FROM session WHERE id = "
+                            f"{json.dumps(checkpoint_key)} AND kind = 'checkpoint'")
+                ckpt_rows = await _db_read(
+                    ckpt_sql,
+                    pg_sql="SELECT meta FROM session WHERE id = %(id)s AND kind = %(kind)s",
+                    pg_params={"id": checkpoint_key, "kind": "checkpoint"})
                 if ckpt_rows and ckpt_rows[0].get("meta"):
                     meta = ckpt_rows[0]["meta"]
                     if isinstance(meta, str):
@@ -768,6 +834,13 @@ async def execute_dag(dag: dict, *, session_id: Optional[str],
         if loaded_from_checkpoint:
             continue
 
+        for n in level:
+            await history.append("node.started",
+                                 summary=f"DAG node {n.get('id')} started",
+                                 payload={"node_id": str(n.get("id") or ""),
+                                          "tool": str(n.get("tool") or
+                                                      (f"agent:{n.get('agent')}"
+                                                       if n.get("agent") else ""))})
         if event_q is not None:
             for n in level:
                 await event_q.put(("engage", n, None))
@@ -810,6 +883,10 @@ async def execute_dag(dag: dict, *, session_id: Optional[str],
             _scratchpad_note(
                 res.get("tool") or f"agent:{node.get('agent') or '?'}",
                 str(res.get("output") or ""), phase="dag")
+            await history.append("node.completed",
+                                 summary=f"DAG node {nid} completed",
+                                 payload=_history_node_payload(node, res),
+                                 severity="info" if res.get("success") else "warning")
             if event_q is not None:
                 await event_q.put(("done", node, res))
             if res.get("success"):
@@ -824,7 +901,7 @@ async def execute_dag(dag: dict, *, session_id: Optional[str],
                 ckpt_meta = {
                     "level_res": level_res,
                 }
-                del_sql = f"DELETE FROM session WHERE id = '{checkpoint_key}'"
+                del_sql = f"DELETE FROM session WHERE id = {json.dumps(checkpoint_key)}"
                 _db_fire(_db_post(del_sql))
                 ins_sql = _db_create("session", {
                     "id": checkpoint_key,
@@ -841,19 +918,31 @@ async def execute_dag(dag: dict, *, session_id: Optional[str],
             break
     if event_q is not None:
         await event_q.put(None)  # sentinel: DAG complete, drainer can stop
-    return {
+    result = {
         "success": all_ok,
         "summary": summary,
         "nodes_total": len(dag.get("nodes") or []),
         "nodes_executed": len(results),
         "node_results": results,
+        "run_id": run_id,
     }
+    await history.append("dag.completed",
+                         summary="DAG run completed" if all_ok
+                         else "DAG run completed with failures",
+                         payload={"success": all_ok,
+                                  "nodes_total": result["nodes_total"],
+                                  "nodes_executed": result["nodes_executed"]},
+                         severity="info" if all_ok else "warning")
+    return result
 
 async def _execute_dag_bounded(dag: dict, *, session_id: Optional[str],
                                deepen_barrier: bool = False,
-                               request=None) -> dict:
+                               request=None,
+                               run_id: Optional[str] = None) -> dict:
+    run_id = str(run_id or dag.get("run_id") or uuid.uuid4().hex)
     _task = asyncio.create_task(
-        execute_dag(dag, session_id=session_id, deepen_barrier=deepen_barrier))
+        execute_dag(dag, session_id=session_id, deepen_barrier=deepen_barrier,
+                    run_id=run_id))
     _disconnected = False
     _watch = None
     if request is not None and REQUEST_CANCEL_ENABLE:
@@ -877,7 +966,7 @@ async def _execute_dag_bounded(dag: dict, *, session_id: Optional[str],
         await _reap_cpu_lane("non-streaming deadline")
         return {"success": False, "summary": dag.get("summary", ""),
                 "nodes_total": len(dag.get("nodes") or []), "nodes_executed": 0,
-                "node_results": [], "timed_out": True}
+                "node_results": [], "timed_out": True, "run_id": run_id}
     except asyncio.CancelledError:
         if _disconnected:
             log.info("non-streaming turn CANCELLED: client disconnected -> swarm stopped")
@@ -893,7 +982,9 @@ async def _execute_dag_bounded(dag: dict, *, session_id: Optional[str],
 
 async def _execute_dag_emitting(dag: dict, *, session_id: Optional[str],
                                 chat_id: str, model: str,
-                                deepen_barrier: bool = False):
+                                deepen_barrier: bool = False,
+                                run_id: Optional[str] = None):
+    run_id = str(run_id or dag.get("run_id") or uuid.uuid4().hex)
     _my_cancel = asyncio.Event()
     _sup = bool(chat_id) and chat_id != "default"
     if _sup:
@@ -904,7 +995,7 @@ async def _execute_dag_emitting(dag: dict, *, session_id: Optional[str],
     q: "asyncio.Queue" = asyncio.Queue(maxsize=1)
     task = asyncio.create_task(
         execute_dag(dag, session_id=session_id, event_q=q,
-                    deepen_barrier=deepen_barrier))
+                    deepen_barrier=deepen_barrier, run_id=run_id))
     _participant_streams = {}
     _streamed_nodes = set()
     _func_by_name: dict = {}
@@ -1012,7 +1103,7 @@ async def _execute_dag_emitting(dag: dict, *, session_id: Optional[str],
             dag_result = {"success": False, "summary": dag.get("summary", ""),
                           "nodes_total": len(dag.get("nodes") or []), "nodes_executed": 0,
                           "node_results": [], "timed_out": not _my_cancel.is_set(),
-                          "superseded": _my_cancel.is_set()}
+                          "superseded": _my_cancel.is_set(), "run_id": run_id}
         else:
             dag_result = await task
         yield ("result", dag_result)

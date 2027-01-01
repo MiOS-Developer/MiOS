@@ -111,6 +111,8 @@ fn log(msg: &str) {
 #[derive(Clone, Debug)]
 pub struct Config {
     pub policy: Policy,
+    pub scene_base: Option<f64>,
+    pub allow_subnative: bool,
     pub require_vrr: bool,
     pub pinned: BTreeSet<String>,
     /// each output's configured monitor-rule mode ([desktop.hyprland.monitors.<name>].mode), and the catch-all's
@@ -181,7 +183,20 @@ impl Config {
             .unwrap_or("preferred")
             .trim()
             .to_owned();
+        let render = ["desktop", "hyprland", "hypr3d", "config", "render"]
+            .iter()
+            .try_fold(doc, |v, k| v.get(*k));
+        let scene_base = render
+            .and_then(|v| v.get("scale"))
+            .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
+            .filter(|v| (1.0..=4.0).contains(v));
+        let allow_subnative = render
+            .and_then(|v| v.get("allow_subnative_scene"))
+            .and_then(Value::as_bool)
+            == Some(true);
         Ok(Some(Config {
+            scene_base,
+            allow_subnative,
             policy,
             require_vrr,
             pinned,
@@ -260,6 +275,7 @@ pub struct Sources {
     pub profile: String,
     pub battery: String,
     pub gaming: String,
+    pub covered: bool,
 }
 
 /// The raw inputs (gaming before the exit hold) from D-Bus, with the sysfs / file fallbacks.
@@ -336,9 +352,10 @@ pub async fn read_inputs(
             }
         };
     }
-    if !gaming && cfg.policy.gaming.fullscreen_game {
-        if let Some(h) = hypr {
-            if fullscreen_game(h, &cfg.policy) {
+    if !gaming && watch_focus(&cfg.policy) {
+        if let Some(w) = hypr.and_then(|h| covered_window(h, &cfg.policy)) {
+            src.covered = true;
+            if cfg.policy.gaming.fullscreen_game && game_window(&w, &cfg.policy) {
                 src.gaming = "fullscreen game window".into();
                 gaming = true;
             }
@@ -354,32 +371,47 @@ pub async fn read_inputs(
     )
 }
 
-/// The active window is fullscreen on a local output and is a game (content type "game" or class matching game_class).
-fn fullscreen_game(h: &Hypr, policy: &Policy) -> bool {
-    let Ok(w) = h.json("activewindow") else {
+fn watch_focus(policy: &Policy) -> bool {
+    policy.gaming.fullscreen_game || policy.covered_wallpaper_fps.is_some()
+}
+
+/// Hyprland's compositor state is 1 for maximized and 2 for fullscreen.
+/// Client requests (fullscreenClient) alone do not cover the wallpaper.
+fn covered_window(h: &Hypr, policy: &Policy) -> Option<Json> {
+    let w = h.json("activewindow").ok()?;
+    let id = covering_monitor(&w)?;
+    let outputs = h.json("monitors").ok()?;
+    local_cover(id, &outputs, policy).then_some(w)
+}
+
+fn local_cover(id: i64, outputs: &Json, policy: &Policy) -> bool {
+    let Some(output) = outputs.as_array().and_then(|list| {
+        list.iter()
+            .find(|m| m.get("id").and_then(Json::as_i64) == Some(id))
+    }) else {
         return false;
     };
+    plan::parse_monitors(&Json::Array(vec![output.clone()]))
+        .first()
+        .is_some_and(|m| m.local(policy))
+}
+
+fn covering_monitor(w: &Json) -> Option<i64> {
+    if w.get("mapped").and_then(Json::as_bool) == Some(false)
+        || w.get("hidden").and_then(Json::as_bool) == Some(true)
+        || !matches!(w.get("fullscreen")?.as_i64()?, 1..=3)
+    {
+        return None;
+    }
+    w.get("monitor")?.as_i64().filter(|id| *id >= 0)
+}
+
+fn game_window(w: &Json, policy: &Policy) -> bool {
     let Ok(class) = regex::Regex::new(&policy.gaming.game_class) else {
         return false;
     };
-    let full = w.get("fullscreen").and_then(Json::as_i64).unwrap_or(0) > 0;
-    let game = w.get("contentType").and_then(Json::as_str) == Some("game")
-        || class.is_match(w.get("class").and_then(Json::as_str).unwrap_or(""));
-    let monitor = w.get("monitor").and_then(Json::as_i64);
-    let local = h
-        .json("monitors")
-        .ok()
-        .and_then(|m| m.as_array().cloned())
-        .into_iter()
-        .flatten()
-        .find(|m| m.get("id").and_then(Json::as_i64) == monitor)
-        .and_then(|m| {
-            m.get("name")
-                .and_then(Json::as_str)
-                .map(|n| !policy.excluded(n))
-        })
-        .unwrap_or(false);
-    full && game && local
+    w.get("contentType").and_then(Json::as_str) == Some("game")
+        || class.is_match(w.get("class").and_then(Json::as_str).unwrap_or(""))
 }
 
 // ---------------------------------------------------------------- compositor
@@ -875,13 +907,13 @@ fn spawn_signals(tx: Tx) {
 }
 
 /// Hyprland events that can change the plan or undo an apply.
-fn relevant(line: &str, fullscreen_game: bool) -> Option<bool> {
+fn relevant(line: &str, focus: bool) -> Option<bool> {
     let ev = line.split_once(">>").map_or(line, |(e, _)| e);
     match ev {
         // re-apply even when the plan is unchanged: a reload re-ran the Lua, a new output starts uncapped
         "configreloaded" | "monitoradded" | "monitoraddedv2" | "monitorremoved"
         | "monitorremovedv2" => Some(true),
-        "fullscreen" | "activewindowv2" if fullscreen_game => Some(false),
+        "fullscreen" | "activewindowv2" | "movewindowv2" if focus => Some(false),
         _ => None,
     }
 }
@@ -915,9 +947,129 @@ struct Server {
     confirm: ModeConfirm,
     /// a verified modeset waiting for the operator (restored at its deadline)
     pending: Option<PendingMode>,
+    pressure: Pressure,
     applied: Option<(Plan, Consumers)>,
     seq: u64,
     wake: Option<Instant>,
+}
+
+// Presentation gaps are a pressure estimate, not direct GPU pass timings.
+// Only one unambiguous fixed-refresh output can steer this global cadence.
+#[derive(Default)]
+struct Pressure {
+    level: usize,
+    bad: u32,
+    healthy: Option<Instant>,
+    last: Option<Instant>,
+    serial: Option<u64>,
+    target: String,
+    sample: Option<f64>,
+    next: Option<Instant>,
+}
+impl Pressure {
+    fn observe(
+        &mut self,
+        policy: &mios_resolver::framerate::Adaptive,
+        now: Instant,
+        status: &Json,
+    ) -> bool {
+        let interval = Duration::from_millis(policy.observation_ms);
+        let late = self
+            .next
+            .is_some_and(|at| now.saturating_duration_since(at) > interval);
+        self.next = Some(now + interval);
+        let value = (|| {
+            if status.get("enabled")?.as_bool() != Some(true)
+                || status.get("hooked")?.as_bool() != Some(true)
+            {
+                return None;
+            }
+            let [out] = status.get("outputs")?.as_array()?.as_slice() else {
+                return None;
+            };
+            let name = out.get("name")?.as_str()?;
+            if name.is_empty()
+                || out.get("cap")?.as_u64()? != 0
+                || out.get("vrr_active")?.as_bool()?
+            {
+                return None;
+            }
+            let p = out.get("presentation")?;
+            if p.get("source")?.as_str()? != "aquamarine-present"
+                || !p.get("valid")?.as_bool()?
+                || !p.get("vsync")?.as_bool()?
+                || p.get("vrr_active")?.as_bool()?
+            {
+                return None;
+            }
+            let age = p.get("age_ms")?.as_f64()?;
+            let n = p.get("samples")?.as_u64()?;
+            let serial = p.get("serial")?.as_u64()?;
+            let missed = p.get("missed_intervals")?.as_u64()?;
+            // Demand-driven clients can legitimately present at a lower cadence.
+            // Reject windows not dominated by refresh-rate presentations.
+            let deadline = p.get("deadline_ms")?.as_f64()?;
+            let median = p.get("p50_ms")?.as_f64()?;
+            let p95 = p.get("p95_ms")?.as_f64()?;
+            if deadline <= 0.0
+                || median < deadline * 0.5
+                || median >= deadline * 1.5
+                || p95 < median
+                || p95 >= deadline * 4.0
+            {
+                return None;
+            }
+
+            if !(0.0..=policy.observation_ms as f64).contains(&age) || n == 0 || serial == 0 {
+                return None;
+            }
+            if name != self.target {
+                self.target = name.to_owned();
+                self.serial = None;
+                self.healthy = None;
+                self.bad = 0;
+            }
+            if self.serial.is_some_and(|s| serial <= s) {
+                return None;
+            }
+            self.serial = Some(serial);
+            Some(missed as f64 / n.checked_add(missed)? as f64)
+        })();
+        self.sample = value;
+        if late || value.is_none() {
+            self.healthy = None;
+            self.bad = 0;
+            return false;
+        }
+        let ratio = value.unwrap_or_default();
+        let ready = self.last.is_none_or(|t| {
+            now.duration_since(t) >= Duration::from_millis(policy.allocation_hold_ms)
+        });
+        if ratio >= policy.miss_fraction {
+            self.healthy = None;
+            self.bad = self.bad.saturating_add(1);
+            if self.level < 2 && ready && self.bad >= policy.fast_degrade_windows {
+                self.level += 1;
+            } else {
+                return false;
+            }
+        } else {
+            self.bad = 0;
+            if ratio > policy.recover_fraction || self.level == 0 {
+                self.healthy = None;
+                return false;
+            }
+            let since = *self.healthy.get_or_insert(now);
+            if !ready || now.duration_since(since) < Duration::from_millis(policy.recover_hold_ms) {
+                return false;
+            }
+            self.level -= 1;
+        }
+        self.last = Some(now);
+        self.healthy = None;
+        self.bad = 0;
+        true
+    }
 }
 
 impl Server {
@@ -947,8 +1099,9 @@ impl Server {
         }
     }
 
-    fn env(&self, c: Consumers) -> Env {
+    fn env(&self, c: Consumers, covered: bool) -> Env {
         Env {
+            covered,
             pacing: c.pacing,
             require_vrr: self.cfg.require_vrr,
             pinned: self.cfg.pinned.clone(),
@@ -994,7 +1147,59 @@ impl Server {
             }
         };
         let c = consumers(h);
-        let p = plan::plan(&self.cfg.policy, &inputs, &mons, &self.env(c));
+        let mut p = plan::plan(&self.cfg.policy, &inputs, &mons, &self.env(c, src.covered));
+        if let Some(a) = self.cfg.policy.adaptive.as_ref() {
+            a.constrain(&mut p.rates, self.pressure.level);
+            // Only reduce an opted-in scene after the decor-only band.
+            if c.hypr3d
+                && a.automatic()
+                && self.cfg.allow_subnative
+                && !self.cfg.policy.unlocked
+                && self.pressure.level == 2
+                && self.cfg.scene_base.is_some()
+            {
+                p.scene_scale = a.scene_min_scale.map(|scale| (scale, true));
+            }
+            if c.hyprglass
+                && (a.automatic()
+                    || self
+                        .applied
+                        .as_ref()
+                        .is_some_and(|(old, _)| old.glass_scale.is_some()))
+            {
+                if let Ok(opt) = h.json("getoption plugin:hyprglass:intermediate_scale") {
+                    if opt.get("float").and_then(Json::as_f64).is_some() {
+                        p.glass_scale = Some(
+                            if !a.automatic()
+                                || self.cfg.policy.unlocked
+                                || self.pressure.level == 0
+                            {
+                                0.0
+                            } else {
+                                a.glass_scale[self.pressure.level - 1]
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        if self.cfg.policy.adaptive.is_none()
+            && self
+                .applied
+                .as_ref()
+                .is_some_and(|(old, _)| old.glass_scale.is_some_and(|v| v != 0.0))
+        {
+            p.glass_scale = Some(0.0);
+        }
+        if c.hypr3d
+            && p.scene_scale.is_none()
+            && self
+                .applied
+                .as_ref()
+                .is_some_and(|(old, _)| old.scene_scale.is_some())
+        {
+            p.scene_scale = self.cfg.scene_base.map(|s| (s, self.cfg.allow_subnative));
+        }
         let changed = self
             .applied
             .as_ref()
@@ -1304,7 +1509,19 @@ impl Server {
 
     fn publish(&mut self, p: &Plan, inputs: &Inputs, c: Consumers) {
         self.seq += 1;
-        let s = plan::state(p, &self.cfg.policy, inputs, c, std::process::id(), self.seq);
+        let mut s = plan::state(p, &self.cfg.policy, inputs, c, std::process::id(), self.seq);
+        if self
+            .cfg
+            .policy
+            .adaptive
+            .as_ref()
+            .is_some_and(|a| a.automatic())
+            && !self.cfg.policy.unlocked
+        {
+            s.adaptive = Some(
+                serde_json::json!({"version":1,"band":self.pressure.level,"last_window_miss_estimate_at_apply":self.pressure.sample,"requested_rates_accepted":self.applied.as_ref().is_some_and(|(ap,_)|ap==p),"requested_glass_scale":p.glass_scale,"requested_scene_scale":p.scene_scale.map(|v|v.0)}),
+            );
+        }
         if let Err(e) = write_atomic(&self.state_path(), s.to_json().as_bytes(), 0o644) {
             log(&format!("state: {e}"));
         }
@@ -1356,6 +1573,7 @@ async fn serve() -> Result<(), String> {
         gate: ModesetGate::default(),
         baseline: BTreeMap::new(),
         set: BTreeMap::new(),
+        pressure: Pressure::default(),
         applied: None,
         seq: 0,
         wake: None,
@@ -1378,7 +1596,15 @@ async fn serve() -> Result<(), String> {
     let mut force = false;
     let mut check = Instant::now() + Duration::from_secs(srv.cfg.policy.self_check_s);
     loop {
+        let sample_at = srv
+            .cfg
+            .policy
+            .adaptive
+            .as_ref()
+            .filter(|a| a.automatic() && !srv.cfg.policy.unlocked && srv.hypr.is_some())
+            .map(|_| srv.pressure.next.unwrap_or_else(Instant::now));
         let next = [
+            sample_at,
             dirty,
             srv.wake,
             srv.pending.as_ref().map(|p| p.deadline),
@@ -1392,7 +1618,7 @@ async fn serve() -> Result<(), String> {
         let debounce = Duration::from_millis(srv.cfg.policy.debounce_ms);
         match tokio::time::timeout(wait, rx.recv()).await {
             Ok(Some(Ev::Hypr(line))) => {
-                if let Some(f) = relevant(&line, srv.cfg.policy.gaming.fullscreen_game) {
+                if let Some(f) = relevant(&line, watch_focus(&srv.cfg.policy)) {
                     force |= f;
                     dirty.get_or_insert(Instant::now() + debounce);
                 }
@@ -1410,6 +1636,7 @@ async fn serve() -> Result<(), String> {
             Ok(Some(Ev::Hup)) => match Config::load() {
                 Ok(Some(c)) => {
                     log("SSOT reloaded");
+                    srv.pressure = Pressure::default();
                     srv.cfg = c;
                     srv.confirm = read_confirm();
                     force = true;
@@ -1440,6 +1667,22 @@ async fn serve() -> Result<(), String> {
         if srv.pending.as_ref().is_some_and(|p| p.due(now)) {
             srv.expire_pending();
             dirty.get_or_insert(now);
+        }
+        if sample_at.is_some_and(|at| now >= at) {
+            if let (Some(h), Some(a)) = (&srv.hypr, &srv.cfg.policy.adaptive) {
+                match h.json("mios-pacing status") {
+                    Ok(status) => {
+                        if srv.pressure.observe(a, now, &status) {
+                            dirty = Some(now);
+                        }
+                    }
+                    Err(_) => {
+                        srv.pressure.observe(a, now, &Json::Null);
+                        srv.pressure.next =
+                            Some(Instant::now() + Duration::from_secs(srv.cfg.policy.self_check_s));
+                    }
+                }
+            }
         }
         if now >= check {
             check = now + Duration::from_secs(srv.cfg.policy.self_check_s);
@@ -1476,6 +1719,7 @@ async fn current_plan(
         None => (Vec::new(), Consumers::default()),
     };
     let env = Env {
+        covered: src.covered,
         pacing: c.pacing,
         require_vrr: cfg.require_vrr,
         pinned: cfg.pinned.clone(),
@@ -1791,6 +2035,76 @@ mod tests {
             .unwrap()
             .expect("[desktop.framerate] enabled in the SSOT");
         assert!(c.require_vrr && c.pinned.is_empty());
+        // Replayed fixed-refresh bursts; stale sequences and VRR are never health.
+        let ap: mios_resolver::framerate::Adaptive = toml::from_str(
+            r#"
+enabled = true
+mode = "auto"
+observation_ms = 500
+fast_degrade_windows = 3
+recover_hold_ms = 8000
+allocation_hold_ms = 2000
+miss_fraction = 0.08
+recover_fraction = 0.01
+glass_scale = [0.75,0.5]
+glass_ceiling_hz = [20,10]
+wallpaper_ceiling_hz = [15,5]
+preserve_native_shell = true
+direct_scanout = "preserve"
+"#,
+        )
+        .unwrap();
+        let mut gov = Pressure::default();
+        let start = Instant::now();
+        let mut tick = |n: u64, serial: u64, misses: u64, vrr: bool| {
+            let data = serde_json::json!({"enabled":true,"hooked":true,"outputs":[{"name":"test","cap":0,"vrr_active":vrr,"presentation":{"source":"aquamarine-present","valid":true,"vsync":true,"vrr_active":vrr,"serial":serial,"samples":32,"deadline_ms":10.0,"p50_ms":10.0,"p95_ms":20.0,"missed_intervals":misses,"age_ms":2}}]});
+            gov.observe(
+                &ap,
+                start + Duration::from_millis(n * ap.observation_ms),
+                &data,
+            );
+            gov.level
+        };
+        assert_eq!(tick(0, 1, 10, false), 0);
+        assert_eq!(tick(1, 2, 10, false), 0);
+        assert_eq!(tick(2, 3, 10, false), 1);
+        for n in 3..18 {
+            assert_eq!(tick(n, n + 1, 0, false), 1);
+        }
+        assert_eq!(tick(18, 18, 0, false), 1);
+        assert_eq!(tick(19, 20, 0, true), 1);
+        for n in 20..36 {
+            assert_eq!(tick(n, n + 1, 0, false), 1);
+        }
+        assert_eq!(tick(36, 37, 0, false), 0);
+        let mut tier = c.policy.plan(
+            &Inputs {
+                gaming: true,
+                on_battery: false,
+                profile: None,
+            },
+            Some(144),
+        );
+        let before = (tier.desktop_hz, tier.cap_hz);
+        ap.constrain(&mut tier, 2);
+        assert_eq!(before, (tier.desktop_hz, tier.cap_hz));
+        assert!(tier.glass_fps <= 10 && tier.wallpaper_fps <= 5);
+
+        let mut policy = c.policy.clone();
+        policy.gaming.fullscreen_game = false;
+        policy.covered_wallpaper_fps = Some(5);
+        assert!(watch_focus(&policy));
+        let outputs = serde_json::json!([
+            {"id":0,"name":"DP-3"},
+            {"id":1,"name":"HEADLESS-MIOS-RDP"},
+            {"id":2,"name":"DP-4","disabled":true},
+            {"id":3,"name":"DP-5","mirrorOf":"DP-3"},
+            {"name":"DP-6"}
+        ]);
+        assert!(local_cover(0, &outputs, &policy));
+        for id in 1..=4 {
+            assert!(!local_cover(id, &outputs, &policy));
+        }
         let mons: Value = "[DP-3]\nmode = \"1920x1080@144\"\n[HDMI-A-1]\nmode = \"preferred\"\n"
             .parse()
             .unwrap();
@@ -1909,6 +2223,27 @@ mod tests {
     }
 
     #[test]
+    fn focused_coverage_requires_a_visible_window_and_valid_monitor() {
+        use serde_json::json;
+        for mode in [1, 2, 3] {
+            assert_eq!(
+                covering_monitor(&json!({"monitor":0, "fullscreen":mode})),
+                Some(0)
+            );
+        }
+        for w in [
+            json!({}),
+            json!({"monitor":0, "fullscreen":0, "fullscreenClient":2}),
+            json!({"monitor":0, "fullscreen":1, "hidden":true}),
+            json!({"monitor":0, "fullscreen":2, "mapped":false}),
+            json!({"monitor":-1, "fullscreen":2}),
+            json!({"fullscreen":2}),
+        ] {
+            assert_eq!(covering_monitor(&w), None);
+        }
+    }
+
+    #[test]
     fn only_plan_changing_events_wake_the_daemon() {
         assert_eq!(relevant("configreloaded>>", false), Some(true));
         assert_eq!(relevant("monitoraddedv2>>1,DP-3,desc", false), Some(true));
@@ -1916,10 +2251,12 @@ mod tests {
         assert_eq!(
             relevant("activewindowv2>>0x1", false),
             None,
-            "focus changes are irrelevant without fullscreen_game"
+            "focus changes are irrelevant without any focus rule"
         );
         assert_eq!(relevant("activewindowv2>>0x1", true), Some(false));
         assert_eq!(relevant("fullscreen>>1", true), Some(false));
+        assert_eq!(relevant("movewindowv2>>0x1,2,2", true), Some(false));
+        assert_eq!(relevant("activewindowv2>>", true), Some(false));
         assert_eq!(relevant("openwindow>>0x1,1,kitty,kitty", true), None);
     }
 }

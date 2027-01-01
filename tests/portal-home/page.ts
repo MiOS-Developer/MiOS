@@ -28,7 +28,7 @@ export class El {
   typed: string | null = null;
   selectionStart = 0;
   selectionEnd = 0;
-  style = { setProperty: (): void => undefined };
+  style = { setProperty: (): void => undefined, removeProperty: (): void => undefined };
   constructor(tag: string) {
     this.tagName = tag.toUpperCase();
   }

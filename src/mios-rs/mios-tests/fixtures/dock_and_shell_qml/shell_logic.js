@@ -192,14 +192,19 @@ function zones() {
         assert.ok(shown(), "and brings it back")
     }
     let src = read("PanelWindow")
-    const pill = { rowHeight: theme.top_height_px, visible: true, overFullscreen: false, headerOn: false, reveal: { islandShown: false } }
+    const pill = { rowHeight: theme.top_height_px, visible: true, overFullscreen: false, reveal: { islandShown: false }, mobile: false, statusInset: 0 }
     pill.pill = pill
-    live(pill, src, "islandTop", "readonly property real islandTop: ")
     shared(pill, src)
+    live(pill, src, "headerOn", "readonly property bool headerOn: ")
+    live(pill, src, "islandTop", "readonly property real islandTop: ")
     const modes = src.match(/exclusionMode: .*/g).map(line => line.trim())
     same([...new Set(modes)], ["exclusionMode: QS.ExclusionMode.Normal"], "the mode is constant: a binding races the zone's own write")
     surface(pill, theme.top_height_px, [["fullscreen", () => { pill.overFullscreen = true }, () => { pill.overFullscreen = false }]], shownBy(pill, src),
         { over_fullscreen: false, row: theme.top_height_px })
+    pill.mobile = true; pill.statusInset = 93
+    same([pill.zone, pill.reserveExpectedNow()], [theme.top_height_px + Glass.gap, theme.top_height_px + Glass.gap + 93], "the row moves below a phone's status line")
+    pill.overFullscreen = true
+    same([pill.islandTop, pill.reserveExpectedNow()], [0, 0], "a fullscreen window takes a phone's whole screen")
 
     src = read("Sidebar")
     const root = { autohide: false, fullscreen: false, fullscreenReveal: false, revealed: true }
@@ -331,6 +336,9 @@ const breaks = {
         ["PanelWindow", "exclusionMode: QS.ExclusionMode.Normal", "exclusionMode: overFullscreen ? QS.ExclusionMode.Ignore : QS.ExclusionMode.Normal", "the mode is constant"],
         ["PanelWindow", "+ (overFullscreen ? 0 : reserveNudge)", "", "a nudge sends a new zone"],
         ["PanelWindow", "+ (overFullscreen ? 0 : reserveNudge)", "+ reserveNudge", "nudged or not: fullscreen"],
+        ["PanelWindow", "headerOn ? statusInset : ", "", "below a phone's status line"],
+        ["PanelWindow", "statusInset > 0 && !overFullscreen", "statusInset > 0", "a phone's whole screen"],
+        ["PanelWindow", "return z > 0 ? z + islandTop : 0", "return z > 0 ? z + Math.round(Glass.gap * ui) : 0", "below a phone's status line"],
         ["PanelWindow", "&& !reserveRebuild", "&& (!reserveRebuild || true)", "a rebuild takes the surface away"],
         ["Sidebar", "+ (reserveNudge > 0 && !reserveNone ? reserveNudge : 0)", "", "a nudge sends a new zone"],
         ["Sidebar", "(root.autohide && !keyboardOpen) || !visible", "!visible", "nudged or not: autohide"],

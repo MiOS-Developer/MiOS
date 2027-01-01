@@ -1,4 +1,4 @@
-# AI-hint: The ONE shared outbound httpx.AsyncClient for the whole pipe, extracted verbatim from server.py, plus the WS-A6/task_206 batch-coalescing c...
+# AI-hint: Shared HTTP client factory for outbound inference and isolated direct HTTPS discovery.
 # AI-doc: usr/share/doc/mios/manual/kernel.md
 """The shared outbound HTTP client + the batch-coalescing request hook."""
 
@@ -15,6 +15,7 @@ from mios_pipe.scheduler import batch as _batch
 log = logging.getLogger("mios-agent-pipe")
 
 _client: httpx.AsyncClient | None = None
+_probe_client: httpx.AsyncClient | None = None
 _coalescer: "_batch.Coalescer | None" = None
 
 _BATCH_ENABLE = False
@@ -39,15 +40,11 @@ def get_coalescer():
     return _coalescer
 
 async def reset() -> None:
-    """Drop the memoised client so the next _get_client() rebuilds it."""
-    global _client, _coalescer
-    if _client is not None:
-        try:
-            await _client.aclose()
-        except Exception:
-            pass
-    _client = None
-    _coalescer = None
+    """Detach both pools before awaiting close so new requests get fresh clients."""
+    global _client, _probe_client, _coalescer
+    clients = (_client, _probe_client)
+    _client = _probe_client = _coalescer = None
+    await asyncio.gather(*(c.aclose() for c in clients if c is not None), return_exceptions=True)
 
 async def _batch_request_hook(request) -> None:
     """Hold a non-native upstream call in its (endpoint, model) window.
@@ -76,22 +73,20 @@ async def _batch_request_hook(request) -> None:
     except Exception as e:
         log.debug("batch coalescing skipped: %s", e)
 
-async def _get_client() -> httpx.AsyncClient:
-    global _client, _coalescer
+async def _get_client(*, probe_timeout: float | None = None) -> httpx.AsyncClient:
+    global _client, _probe_client, _coalescer
+    if probe_timeout is not None:
+        # Dock discovery serializes batches. Never inherit inference cookies or proxy settings.
+        if _probe_client is None:
+            _probe_client = httpx.AsyncClient(verify=True, trust_env=False, follow_redirects=False)
+        _probe_client.timeout = probe_timeout
+        return _probe_client
     if _client is None:
-        kwargs = {
-            "timeout": httpx.Timeout(connect=_CONNECT_TIMEOUT_S,
-                                     read=None, write=None, pool=None),
-        }
-        # Registered only when the flag is on: at the default the client is
-        # built exactly as before. Manual ch59.
+        hooks = None
         if _BATCH_ENABLE:
-            _coalescer = _batch.Coalescer(
-                enabled=True,
-                interval_s=_BATCH_INTERVAL_S,
-                max_size=_BATCH_MAX_SIZE,
-                native_hints=_BATCH_NATIVE_HINTS,
-            )
-            kwargs["event_hooks"] = {"request": [_batch_request_hook]}
-        _client = httpx.AsyncClient(**kwargs)
+            _coalescer = _batch.Coalescer(enabled=True, interval_s=_BATCH_INTERVAL_S,
+                                          max_size=_BATCH_MAX_SIZE, native_hints=_BATCH_NATIVE_HINTS)
+            hooks = {"request": [_batch_request_hook]}
+        _client = httpx.AsyncClient(timeout=httpx.Timeout(None, connect=_CONNECT_TIMEOUT_S),
+                                    event_hooks=hooks)
     return _client

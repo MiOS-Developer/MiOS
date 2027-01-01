@@ -16,6 +16,8 @@ pub const CASES: &[Case] = &[
     ("the dock's own code gives these tiles, popups, keys and glow", dock_logic),
     ("a break in the dock's code is noticed", broken_logic),
     ("the compositor answers the glow request in every plugin state", glow_lua),
+    ("the Dock's row names every device and the session binds its chords", dock_devices),
+    ("shell, gate and compositor mean the same bottom-edge swipe", edge_swipe_name),
     ("the shell's sources keep their contracts", sources),
     ("popups leave the icon they grow out of the pointer", popup_masks),
     ("a hovered dock icon grows, its tile does not", hover_grows_the_icon),
@@ -85,7 +87,7 @@ fn logic(dir: &Path, case: &str) -> Run {
 }
 fn dock_logic() -> Check {
     need("node")?;
-    for case in ["tiles", "popups", "input", "capture"] {
+    for case in ["tiles", "popups", "input", "capture", "edge"] {
         logic(&repo().join(QML), case)
             .ok()
             .map_err(|e| format!("{case}: {e}"))?;
@@ -108,13 +110,19 @@ const BREAKS: &[(&str, &str, &str, &str, &str)] = &[
     ("input", "DockExpanded", "if (open && visible)", "if (open)", "a hidden dock takes no focus"),
     ("input", "AppMenu", "reveal && reveal.screen ? reveal.screen : screen", "screen", "screen is not defined"),
     ("capture", "Config", "w.hidden === true || ", "", "only visible windows glow"),
+    ("edge", "Sidebar", "t.trim() === touchEdgeGesture", "t.trim() !== ''", "listens wrongly with: only none, another gesture"),
+    ("edge", "DockHotZone", "onCanceled: (points) => reset()", "onCanceled: (points) => zone.edgeSwipe()", "counted wrongly: a cancelled one"),
+    ("edge", "DockHotZone", "onCanceled: (points) => reset()", "onCanceled: (points) => undefined", "counted wrongly: one after a cancelled one"),
+    ("edge", "DockHotZone", "if (!one) return", "", "counted wrongly: two fingers"),
+    ("edge", "DockHotZone", "up >= zone.swipeDistance && ", "", "counted wrongly: a short one"),
+    ("edge", "DockHotZone", " && up > across", "", "counted wrongly: a sideways one"),
     ("feedback", "Config", "feedbackConfirmed = !captureFeedback.expired && ", "feedbackConfirmed = ", "a late answer changes nothing"),
 ];
 fn broken_logic() -> Check {
     need("node")?;
     for &(case, file, from, to, why) in BREAKS {
         let dir = tempfile::tempdir()?;
-        let files = "AppMenu Config DockConfig DockExpanded DockLamp DockPopup DockPreview Sidebar SysmonDetails";
+        let files = "AppMenu Config DockConfig DockExpanded DockHotZone DockLamp DockPopup DockPreview Sidebar SysmonDetails";
         for name in files.split(' ') {
             let whole = text(&format!("{QML}/{name}.qml"));
             assert!(name != file || whole.contains(from), "{file} has no {from}");
@@ -126,6 +134,181 @@ fn broken_logic() -> Check {
         }
         logic(dir.path(), case).refused(why)?;
     }
+    Ok(())
+}
+
+/// What is wrong between the Dock's row of the key registry and the keys the session binds to the drawer.
+fn device_errors(row: &toml::Table, lua: &str) -> String {
+    let mut wrong = Vec::new();
+    for device in ["mouse", "touch", "touchpad", "controller", "console"] {
+        if !row.contains_key(device) {
+            wrong.push(format!("no {device} column"));
+        }
+    }
+    let named =
+        |value: Option<&toml::Value>| value.and_then(|v| v.as_str()).unwrap_or("").to_owned();
+    if let Some(console) = row.get("console").filter(|v| v.as_str() != Some("none")) {
+        for kind in ["tmux", "native", "plain"] {
+            if named(console.get(kind)).is_empty() {
+                wrong.push(format!("no console.{kind}"));
+            }
+        }
+    }
+    let chord = |device: &str| {
+        let value = row.get(device)?;
+        Some(named(value.get("chord").or(Some(value))))
+    };
+    for device in ["mouse", "touch", "touchpad"] {
+        if chord(device).is_some_and(|c| c.is_empty()) {
+            wrong.push(format!("{device} names no chord"));
+        }
+    }
+    let action = row["action"].as_str().unwrap();
+    let action = setting(&["keybindings", "global", "action_argv", action]);
+    let command: Vec<_> = action
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    let command = regex::escape(&command.join(" "));
+    let bind = format!(r#"(?m)^\s*hl\.bind\("([^"]+)", hl\.dsp\.exec_cmd\("{command}"\)"#);
+    let key = |chord: &str| chord.replace(' ', "").to_lowercase();
+    let bound: Vec<_> = find(&bind, lua).iter().map(|k| key(k)).collect();
+    let mut wanted = vec![named(row.get("chord"))];
+    wanted.extend(
+        row.get("also")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .map(|v| named(Some(v))),
+    );
+    match chord("mouse").filter(|c| !c.is_empty() && c != "none") {
+        Some(mouse) => wanted.push(mouse),
+        None => wrong.extend(
+            bound
+                .iter()
+                .filter(|k| k.contains("mouse"))
+                .map(|k| format!("{k} is bound, the row has no mouse chord")),
+        ),
+    }
+    wrong.extend(
+        wanted
+            .iter()
+            .filter(|c| !bound.contains(&key(c)))
+            .map(|c| format!("{c} is not bound")),
+    );
+    wrong.join("; ")
+}
+fn dock_devices() -> Check {
+    let rows = setting(&["keybindings", "global", "bindings"])
+        .as_array()
+        .unwrap();
+    let row = rows
+        .iter()
+        .find(|r| r["id"].as_str() == Some("app-drawer"))
+        .unwrap()
+        .as_table()
+        .unwrap();
+    let lua = text("usr/share/mios/hyprland/hyprland.lua");
+    assert_eq!(device_errors(row, lua), "");
+    let shipped: toml::Table = r#"
+        mouse = { chord = "SUPER+mouse:274", passthrough = ["vm-passthrough"] }
+        touch = { chord = "touch:edge:bottom:up", passthrough = ["vm-passthrough"] }
+        touchpad = { chord = "touchpad:swipe:4:up", passthrough = ["vm-passthrough"] }
+        controller = "guide:tap"
+    "#
+    .parse()?;
+    for (device, value) in &shipped {
+        assert_eq!(row[device], *value, "{device}");
+    }
+    assert_eq!(
+        row["console"]["plain"].as_str(),
+        Some("none"),
+        "a console without tmux has no Dock"
+    );
+
+    let line = lua
+        .lines()
+        .find(|l| l.starts_with("hl.bind(\"SUPER + mouse:274\", hl.dsp.exec_cmd("))
+        .unwrap();
+    let without = lua.replacen(&format!("{line}\n"), "", 1);
+    let moved = lua.replacen(line, &line.replace("mouse:274", "mouse:275"), 1);
+    let other = r#"{ chord = "SUPER+mouse:275" }"#;
+    // (column, its new value or "" for none, the session's keys, what is wrong then)
+    for (column, value, lua, want) in [
+        ("mouse", "", &*without, "no mouse column"),
+        ("touch", "", lua, "no touch column"),
+        ("touchpad", "", lua, "no touchpad column"),
+        ("controller", "", lua, "no controller column"),
+        ("console", "", lua, "no console column"),
+        (
+            "console",
+            r#"{ tmux = "M-Space", native = "tmux:menu" }"#,
+            lua,
+            "no console.plain",
+        ),
+        (
+            "console",
+            "1",
+            lua,
+            "no console.tmux; no console.native; no console.plain",
+        ),
+        ("console", "\"none\"", lua, ""),
+        ("touch", "\"\"", lua, "touch names no chord"),
+        ("touch", "\"none\"", lua, ""),
+        (
+            "also",
+            r#"["SUPER+r", "SUPER+F9"]"#,
+            lua,
+            "SUPER+F9 is not bound",
+        ),
+        ("mouse", other, lua, "SUPER+mouse:275 is not bound"),
+        ("mouse", other, &*moved, ""),
+        (
+            "mouse",
+            r#""SUPER+mouse:274""#,
+            &without,
+            "SUPER+mouse:274 is not bound",
+        ),
+        (
+            "mouse",
+            "\"none\"",
+            lua,
+            "super+mouse:274 is bound, the row has no mouse chord",
+        ),
+        ("mouse", "\"none\"", &*without, ""),
+    ] {
+        let mut row = row.clone();
+        row.remove(column);
+        if !value.is_empty() {
+            row.extend(format!("{column} = {value}").parse::<toml::Table>()?);
+        }
+        assert_eq!(device_errors(&row, lua), want, "{column} = {value}");
+    }
+    Ok(())
+}
+
+fn edge_swipe_name() -> Check {
+    let swipe = "touch:edge:bottom:up";
+    has(
+        text(&format!("{QML}/Sidebar.qml")),
+        &[&format!("string touchEdgeGesture: \"{swipe}\"")],
+    )?;
+    let gate = text("src/mios-rs/mios-gate/src/keybinds.rs");
+    has(
+        gate,
+        &[&format!("const SHELL_TOUCH_GESTURE: &str = \"{swipe}\";")],
+    )?;
+    let lua = text("usr/share/mios/hyprland/hyprland.lua");
+    assert_eq!(find(r#"(?m)^ gestures\["(touch:[^"]+)"\]="#, lua), [swipe]);
+    has(lua, &["gesture=gesture"])?;
+    // hl.gesture is for touchpads; the shell senses the touchscreen.
+    let sensed = find(r#"hl\.gesture\(.*gesture\("([^"]+)"\)"#, lua);
+    assert!(
+        !sensed.is_empty() && sensed.iter().all(|g| g.starts_with("touchpad:")),
+        "{sensed:?}"
+    );
     Ok(())
 }
 

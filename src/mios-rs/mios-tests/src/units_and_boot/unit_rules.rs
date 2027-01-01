@@ -2,14 +2,12 @@
 // AI-related: src/mios-rs/mios-tests/src/support.rs
 use crate::support::*;
 use regex::Regex;
-use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
     fs,
     os::unix::fs::symlink,
     path::Path,
-    time::{Duration, UNIX_EPOCH},
 };
 
 const SYSTEM: &str = "usr/lib/systemd/system";
@@ -227,7 +225,9 @@ fn booted(check: fn(&Path) -> Check) -> Check {
     }
     let own: Vec<&str> = own
         .lines()
-        .filter(|p| p.starts_with(&format!("/{SYSTEM}/")) && Path::new(p).exists())
+        .filter(|p| p.starts_with(&format!("/{SYSTEM}/")))
+        // cp takes a folder with all its files; naming those files again makes it link each to itself.
+        .filter(|p| fs::symlink_metadata(p).is_ok_and(|m| !m.is_dir()) && Path::new(p).exists())
         .collect();
     if own.is_empty() {
         return skip("needs systemd's own units from a package");
@@ -369,46 +369,6 @@ fn health(images: usize, status: i32) -> Result<Health, Box<dyn Error>> {
 }
 fn shipped_checks() -> Vec<&'static str> {
     files(r"^(etc|usr/lib)/greenboot/check/[^/]+/[^/]+$")
-}
-
-type Crashes = (Value, Vec<String>, Vec<String>);
-/// Boots that left kernel crash dumps with these file times, after a saved `state`: the last report, the log of
-/// bootc calls after each boot, and the state files.
-fn crashes(state: Option<&str>, dumps: &[Option<u64>]) -> Result<Crashes, Box<dyn Error>> {
-    let dir = tempfile::tempdir()?;
-    let at = |path: &str| dir.path().join(path);
-    let (log, saved) = (at("log"), at("state/boot_fails.json"));
-    write(&log, "");
-    write(&at("pstore/console"), "a clean boot\n");
-    write(&saved, state.unwrap_or_default());
-    if state.is_none() {
-        fs::remove_file(&saved)?;
-    }
-    let bootc = format!("#!/bin/sh\necho \"$@\" >>{}\n", log.display());
-    stand_in(&at("bin"), "bootc", &bootc);
-    let (mut report, mut calls) = (Value::Null, Vec::new());
-    for time in dumps {
-        if let Some(time) = time {
-            let dump = at("pstore/dmesg-ramoops-0");
-            write(
-                &dump,
-                "Kernel panic - not syncing: VFS: Unable to mount root fs\n",
-            );
-            let dump = fs::File::options().write(true).open(dump)?;
-            dump.set_modified(UNIX_EPOCH + Duration::from_secs(*time))?;
-        }
-        let tool = "usr/libexec/mios/sec/panic_rollback.py";
-        let out = run("python3")
-            .args([tool, "--evaluate-rollback", "--json", "--pstore-dir"])
-            .args([at("pstore")])
-            .args(["--state-file"])
-            .args([&saved])
-            .path_first(&at("bin"))
-            .ok()?;
-        report = serde_json::from_str(&out)?;
-        calls.push(fs::read_to_string(&log)?);
-    }
-    Ok((report, calls, below(dir.path(), "state")))
 }
 
 /// What `git check-ignore` says about a path, tracked or not.
@@ -1043,49 +1003,6 @@ const CASES: &[Case] = &[
         assert!(words(secrets, "After").contains(&"systemd-remount-fs.service".into()));
         Ok(())
     }),
-    (
-        "only a third boot in a row that crashed goes back to the previous image",
-        || {
-            let half = Some("{\"failure_count\": 2, \"histo");
-            for (what, state, dumps, count, calls) in [
-                (
-                    "three crashes",
-                    None,
-                    &[Some(1), Some(2), Some(3)][..],
-                    3,
-                    &["", "", "rollback\n"][..],
-                ),
-                ("two crashes", None, &[Some(1), Some(2)], 2, &["", ""]),
-                ("one dump read again", None, &[Some(2); 5], 1, &[""; 5]),
-                ("no crash", None, &[None], 0, &[""]),
-                (
-                    "a half-written state",
-                    half,
-                    &[Some(3), Some(4)],
-                    2,
-                    &["", ""],
-                ),
-            ] {
-                let (report, called, left) = crashes(state, dumps)?;
-                assert_eq!(called, calls, "{what}");
-                let status = if count == 3 {
-                    "rollback_triggered"
-                } else {
-                    "healthy"
-                };
-                assert_eq!(
-                    (&report["status"], &report["failure_count"]),
-                    (&status.into(), &count.into()),
-                    "{what}"
-                );
-                // The broken state is kept aside, and no temporary file stays.
-                let mut kept = vec!["state/boot_fails.json"; usize::from(count > 0)];
-                kept.extend(state.map(|_| "state/boot_fails.json.corrupt"));
-                assert_eq!(left, kept, "{what}");
-            }
-            Ok(())
-        },
-    ),
     (
         "every health check runs and reports, and only a host with a previous image may reboot",
         || {

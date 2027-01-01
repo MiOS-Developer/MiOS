@@ -114,6 +114,388 @@ class StrictSchemaTests(unittest.TestCase):
         self.assertEqual(src, {"type": "object", "properties": {"a": {"type": "string"}}})
 
 
+class StrictSchemaProjectionTests(unittest.TestCase):
+    def test_optional_enum_projection_and_reversible_round_trip(self):
+        canonical = {
+            "type": "object",
+            "properties": {
+                "mode": {"type": "string", "enum": ["fast", "safe"]},
+            },
+            "required": [],
+            "additionalProperties": False,
+        }
+        proj = S.project_strict_schema(canonical)
+        self.assertEqual(proj.status, "adapted")
+        self.assertEqual(proj.omission_pointers, ("/properties/mode",))
+        self.assertEqual(proj.projected_schema, {
+            "type": "object",
+            "properties": {
+                "mode": {"type": ["string", "null"], "enum": ["fast", "safe", None]},
+            },
+            "required": ["mode"],
+            "additionalProperties": False,
+        })
+        # Omission via provider null strips back to absent key and passes canonical validation
+        self.assertEqual(proj.normalize_and_validate({"mode": None}), {})
+        # Valid enum choice passes unchanged
+        self.assertEqual(proj.normalize_and_validate({"mode": "fast"}), {"mode": "fast"})
+        self.assertEqual(proj.normalize_and_validate({"mode": "safe"}), {"mode": "safe"})
+        # Invalid enum choice fails canonical validation with JSON Pointer
+        with self.assertRaises(S.StrictSchemaProjectionError) as raised:
+            proj.normalize_and_validate({"mode": "turbo"})
+        self.assertEqual(raised.exception.pointer, "/mode")
+        # Canonical schema remained untouched
+        self.assertEqual(canonical["required"], [])
+        self.assertEqual(canonical["properties"]["mode"]["enum"], ["fast", "safe"])
+
+    def test_canonically_nullable_enum_preserves_explicit_null_and_rejects_invalid(self):
+        canonical = {
+            "type": "object",
+            "properties": {
+                "mode": {"type": ["string", "null"], "enum": ["fast", "safe", None]},
+                "required_mode": {"type": "string", "enum": ["fast", "safe"]},
+            },
+            "required": ["required_mode"],
+            "additionalProperties": False,
+        }
+        proj = S.project_strict_schema(canonical)
+        self.assertEqual(proj.status, "adapted")
+        # Canonically nullable optional property MUST NOT be stripped when provider sends null
+        self.assertEqual(proj.omission_pointers, ())
+        self.assertEqual(
+            proj.normalize_and_validate({"mode": None, "required_mode": "safe"}),
+            {"mode": None, "required_mode": "safe"},
+        )
+        self.assertEqual(
+            proj.normalize_and_validate({"mode": "fast", "required_mode": "safe"}),
+            {"mode": "fast", "required_mode": "safe"},
+        )
+        # Required non-nullable enum rejects null
+        with self.assertRaises(S.StrictSchemaProjectionError) as raised:
+            proj.normalize_and_validate({"mode": None, "required_mode": None})
+        self.assertEqual(raised.exception.pointer, "/required_mode")
+        # Invalid enum value on nullable enum still fails
+        with self.assertRaises(S.StrictSchemaProjectionError) as raised_bad:
+            proj.normalize_and_validate({"mode": "invalid", "required_mode": "fast"})
+        self.assertEqual(raised_bad.exception.pointer, "/mode")
+
+    def test_nullable_type_without_null_in_enum_still_treats_null_as_omission(self):
+        # In JSON Schema 2020-12, {"type": ["string", "null"], "enum": ["fast", "safe"]}
+        # rejects null because null is not in enum.
+        canonical = {
+            "type": "object",
+            "properties": {
+                "mode": {"type": ["string", "null"], "enum": ["fast", "safe"]},
+            },
+            "required": [],
+            "additionalProperties": False,
+        }
+        proj = S.project_strict_schema(canonical)
+        self.assertEqual(proj.status, "adapted")
+        self.assertEqual(proj.omission_pointers, ("/properties/mode",))
+        self.assertIn(None, proj.projected_schema["properties"]["mode"]["enum"])
+        self.assertEqual(proj.normalize_and_validate({"mode": None}), {})
+
+    def test_exact_projection_optional_const_nested_objects_arrays_and_local_refs(self):
+        exact = {
+            "type": "object",
+            "properties": {"id": {"type": "string"}},
+            "required": ["id"],
+            "additionalProperties": False,
+        }
+        p_exact = S.project_strict_schema(exact)
+        self.assertEqual(p_exact.status, "exact")
+        self.assertEqual(p_exact.omission_pointers, ())
+        self.assertEqual(p_exact.normalize_and_validate({"id": "abc"}), {"id": "abc"})
+
+        complex_schema = {
+            "type": "object",
+            "$defs": {
+                "tier~0/name": {"type": "string", "enum": ["gold", "silver"]},
+                "tag": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "tier": {"$ref": "#/$defs/tier~00~1name"},
+                    },
+                    "required": ["name"],
+                    "additionalProperties": False,
+                },
+            },
+            "properties": {
+                "version": {"type": "string", "const": "v1"},
+                "nested": {
+                    "type": "object",
+                    "properties": {
+                        "opt": {"type": "string"},
+                        "nullable": {"type": ["string", "null"]},
+                    },
+                    "required": [],
+                    "additionalProperties": False,
+                },
+                "tags": {"type": "array", "items": {"$ref": "#/$defs/tag"}},
+            },
+            "required": [],
+            "additionalProperties": False,
+        }
+        proj = S.project_strict_schema(complex_schema)
+        self.assertEqual(proj.status, "adapted")
+        self.assertIn("/properties/version", proj.omission_pointers)
+        self.assertIn("/properties/nested/properties/opt", proj.omission_pointers)
+        self.assertNotIn("/properties/nested/properties/nullable", proj.omission_pointers)
+        self.assertIn("/properties/tags/items/properties/tier", proj.omission_pointers)
+        self.assertEqual(
+            proj.normalize_and_validate({
+                "version": None,
+                "nested": {"opt": None, "nullable": None},
+                "tags": [{"name": "core", "tier": None}, {"name": "vip", "tier": "gold"}],
+            }),
+            {
+                "nested": {"nullable": None},
+                "tags": [{"name": "core"}, {"name": "vip", "tier": "gold"}],
+            },
+        )
+        self.assertEqual(
+            proj.normalize_and_validate({"version": "v1", "nested": None, "tags": None}),
+            {"version": "v1"},
+        )
+        with self.assertRaises(S.StrictSchemaProjectionError):
+            proj.normalize_and_validate({"version": "v2", "nested": None, "tags": None})
+
+    def test_supported_composition_anyof_oneof_and_compatible_allof(self):
+        schema = {
+            "type": "object",
+            "$defs": {
+                "part_a": {
+                    "type": "object",
+                    "properties": {"a": {"type": "string"}},
+                    "required": ["a"],
+                },
+                "part_b": {
+                    "type": "object",
+                    "properties": {"b": {"type": "integer"}},
+                    "required": [],
+                },
+            },
+            "properties": {
+                "merged": {"allOf": [{"$ref": "#/$defs/part_a"}, {"$ref": "#/$defs/part_b"}]},
+                "choice": {
+                    "oneOf": [
+                        {"type": "string", "enum": ["auto"]},
+                        {"type": "integer"},
+                    ]
+                },
+            },
+            "required": ["merged"],
+            "additionalProperties": False,
+        }
+        proj = S.project_strict_schema(schema)
+        self.assertEqual(proj.status, "adapted")
+        self.assertEqual(
+            proj.normalize_and_validate({"merged": {"a": "ok", "b": None}, "choice": None}),
+            {"merged": {"a": "ok"}},
+        )
+        self.assertEqual(
+            proj.normalize_and_validate({"merged": {"a": "ok", "b": 3}, "choice": "auto"}),
+            {"merged": {"a": "ok", "b": 3}, "choice": "auto"},
+        )
+        with self.assertRaises(S.StrictSchemaProjectionError):
+            proj.normalize_and_validate({"merged": {"a": "ok", "b": None}, "choice": "nope"})
+
+    def test_absent_schema_is_exact_while_malformed_schemas_fail_closed_with_pointer(self):
+        for absent in (None, {}):
+            proj = S.project_strict_schema(absent)
+            self.assertEqual(proj.status, "exact")
+            self.assertEqual(proj.projected_schema, {
+                "type": "object", "properties": {}, "required": [], "additionalProperties": False
+            })
+
+        malformed_cases = [
+            ("bad", ""),
+            (123, ""),
+            ([], ""),
+            ({"type": "string"}, "/type"),
+            ({"type": "object", "properties": []}, "/properties"),
+            ({"type": "object", "properties": {"a": "garbage"}}, "/properties/a"),
+            ({"type": "object", "properties": {}, "required": ["missing"]}, "/required"),
+            ({"type": "object", "properties": {"a": {"type": "wat"}}}, "/properties/a/type"),
+            ({"type": "object", "properties": {"a": {"type": "string", "enum": []}}}, "/properties/a/enum"),
+            ({"type": "object", "properties": {"a": {"type": "array", "items": "nope"}}}, "/properties/a/items"),
+            ({"type": "object", "properties": {"a": {"description": "no type"}}}, "/properties/a"),
+        ]
+        for bad_schema, expected_ptr in malformed_cases:
+            with self.subTest(bad_schema=bad_schema):
+                proj = S.project_strict_schema(bad_schema)
+                self.assertEqual(proj.status, "unsupported")
+                self.assertIsNone(proj.projected_schema)
+                self.assertEqual(proj.pointer, expected_ptr)
+                with self.assertRaises(S.StrictSchemaProjectionError) as raised:
+                    S.project_strict_schema(bad_schema, fail_closed=True)
+                self.assertEqual(raised.exception.pointer, expected_ptr)
+
+    def test_cycles_external_refs_unsupported_keywords_and_limits_reject_with_pointers(self):
+        rejected_cases = [
+            # Self cycle
+            ({
+                "type": "object",
+                "$defs": {"Node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/Node"}}, "additionalProperties": False}},
+                "properties": {"root": {"$ref": "#/$defs/Node"}},
+                "additionalProperties": False,
+            }, "/properties/root/properties/next/$ref"),
+            # Mutual cycle A -> B -> A
+            ({
+                "type": "object",
+                "$defs": {
+                    "A": {"type": "object", "properties": {"b": {"$ref": "#/$defs/B"}}, "additionalProperties": False},
+                    "B": {"type": "object", "properties": {"a": {"$ref": "#/$defs/A"}}, "additionalProperties": False},
+                },
+                "properties": {"start": {"$ref": "#/$defs/A"}},
+                "additionalProperties": False,
+            }, "/properties/start/properties/b/properties/a/$ref"),
+            # External network ref
+            ({
+                "type": "object",
+                "properties": {"ext": {"$ref": "https://example.com/schema.json"}},
+                "additionalProperties": False,
+            }, "/properties/ext/$ref"),
+            # Local file ref
+            ({
+                "type": "object",
+                "properties": {"ext": {"$ref": "file:///etc/passwd"}},
+                "additionalProperties": False,
+            }, "/properties/ext/$ref"),
+            # Unresolved local ref & malformed escape
+            ({
+                "type": "object",
+                "properties": {"missing": {"$ref": "#/$defs/DoesNotExist"}},
+                "additionalProperties": False,
+            }, "/properties/missing/$ref"),
+            ({
+                "type": "object",
+                "properties": {"bad": {"$ref": "#/$defs/bad~2escape"}},
+                "additionalProperties": False,
+            }, "/properties/bad/$ref"),
+            # Unsupported keywords
+            ({
+                "type": "object",
+                "properties": {"x": {"type": "string", "not": {"const": "bad"}}},
+                "additionalProperties": False,
+            }, "/properties/x/not"),
+            ({
+                "type": "object",
+                "properties": {"x": {"type": "string"}},
+                "if": {"properties": {"x": {"const": "a"}}},
+                "then": {"required": ["x"]},
+                "additionalProperties": False,
+            }, "/if"),
+            ({
+                "type": "object",
+                "properties": {},
+                "patternProperties": {"^x_": {"type": "string"}},
+                "additionalProperties": False,
+            }, "/patternProperties"),
+            ({
+                "type": "object",
+                "properties": {"a": {"type": "string"}},
+                "additionalProperties": True,
+            }, "/additionalProperties"),
+            ({
+                "type": "object",
+                "properties": {"a": {"type": "string"}},
+                "additionalProperties": {"type": "string"},
+            }, "/additionalProperties"),
+            # Unsupported keyword hidden inside allOf branch
+            ({
+                "type": "object",
+                "properties": {
+                    "x": {"allOf": [{"type": "object", "properties": {"a": {"type": "string"}}, "not": {"required": ["a"]}}]}
+                },
+                "additionalProperties": False,
+            }, "/properties/x/allOf/0/not"),
+            # Conflicting additionalProperties: false across sibling allOf branches
+            ({
+                "type": "object",
+                "properties": {
+                    "x": {"allOf": [
+                        {"type": "object", "properties": {"a": {"type": "string"}}, "additionalProperties": False},
+                        {"type": "object", "properties": {"b": {"type": "integer"}}},
+                    ]}
+                },
+                "additionalProperties": False,
+            }, "/properties/x/allOf/0/additionalProperties"),
+        ]
+        for schema, expected_ptr in rejected_cases:
+            with self.subTest(expected_ptr=expected_ptr):
+                proj = S.project_strict_schema(schema)
+                self.assertEqual(proj.status, "unsupported")
+                self.assertEqual(proj.pointer, expected_ptr)
+                with self.assertRaises(S.StrictSchemaProjectionError):
+                    proj.normalize_arguments({})
+
+        # Depth limit
+        deep: dict = {"type": "string"}
+        for i in range(6):
+            deep = {"type": "object", "properties": {f"k{i}": deep}, "required": [f"k{i}"], "additionalProperties": False}
+        proj_deep = S.project_strict_schema(deep, max_depth=4)
+        self.assertEqual(proj_deep.status, "unsupported")
+        self.assertIn("depth", proj_deep.reason)
+        self.assertEqual(proj_deep.pointer, "/properties/k5/properties/k4/properties/k3/properties/k2/properties/k1")
+
+        # Node limit
+        proj_nodes = S.project_strict_schema(deep, max_nodes=3)
+        self.assertEqual(proj_nodes.status, "unsupported")
+        self.assertIn("node limit", proj_nodes.reason)
+
+    def test_convert_mcp_to_openai_schema_strict_fails_closed_before_dispatch(self):
+        good_tool = {
+            "name": "set_mode",
+            "description": "Set mode",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"mode": {"type": "string", "enum": ["fast", "safe"]}},
+                "required": [],
+                "additionalProperties": False,
+            },
+        }
+        openai_tool, proj = S.convert_mcp_to_openai_schema_strict(good_tool, server_id="ctrl")
+        self.assertEqual(openai_tool["function"]["name"], "mcp.ctrl.set_mode")
+        self.assertEqual(openai_tool["function"]["parameters"]["properties"]["mode"]["enum"], ["fast", "safe", None])
+        self.assertEqual(proj.normalize_and_validate({"mode": None}), {})
+
+        bad_tool = {
+            "name": "bad_tool",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"x": {"$ref": "https://example.com/evil.json"}},
+                "additionalProperties": False,
+            },
+        }
+        with self.assertRaises(S.StrictSchemaProjectionError) as raised:
+            S.convert_mcp_to_openai_schema_strict(bad_tool, server_id="ctrl")
+        self.assertEqual(raised.exception.pointer, "/properties/x/$ref")
+
+    def test_pure_python_canonical_validator_fallback_parity(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "mode": {"type": "string", "enum": ["fast", "safe"]},
+                "count": {"type": "integer"},
+            },
+            "required": ["count"],
+            "additionalProperties": False,
+        }
+        S._validate_canonical_fallback({"count": 1}, schema, schema)
+        S._validate_canonical_fallback({"count": 1, "mode": "fast"}, schema, schema)
+        with self.assertRaises(S.StrictSchemaProjectionError):
+            S._validate_canonical_fallback({"count": True}, schema, schema)
+        with self.assertRaises(S.StrictSchemaProjectionError):
+            S._validate_canonical_fallback({"count": 1, "mode": "turbo"}, schema, schema)
+        with self.assertRaises(S.StrictSchemaProjectionError):
+            S._validate_canonical_fallback({"count": 1, "extra": 2}, schema, schema)
+
+
+
+
 class ToolConversionTests(unittest.TestCase):
     def test_shape_is_an_openai_function_tool(self):
         out = S.convert_mcp_to_openai_schema({"name": "read", "description": "d",

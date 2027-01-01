@@ -191,6 +191,7 @@ pub const CASES: &[Case] = &[
             let running =
                 "#!/bin/sh\nprintf 'LoadState=loaded\\nActiveState=active\\nSubState=running\\n'\n";
             let systemctl = stand_in(dir.path(), "systemctl", running);
+            write(&at("state/gamemode.placed"), "");
             miosd("mios-gamemode-helper")
                 .args(["start", "--dry-run", "--root"])
                 .args([dir.path(), "--proc-root".as_ref(), &at("proc")])
@@ -205,6 +206,42 @@ pub const CASES: &[Case] = &[
             let paused = status["paused_units"].as_array().unwrap();
             let paused: Vec<_> = paused.iter().map(|row| &row["unit"]).collect();
             assert_eq!(json!(paused), listed);
+            Ok(())
+        },
+    ),
+    (
+        "GameMode waits for a game window and spares chat apps",
+        || {
+            let offload = |key| setting(&["gaming", "offload", key]);
+            assert_eq!(offload("require_placement").as_bool(), Some(true));
+            let stamp = offload("placed_stamp").as_str();
+            assert_eq!(stamp, Some("/run/mios-power/gamemode.placed"));
+            let names = |key| offload(key).to_string().to_lowercase();
+            has(
+                &names("preserved_process_names"),
+                &["\"discord\"", "\"chatgpt\""],
+            )?;
+            lacks(
+                &names("bg_process_names"),
+                &["discord", "chatgpt", "vesktop"],
+            )
+        },
+    ),
+    (
+        "game handling takes no controller and no cluster node",
+        || {
+            let port = "src/mios-rs/mios-runtime/src/port";
+            let placement = text("src/mios-rs/miosd/src/placement.rs");
+            lacks(
+                placement,
+                &["EVIOCGRAB", "zram", "drop_caches", "compact_memory"],
+            )?;
+            for source in ["mios_gamemode_helper", "mios_flatpak_lockdown"] {
+                let source = text(&format!("{port}/{source}.rs"));
+                let cluster = ["kubectl", "etcdctl", "systemctl mask", "mask k3s"];
+                lacks(source, &["EVIOCGRAB", "/dev/input", "uinput"])?;
+                lacks(source, &cluster)?;
+            }
             Ok(())
         },
     ),

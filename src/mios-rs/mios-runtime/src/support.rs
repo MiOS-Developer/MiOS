@@ -365,7 +365,8 @@ fn drain(
     (reader, kept)
 }
 
-fn run_command(
+/// `run` for a command that is already set up.
+pub fn run_command(
     mut command: Command,
     input: Option<&[u8]>,
     timeout: Option<Duration>,

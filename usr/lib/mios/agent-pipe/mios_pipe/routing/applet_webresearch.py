@@ -148,7 +148,3 @@ async def _stream(request: Request, q: str = ""):
             yield frame
 
     return StreamingResponse(_gen(), media_type="text/event-stream")
-
-def build_router():
-    """Back-compat: the router is module-level; return it for app.include_router."""
-    return router

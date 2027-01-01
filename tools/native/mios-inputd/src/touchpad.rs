@@ -1,15 +1,12 @@
-// AI-hint: A controller's own touchpad while Guide is held: replayed on a virtual touchpad with extra fingers, so the
-//          desktop's 3- and 4-finger gestures fire from a pad that reports two touches.
+// AI-hint: A controller's physical touchpad and motion node are broker-owned; real touch contacts are mirrored to a
+//          virtual touchpad, with Guide-held extra fingers for the desktop's 3- and 4-finger gestures.
 // AI-related: tools/native/mios-inputd/src/runtime.rs, tools/native/mios-inputd/src/linux.rs (TouchpadNode,
 //             VirtualDevice::touchpad), usr/share/mios/mios.toml [keybindings.global.controller.touchpad],
 //             usr/lib/udev/rules.d/70-mios-input.rules
-//! Kabu (2026-12-22): a controller's touch input is never ignored; it gets multi-touch and the same gestures as every
-//! touchpad. The desktop (libinput) reads a DualSense or DualShock 4 touchpad like any other touchpad and this daemon
-//! leaves it alone, except while Guide is held. These pads report at most two touches, so a 3- or 4-finger gesture
-//! could never fire from them: while Guide is held the daemon grabs the touchpad and replays it on a virtual touchpad
-//! (`mios-vctl-touchpad-<eventN>`) with `extra_fingers` more fingers that follow the first one. With the SSOT's 2,
-//! Guide + one finger is a 3-finger gesture and Guide + two fingers a 4-finger one. Releasing Guide lifts every
-//! mirrored finger and gives the touchpad back. A touch already down when Guide went down is not mirrored.
+//! The broker reads the physical touchpad while it owns the desktop seat and mirrors real contacts to a virtual
+//! touchpad (`mios-vctl-touchpad-<eventN>`), so libinput and other desktop consumers see one source. Guide-held new
+//! contacts may add `extra_fingers` for 3/4-finger gestures. Releasing the seat lifts projected contacts and releases
+//! physical input nodes; the DualSense motion node stays grabbed alongside its sibling pad and touchpad.
 use crate::router::Event;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -99,15 +96,40 @@ pub fn sibling_touchpad(sys: &Path, event: &str) -> Option<String> {
     found.into_iter().next()
 }
 
+/// The motion-sensor event node registered beside a controller pad by hid-playstation/hid-sony, if present.
+pub fn sibling_motion_sensor(sys: &Path, event: &str) -> Option<String> {
+    let node = std::fs::canonicalize(sys.join("class/input").join(event)).ok()?;
+    let inputs = node.parent()?.parent()?;
+    let mut found = vec![];
+    for entry in std::fs::read_dir(inputs).ok()?.flatten() {
+        let dir = entry.path();
+        let name = std::fs::read_to_string(dir.join("name")).unwrap_or_default();
+        let lower = name.to_ascii_lowercase();
+        if !lower.contains("motion") || !lower.contains("sensor") {
+            continue;
+        }
+        for sub in std::fs::read_dir(&dir).ok()?.flatten() {
+            let name = sub.file_name().to_string_lossy().into_owned();
+            if name.starts_with("event") && name != event {
+                found.push(name);
+            }
+        }
+    }
+    found.sort();
+    found.into_iter().next()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Point {
     x: i32,
     y: i32,
 }
 
-/// The mirror's state: the source touchpad's touches that began while it mirrors, and what it last emitted.
+/// The source touchpad's touches and the last frame emitted to its virtual mirror.
 pub struct Mirror {
     extra: usize,
+    guide: bool,
+    guide_anchor: Option<usize>,
     spacing: i32,
     x: (i32, i32),
     /// Source: the current slot, and per slot the touch (its source tracking id is not needed) that began here.
@@ -131,6 +153,10 @@ impl Mirror {
     pub fn new(extra: usize, spacing: i32, x: (i32, i32), source_slots: usize) -> Self {
         Self {
             extra: extra.min(SLOTS - 1),
+            // Keep the standalone mirror's historical constructor behavior. The live bridge turns Guide extras off
+            // initially and enables them only for new touches while Guide is held.
+            guide: true,
+            guide_anchor: None,
             spacing: spacing.max(1),
             x,
             slot: 0,
@@ -151,14 +177,22 @@ impl Mirror {
         match (e.kind, e.code) {
             (EV_ABS, ABS_MT_SLOT) => self.slot = usize::try_from(e.value).unwrap_or(usize::MAX),
             (EV_ABS, ABS_MT_TRACKING_ID) => {
-                if let Some(touch) = self.src.get_mut(self.slot) {
+                let slot = self.slot;
+                let mut began = false;
+                if let Some(touch) = self.src.get_mut(slot) {
                     if e.value >= 0 {
                         // The position events of the same frame follow; until then it sits where the slot last was.
                         *touch = Some(touch.unwrap_or(Point { x: self.x.0, y: 0 }));
                         self.began = true;
+                        began = true;
                     } else {
                         *touch = None;
                     }
+                }
+                if began && self.guide && self.guide_anchor.is_none() {
+                    self.guide_anchor = Some(slot);
+                } else if e.value < 0 && self.guide_anchor == Some(slot) {
+                    self.guide_anchor = None;
                 }
             }
             (EV_ABS, ABS_MT_POSITION_X) => {
@@ -172,15 +206,28 @@ impl Mirror {
                 }
             }
             (EV_KEY, BTN_LEFT) => self.button = e.value != 0,
-            (EV_SYN, SYN_DROPPED) => self.src.iter_mut().for_each(|t| *t = None),
+            (EV_SYN, SYN_DROPPED) => {
+                self.src.iter_mut().for_each(|t| *t = None);
+                self.guide_anchor = None;
+            }
             (EV_SYN, SYN_REPORT) => return self.frame(),
             _ => {}
         }
         vec![]
     }
+    /// Enable extra fingers for new touches that begin while Guide is held. Existing touches remain mirrored once.
+    pub fn set_guide(&mut self, guide: bool) -> Vec<Event> {
+        if self.guide == guide {
+            return vec![];
+        }
+        self.guide = guide;
+        self.guide_anchor = None;
+        self.frame()
+    }
     /// Guide was released (or the mirror stops): every mirrored finger lifts and the click is let go.
     pub fn lift(&mut self) -> Vec<Event> {
         self.src.iter_mut().for_each(|t| *t = None);
+        self.guide_anchor = None;
         self.button = false;
         self.slot = 0;
         self.frame()
@@ -191,7 +238,12 @@ impl Mirror {
     }
     fn frame(&mut self) -> Vec<Event> {
         // Real touches keep their output slot; a new one takes the lowest free slot below the extra fingers' slots.
-        let real_slots = SLOTS - self.extra;
+        let extra = if self.guide && self.guide_anchor.is_some() {
+            self.extra
+        } else {
+            0
+        };
+        let real_slots = SLOTS - extra;
         self.real
             .retain(|src, _| self.src.get(*src).is_some_and(Option::is_some));
         for (src, touch) in self.src.iter().enumerate() {
@@ -206,7 +258,9 @@ impl Mirror {
             want[*out] = self.src[*src];
         }
         // The extra fingers follow the real finger in the lowest slot, on the side with room, `spacing` apart.
-        let anchor = want[..real_slots].iter().flatten().next().copied();
+        let anchor = self
+            .guide_anchor
+            .and_then(|src| self.real.get(&src).and_then(|out| want.get(*out)).copied().flatten());
         if let Some(a) = anchor {
             let had_extra = (real_slots..SLOTS).any(|o| self.out[o].is_some());
             if !had_extra {
@@ -216,7 +270,7 @@ impl Mirror {
                     -1
                 };
             }
-            for k in 1..=self.extra {
+            for k in 1..=extra {
                 let x = a.x + self.side * k as i32 * self.spacing;
                 want[SLOTS - k] = Some(Point {
                     x: x.clamp(self.x.0, self.x.1),
