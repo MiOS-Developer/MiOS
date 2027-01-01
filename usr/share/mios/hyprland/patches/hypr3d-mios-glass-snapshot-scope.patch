@@ -1,4 +1,4 @@
-# AI-hint: Ordered Hypr3D room input, focus handback, capture feedback, scene reconstruction, HDR, opacity, frost, damage reuse and snapshot scope. Preserves pinned upstream final tree 52e36bd878e66f4c1f5dd61f6ac9cef656970e08 (including tile sizing and native ShaderGlass owner-window selection and local atlas curvature and inverse display-space slab contour, per-owner preset cycling and client-local SVG scanlines).
+# AI-hint: Ordered Hypr3D room input, focus handback, capture feedback, scene reconstruction, HDR, opacity, frost, damage reuse and snapshot scope. Preserves pinned upstream final tree a5f24364a1edd9b06b064ce8ddd7f4771f3e56cc (including tile sizing and native ShaderGlass owner-window selection and local atlas curvature and inverse display-space slab contour, per-owner preset cycling and client-local SVG scanlines and unified owner toggle/off/status).
 # AI-related: usr/share/mios/mios.toml, tests/test-hypr3d-input-transitions.py, tests/test-hypr3d-dock-capture.py, tests/test-hypr3d-glass-snapshot-scope.py
 # Consolidated from usr/share/mios/hyprland/patches/hypr3d-mios-room-input.patch
 # MiOS room input for Hypr3D (applies after hypr3d-mios-pip-theatre.patch; spec docs/design/mios-global-bindings-final.md P1).
@@ -775,6 +775,7 @@
 # Native9 local correction: apply CRT curvature, alpha coverage and half-texel-bounded sampling in the client-local capture rectangle, not the whole atlas.
 # CRT contour: retain native preset geometry parameters, inverse-map the physical walls, propagate back-face and halo selection, and evaluate glass material at the same warped coordinates.
 # Room preset cycling transfers only the explicitly selected mounted native owner, leaves canvas and peer presets alone, and uses the captured client-local raster for legacy SVG line/mask coverage.
+# Unified room owner controls: authoritative native/legacy effective state, validated mounted address and PID, explicit per-owner off denies global/default fallback, no capture or canvas mutation.
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 index 7225a76..af4c879 100644
@@ -2456,7 +2457,7 @@ index 0000000..8407429
 +
 +} // namespace H3D::FaceViewer
 diff --git a/src/main.cpp b/src/main.cpp
-index 747f037..7fc3d0b 100644
+index 747f037..d01b899 100644
 --- a/src/main.cpp
 +++ b/src/main.cpp
 @@ -1,6 +1,12 @@
@@ -2541,13 +2542,45 @@ index 747f037..7fc3d0b 100644
  // 3D FPS-style mouse gestures. Super is the modifier: LMB moves the aimed
  // window in the 3D room, RMB resizes its real Hyprland/Wayland geometry.
  enum class EPointerGesture : uint8_t {
-@@ -529,6 +569,15 @@ static constexpr std::array<SCrtPreset, 5> kCrtPresets{{
+@@ -529,6 +569,47 @@ static constexpr std::array<SCrtPreset, 5> kCrtPresets{{
      {"crt-pvm",         false, 6.0f, true, 0.35f, 0.18f},
      {"scanlines-clean", false, 8.0f, true, 0.55f, 0.00f},
  }};
 +// Explicit room cycling overrides one mounted owner, not the global
 +// default. Keep a weak owner identity so a reused address cannot inherit it.
 +static std::unordered_map<std::uintptr_t,std::pair<PHLWINDOWREF,size_t>> g_roomCrtPresets;
++// Legacy global/default policy is subordinate to an explicit owner off.
++// Weak identities prevent stale addresses from disabling new windows.
++static std::unordered_map<std::uintptr_t,PHLWINDOWREF> g_crtOffOwners;
++static bool g_crtPeerDefaultSet=false,g_crtPeerDefault=false;
++static bool crtOwnerExcluded(std::uintptr_t id,const PHLWINDOW& owner) {
++    const auto it=g_crtOffOwners.find(id);
++    return owner&&it!=g_crtOffOwners.end()&&it->second.lock()==owner;
++}
++static bool legacyRoomCrt(std::uintptr_t id,const PHLWINDOW& owner) {
++    return !crtOwnerExcluded(id,owner) && (g_crtGlobalOn || g_crtWindows.contains(id) ||
++        (g_cfgCrtDefaultOn && (g_crtPeerDefaultSet?g_crtPeerDefault:g_crtWindows.empty())));
++}
++static void preservePeerCrtDefault() {
++    if(!g_crtPeerDefaultSet) {g_crtPeerDefault=g_crtWindows.empty();g_crtPeerDefaultSet=true;}
++}
++static bool nativeRoomCrt(const PHLWINDOW& owner) {
++#if __has_include(<hyprland/src/render/MiosShaderGlass.hpp>)
++    return ::Render::MiosShaderGlass::requested(owner);
++#else
++    return false;
++#endif
++}
++static std::uintptr_t crtAddress(const std::string& text) {
++    std::string digits=text.starts_with("0x")?text.substr(2):text;
++    if(digits.empty()||digits.size()>sizeof(std::uintptr_t)*2||
++        !std::all_of(digits.begin(),digits.end(),[](unsigned char c){return std::isxdigit(c);}))return 0;
++    try{return static_cast<std::uintptr_t>(std::stoull(digits,nullptr,16));}catch(...){return 0;}
++}
++static size_t roomCrtPresetIndex(std::uintptr_t id,const PHLWINDOW& owner) {
++    const auto it=g_roomCrtPresets.find(id);
++    return owner&&it!=g_roomCrtPresets.end()&&it->second.first.lock()==owner?it->second.second:g_crtPresetIdx;
++}
 +static GLScene::SCrtAppearance roomCrtAppearance(std::uintptr_t id,const PHLWINDOW& owner) {
 +    const auto it=g_roomCrtPresets.find(id);
 +    if(it==g_roomCrtPresets.end()||!owner||it->second.first.lock()!=owner)return {};
@@ -2557,7 +2590,7 @@ index 747f037..7fc3d0b 100644
  static void applyGlobalShaderGlassState(bool writeState = true);
  
  // The free cursor was last seen over the room (see onMouseMove).
-@@ -565,7 +614,7 @@ static void cyclePosture(const std::string& arg = "cycle");
+@@ -565,7 +646,7 @@ static void cyclePosture(const std::string& arg = "cycle");
  static void toggleFullscreen2D(bool allowExit = false);
  static void cycleCrtPreset();
  static void vcClickButton(uint32_t button, bool pressed);
@@ -2566,7 +2599,7 @@ index 747f037..7fc3d0b 100644
  static void toggleWindowCrt(std::uintptr_t id);
  
  static bool g_hookInstalled = false;
-@@ -1482,6 +1531,84 @@ static PHLMONITOR targetMonitor() {
+@@ -1482,6 +1563,84 @@ static PHLMONITOR targetMonitor() {
      return g_monitor;
  }
  
@@ -2651,7 +2684,7 @@ index 747f037..7fc3d0b 100644
  // Where the crosshair sits in logical coordinates: the centre of the monitor
  // the view is built for. The pointer is pinned around this point, and the
  // picking ray is independent of the cursor and comes from the camera.
-@@ -1498,6 +1625,8 @@ static Vector2D crosshairLogical() {
+@@ -1498,6 +1657,8 @@ static Vector2D crosshairLogical() {
  static void resetMovementKeys() {
      g_keyFwd = g_keyBack = g_keyLeft = g_keyRight = false;
      g_keyUp = g_keyDown = g_keySprint = false;
@@ -2660,7 +2693,7 @@ index 747f037..7fc3d0b 100644
      g_superHeld = false;
      g_altHeld = false;
      g_shiftHeld = false;
-@@ -1770,6 +1899,9 @@ static void startFramePump() {
+@@ -1770,6 +1931,9 @@ static void startFramePump() {
          g_framePump = makeShared<CEventLoopTimer>(
              std::nullopt,
              [](SP<CEventLoopTimer> self, void*) {
@@ -2670,7 +2703,7 @@ index 747f037..7fc3d0b 100644
                  if (!g_active) {
                      self->updateTimeout(std::nullopt);
                      return;
-@@ -1827,6 +1959,7 @@ struct SWinAnim3D {
+@@ -1827,6 +1991,7 @@ struct SWinAnim3D {
      float            progress = 0.0f; // 0 -> 1
      World3D::SEntity lastEntity{};
      bool             crtEnabled = false;
@@ -2678,7 +2711,7 @@ index 747f037..7fc3d0b 100644
  };
  static std::unordered_map<std::uintptr_t, SWinAnim3D> g_winAnims3D;
  static std::unordered_set<std::uintptr_t>             g_skipCloseAnim3D;
-@@ -2195,6 +2328,7 @@ static void updateAimFocus(float dt) {
+@@ -2195,6 +2360,7 @@ static void updateAimFocus(float dt) {
      if (WINDOW) {
          Compat::focusWindow(WINDOW);
          g_lastFocusId = FOCUS;
@@ -2686,7 +2719,7 @@ index 747f037..7fc3d0b 100644
      }
      else {
          Compat::clearFocus();
-@@ -2289,7 +2423,7 @@ static void pollPiPTheatre(const PHLMONITOR& mon,const PHLWINDOW& w) {
+@@ -2289,7 +2455,7 @@ static void pollPiPTheatre(const PHLMONITOR& mon,const PHLWINDOW& w) {
   }
   const auto* e=g_world.find(id);if(!e) return;
   g_pipTheatre.id=id;g_pipTheatre.window=w;
@@ -2695,7 +2728,7 @@ index 747f037..7fc3d0b 100644
   g_pipTheatre.saved.scaleMul=retinaMul(id);
   const auto previous=g_fsStableBoxes.find(id);
   g_pipTheatre.sourceBox=previous!=g_fsStableBoxes.end() ? previous->second : CBox{e->logicalLeft+mon->m_position.x,e->logicalTop+mon->m_position.y,e->logicalWidth,e->logicalHeight};
-@@ -2301,7 +2435,7 @@ static void pollPiPTheatre(const PHLMONITOR& mon,const PHLWINDOW& w) {
+@@ -2301,7 +2467,7 @@ static void pollPiPTheatre(const PHLMONITOR& mon,const PHLWINDOW& w) {
   g_pipTheatre.rasterBox=CBox{mon->m_position.x+fit.x+(fit.w-source.w*sized->rasterFactor)*.5,mon->m_position.y+fit.y+(fit.h-source.h*sized->rasterFactor)*.5,source.w*sized->rasterFactor,source.h*sized->rasterFactor};
   const auto& cam=g_scene.camera();
   g_pipTheatre.id=id;g_pipTheatre.window=w;
@@ -2704,7 +2737,7 @@ index 747f037..7fc3d0b 100644
   const auto area=retinaFitArea(mon);
   const auto up=cross(cam.right(),cam.forward());
   const float offset=static_cast<float>((mon->m_size.y*0.5-(area.y+area.h*0.5))/mon->m_size.y)*2*g_cfgTheatreDistance*retinaTan();
-@@ -2331,6 +2465,30 @@ static void placePiPTheatre(World3D::SEntity& e,const PHLMONITOR& mon,const CBox
+@@ -2331,6 +2497,30 @@ static void placePiPTheatre(World3D::SEntity& e,const PHLMONITOR& mon,const CBox
  
  // Keep the optical/depth multiplier separate from extra room magnification.
  // Reversing a large resize can then recover the original native pixel density.
@@ -2735,7 +2768,7 @@ index 747f037..7fc3d0b 100644
  struct SPiPRasterOptics { PHLWINDOWREF window; float baseMul=1.f; };
  static std::unordered_map<std::uintptr_t,SPiPRasterOptics> g_pipRasterOptics;
  static bool resizePiPRaster(const PHLWINDOW& w,const CBox& start,float startMul,double wanted,CBox& out) {
-@@ -2994,6 +3152,7 @@ static void syncWorld(const PHLMONITOR& mon, float dt) {
+@@ -2994,6 +3184,7 @@ static void syncWorld(const PHLMONITOR& mon, float dt) {
          }
  
          placePiPTheatre(entity, mon, BOX);
@@ -2743,10 +2776,13 @@ index 747f037..7fc3d0b 100644
          ENTITIES.push_back(entity);
      }
  
-@@ -3015,11 +3174,20 @@ static void syncWorld(const PHLMONITOR& mon, float dt) {
+@@ -3013,20 +3204,28 @@ static void syncWorld(const PHLMONITOR& mon, float dt) {
+                 anim.closing    = true;
+                 anim.progress   = 0.0f;
                  anim.lastEntity = oldEnt;
-                 anim.crtEnabled = g_crtGlobalOn || g_crtWindows.contains(oldEnt.id) ||
-                                   (g_cfgCrtDefaultOn && g_crtWindows.empty());
+-                anim.crtEnabled = g_crtGlobalOn || g_crtWindows.contains(oldEnt.id) ||
+-                                  (g_cfgCrtDefaultOn && g_crtWindows.empty());
++                anim.crtEnabled = legacyRoomCrt(oldEnt.id,Compat::findWindowById(oldEnt.id));
 +                // Preserve the previous draw's per-owner legacy preset for
 +                // its closing snapshot; never hand the override to a new id.
 +                if (const auto previous=std::find_if(g_renderWindows.begin(),g_renderWindows.end(),[&](const auto& r){return r.id==oldEnt.id;});previous!=g_renderWindows.end()) {
@@ -2764,7 +2800,15 @@ index 747f037..7fc3d0b 100644
  
      // --- build the draw list from world + snapshot ---
      g_renderWindows.clear();
-@@ -3096,7 +3264,15 @@ static void syncWorld(const PHLMONITOR& mon, float dt) {
+     g_renderWindows.reserve(g_world.entities().size() + g_winAnims3D.size());
+ 
+     for (const auto& entity : g_world.entities()) {
+-        if (g_crtGlobalOn)
++        if (g_crtGlobalOn && !crtOwnerExcluded(entity.id,Compat::findWindowById(entity.id)))
+             g_crtWindows.insert(entity.id);
+ 
+         const auto* SNAPSHOT = g_capture.get(entity.id);
+@@ -3096,7 +3295,15 @@ static void syncWorld(const PHLMONITOR& mon, float dt) {
          render.controls = controlsForWindow(entity.id);
          render.controlStyle = controlStyleForWindow(entity.id);
          // An attached real profile has already rendered the effect. Never apply a second unrelated CRT preset.
@@ -2776,12 +2820,12 @@ index 747f037..7fc3d0b 100644
 +#if __has_include(<hyprland/src/render/MiosShaderGlass.hpp>)
 +        render.nativeGlass = !paneAttached && ::Render::MiosShaderGlass::requested(nativeOwner);
 +#endif
-+        render.crtEnabled = !render.nativeGlass && !paneAttached && (g_crtGlobalOn || g_crtWindows.contains(entity.id) || (g_cfgCrtDefaultOn && g_crtWindows.empty()));
++        render.crtEnabled = !render.nativeGlass && !paneAttached && legacyRoomCrt(entity.id,nativeOwner);
 +        render.crtAppearance=roomCrtAppearance(entity.id,nativeOwner);
  
          // 3D Magic Lamp opening effect for newly spawned windows in 3D room
          float openScaleDepth = 1.0f;
-@@ -3198,6 +3374,7 @@ static void syncWorld(const PHLMONITOR& mon, float dt) {
+@@ -3198,6 +3405,7 @@ static void syncWorld(const PHLMONITOR& mon, float dt) {
              render.glassWindowAlpha = SNAPSHOT->windowAlpha * eased;
          }
          render.crtEnabled = anim.crtEnabled;
@@ -2789,7 +2833,7 @@ index 747f037..7fc3d0b 100644
          render.depth      = g_cfgWindowDepth * eased;
          if (SNAPSHOT->outlines && !SNAPSHOT->outlines->empty())
              render.outlines = SNAPSHOT->outlines;
-@@ -4066,13 +4243,17 @@ static void buildEnterMorph(
+@@ -4066,13 +4274,17 @@ static void buildEnterMorph(
                          U * (World3D::toWorld(dyPx) * S);
                  }
              }
@@ -2813,7 +2857,7 @@ index 747f037..7fc3d0b 100644
                  MW.boxRoom = MW.roomPose.box;
              g_retinaMul[info.id] = MW.roomPose.scaleMul;
              OBSTACLE(MW.roomPose, MW.boxRoom, MW.roomPose.scaleMul);
-@@ -4317,6 +4498,7 @@ static void beginExit3D() {
+@@ -4317,6 +4529,7 @@ static void beginExit3D() {
              }
              MW.roomPose.box2D       = MW.box2D;
              g_savedPoses[ENTITY.id] = MW.roomPose;
@@ -2821,7 +2865,7 @@ index 747f037..7fc3d0b 100644
              MW.stack                = static_cast<float>(i) * kMorphStackEps;
              ++i;
              g_viewMorphWins[ENTITY.id] = MW;
-@@ -4382,6 +4564,7 @@ static void beginExit3D() {
+@@ -4382,6 +4595,7 @@ static void beginExit3D() {
  
          MW.roomPose.box2D       = MW.box2D;
          g_savedPoses[ENTITY.id] = MW.roomPose;
@@ -2829,7 +2873,7 @@ index 747f037..7fc3d0b 100644
  
          MW.stack = static_cast<float>(i) * kMorphStackEps;
          ++i;
-@@ -4551,6 +4734,7 @@ static void saveViewPoses() {
+@@ -4551,6 +4765,7 @@ static void saveViewPoses() {
              }
          }
  
@@ -2837,7 +2881,7 @@ index 747f037..7fc3d0b 100644
          g_savedPoses[E.id] = POSE;
      }
  }
-@@ -4867,6 +5051,54 @@ static CHyprSignalListener g_pipFullscreenListener;
+@@ -4867,6 +5082,54 @@ static CHyprSignalListener g_pipFullscreenListener;
  
  // --- lifecycle --------------------------------------------------------------
  
@@ -2892,7 +2936,7 @@ index 747f037..7fc3d0b 100644
  static void deactivate3D() {
      finishClientButton(0);
      resetPointerGesture();
-@@ -4921,8 +5153,13 @@ static void deactivate3D() {
+@@ -4921,8 +5184,13 @@ static void deactivate3D() {
      if (Compat::setCursorHidden(false) && g_pHyprRenderer)
          g_pHyprRenderer->setCursorFromName("default", true);
  
@@ -2906,7 +2950,7 @@ index 747f037..7fc3d0b 100644
      g_retinaMul.clear();    // MiOS retina spawn: the poses remember it
      g_retinaSettle.clear();
      g_winAnims3D.clear();
-@@ -4939,6 +5176,9 @@ static void deactivate3D() {
+@@ -4939,6 +5207,9 @@ static void deactivate3D() {
      unghostWindows();
      g_renderedOnce = false;
  
@@ -2916,7 +2960,7 @@ index 747f037..7fc3d0b 100644
      HyprlandAPI::invokeHyprctlCommand("eval", "hl.config({plugin = {hyprbars = {tab_yield = true}}})");
      applyGlobalShaderGlassState(false);
  
-@@ -4978,6 +5218,12 @@ static void requestDeactivate3D() {
+@@ -4978,6 +5249,12 @@ static void requestDeactivate3D() {
  }
  
  static void enter3D() {
@@ -2929,7 +2973,7 @@ index 747f037..7fc3d0b 100644
      // Without this the render stage bails out immediately and the toggle does
      // nothing at all.
      g_active = true;
-@@ -5331,7 +5577,7 @@ static void applyCameraMovement(float dt) {
+@@ -5331,7 +5608,7 @@ static void applyCameraMovement(float dt) {
          const float postureMult =
              (g_playerPosture == EPlayerPosture::Crouch) ? 0.55f :
              (g_playerPosture == EPlayerPosture::Sit)    ? 0.25f : 1.0f;
@@ -2938,7 +2982,7 @@ index 747f037..7fc3d0b 100644
          const Vec3  TARGET =
              CAM.flatForward() * (FORWARD * SPEED) +
              CAM.right() * (STRAFE * SPEED);
-@@ -5349,7 +5595,7 @@ static void applyCameraMovement(float dt) {
+@@ -5349,7 +5626,7 @@ static void applyCameraMovement(float dt) {
  
      // --- flying: all three axes are key-driven ---
      const float SPEED =
@@ -2947,7 +2991,25 @@ index 747f037..7fc3d0b 100644
      const Vec3 TARGET =
          CAM.flatForward() * (FORWARD * SPEED) +
          CAM.right() * (STRAFE * SPEED) +
-@@ -5698,6 +5944,8 @@ static void update3D(float dt) {
+@@ -5455,7 +5732,7 @@ static void pollGamepadFullscreenExit() {
+         const bool increased = pkt.rb_seq > s_lastRbSeq;
+         s_lastRbSeq = pkt.rb_seq;
+         if (increased && validSeqAge)
+-            toggleWindowCrt(targetCrtWindow());
++            toggleWindowCrt(targetCrtWindow(false));
+     }
+     if (pkt.lb_seq != s_lastLbSeq) {
+         const bool increased = pkt.lb_seq > s_lastLbSeq;
+@@ -5558,7 +5835,7 @@ static void pollGamepadState(float dt) {
+             const bool increased = pkt.rb_seq > s_lastRbSeq;
+             s_lastRbSeq = pkt.rb_seq;
+             if (increased && validSeqAge)
+-                toggleWindowCrt(targetCrtWindow());
++                toggleWindowCrt(targetCrtWindow(false));
+         }
+         if (pkt.lb_seq != s_lastLbSeq) {
+             const bool increased = pkt.lb_seq > s_lastLbSeq;
+@@ -5698,6 +5975,8 @@ static void update3D(float dt) {
          g_input.reset();
      }
      pollGamepadState(dt);
@@ -2956,7 +3018,7 @@ index 747f037..7fc3d0b 100644
  
      // Release capture unconditionally when the view no longer owns input, so
      // a disappearing monitor or a closing transition can never strand the
-@@ -5891,7 +6139,7 @@ static void update3D(float dt) {
+@@ -5891,7 +6170,7 @@ static void update3D(float dt) {
                                              VEL.GetZ() * VEL.GetZ());
                  const auto ST = !g_grounded
                      ? CPlayerModel::EState::Jump
@@ -2965,7 +3027,7 @@ index 747f037..7fc3d0b 100644
                                                  : CPlayerModel::EState::Walk)
                                   : CPlayerModel::EState::Idle;
                  g_scene.player()->setState(ST);
-@@ -6359,6 +6607,7 @@ static void update3D(float dt) {
+@@ -6359,6 +6638,7 @@ static void update3D(float dt) {
      // poses (same slot the fullscreen animation occupies -- the two never
      // run together, applyViewMorph lands instantly when a FS phase starts).
      applyViewMorph(MON);
@@ -2973,7 +3035,7 @@ index 747f037..7fc3d0b 100644
  
      // Normal client interaction is a virtual pointer located exactly at the
      // crosshair. It is updated every frame after camera motion, so buttons,
-@@ -6428,6 +6677,18 @@ class CHypr3DPassElement final : public IPassElement {
+@@ -6428,6 +6708,18 @@ class CHypr3DPassElement final : public IPassElement {
          // MiOS rotated outputs: the scene renders upright, the composite
          // follows the output transform into the buffer.
          const auto ROOM_MON = targetMonitor();
@@ -2992,7 +3054,7 @@ index 747f037..7fc3d0b 100644
          const bool result = g_scene.render(
              framebufferID,
              width,
-@@ -6590,6 +6851,11 @@ static void dumpStatus() {
+@@ -6590,6 +6882,11 @@ static void dumpStatus() {
      // MiOS render quality: the effective supersampled scene and frame rate.
      out << "render: scene=" << g_scene.sceneWidth() << "x" << g_scene.sceneHeight()
          << " scale=" << g_scene.sceneScale() << " msaa=" << g_scene.msaaSamples()
@@ -3004,7 +3066,7 @@ index 747f037..7fc3d0b 100644
          << " fps=" << g_debugFps << "\n";
      // MiOS retina spawn: the placement policy and the last window placed.
      if (MON) {
-@@ -6622,6 +6888,8 @@ static void dumpStatus() {
+@@ -6622,6 +6919,8 @@ static void dumpStatus() {
          out << "pacing: max_fps=" << g_cfgMaxFps << " glass_fps=" << g_scene.glassFps() << " live_fps=" << g_cfgLiveFps
              << " glassRefresh/s=" << (G.refreshes - lastRefresh) / DT << " glassReuse/s=" << (G.reuses - lastReuse) / DT
              << " domeCapture/s=" << (g_domeCaptures - lastDome) / DT << " domeKept/s=" << (g_domeKept - lastKept) / DT
@@ -3013,7 +3075,73 @@ index 747f037..7fc3d0b 100644
              << " glassSlots=" << G.slots << " glassMiB=" << G.bytes / 1048576.0 << " envLatch=" << G.envLatch
              << " glassDue=" << G.dueFrames << " glassKept=" << G.keptFrames << " glassMiss=" << G.misses << "\n";
          lastRefresh = G.refreshes;
-@@ -8248,11 +8516,11 @@ static void applyGlobalShaderGlassState(bool writeState) {
+@@ -8171,12 +8470,30 @@ static void syncShaderGlassStateFromFile() {
+     bool activeVal = false;
+     bool sawTargets = false;
+     std::unordered_set<std::uintptr_t> fileTargets;
++    std::unordered_map<std::uintptr_t,PHLWINDOWREF> fileOff;
++    bool sawOff=false;
+     while (std::getline(st, line)) {
+         if (line.rfind("global=", 0) == 0) {
+             sawGlobal = true;
+             globalVal = (line.substr(7) == "1");
+         } else if (line.rfind("active=", 0) == 0) {
+             activeVal = (line.substr(7) == "1");
++        } else if(line.rfind("peer_default=",0)==0) {
++            auto v=line.substr(13);if(v=="0"||v=="1"){g_crtPeerDefaultSet=true;g_crtPeerDefault=v=="1";}
++        } else if(line.rfind("disabled=",0)==0) {
++            sawOff=true;
++            std::string list=line.substr(9);std::replace(list.begin(),list.end(),',',' ');
++            std::istringstream tokens(list);std::string item;
++            while(tokens>>item){
++                const auto sep=item.find(':');if(sep==std::string::npos)continue;
++                const auto id=crtAddress(item.substr(0,sep));if(!id)continue;
++                try{
++                    size_t used=0;const auto pid=std::stoll(item.substr(sep+1),&used);
++                    const auto owner=Compat::findWindowById(id);
++                    if(used==item.size()-sep-1&&pid>0&&owner&&owner->mapped()&&owner->backend().pid()==pid)
++                        fileOff.emplace(id,owner);
++                }catch(...){}
++            }
+         } else if (line.rfind("preset_idx=", 0) == 0) {
+             try {
+                 g_crtPresetIdx = static_cast<size_t>(std::stoul(line.substr(11))) % kCrtPresets.size();
+@@ -8200,6 +8517,7 @@ static void syncShaderGlassStateFromFile() {
+             }
+         }
+     }
++    if(sawOff)g_crtOffOwners=std::move(fileOff);
+     if (sawTargets)
+         g_crtWindows = std::move(fileTargets); // targets are a snapshot; removed windows must detach
+     if (sawGlobal)
+@@ -8223,7 +8541,10 @@ static void applyGlobalShaderGlassState(bool writeState) {
+     g_scene.setRenderQuality(q);
+ 
+     if (writeState) {
+-        const bool anyActive = g_crtGlobalOn || !g_crtWindows.empty();
++        const bool anyActive=std::any_of(g_world.entities().begin(),g_world.entities().end(),[](const auto& e){
++            const auto owner=Compat::findWindowById(e.id);
++            return owner&&owner->mapped()&&!attachedShaderPane(owner)&&(nativeRoomCrt(owner)||legacyRoomCrt(e.id,owner));
++        });
+         std::ofstream st("/tmp/mios-hypr3d-crt.state", std::ios::trunc);
+         if (st) {
+             st << "active=" << (anyActive ? 1 : 0) << "\n"
+@@ -8239,6 +8560,14 @@ static void applyGlobalShaderGlassState(bool writeState) {
+                 first = false;
+             }
+             st << "\n";
++            if(g_crtPeerDefaultSet)st<<"peer_default="<<(g_crtPeerDefault?1:0)<<"\n";
++            st<<"disabled=";
++            first=true;
++            for(const auto& [wid,weak]:g_crtOffOwners)if(const auto w=weak.lock();w&&w->mapped()){
++                if(!first)st<<",";
++                st<<"0x"<<std::hex<<wid<<std::dec<<":"<<w->backend().pid();first=false;
++            }
++            st<<"\n";
+         }
+         std::ofstream hst("/tmp/hypr3d-status.txt", std::ios::app);
+         if (hst) {
+@@ -8248,11 +8577,11 @@ static void applyGlobalShaderGlassState(bool writeState) {
          }
      }
  
@@ -3027,7 +3155,7 @@ index 747f037..7fc3d0b 100644
      if (g_lastFocusId != 0 && g_world.find(g_lastFocusId))
          return g_lastFocusId;
      const auto FOCUSED = Compat::focusedWindow();
-@@ -8261,7 +8529,7 @@ static std::uintptr_t targetCrtWindow() {
+@@ -8261,35 +8590,92 @@ static std::uintptr_t targetCrtWindow() {
          if (g_world.find(id))
              return id;
      }
@@ -3036,7 +3164,110 @@ index 747f037..7fc3d0b 100644
          return g_world.entities().front().id;
      return 0;
  }
-@@ -8326,12 +8594,30 @@ static void selectWindowCrt() {
+ 
+-static void toggleWindowCrt(std::uintptr_t id) {
+-    if (id != 0) {
+-        if (g_crtGlobalOn) {
+-            g_crtGlobalOn = false;
+-            g_crtWindows.clear();
+-        } else if (g_crtWindows.contains(id)) {
++struct SCrtOwnerResult {
++    std::string result="rejected";
++    bool enabled=false;
++    std::string preset="off",mode="off",error;
++};
++static SCrtOwnerResult crtOwnerStatus(std::uintptr_t id,const PHLWINDOW& owner) {
++    if(nativeRoomCrt(owner))return {"handled",true,"crt-geom","native",""};
++    if(legacyRoomCrt(id,owner)){
++        const auto& p=kCrtPresets[roomCrtPresetIndex(id,owner)%kCrtPresets.size()];
++        return {"handled",true,p.name,"room",""};
++    }
++    return {"handled",false,"off","off",""};
++}
++static SCrtOwnerResult changeCrtOwner(const std::string& requested,std::uintptr_t id,int pid,bool preferNative) {
++    if(requested!="status"&&requested!="on"&&requested!="off"&&requested!="toggle"&&requested!="cycle")
++        return {"rejected",false,"off","off","invalid CRT action"};
++    if(!g_active||g_transitionTarget<=.5f||g_fsPhase==EFullscreenPhase::To2D||g_fsPhase==EFullscreenPhase::In2D)
++        return {"inactive",false,"off","off","room is inactive"};
++    const auto owner=Compat::findWindowById(id);
++    if(!id||!owner||!owner->mapped()||!g_world.find(id)||(pid>0&&owner->backend().pid()!=pid))
++        return {"rejected",false,"off","off","invalid or stale mounted room owner"};
++    if(attachedShaderPane(owner))
++        return {"rejected",false,"off","off","owner has a separate capture pane"};
++    const auto before=crtOwnerStatus(id,owner);
++    if(requested=="status")return before;
++    const std::string action=requested=="toggle"?(before.enabled?"off":"on"):requested;
++    if(action=="on"&&before.enabled)return before;
++    std::erase_if(g_crtOffOwners,[](const auto& e){return !e.second.lock();});
++    if(action=="on"&&preferNative) {
++#if __has_include(<hyprland/src/render/MiosShaderGlass.hpp>)
++        if(!::Render::MiosShaderGlass::set(owner,true))
++            return {"rejected",false,"off","off","native CRT-Geom unavailable"};
++        preservePeerCrtDefault();
++        // A native choice must never leave a hidden legacy fallback armed.
++        g_crtOffOwners[id]=owner;
++        g_crtWindows.erase(id);
++        if(g_pHyprRenderer)g_pHyprRenderer->damageWindow(owner,true);
++#else
++        return {"rejected",false,"off","off","native CRT-Geom unavailable"};
++#endif
++    } else {
++        preservePeerCrtDefault();
++        // Explicit off or cycle transfers this owner alone from native;
++        // no ordinary entry/sync, canvas or capture mutation.
++#if __has_include(<hyprland/src/render/MiosShaderGlass.hpp>)
++        if(nativeRoomCrt(owner)&&(action=="off"||action=="cycle")){
++            ::Render::MiosShaderGlass::erase(owner);
++            if(g_pHyprRenderer)g_pHyprRenderer->damageWindow(owner,true);
++        }
++#endif
++        if(action=="off"){
+             g_crtWindows.erase(id);
++            g_crtOffOwners[id]=owner;
+         } else {
++            g_crtOffOwners.erase(id);
+             g_crtWindows.insert(id);
+-        }
+-    } else {
+-        g_crtGlobalOn = !g_crtGlobalOn;
+-        if (g_crtGlobalOn) {
+-            for (const auto& entity : g_world.entities())
+-                g_crtWindows.insert(entity.id);
+-        } else {
+-            g_crtWindows.clear();
++            if(action=="cycle"){
++                std::erase_if(g_roomCrtPresets,[](const auto& e){return !e.second.first.lock();});
++                const size_t next=(roomCrtPresetIndex(id,owner)+1)%kCrtPresets.size();
++                g_roomCrtPresets[id]={PHLWINDOWREF(owner),next};
++            }
+         }
+     }
+     applyGlobalShaderGlassState(true);
+-    const auto& P = kCrtPresets[g_crtPresetIdx % kCrtPresets.size()];
+-    const bool onNow = g_crtGlobalOn || (id != 0 && g_crtWindows.contains(id));
+-    notify(std::string("[hypr3d] ShaderGlass CRT ") + (onNow ? (std::string("enabled (") + P.name + ")") : "disabled"),
+-           CHyprColor{0.4f, 0.8f, 0.4f, 1.0f});
++    const auto status=crtOwnerStatus(id,owner);
++    if(action=="cycle"){
++        std::ofstream hst("/tmp/hypr3d-status.txt",std::ios::app);
++        if(hst)hst<<"crtOwner=0x"<<std::hex<<id<<std::dec<<" crtOwnerPreset="<<status.preset<<"\n";
++    }
++    return status;
++}
++static void notifyCrtOwner(const SCrtOwnerResult& state) {
++    if(state.result!="handled"){
++        notify(std::string("[hypr3d] ")+state.error,CHyprColor{0.9f,0.5f,0.2f,1.f});
++        return;
++    }
++    notify(std::string("[hypr3d] ShaderGlass CRT ")+(state.enabled?("enabled ("+state.preset+")"):"disabled"),
++           CHyprColor{0.4f,0.8f,0.4f,1.f});
++}
++static void toggleWindowCrt(std::uintptr_t id) {
++    notifyCrtOwner(changeCrtOwner("toggle",id,0,false));
+ }
+ 
+ static void selectWindowCrt() {
+@@ -8326,12 +8712,30 @@ static void selectWindowCrt() {
      }
  
      if (hasMenu) {
@@ -3073,7 +3304,16 @@ index 747f037..7fc3d0b 100644
      } else {
          cycleCrtPreset();
      }
-@@ -8573,6 +8859,86 @@ static int luaFirstPersonBody(lua_State* L) {
+@@ -8446,7 +8850,7 @@ static void onKeyboardKey(
+     // Super+Alt+G: open CRT window selector / picker
+     if (PRESSED && ((g_superHeld && g_shiftHeld && (SYM == XKB_KEY_G || SYM == XKB_KEY_g)) ||
+                     (g_superHeld && g_altHeld && (SYM == XKB_KEY_S || SYM == XKB_KEY_s)))) {
+-        toggleWindowCrt(targetCrtWindow());
++        toggleWindowCrt(targetCrtWindow(false));
+         info.cancelled = true;
+         return;
+     }
+@@ -8573,6 +8977,86 @@ static int luaFirstPersonBody(lua_State* L) {
  
  // Whether the effect pane is currently represented by a room capture. Native
  // fullscreen passthrough owns 2D composition and needs its real overlay visible.
@@ -3160,7 +3400,7 @@ index 747f037..7fc3d0b 100644
  static int luaEffectInRoom(lua_State* L) {
      lua_pushboolean(L,g_active && g_transition>0.f && g_fsPhase!=EFullscreenPhase::In2D);
      return 1;
-@@ -8984,10 +9350,12 @@ static int luaConfig(lua_State* L) {
+@@ -8984,10 +9468,12 @@ static int luaConfig(lua_State* L) {
              q.anisotropy = std::clamp(static_cast<int>(aniso + 0.5f), 1, 16);
          }
          g_capture.setMipmaps(q.textureSupersample);
@@ -3175,7 +3415,7 @@ index 747f037..7fc3d0b 100644
          q.msaa = std::clamp(static_cast<int>(msaa + 0.5f), 0, 16);
          q.sharpen = std::clamp(q.sharpen, 0.0f, 1.0f);
          // MiOS CRT: barrel curvature, radius, scanlines, scanline weight, dotmask.
-@@ -9021,6 +9389,10 @@ static int luaConfig(lua_State* L) {
+@@ -9021,6 +9507,10 @@ static int luaConfig(lua_State* L) {
                  return luaL_error(L, "hypr3d.config: render.glass_fps must be a number");
              if (!SET_NUM(idx, "glass_cache_mib", cacheMiB, "render.glass_cache_mib") || !std::isfinite(cacheMiB))
                  return luaL_error(L, "hypr3d.config: render.glass_cache_mib must be a number");
@@ -3186,7 +3426,7 @@ index 747f037..7fc3d0b 100644
              g_cfgMaxFps = std::clamp(maxFps, 0.f, 1000.f);
              g_scene.setGlassPacing(glassFps, static_cast<int>(std::clamp(cacheMiB, 0.f, 4096.f)));
              g_pumpNext = {};
-@@ -9042,6 +9414,22 @@ static int luaConfig(lua_State* L) {
+@@ -9042,6 +9532,22 @@ static int luaConfig(lua_State* L) {
            return luaL_error(L,"hypr3d.config: invalid PiP Theatre settings");
           g_cfgTheatreDistance=distance;g_cfgTheatreWidth=width;g_cfgTheatreFill=fill;g_cfgTheatreSeconds=seconds;g_cfgPiPRasterMax=budget;
          }
@@ -3209,7 +3449,7 @@ index 747f037..7fc3d0b 100644
          if (!SET_NUM(idx, "window_scale", g_cfgWindowScale,
                       "windows.window_scale"))
              return luaL_error(L, "hypr3d.config: windows.window_scale must be a number");
-@@ -9223,6 +9611,13 @@ static int luaConfig(lua_State* L) {
+@@ -9223,6 +9729,13 @@ static int luaConfig(lua_State* L) {
          if (!SET_NUM(idx, "first_person_offset", g_cfgFpBodyBack,
                       "player.first_person_offset"))
              return luaL_error(L, "hypr3d.config: player.first_person_offset must be a number");
@@ -3223,7 +3463,89 @@ index 747f037..7fc3d0b 100644
          if (!SET_BOOL(idx, "collision", g_playerCollision, "player.collision"))
              return luaL_error(L, "hypr3d.config: player.collision must be a boolean");
          {
-@@ -10366,17 +10761,31 @@ static bool captureApplicationInput(const std::string& mode) {
+@@ -9811,8 +10324,9 @@ static SDispatchResult dispatchCrt(std::string args) {
+         args.pop_back();
+ 
+     if (args.empty() || args == "toggle" || args == "active") {
+-        toggleWindowCrt(targetCrtWindow());
+-        return {};
++        const auto result=changeCrtOwner("toggle",targetCrtWindow(false),0,false);
++        notifyCrtOwner(result);
++        return result.result=="handled"?SDispatchResult{}:SDispatchResult{.success=false,.error=result.error};
+     }
+ 
+     if (args == "select" || args == "picker") {
+@@ -9821,28 +10335,24 @@ static SDispatchResult dispatchCrt(std::string args) {
+     }
+ 
+     if (args == "cycle" || args == "preset" || args == "next") {
+-        cycleCrtPreset();
+-        return {};
++        const auto result=changeCrtOwner("cycle",targetCrtWindow(false),0,false);
++        notifyCrtOwner(result);
++        return result.result=="handled"?SDispatchResult{}:SDispatchResult{.success=false,.error=result.error};
+     }
+ 
+-    if (args == "all" || args == "on") {
+-        g_crtGlobalOn = true;
+-        for (const auto& entity : g_world.entities()) {
+-            g_crtWindows.insert(entity.id);
+-        }
++    if (args == "all") {
++        if(!g_active)return {.success=false,.error="room is inactive"};
++        g_crtGlobalOn=true;
++        g_crtOffOwners.clear();
++        for(const auto& entity:g_world.entities())g_crtWindows.insert(entity.id);
+         applyGlobalShaderGlassState(true);
+-        notify("[hypr3d] ShaderGlass CRT enabled globally",
+-               CHyprColor{0.4f, 0.8f, 0.4f, 1.0f});
++        notify("[hypr3d] ShaderGlass CRT enabled globally",CHyprColor{0.4f,0.8f,0.4f,1.f});
+         return {};
+     }
+-
+-    if (args == "off" || args == "clear") {
+-        g_crtGlobalOn = false;
+-        g_crtWindows.clear();
+-        applyGlobalShaderGlassState(true);
+-        notify("[hypr3d] ShaderGlass CRT disabled globally",
+-               CHyprColor{0.4f, 0.8f, 0.4f, 1.0f});
+-        return {};
++    if(args=="on"||args=="off"||args=="clear"){
++        const auto result=changeCrtOwner(args=="on"?"on":"off",targetCrtWindow(false),0,false);
++        notifyCrtOwner(result);
++        return result.result=="handled"?SDispatchResult{}:SDispatchResult{.success=false,.error=result.error};
+     }
+ 
+     std::string subcmd;
+@@ -9861,23 +10371,10 @@ static SDispatchResult dispatchCrt(std::string args) {
+     while (!hexStr.empty() && std::isspace(static_cast<unsigned char>(hexStr.front())))
+         hexStr.erase(hexStr.begin());
+ 
+-    try {
+-        std::uintptr_t winId = std::stoull(hexStr, nullptr, 16);
+-        if (winId != 0) {
+-            if (subcmd == "on") {
+-                g_crtWindows.insert(winId);
+-                applyGlobalShaderGlassState(true);
+-                notify("[hypr3d] ShaderGlass CRT enabled on window", CHyprColor{0.4f, 0.8f, 0.4f, 1.0f});
+-            } else if (subcmd == "off") {
+-                g_crtWindows.erase(winId);
+-                applyGlobalShaderGlassState(true);
+-                notify("[hypr3d] ShaderGlass CRT disabled on window", CHyprColor{0.4f, 0.8f, 0.4f, 1.0f});
+-            } else {
+-                toggleWindowCrt(winId);
+-            }
+-            return {};
+-        }
+-    } catch (...) {
++    if(const auto id=crtAddress(hexStr);id){
++        const auto result=changeCrtOwner(subcmd.empty()?"toggle":subcmd,id,0,false);
++        notifyCrtOwner(result);
++        return result.result=="handled"?SDispatchResult{}:SDispatchResult{.success=false,.error=result.error};
+     }
+ 
+     return {.success = false, .error = "unknown hypr3d:crt command: " + args};
+@@ -10366,19 +10863,7 @@ static bool captureApplicationInput(const std::string& mode) {
  }
  
  static void cycleCrtPreset() {
@@ -3237,35 +3559,14 @@ index 747f037..7fc3d0b 100644
 -    for (const auto& entity : g_world.entities())
 -        g_crtWindows.insert(entity.id);
 -
-+    const auto target = targetCrtWindow(false);
-+    const auto owner = Compat::findWindowById(target);
-+    if (!g_active || !target || !owner || !owner->mapped() || !g_world.find(target) || attachedShaderPane(owner)) {
-+        notify("[hypr3d] No mounted room window selected for ShaderGlass", CHyprColor{0.9f,0.5f,0.2f,1.f});
-+        return;
-+    }
-+    std::erase_if(g_roomCrtPresets,[](const auto& e){return !e.second.first.lock();});
-+    size_t current=g_crtPresetIdx;
-+    if(const auto it=g_roomCrtPresets.find(target);it!=g_roomCrtPresets.end()&&it->second.first.lock()==owner)
-+        current=it->second.second;
-+    const size_t next=(current+1)%kCrtPresets.size();
-+    // Only the user's explicit cycle transfers this owner's native selection
-+    // to a legacy room preset. Entry/sync, canvas and all peers are untouched.
-+#if __has_include(<hyprland/src/render/MiosShaderGlass.hpp>)
-+    if (::Render::MiosShaderGlass::requested(owner)) {
-+        ::Render::MiosShaderGlass::erase(owner);
-+        g_pHyprRenderer->damageWindow(owner,true);
-+    }
-+#endif
-+    g_roomCrtPresets[target]={PHLWINDOWREF(owner),next};
-+    g_crtWindows.insert(target);
-+    const auto& P=kCrtPresets[next];
-     applyGlobalShaderGlassState(true);
-+    std::ofstream hst("/tmp/hypr3d-status.txt",std::ios::app);
-+    if(hst)hst<<"crtOwner=0x"<<std::hex<<target<<std::dec<<" crtOwnerPreset="<<P.name<<"\n";
-     notify(std::string("[hypr3d] ShaderGlass preset: ") + P.name,
-            CHyprColor{0.4f, 0.8f, 0.4f, 1.0f});
+-    applyGlobalShaderGlassState(true);
+-    notify(std::string("[hypr3d] ShaderGlass preset: ") + P.name,
+-           CHyprColor{0.4f, 0.8f, 0.4f, 1.0f});
++    notifyCrtOwner(changeCrtOwner("cycle",targetCrtWindow(false),0,false));
  }
-@@ -10595,6 +11004,152 @@ static SDispatchResult dispatchClick(std::string args) {
+ 
+ static void vcClickButton(uint32_t button, bool pressed) {
+@@ -10595,6 +11080,152 @@ static SDispatchResult dispatchClick(std::string args) {
      return {};
  }
  
@@ -3418,7 +3719,7 @@ index 747f037..7fc3d0b 100644
  static SDispatchResult dispatchView(std::string args) {
      while (!args.empty() && std::isspace(static_cast<unsigned char>(args.front())))
          args.erase(args.begin());
-@@ -10658,7 +11213,14 @@ static int luaExportLayout(lua_State* L) {
+@@ -10658,7 +11289,14 @@ static int luaExportLayout(lua_State* L) {
          << "\",\"fullscreen_phase\":" << static_cast<int>(g_fsPhase) << ",\"view_morph\":" << static_cast<int>(g_viewMorph) << ",\"owns_input\":" << (ownsInput()?"true":"false") << ",\"camera\":{\"x\":" << cam.position.x
          << ",\"y\":" << cam.position.y << ",\"z\":" << cam.position.z
          << ",\"yaw\":" << cam.yaw << ",\"pitch\":" << cam.pitch
@@ -3434,7 +3735,7 @@ index 747f037..7fc3d0b 100644
      bool first=true;
      for (const auto& e:g_world.entities()) {
          if (!first) out << ',';
-@@ -10670,7 +11232,16 @@ static int luaExportLayout(lua_State* L) {
+@@ -10670,7 +11308,16 @@ static int luaExportLayout(lua_State* L) {
              << ",\"scale\":" << e.spawnScale << ",\"left\":" << box.x
              << ",\"top\":" << box.y << ",\"width\":" << box.w
              << ",\"height\":" << box.h << ",\"rendered_width\":" << e.width << ",\"rendered_height\":" << e.height
@@ -3452,7 +3753,7 @@ index 747f037..7fc3d0b 100644
      }
      out << "]}";
      const auto json=out.str();lua_pushlstring(L,json.data(),json.size());return 1;
-@@ -10796,6 +11367,27 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
+@@ -10796,6 +11443,27 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
  
      HyprlandAPI::addDispatcherV2(PHANDLE, "hypr3d:click", dispatchClick);
  
@@ -3480,7 +3781,7 @@ index 747f037..7fc3d0b 100644
      if (!HyprlandAPI::addLuaFunction(PHANDLE, "hypr3d", "jump", [](lua_State* L) -> int {
          std::string arg;
          if (lua_gettop(L) >= 1 && lua_isstring(L, 1))
-@@ -10823,6 +11415,9 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
+@@ -10823,6 +11491,9 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
      }))
          throw std::runtime_error("[hypr3d] failed to register Lua posture");
  
@@ -3490,7 +3791,33 @@ index 747f037..7fc3d0b 100644
      if (!HyprlandAPI::addLuaFunction(PHANDLE, "hypr3d", "input_owner", [](lua_State* L) -> int {
          const auto W=g_appInputWindow.lock();
          lua_pushinteger(L,appOwnsInput() ? static_cast<lua_Integer>(Compat::windowId(W)) : 0);
-@@ -10981,6 +11576,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
+@@ -10930,6 +11601,25 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
+     }))
+         throw std::runtime_error("[hypr3d] failed to register Lua crt");
+ 
++    if (!HyprlandAPI::addLuaFunction(PHANDLE, "hypr3d", "crt_owner", [](lua_State* L) -> int {
++        SCrtOwnerResult result{"rejected",false,"off","off","CRT owner requires action, canonical address and positive PID"};
++        if(lua_gettop(L)==3&&lua_isstring(L,1)&&lua_isstring(L,2)&&lua_isnumber(L,3)){
++            const std::string action=lua_tostring(L,1),address=lua_tostring(L,2);
++            const auto number=lua_tonumber(L,3);
++            const auto id=crtAddress(address);
++            if(address.starts_with("0x")&&id&&std::isfinite(number)&&number>0&&number<=std::numeric_limits<int>::max()&&std::floor(number)==number)
++                result=changeCrtOwner(action,id,static_cast<int>(number),true);
++        }
++        lua_createtable(L,0,5);
++        lua_pushstring(L,result.result.c_str());lua_setfield(L,-2,"result");
++        lua_pushboolean(L,result.enabled);lua_setfield(L,-2,"enabled");
++        lua_pushstring(L,result.preset.c_str());lua_setfield(L,-2,"preset");
++        lua_pushstring(L,result.mode.c_str());lua_setfield(L,-2,"mode");
++        lua_pushstring(L,result.error.c_str());lua_setfield(L,-2,"error");
++        return 1;
++    }))
++        throw std::runtime_error("[hypr3d] failed to register Lua crt_owner");
++
+     if (!HyprlandAPI::addLuaFunction(PHANDLE, "hypr3d", "toggle", luaToggle))
+         throw std::runtime_error("[hypr3d] failed to register Lua toggle");
+ 
+@@ -10981,6 +11671,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
              [](PHLMONITOR mon) {
                  try {
                      onRenderPre(mon);
@@ -3498,7 +3825,7 @@ index 747f037..7fc3d0b 100644
                  } catch (const std::exception& e) {
                      dumpErrorNow(std::string{"renderPre: "} + e.what());
                  } catch (...) {
-@@ -11091,7 +11687,10 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
+@@ -11091,7 +11782,10 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
  }
  
  APICALL EXPORT void PLUGIN_EXIT() {

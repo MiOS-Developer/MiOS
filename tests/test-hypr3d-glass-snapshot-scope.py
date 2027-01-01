@@ -137,7 +137,7 @@ class ScopeUse(unittest.TestCase):
         self.assertIn("targetCrtWindow(false)", source)
         self.assertIn("!owner->mapped()", source)
         self.assertIn("::Render::MiosShaderGlass::erase(owner)", source)
-        self.assertIn("g_roomCrtPresets[target]={PHLWINDOWREF(owner),next}", source)
+        self.assertIn("g_roomCrtPresets[id]={PHLWINDOWREF(owner),next}", source)
         self.assertIn("it->second.first.lock()!=owner", source)
         self.assertNotIn('invokeHyprctlCommand("keyword", "decoration:screen_shader', source)
         self.assertIn('screen_shader [[EMPTY]]', main)  # removed unconditional canvas mutation
@@ -155,6 +155,46 @@ class ScopeUse(unittest.TestCase):
         self.assertIn("sin(3.14159265359*crtPixel.x)*crtBandFade.x", renderer)
         self.assertIn("ordered[i].crtEnabled && !ordered[i].nativeGlass", renderer)
         self.assertNotIn("gl_FragCoord.y / uSceneScale", renderer)
+
+    def test_unified_owner_off_suppresses_native_and_default_without_touching_peers(self):
+        source = added(H3D, "src/main.cpp")
+        self.assertIn("!crtOwnerExcluded(id,owner)", source)
+        self.assertIn("g_crtPeerDefaultSet?g_crtPeerDefault:g_crtWindows.empty()", source)
+        self.assertIn("g_crtOffOwners[id]=owner", source)
+        self.assertIn("g_crtWindows.erase(id)", source)
+        self.assertIn("fileOff.emplace(id,owner)", source)
+        self.assertIn("owner->backend().pid()==pid", source)
+        start = source.index("static SCrtOwnerResult changeCrtOwner(")
+        end = source.index("static void notifyCrtOwner(", start)
+        owner_action = source[start:end]
+        self.assertIn('before.enabled?"off":"on"', owner_action)
+        self.assertIn('nativeRoomCrt(owner)&&(action=="off"||action=="cycle")', owner_action)
+        self.assertIn("::Render::MiosShaderGlass::erase(owner)", owner_action)
+        self.assertIn("::Render::MiosShaderGlass::set(owner,true)", owner_action)
+        self.assertIn("attachedShaderPane(owner)", owner_action)
+        self.assertIn("owner->backend().pid()!=pid", owner_action)
+        self.assertIn('"inactive"', owner_action)
+        self.assertIn('"rejected"', owner_action)
+        self.assertNotIn("g_crtWindows.clear()", owner_action)
+        self.assertNotIn("g_crtGlobalOn =", owner_action)
+        self.assertNotIn("screen_shader", owner_action)
+        self.assertIn('"hypr3d", "crt_owner"', source)
+        for key in ("result", "enabled", "preset", "mode", "error"):
+            self.assertIn(f'lua_setfield(L,-2,"{key}")', source)
+
+    def test_miosd_retries_only_pre_mutation_inactive_room_route(self):
+        service = (ROOT / "src/mios-rs/miosd/src/shaderglass.rs").read_text()
+        transaction = service.split("let room = format!(", 1)[1].split("let status = ||", 1)[0]
+        self.assertIn('p.crt_owner(op,"{id}",{pid})', transaction)
+        self.assertIn('local before=owner("status")', transaction)
+        self.assertIn('local changed=owner("{action}")', transaction)
+        self.assertIn('local after=owner("status")', transaction)
+        self.assertIn("after.enabled==changed.enabled", transaction)
+        self.assertIn("after.mode==changed.mode", transaction)
+        self.assertIn("after.preset==changed.preset", transaction)
+        self.assertIn('before.result=="inactive"', transaction)
+        self.assertIn('e == "error: MIOS_ROOM_INACTIVE" || e == "MIOS_ROOM_INACTIVE"', transaction)
+        self.assertIn("Err(e) => return Err(e)", transaction)
 
     def test_header_names_the_cause(self):
         head = (ROOT / H3D).read_text().split("\ndiff --git", 1)[0]

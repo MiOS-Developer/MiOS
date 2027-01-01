@@ -3550,6 +3550,7 @@ fn native_selection(
     canvas: bool,
     window: Option<&str>,
     from_controller: bool,
+    advance: bool,
 ) -> Result<String, String> {
     let hypr = Hypr::connect()?;
     let scope = hypr.dir().join("mios-shaderglass-selection.json");
@@ -3604,6 +3605,7 @@ fn native_selection(
         target.is_none(),
         target.as_ref().map(|(id, _)| id.as_str()),
         target.as_ref().map(|(_, pid)| *pid),
+        advance,
     )?;
     if !from_controller {
         write_atomic(&scope, receipt.to_string().as_bytes(), 0o600)?;
@@ -3616,8 +3618,12 @@ fn native_shaderglass(
     canvas: bool,
     window: Option<&str>,
     expected_pid: Option<i64>,
+    advance: bool,
 ) -> Result<String, String> {
     require_enabled(cfg)?;
+    if canvas && advance {
+        return Err("No additional verified native canvas presets installed".into());
+    }
     if canvas == window.is_some() {
         return Err("choose exactly one of --canvas or --window".into());
     }
@@ -3718,6 +3724,33 @@ fn native_shaderglass(
     {
         return Err("bad window identity".into());
     }
+    // A mounted pane can have both a native selection and a room preset.
+    // Read, change and verify the same owner within one compositor event.
+    // eval returns only ok/error. Only the explicit pre-mutation inactive
+    // marker permits 2D handling; never replay a failed/uncertain toggle.
+    let action = if advance { "cycle" } else { "toggle" };
+    let room = format!(
+        r#"local p=hl.plugin and hl.plugin.hypr3d
+if not p or not p.active() then error("MIOS_ROOM_INACTIVE",0) end
+assert(p.crt_owner,"room shader controls unavailable")
+local function owner(op) return p.crt_owner(op,"{id}",{pid}) end
+local before=owner("status")
+if before.result=="inactive" then error("MIOS_ROOM_INACTIVE",0) end
+assert(before.result=="handled","room shader target unavailable")
+local changed=owner("{action}")
+assert(changed.result=="handled","room shader action rejected")
+local after=owner("status")
+assert(after.result=="handled" and after.enabled==changed.enabled and after.mode==changed.mode and after.preset==changed.preset,"room shader state mismatch")
+assert(("{action}"=="cycle" and after.enabled) or ("{action}"=="toggle" and after.enabled~=before.enabled),"room shader did not change")"#
+    );
+    match hypr.eval(&room) {
+        Ok(()) => return Ok(format!("room window {id}: {action} verified")),
+        Err(e) if e == "error: MIOS_ROOM_INACTIVE" || e == "MIOS_ROOM_INACTIVE" => {}
+        Err(e) => return Err(e),
+    }
+    if advance {
+        return Err("No additional verified native presets installed".into());
+    }
     let status = || -> Result<String, String> {
         let v = hypr.json(&format!("mios-shaderglass status {id} {pid}"))?;
         v.get("preset")
@@ -3747,9 +3780,13 @@ pub fn run(cmd: &ShaderglassCommand) -> Result<(), String> {
         Ok(())
     };
     match cmd {
-        ShaderglassCommand::Native { canvas, window } => {
-            print(native_selection(&cfg, *canvas, window.as_deref(), false)?)
-        }
+        ShaderglassCommand::Native { canvas, window } => print(native_selection(
+            &cfg,
+            *canvas,
+            window.as_deref(),
+            false,
+            false,
+        )?),
         ShaderglassCommand::Install {
             channel,
             releases_json,
@@ -3842,10 +3879,11 @@ pub fn run(cmd: &ShaderglassCommand) -> Result<(), String> {
                 .and_then(Value::as_bool)
                 == Some(true) =>
         {
-            if matches!(cmd, ShaderglassCommand::Cycle { .. }) {
-                return Err("No additional verified native presets installed".into());
-            }
-            print(native_selection(&cfg, false, None, true)?)
+            let (window, advance) = match cmd {
+                ShaderglassCommand::Cycle { window } => (window.as_deref(), true),
+                _ => (None, false),
+            };
+            print(native_selection(&cfg, false, window, true, advance)?)
         }
         ShaderglassCommand::Toggle => print(toggle(&cfg)?),
         ShaderglassCommand::Setup { window } => print(setup(&cfg, window.as_deref())?),
