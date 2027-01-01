@@ -1,9 +1,9 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5692,
-  "total_metadata_entries": 4273,
-  "total_hints": 4268,
-  "total_functions_indexed": 2161,
+  "total_files_scanned": 5691,
+  "total_metadata_entries": 4272,
+  "total_hints": 4267,
+  "total_functions_indexed": 2160,
   "total_related_links": 9915,
   "entries": [
     {
@@ -148,7 +148,9 @@
         "install_tailscale",
         "tailnet",
         "install_ssh_client",
+        "native_bin",
         "ssh_ca_bin",
+        "miosd_bin",
         "ssh_cert",
         "render_dropin",
         "gce_ignition",
@@ -43095,19 +43097,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/test_seed_db_config.py",
-      "hint": "A loopback server that speaks the PostgreSQL protocol and keeps the rows that seed-db-config.py commits, for test_mios_firstboot_seeders.py. The seeder itself is tested in mios-tests.",
-      "related": [],
-      "functions": [
-        "FakePostgres",
-        "seed",
-        "seeded"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/libexec/mios/tune-performance.sh",
       "hint": "Universal CPU Core Isolation Configurator AI-functions: log_info, log_success, log_warning, log_error, log_header, check_root, detect_cpu_topol...",
       "related": [],
@@ -50421,7 +50410,7 @@
     },
     {
       "path": "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch",
-      "hint": "Ordered Hypr3D room input, focus handback, capture feedback, scene reconstruction, HDR, opacity, frost, damage reuse and snapshot scope. Preserves pinned upstream final tree 4a799291c1e76c3dcd48911627f1da2355390dcc (including tile sizing and native ShaderGlass owner-window selection and local atlas curvature and inverse display-space slab contour, per-owner preset cycling and client-local SVG scanlines and unified owner toggle/off/status, bounded linear HDR client-local SVG CRT transmission and shared per-owner 2D-room preset identity).",
+      "hint": "Ordered Hypr3D room input, focus handback, capture feedback, scene reconstruction, HDR, opacity, frost, damage reuse and snapshot scope. Preserves current 2D client dimensions on room entry (including tiled and floating windows and native ShaderGlass owner-window selection and local atlas curvature and inverse display-space slab contour, per-owner preset cycling and client-local SVG scanlines and unified owner toggle/off/status, bounded linear HDR client-local SVG CRT transmission and shared per-owner 2D-room preset identity).",
       "related": [
         "usr/share/mios/mios.toml",
         "src/mios-rs/mios-tests/src/hyprland_and_3d/room.rs",
