@@ -1191,7 +1191,8 @@ pub const CASES: &[Case] = &[
     }),
     ("typing needs a focused field, a visible keyboard, this seat and the same window", || {
         // The input program's own guards sit in its Wayland loop, which no test can enter without a compositor.
-        has(text("tools/native/mios-inputd/src/osk.rs"), &[
+        let source = text("tools/native/mios-inputd/src/osk.rs").split_whitespace().collect::<Vec<_>>();
+        has(&source.join(" "), &[
             "if !v { routing.navigation = false; }",
             "routing.navigation = v && routing.visible;",
             "if wl.im_state.available && wl.im_state.active && committable(&text) {",
