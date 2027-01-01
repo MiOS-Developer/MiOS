@@ -382,7 +382,7 @@ pub fn agent_observation_request() -> Res<Json> {
         "action" => "observe",
         "config" => cfg,
         "observation" => observation.clone().with(&obj! {
-            "human_socket" => need(&data, "keybindings.socket_name")?,
+            "human_socket" => need(&data, "terminal.desktop.namespace")?,
             "agent_kinds" => kinds,
             "socket_roots" => roots.into_iter().collect::<Vec<_>>(),
             "colors" => Json::Dict(colors.map(|(name, value)| (name, Json::Str(value))).collect()),
