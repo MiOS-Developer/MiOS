@@ -274,6 +274,7 @@ pub(super) const CASES: &[Case] = &[
             &format!("{} {game}", wrapped.replace("4021", "40x")),
             &format!("{} {game}", wrapped.replace("4021", "12345678901")),
             &format!("{} {game}", wrapped.replace("STEAM/reaper", "/bin/reaper")),
+            &format!("{} {game}", wrapped.replace("STEAM/r", "STEAM//r")),
             &format!("{} {game}", wrapped.replace("STEAM/steam", "/tmp/steam")),
             &format!("{} {game}", wrapped.replace("SteamLaunch", "Other")),
             &format!("{wrapped} /bin/sh -L /a.so /a.chd"),
