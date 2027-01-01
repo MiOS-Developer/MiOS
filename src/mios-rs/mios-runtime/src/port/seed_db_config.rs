@@ -728,14 +728,17 @@ mod tests {
         let mut whole: Table = text.parse().unwrap();
         let secret = mios_resolver::names::secret_projection(&Value::Table(whole.clone())).0;
         assert!(secret.contains("identity.default_password"));
+        let paths = whole["security"]["secret_keys"]["paths"].as_array();
+        let paths: Vec<_> = paths.into_iter().flatten().cloned().collect();
 
         // Every section of the shipped file is stored whole, but for its credentials.
-        for path in &secret {
+        let listed = paths.iter().filter_map(Value::as_str);
+        for path in secret.iter().map(String::as_str).chain(listed) {
             let (parents, leaf) = path.rsplit_once('.').unwrap();
-            let table = parents.split('.').fold(&mut whole, |table, key| {
-                table.get_mut(key).unwrap().as_table_mut().unwrap()
-            });
-            table.remove(leaf);
+            let table = parents
+                .split('.')
+                .try_fold(&mut whole, |table, key| table.get_mut(key)?.as_table_mut());
+            table.and_then(|table| table.remove(leaf));
         }
         let mut expected = Vec::new();
         for (scope, table) in &whole {

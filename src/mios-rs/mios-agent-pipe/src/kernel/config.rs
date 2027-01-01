@@ -188,12 +188,15 @@ impl Loaded {
     }
 }
 
-/// `MIOS_DB_AUTHORITATIVE`, else `[ai].db_authoritative` of the files: whether the configuration database wins over
-/// mios.toml.
+/// `MIOS_DB_AUTHORITATIVE`, else `[ai].db_authoritative` of the files, else true: whether the configuration database
+/// wins over mios.toml. A test's App must not reach a database that happens to run on this machine.
 fn decides(app: &App, files: &Value) -> bool {
     match app.env().get("MIOS_DB_AUTHORITATIVE") {
         Some(text) => matches!(text.to_lowercase().as_str(), "true" | "1" | "yes"),
-        None => py::truthy(&files["ai"]["db_authoritative"]),
+        None => match files["ai"].get("db_authoritative") {
+            Some(set) => py::truthy(set),
+            None => app.test_toml().is_none(),
+        },
     }
 }
 

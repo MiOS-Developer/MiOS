@@ -594,14 +594,14 @@ fn merge<P: AsRef<Path>>(files: &[P]) -> Outcome<toml::Value> {
     Ok(merged)
 }
 
-/// Whether the database's settings count: MIOS_DB_AUTHORITATIVE, else [ai].db_authoritative.
+/// Whether the database's settings count: MIOS_DB_AUTHORITATIVE, else [ai].db_authoritative, else yes.
 fn db_authoritative(merged: &toml::Value) -> bool {
     match std::env::var_os("MIOS_DB_AUTHORITATIVE") {
         Some(set) => ["true", "1", "yes"]
             .iter()
             .any(|yes| set.eq_ignore_ascii_case(yes)),
         None => support::at(merged, "ai.db_authoritative")
-            .is_some_and(|set| Value::from(set.clone()).truthy()),
+            .is_none_or(|set| Value::from(set.clone()).truthy()),
     }
 }
 
@@ -859,7 +859,7 @@ mod tests {
         for (text, on) in [
             ("db_authoritative=true", true),
             ("db_authoritative=0", false),
-            ("", false),
+            ("", true),
         ] {
             let text = format!("[ai]\n{text}");
             assert_eq!(db_authoritative(&text.parse().unwrap()), on, "{text}");
