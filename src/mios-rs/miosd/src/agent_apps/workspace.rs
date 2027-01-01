@@ -39,8 +39,17 @@ struct Tools {
     ready: Arc<Mutex<bool>>,
 }
 
+/// The account's own podman. A MiOS desktop session points `podman` at the system's, which has neither this image nor the folders.
+fn own_podman() -> Command {
+    let mut command = Command::new("podman");
+    for name in ["CONTAINER_HOST", "CONTAINER_CONNECTION"] {
+        command.env_remove(name);
+    }
+    command
+}
+
 fn podman(args: &[&str]) -> Result<String, String> {
-    let out = Command::new("podman")
+    let out = own_podman()
         .args(args)
         .stdin(Stdio::null())
         .output()
@@ -235,7 +244,7 @@ impl Tools {
         self.start()?;
         let input: OwnedFd = stream.try_clone().map_err(err)?.into();
         let output: OwnedFd = stream.into();
-        Command::new("podman")
+        own_podman()
             .args(["exec", "--interactive", &self.container])
             .args(self.sshd())
             .stdin(input)
@@ -305,6 +314,20 @@ mod tests {
         assert!(prepare(&doc, cfg, &account("gaboo"), Path::new("/"))
             .expect("other account")
             .is_none());
+    }
+
+    #[test]
+    fn the_ide_tools_run_in_the_accounts_own_podman() {
+        let command = own_podman();
+        for name in ["CONTAINER_HOST", "CONTAINER_CONNECTION"] {
+            assert!(
+                command.get_envs().any(|(k, v)| k == name && v.is_none()),
+                "{name}"
+            );
+        }
+        let code = include_str!("workspace.rs");
+        let code = code.split("#[cfg(test)]").next().expect("code");
+        assert_eq!(code.matches("Command::new(\"podman\")").count(), 1);
     }
 
     #[test]
