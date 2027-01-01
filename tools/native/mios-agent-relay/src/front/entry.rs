@@ -569,7 +569,6 @@ fn http_port(words: &[&str], named: Option<String>, data: &Json) -> Res<u16> {
 }
 
 fn serve(words: &[&str]) -> Res<i32> {
-    catalog::agent_pipe_url()?;
     for scope in values(words, "--scope") {
         catalog::add_scope(scope);
     }
@@ -778,7 +777,7 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
         for waiter in ["absent", "waiter", "old-waiter"] {
             let table = format!(
                 "[agent_cli]\nlinux_prefix = \"{0}/cli\"\n[mcp.agents]\nbinary = \"{0}/{waiter}\"\n\
-                 [keybindings]\nsocket_name = \"mios-test-not-this-socket\"\n\
+                 [terminal.desktop]\nnamespace = \"mios-test-not-this-socket\"\n\
                  [mcp.tmux.workspace.head]\nprompt_file = \"{0}/brief.md\"\n\
                  [mcp.tmux.workspace.head.prompt_args]\nagy = [\"{{prompt}}\"]\ncodex = [\"{{prompt}}\"]\n",
                 dir.display()

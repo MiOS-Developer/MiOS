@@ -20,9 +20,30 @@ use std::{
 
 /// A peer receipt larger than this is ignored.
 const RECEIPT_MAX: u64 = 1 << 20;
+const STATUS_MAX: u64 = 1 << 16;
 /// Seconds a receipt proves its peer, and how far ahead its clock may run.
 const FRESH_S: f64 = 20.0;
 const SKEW_S: f64 = 2.0;
+/// Seconds the peer link's own word about its transport is worth showing.
+const LINK_S: f64 = 120.0;
+const LINK_STATES: [&str; 5] = [
+    "waiting_local_head",
+    "waiting_peer_head",
+    "transport_error",
+    "reconnecting",
+    "ready",
+];
+const LINK_REASONS: [&str; 9] = [
+    "local_head_missing",
+    "local_head_ambiguous",
+    "local_head_family_mismatch",
+    "peer_head_missing",
+    "ssh_auth_or_connect_failed",
+    "native_ssh_unverified",
+    "peer_identity_mismatch",
+    "workspace_rotated",
+    "connected",
+];
 /// The turns a roster may report; any other reads as unknown.
 const TURNS: [&str; 6] = [
     "running",
@@ -33,62 +54,93 @@ const TURNS: [&str; 6] = [
     "paused",
 ];
 
-/// One private, self-consistent peer receipt taken no later than NOW.
-fn receipt(path: &Path, now: f64) -> Option<Json> {
+/// A private JSON file of this account, read from the descriptor that was checked.
+fn private_json(path: &Path, max: u64) -> Option<Json> {
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
         .ok()?;
     let info = file.metadata().ok()?;
-    if !info.is_file()
-        || info.uid() != uid()
-        || info.mode() & 0o077 != 0
-        || info.len() > RECEIPT_MAX
-    {
+    if !info.is_file() || info.uid() != uid() || info.mode() & 0o077 != 0 {
         return None;
     }
     let mut text = String::new();
-    file.take(RECEIPT_MAX + 1).read_to_string(&mut text).ok()?;
-    let row = strict_json(&text).ok()?;
-    let named = |key| matches(r"head-[\w.-]{1,123}", row.s(key));
-    if !named("head") || !named("peer") {
-        return None;
-    }
-    let digest = Sha256::digest(row.s("peer"));
-    let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-    let gateway = format!("peer-{hex}");
-    let ours = row.s("gateway") == gateway
-        && path.file_name()?.to_str()? == format!("{gateway}-members.json");
-    (ours && row.int("sampled")? as f64 <= now + SKEW_S).then_some(row)
+    let read = file.take(max + 1).read_to_string(&mut text).ok()?;
+    strict_json(&text).ok().filter(|_| read as u64 <= max)
 }
-/// The newest receipt of each peer node; a restarted head has the same name with another suffix.
-fn receipts(directory: &Path, now: f64) -> Vec<Json> {
+fn is_head(row: &Json, key: &str) -> bool {
+    matches(r"head-[\w.-]{1,123}", row.s(key))
+}
+/// The gateway ROW names is that of its PEER, and so is the file.
+fn named_for(row: &Json, path: &Path, prefix: &str, peer: &str, suffix: &str) -> bool {
+    let digest = Sha256::digest(row.s(peer));
+    let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let name = path.file_name().and_then(|name| name.to_str());
+    row.s("gateway") == format!("{prefix}{hex}")
+        && name == Some(&format!("{prefix}{hex}{suffix}.json"))
+}
+/// One private, self-consistent peer receipt taken no later than NOW, and its node: a restarted
+/// head has the same name with another suffix.
+fn receipt(path: &Path, now: f64) -> Option<(String, Json)> {
+    let row = private_json(path, RECEIPT_MAX)?;
+    let sound = is_head(&row, "head")
+        && is_head(&row, "peer")
+        && named_for(&row, path, "peer-", "peer", "-members")
+        && row.int("sampled")? as f64 <= now + SKEW_S;
+    let peer = row.s("peer");
+    let node = match peer.rsplit_once('-') {
+        Some((node, suffix)) if matches("[a-z0-9]{8}", suffix) => node,
+        _ => peer,
+    };
+    let node = node.to_owned();
+    sound.then_some((node, row))
+}
+/// What the peer link last said about its transport, and the node it is for. It vouches for no peer.
+fn link_status(path: &Path, now: f64) -> Option<(String, Json)> {
+    let row = private_json(path, STATUS_MAX)?;
+    let known = |key: &str, values: &[&str]| values.contains(&row.s(key));
+    let host = row.get("destination_host").map_or(Some(""), Json::as_str)?;
+    let port = row.get("port").map_or(Some(0), |_| row.int("port"))?;
+    let sound = row.s("schema") == "mios.workspace.peer_status.v1"
+        && ["local_family", "local_head", "peer_family", "peer_head"]
+            .iter()
+            .all(|key| is_head(&row, key))
+        && named_for(&row, path, "peer-status-", "peer_family", "")
+        && row.int("sampled")? as f64 <= now + SKEW_S
+        && known("state", &LINK_STATES)
+        && known("reason", &LINK_REASONS)
+        && known("transport", &["openssh", "tailscale-ssh"])
+        && matches("[a-zA-Z0-9.-]{0,128}", host)
+        && (0..=65535).contains(&port);
+    sound.then(|| (row.s("peer_family").to_owned(), row))
+}
+/// The newest sound row of each node among the files PREFIX*SUFFIX.
+fn newest(
+    directory: &Path,
+    (prefix, suffix): (&str, &str),
+    read: impl Fn(&Path) -> Option<(String, Json)>,
+) -> BTreeMap<String, Json> {
     let mut paths: Vec<_> = fs::read_dir(directory)
         .into_iter()
         .flatten()
         .filter_map(|entry| Some(entry.ok()?.path()))
         .filter(|path| {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            name.starts_with("peer-") && name.ends_with("-members.json")
+            name.starts_with(prefix) && name.ends_with(suffix)
         })
         .collect();
     paths.sort();
     let mut latest: BTreeMap<String, Json> = BTreeMap::new();
-    for row in paths.iter().filter_map(|path| receipt(path, now)) {
-        let peer = row.s("peer");
-        let node = match peer.rsplit_once('-') {
-            Some((node, suffix)) if matches("[a-z0-9]{8}", suffix) => node,
-            _ => peer,
-        };
+    for (node, row) in paths.iter().filter_map(|path| read(path)) {
         if latest
-            .get(node)
+            .get(&node)
             .is_none_or(|held| held.int("sampled") < row.int("sampled"))
         {
-            latest.insert(node.into(), row);
+            latest.insert(node, row);
         }
     }
-    latest.into_values().collect()
+    latest
 }
 
 fn present(row: &Json) -> bool {
@@ -102,7 +154,18 @@ fn online_total(rows: &[Json]) -> usize {
 /// Rows of an earlier workspace sample are rebuilt, so a dropped peer cannot stay green.
 pub fn workspace_inventory(mut frame: Json, directory: &Path, now: Option<f64>) -> Json {
     let now = now.unwrap_or_else(self::now);
-    let latest = receipts(directory, now);
+    let latest = newest(directory, ("peer-", "-members.json"), |path| {
+        receipt(path, now)
+    });
+    let links = newest(directory, ("peer-status-", ".json"), |path| {
+        link_status(path, now)
+    });
+    let age = |row: &Json| now - row.int("sampled").unwrap_or_default() as f64;
+    let linked = |row: &Json| (0.0..=LINK_S).contains(&age(row));
+    let endpoint = |row: &Json| match row.s("destination_host") {
+        "" => String::new(),
+        host => format!(" on {host}:{}", row.int("port").unwrap_or_default()),
+    };
     let independent = |key: &str| {
         let kept = |row: &&Json| !row.s("source").starts_with("workspace/");
         let rows = frame.list(key).iter().filter(kept).cloned();
@@ -127,32 +190,70 @@ pub fn workspace_inventory(mut frame: Json, directory: &Path, now: Option<f64>) 
         .collect();
     let (mut sources, mut errors) = (independent("sources"), independent("errors"));
     let mut children = independent("subagents");
-    let source_row = |source: &str, ready: bool| {
-        let state = if ready { "ready" } else { "unavailable" };
-        obj! { "source" => source, "kind" => "mcp", "state" => state }
+    let source_row = |source: &str, state: &str, why: Json, row: &Json, head: &str| {
+        let head = row.s(head);
+        obj! {
+            "source" => source, "kind" => "mcp", "state" => state,
+        }
+        .with(&why)
+        .with(&obj! {
+            "age_s" => age(row).max(0.0) as i64,
+            "local_head" => head, "local_head_online" => live.contains(head),
+        })
+    };
+    let transport = |row: &Json, configured: bool| {
+        let mut shown = obj! {
+            "transport_state" => row.s("state"), "transport_reason" => row.s("reason"),
+            "transport" => row.s("transport"), "port" => row.int("port").unwrap_or_default(),
+        };
+        if configured {
+            shown.put("configured_peer_head", row.s("peer_head"));
+        }
+        if !row.s("destination_host").is_empty() {
+            shown.put("destination_host", row.s("destination_host"));
+        }
+        shown
     };
     // The workspace rows in the order they joined; a peer names its roster, so lookups stay cheap.
     let (mut members, mut joined) = (Vec::new(), BTreeSet::new());
     let mut partial = latest.is_empty();
-    if latest.is_empty() {
+    if latest.is_empty() && links.is_empty() {
         let source = "workspace/peer-link";
-        sources.push(source_row(source, false));
+        sources.push(obj! { "source" => source, "kind" => "mcp", "state" => "unavailable" });
         errors.push(obj! { "source" => source, "error" => "no verified workspace peer receipt" });
     }
-    for row in &latest {
+    for (node, row) in &latest {
         let source = format!("workspace/{}", row.s("peer"));
-        let age = now - row.int("sampled").unwrap_or_default() as f64;
-        let ready = (0.0..=FRESH_S).contains(&age)
-            && live.contains(row.s("head"))
-            && row
-                .get("members")
-                .is_some_and(|m| m.s(row.s("peer")) == "head");
-        sources.push(source_row(&source, ready));
+        let listed = row
+            .get("members")
+            .is_some_and(|m| m.s(row.s("peer")) == "head");
+        let reasons: Vec<&str> = [
+            (live.contains(row.s("head")), "local_head_offline"),
+            ((0.0..=FRESH_S).contains(&age(row)), "receipt_stale"),
+            (listed, "peer_head_missing"),
+        ]
+        .into_iter()
+        .filter_map(|(sound, reason)| (!sound).then_some(reason))
+        .collect();
+        let ready = reasons.is_empty();
+        let state = if ready { "ready" } else { "unavailable" };
+        let reason = reasons.first().unwrap_or(&state);
+        let why = obj! { "reason" => reason, "reasons" => &reasons };
+        let mut shown = source_row(&source, state, why, row, "head");
+        let link = links.get(node).filter(|link| linked(link));
+        if let Some(link) = link {
+            shown = shown.with(&transport(link, true));
+        }
+        let stale = format!("receipt_stale {}s", shown.int("age_s").unwrap_or_default());
+        sources.push(shown);
         if !ready {
             partial = true;
-            errors.push(
-                obj! { "source" => source, "error" => "workspace peer stale or disconnected" },
-            );
+            let mut detail = reasons.join("; ").replace("receipt_stale", &stale);
+            if let Some(link) = link {
+                detail += &format!("; transport: {}{}", link.s("reason"), endpoint(link));
+            }
+            let error = format!("workspace peer stale or disconnected ({detail})");
+            errors.push(obj! { "source" => source, "error" => error });
             continue;
         }
         for local in [true, false] {
@@ -221,6 +322,21 @@ pub fn workspace_inventory(mut frame: Json, directory: &Path, now: Option<f64>) 
                 }
             }
         }
+    }
+    // A configured peer without a verified receipt shows only why its link is down.
+    for (_, link) in links.iter().filter(|(node, _)| !latest.contains_key(*node)) {
+        partial = true;
+        let source = format!("workspace/{}", link.s("peer_head"));
+        let reason = match link.s("state") {
+            _ if !linked(link) => "status_stale",
+            "ready" => "unverified_members_receipt",
+            _ => link.s("reason"),
+        };
+        let why = obj! { "reason" => reason };
+        let shown = source_row(&source, "unavailable", why, link, "local_head");
+        sources.push(shown.with(&transport(link, false)));
+        let error = format!("workspace peer unavailable ({reason}{})", endpoint(link));
+        errors.push(obj! { "source" => source, "error" => error });
     }
     children.retain(|row| {
         let held = at.get(row.s("agent_id"));
@@ -605,7 +721,118 @@ mod tests {
         let missing = workspace_inventory(frame, dir, Some(101.0));
         assert_eq!(workspace_inventory(missing.clone(), dir, None), missing);
     }
-    const WORKSPACE: &str = r#"{"scope": "local", "agents": [{"agent_id": "head-one-11111111", "online": true, "node": "HOST", "workspace_role": "head", "task_id": "head", "turn": "unknown", "parent_agent_id": "", "workspace_local": true}, {"agent_id": "first", "online": true, "label": "F", "node": "HOST", "workspace_role": "worker", "task_id": "a", "turn": "unknown", "parent_agent_id": "head-one-11111111", "workspace_local": true}, {"agent_id": "off", "online": true, "label": "n\u00e9", "source": "workspace/head-two-22222222", "kind": "agent", "pending": 0, "node": "two", "workspace_role": "worker", "task_id": "n\u00e9", "turn": "unknown", "parent_agent_id": "head-two-22222222", "workspace_local": false}, {"agent_id": "head-two-22222222", "online": true, "label": "head-two-22222222", "source": "workspace/head-two-22222222", "kind": "agent", "pending": 0, "node": "two", "workspace_role": "head", "task_id": "head", "turn": "unknown", "parent_agent_id": "", "workspace_local": false}, {"agent_id": "second", "online": true, "label": "b", "source": "workspace/head-two-22222222", "kind": "agent", "pending": 0, "node": "two", "workspace_role": "worker", "task_id": "b", "turn": "running", "parent_agent_id": "head-two-22222222", "workspace_local": false}], "errors": [{"error": "kept"}, {"source": "workspace/head-three", "error": "workspace peer stale or disconnected"}], "subagents": [{"agent_id": "other", "pane": "%1"}, {"agent_id": "first", "online": true, "label": "F", "node": "HOST", "workspace_role": "worker", "task_id": "a", "turn": "unknown", "parent_agent_id": "head-one-11111111", "workspace_local": true}, {"agent_id": "second", "online": true, "label": "b", "source": "workspace/head-two-22222222", "kind": "agent", "pending": 0, "node": "two", "workspace_role": "worker", "task_id": "b", "turn": "running", "parent_agent_id": "head-two-22222222", "workspace_local": false}, {"agent_id": "off", "online": true, "label": "n\u00e9", "source": "workspace/head-two-22222222", "kind": "agent", "pending": 0, "node": "two", "workspace_role": "worker", "task_id": "n\u00e9", "turn": "unknown", "parent_agent_id": "head-two-22222222", "workspace_local": false}], "sources": [{"source": "workspace/head-four", "kind": "mcp", "state": "ready"}, {"source": "workspace/head-three", "kind": "mcp", "state": "unavailable"}, {"source": "workspace/head-two-22222222", "kind": "mcp", "state": "ready"}], "agent_total": 5, "online_total": 5, "workspace_total": 5, "workspace_partial": true, "workspace_peer_status": "partial", "workspace_workers": 3}"#;
+    fn write_link(directory: &Path, sampled: Json, rest: &str) -> std::path::PathBuf {
+        let digest = Sha256::digest("head-two");
+        let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+        let row = obj! {
+            "schema" => "mios.workspace.peer_status.v1", "gateway" => format!("peer-status-{hex}"),
+            "local_family" => "head-one", "local_head" => "head-one-22222222",
+            "peer_family" => "head-two", "peer_head" => "head-two-33333333", "sampled" => sampled,
+            "state" => "transport_error", "reason" => "ssh_auth_or_connect_failed",
+            "transport" => "openssh", "destination_host" => "100.64.0.9", "port" => 8100,
+        };
+        let path = directory.join(format!("peer-status-{hex}.json"));
+        fs::write(&path, row.with(&json(rest)).dumps(false, true)).unwrap();
+        chmod(&path, 0o600);
+        path
+    }
+
+    // Expected text is Python's output again.
+    #[test]
+    fn a_link_status_explains_a_missing_peer_and_never_vouches_for_one() {
+        const LINKED: &str = r#"{"members": {"head-two-22222222": "head"}}"#;
+        const READY: &str = r#"{"state": "ready", "reason": "connected"}"#;
+        const NONE: &str = r#"{"sources": [{"source": "workspace/peer-link", "kind": "mcp", "state": "unavailable"}], "errors": [{"source": "workspace/peer-link", "error": "no verified workspace peer receipt"}], "workspace_partial": true, "workspace_peer_status": "unverified", "online_total": 1}"#;
+        let frame = json(r#"{"agents": [{"agent_id": "head-one-11111111", "online": true}]}"#);
+        let shown = |directory: &Path| {
+            let merged = workspace_inventory(frame.clone(), directory, Some(101.0));
+            let mut kept = obj! {};
+            for key in [
+                "sources",
+                "errors",
+                "workspace_partial",
+                "workspace_peer_status",
+                "online_total",
+            ] {
+                kept.put(key, merged.get(key).unwrap());
+            }
+            kept.dumps(false, false)
+        };
+        let int = Json::Int;
+        for (name, receipt, sampled, status, expected) in [
+            (
+                "both old",
+                Some((10, "{}")),
+                int(95),
+                "{}",
+                r#"{"sources": [{"source": "workspace/head-two-22222222", "kind": "mcp", "state": "unavailable", "reason": "receipt_stale", "reasons": ["receipt_stale", "peer_head_missing"], "age_s": 91, "local_head": "head-one-11111111", "local_head_online": true, "transport_state": "transport_error", "transport_reason": "ssh_auth_or_connect_failed", "transport": "openssh", "port": 8100, "configured_peer_head": "head-two-33333333", "destination_host": "100.64.0.9"}], "errors": [{"source": "workspace/head-two-22222222", "error": "workspace peer stale or disconnected (receipt_stale 91s; peer_head_missing; transport: ssh_auth_or_connect_failed on 100.64.0.9:8100)"}], "workspace_partial": true, "workspace_peer_status": "partial", "online_total": 1}"#,
+            ),
+            (
+                "connected",
+                Some((100, LINKED)),
+                int(100),
+                READY,
+                r#"{"sources": [{"source": "workspace/head-two-22222222", "kind": "mcp", "state": "ready", "reason": "ready", "reasons": [], "age_s": 1, "local_head": "head-one-11111111", "local_head_online": true, "transport_state": "ready", "transport_reason": "connected", "transport": "openssh", "port": 8100, "configured_peer_head": "head-two-33333333", "destination_host": "100.64.0.9"}], "errors": [], "workspace_partial": false, "workspace_peer_status": "ready", "online_total": 2}"#,
+            ),
+            (
+                "no receipt",
+                None,
+                int(95),
+                READY,
+                r#"{"sources": [{"source": "workspace/head-two-33333333", "kind": "mcp", "state": "unavailable", "reason": "unverified_members_receipt", "age_s": 6, "local_head": "head-one-22222222", "local_head_online": false, "transport_state": "ready", "transport_reason": "connected", "transport": "openssh", "port": 8100, "destination_host": "100.64.0.9"}], "errors": [{"source": "workspace/head-two-33333333", "error": "workspace peer unavailable (unverified_members_receipt on 100.64.0.9:8100)"}], "workspace_partial": true, "workspace_peer_status": "unverified", "online_total": 1}"#,
+            ),
+            (
+                "an old status",
+                None,
+                int(-50),
+                r#"{"destination_host": ""}"#,
+                r#"{"sources": [{"source": "workspace/head-two-33333333", "kind": "mcp", "state": "unavailable", "reason": "status_stale", "age_s": 151, "local_head": "head-one-22222222", "local_head_online": false, "transport_state": "transport_error", "transport_reason": "ssh_auth_or_connect_failed", "transport": "openssh", "port": 8100}], "errors": [{"source": "workspace/head-two-33333333", "error": "workspace peer unavailable (status_stale)"}], "workspace_partial": true, "workspace_peer_status": "unverified", "online_total": 1}"#,
+            ),
+            ("another state", None, int(95), r#"{"state": "fine"}"#, NONE),
+            (
+                "another reason",
+                None,
+                int(95),
+                r#"{"reason": "fine"}"#,
+                NONE,
+            ),
+            ("another schema", None, int(95), r#"{"schema": "v2"}"#, NONE),
+            (
+                "another gateway",
+                None,
+                int(95),
+                r#"{"gateway": "peer-status-0"}"#,
+                NONE,
+            ),
+            ("one from the future", None, int(104), "{}", NONE),
+            (
+                "a login",
+                None,
+                int(95),
+                r#"{"destination_host": "u@h"}"#,
+                NONE,
+            ),
+            ("no port", None, int(95), r#"{"port": 70000}"#, NONE),
+            ("no whole time", None, Json::Float(95.0), "{}", NONE),
+        ] {
+            let held = tempfile::tempdir().unwrap();
+            if let Some((sampled, rest)) = receipt {
+                write_receipt(held.path(), sampled, "head-two-22222222", rest);
+            }
+            write_link(held.path(), sampled, status);
+            assert_eq!(shown(held.path()), expected, "{name}");
+        }
+        let held = tempfile::tempdir().unwrap();
+        let path = write_link(held.path(), int(95), "{}");
+        chmod(&path, 0o644);
+        assert_eq!(shown(held.path()), NONE, "readable by others");
+        chmod(&path, 0o600);
+        let real = held.path().join("real.json");
+        fs::rename(&path, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &path).unwrap();
+        assert_eq!(shown(held.path()), NONE, "a symlink");
+    }
+    const WORKSPACE: &str = r#"{"scope": "local", "agents": [{"agent_id": "head-one-11111111", "online": true, "node": "HOST", "workspace_role": "head", "task_id": "head", "turn": "unknown", "parent_agent_id": "", "workspace_local": true}, {"agent_id": "first", "online": true, "label": "F", "node": "HOST", "workspace_role": "worker", "task_id": "a", "turn": "unknown", "parent_agent_id": "head-one-11111111", "workspace_local": true}, {"agent_id": "off", "online": true, "label": "n\u00e9", "source": "workspace/head-two-22222222", "kind": "agent", "pending": 0, "node": "two", "workspace_role": "worker", "task_id": "n\u00e9", "turn": "unknown", "parent_agent_id": "head-two-22222222", "workspace_local": false}, {"agent_id": "head-two-22222222", "online": true, "label": "head-two-22222222", "source": "workspace/head-two-22222222", "kind": "agent", "pending": 0, "node": "two", "workspace_role": "head", "task_id": "head", "turn": "unknown", "parent_agent_id": "", "workspace_local": false}, {"agent_id": "second", "online": true, "label": "b", "source": "workspace/head-two-22222222", "kind": "agent", "pending": 0, "node": "two", "workspace_role": "worker", "task_id": "b", "turn": "running", "parent_agent_id": "head-two-22222222", "workspace_local": false}], "errors": [{"error": "kept"}, {"source": "workspace/head-three", "error": "workspace peer stale or disconnected (receipt_stale 31s)"}], "subagents": [{"agent_id": "other", "pane": "%1"}, {"agent_id": "first", "online": true, "label": "F", "node": "HOST", "workspace_role": "worker", "task_id": "a", "turn": "unknown", "parent_agent_id": "head-one-11111111", "workspace_local": true}, {"agent_id": "second", "online": true, "label": "b", "source": "workspace/head-two-22222222", "kind": "agent", "pending": 0, "node": "two", "workspace_role": "worker", "task_id": "b", "turn": "running", "parent_agent_id": "head-two-22222222", "workspace_local": false}, {"agent_id": "off", "online": true, "label": "n\u00e9", "source": "workspace/head-two-22222222", "kind": "agent", "pending": 0, "node": "two", "workspace_role": "worker", "task_id": "n\u00e9", "turn": "unknown", "parent_agent_id": "head-two-22222222", "workspace_local": false}], "sources": [{"source": "workspace/head-four", "kind": "mcp", "state": "ready", "reason": "ready", "reasons": [], "age_s": 0, "local_head": "head-one-11111111", "local_head_online": true}, {"source": "workspace/head-three", "kind": "mcp", "state": "unavailable", "reason": "receipt_stale", "reasons": ["receipt_stale"], "age_s": 31, "local_head": "head-one-11111111", "local_head_online": true}, {"source": "workspace/head-two-22222222", "kind": "mcp", "state": "ready", "reason": "ready", "reasons": [], "age_s": 1, "local_head": "head-one-11111111", "local_head_online": true}], "agent_total": 5, "online_total": 5, "workspace_total": 5, "workspace_partial": true, "workspace_peer_status": "partial", "workspace_workers": 3}"#;
 
     fn cache(sources: &[(&str, &'static str, Json)]) -> Arc<ObservationCache> {
         let cache = ObservationCache::new(None, 2, 4096);

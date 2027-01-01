@@ -173,6 +173,14 @@ pub fn bootstrap(argv: &[String]) -> Res<i32> {
     result
 }
 
+/// Whether nobody has worked in this worker's worktree yet.
+fn begins_clean(row: &Json) -> bool {
+    let used = ["resume_chat", "recovered_worktree"];
+    !used
+        .iter()
+        .any(|key| row.get(key).is_some_and(Json::truthy))
+}
+
 /// Take back the receipt of an exited headless worker to resume its chat.
 fn reclaim(ledger: &Ledger, row: &Json, launch_id: &str, pane: &str) -> Res<Json> {
     if row.s("state") != "exited"
@@ -319,7 +327,7 @@ fn start(
     }
     let registered = ["bootstrap_registered"];
     let row = ledger.update(launch_id, &registered, obj! { "execution" => execution })?;
-    let clean = !row.get("resume_chat").is_some_and(Json::truthy);
+    let clean = begins_clean(&row);
     trust::verify_trusted_worktree(ledger, &row, &config, clean)?;
     let mut command = vec![server_command().1, "--launch-agent".into(), agent.into()];
     if headless {
@@ -522,7 +530,7 @@ pub fn run_cli(argv: Vec<String>, held: bool) -> Res<i32> {
         return blocked("invalid_headless_command");
     }
     let registered = ["bootstrap_registered"];
-    let clean = !row.get("resume_chat").is_some_and(Json::truthy);
+    let clean = begins_clean(&row);
     let mode = if headless { "headless" } else { "interactive" };
     let trusted = headctx::settings()
         .and_then(|cfg| trust::verify_trusted_worktree(&ledger, &row, &cfg, clean))
@@ -664,7 +672,7 @@ esac
         script(&dir.join("cli/native/agy"), agy);
         let overlay = format!(
             "[agent_cli]\nlinux_prefix=\"{0}/cli\"\n[mcp.agents]\nbinary=\"{0}/relay\"\n\
-             [keybindings]\nsocket_name=\"mios-human\"\n\
+             [terminal.desktop]\nnamespace=\"mios-human\"\n\
              [mcp.tmux.workspace.dispatch]\nremote_control_owner_opt_in=true\n",
             dir.display()
         );

@@ -44,6 +44,16 @@ pub struct Ctx {
 pub struct HttpInfo {
     pub without: String,
     pub control_user: Option<String>,
+    /// Every Mcp-Method and Mcp-Name header, decoded; None for a malformed one.
+    pub methods: Vec<Option<String>>,
+    pub names: Vec<Option<String>>,
+}
+impl HttpInfo {
+    /// Someone between here and the client reads only the headers, so one that is given says what is called.
+    pub fn routes_to(&self, tool: &str) -> bool {
+        let all = |given: &[Option<String>], want| given.iter().all(|x| x.as_deref() == Some(want));
+        all(&self.methods, "tools/call") && all(&self.names, tool)
+    }
 }
 /// The application behind the protocol. Lists return the result object without protocol fields the engine adds.
 pub trait Handler: Send + Sync {

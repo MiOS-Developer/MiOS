@@ -400,7 +400,7 @@ pub fn adopt(ctx: &Json, args: &Json) -> Res<Json> {
         payload.put(key, ctx.get(key));
     }
     let open = |row: &Json| split_tile(ctx, &ledger, row, VIEWER_SLOT_BUDGET);
-    admit(&ledger, &payload, &open)
+    admit(&ledger, &payload, &open, None)
 }
 
 /// The viewer's exit ends its bootstrap and tmux closes the tile; then reflow like a released slot.
@@ -683,10 +683,9 @@ mod tests {
     }
 
     const POLICY: &str = r#"
-[keybindings]
-terminal_session = "ops"
-socket_name = "mios-human"
-[terminal]
+[terminal.desktop]
+session = "ops"
+namespace = "mios-human"
 start_directory = "/"
 [mcp]
 python = "python3"
