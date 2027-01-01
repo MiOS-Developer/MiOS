@@ -244,7 +244,8 @@ pub fn main(args: &[String]) -> u8 {
 }
 
 fn request(piped: bool) -> io::Result<Value> {
-    if piped {
+    let config = config();
+    let mut request = if piped {
         let mut request: Value = serde_json::from_reader(io::stdin().lock())
             .map_err(|e| io::Error::other(format!("the request on stdin is not JSON: {e}")))?;
         if request.is_null() {
@@ -256,12 +257,16 @@ fn request(piped: bool) -> io::Result<Value> {
             ));
         }
         sys::terminal_stdin()?;
-        return Ok(request);
-    }
-    Ok(probe().unwrap_or_else(|_| {
-        let data = serde_json::to_value(config()).ok();
-        data.as_ref().and_then(offline).unwrap_or_else(|| json!({}))
-    }))
+        request
+    } else {
+        probe().unwrap_or_else(|_| {
+            let data = serde_json::to_value(&config).ok();
+            data.as_ref().and_then(offline).unwrap_or_else(|| json!({}))
+        })
+    };
+    // What the request leaves out, the settings say.
+    request["colors"] = feed::colors(&request, &config);
+    Ok(request)
 }
 /// The request the configuration alone gives; None when its client list is malformed.
 fn offline(data: &Value) -> Option<Value> {
@@ -272,12 +277,7 @@ fn offline(data: &Value) -> Option<Value> {
     for row in &mut agents {
         row.as_object_mut()?.insert("installed".into(), true.into());
     }
-    let mut colors = data["colors"].clone();
-    if let Some(colors) = colors.as_object_mut() {
-        // The views use the success colour where a request names no surface.
-        colors.remove("primary_surface");
-    }
-    Some(json!({"workspace": data["mcp"]["tmux"]["workspace"], "colors": colors, "agents": agents}))
+    Some(json!({ "agents": agents }))
 }
 /// The server's executable checks, read without starting a CLI or an observation stream.
 fn probe() -> io::Result<Value> {
@@ -935,9 +935,6 @@ mod tests {
         ] {
             assert_eq!(dispatch(&args(line)), code, "{line}");
         }
-        let data = json!({"colors": {"success": "#1", "primary_surface": "#2"}});
-        assert_eq!(offline(&data).unwrap()["colors"], json!({"success": "#1"}));
-
         for (config, agents) in [
             (
                 json!({"tools": [{"name": "codex"}]}),

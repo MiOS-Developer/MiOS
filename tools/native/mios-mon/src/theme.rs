@@ -120,11 +120,17 @@ impl GlyphMode {
 pub fn width(text: &str) -> usize {
     Span::raw(text).width()
 }
-/// TEXT in at most COLUMNS, ending in ELLIPSIS when it was cut.
+/// TEXT without control characters in at most COLUMNS, ending in ELLIPSIS when it was cut and that has room.
 pub fn clip(text: &str, columns: usize, ellipsis: &str) -> String {
-    if width(text) <= columns {
-        return text.into();
+    let text = text.replace(char::is_control, "");
+    if width(&text) <= columns {
+        return text;
     }
+    let ellipsis = if width(ellipsis) > columns {
+        ""
+    } else {
+        ellipsis
+    };
     let room = columns.saturating_sub(width(ellipsis));
     let fits = |end: &usize| width(&text[..*end]) <= room;
     let ends = text.char_indices().map(|(at, c)| at + c.len_utf8());
@@ -427,7 +433,8 @@ mod tests {
             ("abcd", 3, "ab…"),
             ("日本語", 4, "日…"),
             ("e\u{301}e\u{301}e", 2, "e\u{301}…"),
-            ("abc", 0, "…"),
+            ("abc", 0, ""),
+            ("a\u{1b}b\tc", 3, "abc"),
         ] {
             assert_eq!(clip(text, columns, Unicode.glyphs().ellipsis), cut);
         }

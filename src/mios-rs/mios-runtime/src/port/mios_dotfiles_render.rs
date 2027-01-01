@@ -1198,7 +1198,9 @@ fn bridge(merged: &Value) -> Res<(Json, Option<String>)> {
             ("terminal_command", terminal),
             (
                 "agent_poll_ms",
-                Json::Int((need_number(merged, "terminal.monitor.agent_poll_s")? * 1000.0) as i64),
+                Json::Int(
+                    (need_number(merged, "terminal.desktop.views.agents.poll_s")? * 1000.0) as i64,
+                ),
             ),
             ("radius_px", json(radius)),
         ]
