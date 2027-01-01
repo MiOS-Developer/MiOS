@@ -85,7 +85,7 @@ fn run(args: &[String]) -> Res<i32> {
             match items {
                 Ok(items) => registry(
                     "handoff",
-                    dispatch::handoff(&items, words[0] == "--worker-refill"),
+                    dispatch::handoff(&items, words[0] == "--worker-refill", None),
                 ),
                 refused => registry("main", refused),
             }
