@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Verifies that every open MiOS monitor dashboard shares one git/observer probe per interval instead of each spawning its own (CPU and battery regression guard).
-# AI-related: /usr/libexec/mios/mios-mon.py, usr/share/mios/mios.toml, mios.toml [terminal.monitor].git_poll_s agent_poll_s
+# AI-related: /usr/libexec/mios/mios-mon.py, usr/share/mios/mios.toml, mios.toml [terminal.desktop.views]
 
 import ast
 import io
@@ -33,7 +33,7 @@ def _load_source(loader):
 monitor = _load_source(importlib.machinery.SourceFileLoader(
     "mios_mon_shared_probe", str(ROOT / "usr/libexec/mios/mios-mon.py")))
 
-INTERVALS = {"terminal": {"monitor": {"git_poll_s": 60, "agent_poll_s": 60}}}
+INTERVALS = {"terminal": {"desktop": {"views": {"logs": {"poll_s": 60}, "agents": {"poll_s": 60}}}}}
 
 
 def _expire(path):
@@ -290,18 +290,18 @@ class SharedProbeTests(unittest.TestCase):
         self.assertEqual(self.calls, 2)
 
     def test_poll_intervals_come_from_ssot_and_reject_non_positive(self):
-        good = {"terminal": {"monitor": {"git_poll_s": 45, "agent_poll_s": 7}}}
+        good = {"terminal": {"desktop": {"views": {"logs": {"poll_s": 45}, "agents": {"poll_s": 7}}}}}
         with patch.object(monitor, "monitor_config", return_value=good):
             self.assertEqual(monitor._monitor_interval("git_poll_s", 30), 45.0)
             self.assertEqual(monitor._monitor_interval("agent_poll_s", 5), 7.0)
         for bad in (0, -1, float("inf")):
             with self.subTest(bad=bad), patch.object(
-                    monitor, "monitor_config", return_value={"terminal": {"monitor": {"git_poll_s": bad}}}):
+                    monitor, "monitor_config", return_value={"terminal": {"desktop": {"views": {"logs": {"poll_s": bad}}}}}):
                 with self.assertRaises(ValueError):
                     monitor._monitor_interval("git_poll_s", 30)
         shipped = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text(encoding="utf-8"))
-        self.assertGreater(shipped["terminal"]["monitor"]["git_poll_s"], 0)
-        self.assertGreater(shipped["terminal"]["monitor"]["agent_poll_s"], 0)
+        self.assertGreater(shipped["terminal"]["desktop"]["views"]["logs"]["poll_s"], 0)
+        self.assertGreater(shipped["terminal"]["desktop"]["views"]["agents"]["poll_s"], 0)
         self.assertFalse(hasattr(monitor, "_GIT_STATUS_TTL_S"), "the git cadence is read from the SSOT only")
 
 

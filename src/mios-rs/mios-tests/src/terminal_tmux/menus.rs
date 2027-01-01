@@ -503,7 +503,7 @@ fn the_terminal_desktop_tables_agree() -> Check {
     let desktop = &data["terminal"]["desktop"];
     let shapes = ["sysrescue", "vm", "wsl", "cloud", "windows"];
     assert_eq!(list(&desktop["environments"]), shapes);
-    let first = &data["terminal"]["monitor"]["desktop_panel"]["default_view"];
+    let first = &desktop["views"]["agents"]["panel"]["default_view"];
     assert!(desktop["views"].get(first.as_str().unwrap()).is_some());
     has(text(TOML), &["\"terminal.desktop.views.agents.order\""])?;
 

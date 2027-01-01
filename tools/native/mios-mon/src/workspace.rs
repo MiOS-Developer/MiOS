@@ -588,6 +588,9 @@ impl Ui {
         let mut b = panel("◈ Local system", soft, bg);
         if self.system {
             b = b.title_bottom(" F1–F5 views ");
+            if !own_history {
+                b = b.title_bottom(Line::from(format!(" {}ms ", self.pace)).right_aligned());
+            }
         }
         let mut r = b.inner(side);
         f.render_widget(b, side);
@@ -1565,6 +1568,7 @@ mod tests {
             {
                 assert_eq!(text.contains(part), on == '1', "{w}x{h}: {part}\n{text}");
             }
+            assert_eq!(text.contains(" 1000ms "), h < 28, "{w}x{h}: {text}");
             assert_eq!(text.contains("load 0.42"), w == 60 && h < 40, "{w}x{h}");
             assert_eq!(
                 text.contains("up 3h  ·  6.1"),

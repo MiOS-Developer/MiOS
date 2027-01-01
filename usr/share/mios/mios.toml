@@ -3583,14 +3583,14 @@ fields = [
   { key = "theme.cursor_shape", options = ["filledBox", "bar", "emptyBox", "underscore", "vintage", "doubleUnderscore"] },
   { key = "theme.scrollbar_state", options = ["hidden", "visible", "always"] },
   { key = "theme.launch_mode", options = ["focus", "default", "maximized", "maximizedFocus", "fullscreen", "focusFullscreen"] },
-  { key = "terminal.monitor.agent_poll_s", decimal = true, min = 1 },
-  { key = "terminal.monitor.git_poll_s", decimal = true, label = "Dashboard git status poll interval (seconds)", min = 1 },
-  { key = "terminal.monitor.desktop_panel.default_view", options = ["agents", "system", "logs", "tasks", "input"] },
-  { key = "terminal.monitor.desktop_panel.compact_columns", min = 1 },
-  { key = "terminal.monitor.desktop_panel.compact_rows", min = 1 },
-  { key = "terminal.monitor.desktop_panel.overview_columns", label = "Side-by-side monitor minimum columns", min = 1 },
-  { key = "terminal.monitor.desktop_panel.overview_rows", label = "Side-by-side monitor minimum rows", min = 1 },
-  { key = "terminal.monitor.desktop_panel.poll_s", decimal = true, min = 1 },
+  { key = "terminal.desktop.views.agents.poll_s", decimal = true, min = 1 },
+  { key = "terminal.desktop.views.logs.poll_s", decimal = true, label = "Dashboard git status poll interval (seconds)", min = 1 },
+  { key = "terminal.desktop.views.agents.panel.default_view", options = ["agents", "system", "logs", "tasks", "input"] },
+  { key = "terminal.desktop.views.agents.panel.compact_columns", min = 1 },
+  { key = "terminal.desktop.views.agents.panel.compact_rows", min = 1 },
+  { key = "terminal.desktop.views.agents.panel.overview_columns", label = "Side-by-side monitor minimum columns", min = 1 },
+  { key = "terminal.desktop.views.agents.panel.overview_rows", label = "Side-by-side monitor minimum rows", min = 1 },
+  { key = "terminal.desktop.views.agents.panel.poll_s", decimal = true, min = 1 },
   { key = "agent_cli.interaction.enabled", label = "Client fullscreen projection enabled" },
   { key = "agent_cli.interaction.clients.agy.values.altScreenMode", label = "Native client screen mode" },
   { key = "agent_cli.interaction.clients.gemini.values.ui.useAlternateBuffer", label = "Alternate terminal buffer" },
@@ -20599,11 +20599,6 @@ cols                = 80
 rows                = 40      # taller for install output + readme
 
 [terminal.monitor]
-# Native agent observation runs independently of UI rendering cadence.
-agent_poll_s = 10
-# Root-tree git status for the dashboard footer. Every open dashboard shares one
-# probe per interval (private runtime cache), so extra panes add no extra scans.
-git_poll_s = 30
 windows_backend     = "windows-terminal" # native renderer preserves head/monitor and fullscreen 1+4 layouts
 window_name         = "MiOS-Monitor"
 title               = "MiOS Build Monitor"
@@ -20630,12 +20625,21 @@ views_order = ["agents", "system", "logs", "tasks", "input"]
 [terminal.desktop.views.agents]
 order = 1
 label = "Agents"
+poll_s = 10
 [terminal.desktop.views.system]
 order = 2
 label = "System"
+[terminal.desktop.views.agents.panel]
+default_view = "agents"
+compact_columns = 78
+compact_rows = 12
+poll_s = 10
+overview_columns = 78
+overview_rows = 8
 [terminal.desktop.views.logs]
 order = 3
 label = "Logs"
+poll_s = 30
 [terminal.desktop.views.tasks]
 order = 4
 label = "Tasks"
@@ -20650,14 +20654,6 @@ views = ["agents", "system", "logs", "tasks", "input"]
 [terminal.desktop.env.wsl]
 [terminal.desktop.env.cloud]
 [terminal.desktop.env.windows]
-
-[terminal.monitor.desktop_panel]
-default_view = "agents"
-compact_columns = 78
-compact_rows = 12
-poll_s = 10
-overview_columns = 78
-overview_rows = 8 # matches mcp.tmux.workspace.layout.monitor_min_rows so a slim native panel can split Agents/System
 
 [terminal.reading]
 cols                = 100

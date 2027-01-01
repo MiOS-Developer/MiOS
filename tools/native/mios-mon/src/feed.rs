@@ -101,8 +101,8 @@ pub fn start(request: &Value, page: u8) -> io::Result<Feed> {
         request,
         matches!(page, 0 | 3),
     );
-    interval(&collector.config, "git_poll_s", 30.0)
-        .ok_or_else(|| io::Error::other("terminal.monitor.git_poll_s must be positive"))?;
+    interval(&collector.config, "logs", 30.0)
+        .ok_or_else(|| io::Error::other("terminal.desktop.views.logs.poll_s must be positive"))?;
     let logs = logs::Settings::of(&collector.config);
     let (tx, frames) = sync_channel(1);
     let colors = colors(request, &collector.config);
@@ -136,13 +136,14 @@ pub fn start(request: &Value, page: u8) -> io::Result<Feed> {
     })
 }
 
-/// The colours REQUEST names, else those of the settings.
+/// The colours REQUEST names, the others from the settings.
 pub fn colors(request: &Value, config: &toml::Value) -> Value {
-    let mut colors = request["colors"].clone();
-    if !colors.is_object() {
-        colors = Theme::resolve(config, false).colors();
+    let mut colors = Theme::resolve(config, false).colors();
+    let given = request["colors"].as_object().into_iter().flatten();
+    for (role, color) in given.filter(|(_, color)| truthy(color)) {
+        colors[role] = color.clone();
     }
-    if colors["primary_surface"].is_null() {
+    if !truthy(&request["colors"]["primary_surface"]) {
         colors["primary_surface"] = colors["success"].clone();
     }
     colors
@@ -383,9 +384,14 @@ fn merge_workspace(frame: &mut Value, directory: &Path, node: &str, now: f64) {
     frame["subagents"] = subagents.into();
     frame["workspace_partial"] = partial.into();
 }
+/// Whether ROW calls itself old. Only a plain false, or nothing said, means that it is not.
+pub fn is_stale(row: &Value) -> bool {
+    row.get("stale").is_some_and(|stale| *stale != false)
+}
 /// What the agent inventory and the top bar show of a snapshot: public fields as clean text, and errors only by number.
+/// A list or an object in place of a value stays as null: said, but nothing that proves anything.
 fn inventory(snapshot: &Value, workers: &Map<String, Value>) -> Value {
-    const SHOWN: [&str; 31] = [
+    const SHOWN: [&str; 30] = [
         "agent_id",
         "agent_kind",
         "command",
@@ -409,7 +415,6 @@ fn inventory(snapshot: &Value, workers: &Map<String, Value>) -> Value {
         "session_name",
         "socket",
         "source",
-        "stale",
         "state",
         "status",
         "to",
@@ -422,20 +427,29 @@ fn inventory(snapshot: &Value, workers: &Map<String, Value>) -> Value {
         let shown = SHOWN.iter().filter_map(|key| {
             let value = match row.get(key)? {
                 Value::String(s) => clean(s, 1000).into(),
-                Value::Array(_) | Value::Object(_) => return None,
+                Value::Array(_) | Value::Object(_) => Value::Null,
                 plain => plain.clone(),
             };
             Some(((*key).to_owned(), value))
         });
-        Value::Object(shown.collect())
+        let mut shown: Map<_, _> = shown.collect();
+        if is_stale(row) {
+            shown.insert("stale".into(), true.into());
+        }
+        let turn = row["turn"].as_str();
+        if turn.is_some_and(|turn| clean(turn, 24) != turn) {
+            shown.insert("turn_verified".into(), false.into());
+        }
+        shown.into()
     };
-    let mut shown = json!({"stale": truthy(&snapshot["stale"]), "errors": rows(&snapshot["errors"]).count(),
+    let mut shown = json!({"stale": is_stale(snapshot), "errors": rows(&snapshot["errors"]).count(),
         "at": snapshot.get("at").or(snapshot.get("sampled_at")), "labels": {}});
     for key in FIELDS.iter().chain(&["sources"]) {
         shown[*key] = rows(&snapshot[*key]).map(public).collect();
     }
     for (id, label) in workers {
-        shown["labels"][id] = json!({"name": label["name"], "state": label["state"], "peer_mail": label["peer_mail"]});
+        shown["labels"][id] = json!({"name": label["name"], "state": label["state"], "peer_mail": label["peer_mail"],
+            "mcp_status": label["mcp_status"]});
     }
     shown
 }
@@ -446,12 +460,12 @@ fn workspace_frame(
     titles: &HashMap<String, String>,
     host: &str,
 ) -> Value {
-    let stale = truthy(&snapshot["stale"]);
+    let stale = is_stale(snapshot);
     let mut items: Vec<Value> = Vec::new();
     let mut online = 0;
     for row in rows(&snapshot["agents"]) {
         let key = text(&row["agent_id"]);
-        let live = row["online"] == true && !truthy(&row["stale"]) && !stale;
+        let live = row["online"] == true && !is_stale(row) && !stale;
         online += usize::from(live);
         let label = clean(
             &first(row, &["label", "session_name"]).unwrap_or(key.clone()),
@@ -459,37 +473,44 @@ fn workspace_frame(
         );
         let mut item = json!({"id": clean(&key, 100), "name": label, "kind": "Agent",
             "state": if live { "online" } else { "offline" }});
-        let receipt = workers.get(&key).and_then(Value::as_object);
-        let update = |item: &mut Value| {
-            for (k, v) in receipt.into_iter().flatten() {
+        let role = row["workspace_role"].as_str().unwrap_or("");
+        // Both ends count the same turn sample. Pane receipts only supply local controls.
+        let shared = role == "worker";
+        let local = !shared || row["workspace_local"] == true;
+        let receipt = workers.get(&key).filter(|_| local);
+        if live && (shared || receipt.is_some()) {
+            let receipt = receipt.unwrap_or(&Value::Null);
+            for (k, v) in receipt.as_object().into_iter().flatten() {
                 item[k] = v.clone();
             }
-        };
-        let role = row["workspace_role"].as_str().unwrap_or("");
-        if live && role == "worker" {
-            // Both ends count the same turn sample. Pane receipts only supply local controls.
-            let local = row["workspace_local"] == true;
-            if local {
-                update(&mut item);
-            }
-            let task = first(row, &["task_id"]).unwrap_or_default();
+            let (told, task, state) = match shared {
+                true => (row, "task_id", "turn"),
+                false => (receipt, "task", "state"),
+            };
+            let task = first(told, &[task]).unwrap_or_default();
             let title = titles.get(&task).unwrap_or(&task);
-            item["name"] = clean(if title.is_empty() { &label } else { title }, 150).into();
-            item["task"] = if *title == task && !task.is_empty() {
-                "".into()
+            let title = if title.is_empty() { &label } else { title };
+            let own = first(receipt, &["name"]).unwrap_or(label.clone());
+            let mut name = if shared || own.starts_with("task_") {
+                title.clone()
             } else {
-                clean(&task, 100).into()
+                own
+            };
+            let mut state = first(told, &[state]);
+            if let Some(status) = first(receipt, &["mcp_status"]) {
+                let kind = first(row, &["kind"]).unwrap_or("agent".into());
+                name = format!("{} · {name}", clean(&kind, 12).to_uppercase());
+                state = state.filter(|state| state != "unknown").or(Some(status));
+            }
+            item["name"] = clean(&name, 150).into();
+            item["task"] = match (shared, task == *title) {
+                (true, true) => "".into(),
+                (true, false) => clean(&task, 100).into(),
+                (false, _) => clean(title, 100).into(),
             };
             item["kind"] = "Worker".into();
-            item["state"] = clean(&first(row, &["turn"]).unwrap_or("unknown".into()), 100).into();
+            item["state"] = clean(&state.unwrap_or("unknown".into()), 100).into();
             item["remote"] = (!local).into();
-        } else if live && receipt.is_some() {
-            update(&mut item);
-            let task = text(&item["task"]);
-            item["task"] = titles.get(&task).unwrap_or(&task).as_str().into();
-            if text(&item["name"]).starts_with("task_") {
-                item["name"] = item["task"].clone();
-            }
         }
         let head = role == "head" || key.starts_with("head-");
         if live && (head || !role.is_empty() || item["kind"] == "Worker") {
@@ -1322,9 +1343,9 @@ impl Collector {
         rows.sort_by(|a, b| (key(a), &a.name).cmp(&(key(b), &b.name)));
         listener_rows(&rows, sys::udp_ports().as_ref())
     }
-    /// Root-tree status, scanned at most once per [terminal.monitor].git_poll_s for all dashboards.
+    /// Root-tree status, scanned at most once per [terminal.desktop.views.logs].poll_s for all dashboards.
     pub fn git_status(&mut self) -> String {
-        let ttl = interval(&self.config, "git_poll_s", 30.0);
+        let ttl = interval(&self.config, "logs", 30.0);
         if let Some(ttl) = ttl.filter(|ttl| self.git.1.is_none_or(|t| t.elapsed() >= *ttl)) {
             // While another dashboard scans with nothing published yet, keep this line and ask again next pass.
             if let Some(value) = git_state(&self.halt, ttl) {
@@ -1334,9 +1355,9 @@ impl Collector {
         self.git.0.clone()
     }
 }
-/// The [terminal.monitor] cadence KEY; None when it is not a positive number of seconds.
-pub fn interval(config: &toml::Value, key: &str, default: f64) -> Option<Duration> {
-    let value = at(config, &format!("terminal.monitor.{key}"));
+/// How often [terminal.desktop.views] asks VIEW to be read; None when it is not a positive number of seconds.
+pub fn interval(config: &toml::Value, view: &str, default: f64) -> Option<Duration> {
+    let value = at(config, &format!("terminal.desktop.views.{view}.poll_s"));
     let seconds = value.map_or(Some(default), |v| {
         v.as_float().or(v.as_integer().map(|i| i as f64))
     });
@@ -1503,6 +1524,27 @@ fn worker_label(
         "checkpoint": field("checkpoint_revision", 16), "worktree": field("worktree", 180),
         "blocker": field("blocker", 160),
         "state": clean(&first(receipt, &["headless_status"]).unwrap_or("unknown".into()), 18)});
+    let started = receipt["state"] == "cli_started";
+    let cli = json!([
+        receipt["cli_pid"],
+        receipt["cli_start"],
+        receipt["generation"]
+    ]);
+    let goal = text(&receipt["native_goal"]).to_lowercase();
+    let halted = ["paused", "blocked", "usagelimited", "budgetlimited"]
+        .contains(&goal.rsplit('_').next().unwrap_or(""));
+    // An interactive program reports no turn; its use of the relay is the only thing seen of it.
+    if started
+        && receipt["agent"] == "agy"
+        && receipt["execution"] == "interactive"
+        && cli.as_array().is_some_and(|parts| parts.iter().all(truthy))
+        && receipt["interactive_mcp_cli"] == cli
+        && receipt["interactive_mcp_evidence"] == "context_receive_send_observed"
+        && !halted
+        && first(receipt, &["paused", "blocker", "headless_status"]).is_none()
+    {
+        (row["state"], row["mcp_status"]) = ("".into(), "MCP observed".into());
+    }
     // Only broker-owned receipt enums are displayable; leaving the queue is never called an acknowledgment.
     let mail = match receipt["peer_wake_status"].as_str() {
         Some("submitted") => "Peer mail: turn submitted",
@@ -1510,7 +1552,7 @@ fn worker_label(
         Some("terminal_not_in_queue") => "Peer mail: no longer queued",
         _ => "",
     };
-    if receipt["state"] == "cli_started" && !mail.is_empty() {
+    if started && !mail.is_empty() {
         row["peer_mail"] = mail.into();
     }
     Some((worker.into(), row))
@@ -1947,11 +1989,17 @@ mod tests {
             assert_ne!(take(key).is_null(), known, "{key}");
         }
         assert_eq!(take("units")["miosd"], "disabled by preset");
+        // The settings give the colours that the request leaves out.
+        let colors = take("colors");
+        for role in ["success", "primary_surface"] {
+            assert_eq!(colors[role], "#00ff00", "{role}");
+        }
+        assert!(colors["accent"].as_str().unwrap().starts_with('#'));
         let mut shown = take("inventory");
         let (turn, mail) = ("waiting", "Peer mail: turn submitted");
         assert_eq!(
             shown["labels"],
-            json!({"w-one": {"name": "cap one", "state": "running", "peer_mail": mail}})
+            json!({"w-one": {"name": "cap one", "state": "running", "peer_mail": mail, "mcp_status": null}})
         );
         assert_eq!(
             shown["agents"][1],
@@ -1979,7 +2027,7 @@ mod tests {
             frame,
             json!({
                 "online": 6, "heads": 2, "workers": 3, "running": 1, "queued": 1, "partial": false, "stale": false,
-                "history": [], "colors": {"success": "#00ff00", "primary_surface": "#00ff00"},
+                "history": [],
                 "clients": [{"id": "cli", "name": "cli", "kind": "Client", "state": "installed", "task": "MCP"}],
                 "git": "Branch: main...origin/main [ahead 1] | 2 staged | 2 mod | 1 untracked",
                 "services": {"Daemon": "active", "miosd (preset)": "disabled", "AI": "unknown", "Pipe": "unknown", "Dispatch": "unknown"},
@@ -2105,6 +2153,117 @@ mod tests {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+
+        // An interactive program that used the relay says so in place of a turn; any doubt takes that back.
+        let seen = json!({"launch_id": "l", "pane": "%1", "task_id": "t", "worker_id": "w", "state": "cli_started",
+            "agent": "agy", "execution": "interactive", "cli_pid": 7, "cli_start": 8, "generation": 9,
+            "interactive_mcp_cli": [7, 8, 9], "interactive_mcp_evidence": "context_receive_send_observed"});
+        for (change, state) in [
+            (json!({}), ""),
+            (
+                json!({"native_goal": "in_progress", "paused": false, "blocker": ""}),
+                "",
+            ),
+            (json!({"state": "exited"}), "unknown"),
+            (json!({"agent": "other"}), "unknown"),
+            (json!({"execution": "headless"}), "unknown"),
+            (
+                json!({"generation": 0, "interactive_mcp_cli": [7, 8, 0]}),
+                "unknown",
+            ),
+            (json!({"cli_pid": 6}), "unknown"),
+            (json!({"interactive_mcp_evidence": "context"}), "unknown"),
+            (json!({"native_goal": "goal_usageLimited"}), "unknown"),
+            (json!({"native_goal": "Paused"}), "unknown"),
+            (json!({"paused": true}), "unknown"),
+            (json!({"blocker": "x"}), "unknown"),
+            (json!({"headless_status": "running"}), "running"),
+        ] {
+            let mut receipt = seen.clone();
+            for (key, value) in change.as_object().unwrap() {
+                receipt[key] = value.clone();
+            }
+            let (worker, label) = worker_label(&receipt, "%1", "l", "", "title").unwrap();
+            assert_eq!(
+                (&*worker, label["state"].as_str()),
+                ("w", Some(state)),
+                "{change}"
+            );
+            let status = label["mcp_status"].as_str();
+            assert_eq!(
+                status,
+                state.is_empty().then_some("MCP observed"),
+                "{change}"
+            );
+        }
+
+        // A worker of the workspace shows the turn its row tells; its receipt only counts on its own machine.
+        let titles = HashMap::from([("task_1".to_owned(), "#1 First".to_owned())]);
+        for (row, receipt, name, state, task) in [
+            (
+                json!({"workspace_role": "worker", "workspace_local": true, "task_id": "task_1", "turn": "waiting"}),
+                json!({"name": "cap", "state": "running", "task": "task_9"}),
+                "#1 First",
+                "waiting",
+                "task_1",
+            ),
+            (
+                json!({"workspace_role": "worker", "task_id": "task_2", "kind": "agy"}),
+                json!({"name": "cap", "state": "running", "mcp_status": "MCP observed"}),
+                "task_2",
+                "unknown",
+                "",
+            ),
+            (
+                json!({"workspace_role": "worker", "workspace_local": true, "task_id": "task_1", "turn": "unknown", "kind": "agy"}),
+                json!({"name": "cap", "mcp_status": "MCP observed"}),
+                "AGY · #1 First",
+                "MCP observed",
+                "task_1",
+            ),
+            (
+                json!({"workspace_role": "worker", "workspace_local": true, "turn": "failed"}),
+                json!({"name": "cap", "mcp_status": "MCP observed"}),
+                "AGENT · Label",
+                "failed",
+                "",
+            ),
+            (
+                json!({}),
+                json!({"name": "cap", "state": "running", "task": "task_1"}),
+                "cap",
+                "running",
+                "#1 First",
+            ),
+            (
+                json!({}),
+                json!({"name": "task_1", "state": "", "task": "task_1"}),
+                "#1 First",
+                "unknown",
+                "#1 First",
+            ),
+            (
+                json!({"stale": null}),
+                json!({"name": "cap", "state": "running"}),
+                "Label",
+                "offline",
+                "",
+            ),
+        ] {
+            let mut row = row;
+            (row["agent_id"], row["label"], row["online"]) =
+                ("w".into(), "Label".into(), true.into());
+            let workers = Map::from_iter([("w".to_owned(), receipt)]);
+            let frame = workspace_frame(&json!({ "agents": [row] }), &workers, &titles, "n");
+            let shown = &frame["rows"][0];
+            let ahead = if state == "offline" { "" } else { "n  ›  " };
+            assert_eq!(shown["name"], format!("{ahead}{name}"), "{row}");
+            assert_eq!(
+                (&shown["state"], shown["task"].as_str().unwrap_or("")),
+                (&state.into(), task),
+                "{row}"
+            );
+        }
 
         let merged = |dir: &Path, head: &str, now: f64| {
             let mut frame = json!({"agents": [{"agent_id": head, "online": true}]});
@@ -2252,15 +2411,16 @@ mod tests {
             );
         }
         // Only public fields leave, as clean text; errors by number.
-        let row =
-            json!({"agent_id": "a\u{1b}", "token": "never", "pending": 2, "label": {"never": 1}});
+        let row = json!({"agent_id": "a\u{1b}", "token": "never", "pending": 2, "label": {"never": 1}, "stale": null,
+                "turn": "run\u{7}ning", "verified": ["never"]});
         let mut shown = inventory(
             &json!({"agents": [row], "errors": [{"error": "never"}], "at": 7}),
             &Map::new(),
         );
         assert_eq!(
             shown["agents"].take(),
-            json!([{"agent_id": "a", "pending": 2}])
+            json!([{"agent_id": "a", "pending": 2, "label": null, "stale": true, "turn": "running",
+                "turn_verified": false, "verified": null}])
         );
         assert_eq!((&shown["errors"], &shown["at"]), (&json!(1), &json!(7)));
 
